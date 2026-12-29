@@ -89,6 +89,8 @@ type Store struct {
 	// check-then-act (e.g. command_receipts idempotence, outbox claiming,
 	// version branching) is atomic without SELECT inside sqlite.DB.Transaction.
 	writeMu    sync.Mutex
+	// closedReplicas holds {host, thread} pairs no longer copied; see CloseReplicas.
+	closedReplicas map[[2]string]bool
 	artifactMu sync.Mutex
 	writer     *sqlite.DB
 

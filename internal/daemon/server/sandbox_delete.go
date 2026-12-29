@@ -217,20 +217,20 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 		return err
 	}
 	for _, id := range leaving {
-		s.forgetRemoteThread(id)
+		if err := s.forgetThreadOf(ctx, hostID, id); err != nil {
+			return err
+		}
 	}
 	if hostID != "" {
-		s.keepDeletedMachine(ctx, h)
+		if err := s.keepDeletedMachine(ctx, h); err != nil {
+			return err // The host stays, so that the next look at it tries again.
+		}
 		_ = s.hosts.RemoveHost(ctx, hostID)
 		_ = s.hostSecrets.Delete(hostID)
 	}
 	_ = s.store.DeleteSandbox(ctx, sandboxID)
 	if hostID != "" {
 		s.forgetRemoteHost(hostID)
-	}
-	for _, id := range leaving {
-		// A read that was under way when it was deleted may have stored it again.
-		s.forgetRemoteThread(id)
 	}
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
 	if hostID != "" {
@@ -317,26 +317,23 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		if !p.DeleteSandbox || (preview.MayLoseMessages() && !p.AllowHistoryLoss) {
 			return nil, confirmThreadDelete(preview)
 		}
-		// Take them off the sandbox too, in case it can't be deleted.
+		// Take them off the sandbox first: it may turn out that it can't be deleted.
 		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil {
 			for _, id := range append(with, p.ID) {
 				_, _ = cli.ThreadDelete(ctx, id)
 			}
 		}
-		for _, id := range append(with, p.ID) {
-			if err := s.forgetThreadOf(ctx, hostID, id); err != nil {
-				return nil, err
-			}
-		}
 		if err := s.destroySandbox(ctx, host, append(with, p.ID)); err != nil {
-			return nil, fmt.Errorf("the thread was deleted, but its sandbox %q was not: %w", preview.Name, err)
+			return nil, fmt.Errorf("the sandbox %q could not be deleted: %w", preview.Name, err)
 		}
 		return protocol.OKResult{OK: true}, nil
 	}
 
 	if isSandbox && isCaptain {
 		for _, id := range with {
-			_, _ = s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.IDParams{ID: id})
+			if _, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.IDParams{ID: id}); err != nil && !isPeerNotFound(err) {
+				return nil, err // It is still on the sandbox.
+			}
 			if err := s.forgetThreadOf(ctx, hostID, id); err != nil {
 				return nil, err
 			}
@@ -344,10 +341,10 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 	}
 	res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, remote)
 	if err != nil {
-		if !isEphemeral && !(isSandbox && isCaptain) {
+		if !isPeerNotFound(err) || !isSandbox {
 			return nil, err
 		}
-		return protocol.OKResult{OK: true}, s.forgetThreadOf(ctx, hostID, p.ID)
+		res = protocol.OKResult{OK: true}
 	}
 	return res, s.forgetThreadOf(ctx, hostID, p.ID)
 }

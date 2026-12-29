@@ -57,6 +57,36 @@ func (s *Store) ForgetDeletedMachine(ctx context.Context, hostID string) error {
 	return err
 }
 
+// CloseReplicas ends the copying of a thread, or of a whole host when threadID
+// is empty. A read that was under way must not bring back what was deleted, or
+// put an older state over the last one.
+func (s *Store) CloseReplicas(hostID, threadID string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.closedReplicas == nil {
+		s.closedReplicas = make(map[[2]string]bool)
+	}
+	s.closedReplicas[[2]string{hostID, threadID}] = true
+}
+
+// replicaClosed reports whether CloseReplicas covers a thread. The caller holds writeMu.
+func (s *Store) replicaClosed(hostID, threadID string) bool {
+	return s.closedReplicas[[2]string{hostID, ""}] || s.closedReplicas[[2]string{hostID, threadID}]
+}
+
+// UpdateKeptThread changes a thread kept from a deleted machine.
+func (s *Store) UpdateKeptThread(ctx context.Context, th protocol.Thread) error {
+	raw, err := json.Marshal(th)
+	if err != nil {
+		return err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE remote_threads_replica SET thread_json = ? WHERE thread_id = ? AND host_id = ?`,
+		Args: []any{string(raw), th.ID, th.HostID},
+	}})
+	return err
+}
+
 // ListRemoteThreadReplicas returns the hub's copies of the threads of hostID,
 // newest first.
 func (s *Store) ListRemoteThreadReplicas(ctx context.Context, hostID string) ([]protocol.Thread, error) {

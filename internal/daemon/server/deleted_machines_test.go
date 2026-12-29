@@ -273,6 +273,33 @@ func TestDeleteLastThreadAsksAndKeepsTheOthers(t *testing.T) {
 	}
 	h.wantGone(last.ID)
 	h.wantKept(old.ID, 4)
+
+	// A read that was under way during the delete may end only now.
+	stale := protocol.MessageListResult{Messages: []protocol.Message{{ID: "stale", Text: "stale"}}}
+	for _, th := range []protocol.Thread{last, old} {
+		if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, th); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.hub.Store().UpsertRemoteThreadHistoryCache(h.ctx, h.hostID, protocol.MessageListParams{ThreadID: th.ID}, stale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.wantGone(last.ID)
+	h.wantKept(old.ID, 4)
+}
+
+// A thread that is still on the sandbox would come back with the next list.
+func TestFailedThreadDeleteIsReported(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	one, _ := h.thread("One", 1), h.thread("Two", 1)
+	if _, err := h.cli.ThreadList(h.ctx, protocol.ThreadListParams{}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.peer.Shutdown(h.ctx)
+	if err := h.delete(protocol.MethodThreadDelete, one.ID); err == nil {
+		t.Fatal("a thread that is still on the sandbox was reported deleted")
+	}
 }
 
 func TestDeleteCaptainDeletesItsCrewAndKeepsTheOthers(t *testing.T) {

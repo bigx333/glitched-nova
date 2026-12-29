@@ -603,6 +603,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 			s.launches.claimHost(p.LaunchID, savedSB.HostID)
 			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, p.Ephemeral, autoStopIdleMs, hasToken)
+			if p.Ephemeral {
+				s.freshSandboxes.Store(savedSB.HostID, true)
+			}
 			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 			if savedHost != nil {
 				s.engine.EmitHint(persistCtx, protocol.TableHosts, protocol.HintInsert, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
@@ -2661,6 +2664,8 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 				continue
 			}
 			boatProbedIdle = true
+		} else if h.Status != protocol.HostStatusOnline && h.Status != protocol.HostStatusProvisioning && s.checkSandboxGone(ctx, h) {
+			continue
 		} else if sbState == sandbox.StateStopped || sbState == sandbox.StateStopping || h.Status == protocol.HostStatusProvisioning || h.Status == protocol.HostStatusStopped {
 			continue
 		}
@@ -3443,6 +3448,10 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 			deletedThreadID = strings.TrimSpace(cp.EntityID)
 			deletedHostID = strings.TrimSpace(cp.Scopes.HostID)
 			if deletedThreadID != "" {
+				s.store.CloseReplicas(deletedHostID, deletedThreadID)
+				if !cp.NeverStarted {
+					s.freshSandboxes.Delete(deletedHostID)
+				}
 				s.forgetRemoteThread(deletedThreadID)
 			}
 		} else {
@@ -3472,9 +3481,11 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 	}
 	s.engine.PublishRealtime(ev)
 	if deletedHostID != "" && ev.Hint.NeverStarted && s.isRemoteHost(deletedHostID) {
-		s.goCleanup(func() {
-			s.maybeTeardownEmptyEphemeralSandbox(deletedHostID, deletedThreadID)
-		})
+		if _, fresh := s.freshSandboxes.Load(deletedHostID); fresh {
+			s.goCleanup(func() {
+				s.maybeTeardownEmptyEphemeralSandbox(deletedHostID, deletedThreadID)
+			})
+		}
 	}
 }
 

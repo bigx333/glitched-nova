@@ -39,6 +39,9 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if s.replicaClosed(hostID, threadID) {
+		return nil
+	}
 	_, err = s.writer.Execute(ctx, `INSERT INTO remote_threads_replica
 		(thread_id, host_id, parent_thread_id, captain_id, kind, title, thread_json, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -126,6 +129,9 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if s.replicaClosed(hostID, threadID) {
+		return nil
+	}
 
 	if res.Unchanged {
 		if p.SinceSeq <= 0 {

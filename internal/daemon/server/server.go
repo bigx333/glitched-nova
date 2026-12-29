@@ -267,6 +267,9 @@ type Server struct {
 	sandboxLifecycleLocks *orchestrator.KeyedLock
 
 	sandboxDeleteLocks *orchestrator.KeyedLock
+	// freshSandboxes holds the hosts of sandboxes made for a launch since this
+	// hub started, until a thread that ran there is deleted.
+	freshSandboxes sync.Map
 
 	// deletedMachines holds the sandboxes that are gone but have chats kept here.
 	deletedMu       sync.RWMutex
