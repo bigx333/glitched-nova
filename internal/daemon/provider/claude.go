@@ -2140,6 +2140,7 @@ func (s *claudeSession) endDroppedTurn(rawLine []byte) {
 	s.activeTurnID = ""
 	s.turnActive = false
 	s.lastSettledOutcome, s.lastSettledRunID = "interrupted", ""
+	s.openTools = make(map[string]*claudeOpenTool) // The engine settles them.
 	s.stateMu.Unlock()
 	s.emit(AgentEvent{
 		Kind:          EventTurnCompleted,
