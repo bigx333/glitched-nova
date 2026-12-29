@@ -732,7 +732,7 @@ type ThreadUpdateParams struct {
 	ClearSnooze    bool               `json:"clearSnooze,omitempty"`
 	CompactAt      *int64             `json:"compactAt,omitempty"`
 	Todos          *[]TodoItem      `json:"todos,omitempty"`
-	TodoChange     *TodoChange      `json:"todoChange,omitempty"` // Older daemons ignore it and answer with the list as it was.
+	TodoChange     *TodoChange      `json:"todoChange,omitempty"` // Older daemons ignore it and answer without TodoChangeDone.
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
 }
 

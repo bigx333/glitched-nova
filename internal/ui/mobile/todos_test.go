@@ -27,7 +27,7 @@ func (h *phoneTodoHub) Call(ctx context.Context, method string, params, result a
 			return h.fail
 		}
 		h.todos = p.TodoChange.Apply(h.todos)
-		return copyJSON(protocol.Thread{ID: p.ID, Todos: h.todos}, result)
+		return copyJSON(protocol.Thread{ID: p.ID, Todos: h.todos, TodoChangeDone: true}, result)
 	}
 	return h.mockMobileBackend.Call(ctx, method, params, result)
 }

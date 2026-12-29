@@ -17,6 +17,7 @@ type todoHub struct {
 	whole [][]protocol.TodoItem // lists sent as a whole
 	old   bool                  // a daemon that knows only those
 	fail  error
+	after func() // runs once a change is made, before the answer is read
 }
 
 func (h *todoHub) Call(_ context.Context, _ string, params, result any) error {
@@ -24,16 +25,20 @@ func (h *todoHub) Call(_ context.Context, _ string, params, result any) error {
 	if h.fail != nil {
 		return h.fail
 	}
+	done := false
 	switch p := params.(type) {
 	case protocol.ThreadUpdateParams:
 		if !h.old {
-			h.todos = p.TodoChange.Apply(h.todos)
+			h.todos, done = p.TodoChange.Apply(h.todos), true
 		}
 	case ThreadTodosUpdateParams:
 		h.whole = append(h.whole, p.Todos)
 		h.todos = p.Todos
 	}
-	*result.(*protocol.Thread) = protocol.Thread{ID: "t", Todos: slices.Clone(h.todos)}
+	if h.after != nil {
+		h.after()
+	}
+	*result.(*protocol.Thread) = protocol.Thread{ID: "t", Todos: slices.Clone(h.todos), TodoChangeDone: done}
 	return nil
 }
 
@@ -123,7 +128,9 @@ func TestTodoChangeThatFailsGoesBack(t *testing.T) {
 		hub := &todoHub{todos: slices.Clone(was), fail: err}
 		s, answers := todoApp(hub)
 		s.SetThreadTodoDone("t", 0, was[0], true)
-		(<-answers)()
+		answer := <-answers
+		s.SetThreadTodoDone("t", 1, was[1], true) // goes back with it
+		answer()
 		wantTodos(t, s, was)
 		if len(s.Toasts) != 1 || s.Toasts[0].Body != reason || s.TodoSaveError("t") != reason {
 			t.Errorf("toasts %+v, error %q, want %q", s.Toasts, s.TodoSaveError("t"), reason)
@@ -175,6 +182,21 @@ func TestTodosTheAgentWritesLast(t *testing.T) {
 		answer()
 		t.Log(name)
 		wantTodos(t, s, last)
+	}
+}
+
+// The agent takes the tick back before the hub reads its answer. That is not
+// an older daemon, which would need the whole list.
+func TestTodoTheAgentTakesBackAtOnce(t *testing.T) {
+	was := todoList("pending", "pending")
+	hub := &todoHub{todos: slices.Clone(was)}
+	hub.after = func() { hub.todos = was }
+	s, answers := todoApp(hub)
+	s.SetThreadTodoDone("t", 0, was[0], true)
+	(<-answers)()
+	wantTodos(t, s, was)
+	if len(hub.whole) != 0 {
+		t.Errorf("sent whole lists: %+v", hub.whole)
 	}
 }
 

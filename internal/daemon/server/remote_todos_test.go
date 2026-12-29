@@ -60,7 +60,7 @@ func TestTodosOfAThreadOnAnotherMachine(t *testing.T) {
 	ticked := slices.Clone(more)
 	ticked[0].Status = "completed"
 	got, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, TodoChange: &protocol.TodoChange{Op: protocol.TodoChangeSet, Item: ticked[0]}})
-	if err != nil || !slices.Equal(got.Todos, ticked) {
+	if err != nil || !got.TodoChangeDone || !slices.Equal(got.Todos, ticked) {
 		t.Fatalf("the answer has %+v (%v), want %+v", got, err, ticked)
 	}
 	listed(ticked)

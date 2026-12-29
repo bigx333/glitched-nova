@@ -411,6 +411,7 @@ type Thread struct {
 	DiffStat        *DiffStat       `json:"diffStat,omitempty"`
 	ContextUsage    *ContextUsage   `json:"contextUsage,omitempty"`
 	Todos           []TodoItem      `json:"todos,omitempty"`
+	TodoChangeDone  bool            `json:"todoChangeDone,omitempty"` // Only in the answer to a TodoChange.
 	PaneLayoutJSON  json.RawMessage   `json:"paneLayoutJson,omitempty"`
 	CacheExpires    *time.Time        `json:"cacheExpires,omitempty"`
 	LastTurnEndedAt *time.Time        `json:"lastTurnEndedAt,omitempty"`

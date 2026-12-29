@@ -73,8 +73,8 @@ func (s *AppState) SetThreadTodoDone(threadID string, i int, td protocol.TodoIte
 }
 
 // ChangeThreadTodo shows the thread's to-dos with the change (see ThreadTodos)
-// and saves it on the hub. If that fails, the change goes away again and the
-// reason is in a toast and in TodoSaveError.
+// and saves it on the hub. If that fails, it and those made after it
+// go away again and the reason is in a toast and in TodoSaveError.
 func (s *AppState) ChangeThreadTodo(threadID string, change protocol.TodoChange) {
 	var shown []protocol.TodoItem
 	s.updateThreadCopies(threadID, func(t *protocol.Thread) { // Crew on other machines is only in the rosters.
@@ -116,10 +116,13 @@ func (s *AppState) sendTodoChange(threadID string, f *todoEdits) {
 		if err != nil {
 			return err
 		}
+		if onHub.TodoChangeDone {
+			return nil
+		}
+		// An older daemon takes only whole lists and has answered with its own.
 		if onHub.ID == "" && len(before) > 0 {
 			onHub.Todos = before[0]
 		}
-		// An older daemon answers with its list as it was: it takes only whole ones.
 		if todos := change.Apply(onHub.Todos); !slices.Equal(todos, onHub.Todos) {
 			onHub.Todos = todos
 			return f.call(ctx, protocol.MethodThreadUpdate, ThreadTodosUpdateParams{ID: threadID, Todos: todos}, &protocol.Thread{})
@@ -129,8 +132,8 @@ func (s *AppState) sendTodoChange(threadID string, f *todoEdits) {
 		if f.epoch != s.HubEpoch() {
 			return
 		}
-		f.waiting = f.waiting[1:]
 		if err == nil {
+			f.waiting = f.waiting[1:]
 			s.updateThreadCopies(threadID, func(t *protocol.Thread) {
 				// A list that a sync brought meanwhile can be newer than the answer.
 				if slices.ContainsFunc(before, func(l []protocol.TodoItem) bool { return sameTodos(l, t.Todos) }) {
@@ -138,6 +141,7 @@ func (s *AppState) sendTodoChange(threadID string, f *todoEdits) {
 				}
 			})
 		} else {
+			f.waiting = nil // The later ones were made in a list that is not to be.
 			reason := todoSaveReason(err)
 			if s.todoErrors == nil {
 				s.todoErrors = make(map[string]string)
