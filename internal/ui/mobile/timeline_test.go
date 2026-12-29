@@ -450,21 +450,25 @@ func TestNewMessagesDoNotMoveAReader(t *testing.T) {
 // the turn to end shows above the composer and leaves the chat where it is.
 func TestSentMessageShowsToAReader(t *testing.T) {
 	for _, c := range []struct {
-		name, button string
-		working      bool
-		unsent, ends bool
+		name, button         string
+		working              bool
+		unsent, queued, ends bool
 	}{
 		{name: "sent", button: "Send message", ends: true},
 		{name: "sent again", button: "Send again: Mine", unsent: true, ends: true},
 		{name: "queued", button: "Send message", working: true},
+		{name: "sent now", button: "Send now: Mine", working: true, queued: true, ends: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			st, sh, tt := toolsChat(t, 390, 60, c.working)
 			changeChat(st, tt, func() {
-				if c.unsent {
+				switch {
+				case c.queued:
+					st.QueuedMessages = map[string][]protocol.QueuedMessage{toolsThread: {{ID: "q", ThreadID: toolsThread, Text: "Mine"}}}
+				case c.unsent:
 					st.Backend.(*mockMobileBackend).sendRes = &protocol.MessageSendResult{Message: &protocol.Message{ID: "hub", ThreadID: toolsThread}}
 					st.UnsentMessages = map[string][]state.UnsentMessage{toolsThread: {{CommandID: "c", Text: "Mine"}}}
-				} else {
+				default:
 					sh.DraftText = "Mine"
 					sh.draftTextSig.Set("Mine")
 				}

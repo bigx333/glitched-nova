@@ -1987,7 +1987,7 @@ func renderTouchComposer(
 			Effort:         effort,
 			Speed:          speed,
 			PermissionMode: perm,
-		}, msg.Attachments, isWorking, true)
+		}, msg.Attachments, isWorking)
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2017,7 +2017,7 @@ func renderTouchComposer(
 			})
 
 			renderMobileUnsent(st, threadID, sendAgain)
-			renderMobileQueue(st, threadID)
+			s.renderMobileQueue(st, threadID)
 
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs. It steps in around the
@@ -2279,7 +2279,7 @@ func renderComposerChips(
 
 // renderMobileQueue lists the messages waiting for the turn to end, each to
 // send now or cancel.
-func renderMobileQueue(st *state.AppState, threadID string) {
+func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 	queued := func() []protocol.QueuedMessage {
 		_ = st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
@@ -2290,7 +2290,10 @@ func renderMobileQueue(st *state.AppState, threadID string) {
 	}, func(qm protocol.QueuedMessage) waitingMessage {
 		return waitingMessage{
 			id: qm.ID, text: qm.Text, icon: "clock",
-			send: "Send now", onSend: func() { st.SendQueuedNow(threadID, qm) },
+			send: "Send now", onSend: func() {
+				st.SendQueuedNow(threadID, qm)
+				s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+			},
 			drop: "Cancel queued message", onDrop: func() { st.CancelQueued(threadID, qm.ID) },
 		}
 	})
@@ -2552,14 +2555,14 @@ func sendMobileMessage(
 		Effort:         effort,
 		Speed:          speed,
 		PermissionMode: perm,
-	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), true)
+	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
 }
 
 // postMessage sends a message and shows it, also to a user who scrolled up. One
 // that waits shows above the composer, so the chat stays where it is.
-func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack bool) {
+func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
 	shown := len(st.ActiveMessages[params.ThreadID])
-	st.PostMessage(params, atts, isRunning, giveBack)
+	st.PostMessage(params, atts, isRunning, true)
 	if len(st.ActiveMessages[params.ThreadID]) > shown {
 		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 	}
