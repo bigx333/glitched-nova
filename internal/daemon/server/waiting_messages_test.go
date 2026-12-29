@@ -365,7 +365,7 @@ func TestMessagesKeepTheirOrder(t *testing.T) {
 	const n = 40
 	for i := range n {
 		params, _ := json.Marshal(protocol.MessageSendParams{ThreadID: h.thread, Text: fmt.Sprintf("%02d", i)})
-		frame, _ := json.Marshal(protocol.Request{ID: fmt.Sprintf("r%d", i), Method: protocol.MethodMessageSend, Params: params})
+		frame, _ := json.Marshal(protocol.Request{ID: uint64(i + 1), Method: protocol.MethodMessageSend, Params: params})
 		if err := conn.Write(t.Context(), websocket.MessageText, append(frame, '\n')); err != nil {
 			t.Fatal(err)
 		}
