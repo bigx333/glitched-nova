@@ -256,7 +256,7 @@ func TestMessageTheHubDoesNotTakeComesBack(t *testing.T) {
 		st := state.NewAppState(sendBackend{err: err})
 		st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
 		files := []composerAttachment{{ID: "a1", Filename: "notes.txt"}}
-		sendThreadMessage(st, newComposerState(), "th", "written with care", files, false)
+		sendThreadMessage(st, newComposerState(), "th", "written with care", files, false, "")
 		back := st.UnsentMessages["th"]
 		if len(back) != 1 || back[0].Text != "written with care" || len(back[0].Attachments) != 1 || len(st.ActiveMessages["th"]) != 0 {
 			t.Errorf("%v: got back %+v, and the chat shows %+v", err, back, st.ActiveMessages["th"])
@@ -393,11 +393,11 @@ func TestMessageBeingSentSurvivesARefresh(t *testing.T) {
 			t.Errorf("the hub's copy should replace the message, got %+v", msgs)
 		}
 	}
-	sendThreadMessage(st, newComposerState(), "th", "look", files, false)
+	sendThreadMessage(st, newComposerState(), "th", "look", files, false, "")
 
 	// Once answered, the hub's list is all there is.
 	b.onSend = func() {}
-	sendThreadMessage(st, newComposerState(), "th", "again", nil, false)
+	sendThreadMessage(st, newComposerState(), "th", "again", nil, false, "")
 	st.ApplyMessageList("th", protocol.MessageListResult{Messages: []protocol.Message{saved}})
 	if msgs := st.ActiveMessages["th"]; len(msgs) != 1 {
 		t.Errorf("an answered send stayed next to the hub's list: %+v", msgs)
@@ -445,7 +445,7 @@ func TestImageBeingSentSurvivesOtherLists(t *testing.T) {
 			}
 		}
 		b.onSend = func() { save("one") }
-		sendThreadMessage(st, newComposerState(), "th", "", image("one"), status == protocol.ThreadStatusWorking)
+		sendThreadMessage(st, newComposerState(), "th", "", image("one"), status == protocol.ThreadStatusWorking, "")
 		shown("after the first", "one")
 		b.onSend = func() {
 			shown("while sending", "one", "two")
@@ -453,7 +453,7 @@ func TestImageBeingSentSurvivesOtherLists(t *testing.T) {
 			shown("with a list of the first", "one", "two")
 			save("two")
 		}
-		sendThreadMessage(st, newComposerState(), "th", "", image("two"), status == protocol.ThreadStatusWorking)
+		sendThreadMessage(st, newComposerState(), "th", "", image("two"), status == protocol.ThreadStatusWorking, "")
 		stale := protocol.MessageListResult{Messages: list.Messages[:min(1, len(list.Messages))], Queue: list.Queue[:min(1, len(list.Queue))]}
 		st.ApplyMessageList("th", stale)
 		shown("with a list read before the answer", "one", "two")
@@ -499,7 +499,7 @@ func TestImageDeliveredAnotherWayStaysOnce(t *testing.T) {
 					check("with a list that has it")
 				}
 			}
-			sendThreadMessage(st, newComposerState(), "th", "", []composerAttachment{{ID: "one", Filename: "one.png", MimeType: "image/png", SHA256: "one"}}, true)
+			sendThreadMessage(st, newComposerState(), "th", "", []composerAttachment{{ID: "one", Filename: "one.png", MimeType: "image/png", SHA256: "one"}}, true, "")
 			check("once answered")
 			if !listFirst {
 				st.ApplyMessageList("th", protocol.MessageListResult{})
