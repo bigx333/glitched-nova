@@ -2390,7 +2390,13 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		return slices.ContainsFunc(was, func(cur protocol.QueuedMessage) bool { return cur.ID == q.ID })
 	})
 	for _, cur := range was {
-		if _, sending := s.sendingMessages[cur.ID]; !sending {
+		saved, sending := s.sendingMessages[cur.ID]
+		if !sending {
+			continue
+		}
+		if saved != nil && (slices.ContainsFunc(res.Queue, func(q protocol.QueuedMessage) bool { return q.ID == saved.ID }) ||
+			slices.ContainsFunc(res.Messages, func(m protocol.Message) bool { return m.CreatedAt.After(saved.CreatedAt) })) {
+			delete(s.sendingMessages, cur.ID)
 			continue
 		}
 		if i := slices.IndexFunc(arrived, func(q protocol.QueuedMessage) bool {
@@ -2415,11 +2421,19 @@ func (s *AppState) TrackSendingMessage(id string) {
 	s.sendingMessages[id] = nil
 }
 
-// SendingMessageAnswered notes that the hub answered the send of id with
-// saved, nil if it failed or was queued. A saved message stays until a list
-// has it, as one read before the answer may still come.
-func (s *AppState) SendingMessageAnswered(id string, saved *protocol.Message) {
-	if saved != nil && slices.ContainsFunc(s.ActiveMessages[saved.ThreadID], func(m protocol.Message) bool { return m.ID == id }) {
+// SendingMessageAnswered notes that the hub answered the send of id with res,
+// empty if it failed. What the hub saved stays until a list has it, as one
+// read before the answer may still come.
+func (s *AppState) SendingMessageAnswered(id string, res protocol.MessageSendResult) {
+	if q := res.Queued; q != nil {
+		queue := s.QueuedMessages[q.ThreadID]
+		if i := slices.IndexFunc(queue, func(m protocol.QueuedMessage) bool { return m.ID == id }); i >= 0 {
+			queue[i] = *q
+			s.sendingMessages[q.ID] = &protocol.Message{ID: q.ID, CreatedAt: q.CreatedAt}
+			s.Touch(DomainData)
+		}
+	}
+	if saved := res.Message; saved != nil && slices.ContainsFunc(s.ActiveMessages[saved.ThreadID], func(m protocol.Message) bool { return m.ID == id }) {
 		s.sendingMessages[id] = saved
 		return
 	}

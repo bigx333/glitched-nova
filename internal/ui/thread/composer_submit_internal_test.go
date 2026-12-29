@@ -454,10 +454,9 @@ func TestImageBeingSentSurvivesOtherLists(t *testing.T) {
 			save("two")
 		}
 		sendThreadMessage(st, newComposerState(), "th", "", image("two"), status == protocol.ThreadStatusWorking)
-		if status == protocol.ThreadStatusIdle {
-			st.ApplyMessageList("th", protocol.MessageListResult{Messages: list.Messages[:1]})
-			shown("with a list read before the answer", "one", "two")
-		}
+		stale := protocol.MessageListResult{Messages: list.Messages[:min(1, len(list.Messages))], Queue: list.Queue[:min(1, len(list.Queue))]}
+		st.ApplyMessageList("th", stale)
+		shown("with a list read before the answer", "one", "two")
 		st.ApplyMessageList("th", list)
 		shown("in the end", "one", "two")
 	}
