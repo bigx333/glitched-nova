@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
@@ -429,6 +430,12 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	doneCh := make(chan struct{})
 	active := &activeIdleCompaction{cancel: cancel, done: doneCh}
 
+	// Whoever sends a message holds the thread's lock from calling compactions
+	// off until the thread is busy. Without it, one that begins in between
+	// would still find the thread idle, and take the message's session.
+	unlock := sync.OnceFunc(e.threadLocks.Lock(thread.ID))
+	defer unlock()
+
 	e.compactMu.Lock()
 	e.activeCompactions[thread.ID] = active
 	e.compactMu.Unlock()
@@ -501,6 +508,7 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 			_ = existing.session.Close()
 		}
 	}
+	unlock()
 
 	wanted := func() bool {
 		return e.idleCompactEnabled.Load() && compactCtx.Err() == nil && !e.hasActiveRun(fresh.ID) && !e.followUpPending(fresh.ID)
