@@ -251,8 +251,9 @@ func TestCrewPlacesStayPutWhileCrewStream(t *testing.T) {
 	g.st.Hosts[2].Name = "boat-renamed"
 	g.st.Touch(state.DomainData)
 	g.tt.Frame()
-	if n := count("Cloud sandbox · boat-renamed"); marks < 2 || n != marks {
-		t.Errorf("%d of %d marks follow their host's new name", n, marks)
+	n, old := count("Cloud sandbox · boat-renamed"), count("Cloud sandbox · boat-api")
+	if marks < 2 || n != marks || old > 0 {
+		t.Errorf("%d of %d marks follow their host's new name, %d keep the old one", n, marks, old)
 	}
 }
 
