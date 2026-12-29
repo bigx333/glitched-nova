@@ -990,7 +990,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 		_ = s.track()
 		_ = st.Track(state.DomainThreads)
 		if s.ActiveThreadID != "" {
-			if th, ok := st.FindThread(s.ActiveThreadID); ok {
+			if th, ok := chatThread(st, s.ActiveThreadID); ok {
 				return threadDisplayTitle(*th)
 			}
 		}
@@ -1009,7 +1009,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 			hostName := st.HostDisplayName(s.DraftHostID)
 			working := false
 			if s.ActiveThreadID != "" {
-				if th, ok := st.FindThread(s.ActiveThreadID); ok {
+				if th, ok := chatThread(st, s.ActiveThreadID); ok {
 					hostName = st.HostDisplayName(th.HostID)
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
 				}
@@ -1048,7 +1048,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			_ = s.track()
 			_ = st.Track(state.DomainThreads)
 			if tid := s.chatTabThreadID(st); tid != "" {
-				if th, ok := st.FindThread(tid); ok {
+				if th, ok := chatThread(st, tid); ok {
 					return threadDisplayTitle(*th)
 				}
 			}
@@ -2071,7 +2071,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
-	if th, ok := st.CrewThread(threadID); ok {
+	if th, ok := chatThread(st, threadID); ok {
 		if th.ProviderID != "" {
 			s.DraftProviderID = th.ProviderID
 		}
@@ -2117,7 +2117,7 @@ func (s *Shell) startNewThread(st *state.AppState) {
 
 func (s *Shell) chatTabThreadID(st *state.AppState) string {
 	if s.LastThreadID != "" {
-		if _, ok := st.FindThread(s.LastThreadID); ok {
+		if _, ok := chatThread(st, s.LastThreadID); ok {
 			return s.LastThreadID
 		}
 	}

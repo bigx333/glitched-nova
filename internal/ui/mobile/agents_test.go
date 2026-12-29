@@ -86,7 +86,7 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	// Subagents and crew known only from a roster count too, but only once.
 	sub := crewThread("sub", working, 60)
 	sub.Kind = protocol.ThreadKindSubagent
-	far, stale := crewThread("far", idle, 70), crewThread("gone", working, 1)
+	far, stale := crewThread("far", working, 70), crewThread("gone", working, 1)
 	a.st.Subagents = []protocol.Thread{sub}
 	a.st.CaptainRosters = map[string][]protocol.Thread{"cap-1": {far, sub, stale, crewThread("w-new", idle, 2)}}
 	a.st.UpsertThread(a.st.Captains[0])                 // now in both lists
@@ -97,12 +97,12 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	}
 
 	const above = "alone Release Captain "
-	a.wantRows("all", above+"needs w-new w-old sub i-new i-old far done")
+	a.wantRows("all", above+"needs w-new w-old sub far i-new i-old done")
 	for _, f := range []struct{ tab, want string }{
-		{"Working crew, 3", "needs w-new w-old sub"},
-		{"Idle crew, 4", "needs i-new i-old far"},
+		{"Working crew, 4", "needs w-new w-old sub far"},
+		{"Idle crew, 3", "needs i-new i-old"},
 		{"Done crew, 1", "needs done"},
-		{"All crew, 8", "needs w-new w-old sub i-new i-old far done"},
+		{"All crew, 8", "needs w-new w-old sub far i-new i-old done"},
 	} {
 		tapByLabel(t, a.tt, f.tab)
 		a.settle()
@@ -114,6 +114,9 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	a.settle()
 	a.sh.openThread(a.st, "far")
 	a.settle()
+	if _, ok := a.tt.AccessByRole(ui.RoleButton, "Stop"); !ok || !a.tt.HasExactText("far") {
+		t.Errorf("the chat of crew known only from a roster lacks its title or Stop; texts=%q", a.tt.Texts())
+	}
 	a.sh.ActiveThreadID = ""
 	a.sh.touch()
 	a.settle()
@@ -185,7 +188,7 @@ func TestAgentsTabUpdatesOnlyWhatChanged(t *testing.T) {
 		return out
 	}
 	before := ids()
-	for i := range 50 {
+	for _, i := range []int{1, 50} { // one shown, one not
 		a.st.Threads[i].UpdatedAt = time.Now()
 		a.st.Touch(state.DomainThreads)
 		a.tt.Frame()
