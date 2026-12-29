@@ -8,6 +8,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/theme"
 )
 
 type awayFetcher struct {
@@ -69,4 +73,56 @@ func TestVisualThatFailedIsLoadedAgain(t *testing.T) {
 		return ready && len(data) > 0
 	})
 	wait("an image isn't asked for again", func() bool { img, ok := rt.Images.Lookup(item); return ok && img.Valid() })
+}
+
+// A picture that couldn't be loaded says why, and a click loads it again
+// instead of opening an empty lightbox.
+func TestImageThatFailedIsRetriedOnClick(t *testing.T) {
+	const why = "build-box is asleep. Wake it, then try again."
+	f := &awayFetcher{err: errors.New(why), content: map[string]string{}}
+	item := ImageItem{ID: "img", Version: 1, Title: "Crew map"}
+	opened := 0
+	// The test's goroutine is the UI's.
+	onUI := make(chan func(), 64)
+	cache := NewImageCache(f, func(fn func()) { onUI <- fn }, 4)
+	defer cache.Close()
+	settle := func(valid bool) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			img, ok := cache.Lookup(item)
+			for len(onUI) > 0 {
+				(<-onUI)()
+			}
+			if ok && img.Valid() == valid {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("the image didn't settle (valid=%v)", valid)
+			}
+		}
+	}
+	settle(false)
+	tt := ui.NewTester(func() {
+		RenderImageGroup("grp", []ImageItem{item}, cache, theme.Palette{}, func(int) { opened++ })
+	}, 700, 400)
+	defer tt.Close()
+	if !tt.HasText(why) || !tt.HasText("Try again") {
+		t.Fatalf("the failure isn't explained: %v", tt.Texts())
+	}
+
+	f.mu.Lock()
+	f.err = nil
+	f.content["img"] = `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>`
+	f.mu.Unlock()
+	if err := tt.Click("Crew map"); err != nil {
+		t.Fatal(err)
+	}
+	settle(true)
+	settle(true) // the last change is on screen
+	if opened != 0 || tt.HasText("Try again") {
+		t.Fatalf("after the retry: opened %d times, %v", opened, tt.Texts())
+	}
+	if err := tt.Click("Crew map"); err != nil || opened != 1 {
+		t.Fatalf("a loaded image doesn't open: %d, %v", opened, err)
+	}
 }

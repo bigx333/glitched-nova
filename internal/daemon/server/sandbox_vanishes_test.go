@@ -37,7 +37,6 @@ var lostWithSandbox = map[string]string{
 	"linked pull requests": "CAP-12", "secrets": "CAP-12", "provider accounts": "CAP-12",
 
 	// Made by threads and never sent to the hub.
-	"visuals":   "CAP-6",
 	"artifacts": "CAP-12", "attachments": "CAP-12", "runs": "CAP-12", "usage": "CAP-12", "tool output": "CAP-12", "diffs": "CAP-12",
 	// The hub copies these only when an app asks for them, and hides its copy
 	// once the machine is deleted.
@@ -325,6 +324,11 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 		ID: "vis_rocket", ThreadID: th.ID, Kind: protocol.VisualKindImage, Title: "Rocket", ContentType: "image/png", ContentBase64: base64.StdEncoding.EncodeToString(picture),
 	}))
 	checks["visuals"] = func(ctx context.Context, at place) error {
+		// Asking the hub for it would make it fetch and keep a copy.
+		files, _ := filepath.Glob(filepath.Join(at.dataDir, "visuals", "*", "vis_rocket.*"))
+		if len(files) == 0 {
+			return errMissing
+		}
 		data, _, err := at.cli.VisualDownload(ctx, "vis_rocket", 1)
 		if err == nil && string(data) != string(picture) {
 			err = errMissing

@@ -1093,9 +1093,7 @@ func (s *Server) streamSubscribeEvents(ctx context.Context, req protocol.Request
 		highWater, replay, err := s.decideThreadResume(lctx, "", p.AfterSeq, filter)
 		// Only now: events up to highWater are skipped, so a read let in before
 		// it is known could miss one committed in between.
-		if registered, ok := lctx.Value(onSubscribedContextKey{}).(func()); ok {
-			registered()
-		}
+		noteSubscribed(lctx)
 		return highWater, replay, err
 	})
 	if err != nil {
@@ -1126,7 +1124,13 @@ func (s *Server) streamSubscribeThread(ctx context.Context, req protocol.Request
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
 	}
+	if _, err := s.store.GetThread(ctx, p.ThreadID); err != nil {
+		// Finding a thread on another host can take long: don't hold up the
+		// client's other requests for it.
+		noteSubscribed(ctx)
+	}
 	if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+		noteSubscribed(ctx)
 		return s.proxyRemoteStream(ctx, hostID, protocol.MethodSubscribeThread, p, true, emit)
 	}
 	filter := orchestrator.EventFilter{
@@ -1134,7 +1138,9 @@ func (s *Server) streamSubscribeThread(ctx context.Context, req protocol.Request
 	}
 
 	sub, err := s.engine.Hub().SubscribeBeforeSnapshot(ctx, filter, func(lctx context.Context) (int64, []protocol.RealtimeEvent, error) {
-		return s.decideThreadResume(lctx, p.ThreadID, p.AfterSeq, filter)
+		highWater, replay, err := s.decideThreadResume(lctx, p.ThreadID, p.AfterSeq, filter)
+		noteSubscribed(lctx) // Only now, as in streamSubscribeEvents.
+		return highWater, replay, err
 	})
 	if err != nil {
 		return err

@@ -201,7 +201,7 @@ func restoreUnsentMessages(st *state.AppState, cs *composerState, threadID strin
 		cs.LinkedThreads.Set(links)
 		var attachments []composerAttachment
 		for _, a := range msg.Attachments {
-			att := composerAttachment{ID: a.ID, Filename: a.Filename, Path: a.LocalPath, MimeType: a.MimeType, Size: a.Size}
+			att := composerAttachment{ID: a.ID, Filename: a.Filename, Path: a.LocalPath, MimeType: a.MimeType, Size: a.Size, SHA256: a.SHA256}
 			if isAnnotationAttachment(a) {
 				att.Card, _ = sentAnnotationCard(ui.Current(), st, a)
 			} else if isImageMIME(a.MimeType) {

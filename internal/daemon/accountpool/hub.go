@@ -30,6 +30,8 @@ const (
 	maxRefreshBackoffs       = 1024
 	maxFailureDetailBytes    = 1024
 	failureDisposalTimeout   = 250 * time.Millisecond
+	maxPeekBytes             = 16 << 10
+	peekTimeout              = 5 * time.Second
 	affinityIdleTTLMS        = int64(65 * 60 * 1000) // outlives the 1h prompt cache
 	defaultMaxAffinity       = 4096
 	maxRequestBodyBytes      = 256 << 20
@@ -122,6 +124,10 @@ type failure struct {
 	status  int
 	message string
 	header  http.Header
+	// resetAt is when the pool can serve again, set when that is too long to
+	// keep a CLI waiting; window is the limit in the way, if known.
+	resetAt int64
+	window  *protocol.PoolLimitWindow
 }
 
 type upstreamCall struct {
@@ -428,8 +434,9 @@ func writeAdapterError(w http.ResponseWriter, a providerAdapter, f failure) {
 		w.Header()[k] = vs
 	}
 	w.Header().Set("Content-Type", "application/json")
+	body := a.errorBody(f, w.Header())
 	w.WriteHeader(f.status)
-	_, _ = w.Write(a.errorBody(f.status, f.message))
+	_, _ = w.Write(body)
 }
 
 func retryAfterHeader(v string) http.Header {
@@ -680,6 +687,9 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 					message: "The current Account Pooler account is temporarily rate limited.",
 					header:  retryAfterHeader(strconv.FormatInt(int64(math.Ceil(float64(heldMS)/1000)), 10)),
 				}
+				if heldMS > maxInlineHoldMS {
+					fail.resetAt = heldUntil
+				}
 				if sel.keepAffinity {
 					writeAdapterError(w, adapter, *fail)
 					return
@@ -757,15 +767,19 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 			}
 			resp := up.resp
 			now := h.now()
+			var refusal quotaRefusal
+			if resp.StatusCode == http.StatusTooManyRequests {
+				refusal = adapter.quotaRefusal(resp.Header, func() []byte { return peekBody(up) }, now)
+			}
 			h.updateQuota(ctx, id, func(q protocol.PoolQuota) protocol.PoolQuota {
-				return adapter.quotaFromHeaders(q, resp.Header, family, now)
+				return adapter.quotaFromHeaders(q, resp.Header, family, refusal, now)
 			})
 			ok := resp.StatusCode/100 == 2
 			if pacing != nil && !ok {
 				releasePacing()
 			}
 			if resp.StatusCode == http.StatusTooManyRequests {
-				if adapter.isQuotaRejection(resp.Header) {
+				if refusal.refused {
 					discardUpstream(up, false)
 					h.onChange()
 					break attempt
@@ -787,10 +801,19 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 					}
 					continue
 				}
-				if !sel.keepAffinity {
+				// Codex would silently wait out a long Retry-After passed through.
+				silentWait := provider == protocol.PoolProviderCodex && waitMS > maxInlineHoldMS
+				if !sel.keepAffinity || silentWait {
 					fail = &failure{
 						status: http.StatusTooManyRequests, message: discardUpstream(up, true),
 						header: retryAfterHeader(strconv.FormatInt(int64(math.Ceil(float64(waitMS)/1000)), 10)),
+					}
+					if silentWait {
+						fail.resetAt = held
+					}
+					if sel.keepAffinity {
+						writeAdapterError(w, adapter, *fail)
+						return
 					}
 					break attempt
 				}
@@ -944,6 +967,20 @@ func (h *Hub) fetchUpstream(r *http.Request, routePath string, body []byte, acco
 	return up, nil
 }
 
+// peekBody returns the start of an error response's body and leaves the body
+// readable from its start.
+func peekBody(up *upstreamCall) []byte {
+	timer := time.AfterFunc(peekTimeout, up.cancel)
+	defer timer.Stop()
+	body := up.resp.Body
+	raw, _ := io.ReadAll(io.LimitReader(body, maxPeekBytes))
+	up.resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(raw), body), body}
+	return raw
+}
+
 func discardUpstream(up *upstreamCall, readDetail bool) string {
 	defer up.release()
 	defer up.resp.Body.Close()
@@ -966,6 +1003,7 @@ func (h *Hub) noEligible(ctx context.Context, accounts []protocol.PoolAccount, f
 	}
 	now := h.now()
 	var next *int64
+	var window *protocol.PoolLimitWindow
 	for _, a := range accounts {
 		if !a.Enabled {
 			continue
@@ -986,7 +1024,12 @@ func (h *Hub) noEligible(ctx context.Context, accounts []protocol.PoolAccount, f
 			at = *reset
 		}
 		if at > now && (next == nil || at < *next) {
-			next = i64(at)
+			next, window = i64(at), nil
+			for _, w := range q.LimitWindows {
+				if refusedWindow(w.PoolFamilyQuota, now) && w.ResetAt != nil && *w.ResetAt == at {
+					window = &w
+				}
+			}
 		}
 	}
 	target := now + 1000
@@ -994,10 +1037,14 @@ func (h *Hub) noEligible(ctx context.Context, accounts []protocol.PoolAccount, f
 		target = *next
 	}
 	retry := max(int64(1), int64(math.Ceil(float64(target-now)/1000)))
-	return failure{
+	fail := failure{
 		status: http.StatusTooManyRequests, message: "No Account Pooler account is currently eligible.",
 		header: retryAfterHeader(strconv.FormatInt(retry, 10)),
 	}
+	if target-now > maxInlineHoldMS {
+		fail.resetAt, fail.window = target, window
+	}
+	return fail
 }
 
 func (h *Hub) affinityGetLocked(key string) *affinityBinding {
@@ -1100,6 +1147,15 @@ func (h *Hub) selectAccount(
 		}
 	}
 	unattemptedID := func(id string) bool { return candidateIDs[id] && !attempted[id] }
+	// Spend credits only while no account within its limits can take the
+	// request, not even for a conversation bound to the account.
+	onCredits := func(c *candidate) bool { return usesCredits(c.quota, now) }
+	if slices.ContainsFunc(usable, func(c *candidate) bool {
+		return !onCredits(c) && unattemptedID(c.account.ID) && (c.quota.HeldUntil == nil || *c.quota.HeldUntil <= now)
+	}) {
+		usable = slices.DeleteFunc(usable, onCredits)
+		available = slices.DeleteFunc(available, onCredits)
+	}
 	eligible := usable
 	if slices.ContainsFunc(included, func(c *candidate) bool {
 		return unattemptedID(c.account.ID) && (c.quota.HeldUntil == nil || *c.quota.HeldUntil <= now)

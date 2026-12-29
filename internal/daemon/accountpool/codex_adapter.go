@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,10 @@ var (
 )
 
 const codexUsageTimeout = 15 * time.Second
+
+// codexLimitErrorType is the error for which Codex ends the turn and says when
+// the limit resets. For any other 429 it silently waits out Retry-After.
+const codexLimitErrorType = "usage_limit_reached"
 
 type codexAdapter struct {
 	client     *http.Client
@@ -52,11 +57,13 @@ func (a *codexAdapter) requestHeaders(inbound http.Header, account protocol.Pool
 	return h, nil
 }
 
-func (a *codexAdapter) quotaFromHeaders(prev protocol.PoolQuota, h http.Header, _ protocol.PoolModelFamily, nowMS int64) protocol.PoolQuota {
-	return QuotaFromCodexHeaders(prev, h, nowMS)
+func (a *codexAdapter) quotaFromHeaders(prev protocol.PoolQuota, h http.Header, _ protocol.PoolModelFamily, refusal quotaRefusal, nowMS int64) protocol.PoolQuota {
+	return QuotaFromCodexHeaders(prev, h, refusal, nowMS)
 }
 
-func (a *codexAdapter) isQuotaRejection(h http.Header) bool { return IsCodexQuotaRejection(h) }
+func (a *codexAdapter) quotaRefusal(h http.Header, body func() []byte, nowMS int64) quotaRefusal {
+	return codexQuotaRefusal(h, body(), nowMS)
+}
 
 func (a *codexAdapter) refreshSecret(ctx context.Context, secret AccountSecret, force bool) (AccountSecret, bool, error) {
 	now := a.now()
@@ -106,11 +113,25 @@ func (a *codexAdapter) fetchUsage(ctx context.Context, account protocol.PoolAcco
 	return out, nil
 }
 
-func (a *codexAdapter) errorBody(status int, message string) []byte {
+func (a *codexAdapter) errorBody(f failure, header http.Header) []byte {
+	if f.resetAt > 0 {
+		if w := f.window; w != nil {
+			// Codex reports these to its client as the current usage.
+			prefix := "x-codex-" + string(w.Slot)
+			header.Set(prefix+"-used-percent", "100")
+			header.Set(prefix+"-reset-at", strconv.FormatInt(f.resetAt/1000, 10))
+			if w.WindowMinutes != nil {
+				header.Set(prefix+"-window-minutes", strconv.Itoa(*w.WindowMinutes))
+			}
+			header.Set("x-codex-rate-limit-reached-type", "rate_limit_reached")
+		}
+		raw, _ := json.Marshal(map[string]any{"error": map[string]any{"message": f.message, "type": codexLimitErrorType, "resets_at": f.resetAt / 1000}})
+		return raw
+	}
 	typ, code := "api_error", any(nil)
-	if status == http.StatusTooManyRequests {
+	if f.status == http.StatusTooManyRequests {
 		typ, code = "rate_limit_error", "rate_limit_exceeded"
 	}
-	raw, _ := json.Marshal(map[string]any{"error": map[string]any{"message": message, "type": typ, "code": code}})
+	raw, _ := json.Marshal(map[string]any{"error": map[string]any{"message": f.message, "type": typ, "code": code}})
 	return raw
 }
