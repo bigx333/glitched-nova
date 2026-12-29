@@ -441,8 +441,15 @@ func (l *LightboxState) zoomImageTo(percent int, at ui.Point) {
 		onImage := (scrolled + at - max(0, (stage-before)/2)) / before
 		return max(0, onImage*after+max(0, (stage-after)/2)-at)
 	}
-	x := along(l.pan.X(), at.X, l.natural.Width, l.stage.Width)
-	y := along(l.pan.Y(), at.Y, l.natural.Height, l.stage.Height)
+	// Several zooms can come before the first is laid out, as from a fast pinch.
+	left, top := l.pan.X(), l.pan.Y()
+	if x, y, ok := l.pan.Target(); ok {
+		zoom := float32(from) / 100
+		left = min(x, max(0, l.natural.Width*zoom-l.stage.Width))
+		top = min(y, max(0, l.natural.Height*zoom-l.stage.Height))
+	}
+	x := along(left, at.X, l.natural.Width, l.stage.Width)
+	y := along(top, at.Y, l.natural.Height, l.stage.Height)
 	l.ZoomPercent.Set(to)
 	l.pan.ScrollTo(x, y)
 }
@@ -473,7 +480,8 @@ func (l *LightboxState) toggleImageZoom(at ui.Point) {
 }
 
 // imageKey handles the keys of image mode: +, - and 0 zoom, 1 shows the actual
-// size, and the arrows move a zoomed image or else go through the gallery.
+// size, the arrows move a zoomed image or else go through the gallery, and
+// Escape closes.
 func (l *LightboxState) imageKey(k ui.KeyEvent) bool {
 	if k.Mods != 0 && !(k.Mods == ui.Shift && k.Key == ui.KeyEqual) {
 		return false
@@ -494,6 +502,8 @@ func (l *LightboxState) imageKey(k ui.KeyEvent) bool {
 		l.ResetZoom()
 	case ui.Key1:
 		l.ActualSize()
+	case ui.KeyEscape: // here, before a button's tip takes it
+		l.Close()
 	case ui.KeyUp:
 		return move(0, -lightboxPanStep)
 	case ui.KeyDown:

@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -139,6 +140,14 @@ func TestLightboxImageKeyboard(t *testing.T) {
 	if r := shown(t, tt, lb); lb.ZoomPercent.Peek() >= fit || r.X < 0 || r.X+r.W > 800 {
 		t.Fatalf("after a resize zoom=%d image=%+v", lb.ZoomPercent.Peek(), r)
 	}
+	// Escape closes it at once, also while a button shows its tip.
+	if err := tt.Hover("Actual size"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if !tt.HasExactText("Actual size (1)") {
+		t.Fatalf("no tip: %v", tt.Texts())
+	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if lb.Open.Peek() {
@@ -175,6 +184,16 @@ func TestLightboxWheelAndPinchZoomAroundPointer(t *testing.T) {
 	}
 	if shown(t, tt, lb); lb.ZoomPercent.Peek() <= zoomed {
 		t.Fatal("a slow pinch did not zoom")
+	}
+	// So do steps that come before the first is laid out.
+	r = shown(t, tt, lb)
+	before = under(r)
+	onStage := ui.Point{X: p.X - r.X - lb.Pan().X(), Y: p.Y - r.Y - lb.Pan().Y()}
+	for range 4 {
+		lb.ZoomImageBy(1.1, onStage)
+	}
+	if r = shown(t, tt, lb); !still(before, under(r)) {
+		t.Fatalf("fast pinch: under pointer %v from %v", under(r), before)
 	}
 	// The wheel alone scrolls.
 	zoomed = lb.ZoomPercent.Peek()
