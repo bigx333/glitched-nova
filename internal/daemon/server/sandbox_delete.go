@@ -231,6 +231,9 @@ func (s *Server) copyHistoryPage(ctx context.Context, cli *client.Client, hostID
 // hub has copies of its chats, unless allowed, because those go with its record.
 // The copies of a sandbox that no longer exists stay.
 func (s *Server) errIfCopiesWouldGo(ctx context.Context, h protocol.Host, allowed bool) error {
+	if h.Sandbox != nil {
+		s.storeSeenThreads(ctx, h) // Its record can have titles that are nowhere else.
+	}
 	n, err := s.store.CountRemoteThreadReplicas(ctx, h.ID)
 	if err != nil {
 		return err
