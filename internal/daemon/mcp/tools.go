@@ -1458,13 +1458,12 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 
 	requestedHost := firstNonEmptyStr(args.HostIDSnake, args.HostID)
 	captainID := s.currentCaptainID(current)
-	// For crew, the hub finds the machine.
-	if _, isNew := protocol.ParseCloudProviderHostID(requestedHost); requestedHost != "" && !isNew && captainID == "" {
-		resolvedHost, err := s.resolveTargetHost(ctx, requestedHost)
+	if _, isNew := protocol.ParseCloudProviderHostID(requestedHost); requestedHost != "" && !isNew {
+		machine, err := s.findHost(ctx, requestedHost, captainID != "")
 		if err != nil {
 			return nil, err
 		}
-		requestedHost = resolvedHost.ID
+		requestedHost = machine.ID
 	}
 	prompt := firstNonEmptyStr(args.Prompt, args.InitialPrompt)
 	providerID := firstNonEmptyStr(args.ProviderSnake, args.ProviderID, current.ProviderID)

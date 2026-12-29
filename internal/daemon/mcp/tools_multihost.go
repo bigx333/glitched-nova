@@ -538,11 +538,24 @@ func (s *Server) handleSandboxStop(ctx context.Context, raw json.RawMessage) (an
 // host display name / "local" alias) via host.list and ensures the host is
 // enabled and reachable.
 func (s *Server) resolveTargetHost(ctx context.Context, ref string) (*protocol.Host, error) {
+	return s.findHost(ctx, ref, false)
+}
+
+// findHost finds a machine by ID or unique name. With forCrew, a thread on a
+// VM looks among the hub's machines, where 'local' is the hub itself.
+func (s *Server) findHost(ctx context.Context, ref string, forCrew bool) (*protocol.Host, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return nil, nil
 	}
-	res, err := s.client.HostList(ctx, protocol.HostListParams{IncludeDisabled: false})
+	var res *protocol.HostListResult
+	var err error
+	if forCrew {
+		res, err = s.client.HostList(ctx, protocol.HostListParams{ForCrew: true})
+	}
+	if err == nil && (res == nil || len(res.Hosts) == 0) {
+		res, err = s.client.HostList(ctx, protocol.HostListParams{IncludeDisabled: false})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list hosts to validate %q: %w", ref, err)
 	}

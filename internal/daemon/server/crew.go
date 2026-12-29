@@ -325,7 +325,7 @@ func (s *Server) crewMachine(ctx context.Context, ref string, captain protocol.T
 	}
 	switch len(ids) {
 	case 0:
-		return "", refuse(protocol.ErrCodeNotFound, "The hub has no machine %q that crew can run on. host_list shows them.", ref)
+		return "", refuse(protocol.ErrCodeNotFound, "Machine %q not found on the hub, or crew can't run on it. host_list shows those that you can name.", ref)
 	case 1:
 		return ids[0], nil
 	}

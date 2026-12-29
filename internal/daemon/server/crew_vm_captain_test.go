@@ -161,7 +161,6 @@ func TestCrewStayOffTheirCaptainsVM(t *testing.T) {
 		wantRefusal(t, what, err, protocol.ErrCodeForbidden, "Captain's own VM")
 	}
 	wantRefusal(t, "sharing with the Captain", start(func(p *protocol.CrewStartParams) { p.ShareWith = f.kirk.ID }), protocol.ErrCodeInvalidRequest, "not the Captain")
-	wantRefusal(t, "the hub's machine", start(func(p *protocol.CrewStartParams) { p.HostID = "local" }), protocol.ErrCodeUnsupported, "only on VMs")
 	if crew, err := f.app.CaptainCrewList(ctx, f.kirk.ID); err != nil || len(crew.Threads) != 1 || crew.Threads[0].ID != painter.ID {
 		t.Errorf("crew after the refusals = %+v, %v", crew, err)
 	}
