@@ -286,7 +286,15 @@ func (s *Server) leaveCrewElsewhere(ctx context.Context, link store.CrewLink) er
 }
 
 func (s *Server) tellCrewToLeave(ctx context.Context, hostID string, l store.CrewLink) {
-	_ = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Leave: &peerCrewMember{ThreadID: l.ThreadID, Captain: store.CrewCaptain{CaptainID: l.CaptainID}}}, nil)
+	s.correctCrew(ctx, hostID, peerCrewRequest{Leave: &peerCrewMember{ThreadID: l.ThreadID, Captain: store.CrewCaptain{CaptainID: l.CaptainID}}})
+}
+
+// correctCrew tells a machine whose crew a thread there is. It wakes no machine:
+// one that sleeps by now is told after a later collection.
+func (s *Server) correctCrew(ctx context.Context, hostID string, req peerCrewRequest) {
+	if cli, err := s.hosts.NoWakePeerClient(ctx, hostID); err == nil && cli != nil {
+		_ = cli.Call(ctx, methodCrewPeer, req, nil)
+	}
 }
 
 // releaseCrew lets go of all crew elsewhere of a Captain that is no more.
@@ -462,7 +470,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 			s.tellCrewToLeave(ctx, hostID, t)
 		case known && l.CaptainID != t.CaptainID:
 			if captain, err := s.captain(ctx, l.CaptainID); err == nil {
-				_ = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Join: &peerCrewMember{ThreadID: t.ThreadID, Captain: s.crewCaptain(ctx, captain, l.ParentThreadID)}}, nil)
+				s.correctCrew(ctx, hostID, peerCrewRequest{Join: &peerCrewMember{ThreadID: t.ThreadID, Captain: s.crewCaptain(ctx, captain, l.ParentThreadID)}})
 			}
 		case known:
 			if !l.Starting && (l.Title != t.Title || l.Archived != t.Archived) {

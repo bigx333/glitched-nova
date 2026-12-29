@@ -43,9 +43,6 @@ func SetLimitResumeTimingForTest(settle, grace time.Duration) func() {
 // LimitResumePrompt is the message auto-resume sends.
 const LimitResumePrompt = limitResumePrompt
 
-// WatchedRootCountForTest is the number of folders whose watch has started.
-func (s *Server) WatchedRootCountForTest() int { return s.watchHub.WatchedRootCount() }
-
 // CollectCrew asks a machine for news of its crew, as the hub does every second.
 func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
 
@@ -64,6 +61,18 @@ var AnyLeft = anyLeft
 // CollectLastNews collects all from a machine, as before its deletion.
 func (s *Server) CollectLastNews(ctx context.Context, hostID string) error {
 	return s.collectLastNews(ctx, hostID)
+}
+
+// TellCrewToLeave corrects a machine that still has a thread as crew.
+func (s *Server) TellCrewToLeave(ctx context.Context, hostID string, l store.CrewLink) {
+	s.tellCrewToLeave(ctx, hostID, l)
+}
+
+// OpenConns counts the connections of clients.
+func (s *Server) OpenConns() int {
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	return len(s.conns)
 }
 
 // LockCrewOn holds up collections from a machine, as a joining thread does.

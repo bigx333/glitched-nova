@@ -67,6 +67,17 @@ func seedCrewPlaces(st *state.AppState) {
 	}
 }
 
+// newPlacesGallery opens the app with seedCrewPlaces on the Issues page. The
+// home page would draw its wave on the CPU in every frame, which takes seconds
+// under -race. These tests read text and labels, so the scale does not matter.
+func newPlacesGallery(t *testing.T) *gallery {
+	g := newGallery(t, galleryScene{start: state.Route{Kind: state.RouteIssues}}, true)
+	t.Cleanup(g.panes.Close)
+	g.tt.SetScale(1)
+	seedCrewPlaces(g.st)
+	return g
+}
+
 // Every desktop list of threads marks where crew run, unless that is here.
 func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 	overview := func(id string) func(*gallery) {
@@ -80,12 +91,14 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 		setup func(*gallery)
 		all   bool // lists every crew thread, not only some
 	}{
-		{"sidebar", nav(state.Route{Kind: state.RouteIssues}), true},
+		{"sidebar", func(*gallery) {}, true},
 		{"sidebar activity", func(g *gallery) {
 			g.st.Sidebar.Mode = state.SidebarModeActivity
-			g.st.Navigate(state.Route{Kind: state.RouteIssues})
 		}, true},
-		{"overview crew", overview(placesCaptain), true},
+		{"overview crew", func(g *gallery) {
+			delete(g.st.ActiveTurnItems, placesCaptain) // its cards mark them too
+			overview(placesCaptain)(g)
+		}, true},
 		{"overview subagents", overview("crew-local"), true},
 		{"threads page", func(g *gallery) {
 			g.st.Sidebar.Open = false
@@ -103,15 +116,18 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 		{"timeline cards", func(g *gallery) {
 			g.st.Sidebar.Open = false
 			g.st.OpenOrFocusThread(placesCaptain)
+			g.st.ToggleRightPane(placesCaptain) // hide the Overview, which marks them too
 		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := newGallery(t, galleryScene{}, true)
-			defer g.panes.Close()
-			seedCrewPlaces(g.st)
+			g := newPlacesGallery(t)
 			tc.setup(g)
 			g.st.Notify()
-			g.settle()
+			if g.st.ActiveRoute().Kind == state.RouteNew {
+				g.tt.Frame() // loads nothing, and every frame draws the wave
+			} else {
+				g.settle()
+			}
 			want := []string{"Paired machine · build-box-frankfurt-02.tailnet", "Cloud sandbox · boat-api"}
 			if tc.all {
 				want = append(want, "Cloud sandbox · boat-docs · Sleeping", "Local Docker sandbox · nova-e2e", "Unknown host · No longer in Nova")
@@ -131,9 +147,7 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 // The user's crew can run on a remote hub, whose daemon calls itself local.
 // From this app it is another machine.
 func TestCrewOnRemoteHubIsNotThisComputer(t *testing.T) {
-	g := newGallery(t, galleryScene{}, true)
-	defer g.panes.Close()
-	seedCrewPlaces(g.st)
+	g := newPlacesGallery(t)
 	g.st.Hosts[0].Name = "This Machine"
 	g.st.ApplyHubProfiles([]state.HubProfileView{
 		{ID: "local", Kind: "local", Name: "This Mac"},
@@ -154,9 +168,7 @@ func TestCrewOnRemoteHubIsNotThisComputer(t *testing.T) {
 
 // Crew listed outside the Overview are marked too, and follow their host.
 func TestCrewPlacesInMenusAndSearch(t *testing.T) {
-	g := newGallery(t, galleryScene{}, true)
-	defer g.panes.Close()
-	seedCrewPlaces(g.st)
+	g := newPlacesGallery(t)
 	for i := range g.st.Threads {
 		if g.st.Threads[i].ID == "crew-local" {
 			g.st.Threads[i].ProjectID, g.st.Threads[i].Branch = "", ""
@@ -197,9 +209,7 @@ func TestCrewPlacesInMenusAndSearch(t *testing.T) {
 
 // Text streaming in a crew thread must not rebuild the rows that mark it.
 func TestCrewPlacesStayPutWhileCrewStream(t *testing.T) {
-	g := newGallery(t, galleryScene{}, true)
-	defer g.panes.Close()
-	seedCrewPlaces(g.st)
+	g := newPlacesGallery(t)
 	openThreadWithPane(placesCaptain, state.PaneOverview, "Overview")(g)
 	g.settle()
 
@@ -229,11 +239,21 @@ func TestCrewPlacesStayPutWhileCrewStream(t *testing.T) {
 		t.Errorf("the deltas did not reach the thread: %+v", msgs)
 	}
 
+	count := func(want string) (n int) {
+		for _, a := range g.tt.AccessAll() {
+			if strings.Contains(a.Name, want) {
+				n++
+			}
+		}
+		return n
+	}
+	marks := count("Cloud sandbox · boat-api")
 	g.st.Hosts[2].Name = "boat-renamed"
 	g.st.Touch(state.DomainData)
 	g.tt.Frame()
-	if !accessContains(g.tt, "Cloud sandbox · boat-renamed") {
-		t.Error("the marks no longer follow their hosts")
+	n, old := count("Cloud sandbox · boat-renamed"), count("Cloud sandbox · boat-api")
+	if marks < 2 || n != marks || old > 0 {
+		t.Errorf("%d of %d marks follow their host's new name, %d keep the old one", n, marks, old)
 	}
 }
 

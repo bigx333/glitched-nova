@@ -53,6 +53,9 @@ type clientBackend struct {
 	refresher *cdcRefresher
 	// evBatcher is the running event stream's realtime UI batcher, if any.
 	evBatcher *uiEventBatcher
+	// hydrateMu has one hydration follow the other, so that an older snapshot
+	// never replaces a newer one.
+	hydrateMu sync.Mutex
 	// missed are the tables a hydration didn't get while no refresher ran.
 	missed []protocol.HintEvent
 	// requestsClient is the client whose open requests the UI state has. What
@@ -1318,6 +1321,11 @@ var subagentListParams = protocol.ThreadListParams{Kind: protocol.ThreadKindSuba
 var memoryListParams = protocol.MemoryListParams{IncludeForgotten: true}
 
 func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
+	b.hydrateMu.Lock()
+	defer b.hydrateMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cli, hubKey, err := b.readyWithHubKey()
 	if err != nil {
 		return err
@@ -1789,8 +1797,8 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	// what a busy hub didn't answer is asked for again.
 	replay()
 	b.askFor(missed...)
-	// This snapshot may be older than events already applied, and a reconnect
-	// can run two hydrations at once. Read the threads again after it.
+	// This snapshot may be older than events already applied. Read the threads
+	// again after it.
 	b.refreshThreads()
 	// Rosters follow in their own dispatch so a slow host never delays the
 	// first paint.
@@ -2005,6 +2013,16 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 	)
 	defer bgWG.Wait()
 
+	rehydrate := make(chan struct{}, 1)
+	defer close(rehydrate)
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		for range rehydrate {
+			_ = b.Hydrate(ctx, st)
+		}
+	}()
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -2019,6 +2037,7 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 		}
 
 		if cli.State() != client.StateConnected {
+			needsRehydrate = true
 			if !sleepCtx(ctx, 200*time.Millisecond) {
 				return ctx.Err()
 			}
@@ -2032,11 +2051,6 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 				defer bgWG.Done()
 				b.runInitialCLIUpdateCheck(ctx, st)
 			}()
-		}
-
-		if needsRehydrate {
-			_ = b.Hydrate(ctx, st)
-			needsRehydrate = false
 		}
 
 		stream, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{
@@ -2056,6 +2070,16 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 		if listening != nil {
 			close(listening)
 			listening = nil
+		}
+
+		// Only now, as in startSession: the hub replays few changes, or none, so
+		// one made between reading and listening would be missed.
+		if needsRehydrate {
+			needsRehydrate = false
+			select {
+			case rehydrate <- struct{}{}:
+			default: // one is waiting to start already
+			}
 		}
 
 		// AfterSeq replays only the hub's own events. Threads on sandboxes and

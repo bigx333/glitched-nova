@@ -820,13 +820,6 @@ func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
 		t.Fatalf("SubscribeFS: %v", err)
 	}
 	defer fsStream.Cancel()
-	// The server doesn't hold back the write for the watch, so wait for it.
-	for srv.WatchedRootCountForTest() == 0 {
-		if err := fsCtx.Err(); err != nil {
-			t.Fatalf("the watch never started: %v", err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 
 	if _, err := cli.FSWrite(ctx, protocol.FSWriteParams{
 		RootPath: wsDir,
@@ -3782,4 +3775,17 @@ func TestServerShutdownConcurrentWithRequestResolveAndCaptainCreate(t *testing.T
 		_ = setupCli.Close()
 		_ = agentCli.Close()
 	}
+}
+
+// Clients come back at once when their connection closes, also to a daemon that
+// is closing. None of them may be left with a connection that nobody serves.
+func TestShutdownLeavesNoConnectionOpen(t *testing.T) {
+	srv := startTestServer(t)
+	for range 30 {
+		newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, func() bool { return srv.OpenConns() == 0 }, "the closed daemon still has connections")
 }

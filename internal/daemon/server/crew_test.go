@@ -791,10 +791,12 @@ func TestWhoKeepsASandbox(t *testing.T) {
 		"crew":                         {protocol.Thread{Kind: sub, CaptainID: "captain"}, true},
 		"crew that the thread started": {protocol.Thread{Kind: sub, CaptainID: "captain", ParentThreadID: "gone"}, true},
 		"archived crew":                {protocol.Thread{Kind: sub, CaptainID: "captain", Archived: true}, true},
-		"crew of a deleted Captain":    {protocol.Thread{Kind: sub, CaptainID: "gone"}, false},
-		"a subagent of the thread":     {protocol.Thread{Kind: sub, ParentThreadID: "gone"}, false},
-		"a chat":                       {protocol.Thread{}, true},
-		"an archived chat":             {protocol.Thread{Archived: true}, false},
+		"crew of kind thread that the thread started": {protocol.Thread{Kind: protocol.ThreadKindThread, CaptainID: "captain", ParentThreadID: "gone"}, true},
+		"archived crew of kind side thread":           {protocol.Thread{Kind: protocol.ThreadKindSideThread, CaptainID: "captain", ParentThreadID: "gone", Archived: true}, true},
+		"crew of a deleted Captain":                   {protocol.Thread{Kind: sub, CaptainID: "gone"}, false},
+		"a subagent of the thread":                    {protocol.Thread{Kind: sub, ParentThreadID: "gone"}, false},
+		"a chat":                                      {protocol.Thread{}, true},
+		"an archived chat":                            {protocol.Thread{Archived: true}, false},
 	} {
 		c.th.ID = "other"
 		if got := server.AnyLeft([]protocol.Thread{{ID: "gone"}, c.th}, map[string]bool{"gone": true}); got != c.want {
@@ -878,6 +880,20 @@ func TestDeletingACrewVMSaysWhenReportsStay(t *testing.T) {
 	wantRefusal(t, "deleting a VM with reports left", err, protocol.ErrCodeConflict, "last reports of its crew", "allowHistoryLoss")
 	if n := f.adapter.deleteCalls.Load(); n != 0 {
 		t.Fatal("the VM was deleted all the same")
+	}
+}
+
+// The machine may stop after it has told the hub about its crew.
+func TestCorrectingCrewDoesNotWakeASandbox(t *testing.T) {
+	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
+	th := h.thread("Crew", 1)
+	if _, err := h.cli.SandboxStop(h.ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderDocker, SandboxID: h.sbID}); err != nil {
+		t.Fatal(err)
+	}
+	before := h.adapter.startCalls.Load()
+	h.hub.TellCrewToLeave(h.ctx, h.hostID, store.CrewLink{ThreadID: th.ID, HostID: h.hostID, CaptainID: "thr_captain"})
+	if n := h.adapter.startCalls.Load() - before; n != 0 {
+		t.Errorf("the sandbox was started %d times", n)
 	}
 }
 

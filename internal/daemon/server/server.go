@@ -405,7 +405,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	watchHub := cfg.WatchHub
 	if watchHub == nil {
-		watchHub = workspace.NewFsWatchHub()
+		watchHub = workspace.NewFsWatchHub(workspace.WithWatchDataDir(cfg.DataDir))
 	}
 	searchSvc := cfg.Search
 	if searchSvc == nil {
@@ -1673,9 +1673,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		// Shutdown closes only the connections that it finds here.
 		s.connsMu.Lock()
-		s.conns[wc] = struct{}{}
+		closing := s.shutting.Load()
+		if !closing {
+			s.conns[wc] = struct{}{}
+		}
 		s.connsMu.Unlock()
+		if closing {
+			wc.closeNow()
+			wc.cleanup()
+			return
+		}
 	}
 
 	defer func() {
@@ -2182,8 +2191,9 @@ func (c *wsConn) startStream(req protocol.Request) {
 	subscribed := make(chan struct{})
 	onSubscribed := sync.OnceFunc(func() { close(subscribed) })
 	streamCtx = context.WithValue(streamCtx, onSubscribedContextKey{}, onSubscribed)
-	if req.Method == protocol.MethodSubscribeEvents || req.Method == protocol.MethodSubscribeThread {
-		// Whatever the client reads next must not miss events after it.
+	switch req.Method {
+	case protocol.MethodSubscribeEvents, protocol.MethodSubscribeThread, protocol.MethodSubscribeFS:
+		// Whatever the client asks next must not miss events after it.
 		defer func() { <-subscribed }()
 	}
 

@@ -366,8 +366,8 @@ func anyLeft(threads []protocol.Thread, leaving map[string]bool) bool {
 		if th.ID == "" || leaving[th.ID] || leaving[th.CaptainID] {
 			continue
 		}
-		crew := th.Kind == protocol.ThreadKindSubagent && th.CaptainID != ""
-		if crew || (!th.Archived && th.Kind != protocol.ThreadKindSubagent && !leaving[th.ParentThreadID]) {
+		// Crew can be of any kind.
+		if th.CaptainID != "" || (!th.Archived && th.Kind != protocol.ThreadKindSubagent && !leaving[th.ParentThreadID]) {
 			return true
 		}
 	}
