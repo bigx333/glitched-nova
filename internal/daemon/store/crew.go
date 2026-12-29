@@ -25,7 +25,10 @@ type CrewLink struct {
 	Starting       bool // the thread may not exist yet
 	Archived       bool
 	Leaving        bool // no longer crew, but its machine may not know yet
-	CreatedAt      time.Time
+	// ByHub is set for a thread that the hub had made there. Of others, only
+	// machines say where they are, so they don't act for their Captain on the hub.
+	ByHub     bool
+	CreatedAt time.Time
 }
 
 // CrewCaptain is what a crew thread's machine knows about a Captain elsewhere.
@@ -58,11 +61,11 @@ func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
 		return ErrInvalidInput
 	}
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id, captain_id = excluded.captain_id,
-			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = 0`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), nowUTC().UnixNano()},
+		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, by_hub, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(thread_id) DO UPDATE SET by_hub = by_hub AND host_id = excluded.host_id, host_id = excluded.host_id, captain_id = excluded.captain_id,
+			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = excluded.leaving`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
 	}})
 	return err
 }
@@ -78,7 +81,7 @@ func (s *Store) AddCrewLink(ctx context.Context, l CrewLink) error {
 }
 
 func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]CrewLink, error) {
-	rows, err := s.readQuery(ctx, `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at
+	rows, err := s.readQuery(ctx, `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at, by_hub
 		FROM crew_links `+where+` ORDER BY created_at, thread_id`, args...)
 	if err != nil {
 		return nil, err
@@ -86,7 +89,7 @@ func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]Cre
 	out := make([]CrewLink, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		l := CrewLink{ThreadID: asString(r[0]), HostID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]),
-			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7])}
+			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7]), ByHub: asBool(r[9])}
 		if at := asTimePtr(r[8]); at != nil {
 			l.CreatedAt = *at
 		}
@@ -216,6 +219,102 @@ func (s *Store) crewReports(ctx context.Context, sql string, args ...any) ([]Cre
 	return out, nil
 }
 
+// RemoteCaptain is what the hub knows of a Captain on one of its sandboxes. A
+// crew thread can be started and steered with it while that sandbox sleeps.
+type RemoteCaptain struct {
+	HostID string
+	// PermissionMode is what the user last chose through the hub, and empty before
+	// that. The Captain's machine can't change it.
+	PermissionMode protocol.PermissionMode
+	// AskedAt is when its machine was asked to make it, and zero once it has.
+	AskedAt time.Time
+	CaptainCard
+}
+
+// CaptainCard is what a Captain's own machine says about it.
+type CaptainCard struct {
+	Thread protocol.Thread `json:"thread"`
+	Rules  string          `json:"rules,omitempty"` // CREW.md of its Drive
+}
+
+// SaveRemoteCaptain puts a Captain on record. One that is there stays as it is.
+func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
+	if c.Thread.ID == "" || c.HostID == "" {
+		return ErrInvalidInput
+	}
+	card, err := json.Marshal(c.CaptainCard)
+	if err != nil {
+		return err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `INSERT INTO remote_captains (captain_id, host_id, permission_mode, card_json, asked_at) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(captain_id) DO NOTHING`,
+		Args: []any{c.Thread.ID, c.HostID, string(c.PermissionMode), string(card), timeToInt64(c.AskedAt)},
+	}})
+	return err
+}
+
+// UpdateRemoteCaptain stores what a Captain's machine says about it. It returns
+// ErrNotFound for one that isn't on record there, or not any more.
+func (s *Store) UpdateRemoteCaptain(ctx context.Context, hostID string, c CaptainCard) error {
+	card, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE remote_captains SET card_json = ?, asked_at = 0 WHERE captain_id = ? AND host_id = ?`,
+		Args: []any{string(card), c.Thread.ID, hostID},
+	}})
+	if err == nil && res[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// SetRemoteCaptainMode stores the user's choice for a Captain that is known.
+func (s *Store) SetRemoteCaptainMode(ctx context.Context, captainID string, mode protocol.PermissionMode) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ?`, Args: []any{string(mode), captainID}}})
+	return err
+}
+
+// RemoteCaptainMade notes that a Captain's machine has made it.
+func (s *Store) RemoteCaptainMade(ctx context.Context, captainID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET asked_at = 0 WHERE captain_id = ?`, Args: []any{captainID}}})
+	return err
+}
+
+func (s *Store) RemoteCaptain(ctx context.Context, captainID string) (RemoteCaptain, error) {
+	var c RemoteCaptain
+	rows, err := s.readQuery(ctx, `SELECT host_id, permission_mode, card_json, asked_at FROM remote_captains WHERE captain_id = ?`, captainID)
+	if err != nil {
+		return c, err
+	}
+	if len(rows.Values) == 0 {
+		return c, ErrNotFound
+	}
+	r := rows.Values[0]
+	if err := json.Unmarshal([]byte(asString(r[2])), &c.CaptainCard); err != nil {
+		return c, err
+	}
+	c.HostID, c.PermissionMode, c.AskedAt = asString(r[0]), protocol.PermissionMode(asString(r[1])), int64ToTime(asInt64(r[3]))
+	return c, nil
+}
+
+// RemoteCaptainsOn returns the IDs of the Captains that the hub knows on a machine.
+func (s *Store) RemoteCaptainsOn(ctx context.Context, hostID string) ([]string, error) {
+	rows, err := s.readQuery(ctx, `SELECT captain_id FROM remote_captains WHERE host_id = ?`, hostID)
+	var out []string
+	for _, r := range rows.Values {
+		out = append(out, asString(r[0]))
+	}
+	return out, err
+}
+
+func (s *Store) DeleteRemoteCaptain(ctx context.Context, captainID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM remote_captains WHERE captain_id = ?`, Args: []any{captainID}}})
+	return err
+}
+
 // --- On the crew's machine ---
 
 // CreateCrewThread creates the thread id for a Captain on another machine.
@@ -223,12 +322,11 @@ func (s *Store) CreateCrewThread(ctx context.Context, id string, p protocol.Thre
 	if id == "" || captain.CaptainID == "" {
 		return protocol.Thread{}, ErrInvalidInput
 	}
-	p.CaptainID, p.ParentThreadID = "", ""
-	return s.createThread(ctx, p, nil, &newCrew{id: id, captain: captain})
+	p.ID, p.CaptainID, p.ParentThreadID = id, "", ""
+	return s.createThread(ctx, p, nil, &newCrew{captain: captain})
 }
 
 type newCrew struct {
-	id      string
 	captain CrewCaptain
 }
 

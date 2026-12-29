@@ -1,0 +1,135 @@
+package store
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/protocol"
+)
+
+// The upgrade puts the Captains that the hub had listed on its sandboxes on
+// record, once. Later ones have to come through the hub.
+func TestCaptainsOnVMsAreTakenOverOnce(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	open := func() *Store {
+		t.Helper()
+		s, err := Open(ctx, Options{DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	list := func(s *Store, host, id string, kind protocol.ThreadKind) {
+		t.Helper()
+		if err := s.UpsertRemoteThreadReplicaMeta(ctx, host, protocol.Thread{ID: id, Kind: kind, Title: "Kirk", PermissionMode: protocol.PermissionSupervised}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := open()
+	for id, kind := range map[string]string{"vm": "sandbox", "laptop": "machine"} {
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `INSERT INTO hosts (id, name, kind, created_at, updated_at) VALUES (?, ?, ?, 1, 1)`, Args: []any{id, id, kind}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list(s, "vm", "thr_kirk", protocol.ThreadKindCaptain)
+	list(s, "vm", "thr_plain", protocol.ThreadKindThread)
+	list(s, "vm", "thr_crew", protocol.ThreadKindCaptain)
+	list(s, "laptop", "thr_laptop", protocol.ThreadKindCaptain)
+	list(s, "gone", "thr_gone", protocol.ThreadKindCaptain)
+	if err := s.SaveCrewLink(ctx, CrewLink{ThreadID: "thr_crew", HostID: "vm", CaptainID: "thr_kirk"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TABLE remote_captains`}, {SQL: `ALTER TABLE crew_links DROP COLUMN by_hub`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 22`}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(s *Store) {
+		t.Helper()
+		kirk, err := s.RemoteCaptain(ctx, "thr_kirk")
+		if err != nil || kirk.HostID != "vm" || kirk.PermissionMode != "" || kirk.Thread.ID != "thr_kirk" || kirk.Thread.Kind != protocol.ThreadKindCaptain || kirk.Thread.Title != "Kirk" {
+			t.Errorf("the hub has %+v, %v", kirk, err)
+		}
+		for _, id := range []string{"thr_plain", "thr_crew", "thr_laptop", "thr_gone", "thr_later"} {
+			if _, err := s.RemoteCaptain(ctx, id); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s: %v", id, err)
+			}
+		}
+	}
+	for range 2 {
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s = open()
+		check(s)
+		list(s, "vm", "thr_later", protocol.ThreadKindCaptain)
+	}
+	_ = s.Close()
+}
+
+// What a machine says about a Captain never brings back one that was removed, nor
+// changes one of another machine.
+func TestUpdatesDontPutACaptainOnRecord(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	card := CaptainCard{Thread: protocol.Thread{ID: "thr_kirk", Title: "Kirk"}}
+	if err := s.SaveRemoteCaptain(ctx, RemoteCaptain{HostID: "vm", PermissionMode: protocol.PermissionPlan, CaptainCard: card}); err != nil {
+		t.Fatal(err)
+	}
+	again := RemoteCaptain{HostID: "other", PermissionMode: protocol.PermissionFullAccess, CaptainCard: card}
+	if err := s.SaveRemoteCaptain(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	card.Thread.Title = "Jim"
+	if err := s.UpdateRemoteCaptain(ctx, "other", card); !errors.Is(err, ErrNotFound) {
+		t.Errorf("another machine's update: %v", err)
+	}
+	if err := s.UpdateRemoteCaptain(ctx, "vm", card); err != nil {
+		t.Error(err)
+	}
+	if c, err := s.RemoteCaptain(ctx, "thr_kirk"); err != nil || c.HostID != "vm" || c.PermissionMode != protocol.PermissionPlan || c.Thread.Title != "Jim" {
+		t.Errorf("on record is %+v, %v", c, err)
+	}
+	if err := s.DeleteRemoteCaptain(ctx, "thr_kirk"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateRemoteCaptain(ctx, "vm", card); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an update after the removal: %v", err)
+	}
+	if _, err := s.RemoteCaptain(ctx, "thr_kirk"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the update brought it back: %v", err)
+	}
+}
+
+// A thread that the hub made somewhere stays one, until another machine has it.
+func TestCrewLinksRememberWhoMadeTheThread(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, step := range []struct {
+		name string
+		link CrewLink
+		want bool
+	}{
+		{"made by the hub", CrewLink{HostID: "vm", CaptainID: "thr_kirk", ByHub: true}, true},
+		{"moved to another Captain", CrewLink{HostID: "vm", CaptainID: "thr_spock"}, true},
+		{"claimed by another machine", CrewLink{HostID: "other", CaptainID: "thr_spock"}, false},
+		{"and back", CrewLink{HostID: "vm", CaptainID: "thr_spock"}, false},
+	} {
+		step.link.ThreadID = "thr_painter"
+		if err := s.SaveCrewLink(ctx, step.link); err != nil {
+			t.Fatal(err)
+		}
+		if l, err := s.CrewLink(ctx, "thr_painter"); err != nil || l.ByHub != step.want || l.HostID != step.link.HostID {
+			t.Errorf("%s: %+v, %v", step.name, l, err)
+		}
+	}
+}

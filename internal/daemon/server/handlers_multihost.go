@@ -3043,6 +3043,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 		return
 	}
 	_ = s.store.DeleteCrewLinksOn(context.Background(), hostID)
+	s.forgetCaptainsOn(context.Background(), hostID)
 	s.remoteIndexMu.Lock()
 	for id, hid := range s.remoteThreads {
 		if hid == hostID {
@@ -3192,11 +3193,15 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 		}
 		return ""
 	}
-	if cached := s.knownRoute(ctx, s.remoteThreads, threadID); cached != "" {
-		return cached
-	}
+	// Before the cache, which holds what machines say of themselves.
 	if link, err := s.store.CrewLink(ctx, threadID); err == nil {
 		return link.HostID
+	}
+	if captain, err := s.store.RemoteCaptain(ctx, threadID); err == nil {
+		return captain.HostID
+	}
+	if cached := s.knownRoute(ctx, s.remoteThreads, threadID); cached != "" {
+		return cached
 	}
 	if hostID := s.deletedThreadHost(ctx, threadID); hostID != "" {
 		return hostID

@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 // SetSandboxWaitPollIntervalForTest overrides sandboxWaitPollInterval for tests
@@ -44,6 +46,15 @@ const LimitResumePrompt = limitResumePrompt
 // CollectCrew asks a machine for news of its crew, as the hub does every second.
 func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
 
+// ClaimThread asks the hub for the crew of threadID, as a machine that lies
+// about which thread asks.
+func (s *Server) ClaimThread(ctx context.Context, threadID string) error {
+	raw, _ := json.Marshal(protocol.IDParams{ID: threadID})
+	_, err := s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCrewList, Params: raw, ThreadID: threadID, Mode: protocol.PermissionFullAccess,
+		Captain: &store.CaptainCard{Thread: protocol.Thread{ID: threadID, Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionFullAccess}}})
+	return err
+}
+
 // AnyLeft reports whether threads keep a sandbox in use without those leaving.
 var AnyLeft = anyLeft
 
@@ -82,6 +93,11 @@ func (s *Server) SandboxIsBlocked(hostID string) bool {
 	return s.sandboxGate.blockedLocked(hostID, "") != nil
 }
 
+// BlockSandbox keeps new work off a sandbox, as the launch that sets it up does.
+func (s *Server) BlockSandbox(hostID, launchID string) (end func()) {
+	return s.sandboxGate.block(hostID, launchID, time.Now().Add(time.Minute)).end
+}
+
 // SetSandboxCleanupLimit returns a function that restores the old limit.
 func SetSandboxCleanupLimit(d time.Duration) (restore func()) {
 	old := sandboxCleanupLimit
@@ -101,4 +117,29 @@ func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {
 // TakeOffSandbox deletes threads on a sandbox that is about to be deleted.
 var TakeOffSandbox = takeOffSandbox
 
-func (s *Server) RememberRemoteThread(threadID, hostID string) { s.rememberRemoteThread(threadID, hostID) }
+// CheckCaptains looks for Captains that are gone from their machines, as the
+// hub does now and then.
+func (s *Server) CheckCaptains(ctx context.Context) { s.checkCaptains(ctx) }
+
+// RememberThread caches where a thread is, as a machine's own list may claim.
+func (s *Server) RememberThread(th protocol.Thread, hostID string) {
+	s.rememberRemoteThreadInfo(th, hostID)
+}
+
+// MakeCaptain has create make a Captain on another machine, whatever ID that answers.
+func (s *Server) MakeCaptain(ctx context.Context, hostID string, create func(id string) (string, error)) error {
+	return s.makeCaptain(ctx, hostID, "Captain", protocol.PermissionFullAccess, create)
+}
+
+func (s *Server) RememberRemoteThread(threadID, hostID string) {
+	s.rememberRemoteThread(threadID, hostID)
+}
+
+// ForgetThreadOf removes what the hub has of a thread on a machine.
+func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
+	return s.forgetThreadOf(ctx, hostID, id)
+}
+
+func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) error {
+	return s.noCaptainOn(ctx, hostID, captainID)
+}

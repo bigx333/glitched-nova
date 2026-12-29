@@ -43,6 +43,7 @@ func TestReplyActionsMigrationUpgradesV9Database(t *testing.T) {
 		{SQL: `DROP TABLE crew_inbox`},
 		{SQL: `DROP TABLE crew_captains`},
 		{SQL: `DROP TABLE crew_outbox`},
+		{SQL: `DROP TABLE remote_captains`},
 		{SQL: `DROP INDEX idx_runtime_requests_answer`},
 		{SQL: `ALTER TABLE runtime_requests DROP COLUMN answer_state`},
 		{SQL: `ALTER TABLE runtime_requests DROP COLUMN answer_via`},

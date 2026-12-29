@@ -82,9 +82,13 @@ func MoveThreadToHost(
 	}
 
 	// 1. Resolve source thread metadata, source host, messages, and todos.
-	srcThread, srcHostID, srcClient, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID)
+	srcThread, srcHostID, srcClient, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID)
 	if err != nil {
 		return protocol.ThreadMoveHostResult{}, err
+	}
+
+	if params.CaptainMode != "" {
+		srcThread.PermissionMode = params.CaptainMode
 	}
 
 	// Reject moving an actively running thread unless ForceStop is requested.
@@ -298,6 +302,7 @@ func MoveThreadToHost(
 		}
 	} else {
 		createParams := protocol.ThreadCreateParams{
+			ID:             params.CaptainID,
 			Kind:           srcThread.Kind,
 			ProjectID:      targetProjectID,
 			Title:          srcThread.Title,
@@ -517,7 +522,25 @@ func targetBase(ctx context.Context, localStore *store.Store, localGit *git.Runn
 		fmt.Sprintf("the target host has neither the branch %s nor its last commit; push the branch and fetch it there first", src.Branch), false)
 }
 
-func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID string) (protocol.Thread, string, *client.Client, error) {
+func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID, hostID string) (protocol.Thread, string, *client.Client, error) {
+	if hostID != "" {
+		cli, err := mgr.PeerClient(ctx, hostID)
+		if err == nil && cli == nil {
+			err = ErrLocalHost
+		}
+		if err != nil {
+			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: the machine that this Captain runs on can't be reached, so it can't be moved: %w", err)
+		}
+		thr, err := cli.ThreadGet(ctx, threadID)
+		if err != nil {
+			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read this Captain on its machine: %w", err)
+		}
+		if thr.ID != threadID {
+			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this Captain answered with another thread")
+		}
+		thr.HostID = hostID
+		return *thr, hostID, cli, nil
+	}
 	if localStore != nil {
 		thr, err := localStore.GetThread(ctx, threadID)
 		if err == nil {
