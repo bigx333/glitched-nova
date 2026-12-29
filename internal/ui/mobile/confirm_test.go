@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,9 +92,9 @@ func TestPhoneAsksBeforeASandboxGoesWithItsLastThread(t *testing.T) {
 
 func TestPhoneConfirmationCanBeDeclined(t *testing.T) {
 	for name, decline := range map[string]func(*testing.T, *ui.Tester){
-		"cancel":      func(t *testing.T, tt *ui.Tester) { tapByLabel(t, tt, "Cancel") },
-		"system back": func(_ *testing.T, tt *ui.Tester) { tt.Key(0, ui.KeyBack) },
-		"escape":      func(_ *testing.T, tt *ui.Tester) { tt.Key(0, ui.KeyEscape) },
+		"cancel": func(t *testing.T, tt *ui.Tester) { tapByLabel(t, tt, "Cancel") },
+		// MyGo sends Android's back as Escape first.
+		"back":        func(_ *testing.T, tt *ui.Tester) { tt.Key(0, ui.KeyEscape) },
 		"tap outside": func(_ *testing.T, tt *ui.Tester) { tapRect(tt, ui.Rect{X: 190, Y: 60, W: 10, H: 10}) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -154,7 +155,7 @@ func TestPhoneConfirmationShowsAboveAnOpenSheet(t *testing.T) {
 	}
 	st.Confirm("Really?", "It is gone after that.", "Do It", func() { confirmed++ })
 	advanceFrames(tt, time.Second)
-	tt.Key(0, ui.KeyBack)
+	tt.Key(0, ui.KeyEscape)
 	advanceFrames(tt, time.Second)
 	if st.Modal != nil || !sh.ModelSheetOpen || confirmed != 1 {
 		t.Errorf("back: modal=%v sheet=%v confirmed=%d", st.Modal, sh.ModelSheetOpen, confirmed)
@@ -176,7 +177,12 @@ func TestPhoneConfirmationFitsASmallPhone(t *testing.T) {
 			t.Errorf("%s at %+v does not fit", name, r)
 		}
 	}
-	body, found := tt.Find(askLoss.Consequences())
+	i := slices.IndexFunc(tt.Texts(), func(s string) bool { return strings.HasSuffix(s, askLoss.Consequences()) })
+	if i < 0 {
+		t.Fatalf("no text; texts=%q", tt.Texts())
+	}
+	text := tt.Texts()[i]
+	body, found := tt.Find(text)
 	if !found || body.X < 0 || body.X+body.W > w {
 		t.Fatalf("the text does not fit: %+v", body)
 	}
@@ -185,7 +191,7 @@ func TestPhoneConfirmationFitsASmallPhone(t *testing.T) {
 	}
 	tt.Scroll(ui.Point{X: w / 2, Y: confirm.Y - 60}, 0, 2000)
 	advanceFrames(tt, time.Second)
-	if body, _ = tt.Find(askLoss.Consequences()); body.Y+body.H > confirm.Y {
+	if body, _ = tt.Find(text); body.Y+body.H > confirm.Y {
 		t.Errorf("the text ends at %v, behind the buttons at %v", body.Y+body.H, confirm.Y)
 	}
 }

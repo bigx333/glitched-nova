@@ -77,11 +77,13 @@ func renderConfirmSheet(st *state.AppState) {
 			st.Touch(state.DomainModal)
 		}
 	})
-	ui.Effect(func() {
+	ui.Watch(func() *state.ModalState {
 		_ = st.Track(state.DomainModal)
-		if st.Modal != nil {
-			asked.Set(st.Modal)
+		return st.Modal
+	}, func(m, _ *state.ModalState) {
+		if m != nil {
+			asked.Set(m)
 		}
-		open.Set(st.Modal != nil)
+		open.Set(m != nil)
 	})
 }
