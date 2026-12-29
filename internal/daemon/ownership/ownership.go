@@ -107,6 +107,7 @@ var Tables = []Entry{
 	e(Produced, "thread_artifacts", "artifacts"),
 	e(Produced, "dismissed_artifacts", "artifacts"),
 	e(Produced, "crew_outbox", "crew"),
+	e(Produced, "issue_outbox", "waiting issue changes"),
 	// The hub's copies of what comes from its sandboxes.
 	e(Produced, "crew_inbox", "crew"),
 	e(Produced, "remote_threads_replica", "threads", "requests", "queued messages", "reply actions"),

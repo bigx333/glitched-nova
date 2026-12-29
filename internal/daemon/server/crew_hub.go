@@ -78,7 +78,8 @@ func (s *Server) onManagedSandbox() bool {
 	return s.cfg.SandboxGitHub != nil || s.hubManages.Load()
 }
 
-// greetHub finds out whether the hub that has connected made this machine.
+// greetHub finds out whether the hub that has connected made this machine, and
+// sends it changes to its issues until ctx ends, with the connection.
 func (s *Server) greetHub(ctx context.Context) {
 	for ctx.Err() == nil {
 		if err := s.pool.WaitRelay(ctx); err != nil {
@@ -87,6 +88,7 @@ func (s *Server) greetHub(ctx context.Context) {
 		status, _, err := s.askHub(ctx, hubCallWait, hubHelloPath, nil)
 		if err == nil {
 			s.hubManages.Store(status == http.StatusOK)
+			s.sendIssueChanges(ctx)
 			return
 		}
 		select {
@@ -289,6 +291,8 @@ func (s *Server) serveHubRPC(w http.ResponseWriter, r *http.Request, hostID stri
 	case r.URL.Path == hubHelloPath:
 	case r.URL.Path == hubCallPath:
 		answerHubCall(w, r, func(ctx context.Context, call hubCall) (any, error) { return s.answerSandbox(ctx, hostID, call) })
+	case r.URL.Path == hubIssueChangePath:
+		answerHubCall(w, r, func(ctx context.Context, call hubIssueCall) (any, error) { return s.answerIssueChange(ctx, hostID, call) })
 	case r.URL.Path == hubIssuesPath:
 		answerHubCall(w, r, func(ctx context.Context, call hubIssueCall) (any, error) { return s.answerIssues(ctx, hostID, call) })
 	default:

@@ -279,6 +279,7 @@ type Server struct {
 	subagentPeerLocks *orchestrator.KeyedLock
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
+	issueChanges      issueSender
 
 	// sandboxLifecycleLocks serializes start, wake, and idle/stop reconciliation per sandbox.
 	sandboxLifecycleLocks *orchestrator.KeyedLock
@@ -558,6 +559,7 @@ func New(cfg Config) (*Server, error) {
 		newbornCaptains:          make(map[string]newbornCaptainWatch),
 		replyActionLocks:         orchestrator.NewKeyedLock(),
 		subagentPeerLocks:        orchestrator.NewKeyedLock(),
+		issueChanges:             issueSender{kept: make(chan struct{}, 1)},
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
 		accessLocks:              orchestrator.NewKeyedLock(),
