@@ -46,7 +46,7 @@ func (e *queueEnv) start() {
 	}
 	e.thread = th.ID
 	e.send(protocol.MessageSendParams{Text: "first"})
-	e.waitFor("first model-0 low  full-access")
+	e.waitFor("first model-0 low  full_access")
 }
 
 func (e *queueEnv) send(p protocol.MessageSendParams) *protocol.QueuedMessage {
@@ -112,7 +112,7 @@ var (
 	ownFast   = protocol.MessageSendParams{Text: "fast", ModelID: "model-1", Effort: protocol.EffortHigh, Speed: protocol.ModelSpeedFast, PermissionMode: protocol.PermissionPlan}
 	ownSlow   = protocol.MessageSendParams{Text: "slow", ModelID: "model-2", Effort: protocol.EffortMedium, PermissionMode: protocol.PermissionSupervised}
 	fastTurn  = "fast model-1 high fast plan"
-	firstTurn = "first model-0 low  full-access"
+	firstTurn = "first model-0 low  full_access"
 )
 
 func TestQueuedMessagesRunWithTheirOwnSettings(t *testing.T) {
