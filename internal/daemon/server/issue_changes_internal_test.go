@@ -37,7 +37,6 @@ func TestIssueChangeWhoseAnswerIsLost(t *testing.T) {
 
 	var mu sync.Mutex
 	var got []hubIssueCall
-	lost := true
 	hub.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, r *http.Request, _ string) {
 		var call hubIssueCall
 		if r.URL.Path != hubIssueChangePath || json.NewDecoder(r.Body).Decode(&call) != nil {
@@ -46,9 +45,9 @@ func TestIssueChangeWhoseAnswerIsLost(t *testing.T) {
 		}
 		mu.Lock()
 		got = append(got, call)
-		abort := lost
+		lost := len(got) == 1
 		mu.Unlock()
-		if abort {
+		if lost {
 			panic(http.ErrAbortHandler)
 		}
 		_, _ = w.Write([]byte(`{"result":{"id":"done"}}`))
@@ -75,9 +74,6 @@ func TestIssueChangeWhoseAnswerIsLost(t *testing.T) {
 	if err != nil || !ok || iss.Title != "Leak" || !strings.Contains(iss.Notice, "Saved on this VM") {
 		t.Fatalf("without an answer the agent gets %+v, %v", res, err)
 	}
-	mu.Lock()
-	lost = false
-	mu.Unlock()
 	res, err = s.changeOnHub(ctx, hubIssueCall{Method: protocol.MethodIssueUpdate, Params: json.RawMessage(`{"id":"x"}`)})
 	if raw, _ := res.(json.RawMessage); err != nil || string(raw) != `{"id":"done"}` {
 		t.Errorf("the next change gets %+v, %v", res, err)
