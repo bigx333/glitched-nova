@@ -85,7 +85,6 @@ type Shell struct {
 	DraftHostID             string
 	DraftProjectID          string
 	ModelProviderFilter     string
-	Sending                 bool
 	MessagesLoaded          map[string]bool
 	CacheMessagesLoaded     map[string]bool
 	HubCacheChecked         map[string]bool
