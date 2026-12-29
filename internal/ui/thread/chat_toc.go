@@ -538,7 +538,7 @@ func renderTOCPanel(
 			Style(s.Width(s.Fill), s.MaxHeight(tocPanelListMax)).
 			Children(func() {
 				ui.Column().Style(s.Width(s.Fill)).Children(func() {
-					ui.Show(ts.HistoryHasMore.Get, func() {
+					ui.Show(func() bool { return ts.hasMore(st, threadID) }, func() {
 						labelFn := func() string {
 							if ts.OlderLoading.Get() {
 								return "Loading earlier messages…"
@@ -610,11 +610,17 @@ func renderTOCPanel(
 	})
 }
 
+// hasMore reports whether the hub has earlier messages than the ones here.
+func (ts *chatViewState) hasMore(st *state.AppState, threadID string) bool {
+	st.TrackThreadMessages(threadID)
+	return ts.HistoryHasMore.Get() || st.HasEarlierMessages(threadID)
+}
+
 // loadOlderThreadHistory fetches the page of messages before the oldest
 // loaded one and merges it into the thread.
 func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID string) {
 	msgs := st.ActiveMessages[threadID]
-	if ts.OlderLoading.Peek() || !ts.HistoryHasMore.Peek() || len(msgs) == 0 || st.Backend == nil {
+	if ts.OlderLoading.Peek() || !(ts.HistoryHasMore.Peek() || st.HasEarlierMessages(threadID)) || len(msgs) == 0 || st.Backend == nil {
 		return
 	}
 	beforeID := msgs[0].ID
@@ -623,12 +629,18 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 		BeforeID: beforeID,
 		Limit:    tocHistoryPage,
 	}
+	merge := func(loaded protocol.MessageListResult) {
+		if now := st.ActiveMessages[threadID]; len(now) == 0 || now[0].ID != beforeID {
+			return // The chat has caught up meanwhile, and no longer goes back that far.
+		}
+		ts.HistoryHasMore.Set(loaded.HasMore)
+		st.MergeOlderMessages(threadID, loaded.Messages)
+	}
 	deferReads := st.ThreadBoatStatus(threadID).DeferReads || st.Connection != state.ConnConnected
 	if deferReads {
 		if cache, ok := st.Backend.(state.LocalHistoryCache); ok {
 			if cached, hit := cache.LoadCachedMessages(params); hit && len(cached.Messages) > 0 {
-				ts.HistoryHasMore.Set(cached.HasMore)
-				st.MergeOlderMessages(threadID, cached.Messages)
+				merge(cached)
 				return
 			}
 			if st.Connection == state.ConnConnected {
@@ -647,8 +659,7 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 						st.PushToast(state.ToastError, "Earlier messages couldn't be loaded", err.Error())
 						return
 					}
-					ts.HistoryHasMore.Set(loaded.HasMore)
-					st.MergeOlderMessages(threadID, loaded.Messages)
+					merge(loaded)
 				})
 				return
 			}
@@ -669,7 +680,6 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 			st.PushToast(state.ToastError, "Earlier messages couldn't be loaded", err.Error())
 			return
 		}
-		ts.HistoryHasMore.Set(loaded.HasMore)
-		st.MergeOlderMessages(threadID, loaded.Messages)
+		merge(loaded)
 	})
 }

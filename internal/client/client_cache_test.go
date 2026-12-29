@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -244,5 +245,44 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 				t.Fatalf("cached %q, want %q", s, tc.want)
 			}
 		})
+	}
+}
+
+// A latest page that doesn't reach back to the cached messages takes their
+// place: nothing would tell that some are missing in between.
+func TestClientCacheKeepsNoMessagesFromBeforeAGap(t *testing.T) {
+	ctx := context.Background()
+	cache, err := OpenClientCache(ctx, filepath.Join(t.TempDir(), ClientCacheFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	start := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	page := func(from, to int, more bool) protocol.MessageListResult {
+		res := protocol.MessageListResult{HasMore: more, HighSeq: int64(to)}
+		for n := from; n < to; n++ {
+			at := start.Add(time.Duration(n) * time.Minute)
+			res.Messages = append(res.Messages, protocol.Message{ID: fmt.Sprintf("m%02d", n), ThreadID: "th", CreatedAt: at, UpdatedAt: at})
+		}
+		return res
+	}
+	p := protocol.MessageListParams{ThreadID: "th", Limit: 200}
+	for _, step := range []struct {
+		res       protocol.MessageListResult
+		first, n  int
+		moreAfter bool
+	}{
+		{page(0, 3, false), 0, 3, false},
+		{page(1, 5, true), 0, 5, false}, // joins them, and they are the first ones
+		{page(8, 12, true), 8, 4, true},
+		{page(9, 13, true), 8, 5, true},
+	} {
+		if err := cache.SaveThreadHistory(ctx, "hub-a", p, step.res); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := cache.LoadThreadHistory(ctx, "hub-a", p)
+		if !ok || len(got.Messages) != step.n || got.Messages[0].ID != fmt.Sprintf("m%02d", step.first) || got.HasMore != step.moreAfter {
+			t.Errorf("after the page to %d: %d messages, more: %v, want %d from %d, more: %v", step.res.HighSeq, len(got.Messages), got.HasMore, step.n, step.first, step.moreAfter)
+		}
 	}
 }

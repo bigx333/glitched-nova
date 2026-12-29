@@ -350,6 +350,7 @@ type AppState struct {
 	// streaming message.list snapshot of one is always stale.
 	turnEndedMessages          map[string]map[string]bool
 	sendingMessages            map[string]*protocol.Message // see TrackSendingMessage
+	earlierThan                map[string]string            // by thread, the oldest message here that the hub has earlier ones than
 	ActiveTurnItems            map[string][]protocol.TurnItem
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
@@ -2305,7 +2306,24 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			oldestIncoming = m.CreatedAt
 		}
 	}
-	for _, cur := range existing {
+	// The page may begin after messages that never got here. What is from before
+	// those then goes, as loading earlier messages begins at the oldest one and
+	// would never fill the gap.
+	joins := 0 // how many of the existing messages come before the page
+	if res.HasMore && len(res.Messages) > 0 {
+		first := slices.MinFunc(res.Messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
+		joins = max(0, slices.IndexFunc(existing, func(m protocol.Message) bool { return m.ID == first.ID }))
+		if joins == 0 {
+			if s.earlierThan == nil {
+				s.earlierThan = make(map[string]string)
+			}
+			s.earlierThan[threadID] = first.ID
+		}
+	}
+	for i, cur := range existing {
+		if res.HasMore && joins == 0 && cur.CreatedAt.Before(oldestIncoming) {
+			continue
+		}
 		if cur.Status == "streaming" {
 			idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
 			if idx >= 0 {
@@ -2337,7 +2355,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			}
 		}
 		// Keep previously paged-in older messages when the latest page is partial.
-		if res.HasMore && len(res.Messages) > 0 && cur.CreatedAt.Before(oldestIncoming) && !have[cur.ID] {
+		if i < joins && !have[cur.ID] {
 			merged = append(merged, cur)
 			have[cur.ID] = true
 		}
@@ -2523,9 +2541,17 @@ func (s *AppState) stillSending(shown []protocol.Message, shownQueue []protocol.
 	return messages, queue
 }
 
+// HasEarlierMessages reports whether the hub has messages from before the
+// oldest one here, as far as the latest page told.
+func (s *AppState) HasEarlierMessages(threadID string) bool {
+	msgs := s.ActiveMessages[threadID]
+	return len(msgs) > 0 && msgs[0].ID == s.earlierThan[threadID]
+}
+
 // MergeOlderMessages adds an older message.list page (fetched with BeforeID)
 // to a thread's loaded messages, skipping ones it already has.
 func (s *AppState) MergeOlderMessages(threadID string, older []protocol.Message) {
+	delete(s.earlierThan, threadID)
 	if threadID == "" || len(older) == 0 {
 		return
 	}

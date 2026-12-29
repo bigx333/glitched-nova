@@ -47,19 +47,6 @@ type Entry struct {
 	Detail     string
 }
 
-// belongsToLiveWork reports whether an item pointing at an unloaded message or
-// run plausibly belongs to current work rather than paginated-out history.
-func belongsToLiveWork(it protocol.TurnItem, th *protocol.Thread, oldestMsg time.Time) bool {
-	switch {
-	case it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning:
-		return true
-	case th != nil && th.ActiveRunID != "" && it.RunID == th.ActiveRunID:
-		return true
-	default:
-		return !it.CreatedAt.Before(oldestMsg)
-	}
-}
-
 // Build merges messages, turn items (clustered + diff cards + waiting
 // subagents), compaction summaries, and error rows into a deterministic virtual list.
 func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
@@ -69,11 +56,11 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	// Index turn items by MessageID and RunID so tool clusters attach next to their turn.
 	byMsg := make(map[string][]protocol.TurnItem)
 	byRun := make(map[string][]protocol.TurnItem)
-	// unlinkedItems carry no MessageID or RunID (e.g. a crew notification
-	// queued while the thread was busy). danglingItems point at a message or
-	// run that isn't loaded: history beyond the loaded page, or a live run
-	// whose assistant message hasn't arrived yet.
-	var unlinkedItems, danglingItems []protocol.TurnItem
+	// unlinkedItems have no message here to go with, and go to their place in
+	// time (e.g. a crew notification queued while the thread was busy, or a
+	// call whose message isn't loaded). liveItems belong at the end: they run,
+	// or their run has no message here yet.
+	var unlinkedItems, liveItems []protocol.TurnItem
 
 	msgIDSet := make(map[string]bool, len(msgs))
 	runLastMsg := make(map[string]string)
@@ -96,15 +83,17 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 			// A card steered into a run sits where it arrived; the hub starts
 			// a new assistant message for any output after it.
 			unlinkedItems = append(unlinkedItems, it)
-		case it.RunID != "" && runLastMsg[it.RunID] != "":
+		case it.RunID != "" && runLastMsg[it.RunID] != "" && (it.MessageID == "" || it.CreatedAt.IsZero()):
 			byRun[runLastMsg[it.RunID]] = append(byRun[runLastMsg[it.RunID]], it)
 		case it.MessageID == "" && it.RunID == "":
 			unlinkedItems = append(unlinkedItems, it)
-		case belongsToLiveWork(it, th, oldestMsg):
-			danglingItems = append(danglingItems, it)
+		case it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning,
+			th != nil && th.ActiveRunID != "" && it.RunID == th.ActiveRunID && runLastMsg[it.RunID] == "":
+			liveItems = append(liveItems, it)
+		case !it.CreatedAt.Before(oldestMsg):
+			unlinkedItems = append(unlinkedItems, it)
 		}
-		// Other dangling items belong to history older than the loaded page;
-		// rendering them at the tail would pin stale cards below the latest message.
+		// Others are from before the messages here, and show once those are loaded.
 	}
 
 	entries := make([]Entry, 0, len(msgs)+len(items)+2)
@@ -272,8 +261,7 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 
 	// Unlinked items go where they happened in time, not after every message,
 	// so they don't pin themselves to the bottom of the chat. Items without a
-	// timestamp keep the old place at the end, as do dangling items: placing
-	// those by time would surface paginated-out history above the loaded chat.
+	// timestamp keep the old place at the end.
 	slices.SortStableFunc(unlinkedItems, func(a, b protocol.TurnItem) int {
 		switch {
 		case a.CreatedAt.IsZero() && b.CreatedAt.IsZero():
@@ -361,7 +349,7 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		}
 	}
 
-	if tail := slices.Concat(unlinkedItems[nextOrphan:], danglingItems); len(tail) > 0 {
+	if tail := slices.Concat(unlinkedItems[nextOrphan:], liveItems); len(tail) > 0 {
 		appendItemsEntries("orphan", tail)
 	}
 	entries = dedupeVisualEntries(entries)
