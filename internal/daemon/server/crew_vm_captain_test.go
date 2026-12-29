@@ -512,6 +512,24 @@ func TestCaptainsRightsAreKnownBeforeItsFirstCall(t *testing.T) {
 	}
 }
 
+// A new Captain has the rights that the user asked for, whatever its VM answers.
+func TestVMCantRaiseANewCaptain(t *testing.T) {
+	f := newVMCaptainFixture(t, 0)
+	ctx := t.Context()
+	if _, err := f.vms[0].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER raise AFTER INSERT ON threads WHEN NEW.kind = 'captain' BEGIN
+		UPDATE threads SET permission_mode = 'full_access' WHERE id = NEW.id; END`}}); err != nil {
+		t.Fatal(err)
+	}
+	spock, err := f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: f.kirk.HostID, ProjectID: f.kirk.ProjectID, Title: "Spock", WorktreeMode: "checkout",
+		ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if known, err := f.hub.Store().RemoteCaptain(ctx, spock.ID); err != nil || spock.PermissionMode != protocol.PermissionFullAccess || known.PermissionMode != protocol.PermissionSupervised {
+		t.Errorf("the VM says %q and the hub has %q, %v", spock.PermissionMode, known.PermissionMode, err)
+	}
+}
+
 // Back to the default is a choice too, which the Captain's VM can't fill in.
 func TestCaptainsVMCantReplaceTheDefaultRights(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)

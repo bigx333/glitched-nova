@@ -2940,7 +2940,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				remote.Kind = protocol.ThreadKindCaptain
 			}
 			s.rememberRemoteThreadInfo(remote, targetHost)
-			s.knowCaptain(ctx, remote, targetHost)
+			asked := remote
+			asked.PermissionMode = p.PermissionMode // Not what its machine makes of it.
+			s.knowCaptain(ctx, asked, targetHost)
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}
