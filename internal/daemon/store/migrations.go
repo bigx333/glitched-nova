@@ -1065,6 +1065,36 @@ var schemaMigrations = []Migration{
 		Version: joinedTextMigration,
 		Name:    "text_block_breaks",
 	},
+	{
+		Version: 19,
+		Name:    "remote_visuals_replica",
+		// The hub's own copies of visuals published on other hosts. Unlike
+		// visual_artifacts, their threads aren't in this database.
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS remote_visuals_replica (
+				thread_id TEXT NOT NULL,
+				id TEXT NOT NULL,
+				host_id TEXT NOT NULL,
+				run_id TEXT NOT NULL DEFAULT '',
+				turn_item_id TEXT NOT NULL DEFAULT '',
+				kind TEXT NOT NULL,
+				version INTEGER NOT NULL,
+				title TEXT NOT NULL DEFAULT '',
+				description TEXT NOT NULL DEFAULT '',
+				width INTEGER NOT NULL DEFAULT 0,
+				height INTEGER NOT NULL DEFAULT 0,
+				content_type TEXT NOT NULL,
+				bytes INTEGER NOT NULL,
+				sha256 TEXT NOT NULL,
+				storage_path TEXT NOT NULL,
+				ui_state_json TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL,
+				PRIMARY KEY (thread_id, id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_remote_visuals_replica_id ON remote_visuals_replica(id)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

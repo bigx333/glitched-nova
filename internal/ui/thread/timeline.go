@@ -1647,7 +1647,7 @@ func renderTimelineRow(
 	case entryImageGallery:
 		renderImageGalleryEntry(st, ts, entry)
 	case entryVisualError:
-		renderVisualErrorRow(st, entry.Key, entry.Visual)
+		renderVisualErrorRow(st, entry.Key, entry.Visual, nil)
 	case entryDiffCard:
 		renderDiffCard(st, threadID, entry.Key, entry.DiffPaths)
 	case entryWaitingMarker:

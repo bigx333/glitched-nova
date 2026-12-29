@@ -258,11 +258,17 @@ func (e *Engine) followUpPending(threadID string) bool {
 // splitAtProviderMessageBoundary marks a pending steer answered once output
 // arrives from a provider message other than the one streaming when the steer
 // was written, and splits the reply out for a user steer.
-func (e *Engine) splitAtProviderMessageBoundary(ctx context.Context, as *activeSession, providerMsgID string, redactVals map[string]string) {
+// Output in the middle of a block is no boundary, whatever message it names: a
+// subagent in the background brings messages of its own.
+func (e *Engine) splitAtProviderMessageBoundary(ctx context.Context, as *activeSession, providerMsgID string, out output, redactVals map[string]string) {
 	if providerMsgID == "" {
 		return
 	}
 	as.mu.Lock()
+	if as.midBlockLocked(out) {
+		as.mu.Unlock()
+		return
+	}
 	as.lastProviderMsgID = providerMsgID
 	if as.pendingSteerID == "" || as.activeRunID == "" {
 		as.mu.Unlock()
@@ -285,17 +291,20 @@ func (e *Engine) splitAtProviderMessageBoundary(ctx context.Context, as *activeS
 		markSteersAnsweredLocked(as, steerID)
 		clearPendingSteerLocked(as)
 	}
+	as.streamingBlock = "" // It ended with its message.
 	as.mu.Unlock()
 	if split {
-		e.splitAssistantMessageAtSteer(ctx, as, steerID, redactVals)
+		e.splitAssistantMessageAtSteer(ctx, as, steerID, true, redactVals)
 	}
 }
 
 // splitAssistantMessageAtSteer completes the assistant message that was
 // streaming when the provider consumed a steer and streams the rest of the run
 // into a new message. A message nothing has streamed into yet is moved below
-// the steer instead. Turn items keep the message ID they were opened with.
-func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSession, steerID string, redactVals map[string]string) {
+// the steer instead. Unless blockEnded, a block that streams, or whose held tail
+// may start a secret, leaves the split to splitAfterInterleavedItem, which lets
+// the block finish. Turn items keep the message ID they were opened with.
+func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSession, steerID string, blockEnded bool, redactVals map[string]string) {
 	now := e.nowFn()
 	as.mu.Lock()
 	runID, oldMsgID := as.activeRunID, as.activeMessageID
@@ -310,6 +319,14 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 	// Steers still pending are answered by the same reply.
 	markSteersAnsweredLocked(as, steerID)
 	clearPendingSteerLocked(as)
+	if !blockEnded && (as.streamingBlock != "" || as.textBlocks.block != "" && as.textRedactHeld != "") {
+		as.splitBeforeOutput = true
+		if now.After(as.interleavedAt) {
+			as.interleavedAt = now
+		}
+		as.mu.Unlock()
+		return
+	}
 	empty := as.assistantText.Len() == 0 && as.assistantReason.Len() == 0 && as.textRedactHeld == "" && as.reasonRedactHeld == "" && as.activeMsgItems == 0
 	as.mu.Unlock()
 
@@ -489,6 +506,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		as.runStopEpoch = fu.stopEpoch
 	}
 	as.activeMsgItems = 0
+	as.streamingBlock = ""
 	as.splitBeforeOutput = false
 	as.interleavedAt = time.Time{}
 	as.reopenBaseUsage = baseUsage

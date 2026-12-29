@@ -122,7 +122,7 @@ type Manager struct {
 	memHosts        map[string]protocol.Host // fallback only when cfg.Store == nil
 
 	hostLocksMu sync.Mutex
-	hostLocks   map[string]*sync.Mutex
+	hostLocks   map[string]chan struct{} // holds one value while locked
 }
 
 // NewManager constructs a multi-host federation Manager.
@@ -169,7 +169,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		pinnedHostIDs:   make(map[string]string),
 		unpinnedAutoIDs: make(map[string]bool),
 		memHosts:        make(map[string]protocol.Host),
-		hostLocks:       make(map[string]*sync.Mutex),
+		hostLocks:       make(map[string]chan struct{}),
 	}, nil
 }
 
@@ -759,7 +759,10 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		return protocol.Host{}, ErrManagerClosed
 	}
 
-	unlock := m.lockHost(hostID)
+	unlock, err := m.lockHostContext(ctx, hostID)
+	if err != nil {
+		return protocol.Host{}, err
+	}
 	defer unlock()
 
 	host, err := m.loadHost(ctx, hostID)
@@ -1972,15 +1975,32 @@ func (m *Manager) emitHostHint(op protocol.HintOp, hostID string) {
 }
 
 func (m *Manager) lockHost(hostID string) func() {
+	unlock, _ := m.lockHostContext(context.Background(), hostID)
+	return unlock
+}
+
+// lockHostContext is lockHost for callers that may give up waiting: another
+// holder can take as long as a sandbox takes to stop.
+func (m *Manager) lockHostContext(ctx context.Context, hostID string) (func(), error) {
 	m.hostLocksMu.Lock()
 	mu, ok := m.hostLocks[hostID]
 	if !ok {
-		mu = &sync.Mutex{}
+		mu = make(chan struct{}, 1)
 		m.hostLocks[hostID] = mu
 	}
 	m.hostLocksMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+	unlock := func() { <-mu }
+	select {
+	case mu <- struct{}{}: // free, whatever the state of ctx
+		return unlock, nil
+	default:
+	}
+	select {
+	case mu <- struct{}{}:
+		return unlock, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("hosts: %s is busy: %w", hostID, ctx.Err())
+	}
 }
 
 // BoatNeedsWake includes in-progress archives and resumes. Boat's Start waits

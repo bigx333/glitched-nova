@@ -1146,6 +1146,13 @@ func (c *lruCache[V]) evictOldest() (string, V, bool) {
 	return node.key, node.value, true
 }
 
+func (c *lruCache[V]) remove(key string) {
+	if el, ok := c.items[key]; ok {
+		c.order.Remove(el)
+		delete(c.items, key)
+	}
+}
+
 func (c *lruCache[V]) values() []V {
 	out := make([]V, 0, c.order.Len())
 	for el := c.order.Front(); el != nil; el = el.Next() {
