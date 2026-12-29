@@ -94,9 +94,7 @@ func TestSigningTakesTheUsersOwnKey(t *testing.T) {
 	// An agent may have written these.
 	trap := filepath.Join(home, "ran")
 	evil := filepath.Join(home, "evil")
-	if err := os.WriteFile(evil, []byte("#!/bin/sh\ntouch '"+trap+"'\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, evil, "#!/bin/sh\ntouch '"+trap+"'\nexit 1\n")
 	for _, k := range []string{"gpg.program", "gpg.ssh.program", "gpg.openpgp.program"} {
 		gitIn(t, dir, "config", k, evil)
 	}

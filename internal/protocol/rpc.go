@@ -43,6 +43,9 @@ const (
 	ErrCodeProviderError  ErrorCode = "provider_error"
 	ErrCodeGitError       ErrorCode = "git_error"
 	ErrCodeFSError        ErrorCode = "fs_error"
+	// ErrCodeEventsMissed ends a subscription that left out events: subscribe
+	// again and reload.
+	ErrCodeEventsMissed ErrorCode = "events_missed"
 )
 
 // RPCError is the structured error payload inside an error Response.

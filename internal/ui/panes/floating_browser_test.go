@@ -1817,13 +1817,13 @@ func TestDockedPopOutHonoursAutoShowOff(t *testing.T) {
 // nothing else happening.
 func TestHiddenLeasedFloatGoesAsLeaseEnds(t *testing.T) {
 	r := newBrowserRig(t, nil)
-	r.ab.SetClock(time.Now)
 	r.ab.SetTimings(0, 2*time.Second, 150*time.Millisecond)
 	r.mustCall(t, threadA, "browser_navigate", map[string]any{"url": "http://localhost:3000"})
 	leafID, _, _ := browserPaneTab(r.st, threadA)
 	r.st.OpenPaneTab(threadA, leafID, state.PaneTab{Kind: state.PaneFiles})
 	tt, _ := r.chatRig(t)
 	findFloat(t, tt)
+	r.advance(150 * time.Millisecond) // The lease ends now, however long the above took.
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		tt.Frame()

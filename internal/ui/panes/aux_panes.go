@@ -339,6 +339,8 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 		return tid
 	})
 
+	history := m.loadNestedHistory(st, targetMemo.Get)
+
 	root := ui.Column().Key("pane-nested-"+key).
 		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
 
@@ -370,14 +372,21 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 				Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Gap(10)).
 				Children(func() {
 					ui.Dynamic(func() {
-						_ = st.Track(state.DomainThreads)
-						targetID, _, title := resolveTarget()
+						targetID := targetMemo.Get()
 						_ = st.TrackThreadMessages(targetID)
 						msgs := st.MessagesFor(targetID)
 						items := st.TurnItemsFor(targetID)
 						if len(msgs) == 0 && len(items) == 0 {
-							theme.EmptyState(iconName, title, "No messages in this nested conversation yet.", nil)
+							_ = st.Track(state.DomainThreads)
+							_, _, title := resolveTarget()
+							history.empty(st, targetID, key, iconName, title)
 							return
+						}
+						if why := history.failed.Get(); why != "" {
+							crewErrorRow("nested-history-retry-"+key, "Couldn't load the latest messages: "+why, history.reload)
+						}
+						if history.hasMore.Get() {
+							dynLabel(theme.Small, "Only the latest messages are shown. Open as Tab to see earlier ones.", func(p theme.Palette) style.Color { return p.TextMuted })
 						}
 						for _, msg := range msgs {
 							if msg.Role == protocol.RoleUser {

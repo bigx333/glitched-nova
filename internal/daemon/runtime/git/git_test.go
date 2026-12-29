@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -665,9 +666,7 @@ func TestPullsClientErrorsAndFakeGH(t *testing.T) {
 
 	// 2. Unauthenticated gh returns ErrGHNotAuthenticated.
 	unauthScript := filepath.Join(t.TempDir(), "gh-unauth")
-	if err := os.WriteFile(unauthScript, []byte("#!/bin/sh\necho 'You are not logged into any GitHub hosts. Run gh auth login' >&2\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, unauthScript, "#!/bin/sh\necho 'You are not logged into any GitHub hosts. Run gh auth login' >&2\nexit 1\n")
 	unauthClient := NewPullsClient(r, WithGHBinary(unauthScript))
 	if _, err := unauthClient.List(ctx, protocol.PRListParams{RepoPath: repoDir}); !errors.Is(err, ErrGHNotAuthenticated) {
 		t.Fatalf("expected ErrGHNotAuthenticated, got %v", err)
@@ -706,9 +705,7 @@ case "$1 $2" in
     ;;
 esac
 `
-	if err := os.WriteFile(fakeGH, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, fakeGH, script)
 	client := NewPullsClient(r, WithGHBinary(fakeGH))
 
 	pulls, err := client.List(ctx, protocol.PRListParams{RepoPath: repoDir, State: protocol.PullStateOpen})
@@ -832,9 +829,7 @@ func TestSearchGitHubRepos(t *testing.T) {
 
 	// 2. Unauthenticated gh returns friendly result and nil error.
 	unauthScript := filepath.Join(t.TempDir(), "gh-unauth")
-	if err := os.WriteFile(unauthScript, []byte("#!/bin/sh\necho 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, unauthScript, "#!/bin/sh\necho 'To get started with GitHub CLI, please run:  gh auth login' >&2\nexit 1\n")
 	unauthClient := NewPullsClient(r, WithGHBinary(unauthScript))
 	unauthRes, err := unauthClient.SearchGitHubRepos(ctx, "widget", 10)
 	if err != nil {
@@ -861,9 +856,7 @@ fi
 echo "unexpected: $*" >&2
 exit 2
 `
-	if err := os.WriteFile(apiScript, []byte(apiBody), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, apiScript, apiBody)
 	apiClient := NewPullsClient(r, WithGHBinary(apiScript))
 	res1, err := apiClient.SearchGitHubRepos(ctx, "", 200) // clamped to 50
 	if err != nil {
@@ -903,9 +896,7 @@ fi
 echo "unexpected: $*" >&2
 exit 2
 `
-	if err := os.WriteFile(fallbackScript, []byte(fallbackBody), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, fallbackScript, fallbackBody)
 	fallbackClient := NewPullsClient(r, WithGHBinary(fallbackScript))
 	fbRes, err := fallbackClient.SearchGitHubRepos(ctx, "", 10)
 	if err != nil {
@@ -935,9 +926,7 @@ fi
 echo "unexpected: $*" >&2
 exit 2
 `
-	if err := os.WriteFile(searchScript, []byte(searchBody), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, searchScript, searchBody)
 	searchClient := NewPullsClient(r, WithGHBinary(searchScript))
 
 	// Exact owner/repo shorthand puts exact match at index 0 and deduplicates case-insensitively.
@@ -1105,9 +1094,7 @@ func TestPullsClientNoGitHubRepo(t *testing.T) {
 		"not a repo": "failed to run git: fatal: not a git repository (or any of the parent directories): .git",
 	} {
 		script := filepath.Join(t.TempDir(), "gh")
-		if err := os.WriteFile(script, []byte("#!/bin/sh\necho '"+stderr+"' >&2\nexit 1\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeScript(t, script, "#!/bin/sh\necho '"+stderr+"' >&2\nexit 1\n")
 		_, err := NewPullsClient(r, WithGHBinary(script)).List(context.Background(), protocol.PRListParams{RepoPath: repoDir})
 		if !errors.Is(err, ErrGHNoGitHubRepo) {
 			t.Errorf("%s: got %v, want ErrGHNoGitHubRepo", name, err)
@@ -1116,9 +1103,7 @@ func TestPullsClientNoGitHubRepo(t *testing.T) {
 
 	// Other gh failures, such as the network, stay GHError.
 	script := filepath.Join(t.TempDir(), "gh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, script, "#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n")
 	_, err := NewPullsClient(r, WithGHBinary(script)).List(context.Background(), protocol.PRListParams{RepoPath: repoDir})
 	var ghErr *GHError
 	if !errors.As(err, &ghErr) || errors.Is(err, ErrGHNoGitHubRepo) {
@@ -1156,5 +1141,18 @@ func TestWorktreeIsCompleteWhenTheCallerLeaves(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(filepath.Join(wt.Path, "a.txt")); string(raw) != "one\n" {
 		t.Errorf("the worktree is half made: %q", raw)
+	}
+}
+
+// writeScript writes a program for the test to run. While the file is open for
+// writing, no parallel test may start a process: that one would hold the file
+// open too for a moment, and Linux doesn't run a file that is being written
+// ("text file busy").
+func writeScript(t *testing.T, path, script string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
 }

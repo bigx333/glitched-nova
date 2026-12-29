@@ -35,9 +35,7 @@ exit 1
 fi
 cat > "$TEST_DIR/summary"
 `
-	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, bin, script)
 	ctx := context.Background()
 	c := NewPullsClient(nil, WithGHBinary(bin))
 	o, err := c.Observe(ctx, "org/repo", 5)
