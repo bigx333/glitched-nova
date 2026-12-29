@@ -90,11 +90,11 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 	// Nothing goes out that the hub would cut off anyway.
 	out.States = out.States[:min(len(out.States), store.MaxIssueRows)]
 	for i := range out.States {
-		out.States[i].Name = store.Cut(out.States[i].Name, store.MaxIssueName)
+		out.States[i].Name, out.States[i].Color = store.Cut(out.States[i].Name, store.MaxIssueName), ""
 	}
 	out.Labels = out.Labels[:min(len(out.Labels), store.MaxIssueRows)]
 	for i := range out.Labels {
-		out.Labels[i].Name = store.Cut(out.Labels[i].Name, store.MaxIssueName)
+		out.Labels[i].Name, out.Labels[i].Color = store.Cut(out.Labels[i].Name, store.MaxIssueName), store.Cut(out.Labels[i].Color, store.MaxIssueName)
 	}
 	for _, iss := range all {
 		out.MaxNumber = max(out.MaxNumber, iss.Number)
@@ -119,6 +119,10 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 			}
 		}
 		raw, _ := json.Marshal(iss)
+		if len(raw) > 4*enough {
+			slog.Warn("an issue is too big for the hub to take over", "code", iss.Code, "bytes", len(raw))
+			continue
+		}
 		size += len(raw)
 		out.Issues = append(out.Issues, iss)
 		comments, err := s.store.ListIssueComments(ctx, iss.ID)
