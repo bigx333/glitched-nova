@@ -51,6 +51,7 @@ type Shell struct {
 	// Bottom sheet open flags.
 	ModelSheetOpen      bool
 	AccessSheetOpen     bool
+	TodoSheetOpen       bool
 	ProjectSheetOpen    bool
 	HubPairSheetOpen    bool
 	NewSandboxSheetOpen bool
@@ -271,6 +272,7 @@ type Shell struct {
 
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
+	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
 	newSandboxSheetSig *ui.Signal[bool]
@@ -522,6 +524,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.accessSheetSig == nil {
 		s.accessSheetSig = ui.NewSignal(s.AccessSheetOpen)
 	}
+	if s.todoSheetSig == nil {
+		s.todoSheetSig = ui.NewSignal(s.TodoSheetOpen)
+	}
 	if s.projectSheetSig == nil {
 		s.projectSheetSig = ui.NewSignal(s.ProjectSheetOpen)
 	}
@@ -630,6 +635,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.newCaptainTitleSig, s.NewCaptainTitle)
 	syncSig(s.modelSheetSig, s.ModelSheetOpen)
 	syncSig(s.accessSheetSig, s.AccessSheetOpen)
+	syncSig(s.todoSheetSig, s.TodoSheetOpen)
 	syncSig(s.projectSheetSig, s.ProjectSheetOpen)
 	syncSig(s.hubPairSheetSig, s.HubPairSheetOpen)
 	syncSig(s.newSandboxSheetSig, s.NewSandboxSheetOpen)
@@ -738,6 +744,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 
 	watchBool(s.modelSheetSig, &s.ModelSheetOpen)
 	watchBool(s.accessSheetSig, &s.AccessSheetOpen)
+	watchBool(s.todoSheetSig, &s.TodoSheetOpen)
 	watchBool(s.projectSheetSig, &s.ProjectSheetOpen)
 	watchBool(s.hubPairSheetSig, &s.HubPairSheetOpen)
 	watchBool(s.newSandboxSheetSig, &s.NewSandboxSheetOpen)
@@ -970,6 +977,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	// Global bottom sheets always mount cleanly at root level.
 	renderModelSheet(st, s)
 	renderAccessSheet(st, s)
+	renderTodoSheet(st, s)
 	renderProjectHostSheet(st, s)
 	renderHubPairSheet(st, s)
 	renderNewSandboxSheet(st, s)
@@ -2044,7 +2052,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 }
 
 func (s *Shell) anySheetOpen() bool {
-	return s.ModelSheetOpen || s.AccessSheetOpen || s.ProjectSheetOpen ||
+	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen
 }
