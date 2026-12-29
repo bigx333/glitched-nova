@@ -130,6 +130,17 @@ func TestPhoneSendsWhileTheAgentWorks(t *testing.T) {
 				}
 			} else {
 				compose("and the linter")
+				r := findRect(t, tt, "Send message")
+				at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+				tt.FingerDown(at)
+				advanceFrames(tt, time.Second)
+				tt.FingerMove(ui.Point{X: at.X, Y: at.Y - 200})
+				tt.Frame()
+				tt.FingerUp(ui.Point{X: at.X, Y: at.Y - 200})
+				tt.Frame()
+				if len(be.sent) != 1 {
+					t.Fatal("a finger that slid off Send sent the message")
+				}
 				holdByLabel(t, tt, "Send message")
 				sent(2, "and the linter", tc.send)
 			}
