@@ -2225,6 +2225,7 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 		}
 		e.compactMu.Unlock()
 		close(active.done)
+		e.NotifyThreadChanged(thread.ID)
 	})
 	defer ended()
 	e.sessionsMu.Lock()
