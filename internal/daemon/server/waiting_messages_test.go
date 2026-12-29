@@ -27,10 +27,10 @@ type sleepyHub struct {
 	thread   string
 }
 
-func newSleepyHub(t *testing.T, providerID protocol.SandboxProviderID) *sleepyHub {
+func newSleepyHub(t *testing.T, providerID protocol.SandboxProviderID, turns ...provider.MockTurnScript) *sleepyHub {
 	t.Helper()
 	h := &sleepyHub{t: t, dir: t.TempDir(), provider: providerID}
-	h.agent = provider.NewMockAdapter()
+	h.agent = provider.NewMockAdapter(turns...)
 	h.peer = startTestServer(t, h.agent)
 	h.box = &gatedBoat{
 		mockSandboxAdapter: newMockSandboxAdapter(providerID, h.peer),
@@ -177,7 +177,7 @@ func TestMessagesWaitForASleepingMachine(t *testing.T) {
 			att := upload(t, h.cli, h.thread, "shot.png", "image/png", img)
 			h.sleep()
 
-			res := h.send(protocol.MessageSendParams{Text: "first", AttachmentIDs: []string{att.ID}, ModelID: "mock-opus", Effort: protocol.EffortHigh, CommandID: "c1"})
+			res := h.send(protocol.MessageSendParams{Text: "first", AttachmentIDs: []string{att.ID}, ModelID: "mock-opus", Effort: protocol.EffortHigh, PermissionMode: protocol.PermissionAutoEdit, CommandID: "c1"})
 			if res.Queued == nil || res.Queued.Mode != protocol.QueuedMessageModeWaiting || len(res.Queued.Attachments) != 1 {
 				t.Fatalf("answer %+v", res)
 			}
@@ -202,10 +202,33 @@ func TestMessagesWaitForASleepingMachine(t *testing.T) {
 			if turn := h.agent.Sessions()[0].SentTurns()[0]; turn.Model != "mock-opus" || turn.Effort != protocol.EffortHigh {
 				t.Errorf("delivered with %q, %q", turn.Model, turn.Effort)
 			}
+			if th, err := h.peer.Store().GetThread(t.Context(), h.thread); err != nil || th.PermissionMode != protocol.PermissionAutoEdit {
+				t.Errorf("delivered with the access %q %v", th.PermissionMode, err)
+			}
 			if got := h.userMessages(t, h.thread); len(got) != 2 {
 				t.Errorf("the chat has %+v", got)
 			}
 		})
+	}
+}
+
+func TestWaitingMessageIsStillSteered(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat, provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true})
+	h.sleep()
+	h.send(protocol.MessageSendParams{Text: "long job"})
+	h.awaitWake()
+	var res protocol.MessageSendResult
+	if err := h.cli.Call(t.Context(), protocol.MethodMessageSteer, protocol.MessageSendParams{ThreadID: h.thread, Text: "in red"}, &res); err != nil || res.Queued == nil {
+		t.Fatalf("steer: %+v %v", res, err)
+	}
+	h.box.finish <- nil
+	waitUntil(t, "the steer", func() bool {
+		s := h.agent.Sessions()
+		return len(s) == 1 && len(s[0].RecordedSteers()) == 1
+	})
+	if got := h.arrived(); len(got) != 1 || !strings.Contains(got[0], "long job") {
+		t.Errorf("turns %q", got)
 	}
 }
 

@@ -34,11 +34,8 @@ const (
 var errMachineAsleep = errors.New("the machine is asleep")
 
 type waitingDelivery struct {
-	mu sync.Mutex
-	// running has the machines that messages are being delivered to. The value
-	// says that there may be more than the delivery has seen.
-	running map[string]bool
-	sending map[string]string // the message on its way to each
+	mu      sync.Mutex
+	sending map[string]string // the message on its way to each machine
 }
 
 // sendOrKeep sends the user's message to a thread on hostID, or keeps it if that
@@ -77,7 +74,7 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 	}
 	if err == nil {
 		// The machine is there, so what failed before may work now.
-		if err := s.retryWaiting(ctx, hostID); err != nil {
+		if err := s.markWaiting(ctx, hostID, "", ""); err != nil {
 			slog.Error("messages waiting for a machine", "host", hostID, "err", err)
 		}
 	}
@@ -130,29 +127,9 @@ func (s *Server) waitingChanged(ctx context.Context, hostID, threadID string) {
 // deliverWaiting wakes hostID and delivers what waits for it, one after
 // another, in the background.
 func (s *Server) deliverWaiting(hostID string) {
-	w := &s.waiting
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if _, on := w.running[hostID]; on {
-		w.running[hostID] = true
-		return
-	}
-	if w.running == nil {
-		w.running, w.sending = map[string]bool{}, map[string]string{}
-	}
-	w.running[hostID] = false
 	s.goCleanup(func() {
-		for {
-			s.deliverWaitingTo(s.bgCtx, hostID)
-			w.mu.Lock()
-			if !w.running[hostID] || s.bgCtx.Err() != nil {
-				delete(w.running, hostID)
-				w.mu.Unlock()
-				return
-			}
-			w.running[hostID] = false
-			w.mu.Unlock()
-		}
+		defer s.subagentPeerLocks.Lock("deliver:" + hostID)()
+		s.deliverWaitingTo(s.bgCtx, hostID)
 	})
 }
 
@@ -226,6 +203,9 @@ func (s *Server) takeWaiting(ctx context.Context, hostID string) *store.WaitingM
 		slog.Error("messages waiting for a machine", "host", hostID, "err", err)
 	}
 	if m != nil {
+		if s.waiting.sending == nil {
+			s.waiting.sending = map[string]string{}
+		}
 		s.waiting.sending[hostID] = m.Params.CommandID
 	}
 	return m
@@ -239,22 +219,13 @@ func (s *Server) waitingSent(hostID string) {
 
 // markWaiting notes why the messages for a machine, or those of one thread
 // there, could not be delivered. They stay until the user retries, discards
-// them, or sends another to that machine.
+// them, or sends another to that machine. "" is that: it tries again.
 func (s *Server) markWaiting(ctx context.Context, hostID, threadID, reason string) error {
 	threads, err := s.store.SetWaitingMessagesError(ctx, hostID, threadID, reason)
 	for _, id := range threads {
 		s.waitingChanged(ctx, hostID, id)
 	}
-	return err
-}
-
-// retryWaiting tries again to deliver what waits for a machine, if anything does.
-func (s *Server) retryWaiting(ctx context.Context, hostID string) error {
-	threads, err := s.store.SetWaitingMessagesError(ctx, hostID, "", "")
-	if len(threads) > 0 {
-		for _, id := range threads {
-			s.waitingChanged(ctx, hostID, id)
-		}
+	if reason == "" && len(threads) > 0 {
 		s.deliverWaiting(hostID)
 	}
 	return err
@@ -293,7 +264,7 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 	if err := s.errIfMachineDeleted(m.HostID); err != nil {
 		return nil, true, err
 	}
-	if err := s.retryWaiting(ctx, m.HostID); err != nil {
+	if err := s.markWaiting(ctx, m.HostID, "", ""); err != nil {
 		return nil, true, err
 	}
 	m.Shown.Error = ""
