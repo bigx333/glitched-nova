@@ -1205,6 +1205,7 @@ func (s *Server) streamSubscribeFS(ctx context.Context, req protocol.Request, em
 	if s.isRemoteHost(p.HostID) {
 		hostID := p.HostID
 		p.HostID = ""
+		noteSubscribed(ctx) // Reaching another host can take long.
 		return s.proxyRemoteStream(ctx, hostID, protocol.MethodSubscribeFS, p, true, emit)
 	}
 	// The names of changed files are held to the same guard as the files.
@@ -1212,11 +1213,15 @@ func (s *Server) streamSubscribeFS(ctx context.Context, req protocol.Request, em
 	if err != nil {
 		return err
 	}
-	watchSub, err := s.watchHub.Watch(root)
+	watchSub, err := s.watchHub.Subscribe(root)
 	if err != nil {
 		return err
 	}
 	defer watchSub.Close()
+	// What the client writes next is reported from here on. Don't hold it up
+	// or the events for the scan, which can take long.
+	noteSubscribed(ctx)
+	go watchSub.Scan()
 
 	for {
 		select {

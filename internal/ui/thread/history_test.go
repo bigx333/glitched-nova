@@ -179,19 +179,17 @@ func TestStopThatFailsIsTakenBack(t *testing.T) {
 // what it had when asked.
 type slowFirstBackend struct {
 	state.BaseBackend
-	msgs     []protocol.Message
-	calls    atomic.Int32
-	asked    chan struct{}
-	release  chan struct{}
-	answered chan struct{}
+	msgs    []protocol.Message
+	calls   atomic.Int32
+	asked   chan context.Context // the first load's
+	release chan struct{}
 }
 
-func (b *slowFirstBackend) ListMessages(context.Context, protocol.MessageListParams) (protocol.MessageListResult, error) {
+func (b *slowFirstBackend) ListMessages(ctx context.Context, _ protocol.MessageListParams) (protocol.MessageListResult, error) {
 	res := protocol.MessageListResult{Messages: b.msgs}
 	if b.calls.Add(1) == 1 {
-		close(b.asked)
+		b.asked <- ctx
 		<-b.release
-		defer close(b.answered)
 	}
 	return res, nil
 }
@@ -200,7 +198,7 @@ func (b *slowFirstBackend) ListMessages(context.Context, protocol.MessageListPar
 // load, which ends last, doesn't take newer messages away.
 func TestOldLoadDoesNotOverwriteNewerMessages(t *testing.T) {
 	all := tocTestMessages("t", time.Now().Add(-time.Hour), 0, 3)
-	b := &slowFirstBackend{msgs: all[:2], asked: make(chan struct{}), release: make(chan struct{}), answered: make(chan struct{})}
+	b := &slowFirstBackend{msgs: all[:2], asked: make(chan context.Context, 1), release: make(chan struct{})}
 	st := state.NewAppState(b)
 	st.Sound.SetMuted(true)
 	st.Connection = state.ConnConnected
@@ -212,7 +210,12 @@ func TestOldLoadDoesNotOverwriteNewerMessages(t *testing.T) {
 		ui.Show(open.Get, func() { thread.ChatView(st, "t") })
 	}, 500, 3000)
 	tt.Frame()
-	<-b.asked
+	var load context.Context
+	select {
+	case load = <-b.asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the chat did not load")
+	}
 
 	st.AttachWindow(nil) // from here on, results apply at once
 	open.Set(false)
@@ -226,8 +229,10 @@ func TestOldLoadDoesNotOverwriteNewerMessages(t *testing.T) {
 	open.Set(false) // the old load is handled on another goroutine, so nothing may draw
 	tt.Frame()
 	close(b.release)
-	<-b.answered
-	time.Sleep(100 * time.Millisecond) // it is handled right after
+	<-load.Done() // canceled once the result is handled
+	if !errors.Is(load.Err(), context.Canceled) {
+		t.Fatalf("the old load ended with %v", load.Err())
+	}
 	if n := len(st.ActiveMessages["t"]); n != 3 {
 		t.Fatalf("the old load left %d messages, want 3", n)
 	}

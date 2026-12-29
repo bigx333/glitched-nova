@@ -820,13 +820,6 @@ func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
 		t.Fatalf("SubscribeFS: %v", err)
 	}
 	defer fsStream.Cancel()
-	// The server doesn't hold back the write for the watch, so wait for it.
-	for srv.WatchedRootCountForTest() == 0 {
-		if err := fsCtx.Err(); err != nil {
-			t.Fatalf("the watch never started: %v", err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 
 	if _, err := cli.FSWrite(ctx, protocol.FSWriteParams{
 		RootPath: wsDir,
