@@ -916,6 +916,9 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 
 			ui.DynamicOn(func() string {
 				sn := snapFn()
+				if cs.Captain && sn.hostID == "" {
+					return "none"
+				}
 				if !sn.hasProject {
 					if cs.RequireProject.Get() {
 						return "none"
@@ -949,7 +952,7 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 
 		// 3. Branch, right-aligned: a base-branch picker for new worktrees
 		// and sandboxes, or the branch already checked out, read-only.
-		ui.Show(func() bool { return snapFn().hasProject }, func() {
+		ui.Show(func() bool { sn := snapFn(); return sn.hasProject && (!cs.Captain || sn.hostID != "") }, func() {
 			renderHomeBranchControl(st, cs, keyPrefix, snapFn)
 		})
 	})
