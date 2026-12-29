@@ -115,6 +115,11 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if err != nil {
 		return nil, err
 	}
+	for _, id := range p.AttachmentIDs {
+		if _, err := s.store.GetAttachment(ctx, id); err != nil {
+			return nil, fmt.Errorf("attachment %s: %w", id, err)
+		}
+	}
 	ownProject := p.ProjectID != ""
 	if parent, err := s.store.GetThread(ctx, p.ParentThreadID); err == nil {
 		p.ProjectID = cmp.Or(p.ProjectID, parent.ProjectID)
@@ -132,7 +137,7 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		ID: p.ID, Title: p.Title,
 		Thread: &protocol.ThreadCreateParams{
 			HostID: target.hostID, Kind: p.Kind, ProjectID: p.ProjectID, Title: p.Title, ProviderID: p.ProviderID, ModelID: p.ModelID,
-			Effort: p.Effort, PermissionMode: p.PermissionMode, WorktreeMode: p.WorktreeMode, BaseBranch: p.BaseBranch, InitialPrompt: p.Prompt,
+			Effort: p.Effort, PermissionMode: p.PermissionMode, WorktreeMode: p.WorktreeMode, BaseBranch: p.BaseBranch, InitialPrompt: p.Prompt, AttachmentIDs: p.AttachmentIDs,
 		},
 		Crew: &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captain.ID, ParentThreadID: p.ParentThreadID, ShareWith: target.share.ID, OwnProject: ownProject, Project: project},
 	}
@@ -549,7 +554,7 @@ func (s *Server) startCrewHere(ctx context.Context, p protocol.CrewStartParams, 
 	c := protocol.ThreadCreateParams{
 		HostID: hosts.LocalHostIDAlias, Kind: p.Kind, ProjectID: p.ProjectID, ParentThreadID: p.ParentThreadID, CaptainID: p.CaptainID,
 		Title: p.Title, ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, PermissionMode: p.PermissionMode,
-		WorktreeMode: p.WorktreeMode, BaseBranch: p.BaseBranch,
+		WorktreeMode: p.WorktreeMode, BaseBranch: p.BaseBranch, AttachmentIDs: p.AttachmentIDs,
 	}
 	if share.ID != "" && p.WorktreeMode == "checkout" {
 		useFolderOf(&c, share)
@@ -802,8 +807,10 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	c, t := *p.Crew, *p.Thread
 	hostID := t.HostID
 	defer func() { err = s.withoutAddress(context.WithoutCancel(ctx), hostID, err) }()
-	if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
-		return protocol.Thread{}, err
+	if s.isRemoteHost(hostID) {
+		if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
+			return protocol.Thread{}, err
+		}
 	}
 	captain, err := s.captain(ctx, c.CaptainID)
 	if err != nil {

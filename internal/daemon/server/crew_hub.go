@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -28,6 +29,7 @@ const (
 	hubRPCPrefix     = "/hub/rpc/"
 	hubHelloPath     = hubRPCPrefix + "hello"
 	hubCallPath      = hubRPCPrefix + "call"
+	hubFilesCallPath = hubRPCPrefix + "call-with-files" // an older hub would drop the files
 	hubCallWait      = 5 * time.Second
 	hubCallLimit     = 16 << 20
 	crewDeliverRetry = 10 * time.Second
@@ -57,6 +59,8 @@ type hubCall struct {
 	Captain *store.CaptainCard `json:"captain,omitempty"`
 	// Project is the one that new crew work on, unless they share a machine.
 	Project *protocol.LaunchProject `json:"project,omitempty"`
+	// Files are the attachments that Params name. The hub fetches them.
+	Files []protocol.Attachment `json:"files,omitempty"`
 }
 
 type hubReply struct {
@@ -237,6 +241,19 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 		}
 		call.Params = raw
 	}
+	var with struct {
+		AttachmentIDs []string `json:"attachmentIds"`
+	}
+	if req.Method == protocol.MethodCaptainCrewStart || req.Method == protocol.MethodMessageSend {
+		_ = protocol.UnmarshalParams(req.Params, &with)
+	}
+	for _, id := range with.AttachmentIDs {
+		att, err := s.store.GetAttachment(ctx, id)
+		if err != nil {
+			return nil, true, fmt.Errorf("attachment %s: %w", id, err)
+		}
+		call.Files = append(call.Files, protocol.Attachment{ID: att.ID, Filename: att.Filename, MimeType: att.MimeType})
+	}
 	res, err := s.callHub(ctx, call)
 	var rpcErr *protocol.RPCError
 	if errors.Is(err, errNotManaged) || (errors.As(err, &rpcErr) && rpcErr.Message == addedCrew) {
@@ -263,7 +280,11 @@ func (s *Server) callHub(ctx context.Context, call hubCall) (json.RawMessage, er
 	if err != nil {
 		return nil, err
 	}
-	status, raw, err := s.askHub(ctx, hubCallWait, hubCallPath, body)
+	path := hubCallPath
+	if len(call.Files) > 0 {
+		path = hubFilesCallPath
+	}
+	status, raw, err := s.askHub(ctx, hubCallWait, path, body)
 	if err != nil {
 		return nil, hubAway()
 	}
@@ -292,7 +313,7 @@ func (s *Server) serveHubRPC(w http.ResponseWriter, r *http.Request, hostID stri
 	case r.Method != http.MethodPost:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	case r.URL.Path == hubHelloPath:
-	case r.URL.Path == hubCallPath:
+	case r.URL.Path == hubCallPath || r.URL.Path == hubFilesCallPath:
 		answerHubCall(w, r, func(ctx context.Context, call hubCall) (any, error) { return s.answerSandbox(ctx, hostID, call) })
 	case r.URL.Path == hubIssuesPath:
 		answerHubCall(w, r, func(ctx context.Context, call hubIssueCall) (any, error) { return s.answerIssues(ctx, hostID, call) })
@@ -429,6 +450,9 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if call.Project == nil {
 			p.ProjectID = ""
 		}
+		if p.AttachmentIDs, err = s.fetchAttachments(ctx, hostID, "", call.Files); err != nil {
+			return nil, err
+		}
 		return s.startCrew(ctx, p, captain, ceiling, call.Project)
 	case protocol.MethodHostList:
 		p, err := decodeParams[protocol.HostListParams](call.Params)
@@ -488,8 +512,11 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if err != nil {
 			return nil, err
 		}
-		if len(p.AttachmentIDs) > 0 {
-			return nil, refuse(protocol.ErrCodeUnsupported, "Attachments can't be sent to crew on another machine yet.")
+		if err := mayReach(p.ThreadID); err != nil {
+			return nil, err
+		}
+		if p.AttachmentIDs, err = s.fetchAttachments(ctx, hostID, p.ThreadID, call.Files); err != nil {
+			return nil, err
 		}
 		if !isUnsetMode(p.PermissionMode) {
 			p.PermissionMode = lowerPermissionMode(ceiling, p.PermissionMode)
