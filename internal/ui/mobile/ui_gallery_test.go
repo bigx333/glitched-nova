@@ -550,10 +550,6 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func()) *mobi
 	switch fx {
 	case galFull:
 		galSeed(st, be, hubs)
-		// The fixture is what the hub has: its empty answer must not clear it.
-		for id := range st.ActiveMessages {
-			sh.MessagesLoaded[id] = true
-		}
 	case galEmpty:
 		galConnect(st, hubs)
 	case galOnboarding:
@@ -573,6 +569,10 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func()) *mobi
 	// Machines data is already in the fixture; skip the fetch so an empty
 	// fixture stays empty.
 	sh.MachinesFetched = true
+	// The fixture is what the hub has: its empty answer must not clear it.
+	for id := range st.ActiveMessages {
+		sh.MessagesLoaded[id] = true
+	}
 
 	root := func() { RootView(st, sh) }
 	if view != nil {
