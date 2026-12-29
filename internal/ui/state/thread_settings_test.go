@@ -74,3 +74,87 @@ func TestThreadSettingsAreSentOneAtATime(t *testing.T) {
 		})
 	}
 }
+
+// queuedHub answers thread.update at once; before runs ahead of answer n.
+type queuedHub struct {
+	state.BaseBackend
+	sent   []protocol.ThreadUpdateParams
+	before []func()
+	refuse map[int]bool
+}
+
+func (b *queuedHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	n := len(b.sent)
+	b.sent = append(b.sent, p)
+	if n < len(b.before) {
+		b.before[n]()
+	}
+	if b.refuse[n] {
+		return protocol.Thread{}, errors.New("refused")
+	}
+	return protocol.Thread{ID: p.ID}, nil
+}
+
+// An old list that comes while another setting waits is not what a later
+// refusal goes back to.
+func TestThreadSettingRefusedAfterAnOldList(t *testing.T) {
+	be := &queuedHub{refuse: map[int]bool{2: true}}
+	st := state.NewAppState(be)
+	st.UpsertThread(protocol.Thread{ID: "t", Effort: protocol.EffortLow})
+	pick := func(p protocol.ThreadUpdateParams) {
+		p.ID = "t"
+		st.ChangeThreadSettings(p, func(func(*protocol.Thread)) {})
+	}
+	effort := func(e protocol.ReasoningEffort) func() {
+		return func() { pick(protocol.ThreadUpdateParams{Effort: &e}) }
+	}
+	project := "p1"
+	be.before = []func(){
+		func() { pick(protocol.ThreadUpdateParams{ProjectID: &project}) },
+		func() {
+			st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.Effort = protocol.EffortLow })
+			effort(protocol.EffortMax)()
+		},
+	}
+	effort(protocol.EffortHigh)()
+	if th, _ := st.FindThread("t"); th.Effort != protocol.EffortHigh || len(be.sent) != 3 {
+		t.Errorf("effort %q after %d changes, want high as the hub has", th.Effort, len(be.sent))
+	}
+}
+
+// A speed belongs to the model shown when it was picked. It isn't sent when
+// the thread ends up with another one.
+func TestThreadSpeedFollowsItsModel(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		refused, synced bool // synced: a list shows the old model again before the speed is picked
+		sent            int
+		model, speed    string
+	}{
+		{"its model accepted", false, false, 2, "b", "fast"},
+		{"its model refused", true, false, 1, "a", "standard"},
+		{"the old model's, new one refused", true, true, 2, "a", "fast"},
+		{"the old model's, new one accepted", false, true, 1, "b", "standard"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be := &queuedHub{refuse: map[int]bool{0: tc.refused}}
+			st := state.NewAppState(be)
+			st.UpsertThread(protocol.Thread{ID: "t", ModelID: "a", Speed: "standard"})
+			pick := func(p protocol.ThreadUpdateParams) {
+				p.ID = "t"
+				st.ChangeThreadSettings(p, func(func(*protocol.Thread)) {})
+			}
+			model, speed := "b", protocol.ModelSpeed("fast")
+			be.before = []func(){func() {
+				if tc.synced {
+					st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.ModelID = "a" })
+				}
+				pick(protocol.ThreadUpdateParams{Speed: &speed})
+			}}
+			pick(protocol.ThreadUpdateParams{ModelID: &model})
+			if th, _ := st.FindThread("t"); th.ModelID != tc.model || string(th.Speed) != tc.speed || len(be.sent) != tc.sent {
+				t.Errorf("%s at %s after %d changes, want %s at %s after %d", th.ModelID, th.Speed, len(be.sent), tc.model, tc.speed, tc.sent)
+			}
+		})
+	}
+}
