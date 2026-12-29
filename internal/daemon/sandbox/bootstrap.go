@@ -3,6 +3,7 @@ package sandbox
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -742,8 +743,10 @@ func resolveLocalNovadBundle(ctx context.Context, arch string, allowDownload boo
 // novadBuiltHere holds what this process has put there.
 var (
 	novadCacheMu   sync.Mutex
-	novadBuiltHere = map[string]os.FileInfo{}
+	novadBuiltHere = map[string]bool{}
 )
+
+const novadCacheFor = 7 * 24 * time.Hour // since it was built
 
 // hubCommit is the Git commit this program was built from, or "" if that isn't
 // known or there were uncommitted changes. It is a variable for tests.
@@ -787,44 +790,39 @@ func BuildOrCacheLinuxNovad(ctx context.Context, repoDir, cacheDir, arch string)
 		return envBin, nil
 	}
 
-	cacheDir = strings.TrimSpace(cacheDir)
-	ownCache := cacheDir == ""
-	if ownCache {
-		cacheDir = filepath.Join(os.TempDir(), "nova-bootstrap-cache")
-		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-			dir := filepath.Join(home, ".glitched-nova", "bin")
-			if os.MkdirAll(dir, 0o700) == nil {
-				cacheDir = dir
-			}
-		}
-	}
-	outPath := filepath.Join(cacheDir, binName)
-
-	// 2. Bundled app resources relative to os.Executable().
+	// 2. Bundled app resources relative to os.Executable(), or a novad beside it if
+	// that is of the same version.
+	commit := hubCommit()
+	fits := func(path string) bool { return commit != "" && novadCommit(path) == commit }
 	if exePath, err := os.Executable(); err == nil && exePath != "" {
 		exeDir := filepath.Dir(exePath)
-		for _, candidate := range []string{
-			filepath.Join(exeDir, "..", "Resources", binName),
-			filepath.Join(exeDir, binName),
-		} {
-			cleaned := filepath.Clean(candidate)
-			// A hub that is installed in the cache folder has the cached one beside it.
-			if fileExistsNonEmpty(cleaned) && !sameFile(cleaned, outPath) {
-				return cleaned, nil
-			}
+		if bundled := filepath.Join(exeDir, "..", "Resources", binName); fileExistsNonEmpty(bundled) {
+			return bundled, nil
+		}
+		if beside := filepath.Join(exeDir, binName); fits(beside) {
+			return beside, nil
 		}
 	}
 
-	// 3. The cache. Its name doesn't say which version it holds.
+	// 3. The cache. Other hubs of this user may share it, so each version has a file
+	// of its own, and so has each process that doesn't know its version.
 	novadCacheMu.Lock()
 	defer novadCacheMu.Unlock()
-	commit := hubCommit()
-	if fileExistsNonEmpty(outPath) {
-		st, _ := os.Stat(outPath)
-		built := novadBuiltHere[outPath]
-		if !ownCache || (commit != "" && novadCommit(outPath) == commit) ||
-			(commit == "" && built != nil && st != nil && os.SameFile(built, st) && built.ModTime().Equal(st.ModTime())) {
+	outPath := filepath.Join(strings.TrimSpace(cacheDir), binName)
+	if strings.TrimSpace(cacheDir) != "" {
+		if fileExistsNonEmpty(outPath) {
 			return outPath, nil
+		}
+	} else {
+		outPath = filepath.Join(novadCacheDir(), binName+"-"+cmp.Or(commit, fmt.Sprintf("process-%d", os.Getpid())))
+		if fits(outPath) || (novadBuiltHere[outPath] && fileExistsNonEmpty(outPath)) {
+			return outPath, nil
+		}
+		old, _ := filepath.Glob(filepath.Join(filepath.Dir(outPath), binName+"-*"))
+		for _, path := range old {
+			if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) > novadCacheFor {
+				_ = os.Remove(path)
+			}
 		}
 	}
 
@@ -836,10 +834,22 @@ func BuildOrCacheLinuxNovad(ctx context.Context, repoDir, cacheDir, arch string)
 		}
 		return "", fmt.Errorf("the hub has no Linux novad of %s to put on a VM, and can't build it: %w. Build one from the hub's source with \"CGO_ENABLED=0 GOOS=linux GOARCH=%s go build ./cmd/novad\" and set NOVA_LINUX_NOVAD_BIN to it", version, err, arch)
 	}
-	if st, err := os.Stat(outPath); err == nil {
-		novadBuiltHere[outPath] = st
-	}
+	novadBuiltHere[outPath] = true
 	return outPath, nil
+}
+
+// novadCacheDir is in the home folder, or in the temp folder if that can't be
+// written to.
+func novadCacheDir() string {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		dir := filepath.Join(home, ".glitched-nova", "bin")
+		_ = os.MkdirAll(dir, 0o700)
+		if probe, err := os.MkdirTemp(dir, ".novad-build-"); err == nil {
+			_ = os.Remove(probe)
+			return dir
+		}
+	}
+	return filepath.Join(os.TempDir(), "nova-bootstrap-cache")
 }
 
 // buildLinuxNovad cross-compiles novad from a commit of the source, or from the
@@ -889,12 +899,6 @@ func buildLinuxNovad(ctx context.Context, repoDir, commit, arch, outPath string)
 		return fmt.Errorf("finalize cached novad binary: %w", err)
 	}
 	return nil
-}
-
-func sameFile(a, b string) bool {
-	x, errA := os.Stat(a)
-	y, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(x, y)
 }
 
 func fileExistsNonEmpty(p string) bool {

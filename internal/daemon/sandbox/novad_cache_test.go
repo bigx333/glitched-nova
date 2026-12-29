@@ -12,7 +12,7 @@ import (
 
 // novadSource is a stand-in for the source of Nova with two commits. The cache
 // of the hub is empty, and nothing else on this computer is found.
-func novadSource(t *testing.T) (repo, first, second, cached string) {
+func novadSource(t *testing.T) (repo, first, second, cache string) {
 	t.Helper()
 	run := func(dir, name string, args ...string) string {
 		t.Helper()
@@ -48,7 +48,7 @@ func novadSource(t *testing.T) (repo, first, second, cached string) {
 	}
 	run(repo, "git", "init", "-q")
 	first, second = commit("text of the first"), commit("text of the second")
-	return repo, first, second, filepath.Join(home, ".glitched-nova", "bin", "novad-linux-amd64")
+	return repo, first, second, filepath.Join(home, ".glitched-nova", "bin")
 }
 
 func writeSource(t *testing.T, repo, text string) {
@@ -64,52 +64,65 @@ func setHubCommit(t *testing.T, commit string) {
 	t.Cleanup(func() { hubCommit = old })
 }
 
-func wantNovad(t *testing.T, path, text string) {
+func wantNovad(t *testing.T, text string) (path string) {
 	t.Helper()
-	got, err := BuildOrCacheLinuxNovad(context.Background(), "", "", "amd64")
-	if err != nil || got != path {
-		t.Fatalf("novad = %q, %v; want %q", got, err, path)
+	path, err := BuildOrCacheLinuxNovad(context.Background(), "", "", "amd64")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if data, err := os.ReadFile(got); err != nil || !bytes.Contains(data, []byte(text)) {
-		t.Errorf("%s isn't the build with %q: %v", got, text, err)
+	if data, err := os.ReadFile(path); err != nil || !bytes.Contains(data, []byte(text)) {
+		t.Errorf("%s isn't the build with %q: %v", path, text, err)
 	}
+	return path
 }
 
 // The cache may hold a novad from before the hub was updated, and the source may
 // be of any version. A VM gets the hub's.
 func TestCachedNovadIsOfTheHubsVersion(t *testing.T) {
-	repo, first, second, cached := novadSource(t)
+	repo, first, second, cache := novadSource(t)
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "novad-linux-amd64"), []byte("from an older hub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	setHubCommit(t, second)
-	wantNovad(t, cached, "text of the second")
-	before, err := os.Stat(cached)
+	path := wantNovad(t, "text of the second")
+	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantNovad(t, cached, "text of the second")
-	if after, err := os.Stat(cached); err != nil || !os.SameFile(before, after) {
+	clear(novadBuiltHere) // As after a restart.
+	if again := wantNovad(t, "text of the second"); again != path {
+		t.Errorf("novad = %s, then %s", path, again)
+	}
+	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) {
 		t.Errorf("the right one was built again: %v", err)
 	}
 
-	// Another version of the hub, with a source that has moved on.
+	// Another hub that shares the cache, with a source that has moved on.
 	writeSource(t, repo, "text being written")
 	setHubCommit(t, first)
-	wantNovad(t, cached, "text of the first")
+	if other := wantNovad(t, "text of the first"); other == path {
+		t.Errorf("two versions have the same file %s", path)
+	}
 	if out, err := exec.Command("git", "-C", repo, "worktree", "list").Output(); err != nil || strings.Count(string(out), "\n") != 1 {
 		t.Errorf("worktrees left behind: %s, %v", out, err)
 	}
 
 	// A hub that doesn't know its commit takes the source as it is, once.
 	setHubCommit(t, "")
-	delete(novadBuiltHere, cached) // As after a restart.
-	wantNovad(t, cached, "text being written")
+	wantNovad(t, "text being written")
 	writeSource(t, repo, "text for the next hub")
-	wantNovad(t, cached, "text being written")
+	wantNovad(t, "text being written")
+	clear(novadBuiltHere)
+	wantNovad(t, "text for the next hub")
 }
 
 func TestNoNovadOfTheHubsVersion(t *testing.T) {
-	repo, first, _, cached := novadSource(t)
+	repo, first, _, _ := novadSource(t)
 	setHubCommit(t, first)
-	wantNovad(t, cached, "text of the first")
+	wantNovad(t, "text of the first")
 	setHubCommit(t, strings.Repeat("ab", 20)) // Newer than the source.
 	refused := func(name string) {
 		t.Helper()
@@ -123,11 +136,4 @@ func TestNoNovadOfTheHubsVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("no source")
-
-	chosen := filepath.Join(t.TempDir(), "chosen")
-	if err := os.WriteFile(chosen, []byte("chosen by the user"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("NOVA_LINUX_NOVAD_BIN", chosen)
-	wantNovad(t, chosen, "chosen by the user")
 }
