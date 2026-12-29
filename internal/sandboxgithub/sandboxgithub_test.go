@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -219,6 +220,10 @@ func TestGitConfigWithRealGit(t *testing.T) {
 	if b, err := os.ReadFile(store); err == nil {
 		t.Errorf("the login was stored: %q", b)
 	}
+	// ... not even one that comes after Nova's.
+	if out, errs, _ := run(t, env, "", helperInput, "git", "-c", "credential.helper=store --file="+store, "credential", "fill"); strings.Contains(out+errs, testToken) || !strings.Contains(errs, "Another credential helper") {
+		t.Errorf("with a later helper: %q, stderr %q", out, errs)
+	}
 	if got := runGit(t, env, "", "", "config", "--get-urlmatch", "credential.helper", "https://gitlab.com/org/repo.git"); !strings.HasPrefix(got, "store") {
 		t.Errorf("non-GitHub credential.helper = %q, want store", got)
 	}
@@ -249,6 +254,21 @@ func TestGitWithoutLogin(t *testing.T) {
 	ownEnv := append(env, "GIT_CONFIG_GLOBAL="+global)
 	if got := runGit(t, ownEnv, "", helperInput, "credential", "fill"); !strings.Contains(got, "password=own") {
 		t.Errorf("the sandbox's own login is not used: %q", got)
+	}
+
+	// The settings that keep a repository from running programs still hold,
+	// also where they repeat Nova's helper (see guard in runtime/git).
+	repo := t.TempDir()
+	ran := filepath.Join(repo, "ran")
+	runGit(t, env, repo, "", "init", "-q")
+	runGit(t, env, repo, "", "config", "credential.helper", "!touch '"+ran+"'; :")
+	guarded := append(slices.Clone(env), "GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_1=credential.helper", "GIT_CONFIG_VALUE_1=",
+		"GIT_CONFIG_KEY_2=credential.https://github.com.helper", "GIT_CONFIG_VALUE_2=!"+f.command(credentialCommand))
+	if _, errs, code := run(t, guarded, repo, helperInput, "git", "credential", "fill"); code == 0 || !strings.Contains(errs, signedOut.Access.Message) {
+		t.Errorf("guarded: exit %d, stderr %q", code, errs)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the repository's own helper ran")
 	}
 
 	// Late login: the same environment works from the next command on.
@@ -295,7 +315,13 @@ func TestGHWrapper(t *testing.T) {
 		`gh pr list --repo=acme.ghe.com/o/r`:     "args=pr list --repo=acme.ghe.com/o/r token=",
 		`gh repo clone https://acme.ghe.com/o/r`: "args=repo clone https://acme.ghe.com/o/r token=",
 		`GH_HOST=acme.ghe.com gh pr list`:        "args=pr list token=",
+		`GH_REPO=acme.ghe.com/o/r gh pr list`:    "args=pr list token=",
+		`GH_REPO=o/r gh pr list`:                 "args=pr list token=" + testToken,
 		`GH_TOKEN=mine gh pr list`:               "args=pr list token=mine",
+		`gh auth status`:                         "args=auth status token=" + testToken,
+		`gh auth status --show-token`:            "args=auth status --show-token token=",
+		`gh auth status -t`:                      "args=auth status -t token=",
+		`gh auth token`:                          "args=auth token token=",
 	} {
 		if out, errs, code := call(env, script); strings.TrimSpace(out) != want || code != 0 {
 			t.Errorf("%s: %q (exit %d, stderr %q), want %q", script, strings.TrimSpace(out), code, errs, want)
@@ -373,13 +399,13 @@ func TestCloneCommitPush(t *testing.T) {
 			return
 		}
 		defer up.Close()
-		w.WriteHeader(http.StatusOK)
-		down, _, err := w.(http.Hijacker).Hijack()
+		down, buf, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			return
 		}
 		defer down.Close()
-		go func() { _, _ = io.Copy(up, down); _ = up.Close() }()
+		_, _ = io.WriteString(down, "HTTP/1.1 200 OK\r\n\r\n")
+		go func() { _, _ = io.Copy(up, buf); _ = up.Close() }()
 		_, _ = io.Copy(down, up)
 	}))
 	t.Cleanup(proxy.Close)

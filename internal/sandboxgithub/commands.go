@@ -133,9 +133,13 @@ func runCredential(ctx context.Context, dataDir, action string, c IO) int {
 	}
 	token := c.ownToken()
 	if token == "" {
+		if laterHelper(ctx, c.Environ) {
+			fmt.Fprintln(c.Stderr, "nova: Another credential helper is set for this command and could store the login, so Nova doesn't lend it. Leave out that helper to use Nova's.")
+			return 0
+		}
 		r := fetch(ctx, dataDir)
 		if token = r.Token; token == "" {
-			if own := otherHelpers(ctx, input.String(), c.Environ); own != "" {
+			if own := otherHelpers(ctx, dataDir, input.String(), c.Environ); own != "" {
 				fmt.Fprint(c.Stdout, own)
 				return 0
 			}
@@ -151,16 +155,48 @@ func runCredential(ctx context.Context, dataDir, action string, c IO) int {
 	return 0
 }
 
+// isOwnHelper recognizes Nova's helper in git's config.
+func isOwnHelper(value string) bool {
+	return strings.Contains(value, " "+credentialCommand+" --data-dir ")
+}
+
+// laterHelper reports whether git asks another helper after Nova's, as with
+// "git -c credential.helper=store". Git hands a login that worked to all.
+func laterHelper(ctx context.Context, environ []string) bool {
+	cmd := exec.CommandContext(ctx, "git", "config", "-z", "--get-regexp", `^credential\.(.*\.)?helper$`)
+	cmd.Env = environ
+	out, _ := cmd.Output()
+	own, later := false, false
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		_, value, _ := strings.Cut(entry, "\n")
+		if isOwnHelper(value) {
+			own, later = true, false
+		} else if value != "" {
+			later = true
+		}
+	}
+	return own && later
+}
+
 // otherHelpers asks the credential helpers that the sandbox's own git config
-// has, which Nova's config hides.
-func otherHelpers(ctx context.Context, input string, environ []string) string {
+// has, which Nova's config hides. Other settings in environ stay, since they
+// may keep a repository from running programs.
+func otherHelpers(ctx context.Context, dataDir, input string, environ []string) string {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "credential", "fill")
+	config := Setup{DataDir: dataDir}.gitConfig()
 	for _, e := range environ {
-		if !strings.HasPrefix(e, "GIT_CONFIG_COUNT=") && !strings.HasPrefix(e, "GIT_ASKPASS=") && !strings.HasPrefix(e, "SSH_ASKPASS=") {
-			cmd.Env = append(cmd.Env, e)
+		k, v, _ := strings.Cut(e, "=")
+		switch {
+		case k == "GIT_ASKPASS" || k == "SSH_ASKPASS":
+			continue
+		case strings.HasPrefix(k, "GIT_CONFIG_VALUE_") && v == config:
+			e = k + "=" + os.DevNull
+		case strings.HasPrefix(k, "GIT_CONFIG_VALUE_") && isOwnHelper(v):
+			e = k + "=" // This helper must not ask itself.
 		}
+		cmd.Env = append(cmd.Env, e)
 	}
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS=")
 	cmd.Stdin = strings.NewReader(input + "\n")
@@ -180,7 +216,10 @@ func runGH(ctx context.Context, dataDir string, args []string, c IO) int {
 	}
 	env := c.Environ
 	hosts := ghHosts(c)
-	if c.ownToken() == "" && usesLogin(args) && !otherHost(args, c.getenv("GH_HOST"), hosts) {
+	if len(args) > 1 && args[0] == "auth" && args[1] == "token" && c.ownToken() == "" && hosts == "" {
+		fmt.Fprintln(c.Stderr, "nova: The login that Nova lends to this sandbox isn't shown. git and gh use it by themselves.")
+	}
+	if c.ownToken() == "" && usesLogin(args) && !otherHost(append(slices.Clone(args), c.getenv("GH_REPO")), c.getenv("GH_HOST"), hosts) {
 		r := fetch(ctx, dataDir)
 		switch {
 		case r.Token != "":
@@ -243,7 +282,10 @@ func usesLogin(args []string) bool {
 	case "help", "version", "--version", "completion", "alias", "config":
 		return false
 	case "auth":
-		return len(args) > 1 && (args[1] == "status" || args[1] == "token" || args[1] == "git-credential")
+		// "token" and "status --show-token" would print the login.
+		return len(args) > 1 && (args[1] == "git-credential" || args[1] == "status" && !slices.ContainsFunc(args[2:], func(a string) bool {
+			return strings.HasPrefix(a, "--show-token") || strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "t")
+		}))
 	}
 	return true
 }
