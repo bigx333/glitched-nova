@@ -233,6 +233,8 @@ func TestCrewWithoutAHubToAsk(t *testing.T) {
 	wantRefusal(t, "a start without the hub", err, protocol.ErrCodeUnavailable, "hub can't be reached")
 	_, err = f.agent.ThreadGet(ctx, painter.ID)
 	wantRefusal(t, "a look at crew without the hub", err, protocol.ErrCodeUnavailable, "hub can't be reached")
+	_, err = f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.kirk.ProjectID, Title: "Refused", WorktreeMode: "checkout"})
+	wantRefusal(t, "a new Captain without the hub", err, protocol.ErrCodeUnavailable, "hub can't be reached")
 	threads, err := f.vms[0].Store().ListThreads(ctx, protocol.ThreadListParams{})
 	if err != nil || slices.ContainsFunc(threads.Threads, func(th protocol.Thread) bool { return th.Title == "Refused" }) {
 		t.Errorf("threads on the Captain's VM = %+v, %v", threads, err)
@@ -709,8 +711,12 @@ func TestCaptainsMadeByAgents(t *testing.T) {
 	if known, err := f.hub.Store().RemoteCaptain(ctx, sulu.ID); err != nil || known.PermissionMode != low || known.HostID != f.kirk.HostID {
 		t.Errorf("the hub has %+v, %v", known, err)
 	}
+	before, _ := f.hub.Store().RemoteCaptainsOn(ctx, f.kirk.HostID)
 	_, err = f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.kirk.ProjectID, Title: "Raised", WorktreeMode: "checkout", PermissionMode: full})
 	wantRefusal(t, "more than the hub has on record", err, protocol.ErrCodeForbidden, "exceeds ceiling")
+	if after, err := f.hub.Store().RemoteCaptainsOn(ctx, f.kirk.HostID); err != nil || len(after) != len(before) {
+		t.Errorf("a refused Captain is on record: %v, %v; before %v", after, err, before)
+	}
 
 	// The hub has no mode on record for crew and plain threads.
 	guest, err := f.vms[0].Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Guest", ProjectID: f.kirk.ProjectID, PermissionMode: full})
