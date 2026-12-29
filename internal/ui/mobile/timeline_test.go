@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/visuals"
 )
 
 const toolsThread = "th-tools"
@@ -456,4 +458,51 @@ func TestOpeningAGroupDoesNotMoveIt(t *testing.T) {
 		st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], answer("new", "One more thing"))
 	})
 	inChat(t, tt, "closed again", "One more thing")
+}
+
+// A visual that loads after the chat opened leaves the newest message in view.
+func TestVisualThatLoadsLateKeepsTheNewestMessage(t *testing.T) {
+	f := &awayWidgetFetcher{why: errors.New("asleep"), data: []byte(`{"root":{"type":"text","text":"` + strings.Repeat("Many words that take many lines. ", 60) + `Loaded"}}`)}
+	onUI := make(chan func(), 32)
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{Fetcher: f, OnUI: func(fn func()) { onUI <- fn }})
+	defer rt.Close()
+	st, _, tt := toolsChat(t, 390, 0, false)
+	changeChat(st, tt, func() {
+		st.VisualRuntime = rt
+		w := toolItem("w", "", time.Now(), protocol.TurnPhaseDone)
+		w.Kind, w.ToolName = protocol.TurnItemMCPTool, "show_visual"
+		w.OutputPreview = `{"id":"vis_late","version":1,"kind":"widget_visual","visualKind":"widget","title":"Crew load"}`
+		st.ActiveTurnItems[toolsThread] = []protocol.TurnItem{w}
+		for i := range 30 {
+			m := answer(fmt.Sprintf("m-%d", i), fmt.Sprintf("Before %d", i))
+			m.CreatedAt = w.CreatedAt.Add(-time.Minute)
+			st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], m)
+		}
+		last := answer("last", "The newest message")
+		last.CreatedAt = w.CreatedAt.Add(time.Second)
+		st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], last)
+	})
+	wait := func(text string) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); !strings.Contains(strings.Join(tt.Texts(), "\n"), text); time.Sleep(5 * time.Millisecond) {
+			for len(onUI) > 0 {
+				(<-onUI)()
+			}
+			tt.Frame()
+			if time.Now().After(end) {
+				t.Fatalf("no %q; texts=%q", text, tt.Texts())
+			}
+		}
+		tt.Frame()
+	}
+	wait("Try again")
+	before := inChat(t, tt, "opened", "The newest message")
+	f.mu.Lock()
+	f.why = nil
+	f.mu.Unlock()
+	tapByLabel(t, tt, "Try again")
+	wait("Loaded")
+	if after := inChat(t, tt, "loaded", "The newest message"); math.Abs(float64(after.Y-before.Y)) > 1 {
+		t.Errorf("the newest message moved from %v to %v", before.Y, after.Y)
+	}
 }
