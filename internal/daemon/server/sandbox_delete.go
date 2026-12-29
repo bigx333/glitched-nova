@@ -79,10 +79,16 @@ func (s *Server) copySandboxChats(ctx context.Context, h protocol.Host, leaving 
 			}
 		}
 		// Last, because they are large and share the time limit.
-		p.UnsavedVisualThreads = s.saveVisuals(ctx, cli, h.ID, threads)
+		if n := s.saveVisuals(ctx, cli, h.ID, threads); n > 0 {
+			what := fmt.Sprintf("some images or other visuals of %d of the chats could not be saved", n)
+			if p.CopyError != "" {
+				what = p.CopyError + "; " + what
+			}
+			fail(errors.New(what))
+		}
 	}
 	if p.Copy != protocol.SandboxCopyCurrent && s.checkSandboxGone(ctx, h) {
-		p.Copy, p.CopyError, p.UncopiedThreads, p.WorkingThreads, p.UnsavedVisualThreads = protocol.SandboxCopyGone, "", 0, 0, 0
+		p.Copy, p.CopyError, p.UncopiedThreads, p.WorkingThreads = protocol.SandboxCopyGone, "", 0, 0
 	}
 	// The count is of what is stored, whatever happened above.
 	countCtx, cancelCount := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

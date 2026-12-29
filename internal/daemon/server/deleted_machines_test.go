@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -759,15 +760,17 @@ func TestSandboxDeleteWaitsForVisuals(t *testing.T) {
 	t.Parallel()
 	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
 	th := h.thread("Chat", 1)
-	started, release := make(chan struct{}, 100), make(chan struct{})
+	started, gate := make(chan struct{}, 100), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
 	h.visualsThrough(func(_ http.ResponseWriter, r *http.Request) bool {
 		started <- struct{}{}
 		select {
-		case <-release:
+		case <-gate:
 		case <-r.Context().Done():
 		}
 		return false
 	})
+	t.Cleanup(release)
 	vis := publishVisual(t, h.ctx, h.peer, th.ID, "vis_late", protocol.VisualKindImage, testImage(t))
 	select {
 	case <-started: // The hub is copying it.
@@ -779,9 +782,9 @@ func TestSandboxDeleteWaitsForVisuals(t *testing.T) {
 	select {
 	case err := <-deleted:
 		t.Fatalf("the delete didn't wait for the visual: %v", err)
-	case <-time.After(700 * time.Millisecond):
+	case <-started: // It copies the visual itself too, and waits for that.
 	}
-	close(release)
+	release()
 	if err := <-deleted; err != nil {
 		t.Fatal(err)
 	}
@@ -808,7 +811,7 @@ func TestSandboxDeleteSaysWhichVisualsAreLost(t *testing.T) {
 	publishVisual(t, h.ctx, h.peer, th.ID, "vis_fine", protocol.VisualKindImage, testImage(t))
 	publishVisual(t, h.ctx, h.peer, other.ID, "vis_other", protocol.VisualKindImage, testImage(t))
 
-	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "could not save all images and other visuals of 1 chat.", "allowHistoryLoss")
+	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "could not copy everything", "some images or other visuals of 1 of the chats could not be saved", "allowHistoryLoss")
 	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
 		t.Fatal(err)
 	}
