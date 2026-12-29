@@ -648,6 +648,9 @@ func New(cfg Config) (*Server, error) {
 	if s.registry != nil {
 		s.registry.RateLimits().SetPooledAccounts(s.pool.ServedAccountKey)
 	}
+	if sbReg != nil {
+		sbReg.Logins = st
+	}
 	if sbReg != nil && sbReg.BoatOAuth() != nil {
 		sbReg.BoatOAuth().SetOnChange(func() {
 			if s.engine != nil && !s.shutting.Load() {
