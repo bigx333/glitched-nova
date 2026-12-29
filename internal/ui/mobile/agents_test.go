@@ -235,6 +235,7 @@ func TestAgentsTabFitsASmallPhone(t *testing.T) {
 	a.settle()
 
 	var end float32
+	words := map[string]float32{}
 	for _, name := range []string{"All crew, 480", "Working crew, 160", "Idle crew, 160", "Done crew, 160"} {
 		tab, ok := a.tt.AccessByRole(ui.RoleTab, name)
 		if !ok {
@@ -249,11 +250,21 @@ func TestAgentsTabFitsASmallPhone(t *testing.T) {
 		if !ok || text.X < tab.Bounds.X || text.X+text.W > end {
 			t.Errorf("%q at %+v leaves its tab %+v", word, text, tab.Bounds)
 		}
+		words[word] = text.W
 	}
 	for _, name := range []string{"Show more (452 left)", "Show less"} {
 		b, ok := a.tt.AccessByRole(ui.RoleButton, name)
 		if !ok || b.Bounds.H < HitMin || b.Bounds.W < HitMin || b.Bounds.X+b.Bounds.W > 320-ScreenMargin+0.5 {
 			t.Errorf("%s: %+v", name, b.Bounds)
+		}
+	}
+
+	// None is cut short: given room, they are as wide.
+	a.tt.Resize(700, 4000)
+	a.settle()
+	for word, w := range words {
+		if text, _ := a.tt.Find(word); text.W > w+0.5 {
+			t.Errorf("%q is cut to %v of %v", word, w, text.W)
 		}
 	}
 }

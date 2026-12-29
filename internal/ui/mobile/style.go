@@ -446,7 +446,7 @@ func Segmented(key string, selected int, segments []Segment, onSelect func(int))
 // equal share of the rest, for labels and counts too long for equal widths on
 // a small phone.
 func SegmentedFit(key string, selected int, segments []Segment, onSelect func(int)) ui.Element {
-	return segmented(key, selected, segments, mygostyle.Padding(0, 4), onSelect)
+	return segmented(key, selected, segments, mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 4)), onSelect)
 }
 
 func segmented(key string, selected int, segments []Segment, width mygostyle.Attr, onSelect func(int)) ui.Element {
