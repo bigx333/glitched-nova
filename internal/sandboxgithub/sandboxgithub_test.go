@@ -245,6 +245,7 @@ func TestGitConfigWithRealGit(t *testing.T) {
 		{"credential.helper=" + gh, "credential.helper=store"},
 		{"credential.helper=", "credential.helper=store", "credential.helper=" + gh},
 		{"credential.helper=store", "credential.https://gitlab.com.helper="},
+		{"credential.https://%67ithub.com.helper=store"},
 	} {
 		if out := fill("github.com", config...); strings.Contains(out, testToken) {
 			t.Errorf("with %q: %q", config, out)

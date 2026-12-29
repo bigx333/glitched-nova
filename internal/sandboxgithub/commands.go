@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -164,6 +165,9 @@ func isOwnHelper(value string) bool {
 	return strings.Contains(value, " "+credentialCommand+" --data-dir ")
 }
 
+// plainScope is a scope that names one host, without wildcards or escapes.
+var plainScope = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+$`)
+
 // sharedWithHelper reports whether git also hands the login, once it worked, to
 // a helper that may store it, as with "git -c credential.helper=store".
 func sharedWithHelper(ctx context.Context, environ []string) bool {
@@ -179,7 +183,7 @@ func sharedWithHelper(ctx context.Context, environ []string) bool {
 			if scope == "" || scope == "https://github.com" {
 				shared = false
 			}
-		case scope != "" && !strings.Contains(scope, "*") && !strings.Contains(strings.ToLower(scope), "github.com"):
+		case plainScope.MatchString(scope) && !strings.HasSuffix(strings.ToLower(scope), "://github.com"):
 			// For another host.
 		case !isOwnHelper(value) && !strings.HasSuffix(value, " auth git-credential"):
 			shared = true
