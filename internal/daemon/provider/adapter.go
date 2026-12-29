@@ -243,7 +243,7 @@ type AgentEvent struct {
 	RunID     string          `json:"runId,omitempty"`
 	Raw       json.RawMessage `json:"raw,omitempty"`
 	// MidBlock tells that this output came while another block of the agent's
-	// text streams, which goes on after it: a subagent works in the background.
+	// text streams, which goes on after it, such as a background subagent's.
 	MidBlock bool `json:"midBlock,omitempty"`
 
 	SessionStarted     *SessionStartedEvent     `json:"sessionStarted,omitempty"`

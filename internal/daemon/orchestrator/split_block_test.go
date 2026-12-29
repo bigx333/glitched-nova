@@ -14,12 +14,13 @@ import (
 
 // blockThread is a running turn that the test feeds with a provider's events.
 type blockThread struct {
-	t   *testing.T
-	ctx context.Context
-	st  *store.Store
-	eng *Engine
-	as  *activeSession
-	id  string
+	t    *testing.T
+	ctx  context.Context
+	st   *store.Store
+	eng  *Engine
+	as   *activeSession
+	id   string
+	acks bool // The provider confirms steers.
 }
 
 func startBlockThread(t *testing.T, ackSteers bool, secrets map[string]string) *blockThread {
@@ -32,7 +33,7 @@ func startBlockThread(t *testing.T, ackSteers bool, secrets map[string]string) *
 		t.Fatal(err)
 	}
 	waitUntil(t, 3*time.Second, func() bool { return eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID) }, "run did not start")
-	return &blockThread{t, ctx, st, eng, sessionFor(t, eng, th.ID), th.ID}
+	return &blockThread{t, ctx, st, eng, sessionFor(t, eng, th.ID), th.ID, ackSteers}
 }
 
 func (b *blockThread) text(msg, block, delta string) {
@@ -57,8 +58,8 @@ func (b *blockThread) steer(text string) {
 	waitUntil(b.t, 3*time.Second, func() bool {
 		b.as.mu.Lock()
 		defer b.as.mu.Unlock()
-		return b.as.pendingSteerID != "" || len(b.as.splitSteers) > 0
-	}, "steer did not reach the provider")
+		return len(b.as.splitSteers) > 0 || !b.acks && b.as.pendingSteerID != ""
+	}, "steer did not reach the provider, or was not confirmed")
 }
 
 // shown ends the turn and lists the timeline: messages and cards by the time
@@ -174,20 +175,27 @@ func TestSplitKeepsHeldTextWithItsBlock(t *testing.T) {
 			t.Errorf("timeline\n%q, want\n%q", got, want)
 		}
 	})
-	t.Run("a secret around a tool", func(t *testing.T) {
-		b := startBlockThread(t, true, secrets)
-		b.text("m1", "1", "Key is supersec")
-		b.card()
-		b.tool("m1", "tool-1", false)
-		b.text("m1", "1", "retvalue123 done.")
-		b.text("m1", "2", "Next.")
-		got := b.shown()
-		all := strings.Join(got, "\n")
-		if strings.Contains(all, "supersec") || strings.Contains(all, "retvalue") || !strings.Contains(all, "TOKEN") {
-			t.Errorf("the secret shows: %q", got)
-		}
-		if got[len(got)-1] != "Next." || got[len(got)-2] != "(card)" {
-			t.Errorf("the next block is not below the card: %q", got)
-		}
-	})
+	for _, late := range []string{"(card)", "Wait"} {
+		t.Run("a secret around a tool and "+late, func(t *testing.T) {
+			b := startBlockThread(t, true, secrets)
+			b.text("m1", "1", "Key is supersec")
+			if late == "(card)" {
+				b.card()
+			}
+			b.tool("m1", "tool-1", false)
+			if late == "Wait" {
+				b.steer(late)
+			}
+			b.text("m1", "1", "retvalue123 done.")
+			b.text("m1", "2", "Next.")
+			got := b.shown()
+			all := strings.Join(got, "\n")
+			if strings.Contains(all, "supersec") || strings.Contains(all, "retvalue") || !strings.Contains(all, "TOKEN") {
+				t.Errorf("the secret shows: %q", got)
+			}
+			if got[len(got)-1] != "Next." || got[len(got)-2] != late {
+				t.Errorf("the next block is not below %s: %q", late, got)
+			}
+		})
+	}
 }

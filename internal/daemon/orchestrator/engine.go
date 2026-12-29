@@ -4262,7 +4262,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.takeLedgerNotification(ev.Steered.SteerID)
 			e.noteSteerConfirmed(as, ev.Steered.SteerID)
 			e.consumeFollowUpSteer(as, ev.Steered.SteerID)
-			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
+			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, false, redactVals)
 			e.clearSteerMessage(ctx, ev.Steered.SteerID)
 		}
 
