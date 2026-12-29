@@ -618,6 +618,9 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 	}
 	c.applyAuthHeaders(req.Header, cfg)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	// This lets net/http send it again when the hub closed the idle connection
+	// that it went out on. The header itself isn't sent.
+	req.Header["Idempotency-Key"] = []string{}
 
 	// The client's timeout covers the sending too, which takes longer the
 	// larger the file is.

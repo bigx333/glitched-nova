@@ -200,6 +200,21 @@ func (s *AppState) CancelQueued(threadID, itemID string) {
 	})
 }
 
+// ImagesUnsupported returns why providerID on hostID cannot take images, or ""
+// when it can or is not known yet.
+func (s *AppState) ImagesUnsupported(providerID, hostID string) string {
+	provs := s.ProvidersForHost(hostID)
+	if len(provs) == 0 && s.IsRemoteHost(hostID) {
+		provs = s.ProvidersForHost("")
+	}
+	for _, pr := range provs {
+		if pr.ID == providerID && providerID != "" && !pr.Capabilities.Images {
+			return cmp.Or(pr.Name, pr.ID) + " doesn't support image attachments"
+		}
+	}
+	return ""
+}
+
 // attachmentSendTime is what copying atts to a thread's host may add to a
 // send: a second for each 64 kB, as the client allows an upload.
 func attachmentSendTime(atts []protocol.Attachment) time.Duration {
