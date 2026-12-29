@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
@@ -498,11 +497,11 @@ func TestMarkdownRoundTripIsIdempotent(t *testing.T) {
 // Many unclosed fences read in one pass, as text: each scan for a closing
 // fence that one before already failed is skipped.
 func TestManyUnclosedFencesReadAsText(t *testing.T) {
-	md := strings.Repeat("```go\nx\n", 20000)
-	start := time.Now()
-	d := New(md)
-	if el := time.Since(start); el > 2*time.Second {
-		t.Fatalf("reading %d unclosed fences took %v", 20000, el)
+	// Work is counted, not timed.
+	const fences = 20000
+	d := New(strings.Repeat("```go\nx\n", fences))
+	if lines := 2*fences + 1; d.closerScans > lines {
+		t.Fatalf("reading %d unclosed fences scanned %d lines for a closing one, want one pass of %d at most", fences, d.closerScans, lines)
 	}
 	for _, b := range d.Blocks() {
 		if b.Code {

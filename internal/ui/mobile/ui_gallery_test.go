@@ -217,7 +217,7 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-captain-notifications", setup: func(g *mobileGallery) {
 			openChat(galCaptain)(g)
 			g.settle()
-			g.tap("Crew completed: Smoke-test iOS build")
+			g.tap("Crew failed: Sign Android bundle")
 			g.settle()
 			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},

@@ -419,15 +419,41 @@ var (
 	}{m: map[string]sentThumb{}}
 )
 
+// attachmentContentKey keys the sent preview caches by a file's content. A
+// message for a thread on another host comes back with new attachment IDs, and
+// its previews must not go away for that. "" when the content isn't known.
+func attachmentContentKey(sha256 string) string {
+	if sha256 == "" {
+		return ""
+	}
+	return "sha256:" + strings.ToLower(sha256)
+}
+
 // cacheSentThumb records a preview the composer already decoded, so the sent
 // message shows it without reloading the image.
-func cacheSentThumb(attachmentID string, thumb *ui.Bitmap) {
+func cacheSentThumb(attachmentID, sha256 string, thumb *ui.Bitmap) {
 	if attachmentID == "" || thumb == nil {
 		return
 	}
 	sentThumbs.Lock()
-	sentThumbs.m[attachmentID] = sentThumb{bitmap: thumb}
+	storeSentThumbLocked(attachmentID, sha256, thumb)
 	sentThumbs.Unlock()
+}
+
+func storeSentThumbLocked(attachmentID, sha256 string, thumb *ui.Bitmap) {
+	sentThumbs.m[attachmentID] = sentThumb{bitmap: thumb}
+	if key := attachmentContentKey(sha256); key != "" {
+		sentThumbs.m[key] = sentThumb{bitmap: thumb}
+	}
+}
+
+// sentThumbLoading reports whether a's preview is on its way for the first
+// time, so the message can keep its place.
+func sentThumbLoading(a protocol.Attachment) bool {
+	sentThumbs.Lock()
+	defer sentThumbs.Unlock()
+	entry := sentThumbs.m[a.ID]
+	return entry.loading && entry.failures == 0
 }
 
 // sentAttachmentThumb returns the preview of an image attachment on a sent
@@ -456,6 +482,10 @@ func sentAttachmentThumbCtx(c *ui.Context, st *state.AppState, a protocol.Attach
 	hubID := st.ActiveHub.ID
 	sentThumbs.Lock()
 	entry := sentThumbs.m[a.ID]
+	if same := sentThumbs.m[attachmentContentKey(a.SHA256)]; entry.bitmap == nil && same.bitmap != nil {
+		entry = same
+		sentThumbs.m[a.ID] = same
+	}
 	if entry.bitmap == nil && entry.failures > 0 && entry.failedHub != hubID {
 		entry = sentThumb{}
 	}
@@ -521,7 +551,7 @@ func sentAttachmentThumbCtx(c *ui.Context, st *state.AppState, a protocol.Attach
 				permanent: sentThumbLoadPermanent(err),
 			}
 		} else {
-			sentThumbs.m[a.ID] = sentThumb{bitmap: thumb}
+			storeSentThumbLocked(a.ID, a.SHA256, thumb)
 		}
 		sentThumbs.Unlock()
 	}
@@ -575,14 +605,21 @@ func readLimitedFile(path string) ([]byte, error) {
 }
 
 // renderSentAttachmentThumb shows an image attachment on a sent message as a
-// thumbnail that opens the full image in an attachment pane.
+// thumbnail that opens the full image in an attachment pane. A nil thumb is
+// still loading and shows the file's name in a tile of the same size.
 func renderSentAttachmentThumb(st *state.AppState, threadID, key string, a protocol.Attachment, thumb *ui.Bitmap, tkFn func() novaTokens) {
 	btn := attachmentThumbFrame(ui.ButtonBase().Key(key), a.Filename, tkFn).
 		Style(s.Hover(s.BorderWidth(1))).
 		Label("Open " + a.Filename)
 	btn.OnClick(func() { openAttachmentPane(st, threadID, a) })
 	btn.Children(func() {
-		attachmentThumbImage(thumb, "Image "+a.Filename)
+		if thumb != nil {
+			attachmentThumbImage(thumb, "Image "+a.Filename)
+			return
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(theme.Space4), s.Justify(s.Center)).Children(func() {
+			theme.Label(theme.Small, a.Filename, s.Palette.TextMuted).Style(s.SingleLine(true))
+		})
 	})
 }
 
