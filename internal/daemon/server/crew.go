@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -246,14 +248,13 @@ func (s *Server) shareWith(ctx context.Context, threadID, captainID string) (pro
 	if _, ok := s.launches.crewThread(threadID); ok {
 		return protocol.Thread{}, protocol.NewRPCError(protocol.ErrCodeConflict, "The crew thread to share with is still starting, or failed to. Try again once it runs.", true)
 	}
-	share, err := s.threadAnywhere(ctx, threadID)
-	if err != nil {
-		// Its machine may be asleep.
-		link, lerr := s.store.CrewLink(ctx, threadID)
-		if lerr != nil {
-			return share, err
-		}
-		share = protocol.Thread{ID: link.ThreadID, HostID: link.HostID, CaptainID: link.CaptainID, Title: link.Title}
+	// Asking the thread's machine could wake it, which the limit has to allow first.
+	if link, err := s.store.CrewLink(ctx, threadID); err == nil && link.CaptainID == captainID {
+		return protocol.Thread{ID: link.ThreadID, HostID: link.HostID, CaptainID: link.CaptainID, Title: link.Title}, nil
+	}
+	share, err := s.store.GetThread(ctx, threadID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return share, err
 	}
 	if share.CaptainID != captainID {
 		return share, refuse(protocol.ErrCodeInvalidRequest, "Thread %q isn't crew of this Captain, so its machine can't be shared.", threadID)
@@ -412,15 +413,34 @@ func (s *Server) separateFolder(ctx context.Context, projectID string) string {
 	if err != nil || strings.TrimSpace(project.RootPath) == "" {
 		return "scratch"
 	}
-	if _, err := s.git.CheckoutIdentity(ctx, project.RootPath); err != nil {
+	if _, err := s.git.CheckoutIdentity(ctx, project.RootPath); git.IsNotRepo(err) {
 		return "checkout"
 	}
 	return "worktree"
 }
 
+type crewFolderContextKey struct{}
+
+// worktreeName is what the worktree of a new thread is called.
+func worktreeName(ctx context.Context, p protocol.ThreadCreateParams) string {
+	name := firstString(p.WorktreeName, p.Title)
+	id, ok := ctx.Value(crewFolderContextKey{}).(string)
+	if !ok {
+		return name
+	}
+	if r := []rune(name); len(r) > 60 {
+		name = string(r[:60])
+	}
+	return name + "-" + id[max(0, len(id)-8):]
+}
+
 // createCrewRow creates a thread on this machine and starts it. The same
 // command ID gives the same thread. One that can't start doesn't stay.
 func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol.ThreadCreateParams, prompt string) (th protocol.Thread, runID string, err error) {
+	attachments := c.AttachmentIDs
+	c.AttachmentIDs = nil
+	// Threads of the same title share a worktree, and crew don't.
+	ctx = context.WithValue(ctx, crewFolderContextKey{}, commandID)
 	raw, err := protocol.MarshalParams(c)
 	if err != nil {
 		return th, "", err
@@ -433,11 +453,11 @@ func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol
 	if !ok || th.ID == "" {
 		return th, "", errors.New("the thread was not created")
 	}
-	if strings.TrimSpace(prompt) == "" {
+	if strings.TrimSpace(prompt) == "" && len(attachments) == 0 {
 		return th, "", nil
 	}
 	sent, err := s.engine.SendMessage(ctx, orchestrator.PromptCommandID(commandID), protocol.MessageSendParams{
-		ThreadID: th.ID, Text: prompt, ProviderID: c.ProviderID, ModelID: c.ModelID, Effort: c.Effort, PermissionMode: c.PermissionMode,
+		ThreadID: th.ID, Text: prompt, AttachmentIDs: attachments, ProviderID: c.ProviderID, ModelID: c.ModelID, Effort: c.Effort, PermissionMode: c.PermissionMode,
 	})
 	if err != nil {
 		_ = s.callLocal(context.WithoutCancel(ctx), protocol.MethodThreadDelete, protocol.IDParams{ID: th.ID}, nil)
@@ -568,14 +588,24 @@ func (s *Server) checkCrewLimit(ctx context.Context, settingUp []string, madeHos
 		len(running), limit, strings.Join(running, ", "))
 }
 
-// mayWakeCrewVM applies the limit to an agent's message that would wake a crew
-// VM. The user's own messages always go through.
-func (s *Server) mayWakeCrewVM(ctx context.Context, hostID string) error {
+// wakeCrewVM applies the limit to an agent's message that would wake a crew VM,
+// and holds a place for the VM until done is called. The user's own messages
+// always go through.
+func (s *Server) wakeCrewVM(ctx context.Context, hostID string) (done func(), err error) {
 	links, err := s.store.CrewLinksOn(ctx, hostID)
-	if err != nil || len(links) == 0 || !s.isHostStoppedSandbox(ctx, hostID) {
-		return err
+	if err != nil || len(links) == 0 {
+		return func() {}, err
 	}
-	return s.launches.checkCrewLimit(ctx)
+	return s.launches.wake(ctx, hostID)
+}
+
+// otherCrewOn reports whether the hub has more crew on a machine than threadID.
+// Those that are archived count only for whether it may be deleted.
+func (s *Server) otherCrewOn(ctx context.Context, hostID, threadID string, archived bool) bool {
+	links, err := s.store.CrewLinksOn(ctx, hostID)
+	return err != nil || slices.ContainsFunc(links, func(l store.CrewLink) bool {
+		return l.ThreadID != threadID && (archived || !l.Archived)
+	})
 }
 
 // --- Launches of crew ---
@@ -588,6 +618,18 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	captain, err := s.store.GetThread(ctx, c.CaptainID)
 	if err != nil {
 		return protocol.Thread{}, fmt.Errorf("the Captain: %w", err)
+	}
+	if captain.Kind != protocol.ThreadKindCaptain || captain.Archived {
+		return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "%q isn't an active Captain any more.", captain.Title)
+	}
+	// It may have fewer rights now than when it asked.
+	ceiling := s.effectivePermissionMode(ctx, captain)
+	if isUnsetMode(t.PermissionMode) {
+		t.PermissionMode = ceiling
+	}
+	t.PermissionMode = lowerPermissionMode(ceiling, t.PermissionMode)
+	if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", t.AttachmentIDs); err != nil {
+		return protocol.Thread{}, err
 	}
 	create := peerCrewCreate{ThreadID: c.ThreadID, Captain: s.crewCaptain(ctx, captain, c.ParentThreadID), Params: t, ShareWith: c.ShareWith, Machine: s.machineName(ctx, hostID)}
 	create.Params.HostID, create.Params.CaptainID, create.Params.ParentThreadID, create.Params.LaunchID = "", "", "", p.ID
@@ -629,6 +671,21 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	s.rememberRemoteThreadInfo(*res.Thread, hostID)
 	s.engine.EmitHint(bg, protocol.TableThreads, protocol.HintUpdate, captain.ID, protocol.HintScopes{ThreadID: captain.ID, ProjectID: captain.ProjectID})
 	return *res.Thread, nil
+}
+
+// dropStoppedCrew deletes a crew thread that was created all the same when its
+// start was stopped.
+func (s *Server) dropStoppedCrew(threadID string) {
+	s.goCleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.bgCtx), time.Minute)
+		defer cancel()
+		if _, err := s.store.CrewLink(ctx, threadID); err != nil {
+			return
+		}
+		if err := s.callLocal(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil); err != nil {
+			log.Printf("crew thread %s: delete it after its start was stopped: %v", threadID, err)
+		}
+	})
 }
 
 func unknownMethod(err error) bool {

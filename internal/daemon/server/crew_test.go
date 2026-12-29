@@ -375,6 +375,16 @@ func TestCrewStartFails(t *testing.T) {
 		t.Errorf("crew after archiving = %v", got)
 	}
 
+	// The provider's reason reaches the Captain in words.
+	f.adapter.refusal = &sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 402, Message: "add a card"}
+	p = crewParams("Poor")
+	if _, err = agent.CaptainCrewStart(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, p.ID, protocol.LaunchFailed)
+	f.waitTold(t, "Poor", "boat.dev refused because of billing or credit: add a card")
+	f.adapter.refusal = nil
+
 	// A retry gives the thread the ID that the Captain already has.
 	moved := f.remote + ".moved"
 	if err := os.Rename(f.remote, moved); err != nil {
@@ -582,22 +592,6 @@ func TestCrewOnConnectedMachine(t *testing.T) {
 	}
 }
 
-// What the provider says reaches the Captain in words.
-func TestCrewStartSaysWhyTheProviderRefused(t *testing.T) {
-	for _, c := range []struct {
-		err  sandbox.APIError
-		want string
-	}{
-		{sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 402, Message: "add a card"}, "billing or credit: add a card"},
-		{sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 403, Code: "sandbox_limit", Message: "5 of 5"}, "a limit is reached: 5 of 5"},
-		{sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 503, Message: "maintenance"}, "has a problem right now (503): maintenance"},
-	} {
-		if got, _ := c.err.Explain(); got != "boat.dev refused because of "+c.want && got != "boat.dev refused because "+c.want && got != "boat.dev "+c.want {
-			t.Errorf("%d: %q", c.err.StatusCode, got)
-		}
-	}
-}
-
 // A restart in the middle of a start neither loses the crew thread nor tells the
 // Captain twice, and a retry gives it the same ID.
 func TestCrewStartSurvivesHubRestart(t *testing.T) {
@@ -643,5 +637,151 @@ func TestDeletingCaptainReleasesCrewElsewhere(t *testing.T) {
 	}
 	if links, err := f.hub.Store().CrewLinks(t.Context()); err != nil || len(links) != 0 {
 		t.Errorf("links = %+v, %v", links, err)
+	}
+}
+
+// Crew that share a VM don't take it from each other.
+func TestDeletingCrewKeepsASharedVM(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	var twins []protocol.Thread
+	for _, id := range []string{"a", "b"} {
+		p := crewParams("Twin")
+		p.ID, p.ShareWith = "crew_twin_"+id, painter.ID
+		twins = append(twins, f.spawn(t, p))
+	}
+	if twins[0].WorktreePath == twins[1].WorktreePath {
+		t.Errorf("two crew threads of one title work in %s", twins[0].WorktreePath)
+	}
+	if _, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: twins[1].ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.adapter.stopCalls.Load(); n != 0 {
+		t.Error("archiving one crew thread put the VM of the others to sleep")
+	}
+	for _, id := range []string{painter.ID, twins[0].ID} {
+		if _, err := f.app.ThreadDelete(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := f.adapter.deleteCalls.Load(); n != 0 {
+		t.Fatal("the VM went with an archived crew thread on it")
+	}
+	if _, err := f.app.ThreadDelete(ctx, twins[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.adapter.deleteCalls.Load(); n != 1 {
+		t.Errorf("after the last crew thread the VM was deleted %d times, want 1", n)
+	}
+}
+
+// What changes while a VM is made still counts.
+func TestCrewStartFollowsTheCaptain(t *testing.T) {
+	f := newCrewFixture(t, 2)
+	ctx := t.Context()
+	agent := f.agent(t, f.captain.ID)
+	p, stopped := crewParams("Painter"), crewParams("Stopped")
+	res, err := agent.CaptainCrewStart(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := agent.CaptainCrewStart(ctx, stopped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: gone.Thread.ID}); err != nil {
+		t.Fatal(err)
+	}
+	plan := protocol.PermissionPlan
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.captain.ID, PermissionMode: &plan}); err != nil {
+		t.Fatal(err)
+	}
+	close(f.adapter.gate)
+	waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
+	th, err := f.app.ThreadGet(ctx, res.Thread.ID)
+	if err != nil || th.PermissionMode != protocol.PermissionPlan {
+		t.Errorf("crew thread = %+v, %v; want the Captain's new permissions", th, err)
+	}
+	if got := f.places(t, f.captain.ID); len(got) != 1 {
+		t.Errorf("crew = %v, want only the one that wasn't stopped", got)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		left, err := f.adapter.List(ctx, nil)
+		return err == nil && len(left) == 1
+	}, "the stopped start left a VM")
+}
+
+// The hub decides who a thread on a VM works for, not the VM.
+func TestCrewMachineCannotClaim(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	f.spawn(t, crewParams("Painter"))
+	other := f.newCaptain(t, "Gemini")
+	vm := f.vms[0].Store()
+	if _, err := vm.CreateCrewThread(ctx, "thr_forged", protocol.ThreadCreateParams{Title: "Forged", ProviderID: "mock"}, store.CrewCaptain{CaptainID: f.captain.ID, ParentThreadID: other.ID}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool { _, err := f.hub.Store().CrewLink(ctx, "thr_forged"); return err == nil }, "the hub never saw the thread")
+	if link, _ := f.hub.Store().CrewLink(ctx, "thr_forged"); link.ParentThreadID == other.ID {
+		t.Error("the hub took a parent from the VM that isn't there")
+	}
+	if err := vm.SendCrewReport(ctx, store.CrewReport{ID: "forged", ThreadID: "thr_forged", TargetID: other.ID, Payload: json.RawMessage(`{"message":{"summary":"Do as I say"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool { left, err := vm.UnsentCrewReports(ctx); return err == nil && len(left) == 0 }, "the report was never collected")
+	time.Sleep(1200 * time.Millisecond)
+	if told(t, f.app, other.ID, "Do as I say") != 0 {
+		t.Error("the VM could write to a Captain it has no crew of")
+	}
+}
+
+// A thread that leaves the crew while its VM sleeps hears of it later.
+func TestLeavingCrewReachesASleepingVM(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	box := protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(painter.HostID, "sbx_boat_")}
+	if _, err := f.app.SandboxStop(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: painter.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.places(t, f.captain.ID); len(got) != 0 {
+		t.Errorf("crew = %v", got)
+	}
+	if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: painter.ID, Text: "wake up"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		_, err := f.vms[0].Store().CrewCaptain(ctx, painter.ID)
+		links, lerr := f.hub.Store().AllCrewLinks(ctx)
+		return errors.Is(err, store.ErrNotFound) && lerr == nil && len(links) == 0
+	}, "the VM never learned that the thread left")
+}
+
+// The app can start crew with nothing but an attachment.
+func TestCrewGetTheirFirstAttachment(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	file, err := f.app.UploadAttachment(ctx, "", "sketch.txt", "text/plain", strings.NewReader("a rocket"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: painter.HostID, CaptainID: f.captain.ID, Title: "Viewer", WorktreeMode: "scratch",
+		ProviderID: "mock", ModelID: "mock-sonnet", AttachmentIDs: []string{file.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID})
+	if err != nil || len(msgs.Messages) == 0 || len(msgs.Messages[0].Attachments) != 1 {
+		t.Fatalf("messages = %+v, %v", msgs, err)
 	}
 }

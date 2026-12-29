@@ -3280,7 +3280,7 @@ func hydrateThreadConn(ctx context.Context, db *sqlite.DB, thr *protocol.Thread)
 	if thr.Kind == protocol.ThreadKindCaptain {
 		crewRows, err := db.Query(ctx, `SELECT id FROM (
 			SELECT id, created_at FROM threads WHERE captain_id = ?1 AND archived = 0
-			UNION SELECT thread_id, created_at FROM crew_links WHERE captain_id = ?1 AND archived = 0 AND starting = 0) ORDER BY created_at ASC`, thr.ID)
+			UNION SELECT thread_id, created_at FROM crew_links WHERE captain_id = ?1 AND archived = 0 AND starting = 0 AND leaving = 0) ORDER BY created_at ASC`, thr.ID)
 		if err != nil {
 			return err
 		}

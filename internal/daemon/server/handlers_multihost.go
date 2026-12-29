@@ -2017,10 +2017,14 @@ func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThre
 	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
 		HostID:          hosts.LocalHostIDAlias,
 		IncludeArchived: true,
+		IncludeSubagent: true,
 	}, &list)
 	if err == nil {
 		count := 0
 		for _, th := range list.Threads {
+			if th.Kind == protocol.ThreadKindSubagent && th.ParentThreadID != "" && th.CaptainID == "" {
+				continue // goes with its parent
+			}
 			if th.ID != "" && th.ID != deletedThreadID {
 				count++
 			}
@@ -2035,10 +2039,14 @@ func (s *Server) remainingIndependentThreadsOnHost(ctx context.Context, hostID, 
 	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
 		HostID:          hosts.LocalHostIDAlias,
 		IncludeArchived: false,
+		IncludeSubagent: true,
 	}, &list)
 	if err == nil {
 		count := 0
 		for _, th := range list.Threads {
+			if th.Kind == protocol.ThreadKindSubagent && th.ParentThreadID != "" && th.CaptainID == "" {
+				continue // goes with its parent
+			}
 			if th.ID == "" || th.ID == deletedThreadID || th.Archived {
 				continue
 			}
@@ -2121,7 +2129,7 @@ func (s *Server) maybeTeardownEmptyEphemeralSandbox(hostID, deletedThreadID stri
 	if err != nil || !isEphemeralSandboxHost(host) {
 		return
 	}
-	if s.remainingThreadsOnHost(ctx, hostID, deletedThreadID) == 0 {
+	if s.remainingThreadsOnHost(ctx, hostID, deletedThreadID) == 0 && !s.otherCrewOn(ctx, hostID, deletedThreadID, true) {
 		s.teardownEphemeralSandboxHost(ctx, host)
 	}
 }
@@ -2141,7 +2149,7 @@ func (s *Server) maybeStopIdleEphemeralSandbox(ctx context.Context, hostID strin
 	}, &list); err != nil {
 		return
 	}
-	if len(list.Threads) == 0 {
+	if len(list.Threads) == 0 && !s.otherCrewOn(ctx, hostID, "", false) {
 		s.stopEphemeralSandboxHost(ctx, host)
 	}
 }

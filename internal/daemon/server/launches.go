@@ -36,6 +36,8 @@ type launchManager struct {
 	s     *Server
 	mu    sync.Mutex
 	items map[string]*launchItem
+	// waking are crew VMs that agents wake with a message, and how many do.
+	waking map[string]int
 }
 
 type launchItem struct {
@@ -45,7 +47,7 @@ type launchItem struct {
 }
 
 func newLaunchManager(s *Server) *launchManager {
-	return &launchManager{s: s, items: make(map[string]*launchItem)}
+	return &launchManager{s: s, items: make(map[string]*launchItem), waking: make(map[string]int)}
 }
 
 // load reads the stored launches at startup. Whatever was running then was
@@ -177,6 +179,10 @@ func (m *launchManager) dismiss(id string) {
 		it.Launch.ID = id
 		m.items[id] = it
 	}
+	m.dismissLocked(it)
+}
+
+func (m *launchManager) dismissLocked(it *launchItem) {
 	if it.cancel != nil {
 		it.cancel()
 	}
@@ -271,12 +277,12 @@ func (m *launchManager) crewOf(captainID string) []protocol.Thread {
 // reports false when the thread isn't being started.
 func (m *launchManager) dismissCrew(threadID string) bool {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	it := m.crewLocked(threadID)
-	m.mu.Unlock()
 	if it == nil {
 		return false
 	}
-	m.dismiss(it.Params.ID)
+	m.dismissLocked(it)
 	return true
 }
 
@@ -286,10 +292,27 @@ func (m *launchManager) dismissCrewOf(captainID string) {
 	}
 }
 
-func (m *launchManager) checkCrewLimit(ctx context.Context) error {
+// wake holds a place under the limit on crew VMs for hostID, if it sleeps, until
+// done is called.
+func (m *launchManager) wake(ctx context.Context, hostID string) (done func(), err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.checkCrewLimitLocked(ctx, "")
+	if !m.s.isHostStoppedSandbox(ctx, hostID) {
+		return func() {}, nil
+	}
+	if m.waking[hostID] == 0 {
+		if err := m.checkCrewLimitLocked(ctx, hostID); err != nil {
+			return nil, err
+		}
+	}
+	m.waking[hostID]++
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.waking[hostID]--; m.waking[hostID] <= 0 {
+			delete(m.waking, hostID)
+		}
+	}, nil
 }
 
 // checkCrewLimitLocked applies the limit on crew VMs to a start on hostID. Only
@@ -317,6 +340,12 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 			counted[host] = true
 		}
 		settingUp = append(settingUp, fmt.Sprintf("%s (%s, starting)", it.Params.Title, c.ThreadID))
+	}
+	for host := range m.waking {
+		if !counted[host] {
+			counted[host] = true
+			settingUp = append(settingUp, m.s.machineName(ctx, host)+" (waking)")
+		}
 	}
 	return m.s.checkCrewLimit(ctx, settingUp, counted)
 }
@@ -399,8 +428,11 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it.cancel, it.hostID = nil, ""
-	if it.Launch.Status != protocol.LaunchRunning {
-		return // dismissed
+	if it.Launch.Status != protocol.LaunchRunning { // dismissed
+		if it.Params.Crew != nil {
+			m.s.dropStoppedCrew(it.Params.Crew.ThreadID)
+		}
+		return
 	}
 	now := time.Now().UTC()
 	switch {

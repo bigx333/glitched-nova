@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -262,17 +263,21 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	return nil
 }
 
-// leaveCrewElsewhere undoes the link. A machine that is away hears of it when
-// the hub next collects there.
+// leaveCrewElsewhere undoes the link. Its machine is told now, or by the next
+// collection there.
 func (s *Server) leaveCrewElsewhere(ctx context.Context, link store.CrewLink) error {
-	if err := s.store.DeleteCrewLink(ctx, link.ThreadID); err != nil {
+	if err := s.store.LeaveCrewLink(ctx, link.ThreadID); err != nil {
 		return err
 	}
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, link.CaptainID, protocol.HintScopes{ThreadID: link.CaptainID})
 	if host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: link.HostID}); err == nil && host.Status == protocol.HostStatusOnline {
-		_ = s.proxyTypedRPC(ctx, link.HostID, methodCrewPeer, peerCrewRequest{Leave: &peerCrewMember{ThreadID: link.ThreadID, Captain: store.CrewCaptain{CaptainID: link.CaptainID}}}, nil)
+		s.tellCrewToLeave(ctx, link.HostID, link)
 	}
 	return nil
+}
+
+func (s *Server) tellCrewToLeave(ctx context.Context, hostID string, l store.CrewLink) {
+	_ = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Leave: &peerCrewMember{ThreadID: l.ThreadID, Captain: store.CrewCaptain{CaptainID: l.CaptainID}}}, nil)
 }
 
 // releaseCrew lets go of all crew elsewhere of a Captain that is no more.
@@ -297,7 +302,7 @@ func (s *Server) watchCrew(ctx context.Context) {
 			return
 		case <-tick.C:
 		}
-		if links, err := s.store.CrewLinks(ctx); err == nil && len(links) > 0 {
+		if links, err := s.store.AllCrewLinks(ctx); err == nil && len(links) > 0 {
 			online := map[string]bool{}
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				online[h.ID] = true
@@ -318,89 +323,117 @@ func (s *Server) watchCrew(ctx context.Context) {
 func (s *Server) collectCrew(ctx context.Context, hostID string) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	asked := time.Now()
+	before, err := s.crewLinksByThread(ctx, hostID)
+	if err != nil {
+		return
+	}
 	var res crewCollectResponse
 	if err := s.proxyTypedRPC(ctx, hostID, methodCrewCollect, crewCollectRequest{}, &res); err != nil {
 		return
 	}
-	captains, err := s.syncCrewLinks(ctx, hostID, res.Threads, asked)
+	links, err := s.syncCrewLinks(ctx, hostID, res.Threads, before)
 	if err != nil || len(res.Reports) == 0 {
 		return
 	}
-	// A machine speaks only for crew that the hub knows are there.
+	// A machine speaks only for the crew that the hub has there, and only to
+	// those they work for.
+	mayReport := func(l store.CrewLink, known bool, target string) bool {
+		return known && !l.Leaving && target != "" && (target == l.CaptainID || target == l.ParentThreadID)
+	}
 	var allowed []store.CrewReport
 	var ids []string
 	for _, r := range res.Reports {
-		ids = append(ids, r.ID)
-		if captains[r.TargetID] {
+		id := r.ID
+		was, had := before[r.ThreadID]
+		is, has := links[r.ThreadID]
+		if mayReport(was, had, r.TargetID) || mayReport(is, has, r.TargetID) {
 			// Machines can't answer for each other's reports either.
-			r.ID = hostID + "/" + r.ID
+			r.ID = hostID + "/" + id
 			allowed = append(allowed, r)
+		} else if !has && slices.ContainsFunc(res.Threads, func(t store.CrewLink) bool { return t.ThreadID == r.ThreadID }) {
+			continue // The next collection settles whose crew it is.
 		}
+		ids = append(ids, id)
 	}
 	if s.store.ReceiveCrewReports(ctx, allowed) == nil {
 		_ = s.proxyTypedRPC(ctx, hostID, methodCrewCollect, crewCollectRequest{Confirm: ids}, nil)
 	}
 }
 
+func (s *Server) crewLinksByThread(ctx context.Context, hostID string) (map[string]store.CrewLink, error) {
+	links, err := s.store.AllCrewLinks(ctx)
+	out := map[string]store.CrewLink{}
+	for _, l := range links {
+		if l.HostID == hostID {
+			out[l.ThreadID] = l
+		}
+	}
+	return out, err
+}
+
 // syncCrewLinks brings the links of a machine in line with the threads that are
-// there. It returns the threads that crew there may report to.
-func (s *Server) syncCrewLinks(ctx context.Context, hostID string, threads []store.CrewLink, asked time.Time) (map[string]bool, error) {
-	links, err := s.store.CrewLinksOn(ctx, hostID)
+// there, and returns them. The hub decides whose crew a thread is. before are
+// the links from before the machine was asked: what changed since then says
+// nothing about its answer.
+func (s *Server) syncCrewLinks(ctx context.Context, hostID string, threads []store.CrewLink, before map[string]store.CrewLink) (map[string]store.CrewLink, error) {
+	links, err := s.crewLinksByThread(ctx, hostID)
 	if err != nil {
 		return nil, err
 	}
-	targets, captains, byID := map[string]bool{}, map[string]bool{}, map[string]store.CrewLink{}
+	captains := map[string]bool{}
 	for _, l := range links {
-		targets[l.CaptainID], captains[l.CaptainID], byID[l.ThreadID] = true, true, l
-		if l.ParentThreadID != "" {
-			targets[l.ParentThreadID] = true
+		if !l.Leaving {
+			captains[l.CaptainID] = true
 		}
 	}
-	changed := map[string]bool{}
+	changed, there := map[string]bool{}, map[string]bool{}
 	for _, t := range threads {
-		l, known := byID[t.ThreadID]
-		delete(byID, t.ThreadID)
-		if known && l.CaptainID == t.CaptainID {
-			if !l.Starting && (l.Title != t.Title || l.Archived != t.Archived) {
-				l.Title, l.Archived = t.Title, t.Archived
-				changed[l.CaptainID] = true
-				if err := s.store.SaveCrewLink(ctx, l); err != nil {
-					return nil, err
-				}
-			}
-			continue
-		}
-		if !known && captains[t.CaptainID] {
-			// Crew there started more crew beside them.
-			t.HostID = hostID
-			changed[t.CaptainID] = true
-			if err := s.store.SaveCrewLink(ctx, t); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if known {
-			// The hub decides whose crew it is.
+		there[t.ThreadID] = true
+		l, known := links[t.ThreadID]
+		switch {
+		case known && l.Leaving, !known && !captains[t.CaptainID]:
+			s.tellCrewToLeave(ctx, hostID, t)
+		case known && l.CaptainID != t.CaptainID:
 			if captain, err := s.store.GetThread(ctx, l.CaptainID); err == nil {
 				_ = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Join: &peerCrewMember{ThreadID: t.ThreadID, Captain: s.crewCaptain(ctx, captain, l.ParentThreadID)}}, nil)
 			}
-			continue
-		}
-		_ = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Leave: &peerCrewMember{ThreadID: t.ThreadID, Captain: store.CrewCaptain{CaptainID: t.CaptainID}}}, nil)
-	}
-	for _, l := range byID {
-		if !l.Starting && l.CreatedAt.Before(asked) {
-			changed[l.CaptainID] = true
-			if err := s.store.DeleteCrewLink(ctx, l.ThreadID); err != nil {
+		case known:
+			if !l.Starting && (l.Title != t.Title || l.Archived != t.Archived) {
+				l.Title, l.Archived = t.Title, t.Archived
+				if err := s.store.SaveCrewLink(ctx, l); err != nil {
+					return nil, err
+				}
+				links[t.ThreadID], changed[l.CaptainID] = l, true
+			}
+		default:
+			// Crew there started more crew beside them. A machine can't claim a
+			// thread that is somewhere else, or a parent that isn't its own.
+			if owner := s.resolveThreadHost(ctx, t.ThreadID); owner != hostID {
+				continue
+			}
+			if parent, ok := links[t.ParentThreadID]; !ok || parent.Leaving || parent.CaptainID != t.CaptainID {
+				t.ParentThreadID = t.CaptainID
+			}
+			t.HostID = hostID
+			if err := s.store.AddCrewLink(ctx, t); err != nil {
 				return nil, err
 			}
+			links[t.ThreadID], changed[t.CaptainID] = t, true
+		}
+	}
+	for id, l := range links {
+		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.CaptainID == l.CaptainID {
+			if err := s.store.DeleteCrewLink(ctx, id); err != nil {
+				return nil, err
+			}
+			delete(links, id)
+			changed[l.CaptainID] = true
 		}
 	}
 	for id := range changed {
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
-	return targets, nil
+	return links, nil
 }
 
 func (s *Server) deliverCrewReports(ctx context.Context) {

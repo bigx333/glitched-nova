@@ -1431,7 +1431,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
 					RepoPath:   proj.RootPath,
 					ProjectID:  proj.ID,
-					Name:       firstString(p.WorktreeName, p.Title),
+					Name:       worktreeName(ctx, p),
 					BaseBranch: branch,
 					NoRift:     p.WorktreeName != "", // A thread moved here brings its own changes.
 				})
@@ -1850,7 +1850,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					}
 				}
 				s.forgetRemoteThread(p.ID)
-				if s.countCachedIndependentThreadsForHost(hostID, p.ID) == 0 {
+				if s.countCachedIndependentThreadsForHost(hostID, p.ID) == 0 && !s.otherCrewOn(ctx, hostID, p.ID, true) {
 					s.teardownSandboxHost(ctx, host)
 				}
 				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
@@ -1870,7 +1870,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
 			}
-			if (isEphemeralSandbox || (isSandboxHost && isCaptain)) && s.remainingIndependentThreadsOnHost(ctx, hostID, p.ID) == 0 {
+			if (isEphemeralSandbox || (isSandboxHost && isCaptain)) && s.remainingIndependentThreadsOnHost(ctx, hostID, p.ID) == 0 && !s.otherCrewOn(ctx, hostID, p.ID, true) {
 				s.teardownSandboxHost(ctx, host)
 				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
 					HostID:   hostID,
@@ -2392,9 +2392,11 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if isAgent {
-				if err := s.mayWakeCrewVM(ctx, hostID); err != nil {
+				awake, err := s.wakeCrewVM(ctx, hostID)
+				if err != nil {
 					return nil, err
 				}
+				defer awake()
 			}
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err

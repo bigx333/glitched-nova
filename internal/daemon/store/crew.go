@@ -24,6 +24,7 @@ type CrewLink struct {
 	Title          string
 	Starting       bool // the thread may not exist yet
 	Archived       bool
+	Leaving        bool // no longer crew, but its machine may not know yet
 	CreatedAt      time.Time
 }
 
@@ -60,14 +61,24 @@ func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
 		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id, captain_id = excluded.captain_id,
-			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived`,
+			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = 0`,
 		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), nowUTC().UnixNano()},
 	}})
 	return err
 }
 
+// AddCrewLink stores a link unless the thread has one, on whatever machine.
+func (s *Store) AddCrewLink(ctx context.Context, l CrewLink) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `INSERT OR IGNORE INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, archived, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Archived), nowUTC().UnixNano()},
+	}})
+	return err
+}
+
 func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]CrewLink, error) {
-	rows, err := s.readQuery(ctx, `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, created_at
+	rows, err := s.readQuery(ctx, `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at
 		FROM crew_links `+where+` ORDER BY created_at, thread_id`, args...)
 	if err != nil {
 		return nil, err
@@ -75,8 +86,8 @@ func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]Cre
 	out := make([]CrewLink, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		l := CrewLink{ThreadID: asString(r[0]), HostID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]),
-			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6])}
-		if at := asTimePtr(r[7]); at != nil {
+			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7])}
+		if at := asTimePtr(r[8]); at != nil {
 			l.CreatedAt = *at
 		}
 		out = append(out, l)
@@ -85,18 +96,20 @@ func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]Cre
 }
 
 // CrewLinks returns the links of all crew that run on other machines.
-func (s *Store) CrewLinks(ctx context.Context) ([]CrewLink, error) { return s.crewLinks(ctx, "") }
+func (s *Store) CrewLinks(ctx context.Context) ([]CrewLink, error) {
+	return s.crewLinks(ctx, "WHERE leaving = 0")
+}
 
 func (s *Store) CrewLinksOf(ctx context.Context, captainID string) ([]CrewLink, error) {
-	return s.crewLinks(ctx, "WHERE captain_id = ?", captainID)
+	return s.crewLinks(ctx, "WHERE leaving = 0 AND captain_id = ?", captainID)
 }
 
 func (s *Store) CrewLinksOn(ctx context.Context, hostID string) ([]CrewLink, error) {
-	return s.crewLinks(ctx, "WHERE host_id = ?", hostID)
+	return s.crewLinks(ctx, "WHERE leaving = 0 AND host_id = ?", hostID)
 }
 
 func (s *Store) CrewLink(ctx context.Context, threadID string) (CrewLink, error) {
-	links, err := s.crewLinks(ctx, "WHERE thread_id = ?", threadID)
+	links, err := s.crewLinks(ctx, "WHERE leaving = 0 AND thread_id = ?", threadID)
 	if err == nil && len(links) == 0 {
 		err = ErrNotFound
 	}
@@ -104,6 +117,15 @@ func (s *Store) CrewLink(ctx context.Context, threadID string) (CrewLink, error)
 		return CrewLink{}, err
 	}
 	return links[0], nil
+}
+
+// AllCrewLinks also returns the links of threads that are leaving.
+func (s *Store) AllCrewLinks(ctx context.Context) ([]CrewLink, error) { return s.crewLinks(ctx, "") }
+
+// LeaveCrewLink ends a link. It is kept until the thread's machine knows.
+func (s *Store) LeaveCrewLink(ctx context.Context, threadID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET leaving = 1 WHERE thread_id = ?`, Args: []any{threadID}}})
+	return err
 }
 
 func (s *Store) DeleteCrewLink(ctx context.Context, threadID string) error {

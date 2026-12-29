@@ -1078,6 +1078,7 @@ var schemaMigrations = []Migration{
 				title TEXT NOT NULL DEFAULT '',
 				starting INTEGER NOT NULL DEFAULT 0,
 				archived INTEGER NOT NULL DEFAULT 0,
+				leaving INTEGER NOT NULL DEFAULT 0,
 				created_at INTEGER NOT NULL
 			)`,
 			`CREATE INDEX idx_crew_links_captain ON crew_links(captain_id)`,
