@@ -527,7 +527,30 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		hasMoreInt = 1
 	}
 
-	stmts := make([]sqlite.Statement, 0, len(res.Messages)+len(res.TurnItems)+6)
+	stmts := make([]sqlite.Statement, 0, len(res.Messages)+len(res.TurnItems)+7)
+	has := func(id string) (bool, error) {
+		rows, err := db.Query(ctx, `SELECT 1 FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`, key, threadID, id)
+		return len(rows.Values) > 0, err
+	}
+	if p.BeforeID != "" {
+		// The hub's copy may miss messages after these, and a latest page may have
+		// taken the place of what they go with.
+		if joins, err := has(p.BeforeID); err != nil || !joins || res.Cached {
+			return err
+		}
+	}
+
+	// Messages from before a latest page that doesn't reach back to them go, as
+	// nothing would tell that some are missing in between.
+	pastGap := false
+	if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
+		first := slices.MinFunc(res.Messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
+		joins, err := has(first.ID)
+		if err != nil {
+			return err
+		}
+		pastGap = !joins
+	}
 
 	if p.BeforeID == "" {
 		stmts = append(stmts, sqlite.Statement{
@@ -535,13 +558,13 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 				(hub_key, thread_id, remote_has_more, high_seq, requests_json, queue_json, reply_actions_json, updated_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(hub_key, thread_id) DO UPDATE SET
-					remote_has_more = CASE WHEN excluded.remote_has_more = 0 THEN 0 ELSE client_thread_meta.remote_has_more END,
+					remote_has_more = CASE WHEN excluded.remote_has_more = 0 OR ? THEN excluded.remote_has_more ELSE client_thread_meta.remote_has_more END,
 					high_seq = excluded.high_seq,
 					requests_json = excluded.requests_json,
 					queue_json = excluded.queue_json,
 					reply_actions_json = excluded.reply_actions_json,
 					updated_at = excluded.updated_at`,
-			Args: []any{key, threadID, hasMoreInt, res.HighSeq, string(reqsJSON), string(queueJSON), string(actionsJSON), now},
+			Args: []any{key, threadID, hasMoreInt, res.HighSeq, string(reqsJSON), string(queueJSON), string(actionsJSON), now, pastGap},
 		})
 	} else {
 		// Older-page load: NEVER advance the latest-page high_seq, because newer
@@ -557,7 +580,7 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		})
 	}
 
-	if p.BeforeID == "" && !res.HasMore {
+	if p.BeforeID == "" && !res.HasMore || pastGap {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ?`,
 			Args: []any{key, threadID},
@@ -565,9 +588,24 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 	} else if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
 		oldest := oldestClientMessageTime(res.Messages)
 		stmts = append(stmts, sqlite.Statement{
-			SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ? AND created_at >= ?`,
+			SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ? AND created_at > ?`,
 			Args: []any{key, threadID, oldest.UTC().UnixMilli()},
 		})
+		// A message of the same millisecond may come before the page.
+		same, err := db.Query(ctx, `SELECT id, payload_json FROM client_messages WHERE hub_key = ? AND thread_id = ? AND created_at = ?`,
+			key, threadID, oldest.UTC().UnixMilli())
+		if err != nil {
+			return err
+		}
+		for _, row := range same.Values {
+			var m protocol.Message
+			if json.Unmarshal([]byte(clientCacheString(row[1])), &m) != nil || m.CreatedAt.After(oldest) {
+				stmts = append(stmts, sqlite.Statement{
+					SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`,
+					Args: []any{key, threadID, clientCacheString(row[0])},
+				})
+			}
+		}
 	}
 
 	for _, m := range res.Messages {

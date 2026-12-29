@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
@@ -978,14 +979,11 @@ func TestMultiHost_PromptsAndPublishRealtime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
-	capTh, err := cli.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	capTh := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Fleet Captain",
 		ProjectID: capProj.ID,
 		Meta:      protocol.CaptainMeta{Alias: "fleet"},
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
 	capPreview, err := cli.ThreadContextPreview(ctx, capTh.ID)
 	if err != nil {
 		t.Fatalf("ThreadContextPreview captain: %v", err)
@@ -1652,7 +1650,7 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 	defer cancel()
 
 	// Spin up a backing peer novad server representing a freshly bootstrapped sandbox.
-	peer := startTestServer(t)
+	peer := startTestSandbox(t)
 	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peer)
 
 	hubDir := t.TempDir()
@@ -1921,8 +1919,8 @@ func TestEphemeralSandbox_NewbornCaptainAutoStartFailureTeardown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	peerEph := startTestServer(t)
-	peerManual := startTestServer(t)
+	peerEph := startTestSandbox(t)
+	peerManual := startTestSandbox(t)
 
 	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)
 	adapter.targetServers = []*server.Server{peerEph, peerManual}
@@ -2256,7 +2254,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	peer := startTestServer(t)
+	peer := startTestSandbox(t)
 	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peer)
 
 	hubDir := t.TempDir()
@@ -2494,7 +2492,7 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	peer := startTestServer(t)
+	peer := startTestSandbox(t)
 	adapter := newMockSandboxAdapter(protocol.SandboxProviderDocker, peer)
 
 	hubDir := t.TempDir()
@@ -2708,6 +2706,7 @@ func TestDockerAutoSleep_ActiveRunAndActiveTerminalPreventSleep(t *testing.T) {
 		TextChunks: []string{"working ", "still working ", "done"},
 	})
 	peer, err := server.New(server.Config{
+		SandboxGitHub:           captaintest.InSandbox(t),
 		DataDir:                 t.TempDir(),
 		ListenAddr:              "127.0.0.1:0",
 		Version:                 "0.2.0-peer",

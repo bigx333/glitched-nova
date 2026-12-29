@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -149,7 +150,8 @@ func TestSandboxVMProcess(t *testing.T) {
 		adapters = append(adapters, adapter)
 	}
 	srv, err := server.New(server.Config{
-		DataDir: cfg.DataDir, ListenAddr: "127.0.0.1:0", Version: "0.1.0-test",
+		SandboxGitHub: captaintest.InSandbox(t),
+		DataDir:       cfg.DataDir, ListenAddr: "127.0.0.1:0", Version: "0.1.0-test",
 		Registry:                provider.NewRegistry(adapters...),
 		DisableCLIUpdateChecker: true,
 	})

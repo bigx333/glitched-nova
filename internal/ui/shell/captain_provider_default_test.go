@@ -22,7 +22,8 @@ func TestNewCaptainOnCodexWithoutModelList(t *testing.T) {
 			mb := &captainCreateMockBackend{}
 			st := seedTestState()
 			st.Backend = mb
-			st.Projects = []protocol.Project{{ID: "proj-1", Name: "glitched-nova", RootPath: "/Users/dev/glitched-nova", DefaultBranch: "main"}}
+			st.Projects = []protocol.Project{{ID: "proj-1", Name: "glitched-nova", RootPath: "/Users/dev/glitched-nova", RepoIdentity: "https://github.com/acme/glitched-nova.git", DefaultBranch: "main"}}
+			st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
 			st.SetProviders([]protocol.ProviderInfo{
 				{
 					ID: "claude", Available: true, Authenticated: true, DefaultModel: "claude-opus-5-6",

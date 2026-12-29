@@ -1359,15 +1359,19 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	st := seedTestState()
 	st.Backend = mb
 	st.Projects = []protocol.Project{
-		{ID: "proj-1", Name: "glitched-nova", RootPath: "/Users/dev/glitched-nova", DefaultBranch: "main"},
+		{ID: "proj-1", Name: "glitched-nova", RootPath: "/Users/dev/glitched-nova", RepoIdentity: "https://github.com/acme/glitched-nova.git", DefaultBranch: "main"},
 		{ID: "proj-sb-1", HostID: "host-sb-1", Name: "sandbox-repo", RootPath: "/workspace/sandbox-repo", DefaultBranch: "main"},
 		{ID: "proj-remote-1", HostID: "host-vps-1", Name: "remote-api", RootPath: "/srv/repos/remote-api", DefaultBranch: "release"},
 	}
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, IsLocal: true},
-		{ID: "host-sb-1", Name: "Boat Sandbox", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
+		{ID: "host-sb-1", Name: "Boat Sandbox", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Enabled: true, Platform: "linux", Arch: "amd64"},
 		{ID: "host-vps-1", Name: "Prod VPS", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
 	}
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
+	}
+	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-sb-1", State: "running"}}
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
@@ -1402,16 +1406,14 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		t.Fatalf("expected ActiveRoute to stay RouteIssues, got %+v", st.ActiveRoute())
 	}
 
-	// Verify compact frosted dialog shows Model, Host, Project, Run on, Branch, and local sandbox note — with NO Access picker.
-	const localSandboxNote = "Captains run with full autonomous access. We recommend a sandbox."
+	// Verify compact frosted dialog shows Model, Host, Project and Branch for a new sandbox — with NO Access picker.
 	for _, want := range []string{
 		"New Captain",
 		"Starts automatically with your Captain prompt.",
 		"Claude Opus 4.6",
 		"glitched-nova",
-		"New Worktree",
+		"Cloud sandbox",
 		"from main",
-		localSandboxNote,
 		"Launch Captain",
 	} {
 		if !tt.HasText(want) {
@@ -1437,33 +1439,22 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		t.Fatal("expected NO Access picker button in New Captain modal")
 	}
 
-	// 2. Host picker hides individual HostKindSandbox instances ("Boat Sandbox") and keeps paired remote machines ("Prod VPS").
-	// Switching Host to a non-local machine hides the local sandbox recommendation note; switching back to local restores it.
-	if err := tt.Click("Host: This machine"); err != nil {
+	// 2. Host picker offers new and existing sandboxes, and neither this machine nor the paired "Prod VPS".
+	if err := tt.Click("Host: Cloud"); err != nil {
 		t.Fatalf("click Host picker pill: %v", err)
 	}
-	if tt.HasText("Boat Sandbox") || slices.Contains(tt.Texts(), "Sandboxes") {
-		t.Fatalf("expected individual sandbox host hidden in Captain modal host picker; texts=%q", tt.Texts())
+	if slices.Contains(tt.Texts(), "This machine") || tt.HasText("Prod VPS") {
+		t.Fatalf("a Captain can't run on these machines; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("Prod VPS") || !tt.HasText("Manage Sandboxes") {
-		t.Fatalf("expected Prod VPS and Manage Sandboxes in Captain modal host picker; texts=%q", tt.Texts())
+	if !tt.HasText("New boat.dev sandbox") || !tt.HasText("Existing sandboxes") || !tt.HasText("Manage Sandboxes") {
+		t.Fatalf("expected new and existing sandboxes in Captain modal host picker; texts=%q", tt.Texts())
 	}
-	if err := choosePopoverMenuItem(tt, "Prod VPS"); err != nil {
-		t.Fatalf("choose Prod VPS host: %v", err)
-	}
-	tt.Frame()
-	if tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note hidden when remote host selected; texts=%q", tt.Texts())
-	}
-	if err := tt.Click("Host: Prod VPS"); err != nil {
-		t.Fatalf("re-open Host picker pill: %v", err)
-	}
-	if err := choosePopoverMenuItem(tt, "This machine"); err != nil {
-		t.Fatalf("choose This machine host: %v", err)
+	if err := choosePopoverMenuItem(tt, "Boat Sandbox"); err != nil {
+		t.Fatalf("choose the existing sandbox: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note visible again when local host selected; texts=%q", tt.Texts())
+	if _, ok := tt.Find("Project: sandbox-repo"); !ok {
+		t.Fatalf("expected the sandbox's own project; texts=%q", tt.Texts())
 	}
 
 	// 3. Open reused 2-pane Model Picker popover inside DialogBase: switch labs, toggle Fast, adjust Effort slider.
@@ -1539,7 +1530,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		t.Fatalf("expected 1 Captain launch, got %+v", mb.calls)
 	}
 	gotParams := launched[0]
-	if gotParams.ProjectID != "proj-1" || gotParams.WorktreeMode != "checkout" || gotParams.Branch != "main" ||
+	if gotParams.HostID != "host-sb-1" || gotParams.ProjectID != "proj-sb-1" || gotParams.WorktreeMode != "checkout" || gotParams.Branch != "main" ||
 		gotParams.ProviderID != "claude" || gotParams.ModelID != "claude-opus-4-6" ||
 		gotParams.Effort != protocol.EffortHigh || gotParams.Speed != protocol.ModelSpeedFast ||
 		gotParams.PermissionMode != protocol.PermissionFullAccess || !gotParams.AutoStart {
@@ -1615,25 +1606,9 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
 
-	const localSandboxNote = "Captains run with full autonomous access. We recommend a sandbox."
-	if !tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note on local host; texts=%q", tt.Texts())
-	}
-
-	// Switch Host to Cloud -> hides local sandbox note and keeps Model picker populated.
-	if err := tt.Click("Host: This machine"); err != nil {
-		t.Fatalf("open Host menu in Captain modal: %v", err)
-	}
-	if !tt.HasText("Cloud") || !tt.HasText("New boat.dev sandbox") || !tt.HasText("Manage Sandboxes") {
-		t.Fatalf("expected Cloud and Manage Sandboxes in Captain modal Host menu; texts=%q", tt.Texts())
-	}
-	if err := choosePopoverMenuItem(tt, "Cloud"); err != nil {
-		t.Fatalf("choose Cloud host in Captain modal: %v", err)
-	}
-	tt.Frame()
-
-	if tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note hidden when Cloud host selected; texts=%q", tt.Texts())
+	// A new sandbox is the default.
+	if _, ok := tt.Find("Host: Cloud"); !ok {
+		t.Fatalf("expected Cloud to be chosen; texts=%q", tt.Texts())
 	}
 	if !tt.HasText("Claude Opus 4.6") {
 		t.Fatalf("expected Model picker still populated on Cloud host; texts=%q", tt.Texts())
@@ -1686,14 +1661,6 @@ func TestNewCaptainModalCloudFailureIsReported(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
-
-	if err := tt.Click("Host: This machine"); err != nil {
-		t.Fatalf("open Host menu: %v", err)
-	}
-	if err := choosePopoverMenuItem(tt, "Cloud"); err != nil {
-		t.Fatalf("choose Cloud: %v", err)
-	}
-	tt.Frame()
 
 	if err := tt.Click("Launch Captain"); err != nil {
 		t.Fatalf("click Launch Captain: %v", err)
@@ -1752,18 +1719,6 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
-
-	if !tt.HasText("Gemini 3 Pro") {
-		t.Fatalf("expected New Captain modal on Local to default to Gemini 3 Pro; texts=%q", tt.Texts())
-	}
-
-	if err := tt.Click("Host: This machine"); err != nil {
-		t.Fatalf("open Host menu: %v", err)
-	}
-	if err := choosePopoverMenuItem(tt, "Docker"); err != nil {
-		t.Fatalf("choose Docker: %v", err)
-	}
-	tt.Frame()
 
 	if _, ok := tt.Find("Host: Docker"); !ok {
 		t.Fatalf("expected Host: Docker pill in New Captain modal; texts=%q", tt.Texts())
@@ -1869,14 +1824,7 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 		t.Fatalf("expected Launch Captain enabled after adding project, got ok=%v info=%+v", ok, launchInfo)
 	}
 
-	// 2. Switching to Docker sandbox with a project lacking a Git remote URL shows a clear warning toast and blocks launch.
-	if err := tt.Click("Host: This machine"); err != nil {
-		t.Fatalf("open Host menu: %v", err)
-	}
-	if err := choosePopoverMenuItem(tt, "Docker"); err != nil {
-		t.Fatalf("choose Docker host: %v", err)
-	}
-	tt.Frame()
+	// 2. A new Docker sandbox with a project lacking a Git remote URL shows a clear warning toast and blocks launch.
 	if err := tt.Click("Launch Captain"); err != nil {
 		t.Fatalf("click Launch Captain on Docker without git remote: %v", err)
 	}
@@ -2072,9 +2020,12 @@ func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
 	}
 	st = state.NewAppState(mb)
 	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{{ID: "host-sb-1", Name: "box", Kind: protocol.HostKindSandbox, Enabled: true}}
+	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb-1", HostID: "host-sb-1", State: "running"}}
 	st.Projects = []protocol.Project{
 		{
 			ID:            "proj-1",
+			HostID:        "host-sb-1",
 			Name:          "glitched-nova",
 			RootPath:      "/tmp/glitched-nova",
 			RepoIdentity:  "https://github.com/acme/glitched-nova.git",

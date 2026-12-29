@@ -399,7 +399,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				ts.HistoryFailures = 0
 				ts.HistoryRetryAfter = time.Time{}
 				ts.HistoryFailed.Set("")
-				if loaded.Unchanged && len(st.ActiveMessages[tid]) > 0 {
+				if st.UpToDate(tid, loaded) {
 					if loaded.HasMore && len(st.ActiveMessages[tid]) <= 200 {
 						ts.HistoryHasMore.Set(true)
 					}
@@ -483,7 +483,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		_ = threadMetaMemo.Get()
 		th, _ := st.FindThread(threadID)
 		entries := buildTimelineEntries(st, threadID, th)
-		if ts.HistoryHasMore.Get() && len(entries) > 0 {
+		if ts.hasMore(st, threadID) && len(entries) > 0 {
 			entries = slices.Insert(entries, 0, timelineEntry{Kind: entryEarlier, Key: "earlier", MessageIdx: -1})
 		}
 		return entries
@@ -656,7 +656,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						if ts.OlderLoading.Get() || !ts.HistoryLoaded {
 							return
 						}
-						more := ts.HistoryHasMore.Get()
+						more := ts.hasMore(st, threadID)
 						c.Post(func() {
 							if st.PendingMessageJumpFor(threadID) != jumpID {
 								return

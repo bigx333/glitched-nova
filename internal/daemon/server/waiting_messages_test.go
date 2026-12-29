@@ -3,8 +3,11 @@ package server_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,12 +32,22 @@ type sleepyHub struct {
 
 func newSleepyHub(t *testing.T, providerID protocol.SandboxProviderID, turns ...provider.MockTurnScript) *sleepyHub {
 	t.Helper()
+	return newSleepyHubVia(t, providerID, nil, turns...)
+}
+
+// newSleepyHubVia has the hub reach the machine through link.
+func newSleepyHubVia(t *testing.T, providerID protocol.SandboxProviderID, link *silentLink, turns ...provider.MockTurnScript) *sleepyHub {
+	t.Helper()
 	h := &sleepyHub{t: t, dir: t.TempDir(), provider: providerID}
 	h.agent = provider.NewMockAdapter(turns...)
 	h.peer = startTestServer(t, h.agent)
 	h.box = &gatedBoat{
 		mockSandboxAdapter: newMockSandboxAdapter(providerID, h.peer),
 		starting:           make(chan struct{}, 8), finish: make(chan error, 8),
+	}
+	if link != nil {
+		go link.serve(h.peer.Addr())
+		h.box.via = link.Addr().String()
 	}
 	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})
 	if providerID == protocol.SandboxProviderBoat {
@@ -312,7 +325,6 @@ func TestMessageForAMachineOutOfReach(t *testing.T) {
 	if err := h.peer.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// Nothing answers, so the hub has to stop waiting before the app does.
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	res, err := h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: h.thread, Text: "hello", CommandID: "c1"})
@@ -321,6 +333,68 @@ func TestMessageForAMachineOutOfReach(t *testing.T) {
 	}
 	if q := h.waiting(); len(q) != 1 {
 		t.Fatalf("waiting: %+v", q)
+	}
+}
+
+// silentLink passes connections on to a machine, whose answers it can hold back.
+type silentLink struct {
+	net.Listener
+	hold sync.RWMutex
+}
+
+func (l *silentLink) serve(addr string) {
+	for {
+		in, err := l.Accept()
+		if err != nil {
+			return
+		}
+		out, err := net.Dial("tcp", addr)
+		if err != nil {
+			_ = in.Close()
+			continue
+		}
+		go func() { _, _ = io.Copy(out, in); _ = out.Close() }()
+		go func() {
+			defer in.Close()
+			buf := make([]byte, 32<<10)
+			for {
+				n, err := out.Read(buf)
+				l.hold.RLock()
+				_, werr := in.Write(buf[:n])
+				l.hold.RUnlock()
+				if err != nil || werr != nil {
+					return
+				}
+			}
+		}()
+	}
+}
+
+// The machine takes the message, but its answer doesn't come. The hub answers
+// before the app gives up, and the message still arrives once.
+func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	link := &silentLink{Listener: ln}
+	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
+	h.send(protocol.MessageSendParams{Text: "one"})
+	h.awaitArrived("one")
+
+	link.hold.Lock()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	res, err := h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: h.thread, Text: "two", CommandID: "c2"})
+	link.hold.Unlock()
+	if err != nil || res.Queued == nil || res.Queued.ID != "c2" {
+		t.Fatalf("answer %+v %v", res, err)
+	}
+	h.awaitArrived("one", "two")
+	if got := h.userMessages(t, h.thread); len(got) != 2 {
+		t.Errorf("the chat has %+v", got)
 	}
 }
 

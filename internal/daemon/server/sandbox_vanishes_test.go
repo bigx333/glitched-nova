@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/ownership"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
@@ -247,7 +248,7 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 
 	// A thread there that works for a Captain on the hub.
 	home := must[*protocol.Project](t, "ProjectCreate")(h.cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Mission control", RootPath: t.TempDir()}))
-	captain := must[*protocol.Thread](t, "CaptainCreate")(h.cli.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: home.ID, Title: "Gemini", ProviderID: "mock", ModelID: "mock-sonnet"}))
+	captain := captaintest.OnHub(t, h.hub.Store(), protocol.CaptainCreateParams{ProjectID: home.ID, Title: "Gemini", ProviderID: "mock", ModelID: "mock-sonnet"})
 	painter := must[*protocol.Thread](t, "ThreadCreate")(h.cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		HostID: h.hostID, ProjectID: project.ID, WorktreeMode: "worktree", Title: "Painter", ProviderID: "mock", ModelID: "mock-sonnet",
 	}))

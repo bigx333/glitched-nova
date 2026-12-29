@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -210,7 +211,7 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 		want string
 	}{
 		{"older page", protocol.MessageListParams{BeforeID: "m2"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 10}, "two|a longer reply"},
-		{"page as new, older text", protocol.MessageListParams{BeforeID: "m4"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1), early}, HighSeq: 20}, "one|two|a longer reply"},
+		{"page as new, older text", protocol.MessageListParams{BeforeID: "m3"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1), early}, HighSeq: 20}, "one|two|a longer reply"},
 		{"same event, older text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), early}, HighSeq: 20}, "two|a longer reply"},
 		{"same event, newer text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), late}, HighSeq: 20}, "two|a longer reply, done"},
 		{"hub started over", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3}, "one"},
@@ -247,6 +248,7 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 // A message that waits on the hub can go without an event, so a copy of it
 // would stay after it was cancelled.
 func TestHistoryCacheLeavesOutWhatWaitsOnTheHub(t *testing.T) {
@@ -264,5 +266,72 @@ func TestHistoryCacheLeavesOutWhatWaitsOnTheHub(t *testing.T) {
 	}
 	if res, ok := c.LoadThreadHistory(t.Context(), "https://hub.example", p); !ok || len(res.Queue) != 1 || res.Queue[0].ID != "q" {
 		t.Errorf("cached %+v %v", res.Queue, ok)
+=======
+// A latest page that doesn't reach back to the cached messages takes their
+// place: nothing would tell that some are missing in between.
+func TestClientCacheKeepsNoMessagesFromBeforeAGap(t *testing.T) {
+	ctx := context.Background()
+	cache, err := OpenClientCache(ctx, filepath.Join(t.TempDir(), ClientCacheFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	start := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	page := func(from, to int, more bool) protocol.MessageListResult {
+		res := protocol.MessageListResult{HasMore: more, HighSeq: int64(to)}
+		for n := from; n < to; n++ {
+			at := start.Add(time.Duration(n) * time.Minute)
+			res.Messages = append(res.Messages, protocol.Message{ID: fmt.Sprintf("m%02d", n), ThreadID: "th", CreatedAt: at, UpdatedAt: at})
+		}
+		return res
+	}
+	p := protocol.MessageListParams{ThreadID: "th", Limit: 200}
+	for _, step := range []struct {
+		res       protocol.MessageListResult
+		first, n  int
+		moreAfter bool
+	}{
+		{page(0, 3, false), 0, 3, false},
+		{page(1, 5, true), 0, 5, false}, // joins them, and they are the first ones
+		{page(8, 12, true), 8, 4, true},
+		{page(9, 13, true), 8, 5, true},
+	} {
+		if err := cache.SaveThreadHistory(ctx, "hub-a", p, step.res); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := cache.LoadThreadHistory(ctx, "hub-a", p)
+		if !ok || len(got.Messages) != step.n || got.Messages[0].ID != fmt.Sprintf("m%02d", step.first) || got.HasMore != step.moreAfter {
+			t.Errorf("after the page to %d: %d messages, more: %v, want %d from %d, more: %v", step.res.HighSeq, len(got.Messages), got.HasMore, step.n, step.first, step.moreAfter)
+		}
+	}
+	// Messages of one millisecond can be on both sides of where a page begins,
+	// and one after it can be gone.
+	twins := page(8, 14, true)
+	twins.Messages[1].CreatedAt = twins.Messages[0].CreatedAt
+	gone := twins.Messages[1]
+	gone.ID, gone.CreatedAt = "gone", gone.CreatedAt.Add(time.Microsecond)
+	twins.Messages = append(twins.Messages, gone)
+	if err := cache.SaveThreadHistory(ctx, "hub-a", p, twins); err != nil {
+		t.Fatal(err)
+	}
+	twins.Messages = twins.Messages[1:6]
+	if err := cache.SaveThreadHistory(ctx, "hub-a", p, twins); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := cache.LoadThreadHistory(ctx, "hub-a", p); !ok || len(got.Messages) != 6 {
+		t.Errorf("%d messages after a page that begins between two of one time, want 6", len(got.Messages))
+	}
+	// An older page can come after the gap, or from a copy that has a gap itself.
+	older := page(0, 1, false)
+	older.HighSeq = 14
+	for before, copied := range map[string]bool{"m01": false, "m08": true} {
+		older.Cached = copied
+		if err := cache.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th", BeforeID: before, Limit: 200}, older); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := cache.LoadThreadHistory(ctx, "hub-a", p); !ok || len(got.Messages) != 6 || !got.HasMore {
+			t.Errorf("after an older page before %s: %d messages, more: %v", before, len(got.Messages), got.HasMore)
+		}
+>>>>>>> origin/main
 	}
 }
