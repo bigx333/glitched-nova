@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -243,7 +244,7 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState, launching *ui.S
 
 	_, isCloud := state.ParseCloudProviderHostID(params.HostID)
 	projName, cloneURL := "", ""
-	for _, pr := range st.Projects {
+	for _, pr := range slices.Concat(st.Projects, st.ProjectsForHost(params.HostID)) {
 		if pr.ID == projID {
 			projName, cloneURL = strings.TrimSpace(pr.Name), state.ProjectCloneURL(pr)
 			break

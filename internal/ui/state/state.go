@@ -384,6 +384,7 @@ type AppState struct {
 	Folders                 []protocol.Folder
 	Tags                    []protocol.Tag
 	Captains                []protocol.Thread
+	UnrecordedCaptains      []string // IDs of Captains that the hub has no record of, nil if it is too old to tell
 	Issues                  []protocol.Issue
 	IssueStates             []protocol.IssueState
 	IssueLabels             []protocol.IssueLabel
@@ -1350,6 +1351,9 @@ func (s *AppState) ProjectsForHost(hostID string) []protocol.Project {
 				out = append(out, pr)
 			}
 		}
+	}
+	if h, ok := s.HostByID(hostID); ok && isRemote && len(out) == 0 && h.Sandbox != nil {
+		return append(out, h.Sandbox.CachedProjects...) // It sleeps, so the list has none of its.
 	}
 	return out
 }
