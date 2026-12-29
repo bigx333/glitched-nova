@@ -514,6 +514,11 @@ func TestCardAnswer_CollectedButUnconfirmed(t *testing.T) {
 	if res, err := r.eng.CollectRequest(ctx, protocol.RequestCollectParams{ID: card.ID}); err != nil || !res.Collected {
 		t.Fatalf("collect: %+v, %v", res, err)
 	}
+	// What the adapters say for a tool call that is open when they exit.
+	r.eng.handleProviderEvent(ctx, r.eng.liveSession(r.th.ID), provider.AgentEvent{
+		Kind:           provider.EventToolCallUpdate,
+		ToolCallUpdate: &provider.ToolCallUpdateEvent{ItemID: "ask", ToolName: "clarify_questions", Phase: protocol.TurnPhaseFailed, Error: "session exited before tool completed"},
+	})
 	if err := r.eng.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
