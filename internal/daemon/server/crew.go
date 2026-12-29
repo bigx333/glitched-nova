@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,6 +21,9 @@ import (
 
 // This file decides where crew threads run and starts them. crew_peers.go
 // connects those on other machines with their Captain.
+
+// crewConnectTimeout is how long a Captain waits to hear that a machine is away.
+const crewConnectTimeout = 10 * time.Second
 
 const (
 	useShareWith   = "Leave out the machine for a new VM, or use share_with with a crew thread."
@@ -270,6 +274,11 @@ func (s *Server) mayHostCrew(ctx context.Context, hostID string, captain protoco
 	}
 	if host.Kind != protocol.HostKindSandbox {
 		if host.Status != protocol.HostStatusOnline {
+			tryCtx, cancel := context.WithTimeout(ctx, crewConnectTimeout)
+			defer cancel()
+			if _, err := s.hosts.Connect(tryCtx, hostID); err == nil {
+				return nil
+			}
 			seen := ""
 			if host.LastSeenAt != nil {
 				seen = " It was last seen at " + host.LastSeenAt.UTC().Format("2006-01-02 15:04 UTC") + "."

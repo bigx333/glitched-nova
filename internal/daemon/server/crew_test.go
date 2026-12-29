@@ -249,7 +249,7 @@ func TestCrewPlacementRules(t *testing.T) {
 	}
 	_, err = f.agent(t, startedThread(t, f).ID).CaptainCrewStart(ctx, crewParams("Refused"))
 	wantRefusal(t, "a thread without a Captain", err, protocol.ErrCodeForbidden)
-	_, err = f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: crew.HostID, Title: "Intruder", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+	_, err = f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: crew.HostID, ProjectID: crew.ProjectID, Title: "Intruder", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"})
 	wantRefusal(t, "a Captain on a crew VM", err, protocol.ErrCodeForbidden, "Painter")
 
 	if f.adapter.nextSeq != made {
