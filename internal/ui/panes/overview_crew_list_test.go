@@ -302,6 +302,25 @@ func TestCrewListPaging(t *testing.T) {
 	}
 	l.click("Show less")
 	count(8)
+
+	// Nor does "Show less" appear under the pointer. Eight working crew and the
+	// two that need the user are as many as go without it.
+	for i := range 8 {
+		l.crew[i].Status = working
+	}
+	l.sync()
+	l.settle()
+	l.click("Show more (24 left)")
+	l.click("Working 8")
+	count(10)
+	if err := l.tt.Hover("c03"); err != nil {
+		t.Fatal(err)
+	}
+	l.settle()
+	l.set("c20", func(t *protocol.Thread) { t.NeedsAttention = true })
+	if !l.tt.HasExactText("c20") || l.tt.HasText("Show less") {
+		t.Errorf("paging changed under the pointer; texts=%q", l.tt.Texts())
+	}
 }
 
 func TestCrewListShortAndEmpty(t *testing.T) {

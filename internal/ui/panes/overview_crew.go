@@ -47,6 +47,7 @@ type crewListState struct {
 	shown    []protocol.Thread
 	shownFor crewPage
 	paged    bool // some crew were behind "Show more" then
+	expanded bool // "Show less" showed then
 	filtered bool // the filter has shown, so it stays
 
 	// archived is the Captain's archived crew, which no roster carries.
@@ -237,7 +238,8 @@ func (l *crewListState) view(st *state.AppState, crew []protocol.Thread, hold bo
 	}
 
 	var rows []protocol.Thread
-	if hold && page == l.shownFor {
+	hold = hold && page == l.shownFor
+	if hold {
 		at := make(map[string]int, len(l.shown))
 		rows = slices.Clone(l.shown)
 		for i, t := range rows {
@@ -286,8 +288,11 @@ func (l *crewListState) view(st *state.AppState, crew []protocol.Thread, hold bo
 	for i := range rows {
 		v.rows[i] = crewRow{th: rows[i], needsYou: needsYou(&rows[i])}
 	}
-	v.expanded = page.extra > 0 && len(rows)+v.left > crewFirstRows+crewSlackRows
-	v.noMatch = v.counts[page.filter] == 0 && (v.showFilter || len(all) > 0)
+	if !hold {
+		l.expanded = page.extra > 0 && len(rows)+v.left > crewFirstRows+crewSlackRows
+	}
+	v.expanded = l.expanded
+	v.noMatch = v.showFilter && v.counts[page.filter] == 0
 	if page.filter == state.CrewDone {
 		v.archivedErr = l.archivedErr
 	}
