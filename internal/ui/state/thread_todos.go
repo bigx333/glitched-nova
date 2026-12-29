@@ -76,11 +76,12 @@ func (s *AppState) SetThreadTodoDone(threadID string, i int, td protocol.TodoIte
 // and saves it on the hub. If that fails, the change goes away again and the
 // reason is in a toast and in TodoSaveError.
 func (s *AppState) ChangeThreadTodo(threadID string, change protocol.TodoChange) {
-	th, _ := s.FindThread(threadID)
-	if th == nil {
-		return
-	}
-	shown := s.ThreadTodos(th)
+	var shown []protocol.TodoItem
+	s.updateThreadCopies(threadID, func(t *protocol.Thread) { // Crew on other machines is only in the rosters.
+		if shown == nil {
+			shown = s.ThreadTodos(t)
+		}
+	})
 	todos := change.Apply(shown)
 	if slices.Equal(shown, todos) {
 		return

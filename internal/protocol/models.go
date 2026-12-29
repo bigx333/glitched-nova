@@ -1,9 +1,9 @@
 package protocol
 
 import (
-	"slices"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
