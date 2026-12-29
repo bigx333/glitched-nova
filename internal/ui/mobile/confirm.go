@@ -19,7 +19,7 @@ func renderConfirmSheet(st *state.AppState) {
 	// asked stays while the sheet goes down.
 	asked := ui.NewSignal[*state.ModalState](nil)
 	height := ui.NewSignal[float32](0)
-	var askedAt time.Time
+	var guarded time.Time // the question takes no yes for confirmGuard from here
 
 	Sheet(open, SheetSpec{
 		DetentsFunc: func() []float32 {
@@ -33,10 +33,14 @@ func renderConfirmSheet(st *state.AppState) {
 				return
 			}
 			// answer closes the question, unless it has been answered already.
-			// A second tap on the last question must not say yes to this one,
+			// More taps on the last question must not say yes to this one,
 			// whose buttons are in the same place.
 			answer := func(then func()) {
-				if st.Modal != m || then != nil && c.Now().Sub(askedAt) < confirmGuard {
+				if st.Modal != m {
+					return
+				}
+				if now := c.Now(); then != nil && now.Sub(guarded) < confirmGuard {
+					guarded = now
 					return
 				}
 				st.Modal = nil
@@ -90,14 +94,15 @@ func renderConfirmSheet(st *state.AppState) {
 		return st.Modal
 	}, func(m, _ *state.ModalState) {
 		if m != nil {
-			askedAt = c.Now()
+			guarded = c.Now()
 			asked.Set(m)
 		}
 		open.Set(m != nil)
 	})
 }
 
-// confirmGuard is how long a new question takes no yes.
+// confirmGuard is how long a new question takes no yes, counted again from
+// each tap it ignores.
 const confirmGuard = 500 * time.Millisecond
 
 // fadeMoreBelow fades the bottom edge of scroll while there is more below it,
