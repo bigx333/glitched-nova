@@ -4129,7 +4129,7 @@ func TestNotificationCardRendersMarkdownSummary(t *testing.T) {
 		Kind:         protocol.TurnItemKindNotification,
 		Phase:        protocol.TurnPhaseDone,
 		ToolName:     "agent_notification",
-		Title:        "Agent update (needs_you): Stash Worker",
+		Title:        "Subagent completed: Stash Worker",
 		InputSummary: `{"fromThreadId":"thr-crew-stash","status":"completed","summary":"Replaced ` + "`git stash`" + ` with **WIP commits**:\n\n- first change\n- second change","branch":"fix/stash"}`,
 		CreatedAt:    now,
 	}}
@@ -4154,7 +4154,7 @@ func TestNotificationCardRendersMarkdownSummary(t *testing.T) {
 	}
 	noMarkers("collapsed")
 
-	if err := tt.Click("Agent update (needs_you): Stash Worker"); err != nil {
+	if err := tt.Click("Subagent completed: Stash Worker"); err != nil {
 		t.Fatalf("expand notification card: %v", err)
 	}
 	joined := strings.Join(tt.Texts(), "\n")
@@ -4166,8 +4166,8 @@ func TestNotificationCardRendersMarkdownSummary(t *testing.T) {
 	noMarkers("expanded")
 }
 
-// Successful crew runs and routine updates reach the Captain but show the user
-// nothing, while failures and updates that need the user keep their cards.
+// Successful crew runs and agent updates, also those that need the Captain,
+// reach the Captain but show the user nothing. Failures keep their cards.
 func TestRoutineCrewReportsShowNoCard(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
@@ -4197,12 +4197,12 @@ func TestRoutineCrewReportsShowNoCard(t *testing.T) {
 	}, 980, 1200)
 	tt.Frame()
 
-	for _, gone := range []string{"Crew completed: Alpha", "3 crew runs completed", "Agent update (working): Epsilon", "Agent update (final): Zeta"} {
+	for _, gone := range []string{"Crew completed: Alpha", "3 crew runs completed", "Agent update (working): Epsilon", "Agent update (final): Zeta", "Agent update (needs_you): Gamma"} {
 		if tt.HasText(gone) {
 			t.Errorf("%q must not show; texts=%q", gone, tt.Texts())
 		}
 	}
-	for _, want := range []string{"First reply.", "Second reply.", "Crew failed: Beta", "Agent update (needs_you): Gamma", "Subagent completed: Delta"} {
+	for _, want := range []string{"First reply.", "Second reply.", "Crew failed: Beta", "Subagent completed: Delta"} {
 		if !tt.HasText(want) {
 			t.Errorf("%q must show; texts=%q", want, tt.Texts())
 		}
@@ -4988,7 +4988,7 @@ func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
 	}
 	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
 		ID: "ntf-1", ThreadID: tid, Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
-		ToolName: "agent_notification", Title: "Agent update (needs_you): Fix flaky tests", CreatedAt: at(3), UpdatedAt: at(3),
+		ToolName: "agent_notification", Title: "Subagent completed: Fix flaky tests", CreatedAt: at(3), UpdatedAt: at(3),
 	}, {
 		// Belongs to run r0, whose messages are outside the loaded page: it is
 		// paginated-out history and must not be pinned below the loaded chat.
@@ -5013,7 +5013,7 @@ func TestTimelineOrphanNotificationRendersInTimeOrder(t *testing.T) {
 		t.Fatalf("%q not rendered; texts=%q", sub, texts)
 		return -1
 	}
-	first, notif, later := idx("first answer"), idx("Agent update (needs_you): Fix flaky tests"), idx("later question")
+	first, notif, later := idx("first answer"), idx("Subagent completed: Fix flaky tests"), idx("later question")
 	if !(first < notif && notif < later) {
 		t.Fatalf("notification must sit between the turns it arrived between: first=%d notif=%d later=%d", first, notif, later)
 	}
@@ -5041,10 +5041,10 @@ func TestTimelineRunNotificationsSitBetweenSplitAssistantMessages(t *testing.T) 
 	}
 	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
 		ID: "ntf-1", ThreadID: tid, RunID: "r1", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
-		ToolName: "agent_notification", Title: "Agent update (needs_you): Alpha", CreatedAt: at(3), UpdatedAt: at(3),
+		ToolName: "agent_notification", Title: "Subagent completed: Alpha", CreatedAt: at(3), UpdatedAt: at(3),
 	}, {
 		ID: "ntf-2", ThreadID: tid, RunID: "r1", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
-		ToolName: "agent_notification", Title: "Agent update (needs_you): Beta", CreatedAt: at(6), UpdatedAt: at(6),
+		ToolName: "agent_notification", Title: "Subagent completed: Beta", CreatedAt: at(6), UpdatedAt: at(6),
 	}}
 
 	tt := ui.NewTester(func() {
@@ -5064,7 +5064,7 @@ func TestTimelineRunNotificationsSitBetweenSplitAssistantMessages(t *testing.T) 
 		t.Fatalf("%q not rendered; texts=%q", sub, texts)
 		return -1
 	}
-	a1, alpha, a2, beta := idx("waiting on crews"), idx("Agent update (needs_you): Alpha"), idx("first crew is done"), idx("Agent update (needs_you): Beta")
+	a1, alpha, a2, beta := idx("waiting on crews"), idx("Subagent completed: Alpha"), idx("first crew is done"), idx("Subagent completed: Beta")
 	if !(a1 < alpha && alpha < a2 && a2 < beta) {
 		t.Fatalf("want a1 < Alpha card < a2 < Beta card, got a1=%d alpha=%d a2=%d beta=%d; texts=%q", a1, alpha, a2, beta, texts)
 	}
