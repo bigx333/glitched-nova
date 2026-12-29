@@ -285,7 +285,7 @@ func annotationCardView(key string, card annotate.Card, thumb func() *ui.Bitmap,
 					Label("Open annotation " + label)
 				btn.OnClick(onToggle)
 				btn.Children(func() {
-					ui.Row().Style(s.Height(40), s.Padding(0, theme.Space4), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Width(s.Fill), s.Height(40), s.Padding(0, theme.Space4), s.Align(s.Center)).Children(func() {
 						ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(theme.Space2)).Children(func() {
 							theme.Label(theme.SmallStrong, label, ui.Untrack(pFn).Text).Style(s.SingleLine(true))
 							if where := annotationWhere(card); where != "" {

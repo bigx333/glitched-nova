@@ -333,15 +333,14 @@ func TestImageThatCannotBeShownOffersItsFile(t *testing.T) {
 // have changed.
 func TestLinkedImageIsReadFromTheThreadsHost(t *testing.T) {
 	st, _, tt, _ := lightboxFixture(t)
-	db := &lightboxBackend{blobs: map[string][]byte{"shot.png": testPNG(t)}}
+	db := &lightboxBackend{blobs: map[string][]byte{"shots/shot.png": testPNG(t)}}
 	st.Backend = db
 	st.Hosts = []protocol.Host{{ID: "far", Name: "Far", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline}}
 	th, _ := st.FindThread("th-img-1")
 	moved := *th
 	moved.HostID = "far"
 	st.UpsertThread(moved)
-	setReply(st, protocol.Message{Text: "See [the shot](shot.png)."})
-	tt.Advance(time.Second) // the composer's footer takes its place
+	setReply(st, protocol.Message{Text: "See [the shot](shots/shot.png)."})
 	for range 2 {
 		tt.Frame()
 		if err := clickMarkdownLink(tt, "the shot"); err != nil {
