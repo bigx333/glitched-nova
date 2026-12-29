@@ -969,6 +969,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	if st.VisualRuntime != nil {
 		st.VisualRuntime.RenderLightbox()
 	}
+	renderConfirmSheet(st)
 
 	return root
 }

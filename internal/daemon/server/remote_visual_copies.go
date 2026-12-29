@@ -122,20 +122,29 @@ func (s *Server) copyVisuals(ctx context.Context, job visualCopyJob) error {
 			continue
 		}
 		s.rememberRemoteThreadInfo(th, job.hostID)
-		listCtx, cancel := context.WithTimeout(ctx, remoteVisualTimeout)
-		list, err := peer.VisualList(listCtx, protocol.VisualListParams{ThreadID: th.ID})
-		cancel()
-		if err != nil {
+		if err := s.copyVisualsOfThread(ctx, job.hostID, peer, th.ID); err != nil {
 			failed = err
+		}
+	}
+	return failed
+}
+
+// copyVisualsOfThread copies all visuals of a thread that the hub lacks. One
+// that fails doesn't keep the others from being copied.
+func (s *Server) copyVisualsOfThread(ctx context.Context, hostID string, peer *client.Client, threadID string) error {
+	listCtx, cancel := context.WithTimeout(ctx, remoteVisualTimeout)
+	defer cancel()
+	list, err := peer.VisualList(listCtx, protocol.VisualListParams{ThreadID: threadID})
+	if err != nil {
+		return err
+	}
+	var failed error
+	for _, a := range list.Visuals {
+		if a.ThreadID != threadID {
 			continue
 		}
-		for _, a := range list.Visuals {
-			if a.ThreadID != th.ID {
-				continue
-			}
-			if err := s.copyVisual(ctx, job.hostID, peer, a); err != nil {
-				failed = err
-			}
+		if err := s.copyVisual(ctx, hostID, peer, a); err != nil {
+			failed = err
 		}
 	}
 	return failed

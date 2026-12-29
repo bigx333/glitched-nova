@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,6 +62,11 @@ type clientBackend struct {
 	// requestsClient is the client whose open requests the UI state has. What
 	// a later hydration finds beyond them was asked while the link was down.
 	requestsClient *client.Client
+	// turnEnds is what is known of each thread's last turn that ended.
+	turnEnds map[string]*turnEnd
+	// runEndGrace is how long the event of a run's end may come after the
+	// thread list shows it (0: defaultRunEndGrace).
+	runEndGrace time.Duration
 	// askAgainAfter is the first pause before a busy hub is asked again
 	// (0: a second). It doubles each time.
 	askAgainAfter time.Duration
@@ -89,6 +95,7 @@ func (b *clientBackend) SetClient(cli *client.Client) {
 	b.client = cli
 	b.prefsClient = nil
 	b.requestsClient = nil
+	b.turnEnds = nil
 	b.missed = nil
 	b.mu.Unlock()
 }
@@ -1820,10 +1827,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 // it ends, and then reads everything. In this order, since the hub doesn't
 // repeat what it told before a client listened.
 func (b *clientBackend) startSession(ctx, connCtx context.Context, st *state.AppState, hubID string, streamDone chan struct{}) {
-	listening := make(chan struct{})
+	listening, readAgain := make(chan struct{}), make(chan struct{}, 1)
 	go func() {
 		defer close(streamDone)
-		if err := b.runEventStream(connCtx, st, st.Sound, listening); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
+		if err := b.runEventStream(connCtx, st, st.Sound, listening, readAgain); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
 			log.Printf("nova: event stream stopped (%s): %v", hubID, err)
 		}
 	}()
@@ -1833,7 +1840,11 @@ func (b *clientBackend) startSession(ctx, connCtx context.Context, st *state.App
 	case <-ctx.Done():
 	case <-time.After(5 * time.Second): // a busy hub: the stream reads again once it is up
 	}
-	if err := b.Hydrate(ctx, st); err != nil && ctx.Err() == nil && connCtx.Err() == nil {
+	if err := b.Hydrate(ctx, st); err != nil && connCtx.Err() == nil {
+		if ctx.Err() != nil { // no time left for the caller, but the session goes on
+			readAgain <- struct{}{}
+			return
+		}
 		log.Printf("nova: hub hydrate warning (%s): %v", hubID, err)
 	}
 }
@@ -1952,6 +1963,186 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
 }
 
+// turnEnd is what is known of the last turn that ended in a thread.
+type turnEnd struct {
+	listed time.Time // What the thread list has.
+	old    time.Time // This end is no news.
+	told   time.Time // The user heard of this end.
+	asking bool      // tellOfMissedRunEnd runs.
+}
+
+// defaultRunEndGrace is longer than a hub holds back the end of a run whose
+// last message to the agent has no answer yet (15 s).
+const defaultRunEndGrace = 20 * time.Second
+
+// noteRunEnd reports whether the end of a run at this time is news.
+func (b *clientBackend) noteRunEnd(threadID string, at time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.turnEnds[threadID]
+	if e == nil {
+		e = &turnEnd{}
+		if b.turnEnds == nil {
+			b.turnEnds = make(map[string]*turnEnd)
+		}
+		b.turnEnds[threadID] = e
+	}
+	if !at.IsZero() && !at.After(e.told) {
+		return false
+	}
+	if at.After(e.told) {
+		e.told = at
+	}
+	return true
+}
+
+// missed reports whether the listed end is one that the user didn't hear of.
+func (e *turnEnd) missed() bool { return e.listed.After(e.old) && e.listed.After(e.told) }
+
+// noteTurnEnds looks in a thread list for runs that ended while no events came,
+// such as after a break of the link: a hub repeats few events. It must run
+// before the UI has the list, which changes it.
+func (r *cdcRefresher) noteTurnEnds(cli *client.Client, threads []protocol.Thread) {
+	b := r.backend
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.client != cli {
+		return
+	}
+	if b.turnEnds == nil {
+		b.turnEnds = make(map[string]*turnEnd)
+	}
+	for _, th := range threads {
+		var end time.Time
+		if th.LastTurnEndedAt != nil {
+			end = *th.LastTurnEndedAt
+		}
+		e := b.turnEnds[th.ID]
+		if e == nil { // What a thread has when it is first listed is no news.
+			b.turnEnds[th.ID] = &turnEnd{listed: end, old: end}
+			continue
+		}
+		e.listed = end
+		if !e.asking && e.missed() {
+			e.asking = true
+			r.wg.Add(1)
+			go r.tellOfMissedRunEnd(cli, th.ID, e)
+		}
+	}
+}
+
+// tellOfMissedRunEnd tells how a thread's last run ended, unless its event
+// still comes: mostly it is only on its way.
+func (r *cdcRefresher) tellOfMissedRunEnd(cli *client.Client, threadID string, e *turnEnd) {
+	defer r.wg.Done()
+	b := r.backend
+	grace := cmp.Or(b.runEndGrace, defaultRunEndGrace)
+	var end time.Time
+	waited, failed := false, 0
+	for {
+		b.mu.Lock()
+		if !e.listed.Equal(end) {
+			end, waited, failed = e.listed, false, 0
+		}
+		if r.ctx.Err() != nil || b.client != cli || !e.missed() || failed == maxAskAgain {
+			e.asking = false
+			b.mu.Unlock()
+			return
+		}
+		b.mu.Unlock()
+		if !waited {
+			waited = sleepCtx(r.ctx, grace)
+			continue
+		}
+		waited = false // Whatever comes next is given time again.
+		status, errText, err := howRunEnded(r.ctx, cli, threadID, end)
+		if err != nil {
+			failed++
+			continue
+		}
+		if status == "" {
+			b.mu.Lock()
+			e.old = end
+			b.mu.Unlock()
+			continue
+		}
+		at := end // The loop may go on to another end before the UI runs this.
+		b.dispatchUI(r.state, func() {
+			if b.Client() == cli && b.noteRunEnd(threadID, at) {
+				b.tellOfRunEnd(r.state, threadID, status, errText)
+			}
+		})
+	}
+}
+
+// howRunEnded tells by its last message how the run ended that ended a thread's
+// last turn at end. It returns "" if that run goes on after all, and an error
+// if another one ended since. It asks for what the host with the thread knows,
+// while a hub has only runs of its own.
+func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end time.Time) (status protocol.RunStatus, errText string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 20})
+	if err != nil {
+		return "", "", err
+	}
+	if res.Cached {
+		return "", "", errors.New("the thread's host is not reachable")
+	}
+	th, err := cli.ThreadGet(ctx, threadID)
+	if err != nil {
+		return "", "", err
+	}
+	if th.LastTurnEndedAt == nil || !th.LastTurnEndedAt.Equal(end) {
+		return "", "", errors.New("another turn ended")
+	}
+	running := map[string]bool{th.ActiveRunID: true}
+	for _, m := range slices.Backward(res.Messages) {
+		if m.Role != protocol.RoleAssistant || running[m.RunID] || m.CreatedAt.After(end) {
+			continue
+		}
+		if m.Status == "streaming" {
+			running[m.RunID] = true
+			continue
+		}
+		if m.UpdatedAt.Before(end) {
+			break
+		}
+		switch m.Status {
+		case "complete":
+			return protocol.RunStatusCompleted, "", nil
+		case "error":
+			return protocol.RunStatusFailed, th.LastError, nil
+		default:
+			return protocol.RunStatusAborted, "", nil
+		}
+	}
+	return "", "", nil
+}
+
+func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
+	if !st.Preferences.SystemNotifications {
+		return
+	}
+	title := "Turn completed"
+	body := "Your agent finished its run."
+	switch status {
+	case protocol.RunStatusCompleted:
+	case protocol.RunStatusFailed:
+		title = "Run failed"
+		if errText != "" {
+			body = errText
+		}
+	default:
+		return
+	}
+	subtitle := ""
+	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
+		subtitle = th.Title
+	}
+	b.notifyUser(title, subtitle, body, "nova.run."+threadID)
+}
+
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
 // kind=subagent crew that thread.list leaves out.
 func (b *clientBackend) listCrew(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
@@ -1972,11 +2163,12 @@ func (b *clientBackend) listCrew(ctx context.Context, cli *client.Client, captai
 // thread, triggers targeted refreshes on CDC HintEvents, and plays completion/
 // attention audio cues and optional OS notifications.
 func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, soundPlayer *theme.SoundPlayer) error {
-	return b.runEventStream(ctx, st, soundPlayer, nil)
+	return b.runEventStream(ctx, st, soundPlayer, nil, nil)
 }
 
 // runEventStream closes listening once the hub sends events for the first time.
-func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, soundPlayer *theme.SoundPlayer, listening chan struct{}) error {
+// It reads everything when readAgain says so, but not before that.
+func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, soundPlayer *theme.SoundPlayer, listening chan struct{}, readAgain <-chan struct{}) error {
 	if st == nil {
 		return errors.New("app state is required")
 	}
@@ -2016,12 +2208,23 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 	rehydrate := make(chan struct{}, 1)
 	defer close(rehydrate)
 	bgWG.Add(1)
-	go func() {
+	go func(listening <-chan struct{}) {
 		defer bgWG.Done()
-		for range rehydrate {
+		for {
+			select {
+			case _, ok := <-rehydrate:
+				if !ok {
+					return
+				}
+			case <-readAgain:
+				select {
+				case <-listening:
+				case <-ctx.Done():
+				}
+			}
 			_ = b.Hydrate(ctx, st)
 		}
-	}()
+	}(listening)
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -2180,22 +2383,8 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		if d.RunEnd.Status == protocol.RunStatusCompleted && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
 			soundPlayer.Play(st.Preferences.CompletionSound)
 		}
-		if st.Preferences.SystemNotifications {
-			title := "Turn completed"
-			body := "Your agent finished its run."
-			if d.RunEnd.Status == protocol.RunStatusFailed {
-				title = "Run failed"
-				if d.RunEnd.Error != "" {
-					body = d.RunEnd.Error
-				}
-			}
-			subtitle := ""
-			if th, ok := st.FindThread(d.ThreadID); ok && th.Title != "" {
-				subtitle = th.Title
-			}
-			if d.RunEnd.Status == protocol.RunStatusCompleted || d.RunEnd.Status == protocol.RunStatusFailed {
-				b.notifyUser(title, subtitle, body, "nova.run."+d.ThreadID)
-			}
+		if b.noteRunEnd(d.ThreadID, d.Timestamp) {
+			b.tellOfRunEnd(st, d.ThreadID, d.RunEnd.Status, d.RunEnd.Error)
 		}
 
 	case protocol.DeltaRuntimeRequest:
@@ -3225,7 +3414,8 @@ func (r *cdcRefresher) settle(key string, h protocol.HintEvent, err error) {
 }
 
 // refreshTable reads what a hint is about and shows it. It returns what went
-// wrong; the part that did arrive is shown all the same.
+// wrong; the part that did arrive is shown all the same. Lists are cached before
+// they are dispatched: from then on the UI thread owns them and changes them.
 func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	cli, hubKey, err := r.backend.readyWithHubKey()
 	if err != nil {
@@ -3263,9 +3453,8 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableWorktrees:
-		var wsSnap hydrateSnapshot
 		if res, err := cli.WorktreeList(ctx, protocol.WorktreeListParams{}); got(err) && res != nil {
-			wsSnap.worktrees, wsSnap.hasWorktrees = res.Worktrees, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{worktrees: res.Worktrees, hasWorktrees: true})
 			worktrees := res.Worktrees
 			r.dispatchCDC(protocol.TableWorktrees, func() {
 				r.state.Worktrees = worktrees
@@ -3273,20 +3462,19 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); got(err) && pres != nil {
-			wsSnap.projects, wsSnap.hasProjects = pres.Projects, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: pres.Projects, hasProjects: true})
 			projects := pres.Projects
 			r.dispatchCDC(protocol.TableProjects, func() {
 				r.state.Projects = projects
 				r.state.Touch(state.DomainData)
 			})
 		}
-		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 
 	case protocol.TableThreads, protocol.TableRuns:
-		var wsSnap hydrateSnapshot
 		if res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500}); got(err) && res != nil {
-			wsSnap.threads, wsSnap.hasThreads = res.Threads, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{threads: res.Threads, hasThreads: true})
 			threads := res.Threads
+			r.noteTurnEnds(cli, threads)
 			r.dispatchCDC(protocol.TableThreads, func() {
 				r.state.Threads = threads
 				r.state.ThreadsSeq++
@@ -3299,8 +3487,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if subs, err := cli.ThreadList(ctx, subagentListParams); got(err) && subs != nil {
-			wsSnap.subagents, wsSnap.hasSubagents = subs.Threads, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{subagents: subs.Threads, hasSubagents: true})
 			subagents := subs.Threads
+			r.noteTurnEnds(cli, subagents)
 			r.dispatchCDC("subagents", func() {
 				r.state.Subagents = subagents
 				r.state.Touch(state.DomainThreads)
@@ -3308,17 +3497,17 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 		epoch := r.state.HubEpoch()
 		if caps, err := cli.CaptainList(ctx); got(err) && caps != nil {
-			wsSnap.captains, wsSnap.hasCaptains = caps.Captains, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{captains: caps.Captains, hasCaptains: true})
 			// Copy what the sweep needs before the list reaches the UI.
 			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
 			captains := caps.Captains
+			r.noteTurnEnds(cli, captains)
 			r.dispatchCDC("captains", func() {
 				r.state.Captains = captains
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 			})
 		}
-		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 
 	case protocol.TableLaunches:
 		asked := time.Now()
@@ -3570,9 +3759,8 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableSandboxes:
-		var wsSnap hydrateSnapshot
 		if res, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); got(err) && res != nil {
-			wsSnap.sandboxes, wsSnap.hasSandboxes = res.Sandboxes, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{sandboxes: res.Sandboxes, hasSandboxes: true})
 			sandboxes := res.Sandboxes
 			r.dispatchCDC(protocol.TableSandboxes, func() {
 				r.state.Sandboxes = sandboxes
@@ -3580,7 +3768,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if pres, err := cli.SandboxProviders(ctx); got(err) && pres != nil {
-			wsSnap.sandboxProviders, wsSnap.hasSandboxProviders = pres.Providers, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{sandboxProviders: pres.Providers, hasSandboxProviders: true})
 			providers := pres.Providers
 			r.dispatchCDC("sandbox_providers", func() {
 				r.state.SandboxProviders = providers
@@ -3588,13 +3776,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
-			wsSnap.hosts, wsSnap.hasHosts = *hres, true
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: *hres, hasHosts: true})
 			r.dispatchCDC(protocol.TableHosts, func() {
 				r.state.SetHosts(*hres)
 				r.state.Touch(state.DomainData, state.DomainThreads)
 			})
 		}
-		r.backend.saveWorkspaceCacheForHub(hubKey, wsSnap)
 	}
 	return errors.Join(errs...)
 }
