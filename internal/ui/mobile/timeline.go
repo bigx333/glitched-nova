@@ -250,17 +250,15 @@ func (s *Shell) chatKeysFrom(threadID string, keysFn func() []string) (keys func
 	if s.chatKeys == nil {
 		s.chatKeys = map[string][]string{}
 	}
-	before := ui.NewSignal(s.chatKeys[threadID])
-	if slices.Equal(before.Peek(), ui.Untrack(keysFn)) {
-		before.Set(nil)
-	}
+	before := s.chatKeys[threadID]
+	restored := ui.NewSignal(len(before) == 0)
 	ui.Effect(func() { s.chatKeys[threadID] = keysFn() })
 	return func() []string {
-		if old := before.Get(); len(old) > 0 {
-			return old
+		if !restored.Get() {
+			return before
 		}
 		return keysFn()
-	}, func() { before.Set(nil) }
+	}, func() { restored.Set(true) }
 }
 
 // cardSlice draws el as a part of a card made of several rows: its top, its
