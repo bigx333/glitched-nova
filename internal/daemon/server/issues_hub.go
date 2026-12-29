@@ -88,8 +88,11 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 	out.Issues = nil
 	for _, iss := range all {
 		out.MaxNumber = max(out.MaxNumber, iss.Number)
-		if skip == 0 && len(out.Relations) < store.MaxRelationsTaken {
-			out.Relations = append(out.Relations, iss.Relations...)
+		for _, r := range iss.Relations {
+			if skip == 0 && len(out.Relations) < store.MaxRelationsTaken {
+				r.TargetCode, r.TargetTitle = "", ""
+				out.Relations = append(out.Relations, r)
+			}
 		}
 	}
 	size, i := 0, max(skip, 0)
@@ -97,6 +100,9 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 		iss := all[i]
 		iss.Description = iss.Description[:min(len(iss.Description), store.MaxIssueText)]
 		iss.Relations = nil
+		iss.Title = iss.Title[:min(len(iss.Title), store.MaxIssueText)]
+		iss.LinkedPRURLs = iss.LinkedPRURLs[:min(len(iss.LinkedPRURLs), store.MaxIssueRows)]
+		iss.LinkedThreadIDs = iss.LinkedThreadIDs[:min(len(iss.LinkedThreadIDs), store.MaxIssueRows)]
 		raw, _ := json.Marshal(iss)
 		size += len(raw)
 		out.Issues = append(out.Issues, iss)
