@@ -357,6 +357,9 @@ func (s *Server) mayHostCrew(ctx context.Context, hostID string, captain protoco
 }
 
 func (s *Server) noCaptainOn(ctx context.Context, hostID, captainID string) error {
+	if known, err := s.store.RemoteCaptain(ctx, captainID); err == nil && known.HostID == hostID {
+		return refuse(protocol.ErrCodeForbidden, onCaptainsVM)
+	}
 	for _, c := range s.activeCaptainsOnHost(ctx, hostID) {
 		if c.ID == captainID {
 			return refuse(protocol.ErrCodeForbidden, onCaptainsVM)
@@ -697,7 +700,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	if c.ShareWith != "" && !c.OwnProject {
 		create.ProjectName = ""
 	}
-	link := store.CrewLink{ThreadID: c.ThreadID, HostID: hostID, CaptainID: c.CaptainID, ParentThreadID: c.ParentThreadID, Title: p.Title, Starting: true}
+	link := store.CrewLink{ThreadID: c.ThreadID, HostID: hostID, CaptainID: c.CaptainID, ParentThreadID: c.ParentThreadID, Title: p.Title, Starting: true, ByHub: true}
 	if err := s.store.SaveCrewLink(ctx, link); err != nil {
 		return protocol.Thread{}, err
 	}

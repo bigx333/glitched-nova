@@ -109,4 +109,15 @@ func (s *Server) MakeCaptain(ctx context.Context, hostID string, create func(id 
 	return s.makeCaptain(ctx, hostID, "Captain", protocol.PermissionFullAccess, create)
 }
 
-func (s *Server) RememberRemoteThread(threadID, hostID string) { s.rememberRemoteThread(threadID, hostID) }
+func (s *Server) RememberRemoteThread(threadID, hostID string) {
+	s.rememberRemoteThread(threadID, hostID)
+}
+
+// ForgetThreadOf removes what the hub has of a thread on a machine.
+func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
+	return s.forgetThreadOf(ctx, hostID, id)
+}
+
+func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) error {
+	return s.noCaptainOn(ctx, hostID, captainID)
+}

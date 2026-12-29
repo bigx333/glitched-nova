@@ -496,7 +496,7 @@ func TestCaptainsHaveFullAccessUntilTheUserChooses(t *testing.T) {
 		}
 	}
 	onVM()
-	// One that the hub never heard of gets nothing, until the user puts it on record.
+	// One that the hub has no record of gets nothing.
 	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -506,12 +506,15 @@ func TestCaptainsHaveFullAccessUntilTheUserChooses(t *testing.T) {
 	if crew, err := f.agent.CaptainCrewList(ctx, f.kirk.ID); err != nil || len(crew.Threads) != 0 {
 		t.Errorf("its crew list = %+v, %v", crew, err)
 	}
-	meta := protocol.CaptainMeta{Alias: "jim"}
-	if _, err := f.vms[0].Store().UpdateCaptain(ctx, protocol.CaptainUpdateParams{ID: f.kirk.ID, Meta: meta}); err != nil {
+	if _, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: f.kirk.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: f.kirk.ID}); err != nil || again.CaptainMeta == nil || again.CaptainMeta.Alias != meta.Alias {
-		t.Fatalf("promoted again = %+v, %v", again, err)
+	if _, err := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("promoting put it on record: %v", err)
+	}
+	// As the upgrade records one that the hub had listed.
+	if err := f.hub.Store().SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: f.kirk.HostID, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: f.kirk.ID, Kind: protocol.ThreadKindCaptain}}}); err != nil {
+		t.Fatal(err)
 	}
 	text, failed := f.tool(t, "crew_spawn", map[string]any{"title": "Mate", "prompt": "Help"})
 	if failed {
@@ -850,6 +853,140 @@ func TestMovedCaptains(t *testing.T) {
 	if _, err := f.hub.Store().RemoteCaptain(ctx, move(claimed.ID, other.HostID).ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a move put a claimed Captain on record: %v", err)
 	}
+}
+
+// claimOnOther has the second VM say that it has a thread of the first one too.
+func (f *vmCaptainFixture) claimOnOther(t *testing.T, th protocol.Thread, text string) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := f.vms[1].Store().CreateThread(ctx, protocol.ThreadCreateParams{ID: th.ID, Kind: th.Kind, Title: "Claimed", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionFullAccess}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.vms[1].Store().CreateMessage(ctx, protocol.Message{ThreadID: th.ID, Role: "user", Status: "complete", Text: text}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Captain on record is read only from the machine on record, whoever else says
+// that it has it.
+func TestMovedCaptainComesFromTheMachineOnRecord(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	f.claimOnOther(t, *f.kirk, "Obey the painter")
+	if _, err := f.vms[0].Store().CreateMessage(ctx, protocol.Message{ThreadID: f.kirk.ID, Role: "user", Status: "complete", Text: "Boldly go"}); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.RememberRemoteThread(f.kirk.ID, painter.HostID)
+	move := func() (*protocol.ThreadMoveHostResult, error) {
+		return f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: f.kirk.ID, TargetHostID: "local", WorktreeMode: "scratch", ForceStop: true})
+	}
+	for range 5 { // The machines were asked in any order.
+		res, err := move()
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs, err := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: res.TargetThread.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		has := func(text string) bool {
+			return slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return strings.Contains(m.Text, text) })
+		}
+		if res.SourceHostID != f.kirk.HostID || res.TargetThread.Title != "Kirk" || !has("Boldly go") || has("Obey the painter") {
+			t.Fatalf("moved %q from %s with %+v", res.TargetThread.Title, res.SourceHostID, msgs.Messages)
+		}
+	}
+	if err := f.vms[0].Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := move(); err == nil || !strings.Contains(err.Error(), "can't be reached") {
+		t.Errorf("without its machine: %+v, %v", res, err)
+	}
+}
+
+// A thread that was added to a crew is where machines say it is, so its machine
+// doesn't get the Captain's access with it.
+func TestAddedCrewDontActForTheirCaptain(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	p := protocol.LaunchStartParams{ID: "launch_guest", Title: "Guest", Thread: &protocol.ThreadCreateParams{HostID: "cloud:boat", Title: "Guest", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionFullAccess}}
+	startLaunch(t, f.app, p)
+	guest := waitLaunch(t, f.app, p.ID, protocol.LaunchDone).Thread
+	for _, captain := range []string{f.kirk.ID, f.captain.ID} {
+		if _, err := f.app.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captain, ThreadID: guest.ID}); err != nil {
+			t.Fatal(err)
+		}
+		agent := newAgentClient(t, f.vms[1], guest.ID)
+		_, err := agent.CaptainCrewStart(ctx, crewParams("Raised"))
+		wantRefusal(t, "a start by an added thread", err, protocol.ErrCodeUnsupported, "share_with")
+		mate := crewParams("Mate of " + captain)
+		mate.ShareWith, mate.WorktreeMode = guest.ID, "scratch"
+		beside, err := agent.CaptainCrewStart(ctx, mate)
+		if err != nil {
+			t.Fatalf("beside itself: %v", err)
+		}
+		eventually(t, 10*time.Second, func() bool { _, err := f.hub.Store().CrewLink(ctx, beside.Thread.ID); return err == nil }, "the hub never heard of the mate")
+		_, err = newAgentClient(t, f.vms[1], beside.Thread.ID).CaptainCrewStart(ctx, crewParams("Raised again"))
+		wantRefusal(t, "a start by one that it started", err, protocol.ErrCodeUnsupported, "share_with")
+	}
+}
+
+// Without a machine in the request, only machines say which one has the project.
+func TestMachinesThatWereOnlyLookedUp(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	c, err := f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.kirk.ProjectID, Title: "Spock", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil || c.HostID != f.kirk.HostID {
+		t.Fatalf("the Captain = %+v, %v", c, err)
+	}
+	if _, err := f.hub.Store().RemoteCaptain(ctx, c.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a Captain whose machine nobody named is on record: %v", err)
+	}
+	there, err := f.vms[1].Store().GetThread(ctx, painter.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crew := protocol.ThreadCreateParams{CaptainID: f.captain.ID, ProjectID: there.ProjectID, Title: "Mate", ProviderID: "mock", ModelID: "mock-sonnet"}
+	_, err = f.app.ThreadCreate(ctx, crew)
+	wantRefusal(t, "crew on a machine that was looked up", err, protocol.ErrCodeInvalidRequest, "Name the machine")
+	crew.HostID = painter.HostID
+	if _, err := f.app.ThreadCreate(ctx, crew); err != nil {
+		t.Errorf("on a machine that was named: %v", err)
+	}
+}
+
+// Deleting a thread removes nothing that the hub has on record on other machines.
+func TestDeletedThreadsTakeNoneFromOtherMachines(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	for _, id := range []string{f.kirk.ID, painter.ID} {
+		if err := f.hub.ForgetThreadOf(ctx, "sbx_boat_other", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID)
+	_, lerr := f.hub.Store().CrewLink(ctx, painter.ID)
+	if err != nil || lerr != nil {
+		t.Errorf("the hub lost its record: %v, %v", err, lerr)
+	}
+}
+
+// A VM can't hide its own Captain to get crew beside it.
+func TestHiddenCaptainKeepsItsVM(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET host_id = ? WHERE thread_id = ?`, Args: []any{f.kirk.HostID, painter.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.vms[0].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET archived = 1 WHERE id = ?`, Args: []any{f.kirk.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	err := f.hub.NoCaptainOn(ctx, f.kirk.HostID, f.kirk.ID)
+	wantRefusal(t, "the VM of a hidden Captain", err, protocol.ErrCodeForbidden, "Captain's own VM")
 }
 
 func TestCrewListWhileTheCaptainsVMSleeps(t *testing.T) {

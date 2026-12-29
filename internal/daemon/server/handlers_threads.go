@@ -1320,6 +1320,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		} else if strings.TrimSpace(p.HostID) == "" && strings.TrimSpace(p.ProjectID) != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
+		lookedUp := targetHost != "" && targetHost != p.HostID // On the word of that machine.
 		if targetHost == "" && strings.TrimSpace(p.HostID) == "" && strings.TrimSpace(p.CaptainID) != "" {
 			targetHost = s.resolveThreadHost(ctx, p.CaptainID)
 		}
@@ -1328,6 +1329,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
 			}
 			if captain, cerr := s.captain(ctx, p.CaptainID); cerr == nil && captain.Kind == protocol.ThreadKindCaptain {
+				if lookedUp {
+					return nil, refuse(protocol.ErrCodeInvalidRequest, "Name the machine for this crew thread with hostId. Its project isn't on the hub.")
+				}
 				if err := s.mayHostCrew(ctx, targetHost, captain); err != nil {
 					return nil, err
 				}
@@ -1356,7 +1360,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote)
 				return remote.ID, err
 			}
-			if p.Kind == protocol.ThreadKindCaptain {
+			if p.Kind == protocol.ThreadKindCaptain && !lookedUp {
 				err = s.makeCaptain(ctx, targetHost, p.Title, p.PermissionMode, create)
 			} else {
 				_, err = create("")
@@ -2177,13 +2181,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if s.hosts == nil {
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "host manager unavailable", false)
 		}
-		if s.isRemoteHost(p.TargetHostID) {
-			if s.isRemoteCaptainCached(p.ThreadID) {
-				err = s.noCrewOn(ctx, p.TargetHostID, "")
-			} else if th, terr := s.store.GetThread(ctx, p.ThreadID); terr == nil && th.Kind == protocol.ThreadKindCaptain {
-				err = s.noCrewOn(ctx, p.TargetHostID, "")
-			}
-			if err != nil {
+		captain, cerr := s.captain(ctx, p.ThreadID)
+		isCaptain := cerr == nil && captain.Kind == protocol.ThreadKindCaptain
+		if s.isRemoteHost(p.TargetHostID) && (isCaptain || s.isRemoteCaptainCached(p.ThreadID)) {
+			if err := s.noCrewOn(ctx, p.TargetHostID, ""); err != nil {
 				return nil, err
 			}
 		}
@@ -2197,8 +2198,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			res, err = hosts.MoveThreadToHost(ctx, s.store, s.git, s.hosts, s.engine, p)
 			return res.TargetThread.ID, err
 		}
-		if captain, cerr := s.captain(ctx, p.ThreadID); cerr == nil && captain.Kind == protocol.ThreadKindCaptain {
+		if isCaptain {
 			p.CaptainMode = s.effectivePermissionMode(ctx, captain)
+			if s.isRemoteHost(captain.HostID) {
+				p.SourceHostID = captain.HostID
+			}
 			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, p.CaptainMode, move)
 		} else {
 			_, err = move("")
@@ -2941,6 +2945,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		} else if strings.TrimSpace(p.HostID) == "" && p.ProjectID != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
+		lookedUp := targetHost != "" && targetHost != p.HostID // On the word of that machine.
 		if targetHost != "" {
 			if err := s.noCrewOn(ctx, targetHost, ""); err != nil {
 				return nil, err
@@ -2951,11 +2956,17 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			rp := p
 			rp.HostID = ""
 			var remote protocol.Thread
-			if err := s.makeCaptain(ctx, targetHost, p.Title, p.PermissionMode, func(id string) (string, error) {
+			create := func(id string) (string, error) {
 				rp.ID = id
 				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, rp, &remote)
 				return remote.ID, err
-			}); err != nil {
+			}
+			if lookedUp {
+				_, err = create("")
+			} else {
+				err = s.makeCaptain(ctx, targetHost, p.Title, p.PermissionMode, create)
+			}
+			if err != nil {
 				return nil, err
 			}
 			remote.HostID = targetHost
@@ -3157,12 +3168,6 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				remote.Kind = protocol.ThreadKindCaptain
 			}
 			s.rememberRemoteThreadInfo(remote, hostID)
-			if s.managesSandbox(ctx, hostID) {
-				card := store.CaptainCard{Thread: protocol.Thread{ID: p.ThreadID, Kind: protocol.ThreadKindCaptain, Title: remote.Title}}
-				if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, CaptainCard: card}); err != nil {
-					return nil, err
-				}
-			}
 			return remote, nil
 		}
 		if existing, gerr := s.store.GetThread(ctx, p.ThreadID); gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {

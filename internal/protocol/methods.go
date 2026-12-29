@@ -811,9 +811,11 @@ type ThreadMoveHostParams struct {
 	ModelID           string `json:"modelId,omitempty"`
 
 	// What the hub has on record for a Captain, never the caller's to say: the ID
-	// for it on the other machine, and its mode instead of what its machine says.
-	CaptainID   string         `json:"-"`
-	CaptainMode PermissionMode `json:"-"`
+	// for it on the other machine, its mode, and the only machine to read it from.
+	// Other machines may say that they have it too.
+	CaptainID    string         `json:"-"`
+	CaptainMode  PermissionMode `json:"-"`
+	SourceHostID string         `json:"-"`
 }
 
 type ThreadMoveHostResult struct {

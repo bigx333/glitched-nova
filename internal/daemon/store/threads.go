@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -1086,9 +1085,6 @@ func (s *Store) PromoteThreadToCaptain(ctx context.Context, p protocol.CaptainPr
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	if reflect.ValueOf(p.Meta).IsZero() {
-		metaJSON = nil // One that is a Captain already keeps what it has.
-	}
 	nowNS := timeToInt64(nowUTC())
 	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT project_id FROM threads WHERE id = ?`, p.ThreadID)
@@ -1103,7 +1099,7 @@ func (s *Store) PromoteThreadToCaptain(ctx context.Context, p protocol.CaptainPr
 		}
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{
-				SQL:  `UPDATE threads SET kind = ?, captain_id = NULL, captain_meta_json = COALESCE(?, captain_meta_json, '{}'), updated_at = ? WHERE id = ?`,
+				SQL:  `UPDATE threads SET kind = ?, captain_id = NULL, captain_meta_json = ?, updated_at = ? WHERE id = ?`,
 				Args: []any{string(protocol.ThreadKindCaptain), metaJSON, nowNS, p.ThreadID},
 			},
 			dropCrewCaptain(p.ThreadID),

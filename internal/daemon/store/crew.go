@@ -25,7 +25,10 @@ type CrewLink struct {
 	Starting       bool // the thread may not exist yet
 	Archived       bool
 	Leaving        bool // no longer crew, but its machine may not know yet
-	CreatedAt      time.Time
+	// ByHub is set for a thread that the hub had made there. Of others, only
+	// machines say where they are, so they don't act for their Captain on the hub.
+	ByHub     bool
+	CreatedAt time.Time
 }
 
 // CrewCaptain is what a crew thread's machine knows about a Captain elsewhere.
@@ -58,11 +61,11 @@ func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
 		return ErrInvalidInput
 	}
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id, captain_id = excluded.captain_id,
+		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, by_hub, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(thread_id) DO UPDATE SET by_hub = by_hub AND host_id = excluded.host_id, host_id = excluded.host_id, captain_id = excluded.captain_id,
 			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = excluded.leaving`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), nowUTC().UnixNano()},
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
 	}})
 	return err
 }
@@ -78,7 +81,7 @@ func (s *Store) AddCrewLink(ctx context.Context, l CrewLink) error {
 }
 
 func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]CrewLink, error) {
-	rows, err := s.readQuery(ctx, `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at
+	rows, err := s.readQuery(ctx, `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at, by_hub
 		FROM crew_links `+where+` ORDER BY created_at, thread_id`, args...)
 	if err != nil {
 		return nil, err
@@ -86,7 +89,7 @@ func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]Cre
 	out := make([]CrewLink, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		l := CrewLink{ThreadID: asString(r[0]), HostID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]),
-			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7])}
+			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7]), ByHub: asBool(r[9])}
 		if at := asTimePtr(r[8]); at != nil {
 			l.CreatedAt = *at
 		}

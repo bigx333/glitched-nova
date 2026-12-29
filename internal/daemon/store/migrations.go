@@ -1178,6 +1178,7 @@ var schemaMigrations = []Migration{
 				card_json TEXT NOT NULL DEFAULT '{}',
 				asked_at INTEGER NOT NULL DEFAULT 0
 			)`,
+			`ALTER TABLE crew_links ADD COLUMN by_hub INTEGER NOT NULL DEFAULT 0`,
 			// From now on, only what the user or a Captain on this record does puts
 			// one here. Those that the hub had listed before are taken over once.
 			`INSERT INTO remote_captains (captain_id, host_id, card_json)

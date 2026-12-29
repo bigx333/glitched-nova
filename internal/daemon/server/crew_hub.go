@@ -40,6 +40,8 @@ const notOnRecord = "The Nova hub has no record of this thread as a Captain, so 
 // errNotOnRecord answers a thread that only its own machine calls a Captain.
 var errNotOnRecord = refuse(protocol.ErrCodeForbidden, notOnRecord)
 
+const addedCrew = "The hub didn't start this thread itself, so it can't work with crew on other machines."
+
 // hubCall is an agent's call that its sandbox passes on to the hub.
 type hubCall struct {
 	Method    string          `json:"method"`
@@ -228,8 +230,9 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 		call.Params = raw
 	}
 	res, err := s.callHub(ctx, call)
-	if errors.Is(err, errNotManaged) {
-		return nil, false, nil
+	var rpcErr *protocol.RPCError
+	if errors.Is(err, errNotManaged) || (errors.As(err, &rpcErr) && rpcErr.Message == addedCrew) {
+		return nil, false, nil // What it can do on this machine alone.
 	}
 	if req.Method != protocol.MethodCaptainCrewList || !captainHere {
 		return res, true, err
@@ -308,6 +311,9 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 	if link, err := s.store.CrewLink(ctx, call.ThreadID); err == nil {
 		if link.HostID != hostID || link.Leaving {
 			return "", held
+		}
+		if !link.ByHub {
+			return "", refuse(protocol.ErrCodeForbidden, addedCrew)
 		}
 		return link.CaptainID, nil
 	}
@@ -508,8 +514,9 @@ func (s *Server) captain(ctx context.Context, id string) (protocol.Thread, error
 }
 
 // The hub starts crew only for Captains on its record. They get there when the
-// user creates, promotes or moves one through the hub, or when a Captain on the
-// record makes one. What a machine claims puts none there.
+// user creates one through the hub, moves one of the hub's own or on record, or when
+// a Captain on the record makes one. What a machine claims puts none there, nor
+// does promoting a thread: only machines say which one has it.
 
 // expectCaptain records a Captain before its machine makes it, so that it isn't
 // lost with that machine's answer. It returns the ID and mode for it.
