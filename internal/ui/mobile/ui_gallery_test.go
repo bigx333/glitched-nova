@@ -82,6 +82,8 @@ func openChat(id string) func(*mobileGallery) {
 func chatAt(prefix string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, galChat)
+		g.settle()
+		g.sh.ChatScroll.ScrollTo(0, 0)
 		g.scrollTo(g.sh.ChatScroll, prefix)
 	}
 }
@@ -156,6 +158,16 @@ func pendingLaunch(failed bool) func(*mobileGallery) {
 			g.st.FailPendingLaunch(id, "boat sandbox healthz unreachable")
 		}
 		g.sh.openThread(g.st, id)
+	}
+}
+
+// deleteQuestionScene asks on a chat what goes with its thread.
+func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(w, h)
+		openChat(galChat)(g)
+		g.settle()
+		g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{ask}, func(bool) {})
 	}
 }
 
@@ -323,6 +335,12 @@ func mobileGalleryScenes() []mobileScene {
 			tapRect(g.tt, ui.Rect{X: r.X, Y: r.Y + r.H + LabelGap, W: 200, H: FieldHeight})
 		}},
 		{name: "kitchen-sink-sheet", view: kitchenSink(sinkSheet)},
+
+		// Questions.
+		{name: "confirm-sandbox", setup: deleteQuestionScene(galWidth, galHeight, askCurrent)},
+		{name: "confirm-sandbox-320", setup: deleteQuestionScene(320, 568, askCurrent)},
+		{name: "confirm-history-loss", setup: deleteQuestionScene(galWidth, galHeight, askLoss)},
+		{name: "confirm-history-loss-320", setup: deleteQuestionScene(320, 568, askLoss)},
 	}
 }
 

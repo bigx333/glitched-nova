@@ -313,6 +313,10 @@ func TestRemoteVisualsLoadThroughHub(t *testing.T) {
 	}
 	checkAll("back", cli)
 
+	// An ordinary computer can be removed although the hub has copies.
+	if n, err := hub.Store().CountRemoteThreadReplicas(ctx, host.ID); err != nil || n == 0 {
+		t.Fatalf("%d copies, %v; want some", n, err)
+	}
 	if _, err := cli.HostRemove(ctx, protocol.HostRemoveParams{ID: host.ID}); err != nil {
 		t.Fatal(err)
 	}

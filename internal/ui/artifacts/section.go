@@ -66,10 +66,11 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 		seq      uint64
 		conn     state.ConnectionStatus
 		hubEpoch uint64
+		stream   uint64 // hints may have been missed before it started again
 	}
 	ui.Watch(func() watchKey {
 		st.Track(state.DomainArtifacts, state.DomainConnection)
-		return watchKey{seq: st.ArtifactsSeq, conn: st.Connection, hubEpoch: st.HubEpoch()}
+		return watchKey{seq: st.ArtifactsSeq, conn: st.Connection, hubEpoch: st.HubEpoch(), stream: st.EventStreamSeq}
 	}, func(_, _ watchKey) { load() })
 	mutate := func(id string) {
 		if busy.Peek() {

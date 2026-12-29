@@ -138,12 +138,22 @@ func setClusterOpen(opened map[string]bool, items []protocol.TurnItem, open bool
 	}
 }
 
-// renderChatTimeline is the conversation. It makes only the rows in view, and
-// the row at the top stays where it is as rows above it change.
+// holdChat keeps the chat where it is as something in it opens or closes, also
+// at its end, which it follows otherwise. Call it before the change.
+func (s *Shell) holdChat() {
+	if s.chatHold != nil {
+		s.chatHold()
+	}
+}
+
+// renderChatTimeline is the conversation. It makes only the rows in view, opens
+// at its end and follows it while it shows it. Elsewhere the row at the top
+// stays where it is as rows above it change.
 func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
-	c := ui.Current()
 	s.ensureMaps()
-	s.showChatScroll(threadID)
+	// Its own for every opening, for the chat to open at its end rather than
+	// where it was left.
+	s.ChatScroll = ui.NewScrollState()
 	built := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = st.TrackThreadMessages(threadID)
@@ -153,10 +163,10 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 		_ = s.track()
 		return built.Get().withOpenCalls(s.ExpandedItems)
 	}, nil)
-	keys, shown := s.chatKeysFrom(threadID, ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get)
+	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
-		ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
+		list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
 			row := ui.Untrack(rows.Get).byKey[k]
 			if row.call.title != "" {
 				call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
@@ -200,8 +210,9 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 				})
 			})
 		}).
-			OnWidth(func(float32) { c.Post(shown) }).
-			Key("mobile-chat-scroll-"+threadID).
+			FollowEnd()
+		s.chatHold = list.HoldPlace
+		list.Key("mobile-chat-scroll-"+threadID).
 			TrackScroll(s.ChatScroll).
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
 	}, func() {
@@ -240,25 +251,6 @@ func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID strin
 			Label(Meta, e.Title, p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 		})
 	}
-}
-
-// chatKeysFrom returns the keys of the rows to show, from keysFn. A list shown
-// again finds its place by the number of the row at its top. So it starts with
-// the rows it had when it was last shown, and holds the place by row as those
-// that have come since join them, once shown is called.
-func (s *Shell) chatKeysFrom(threadID string, keysFn func() []string) (keys func() []string, shown func()) {
-	if s.chatKeys == nil {
-		s.chatKeys = map[string][]string{}
-	}
-	before := s.chatKeys[threadID]
-	restored := ui.NewSignal(len(before) == 0)
-	ui.Effect(func() { s.chatKeys[threadID] = keysFn() })
-	return func() []string {
-		if !restored.Get() {
-			return before
-		}
-		return keysFn()
-	}, func() { restored.Set(true) }
 }
 
 // cardSlice draws el as a part of a card made of several rows: its top, its
@@ -303,6 +295,7 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 			Expanded(isOpen).
 			OnClick(func() {
 				mygo.Haptics.Selection()
+				s.holdChat()
 				items := itemsFn()
 				setClusterOpen(s.ExpandedItems, items, !clusterOpen(s.ExpandedItems, items))
 				s.touch()
