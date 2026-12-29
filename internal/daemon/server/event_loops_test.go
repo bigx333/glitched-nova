@@ -9,6 +9,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -103,11 +104,34 @@ func TestEventsReachClientsOnce(t *testing.T) {
 
 // Events that a hub sends again after a reconnect are known by their content.
 func TestReplayedEventIsKnown(t *testing.T) {
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	live := srv.Engine().Hub().Subscribe(orchestrator.EventFilter{})
 	defer live.Close()
+	events := func(after int64) []store.StoredEvent {
+		stored, _, err := srv.Store().EventSink().ListEventsAfter(ctx, "", after, 1000, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	next := func(sub *orchestrator.EventSubscription) (ev protocol.RealtimeEvent, seq int64) {
+		select {
+		case ev = <-sub.Events():
+		case <-ctx.Done():
+			t.Fatal("no more events")
+		}
+		if ev.Hint != nil {
+			return ev, ev.Hint.Seq
+		}
+		return ev, ev.Delta.Seq
+	}
+	var before int64 // the server's own start may have been sent already
+	if stored := events(0); len(stored) > 0 {
+		before = stored[len(stored)-1].Seq
+	}
 	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Replay", ProviderID: "mock"})
 	if err != nil {
 		t.Fatal(err)
@@ -115,39 +139,42 @@ func TestReplayedEventIsKnown(t *testing.T) {
 	if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "hi"}); err != nil {
 		t.Fatal(err)
 	}
+	sent := map[int64]bool{}
+	for ended := false; !ended; {
+		ev, seq := next(live)
+		sent[seq] = true
+		ended = ev.Delta != nil && ev.Delta.Kind == protocol.DeltaRunEnd
+	}
 	kinds := map[protocol.RealtimeEventKind]int{}
-	var sent int64
-	receive := func() (ended bool) {
-		ev := <-live.Events()
-		if ev.Hint != nil {
-			sent = max(sent, ev.Hint.Seq)
-			return false
-		}
-		sent = max(sent, ev.Delta.Seq)
-		return ev.Delta.Kind == protocol.DeltaRunEnd
-	}
-	for !receive() {
-	}
-	stored, _, err := srv.Store().EventSink().ListEventsAfter(ctx, "", 0, 1000, 1<<20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for sent < stored[len(stored)-1].Seq { // events are stored before they are sent
-		receive()
-	}
-	again := srv.Engine().Hub().Subscribe(orchestrator.EventFilter{})
-	defer again.Close()
-	for _, se := range stored {
+	replayed := map[int64]bool{}
+	var replay []protocol.RealtimeEvent
+	for _, se := range events(before) {
 		if ev, ok := orchestrator.StoredEventToRealtime(se); ok {
+			for !sent[se.Seq] { // events are stored before they are sent, and not sent in order
+				_, seq := next(live)
+				sent[seq] = true
+			}
 			kinds[ev.Type]++
-			srv.Engine().Hub().PublishRelayed(ev)
+			replayed[se.Seq] = true
+			replay = append(replay, ev)
 		}
 	}
 	if kinds[protocol.RealtimeHint] == 0 || kinds[protocol.RealtimeDelta] == 0 {
 		t.Fatalf("stored events: %v", kinds)
 	}
+	again := srv.Engine().Hub().Subscribe(orchestrator.EventFilter{})
+	defer again.Close()
+	for _, ev := range replay {
+		srv.Engine().Hub().PublishRelayed(ev)
+	}
 	srv.Engine().Hub().PublishHint(protocol.HintEvent{Table: "end"})
-	if ev := <-again.Events(); ev.Hint == nil || ev.Hint.Table != "end" {
-		t.Errorf("sent again: %+v %+v", ev.Hint, ev.Delta)
+	for {
+		ev, seq := next(again)
+		if ev.Hint != nil && ev.Hint.Table == "end" {
+			break
+		}
+		if replayed[seq] {
+			t.Errorf("sent again: %+v %+v", ev.Hint, ev.Delta)
+		}
 	}
 }
