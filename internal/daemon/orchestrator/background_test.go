@@ -160,7 +160,7 @@ func newBackgroundCrew(t *testing.T, change func(*Engine)) *backgroundCrew {
 	eng.EnableCaptainReactor().SetCoalesceWindow(time.Millisecond)
 	eng.StartEffectWorkers(ctx)
 	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
-	captain, err := eng.store.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Captain", ProviderID: mock.ID(), ModelID: "mock-model"})
+	captain, err := eng.store.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Captain", ProviderID: provider.MockDriverID, ModelID: "mock-model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func (c *backgroundCrew) run(id string) protocol.Run {
 // reports are the crew completions the Captain got.
 func (c *backgroundCrew) reports() (out []CrewCompletionSummary) {
 	c.Helper()
-	items, err := c.eng.store.ListTurnItems(context.Background(), c.captain)
+	items, err := c.eng.store.ListTurnItems(context.Background(), c.captain, "")
 	if err != nil {
 		c.Fatal(err)
 	}
