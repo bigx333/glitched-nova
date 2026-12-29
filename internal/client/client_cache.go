@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -424,7 +425,8 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 
 // SaveThreadHistory upserts a thread's messages and turn items into the client's
 // normalized SQLite tables in a single atomic transaction. When res.Unchanged is
-// true, only high_seq and updated_at are touched.
+// true, only high_seq and updated_at are touched. A result older than what is
+// cached is left out.
 func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p protocol.MessageListParams, res protocol.MessageListResult) error {
 	if c == nil || !ShouldUseClientCache(hubKey) {
 		return nil
@@ -458,6 +460,31 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 			res.HighSeq, res.HighSeq, now, key, threadID, p.SinceSeq,
 		)
 		return err
+	}
+
+	// Two reads can end in the wrong order, and the older one must not win. A
+	// hub that started over is not older: it has less than it was asked from.
+	startedOver := !res.Cached && p.SinceSeq > res.HighSeq
+	if res.HighSeq > 0 && !startedOver {
+		// Text can change without an event, so on a tie the last change counts.
+		// An older page has only older messages, which tells nothing.
+		latest := int64(math.MaxInt64)
+		if p.BeforeID == "" {
+			latest = 0
+			for _, m := range res.Messages {
+				latest = max(latest, clientMessageUpdatedAt(m))
+			}
+		}
+		rows, err := db.Query(ctx, `SELECT 1 FROM client_thread_meta
+			WHERE hub_key = ? AND thread_id = ? AND (high_seq > ? OR (high_seq = ? AND
+				(SELECT MAX(updated_at) FROM client_messages WHERE hub_key = ? AND thread_id = ?) > ?))`,
+			key, threadID, res.HighSeq, res.HighSeq, key, threadID, latest)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) > 0 {
+			return nil
+		}
 	}
 
 	requests := res.Requests
@@ -542,10 +569,6 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 			return fmt.Errorf("client: marshal cached message %s: %w", m.ID, merr)
 		}
 		createdAt := m.CreatedAt.UTC().UnixMilli()
-		updatedAt := m.UpdatedAt.UTC().UnixMilli()
-		if m.UpdatedAt.IsZero() {
-			updatedAt = createdAt
-		}
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `INSERT INTO client_messages (hub_key, thread_id, id, created_at, updated_at, payload_json)
 				VALUES (?, ?, ?, ?, ?, ?)
@@ -553,7 +576,7 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 					created_at = excluded.created_at,
 					updated_at = excluded.updated_at,
 					payload_json = excluded.payload_json`,
-			Args: []any{key, threadID, m.ID, createdAt, updatedAt, string(payload)},
+			Args: []any{key, threadID, m.ID, createdAt, clientMessageUpdatedAt(m), string(payload)},
 		})
 	}
 
@@ -690,6 +713,13 @@ func clientCacheInt64(v any) int64 {
 	default:
 		return 0
 	}
+}
+
+func clientMessageUpdatedAt(m protocol.Message) int64 {
+	if m.UpdatedAt.IsZero() {
+		return m.CreatedAt.UTC().UnixMilli()
+	}
+	return m.UpdatedAt.UTC().UnixMilli()
 }
 
 func oldestClientMessageTime(msgs []protocol.Message) time.Time {

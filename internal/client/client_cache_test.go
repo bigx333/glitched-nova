@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -183,5 +184,60 @@ func TestClientWorkspaceAndThreadHistoryCache(t *testing.T) {
 	}
 	if _, ok := cache2.LoadWorkspace(ctx, "hub-a"); ok {
 		t.Fatal("expected hub-a workspace cache removed")
+	}
+}
+
+// Two reads of a chat can end in the wrong order. The older one leaves what is
+// cached as it is.
+func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	msg := func(id, text string, at int) protocol.Message {
+		return protocol.Message{ID: id, ThreadID: "th", Text: text, CreatedAt: base.Add(time.Duration(at) * time.Second)}
+	}
+	reply := msg("m3", "a longer reply", 3)
+	reply.UpdatedAt = base.Add(9 * time.Second)
+	cached := protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), reply}, HasMore: true, HighSeq: 20}
+	early := reply
+	early.Text, early.UpdatedAt = "a", base.Add(4*time.Second)
+	late := reply
+	late.Text, late.UpdatedAt = "a longer reply, done", base.Add(10*time.Second)
+
+	for _, tc := range []struct {
+		name string
+		p    protocol.MessageListParams
+		res  protocol.MessageListResult
+		want string
+	}{
+		{"older", protocol.MessageListParams{SinceSeq: 5}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 10}, "two|a longer reply"},
+		{"older page", protocol.MessageListParams{BeforeID: "m2"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 10}, "two|a longer reply"},
+		{"page as new", protocol.MessageListParams{BeforeID: "m2"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 20}, "one|two|a longer reply"},
+		{"same event, older text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), early}, HighSeq: 20}, "two|a longer reply"},
+		{"same event, newer text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), late}, HighSeq: 20}, "two|a longer reply, done"},
+		{"hub started over", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3}, "one"},
+		{"hub's old copy", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3, Cached: true}, "two|a longer reply"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache, err := OpenClientCache(ctx, filepath.Join(t.TempDir(), ClientCacheFileName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cache.Close() }()
+			tc.p.ThreadID = "th"
+			if err := cache.SaveThreadHistory(ctx, "hub", protocol.MessageListParams{ThreadID: "th"}, cached); err != nil {
+				t.Fatal(err)
+			}
+			if err := cache.SaveThreadHistory(ctx, "hub", tc.p, tc.res); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := cache.LoadThreadHistory(ctx, "hub", protocol.MessageListParams{ThreadID: "th"})
+			var texts []string
+			for _, m := range got.Messages {
+				texts = append(texts, m.Text)
+			}
+			if s := strings.Join(texts, "|"); s != tc.want {
+				t.Fatalf("cached %q, want %q", s, tc.want)
+			}
+		})
 	}
 }
