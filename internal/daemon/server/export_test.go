@@ -93,6 +93,11 @@ func (s *Server) SandboxIsBlocked(hostID string) bool {
 	return s.sandboxGate.blockedLocked(hostID, "") != nil
 }
 
+// BlockSandbox keeps new work off a sandbox, as the launch that sets it up does.
+func (s *Server) BlockSandbox(hostID, launchID string) (end func()) {
+	return s.sandboxGate.block(hostID, launchID, time.Now().Add(time.Minute)).end
+}
+
 // SetSandboxCleanupLimit returns a function that restores the old limit.
 func SetSandboxCleanupLimit(d time.Duration) (restore func()) {
 	old := sandboxCleanupLimit

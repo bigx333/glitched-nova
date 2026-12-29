@@ -397,6 +397,10 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if p.PermissionMode, err = enforceServerPermissionCeiling(ceiling, cmp.Or(p.PermissionMode, ceiling)); err != nil {
 			return nil, err
 		}
+		// The VM makes it on its own, so no other call asks whether it may.
+		if err := s.enterSandbox(ctx, hostID, "hub.captain.create"); err != nil {
+			return nil, err
+		}
 		return s.expectCaptain(ctx, hostID, p)
 	case protocol.MethodCaptainCrewStart:
 		p, err := decodeParams[protocol.CrewStartParams](call.Params)

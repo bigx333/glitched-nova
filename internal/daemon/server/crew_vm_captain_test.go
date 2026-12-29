@@ -960,6 +960,38 @@ func TestCrewFromBeforeTheUpgradeGetReviewers(t *testing.T) {
 	wantRefusal(t, "a start by crew beside them", err, protocol.ErrCodeUnsupported, "share_with")
 }
 
+// The first turn of a Captain can run before its launch is over, which deletes the
+// VM if it fails.
+func TestNoCaptainsOnAVMThatIsBeingSetUp(t *testing.T) {
+	f := newVMCaptainFixture(t, 0)
+	ctx := t.Context()
+	if !f.hub.SandboxIsFresh(f.kirk.HostID) {
+		t.Fatal("the VM has other work already")
+	}
+	p := protocol.CaptainCreateParams{ProjectID: f.kirk.ProjectID, Title: "Spock", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"}
+	end := f.hub.BlockSandbox(f.kirk.HostID, "launch_kirk")
+	_, err := f.agent.CaptainCreate(ctx, p)
+	end()
+	wantRefusal(t, "a Captain on a VM that is being set up", err, protocol.ErrCodePrecondition, gateSettingUp)
+	if known, err := f.hub.Store().RemoteCaptainsOn(ctx, f.kirk.HostID); err != nil || len(known) != 1 {
+		t.Errorf("Captains on record = %+v, %v; want only the first", known, err)
+	}
+	if there, err := f.vms[0].Store().ListThreads(ctx, protocol.ThreadListParams{}); err != nil || len(there.Threads) != 1 {
+		t.Errorf("threads on the VM = %+v, %v; want only the first Captain", there, err)
+	}
+
+	c, err := f.agent.CaptainCreate(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.hub.Store().RemoteCaptain(ctx, c.ID); err != nil {
+		t.Errorf("the new Captain isn't on record: %v", err)
+	}
+	if f.hub.SandboxIsFresh(f.kirk.HostID) {
+		t.Error("a first Captain that fails would still delete the VM of the second")
+	}
+}
+
 // Without a machine in the request, only machines say which one has the project.
 func TestMachinesThatWereOnlyLookedUp(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)
