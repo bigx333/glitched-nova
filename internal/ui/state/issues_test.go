@@ -25,6 +25,9 @@ func TestIssueMovesOneAtATime(t *testing.T) {
 	if s.MoveIssue("i", "done") {
 		t.Error("a second move did not wait")
 	}
+	if !s.IssueMoving("i") {
+		t.Error("not said to be moving")
+	}
 	(<-answers)()
 	if got := s.Issues[0].StateID; got != "todo" || len(s.Toasts) != 1 {
 		t.Errorf("after a refusal the state is %q, toasts %+v", got, s.Toasts)

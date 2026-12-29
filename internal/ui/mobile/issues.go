@@ -328,11 +328,17 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 		return
 	}
 	var res protocol.IssueListResult
-	// If the hub tells of a change meanwhile, the live update is the newer one.
+	// A live update that comes meanwhile, or is still to come, is newer.
+	list := func() *protocol.Issue {
+		if len(st.Issues) == 0 {
+			return nil
+		}
+		return &st.Issues[0]
+	}
 	rev := func() state.TableRev {
 		return st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations, protocol.TableIssueStates, protocol.TableIssueLabels)
 	}
-	asked := rev()
+	asked, had := rev(), list()
 	call, epoch := state.PinCall(st.Backend), st.HubEpoch()
 	runBackend(st, func(ctx context.Context) error {
 		return call(ctx, protocol.MethodIssueList, protocol.IssueListParams{}, &res)
@@ -345,7 +351,7 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 			st.PushToast(state.ToastError, "Issues not refreshed", err.Error())
 			return
 		}
-		if rev() != asked {
+		if rev() != asked || list() != had {
 			return
 		}
 		st.Issues = res.Issues
@@ -607,7 +613,7 @@ func renderIssueStateSheet(st *state.AppState, s *Shell) {
 					if iss == nil {
 						return
 					}
-					id, cur := iss.ID, iss.StateID
+					id, cur, moving := iss.ID, iss.StateID, st.IssueMoving(iss.ID)
 					Group(func() {
 						for _, ws := range st.OrderedIssueStates() {
 							GroupRow("issue-to-"+ws.ID, GroupRowSpec{
@@ -621,7 +627,7 @@ func renderIssueStateSheet(st *state.AppState, s *Shell) {
 								}
 							})
 						}
-					})
+					}).Disabled(moving)
 				})
 			})
 		})

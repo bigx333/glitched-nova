@@ -40,9 +40,10 @@ func (f *inFlight) run(st *state.AppState, key string, call func(ctx context.Con
 	if f.keys[key] {
 		return
 	}
+	keys, rev := f.keys, f.rev // f is another one after a hub switch.
 	set := func(on bool) {
-		f.keys[key] = on
-		f.rev.Set(f.rev.Peek() + 1)
+		keys[key] = on
+		rev.Set(rev.Peek() + 1)
 	}
 	set(true)
 	runRPC(st, call, func(err error) {

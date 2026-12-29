@@ -198,9 +198,15 @@ func (s *AppState) MoveIssue(id, stateID string) bool {
 		cur.StateID, cur.UpdatedAt = stateID, time.Now()
 	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
 		Back(&cur.StateID, tried.StateID, was.StateID)
-	}, protocol.MethodIssueMove, protocol.IssueMoveParams{ID: id, StateID: stateID}, func() { delete(s.issueMoves, id) })
+	}, protocol.MethodIssueMove, protocol.IssueMoveParams{ID: id, StateID: stateID}, func() {
+		delete(s.issueMoves, id)
+		s.Touch(DomainData)
+	})
 	return true
 }
+
+// IssueMoving reports whether the hub has yet to answer to a MoveIssue.
+func (s *AppState) IssueMoving(id string) bool { return s.issueMoves[id] }
 
 // CreateIssue has the hub make an issue. Show it with ShowIssue.
 func CreateIssue(ctx context.Context, call func(context.Context, string, any, any) error, p protocol.IssueCreateParams) (protocol.Issue, error) {
