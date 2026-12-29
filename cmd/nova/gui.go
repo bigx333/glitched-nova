@@ -602,6 +602,7 @@ func runGUI(args []string) error {
 		if pathsErr == nil {
 			if strings.TrimSpace(paths.DataDir) != "" {
 				backend.SetProviderCachePath(filepath.Join(paths.DataDir, client.ClientModelsCacheFileName))
+				backend.SetClientCachePath(filepath.Join(paths.DataDir, client.ClientCacheFileName))
 			}
 			hubMgr = newHubManager(hubManagerOptions{
 				Backend:       backend,

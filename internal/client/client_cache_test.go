@@ -1,0 +1,187 @@
+package client
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+func TestClientWorkspaceAndThreadHistoryCache(t *testing.T) {
+	ctx := context.Background()
+	cachePath := filepath.Join(t.TempDir(), ClientCacheFileName)
+
+	cache, err := OpenClientCache(ctx, cachePath)
+	if err != nil {
+		t.Fatalf("OpenClientCache: %v", err)
+	}
+	defer func() { _ = cache.Close() }()
+
+	// Local Mac hub is intentionally excluded from client-cache.sqlite (reads directly from local nova.sqlite).
+	if ShouldUseClientCache("") || ShouldUseClientCache(LocalHubID) {
+		t.Fatal("expected ShouldUseClientCache to return false for local hub")
+	}
+	if !ShouldUseClientCache("hub-a") {
+		t.Fatal("expected ShouldUseClientCache to return true for remote hub")
+	}
+	if err := cache.SaveWorkspace(ctx, LocalHubID, ClientWorkspaceCache{Threads: []protocol.Thread{{ID: "th-local"}}}); err != nil {
+		t.Fatalf("SaveWorkspace(local): %v", err)
+	}
+	if _, ok := cache.LoadWorkspace(ctx, LocalHubID); ok {
+		t.Fatal("expected local hub never stored in client-cache.sqlite")
+	}
+
+	// Workspace cache miss -> save -> load -> hub isolation.
+	if _, ok := cache.LoadWorkspace(ctx, "hub-a"); ok {
+		t.Fatal("expected workspace cache miss")
+	}
+	ws := ClientWorkspaceCache{
+		Projects: []protocol.Project{{ID: "p1", Name: "Nova"}},
+		Threads:  []protocol.Thread{{ID: "th-1", Title: "Sleepy chat", HostID: "sbx_boat_1"}},
+		Hosts:    []protocol.Host{{ID: "sbx_boat_1", Name: "boat-1", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusStopped}},
+	}
+	if err := cache.SaveWorkspace(ctx, "hub-a", ws); err != nil {
+		t.Fatalf("SaveWorkspace: %v", err)
+	}
+	gotWS, ok := cache.LoadWorkspace(ctx, "hub-a")
+	if !ok || len(gotWS.Threads) != 1 || gotWS.Threads[0].ID != "th-1" || len(gotWS.Hosts) != 1 {
+		t.Fatalf("LoadWorkspace = (%+v, %v)", gotWS, ok)
+	}
+	if _, ok := cache.LoadWorkspace(ctx, "hub-b"); ok {
+		t.Fatal("expected hub-b workspace cache isolated from hub-a")
+	}
+
+	// Thread history cache: pagination, partial refresh preservation, rollback replacement, delete.
+	base := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	m1 := protocol.Message{ID: "m1", ThreadID: "th-1", Role: protocol.RoleUser, Text: "one", CreatedAt: base}
+	m2 := protocol.Message{ID: "m2", ThreadID: "th-1", Role: protocol.RoleAssistant, Text: "two", CreatedAt: base.Add(time.Second)}
+	m3 := protocol.Message{ID: "m3", ThreadID: "th-1", Role: protocol.RoleUser, Text: "three", CreatedAt: base.Add(2 * time.Second)}
+	m4 := protocol.Message{ID: "m4", ThreadID: "th-1", Role: protocol.RoleAssistant, Text: "four", CreatedAt: base.Add(3 * time.Second)}
+
+	if err := cache.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 2}, protocol.MessageListResult{
+		Messages:  []protocol.Message{m3, m4},
+		TurnItems: []protocol.TurnItem{{ID: "ti1", ThreadID: "th-1", Kind: protocol.TurnItemCommand, Title: "ls"}},
+		HasMore:   true,
+		HighSeq:   10,
+	}); err != nil {
+		t.Fatalf("SaveThreadHistory latest: %v", err)
+	}
+	// Older page with HasMore=true preserves HasMore=true on local read so the UI
+	// keeps pagination enabled until the hub confirms no older rows remain.
+	if err := cache.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", BeforeID: "m3", Limit: 2}, protocol.MessageListResult{
+		Messages: []protocol.Message{m1, m2},
+		HasMore:  true,
+		HighSeq:  99,
+	}); err != nil {
+		t.Fatalf("SaveThreadHistory older (hasMore=true): %v", err)
+	}
+	if gotSeq := cache.ThreadHighSeq(ctx, "hub-a", "th-1"); gotSeq != 10 {
+		t.Fatalf("older page must not advance latest high_seq: got %d, want 10", gotSeq)
+	}
+	if partialOlder, ok := cache.LoadThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", BeforeID: "m3", Limit: 2}); !ok || !partialOlder.HasMore || len(partialOlder.Messages) != 2 {
+		t.Fatalf("expected HasMore=true when hub still has older rows, got (%+v, %v)", partialOlder, ok)
+	}
+	// Once the hub confirms HasMore=false on the oldest edge, local read reports HasMore=false.
+	if err := cache.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", BeforeID: "m3", Limit: 2}, protocol.MessageListResult{
+		Messages: []protocol.Message{m1, m2},
+		HasMore:  false,
+		HighSeq:  99,
+	}); err != nil {
+		t.Fatalf("SaveThreadHistory older: %v", err)
+	}
+
+	gotPage, ok := cache.LoadThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 2})
+	if !ok || !gotPage.Cached || !gotPage.HasMore || len(gotPage.Messages) != 2 || gotPage.Messages[0].ID != "m3" || gotPage.Messages[1].ID != "m4" {
+		t.Fatalf("LoadThreadHistory latest = (%+v, %v)", gotPage, ok)
+	}
+	if len(gotPage.TurnItems) != 1 || gotPage.TurnItems[0].ID != "ti1" {
+		t.Fatalf("expected turn items preserved, got %+v", gotPage.TurnItems)
+	}
+	gotOlder, ok := cache.LoadThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", BeforeID: "m3", Limit: 2})
+	if !ok || !gotOlder.Cached || gotOlder.HasMore || len(gotOlder.Messages) != 2 || gotOlder.Messages[0].ID != "m1" || gotOlder.Messages[1].ID != "m2" {
+		t.Fatalf("LoadThreadHistory older = (%+v, %v)", gotOlder, ok)
+	}
+
+	// Partial refresh (HasMore=true) preserves older cached messages.
+	m4Edited := m4
+	m4Edited.Text = "four-edited"
+	if err := cache.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 2}, protocol.MessageListResult{
+		Messages: []protocol.Message{m3, m4Edited},
+		HasMore:  true,
+		HighSeq:  12,
+	}); err != nil {
+		t.Fatalf("SaveThreadHistory partial refresh: %v", err)
+	}
+	gotAll, ok := cache.LoadThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 10})
+	if !ok || len(gotAll.Messages) != 4 || gotAll.Messages[3].Text != "four-edited" {
+		t.Fatalf("expected 4 messages with edit, got (%+v, %v)", gotAll.Messages, ok)
+	}
+
+	// Authoritative refresh (HasMore=false) trims rolled-back messages.
+	if err := cache.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 200}, protocol.MessageListResult{
+		Messages: []protocol.Message{m1, m2},
+		HasMore:  false,
+		HighSeq:  15,
+	}); err != nil {
+		t.Fatalf("SaveThreadHistory rollback: %v", err)
+	}
+	gotTrimmed, ok := cache.LoadThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 200})
+	if !ok || len(gotTrimmed.Messages) != 2 || gotTrimmed.HasMore {
+		t.Fatalf("expected 2 messages after rollback, got (%+v, %v)", gotTrimmed.Messages, ok)
+	}
+
+	// Persistence across reopen.
+	if err := cache.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	cache2, err := OpenClientCache(ctx, cachePath)
+	if err != nil {
+		t.Fatalf("reopen OpenClientCache: %v", err)
+	}
+	defer func() { _ = cache2.Close() }()
+	if reopened, ok := cache2.LoadThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 200}); !ok || len(reopened.Messages) != 2 || reopened.HighSeq != 15 {
+		t.Fatalf("expected persisted history after reopen, got (%+v, %v)", reopened, ok)
+	}
+	if gotSeq := cache2.ThreadHighSeq(ctx, "hub-a", "th-1"); gotSeq != 15 {
+		t.Fatalf("ThreadHighSeq = %d, want 15", gotSeq)
+	}
+	// Unchanged sync only bumps HighSeq when SinceSeq matches the stored cursor.
+	if err := cache2.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 200, SinceSeq: 7}, protocol.MessageListResult{
+		HighSeq:   99,
+		Unchanged: true,
+	}); err != nil {
+		t.Fatalf("SaveThreadHistory mismatched unchanged: %v", err)
+	}
+	if gotSeq := cache2.ThreadHighSeq(ctx, "hub-a", "th-1"); gotSeq != 15 {
+		t.Fatalf("mismatched SinceSeq must not advance HighSeq: got %d, want 15", gotSeq)
+	}
+	if err := cache2.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 200, SinceSeq: 15}, protocol.MessageListResult{
+		HasMore:   true,
+		HighSeq:   22,
+		Unchanged: true,
+	}); err != nil {
+		t.Fatalf("SaveThreadHistory unchanged: %v", err)
+	}
+	if gotSeq := cache2.ThreadHighSeq(ctx, "hub-a", "th-1"); gotSeq != 22 {
+		t.Fatalf("ThreadHighSeq after unchanged = %d, want 22", gotSeq)
+	}
+	if afterTouch, ok := cache2.LoadThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1", Limit: 200}); !ok || len(afterTouch.Messages) != 2 || afterTouch.HasMore {
+		t.Fatalf("expected messages intact and HasMore=false after unchanged sync on complete history, got (%+v, %v)", afterTouch, ok)
+	}
+
+	// Delete single thread and remove whole hub cache.
+	if err := cache2.DeleteThreadHistory(ctx, "hub-a", "th-1"); err != nil {
+		t.Fatalf("DeleteThreadHistory: %v", err)
+	}
+	if _, ok := cache2.LoadThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th-1"}); ok {
+		t.Fatal("expected th-1 deleted")
+	}
+	if err := cache2.RemoveHub(ctx, "hub-a"); err != nil {
+		t.Fatalf("RemoveHub: %v", err)
+	}
+	if _, ok := cache2.LoadWorkspace(ctx, "hub-a"); ok {
+		t.Fatal("expected hub-a workspace cache removed")
+	}
+}

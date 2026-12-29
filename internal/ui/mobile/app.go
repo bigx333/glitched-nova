@@ -87,6 +87,9 @@ type Shell struct {
 	ModelProviderFilter     string
 	Sending                 bool
 	MessagesLoaded          map[string]bool
+	CacheMessagesLoaded     map[string]bool
+	HubCacheChecked         map[string]bool
+	HubCacheLoading         map[string]bool
 	eventStreamSeq          uint64 // st.EventStreamSeq that MessagesLoaded belongs to
 	MessagesLoading         map[string]bool
 	MessagesRetryAfter      map[string]time.Time
@@ -285,6 +288,9 @@ func NewShell() *Shell {
 		ActiveTab:               TabInbox,
 		DraftPermission:         protocol.PermissionSupervised,
 		MessagesLoaded:          make(map[string]bool),
+		CacheMessagesLoaded:     make(map[string]bool),
+		HubCacheChecked:         make(map[string]bool),
+		HubCacheLoading:         make(map[string]bool),
 		MessagesLoading:         make(map[string]bool),
 		MessagesRetryAfter:      make(map[string]time.Time),
 		MessagesFailures:        make(map[string]int),
@@ -325,6 +331,15 @@ func NewShell() *Shell {
 func (s *Shell) ensureMaps() {
 	if s.MessagesLoaded == nil {
 		s.MessagesLoaded = make(map[string]bool)
+	}
+	if s.CacheMessagesLoaded == nil {
+		s.CacheMessagesLoaded = make(map[string]bool)
+	}
+	if s.HubCacheChecked == nil {
+		s.HubCacheChecked = make(map[string]bool)
+	}
+	if s.HubCacheLoading == nil {
+		s.HubCacheLoading = make(map[string]bool)
 	}
 	if s.MessagesLoading == nil {
 		s.MessagesLoading = make(map[string]bool)
@@ -899,6 +914,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		}
 		s.eventStreamSeq = cur
 		s.MessagesLoaded = make(map[string]bool)
+		s.HubCacheChecked = make(map[string]bool)
 		s.MessagesFailures = make(map[string]int)
 		s.MessagesRetryAfter = make(map[string]time.Time)
 		ensureThreadMessages(st, s, s.currentChatThreadID(st), true)
@@ -1796,6 +1812,9 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.LastThreadID = ""
 		s.MachinesFetched = false
 		s.MessagesLoaded = make(map[string]bool)
+		s.CacheMessagesLoaded = make(map[string]bool)
+		s.HubCacheChecked = make(map[string]bool)
+		s.HubCacheLoading = make(map[string]bool)
 		s.MessagesRetryAfter = make(map[string]time.Time)
 		s.MessagesFailures = make(map[string]int)
 		s.PromptSuggestionLoaded = make(map[string]bool)

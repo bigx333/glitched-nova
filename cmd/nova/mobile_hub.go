@@ -228,8 +228,13 @@ func NewMobileHubManager(opts MobileHubManagerOptions) *MobileHubManager {
 	if httpCli == nil {
 		httpCli = &http.Client{Timeout: 15 * time.Second}
 	}
-	if opts.Backend != nil && dataDir != "" && opts.Backend.ProviderCachePath() == "" {
-		opts.Backend.SetProviderCachePath(filepath.Join(dataDir, client.ClientModelsCacheFileName))
+	if opts.Backend != nil && dataDir != "" {
+		if opts.Backend.ProviderCachePath() == "" {
+			opts.Backend.SetProviderCachePath(filepath.Join(dataDir, client.ClientModelsCacheFileName))
+		}
+		if opts.Backend.ClientCachePath() == "" {
+			opts.Backend.SetClientCachePath(filepath.Join(dataDir, client.ClientCacheFileName))
+		}
 	}
 	return &MobileHubManager{
 		dataDir:      dataDir,
@@ -272,10 +277,13 @@ func (m *MobileHubManager) LoadInitialProfiles() {
 	var (
 		cachedProviders    []protocol.ProviderInfo
 		hasCachedProviders bool
+		cachedWS           client.ClientWorkspaceCache
+		hasCachedWS        bool
 	)
 	if activeID != "" {
 		if m.backend != nil {
 			m.backend.SetActiveHubKey(activeID)
+			cachedWS, hasCachedWS = m.backend.LoadCachedWorkspace(activeID)
 		}
 		cachedProviders, hasCachedProviders = client.LoadProviderCache(m.providerCachePath(), activeID)
 	}
@@ -283,6 +291,9 @@ func (m *MobileHubManager) LoadInitialProfiles() {
 		m.applyMobileHubViewsOnUI(views, activeID)
 		if hasCachedProviders {
 			m.state.SetProviders(cachedProviders)
+		}
+		if hasCachedWS {
+			applyCachedWorkspaceOnUI(m.state, cachedWS)
 		}
 	})
 }
@@ -545,6 +556,11 @@ func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
 	if err := m.store.Delete(hubID); err != nil {
 		return err
 	}
+	if m.backend != nil {
+		m.backend.RemoveHubCache(hubID)
+	} else if m.dataDir != "" {
+		_ = client.RemoveClientCacheForHub(filepath.Join(m.dataDir, client.ClientCacheFileName), hubID)
+	}
 
 	if wasActive {
 		m.stopActiveConnectionLocked()
@@ -752,6 +768,9 @@ func (m *MobileHubManager) Close() {
 	}
 	m.opMu.Lock()
 	m.stopActiveConnectionLocked()
+	if m.backend != nil {
+		m.backend.CloseClientCache()
+	}
 	m.opMu.Unlock()
 }
 
@@ -778,8 +797,13 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 	m.connMu.Unlock()
 
 	views, activeID := m.snapshotRemoteViewsLocked(target.ID)
+	var (
+		cachedWS    client.ClientWorkspaceCache
+		hasCachedWS bool
+	)
 	if m.backend != nil {
 		m.backend.SetActiveHubKey(target.ID)
+		cachedWS, hasCachedWS = m.backend.LoadCachedWorkspace(target.ID)
 	}
 	cachedProviders, hasCachedProviders := client.LoadProviderCache(m.providerCachePath(), target.ID)
 	if m.state != nil {
@@ -791,6 +815,9 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 			m.applyMobileHubViewsOnUI(views, activeID)
 			if hasCachedProviders && (resetState || !m.state.ProvidersLoaded || prevActiveID != activeID) {
 				m.state.SetProviders(cachedProviders)
+			}
+			if hasCachedWS && (resetState || prevActiveID != activeID || len(m.state.Threads) == 0) {
+				applyCachedWorkspaceOnUI(m.state, cachedWS)
 			}
 		})
 	}

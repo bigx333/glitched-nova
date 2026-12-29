@@ -2767,6 +2767,7 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			if res, lerr := cli.ThreadList(probeCtx, protocol.ThreadListParams{
 				HostID:          hosts.LocalHostIDAlias,
 				IncludeArchived: true,
+				IncludeSubagent: true,
 			}); lerr == nil && res != nil {
 				snapped = true
 				cachedThreads = make([]protocol.Thread, 0, len(res.Threads))
@@ -2790,6 +2791,9 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 		if busy {
 			s.touchSandboxBusy(h.ID, now)
 			continue
+		}
+		if snapped && cli != nil && len(cachedThreads) > 0 {
+			s.cacheRemoteThreadHistories(ctx, h.ID, cli, cachedThreads)
 		}
 
 		// Revalidate idleness and live auto-sleep preferences under the host lock
@@ -2879,6 +2883,7 @@ func (s *Server) snapshotRemoteThreadsForHost(ctx context.Context, hostID string
 	res, err := cli.ThreadList(snapCtx, protocol.ThreadListParams{
 		HostID:          hosts.LocalHostIDAlias,
 		IncludeArchived: true,
+		IncludeSubagent: true,
 	})
 	if err != nil || res == nil {
 		return nil, false
@@ -2888,6 +2893,7 @@ func (s *Server) snapshotRemoteThreadsForHost(ctx context.Context, hostID string
 		th.HostID = hostID
 		out = append(out, th)
 	}
+	s.cacheRemoteThreadHistories(ctx, hostID, cli, out)
 	return out, true
 }
 
@@ -3038,6 +3044,11 @@ func (s *Server) forgetRemoteThread(threadID string) {
 	delete(s.remoteThreads, threadID)
 	delete(s.remoteThreadMeta, threadID)
 	s.remoteIndexMu.Unlock()
+	if s.store != nil {
+		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = s.store.DeleteRemoteThreadHistoryCache(delCtx, threadID)
+		cancel()
+	}
 }
 
 func (s *Server) forgetRemoteCaptainChildren(hostID, captainID string) []string {
@@ -3045,7 +3056,6 @@ func (s *Server) forgetRemoteCaptainChildren(hostID, captainID string) []string 
 		return nil
 	}
 	s.remoteIndexMu.Lock()
-	defer s.remoteIndexMu.Unlock()
 	removedSet := map[string]struct{}{captainID: {}}
 	var removed []string
 	changed := true
@@ -3068,6 +3078,14 @@ func (s *Server) forgetRemoteCaptainChildren(hostID, captainID string) []string 
 				changed = true
 			}
 		}
+	}
+	s.remoteIndexMu.Unlock()
+	if s.store != nil && len(removed) > 0 {
+		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		for _, id := range removed {
+			_ = s.store.DeleteRemoteThreadHistoryCache(delCtx, id)
+		}
+		cancel()
 	}
 	return removed
 }
@@ -3150,6 +3168,11 @@ func (s *Server) forgetRemoteHost(hostID string) {
 	}
 	s.remoteIndexMu.Unlock()
 	s.forgetSandboxActivity(hostID)
+	if s.store != nil {
+		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = s.store.DeleteRemoteThreadHistoryCacheForHost(delCtx, hostID)
+		cancel()
+	}
 }
 
 func (s *Server) rememberRemoteProject(projectID, hostID string) {
@@ -3520,8 +3543,13 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 			if deletedThreadID != "" {
 				s.forgetRemoteThread(deletedThreadID)
 			}
-		} else if isActiveRemoteRealtimeHint(&cp) && s.isRemoteHost(cp.Scopes.HostID) {
-			s.touchSandboxActivity(cp.Scopes.HostID, time.Now().UTC())
+		} else {
+			if isActiveRemoteRealtimeHint(&cp) && s.isRemoteHost(cp.Scopes.HostID) {
+				s.touchSandboxActivity(cp.Scopes.HostID, time.Now().UTC())
+			}
+			if cp.Table == protocol.TableMessages && s.isRemoteHost(cp.Scopes.HostID) && strings.TrimSpace(cp.Scopes.ThreadID) != "" {
+				s.scheduleRemoteHistorySync(cp.Scopes.HostID, cp.Scopes.ThreadID)
+			}
 		}
 	}
 	if ev.Delta != nil {
@@ -3530,6 +3558,9 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 		ev.Delta = &cp
 		if isActiveRemoteRealtimeDelta(cp.Kind) && s.isRemoteHost(cp.HostID) {
 			s.touchSandboxActivity(cp.HostID, time.Now().UTC())
+		}
+		if cp.Kind == protocol.DeltaTurnEnd && s.isRemoteHost(cp.HostID) && strings.TrimSpace(cp.ThreadID) != "" {
+			s.scheduleRemoteHistorySync(cp.HostID, cp.ThreadID)
 		}
 		if cp.Kind == protocol.DeltaNotification && cp.Notification != nil && s.store != nil && s.isRemoteHost(cp.HostID) {
 			persistCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

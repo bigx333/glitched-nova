@@ -41,7 +41,7 @@ jobs:
 
       - name: Check Android dependency boundary
         run: |
-          bad=$(GOOS=android GOARCH=arm64 go list -f '{{join .Deps "\n"}}' ./cmd/nova | grep -E 'internal/daemon|plugins/sqlite|creack/pty|internal/browse/sysweb|internal/browsermcp' || true)
+          bad=$(GOOS=android GOARCH=arm64 go list -f '{{join .Deps "\n"}}' ./cmd/nova | grep -E 'internal/daemon|creack/pty|internal/browse/sysweb|internal/browsermcp' || true)
           if [ -n "$bad" ]; then
             echo "Forbidden Android deps: $bad"
             exit 1

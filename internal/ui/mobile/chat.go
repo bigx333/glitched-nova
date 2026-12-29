@@ -24,10 +24,47 @@ import (
 )
 
 func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force bool) {
-	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) || st.ThreadBoatStatus(threadID).DeferReads {
+	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) {
 		return
 	}
 	s.ensureMaps()
+	cache, hasCache := st.Backend.(state.LocalHistoryCache)
+	var localCachedSeq int64
+	if hasCache && !s.MessagesLoaded[threadID] && !s.CacheMessagesLoaded[threadID] && len(st.ActiveMessages[threadID]) == 0 {
+		s.CacheMessagesLoaded[threadID] = true
+		if cached, ok := cache.LoadCachedMessages(protocol.MessageListParams{ThreadID: threadID, Limit: 200}); ok {
+			localCachedSeq = cached.HighSeq
+			if len(cached.Messages) > 0 || len(cached.TurnItems) > 0 || len(cached.Requests) > 0 || len(cached.Queue) > 0 || len(cached.ReplyActions) > 0 {
+				st.ApplyMessageList(threadID, cached)
+			}
+		}
+	}
+	if st.ThreadBoatStatus(threadID).DeferReads {
+		if hasCache && st.Connection == state.ConnConnected && !s.MessagesLoaded[threadID] && !s.HubCacheChecked[threadID] && !s.HubCacheLoading[threadID] {
+			s.HubCacheLoading[threadID] = true
+			sinceSeq := localCachedSeq
+			var res protocol.MessageListResult
+			runBackend(st, func(ctx context.Context) error {
+				var err error
+				res, err = cache.FetchHubCachedMessages(ctx, protocol.MessageListParams{
+					ThreadID:  threadID,
+					Limit:     200,
+					CacheOnly: true,
+					SinceSeq:  sinceSeq,
+				})
+				return err
+			}, func(err error) {
+				s.HubCacheLoading[threadID] = false
+				s.HubCacheChecked[threadID] = true
+				if err == nil && !s.MessagesLoaded[threadID] && !(res.Unchanged && len(st.ActiveMessages[threadID]) > 0) &&
+					(len(res.Messages) > 0 || len(res.TurnItems) > 0 || len(res.Requests) > 0 || len(res.Queue) > 0 || len(res.ReplyActions) > 0) {
+					st.ApplyMessageList(threadID, res)
+				}
+				st.Touch(state.DomainMessages, state.DomainData)
+			})
+		}
+		return
+	}
 	if force {
 		delete(s.MessagesLoaded, threadID)
 		delete(s.MessagesFailures, threadID)
@@ -55,7 +92,9 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			delete(s.MessagesFailures, threadID)
 			delete(s.MessagesRetryAfter, threadID)
 			s.MessagesLoaded[threadID] = true
-			st.ApplyMessageList(threadID, res)
+			if !(res.Unchanged && len(st.ActiveMessages[threadID]) > 0) {
+				st.ApplyMessageList(threadID, res)
+			}
 			hydrateMobileThreadVisuals(st, threadID)
 		} else if errors.Is(err, state.ErrBackendUnavailable) {
 			s.MessagesLoaded[threadID] = true
@@ -155,10 +194,13 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		th, ok := st.FindThread(threadID)
 		return historyState{working: ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), deferred: st.ThreadBoatStatus(threadID).DeferReads}
 	}, func(cur, _ historyState) {
-		if threadID == "" || cur.deferred {
+		if threadID == "" {
 			return
 		}
 		ensureThreadMessages(st, s, threadID, false)
+		if cur.deferred {
+			return
+		}
 		if st.PendingLaunch(threadID) == nil {
 			var th *protocol.Thread
 			if found, ok := st.FindThread(threadID); ok {
