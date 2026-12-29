@@ -2,14 +2,19 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
@@ -340,8 +345,36 @@ func testOutOfReach(t *testing.T, providerID protocol.SandboxProviderID) {
 	if err != nil || res.Queued == nil || res.Queued.ID != "c1" {
 		t.Fatalf("answer %+v %v", res, err)
 	}
-	if q := h.waiting(); len(q) != 1 {
-		t.Fatalf("waiting: %+v", q)
+	for _, q := range [][]protocol.QueuedMessage{h.waiting(), h.list().Queue} {
+		if len(q) != 1 {
+			t.Fatalf("waiting: %+v", q)
+		}
+	}
+}
+
+// Messages sent at the same time, without waiting for an answer, keep their order.
+func TestMessagesKeepTheirOrder(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.sleep()
+	conn, _, err := websocket.Dial(t.Context(), h.hub.WSURL(), &websocket.DialOptions{HTTPHeader: http.Header{"X-Nova-Token": {h.hub.Tokens().Full}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	const n = 40
+	for i := range n {
+		params, _ := json.Marshal(protocol.MessageSendParams{ThreadID: h.thread, Text: fmt.Sprintf("%02d", i)})
+		frame, _ := json.Marshal(protocol.Request{ID: fmt.Sprintf("r%d", i), Method: protocol.MethodMessageSend, Params: params})
+		if err := conn.Write(t.Context(), websocket.MessageText, append(frame, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitUntil(t, "the messages", func() bool { return len(h.waiting()) == n })
+	for i, q := range h.waiting() {
+		if q.Text != fmt.Sprintf("%02d", i) {
+			t.Fatalf("message %d is %q", i, q.Text)
+		}
 	}
 }
 

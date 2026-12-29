@@ -280,6 +280,7 @@ type Server struct {
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
 	waiting           waitingDelivery
+	lastSends         sync.Map // thread ID to the end of the last send that came in
 
 	// sandboxLifecycleLocks serializes start, wake, and idle/stop reconciliation per sandbox.
 	sandboxLifecycleLocks *orchestrator.KeyedLock
@@ -2100,6 +2101,9 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 	}
 
 	run := c.unary(req)
+	if c.scope != protocol.ScopeAgent && (req.Method == protocol.MethodMessageSend || req.Method == protocol.MethodMessageSteer) {
+		run = c.server.inSendOrder(req, run)
+	}
 
 	// Work a client asked for is finished even if the client disconnects.
 	if outlivesConnection(req.Method) {

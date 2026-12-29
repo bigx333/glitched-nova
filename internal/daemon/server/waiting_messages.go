@@ -41,14 +41,24 @@ type waitingDelivery struct {
 	sending map[string]string // the message on its way to each machine
 }
 
-// lockUserSend has the user's messages to a thread go one after another, so that
-// they arrive in the order sent. Finding the thread's machine can take a while.
-func (s *Server) lockUserSend(threadID string) (unlock func()) {
-	return s.subagentPeerLocks.Lock("send:" + threadID)
+// inSendOrder has run wait for the sends to the same thread that came before
+// it, so that the user's messages arrive in the order sent.
+func (s *Server) inSendOrder(req protocol.Request, run func()) func() {
+	p, _ := decodeParams[protocol.MessageSendParams](req.Params)
+	done := make(chan struct{})
+	before, _ := s.lastSends.Swap(p.ThreadID, done)
+	return func() {
+		defer s.lastSends.CompareAndDelete(p.ThreadID, done)
+		defer close(done)
+		if before != nil {
+			<-before.(chan struct{})
+		}
+		run()
+	}
 }
 
 // sendOrKeep sends the user's message to a thread on hostID, or keeps it if that
-// is a sandbox that sleeps or can't be reached. The caller holds lockUserSend.
+// is a sandbox that sleeps or can't be reached.
 func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p protocol.MessageSendParams) (any, error) {
 	p.CommandID = commandID
 	if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil || h.Kind != protocol.HostKindSandbox {
@@ -297,18 +307,24 @@ func (s *Server) remoteQueue(ctx context.Context, hostID string, p protocol.IDPa
 		return res, err
 	}
 	if !hosts.NeedsWake(h) {
-		if err = s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageQueueList, p, &res); !shouldFallbackToRemoteHistoryCache(err) {
+		err = s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageQueueList, p, &res)
+		if err == nil || !shouldFallbackToRemoteHistoryCache(err) && !s.hasWaiting(ctx, p.ID) {
 			return res, err
 		}
 	}
-	cached, _, cerr := s.store.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: p.ID, Limit: 1})
-	return protocol.MessageQueueListResult{Items: cached.Queue}, cerr
+	cached, _, err := s.store.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: p.ID, Limit: 1})
+	return protocol.MessageQueueListResult{Items: cached.Queue}, err
+}
+
+func (s *Server) hasWaiting(ctx context.Context, threadID string) bool {
+	list, err := s.store.WaitingMessages(ctx, threadID)
+	return err != nil || len(list) > 0
 }
 
 // sinceForWaiting is the SinceSeq to read a chat with. An answer that nothing
 // changed would leave out the messages that wait here.
 func (s *Server) sinceForWaiting(ctx context.Context, p protocol.MessageListParams) int64 {
-	if list, err := s.store.WaitingMessages(ctx, p.ThreadID); err != nil || len(list) > 0 {
+	if s.hasWaiting(ctx, p.ThreadID) {
 		return 0
 	}
 	return p.SinceSeq
