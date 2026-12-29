@@ -40,6 +40,7 @@ type overviewPaneState struct {
 	crewLoaded   bool
 	crewErr      string
 	crewRev      *ui.Signal[uint64]
+	crewList     crewListState
 	pullsUIRrev  *ui.Signal[uint64]
 	pullsPollRev *ui.Signal[uint64]
 	newTodoText  *ui.Signal[string]
@@ -56,6 +57,7 @@ func (m *Manager) overviewStateFor(key string) *overviewPaneState {
 	s := &overviewPaneState{
 		showClosedPRs: ui.NewSignal(false),
 		crewRev:       ui.NewSignal(uint64(0)),
+		crewList:      newCrewListState(),
 		pullsUIRrev:   ui.NewSignal(uint64(0)),
 		pullsPollRev:  ui.NewSignal(uint64(0)),
 		newTodoText:   ui.NewSignal(""),
@@ -220,7 +222,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 					return isCaptainThread(th)
 				}, func() {
 					theme.Divider()
-					renderOverviewCaptainCrew(st, threadID, leafID, os, key)
+					m.renderOverviewCaptainCrew(st, threadID, leafID, os, key)
 				})
 				theme.Divider()
 				renderOverviewLinkedPRs(st, threadID, leafID, os, key)
@@ -670,114 +672,6 @@ func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []prot
 	captain := protocol.Thread{ID: captainID, CaptainMeta: &protocol.CaptainMeta{CrewIDs: crewIDs}}
 	crew, _ := state.ResolveCaptainCrew(captain, fetched, cached)
 	return crew
-}
-
-// crewTitleMin is what a crew row's title keeps in a narrow pane; the name of
-// the machine it runs on gives way instead.
-const crewTitleMin float32 = 64
-
-func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
-	ui.Dynamic(func() {
-		_ = st.Track(state.DomainThreads)
-		_ = os.crewRev.Get()
-		th, _ := st.FindThread(threadID)
-		if th == nil {
-			return
-		}
-		var crewIDs []string
-		if th.CaptainMeta != nil {
-			crewIDs = th.CaptainMeta.CrewIDs
-		}
-		// Prefer the shared roster the sidebar reads: answers and request
-		// deltas update it in place (UpdateThreadCopies). The pane's own fetch
-		// covers a Captain the shared sync hasn't reached yet.
-		roster, shared := st.CaptainRosters[threadID]
-		if !shared {
-			roster = os.crew
-		}
-		crew := mergeCaptainCrew(threadID, crewIDs, roster, st.Threads)
-		active := 0
-		for _, t := range crew {
-			if state.CrewWorking(t) {
-				active++
-			}
-		}
-		// Still waiting on the first roster fetch while the Captain reports more
-		// crew than we can resolve (subagent crew only arrive via the roster).
-		pending := !os.crewLoaded && os.crewErr == "" && len(crewIDs) > len(crew)
-		retry := func() {
-			os.crewErr = ""
-			os.loadedChildren = false
-			os.crewRev.Set(os.crewRev.Peek() + 1)
-		}
-		var rows func()
-		if os.crewErr != "" || len(crew) > 0 || pending {
-			rows = func() {
-				// Errors are surfaced even when (possibly stale) rows exist.
-				if os.crewErr != "" {
-					ui.Row().Style(style.Width(style.Fill), style.Padding(0, theme.Space4, 0, theme.Space8), style.Height(theme.RowHeight), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-						theme.Icon("exclamationmark.triangle", theme.IconControl, style.Palette.Danger)
-						dynLabel(theme.Small, "Couldn't load crew: "+os.crewErr, dangerTextColor).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
-						compactButton("ov-crew-retry-"+key, "arrow.clockwise", "Retry", false).OnClick(retry)
-					})
-				}
-				for _, member := range crew {
-					mb := member
-					title := mb.Title
-					if title == "" {
-						title = mb.ID
-					}
-					row := overviewRow("ov-crew-row-"+key+"-"+mb.ID, 0)
-					row.OnClick(func() {
-						kind := state.PaneTask
-						if mb.Kind == protocol.ThreadKindSideThread {
-							kind = state.PaneSideThread
-						}
-						st.OpenPaneTab(threadID, leafID, state.PaneTab{
-							Kind:       kind,
-							Title:      title,
-							ResourceID: mb.ID,
-							Closable:   true,
-						})
-					})
-					row.Children(func() {
-						if state.CrewWorking(mb) {
-							theme.Activity(theme.IconControl, true)
-						} else {
-							theme.Icon("person.crop.circle", theme.IconControl, style.Palette.TextMuted)
-						}
-						dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.MinWidth(crewTitleMin), style.SingleLine(true))
-						hostplace.Mark(st, mb)
-						theme.TonalChip(threadStatusTone(mb.Status), string(mb.Status))
-					})
-				}
-				if pending {
-					ui.Row().Style(style.Padding(0, theme.Space8), style.Height(theme.RowHeight), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-						theme.Spinner(12, style.Palette.TextMuted)
-						theme.Label(theme.Small, "Loading crew…", style.Color{})
-					})
-				}
-			}
-		}
-		count := ""
-		if !pending {
-			count = fmt.Sprintf("%d", len(crew))
-		}
-		label := theme.SectionLabelSpec{Title: "Captain crew", Count: count, Trailing: func() {
-			if active > 0 {
-				theme.TonalChip(theme.ToneAccent, fmt.Sprintf("%d working", active))
-			}
-			paneIconButton("ov-cap-issues-"+key, "circle.inset.filled", "Issues", false).OnClick(func() {
-				st.OpenPaneTab(threadID, leafID, state.PaneTab{
-					Kind:       state.PaneCaptainIssues,
-					Title:      "Captain issues",
-					ResourceID: threadID,
-					Closable:   true,
-				})
-			})
-		}}
-		overviewSection("ov-crew-"+key, label, "No crew threads assigned to this Captain yet.", rows)
-	})
 }
 
 func isCaptainThread(th *protocol.Thread) bool {
