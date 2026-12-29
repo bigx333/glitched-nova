@@ -212,23 +212,27 @@ func TestMessagesWaitForASleepingMachine(t *testing.T) {
 	}
 }
 
-func TestWaitingMessageIsStillSteered(t *testing.T) {
+// The turn goes on when a sandbox resumes, and each message reaches it as sent.
+func TestWaitingMessagesKeepSteerAndQueue(t *testing.T) {
 	t.Parallel()
 	h := newSleepyHub(t, protocol.SandboxProviderBoat, provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true})
-	h.sleep()
 	h.send(protocol.MessageSendParams{Text: "long job"})
+	waitUntil(t, "the turn", func() bool { return len(h.arrived()) == 1 })
+	h.sleep()
+	h.send(protocol.MessageSendParams{Text: "later", Delivery: "queue"})
 	h.awaitWake()
 	var res protocol.MessageSendResult
 	if err := h.cli.Call(t.Context(), protocol.MethodMessageSteer, protocol.MessageSendParams{ThreadID: h.thread, Text: "in red"}, &res); err != nil || res.Queued == nil {
 		t.Fatalf("steer: %+v %v", res, err)
 	}
 	h.box.finish <- nil
-	waitUntil(t, "the steer", func() bool {
-		s := h.agent.Sessions()
-		return len(s) == 1 && len(s[0].RecordedSteers()) == 1
-	})
-	if got := h.arrived(); len(got) != 1 || !strings.Contains(got[0], "long job") {
-		t.Errorf("turns %q", got)
+	waitUntil(t, "the messages", func() bool { return len(h.waiting()) == 0 })
+	steers := h.agent.Sessions()[0].RecordedSteers()
+	if len(steers) != 1 || !strings.Contains(steers[0].Text, "in red") {
+		t.Errorf("steered %+v", steers)
+	}
+	if q := h.list().Queue; len(q) != 1 || q[0].Text != "later" {
+		t.Errorf("queued %+v", q)
 	}
 }
 
