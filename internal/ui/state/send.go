@@ -66,6 +66,90 @@ func (s *AppState) QueuedFollowUps(threadID string) []protocol.QueuedMessage {
 	})
 }
 
+// SendQueuedNow sends a queued message without waiting for the turn to end. It
+// goes back in the queue if the hub still has it there after failing.
+func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
+	s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(x protocol.QueuedMessage) bool {
+		return x.ID == qm.ID
+	})
+	// Append steered message optimistically to timeline.
+	now := time.Now()
+	s.ActiveMessages[threadID] = append(s.ActiveMessages[threadID], protocol.Message{
+		ID:          "msg-steer-" + qm.ID,
+		ThreadID:    threadID,
+		Role:        protocol.RoleUser,
+		Status:      "complete",
+		Text:        qm.Text,
+		Attachments: slices.Clone(qm.Attachments),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	})
+	s.Touch(DomainMessages)
+	epoch := s.HubEpoch()
+	backend := s.Backend
+	var queue protocol.MessageQueueListResult
+	s.RunBackend(s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
+		err := backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
+			ThreadID: threadID,
+			ItemID:   qm.ID,
+		}, nil)
+		// QueueSendNow may have removed the item before dispatch failed.
+		if err != nil {
+			_ = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
+		}
+		return err
+	}, func(err error) {
+		if err == nil || epoch != s.HubEpoch() {
+			return
+		}
+		s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == "msg-steer-"+qm.ID })
+		same := func(item protocol.QueuedMessage) bool { return item.ID == qm.ID }
+		if i := slices.IndexFunc(queue.Items, same); i >= 0 && !slices.ContainsFunc(s.QueuedMessages[threadID], same) {
+			s.QueuedMessages[threadID] = append(s.QueuedMessages[threadID], queue.Items[i])
+		}
+		s.Touch(DomainMessages, DomainData)
+		s.PushToast(ToastError, "Could not send queued message", err.Error())
+	})
+}
+
+// CancelQueued takes a message out of threadID's queue. It goes back where it
+// was if the hub didn't take it out.
+func (s *AppState) CancelQueued(threadID, itemID string) {
+	queue := s.QueuedMessages[threadID]
+	at := slices.IndexFunc(queue, func(x protocol.QueuedMessage) bool { return x.ID == itemID })
+	if at < 0 {
+		return
+	}
+	item := queue[at]
+	s.QueuedMessages[threadID] = slices.Delete(slices.Clone(queue), at, at+1)
+	s.Touch(DomainMessages)
+	epoch, backend := s.HubEpoch(), s.Backend
+	var left protocol.MessageQueueListResult
+	var listErr error
+	s.RunBackend(20*time.Second, func(ctx context.Context) error {
+		err := backend.Call(ctx, protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{
+			ThreadID: threadID,
+			ItemID:   itemID,
+		}, nil)
+		if err != nil {
+			listErr = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &left)
+		}
+		return err
+	}, func(err error) {
+		if err == nil || epoch != s.HubEpoch() {
+			return
+		}
+		// The message still waits, unless the hub says it was sent already.
+		same := func(x protocol.QueuedMessage) bool { return x.ID == itemID }
+		now := s.QueuedMessages[threadID]
+		if (listErr != nil || slices.ContainsFunc(left.Items, same)) && !slices.ContainsFunc(now, same) {
+			s.QueuedMessages[threadID] = slices.Insert(slices.Clone(now), min(at, len(now)), item)
+		}
+		s.Touch(DomainMessages, DomainData)
+		s.PushToast(ToastError, "Could not cancel the queued message", err.Error())
+	})
+}
+
 // attachmentSendTime is what copying atts to a thread's host may add to a
 // send: a second for each 64 kB, as the client allows an upload.
 func attachmentSendTime(atts []protocol.Attachment) time.Duration {

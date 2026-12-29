@@ -2370,11 +2370,17 @@ func renderTouchComposer(
 					mygostyle.Basis(0),
 					mygostyle.MinWidth(0),
 				)
-				Label(Meta, "Change", mygostyle.Color{}).Style(
-					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
-					mygostyle.SingleLine(true),
-					mygostyle.NoShrink(true),
-				)
+				ui.Show(func() bool {
+					_ = st.Track(state.DomainThreads)
+					_ = s.track()
+					return !fixedPlacement(st, threadID)
+				}, func() {
+					Label(Meta, "Change", mygostyle.Color{}).Style(
+						mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
+						mygostyle.SingleLine(true),
+						mygostyle.NoShrink(true),
+					)
+				})
 				theme.Icon("chevron.right", 11, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 			})
 		})
@@ -2495,10 +2501,9 @@ func renderComposerChips(
 	}
 }
 
-// renderMobileQueue lists the messages waiting for the turn to end, the last
-// ones if there are many.
+// renderMobileQueue lists the messages waiting for the turn to end, each to
+// send now or cancel. More than two scroll, with the third showing in part.
 func renderMobileQueue(st *state.AppState, threadID string) {
-	const shown = 3
 	queued := func() []protocol.QueuedMessage {
 		_ = st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
@@ -2510,15 +2515,23 @@ func renderMobileQueue(st *state.AppState, threadID string) {
 			Children(func() {
 				LabelBind(Meta, func() string { return fmt.Sprintf("Queued for after this turn (%d)", len(queued())) }, mygostyle.Palette.TextMuted).
 					Style(mygostyle.SingleLine(true))
-				ui.For(func() []protocol.QueuedMessage {
-					q := queued()
-					return q[max(0, len(q)-shown):]
-				}, func(qm protocol.QueuedMessage) string { return qm.ID }, func(qm protocol.QueuedMessage) {
-					_, text := protocol.SplitMessageLinkedThreads(qm.Text)
-					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
-						theme.Icon("clock", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
-						Label(Meta, cmp.Or(strings.TrimSpace(text), "Attachments"), mygostyle.Color{}).
-							Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				ui.ScrollView().Key("mobile-queue-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
+					ui.For(queued, func(qm protocol.QueuedMessage) string { return qm.ID }, func(qm protocol.QueuedMessage) {
+						_, text := protocol.SplitMessageLinkedThreads(qm.Text)
+						text = cmp.Or(strings.TrimSpace(text), "Attachments")
+						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
+							theme.Icon("clock", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+							Label(Meta, text, mygostyle.Color{}).
+								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+							Button("qsend-"+qm.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Send now", AccessLabel: "Send now: " + text}).OnClick(func() {
+								mygo.Haptics.Light()
+								st.SendQueuedNow(threadID, qm)
+							})
+							Button("qcancel-"+qm.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Cancel queued message: " + text}).OnClick(func() {
+								mygo.Haptics.Selection()
+								st.CancelQueued(threadID, qm.ID)
+							})
+						})
 					})
 				})
 			})
@@ -3071,110 +3084,147 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 		Title:   "Project & host",
 		Label:   "Project and host",
 	}, func() {
-		ui.Watch(func() string {
-			_ = st.Track(state.DomainThreads, state.DomainData)
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainThreads)
 			_ = s.track()
-			if s.currentChatThreadID(st) == "" && s.DraftHostID != "" {
-				return st.NormalizeLaunchHostID(s.DraftHostID)
-			}
-			return ""
-		}, func(norm, _ string) {
-			if norm != "" && norm != s.DraftHostID {
-				s.DraftHostID = norm
-				s.touch()
-			}
-		})
+			return fixedPlacement(st, s.currentChatThreadID(st))
+		}, func() { renderFixedPlacement(st, s) }, func() { renderProjectHostPicker(st, s) })
+	})
+}
 
-		configOf := func() (curHostID, curProjID string, th *protocol.Thread) {
-			threadID := s.currentChatThreadID(st)
-			if threadID != "" {
-				if found, ok := chatThread(st, threadID); ok {
-					th = found
-				}
-			}
-			_, _, _, _, _, curHostID, curProjID = activeComposerConfig(st, s, th)
-			if th == nil && s.DraftHostID != "" {
-				curHostID = st.NormalizeLaunchHostID(s.DraftHostID)
-			}
-			return curHostID, curProjID, th
+// fixedPlacement reports whether the hub keeps a thread on the host and in the
+// project it was made with, as it does managed subagents.
+func fixedPlacement(st *state.AppState, threadID string) bool {
+	th, ok := chatThread(st, threadID)
+	return ok && th.Subagent != nil
+}
+
+// renderFixedPlacement shows where a managed subagent runs and that it stays.
+func renderFixedPlacement(st *state.AppState, s *Shell) {
+	type placement struct{ hostIcon, host, project string }
+	ui.DynamicOn(func() placement {
+		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+		_ = s.track()
+		th, ok := chatThread(st, s.currentChatThreadID(st))
+		if !ok {
+			return placement{}
 		}
-
-		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
-			sheetInset().Children(func() {
-				SectionLabel(theme.SectionLabelSpec{Title: "Target host"})
+		return placement{st.HostPlace(th.HostID).Icon, st.HostDisplayName(th.HostID), projectNameByID(st, th.ProjectID)}
+	}, func(at placement) {
+		sheetInset().Style(mygostyle.Gap(12)).Children(func() {
+			Group(func() {
+				GroupRow("fixed-host", GroupRowSpec{Static: true, Leading: func() { IconTile(at.hostIcon, nil) }, Title: at.host, Subtitle: "Host"})
+				GroupRow("fixed-project", GroupRowSpec{Static: true, Leading: func() { IconTile("folder", nil) }, Title: nonEmpty(at.project, "Scratch workspace"), Subtitle: "Project"})
 			})
-			edgeScroll(ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Key("mobile-host-pills"), ScreenMargin, 8, func() {
-				ui.Dynamic(func() {
-					_ = st.Track(state.DomainThreads, state.DomainData)
-					_ = s.track()
-					curP := theme.Current()
-					curHostID, _, th := configOf()
-					renderHostChoicePill(st, curP, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
-					if th == nil {
-						for _, sp := range st.ConfiguredSandboxProviders() {
-							cloudID := state.CloudProviderHostID(sp.ID)
-							renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
-						}
-					}
-					for _, h := range st.Hosts {
-						if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-							continue
-						}
-						renderHostChoicePill(st, curP, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
-					}
-				})
-			})
+			Label(Meta, "A subagent keeps the host and project it was started with, so they can't be changed here.", mygostyle.Color{}).Style(mygostyle.Padding(0, 4))
+		})
+	})
+}
 
-			sheetInset().Style(mygostyle.Margin(12, 0, 4, 0)).Children(func() {
-				ui.DynamicOn(func() int {
-					_ = s.track()
-					mode := s.ProjectSheetMode
-					if mode < 0 || mode > 3 {
-						mode = 0
-					}
-					return mode
-				}, func(mode int) {
-					renderSegmentedControl("mobile-proj-mode", mode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
-						s.ProjectSheetMode = idx
-						s.ProjectActionStatus = ""
-						s.ProjectActionIsErr = false
-						s.touch()
-					})
-				})
-			})
+func renderProjectHostPicker(st *state.AppState, s *Shell) {
+	ui.Watch(func() string {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = s.track()
+		if s.currentChatThreadID(st) == "" && s.DraftHostID != "" {
+			return st.NormalizeLaunchHostID(s.DraftHostID)
+		}
+		return ""
+	}, func(norm, _ string) {
+		if norm != "" && norm != s.DraftHostID {
+			s.DraftHostID = norm
+			s.touch()
+		}
+	})
 
-			type projectTabKey struct {
-				mode      int
-				curHostID string
-				threadID  string
+	configOf := func() (curHostID, curProjID string, th *protocol.Thread) {
+		threadID := s.currentChatThreadID(st)
+		if threadID != "" {
+			if found, ok := chatThread(st, threadID); ok {
+				th = found
 			}
-			ui.DynamicOn(func() projectTabKey {
+		}
+		_, _, _, _, _, curHostID, curProjID = activeComposerConfig(st, s, th)
+		if th == nil && s.DraftHostID != "" {
+			curHostID = st.NormalizeLaunchHostID(s.DraftHostID)
+		}
+		return curHostID, curProjID, th
+	}
+
+	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
+		sheetInset().Children(func() {
+			SectionLabel(theme.SectionLabelSpec{Title: "Target host"})
+		})
+		edgeScroll(ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Key("mobile-host-pills"), ScreenMargin, 8, func() {
+			ui.Dynamic(func() {
 				_ = st.Track(state.DomainThreads, state.DomainData)
 				_ = s.track()
-				curHostID, _, _ := configOf()
+				curP := theme.Current()
+				curHostID, _, th := configOf()
+				renderHostChoicePill(st, curP, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
+				if th == nil {
+					for _, sp := range st.ConfiguredSandboxProviders() {
+						cloudID := state.CloudProviderHostID(sp.ID)
+						renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
+					}
+				}
+				for _, h := range st.Hosts {
+					if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
+						continue
+					}
+					renderHostChoicePill(st, curP, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
+				}
+			})
+		})
+
+		sheetInset().Style(mygostyle.Margin(12, 0, 4, 0)).Children(func() {
+			ui.DynamicOn(func() int {
+				_ = s.track()
 				mode := s.ProjectSheetMode
 				if mode < 0 || mode > 3 {
 					mode = 0
 				}
-				return projectTabKey{mode: mode, curHostID: curHostID, threadID: s.currentChatThreadID(st)}
-			}, func(k projectTabKey) {
-				var th *protocol.Thread
-				if k.threadID != "" {
-					if found, ok := chatThread(st, k.threadID); ok {
-						th = found
-					}
-				}
-				switch k.mode {
-				case 0:
-					renderProjectListTab(st, s, th, k.curHostID)
-				case 1:
-					renderProjectGitHubTab(st, s, th, k.curHostID)
-				case 2:
-					renderProjectBrowseTab(st, s, th, k.curHostID)
-				case 3:
-					renderProjectCloneURLTab(st, s, th, k.curHostID)
-				}
+				return mode
+			}, func(mode int) {
+				renderSegmentedControl("mobile-proj-mode", mode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
+					s.ProjectSheetMode = idx
+					s.ProjectActionStatus = ""
+					s.ProjectActionIsErr = false
+					s.touch()
+				})
 			})
+		})
+
+		type projectTabKey struct {
+			mode      int
+			curHostID string
+			threadID  string
+		}
+		ui.DynamicOn(func() projectTabKey {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			curHostID, _, _ := configOf()
+			mode := s.ProjectSheetMode
+			if mode < 0 || mode > 3 {
+				mode = 0
+			}
+			return projectTabKey{mode: mode, curHostID: curHostID, threadID: s.currentChatThreadID(st)}
+		}, func(k projectTabKey) {
+			var th *protocol.Thread
+			if k.threadID != "" {
+				if found, ok := chatThread(st, k.threadID); ok {
+					th = found
+				}
+			}
+			switch k.mode {
+			case 0:
+				renderProjectListTab(st, s, th, k.curHostID)
+			case 1:
+				renderProjectGitHubTab(st, s, th, k.curHostID)
+			case 2:
+				renderProjectBrowseTab(st, s, th, k.curHostID)
+			case 3:
+				renderProjectCloneURLTab(st, s, th, k.curHostID)
+			}
 		})
 	})
 }
@@ -4092,11 +4142,33 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	if s == nil {
 		return
 	}
+	prevDraft := s.DraftProjectID
 	s.DraftProjectID = proj.ID
 	if th != nil && proj.ID != "" {
-		th.ProjectID = proj.ID
-		id := proj.ID
-		persistThreadUpdate(st, protocol.ThreadUpdateParams{ID: th.ID, ProjectID: &id})
+		threadID, prev, id, epoch := th.ID, th.ProjectID, proj.ID, st.HubEpoch()
+		move := func(from, to string) {
+			st.UpdateThreadCopies(threadID, func(t *protocol.Thread) {
+				if t.ProjectID == from {
+					t.ProjectID = to
+				}
+			})
+		}
+		move(prev, id)
+		runBackend(st, func(ctx context.Context) error {
+			_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: threadID, ProjectID: &id})
+			return err
+		}, func(err error) {
+			if err == nil || epoch != st.HubEpoch() {
+				return
+			}
+			// Unless another was chosen meanwhile.
+			move(id, prev)
+			if s.DraftProjectID == id {
+				s.DraftProjectID = prevDraft
+			}
+			s.touch()
+			st.PushToast(state.ToastError, "The project was not changed", err.Error())
+		})
 	}
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
