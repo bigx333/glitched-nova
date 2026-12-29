@@ -1224,7 +1224,7 @@ func renderBackgroundRow(stop func()) {
 		Children(func() {
 			theme.Activity(16, false)
 			Label(Meta, state.BackgroundTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true, OnClick: stop})
+			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true}).OnClick(stop)
 		})
 }
 

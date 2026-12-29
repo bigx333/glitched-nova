@@ -53,7 +53,7 @@ type MockTurnScript struct {
 	Usage            *protocol.TokenUsage
 	Outcome          string // defaults to "settled"
 	Error            string
-	PromptSuggestion string // optional suggestion emitted after a settled turn
+	PromptSuggestion string           // optional suggestion emitted after a settled turn
 	Background       []BackgroundWork // left running when the turn ends
 	StepDelay        time.Duration
 	WaitUntilStopped bool          // blocks until StopTurn or Close
