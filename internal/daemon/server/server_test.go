@@ -89,9 +89,14 @@ func startTestServer(t *testing.T, adapters ...provider.ProviderAdapter) *server
 
 func newConnectedClient(t *testing.T, srv *server.Server, token string, scope protocol.Scope) *client.Client {
 	t.Helper()
+	return newClientAt(t, srv.URL(), srv.WSURL(), token, scope)
+}
+
+func newClientAt(t *testing.T, httpURL, wsURL, token string, scope protocol.Scope) *client.Client {
+	t.Helper()
 	cfg := protocol.BootstrapConfig{
-		HTTPURL:         srv.URL(),
-		WSURL:           srv.WSURL(),
+		HTTPURL:         httpURL,
+		WSURL:           wsURL,
 		Token:           token,
 		Scope:           scope,
 		ProtocolVersion: protocol.ProtocolVersion,
