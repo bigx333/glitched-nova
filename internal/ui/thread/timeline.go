@@ -93,6 +93,7 @@ type chatViewState struct {
 	HistoryError       string
 	HistoryFailed      *ui.Signal[string] // why the messages can't be shown, once Nova gave up
 	HistoryStale       bool               // read them again once the reading under way is done
+	Closed             bool               // the view is gone: what it still reads may be older than what a new view of the thread read
 	HistoryRetryAfter  time.Time
 	HistoryFailures    int
 	OlderLoading       *ui.Signal[bool]
@@ -232,6 +233,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 
 	ts := newChatViewState()
 	ui.OnCleanup(func() {
+		ts.Closed = true
 		if ts.VisualImages != nil {
 			ts.VisualImages.Close()
 		}
@@ -361,6 +363,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					loaded = res
 					return nil
 				}, func(err error) {
+					if ts.Closed {
+						return
+					}
 					ts.HubCacheLoading = false
 					ts.HubCacheChecked = true
 					if err == nil && !ts.HistoryLoaded {
@@ -395,6 +400,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			loaded = res
 			return nil
 		}, func(err error) {
+			if ts.Closed {
+				return
+			}
 			ts.HistoryLoading = false
 			if err == nil {
 				ts.HistoryLoaded = true

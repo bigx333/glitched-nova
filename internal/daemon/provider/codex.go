@@ -1043,6 +1043,7 @@ type codexSession struct {
 	serverRequests    map[string]*codexPendingRequest
 	openItems         map[string]*codexOpenItem
 	streamedTextItems map[string]bool
+	openText          atomic.Bool // A message item streams.
 	cmdOffsets        map[string]int64
 
 	emitMu       sync.RWMutex
@@ -1092,6 +1093,9 @@ func (s *codexSession) emit(ev AgentEvent) {
 	}
 	if ev.RunID == "" {
 		ev.RunID = s.req.RunID
+	}
+	if ev.Kind == EventToolCallUpdate {
+		ev.MidBlock = s.openText.Load()
 	}
 
 	s.emitMu.RLock()
@@ -2283,6 +2287,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		if tid == "" {
 			tid = p.TurnID
 		}
+		s.openText.Store(false) // An interrupted message never completes.
 		s.stateMu.Lock()
 		if tid == "" {
 			tid = s.activeTurnID
@@ -2325,6 +2330,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		if p.ItemID != "" {
 			s.streamedTextItems[p.ItemID] = true
 		}
+		s.openText.Store(p.ItemID != "")
 		s.stateMu.Unlock()
 		s.emit(AgentEvent{
 			Kind: EventTextDelta,
@@ -2570,6 +2576,7 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 	}
 
 	if it.Type == "agentMessage" {
+		s.openText.Store(false)
 		s.stateMu.Lock()
 		alreadyStreamed := s.streamedTextItems[it.ID]
 		msgID := s.activeMessageID
