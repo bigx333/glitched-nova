@@ -116,13 +116,24 @@ func TestReplayedEventIsKnown(t *testing.T) {
 		t.Fatal(err)
 	}
 	kinds := map[protocol.RealtimeEventKind]int{}
-	for ended := false; !ended; {
+	var sent int64
+	receive := func() (ended bool) {
 		ev := <-live.Events()
-		ended = ev.Delta != nil && ev.Delta.Kind == protocol.DeltaRunEnd
+		if ev.Hint != nil {
+			sent = max(sent, ev.Hint.Seq)
+			return false
+		}
+		sent = max(sent, ev.Delta.Seq)
+		return ev.Delta.Kind == protocol.DeltaRunEnd
+	}
+	for !receive() {
 	}
 	stored, _, err := srv.Store().EventSink().ListEventsAfter(ctx, "", 0, 1000, 1<<20)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for sent < stored[len(stored)-1].Seq { // events are stored before they are sent
+		receive()
 	}
 	again := srv.Engine().Hub().Subscribe(orchestrator.EventFilter{})
 	defer again.Close()
