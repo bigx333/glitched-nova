@@ -28,6 +28,9 @@ func newPRDataRepo(t *testing.T, top string) *prDataRepo {
 	t.Helper()
 	d := &prDataRepo{t: t, top: top, sent: filepath.Join(t.TempDir(), "sent")}
 	t.Setenv("NOVA_TEST_SENT", d.sent)
+	// Git LFS set up for the whole machine would contact the remote.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	bin := filepath.Join(t.TempDir(), "git-stub")
 	if err := os.WriteFile(bin, []byte(`#!/bin/sh
 for arg; do
