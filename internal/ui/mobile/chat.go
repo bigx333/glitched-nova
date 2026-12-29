@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path"
 	"slices"
@@ -1975,7 +1976,7 @@ func renderTouchComposer(
 		if !ok {
 			return
 		}
-		st.PostMessage(protocol.MessageSendParams{
+		s.postMessage(st, protocol.MessageSendParams{
 			CommandID:      msg.CommandID,
 			ThreadID:       threadID,
 			Text:           msg.Text,
@@ -1986,7 +1987,7 @@ func renderTouchComposer(
 			Effort:         effort,
 			Speed:          speed,
 			PermissionMode: perm,
-		}, msg.Attachments, isWorking, true)
+		}, msg.Attachments, isWorking)
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2016,7 +2017,7 @@ func renderTouchComposer(
 			})
 
 			renderMobileUnsent(st, threadID, sendAgain)
-			renderMobileQueue(st, threadID)
+			s.renderMobileQueue(st, threadID)
 
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs. It steps in around the
@@ -2278,7 +2279,7 @@ func renderComposerChips(
 
 // renderMobileQueue lists the messages waiting for the turn to end, each to
 // send now or cancel.
-func renderMobileQueue(st *state.AppState, threadID string) {
+func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 	queued := func() []protocol.QueuedMessage {
 		_ = st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
@@ -2289,7 +2290,10 @@ func renderMobileQueue(st *state.AppState, threadID string) {
 	}, func(qm protocol.QueuedMessage) waitingMessage {
 		return waitingMessage{
 			id: qm.ID, text: qm.Text, icon: "clock",
-			send: "Send now", onSend: func() { st.SendQueuedNow(threadID, qm) },
+			send: "Send now", onSend: func() {
+				st.SendQueuedNow(threadID, qm)
+				s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+			},
 			drop: "Cancel queued message", onDrop: func() { st.CancelQueued(threadID, qm.ID) },
 		}
 	})
@@ -2542,7 +2546,7 @@ func sendMobileMessage(
 		return
 	}
 	th, ok := chatThread(st, threadID)
-	st.PostMessage(protocol.MessageSendParams{
+	s.postMessage(st, protocol.MessageSendParams{
 		ThreadID:       threadID,
 		Text:           text,
 		Delivery:       cmp.Or(busyDelivery, st.BusyDelivery(st.CanSteer(threadID, providerID, hostID))),
@@ -2551,7 +2555,14 @@ func sendMobileMessage(
 		Effort:         effort,
 		Speed:          speed,
 		PermissionMode: perm,
-	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), true)
+	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
+}
+
+// postMessage sends a message and goes to the end of the chat, as the desktop
+// does, so that it also shows to a user who scrolled up.
+func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
+	st.PostMessage(params, atts, isRunning, true)
+	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 }
 
 func stopMobileThread(st *state.AppState, threadID string) {
