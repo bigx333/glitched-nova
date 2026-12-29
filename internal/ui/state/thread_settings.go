@@ -198,13 +198,17 @@ func (f *settingPicks) settle(p protocol.ThreadUpdateParams, t, accepted *protoc
 // than the one the thread has now that the hub answered a model: it may not
 // have them. Those behind the next model wait for its answer.
 func (f *settingPicks) dropSpeeds() (dropped []settingPick) {
+	has := modelOf(&f.thread)
+	if f.thread.ModelID == "" {
+		has = modelOf(&f.view)
+	}
 	var kept []settingPick
 	for i, w := range f.waiting {
 		if w.params.ModelID != nil {
 			kept = append(kept, f.waiting[i:]...)
 			break
 		}
-		if w.params.Speed != nil && w.model != modelOf(&f.view) && w.model != modelOf(&f.thread) {
+		if w.params.Speed != nil && w.model != has {
 			dropped = append(dropped, w)
 		} else {
 			kept = append(kept, w)

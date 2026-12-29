@@ -162,3 +162,25 @@ func TestThreadSpeedFollowsItsModel(t *testing.T) {
 		})
 	}
 }
+
+// The composer can still have another model than the thread. A speed picked for
+// that one isn't sent either.
+func TestThreadSpeedIgnoresTheComposersModel(t *testing.T) {
+	be := &queuedHub{refuse: map[int]bool{0: true}}
+	st := state.NewAppState(be)
+	st.UpsertThread(protocol.Thread{ID: "t", ModelID: "a", Speed: "standard"})
+	composer := protocol.Thread{ModelID: "b", Speed: "standard"}
+	pick := func(p protocol.ThreadUpdateParams) {
+		p.ID = "t"
+		st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) { edit(&composer) })
+	}
+	model, speed := "c", protocol.ModelSpeed("fast")
+	be.before = []func(){func() {
+		st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.ModelID = "b" })
+		pick(protocol.ThreadUpdateParams{Speed: &speed})
+	}}
+	pick(protocol.ThreadUpdateParams{ModelID: &model})
+	if th, _ := st.FindThread("t"); len(be.sent) != 1 || th.Speed != "standard" {
+		t.Errorf("%d changes sent, the thread is at %s", len(be.sent), th.Speed)
+	}
+}
