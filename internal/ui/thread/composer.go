@@ -408,28 +408,7 @@ func runBackendWithTimeout(st *state.AppState, timeout time.Duration, work func(
 	if st == nil {
 		return
 	}
-	if timeout <= 0 {
-		timeout = 20 * time.Second
-	}
-	if st.Window() == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		err := work(ctx)
-		if apply != nil {
-			apply(err)
-		}
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		err := work(ctx)
-		if apply != nil {
-			st.Dispatch(func() {
-				apply(err)
-			})
-		}
-	}()
+	st.RunBackend(timeout, work, apply)
 }
 
 // groupedProviders returns providers and live-discovered models strictly from
@@ -545,6 +524,15 @@ func modelExistsInGroups(groups []providerModelGroup, providerID, modelID string
 	return false
 }
 
+// canRunModel reports whether a new thread can keep the pair: the model is
+// listed, or it is providerID's own and that is signed in without a list.
+func canRunModel(groups []providerModelGroup, providerID, modelID string) bool {
+	return modelExistsInGroups(groups, providerID, modelID) ||
+		(modelID != "" && protocol.ModelOwner(modelID) == providerID && slices.ContainsFunc(groups, func(g providerModelGroup) bool {
+			return g.ProviderID == providerID && g.Available && g.Authenticated && len(g.Models) == 0
+		}))
+}
+
 func providerForModel(groups []providerModelGroup, modelID string) string {
 	if modelID == "" {
 		return ""
@@ -579,6 +567,10 @@ func pickDefaultProviderModel(groups []providerModelGroup, preferredProviderID s
 				if pid, mid, found := pickFrom(g); found {
 					return pid, mid, true
 				}
+				// Signed in without a model list: it runs its own default.
+				if g.Available && g.Authenticated {
+					return g.ProviderID, "", true
+				}
 			}
 		}
 	}
@@ -597,13 +589,6 @@ func pickDefaultProviderModel(groups []providerModelGroup, preferredProviderID s
 		}
 	}
 	// If an authenticated provider returned 0 models, select it provider-scoped.
-	if preferredProviderID != "" {
-		for _, g := range groups {
-			if g.ProviderID == preferredProviderID && g.Available && g.Authenticated {
-				return g.ProviderID, "", true
-			}
-		}
-	}
 	for _, g := range groups {
 		if g.Available && g.Authenticated {
 			return g.ProviderID, "", true
@@ -633,6 +618,8 @@ func (cur *composerDefaultsSnapshot) follow(th *protocol.Thread) {
 		if now.ProviderID != "" {
 			cur.ProviderID = now.ProviderID
 		}
+	} else if now.ModelID == "" && now.ProviderID != "" && (now.ProviderID != cur.ProviderID || cur.Seen.ModelID != "") {
+		cur.ProviderID, cur.ModelID = now.ProviderID, ""
 	}
 	if now.Effort != "" && now.Effort != cur.Seen.Effort {
 		cur.Effort = now.Effort
@@ -685,8 +672,8 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 			}
 			if threadID != "" {
 				if th, ok := st.FindThread(threadID); ok {
-					if th.ProviderID != "" {
-						cur.ProviderID = th.ProviderID
+					if th.ProviderID != "" && th.ProviderID != cur.ProviderID {
+						cur.ProviderID, cur.ModelID = th.ProviderID, ""
 					}
 					if th.ModelID != "" {
 						cur.ModelID = th.ModelID
@@ -769,7 +756,7 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 		if cur.ProviderID == "" && st.Preferences.DefaultProviderID != "" {
 			cur.ProviderID = st.Preferences.DefaultProviderID
 		}
-		if cur.ModelID == "" && st.Preferences.DefaultModelID != "" {
+		if cur.ModelID == "" && cur.ProviderID == st.Preferences.DefaultProviderID {
 			cur.ModelID = st.Preferences.DefaultModelID
 		}
 	}
@@ -794,15 +781,22 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 
 	// Auto-select a real (ProviderID, ModelID) when unset, or when HomeView has
 	// a stale/legacy/host-incompatible model or provider ID.
+	// An existing thread keeps a model that is not listed, unless it is clearly
+	// another provider's.
+	keep := canRunModel(groups, cur.ProviderID, cur.ModelID)
 	hasAnyModels := slices.ContainsFunc(groups, func(g providerModelGroup) bool { return len(g.Models) > 0 })
 	providerMissing := cur.ProviderID != "" && !slices.ContainsFunc(groups, func(g providerModelGroup) bool { return g.ProviderID == cur.ProviderID })
-	needsAutoPick := cur.ModelID == "" || (threadID == "" && ((hasAnyModels && !modelExistsInGroups(groups, cur.ProviderID, cur.ModelID)) || providerMissing))
+	needsAutoPick := cur.ModelID == "" || (!keep && protocol.IsOtherProvidersModel(cur.ProviderID, cur.ModelID)) ||
+		(threadID == "" && ((hasAnyModels && !keep) || providerMissing))
 	if needsAutoPick {
 		preferred := cur.ProviderID
 		if preferred == "" {
 			preferred = st.Preferences.DefaultProviderID
 		}
 		if pid, mid, ok := pickDefaultProviderModel(groups, preferred); ok {
+			if threadID != "" && cur.ProviderID != "" && pid != cur.ProviderID {
+				pid, mid = cur.ProviderID, "" // A thread keeps its provider.
+			}
 			cur.ProviderID = pid
 			cur.ModelID = mid
 		}
@@ -961,15 +955,7 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 	}
 	queuedItems := func() []protocol.QueuedMessage {
 		st.TrackThreadMessages(threadID)
-		rawQueued := st.QueuedMessages[threadID]
-		queued := make([]protocol.QueuedMessage, 0, len(rawQueued))
-		for _, qm := range rawQueued {
-			if strings.EqualFold(strings.TrimSpace(qm.Mode), protocol.QueuedMessageModeNotification) {
-				continue
-			}
-			queued = append(queued, qm)
-		}
-		return queued
+		return st.QueuedFollowUps(threadID)
 	}
 	ui.Show(func() bool { return len(queuedItems()) > 0 }, func() {
 		box := theme.CardSurface(ui.Column().Key("msg-queue-"+threadID), theme.Palette{}).
@@ -1007,6 +993,7 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 							Style(style.TextColor(func() style.Color { return pFn().TextFaint }), style.SingleLine(true), style.Width(14), style.NoShrink(true))
 						theme.Body.Apply(ui.Text(queuedPreview(qm))).
 							Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+						renderQueuedImages(c, st, threadID, qm, func() novaTokens { return novaStyle(pFn()) })
 						theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
 							OnClick(func() { steerQueuedMessage(st, threadID, qm) })
 						cancelBtn := theme.ButtonFrame("qcancel-"+qm.ID, theme.ButtonGhost, theme.SizeCompact, false).
@@ -1021,52 +1008,80 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 }
 
 // composerCanSteer reports whether the thread's provider can take a message
-// into its running turn (ProviderCapabilities.SteerInFlight). While a turn is
-// running the hub steers into that turn's provider, so the composer's provider
-// pick only applies when the thread is idle.
+// into its running turn.
 func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bool {
 	if st == nil {
 		return false
 	}
 	provID := ""
-	th, ok := st.FindThread(threadID)
-	if ok && th != nil && th.Subagent != nil {
-		return false
-	}
-	running := ok && th != nil && (th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking)
-	if running {
-		provID = th.ProviderID
-	}
-	if provID == "" && cs != nil && cs.ProviderID != nil {
+	if cs != nil && cs.ProviderID != nil {
 		provID = cs.ProviderID.Get()
 	}
-	if provID == "" && ok && th != nil {
-		provID = th.ProviderID
-	}
-	if provID == "" {
-		return false
-	}
-	hostID := activeHostForComposer(st, cs, threadID)
-	provs := st.ProvidersForHost(hostID)
-	if len(provs) == 0 && st.IsRemoteHost(hostID) {
-		provs = st.ProvidersForHost("")
-	}
-	for _, pr := range provs {
-		if pr.ID == provID {
-			return pr.Capabilities.SteerInFlight
-		}
-	}
-	return false
+	return st.CanSteer(threadID, provID, activeHostForComposer(st, cs, threadID))
 }
 
 // busyDeliveryFor picks how a message sent while the agent is busy is
-// delivered: "steer" by default when the provider supports it, otherwise
-// "queue" (or when the user chose Queue).
+// delivered, "steer" or "queue".
 func busyDeliveryFor(st *state.AppState, cs *composerState, threadID string) string {
-	if !composerCanSteer(st, cs, threadID) || st.Preferences.QueueWhileBusy() {
-		return "queue"
+	return st.BusyDelivery(composerCanSteer(st, cs, threadID))
+}
+
+// queuedImagesShown is how many images a queued message shows in its row; the
+// lightbox has the others too.
+const queuedImagesShown = 3
+
+// renderQueuedImages shows a queued message's images as small previews that
+// open the image.
+func renderQueuedImages(c *ui.Context, st *state.AppState, threadID string, qm protocol.QueuedMessage, tkFn func() novaTokens) {
+	var images []protocol.Attachment
+	for _, a := range qm.Attachments {
+		if isImageMIME(sentAttachmentMIME(a)) {
+			images = append(images, a)
+		}
 	}
-	return "steer"
+	if len(images) == 0 {
+		return
+	}
+	tile := func(key, label string, a protocol.Attachment) ui.Element {
+		return ui.ButtonBase().Key(key).
+			Style(
+				style.Width(theme.SizeCompact.Height()),
+				style.Height(theme.SizeCompact.Height()),
+				style.NoShrink(true),
+				style.Align(style.Center),
+				style.Justify(style.Center),
+				style.Radius(theme.RowRadius),
+				style.Overflow(style.Clip),
+				style.Background(func() style.Color { return tkFn().Secondary }),
+				style.BorderWidth(theme.HairlineWidth),
+				style.BorderColor(func() style.Color { return tkFn().Border2 }),
+				style.Hover(style.BorderColor(style.Palette.BorderStrong)),
+			).
+			Label(label).
+			OnClick(func() { openSentAttachment(st, threadID, qm.Attachments, a) })
+	}
+	ui.Row().Key("qimgs-"+qm.ID).Style(style.NoShrink(true), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
+		for _, a := range images[:min(len(images), queuedImagesShown)] {
+			tile("qimg-"+qm.ID+"-"+a.ID, "Open "+a.Filename, a).Tooltip(a.Filename).Children(func() {
+				ui.Dynamic(func() {
+					sentThumbsRev.Get()
+					if thumb := sentAttachmentThumbCtx(c, st, a); thumb != nil {
+						ui.Image(thumb).Fit(ui.Cover).
+							Style(style.Width(theme.SizeCompact.Height()), style.Height(theme.SizeCompact.Height())).
+							Label("Image " + a.Filename)
+						return
+					}
+					theme.Icon("photo", theme.IconControl, style.Palette.TextMuted)
+				})
+			})
+		}
+		if more := len(images) - queuedImagesShown; more > 0 {
+			next := images[queuedImagesShown]
+			tile("qimg-"+qm.ID+"-more", fmt.Sprintf("Open %d more images", more), next).Children(func() {
+				theme.Small.Apply(ui.Text(fmt.Sprintf("+%d", more))).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+			})
+		}
+	})
 }
 
 // queuedPreview is a queued message in one line: its attachments' names if it
@@ -1484,8 +1499,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		runningFn := func() bool { return opts.isRunning() && !opts.disabled() }
 
 		body := func() {
-			renderComposerAnnotations(cs, opts.KeyPrefix, pFn)
-			renderAttachmentThumbs(cs, opts.KeyPrefix, tkFn)
+			renderComposerAnnotations(st, cs, opts.KeyPrefix, pFn)
+			renderAttachmentThumbs(st, cs, opts.KeyPrefix, tkFn)
 
 			// Staged attachments / metadata chip strip
 			hasChipsFn := func() bool {
@@ -1522,9 +1537,20 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 									style.Background(func() style.Color { return pFn().Hover }),
 								).
 								Children(func() {
-									theme.Icon("doc.text", 12, ui.Untrack(pFn).TextMuted)
-									theme.SmallStrong.Apply(ui.Text(a.Filename)).
-										Style(style.TextColor(func() style.Color { return pFn().TextSecondary }), style.SingleLine(true))
+									name := func() {
+										theme.Icon("doc.text", 12, ui.Untrack(pFn).TextMuted)
+										theme.SmallStrong.Apply(ui.Text(a.Filename)).
+											Style(style.TextColor(func() style.Color { return pFn().TextSecondary }), style.SingleLine(true))
+									}
+									if isImageMIME(a.MimeType) {
+										ui.ButtonBase().Key(opts.KeyPrefix+"-openatt-"+a.ID).
+											Style(style.Align(style.Center), style.Gap(theme.Space4), style.Radius(theme.PillRadius)).
+											Label("Open " + a.Filename).
+											OnClick(func() { openComposerImage(st, cs, a.ID) }).
+											Children(name)
+									} else {
+										name()
+									}
 									rm := ui.ButtonBase().Key(opts.KeyPrefix+"-rmatt-"+a.ID).
 										Style(
 											style.Width(16),
@@ -3499,7 +3525,7 @@ func moveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
 			}
 			continue
 		}
-		if h.ID == "" || h.ID == currentHostID {
+		if _, gone := st.DeletedMachine(h.ID); gone || h.ID == "" || h.ID == currentHostID {
 			continue
 		}
 		if h.Kind == protocol.HostKindSandbox {

@@ -83,6 +83,9 @@ func applyBoatWaking(status BoatStatus, waking bool) BoatStatus {
 }
 
 func (s *AppState) BoatHostStatus(hostID string) BoatStatus {
+	if m, gone := s.DeletedMachine(hostID); gone {
+		return deletedMachineStatus(m)
+	}
 	if s == nil || !s.IsRemoteHost(hostID) || s.IsCloudProviderHost(hostID) {
 		return BoatStatus{}
 	}

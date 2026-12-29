@@ -1097,6 +1097,9 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 // --- 4. thread.* ---
 
 func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any, error) {
+	if out, kept, err := s.handleKeptThreadRPC(ctx, req); kept {
+		return out, err
+	}
 	switch req.Method {
 	case protocol.MethodThreadList:
 		p, err := decodeParams[protocol.ThreadListParams](req.Params)
@@ -1112,7 +1115,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 		}
 		if targetHost != "" {
-			if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: targetHost}); err == nil && hosts.BoatNeedsWake(h) {
+			_, gone := s.deletedMachine(targetHost)
+			if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: targetHost}); gone || (err == nil && hosts.BoatNeedsWake(h)) {
 				// Host-scoped sidebar refreshes must be as passive as the
 				// aggregated list, including while a send is waking this VM.
 				var res protocol.ThreadListResult
@@ -1779,7 +1783,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		return th, nil
 
 	case protocol.MethodThreadDelete:
-		p, err := decodeParams[protocol.IDParams](req.Params)
+		p, err := decodeParams[protocol.ThreadDeleteParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
@@ -1787,100 +1791,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return protocol.OKResult{OK: true}, nil
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
-			var (
-				host               protocol.Host
-				isSandboxHost      bool
-				isEphemeralSandbox bool
-			)
-			if s.hosts != nil {
-				if h, herr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); herr == nil {
-					host = h
-					isSandboxHost = h.Kind == protocol.HostKindSandbox
-					isEphemeralSandbox = isEphemeralSandboxHost(h)
-				}
-			}
-
-			isCaptain := s.isRemoteCaptainCached(p.ID)
-			var childCrewIDs []string
-			if isSandboxHost {
-				var remoteList protocol.ThreadListResult
-				listCtx, listCancel := context.WithTimeout(ctx, 5*time.Second)
-				lerr := s.proxyTypedRPC(listCtx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
-					HostID:          hosts.LocalHostIDAlias,
-					IncludeArchived: true,
-				}, &remoteList)
-				listCancel()
-				if lerr == nil {
-					for _, th := range remoteList.Threads {
-						if th.ID == p.ID && th.Kind == protocol.ThreadKindCaptain {
-							isCaptain = true
-						}
-						if th.CaptainID == p.ID {
-							isCaptain = true
-						}
-					}
-					if isCaptain {
-						childCrewIDs = collectDescendantThreadIDs(remoteList.Threads, p.ID)
-					}
-				}
-			}
-
-			if isSandboxHost && isCaptain {
-				for _, childID := range childCrewIDs {
-					_, _ = s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.IDParams{ID: childID})
-					s.forgetRemoteThread(childID)
-					s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, childID, protocol.HintScopes{
-						HostID:   hostID,
-						ThreadID: childID,
-					})
-				}
-			}
-
-			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, p)
-			if perr == nil {
-				_ = s.store.DeleteCrewLink(ctx, p.ID)
-			}
-			if perr != nil {
-				if !isEphemeralSandbox && !(isSandboxHost && isCaptain) {
-					return nil, perr
-				}
-				if isCaptain {
-					for _, childID := range s.forgetRemoteCaptainChildren(hostID, p.ID) {
-						s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, childID, protocol.HintScopes{
-							HostID:   hostID,
-							ThreadID: childID,
-						})
-					}
-				}
-				s.forgetRemoteThread(p.ID)
-				if s.countCachedIndependentThreadsForHost(hostID, p.ID) == 0 && !s.otherCrewOn(ctx, hostID, p.ID, true) {
-					s.teardownSandboxHost(ctx, host)
-				}
-				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
-					HostID:   hostID,
-					ThreadID: p.ID,
-				})
-				return protocol.OKResult{OK: true}, nil
-			}
-
-			if isCaptain {
-				s.forgetRemoteCaptainChildren(hostID, p.ID)
-			}
-			s.forgetRemoteThread(p.ID)
-			if shadow, err := s.store.GetThread(ctx, p.ID); err == nil && shadow.Subagent != nil && shadow.HostID == hostID {
-				if err := s.store.DeleteThread(ctx, p.ID); err != nil {
-					return nil, err
-				}
-				s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
-			}
-			if (isEphemeralSandbox || (isSandboxHost && isCaptain)) && s.remainingIndependentThreadsOnHost(ctx, hostID, p.ID) == 0 && !s.otherCrewOn(ctx, hostID, p.ID, true) {
-				s.teardownSandboxHost(ctx, host)
-				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
-					HostID:   hostID,
-					ThreadID: p.ID,
-				})
-			}
-			return res, nil
+			return s.deleteRemoteThread(ctx, hostID, p)
+		}
+		if err := s.confirmSubagentSandboxes(ctx, p); err != nil {
+			return nil, err
 		}
 		s.untrackNewbornCaptain(p.ID)
 		th, _ := s.store.GetThread(ctx, p.ID)
@@ -1888,7 +1802,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			s.releaseCrew(ctx, p.ID)
 		}
 		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
-		if err := s.cleanupSubagents(ctx, th, true); err != nil {
+		if err := s.cleanupSubagents(ctx, th, &p); err != nil {
 			return nil, err
 		}
 		s.engine.ClearPromptSuggestion(p.ID)
@@ -1949,7 +1863,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err != nil {
 				return nil, err
 			}
-			if err := s.cleanupSubagents(ctx, target, false); err != nil {
+			if err := s.cleanupSubagents(ctx, target, nil); err != nil {
 				return nil, err
 			}
 		}
@@ -2334,6 +2248,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 // --- 5. message.* ---
 
 func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (any, error) {
+	if out, kept, err := s.handleKeptThreadRPC(ctx, req); kept {
+		return out, err
+	}
 	switch req.Method {
 	case protocol.MethodMessageList:
 		p, err := decodeParams[protocol.MessageListParams](req.Params)
@@ -3746,9 +3663,12 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 	}
 	_ = s.snapshots.GCThread(watched.id)
 	s.engine.NotifyThreadChanged(watched.id)
-	s.engine.EmitHint(cleanCtx, protocol.TableThreads, protocol.HintDelete, watched.id, protocol.HintScopes{
-		ProjectID: th.ProjectID,
-		ThreadID:  watched.id,
+	s.engine.EmitHintEvent(cleanCtx, protocol.HintEvent{
+		Table:        protocol.TableThreads,
+		Op:           protocol.HintDelete,
+		EntityID:     watched.id,
+		Scopes:       protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: watched.id},
+		NeverStarted: true,
 	})
 }
 

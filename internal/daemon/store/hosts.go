@@ -575,6 +575,10 @@ const sandboxSelectCols = `
 	platform, arch, work_dir, desktop_url, http_url, ws_url,
 	labels_json, provider_meta_json, last_error, created_at, updated_at`
 
+// DeleteFailedPrefix starts the LastError of a sandbox that its provider failed
+// to delete.
+const DeleteFailedPrefix = "Could not delete this sandbox: "
+
 // UpsertSandbox inserts or updates a SandboxInstance record.
 func (s *Store) UpsertSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
 	sb.ID = strings.TrimSpace(sb.ID)
@@ -628,12 +632,17 @@ func (s *Store) UpsertSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 				ws_url = excluded.ws_url,
 				labels_json = excluded.labels_json,
 				provider_meta_json = excluded.provider_meta_json,
-				last_error = excluded.last_error,
+				last_error = CASE
+					WHEN excluded.state <> 'deleted' AND sandbox_instances.last_error LIKE ? AND excluded.last_error NOT LIKE ?
+					THEN sandbox_instances.last_error
+					ELSE excluded.last_error
+				END,
 				updated_at = excluded.updated_at`,
 			Args: []any{
 				sb.ID, string(sb.ProviderID), sb.HostID, sb.Name, sb.State, sb.Size, sb.Image, sb.SnapshotID,
 				sb.Platform, sb.Arch, sb.WorkDir, sb.DesktopURL, sb.HTTPURL, sb.WSURL,
 				labelsJSON, metaJSON, sb.LastError, timeToInt64(sb.CreatedAt), timeToInt64(sb.UpdatedAt),
+				DeleteFailedPrefix + "%", DeleteFailedPrefix + "%",
 			},
 		},
 	})

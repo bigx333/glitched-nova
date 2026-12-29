@@ -148,3 +148,31 @@ func chooseSelectOption(tt *ui.Tester, label string) error {
 	}
 	return tt.Click(label)
 }
+
+// An automation or a default saved with another provider's model shows and
+// saves the provider's default.
+func TestAutomationDropsAnotherProvidersModel(t *testing.T) {
+	bk, st, tt := newAutomationModelTester(t)
+	st.Providers[1].DefaultModel = ""
+	st.Models = st.Models[:1] // Codex has no list, as with accounts from the pool.
+	st.Preferences.DefaultProviderID = "codex"
+	st.Preferences.DefaultModelID = "claude-sonnet-4-5"
+	st.Automations[0].ProviderID = "codex"
+	st.Automations[0].ModelID = "claude-sonnet-4-5"
+	st.Navigate(state.Route{Kind: state.RouteAutomations})
+	tt.Frame()
+
+	for _, open := range []string{"New Automation", "Daily PR Digest"} {
+		if err := tt.Click(open); err != nil {
+			t.Fatalf("click %s: %v", open, err)
+		}
+		tt.Frame()
+		if !tt.HasText("Model: OpenAI Default") {
+			t.Fatalf("%s: expected Model: OpenAI Default; texts=%q", open, tt.Texts())
+		}
+	}
+	upd := saveAutomationAndLastUpdate(t, bk, tt)
+	if *upd.ProviderID != "codex" || *upd.ModelID != "" {
+		t.Fatalf("saved %q/%q, want codex without a model", *upd.ProviderID, *upd.ModelID)
+	}
+}

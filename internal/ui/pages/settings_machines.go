@@ -165,7 +165,7 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 		ss.DevicesLoading = false
 		ss.DevicesFetched = true
 		if hasHost && (len(hostRes.Hosts) > 0 || force) {
-			st.Hosts = hostRes.Hosts
+			st.SetHosts(hostRes)
 		}
 		if hasProv && (len(provRes.Providers) > 0 || force) {
 			st.SandboxProviders = provRes.Providers
@@ -239,6 +239,7 @@ func (p *Pages) renderSettingsMachinesAndSandboxes(st *state.AppState, q func() 
 	p.renderHubSettingsCard(st, q, pal)
 	p.renderSandboxProvidersCard(st, q, pal)
 	p.renderManagedSandboxesCard(st, q, pal)
+	p.renderDeletedMachinesCard(st, q, pal)
 }
 
 // renderHubSettingsCard edits machine settings of whichever novad is the active Hub.
@@ -939,11 +940,6 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 								sbStatus := st.SandboxInstanceStatus(sb)
 								isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && sbStatus.Label == "Sleeping"
 								streamBusyKey := ss.SandboxStreamBusy.Get()
-								actionParams := protocol.SandboxActionParams{
-									ProviderID: sbProv,
-									SandboxID:  sbID,
-									HostID:     sbHostID,
-								}
 								openBoatStream := func(surface, label string) {
 									busyKey := sbID + ":" + surface
 									if ss.SandboxStreamBusy.Peek() == busyKey {
@@ -1114,22 +1110,17 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 										if len(linkedCaps) > 0 {
 											return
 										}
-										st.Confirm(fmt.Sprintf("Delete the sandbox %q?", sbName), "Everything in it goes: files, uncommitted and unpushed work, and what runs there.", "Delete", func() {
-											runRPC(st, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodSandboxDelete, actionParams, nil)
-											}, func(err error) {
-												if err != nil {
-													st.PushToast(state.ToastError, "Delete sandbox failed", err.Error())
-													return
-												}
-												st.RemoveSandbox(sbID)
-												if sbHostID != "" {
-													st.RemoveHost(sbHostID)
-												}
-												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-												st.Touch(state.DomainData)
-												st.PushToast(state.ToastInfo, "Sandbox deleted", sbName)
-											})
+										st.PushToast(state.ToastInfo, "Copying the chats from the sandbox", sbName)
+										st.DeleteSandbox(runCall(st), sb, sbName, func(err error) {
+											if err != nil {
+												st.PushToast(state.ToastError, "Delete sandbox failed", err.Error())
+												return
+											}
+											st.RemoveSandbox(sbID)
+											st.MachineDeleted(sbHostID, sbName)
+											ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+											st.Touch(state.DomainData)
+											st.PushToast(state.ToastInfo, "Sandbox deleted", sbName)
 										})
 									}).Label("Delete " + sbName)
 									if len(linkedCaps) > 0 {

@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1027,48 +1028,45 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	if th != nil {
 		title = th.Title
 	}
-	isPending := state.IsPendingLaunchID(threadID)
-	if isPending {
-		st.DismissPendingLaunch(threadID)
-	} else {
+	gone := func() {
 		st.RemoveThread(threadID)
+		if s != nil {
+			if s.LastThreadID == threadID {
+				s.LastThreadID = ""
+			}
+			if s.ActiveThreadID == threadID {
+				s.ActiveThreadID = ""
+				s.ComposingNew = false
+				tab := TabInbox
+				if isCaptain {
+					tab = TabAgents
+				}
+				s.ActiveTab = tab
+				s.activeTabSig.Set(tab)
+			}
+			s.touch()
+		}
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
 	}
-	if s != nil {
-		if s.ActiveThreadID == threadID {
-			s.ActiveThreadID = ""
-		}
-		if s.LastThreadID == threadID {
-			s.LastThreadID = ""
-		}
-		s.ComposingNew = false
-		if isCaptain {
-			s.ActiveTab = TabAgents
-			s.activeTabSig.Set(TabAgents)
-		} else {
-			s.ActiveTab = TabInbox
-			s.activeTabSig.Set(TabInbox)
-		}
-		s.touch()
-	}
-	st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
-	if isPending {
+	if state.IsPendingLaunchID(threadID) {
+		st.DismissPendingLaunch(threadID)
+		gone()
 		return
 	}
 	toastTitle := "Thread deleted"
 	if isCaptain {
 		toastTitle = "Captain deleted"
 	}
-	st.PushToast(state.ToastInfo, toastTitle, title)
-	runBackend(st, func(ctx context.Context) error {
-		err := st.Backend.DeleteThread(ctx, threadID)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil)
-		}
-		return err
-	}, func(err error) {
+	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runBackendWithTimeout(st, timeout, work, done)
+	}
+	st.DeleteThread(run, threadID, func(err error) {
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
+			return
 		}
+		gone()
+		st.PushToast(state.ToastInfo, toastTitle, title)
 	})
 }
 
@@ -2191,14 +2189,24 @@ func renderTouchComposer(
 		}
 		isCaptain = th != nil && th.Kind == protocol.ThreadKindCaptain
 		provID, modelID, effort, speed, perm, hostID, projID = activeComposerConfig(st, s, th)
-		if isCaptain {
-			// Access isn't shown for a Captain, so a message must not change
-			// it: the hub goes by what the Captain has.
-			perm = ""
-		}
 		isPending = st.PendingLaunch(threadID) != nil
 		isWorking = th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 		return provID, modelID, effort, speed, perm, hostID, projID, th, isCaptain, isPending, isWorking
+	}
+
+	send := func(busyDelivery string) {
+		provID, modelID, effort, speed, perm, hostID, projID, _, _, _, _ := configOf()
+		sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID, busyDelivery)
+	}
+	workingFn := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
+		return isWorking && !isPending && !st.StartingTurn(threadID)
+	}
+	canSteerFn := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		provID, _, _, _, _, hostID, _, _, _, _, _ := configOf()
+		return st.CanSteer(threadID, provID, hostID)
 	}
 
 	ui.Column().Key("mobile-composer-dock").
@@ -2210,12 +2218,14 @@ func renderTouchComposer(
 				_ = s.track()
 				draft := s.draftTextSig.Get()
 				_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
-				if threadID != "" && !isPending && !isWorking && !s.Sending && strings.TrimSpace(draft) == "" {
+				if threadID != "" && !isPending && !isWorking && strings.TrimSpace(draft) == "" {
 					if suggestedText, _, ok := st.ActivePromptSuggestion(threadID); ok {
 						renderMobilePromptSuggestionPill(st, s, theme.Current(), threadID, suggestedText)
 					}
 				}
 			})
+
+			renderMobileQueue(st, threadID)
 
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs. It steps in around the
@@ -2229,11 +2239,7 @@ func renderTouchComposer(
 
 			card.Children(func() {
 				renderComposerSurface(card)
-				theme.ContourGlow(func() bool {
-					_ = st.Track(state.DomainThreads, state.DomainData)
-					_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
-					return isWorking && !isPending
-				}, composerContour, ui.Untrack(theme.Current).Accent, s.draftTextSig.Get)
+				theme.ContourGlow(workingFn, composerContour, ui.Untrack(theme.Current).Accent, s.draftTextSig.Get)
 
 				placeholderFn := func() string {
 					_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2242,6 +2248,12 @@ func renderTouchComposer(
 							return "Setup failed — retry or dismiss above"
 						}
 						return "Setting up environment…"
+					}
+					if workingFn() {
+						if st.BusyDelivery(canSteerFn()) == "steer" {
+							return "Steer the agent…"
+						}
+						return "Queue a follow-up…"
 					}
 					return "Message Glitched Nova…"
 				}
@@ -2263,7 +2275,8 @@ func renderTouchComposer(
 				).Label("Message")
 
 				// Control row: model, speed and access chips in one row that
-				// scrolls sideways, up to the notch.
+				// scrolls sideways, up to the notch. While the agent works, Stop
+				// has the notch and sending has the end of the row.
 				ui.Row().Key("mobile-composer-controls").
 					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, composerNotchSize-9+6, 0, 0)).
 					Children(func() {
@@ -2276,16 +2289,36 @@ func renderTouchComposer(
 								renderComposerChips(st, s, theme.Current(), provID, modelID, hostID, effort, speed, perm, isCaptain)
 							})
 						})
+						ui.Show(func() bool { return workingFn() && strings.TrimSpace(s.draftTextSig.Get()) != "" }, func() {
+							// Send follows Settings -> "Messages sent while the agent is
+							// working". The button before it sends one message the other way.
+							ui.Show(canSteerFn, func() {
+								ui.DynamicOn(func() bool {
+									_ = st.Track(state.DomainData)
+									return st.Preferences.QueueWhileBusy()
+								}, func(steer bool) {
+									delivery, label, icon := "queue", "Queue: send after this turn", "clock"
+									if steer {
+										delivery, label, icon = "steer", "Steer: send into the current turn", "bolt"
+									}
+									composerChip("mobile-busy-send-btn", label, mygostyle.Color{}, func(face ui.Element) {
+										face.Style(mygostyle.Radius(CompactHeight / 2))
+										theme.Icon(icon, 16, mygostyle.Palette.Text)
+									}).Style(mygostyle.Width(HitMin), mygostyle.Justify(mygostyle.Center)).OnClick(func() {
+										mygo.Haptics.Light()
+										send(delivery)
+									})
+								})
+							})
+							renderSendCircle(st, "mobile-steer-send-btn", func() bool { return true }, func() { send("") })
+						})
 					})
 
 				// The send or stop button, in the notch of the card's corner.
 				ui.Box().Key("mobile-composer-action").
 					Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Right(composerHitInset), mygostyle.Bottom(composerHitInset)).
 					Children(func() {
-						renderComposerSendButton(st, s, threadID, func() {
-							provID, modelID, effort, speed, perm, hostID, projID, _, _, _, _ := configOf()
-							sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID)
-						})
+						renderComposerSendButton(st, s, threadID, workingFn, func() { send("") })
 					})
 			})
 
@@ -2393,6 +2426,9 @@ func renderComposerChips(
 	// desktop, the chip itself carries the speed: an electric border and a
 	// bolt for Fast and Superfast, the effort border otherwise.
 	name := shortModelLabel(st, hostID, modelID)
+	if modelID == "" && provID != "" {
+		name = strings.TrimSpace(theme.LabName(provID) + " Default")
+	}
 	label := name
 	if effort != "" {
 		label += " · " + effortShortLabel(effort)
@@ -2443,20 +2479,42 @@ func renderComposerChips(
 	}
 }
 
+// renderMobileQueue lists the messages waiting for the turn to end, the last
+// ones if there are many.
+func renderMobileQueue(st *state.AppState, threadID string) {
+	const shown = 3
+	queued := func() []protocol.QueuedMessage {
+		_ = st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		return st.QueuedFollowUps(threadID)
+	}
+	ui.Show(func() bool { return len(queued()) > 0 }, func() {
+		ui.Column().Key("mobile-queue").
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 10), mygostyle.Gap(4), mygostyle.NoShrink(true)).
+			Children(func() {
+				LabelBind(Meta, func() string { return fmt.Sprintf("Queued for after this turn (%d)", len(queued())) }, mygostyle.Palette.TextMuted).
+					Style(mygostyle.SingleLine(true))
+				ui.For(func() []protocol.QueuedMessage {
+					q := queued()
+					return q[max(0, len(q)-shown):]
+				}, func(qm protocol.QueuedMessage) string { return qm.ID }, func(qm protocol.QueuedMessage) {
+					_, text := protocol.SplitMessageLinkedThreads(qm.Text)
+					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
+						theme.Icon("clock", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+						Label(Meta, cmp.Or(strings.TrimSpace(text), "Attachments"), mygostyle.Color{}).
+							Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					})
+				})
+			})
+	})
+}
+
 // renderComposerSendButton is the 36-point send or stop circle in a 44-point
 // hit area: accent with text to send, raised and faint when empty, a danger
 // tint to stop a run.
-func renderComposerSendButton(st *state.AppState, s *Shell, threadID string, send func()) {
+func renderComposerSendButton(st *state.AppState, s *Shell, threadID string, workingFn func() bool, send func()) {
 	const size = CompactHeight
-	isStopFn := func() bool {
-		_ = st.Track(state.DomainThreads, state.DomainData)
-		if threadID == "" || st.PendingLaunch(threadID) != nil {
-			return false
-		}
-		th, ok := st.FindThread(threadID)
-		return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-	}
-	ui.Show(isStopFn, func() {
+	ui.Show(workingFn, func() {
 		pressed := ui.NewSignal(false)
 		stop := ui.ButtonBase().Key("mobile-stop-btn").
 			Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
@@ -2492,57 +2550,60 @@ func renderComposerSendButton(st *state.AppState, s *Shell, threadID string, sen
 			pt.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, cur.DangerInk, 3)
 		})
 	}, func() {
-		canSendFn := func() bool {
+		renderSendCircle(st, "mobile-send-btn", func() bool {
 			_ = st.Track(state.DomainThreads, state.DomainData)
 			_ = s.track()
-			isPending := st.PendingLaunch(threadID) != nil
-			return !isPending && strings.TrimSpace(s.draftTextSig.Get()) != "" && !s.Sending
+			return st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && strings.TrimSpace(s.draftTextSig.Get()) != ""
+		}, send)
+	})
+}
+
+func renderSendCircle(st *state.AppState, key string, canSendFn func() bool, send func()) {
+	const size = CompactHeight
+	pressed := ui.NewSignal(false)
+	btn := ui.ButtonBase().Key(key).
+		Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
+		Label("Send message").
+		Disabled(func() bool { return !canSendFn() }).
+		DimDisabled(false).
+		OnClick(func() {
+			if canSendFn() {
+				mygo.Haptics.Light()
+				send()
+			}
+		})
+	btn.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				pressed.Set(true)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			pressed.Set(false)
 		}
-		pressed := ui.NewSignal(false)
-		btn := ui.ButtonBase().Key("mobile-send-btn").
-			Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
-			Label("Send message").
-			Disabled(func() bool { return !canSendFn() }).
-			DimDisabled(false).
-			OnClick(func() {
-				if canSendFn() {
-					mygo.Haptics.Light()
-					send()
-				}
-			})
-		btn.OnPointer(func(ev ui.PointerEvent) {
-			switch ev.Kind {
-			case ui.PointerPress:
-				if ev.Button == 0 {
-					pressed.Set(true)
-				}
-			case ui.PointerRelease, ui.PointerCancel:
-				pressed.Set(false)
+	})
+	ui.Effect(func() {
+		_ = canSendFn()
+		_ = pressed.Get()
+		_ = st.Track(state.DomainTheme)
+		btn.Repaint()
+	})
+	btn.Draw(func(pt *ui.Painter, r ui.Rect) {
+		cur := theme.Current()
+		off := disabledFace(cur)
+		fill, ink := off.fill, off.ink
+		if ui.Untrack(canSendFn) {
+			fill, ink = cur.Accent, cur.AccentText
+			if pressed.Peek() {
+				fill = cur.AccentPressed
 			}
-		})
-		ui.Effect(func() {
-			_ = canSendFn()
-			_ = pressed.Get()
-			_ = st.Track(state.DomainTheme)
-			btn.Repaint()
-		})
-		btn.Draw(func(pt *ui.Painter, r ui.Rect) {
-			cur := theme.Current()
-			off := disabledFace(cur)
-			fill, ink := off.fill, off.ink
-			if ui.Untrack(canSendFn) {
-				fill, ink = cur.Accent, cur.AccentText
-				if pressed.Peek() {
-					fill = cur.AccentPressed
-				}
-			}
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, theme.Over(fill, cur.Card), size/2)
-			var path ui.Path
-			path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
-			path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
-			pt.StrokePath(&path, 2, ink)
-		})
+		}
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, theme.Over(fill, cur.Card), size/2)
+		var path ui.Path
+		path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
+		path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
+		pt.StrokePath(&path, 2, ink)
 	})
 }
 
@@ -2594,12 +2655,13 @@ func sendMobileMessage(
 	speed protocol.ModelSpeed,
 	perm protocol.PermissionMode,
 	hostID, projectID string,
+	busyDelivery string,
 ) {
 	text := strings.TrimSpace(s.draftTextSig.Peek())
 	if text == "" {
 		text = strings.TrimSpace(s.DraftText)
 	}
-	if text == "" || st == nil || st.Backend == nil || s.Sending || state.IsPendingLaunchID(threadID) {
+	if text == "" || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
 	launchHostID := st.NormalizeLaunchHostID(hostID)
@@ -2632,59 +2694,17 @@ func sendMobileMessage(
 		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}))
 		return
 	}
-	s.Sending = true
-	s.touch()
-
-	// Optimistically append user message to active thread timeline.
-	now := time.Now()
-	optimisticID := fmt.Sprintf("local-u-%d", now.UnixNano())
-	epoch := st.HubEpoch()
-	st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], protocol.Message{
-		ID:        optimisticID,
-		ThreadID:  threadID,
-		Role:      protocol.RoleUser,
-		Status:    "complete",
-		Text:      text,
-		CreatedAt: now,
-		UpdatedAt: now,
-	})
-	st.Touch(state.DomainMessages, state.DomainData)
-
-	params := protocol.MessageSendParams{
+	th, ok := st.FindThread(threadID)
+	st.PostMessage(protocol.MessageSendParams{
 		ThreadID:       threadID,
 		Text:           text,
+		Delivery:       cmp.Or(busyDelivery, st.BusyDelivery(st.CanSteer(threadID, providerID, hostID))),
 		ProviderID:     providerID,
 		ModelID:        modelID,
 		Effort:         effort,
 		Speed:          speed,
 		PermissionMode: perm,
-	}
-	var res protocol.MessageSendResult
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
-		var err error
-		res, err = st.Backend.SendMessage(ctx, params)
-		return err
-	}, func(err error) {
-		s.Sending = false
-		if st.HubEpoch() != epoch {
-			return
-		}
-		if err != nil {
-			st.ActiveMessages[threadID] = slices.DeleteFunc(st.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == optimisticID })
-			st.SaveUnsentMessage(threadID, text, nil)
-			s.touch()
-			st.PushToast(state.ToastError, "Send failed", err.Error())
-			return
-		}
-		if res.Run != nil {
-			if th, ok := st.FindThread(threadID); ok {
-				th.Status = protocol.ThreadStatusWorking
-				th.ActiveRunID = res.Run.ID
-			}
-		}
-		s.touch()
-		st.Touch(state.DomainThreads, state.DomainMessages, state.DomainData)
-	})
+	}, nil, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), true)
 }
 
 func stopMobileThread(st *state.AppState, threadID string) {
@@ -3822,19 +3842,7 @@ func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID,
 		s.DraftHostID = hostID
 		s.ProjectActionStatus = ""
 		s.ProjectActionIsErr = false
-		if models := availableModels(st, hostID, ""); len(models) > 0 {
-			found := false
-			for _, m := range models {
-				if m.ID == s.DraftModelID && (s.DraftProviderID == "" || m.ProviderID == s.DraftProviderID) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				s.DraftProviderID = models[0].ProviderID
-				s.DraftModelID = models[0].ID
-			}
-		}
+		s.DraftProviderID, s.DraftModelID = listedMobileModel(st, hostID, s.DraftProviderID, s.DraftModelID)
 		s.touch()
 	})
 }
@@ -4643,7 +4651,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 
 	if th != nil {
 		if th.ProviderID != "" {
-			provID = th.ProviderID
+			provID, modelID = th.ProviderID, ""
 		}
 		if th.ModelID != "" {
 			modelID = th.ModelID
@@ -4667,33 +4675,15 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	if provID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		provID = st.Preferences.DefaultProviderID
 	}
-	if modelID == "" && st != nil && st.Preferences.DefaultModelID != "" {
+	if modelID == "" && st != nil && provID == st.Preferences.DefaultProviderID {
 		modelID = st.Preferences.DefaultModelID
 	}
-	if th == nil && st != nil && st.IsCloudProviderHost(hostID) {
-		if models := availableModels(st, hostID, ""); len(models) > 0 {
-			found := false
-			for _, m := range models {
-				if m.ID == modelID && (provID == "" || m.ProviderID == provID) {
-					if provID == "" {
-						provID = m.ProviderID
-					}
-					found = true
-					break
-				}
-			}
-			if !found {
-				provID = models[0].ProviderID
-				modelID = models[0].ID
-			}
-		}
-	}
-	if modelID == "" {
-		if models := availableModels(st, hostID, ""); len(models) > 0 {
-			modelID = models[0].ID
-			if provID == "" {
-				provID = models[0].ProviderID
-			}
+	// A model that is not listed is kept, unless it is clearly another
+	// provider's or a new thread gets a new sandbox.
+	if modelID == "" || protocol.IsOtherProvidersModel(provID, modelID) || (th == nil && st.IsCloudProviderHost(hostID)) {
+		provID, modelID = listedMobileModel(st, hostID, provID, modelID)
+		if th != nil && th.ProviderID != "" && (provID != th.ProviderID || len(st.ModelsForHost(hostID)) == 0) {
+			provID, modelID = th.ProviderID, "" // A thread keeps its provider.
 		}
 	}
 	if provID == "" {
@@ -4725,10 +4715,44 @@ func availableProviders(st *state.AppState, hostID string) []protocol.ProviderIn
 	}
 }
 
+// listedMobileModel is the pair to run on hostID: the given one when it is
+// listed, else the provider's default, else the first model of any provider.
+// A provider that is signed in without a model list keeps a model of its own,
+// and else has none.
+func listedMobileModel(st *state.AppState, hostID, provID, modelID string) (string, string) {
+	models := availableModels(st, hostID, "") // Never empty.
+	own := -1
+	for i, m := range models {
+		if provID != "" && m.ProviderID != provID {
+			continue
+		}
+		if m.ID == modelID && (modelID != "" || provID != "") {
+			return m.ProviderID, m.ID
+		}
+		if provID != "" && (own < 0 || isDefaultMobileModel(st, hostID, m)) {
+			own = i
+		}
+	}
+	if own < 0 {
+		own = 0
+	} else if models[own].ID == "" && protocol.ModelOwner(modelID) == provID {
+		return provID, modelID
+	}
+	return models[own].ProviderID, models[own].ID
+}
+
+// availableModels lists the models to choose from. A provider that is signed
+// in without a model list, as with accounts from the pool, has one entry
+// without an ID, which runs the provider's own default.
 func availableModels(st *state.AppState, hostID, providerFilter string) []protocol.ModelInfo {
 	var list []protocol.ModelInfo
 	if st != nil {
 		list = st.ModelsForHost(hostID)
+		for _, pr := range st.ProvidersForHost(hostID) {
+			if pr.Available && pr.Authenticated && !slices.ContainsFunc(list, func(m protocol.ModelInfo) bool { return m.ProviderID == pr.ID }) {
+				list = append(list, protocol.ModelInfo{ProviderID: pr.ID, Name: theme.LabName(pr.ID) + " Default", Enabled: true})
+			}
+		}
 	}
 	if len(list) == 0 {
 		list = []protocol.ModelInfo{
@@ -4758,7 +4782,7 @@ func findMobileModelInfo(st *state.AppState, hostID, provID, modelID string) (pr
 		}
 	}
 	for _, m := range models {
-		if m.ID == modelID {
+		if m.ID == modelID && modelID != "" {
 			return m, true
 		}
 	}

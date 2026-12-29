@@ -21,6 +21,7 @@ import (
 	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
@@ -1183,7 +1184,7 @@ func buildMarkdownOptions(
 				return
 			}
 			if path, line, ok := state.ParseFileTarget(dest); ok {
-				st.OpenWorkspaceFile(threadID, path, line)
+				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
 			switch {
@@ -2164,14 +2165,17 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 											continue
 										}
 										var thumb *ui.Bitmap
+										var openImage func()
 										for _, img := range m.Attachments {
 											if isCardImage(*card, img.Filename) {
 												thumb = sentAttachmentThumbCtx(c, st, img)
+												openImage = func() { openSentAttachment(st, threadID, m.Attachments, img) }
 											}
 										}
 										openKey := msgID + "/" + att.ID
 										annotationCardView("umsg-ann-"+msgID+"-"+att.ID, *card,
 											func() *ui.Bitmap { return thumb },
+											openImage,
 											func() bool { return ts != nil && ts.OpenAnnotation.Get() == openKey },
 											pFn,
 											func() {
@@ -2206,7 +2210,8 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 								ui.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
 									for _, att := range m.Attachments {
 										if thumb, ok := thumbs[att.ID]; ok {
-											renderSentAttachmentThumb(st, threadID, "umsg-thumb-"+msgID+"-"+att.ID, att, thumb, tkFn)
+											renderSentAttachmentThumb("umsg-thumb-"+msgID+"-"+att.ID, att, thumb, tkFn,
+												func() { openSentAttachment(st, threadID, m.Attachments, att) })
 										}
 									}
 								})
@@ -2217,7 +2222,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 										a := att
 										chip := theme.ButtonFrame("umsg-att-"+msgID+"-"+a.ID, theme.ButtonSecondary, theme.SizeCompact, false).
 											Label(a.Filename)
-										chip.OnClick(func() { openAttachmentPane(st, threadID, a) })
+										chip.OnClick(func() { openSentAttachment(st, threadID, m.Attachments, a) })
 										chip.Children(func() {
 											theme.Icon("doc.text", 12, p.TextMuted)
 											ui.Text(a.Filename).Style(mygostyle.SingleLine(true))
@@ -2490,22 +2495,20 @@ func deleteFailedThread(st *state.AppState, th *protocol.Thread, threadID string
 	if th != nil {
 		title = th.Title
 	}
-	st.RemoveThread(threadID)
 	toastTitle := "Thread deleted"
 	if isCaptain {
 		toastTitle = "Captain deleted"
 	}
-	st.PushToast(state.ToastInfo, toastTitle, title)
-	runBackend(st, func(ctx context.Context) error {
-		err := st.Backend.DeleteThread(ctx, threadID)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil)
-		}
-		return err
-	}, func(err error) {
+	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runBackendWithTimeout(st, timeout, work, done)
+	}
+	st.DeleteThread(run, threadID, func(err error) {
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
+			return
 		}
+		st.RemoveThread(threadID)
+		st.PushToast(state.ToastInfo, toastTitle, title)
 	})
 }
 
@@ -2712,13 +2715,18 @@ func renderAgentMessage(
 						chip := theme.ButtonFrame(fmt.Sprintf("amsg-chip-%s-%d", msgID, i), theme.ButtonSecondary, theme.SizeCompact, false).
 							Label(lbl)
 						chip.OnClick(func() {
+							var tab state.PaneTab
 							switch part.Type {
 							case "diff_ref":
 								st.OpenPaneTab(threadID, "", state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Path: part.Path, Closable: true})
+								return
 							case "drive_ref":
-								st.OpenPaneTab(threadID, "", state.PaneTab{Kind: state.PaneDriveFile, Title: filepath.Base(lbl), ResourceID: part.VolumeID, Path: part.Path, Closable: true})
+								tab = state.PaneTab{Kind: state.PaneDriveFile, Title: filepath.Base(lbl), ResourceID: part.VolumeID, Path: part.Path, Closable: true}
 							default:
-								st.OpenPaneTab(threadID, "", state.PaneTab{Kind: state.PaneFile, Title: filepath.Base(lbl), Path: part.Path, Closable: true})
+								tab = state.PaneTab{Kind: state.PaneFile, Title: filepath.Base(lbl), Path: part.Path, Closable: true}
+							}
+							if !panes.OpenImageFile(st, threadID, tab) {
+								st.OpenPaneTab(threadID, "", tab)
 							}
 						})
 						chip.Children(func() {
@@ -3105,12 +3113,15 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 	// itself rather than from a second chip below it.
 	argPath := slices.Index(item.TouchedPaths, item.InputSummary)
 	openPath := func(path string) {
-		st.OpenPaneTab(threadID, "", state.PaneTab{
+		tab := state.PaneTab{
 			Kind:     state.PaneFile,
 			Title:    filepath.Base(path),
 			Path:     path,
 			Closable: true,
-		})
+		}
+		if !panes.OpenImageFile(st, threadID, tab) {
+			st.OpenPaneTab(threadID, "", tab)
+		}
 	}
 
 	ui.Row().Key("trow-"+item.ID).
@@ -3212,7 +3223,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 					})
 				})
 
-				// Touched files, each opening in a file pane.
+				// Touched files, each opening in a file pane, or an image in the lightbox.
 				if len(item.TouchedPaths) > 0 && (argPath < 0 || len(item.TouchedPaths) > 1) {
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space4)).Children(func() {
 						for i, tp := range item.TouchedPaths {
@@ -3783,16 +3794,6 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 	return attIDs, atts
 }
 
-// attachmentSendTime is what copying atts to a thread's host may add to a
-// send: a second for each 64 kB, as the client allows an upload.
-func attachmentSendTime(atts []protocol.Attachment) time.Duration {
-	var size int64
-	for _, a := range atts {
-		size += a.Size
-	}
-	return time.Duration(size/(64<<10)) * time.Second
-}
-
 // sendThreadMessage sends text with attachments, using cs for the model,
 // permission and delivery settings. busyDelivery, "steer" or "queue", says how
 // it reaches a running turn; "" goes by the setting. If the hub doesn't take
@@ -3805,131 +3806,21 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 	if st == nil || threadID == "" {
 		return
 	}
-	now := time.Now()
 	attIDs, atts := messageAttachments(threadID, attachments)
-	prevStatus := protocol.ThreadStatusIdle
-	if th, ok := st.FindThread(threadID); ok && th != nil {
-		prevStatus = th.Status
-	}
-
-	delivery := "auto"
-	steer := isRunning && cmp.Or(busyDelivery, busyDeliveryFor(st, cs, threadID)) == "steer"
-	var optimisticID, queuedID string
-	if isRunning && !steer {
-		delivery = "queue"
-		qm := protocol.QueuedMessage{
-			ID:          fmt.Sprintf("qm-%d", now.UnixNano()),
-			ThreadID:    threadID,
-			Text:        text,
-			Attachments: atts,
-			Mode:        "queue",
-			Position:    len(st.QueuedMessages[threadID]),
-			CreatedAt:   now,
-		}
-		queuedID = qm.ID
-		if st.QueuedMessages == nil {
-			st.QueuedMessages = make(map[string][]protocol.QueuedMessage)
-		}
-		st.QueuedMessages[threadID] = append(st.QueuedMessages[threadID], qm)
-		st.TrackSendingMessage(qm.ID)
-		st.Touch(state.DomainData)
-	} else {
-		msg := protocol.Message{
-			ID:            fmt.Sprintf("msg-user-%d", now.UnixNano()),
-			ThreadID:      threadID,
-			Role:          protocol.RoleUser,
-			Status:        "complete",
-			Text:          text,
-			Attachments:   atts,
-			ActiveVersion: 1,
-			VersionCount:  1,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		}
-		if st.ActiveMessages == nil {
-			st.ActiveMessages = make(map[string][]protocol.Message)
-		}
-		st.ActiveMessages[threadID] = append(st.ActiveMessages[threadID], msg)
-		st.Touch(state.DomainMessages)
-		optimisticID = msg.ID
-		st.TrackSendingMessage(msg.ID)
-		if !steer {
-			delete(st.ThreadErrors, threadID)
-			st.Touch(state.DomainData)
-			st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
-		}
-	}
-
-	var perm protocol.PermissionMode
-	var providerID, modelID string
-	var effort protocol.ReasoningEffort
-	var speed protocol.ModelSpeed
-	if cs != nil {
-		perm = cs.PermissionMode.Peek()
-		providerID = cs.ProviderID.Peek()
-		modelID = cs.ModelID.Peek()
-		effort = cs.Effort.Peek()
-		speed = cs.Speed.Peek()
-	}
-	if th, ok := st.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-		// The composer doesn't show a Captain's access, so a message must not
-		// change it: the hub goes by what the Captain has.
-		perm = ""
-	}
-
 	params := protocol.MessageSendParams{
-		ThreadID:       threadID,
-		Text:           text,
-		AttachmentIDs:  attIDs,
-		Delivery:       delivery,
-		ProviderID:     providerID,
-		ModelID:        modelID,
-		Effort:         effort,
-		Speed:          speed,
-		PermissionMode: perm,
+		ThreadID:      threadID,
+		Text:          text,
+		AttachmentIDs: attIDs,
+		Delivery:      cmp.Or(busyDelivery, busyDeliveryFor(st, cs, threadID)),
 	}
-	epoch := st.HubEpoch()
-	// The hub answers once the thread's host has the attachments.
-	timeout := st.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
-	var res protocol.MessageSendResult
-	runBackendWithTimeout(st, timeout, func(ctx context.Context) (err error) {
-		res, err = st.Backend.SendMessage(ctx, params)
-		return err
-	}, func(err error) {
-		st.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
-		if st.HubEpoch() != epoch || err == nil {
-			return
-		}
-		if !steer {
-			if cur, ok := st.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
-				st.SetThreadStatus(threadID, prevStatus)
-			}
-			if st.ThreadErrors == nil {
-				st.ThreadErrors = make(map[string]string)
-			}
-			st.ThreadErrors[threadID] = err.Error()
-			st.Touch(state.DomainData)
-		}
-		if optimisticID != "" {
-			st.ActiveMessages[threadID] = slices.DeleteFunc(st.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == optimisticID })
-			st.Touch(state.DomainMessages)
-		}
-		if queuedID != "" {
-			st.QueuedMessages[threadID] = slices.DeleteFunc(st.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == queuedID })
-			st.Touch(state.DomainData)
-		}
-		if giveBack {
-			// The composer brings it back once it is empty.
-			st.SaveUnsentMessage(threadID, text, atts)
-		}
-		detail := err.Error()
-		var refused *protocol.RPCError
-		if giveBack && !errors.As(err, &refused) && !errors.Is(err, state.ErrBackendUnavailable) {
-			// The answer didn't come, which doesn't say that the message didn't arrive.
-			detail += ". It may have arrived all the same, so look before you send it again."
-		}
-		st.PushToast(state.ToastError, "Failed to send message", detail)
-	})
+	if cs != nil {
+		params.PermissionMode = cs.PermissionMode.Peek()
+		params.ProviderID = cs.ProviderID.Peek()
+		params.ModelID = cs.ModelID.Peek()
+		params.Effort = cs.Effort.Peek()
+		params.Speed = cs.Speed.Peek()
+	}
+	st.PostMessage(params, atts, isRunning, giveBack)
 }
 
 // pendingSteerNote is shown under a steered message the agent has not taken

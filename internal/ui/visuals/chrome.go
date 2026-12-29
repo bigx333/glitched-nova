@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -375,6 +376,15 @@ func (l *LightboxState) OpenImages(items []ImageItem, startIndex int) {
 	l.Open.Set(true)
 }
 
+// image is the image shown in image mode.
+func (l *LightboxState) image() (ImageItem, bool) {
+	imgs, idx := l.Images.Get(), l.ImageIndex.Get()
+	if l.Mode.Get() != LightboxImageGallery || idx < 0 || idx >= len(imgs) {
+		return ImageItem{}, false
+	}
+	return imgs[idx], true
+}
+
 // Close dismisses the lightbox modal.
 func (l *LightboxState) Close() {
 	l.Open.Set(false)
@@ -651,6 +661,19 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 						Tooltip: "Actual size (1)",
 					}).Label("Actual size").OnClick(st.ActualSize)
 				})
+				ui.Show(func() bool {
+					item, ok := st.image()
+					return ok && item.Reloads
+				}, func() {
+					theme.Button("visual-lightbox-reload", theme.ButtonSpec{
+						Variant: theme.ButtonGhost,
+						Size:    theme.SizeCompact,
+						Icon:    "arrow.clockwise",
+						Tooltip: "Reload image",
+					}).Label("Reload image").OnClick(func() {
+						cache.Reload(ui.Untrack(func() ImageItem { item, _ := st.image(); return item }))
+					})
+				})
 
 				theme.Button("visual-lightbox-close", theme.ButtonSpec{
 					Variant: theme.ButtonGhost,
@@ -761,12 +784,12 @@ func renderLightboxImageStage(st *LightboxState, cache *ImageCache) {
 		if cache != nil {
 			cache.Rev().Get()
 		}
-		imgs, idx := st.Images.Get(), st.ImageIndex.Get()
-		if idx < 0 || idx >= len(imgs) {
+		item, ok := st.image()
+		if !ok {
 			return ImageItem{}, CachedImage{}, false
 		}
-		cached, ok := cache.Lookup(imgs[idx])
-		return imgs[idx], cached, ok
+		cached, ok := cache.Lookup(item)
+		return item, cached, ok
 	}
 	type view struct {
 		natural, stage ui.Size
@@ -827,24 +850,16 @@ func renderLightboxImageStage(st *LightboxState, cache *ImageCache) {
 			)
 			canvas.Children(func() {
 				if !ok {
-					theme.Spinner(24, s.Palette.Accent)
+					ui.Column().Style(s.Align(s.Center), s.Gap(theme.Space12)).Children(func() {
+						theme.Spinner(24, s.Palette.Accent)
+						theme.Small.Apply(ui.Text("Loading image…")).Style(
+							s.TextColor(func() s.Color { return theme.Current().TextSecondary }),
+						)
+					})
 					return
 				}
 				if !cached.Valid() {
-					errText := cached.Err
-					if errText == "" {
-						errText = "Unable to load image"
-					}
-					ui.Column().Style(s.Align(s.Center), s.Gap(theme.Space8)).Children(func() {
-						theme.Small.Apply(ui.Text(errText)).Style(
-							s.TextColor(func() s.Color { return theme.Current().TextMuted }),
-						)
-						theme.Button("visual-lightbox-retry", theme.ButtonSpec{
-							Variant: theme.ButtonSecondary,
-							Size:    theme.SizeCompact,
-							Label:   "Try again",
-						}).OnClick(func() { cache.Retry(item) })
-					})
+					renderLightboxImageError(cache, item, cached)
 					return
 				}
 				label := item.Title
@@ -884,6 +899,40 @@ func renderLightboxImageStage(st *LightboxState, cache *ImageCache) {
 					}
 				})
 			})
+		})
+	})
+}
+
+// renderLightboxImageError says why an image does not show.
+func renderLightboxImageError(cache *ImageCache, item ImageItem, cached CachedImage) {
+	ui.Column().Key("visual-lightbox-error").Style(
+		s.MaxWidth(440),
+		s.Padding(theme.Space16),
+		s.Align(s.Center),
+		s.Gap(theme.Space8),
+	).Children(func() {
+		theme.BodyStrong.Apply(ui.Text("Couldn’t load this image")).Style(
+			s.TextColor(func() s.Color { return theme.Current().Text }),
+		)
+		if cached.Err != "" {
+			theme.Small.Apply(ui.Text(cached.Err)).Style(
+				s.TextColor(func() s.Color { return theme.Current().TextSecondary }),
+				s.TextAlign(s.Center),
+			)
+		}
+		ui.Row().Style(s.Gap(theme.Space8), s.Padding(theme.Space4, 0, 0, 0)).Children(func() {
+			theme.Button("visual-lightbox-retry", theme.ButtonSpec{
+				Variant: theme.ButtonSecondary,
+				Icon:    "arrow.clockwise",
+				Label:   "Try again",
+			}).OnClick(func() { cache.Retry(item) })
+			if cached.LocalPath != "" {
+				theme.Button("visual-lightbox-reveal", theme.ButtonSpec{
+					Variant: theme.ButtonSecondary,
+					Icon:    "folder",
+					Label:   "Reveal in Finder",
+				}).OnClick(func() { mygo.Shell.ShowItemInFolder(cached.LocalPath) })
+			}
 		})
 	})
 }

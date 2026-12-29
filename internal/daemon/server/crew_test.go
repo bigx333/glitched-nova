@@ -676,11 +676,42 @@ func TestDeletingCrewKeepsASharedVM(t *testing.T) {
 	if n := f.adapter.deleteCalls.Load(); n != 0 {
 		t.Fatal("the VM went with an archived crew thread on it")
 	}
-	if _, err := f.app.ThreadDelete(ctx, twins[1].ID); err != nil {
+	if _, err := f.app.ThreadDelete(ctx, twins[1].ID); err == nil || f.adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("the VM went with its last crew thread without a question: %v", err)
+	}
+	if _, err := f.app.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: twins[1].ID, DeleteSandbox: true}); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.adapter.deleteCalls.Load(); n != 1 {
 		t.Errorf("after the last crew thread the VM was deleted %d times, want 1", n)
+	}
+}
+
+// The chats of a deleted crew VM are kept, and so is what its crew had yet to
+// say. The threads are crew no longer.
+func TestDeletingACrewVMKeepsItsLastReports(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	last := store.CrewReport{ID: "last", ThreadID: painter.ID, TargetID: f.captain.ID, Payload: json.RawMessage(`{"message":{"summary":"My last words"}}`)}
+	if err := f.vms[0].Store().SendCrewReport(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(painter.HostID, "sbx_boat_"), Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	f.waitTold(t, "My last words")
+	if got := f.places(t, f.captain.ID); len(got) != 0 {
+		t.Errorf("crew after their VM was deleted = %v", got)
+	}
+	if links, err := f.hub.Store().AllCrewLinks(ctx); err != nil || len(links) != 0 {
+		t.Errorf("links = %+v, %v", links, err)
+	}
+	msgs, err := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: painter.ID})
+	if err != nil || len(msgs.Messages) == 0 || msgs.Messages[0].Text != "Do Painter" {
+		t.Errorf("the kept chat = %+v, %v", msgs, err)
 	}
 }
 

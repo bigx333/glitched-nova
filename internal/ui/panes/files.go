@@ -2,10 +2,8 @@ package panes
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/csv"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -1028,136 +1026,14 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 	fs.hostID = hostID
 	fs.volumeID = tab.ResourceID
 	fs.kind = tab.Kind
-	backend := st.Backend
-	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
-	// Files a crew member created live only in its own worktree until merged,
-	// so a relative path missing here may still open from a crew worktree.
-	var crewRoots []crewWorktree
-	var isCaptain bool
-	var projectHostIDs map[string]string
-	checkCrewFallback := tab.Kind == state.PaneFile && tab.Path != "" && !filepath.IsAbs(tab.Path)
-	if checkCrewFallback {
-		crewRoots = crewWorktreesFor(st, threadID, hostID, rootPath)
-		if st != nil && threadID != "" {
-			if th, ok := st.FindThread(threadID); ok && th != nil {
-				isCaptain = th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil
-			}
-			if len(st.Projects) > 0 {
-				projectHostIDs = make(map[string]string, len(st.Projects))
-				for _, p := range st.Projects {
-					projectHostIDs[p.ID] = strings.TrimSpace(p.HostID)
-				}
-			}
-		}
-	}
-	readRoot, fromCrew := rootPath, ""
+	read := newPaneFileReader(st, threadID, tab, hostID, rootPath)
 	buf := fs.editorState.Buffer
 	version := buf.Version()
 
 	go func() {
-		var fc protocol.FileContent
-		var raw []byte // binary bytes, when read directly rather than as fc.Base64
-		var loadErr error
-		name := tab.Path
-		if tab.Kind == state.PaneAttachment {
-			name = attachmentName(tab)
-		}
-
-		if tab.Kind == state.PaneAttachment && tab.ResourceID != "" {
-			fc, raw, loadErr = loadAttachmentContent(backend, tab, !isRemote)
-		} else if tab.Kind == state.PaneDriveFile && backend != nil && tab.ResourceID != "" {
-			err := backend.Call(context.Background(), protocol.MethodDriveRead, protocol.DriveReadParams{
-				VolumeID: tab.ResourceID,
-				Path:     tab.Path,
-			}, &fc)
-			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-				loadErr = err
-			}
-		} else if backend != nil && rootPath != "" && tab.Path != "" {
-			err := backend.Call(context.Background(), protocol.MethodFSRead, protocol.FSReadParams{
-				HostID:   hostID,
-				RootPath: rootPath,
-				RelPath:  tab.Path,
-			}, &fc)
-			if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
-				loadErr = err
-				// Only a missing file falls back; other failures (permission,
-				// symlink rejection) must surface rather than open a different file.
-				if checkCrewFallback && isNotFoundErr(err) {
-					triedRoots := map[string]bool{rootPath: true}
-					tryCrewRoots := func(candidates []crewWorktree) bool {
-						for _, cw := range candidates {
-							if triedRoots[cw.root] {
-								continue
-							}
-							triedRoots[cw.root] = true
-							readCtx, readCancel := context.WithTimeout(context.Background(), 10*time.Second)
-							var crewFC protocol.FileContent
-							crewErr := backend.Call(readCtx, protocol.MethodFSRead, protocol.FSReadParams{
-								HostID:   hostID,
-								RootPath: cw.root,
-								RelPath:  tab.Path,
-							}, &crewFC)
-							readCancel()
-							if crewErr == nil {
-								fc, loadErr, readRoot, fromCrew = crewFC, nil, cw.root, cw.title
-								return true
-							}
-							// Only skip to an older worktree when this one lacks the file
-							// too; any other failure surfaces instead of opening a stale copy.
-							if !isNotFoundErr(crewErr) {
-								loadErr = crewErr
-								return true
-							}
-						}
-						return false
-					}
-					if !tryCrewRoots(crewRoots) && threadID != "" {
-						// Subagent crew/child threads are absent from desktop st.Threads;
-						// query the live crew roster and child threads as a fallback.
-						var fetched []protocol.Thread
-						if isCaptain {
-							crewCtx, crewCancel := context.WithTimeout(context.Background(), 5*time.Second)
-							var crewRes protocol.ThreadListResult
-							if cerr := backend.Call(crewCtx, protocol.MethodCaptainCrewList, protocol.IDParams{ID: threadID}, &crewRes); cerr == nil {
-								fetched = append(fetched, crewRes.Threads...)
-							}
-							crewCancel()
-						}
-						childCtx, childCancel := context.WithTimeout(context.Background(), 5*time.Second)
-						var childRes protocol.ThreadChildrenResult
-						if cerr := backend.Call(childCtx, protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &childRes); cerr == nil {
-							fetched = append(fetched, childRes.Children...)
-						}
-						childCancel()
-						resolveFetchedHost := func(th protocol.Thread) string {
-							if hid := strings.TrimSpace(th.HostID); hid != "" {
-								return hid
-							}
-							if th.ProjectID != "" {
-								return projectHostIDs[th.ProjectID]
-							}
-							return ""
-						}
-						liveRoots := collectCrewWorktrees(fetched, threadID, hostID, rootPath, resolveFetchedHost, triedRoots)
-						tryCrewRoots(liveRoots)
-					}
-				}
-			}
-		} else if isRemote && tab.Path != "" {
-			loadErr = state.ErrBackendUnavailable
-		}
-
-		// Local disk fallback if backend is stubbed and local path exists (never for remote/sandbox hosts).
-		if !isRemote && tab.Kind != state.PaneDriveFile && tab.Kind != state.PaneAttachment && fc.Content == "" && fc.Base64 == "" && loadErr == nil && rootPath != "" && tab.Path != "" {
-			abs := filepath.Join(rootPath, filepath.FromSlash(tab.Path))
-			if data, err := os.ReadFile(abs); err == nil {
-				fc, raw = fileContentFromBytes(tab.Path, data), data
-				// With it, saving notices that the file changed meanwhile.
-				sum := sha256.Sum256(data)
-				fc.SHA256 = hex.EncodeToString(sum[:])
-			}
-		}
+		name := paneFileName(tab)
+		res := read(context.Background())
+		fc, raw, loadErr := res.fc, res.raw, res.err
 
 		// Decode images here, off the UI thread, rather than while rendering.
 		binary := fc.Kind == "binary" || (fc.Base64 != "" && fc.Content == "")
@@ -1187,8 +1063,8 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 				return
 			}
 			fs.loaded.Set(true)
-			fs.rootPath = readRoot
-			fs.fromCrew.Set(fromCrew)
+			fs.rootPath = res.root
+			fs.fromCrew.Set(res.fromCrew)
 			if fs.editorState.Buffer == buf && buf.Version() != version && buf.Modified() {
 				fs.errMsg.Set("The file was read again, but you typed meanwhile, so your text stays.")
 				return

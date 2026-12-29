@@ -383,7 +383,7 @@ func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 			return
 		}
 		if host, err := m.s.store.GetHost(ctx, hostID); err == nil && host.Sandbox != nil {
-			_ = m.s.deleteSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, hostID)
+			_ = m.s.destroyFailedSetup(ctx, host) // Listed with the error.
 		}
 	})
 }
@@ -567,7 +567,8 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		defer cancel()
 		// Not sandbox.delete, which spares a sandbox with a Captain: when the
 		// reply to its creation got lost, the sandbox has this launch's own.
-		_ = s.deleteSandbox(cleanCtx, provider, sb.Sandbox.ID, sbHostID)
+		host := s.sandboxHost(cleanCtx, provider, sb.Sandbox.ID, sbHostID, sb.Sandbox.Name)
+		_ = s.destroyFailedSetup(cleanCtx, host) // Listed with the error.
 	}
 	return th, err
 }
@@ -724,6 +725,7 @@ func outlivesConnection(method string) bool {
 		protocol.MethodSandboxStart,
 		protocol.MethodSandboxStop,
 		protocol.MethodSandboxDelete,
+		protocol.MethodThreadDelete,
 		protocol.MethodSandboxFork,
 		protocol.MethodSandboxSnapshotCreate,
 		protocol.MethodSandboxSnapshotDelete,

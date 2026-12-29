@@ -49,3 +49,18 @@ func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew
 func (s *Server) LockCrewOn(hostID string) (unlock func()) {
 	return s.subagentPeerLocks.Lock("crew:" + hostID)
 }
+
+// SandboxIsFresh reports whether a sandbox still counts as used by its launch only.
+func (s *Server) SandboxIsFresh(hostID string) bool {
+	_, fresh := s.freshSandboxes.Load(hostID)
+	return fresh
+}
+
+// CleanUpAfterFailedCaptain is what the hub does when the first Captain of a new
+// sandbox could not start.
+func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {
+	s.maybeTeardownEmptyEphemeralSandbox(hostID, captainID)
+}
+
+// TakeOffSandbox deletes threads on a sandbox that is about to be deleted.
+var TakeOffSandbox = takeOffSandbox

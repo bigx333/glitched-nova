@@ -1107,6 +1107,19 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
+		Version: 20,
+		Name:    "deleted_machines",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS deleted_machines (
+				host_id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				provider_id TEXT NOT NULL DEFAULT '',
+				sandbox_id TEXT NOT NULL DEFAULT '',
+				deleted_at INTEGER NOT NULL
+			)`,
+		},
+	},
+	{
 		Version: 21,
 		Name:    "crew_on_other_machines",
 		Statements: []string{

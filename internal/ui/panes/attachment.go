@@ -55,13 +55,13 @@ func attachmentName(tab state.PaneTab) string {
 // path on the hub. It downloads the blob from the hub, and reads tab.Path
 // directly when the hub is local (readLocal) and the download is unavailable
 // or fails. It returns the content shaped by the filename, and the raw bytes.
-func loadAttachmentContent(backend state.Backend, tab state.PaneTab, readLocal bool) (protocol.FileContent, []byte, error) {
+func loadAttachmentContent(ctx context.Context, backend state.Backend, tab state.PaneTab, readLocal bool) (protocol.FileContent, []byte, error) {
 	var raw []byte
 	err := state.ErrBackendUnavailable
 	d, canDownload := backend.(attachmentDownloader)
 	if canDownload {
-		ctx, cancel := context.WithTimeout(context.Background(), attachmentDownloadTimeout)
-		raw, err = d.DownloadAttachment(ctx, tab.ResourceID)
+		downloadCtx, cancel := context.WithTimeout(ctx, attachmentDownloadTimeout)
+		raw, err = d.DownloadAttachment(downloadCtx, tab.ResourceID)
 		cancel()
 	}
 	if err != nil && readLocal && filepath.IsAbs(tab.Path) {

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -278,8 +279,14 @@ type Server struct {
 	// sandboxLifecycleLocks serializes start, wake, and idle/stop reconciliation per sandbox.
 	sandboxLifecycleLocks *orchestrator.KeyedLock
 
-	ephemeralTeardownMu sync.Mutex
-	ephemeralTeardowns  map[string]chan struct{}
+	sandboxDeleteLocks *orchestrator.KeyedLock
+	// freshSandboxes holds the hosts of sandboxes made for a launch since this
+	// hub started, until anything but that launch uses them.
+	freshSandboxes sync.Map
+
+	// deletedMachines holds the sandboxes that are gone but have chats kept here.
+	deletedMu       sync.RWMutex
+	deletedMachines map[string]protocol.DeletedMachine
 
 	sandboxSleepMu sync.Mutex
 	sandboxSleeps  map[string]*sandboxSleepInFlight
@@ -541,7 +548,8 @@ func New(cfg Config) (*Server, error) {
 		replyActionLocks:         orchestrator.NewKeyedLock(),
 		subagentPeerLocks:        orchestrator.NewKeyedLock(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
-		ephemeralTeardowns:       make(map[string]chan struct{}),
+		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
+		deletedMachines:          make(map[string]protocol.DeletedMachine),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
 		sandboxLastActivity:      make(map[string]time.Time),
 		sandboxLastBusy:          make(map[string]time.Time),
@@ -569,6 +577,7 @@ func New(cfg Config) (*Server, error) {
 			SecretSave:      hostSec.Save,
 			SecretDelete:    hostSec.Delete,
 			SandboxWaker:    s.wakeSandboxHost,
+			HostDeleted:     s.errIfMachineDeleted,
 			OnProxyActivity: s.onRemoteProxyActivity,
 			LocalStatus:     s.localHostStatus,
 			PeerSession:     s.servePoolRelay,
@@ -900,6 +909,9 @@ func (s *Server) Start(ctx context.Context) error {
 	// Rehydrate cached thread routing metadata from sleeping/stopped sandboxes so
 	// Captains and threads stay routable across daemon restarts without waking containers.
 	s.rehydrateCachedSandboxThreads(ctx)
+	if err := s.loadDeletedMachines(ctx); err != nil {
+		slog.Error("load deleted sandboxes", "err", err)
+	}
 
 	// Background idle sandbox auto-sleep reaper (default 30s tick).
 	s.serveWG.Add(1)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1439,6 +1440,10 @@ func TestClaudeAdapterStreamControlSteerStopAndHeartbeat(t *testing.T) {
 	}
 	if ctrl.Context().Err() != nil {
 		t.Fatalf("StopTurn must preserve runtime context")
+	}
+	// The CLI would begin a turn with a steer that comes after the stop.
+	if err := sess.Steer(context.Background(), "steer_late", "too late", nil); !errors.Is(err, ErrTurnStopped) {
+		t.Fatalf("Steer after StopTurn = %v, want ErrTurnStopped", err)
 	}
 
 	// Turn 4: Subprocess is STILL alive after StopTurn!

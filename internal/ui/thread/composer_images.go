@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -253,9 +254,9 @@ func savePastedImage(png []byte) (string, error) {
 	return f.Name(), f.Close()
 }
 
-// renderAttachmentThumbs shows image attachments as previews, each with a
-// remove button; other attachments stay chips.
-func renderAttachmentThumbs(cs *composerState, keyPrefix string, tkFn func() novaTokens) {
+// renderAttachmentThumbs shows image attachments as previews that open the
+// image, each with a remove button; other attachments stay chips.
+func renderAttachmentThumbs(st *state.AppState, cs *composerState, keyPrefix string, tkFn func() novaTokens) {
 	// An annotation's screenshot shows in its card, not here.
 	thumbItems := func() []composerAttachment {
 		var out []composerAttachment
@@ -276,7 +277,11 @@ func renderAttachmentThumbs(cs *composerState, keyPrefix string, tkFn func() nov
 				ui.For(thumbItems, func(a composerAttachment) string { return a.ID }, func(a composerAttachment) {
 					attachmentThumbFrame(ui.Box().Key(keyPrefix+"-thumb-"+a.ID), a.Filename, tkFn).
 						Children(func() {
-							attachmentThumbImage(a.Thumb, "Preview of "+a.Filename)
+							ui.ButtonBase().Key(keyPrefix+"-openatt-"+a.ID).
+								Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(theme.RowRadius)).
+								Label("Open " + a.Filename).
+								OnClick(func() { openComposerImage(st, cs, a.ID) }).
+								Children(func() { attachmentThumbImage(a.Thumb, "Preview of "+a.Filename) })
 							rm := ui.ButtonBase().Key(keyPrefix+"-rmatt-"+a.ID).
 								Style(
 									s.Position(s.Absolute),
@@ -605,13 +610,13 @@ func readLimitedFile(path string) ([]byte, error) {
 }
 
 // renderSentAttachmentThumb shows an image attachment on a sent message as a
-// thumbnail that opens the full image in an attachment pane. A nil thumb is
-// still loading and shows the file's name in a tile of the same size.
-func renderSentAttachmentThumb(st *state.AppState, threadID, key string, a protocol.Attachment, thumb *ui.Bitmap, tkFn func() novaTokens) {
+// thumbnail that open opens. A nil thumb is still loading and shows the
+// file's name in a tile of the same size.
+func renderSentAttachmentThumb(key string, a protocol.Attachment, thumb *ui.Bitmap, tkFn func() novaTokens, open func()) {
 	btn := attachmentThumbFrame(ui.ButtonBase().Key(key), a.Filename, tkFn).
 		Style(s.Hover(s.BorderWidth(1))).
 		Label("Open " + a.Filename)
-	btn.OnClick(func() { openAttachmentPane(st, threadID, a) })
+	btn.OnClick(open)
 	btn.Children(func() {
 		if thumb != nil {
 			attachmentThumbImage(thumb, "Image "+a.Filename)
@@ -621,6 +626,35 @@ func renderSentAttachmentThumb(st *state.AppState, threadID, key string, a proto
 			theme.Label(theme.Small, a.Filename, s.Palette.TextMuted).Style(s.SingleLine(true))
 		})
 	})
+}
+
+// openSentAttachment opens an attachment of a message: an image in the
+// lightbox, together with the message's other images, and any other file in a
+// pane tab.
+func openSentAttachment(st *state.AppState, threadID string, atts []protocol.Attachment, a protocol.Attachment) {
+	if !isImageMIME(sentAttachmentMIME(a)) {
+		openAttachmentPane(st, threadID, a)
+		return
+	}
+	openImageAttachments(st, threadID, atts, a.ID, false)
+}
+
+// openComposerImage opens an image that is still in the composer, whose path
+// is always on this computer.
+func openComposerImage(st *state.AppState, cs *composerState, id string) {
+	var atts []protocol.Attachment
+	for _, a := range cs.Attachments.Peek() {
+		atts = append(atts, protocol.Attachment{ID: a.ID, Filename: a.Filename, MimeType: a.MimeType, LocalPath: a.Path})
+	}
+	openImageAttachments(st, "", atts, id, true)
+}
+
+// openImageAttachments opens the images among atts in the lightbox, at the
+// one with id.
+func openImageAttachments(st *state.AppState, threadID string, atts []protocol.Attachment, id string, stillHere bool) {
+	images := slices.DeleteFunc(slices.Clone(atts), func(a protocol.Attachment) bool { return !isImageMIME(sentAttachmentMIME(a)) })
+	at := slices.IndexFunc(images, func(a protocol.Attachment) bool { return a.ID == id })
+	panes.OpenAttachmentImages(st, threadID, images, at, stillHere)
 }
 
 func openAttachmentPane(st *state.AppState, threadID string, a protocol.Attachment) {

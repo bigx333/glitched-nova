@@ -2064,7 +2064,22 @@ func resolveEffectiveDefaultSelection(st *state.AppState) (provID, modelID strin
 	return resolvePageModelSelection(st, st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
 }
 
+// ownPageModel is modelID, or "" when it clearly belongs to another provider
+// than provID, so that provID's default is used.
+func ownPageModel(st *state.AppState, provID, modelID string) string {
+	if !protocol.IsOtherProvidersModel(provID, modelID) {
+		return modelID
+	}
+	for _, g := range groupedPageProviders(st) {
+		if g.ProviderID == provID && slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == modelID }) {
+			return modelID
+		}
+	}
+	return ""
+}
+
 func resolvePageModelSelection(st *state.AppState, provID, modelID string) (string, string) {
+	modelID = ownPageModel(st, provID, modelID)
 	switch {
 	case provID != "" && modelID != "":
 		return provID, modelID

@@ -219,7 +219,7 @@ func sidebarMoveTargetHosts(st *state.AppState, currentHostID string) []protocol
 			}
 			continue
 		}
-		if h.ID == "" || h.ID == currentHostID {
+		if _, gone := st.DeletedMachine(h.ID); gone || h.ID == "" || h.ID == currentHostID {
 			continue
 		}
 		if h.Kind == protocol.HostKindSandbox {
@@ -1153,13 +1153,10 @@ func deleteCaptainThread(st *state.AppState, captainID, title string) {
 		return
 	}
 	st.PushToast(state.ToastInfo, "Deleting Captain", title)
-	runShellBackendResult(st, func(ctx context.Context) error {
-		err := st.Backend.DeleteThread(ctx, captainID)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: captainID}, nil)
-		}
-		return err
-	}, func(err error) {
+	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runShellBackendResultWithTimeout(st, timeout, work, done)
+	}
+	st.DeleteThread(run, captainID, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Failed to delete Captain", err.Error())
 			return
@@ -1176,7 +1173,7 @@ func dropDeletedCaptain(st *state.AppState, captainID, title string) {
 		hostID = strings.TrimSpace(th.HostID)
 	}
 	isSandboxHost := false
-	if hostID != "" {
+	if _, gone := st.DeletedMachine(hostID); hostID != "" && !gone {
 		if h, ok := st.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
 			isSandboxHost = true
 		} else {
@@ -1220,12 +1217,13 @@ func dropDeletedCaptain(st *state.AppState, captainID, title string) {
 			}
 		}
 		if !hasRemaining {
+			name := st.HostDisplayName(hostID)
 			for _, sb := range slices.Clone(st.Sandboxes) {
 				if sb.HostID == hostID {
 					st.RemoveSandbox(sb.ID)
 				}
 			}
-			st.RemoveHost(hostID)
+			st.MachineDeleted(hostID, name)
 			prunedSandbox = true
 		}
 	}
@@ -1266,12 +1264,11 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 		}, onDone)
 		return
 	}
-	// It names no access: the hub goes by what the Captain has.
+	// It names no access or model: the hub goes by what the Captain has.
 	params := protocol.MessageSendParams{
 		ThreadID:   captainID,
 		Text:       "Retry starting this Captain session and report your status.",
 		ProviderID: capThread.ProviderID,
-		ModelID:    capThread.ModelID,
 		Effort:     capThread.Effort,
 		Speed:      capThread.Speed,
 	}

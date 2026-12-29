@@ -327,6 +327,19 @@ func (s *Server) collectCrew(ctx context.Context, hostID string) {
 		return // A thread is joining there. The other machines don't wait for it.
 	}
 	defer unlock()
+	s.collectCrewLocked(ctx, hostID)
+}
+
+// collectLastNews collects from a machine that is about to be deleted.
+func (s *Server) collectLastNews(ctx context.Context, hostID string) {
+	if links, err := s.store.CrewLinksOn(ctx, hostID); err != nil || len(links) == 0 {
+		return
+	}
+	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
+	s.collectCrewLocked(ctx, hostID)
+}
+
+func (s *Server) collectCrewLocked(ctx context.Context, hostID string) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	before, err := s.crewLinksByThread(ctx, hostID)

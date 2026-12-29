@@ -1294,7 +1294,10 @@ func (s *claudeSession) closeEvents() {
 func (s *claudeSession) writeJSON(v any) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return s.writeJSONLocked(v)
+}
 
+func (s *claudeSession) writeJSONLocked(v any) error {
 	s.stateMu.Lock()
 	closed := s.closed
 	s.stateMu.Unlock()
@@ -1507,6 +1510,14 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	content := buildClaudeUserContent(TurnInput{Text: text, Attachments: attachments}) // Reads files, so not in the lock.
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	// The CLI would begin a turn with a steer that comes after the interrupt,
+	// which is written only once the stop shows here.
+	if s.ctrl.StopRequested() {
+		return ErrTurnStopped
+	}
 	// Record in at-least-once steer ledger BEFORE writing to subprocess stdin.
 	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 
@@ -1529,10 +1540,10 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 		"steer_id": entry.ID,
 		"message": map[string]any{
 			"role":    "user",
-			"content": buildClaudeUserContent(TurnInput{Text: text, Attachments: entry.Attachments}),
+			"content": content,
 		},
 	}
-	if err := s.writeJSON(payload); err != nil {
+	if err := s.writeJSONLocked(payload); err != nil {
 		return fmt.Errorf("claude steer: %w", err)
 	}
 	return nil
