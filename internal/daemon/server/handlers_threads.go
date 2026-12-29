@@ -2568,13 +2568,13 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		// Only the agent that asked may take the answer. It runs on the machine
+		// Of the agents, only the one that asked may take the answer. It runs on the machine
 		// that has the card.
 		card, err := s.store.GetRuntimeRequest(ctx, p.ID)
 		if err != nil {
 			return nil, err
 		}
-		if card.ThreadID != agentThreadFromContext(ctx) {
+		if rpcScopeFromContext(ctx) == protocol.ScopeAgent && card.ThreadID != agentThreadFromContext(ctx) {
 			return nil, forbidden("only the agent that posted this card can collect its answer")
 		}
 		return s.engine.CollectRequest(ctx, p)
