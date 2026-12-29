@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -244,6 +246,15 @@ func sidebarMoveTargetHosts(st *state.AppState, currentHostID string) []protocol
 	return out
 }
 
+// sidebarMoveTargetLabel names h in the menu that moves a thread. A remote hub
+// calls its own machine local, so it goes by the app's name for the hub.
+func sidebarMoveTargetLabel(st *state.AppState, h protocol.Host) (name, subtitle string) {
+	if place := st.HostPlace(h.ID); place.Hub {
+		return place.Label, place.Title
+	}
+	return cmp.Or(h.Name, st.HostDisplayName(h.ID)), sidebarHostSubtitle(h)
+}
+
 func sidebarHostSubtitle(h protocol.Host) string {
 	if h.IsLocal || h.Kind == protocol.HostKindLocal {
 		return "This computer"
@@ -288,6 +299,9 @@ func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
 			st.OpenOrFocusThread(res.TargetThread.ID)
 		}
 		dest := st.HostDisplayName(targetHostID)
+		if place := st.HostPlace(targetHostID); place.Hub {
+			dest = place.Label
+		}
 		body := "Moved to " + dest
 		if len(res.Warnings) > 0 {
 			body += " · Warning: " + strings.Join(res.Warnings, "; ")
@@ -402,6 +416,7 @@ func SettingsCatalog() []SettingsSectionDef {
 				{Group: "Personal", Section: "devices", RowID: "machines", Title: "Machines & active hub", Keywords: "hub vps remote server control pair switch local daemon machines hosts ssh tailscale connect peer"},
 				{Group: "Personal", Section: "devices", RowID: "keep-awake", Title: "Keep awake while running", Keywords: "machines hosts remote ssh tailscale sandbox boat docker keep awake sleep caffeinate worktree"},
 				{Group: "Personal", Section: "devices", RowID: "worktree-dir", Title: "Clone & worktree folders", Keywords: "machines worktree clone directory"},
+				{Group: "Personal", Section: "devices", RowID: "sandbox-github", Title: "GitHub access for sandboxes", Keywords: "github gh login account credentials token sandbox push pull request"},
 				{Group: "Personal", Section: "devices", RowID: "sandbox-providers", Title: "Sandbox providers", Keywords: "sandbox boat.dev login sign in connect docker api key oauth byok"},
 				{Group: "Personal", Section: "devices", RowID: "managed-sandboxes", Title: "Managed sandboxes", Keywords: "sandbox boat docker vm container fork snapshot desktop browser"},
 			},
@@ -1820,7 +1835,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 				return 1
 			}),
 		).
-		Label(title).
+		Label(hostplace.RowLabel(st, th, title)).
 		OnHover(func(in bool) { hovered.Set(in) })
 	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: groupKey, FolderID: target.folderID}, dragging)
 	attachSidebarReorderTarget(st, row, target)
@@ -1936,10 +1951,15 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					subText = "Automation"
 				case st.BoatHostStatus(th.HostID).Label != "":
 					subText = st.HostDisplayName(th.HostID)
-				case st.IsRemoteHost(th.HostID):
-					subText = "Remote"
 				default:
-					subText = "Local"
+					switch place := st.HostPlace(th.HostID); {
+					case place.Kind == state.HostPlaceLocal:
+						subText = "Local"
+					case place.Hub:
+						subText = place.Title
+					default:
+						subText = "Remote"
+					}
 				}
 				theme.Label(theme.Small, subText, subColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 
@@ -1958,25 +1978,33 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	}
 }
 
+// sidebarHostLabelWidth keeps a long host name from pushing out the rest of
+// the row's meta line.
+const sidebarHostLabelWidth float32 = 88
+
+// sidebarHostBadge marks where th runs when that is not this computer: the
+// icon of the host's kind, and its label or the live state of its sandbox.
+// Captain rows show it only while their sandbox has a state to tell.
 func sidebarHostBadge(st *state.AppState, th protocol.Thread, captain bool) {
-	if !st.IsRemoteHost(th.HostID) {
-		return
+	type badge struct {
+		place  state.HostPlace
+		marked bool
+		status state.BoatStatus
 	}
-	ui.DynamicOn(func() state.BoatStatus {
-		st.Track(state.DomainData)
-		return st.SandboxStatus(th.HostID)
-	}, func(status state.BoatStatus) {
-		if captain && status.Label == "" {
+	ui.DynamicOn(func() badge {
+		st.Track(state.DomainData, state.DomainConnection)
+		place, marked := st.ThreadPlace(th)
+		return badge{place, marked, st.SandboxStatus(th.HostID)}
+	}, func(b badge) {
+		status := b.status
+		if !b.marked || (captain && status.Label == "") {
 			return
 		}
-		name := st.HostDisplayName(th.HostID)
-		label, tip, access, icon := name, name, name, ""
-		tone := theme.ToneNeutral
+		label, tip, tone := b.place.Label, b.place.Description(), theme.ToneNeutral
+		access := tip
 		if status.Label != "" {
 			label = status.Label
-			access = name + " · " + label
-			tip = access + "\n" + status.Detail
-			icon = status.Icon()
+			tip += "\n" + status.Detail
 			tone = status.Tone
 		}
 		iconColor := style.Palette.TextMuted
@@ -2006,10 +2034,8 @@ func sidebarHostBadge(st *state.AppState, th protocol.Thread, captain bool) {
 				style.NoShrink(true),
 			).
 			Children(func() {
-				if icon != "" {
-					theme.Icon(icon, 10, iconColor)
-				}
-				theme.Caption.Apply(ui.Text(label)).Style(style.SingleLine(true), style.TextColor(func() style.Color {
+				theme.Icon(b.place.Icon, 10, iconColor)
+				theme.Caption.Apply(ui.Text(label)).Style(style.SingleLine(true), style.MaxWidth(sidebarHostLabelWidth), style.TextColor(func() style.Color {
 					return theme.Current().Tone(tone).Ink
 				}))
 			})
@@ -2067,7 +2093,7 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 					style.Cursor(style.CursorPointer),
 					style.NoShrink(true),
 				).
-				Label(title).
+				Label(hostplace.RowLabel(st, sub, title)).
 				OnClick(func() { st.OpenOrFocusThread(subID) })
 			theme.StyleListRow(row, p, theme.ListRowSpec{Height: height, Selected: isSelected})
 			if needsAttention {
@@ -2082,6 +2108,7 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 						theme.Label(theme.Caption, metadata, p.TextMuted).Style(style.Width(style.Fill), style.SingleLine(true))
 					}
 				})
+				sidebarHostBadge(st, sub, false)
 			})
 		})
 
@@ -2387,11 +2414,8 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 		m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
 			for _, target := range targets {
 				dst := target
-				name := dst.Name
-				if name == "" {
-					name = st.HostDisplayName(dst.ID)
-				}
-				sub.Item(name).Subtitle(sidebarHostSubtitle(dst)).OnClick(func() {
+				name, subtitle := sidebarMoveTargetLabel(st, dst)
+				sub.Item(name).Subtitle(subtitle).OnClick(func() {
 					moveThreadToHost(st, threadID, dst.ID)
 				})
 			}
@@ -2664,7 +2688,7 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 		// Left clickable body: tile + title (+ subtle project subtitle)
 		openBtn := ui.ButtonBase().Key("act-open-"+th.ID).
 			Style(style.Grow(1), style.Shrink(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorPointer)).
-			Label(title)
+			Label(hostplace.RowLabel(st, th, title))
 		openBtn.OnClick(func() {
 			st.OpenOrFocusThread(threadID)
 		})
@@ -2702,7 +2726,7 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 					case st.IsRemoteHost(th.HostID):
 						subText = "Remote"
 					}
-					if subText != "" || st.IsRemoteHost(th.HostID) {
+					if _, marked := st.ThreadPlace(th); subText != "" || marked {
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
 							if subText != "" {
 								theme.Label(theme.Small, subText, subColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
@@ -2789,7 +2813,7 @@ func renderActivityRowMark(st *state.AppState, th protocol.Thread, cat activityC
 		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0) {
 			theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).Style(style.SingleLine(true), style.Shrink(0))
 		} else {
-			theme.Spinner(11, activityTintWorking)
+			theme.Activity(14, true)
 		}
 	case th.UnreadCount > 0:
 		ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))

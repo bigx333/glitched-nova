@@ -232,6 +232,52 @@ func TestRelayIsolateModeKeepsChildOnItsOwnAccounts(t *testing.T) {
 	}
 }
 
+// Additional relay paths reach the hub's handler; a hub without one, such as an
+// older version, answers not found.
+func TestRelayHandler(t *testing.T) {
+	const url = RelayBaseURL + "/api/other/login"
+	for _, handles := range []bool{false, true} {
+		owner, child := newFixture(t, echoAccount, nil), newRelayChild(t)
+		if resp, err := child.svc.RelayClient(0).Get(url); err == nil {
+			resp.Body.Close()
+			t.Fatal("a request without a hub succeeded")
+		}
+		if handles {
+			owner.svc.SetRelayHandler("/api/other/", func(w http.ResponseWriter, _ *http.Request, hostID string) {
+				_, _ = io.WriteString(w, hostID)
+			})
+			// Another prefix leaves the first one alone.
+			owner.svc.SetRelayHandler("/api/more/", func(w http.ResponseWriter, _ *http.Request, _ string) {
+				_, _ = io.WriteString(w, "more")
+			})
+		}
+		connectRelay(t, owner, child)
+		resp, err := child.svc.RelayClient(0).Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if handles && (resp.StatusCode != http.StatusOK || string(body) != relayHost) {
+			t.Errorf("with a handler: %d %q", resp.StatusCode, body)
+		}
+		if handles {
+			resp, err := child.svc.RelayClient(0).Get(RelayBaseURL + "/api/more/x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if string(body) != "more" {
+				t.Errorf("second handler: %d %q", resp.StatusCode, body)
+			}
+		}
+		if !handles && resp.StatusCode != http.StatusNotFound {
+			t.Errorf("without a handler: %d, want 404", resp.StatusCode)
+		}
+	}
+}
+
 // The CLI session on a borrowing daemon and the owner's own login must be
 // recognized as one account, and another pooled account must not.
 func TestRelayNamesTheAccountThatServedASession(t *testing.T) {

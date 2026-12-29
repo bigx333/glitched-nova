@@ -451,6 +451,18 @@ type clarifyResponse struct {
 	Answers    map[string][]string                `json:"answers,omitempty"`
 	Note       string                             `json:"note,omitempty"`
 	Resolution *protocol.RuntimeRequestResolution `json:"resolution,omitempty"`
+	Message    string                             `json:"message,omitempty"`
+}
+
+const answerComesAsMessage = "The user has answered. The answer reaches you as a message, so it isn't repeated here."
+
+// stopAwaiting notes that no tool call waits for the card's answer any more, so
+// that it comes as a message. If this fails, the daemon finds out by itself.
+func (s *Server) stopAwaiting(requestID string) {
+	// The call's own context may be over.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = s.client.RequestCollect(ctx, protocol.RequestCollectParams{ID: requestID, Release: true})
 }
 
 func parseClarifyOptions(qIndex int, rawOpts []json.RawMessage) ([]protocol.ClarifyOption, error) {
@@ -620,6 +632,7 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 		Description: description,
 		ToolName:    "clarify_questions",
 		Questions:   questions,
+		Awaited:     blocking,
 	})
 	if err != nil {
 		return nil, err
@@ -651,6 +664,7 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			s.stopAwaiting(created.ID)
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
@@ -661,12 +675,22 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 		latest = got
 	}
 
-	resp := clarifyResponse{
-		RequestID:  latest.ID,
-		Status:     latest.Status,
-		TimedOut:   timedOut,
-		Resolution: latest.Resolution,
+	resp := clarifyResponse{RequestID: latest.ID, Status: latest.Status, TimedOut: timedOut}
+	if timedOut {
+		s.stopAwaiting(created.ID)
+		resp.Message = "The user hasn't answered yet. The card stays open, and the answer will reach you as a message. Don't ask again."
+		return resp, nil
 	}
+	collected, err := s.client.RequestCollect(ctx, protocol.RequestCollectParams{ID: created.ID})
+	if err != nil {
+		s.stopAwaiting(created.ID) // It may have been collected, but not come back.
+	}
+	if err != nil || !collected.Collected {
+		resp.Message = answerComesAsMessage
+		return resp, nil
+	}
+	latest = &collected.Request
+	resp.Status, resp.Resolution = latest.Status, latest.Resolution
 	if latest.Resolution != nil {
 		resp.Decision = latest.Resolution.Decision
 		resp.Answers = latest.Resolution.Answers

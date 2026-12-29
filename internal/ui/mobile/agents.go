@@ -84,13 +84,14 @@ type agentRowSpec struct {
 	Meta    string
 	// MetaInk colors the meta line when it carries a state, as an error.
 	MetaInk    style.Color
+	Place      state.HostPlace // where the thread runs, after the meta text
 	Status     Status
 	StatusText string // "" shows the glyph alone
 }
 
 // agentRow draws a row in a Group: leading tile, a title of up to two lines,
-// one meta line, and the status glyph with a short status. The accessible
-// name is "Title, Meta".
+// one meta line ending in where the thread runs, and the status glyph with a
+// short status. The accessible name is "Title, Meta, Place".
 func agentRow(key string, spec agentRowSpec, onClick func()) {
 	p := ui.Untrack(theme.Current)
 	RowSeparator(ScreenMargin + leadingSlot + rowGap)
@@ -102,10 +103,14 @@ func agentRow(key string, spec agentRowSpec, onClick func()) {
 	if spec.Status == StatusNeedsYou {
 		statusInk = p.Tone(theme.ToneWarning).Ink
 	}
+	label := spec.Title
+	if spec.Meta != "" {
+		label += ", " + spec.Meta
+	}
 	row := ui.Row().Key(key).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
 		Role(ui.RoleButton).
-		Label(spec.Title + ", " + spec.Meta).
+		Label(label + ", " + spec.Place.Description()).
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			onClick()
@@ -114,9 +119,9 @@ func agentRow(key string, spec agentRowSpec, onClick func()) {
 		ui.Row().Style(style.Width(leadingSlot), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(spec.Leading)
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 			Label(RowTitle, spec.Title, p.Text).Style(style.MaxLines(2))
-			if spec.Meta != "" {
-				Label(Meta, spec.Meta, metaInk).Style(style.MaxLines(1))
-			}
+			ui.Row().Style(style.Width(style.Fill)).Children(func() {
+				metaWithPlace(spec.Meta, metaInk, spec.Place)
+			})
 		})
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
 			StatusGlyph(spec.Status)
@@ -143,10 +148,7 @@ func renderCaptainRow(st *state.AppState, s *Shell, p theme.Palette, th protocol
 	if th.CaptainMeta != nil && len(th.CaptainMeta.CrewIDs) > 0 {
 		parts = append(parts, fmt.Sprintf("%d crew", len(th.CaptainMeta.CrewIDs)))
 	}
-	if host := st.HostDisplayName(th.HostID); host != "" {
-		parts = append(parts, host)
-	}
-	spec := agentRowSpec{Meta: strings.Join(parts, " · ")}
+	spec := agentRowSpec{Meta: strings.Join(parts, " · "), Place: st.HostPlace(th.HostID)}
 	if pl := st.PendingLaunch(tid); pl != nil && !pl.Failed {
 		if stepLbl := st.ActivePendingStepLabel(tid); stepLbl != "" {
 			spec.Meta = stepLbl
@@ -202,16 +204,13 @@ func renderCaptainRow(st *state.AppState, s *Shell, p theme.Palette, th protocol
 func renderAgentRow(st *state.AppState, s *Shell, prefix string, th protocol.Thread) {
 	tid := th.ID
 	var parts []string
-	if host := st.HostDisplayName(th.HostID); host != "" {
-		parts = append(parts, host)
-	}
 	if th.ModelID != "" {
 		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
 	}
 	if th.Kind == protocol.ThreadKindSubagent {
 		parts = append(parts, "Subagent")
 	}
-	spec := agentRowSpec{Title: threadDisplayTitle(th), Meta: strings.Join(parts, " · ")}
+	spec := agentRowSpec{Title: threadDisplayTitle(th), Meta: strings.Join(parts, " · "), Place: st.HostPlace(th.HostID)}
 	if pl := st.PendingLaunch(tid); pl != nil && !pl.Failed {
 		if stepLbl := st.ActivePendingStepLabel(tid); stepLbl != "" {
 			spec.Meta = stepLbl

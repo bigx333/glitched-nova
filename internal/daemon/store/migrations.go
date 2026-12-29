@@ -1066,6 +1066,17 @@ var schemaMigrations = []Migration{
 		Name:    "text_block_breaks",
 	},
 	{
+		// Where the answer to a card is on its way to the agent, see
+		// card_answers.go. Cards from before owe nothing.
+		Version: 18,
+		Name:    "card_answer_delivery",
+		Statements: []string{
+			`ALTER TABLE runtime_requests ADD COLUMN answer_state TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runtime_requests ADD COLUMN answer_via TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX IF NOT EXISTS idx_runtime_requests_answer ON runtime_requests(answer_state, thread_id) WHERE answer_state != ''`,
+		},
+	},
+	{
 		Version: 19,
 		Name:    "remote_visuals_replica",
 		// The hub's own copies of visuals published on other hosts. Unlike

@@ -28,6 +28,8 @@ type ChipSpec struct {
 	Hue   style.Color
 	Icon  string // SF Symbol name; not drawn on a dot chip
 	Label string
+	// MaxLabel, when set, is the widest the label gets before it ellipsizes.
+	MaxLabel float32
 }
 
 const (
@@ -45,13 +47,13 @@ func Chip(spec ChipSpec) ui.Element {
 	}
 	switch spec.Kind {
 	case ChipNeutral:
-		return liveChip(spec.Icon, spec.Label, style.Palette.TextMuted,
+		return liveChip(spec.Icon, spec.Label, spec.MaxLabel, style.Palette.TextMuted,
 			func() style.Color { return Current().TextSecondary },
 			func() style.Color { return Current().Hover },
 			nil,
 		)
 	case ChipDot:
-		return liveChip("", spec.Label, style.Palette.TextMuted,
+		return liveChip("", spec.Label, spec.MaxLabel, style.Palette.TextMuted,
 			func() style.Color { return Current().TextSecondary },
 			nil,
 			func() style.Color { return toneOf(Current()).Solid },
@@ -71,7 +73,7 @@ func Chip(spec ChipSpec) ui.Element {
 	if spec.Hue != (style.Color{}) {
 		iconTok = spec.Hue
 	}
-	return liveChip(spec.Icon, spec.Label, iconTok,
+	return liveChip(spec.Icon, spec.Label, spec.MaxLabel, iconTok,
 		func() style.Color { return toneOf(Current()).Ink },
 		func() style.Color { return toneOf(Current()).Soft },
 		nil,
@@ -103,7 +105,7 @@ func Dot(col style.Color) ui.Element {
 	return ui.Box().Style(style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), style.Background(col), style.NoShrink(true))
 }
 
-func liveChip(icon, label string, iconCol style.Color, ink, fill, dot func() style.Color) ui.Element {
+func liveChip(icon, label string, maxLabel float32, iconCol style.Color, ink, fill, dot func() style.Color) ui.Element {
 	attrs := []style.Attr{
 		style.Align(style.Center),
 		style.Justify(style.Center),
@@ -126,7 +128,10 @@ func liveChip(icon, label string, iconCol style.Color, ink, fill, dot func() sty
 				Icon(icon, 12, iconCol)
 			}
 			if label != "" {
-				Tabular(SmallStrong.Apply(ui.Text(label))).Style(style.TextColor(ink), style.SingleLine(true))
+				text := Tabular(SmallStrong.Apply(ui.Text(label))).Style(style.TextColor(ink), style.SingleLine(true))
+				if maxLabel > 0 {
+					text.Style(style.MaxWidth(maxLabel), style.MinWidth(0), style.Shrink(1))
+				}
 			}
 		})
 }
@@ -168,7 +173,7 @@ func legacyChipColors(p Palette, fg, bg style.Color) (ink, fill style.Color) {
 // CountChip.
 func Badge(text string, fg, bg style.Color) ui.Element {
 	ink, _ := legacyChipColors(ui.Untrack(Current), fg, bg)
-	return liveChip("", text, ink,
+	return liveChip("", text, 0, ink,
 		func() style.Color { c, _ := legacyChipColors(Current(), fg, bg); return c },
 		func() style.Color { _, fill := legacyChipColors(Current(), fg, bg); return fill },
 		nil,
@@ -179,7 +184,7 @@ func Badge(text string, fg, bg style.Color) ui.Element {
 // color, kept for existing callers. New code uses Chip.
 func Pill(iconName, text string, fg, bg style.Color) ui.Element {
 	ink, _ := legacyChipColors(ui.Untrack(Current), fg, bg)
-	return liveChip(iconName, text, ink,
+	return liveChip(iconName, text, 0, ink,
 		func() style.Color { c, _ := legacyChipColors(Current(), fg, bg); return c },
 		func() style.Color { _, fill := legacyChipColors(Current(), fg, bg); return fill },
 		nil,

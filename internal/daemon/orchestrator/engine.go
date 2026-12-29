@@ -134,6 +134,8 @@ type Engine struct {
 	poolRouterMu sync.RWMutex
 	poolRouter   AccountPoolRouter
 
+	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
 	keepAwake *KeepAwakeController
@@ -230,6 +232,10 @@ type Engine struct {
 	// message; see steer_pending.go.
 	steerMsgMu sync.Mutex
 	steerMsgs  map[string]steerMessage
+
+	// Answers to cards, see card_answers.go.
+	answerSteers       sync.Map // Steers that carry one, until the provider takes them.
+	answerCollectGrace time.Duration
 }
 
 // activeSession tracks a live provider subprocess session attached to one thread.
@@ -265,6 +271,9 @@ type activeSession struct {
 	handoffNeeded   bool
 	handoffInjected bool
 
+	// unconfirmedAnswers is the run that began with answers to cards, until
+	// the provider says something in it.
+	unconfirmedAnswers string
 	activeRunID      string
 	activeMessageID  string
 	activeTurnID     string
@@ -400,6 +409,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		vault:              vault,
 		nowFn:              cfg.Now,
 		followUpWindow:     defaultFollowUpWindow,
+		answerCollectGrace: defaultAnswerCollectGrace,
 		turnStartWatch:     defaultProviderTurnWatchdog,
 		threadLocks:        NewKeyedLock(),
 		commandLocks:       NewKeyedLock(),
@@ -479,6 +489,29 @@ func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
 	e.poolRouterMu.Lock()
 	e.poolRouter = r
 	e.poolRouterMu.Unlock()
+}
+
+// SetExtraRedactions adds secrets that no thread's vault holds to what is kept
+// out of transcripts, events and requests. values is asked each time.
+func (e *Engine) SetExtraRedactions(values func() map[string]string) {
+	e.extraRedactions.Store(&values)
+}
+
+// redactValues returns every secret to hide in what threadID says, by name.
+func (e *Engine) redactValues(threadID string) map[string]string {
+	var vals map[string]string
+	if e.vault != nil {
+		vals = e.vault.RedactValues(threadID)
+	}
+	if extra := e.extraRedactions.Load(); extra != nil {
+		if more := (*extra)(); len(more) > 0 {
+			if vals == nil {
+				return more
+			}
+			maps.Copy(vals, more)
+		}
+	}
+	return vals
 }
 
 func (e *Engine) poolRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
@@ -635,6 +668,10 @@ type RecoveryReport struct {
 func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	var report RecoveryReport
 
+	if err := e.store.RecoverAnswers(ctx); err != nil {
+		return report, fmt.Errorf("recover card answers: %w", err)
+	}
+
 	aborted, err := e.store.AbortActiveRuns(ctx, "daemon restarted before run completed")
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
@@ -719,7 +756,8 @@ func (e *Engine) StartEffectWorkers(ctx context.Context) {
 	e.workersCan = cancel
 	e.lanesMu.Unlock()
 
-	e.workersWG.Add(3)
+	e.workersWG.Add(4)
+	go e.deliverOwedAnswers(wctx)
 	go e.outboxPoller(wctx)
 	go e.restLoop(wctx)
 	go e.compactLoop(wctx)
@@ -912,6 +950,10 @@ type turnStartEffectPayload struct {
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
+
+	// Set as the turn starts, see carryAnswers.
+	carried    string // Answers to cards that go along with Text.
+	hasAnswers bool   // Text or carried has any.
 }
 
 type turnSteerEffectPayload struct {
@@ -1014,7 +1056,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	// Resolve provider/model/effort/permission overrides cleanly.
 	prefs, _ := e.store.GetPreferences(ctx)
 	providerID := firstNonEmpty(p.ProviderID, thread.ProviderID, prefs.DefaultProviderID, e.defaultProviderID())
-	modelID := firstNonEmpty(p.ModelID, thread.ModelID, prefs.DefaultModelID, e.defaultModelID(ctx, providerID))
+	modelID := firstNonEmpty(p.ModelID, e.modelForThread(ctx, thread, prefs, providerID))
 	effort := p.Effort
 	if effort == "" {
 		effort = thread.Effort
@@ -1524,6 +1566,9 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		return err
 	}
 	e.withdrawAsksOf(ctx, p.ThreadID, "")
+	if err := e.store.HoldOwedAnswers(ctx, p.ThreadID); err != nil {
+		return err
+	}
 	// After it, as a thread that waits no more may hear from its subagents.
 	e.cancelSubagentWake(p.ThreadID)
 	e.finishThreadFollowUp(p.ThreadID)
@@ -1644,12 +1689,14 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		EnvFields:   p.EnvFields,
 		CreatedAt:   now,
 	}
-	if e.vault != nil {
-		if vals := e.vault.RedactValues(threadID); len(vals) > 0 {
-			request = redactRequest(request, vals)
-		}
+	if vals := e.redactValues(threadID); len(vals) > 0 {
+		request = redactRequest(request, vals)
 	}
-	created, err := e.store.CreateRuntimeRequest(ctx, request)
+	answer := store.AnswerNone
+	if p.Awaited {
+		answer = store.AnswerAwaited
+	}
+	created, err := e.store.CreateRuntimeRequestAs(ctx, request, answer)
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
@@ -1793,15 +1840,17 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			if len(p.Resolution.EnvValues) > 0 {
 				resCopy.Note = secrets.Redact(resCopy.Note, p.Resolution.EnvValues)
 			}
-			if e.vault != nil {
-				if rv := e.vault.RedactValues(existing.ThreadID); len(rv) > 0 {
-					resCopy.Note = secrets.Redact(resCopy.Note, rv)
-				}
+			if rv := e.redactValues(existing.ThreadID); len(rv) > 0 {
+				resCopy.Note = secrets.Redact(resCopy.Note, rv)
 			}
 		}
 		resCopy.EnvValues = nil
 	}
 
+	answerState, err := e.answerStateFor(ctx, thread, existing)
+	if err != nil {
+		return protocol.RuntimeRequest{}, false, err
+	}
 	now := e.nowFn()
 	resJSON, _ := json.Marshal(resCopy)
 	newStatus := protocol.RequestStatusResolved
@@ -1851,9 +1900,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		ProjectionStatements: []sqlite.Statement{
 			{
 				SQL: `UPDATE runtime_requests
-				        SET status = ?, resolution_json = ?, resolved_at = ?
+				        SET status = ?, resolution_json = ?, resolved_at = ?, answer_state = ?
 				        WHERE id = ?`,
-				Args: []any{string(newStatus), string(resJSON), now.UnixNano(), resolved.ID},
+				Args: []any{string(newStatus), string(resJSON), now.UnixNano(), string(answerState), resolved.ID},
 			},
 			{
 				SQL: `UPDATE threads
@@ -1904,6 +1953,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
+	// Before the subagents' reports: the user goes first.
+	e.cardAnsweredLocked(ctx, resolved, answerState)
 	switch strings.ToLower(strings.TrimSpace(p.Resolution.Decision)) {
 	case "dismiss", "cancel", "deny", "rejected", "later":
 		e.scheduleSubagentWake(ctx, resolved.ThreadID)
@@ -1958,7 +2009,12 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 		return existing, nil // answered before
 	}
 
-	if err := e.store.DismissRuntimeRequest(ctx, requestID); err != nil {
+	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
+	answerState, err := e.answerStateFor(ctx, thread, existing)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
+	if err := e.store.DismissRuntimeRequestAs(ctx, requestID, answerState); err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
 	e.answerAsk(existing, false)
@@ -1966,7 +2022,7 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
-	thread, _ := e.store.GetThread(ctx, updated.ThreadID)
+	thread, _ = e.store.GetThread(ctx, updated.ThreadID)
 	remaining, rerr := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
 		ThreadID: updated.ThreadID,
 		Status:   protocol.RequestStatusPending,
@@ -1976,11 +2032,18 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 		if thread.ActiveRunID != "" || e.hasActiveRun(updated.ThreadID) {
 			nextStatus = protocol.ThreadStatusWorking
 		}
-		_ = e.store.UpdateThreadRuntimeState(ctx, updated.ThreadID, nextStatus, thread.ActiveRunID, false)
+		// The run may end meanwhile, so this leaves the active run alone.
+		_, _ = e.store.WriteTx(ctx, []sqlite.Statement{{
+			SQL: `UPDATE threads SET needs_attention = 0, updated_at = ?,
+				status = CASE WHEN active_run_id != '' OR ? THEN 'working' ELSE 'idle' END WHERE id = ?`,
+			Args: []any{e.nowFn().UnixNano(), nextStatus == protocol.ThreadStatusWorking && thread.ActiveRunID == "", updated.ThreadID},
+		}})
 		if nextStatus == protocol.ThreadStatusIdle {
 			e.scheduleSubagentWake(ctx, updated.ThreadID)
 		}
 	}
+	// After the update above, which would undo the start of a turn.
+	e.cardAnsweredLocked(ctx, updated, answerState)
 	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
 		Decision: "deny",
 		Note:     "dismissed by user",
@@ -2553,7 +2616,10 @@ func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protoc
 		p.ProviderID = captain.ProviderID
 	}
 	if p.ModelID == "" {
-		p.ModelID = captain.ModelID
+		p.ModelID = inheritedModel(captain, p.ProviderID)
+	}
+	if err := e.CheckThreadModel(ctx, p.ProviderID, p.ModelID); err != nil {
+		return protocol.Thread{}, err
 	}
 	if p.WorktreePath == "" {
 		p.WorktreePath = captain.WorktreePath
@@ -2769,6 +2835,8 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		return nil
 	}
 
+	e.carryAnswers(ctx, &p)
+
 	// Prepare assistant streaming message record in SQLite.
 	now := e.nowFn()
 	assistantMsg := protocol.Message{
@@ -2845,6 +2913,10 @@ func (e *Engine) dispatchTurnToSession(
 	lateFU := takeFollowUpLocked(as)
 	provSessionID := as.providerSessionID
 	as.activeRunID = p.RunID
+	as.unconfirmedAnswers = ""
+	if p.hasAnswers {
+		as.unconfirmedAnswers = p.RunID
+	}
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
 	as.runStopEpoch = e.threadStopEpoch(thread.ID)
@@ -2914,6 +2986,9 @@ func (e *Engine) dispatchTurnToSession(
 	turnText := p.Text
 	if !p.Notification {
 		turnText = e.appendLinkedThreadContext(ctx, thread.ID, p.Text)
+	}
+	if p.carried != "" {
+		turnText = p.carried + "\n\n---\n\n" + turnText
 	}
 	if shouldBuildHandoff {
 		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
@@ -3577,10 +3652,7 @@ func (e *Engine) skillsOff(ctx context.Context, thread protocol.Thread, cwd stri
 
 // flushPausedText stores streamed text that came since the last write.
 func (e *Engine) flushPausedText(ctx context.Context, as *activeSession) {
-	var vals map[string]string
-	if e.vault != nil {
-		vals = e.vault.RedactValues(as.threadID)
-	}
+	vals := e.redactValues(as.threadID)
 	as.mu.Lock()
 	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
 	as.unsavedText = false
@@ -3658,9 +3730,14 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 			for _, st := range unacked {
 				e.clearSteerMessage(ctx, st.ID)
 				notification := as.takeLedgerNotification(st.ID)
+				if e.isAnswerSteer(st.ID) {
+					e.takeBackAnswer(ctx, st.ID, as.ctrl.StopRequested())
+					continue
+				}
 				groups[notification] = append(groups[notification], st)
 			}
 			go func(threadID string) {
+				e.deliverAnswers(context.Background(), threadID, answerSteers)
 				for _, notification := range []bool{false, true} {
 					text, attIDs := combineSteers(groups[notification])
 					if text == "" && len(attIDs) == 0 {
@@ -3892,10 +3969,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		now = e.nowFn()
 	}
 
-	var redactVals map[string]string
-	if e.vault != nil {
-		redactVals = e.vault.RedactValues(as.threadID)
-	}
+	redactVals := e.redactValues(as.threadID)
 	if len(redactVals) > 0 {
 		ev = redactAgentEvent(ev, redactVals)
 	}
@@ -3924,6 +3998,16 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 
 	e.nameCall(ctx, as, &ev)
+
+	switch ev.Kind {
+	case provider.EventTextDelta, provider.EventReasoningDelta:
+		e.confirmRunAnswers(ctx, as)
+	case provider.EventToolCallUpdate:
+		// A provider that exits reports the calls still open as failed.
+		if ev.ToolCallUpdate != nil && ev.ToolCallUpdate.Phase != protocol.TurnPhaseFailed {
+			e.confirmRunAnswers(ctx, as)
+		}
+	}
 
 	switch ev.Kind {
 	case provider.EventSessionStarted:
@@ -4264,6 +4348,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.consumeFollowUpSteer(as, ev.Steered.SteerID)
 			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, false, redactVals)
 			e.clearSteerMessage(ctx, ev.Steered.SteerID)
+			e.confirmAnswerSteer(ctx, ev.Steered.SteerID)
 		}
 
 	case provider.EventSteerDropped:
@@ -4281,10 +4366,22 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// steer is queued only once that run's drain has dequeued, so the
 		// drain cannot send it right away.
 		mode := steerQueueMode(as.takeLedgerNotification(st.ID))
+		ctrl := as.ctrl
+		answer := e.isAnswerSteer(st.ID)
+		stopped := ctrl != nil && ctrl.StopRequested()
+		if answer {
+			// An answer goes first in that drain, unlike other steers.
+			e.takeBackAnswer(ctx, st.ID, stopped)
+		}
 		dequeued := e.disarmSteer(as, st.ID)
 		e.clearSteerMessage(ctx, st.ID)
-		ctrl := as.ctrl
 		requeue := func() {
+			if answer {
+				if !stopped {
+					go e.deliverAnswers(context.Background(), as.threadID, answerWaits)
+				}
+				return
+			}
 			if err := e.enqueueSteerRedispatch(context.Background(), as.threadID, st.ID, st.Text, attIDs, mode); err != nil && ctrl != nil {
 				// Keep it in the ledger: the session-end drain re-dispatches it.
 				ctrl.RecordSteer(st.ID, st.Text, st.Attachments)
@@ -4417,10 +4514,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		e.keepReplacement(ctx, as)
 	}
 
-	var redactVals map[string]string
-	if e.vault != nil {
-		redactVals = e.vault.RedactValues(as.threadID)
-	}
+	redactVals := e.redactValues(as.threadID)
 	if len(redactVals) > 0 && errMsg != "" {
 		errMsg = secrets.Redact(errMsg, redactVals)
 	}
@@ -4916,6 +5010,9 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	if dequeued != nil {
 		dequeued()
 	}
+	if drain && (runStatus == protocol.RunStatusFailed || runStatus == protocol.RunStatusAborted) {
+		go e.deliverAnswers(context.Background(), as.threadID, answerSteers)
+	}
 	e.runFinished()
 }
 
@@ -4950,6 +5047,14 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 				}
 			}
 			if allow {
+				// The user's answers to cards go before all that is queued.
+				if owed, _ := e.store.OwedAnswers(ctx, threadID); slices.ContainsFunc(owed, func(r protocol.RuntimeRequest) bool { return !dismissed(r) }) {
+					if done != nil {
+						done(true)
+					}
+					_, _ = e.deliverAnswersLocked(ctx, threadID, answerSteers)
+					return
+				}
 				next, _ = e.store.DequeueNextMessage(ctx, threadID)
 			}
 		}
@@ -5010,6 +5115,10 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	e.sessionsMu.Unlock()
 
 	if as == nil {
+		if e.isAnswerSteer(p.SteerID) {
+			e.returnAnswer(ctx, p.ThreadID, p.SteerID)
+			return nil
+		}
 		// Session already exited before steer ran; dispatch as a fresh turn.
 		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification))
 	}
@@ -5022,7 +5131,16 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	as.mu.Unlock()
 
 	if closed || sess == nil {
+		if e.isAnswerSteer(p.SteerID) {
+			e.returnAnswer(ctx, p.ThreadID, p.SteerID)
+			return nil
+		}
 		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification))
+	}
+
+	if v, ok := e.answerSteers.Load(p.SteerID); ok && e.stoppedSince(v.(answerSteer)) {
+		e.takeBackAnswer(ctx, p.SteerID, true) // Goes with the next turn.
+		return nil
 	}
 
 	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
@@ -5044,6 +5162,21 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		steerText = e.appendLinkedThreadContext(ctx, p.ThreadID, p.Text)
 	}
 	if err := sess.Steer(ctx, p.SteerID, steerText, turnAtts); err != nil {
+		if e.isAnswerSteer(p.SteerID) {
+			// Refused, as when the turn just ended. It is owed again before a
+			// held run's drain looks, and isn't steered a second time.
+			if ctrl != nil {
+				ctrl.AckSteer(p.SteerID)
+			}
+			as.takeLedgerNotification(p.SteerID)
+			// A stop that is under way may be why, so let it finish.
+			unlock := e.threadLocks.Lock(p.ThreadID)
+			e.takeBackAnswer(ctx, p.SteerID, false)
+			unlock()
+			<-e.disarmSteer(as, p.SteerID)
+			e.deliverAnswers(ctx, p.ThreadID, answerWaits)
+			return nil
+		}
 		// Queue the steer only behind what a held run's drain takes, so the
 		// drain cannot send it.
 		<-e.disarmSteer(as, p.SteerID)
@@ -5628,6 +5761,7 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, scopes)
 
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusFailed, errMsg)
+	go e.deliverAnswers(context.Background(), thread.ID, answerSteers)
 }
 
 // endUnsentRun ends a run whose turn was never sent, since the thread was
@@ -5831,6 +5965,45 @@ func (e *Engine) defaultProviderID() string {
 		return drivers[0]
 	}
 	return provider.ClaudeDriverID
+}
+
+// inheritedModel is from's model for a thread on providerID, or "" when that is
+// another provider, which may not have the model.
+func inheritedModel(from protocol.Thread, providerID string) string {
+	if from.ProviderID != providerID {
+		return ""
+	}
+	return from.ModelID
+}
+
+// modelForThread is the model a turn of thread runs with on providerID when
+// none is given: the thread's own, the user's default, or the provider's.
+func (e *Engine) modelForThread(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, providerID string) string {
+	preferred := firstNonEmpty(prefs.DefaultProviderID, e.defaultProviderID())
+	if thread.ModelID != "" && firstNonEmpty(thread.ProviderID, preferred) == providerID {
+		return thread.ModelID
+	}
+	// The two preferences can be saved one by one, so they may not match.
+	if prefs.DefaultModelID != "" && preferred == providerID && e.registry.CheckModel(ctx, providerID, prefs.DefaultModelID) == nil {
+		return prefs.DefaultModelID
+	}
+	return e.defaultModelID(ctx, providerID)
+}
+
+// CheckThreadModel refuses a new thread whose model clearly belongs to another
+// provider. An empty providerID is the one the thread would start with.
+func (e *Engine) CheckThreadModel(ctx context.Context, providerID, modelID string) error {
+	if modelID == "" {
+		return nil
+	}
+	if strings.TrimSpace(providerID) == "" {
+		prefs, _ := e.store.GetPreferences(ctx)
+		providerID = firstNonEmpty(prefs.DefaultProviderID, e.defaultProviderID())
+	}
+	if err := e.registry.CheckModel(ctx, providerID, modelID); err != nil {
+		return fmt.Errorf("%w: %w", store.ErrInvalidInput, err)
+	}
+	return nil
 }
 
 func (e *Engine) defaultModelID(ctx context.Context, providerID string) string {
@@ -6207,6 +6380,7 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	} else {
 		b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
 	}
+	b.WriteString("- **GitHub access:** in a managed sandbox, `git` and `gh` use the `gh` login of the hub, which is the machine where the main Nova daemon runs. It may be another machine than the one the user has the app on. If they report that access is missing, that is a setup problem: report the exact reason and fix they print and go on with work that doesn't need GitHub. Never ask the user for a GitHub token, in chat or with `request_credentials`.\n")
 	if thread.ID != "" && !isolated {
 		fmt.Fprintf(&b, "- Save verification screenshots and recordings in `%s/` for automatic capture. Use `artifact_save` for other files, `artifact_list` to inspect captures, and `artifact_attach_pr` to link them.\n", filepath.ToSlash(store.ArtifactDirectory(thread.ID)))
 	}

@@ -64,9 +64,11 @@ type PullsClient struct {
 	account     string
 	accountAt   time.Time
 
-	sandboxCredsMu sync.Mutex
-	sandboxCreds   map[string]string
-	sandboxCredsAt time.Time
+	resolveTool func(name string) (string, error) // WithToolLookup
+	toolPath    func() string
+
+	githubUserMu sync.Mutex
+	lastUser     githubUser
 }
 
 // PullsOption configures a PullsClient.
@@ -111,9 +113,9 @@ func (c *PullsClient) runGHInput(ctx context.Context, repoPath string, extraEnv 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	binPath, err := exec.LookPath(c.ghBin)
+	binPath, toolPath, err := c.findGH()
 	if err != nil {
-		return nil, ErrGHNotFound
+		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	if input != nil {
@@ -125,6 +127,9 @@ func (c *PullsClient) runGHInput(ctx context.Context, repoPath string, extraEnv 
 	mergedExtra := map[string]string{
 		"GH_PROMPT_DISABLED": "1",
 		"NO_COLOR":           "1",
+	}
+	if toolPath != "" {
+		mergedExtra["PATH"] = toolPath
 	}
 	for k, v := range extraEnv {
 		mergedExtra[k] = v
