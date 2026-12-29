@@ -1,0 +1,416 @@
+package panes_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/state"
+)
+
+// archiveBackend serves a Captain's archived crew through thread.list.
+type archiveBackend struct {
+	state.BaseBackend
+	archived []protocol.Thread
+	fail     atomic.Bool
+	lists    atomic.Int32
+}
+
+func (b *archiveBackend) Call(_ context.Context, method string, params, result any) error {
+	if method != protocol.MethodThreadList {
+		return nil
+	}
+	b.lists.Add(1)
+	if b.fail.Load() {
+		return state.ErrBackendUnavailable
+	}
+	if p := params.(protocol.ThreadListParams); p.CaptainID != "thr_cap" || !p.IncludeArchived || !p.IncludeSubagent || p.HostID == "" {
+		return fmt.Errorf("unexpected params %+v", p)
+	}
+	result.(*protocol.ThreadListResult).Threads = slices.Clone(b.archived)
+	return nil
+}
+
+type crewList struct {
+	t       *testing.T
+	st      *state.AppState
+	tid     string
+	be      *archiveBackend
+	mgr     *panes.Manager
+	tt      *ui.Tester
+	crew    []protocol.Thread
+	visible *ui.Signal[bool]
+}
+
+func crewMember(id string, status protocol.ThreadStatus, minutesAgo int) protocol.Thread {
+	at := time.Unix(1_000_000, 0).Add(-time.Duration(minutesAgo) * time.Minute)
+	return protocol.Thread{ID: id, Title: id, CaptainID: "thr_cap", Kind: protocol.ThreadKindSubagent, Status: status, LastMessageAt: &at, UpdatedAt: at}
+}
+
+func openCrewList(t *testing.T, width float32, be *archiveBackend, crew ...protocol.Thread) *crewList {
+	t.Helper()
+	st, tid := crewCaptainState(be)
+	st.Threads[0].CaptainMeta.CrewIDs = nil
+	st.Captains = []protocol.Thread{st.Threads[0]}
+	l := &crewList{t: t, st: st, tid: tid, be: be, mgr: panes.NewManager(), crew: crew, visible: ui.NewSignal(true)}
+	l.sync()
+	pane := crewView(l.mgr, st, tid)
+	l.tt = ui.NewTester(func() { ui.Show(l.visible.Get, pane) }, width, 2600)
+	t.Cleanup(func() { l.tt.Close(); l.mgr.Close() })
+	l.settle()
+	return l
+}
+
+// sync is what the roster sync does when a thread changes.
+func (l *crewList) sync() {
+	l.st.ApplyCaptainRosters(l.st.Captains, map[string][]protocol.Thread{l.tid: slices.Clone(l.crew)}, l.st.NextRosterGen(), l.st.RequestsSeq())
+}
+
+func (l *crewList) settle() {
+	for range 5 {
+		l.tt.Frame()
+		time.Sleep(4 * time.Millisecond)
+	}
+	l.tt.Frame()
+}
+
+func (l *crewList) set(id string, change func(*protocol.Thread)) {
+	i := slices.IndexFunc(l.crew, func(t protocol.Thread) bool { return t.ID == id })
+	change(&l.crew[i])
+	l.sync()
+	l.tt.Frame()
+}
+
+func (l *crewList) click(label string) {
+	l.t.Helper()
+	if err := l.tt.Click(label); err != nil {
+		l.t.Fatalf("click %q: %v; texts=%q", label, err, l.tt.Texts())
+	}
+	l.tt.MoveTo(ui.Point{})
+	l.settle()
+}
+
+// rows returns the titles shown, top to bottom.
+func (l *crewList) rows() string {
+	type row struct {
+		id string
+		y  float32
+	}
+	var rows []row
+	seen := map[string]bool{}
+	for _, t := range slices.Concat(l.crew, l.be.archived) {
+		if r, ok := l.tt.Find(t.ID); ok && !seen[t.ID] && l.tt.HasExactText(t.ID) {
+			seen[t.ID] = true
+			rows = append(rows, row{t.ID, r.Y})
+		}
+	}
+	slices.SortFunc(rows, func(a, b row) int { return int(a.y - b.y) })
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.id
+	}
+	return strings.Join(ids, " ")
+}
+
+func (l *crewList) wantRows(when, want string) {
+	l.t.Helper()
+	if got := l.rows(); got != want {
+		l.t.Errorf("%s:\n got %s\nwant %s", when, got, want)
+	}
+}
+
+func (l *crewList) wantTexts(want ...string) {
+	l.t.Helper()
+	for _, w := range want {
+		if !l.tt.HasExactText(w) {
+			l.t.Errorf("missing %q; texts=%q", w, l.tt.Texts())
+		}
+	}
+}
+
+const (
+	idle    = protocol.ThreadStatusIdle
+	working = protocol.ThreadStatusWorking
+	waiting = protocol.ThreadStatusWaiting
+)
+
+func settled(t protocol.Thread) protocol.Thread {
+	t.Disposition, t.Settled = protocol.DispositionSettled, true
+	return t
+}
+
+func archived(t protocol.Thread) protocol.Thread {
+	t.Archived = true
+	return t
+}
+
+func mixedCrew() []protocol.Thread {
+	return []protocol.Thread{
+		crewMember("i-old", idle, 50), crewMember("w-old", working, 40), settled(crewMember("d-new", idle, 1)),
+		crewMember("i-new", idle, 5), crewMember("w-new", working, 2), crewMember("needs", waiting, 90),
+	}
+}
+
+func TestCrewListGroupsCountsAndOrder(t *testing.T) {
+	be := &archiveBackend{archived: []protocol.Thread{archived(crewMember("a-1", idle, 3)), crewMember("i-old", idle, 50)}}
+	l := openCrewList(t, 720, be, mixedCrew()...)
+
+	l.wantTexts("All 6", "Working 2", "Idle 3", "Done 2")
+	l.wantRows("all", "needs w-new w-old i-new i-old d-new")
+
+	// Crew that need the user stay, whatever the filter.
+	l.click("Working 2")
+	l.wantRows("working", "needs w-new w-old")
+	l.click("Idle 3")
+	l.wantRows("idle", "needs i-new i-old")
+	l.click("Done 2")
+	l.wantRows("done", "needs d-new a-1")
+	l.wantTexts("done", "archived")
+	l.click("All 6")
+	l.wantRows("all again", "needs w-new w-old i-new i-old d-new")
+
+	// Only a change of membership fetches archived crew again.
+	n := be.lists.Load()
+	for i := range 20 {
+		l.set("w-old", func(t *protocol.Thread) { t.UpdatedAt = t.UpdatedAt.Add(time.Duration(i) * time.Second) })
+	}
+	l.settle()
+	if got := be.lists.Load(); got != n {
+		t.Errorf("updates fetched archived crew %d more times", got-n)
+	}
+	be.archived = append(be.archived, archived(l.crew[0]))
+	l.crew = l.crew[1:]
+	l.sync()
+	l.settle()
+	if got := be.lists.Load(); got != n+1 {
+		t.Errorf("archiving a member fetched archived crew %d times, want once", got-n)
+	}
+	l.wantTexts("All 5", "Idle 2", "Done 3")
+}
+
+func TestCrewListKeepsStillWhileRead(t *testing.T) {
+	l := openCrewList(t, 720, &archiveBackend{}, mixedCrew()...)
+	l.wantRows("start", "needs w-new w-old i-new i-old d-new")
+
+	// Activity alone moves nothing.
+	l.set("w-old", func(t *protocol.Thread) { now := t.LastMessageAt.Add(24 * time.Hour); t.LastMessageAt = &now })
+	l.wantRows("after a message", "needs w-new w-old i-new i-old d-new")
+
+	// Under the pointer rows hold their place, though they still update.
+	if err := l.tt.Hover("i-new"); err != nil {
+		t.Fatal(err)
+	}
+	l.settle()
+	l.set("w-new", func(t *protocol.Thread) { t.Status = idle })
+	l.set("i-old", func(t *protocol.Thread) { t.Status = working })
+	l.wantRows("hovered", "needs w-new w-old i-new i-old d-new")
+	l.wantTexts("Working 2")
+
+	l.tt.MoveTo(ui.Point{})
+	l.settle()
+	l.wantRows("pointer gone", "needs i-old w-old w-new i-new d-new")
+}
+
+func TestCrewListPaging(t *testing.T) {
+	var crew []protocol.Thread
+	for i := range 40 {
+		crew = append(crew, crewMember(fmt.Sprintf("c%02d", i), idle, i))
+	}
+	l := openCrewList(t, 720, &archiveBackend{}, crew...)
+	count := func(want int) {
+		t.Helper()
+		if got := len(strings.Fields(l.rows())); got != want {
+			t.Errorf("%d rows, want %d", got, want)
+		}
+	}
+	count(8)
+	l.wantTexts("Show more (32 left)")
+
+	// One that needs the user comes to the top from any page.
+	l.set("c35", func(t *protocol.Thread) { t.NeedsAttention = true })
+	l.wantRows("needs you", "c35 c00 c01 c02 c03 c04 c05 c06")
+	l.wantTexts("needs you")
+	// Under the pointer it joins at the end, so nothing moves.
+	if err := l.tt.Hover("c03"); err != nil {
+		t.Fatal(err)
+	}
+	l.settle()
+	l.set("c30", func(t *protocol.Thread) { t.NeedsAttention = true })
+	l.wantRows("needs you, hovered", "c35 c00 c01 c02 c03 c04 c05 c06 c30")
+	l.tt.MoveTo(ui.Point{})
+	l.settle()
+
+	l.click("Show more (32 left)")
+	count(28)
+	l.wantTexts("Show more (12 left)", "Show less")
+	l.click("Show more (12 left)")
+	count(40)
+	if l.tt.HasText("Show more") {
+		t.Error("nothing is left to show")
+	}
+
+	// The page and the filter outlast updates and leaving the pane.
+	l.click("Idle 40")
+	l.set("c01", func(t *protocol.Thread) { t.Title = "c01" })
+	l.visible.Set(false)
+	l.settle()
+	l.visible.Set(true)
+	l.settle()
+	count(40)
+	if !l.tt.Checked("Idle 40") {
+		t.Error("the filter was lost")
+	}
+	l.click("Show less")
+	count(8)
+}
+
+func TestCrewListShortAndEmpty(t *testing.T) {
+	l := openCrewList(t, 720, &archiveBackend{}, crewMember("one", working, 1), crewMember("two", idle, 2))
+	if l.tt.HasText("All 2") || l.tt.HasText("Show more") {
+		t.Errorf("a very short list needs no controls; texts=%q", l.tt.Texts())
+	}
+	l.wantTexts("1 working")
+
+	var crew []protocol.Thread
+	for i := range 10 {
+		crew = append(crew, crewMember(fmt.Sprintf("c%d", i), idle, i))
+	}
+	be := &archiveBackend{}
+	be.fail.Store(true)
+	l = openCrewList(t, 720, be, crew...)
+	if l.tt.HasText("Show more") {
+		t.Error("ten rows need no paging")
+	}
+	l.click("Working 0")
+	l.wantTexts("No working crew.")
+	l.click("Done 0")
+	if !l.tt.HasText("Couldn't load archived crew") {
+		t.Errorf("a failed fetch is not shown; texts=%q", l.tt.Texts())
+	}
+	be.fail.Store(false)
+	be.archived = []protocol.Thread{archived(crewMember("a-1", idle, 3))}
+	l.click("Retry")
+	l.wantRows("after a retry", "a-1")
+}
+
+func TestCrewListKeyboardAndNames(t *testing.T) {
+	var crew []protocol.Thread
+	for i := range 20 {
+		crew = append(crew, crewMember(fmt.Sprintf("c%02d", i), idle, i))
+	}
+	crew[0].Status = working
+	l := openCrewList(t, 720, &archiveBackend{}, crew...)
+	if _, ok := l.tt.AccessNamed("Filter crew"); !ok {
+		t.Error("the filter has no name")
+	}
+	if err := l.tt.Focus("All 20"); err != nil {
+		t.Fatal(err)
+	}
+	l.tt.Key(0, ui.KeyRight)
+	l.settle()
+	if !l.tt.Checked("Working 1") {
+		t.Fatal("the arrows do not choose a filter")
+	}
+	// A count that changes keeps the focus, so the arrows go on working.
+	l.set("c01", func(t *protocol.Thread) { t.Status = working })
+	l.settle()
+	l.tt.Key(0, ui.KeyRight)
+	l.settle()
+	if !l.tt.Checked("Idle 18") {
+		t.Errorf("the filter lost the focus when a count changed")
+	}
+	if err := l.tt.Focus("Show more (10 left)"); err != nil {
+		t.Fatal(err)
+	}
+	l.tt.Key(0, ui.KeyEnter)
+	l.settle()
+	if got := len(strings.Fields(l.rows())); got != 18 {
+		t.Errorf("Enter on Show more: %d rows, want 18", got)
+	}
+}
+
+func TestCrewListNarrow(t *testing.T) {
+	const width = 280
+	for _, n := range []int{20, 99, 120} {
+		var crew []protocol.Thread
+		for i := range n {
+			crew = append(crew, crewMember(fmt.Sprintf("c%03d", i), idle, i))
+		}
+		l := openCrewList(t, width, &archiveBackend{}, crew...)
+		labels := []string{fmt.Sprintf("All %d", n), "Working 0", fmt.Sprintf("Idle %d", n), "Done 0"}
+		for _, dark := range []bool{true, false} {
+			l.tt.SetDark(dark)
+			l.settle()
+			right := float32(0)
+			for _, label := range labels {
+				r, ok := l.tt.Find(label)
+				if !ok {
+					t.Fatalf("missing %q; texts=%q", label, l.tt.Texts())
+				}
+				// With three digits the filter scrolls instead.
+				if r.X < right || n < 100 && r.X+r.W > width {
+					t.Errorf("%q overlaps or clips: %+v after %v", label, r, right)
+				}
+				right = r.X + r.W
+			}
+			more := fmt.Sprintf("Show more (%d left)", n-8)
+			if r, ok := l.tt.Find(more); !ok || r.X < 0 || r.X+r.W > width {
+				t.Errorf("%q clips: %+v", more, r)
+			}
+		}
+		if err := l.tt.Focus(labels[0]); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			l.tt.Key(0, ui.KeyRight)
+			l.settle()
+		}
+		if r, _ := l.tt.Find("Done 0"); !l.tt.Checked("Done 0") || r.X+r.W > width {
+			t.Errorf("%d crew: the arrows do not bring the last filter into view: %+v", n, r)
+		}
+	}
+}
+
+// A hundred crew cost no more rows than a page, and updates that change
+// nothing shown rebuild nothing.
+func TestCrewListWithAHundredCrew(t *testing.T) {
+	var crew []protocol.Thread
+	for i := range 100 {
+		crew = append(crew, crewMember(fmt.Sprintf("c%03d", i), working, i))
+	}
+	l := openCrewList(t, 720, &archiveBackend{}, crew...)
+	if got := len(strings.Fields(l.rows())); got != 8 {
+		t.Fatalf("%d rows, want 8", got)
+	}
+	crewSites := func() int {
+		n := 0
+		for _, r := range l.tt.Remakes() {
+			if strings.Contains(r.At, "overview_crew.go") {
+				n++
+			}
+		}
+		return n
+	}
+	before := crewSites()
+	for i := range 50 {
+		l.set(fmt.Sprintf("c%03d", i), func(t *protocol.Thread) {
+			now := t.LastMessageAt.Add(time.Hour)
+			t.LastMessageAt, t.UpdatedAt = &now, now
+		})
+	}
+	if n := crewSites() - before; n != 0 {
+		t.Errorf("50 updates rebuilt parts of the crew list %d times", n)
+	}
+	l.set("c001", func(t *protocol.Thread) { t.Title = "renamed" })
+	if !l.tt.HasExactText("renamed") {
+		t.Error("a shown row no longer updates")
+	}
+}
