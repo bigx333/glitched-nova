@@ -197,8 +197,8 @@ func TestSidebarFollowsAppearanceWithAMenuOpen(t *testing.T) {
 	}
 }
 
-// A press on another row, which closes the menu and lets the rows catch up,
-// still does what it does without a menu.
+// A press on another row closes the menu and reaches that row, though the rows
+// have moved meanwhile and catch up after it.
 func TestPressOnAnotherRowWithAMenuOpen(t *testing.T) {
 	for _, mode := range []state.SidebarMode{state.SidebarHybrid, state.SidebarModeActivity} {
 		for _, row := range []struct{ id, title, item string }{{"cap-1", "Release Captain", "Demote to Thread"}, {"th-2", "Approve database migration", "Unpin Thread"}} {
@@ -226,6 +226,9 @@ func TestPressOnAnotherRowWithAMenuOpen(t *testing.T) {
 						tt.RightClickAt(p)
 					}
 					tt.Frame()
+					if moved, _ := tt.Find(row.title); what == "click" && mode == state.SidebarHybrid && row.id == "th-2" && moved == at {
+						t.Error("the rows did not catch up after the click")
+					}
 					if r := st.ActiveRoute(); what == "click" && (r.ID != row.id || tt.HasText("Pin Thread")) {
 						t.Errorf("the click did not open the thread: %+v", r)
 					}

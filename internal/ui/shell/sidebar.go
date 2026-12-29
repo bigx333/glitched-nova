@@ -540,6 +540,7 @@ func AppSidebar(st *state.AppState) ui.Element {
 			style.Gap(2),
 			style.Background(func() style.Color { return pal.Get().Chrome }),
 		)
+	holdRowsForPress(sb, act)
 
 	isSplit := ui.NewMemo(func() bool {
 		st.Track(state.DomainSidebar)
@@ -740,12 +741,12 @@ func AppSidebar(st *state.AppState) ui.Element {
 				}, func(l listLayout) {
 					split := l.mode == state.SidebarSplit
 					if split && l.tab == state.SplitTabCaptains {
-						renderSidebarCaptains(st, false)
+						renderSidebarCaptains(st, act, false)
 						return
 					}
 					if !split {
 						// Hybrid and Activity modes keep Captains at the top.
-						renderSidebarCaptains(st, true)
+						renderSidebarCaptains(st, act, true)
 					}
 					sidebarRows(st, act, func() {
 						if l.mode != state.SidebarModeActivity {
@@ -1026,11 +1027,8 @@ func sidebarRows(st *state.AppState, act *sidebarActivityState, build func()) {
 	c := ui.Current()
 	var made uint64
 	rev := ui.NewMemo(func() uint64 {
-		now := st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
-		if act != nil {
-			now += act.version.Get()
-		}
-		if !c.PopoverMenuOpen() {
+		now := act.version.Get() + st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+		if open, pressed := c.PopoverMenuOpen(), act.pressed.Get(); !open && !pressed {
 			made = now
 		}
 		return made
@@ -1038,6 +1036,22 @@ func sidebarRows(st *state.AppState, act *sidebarActivityState, build func()) {
 	ui.Dynamic(func() {
 		rev.Get()
 		build()
+	})
+}
+
+// holdRowsForPress keeps the rows of sb where they are through a press that
+// closes a menu, so that it reaches the row it was made on.
+func holdRowsForPress(sb ui.Element, act *sidebarActivityState) {
+	c := ui.Current()
+	done := func() { act.pressed.Set(false) }
+	sb.ObserveInput(func(ev ui.InputEvent) {
+		switch {
+		case ev.Kind == ui.InputPointerDown && c.PopoverMenuOpen():
+			act.pressed.Set(true)
+			c.After(time.Second, done) // For a release outside sb.
+		case ev.Kind == ui.InputPointerUp && act.pressed.Peek():
+			c.Post(done) // After the click.
+		}
 	})
 }
 
@@ -1053,7 +1067,7 @@ func menuThread(st *state.AppState, id string) (protocol.Thread, bool) {
 	return *th, true
 }
 
-func renderSidebarCaptains(st *state.AppState, collapsible bool) {
+func renderSidebarCaptains(st *state.AppState, act *sidebarActivityState, collapsible bool) {
 	ui.Dynamic(func() {
 		st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
 		renderSidebarCaptainsHeader(st, collapsible)
@@ -1084,7 +1098,7 @@ func renderSidebarCaptains(st *state.AppState, collapsible bool) {
 				return struct{}{}
 			})
 		}, func() {
-			sidebarRows(st, nil, func() {
+			sidebarRows(st, act, func() {
 				if capThread, ok := findCaptain(st, id); ok {
 					visible, _ := sidebarCaptains(st)
 					renderCaptainRow(st, capThread, threadIDsOf(visible))
