@@ -28,7 +28,7 @@ func TestAgentsQueuedMessageRunsWithTheLoweredAccess(t *testing.T) {
 	if _, err := e.user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &plan}); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, 10*time.Second, func() bool {
+	waitUntil(t, "the queued message ran", func() bool {
 		for _, s := range adapter.Sessions() {
 			for _, in := range s.SentTurns() {
 				if in.Text != "next" {
@@ -41,5 +41,5 @@ func TestAgentsQueuedMessageRunsWithTheLoweredAccess(t *testing.T) {
 			}
 		}
 		return false
-	}, "the queued message never ran")
+	})
 }
