@@ -687,6 +687,8 @@ type ThreadListResult struct {
 }
 
 type ThreadCreateParams struct {
+	// ID is chosen by the hub for a Captain on another machine. Agents can't.
+	ID             string          `json:"id,omitempty"`
 	HostID         string          `json:"hostId,omitempty"`
 	Kind           ThreadKind      `json:"kind,omitempty"`
 	ProjectID      string          `json:"projectId,omitempty"`
@@ -807,6 +809,11 @@ type ThreadMoveHostParams struct {
 	ForceStop         bool   `json:"forceStop,omitempty"`
 	ProviderID        string `json:"providerId,omitempty"`
 	ModelID           string `json:"modelId,omitempty"`
+
+	// What the hub has on record for a Captain, never the caller's to say: the ID
+	// for it on the other machine, and its mode instead of what its machine says.
+	CaptainID   string         `json:"-"`
+	CaptainMode PermissionMode `json:"-"`
 }
 
 type ThreadMoveHostResult struct {

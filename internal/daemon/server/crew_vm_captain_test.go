@@ -775,20 +775,77 @@ func TestCaptainWhoseAnswerWasLost(t *testing.T) {
 	}
 }
 
-// A Captain that the user moves to a VM has crew there with the access it had.
-func TestCaptainMovedToAVM(t *testing.T) {
-	f := newVMCaptainFixture(t, 0)
+// A machine that answers with an ID of its own puts no thread on record with it.
+func TestVMCantNameTheCaptainItMade(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
 	ctx := t.Context()
-	low := protocol.PermissionSupervised
-	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.captain.ID, PermissionMode: &low}); err != nil {
-		t.Fatal(err)
-	}
-	res, err := f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: f.captain.ID, TargetHostID: f.kirk.HostID, TargetProjectID: f.kirk.ProjectID, WorktreeMode: "checkout"})
+	foreign, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Foreign", WorktreeMode: "scratch"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if known, err := f.hub.Store().RemoteCaptain(ctx, res.TargetThread.ID); err != nil || known.PermissionMode != low || known.HostID != f.kirk.HostID {
-		t.Errorf("the hub has %+v, %v", known, err)
+	var asked string
+	if err := f.hub.MakeCaptain(ctx, f.kirk.HostID, func(id string) (string, error) {
+		asked = id
+		if known, err := f.hub.Store().RemoteCaptain(ctx, id); err != nil || known.HostID != f.kirk.HostID {
+			t.Errorf("before it is made the hub has %+v, %v", known, err)
+		}
+		return foreign.ID, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{asked, foreign.ID} {
+		if _, err := f.hub.Store().RemoteCaptain(ctx, id); id == "" || !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%q is on record: %v", id, err)
+		}
+	}
+}
+
+// A Captain that the user moves keeps the access that the hub has on record, from
+// its first turn on, whatever its old machine says that it has.
+func TestMovedCaptains(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	low, full := protocol.PermissionSupervised, protocol.PermissionFullAccess
+	p := protocol.LaunchStartParams{ID: "launch_other", Title: "Other", Thread: &protocol.ThreadCreateParams{HostID: "cloud:boat", Title: "Other", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"}}
+	startLaunch(t, f.app, p)
+	other := waitLaunch(t, f.app, p.ID, protocol.LaunchDone).Thread
+	for _, id := range []string{f.captain.ID, f.kirk.ID} {
+		if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: id, PermissionMode: &low}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	move := func(id, hostID string) protocol.Thread {
+		t.Helper()
+		res, err := f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: id, TargetHostID: hostID, WorktreeMode: "scratch", ForceStop: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.TargetThread
+	}
+	for where, id := range map[string]string{"the hub": f.captain.ID, "a VM": f.kirk.ID} {
+		moved := move(id, other.HostID)
+		known, err := f.hub.Store().RemoteCaptain(ctx, moved.ID)
+		if err != nil || known.PermissionMode != low || known.HostID != other.HostID || !known.AskedAt.IsZero() {
+			t.Errorf("from %s: the hub has %+v, %v", where, known, err)
+		}
+		if th, err := f.vms[1].Store().GetThread(ctx, moved.ID); err != nil || th.PermissionMode != low || th.Kind != protocol.ThreadKindCaptain {
+			t.Errorf("from %s: the VM has %+v, %v", where, th, err)
+		}
+	}
+	if back := move(f.kirk.ID, "local"); back.PermissionMode != low {
+		t.Errorf("moved to the hub it may do %s", back.PermissionMode)
+	}
+
+	// Only its old machine calls this one a Captain.
+	claimed, err := f.vms[0].Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Claimed", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.hub.Store().RemoteCaptain(ctx, move(claimed.ID, other.HostID).ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a move put a claimed Captain on record: %v", err)
 	}
 }
 

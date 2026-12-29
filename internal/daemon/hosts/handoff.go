@@ -85,6 +85,10 @@ func MoveThreadToHost(
 		return protocol.ThreadMoveHostResult{}, err
 	}
 
+	if params.CaptainMode != "" {
+		srcThread.PermissionMode = params.CaptainMode
+	}
+
 	// Reject moving an actively running thread unless ForceStop is requested.
 	busy := srcThread.Status == protocol.ThreadStatusWorking || srcThread.Status == protocol.ThreadStatusWaiting || srcThread.ActiveRunID != ""
 	if busy {
@@ -296,6 +300,7 @@ func MoveThreadToHost(
 		}
 	} else {
 		createParams := protocol.ThreadCreateParams{
+			ID:             params.CaptainID,
 			Kind:           srcThread.Kind,
 			ProjectID:      targetProjectID,
 			Title:          srcThread.Title,

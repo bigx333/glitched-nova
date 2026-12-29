@@ -103,3 +103,8 @@ func (s *Server) CheckCaptains(ctx context.Context) { s.checkCaptains(ctx) }
 func (s *Server) RememberThread(th protocol.Thread, hostID string) {
 	s.rememberRemoteThreadInfo(th, hostID)
 }
+
+// MakeCaptain has create make a Captain on another machine, whatever ID that answers.
+func (s *Server) MakeCaptain(ctx context.Context, hostID string, create func(id string) (string, error)) error {
+	return s.makeCaptain(ctx, hostID, "Captain", protocol.PermissionFullAccess, create)
+}

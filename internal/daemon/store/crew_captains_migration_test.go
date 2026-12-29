@@ -67,3 +67,41 @@ func TestCaptainsOnVMsAreTakenOverOnce(t *testing.T) {
 	}
 	_ = s.Close()
 }
+
+// What a machine says about a Captain never brings back one that was removed, nor
+// changes one of another machine.
+func TestUpdatesDontPutACaptainOnRecord(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	card := CaptainCard{Thread: protocol.Thread{ID: "thr_kirk", Title: "Kirk"}}
+	if err := s.SaveRemoteCaptain(ctx, RemoteCaptain{HostID: "vm", PermissionMode: protocol.PermissionPlan, CaptainCard: card}); err != nil {
+		t.Fatal(err)
+	}
+	again := RemoteCaptain{HostID: "other", PermissionMode: protocol.PermissionFullAccess, CaptainCard: card}
+	if err := s.SaveRemoteCaptain(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	card.Thread.Title = "Jim"
+	if err := s.UpdateRemoteCaptain(ctx, "other", card); !errors.Is(err, ErrNotFound) {
+		t.Errorf("another machine's update: %v", err)
+	}
+	if err := s.UpdateRemoteCaptain(ctx, "vm", card); err != nil {
+		t.Error(err)
+	}
+	if c, err := s.RemoteCaptain(ctx, "thr_kirk"); err != nil || c.HostID != "vm" || c.PermissionMode != protocol.PermissionPlan || c.Thread.Title != "Jim" {
+		t.Errorf("on record is %+v, %v", c, err)
+	}
+	if err := s.DeleteRemoteCaptain(ctx, "thr_kirk"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateRemoteCaptain(ctx, "vm", card); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an update after the removal: %v", err)
+	}
+	if _, err := s.RemoteCaptain(ctx, "thr_kirk"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the update brought it back: %v", err)
+	}
+}

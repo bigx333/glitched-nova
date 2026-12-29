@@ -234,8 +234,7 @@ type CaptainCard struct {
 	Rules  string          `json:"rules,omitempty"` // CREW.md of its Drive
 }
 
-// SaveRemoteCaptain stores what is new about a Captain, but not the permission
-// mode of one that is known.
+// SaveRemoteCaptain puts a Captain on record. One that is there stays as it is.
 func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 	if c.Thread.ID == "" || c.HostID == "" {
 		return ErrInvalidInput
@@ -246,9 +245,26 @@ func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 	}
 	_, err = s.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `INSERT INTO remote_captains (captain_id, host_id, permission_mode, card_json, asked_at) VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT(captain_id) DO UPDATE SET host_id = excluded.host_id, card_json = excluded.card_json, asked_at = excluded.asked_at`,
+			ON CONFLICT(captain_id) DO NOTHING`,
 		Args: []any{c.Thread.ID, c.HostID, string(c.PermissionMode), string(card), timeToInt64(c.AskedAt)},
 	}})
+	return err
+}
+
+// UpdateRemoteCaptain stores what a Captain's machine says about it. It returns
+// ErrNotFound for one that isn't on record there, or not any more.
+func (s *Store) UpdateRemoteCaptain(ctx context.Context, hostID string, c CaptainCard) error {
+	card, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE remote_captains SET card_json = ?, asked_at = 0 WHERE captain_id = ? AND host_id = ?`,
+		Args: []any{string(card), c.Thread.ID, hostID},
+	}})
+	if err == nil && res[0].Changes == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 
@@ -303,8 +319,8 @@ func (s *Store) CreateCrewThread(ctx context.Context, id string, p protocol.Thre
 	if id == "" || captain.CaptainID == "" {
 		return protocol.Thread{}, ErrInvalidInput
 	}
-	p.CaptainID, p.ParentThreadID = "", ""
-	return s.createThread(ctx, id, p, nil, &newCrew{captain: captain})
+	p.ID, p.CaptainID, p.ParentThreadID = id, "", ""
+	return s.createThread(ctx, p, nil, &newCrew{captain: captain})
 }
 
 type newCrew struct {

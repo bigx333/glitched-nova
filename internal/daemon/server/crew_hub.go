@@ -35,7 +35,7 @@ const (
 	captainMakeLimit = 10 * time.Minute
 )
 
-const notOnRecord = "The Nova hub has no record of this thread as a Captain, so it can't have crew on other machines. The user can create a new Captain in the Nova app, which can."
+const notOnRecord = "The Nova hub has no record of this thread as a Captain, so it can't have crew on other machines. The user can create a new Captain in the Nova app, which can. If this VM ran an older version of Nova when the Captain was made, update the VM first."
 
 // errNotOnRecord answers a thread that only its own machine calls a Captain.
 var errNotOnRecord = refuse(protocol.ErrCodeForbidden, notOnRecord)
@@ -330,7 +330,9 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 	if call.Captain.Rules != "" || known.Thread.Title != call.Captain.Thread.Title {
 		card := *call.Captain
 		card.Rules = cmp.Or(card.Rules, known.Rules)
-		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, CaptainCard: card}); err != nil {
+		if err := s.store.UpdateRemoteCaptain(ctx, hostID, card); errors.Is(err, store.ErrNotFound) {
+			return "", errNotOnRecord
+		} else if err != nil {
 			return "", err
 		}
 	}
@@ -516,18 +518,27 @@ func (s *Server) expectCaptain(ctx context.Context, hostID string, p protocol.Ca
 	return th, s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: p.PermissionMode, AskedAt: time.Now(), CaptainCard: store.CaptainCard{Thread: th}})
 }
 
-// recordCaptain records a Captain that a sandbox has made for the hub under an ID
-// of its own. Its answer can't name a thread of another machine, nor change what
-// is on the record already.
-func (s *Server) recordCaptain(ctx context.Context, hostID, id, title string, mode protocol.PermissionMode) error {
-	if _, err := s.store.RemoteCaptain(ctx, id); !errors.Is(err, store.ErrNotFound) {
+// makeCaptain has create make a Captain on another machine. On a sandbox it is
+// one on record, under the ID that create gets. create returns the ID that the
+// machine answered with. Another one, as from an older novad, isn't recorded: it
+// could be a thread of any machine.
+func (s *Server) makeCaptain(ctx context.Context, hostID, title string, mode protocol.PermissionMode, create func(id string) (string, error)) error {
+	if !s.managesSandbox(ctx, hostID) {
+		_, err := create("")
 		return err
 	}
-	if !s.managesSandbox(ctx, hostID) || s.resolveThreadHost(ctx, id) != hostID {
-		return nil
+	th, err := s.expectCaptain(ctx, hostID, protocol.CaptainCreateParams{Title: title, PermissionMode: mode})
+	if err != nil {
+		return err
 	}
-	return s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: mode,
-		CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: id, Kind: protocol.ThreadKindCaptain, Title: title}}})
+	made, err := create(th.ID)
+	bg := context.WithoutCancel(ctx)
+	if isDefinitivePeerRejection(err) || (err == nil && made != th.ID) {
+		_ = s.store.DeleteRemoteCaptain(bg, th.ID)
+	} else if err == nil {
+		err = s.store.RemoteCaptainMade(bg, th.ID)
+	}
+	return err
 }
 
 // forgetCaptain lets go of the crew of a Captain on a sandbox that is no more.

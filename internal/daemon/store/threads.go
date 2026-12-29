@@ -33,10 +33,10 @@ const threadSelectCols = `
 // CreateThread creates a new thread (or captain/side_thread/subagent/automation),
 // assigns optional folder membership and tags atomically, and returns it.
 func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
-	return s.createThread(ctx, "", p, nil, nil)
+	return s.createThread(ctx, p, nil, nil)
 }
 
-func (s *Store) createThread(ctx context.Context, id string, p protocol.ThreadCreateParams, draft *SubagentState, crew *newCrew) (protocol.Thread, error) {
+func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams, draft *SubagentState, crew *newCrew) (protocol.Thread, error) {
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 
@@ -49,9 +49,9 @@ func (s *Store) createThread(ctx context.Context, id string, p protocol.ThreadCr
 		title = "New Thread"
 	}
 	if draft != nil {
-		id = draft.ThreadID
+		p.ID = draft.ThreadID
 	}
-	id = cmp.Or(id, "thr_"+uuid.NewString())
+	id := cmp.Or(p.ID, "thr_"+uuid.NewString())
 	captainMetaJSON, err := marshalOptionalJSON(p.CaptainMeta)
 	if err != nil {
 		return protocol.Thread{}, err
@@ -1022,7 +1022,8 @@ func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParam
 		perm = protocol.PermissionFullAccess
 	}
 	meta := p.Meta
-	return s.createThread(ctx, p.ID, protocol.ThreadCreateParams{
+	return s.CreateThread(ctx, protocol.ThreadCreateParams{
+		ID:             p.ID,
 		HostID:         p.HostID,
 		Kind:           protocol.ThreadKindCaptain,
 		Title:          title,
@@ -1036,7 +1037,7 @@ func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParam
 		Speed:          p.Speed,
 		PermissionMode: perm,
 		CaptainMeta:    &meta,
-	}, nil, nil)
+	})
 }
 
 // UpdateCaptain updates a captain's title and CaptainMeta.
