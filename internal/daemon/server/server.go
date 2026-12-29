@@ -283,8 +283,10 @@ type Server struct {
 
 	sandboxDeleteLocks *orchestrator.KeyedLock
 	// freshSandboxes holds the hosts of sandboxes made for a launch since this
-	// hub started, until anything but that launch uses them.
+	// hub started, until anything but that launch uses them. The value is the
+	// ID of the launch, or "" if a client runs it.
 	freshSandboxes sync.Map
+	sandboxGate    sandboxGate
 
 	// deletedMachines holds the sandboxes that are gone but have chats kept here.
 	deletedMu       sync.RWMutex
@@ -583,6 +585,7 @@ func New(cfg Config) (*Server, error) {
 			SandboxWaker:    s.wakeSandboxHost,
 			HostDeleted:     s.errIfMachineDeleted,
 			OnProxyActivity: s.onRemoteProxyActivity,
+			EnterHost:       s.enterSandbox,
 			LocalStatus:     s.localHostStatus,
 			PeerSession:     s.servePoolRelay,
 		})

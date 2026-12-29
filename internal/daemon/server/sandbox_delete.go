@@ -289,12 +289,15 @@ func (s *Server) deleteSandboxKeepingChats(ctx context.Context, h protocol.Host,
 		return protocol.NewSandboxDeleteNeedsConfirm(fmt.Sprintf("The sandbox %q was not deleted.", p.Name),
 			"Set confirm to delete it, and allowHistoryLoss if messages may be lost.", p)
 	}
-	return s.destroySandbox(ctx, h, nil)
+	return s.destroySandbox(ctx, h, nil, nil)
 }
 
+var errSetupInterrupted = errors.New("its setup or cleanup was interrupted or took too long, so others may work on it by now")
+
 // destroySandbox deletes a sandbox at its provider and keeps the hub's copy of
-// its chats, except for the threads in leaving, which the user deleted.
-func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []string) error {
+// its chats, except for the threads in leaving, which the user deleted. If the
+// user didn't ask for it, mayDelete is the renew of the caller's own block.
+func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []string, mayDelete func() bool) error {
 	hostID, sandboxID := h.ID, h.Sandbox.SandboxID
 	unlock := s.sandboxDeleteLocks.Lock(sandboxID)
 	defer unlock()
@@ -303,6 +306,10 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 	// What its crew said since the user confirmed goes with it otherwise.
 	if err := s.collectLastNews(ctx, hostID); err != nil {
 		slog.Warn("collect the last reports from a sandbox", "sandbox", sandboxID, "err", err)
+	}
+	if mayDelete != nil && !mayDelete() {
+		s.noteDeleteFailed(ctx, h, errSetupInterrupted)
+		return errSetupInterrupted
 	}
 	delCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -360,15 +367,16 @@ func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause er
 }
 
 // destroyFailedSetup deletes a sandbox whose setup failed, with any thread that
-// the setup made there. The user has never worked on it, so nobody is asked.
-func (s *Server) destroyFailedSetup(ctx context.Context, h protocol.Host) error {
+// the setup made there. Nobody is asked, because nobody else could work on it
+// while block held.
+func (s *Server) destroyFailedSetup(ctx context.Context, h protocol.Host, block *sandboxBlock) error {
 	var made []string
 	if h.ID != "" {
 		for _, th := range s.threadsOnHost(ctx, h.ID) {
 			made = append(made, th.ID)
 		}
 	}
-	err := s.destroySandbox(ctx, h, made)
+	err := s.destroySandbox(ctx, h, made, block.renew)
 	if err != nil {
 		slog.Warn("delete a sandbox whose setup failed", "sandbox", h.Sandbox.SandboxID, "err", err)
 	}
@@ -471,7 +479,7 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil {
 			takeOffSandbox(ctx, cli, slices.Concat(with, []string{p.ID}), 10*time.Second)
 		}
-		if err := s.destroySandbox(ctx, host, append(with, p.ID)); err != nil {
+		if err := s.destroySandbox(ctx, host, append(with, p.ID), nil); err != nil {
 			return nil, fmt.Errorf("the sandbox %q could not be deleted: %w", preview.Name, err)
 		}
 		return protocol.OKResult{OK: true}, nil

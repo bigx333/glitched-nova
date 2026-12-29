@@ -75,6 +75,23 @@ func (s *Server) SandboxIsFresh(hostID string) bool {
 	return fresh
 }
 
+// SandboxIsBlocked looks at the block without being work itself.
+func (s *Server) SandboxIsBlocked(hostID string) bool {
+	s.sandboxGate.mu.Lock()
+	defer s.sandboxGate.mu.Unlock()
+	return s.sandboxGate.blockedLocked(hostID, "") != nil
+}
+
+// SetSandboxCleanupLimit returns a function that restores the old limit.
+func SetSandboxCleanupLimit(d time.Duration) (restore func()) {
+	old := sandboxCleanupLimit
+	sandboxCleanupLimit = d
+	return func() { sandboxCleanupLimit = old }
+}
+
+// SandboxLaunchTimeout is how long the launch of a sandbox may take.
+const SandboxLaunchTimeout = sandboxLaunchTimeout
+
 // CleanUpAfterFailedCaptain is what the hub does when the first Captain of a new
 // sandbox could not start.
 func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {

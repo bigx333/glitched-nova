@@ -28,9 +28,12 @@ func (s *Server) attachmentData(att protocol.Attachment) ([]byte, error) {
 // while the host sleeps. An ID the hub doesn't know has to be the host's
 // already. Any attachment that can't get there is an error: the host would
 // drop it without a word, and the agent would answer a message missing it.
-func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID string, ids []string) ([]string, error) {
+func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID, method string, ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return ids, nil
+	}
+	if err := s.enterSandbox(ctx, hostID, method); err != nil {
+		return nil, err
 	}
 	cli, err := s.hosts.PeerClient(ctx, hostID)
 	if err != nil {
