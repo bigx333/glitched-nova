@@ -138,6 +138,7 @@ func TestOpenToolGroupStaysOpenAsTheAgentWorks(t *testing.T) {
 	changeChat(st, tt, func() {
 		st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], protocol.Message{ID: "a", ThreadID: toolsThread, RunID: "run-live", Role: protocol.RoleAssistant, Status: "streaming", Text: "Nearly there", CreatedAt: time.Now()})
 	})
+	tt.Advance(time.Second) // streamed words come in one by one
 	open("reply", "Step live-2", "Nearly there")
 	changeChat(st, tt, func() {
 		for i := range st.ActiveTurnItems[toolsThread] {
