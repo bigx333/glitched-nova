@@ -11,6 +11,7 @@ import (
 
 	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 func TestVersionAndHelp(t *testing.T) {
@@ -170,5 +171,24 @@ func TestCommandsRefuseWhatTheyDoNotUnderstand(t *testing.T) {
 		if err != nil || !strings.Contains(stdout.String(), "data-dir") || stderr.Len() != 0 {
 			t.Errorf("novad %s --help: %v, stdout %q, stderr %q", cmd, err, stdout.String(), stderr.String())
 		}
+	}
+}
+
+func TestSetUpSandboxGitHubOnlyInManagedSandboxes(t *testing.T) {
+	t.Setenv(sandboxgithub.EnvEnable, "")
+	dir := t.TempDir()
+	if setup, err := setUpSandboxGitHub(dir); setup != nil || err != nil {
+		t.Fatalf("on an ordinary machine: %v, %v", setup, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("wrote %v on an ordinary machine", entries)
+	}
+	t.Setenv(sandboxgithub.EnvEnable, "1")
+	setup, err := setUpSandboxGitHub(dir)
+	if err != nil || setup == nil {
+		t.Fatalf("in a managed sandbox: %v, %v", setup, err)
+	}
+	if _, set := os.LookupEnv(sandboxgithub.EnvEnable); set {
+		t.Error("children inherit the flag")
 	}
 }

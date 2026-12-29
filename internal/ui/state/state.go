@@ -406,6 +406,7 @@ type AppState struct {
 	DeletedMachines         []protocol.DeletedMachine
 	SandboxProviders        []protocol.SandboxProviderInfo
 	Sandboxes               []protocol.SandboxInstance
+	sandboxGitHub           sandboxGitHub
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
 	prefsSaveMu             sync.Mutex
@@ -3287,6 +3288,9 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 		if delID := strings.TrimSpace(h.EntityID); delID != "" {
 			s.RemoveProject(delID)
 		}
+	}
+	if h.Table == protocol.TableSandboxes && h.EntityID == "github" {
+		s.sandboxGitHubHint()
 	}
 	if h.Table == protocol.TableSandboxes && h.Op == protocol.HintDelete {
 		if delID := strings.TrimSpace(h.EntityID); delID != "" {

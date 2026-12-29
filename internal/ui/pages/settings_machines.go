@@ -327,7 +327,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"dev-sandbox-git-creds",
 			"Forward GitHub credentials to sandboxes",
-			"Pass your hub gh login and git identity into managed sandboxes for clone, push, fetch, commit, and gh CLI (env only, never written to disk).",
+			"Let git and gh in managed sandboxes use this hub's gh login and git identity while connected. Never written to disk there. Turning it off counts at once.",
 			"github git credentials token gh sandbox clone push identity",
 			q,
 			pal,
@@ -337,6 +337,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 				})
 			},
 		)
+		renderSandboxGitHubRow(st, pal)
 		settingRowItem("dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, pal, func() {
 			setField(cloneSig).
 				Placeholder(clonePlaceholder).

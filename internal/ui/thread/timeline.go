@@ -773,10 +773,21 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						return st.PendingLaunch(threadID) == nil
 					}, func() {
 						renderRateLimitBanner(st, threadID)
+						renderSandboxGitHubBanner(st, threadID)
 					})
 					renderTakeoverStack(st, threadID, cs.typing, func(ts *takeoverUIState) { cs.takeovers = ts })
 					renderMessageQueue(st, threadID)
 
+					submitAs := func(text, delivery string) {
+						if st.PendingLaunch(threadID) != nil {
+							return
+						}
+						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
+						ts.FollowEnd.Set(true)
+						if l := ts.ListEl.Peek(); l != nil {
+							l.ScrollToEnd()
+						}
+					}
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,
 						ThreadID:  threadID,
@@ -801,16 +812,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 							}
 							return "Setting up environment…"
 						},
-						OnSubmit: func(text string) {
-							if st.PendingLaunch(threadID) != nil {
-								return
-							}
-							sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn))
-							ts.FollowEnd.Set(true)
-							if l := ts.ListEl.Peek(); l != nil {
-								l.ScrollToEnd()
-							}
-						},
+						OnSubmit:   func(text string) { submitAs(text, "") },
+						OnSubmitAs: submitAs,
 						OnStop:     stopActiveRun,
 						OnCompact:  compactThread,
 						OnFork:     forkCurrentThread,
@@ -2474,7 +2477,7 @@ func retryFailedThread(st *state.AppState, cs *composerState, th *protocol.Threa
 	}
 	// The retry prompt is not the user's draft: the composer's attachments
 	// stay for the user's own message.
-	postThreadMessage(st, cs, threadID, prompt, nil, false, false)
+	postThreadMessage(st, cs, threadID, prompt, nil, false, false, "")
 }
 
 func deleteFailedThread(st *state.AppState, th *protocol.Thread, threadID string) {
@@ -3782,13 +3785,14 @@ func attachmentSendTime(atts []protocol.Attachment) time.Duration {
 }
 
 // sendThreadMessage sends text with attachments, using cs for the model,
-// permission and delivery settings. If the hub doesn't take it, the composer
-// gets it back.
-func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool) {
-	postThreadMessage(st, cs, threadID, text, attachments, isRunning, true)
+// permission and delivery settings. busyDelivery, "steer" or "queue", says how
+// it reaches a running turn; "" goes by the setting. If the hub doesn't take
+// it, the composer gets it back.
+func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool, busyDelivery string) {
+	postThreadMessage(st, cs, threadID, text, attachments, isRunning, true, busyDelivery)
 }
 
-func postThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning, giveBack bool) {
+func postThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning, giveBack bool, busyDelivery string) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -3800,7 +3804,7 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 	}
 
 	delivery := "auto"
-	steer := isRunning && busyDeliveryFor(st, cs, threadID) == "steer"
+	steer := isRunning && cmp.Or(busyDelivery, busyDeliveryFor(st, cs, threadID)) == "steer"
 	var optimisticID, queuedID string
 	if isRunning && !steer {
 		delivery = "queue"

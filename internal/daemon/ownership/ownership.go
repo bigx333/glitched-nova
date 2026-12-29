@@ -167,6 +167,7 @@ var Files = []Entry{
 	note(Disposable, "cli-updates.json", "cache"),
 	note(Disposable, "client-models-cache.json", "the app's cache of a hub"),
 	note(Disposable, "client-cache.sqlite", "the app's cache of a hub"),
+	note(Disposable, "github", "git settings and gh wrapper of a sandbox, written again by its daemon; never holds a login"),
 	note(Disposable, "daemon.lock", "held while the daemon runs"),
 	note(Disposable, "daemon.json", "address of the running daemon"),
 	note(Disposable, "novad.sock", "socket of the running daemon"),
