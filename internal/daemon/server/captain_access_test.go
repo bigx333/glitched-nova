@@ -82,8 +82,10 @@ func TestOverlappingChangesOfACaptainsAccess(t *testing.T) {
 			t.Fatal(err)
 		}
 		wg.Wait()
-		if th, err := f.app.ThreadGet(ctx, f.captain.ID); err != nil || th.PermissionMode != low {
-			t.Fatalf("the Captain has %s again, %v", th.PermissionMode, err)
+		if th, err := f.app.ThreadGet(ctx, f.captain.ID); err != nil {
+			t.Fatal(err)
+		} else if th.PermissionMode != low {
+			t.Fatalf("the Captain has %s again", th.PermissionMode)
 		}
 
 		for i, cli := range []*client.Client{f.app, phone, f.app, phone} {
@@ -96,8 +98,11 @@ func TestOverlappingChangesOfACaptainsAccess(t *testing.T) {
 		wg.Wait()
 		th, err := f.app.ThreadGet(ctx, f.kirk.ID)
 		known, kerr := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID)
-		if err != nil || kerr != nil || th.PermissionMode != known.PermissionMode {
-			t.Fatalf("the VM has %s and the hub %s; %v, %v", th.PermissionMode, known.PermissionMode, err, kerr)
+		if err != nil || kerr != nil {
+			t.Fatal(err, kerr)
+		}
+		if th.PermissionMode != known.PermissionMode {
+			t.Fatalf("the VM has %s and the hub %s", th.PermissionMode, known.PermissionMode)
 		}
 	}
 }
