@@ -345,11 +345,19 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 		t.Fatalf("expected streamed tool activity item in AppState, got items=%+v", st.TurnItemsFor(th.ID))
 	}
 
-	// Verify notification hook fired on completed run.
-	notifMu.Lock()
-	notifCount := len(notifTitles)
-	notifMu.Unlock()
-	if notifCount == 0 {
+	// Verify notification hook fired on completed run. The daemon saves the
+	// thread as idle before it publishes the run's end, so a reload can show
+	// the thread idle first.
+	notified := func() bool {
+		notifMu.Lock()
+		defer notifMu.Unlock()
+		return len(notifTitles) > 0
+	}
+	for !notified() && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+		queue.Drain()
+	}
+	if !notified() {
 		t.Fatal("expected completion notification callback to fire on DeltaRunEnd")
 	}
 

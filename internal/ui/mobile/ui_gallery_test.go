@@ -82,6 +82,8 @@ func openChat(id string) func(*mobileGallery) {
 func chatAt(prefix string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, galChat)
+		g.settle()
+		g.sh.ChatScroll.ScrollTo(0, 0)
 		g.scrollTo(g.sh.ChatScroll, prefix)
 	}
 }
