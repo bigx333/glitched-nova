@@ -403,7 +403,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	watchHub := cfg.WatchHub
 	if watchHub == nil {
-		watchHub = workspace.NewFsWatchHub()
+		watchHub = workspace.NewFsWatchHub(workspace.WithWatchDataDir(cfg.DataDir))
 	}
 	searchSvc := cfg.Search
 	if searchSvc == nil {
@@ -2179,8 +2179,9 @@ func (c *wsConn) startStream(req protocol.Request) {
 	subscribed := make(chan struct{})
 	onSubscribed := sync.OnceFunc(func() { close(subscribed) })
 	streamCtx = context.WithValue(streamCtx, onSubscribedContextKey{}, onSubscribed)
-	if req.Method == protocol.MethodSubscribeEvents || req.Method == protocol.MethodSubscribeThread {
-		// Whatever the client reads next must not miss events after it.
+	switch req.Method {
+	case protocol.MethodSubscribeEvents, protocol.MethodSubscribeThread, protocol.MethodSubscribeFS:
+		// Whatever the client asks next must not miss events after it.
 		defer func() { <-subscribed }()
 	}
 
