@@ -1001,6 +1001,7 @@ type turnStartEffectPayload struct {
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
+	FromQueue     bool     `json:"fromQueue,omitempty"`
 
 	// Set as the turn starts, see carryAnswers.
 	carried    string // Answers to cards that go along with Text.
@@ -1193,8 +1194,8 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
 	permMode := p.PermissionMode
-	if p.FromQueue != "" && p.FromAgent {
-		permMode = e.cappedAccess(ctx, thread.ID, permMode)
+	if p.FromQueue != "" && allowsLess(thread.PermissionMode, permMode) {
+		permMode = thread.PermissionMode // It was lowered while the message waited.
 	}
 	if permMode == "" {
 		permMode = thread.PermissionMode
@@ -1291,28 +1292,22 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		}
 	}
 
-	if p.FromQueue != "" && p.FromAgent { // Once more, as an interrupt can take a while.
-		permMode = e.cappedAccess(ctx, thread.ID, permMode)
-	}
 	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg)
 }
 
 // turnHasSettingsOf reports whether the turn that runs has the settings that
-// the queued message p was sent with, if any, and no more than access if p is
-// an agent's.
+// the queued message p was sent with, if any, and no more than access.
 func (e *Engine) turnHasSettingsOf(thread protocol.Thread, p protocol.MessageSendParams, access protocol.PermissionMode) bool {
-	if p.ProviderID == "" && p.PermissionMode == "" && !p.FromAgent {
-		return true
-	}
+	plain := p.ProviderID == "" && p.PermissionMode == ""
 	as := e.liveSession(thread.ID)
 	if as == nil {
-		return false
+		return plain
 	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return as.activeRunID == thread.ActiveRunID && // Else it is the session of the turn before.
+	return (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
+		!allowsLess(access, as.permissionMode) &&
 		(p.PermissionMode == "" || as.permissionMode == access) &&
-		(!p.FromAgent || !allowsLess(access, as.permissionMode)) &&
 		(p.ProviderID == "" || as.providerID == p.ProviderID && as.modelID == p.ModelID && as.effort == p.Effort && as.speed == p.Speed)
 }
 
@@ -1385,8 +1380,8 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 		CreatedAt:   now,
 	}
 	var settingsJSON []byte
-	if p.ProviderID != "" || p.PermissionMode != "" || p.FromAgent {
-		qm.Settings = &protocol.QueuedSettings{ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, Speed: p.Speed, PermissionMode: p.PermissionMode, FromAgent: p.FromAgent}
+	if p.ProviderID != "" || p.PermissionMode != "" {
+		qm.Settings = &protocol.QueuedSettings{ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, Speed: p.Speed, PermissionMode: p.PermissionMode}
 		settingsJSON, _ = json.Marshal(qm.Settings)
 	}
 
@@ -1629,6 +1624,7 @@ func (e *Engine) startTurnLocked(
 		Speed:         string(speed),
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
+		FromQueue:     p.FromQueue != "",
 	})
 
 	effects := []store.EffectInput{
@@ -2523,7 +2519,7 @@ func queuedSendParams(qm protocol.QueuedMessage, attachmentIDs []string, deliver
 	p := protocol.MessageSendParams{ThreadID: qm.ThreadID, Text: qm.Text, AttachmentIDs: attachmentIDs, Delivery: delivery, FromQueue: qm.ID}
 	if own := qm.Settings; own != nil {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = own.ProviderID, own.ModelID, own.Effort, own.Speed
-		p.PermissionMode, p.FromAgent = own.PermissionMode, own.FromAgent
+		p.PermissionMode = own.PermissionMode
 	}
 	return p
 }
@@ -3052,10 +3048,21 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	}
 
 	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.
-	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
-	if err != nil {
-		e.startFailed(ctx, thread, p, "", err)
-		return nil
+	var as *activeSession
+	for ready := false; !ready; {
+		as, err = e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
+		if err != nil {
+			e.startFailed(ctx, thread, p, "", err)
+			return nil
+		}
+		ready = true
+		if mode := protocol.PermissionMode(p.Permission); p.FromQueue {
+			// The thread's access may have been lowered since the turn was stored.
+			if now := e.cappedAccess(ctx, thread.ID, mode); now != mode {
+				p.Permission, ready = string(now), false
+				e.turnModes.Store(p.RunID, now)
+			}
+		}
 	}
 
 	// A stop can also arrive while a cold provider starts up.

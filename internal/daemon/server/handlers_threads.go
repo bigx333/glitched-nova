@@ -2398,7 +2398,6 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			return nil, err
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
-		p.FromAgent = p.FromAgent || isAgent // Or the hub says so.
 		if th, ok := s.launches.crewThread(p.ThreadID); ok {
 			if th.LastError != "" {
 				return nil, refuse(protocol.ErrCodePrecondition, "%s", th.LastError)

@@ -18,13 +18,26 @@ type queueEnv struct {
 	*testing.T
 	eng     *Engine
 	st      *store.Store
-	adapter *provider.MockAdapter
+	adapter *startAdapter
 	thread  string
+}
+
+// startAdapter calls starting, if set, as a session starts.
+type startAdapter struct {
+	*provider.MockAdapter
+	starting func(provider.SessionRequest)
+}
+
+func (a *startAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+	if a.starting != nil {
+		a.starting(req)
+	}
+	return a.MockAdapter.StartSession(ctx, req, ctrl)
 }
 
 func newQueueEnv(t *testing.T, st *store.Store, script provider.MockTurnScript) *queueEnv {
 	t.Helper()
-	e := &queueEnv{T: t, st: st, adapter: provider.NewMockAdapter(slices.Repeat([]provider.MockTurnScript{script}, 8)...)}
+	e := &queueEnv{T: t, st: st, adapter: &startAdapter{MockAdapter: provider.NewMockAdapter(slices.Repeat([]provider.MockTurnScript{script}, 8)...)}}
 	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(e.adapter), EffectPollInterval: 10 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -67,6 +80,13 @@ func (e *queueEnv) queue(p protocol.MessageSendParams) string {
 		e.Fatalf("%q was not queued", p.Text)
 	}
 	return qm.ID
+}
+
+func (e *queueEnv) access(mode protocol.PermissionMode) {
+	e.Helper()
+	if _, err := e.st.UpdateThread(e.Context(), protocol.ThreadUpdateParams{ID: e.thread, PermissionMode: &mode}); err != nil {
+		e.Error(err)
+	}
 }
 
 func (e *queueEnv) sendNow(id string) {
@@ -197,37 +217,55 @@ func TestQueuedMessageWithOtherSettingsWaitsForItsOwnTurn(t *testing.T) {
 	}
 }
 
-func TestQueuedAgentMessageKeepsToTheThreadsAccess(t *testing.T) {
+func TestQueuedMessageGetsNoMoreThanTheThreadsAccess(t *testing.T) {
+	const plan, asks, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
 	for _, c := range []struct {
-		sendNow bool
-		access  protocol.PermissionMode
-	}{{false, protocol.PermissionFullAccess}, {true, protocol.PermissionFullAccess}, {true, ""}} {
-		sendNow := c.sendNow
-		t.Run(fmt.Sprintf("sendNow=%v access=%q", sendNow, c.access), func(t *testing.T) {
+		name            string
+		own, then, want protocol.PermissionMode
+		sendNow         bool
+	}{
+		{"lowered", full, asks, asks, false},
+		{"lowered, send now", full, asks, asks, true},
+		{"lowered, without its own, send now", "", asks, asks, true},
+		{"raised", plan, full, plan, false},
+		{"raised, send now", plan, full, plan, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			script := endsSoon
-			if sendNow {
+			if c.sendNow {
 				script = runsOn
 			}
 			e := newQueueEnv(t, openTestStore(t), script)
 			e.start()
-			p := protocol.MessageSendParams{Text: "agent", PermissionMode: c.access, FromAgent: true}
-			first := e.queue(p)
-			p.Text, p.PermissionMode, p.FromAgent = "user", protocol.PermissionFullAccess, false
-			second := e.queue(p)
-			supervised := protocol.PermissionSupervised
-			if _, err := e.st.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: e.thread, PermissionMode: &supervised}); err != nil {
-				t.Fatal(err)
+			id := e.queue(protocol.MessageSendParams{Text: "next", PermissionMode: c.own})
+			e.access(c.then)
+			if c.sendNow {
+				e.sendNow(id)
 			}
-			agentTurn, userTurn := "agent model-0 low  supervised", "user model-0 low  full_access"
-			if sendNow {
-				e.sendNow(first)
-				e.waitFor(firstTurn, agentTurn)
-				e.sendNow(second)
-			}
-			e.waitFor(firstTurn, agentTurn, userTurn)
-			if got := e.settings(); got != "model-0 low  supervised" {
+			e.waitFor(firstTurn, "next model-0 low  "+string(c.want))
+			if got := e.settings(); got != "model-0 low  "+string(c.then) {
 				t.Errorf("the thread has %s", got)
 			}
 		})
+	}
+}
+
+// The turn is stored by then, but the agent doesn't have the message yet.
+func TestAccessLoweredWhileTheAgentStartsHoldsForAQueuedMessage(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	e.adapter.starting = func(req provider.SessionRequest) {
+		if req.Model == "model-1" && req.PermissionMode == protocol.PermissionFullAccess {
+			e.access(protocol.PermissionPlan)
+		}
+	}
+	e.start()
+	e.queue(protocol.MessageSendParams{Text: "next", ModelID: "model-1", PermissionMode: protocol.PermissionFullAccess})
+	e.waitFor(firstTurn, "next model-1 low  plan")
+	th, err := e.st.GetThread(t.Context(), e.thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if begun, _ := e.eng.LivePermissionModes(th); begun != protocol.PermissionPlan {
+		t.Errorf("the turn is taken for %q", begun)
 	}
 }
