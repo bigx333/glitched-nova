@@ -2033,22 +2033,24 @@ func (r *cdcRefresher) tellOfMissedRunEnd(cli *client.Client, threadID string, e
 	defer r.wg.Done()
 	b := r.backend
 	grace := cmp.Or(b.runEndGrace, defaultRunEndGrace)
-	var waitedFor time.Time
-	for failed := 0; ; {
+	var end time.Time
+	waited, failed := false, 0
+	for {
 		b.mu.Lock()
+		if !e.listed.Equal(end) {
+			end, waited, failed = e.listed, false, 0
+		}
 		if r.ctx.Err() != nil || b.client != cli || !e.missed() || failed == maxAskAgain {
 			e.asking = false
 			b.mu.Unlock()
 			return
 		}
-		end := e.listed
 		b.mu.Unlock()
-		if !end.Equal(waitedFor) {
-			waitedFor = end
-			sleepCtx(r.ctx, grace)
+		if !waited {
+			waited = sleepCtx(r.ctx, grace)
 			continue
 		}
-		waitedFor = time.Time{} // Whatever comes next is given time again.
+		waited = false // Whatever comes next is given time again.
 		status, errText, err := howRunEnded(r.ctx, cli, threadID, end)
 		if err != nil {
 			failed++
@@ -2091,7 +2093,7 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 	}
 	running := map[string]bool{th.ActiveRunID: true}
 	for _, m := range slices.Backward(res.Messages) {
-		if m.Role != protocol.RoleAssistant || running[m.RunID] {
+		if m.Role != protocol.RoleAssistant || running[m.RunID] || m.CreatedAt.After(end) {
 			continue
 		}
 		if m.Status == "streaming" {
