@@ -530,17 +530,11 @@ func (l *CodexDeviceLogin) exchange(ctx context.Context, code, verifier string) 
 	if claims == nil {
 		return pollError("Codex token exchange returned an invalid ID token. Start again.")
 	}
-	accountID := nestedClaim(claims, chatGPTAuthClaim, "chatgpt_account_id")
-	if accountID == "" {
-		accountID, _ = claims["chatgpt_account_id"].(string)
-	}
+	accountID := codexClaimsAccountID(claims)
 	if accountID == "" {
 		return pollError("Codex ID token does not include a ChatGPT account id. Start again.")
 	}
-	email, _ := claims["email"].(string)
-	if email == "" {
-		email = nestedClaim(claims, chatGPTProfileClaim, "email")
-	}
+	email := codexClaimsEmail(claims)
 	return CodexLoginPoll{Account: &CodexDeviceAccount{
 		Label: orStr(email, "Codex account"), Email: email, AccountID: accountID,
 		Secret: AccountSecret{

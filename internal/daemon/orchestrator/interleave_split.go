@@ -38,10 +38,20 @@ func (e *Engine) markItemInterleaved(threadID, runID string, itemAt time.Time) {
 // that message and streams the rest of the run into a new one created after
 // the item. A message nothing has streamed into yet is moved below the item
 // instead. Output with no interleaved item keeps streaming into one message.
-// Callers skip it for empty deltas, which would leave an empty message.
-func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSession, redactVals map[string]string) {
+// A block that streams is finished first: the split waits for the output after
+// it. Callers skip it for empty deltas, which would leave an empty message.
+func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSession, out output, redactVals map[string]string) {
 	as.mu.Lock()
-	if !as.splitBeforeOutput {
+	if !as.splitBeforeOutput || as.midBlockLocked(out) {
+		as.mu.Unlock()
+		return
+	}
+	// A held tail may start a secret. It belongs to the block before, and once
+	// another block of text starts there is no more of it to come. Until then
+	// the block may still go on, so the split waits to keep the two together.
+	named := as.textBlocks.block != ""
+	tailEnds := named && out.text && out.block != "" && out.block != as.textBlocks.block
+	if named && !tailEnds && as.textRedactHeld != "" {
 		as.mu.Unlock()
 		return
 	}
@@ -53,9 +63,9 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 		as.mu.Unlock()
 		return
 	}
-	// Held redaction tails don't count: they may start a secret, so they
-	// carry into whichever message streams next.
-	empty := as.assistantText.Len() == 0 && as.assistantReason.Len() == 0 && as.activeMsgItems == 0
+	// Other held tails don't count: they may start a secret, so they carry
+	// into whichever message streams next.
+	empty := as.assistantText.Len() == 0 && !(tailEnds && as.textRedactHeld != "") && as.assistantReason.Len() == 0 && as.activeMsgItems == 0
 	as.mu.Unlock()
 
 	now := e.nowFn()
@@ -94,8 +104,15 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 		_, _ = e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM messages WHERE id = ?`, Args: []any{newMsg.ID}}})
 		return
 	}
-	// textRedactHeld and reasonRedactHeld stay put: the next delta joins
-	// them, so a secret straddling the split is still redacted whole.
+	var trailingText string
+	textAt := as.assistantText.Len()
+	if tailEnds {
+		trailingText = secrets.Redact(as.textRedactHeld, redactVals)
+		as.assistantText.WriteString(trailingText)
+		as.textRedactHeld = ""
+	}
+	// Else textRedactHeld stays put, as reasonRedactHeld does: the next delta
+	// joins it, so a secret straddling the split is still redacted whole.
 	textSnap := as.assistantText.String()
 	reasonSnap := as.assistantReason.String()
 	as.activeMessageID = newMsg.ID
@@ -115,7 +132,7 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 		ThreadID:  as.threadID,
 		RunID:     runID,
 		Timestamp: now,
-		Text:      &protocol.TextDelta{MessageID: oldMsgID, Done: true},
+		Text:      &protocol.TextDelta{MessageID: oldMsgID, Delta: trailingText, Done: true, Offset: &textAt},
 	})
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, oldMsgID, scopes)
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, newMsg.ID, scopes)

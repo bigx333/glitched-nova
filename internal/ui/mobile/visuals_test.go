@@ -2,10 +2,13 @@ package mobile
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -167,4 +170,65 @@ func TestMobileShowVisualInlineAndHTMLRenderSheet(t *testing.T) {
 	if sh.VisualSheetOpen {
 		t.Fatal("expected mobile visual sheet closed after tapping Close")
 	}
+}
+
+// awayWidgetFetcher has a widget on a machine that is away at first.
+type awayWidgetFetcher struct {
+	mu   sync.Mutex
+	why  error
+	data []byte
+}
+
+func (f *awayWidgetFetcher) FetchContent(context.Context, string, int, string) ([]byte, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.data, "application/json", f.why
+}
+
+func (*awayWidgetFetcher) SaveUIState(context.Context, string, string) error { return nil }
+
+// A widget whose machine is away says so, and "Try again" loads it.
+func TestWidgetThatFailedIsRetried(t *testing.T) {
+	const why = "build-box is asleep. Wake it, then try again."
+	f := &awayWidgetFetcher{why: errors.New(why), data: []byte(`{"version":1,"root":{"type":"text","text":"Back again"}}`)}
+	onUI := make(chan func(), 64)
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{Fetcher: f, OnUI: func(fn func()) { onUI <- fn }})
+	defer rt.Close()
+	st := state.NewAppState(&mockMobileBackend{})
+	st.Sound.SetMuted(true)
+	st.VisualRuntime = rt
+	tid, now := "th-away-widget", time.Now()
+	st.UpsertThread(protocol.Thread{ID: tid, Title: "Away", Status: protocol.ThreadStatusIdle, CreatedAt: now, UpdatedAt: now})
+	st.ActiveMessages[tid] = []protocol.Message{{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Text: "Show it", CreatedAt: now, UpdatedAt: now}}
+	st.ActiveTurnItems[tid] = []protocol.TurnItem{{
+		ID: "ti-1", ThreadID: tid, Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: "show_visual", CreatedAt: now,
+		OutputPreview: `{"id":"vis_away","version":1,"kind":"widget_visual","visualKind":"widget","title":"Crew load"}`,
+	}}
+	st.Connection = state.ConnConnected
+	sh := NewShell()
+	sh.ActiveTab = TabChat
+	sh.ActiveThreadID = tid
+	sh.MessagesLoaded[tid] = true
+	tt := newPhoneTester(st, sh)
+	wait := func(text string) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); !strings.Contains(strings.Join(tt.Texts(), "\n"), text); time.Sleep(5 * time.Millisecond) {
+			for len(onUI) > 0 {
+				(<-onUI)()
+			}
+			tt.Frame()
+			if time.Now().After(end) {
+				t.Fatalf("no %q; texts=%q", text, tt.Texts())
+			}
+		}
+	}
+	wait(why)
+	tt.Frame()
+	f.mu.Lock()
+	f.why = nil
+	f.mu.Unlock()
+	if err := tt.Click("Try again"); err != nil {
+		t.Fatal(err)
+	}
+	wait("Back again")
 }

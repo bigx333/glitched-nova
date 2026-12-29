@@ -65,7 +65,14 @@ func TestClaudeNamesTextBlocks(t *testing.T) {
 	} {
 		s.handleLine([]byte(line))
 	}
-	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three.", "Four."}, []string{"Hm."})
+	evs := drainEvents(s.events)
+	checkBlocks(t, evs, []string{"One word.", "Two.", "Three.", "Four."}, []string{"Hm."})
+	// Only the subagent's call came in the middle of the agent's text.
+	for _, ev := range evs {
+		if sub := ev.ToolCallUpdate != nil; ev.MidBlock != sub {
+			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
+		}
+	}
 }
 
 func TestCodexNamesTextBlocks(t *testing.T) {
@@ -81,11 +88,20 @@ func TestCodexNamesTextBlocks(t *testing.T) {
 		`{"method":"item/started","params":{"threadId":"own","item":{"id":"c1","type":"commandExecution","command":"ls"}}}`,
 		`{"method":"item/agentMessage/delta","params":{"threadId":"own","itemId":"a1","delta":"rd."}}`,
 		`{"method":"item/agentMessage/delta","params":{"threadId":"own","itemId":"a2","delta":"Two."}}`,
+		`{"method":"item/completed","params":{"threadId":"own","item":{"id":"a2","type":"agentMessage","text":"Two."}}}`,
+		`{"method":"item/started","params":{"threadId":"own","item":{"id":"c2","type":"commandExecution","command":"ls"}}}`,
 		`{"method":"item/completed","params":{"threadId":"own","item":{"id":"a3","type":"agentMessage","text":"Three."}}}`,
 	} {
 		s.handleMessage([]byte(line))
 	}
-	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three."}, []string{"Plan.", "Next part.", "Raw.", "Raw 2.", "Sum 2."})
+	evs := drainEvents(s.events)
+	// Only the first command came in the middle of a message.
+	for _, ev := range evs {
+		if mid := ev.ToolCallUpdate != nil && ev.ToolCallUpdate.ItemID == "c1"; ev.MidBlock != mid {
+			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
+		}
+	}
+	checkBlocks(t, evs, []string{"One word.", "Two.", "Three."}, []string{"Plan.", "Next part.", "Raw.", "Raw 2.", "Sum 2."})
 }
 
 func TestACPNamesTextBlocks(t *testing.T) {
@@ -113,7 +129,14 @@ func TestACPNamesTextBlocks(t *testing.T) {
 		params, _ := json.Marshal(map[string]any{"sessionId": "s", "update": json.RawMessage(update)})
 		s.handleNotification("session/update", params, params)
 	}
-	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three.", "Four."},
+	evs := drainEvents(s.events)
+	// Only the call that already ran reported in the middle of the text.
+	for _, ev := range evs {
+		if mid := ev.ToolCallUpdate != nil && ev.ToolCallUpdate.ItemID == "before"; ev.MidBlock != mid {
+			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
+		}
+	}
+	checkBlocks(t, evs, []string{"One word.", "Two.", "Three.", "Four."},
 		[]string{"Plan.", "Plan:\n- [ ] Step\n", "Hm."})
 }
 

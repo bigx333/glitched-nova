@@ -129,8 +129,25 @@ func saveCapRowProof(t *testing.T, tt *ui.Tester, name string) {
 	}
 }
 
-// rowPaints reports whether r holds a few pixels drawn in col: the spinner
-// arc and the status dot are solid strokes of their color.
+// rowSpins reports whether r shows the working indicator, whose dots are the
+// only thing in the row with much color: the text is close to gray.
+func rowSpins(tt *ui.Tester, r ui.Rect) bool {
+	img := tt.Image()
+	scale := float32(img.Bounds().Dx()) / 1280
+	n := 0
+	for y := int(r.Y * scale); y < int((r.Y+r.H)*scale); y++ {
+		for x := int(r.X * scale); x < int((r.X+r.W)*scale); x++ {
+			px := img.RGBAAt(x, y)
+			if max(px.R, px.G, px.B)-min(px.R, px.G, px.B) > 40 {
+				n++
+			}
+		}
+	}
+	return n >= 3
+}
+
+// rowPaints reports whether r holds a few pixels drawn in col: the status dot
+// is solid.
 func rowPaints(tt *ui.Tester, r ui.Rect, col s.Color) bool {
 	img := tt.Image()
 	scale := float32(img.Bounds().Dx()) / 1280
@@ -180,7 +197,7 @@ func TestCaptainRowCaptainWorkingCrewIdle(t *testing.T) {
 		t.Fatalf("subtitle = %q, want %q", got, "3 crew")
 	}
 	titleLine, band := capRowRects(t, tt)
-	if !rowPaints(tt, titleLine, pal.AccentInk) {
+	if !rowSpins(tt, titleLine) {
 		t.Fatal("Captain is working but its title line shows no working spinner")
 	}
 	if rowPaints(tt, band, pal.Success) {
@@ -196,7 +213,7 @@ func TestCaptainRowCaptainIdleCrewWorking(t *testing.T) {
 		t.Fatalf("subtitle = %q, want %q", got, "3 crew · 1 working")
 	}
 	titleLine, band := capRowRects(t, tt)
-	if rowPaints(tt, titleLine, pal.AccentInk) {
+	if rowSpins(tt, titleLine) {
 		t.Fatal("Captain is idle but its title line shows a working spinner")
 	}
 	if rowPaints(tt, band, pal.Success) {
@@ -206,12 +223,12 @@ func TestCaptainRowCaptainIdleCrewWorking(t *testing.T) {
 }
 
 func TestCaptainRowBothIdle(t *testing.T) {
-	_, tt, pal, frames := captainRow(t, protocol.ThreadStatusIdle, idleRoster(), nil, nil)
+	_, tt, _, frames := captainRow(t, protocol.ThreadStatusIdle, idleRoster(), nil, nil)
 	if got := capSubtitle(t, tt); got != "3 crew" {
 		t.Fatalf("subtitle = %q, want %q", got, "3 crew")
 	}
 	titleLine, _ := capRowRects(t, tt)
-	if rowPaints(tt, titleLine, pal.AccentInk) {
+	if rowSpins(tt, titleLine) {
 		t.Fatal("idle Captain shows a working spinner")
 	}
 	assertNoIdleRepaint(t, tt, frames)
@@ -220,12 +237,12 @@ func TestCaptainRowBothIdle(t *testing.T) {
 func TestCaptainRowBothWorking(t *testing.T) {
 	roster := idleRoster()
 	roster[0].Status = protocol.ThreadStatusWorking
-	_, tt, pal, _ := captainRow(t, protocol.ThreadStatusWorking, roster, nil, nil)
+	_, tt, _, _ := captainRow(t, protocol.ThreadStatusWorking, roster, nil, nil)
 	if got := capSubtitle(t, tt); got != "3 crew · 1 working" {
 		t.Fatalf("subtitle = %q, want %q", got, "3 crew · 1 working")
 	}
 	titleLine, _ := capRowRects(t, tt)
-	if !rowPaints(tt, titleLine, pal.AccentInk) {
+	if !rowSpins(tt, titleLine) {
 		t.Fatal("Captain is working but its title line shows no working spinner")
 	}
 }

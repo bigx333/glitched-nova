@@ -302,7 +302,10 @@ type activeSession struct {
 	// pendingSteerID is the latest steer written into the running turn and not
 	// yet answered; pendingSteerSplit is set when any of those is a user steer.
 	// activeMsgItems counts turn items opened under activeMessageID.
+	// streamingBlock is the provider's name for the block of text or reasoning
+	// that came last, until the output after it: a split waits for its end.
 	splitBeforeOutput   bool
+	streamingBlock      string
 	interleavedAt       time.Time
 	splitSteers         map[string]bool
 	notificationSteers  map[string]bool
@@ -2885,6 +2888,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
+	as.streamingBlock = ""
 	as.splitBeforeOutput = false
 	as.interleavedAt = time.Time{}
 	as.splitSteers = nil
@@ -3986,14 +3990,16 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			return
 		}
 		e.openFollowUpTurn(ctx, as)
-		e.splitAtProviderMessageBoundary(ctx, as, ev.TextDelta.MessageID, redactVals)
+		out := output{text: true, block: ev.TextDelta.BlockID, mid: ev.MidBlock}
+		e.splitAtProviderMessageBoundary(ctx, as, ev.TextDelta.MessageID, out, redactVals)
 		if ev.TextDelta.Delta != "" {
-			e.splitAfterInterleavedItem(ctx, as, redactVals)
+			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
 		e.keepReplacement(ctx, as)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
+		as.noteBlockLocked(out, ev.TextDelta.Delta, ev.TextDelta.Done)
 		deltaText := as.textBlocks.next(ev.TextDelta.BlockID, ev.TextDelta.Delta, as.assistantText.String(), as.textRedactHeld)
 		if len(redactVals) > 0 {
 			deltaText, as.textRedactHeld = secrets.RedactStream(as.textRedactHeld+deltaText, redactVals, ev.TextDelta.Done)
@@ -4051,14 +4057,16 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			return
 		}
 		e.openFollowUpTurn(ctx, as)
-		e.splitAtProviderMessageBoundary(ctx, as, ev.ReasoningDelta.MessageID, redactVals)
+		out := output{block: ev.ReasoningDelta.BlockID, mid: ev.MidBlock}
+		e.splitAtProviderMessageBoundary(ctx, as, ev.ReasoningDelta.MessageID, out, redactVals)
 		if ev.ReasoningDelta.Delta != "" {
-			e.splitAfterInterleavedItem(ctx, as, redactVals)
+			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
 		e.keepReplacement(ctx, as)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
+		as.noteBlockLocked(out, ev.ReasoningDelta.Delta, ev.ReasoningDelta.Done)
 		deltaReason := as.reasonBlocks.next(ev.ReasoningDelta.BlockID, ev.ReasoningDelta.Delta, as.assistantReason.String(), as.reasonRedactHeld)
 		if len(redactVals) > 0 {
 			deltaReason, as.reasonRedactHeld = secrets.RedactStream(as.reasonRedactHeld+deltaReason, redactVals, ev.ReasoningDelta.Done)
@@ -4116,7 +4124,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			return
 		}
 		e.openFollowUpTurn(ctx, as)
-		e.splitAtProviderMessageBoundary(ctx, as, ev.ToolCallUpdate.MessageID, redactVals)
+		out := output{mid: ev.MidBlock}
+		e.splitAtProviderMessageBoundary(ctx, as, ev.ToolCallUpdate.MessageID, out, redactVals)
 		tc := ev.ToolCallUpdate
 		as.mu.Lock()
 		if as.toolsSince.IsZero() {
@@ -4130,7 +4139,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		_, known := as.openItems[tc.ItemID]
 		as.mu.Unlock()
 		if !known {
-			e.splitAfterInterleavedItem(ctx, as, redactVals)
+			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
 		e.keepReplacement(ctx, as)
 		as.mu.Lock()
@@ -4140,6 +4149,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		msgID := as.activeMessageID
 		item, exists := as.openItems[tc.ItemID]
 		if !exists {
+			if !out.mid {
+				as.streamingBlock = ""
+			}
 			as.activeMsgItems++
 			as.itemOrdinal++
 			item = &protocol.TurnItem{
@@ -4265,7 +4277,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.takeLedgerNotification(ev.Steered.SteerID)
 			e.noteSteerConfirmed(as, ev.Steered.SteerID)
 			e.consumeFollowUpSteer(as, ev.Steered.SteerID)
-			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, redactVals)
+			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, false, redactVals)
 			e.clearSteerMessage(ctx, ev.Steered.SteerID)
 		}
 

@@ -2,13 +2,16 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/protocol"
 )
 
@@ -623,5 +626,105 @@ func TestStorePublishesLatestLast(t *testing.T) {
 	reloaded.Load()
 	if rl, _ := reloaded.Get(ClaudeDriverID); pct(t, rl.Windows[0]) != pct(t, got.Windows[0]) {
 		t.Fatalf("persisted %v%% != stored %v%%", pct(t, rl.Windows[0]), pct(t, got.Windows[0]))
+	}
+}
+
+// Usage is attributed to the account that produced it: the pool's for a
+// pooled session's turns, the CLI's own login for the rest.
+func TestRateLimitsNameTheirAccount(t *testing.T) {
+	codexHome, claudeHome := t.TempDir(), t.TempDir()
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"dev@example.com"}`))
+	write(filepath.Join(codexHome, "auth.json"), `{"tokens":{"account_id":"acc-1","id_token":"h.`+claims+`.s"}}`)
+	write(filepath.Join(claudeHome, ".claude.json"), `{"oauthAccount":{"accountUuid":"u-1","organizationUuid":"o-1"}}`)
+	for _, key := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+		t.Setenv(key, "")
+	}
+
+	st := NewRateLimitStore()
+	st.SetPooledAccounts(func(providerID, sessionID string) string {
+		if sessionID != "sess-1" {
+			return ""
+		}
+		return "pool-" + providerID
+	})
+	codex := NewCodexAdapter(CodexConfig{Env: map[string]string{"CODEX_HOME": codexHome}})
+	claude := NewClaudeAdapter(ClaudeConfig{Env: map[string]string{"CLAUDE_CONFIG_DIR": claudeHome}})
+	codex.SetRateLimitStore(st)
+	claude.SetRateLimitStore(st)
+	codexLogin, claudeLogin := codex.loginAccountKey(), claude.loginAccountKey(nil)
+	if codexLogin == "" || claudeLogin == "" || codexLogin == claudeLogin {
+		t.Fatalf("login keys %q, %q", codexLogin, claudeLogin)
+	}
+
+	pooled := map[string]string{accountpool.ParentURLEnv: "http://127.0.0.1:1/api/pool"}
+	for _, tc := range []struct {
+		name, session string
+		env           map[string]string
+		codex, claude string
+	}{
+		{"own login", "sess-1", nil, codexLogin, claudeLogin},
+		{"pooled", "sess-1", pooled, "pool-codex", "pool-claude"},
+		{"pooled, account not known", "sess-2", pooled, "", ""},
+	} {
+		cx := &codexSession{adapter: codex, providerSessionID: tc.session, req: SessionRequest{Env: tc.env}}
+		cx.handleNotification("account/rateLimits/updated", json.RawMessage(`{"rateLimits":{"primary":{"usedPercent":64,"windowDurationMins":300}}}`), nil)
+		if rl, _ := st.Get(CodexDriverID); len(rl.Windows) != 1 || rl.AccountKey != tc.codex {
+			t.Errorf("%s: codex usage = %+v, want account %q", tc.name, rl, tc.codex)
+		}
+		cl := &claudeSession{adapter: claude, providerSessionID: tc.session, req: SessionRequest{Env: tc.env}}
+		cl.handleLine([]byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.4}}`))
+		if rl, _ := st.Get(ClaudeDriverID); len(rl.Windows) != 1 || rl.AccountKey != tc.claude {
+			t.Errorf("%s: claude usage = %+v, want account %q", tc.name, rl, tc.claude)
+		}
+	}
+}
+
+func TestCodexAccountFollowsTheSessionsHome(t *testing.T) {
+	login := func(id string) string {
+		dir := t.TempDir()
+		claims := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"dev@example.com"}`))
+		if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(`{"tokens":{"account_id":"`+id+`","id_token":"h.`+claims+`.s"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	a := NewCodexAdapter(CodexConfig{Env: map[string]string{"CODEX_HOME": login("one")}})
+	s := &codexSession{adapter: a, req: SessionRequest{Env: map[string]string{"CODEX_HOME": login("two")}}}
+	if got := s.accountKey(); got == "" || got == a.loginAccountKey() {
+		t.Fatalf("session account %q, want the login in the session's own CODEX_HOME", got)
+	}
+}
+
+func TestRateLimitStoreAccountSwitchDropsOldWindows(t *testing.T) {
+	st := NewRateLimitStore()
+	window := func(id string, used float64) []protocol.RateLimitWindow {
+		return []protocol.RateLimitWindow{{ID: id, UsedPercent: &used}}
+	}
+	st.Apply(RateLimitUpdate{ProviderID: "claude", AccountKey: "a", PlanLabel: "Max", Windows: window("five_hour", 90)})
+	// A failed probe says nothing about the account.
+	st.Apply(RateLimitUpdate{ProviderID: "claude", Probe: true, Unavailable: "no usage"})
+	if rl, _ := st.Get("claude"); rl.AccountKey != "a" || len(rl.Windows) != 1 {
+		t.Fatalf("after a failed probe: %+v", rl)
+	}
+	st.Apply(RateLimitUpdate{ProviderID: "claude", AccountKey: "a", Windows: window("seven_day", 20)})
+	if rl, _ := st.Get("claude"); len(rl.Windows) != 2 {
+		t.Fatalf("same account merges: %+v", rl)
+	}
+	st.Apply(RateLimitUpdate{ProviderID: "claude", AccountKey: "b", Windows: window("seven_day", 3)})
+	rl, _ := st.Get("claude")
+	if rl.AccountKey != "b" || rl.PlanLabel != "" || len(rl.Windows) != 1 || rl.Windows[0].ID != "seven_day" {
+		t.Fatalf("another account's windows and plan must go: %+v", rl)
+	}
+	// Nor may they come back through an unknown account.
+	st.Apply(RateLimitUpdate{ProviderID: "claude", Windows: window("five_hour", 40)})
+	st.Apply(RateLimitUpdate{ProviderID: "claude", AccountKey: "a", Windows: window("seven_day", 21)})
+	if rl, _ := st.Get("claude"); rl.AccountKey != "a" || len(rl.Windows) != 1 {
+		t.Fatalf("after an unknown account: %+v", rl)
 	}
 }
