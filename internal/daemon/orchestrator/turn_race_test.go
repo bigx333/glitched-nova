@@ -153,6 +153,20 @@ func TestMessageWhileAStoppedTurnEnds(t *testing.T) {
 			runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "two", Delivery: delivery}, 2)
 		})
 	}
+	// The follow-up is the session's turn before the thread's row says so.
+	t.Run("follow-up begins", func(t *testing.T) {
+		eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"ok"}}))
+		as := idleSession(t, eng, st, th)
+		eng.noteStoppedRun(th.ID, "stopped-run")
+		run := func(id string) {
+			as.mu.Lock()
+			as.activeRunID = id
+			as.mu.Unlock()
+		}
+		run("stopped-run")
+		time.AfterFunc(50*time.Millisecond, func() { run("") })
+		runMockTurn(t, eng, st, protocol.MessageSendParams{ThreadID: th.ID, Text: "two", Delivery: "queue"}, 2)
+	})
 	t.Run("follow-up", func(t *testing.T) {
 		eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"ok"}}))
 		as := idleSession(t, eng, st, th)
