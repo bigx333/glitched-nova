@@ -103,6 +103,10 @@ var Tables = []Entry{
 	e(Produced, "visual_artifacts", "visuals"),
 	e(Produced, "thread_artifacts", "artifacts"),
 	e(Produced, "dismissed_artifacts", "artifacts"),
+	// The hub's copies of chats on its sandboxes.
+	e(Produced, "remote_threads_replica", "threads", "requests", "queued messages", "reply actions"),
+	e(Produced, "remote_messages_replica", "messages"),
+	e(Produced, "remote_turn_items_replica", "turn items"),
 
 	note(Disposable, "worktrees", "where checkouts are on this disk; the code in them is listed under Files"),
 	note(Disposable, "events", "replay log for clients that reconnect; what it reports is in the other tables"),
@@ -117,9 +121,6 @@ var Tables = []Entry{
 	note(Machine, "subagent_peers", "how this daemon reaches a subagent on another host"),
 	note(Machine, "remote_tokens", "pairing"),
 	note(Machine, "pairing_codes", "pairing"),
-	note(Machine, "remote_threads_replica", "the hub's copy of chats on its hosts"),
-	note(Machine, "remote_messages_replica", "the hub's copy of chats on its hosts"),
-	note(Machine, "remote_turn_items_replica", "the hub's copy of chats on its hosts"),
 	note(Machine, "schema_migrations", "which migrations this database has"),
 }
 
@@ -129,7 +130,7 @@ var Tables = []Entry{
 // There is no single place that creates these files, so the tests can't be as
 // strict as they are for tables. TestFilesAreListed finds names that are passed
 // right after a data directory in Go code, as in filepath.Join(dataDir, "x"),
-// and TestSandboxVanishes looks at what a sandbox really wrote. A path that is
+// or after its default name in a home folder, and TestSandboxVanishes looks at what a sandbox really wrote. A path that is
 // built in another way, in code that the kill test doesn't run, gets past both.
 // Files outside the data directory, such as a provider's own sessions in
 // ~/.claude, are not covered.
@@ -177,6 +178,7 @@ var Files = []Entry{
 	note(Machine, "remote-token", "access to this daemon"),
 	note(Machine, "host-secrets.json", "how the hub signs in to its hosts"),
 	note(Machine, "sandbox-secrets.json", "the hub's sandbox provider login, which a sandbox never gets"),
+	note(Machine, "sandbox-auth", "the Antigravity login of this computer's Docker sandboxes"),
 	note(Machine, "hubs.json", "the hubs that the app on this computer connects to"),
 	note(Machine, "hub-secrets.json", "the hubs that the app on this computer connects to"),
 }

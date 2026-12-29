@@ -91,9 +91,13 @@ func startSandboxVM(t *testing.T, providers vmProviders) *sandboxVM {
 	}
 	t.Cleanup(vm.kill)
 	// The process says one line once it is up. Anything else is a test failure.
+	// Killing it ends its output, and with that the reads below.
+	late := time.AfterFunc(vmPatience, func() { _ = vm.cmd.Process.Kill() })
+	defer late.Stop()
 	out := bufio.NewReader(stdout)
 	line, _ := out.ReadString('\n')
 	if err := json.Unmarshal([]byte(line), &vm.info); err != nil {
+		_ = vm.cmd.Process.Kill()
 		rest, _ := io.ReadAll(out)
 		t.Fatalf("the sandbox daemon did not start: %s%s", line, rest)
 	}

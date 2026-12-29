@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/ownership"
 	"glitched-nova/internal/daemon/store"
 )
@@ -98,7 +99,7 @@ func TestFilesAreListed(t *testing.T) {
 		t.Errorf("%s: can't tell which name in the data directory this is. Use a constant name, or add it to dynamicNames in this test.", at)
 	}
 	// If the scan stops finding names, it proves nothing.
-	for _, name := range []string{"nova.sqlite", "secrets", "artifacts", "hubs.json", "worktree-folders.json", "account-pool"} {
+	for _, name := range []string{"nova.sqlite", "secrets", "artifacts", "hubs.json", "worktree-folders.json", "account-pool", "sandbox-auth"} {
 		if names[name] == "" {
 			t.Errorf("the scan no longer finds %q", name)
 		}
@@ -176,6 +177,9 @@ func dataDirNames(t *testing.T, root string) (names map[string]string, unknown [
 		return ""
 	}
 	isDataDir := func(x ast.Expr) bool {
+		if lit, ok := x.(*ast.BasicLit); ok {
+			return lit.Value == strconv.Quote(lifecycle.DefaultProdDirName)
+		}
 		if call, ok := x.(*ast.CallExpr); ok {
 			x = call.Fun
 		}
@@ -189,6 +193,12 @@ func dataDirNames(t *testing.T, root string) (names map[string]string, unknown [
 	}
 
 	names = map[string]string{}
+	for at, value := range consts { // Constant paths, such as ".glitched-nova/x/y".
+		if rest, ok := strings.CutPrefix(value, lifecycle.DefaultProdDirName+"/"); ok {
+			name, _, _ := strings.Cut(rest, "/")
+			names[name] = at
+		}
+	}
 	for _, f := range files {
 		ast.Inspect(f.ast, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)

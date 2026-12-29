@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -14,12 +15,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/ownership"
 	"glitched-nova/internal/daemon/provider"
-	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -94,6 +93,8 @@ func TestSandboxVanishes(t *testing.T) {
 	longOutput := strings.Repeat("a line of tool output\n", 200) + "the last line"
 	h := startHubWithVM(t, vmProviders{
 		"mock": {
+			// The turn waits for the answer, so that the test can change a file in it.
+			Requests:   []provider.MockRequestScript{{ID: "may-build", Kind: protocol.RequestKindPermission, Title: "Build?", ToolName: "Bash"}},
 			Tools:      []provider.MockToolScript{{ToolName: "Bash", Title: "Run the build", OutputChunks: []string{longOutput}}},
 			TextChunks: []string{"The build is done."},
 			Usage:      &protocol.TokenUsage{InputTokens: 100, OutputTokens: 20, TotalTokens: 120},
@@ -233,12 +234,22 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	writeFile(t, filepath.Join(th.WorktreePath, "committed.txt"), "one\n")
 	vmGit(t, th.WorktreePath, "add", ".")
 	vmGit(t, th.WorktreePath, "commit", "-q", "-m", "second")
-	writeFile(t, filepath.Join(th.WorktreePath, "uncommitted.txt"), "two\n")
 	must[*protocol.MessageSendResult](t, "MessageSend")(h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Build the rocket"}))
+	eventually(t, vmPatience, func() bool {
+		_, err := vm.RequestGet(ctx, "may-build")
+		return err == nil
+	}, "the first turn did not ask")
+	writeFile(t, filepath.Join(th.WorktreePath, "uncommitted.txt"), "two\n")
+	must[*protocol.RuntimeRequest](t, "RequestResolve")(vm.RequestResolve(ctx, protocol.RequestResolveParams{ID: "may-build", Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}))
+	var turn protocol.TurnDiff
 	eventually(t, vmPatience, func() bool {
 		got, err := vm.ThreadGet(ctx, th.ID)
 		turns, terr := vm.GitTurns(ctx, th.ID)
-		return err == nil && terr == nil && got.ActiveRunID == "" && len(turns.Turns) > 0
+		if err != nil || terr != nil || got.ActiveRunID != "" || len(turns.Turns) == 0 {
+			return false
+		}
+		turn = turns.Turns[0]
+		return true
 	}, "the first turn did not finish")
 
 	// The app reads the hub's copy of a chat first.
@@ -278,10 +289,13 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	}
 	checks["runs"] = usage(func(r *protocol.UsageThreadResult) bool { return len(r.Runs) > 0 })
 	checks["usage"] = usage(func(r *protocol.UsageThreadResult) bool { return r.Usage.TotalTokens > 0 })
-	checks["diffs"] = has(func(ctx context.Context, at place) (*protocol.GitTurnsResult, error) {
-		return at.cli.GitTurns(ctx, th.ID)
-	},
-		func(r *protocol.GitTurnsResult) bool { return len(r.Turns) > 0 })
+	checks["diffs"] = has(func(ctx context.Context, at place) (*protocol.GitDiffResult, error) {
+		return at.cli.GitDiff(ctx, protocol.GitDiffParams{ThreadID: th.ID, Scope: protocol.DiffScopeTurn, FromSHA: turn.FromSHA, ToSHA: turn.ToSHA})
+	}, func(r *protocol.GitDiffResult) bool {
+		return slices.ContainsFunc(r.Files, func(f protocol.DiffFile) bool {
+			return f.Path == "uncommitted.txt" && strings.Contains(f.Patch, "+two")
+		})
+	})
 	diff := func(scope protocol.DiffScope, file string) check {
 		return has(func(ctx context.Context, at place) (*protocol.GitDiffResult, error) {
 			return at.cli.GitDiff(ctx, protocol.GitDiffParams{ThreadID: th.ID, Scope: scope})
@@ -322,18 +336,12 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	}))
 	checks["artifacts"] = func(ctx context.Context, at place) error {
 		body, _, err := at.cli.DownloadArtifact(ctx, th.ID, saved.Artifact.SHA256)
-		if err != nil {
-			return err
-		}
-		return body.Close()
+		return holds(body, err, "all good")
 	}
 	file := must[*protocol.Attachment](t, "UploadAttachment")(vm.UploadAttachment(ctx, th.ID, "notes.txt", "text/plain", strings.NewReader("notes")))
 	checks["attachments"] = func(ctx context.Context, at place) error {
 		body, _, err := at.cli.DownloadAttachment(ctx, file.ID)
-		if err != nil {
-			return err
-		}
-		return body.Close()
+		return holds(body, err, "notes")
 	}
 
 	// What belongs to the user rather than to one thread.
@@ -410,7 +418,7 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	must[*protocol.OKResult](t, "FolderAssignThread")(vm.FolderAssignThread(ctx, protocol.FolderThreadParams{FolderID: folder.ID, ThreadID: th.ID}))
 	checks["folders"] = has(func(ctx context.Context, at place) (*protocol.FolderListResult, error) { return at.cli.FolderList(ctx) },
 		func(r *protocol.FolderListResult) bool {
-			return slices.ContainsFunc(r.Folders, func(f protocol.Folder) bool { return f.Name == "Space" })
+			return slices.ContainsFunc(r.Folders, func(f protocol.Folder) bool { return f.Name == "Space" && slices.Contains(f.ThreadIDs, th.ID) })
 		})
 	must[*protocol.Tag](t, "TagCreate")(vm.TagCreate(ctx, protocol.TagCreateParams{Name: "urgent"}))
 	checks["tags"] = has(func(ctx context.Context, at place) (*protocol.TagListResult, error) { return at.cli.TagList(ctx) },
@@ -426,7 +434,8 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 		func(r *protocol.PoolAccountListResult) bool {
 			return slices.ContainsFunc(r.Accounts, func(a protocol.PoolAccountSummary) bool { return a.Label == "Launch crew" })
 		})
-	linkPullRequest(t, h.vm, th.ID, 7)
+	off := false // Turned on, it would ask GitHub about the pull request.
+	must[*protocol.PRAutopilot](t, "PRAutopilotSet")(vm.PRAutopilotSet(ctx, protocol.PRAutopilotSetParams{ThreadID: th.ID, RepoFullName: "nova/rocket", PRNumber: 7, Enabled: &off}))
 	checks["linked pull requests"] = has(func(ctx context.Context, at place) (*protocol.PRAutopilot, error) {
 		return at.cli.PRAutopilotGet(ctx, protocol.PRAutopilotParams{ThreadID: th.ID})
 	}, func(a *protocol.PRAutopilot) bool { return a.PRNumber == 7 })
@@ -503,21 +512,17 @@ func testImage(t *testing.T) []byte {
 	return data
 }
 
-// linkPullRequest writes to the sandbox's database, because its daemon would
-// ask GitHub about the pull request first.
-func linkPullRequest(t *testing.T, vm *sandboxVM, threadID string, number int) {
-	t.Helper()
-	s, err := store.Open(t.Context(), store.Options{DataDir: vm.dataDir()})
+// holds is for downloads: it compares all of body, and passes on err.
+func holds(body io.ReadCloser, err error, want string) error {
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
-	defer s.Close()
-	if _, err := s.UpdatePRAutopilot(t.Context(), threadID, time.Now(), func(a *protocol.PRAutopilot) error {
-		a.RepoFullName, a.PRNumber = "nova/rocket", number
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	defer body.Close()
+	got, err := io.ReadAll(body)
+	if err == nil && string(got) != want {
+		err = errMissing
 	}
+	return err
 }
 
 // findInFiles looks for text in the files under dir.
