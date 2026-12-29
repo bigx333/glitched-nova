@@ -784,6 +784,27 @@ func TestDeletingCrewBesideCrewTheHubDoesNotKnow(t *testing.T) {
 	}
 }
 
+func TestWhoKeepsASandbox(t *testing.T) {
+	const sub = protocol.ThreadKindSubagent
+	for name, c := range map[string]struct {
+		th   protocol.Thread
+		want bool
+	}{
+		"crew":                         {protocol.Thread{Kind: sub, CaptainID: "captain"}, true},
+		"crew that the thread started": {protocol.Thread{Kind: sub, CaptainID: "captain", ParentThreadID: "gone"}, true},
+		"archived crew":                {protocol.Thread{Kind: sub, CaptainID: "captain", Archived: true}, true},
+		"crew of a deleted Captain":    {protocol.Thread{Kind: sub, CaptainID: "gone"}, false},
+		"a subagent of the thread":     {protocol.Thread{Kind: sub, ParentThreadID: "gone"}, false},
+		"a chat":                       {protocol.Thread{}, true},
+		"an archived chat":             {protocol.Thread{Archived: true}, false},
+	} {
+		c.th.ID = "other"
+		if got := server.AnyLeft([]protocol.Thread{{ID: "gone"}, c.th}, map[string]bool{"gone": true}); got != c.want {
+			t.Errorf("%s keeps the sandbox: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 // Nova can't ask a sleeping VM for newer messages of its crew.
 func TestDeletingASleepingCrewVMWarns(t *testing.T) {
 	f := newCrewFixture(t, 1)
