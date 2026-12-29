@@ -295,7 +295,7 @@ func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
 		DraftPermission:         protocol.PermissionSupervised,
-		draftFiles:              ui.NewSignal[[]DraftFile](nil),
+		draftFiles:              ui.NewSignalFunc[[]DraftFile](nil, nil),
 		pickFiles:               pickFiles,
 		MessagesLoaded:          make(map[string]bool),
 		CacheMessagesLoaded:     make(map[string]bool),

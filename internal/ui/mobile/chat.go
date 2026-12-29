@@ -2088,9 +2088,9 @@ func renderTouchComposer(
 				).Label("Message")
 
 				// Control row: the attach button, then the model, speed and
-				// access chips in one row that scrolls sideways, up to the notch. While the agent works, Stop
-				// covers its end, for which the row always has room, so that no
-				// chip moves as Stop comes and goes.
+				// access chips in one row that scrolls sideways, up to the notch.
+				// While the agent works, Stop covers its end, for which the row
+				// always has room, so that no chip moves as Stop comes and goes.
 				ui.Row().Key("mobile-composer-controls").
 					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, composerNotchSize-9+6, 0, 0)).
 					Children(func() {

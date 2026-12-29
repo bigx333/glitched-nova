@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // mobileGalleryEnv names the output directory. The gallery test skips without it.
@@ -198,6 +200,74 @@ func composerScenes() []mobileScene {
 				}
 			}})
 		}
+	}
+	return append(out, attachmentScenes()...)
+}
+
+// attachmentScenes show picked files in the composer, on a phone whose
+// keyboard is open, and in a sent message.
+func attachmentScenes() []mobileScene {
+	thumb, err := ui.DecodeBitmapScaled(testPhoto(400, 300), 256)
+	if err != nil {
+		panic(err)
+	}
+	photo := func(name string) DraftFile {
+		return DraftFile{Attachment: protocol.Attachment{ID: "att-" + name, Filename: name, MimeType: "image/png"}, thumb: thumb}
+	}
+	notes := DraftFile{Attachment: protocol.Attachment{ID: "att-notes", Filename: "release-notes-2026.pdf", MimeType: "application/pdf"}}
+	uploading, waiting, failed := photo("harbor.png"), photo("market.png"), photo("panorama.png")
+	uploading.Attachment.ID, waiting.Attachment.ID, waiting.thumb, failed.Attachment.ID = "", "", nil, ""
+	failed.Err = "panorama.png exceeds 16 MiB limit (23068672 bytes)"
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth} {
+		scene := func(name, chat, draft string, setup func(g *mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("attach-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.tt.Resize(w, 640)
+				openChat(chat)(g)
+				g.sh.DraftText = draft
+				setup(g)
+				g.settle()
+			}})
+		}
+		files := func(files ...DraftFile) func(g *mobileGallery) {
+			return func(g *mobileGallery) {
+				for i := range files {
+					files[i].HubID = g.st.ActiveHub.ID
+				}
+				g.sh.RestoreDraftFiles(files)
+				g.sh.draftFiles.Set(slices.Collect(func(yield func(DraftFile) bool) {
+					for _, f := range g.sh.DraftFiles() {
+						if f.Err == "The upload was interrupted." {
+							f.Err = ""
+						}
+						if !yield(f) {
+							return
+						}
+					}
+				}))
+			}
+		}
+		scene("sheet", galChat, "", func(g *mobileGallery) {
+			g.settle()
+			g.tap("Attach photos or files")
+		})
+		scene("picked", galChat, "", files(photo("beach.png"), notes))
+		scene("uploading", galWorking, "What do you see here?", files(photo("beach.png"), uploading, waiting))
+		scene("failed", galChat, "What do you see here?", files(photo("beach.png"), failed, notes))
+		scene("keyboard", galWorking, "What do you see here?\nAnd which one is the best?", func(g *mobileGallery) {
+			g.tt.Resize(w, 400)
+			files(photo("beach.png"), failed)(g)
+		})
+		scene("sent", galChat, "", func(g *mobileGallery) {
+			files(photo("beach.png"), photo("harbor.png"), photo("market.png"), photo("pier.png"), notes)(g)
+			for _, f := range g.sh.DraftFiles() {
+				thread.CacheAttachmentThumb(f.Attachment, f.thumb)
+			}
+			atts := g.sh.draftAttachments()
+			g.sh.clearDraft()
+			g.sh.postMessage(g.st, protocol.MessageSendParams{ThreadID: galChat, Text: "What do you see here?", AttachmentIDs: attachmentIDs(atts)}, atts, false)
+			g.sh.postMessage(g.st, protocol.MessageSendParams{ThreadID: galChat, AttachmentIDs: attachmentIDs(atts[:1])}, atts[:1], false)
+		})
 	}
 	return out
 }
