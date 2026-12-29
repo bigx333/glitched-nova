@@ -309,10 +309,8 @@ func TestCrewShareAVM(t *testing.T) {
 		t.Errorf("the painter is on %q", got)
 	}
 
-	// Crew there can start more beside them, and nowhere else yet.
+	// Crew there can start more beside them.
 	agent := newAgentClient(t, f.vms[0], painter.ID)
-	_, err := agent.CaptainCrewStart(t.Context(), crewParams("Mate"))
-	wantRefusal(t, "a new VM from a crew VM", err, protocol.ErrCodeUnsupported, "share_with", painter.ID)
 	p = crewParams("Mate")
 	p.ShareWith = painter.ID
 	res, err := agent.CaptainCrewStart(t.Context(), p)

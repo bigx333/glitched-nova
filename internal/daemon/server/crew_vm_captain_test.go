@@ -136,7 +136,10 @@ func TestCrewStayOffTheirCaptainsVM(t *testing.T) {
 	crew := protocol.ThreadCreateParams{CaptainID: f.kirk.ID, Title: "Refused", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"}
 	there := crew
 	there.HostID = f.kirk.HostID
-	create := func(cli *client.Client, p protocol.ThreadCreateParams) error { _, err := cli.ThreadCreate(ctx, p); return err }
+	create := func(cli *client.Client, p protocol.ThreadCreateParams) error {
+		_, err := cli.ThreadCreate(ctx, p)
+		return err
+	}
 	add := func(cli *client.Client) error {
 		_, err := cli.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: f.kirk.ID, ThreadID: guest.ID})
 		return err
