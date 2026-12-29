@@ -82,7 +82,7 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 		}
 	}
 	s.messageLoads++
-	load := s.messageLoads
+	load, epoch := s.messageLoads, st.HubEpoch()
 	s.MessagesLoading[threadID] = load
 	var res protocol.MessageListResult
 	runBackend(st, func(ctx context.Context) error {
@@ -94,6 +94,9 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			return // a newer load, or one still to come, has newer messages
 		}
 		delete(s.MessagesLoading, threadID)
+		if st.HubEpoch() != epoch {
+			return // from another hub
+		}
 		if err == nil {
 			delete(s.MessagesFailures, threadID)
 			delete(s.MessagesRetryAfter, threadID)

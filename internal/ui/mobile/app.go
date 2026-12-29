@@ -1818,7 +1818,6 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.LastThreadID = ""
 		s.MachinesFetched = false
 		s.MessagesLoaded = make(map[string]bool)
-		s.MessagesLoading = make(map[string]uint64)
 		s.CacheMessagesLoaded = make(map[string]bool)
 		s.HubCacheChecked = make(map[string]bool)
 		s.HubCacheLoading = make(map[string]bool)

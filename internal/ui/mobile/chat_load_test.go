@@ -80,3 +80,16 @@ func TestPhoneLoadFromBeforeTheStreamDoesNotCount(t *testing.T) {
 		t.Fatalf("opening the chat loaded it %d times, want 1", n)
 	}
 }
+
+// A load from the hub before a switch brings nothing back.
+func TestPhoneLoadFromTheHubBeforeDoesNotCount(t *testing.T) {
+	const tid = "th-1"
+	be := &mockMobileBackend{messages: map[string][]protocol.Message{tid: {{ID: "m1", ThreadID: tid, Text: "old hub"}}}}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.Backend = &slowLoadBackend{mockMobileBackend: be, meanwhile: st.ResetForHubSwitch}
+	sh := NewShell()
+	ensureThreadMessages(st, sh, tid, true)
+	if n := len(st.ActiveMessages[tid]); n != 0 || sh.MessagesLoaded[tid] {
+		t.Fatalf("the hub before left %d messages, loaded %v", n, sh.MessagesLoaded[tid])
+	}
+}
