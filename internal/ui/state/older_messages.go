@@ -10,9 +10,11 @@ import (
 
 const olderMessagesPage = 200
 
-// ErrOlderMessagesOffline says that earlier messages of a chat are only on the
-// hub, which isn't connected.
-var ErrOlderMessagesOffline = errors.New("Reconnect to load earlier messages.")
+// Why there are no earlier messages to read for now, though the chat has some.
+var (
+	ErrOlderMessagesOffline = errors.New("Reconnect to load earlier messages.")
+	ErrOlderMessagesAsleep  = errors.New("The hub's copy of this chat has no earlier messages. The rest is on its machine.")
+)
 
 // LoadOlderMessages reads the messages before the oldest loaded one and adds
 // them. While the thread's machine sleeps or the hub is away it reads the
@@ -26,13 +28,20 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	}
 	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, Limit: olderMessagesPage}
 	epoch := s.HubEpoch()
-	add := func(page protocol.MessageListResult) {
-		if now := s.ActiveMessages[threadID]; s.HubEpoch() != epoch || len(now) == 0 || now[0].ID != params.BeforeID {
-			done(nil, nil) // The chat has caught up, and no longer goes back that far.
-			return
+	finish := func(page protocol.MessageListResult, err error) {
+		if err == nil && page.Cached && len(page.Messages) == 0 {
+			err = ErrOlderMessagesAsleep // and not the start of the chat
 		}
-		s.MergeOlderPage(threadID, page)
-		done(&page, nil)
+		now := s.ActiveMessages[threadID]
+		switch {
+		case s.HubEpoch() != epoch || len(now) == 0 || now[0].ID != params.BeforeID:
+			done(nil, nil) // The chat has caught up, and no longer goes back that far.
+		case err != nil:
+			done(nil, err)
+		default:
+			s.MergeOlderPage(threadID, page)
+			done(&page, nil)
+		}
 	}
 	read := s.Backend.ListMessages
 	if s.Connection != ConnConnected || s.ThreadBoatStatus(threadID).DeferReads {
@@ -41,7 +50,7 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 			return
 		}
 		if cached, hit := cache.LoadCachedMessages(params); hit && len(cached.Messages) > 0 {
-			add(cached)
+			finish(cached, nil)
 			return
 		}
 		if s.Connection != ConnConnected {
@@ -59,10 +68,6 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 		return err
 	}, func(err error) {
 		loading(false)
-		if err != nil {
-			done(nil, err)
-			return
-		}
-		add(page)
+		finish(page, err)
 	})
 }

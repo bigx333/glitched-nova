@@ -237,34 +237,41 @@ const earlierFrom = 3
 // renderEarlierMessages loads the earlier messages of a chat as the user nears
 // its start, and says over its top that they load, or why they can't.
 func renderEarlierMessages(st *state.AppState, threadID string, visible func() (first, last int)) {
-	loading, failed := ui.NewSignal(false), ui.NewSignal("")
+	loading, failed, near := ui.NewSignal(false), ui.NewSignal(""), ui.NewSignal(false)
+	source := 0 // counts changes of where messages come from
 	load := func() {
 		if loading.Peek() || !st.HasEarlierMessages(threadID) {
 			return
 		}
 		failed.Set("")
+		from := source
 		st.LoadOlderMessages(threadID, loading.Set, func(_ *protocol.MessageListResult, err error) {
-			if err != nil {
+			if err != nil && from == source {
 				failed.Set(err.Error())
 			}
 		})
 	}
 	ui.AfterFrame(func() {
-		if first, last := visible(); last > 0 && first <= earlierFrom && failed.Peek() == "" {
+		first, last := visible()
+		near.Set(last > 0 && first <= earlierFrom)
+		if near.Peek() && failed.Peek() == "" {
 			load()
 		}
 	})
 	// What failed may work once the hub or the thread's machine is back.
-	type source struct {
+	type origin struct {
 		conn   state.ConnectionStatus
 		asleep bool
 	}
-	ui.Watch(func() source {
+	ui.Watch(func() origin {
 		_ = st.Track(state.DomainConnection, state.DomainData)
-		return source{st.Connection, st.ThreadBoatStatus(threadID).DeferReads}
-	}, func(_, _ source) { failed.Set("") })
+		return origin{st.Connection, st.ThreadBoatStatus(threadID).DeferReads}
+	}, func(_, _ origin) {
+		source++
+		failed.Set("")
+	})
 
-	ui.Show(func() bool { return loading.Get() || failed.Get() != "" }, func() {
+	ui.Show(func() bool { return near.Get() && (loading.Get() || failed.Get() != "") }, func() {
 		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(8), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin), mygostyle.Justify(mygostyle.Center)).PassThrough(true).Children(func() {
 			card := ui.Row().Key("mobile-earlier-"+threadID).
 				Style(mygostyle.MinHeight(HitMin), mygostyle.Padding(4, 14), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center))

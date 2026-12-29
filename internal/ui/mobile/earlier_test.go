@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -19,11 +20,13 @@ import (
 // sleeps, the hub's copy has the latest page and the first messages only.
 type longChatBackend struct {
 	*mockMobileBackend
-	msgs   []protocol.Message
-	reads  int // of earlier messages
-	fail   error
-	during func() // happens while earlier messages are read
-	copied int
+	msgs    []protocol.Message
+	reads   int // of earlier messages
+	fail    error
+	during  func() // happens while earlier messages are read
+	copied  int
+	asked   chan context.Context // set to hold a read of earlier messages until release
+	release chan struct{}
 }
 
 func newLongChat(n int) *longChatBackend {
@@ -37,12 +40,16 @@ func newLongChat(n int) *longChatBackend {
 
 func longText(k int) string { return fmt.Sprintf("Message %02d", k) }
 
-func (b *longChatBackend) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+func (b *longChatBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
 	end := len(b.msgs)
 	if p.BeforeID != "" {
 		b.reads++
 		if b.during != nil {
 			b.during()
+		}
+		if b.asked != nil {
+			b.asked <- ctx
+			<-b.release
 		}
 		if b.fail != nil {
 			return protocol.MessageListResult{}, b.fail
@@ -137,6 +144,16 @@ func TestPhoneSaysWhyEarlierMessagesDontLoad(t *testing.T) {
 	if !tt.HasText("host is away") || b.reads != 1 {
 		t.Fatalf("after %d reads, want the reason once: %q", b.reads, tt.Texts())
 	}
+	tt.Scroll(ui.Point{X: 195, Y: 400}, 0, 5000)
+	settle(tt)
+	if tt.HasText("host is away") {
+		t.Error("the reason covers the end of the chat")
+	}
+	toTop(tt)
+	settle(tt)
+	if !tt.HasText("host is away") || b.reads != 1 {
+		t.Errorf("back at the top after %d reads: %q", b.reads, tt.Texts())
+	}
 	b.fail = nil
 	if err := tt.Click("Try again"); err != nil {
 		t.Fatal(err)
@@ -190,5 +207,53 @@ func TestPhoneFillsTheGapOfACopy(t *testing.T) {
 	}
 	if got := st.MessagesFor(toolsThread); !slices.EqualFunc(got, b.msgs, func(a, b protocol.Message) bool { return a.ID == b.ID }) {
 		t.Errorf("%d messages once it is awake, want all 40 in order", len(got))
+	}
+}
+
+// A copy that ends before the chat does says so, and the rest loads once the
+// machine is awake.
+func TestPhoneCopyWithoutEarlierMessages(t *testing.T) {
+	b := newLongChat(40)
+	box := protocol.Host{ID: "box", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: "stopped"}}
+	st, tt := openLongChat(t, b, &box)
+	toTop(tt)
+	settle(tt)
+	if !tt.HasText(state.ErrOlderMessagesAsleep.Error()) || !st.HasEarlierMessages(toolsThread) {
+		t.Errorf("earlier ones: %v, shown: %q", st.HasEarlierMessages(toolsThread), tt.Texts())
+	}
+}
+
+func TestPhoneEarlierMessagesInTheBackground(t *testing.T) {
+	b := newLongChat(40)
+	st, tt := openLongChat(t, b, nil)
+	b.asked, b.release = make(chan context.Context, 1), make(chan struct{})
+	b.fail = errors.New("connection lost")
+	st.AttachWindow(&mygo.Window{}) // load in the background
+	toTop(tt)
+	var load context.Context
+	select {
+	case load = <-b.asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing loads")
+	}
+	settle(tt)
+	if !tt.HasText("Loading earlier messages…") {
+		t.Errorf("nothing says that messages load: %q", tt.Texts())
+	}
+
+	// The connection comes back before the read from before that fails.
+	st.AttachWindow(nil) // from here on, results apply at once
+	for _, conn := range []state.ConnectionStatus{state.ConnDisconnected, state.ConnConnected} {
+		st.Connection = conn
+		st.Touch(state.DomainConnection)
+		tt.Frame()
+	}
+	close(b.release)
+	<-load.Done() // canceled once the result is handled
+	b.asked, b.fail = nil, nil
+	settle(tt)
+	if n := len(st.MessagesFor(toolsThread)); n != 24 || tt.HasText("connection lost") {
+		t.Errorf("%d messages, want a page more: %q", n, tt.Texts())
 	}
 }
