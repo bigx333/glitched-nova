@@ -516,7 +516,12 @@ func (m *Manager) RemoveHost(ctx context.Context, id string) error {
 		return errors.New("hosts: cannot remove local host")
 	}
 
-	_, _ = m.Disconnect(ctx, id)
+	// Hold the connect lock until the host is gone. A connection that got in
+	// between would save the host again.
+	unlock := m.lockHost(id)
+	defer unlock()
+
+	m.disconnectLocked(ctx, id)
 	_ = m.deleteSecret(id)
 
 	m.mu.Lock()
