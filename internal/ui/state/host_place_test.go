@@ -22,6 +22,10 @@ func placeHosts() []protocol.Host {
 func TestHostPlace(t *testing.T) {
 	st := state.NewAppState(state.BaseBackend{})
 	st.Hosts = placeHosts()
+	st.DeletedMachines = []protocol.DeletedMachine{
+		{HostID: "h-deleted", Name: "blue-box", ProviderID: protocol.SandboxProviderBoat},
+		{HostID: "h-deleted-docker", ProviderID: protocol.SandboxProviderDocker},
+	}
 	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb-1", HostID: "h-gone-docker", ProviderID: protocol.SandboxProviderDocker, Name: "nova-old"}}
 
 	for _, tc := range []struct {
@@ -44,6 +48,8 @@ func TestHostPlace(t *testing.T) {
 		// A sandbox of an unknown provider is not claimed to be in the cloud.
 		{"h-bare", state.HostPlaceUnknown, "questionmark.circle", "Sandbox", "Sandbox · mystery"},
 		{"h-removed", state.HostPlaceUnknown, "questionmark.circle", "Unknown host", "Unknown host · No longer in Nova"},
+		{"h-deleted", state.HostPlaceDeleted, "cloud", "Machine deleted", "Machine deleted · blue-box"},
+		{"h-deleted-docker", state.HostPlaceDeleted, "shippingbox", "Machine deleted", "Machine deleted"},
 	} {
 		got := st.HostPlace(tc.host)
 		if got.Kind != tc.kind || got.Icon != tc.icon || got.Label != tc.label || got.Description() != tc.description {
