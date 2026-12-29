@@ -23,7 +23,8 @@ const (
 	// AnswerCarry is an answer that goes along with the next turn but starts
 	// none: a dismissed card, or what the user stopped.
 	AnswerCarry AnswerState = "carry"
-	// AnswerSent is an answer given to the run or steer in answer_via, which
+	// AnswerSent is an answer given to the run (with its start, or by a tool
+	// call that collected it) or steer in answer_via, which
 	// the provider hasn't confirmed.
 	AnswerSent AnswerState = "sent"
 	// AnswerDelivered is an answer that the agent has.
@@ -48,6 +49,18 @@ func (s *Store) RequestAnswerState(ctx context.Context, id string) (AnswerState,
 // MoveRequestAnswer changes the state of a card's answer, if it is still from.
 func (s *Store) MoveRequestAnswer(ctx context.Context, id string, from, to AnswerState) (bool, error) {
 	return s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = ?, answer_via = '' WHERE id = ? AND answer_state = ?`, string(to), id, string(from))
+}
+
+// CollectAnswer gives an awaited answer to a tool call of the run via.
+func (s *Store) CollectAnswer(ctx context.Context, id, via string) (bool, error) {
+	return s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = 'sent', answer_via = ? WHERE id = ? AND answer_state = 'awaited'`, via, id)
+}
+
+// ReleaseAnswer takes an answer back from a tool call, of the run via, that
+// waits no more or didn't get what it collected.
+func (s *Store) ReleaseAnswer(ctx context.Context, id, via string) (bool, error) {
+	return s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = 'owed', answer_via = ''
+		WHERE id = ? AND (answer_state = 'awaited' OR answer_state = 'sent' AND answer_via = ? AND answer_via != '')`, id, via)
 }
 
 // SettleSentAnswers changes the state of the answers given to the run or steer via.

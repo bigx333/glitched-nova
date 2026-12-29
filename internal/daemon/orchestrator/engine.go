@@ -2008,7 +2008,12 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 		if thread.ActiveRunID != "" || e.hasActiveRun(updated.ThreadID) {
 			nextStatus = protocol.ThreadStatusWorking
 		}
-		_ = e.store.UpdateThreadRuntimeState(ctx, updated.ThreadID, nextStatus, thread.ActiveRunID, false)
+		// The run may end meanwhile, so this leaves the active run alone.
+		_, _ = e.store.WriteTx(ctx, []sqlite.Statement{{
+			SQL: `UPDATE threads SET needs_attention = 0, updated_at = ?,
+				status = CASE WHEN active_run_id != '' OR ? THEN 'working' ELSE 'idle' END WHERE id = ?`,
+			Args: []any{e.nowFn().UnixNano(), nextStatus == protocol.ThreadStatusWorking && thread.ActiveRunID == "", updated.ThreadID},
+		}})
 		if nextStatus == protocol.ThreadStatusIdle {
 			e.scheduleSubagentWake(ctx, updated.ThreadID)
 		}
@@ -4326,13 +4331,17 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// steer is queued only once that run's drain has dequeued, so the
 		// drain cannot send it right away.
 		mode := steerQueueMode(as.takeLedgerNotification(st.ID))
+		ctrl := as.ctrl
+		answer := e.isAnswerSteer(st.ID)
+		stopped := ctrl != nil && ctrl.StopRequested()
+		if answer {
+			// An answer goes first in that drain, unlike other steers.
+			e.takeBackAnswer(ctx, st.ID, stopped)
+		}
 		dequeued := e.disarmSteer(as, st.ID)
 		e.clearSteerMessage(ctx, st.ID)
-		ctrl := as.ctrl
-		stopped := ctrl != nil && ctrl.StopRequested()
 		requeue := func() {
-			if e.isAnswerSteer(st.ID) {
-				e.takeBackAnswer(context.Background(), st.ID, stopped)
+			if answer {
 				if !stopped {
 					go e.deliverAnswers(context.Background(), as.threadID, answerWaits)
 				}
@@ -5101,6 +5110,11 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			return nil
 		}
 		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification))
+	}
+
+	if v, ok := e.answerSteers.Load(p.SteerID); ok && e.stoppedSince(v.(answerSteer)) {
+		e.takeBackAnswer(ctx, p.SteerID, true) // Goes with the next turn.
+		return nil
 	}
 
 	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)

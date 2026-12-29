@@ -29,8 +29,8 @@ import (
 // The answer is owed from the moment it is stored until the provider shows
 // that it has it, so neither a turn that fails nor a restart loses it. If the
 // daemon or the turn ends after the provider got the answer but before it said
-// anything, nobody knows, and the answer is sent again rather than lost. A tool
-// call has its answer once the daemon has replied to it. See store.AnswerState.
+// anything, nobody knows, and the answer is sent again rather than lost. That
+// goes for what a tool call collected too. See store.AnswerState.
 //
 // Questions that the agent's own process asks are answered there instead, see
 // deliverRequestResolution.
@@ -126,13 +126,20 @@ func (e *Engine) CollectRequest(ctx context.Context, p protocol.RequestCollectPa
 	answered := req.Status != protocol.RequestStatusPending
 	switch {
 	case answered && p.Release:
-		moved, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed)
+		moved, err := e.store.ReleaseAnswer(ctx, req.ID, e.activeRun(req.ThreadID))
 		if err == nil && moved {
 			_, _ = e.deliverAnswersLocked(context.WithoutCancel(ctx), req.ThreadID, answerSteers)
 		}
 		return out, err
 	case answered:
-		out.Collected, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerDelivered)
+		runID := e.activeRun(req.ThreadID)
+		if runID == "" { // Nothing that could confirm it.
+			out.Collected, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerDelivered)
+			break
+		}
+		if out.Collected, err = e.store.CollectAnswer(ctx, req.ID, runID); out.Collected {
+			e.awaitRunConfirmation(req.ThreadID, runID)
+		}
 	case p.Release:
 		_, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerNone)
 	}
@@ -316,8 +323,29 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 
 // --- Confirmation ---
 
-// confirmRunAnswers notes that the provider has the answers its turn began
-// with: it has said something in that turn.
+// activeRun returns the run that the thread's session works on, if any.
+func (e *Engine) activeRun(threadID string) string {
+	if as := e.liveSession(threadID); as != nil {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.activeRunID
+	}
+	return ""
+}
+
+// awaitRunConfirmation has the run's next output confirm its answers.
+func (e *Engine) awaitRunConfirmation(threadID, runID string) {
+	if as := e.liveSession(threadID); as != nil {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		if as.activeRunID == runID {
+			as.unconfirmedAnswers = runID
+		}
+	}
+}
+
+// confirmRunAnswers notes that the provider has the answers that its turn began
+// with or a tool call collected: it has said something since.
 func (e *Engine) confirmRunAnswers(ctx context.Context, as *activeSession) {
 	as.mu.Lock()
 	runID := as.unconfirmedAnswers
@@ -349,11 +377,15 @@ func (e *Engine) takeBackAnswer(ctx context.Context, steerID string, stopped boo
 	if !ok {
 		return
 	}
-	state, steer := store.AnswerOwed, v.(answerSteer)
-	if stopped || e.threadStopEpoch(steer.threadID) != steer.stopEpoch {
+	state := store.AnswerOwed
+	if stopped || e.stoppedSince(v.(answerSteer)) {
 		state = store.AnswerCarry
 	}
 	e.settleAnswer(ctx, steerID, state)
+}
+
+func (e *Engine) stoppedSince(s answerSteer) bool {
+	return e.threadStopEpoch(s.threadID) != s.stopEpoch
 }
 
 // returnAnswer takes back a steer that found no session and delivers its

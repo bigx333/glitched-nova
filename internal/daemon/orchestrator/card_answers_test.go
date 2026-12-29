@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -353,7 +355,14 @@ func TestCardAnswer_AwaitedButNotCollected(t *testing.T) {
 	for name, do := range map[string]func(*cardRig, string){
 		"timed out before the answer": func(r *cardRig, id string) { release(r, id); r.answer(id) },
 		"canceled after the answer":   func(r *cardRig, id string) { r.answer(id); release(r, id) },
-		"killed":                      func(r *cardRig, id string) { r.eng.answerCollectGrace = time.Millisecond; r.answer(id) },
+		"reply lost": func(r *cardRig, id string) {
+			r.answer(id)
+			if res, err := r.eng.CollectRequest(ctx, protocol.RequestCollectParams{ID: id}); err != nil || !res.Collected {
+				r.t.Fatalf("collect: %+v, %v", res, err)
+			}
+			release(r, id)
+		},
+		"killed": func(r *cardRig, id string) { r.eng.answerCollectGrace = time.Millisecond; r.answer(id) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
@@ -453,6 +462,69 @@ func TestCardAnswer_FailedTurns(t *testing.T) {
 	turns := r.waitTurns(3)
 	if !strings.HasPrefix(turns[2], cardAnswer) || !strings.HasSuffix(turns[2], "try again") {
 		t.Fatalf("next message's turn = %q", turns[2])
+	}
+	r.waitState(card.ID, store.AnswerDelivered)
+}
+
+func TestCardAnswer_DroppedSteerIsNextTurn(t *testing.T) {
+	held := heldTurn()
+	held.DropSteers = true
+	r := newCardRig(t, true, held)
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	r.waitState(card.ID, store.AnswerOwed)
+	r.release()
+	if turns := r.waitTurns(2); turns[1] != cardAnswer {
+		t.Fatalf("next turn = %q", turns[1])
+	}
+	r.waitState(card.ID, store.AnswerDelivered)
+}
+
+// A stop that comes before the steer is sent holds the answer back, though
+// the session is still there.
+func TestCardAnswer_StopBeforeSteer(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true)
+	r.start()
+	r.waitIdle()
+	card := r.card(protocol.RequestKindClarify, false)
+	if _, err := r.st.WriteTx(ctx, []sqlite.Statement{store.AnswerSentProjection(card.ID, "steer_late")}); err != nil {
+		t.Fatal(err)
+	}
+	r.eng.answerSteers.Store("steer_late", answerSteer{r.th.ID, r.eng.threadStopEpoch(r.th.ID)})
+	r.eng.bumpThreadStopEpoch(r.th.ID)
+	if err := r.eng.runProviderTurnSteer(ctx, turnSteerEffectPayload{ThreadID: r.th.ID, SteerID: "steer_late", Text: cardAnswer}); err != nil {
+		t.Fatalf("runProviderTurnSteer: %v", err)
+	}
+	r.waitState(card.ID, store.AnswerCarry)
+	if turns, steers := r.received(); len(turns) != 1 || len(steers) != 0 {
+		t.Fatalf("the stopped thread got turns %q, steers %q", turns, steers)
+	}
+}
+
+// A run that ends without a word after a tool call collected the answer, as
+// when the daemon goes down, may not have got it.
+func TestCardAnswer_CollectedButUnconfirmed(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	card := r.card(protocol.RequestKindClarify, true)
+	r.answer(card.ID)
+	if res, err := r.eng.CollectRequest(ctx, protocol.RequestCollectParams{ID: card.ID}); err != nil || !res.Collected {
+		t.Fatalf("collect: %+v, %v", res, err)
+	}
+	if err := r.eng.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	r.mock = provider.NewMockAdapter()
+	r.eng = newCardEngine(t, r.st, r.mock)
+	if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+		t.Fatalf("RecoverOnBoot: %v", err)
+	}
+	r.eng.StartEffectWorkers(ctx)
+	if turns := r.waitTurns(1); turns[0] != cardAnswer {
+		t.Fatalf("turn after the restart = %q", turns[0])
 	}
 	r.waitState(card.ID, store.AnswerDelivered)
 }

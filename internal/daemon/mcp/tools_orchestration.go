@@ -683,9 +683,9 @@ func (s *Server) handleClarifyQuestions(ctx context.Context, raw json.RawMessage
 	}
 	collected, err := s.client.RequestCollect(ctx, protocol.RequestCollectParams{ID: created.ID})
 	if err != nil {
-		return nil, err
+		s.stopAwaiting(created.ID) // It may have been collected, but not come back.
 	}
-	if !collected.Collected {
+	if err != nil || !collected.Collected {
 		resp.Message = answerComesAsMessage
 		return resp, nil
 	}

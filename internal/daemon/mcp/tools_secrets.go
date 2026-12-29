@@ -281,10 +281,11 @@ func (s *Server) handleRequestCredentials(ctx context.Context, raw json.RawMessa
 	} else {
 		got, err := s.client.RequestCollect(ctx, protocol.RequestCollectParams{ID: created.ID})
 		if err != nil {
-			return nil, err
+			s.stopAwaiting(created.ID) // It may have been collected, but not come back.
+		} else {
+			latest = got.Request
 		}
-		latest = got.Request
-		if !got.Collected {
+		if err != nil || !got.Collected {
 			return credentialsResponse{Status: string(latest.Status), RequestID: latest.ID, Scope: scope, Note: answerComesAsMessage}, nil
 		}
 	}
