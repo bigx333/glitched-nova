@@ -3,7 +3,6 @@ package store
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -225,9 +224,8 @@ type journalPiece struct {
 				ContentIndex int    `json:"contentIndex"`
 				// ACP
 				Update struct {
-					Kind       string `json:"sessionUpdate"`
-					MessageID  string `json:"messageId"`
-					ToolCallID string `json:"toolCallId"`
+					Kind      string `json:"sessionUpdate"`
+					MessageID string `json:"messageId"`
 				} `json:"update"`
 			} `json:"params"`
 		} `json:"raw"`
@@ -239,37 +237,29 @@ type journalDelta struct {
 	Done  bool   `json:"done"`
 }
 
-// block names the block of a piece as the agent did, where it did. The chunks
-// of an ACP agent may have no name.
-func (p *journalPiece) block() (id string, chunk bool) {
+// block names the block of a piece as the agent did, or not at all.
+func (p *journalPiece) block() string {
 	raw := &p.Payload.Raw
 	switch {
 	case raw.Type == "stream_event" && raw.APIMessageID != "":
-		return fmt.Sprintf("%s#%d", raw.APIMessageID, raw.Event.Index), false
+		return fmt.Sprintf("%s#%d", raw.APIMessageID, raw.Event.Index)
 	case raw.Params.ItemID != "":
-		return fmt.Sprintf("%s/%s/%d/%d", raw.Params.ItemID, raw.Method, raw.Params.SummaryIndex, raw.Params.ContentIndex), false
+		return fmt.Sprintf("%s/%s/%d/%d", raw.Params.ItemID, raw.Method, raw.Params.SummaryIndex, raw.Params.ContentIndex)
 	}
-	return raw.Params.Update.MessageID, raw.Params.Update.Kind != ""
+	return raw.Params.Update.MessageID
 }
 
 // lastPiece is the piece before the next one of its kind.
 type lastPiece struct {
 	id    string
 	whole bool // It was a block of its own.
-	ended bool // What an ACP agent sent since ends a block without a name.
 }
 
 func (l *lastPiece) starts(id string, whole bool) bool {
-	if l.whole || whole || l.id == "" || id == "" {
-		return l.whole || whole || l.ended
-	}
-	return l.id != id
+	return l.whole || whole || (l.id != "" && id != "" && l.id != id)
 }
 
-var (
-	journalPayload = []byte(`"payload":{"kind":"`)
-	journalACPCall = []byte(`"sessionUpdate":"tool_call"`)
-)
+var journalPayload = []byte(`"payload":{"kind":"`)
 
 // journalEventKind returns the kind of the event in a journal line without
 // reading all of it: most of a journal is tool output and calls.
@@ -301,7 +291,6 @@ func readRunBlocks(ctx context.Context, path string, until time.Time) (map[strin
 		runs            = make(map[string]*runBlocks)
 		text, reasoning lastPiece
 		early           []piece // Output that opened its run was journaled before the run was known.
-		acpCalls        = make(map[string]bool)
 		long            []byte
 	)
 	r := bufio.NewReaderSize(f, 256*1024)
@@ -321,14 +310,7 @@ func readRunBlocks(ctx context.Context, path string, until time.Time) (map[strin
 			line = append(long, line...)
 			long = long[:0]
 		}
-		switch journalEventKind(line) {
-		case "text_delta", "reasoning_delta":
-		case "tool_call_update":
-			// The agent's own quotes are escaped, so it can't write this key.
-			if !bytes.Contains(line, journalACPCall) {
-				continue
-			}
-		default:
+		if kind := journalEventKind(line); kind != "text_delta" && kind != "reasoning_delta" {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -341,29 +323,16 @@ func readRunBlocks(ctx context.Context, path string, until time.Time) (map[strin
 		if p.Timestamp.After(until) {
 			return runs, nil
 		}
-		if p.Payload.Kind == "tool_call_update" {
-			// A call told of again goes on beside the text.
-			if call := p.Payload.Raw.Params.Update.ToolCallID; !acpCalls[call] {
-				acpCalls[call] = true
-				text.ended, reasoning.ended = true, true
-			}
-			continue
-		}
-		delta, last, other := p.Payload.TextDelta, &text, &reasoning
+		delta, last := p.Payload.TextDelta, &text
 		if p.Payload.Kind == "reasoning_delta" {
-			delta, last, other = p.Payload.ReasoningDelta, &reasoning, &text
+			delta, last = p.Payload.ReasoningDelta, &reasoning
 		}
 		if delta == nil || delta.Delta == "" {
 			continue
 		}
-		id, chunk := p.block()
-		plan := p.Payload.Raw.Params.Update.Kind == "plan"
-		whole := delta.Done || plan
+		id, whole := p.block(), delta.Done || p.Payload.Raw.Params.Update.Kind == "plan"
 		pc := piece{reasoning: last == &reasoning, starts: last.starts(id, whole), text: delta.Delta}
-		*last = lastPiece{id: cmp.Or(id, last.id), whole: whole}
-		if chunk && !plan {
-			other.ended = true
-		}
+		*last = lastPiece{id: id, whole: whole}
 		early = append(early, pc)
 		if p.RunID == "" {
 			continue

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func TestJoinedTextIsSeparatedWhenRead(t *testing.T) {
 
 	at := time.Now().Add(-time.Hour).UTC()
 	want := map[string]string{}
-	reasoning := map[string]string{"acp": "Hm.So."}
+	reasoning := map[string]string{"codex": "Hm.So."}
 	add := func(id, run, stored, shown string) {
 		at = at.Add(time.Second)
 		if _, err := s.CreateMessage(ctx, protocol.Message{ID: id, ThreadID: thr.ID, RunID: run, Role: protocol.RoleAssistant,
@@ -85,13 +86,19 @@ func TestJoinedTextIsSeparatedWhenRead(t *testing.T) {
 	add("split-1", "split", "A.B.", "A.\n\nB.")
 	add("split-2", "split", "C.D.", "C.\n\nD.")
 
-	journal("codex", codexPiece("i1", "One wo"), codexPiece("i1", "rd."), codexPiece("i2", "Two."))
+	journal("codex", codexPiece("i1", "One wo"), codexPiece("i1", "rd."), codexPiece("i2", "Two."),
+		strings.NewReplacer("text_delta", "reasoning_delta", "textDelta", "reasoningDelta").Replace(codexPiece("r1", "Hm.")),
+		strings.NewReplacer("text_delta", "reasoning_delta", "textDelta", "reasoningDelta").Replace(codexPiece("r2", "So.")))
 	add("codex", "codex", "One word.Two.", "One word.\n\nTwo.")
 
-	journal("acp", acpPiece("agent_message_chunk", "One wo"), acpPiece("agent_message_chunk", "rd."),
-		`{"kind":"tool_call_update","raw":{"params":{"update":{"sessionUpdate":"tool_call","toolCallId":"c"}}},"toolCallUpdate":{"itemId":"c","phase":"running"}}`,
-		acpPiece("agent_message_chunk", "Two."), acpPiece("agent_thought_chunk", "Hm."), acpPiece("agent_message_chunk", "Three."), acpPiece("agent_thought_chunk", "So."))
-	add("acp", "acp", "One word.Two.Three.", "One word.\n\nTwo.\n\nThree.")
+	// An ACP agent's messageId tells. Without one a break would be a guess.
+	named := func(id, text string) string {
+		return strings.Replace(acpPiece("agent_message_chunk", text), `"sessionUpdate"`, `"messageId":"`+id+`","sessionUpdate"`, 1)
+	}
+	journal("acp", named("x", "One wo"), acpPiece("agent_thought_chunk", "Hm."), named("x", "rd."), named("y", "Two."))
+	add("acp", "acp", "One word.Two.", "One word.\n\nTwo.")
+	journal("acp-bare", acpPiece("agent_message_chunk", "One."), acpPiece("agent_thought_chunk", "Hm."), acpPiece("agent_message_chunk", "Two."))
+	add("acp-bare", "acp-bare", "One.Two.", "One.Two.")
 
 	// Without the raw lines, nothing tells for sure.
 	bare := func(id, text string) string {
@@ -144,7 +151,7 @@ func TestJoinedTextIsSeparatedWhenRead(t *testing.T) {
 		if m.Text != want[m.ID] {
 			t.Errorf("%s: %q, want %q", m.ID, m.Text, want[m.ID])
 		}
-		if m.ID == "acp" && m.Reasoning != "Hm.\n\nSo." {
+		if m.ID == "codex" && m.Reasoning != "Hm.\n\nSo." {
 			t.Errorf("reasoning %q", m.Reasoning)
 		}
 		one, err := s.GetMessage(ctx, m.ID)
