@@ -30,12 +30,14 @@ func TestThreadComposerKeepsProviderAndModelTogether(t *testing.T) {
 			}
 
 			// The same change made on the phone while the thread is open.
-			st.Threads[0].ProviderID, st.Threads[0].ModelID = "claude", "claude-opus-5-6"
-			snap = computeComposerDefaults(composerDefaultsSnapshot{}, st, "th")
-			st.Threads[0].ProviderID, st.Threads[0].ModelID = "codex", tc.threadModel
-			snap = computeComposerDefaults(snap, st, "th")
-			if snap.ProviderID != "codex" || snap.ModelID != tc.want {
-				t.Fatalf("followed to %s/%q, want codex/%q", snap.ProviderID, snap.ModelID, tc.want)
+			for _, from := range [][2]string{{"claude", "claude-opus-5-6"}, {"codex", "gpt-5.5"}} {
+				st.Threads[0].ProviderID, st.Threads[0].ModelID = from[0], from[1]
+				snap = computeComposerDefaults(composerDefaultsSnapshot{}, st, "th")
+				st.Threads[0].ProviderID, st.Threads[0].ModelID = "codex", tc.threadModel
+				snap = computeComposerDefaults(snap, st, "th")
+				if snap.ProviderID != "codex" || snap.ModelID != tc.want {
+					t.Fatalf("followed from %v to %s/%q, want codex/%q", from, snap.ProviderID, snap.ModelID, tc.want)
+				}
 			}
 		})
 	}

@@ -630,7 +630,7 @@ func (cur *composerDefaultsSnapshot) follow(th *protocol.Thread) {
 		if now.ProviderID != "" {
 			cur.ProviderID = now.ProviderID
 		}
-	} else if now.ModelID == "" && now.ProviderID != "" && now.ProviderID != cur.ProviderID {
+	} else if now.ModelID == "" && now.ProviderID != "" && (now.ProviderID != cur.ProviderID || cur.Seen.ModelID != "") {
 		cur.ProviderID, cur.ModelID = now.ProviderID, ""
 	}
 	if now.Effort != "" && now.Effort != cur.Seen.Effort {

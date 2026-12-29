@@ -4703,7 +4703,7 @@ func availableProviders(st *state.AppState, hostID string) []protocol.ProviderIn
 // listed, else the provider's default, else the first model of any provider.
 // The model is empty for a provider that is signed in without a model list.
 func listedMobileModel(st *state.AppState, hostID, provID, modelID string) (string, string) {
-	models := availableModels(st, hostID, "")
+	models := availableModels(st, hostID, "") // Never empty.
 	own := -1
 	for i, m := range models {
 		if provID != "" && m.ProviderID != provID {
@@ -4718,9 +4718,6 @@ func listedMobileModel(st *state.AppState, hostID, provID, modelID string) (stri
 	}
 	if own < 0 {
 		own = 0
-	}
-	if len(models) == 0 {
-		return provID, modelID
 	}
 	return models[own].ProviderID, models[own].ID
 }
