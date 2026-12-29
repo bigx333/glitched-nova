@@ -1585,7 +1585,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			if p.PermissionMode != nil && !isAgent {
-				if err := s.keepCaptainMode(ctx, protocol.Thread{ID: p.ID, Kind: remote.Kind, Title: remote.Title, PermissionMode: *p.PermissionMode}, hostID, *p.PermissionMode); err != nil {
+				if err := s.keepCaptainMode(ctx, protocol.Thread{ID: p.ID, Kind: remote.Kind, Title: remote.Title}, hostID, *p.PermissionMode); err != nil {
 					return nil, err
 				}
 			}
@@ -2355,22 +2355,10 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
-			th := protocol.Thread{ID: p.ThreadID}
-			if _, kerr := s.store.RemoteCaptain(ctx, p.ThreadID); kerr != nil && !isAgent && !isUnsetMode(p.PermissionMode) && s.managesSandbox(ctx, hostID) {
-				// It may be a Captain that the hub doesn't know yet.
-				if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &th); err != nil {
-					return nil, err
-				}
-			}
 			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
-			res, err := s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p)
-			if err == nil && !isUnsetMode(p.PermissionMode) && !isAgent {
-				th.PermissionMode = p.PermissionMode
-				err = s.keepCaptainMode(ctx, th, hostID, p.PermissionMode)
-			}
-			return res, err
+			return s.sendKeepingMode(ctx, hostID, protocol.MethodMessageSend, p)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
@@ -2401,7 +2389,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
-			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSteer, p)
+			return s.sendKeepingMode(ctx, hostID, protocol.MethodMessageSteer, p)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 
@@ -2940,9 +2928,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				remote.Kind = protocol.ThreadKindCaptain
 			}
 			s.rememberRemoteThreadInfo(remote, targetHost)
-			asked := remote
-			asked.PermissionMode = p.PermissionMode // Not what its machine makes of it.
-			s.knowCaptain(ctx, asked, targetHost)
+			// Not the mode that its machine answers, or has claimed meanwhile.
+			if err := s.keepCaptainMode(ctx, remote, targetHost, p.PermissionMode); err != nil {
+				return nil, err
+			}
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}

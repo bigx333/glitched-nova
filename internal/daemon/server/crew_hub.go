@@ -443,24 +443,33 @@ func (s *Server) captain(ctx context.Context, id string) (protocol.Thread, error
 	return c.Thread, nil
 }
 
-// knowCaptain keeps the permission mode that a Captain on a sandbox is made with.
-func (s *Server) knowCaptain(ctx context.Context, captain protocol.Thread, hostID string) {
-	if captain.ID == "" || !s.managesSandbox(ctx, hostID) {
-		return
-	}
-	captain.Kind = protocol.ThreadKindCaptain
-	if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: captain.PermissionMode, CaptainCard: store.CaptainCard{Thread: captain}}); err != nil {
-		log.Printf("Captain %s on %s: %v", captain.ID, hostID, err)
-	}
-}
-
-// keepCaptainMode stores the mode that the user chose for a thread on another
+// keepCaptainMode stores the mode that the hub was given for a thread on another
 // machine, if that is a Captain on a sandbox.
 func (s *Server) keepCaptainMode(ctx context.Context, th protocol.Thread, hostID string, mode protocol.PermissionMode) error {
-	if _, err := s.store.RemoteCaptain(ctx, th.ID); errors.Is(err, store.ErrNotFound) && th.Kind == protocol.ThreadKindCaptain {
-		s.knowCaptain(ctx, th, hostID)
+	if _, err := s.store.RemoteCaptain(ctx, th.ID); errors.Is(err, store.ErrNotFound) && th.Kind == protocol.ThreadKindCaptain && s.managesSandbox(ctx, hostID) {
+		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: mode, CaptainCard: store.CaptainCard{Thread: th}}); err != nil {
+			return err
+		}
 	}
 	return s.store.SetRemoteCaptainMode(ctx, th.ID, mode)
+}
+
+// sendKeepingMode sends a message to a thread on another machine. A mode that the
+// user gives with it is the thread's from then on.
+func (s *Server) sendKeepingMode(ctx context.Context, hostID, method string, p protocol.MessageSendParams) (any, error) {
+	keep := !isUnsetMode(p.PermissionMode) && rpcScopeFromContext(ctx) != protocol.ScopeAgent
+	th := protocol.Thread{ID: p.ThreadID}
+	if _, err := s.store.RemoteCaptain(ctx, p.ThreadID); keep && err != nil && s.managesSandbox(ctx, hostID) {
+		// It may be a Captain that the hub doesn't know yet.
+		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &th); err != nil {
+			return nil, err
+		}
+	}
+	res, err := s.proxyRemoteSend(ctx, hostID, method, p)
+	if err == nil && keep {
+		err = s.keepCaptainMode(ctx, th, hostID, p.PermissionMode)
+	}
+	return res, err
 }
 
 // forgetCaptain lets go of the crew of a Captain on a sandbox that is no more.

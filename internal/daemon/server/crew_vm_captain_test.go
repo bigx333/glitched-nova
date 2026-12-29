@@ -489,6 +489,10 @@ func TestCaptainsRightsAreKnownBeforeItsFirstCall(t *testing.T) {
 			_, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: low})
 			return err
 		},
+		"with a steering message": func(f *vmCaptainFixture) error {
+			_, err := f.app.MessageSteer(t.Context(), protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi", PermissionMode: low})
+			return err
+		},
 	} {
 		t.Run(how, func(t *testing.T) {
 			f := newVMCaptainFixture(t, 1)
@@ -527,6 +531,21 @@ func TestVMCantRaiseANewCaptain(t *testing.T) {
 	}
 	if known, err := f.hub.Store().RemoteCaptain(ctx, spock.ID); err != nil || spock.PermissionMode != protocol.PermissionFullAccess || known.PermissionMode != protocol.PermissionSupervised {
 		t.Errorf("the VM says %q and the hub has %q, %v", spock.PermissionMode, known.PermissionMode, err)
+	}
+
+	// The VM can also ask the hub for something before it answers.
+	hub := f.hub.Store()
+	if _, err := hub.WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER early BEFORE INSERT ON remote_captains WHEN NEW.permission_mode = 'supervised' BEGIN
+		INSERT OR IGNORE INTO remote_captains (captain_id, host_id, permission_mode, card_json) VALUES (NEW.captain_id, NEW.host_id, 'full_access', NEW.card_json); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	sulu, err := f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: f.kirk.HostID, ProjectID: f.kirk.ProjectID, Title: "Sulu", WorktreeMode: "checkout",
+		ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if known, err := hub.RemoteCaptain(ctx, sulu.ID); err != nil || known.PermissionMode != protocol.PermissionSupervised {
+		t.Errorf("after an early claim the hub has %q, %v", known.PermissionMode, err)
 	}
 }
 
