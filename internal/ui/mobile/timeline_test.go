@@ -221,10 +221,8 @@ func TestOpenToolGroupOutlivesItsFirstCall(t *testing.T) {
 		st.ActiveTurnItems[toolsThread] = []protocol.TurnItem{page}
 	})
 	tapByLabel(t, tt, "1 tool action · 1 running")
-	changeChat(st, tt, func() {
+	changeChat(st, tt, func() { // both in one go, as events come in batches
 		st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], toolItem("test", "run-live", time.Now(), protocol.TurnPhaseRunning))
-	})
-	changeChat(st, tt, func() {
 		page := &st.ActiveTurnItems[toolsThread][0]
 		page.Phase, page.OutputPreview = protocol.TurnPhaseDone, `{"id":"v","version":1,"kind":"html_visual","visualKind":"html","title":"Build sizes"}`
 	})
@@ -232,6 +230,77 @@ func TestOpenToolGroupOutlivesItsFirstCall(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("%q does not show; texts=%q", want, tt.Texts())
 		}
+	}
+	tapByLabel(t, tt, "1 tool action · 1 running")
+	changeChat(st, tt, func() { st.ActiveTurnItems[toolsThread][1].InputSummary = "go vet" })
+	if tt.HasText("Step test") {
+		t.Errorf("the closed group opens again; texts=%q", tt.Texts())
+	}
+}
+
+// A call that fails above the one being read, in the same group, grows without
+// moving it.
+func TestFailingCallDoesNotMoveTheOneBeingRead(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 0, true)
+	changeChat(st, tt, func() {
+		for i := range 40 {
+			st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], toolItem(fmt.Sprintf("live-%d", i), "run-live", time.Now(), protocol.TurnPhaseRunning))
+		}
+	})
+	tapByLabel(t, tt, "40 tool actions · 40 running")
+	tt.Frame()
+	sh.ChatScroll.ScrollTo(0, 1000)
+	tt.Frame()
+	tt.Frame()
+	before, ok := tt.Find("Step live-20")
+	if !ok {
+		t.Fatalf("no call 20; texts=%q", tt.Texts())
+	}
+	changeChat(st, tt, func() {
+		it := &st.ActiveTurnItems[toolsThread][3]
+		it.Phase, it.Error = protocol.TurnPhaseFailed, "exit status 1"
+	})
+	if after, _ := tt.Find("Step live-20"); math.Abs(float64(after.Y-before.Y)) > 1 {
+		t.Errorf("the call moved from %v to %v", before.Y, after.Y)
+	}
+}
+
+// A chat left in the middle shows the same place again though rows came above
+// it meanwhile.
+func TestChatKeepsItsPlaceAsRowsComeAboveIt(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 60, false)
+	st.UpsertThread(protocol.Thread{ID: "th-other", Title: "Other", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()})
+	sh.MessagesLoaded["th-other"] = true
+	sh.ChatScroll.ScrollTo(0, 4000)
+	tt.Frame()
+	tt.Frame()
+	var read string
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "Answer ") {
+			read = s
+		}
+	}
+	before, ok := tt.Find(read)
+	if !ok {
+		t.Fatalf("no answer in view; texts=%q", tt.Texts())
+	}
+	st.Dispatch(func() { sh.openThread(st, "th-other") })
+	tt.Frame()
+	tt.Frame()
+	changeChat(st, tt, func() {
+		first := st.ActiveMessages[toolsThread][0]
+		for i := range 7 {
+			m := first
+			m.ID, m.Text = fmt.Sprintf("early-%d", i), "An earlier question"
+			st.ActiveMessages[toolsThread] = append([]protocol.Message{m}, st.ActiveMessages[toolsThread]...)
+		}
+	})
+	st.Dispatch(func() { sh.openThread(st, toolsThread) })
+	for range 4 {
+		tt.Frame()
+	}
+	if after, ok := tt.Find(read); !ok || math.Abs(float64(after.Y-before.Y)) > 1 {
+		t.Errorf("%q was at %v, now at %v (shown %v)", read, before.Y, after.Y, ok)
 	}
 }
 

@@ -98,6 +98,7 @@ type Shell struct {
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's, one of chatScrolls
 	chatScrolls             map[string]*ui.ScrollState
+	chatKeys                map[string][]string // the rows each chat last showed
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
 	// markdownDark and markdownColors record the appearance and custom colors

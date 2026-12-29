@@ -22,11 +22,13 @@ const (
 	rowThinking     = "thinking"
 )
 
-// chatRow is one row of the phone's chat: a message, or work from the
-// timeline the desktop shows too.
+// chatRow is one row of the phone's chat: a message, work from the timeline
+// the desktop shows too, or a call of an open group. Every call has a row of
+// its own, so that the list holds the place of the one being read.
 type chatRow struct {
 	msgKey string
 	entry  timeline.Entry
+	call   toolCall
 }
 
 type chatRows struct {
@@ -34,22 +36,39 @@ type chatRows struct {
 	byKey map[string]chatRow
 }
 
-// buildChatRows returns the rows of a thread's chat. The desktop's cards of
-// changed files are left out: the phone has nowhere to open them. A group with
-// a call in opened is open, and its new calls join opened, so it stays open
-// also when its first call leaves it to show as a visual.
+func (r *chatRows) add(key string, row chatRow) {
+	if _, dup := r.byKey[key]; dup {
+		return
+	}
+	r.keys = append(r.keys, key)
+	r.byKey[key] = row
+}
+
+// buildChatRows returns the rows of a thread's chat, its groups of tool calls
+// closed. The desktop's cards of changed files are left out: the phone has
+// nowhere to open them. It keeps opened, the calls of the open groups, as calls
+// join a group or leave it to show as visuals.
 func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) chatRows {
 	rows := chatRows{byKey: map[string]chatRow{}}
-	add := func(key string, row chatRow) {
-		if _, dup := rows.byKey[key]; dup {
-			return
-		}
-		rows.keys = append(rows.keys, key)
-		rows.byKey[key] = row
-	}
+	add := rows.add
 	th, ok := chatThread(st, threadID)
 	msgs := st.MessagesFor(threadID)
+	var left []protocol.TurnItem // the calls of an open group just before, which show as visuals now
 	for _, e := range timeline.Build(st, threadID, th) {
+		switch e.Kind {
+		case timeline.KindActivityCluster:
+			if len(left) > 0 || clusterOpen(opened, e.Items) {
+				setClusterOpen(opened, left, false)
+				setClusterOpen(opened, e.Items, true)
+			}
+			left = nil
+		case timeline.KindVisual, timeline.KindImageGallery, timeline.KindVisualError:
+			if clusterOpen(opened, e.Items) {
+				left = append(left, e.Items...)
+			}
+		default:
+			left = nil
+		}
 		switch e.Kind {
 		case timeline.KindUserMessage, timeline.KindCaptainBootstrap, timeline.KindAgentMessage, timeline.KindSummaryCard, timeline.KindErrorRow:
 			key := msgs[e.MessageIdx].ID
@@ -59,15 +78,10 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 			// One key for a message whatever it shows, so that one that ends
 			// in an error stays the same row.
 			add("m-"+key, chatRow{msgKey: key})
-		case timeline.KindActivityCluster:
-			if clusterOpen(opened, e.Items) {
-				setClusterOpen(opened, e.Items, true)
-			}
-			add(e.Key, chatRow{entry: e})
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
-		case timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError:
+		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
 			if len(e.Items) > 0 { // a subagent; rowThinking stands for the agent itself
@@ -85,6 +99,24 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 		add(rowThinking, chatRow{})
 	}
 	return rows
+}
+
+// withOpenCalls returns rows with those of the calls of the open groups.
+func (r chatRows) withOpenCalls(opened map[string]bool) chatRows {
+	out := chatRows{keys: make([]string, 0, len(r.keys)), byKey: make(map[string]chatRow, len(r.keys))}
+	for _, k := range r.keys {
+		row := r.byKey[k]
+		out.add(k, row)
+		if row.entry.Kind != timeline.KindActivityCluster || !clusterOpen(opened, row.entry.Items) {
+			continue
+		}
+		for i, it := range row.entry.Items {
+			call := newToolCall(it)
+			call.last = i == len(row.entry.Items)-1
+			out.add("call-"+nonEmpty(it.ID, fmt.Sprintf("%s-%d", k, i)), chatRow{call: call})
+		}
+	}
+	return out
 }
 
 // callStateKey is the key of a tool call's group in Shell.ExpandedItems.
@@ -109,55 +141,69 @@ func setClusterOpen(opened map[string]bool, items []protocol.TurnItem, open bool
 // renderChatTimeline is the conversation. It makes only the rows in view, and
 // the row at the top stays where it is as rows above it change.
 func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
+	c := ui.Current()
 	s.ensureMaps()
 	s.showChatScroll(threadID)
-	rows := ui.NewMemoFunc(func() chatRows {
+	built := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = st.TrackThreadMessages(threadID)
 		return buildChatRows(st, s.ExpandedItems, threadID)
 	}, nil)
-	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal)
+	rows := ui.NewMemoFunc(func() chatRows {
+		_ = s.track()
+		return built.Get().withOpenCalls(s.ExpandedItems)
+	}, nil)
+	keys, shown := s.chatKeysFrom(threadID, ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get)
 
-	ui.Show(func() bool { return len(keys.Get()) > 0 }, func() {
-		ui.List(keys.Get, func(k string) string { return k }, func(k string, _ ui.ListRow) {
-			switch k {
-			case rowReplyActions:
-				renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
-					return st.UnattachedReplyActionsFor(threadID)
-				})
-				return
-			case rowSetup:
-				ui.Dynamic(func() {
-					_ = st.Track(state.DomainThreads, state.DomainData)
-					if pl := st.PendingLaunch(threadID); pl != nil {
-						renderMobileSetupProgressCard(st, s, theme.Current(), pl)
-					}
-				})
-				return
-			case rowThinking:
-				renderThinkingRow()
-				return
-			}
+	ui.Show(func() bool { return len(keys()) > 0 }, func() {
+		ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
 			row := ui.Untrack(rows.Get).byKey[k]
-			if row.msgKey != "" {
-				renderMessageItem(st, s, threadID, row.msgKey)
+			if row.call.title != "" {
+				call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
+				ui.Dynamic(func() { renderToolCall(theme.Current(), k, call.Get()) })
 				return
 			}
-			entry := func() timeline.Entry { return rows.Get().byKey[k].entry }
-			if row.entry.Kind == timeline.KindActivityCluster {
-				renderActivityCluster(s, k, func() []protocol.TurnItem { return entry().Items })
-				return
-			}
-			same := ui.NewMemoFunc(entry, func(a, b timeline.Entry) bool { return reflect.DeepEqual(a, b) })
-			ui.Dynamic(func() {
-				_ = st.Track(state.DomainData)
-				_ = s.track()
-				renderWorkRow(st, s, theme.Current(), threadID, same.Get())
+			// The gap above a row is its own: the calls of a group have none.
+			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin, 0, 0, 0)).Children(func() {
+				switch k {
+				case rowReplyActions:
+					renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
+						return st.UnattachedReplyActionsFor(threadID)
+					})
+					return
+				case rowSetup:
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainThreads, state.DomainData)
+						if pl := st.PendingLaunch(threadID); pl != nil {
+							renderMobileSetupProgressCard(st, s, theme.Current(), pl)
+						}
+					})
+					return
+				case rowThinking:
+					renderThinkingRow()
+					return
+				}
+				if row.msgKey != "" {
+					renderMessageItem(st, s, threadID, row.msgKey)
+					return
+				}
+				entry := func() timeline.Entry { return rows.Get().byKey[k].entry }
+				if row.entry.Kind == timeline.KindActivityCluster {
+					renderActivityCluster(s, k, func() []protocol.TurnItem { return entry().Items })
+					return
+				}
+				same := ui.NewMemoFunc(entry, func(a, b timeline.Entry) bool { return reflect.DeepEqual(a, b) })
+				ui.Dynamic(func() {
+					_ = st.Track(state.DomainData)
+					_ = s.track()
+					renderWorkRow(st, s, theme.Current(), threadID, same.Get())
+				})
 			})
 		}).
 			Key("mobile-chat-scroll-"+threadID).
+			OnWidth(func(float32) { c.Post(shown) }).
 			TrackScroll(s.ChatScroll).
-			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin), mygostyle.Gap(16))
+			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
 	}, func() {
 		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
@@ -196,6 +242,51 @@ func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID strin
 	}
 }
 
+// chatKeysFrom returns the keys of the rows to show, from keysFn. A list shown
+// again finds its place by the number of the row at its top. So it starts with
+// the rows it had when it was last shown, and holds the place by row as those
+// that have come since join them, once shown is called.
+func (s *Shell) chatKeysFrom(threadID string, keysFn func() []string) (keys func() []string, shown func()) {
+	if s.chatKeys == nil {
+		s.chatKeys = map[string][]string{}
+	}
+	before := ui.NewSignal(s.chatKeys[threadID])
+	if slices.Equal(before.Peek(), ui.Untrack(keysFn)) {
+		before.Set(nil)
+	}
+	ui.Watch(keysFn, func(keys, _ []string) { s.chatKeys[threadID] = keys })
+	return func() []string {
+		if old := before.Get(); len(old) > 0 {
+			return old
+		}
+		return keysFn()
+	}, func() { before.Set(nil) }
+}
+
+// cardSlice draws el as a part of a card made of several rows: its top, its
+// bottom, both or neither.
+func cardSlice(el ui.Element, top, bottom func() bool) ui.Element {
+	return el.Style(
+		mygostyle.Width(mygostyle.Fill),
+		mygostyle.Overflow(mygostyle.Clip),
+		mygostyle.Background(func() mygostyle.Color { return theme.Current().Card }),
+		mygostyle.BorderColor(func() mygostyle.Color { return theme.Current().Border }),
+		mygostyle.Dynamic(func() mygostyle.Attr {
+			var line, t, b, rt, rb float32
+			if !theme.Current().Dark {
+				line = theme.HairlineWidth
+			}
+			if top() {
+				t, rt = line, RadiusGroup
+			}
+			if bottom() {
+				b, rb = line, RadiusGroup
+			}
+			return mygostyle.Of(mygostyle.BorderWidth(t, line, b, line), mygostyle.Radius(rt, rt, rb, rb))
+		}),
+	)
+}
+
 // renderActivityCluster is a run of tool calls: one line, which a tap opens to
 // a row for each call.
 func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnItem) {
@@ -205,8 +296,8 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 	}
 	statsFn := ui.NewMemo(func() timeline.ClusterStats { return timeline.Stats(itemsFn()) }).Get
 
-	card := ui.Column().Key("m-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Radius(RadiusGroup), mygostyle.Overflow(mygostyle.Clip))
-	CardFill(card, theme.Palette{}).Children(func() {
+	card := ui.Column().Key("m-" + key)
+	cardSlice(card, func() bool { return true }, func() bool { return !isOpen() }).Children(func() {
 		head := ui.Row().Key("m-hdr-"+key).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(6, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
 			Role(ui.RoleButton).
@@ -246,30 +337,6 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 				theme.Icon(chev, 12, mygostyle.Color{}).Style(mygostyle.NoShrink(true), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextFaint }))
 			})
 		})
-
-		ui.Show(isOpen, func() {
-			calls := ui.NewMemoFunc(func() []toolCall { return toolCalls(itemsFn()) }, slices.Equal).Get
-			ui.For(func() []string {
-				list := calls()
-				keys := make([]string, len(list))
-				for i := range list {
-					keys[i] = list[i].key
-				}
-				return keys
-			}, func(k string) string { return k }, func(k string) {
-				call := ui.NewMemo(func() toolCall {
-					list := calls()
-					if i := slices.IndexFunc(list, func(c toolCall) bool { return c.key == k }); i >= 0 {
-						return list[i]
-					}
-					return toolCall{}
-				})
-				ui.Column().Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
-					theme.Divider().Style(mygostyle.Margin(0, 0, 0, ScreenMargin+IconRow+rowGap))
-					ui.Dynamic(func() { renderToolCall(theme.Current(), call.Get()) })
-				})
-			})
-		})
 	})
 }
 
@@ -292,51 +359,51 @@ func clusterLabel(s timeline.ClusterStats) string {
 
 // toolCall is what the phone shows of a tool call.
 type toolCall struct {
-	key, title, detail, err string
-	phase                   protocol.TurnItemPhase
+	title, detail, err string
+	phase              protocol.TurnItemPhase
+	last               bool // in its group
 }
 
-func toolCalls(items []protocol.TurnItem) []toolCall {
-	calls := make([]toolCall, len(items))
-	for i, it := range items {
-		title := nonEmpty(it.Title, nonEmpty(it.ToolName, string(it.Kind)))
-		if state.IsVisualPreviewTool(it.ToolName) {
-			title = "Previewed visual"
-			if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-				title = "Previewing visual"
-			}
+func newToolCall(it protocol.TurnItem) toolCall {
+	title := nonEmpty(it.Title, nonEmpty(it.ToolName, nonEmpty(string(it.Kind), "Tool")))
+	if state.IsVisualPreviewTool(it.ToolName) {
+		title = "Previewed visual"
+		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
+			title = "Previewing visual"
 		}
-		calls[i] = toolCall{key: nonEmpty(it.ID, fmt.Sprintf("ti-%d", i)), title: title, detail: it.InputSummary, err: it.Error, phase: it.Phase}
 	}
-	return calls
+	return toolCall{title: title, detail: it.InputSummary, err: it.Error, phase: it.Phase}
 }
 
-// renderToolCall is one tool call in its cluster: a status glyph, the title,
+// renderToolCall is one tool call of an open group: a status glyph, the title,
 // the argument in mono on a second line, and why it failed.
-func renderToolCall(p theme.Palette, call toolCall) {
-	ui.Row().Key("ti-"+call.key).
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(10, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
-		Children(func() {
-			switch call.phase {
-			case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
-				StatusGlyph(StatusRunning)
-			case protocol.TurnPhaseDone:
-				StatusGlyph(StatusSettled)
-			case protocol.TurnPhaseFailed:
-				failedGlyph(p)
-			default:
-				StatusGlyph(StatusIdle)
-			}
-			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-				Label(MetaStrong, call.title, p.Text).Style(mygostyle.SingleLine(true))
-				if call.detail != "" {
-					Label(Mono, call.detail, p.TextMuted).Style(mygostyle.SingleLine(true))
+func renderToolCall(p theme.Palette, key string, call toolCall) {
+	cardSlice(ui.Column().Key("m-"+key), func() bool { return false }, func() bool { return call.last }).Children(func() {
+		theme.Divider().Style(mygostyle.Margin(0, 0, 0, ScreenMargin+IconRow+rowGap))
+		ui.Row().
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(10, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
+			Children(func() {
+				switch call.phase {
+				case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
+					StatusGlyph(StatusRunning)
+				case protocol.TurnPhaseDone:
+					StatusGlyph(StatusSettled)
+				case protocol.TurnPhaseFailed:
+					failedGlyph(p)
+				default:
+					StatusGlyph(StatusIdle)
 				}
-				if call.err != "" {
-					Label(Mono, call.err, p.DangerInk).Style(mygostyle.MaxLines(3))
-				}
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+					Label(MetaStrong, call.title, p.Text).Style(mygostyle.SingleLine(true))
+					if call.detail != "" {
+						Label(Mono, call.detail, p.TextMuted).Style(mygostyle.SingleLine(true))
+					}
+					if call.err != "" {
+						Label(Mono, call.err, p.DangerInk).Style(mygostyle.MaxLines(3))
+					}
+				})
 			})
-		})
+	})
 }
 
 func failedGlyph(p theme.Palette) {
