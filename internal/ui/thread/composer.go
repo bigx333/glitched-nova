@@ -1004,7 +1004,7 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 					Children(func() {
 						theme.Tabular(theme.Small.Apply(ui.Text(fmt.Sprintf("%d", it.idx+1)))).
 							Style(style.TextColor(func() style.Color { return pFn().TextFaint }), style.SingleLine(true), style.Width(14), style.NoShrink(true))
-						theme.Body.Apply(ui.Text(strings.TrimSpace(linkedMessagePreview(qm.Text)))).
+						theme.Body.Apply(ui.Text(queuedPreview(qm))).
 							Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
 							OnClick(func() { steerQueuedMessage(st, threadID, qm) })
@@ -1066,6 +1066,19 @@ func busyDeliveryFor(st *state.AppState, cs *composerState, threadID string) str
 		return "queue"
 	}
 	return "steer"
+}
+
+// queuedPreview is a queued message in one line: its attachments' names if it
+// has no text.
+func queuedPreview(qm protocol.QueuedMessage) string {
+	if text := strings.TrimSpace(linkedMessagePreview(qm.Text)); text != "" {
+		return text
+	}
+	names := make([]string, len(qm.Attachments))
+	for i, a := range qm.Attachments {
+		names[i] = a.Filename
+	}
+	return strings.Join(names, ", ")
 }
 
 func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedMessage) {

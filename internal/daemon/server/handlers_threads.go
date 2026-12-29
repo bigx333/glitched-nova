@@ -2347,7 +2347,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
-			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageSend, p, true)
+			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
@@ -2378,7 +2378,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
-			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageSteer, p, true)
+			return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSteer, p)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 

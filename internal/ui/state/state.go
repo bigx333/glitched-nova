@@ -345,7 +345,7 @@ type AppState struct {
 	// settled. The daemon persists their final status before that delta, so a
 	// streaming message.list snapshot of one is always stale.
 	turnEndedMessages          map[string]map[string]bool
-	sendingMessages            map[string]bool // see TrackSendingMessage
+	sendingMessages            map[string]*protocol.Message // see TrackSendingMessage
 	ActiveTurnItems            map[string][]protocol.TurnItem
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
@@ -2385,27 +2385,57 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 
 	queue := make([]protocol.QueuedMessage, len(res.Queue))
 	copy(queue, res.Queue)
+	was := s.QueuedMessages[threadID]
+	arrived := slices.DeleteFunc(slices.Clone(res.Queue), func(q protocol.QueuedMessage) bool {
+		return slices.ContainsFunc(was, func(cur protocol.QueuedMessage) bool { return cur.ID == q.ID })
+	})
+	for _, cur := range was {
+		if _, sending := s.sendingMessages[cur.ID]; !sending {
+			continue
+		}
+		if i := slices.IndexFunc(arrived, func(q protocol.QueuedMessage) bool {
+			return sentContent(q.Text, q.Attachments) == sentContent(cur.Text, cur.Attachments)
+		}); i >= 0 {
+			arrived = slices.Delete(arrived, i, i+1)
+			continue
+		}
+		queue = append(queue, cur)
+	}
 	s.QueuedMessages[threadID] = queue
 	s.TouchThreadMessages(threadID)
 }
 
-// TrackSendingMessage notes that the user message id is shown before the hub
-// has it, so a message list read in the meantime doesn't take it away.
+// TrackSendingMessage notes that the user message or queued message id is
+// shown before the hub has it, so a message list read in the meantime doesn't
+// take it away.
 func (s *AppState) TrackSendingMessage(id string) {
 	if s.sendingMessages == nil {
-		s.sendingMessages = make(map[string]bool)
+		s.sendingMessages = make(map[string]*protocol.Message)
 	}
-	s.sendingMessages[id] = true
+	s.sendingMessages[id] = nil
 }
 
-// SendingMessageAnswered notes that the hub answered the send of id: from here
-// on its message lists have the message, or the send failed.
-func (s *AppState) SendingMessageAnswered(id string) {
+// SendingMessageAnswered notes that the hub answered the send of id with
+// saved, nil if it failed or was queued. A saved message stays until a list
+// has it, as one read before the answer may still come.
+func (s *AppState) SendingMessageAnswered(id string, saved *protocol.Message) {
+	if saved != nil && slices.ContainsFunc(s.ActiveMessages[saved.ThreadID], func(m protocol.Message) bool { return m.ID == id }) {
+		s.sendingMessages[id] = saved
+		return
+	}
 	delete(s.sendingMessages, id)
 }
 
-// stillSending returns the messages of existing that are being sent and that
-// incoming doesn't have yet under the hub's ID.
+// sentContent tells messages being sent apart before the hub's ID is known.
+func sentContent(text string, atts []protocol.Attachment) string {
+	for _, a := range atts {
+		text += "\x00" + a.SHA256
+	}
+	return text
+}
+
+// stillSending returns the messages of existing that incoming, a message list,
+// doesn't have yet under the hub's ID.
 func (s *AppState) stillSending(existing, incoming []protocol.Message) []protocol.Message {
 	if len(s.sendingMessages) == 0 {
 		return nil
@@ -2413,20 +2443,29 @@ func (s *AppState) stillSending(existing, incoming []protocol.Message) []protoco
 	known := make(map[string]bool, len(existing))
 	for _, m := range existing {
 		known[m.ID] = true
+		if saved := s.sendingMessages[m.ID]; saved != nil {
+			known[saved.ID] = true
+		}
 	}
 	arrived := make(map[string]int)
 	for _, m := range incoming {
 		if m.Role == protocol.RoleUser && !known[m.ID] {
-			arrived[m.Text]++
+			arrived[sentContent(m.Text, m.Attachments)]++
 		}
 	}
 	var out []protocol.Message
 	for _, m := range existing {
-		if !s.sendingMessages[m.ID] {
+		saved, sending := s.sendingMessages[m.ID]
+		if !sending {
 			continue
 		}
-		if arrived[m.Text] > 0 {
-			arrived[m.Text]--
+		if saved != nil {
+			if slices.ContainsFunc(incoming, func(in protocol.Message) bool { return in.ID == saved.ID || in.CreatedAt.After(saved.CreatedAt) }) {
+				delete(s.sendingMessages, m.ID)
+				continue
+			}
+		} else if c := sentContent(m.Text, m.Attachments); arrived[c] > 0 {
+			arrived[c]--
 			continue
 		}
 		out = append(out, m)

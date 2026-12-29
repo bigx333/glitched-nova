@@ -8,8 +8,10 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -365,11 +367,12 @@ func TestHomeLaunchShowsItsAttachments(t *testing.T) {
 type refreshingBackend struct {
 	state.BaseBackend
 	onSend func()
+	res    protocol.MessageSendResult
 }
 
 func (b *refreshingBackend) SendMessage(context.Context, protocol.MessageSendParams) (protocol.MessageSendResult, error) {
 	b.onSend()
-	return protocol.MessageSendResult{}, nil
+	return b.res, nil
 }
 
 // Copying images to the thread's host takes a while. A message list read
@@ -378,8 +381,8 @@ func TestMessageBeingSentSurvivesARefresh(t *testing.T) {
 	b := &refreshingBackend{}
 	st := state.NewAppState(b)
 	st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
-	files := []composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}}
-	saved := protocol.Message{ID: "m-saved", Role: protocol.RoleUser, Text: "look"}
+	files := []composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png", SHA256: "5e17"}}
+	saved := protocol.Message{ID: "m-saved", Role: protocol.RoleUser, Text: "look", Attachments: []protocol.Attachment{{ID: "a2", SHA256: "5e17"}}}
 	b.onSend = func() {
 		st.ApplyMessageList("th", protocol.MessageListResult{})
 		if msgs := st.ActiveMessages["th"]; len(msgs) != 1 || len(msgs[0].Attachments) != 1 {
@@ -398,5 +401,70 @@ func TestMessageBeingSentSurvivesARefresh(t *testing.T) {
 	st.ApplyMessageList("th", protocol.MessageListResult{Messages: []protocol.Message{saved}})
 	if msgs := st.ActiveMessages["th"]; len(msgs) != 1 {
 		t.Errorf("an answered send stayed next to the hub's list: %+v", msgs)
+	}
+}
+
+// Two images sent one after the other, with no text: lists that have only the
+// first, or that were read before the second was saved, leave the second.
+func TestImageBeingSentSurvivesOtherLists(t *testing.T) {
+	for _, status := range []protocol.ThreadStatus{protocol.ThreadStatusIdle, protocol.ThreadStatusWorking} {
+		b := &refreshingBackend{}
+		st := state.NewAppState(b)
+		st.Preferences.BusyDelivery = "queue"
+		st.UpsertThread(protocol.Thread{ID: "th", Status: status})
+		at := time.Now()
+		var list protocol.MessageListResult
+		image := func(sum string) []composerAttachment {
+			return []composerAttachment{{ID: sum, Filename: sum + ".png", MimeType: "image/png", SHA256: sum}}
+		}
+		// save has the hub store an image, and a list read just before arrive.
+		save := func(sum string) {
+			atts := []protocol.Attachment{{ID: "hub-" + sum, SHA256: sum}}
+			stale := list
+			if status == protocol.ThreadStatusWorking {
+				list.Queue = append(slices.Clone(list.Queue), protocol.QueuedMessage{ID: "q-" + sum, ThreadID: "th", Attachments: atts, CreatedAt: at})
+				b.res = protocol.MessageSendResult{Queued: &list.Queue[len(list.Queue)-1]}
+			} else {
+				list.Messages = append(slices.Clone(list.Messages), protocol.Message{ID: "m-" + sum, ThreadID: "th", Role: protocol.RoleUser, Attachments: atts, CreatedAt: at})
+				b.res = protocol.MessageSendResult{Message: &list.Messages[len(list.Messages)-1]}
+			}
+			at = at.Add(time.Second)
+			st.ApplyMessageList("th", stale)
+		}
+		shown := func(when string, want ...string) {
+			t.Helper()
+			var got []string
+			for _, m := range st.ActiveMessages["th"] {
+				got = append(got, m.Attachments[0].SHA256)
+			}
+			for _, q := range st.QueuedMessages["th"] {
+				got = append(got, q.Attachments[0].SHA256)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("%s, %s: shows %q, want %q", status, when, got, want)
+			}
+		}
+		b.onSend = func() { save("one") }
+		sendThreadMessage(st, newComposerState(), "th", "", image("one"), status == protocol.ThreadStatusWorking)
+		shown("after the first", "one")
+		b.onSend = func() {
+			shown("while sending", "one", "two")
+			st.ApplyMessageList("th", list)
+			shown("with a list of the first", "one", "two")
+			save("two")
+		}
+		sendThreadMessage(st, newComposerState(), "th", "", image("two"), status == protocol.ThreadStatusWorking)
+		if status == protocol.ThreadStatusIdle {
+			st.ApplyMessageList("th", protocol.MessageListResult{Messages: list.Messages[:1]})
+			shown("with a list read before the answer", "one", "two")
+		}
+		st.ApplyMessageList("th", list)
+		shown("in the end", "one", "two")
+	}
+}
+
+func TestQueuedImageHasAName(t *testing.T) {
+	if got := queuedPreview(protocol.QueuedMessage{Attachments: []protocol.Attachment{{Filename: "a.png"}, {Filename: "b.png"}}}); got != "a.png, b.png" {
+		t.Errorf("queued images show %q", got)
 	}
 }

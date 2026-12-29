@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -3811,6 +3812,7 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 			st.QueuedMessages = make(map[string][]protocol.QueuedMessage)
 		}
 		st.QueuedMessages[threadID] = append(st.QueuedMessages[threadID], qm)
+		st.TrackSendingMessage(qm.ID)
 		st.Touch(state.DomainData)
 	} else {
 		msg := protocol.Message{
@@ -3870,11 +3872,12 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 	epoch := st.HubEpoch()
 	// The hub answers once the thread's host has the attachments.
 	timeout := st.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
-	runBackendWithTimeout(st, timeout, func(ctx context.Context) error {
-		_, err := st.Backend.SendMessage(ctx, params)
+	var res protocol.MessageSendResult
+	runBackendWithTimeout(st, timeout, func(ctx context.Context) (err error) {
+		res, err = st.Backend.SendMessage(ctx, params)
 		return err
 	}, func(err error) {
-		st.SendingMessageAnswered(optimisticID)
+		st.SendingMessageAnswered(cmp.Or(optimisticID, queuedID), res.Message)
 		if st.HubEpoch() != epoch || err == nil {
 			return
 		}
