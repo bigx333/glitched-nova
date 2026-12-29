@@ -252,6 +252,27 @@ func TestDeletingACaptainOnAVMFreesItsCrew(t *testing.T) {
 	}
 }
 
+// The Captain's VM stays when another chat is on it.
+func TestDeletingACaptainBesideAChatFreesItsCrew(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	guest, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: f.kirk.HostID, Title: "Guest", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.ThreadDelete(ctx, f.kirk.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.wantFreed(t, painter.ID)
+	if n := f.adapter.deleteCalls.Load(); n != 0 {
+		t.Error("the VM went although a chat is on it")
+	}
+	if _, err := f.app.ThreadGet(ctx, guest.ID); err != nil {
+		t.Errorf("the other chat: %v", err)
+	}
+}
+
 // Nova doesn't delete the VM of a Captain by itself, but the provider may. Then
 // the Captain's chat is kept, and can't lead crew any more.
 func TestLosingACaptainsVMFreesItsCrew(t *testing.T) {
