@@ -2344,7 +2344,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		// One reasoning item has several parts, each a text of its own.
 		var blockID string
 		if p.ItemID != "" {
-			blockID = fmt.Sprintf("%s/%d/%d", p.ItemID, p.SummaryIndex, p.ContentIndex)
+			blockID = fmt.Sprintf("%s/%s/%d/%d", p.ItemID, method, p.SummaryIndex, p.ContentIndex)
 		}
 		s.stateMu.Lock()
 		msgID := s.activeMessageID

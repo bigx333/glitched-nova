@@ -217,6 +217,7 @@ type journalPiece struct {
 			Event        struct {
 				Index int `json:"index"`
 			} `json:"event"`
+			Method string `json:"method"` // Codex, ACP
 			Params struct {
 				// Codex
 				ItemID       string `json:"itemId"`
@@ -238,15 +239,15 @@ type journalDelta struct {
 	Done  bool   `json:"done"`
 }
 
-// block names the block of a piece as the agent did, where it did. Pieces of
-// an ACP agent may have no name; there chunks tells that this is one.
+// block names the block of a piece as the agent did, where it did. The chunks
+// of an ACP agent may have no name.
 func (p *journalPiece) block() (id string, chunk bool) {
 	raw := &p.Payload.Raw
 	switch {
 	case raw.Type == "stream_event" && raw.APIMessageID != "":
 		return fmt.Sprintf("%s#%d", raw.APIMessageID, raw.Event.Index), false
 	case raw.Params.ItemID != "":
-		return fmt.Sprintf("%s/%d/%d", raw.Params.ItemID, raw.Params.SummaryIndex, raw.Params.ContentIndex), false
+		return fmt.Sprintf("%s/%s/%d/%d", raw.Params.ItemID, raw.Method, raw.Params.SummaryIndex, raw.Params.ContentIndex), false
 	}
 	return raw.Params.Update.MessageID, raw.Params.Update.Kind != ""
 }
@@ -255,17 +256,18 @@ func (p *journalPiece) block() (id string, chunk bool) {
 type lastPiece struct {
 	id    string
 	whole bool // It was a block of its own.
-	ended bool // Something came that ends a block.
+	ended bool // What an ACP agent sent since ends a block without a name.
 }
 
 func (l *lastPiece) starts(id string, whole bool) bool {
-	return l.whole || whole || l.ended || (l.id != "" && id != "" && l.id != id)
+	if l.whole || whole || l.id == "" || id == "" {
+		return l.whole || whole || l.ended
+	}
+	return l.id != id
 }
 
 var (
 	journalPayload = []byte(`"payload":{"kind":"`)
-	// Claude Code streams the input of a call only after the text before it.
-	journalForming = []byte(`"phase":"forming"`)
 	journalACPCall = []byte(`"sessionUpdate":"tool_call"`)
 )
 
@@ -322,11 +324,7 @@ func readRunBlocks(ctx context.Context, path string, until time.Time) (map[strin
 		switch journalEventKind(line) {
 		case "text_delta", "reasoning_delta":
 		case "tool_call_update":
-			// The agent's own quotes are escaped, so it can't write these keys.
-			if bytes.Contains(line, journalForming) {
-				text.ended, reasoning.ended = true, true
-				continue
-			}
+			// The agent's own quotes are escaped, so it can't write this key.
 			if !bytes.Contains(line, journalACPCall) {
 				continue
 			}

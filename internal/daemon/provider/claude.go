@@ -2281,6 +2281,11 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		return
 	}
 
+	block := ev.Index
+	if subagent {
+		block = -1 - block // Its blocks count from 0 too.
+	}
+
 	s.stateMu.Lock()
 	msgID := s.activeMessageID
 	s.stateMu.Unlock()
@@ -2306,7 +2311,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		}
 		s.stateMu.Lock()
 		blk.ID = s.nextBlockIDLocked()
-		s.blocks[ev.Index] = blk
+		s.blocks[block] = blk
 		s.stateMu.Unlock()
 		if blk.BlockType == "tool_use" {
 			itemID := blk.ToolID
@@ -2344,7 +2349,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 				if msgID != "" {
 					s.streamedTextMsgs[msgID] = true
 				}
-				blockID := s.streamedBlockIDLocked(msgID, ev.Index)
+				blockID := s.streamedBlockIDLocked(msgID, block)
 				s.stateMu.Unlock()
 				s.emit(AgentEvent{
 					Kind: EventTextDelta,
@@ -2363,7 +2368,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 				if msgID != "" {
 					s.streamedThinkMsgs[msgID] = true
 				}
-				blockID := s.streamedBlockIDLocked(msgID, ev.Index)
+				blockID := s.streamedBlockIDLocked(msgID, block)
 				s.stateMu.Unlock()
 				s.emit(AgentEvent{
 					Kind: EventReasoningDelta,
@@ -2378,7 +2383,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 			}
 		case "input_json_delta":
 			s.stateMu.Lock()
-			blk := s.blocks[ev.Index]
+			blk := s.blocks[block]
 			var toolID, toolName, partial string
 			if blk != nil {
 				blk.InputBuf.WriteString(ev.Delta.PartialJSON)
@@ -2405,8 +2410,8 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		}
 	case "content_block_stop":
 		s.stateMu.Lock()
-		blk := s.blocks[ev.Index]
-		delete(s.blocks, ev.Index)
+		blk := s.blocks[block]
+		delete(s.blocks, block)
 		s.stateMu.Unlock()
 		if blk != nil && blk.BlockType == "tool_use" && blk.ToolID != "" {
 			rawInput := blk.InputBuf.String()

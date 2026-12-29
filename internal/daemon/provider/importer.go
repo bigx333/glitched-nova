@@ -714,7 +714,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 					if json.Unmarshal(rec.Payload, &item) == nil {
 						switch item.Type {
 						case "message":
-							text := extractCodexMessageContent(item.Content)
+							text := extractCodexMessageContent(item.Content, strings.EqualFold(item.Role, "user"))
 							if strings.TrimSpace(text) == "" {
 								break
 							}
@@ -849,7 +849,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 				default:
 					// Fallback for flat legacy Codex JSONL records with direct role/content.
 					if rec.Role == "user" || rec.Role == "assistant" {
-						text := extractCodexMessageContent(rec.Content)
+						text := extractCodexMessageContent(rec.Content, rec.Role == "user")
 						if strings.TrimSpace(text) != "" {
 							role := protocol.RoleAssistant
 							if rec.Role == "user" {
@@ -938,7 +938,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 	}, nil
 }
 
-func extractCodexMessageContent(raw json.RawMessage) string {
+func extractCodexMessageContent(raw json.RawMessage, user bool) string {
 	if len(raw) == 0 {
 		return ""
 	}
@@ -954,7 +954,9 @@ func extractCodexMessageContent(raw json.RawMessage) string {
 		var sb strings.Builder
 		for _, p := range parts {
 			if p.Text != "" {
-				if sb.Len() > 0 {
+				if !user {
+					sb.WriteString(protocol.ParagraphGap(sb.String(), p.Text))
+				} else if sb.Len() > 0 {
 					sb.WriteByte('\n')
 				}
 				sb.WriteString(p.Text)

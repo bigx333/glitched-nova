@@ -49,6 +49,8 @@ func TestClaudeNamesTextBlocks(t *testing.T) {
 		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"One wo"}}}`,
 		// A subagent in the background says something in the middle of a word.
 		`{"type":"assistant","parent_tool_use_id":"toolu_bg","message":{"id":"sub1","content":[{"type":"tool_use","id":"toolu_sub","name":"Read","input":{}}]}}`,
+		`{"type":"stream_event","parent_tool_use_id":"toolu_bg","event":{"type":"content_block_start","index":0,"content_block":{"type":"text"}}}`,
+		`{"type":"stream_event","parent_tool_use_id":"toolu_bg","event":{"type":"content_block_stop","index":0}}`,
 		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"rd."}}}`,
 		`{"type":"stream_event","event":{"type":"content_block_stop","index":0}}`,
 		// The same index in the next message.
@@ -72,6 +74,9 @@ func TestCodexNamesTextBlocks(t *testing.T) {
 		`{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"own","itemId":"r1","summaryIndex":0,"delta":"Pl"}}`,
 		`{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"own","itemId":"r1","summaryIndex":0,"delta":"an."}}`,
 		`{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"own","itemId":"r1","summaryIndex":1,"delta":"Next part."}}`,
+		`{"method":"item/reasoning/textDelta","params":{"threadId":"own","itemId":"r1","contentIndex":1,"delta":"Raw."}}`,
+		`{"method":"item/reasoning/textDelta","params":{"threadId":"own","itemId":"r2","contentIndex":0,"delta":"Raw 2."}}`,
+		`{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"own","itemId":"r2","summaryIndex":0,"delta":"Sum 2."}}`,
 		`{"method":"item/agentMessage/delta","params":{"threadId":"own","itemId":"a1","delta":"One wo"}}`,
 		`{"method":"item/started","params":{"threadId":"own","item":{"id":"c1","type":"commandExecution","command":"ls"}}}`,
 		`{"method":"item/agentMessage/delta","params":{"threadId":"own","itemId":"a1","delta":"rd."}}`,
@@ -80,7 +85,7 @@ func TestCodexNamesTextBlocks(t *testing.T) {
 	} {
 		s.handleMessage([]byte(line))
 	}
-	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three."}, []string{"Plan.", "Next part."})
+	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three."}, []string{"Plan.", "Next part.", "Raw.", "Raw 2.", "Sum 2."})
 }
 
 func TestACPNamesTextBlocks(t *testing.T) {
@@ -100,7 +105,10 @@ func TestACPNamesTextBlocks(t *testing.T) {
 		`{"sessionUpdate":"plan","entries":[{"content":"Step","status":"pending"}]}`,
 		`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Hm."}}`,
 		`{"sessionUpdate":"agent_message_chunk","messageId":"x","content":{"type":"text","text":"Three."}}`,
-		`{"sessionUpdate":"agent_message_chunk","messageId":"y","content":{"type":"text","text":"Four."}}`,
+		`{"sessionUpdate":"agent_message_chunk","messageId":"y","content":{"type":"text","text":"Fo"}}`,
+		// The agent says itself that this goes on.
+		`{"sessionUpdate":"tool_call","toolCallId":"c2","title":"ls","status":"pending"}`,
+		`{"sessionUpdate":"agent_message_chunk","messageId":"y","content":{"type":"text","text":"ur."}}`,
 	} {
 		params, _ := json.Marshal(map[string]any{"sessionId": "s", "update": json.RawMessage(update)})
 		s.handleNotification("session/update", params, params)
@@ -109,11 +117,15 @@ func TestACPNamesTextBlocks(t *testing.T) {
 		[]string{"Plan.", "Plan:\n- [ ] Step\n", "Hm."})
 }
 
-func TestImportedClaudeBlocksStartParagraphs(t *testing.T) {
+func TestImportedBlocksStartParagraphs(t *testing.T) {
 	text, reasoning, _, _, _ := parseClaudeAssistantMessage(json.RawMessage(`{"content":[
 		{"type":"thinking","thinking":"A."},{"type":"thinking","thinking":"B."},
 		{"type":"text","text":"One."},{"type":"text","text":"Two.\n\n"},{"type":"text","text":"Three."}]}`))
 	if text != "One.\n\nTwo.\n\nThree." || reasoning != "A.\n\nB." {
 		t.Fatalf("text %q, reasoning %q", text, reasoning)
+	}
+	codex := json.RawMessage(`[{"type":"output_text","text":"One."},{"type":"output_text","text":"Two.\n\n"},{"type":"output_text","text":"Three."}]`)
+	if got := extractCodexMessageContent(codex, false); got != "One.\n\nTwo.\n\nThree." {
+		t.Fatalf("Codex text %q", got)
 	}
 }

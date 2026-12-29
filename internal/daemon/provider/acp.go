@@ -2512,12 +2512,13 @@ func (s *acpSession) offersCommand(name string) (offered bool, known bool) {
 	return false, true
 }
 
-// acpTextBlock is a run of message or thought chunks. ACP doesn't mark where
-// one ends: a tool call or the other kind of chunk ends it, and so does another
-// messageId from agents that send one.
+// acpTextBlock is a run of message or thought chunks. Agents that send a
+// messageId tell with it where one ends; from others, a tool call or the other
+// kind of chunk ends it.
 type acpTextBlock struct {
-	id        string // Empty when the next chunk starts a block.
+	id        string
 	messageID string
+	ended     bool
 }
 
 // chunkBlockLocked names the block that a chunk belongs to. cur is the block of
@@ -2527,11 +2528,15 @@ func (s *acpSession) chunkBlockLocked(cur, other *acpTextBlock, update json.RawM
 		MessageID string `json:"messageId"`
 	}
 	_ = json.Unmarshal(update, &p)
-	*other = acpTextBlock{}
-	if cur.id == "" || (p.MessageID != "" && cur.messageID != "" && p.MessageID != cur.messageID) {
-		cur.id = s.nextBlockIDLocked()
+	other.ended = true
+	starts := cur.id == "" || cur.ended
+	if p.MessageID != "" && cur.messageID != "" {
+		starts = p.MessageID != cur.messageID
 	}
-	cur.messageID = cmp.Or(p.MessageID, cur.messageID)
+	if starts {
+		*cur = acpTextBlock{id: s.nextBlockIDLocked()}
+	}
+	cur.messageID, cur.ended = cmp.Or(p.MessageID, cur.messageID), false
 	return cur.id
 }
 
@@ -2757,7 +2762,7 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 		}
 		s.openItems[callID] = existing
 		if isInitial {
-			s.textBlock, s.thoughtBlock = acpTextBlock{}, acpTextBlock{}
+			s.textBlock.ended, s.thoughtBlock.ended = true, true
 		}
 	}
 
@@ -2976,7 +2981,7 @@ func (s *acpSession) handlePlanUpdate(rawUpdate, rawLine []byte) {
 	s.stateMu.Lock()
 	msgID := s.activeMessageID
 	blockID := s.nextBlockIDLocked()
-	s.thoughtBlock = acpTextBlock{}
+	s.thoughtBlock = acpTextBlock{} // The plan stands between the thoughts.
 	s.stateMu.Unlock()
 
 	s.emit(AgentEvent{

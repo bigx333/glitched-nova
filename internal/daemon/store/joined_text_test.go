@@ -73,7 +73,8 @@ func TestJoinedTextIsSeparatedWhenRead(t *testing.T) {
 
 	// Its first piece came before the run was known. The message ID that Nova
 	// noted is a background subagent's in the middle of a word.
-	journal("", claudePiece("m1", "1", "Put it up a"))
+	journal("", claudePiece("m1", "1", "Put it up a"),
+		`{"kind":"tool_call_update","toolCallUpdate":{"itemId":"bg","phase":"forming"}}`)
 	journal("claude", `{"kind":"text_delta","raw":{"type":"stream_event","event":{"index":1},"api_message_id":"m1"},"textDelta":{"messageId":"sub","delta":"gain."}}`,
 		claudePiece("m2", "1", "You'd al"), claudePiece("m2", "1", "ready v1.Two."),
 		claudePiece("m3", "0", "\\nThree."))
@@ -92,13 +93,13 @@ func TestJoinedTextIsSeparatedWhenRead(t *testing.T) {
 		acpPiece("agent_message_chunk", "Two."), acpPiece("agent_thought_chunk", "Hm."), acpPiece("agent_message_chunk", "Three."), acpPiece("agent_thought_chunk", "So."))
 	add("acp", "acp", "One word.Two.Three.", "One word.\n\nTwo.\n\nThree.")
 
-	// Without the raw lines, only a call that was streamed tells.
+	// Without the raw lines, nothing tells for sure.
 	bare := func(id, text string) string {
 		return `{"kind":"text_delta","textDelta":{"messageId":"` + id + `","delta":"` + text + `"}}`
 	}
 	journal("bare", bare("m8", "One."), bare("m9", "Same or not?"),
 		`{"kind":"tool_call_update","toolCallUpdate":{"itemId":"t","phase":"forming"}}`, bare("m10", "Two."))
-	add("bare", "bare", "One.Same or not?Two.", "One.Same or not?\n\nTwo.")
+	add("bare", "bare", "One.Same or not?Two.", "One.Same or not?Two.")
 
 	// The journal doesn't have what is stored, or nothing at all.
 	journal("other", claudePiece("m11", "0", "One."), claudePiece("m12", "0", "Two."))
