@@ -98,7 +98,7 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	if p.PermissionMode, err = s.crewPermissionMode(ctx, p, s.effectivePermissionMode(ctx, captain)); err != nil {
 		return nil, err
 	}
-	p.ProviderID, p.ModelID = cmp.Or(p.ProviderID, captain.ProviderID), cmp.Or(p.ModelID, captain.ModelID)
+	inheritModel(&p, captain)
 	p.Effort = cmp.Or(p.Effort, captain.Effort)
 
 	target, err := s.placeCrew(ctx, p, captain)
@@ -133,6 +133,10 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 		}
 	}
 	if target.provider != "" {
+		// Before a VM is made for it. Other machines check for themselves.
+		if err := s.engine.CheckThreadModel(ctx, p.ProviderID, p.ModelID); err != nil {
+			return nil, err
+		}
 		params.Thread.HostID = protocol.CloudProviderHostPrefix + string(target.provider)
 		if p.WorktreeMode == "scratch" {
 			params.Thread.ProjectID = ""
@@ -155,6 +159,15 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	}
 	th.CrewPlace = &place
 	return protocol.CrewStartResult{Thread: th, Place: place, Starting: starting, LaunchID: p.ID}, nil
+}
+
+// inheritModel fills in the provider and the model of from. Another provider may
+// not have that model, so there it is left open.
+func inheritModel(p *protocol.CrewStartParams, from protocol.Thread) {
+	p.ProviderID = cmp.Or(p.ProviderID, from.ProviderID)
+	if p.ModelID == "" && p.ProviderID == from.ProviderID {
+		p.ModelID = from.ModelID
+	}
 }
 
 // crewPermissionMode holds a crew thread to what its Captain, and the agent
@@ -488,7 +501,7 @@ func (s *Server) startCrewBeside(ctx context.Context, p protocol.CrewStartParams
 		return nil, err
 	}
 	p.ProjectID = cmp.Or(p.ProjectID, share.ProjectID)
-	p.ProviderID, p.ModelID = cmp.Or(p.ProviderID, share.ProviderID), cmp.Or(p.ModelID, share.ModelID)
+	inheritModel(&p, share)
 	p.Effort = cmp.Or(p.Effort, share.Effort)
 	return s.startCrewHere(ctx, p, share)
 }

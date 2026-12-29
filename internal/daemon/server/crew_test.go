@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
@@ -247,6 +248,8 @@ func TestCrewPlacementRules(t *testing.T) {
 		"the hub's checkout": {func(p *protocol.CrewStartParams) { p.HostID, p.WorktreeMode = "local", "checkout" }, protocol.ErrCodeInvalidRequest,
 			[]string{"worktree of their own", hostname(t)}},
 		"more rights":  {func(p *protocol.CrewStartParams) { p.PermissionMode = protocol.PermissionFullAccess }, protocol.ErrCodeForbidden, nil},
+		"a model of another provider": {func(p *protocol.CrewStartParams) { p.ProviderID, p.ModelID = "codex", "claude-opus-5-6" }, protocol.ErrCodeInvalidRequest,
+			[]string{`belongs to provider "claude", not "codex"`}},
 		"unknown host": {func(p *protocol.CrewStartParams) { p.HostID = "host_nowhere" }, protocol.ErrCodeNotFound, nil},
 	} {
 		p := crewParams("Refused")
@@ -770,6 +773,61 @@ func TestLeavingCrewReachesASleepingVM(t *testing.T) {
 		return errors.Is(err, store.ErrNotFound) && lerr == nil && len(links) == 0
 	}, "the VM never learned that the thread left")
 	f.waitTold(t, "My last words")
+}
+
+// A thread that reports and leaves while the hub collects is either still among
+// the crew, or its report is there. Otherwise the hub drops it and the report.
+func TestCollectingLosesNoLastReport(t *testing.T) {
+	vm := startTestServer(t)
+	hub := newConnectedClient(t, vm, vm.Tokens().Full, protocol.ScopeFull)
+	ctx := t.Context()
+	const crew = 90 // one collection takes up to 100 reports
+	id := func(i int) string { return fmt.Sprintf("thr_%d", i) }
+	for i := range crew {
+		if _, err := vm.Store().CreateCrewThread(ctx, id(i), protocol.ThreadCreateParams{Title: "Crew", ProviderID: "mock"}, store.CrewCaptain{CaptainID: "thr_captain"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := make(chan error, 1)
+	go func() {
+		for i := range crew {
+			if _, err := vm.Store().WriteTx(ctx, []sqlite.Statement{
+				{SQL: `INSERT INTO crew_outbox (id, thread_id, target_id, payload_json, created_at) VALUES (?1, ?1, 'thr_captain', '{}', 1)`, Args: []any{id(i)}},
+				{SQL: `DELETE FROM crew_captains WHERE thread_id = ?`, Args: []any{id(i)}},
+			}); err != nil {
+				left <- err
+				return
+			}
+		}
+		left <- nil
+	}()
+	for done := false; !done; {
+		select {
+		case err := <-left:
+			if err != nil {
+				t.Fatal(err)
+			}
+			done = true
+		default:
+		}
+		var got struct {
+			Threads []store.CrewLink   `json:"threads"`
+			Reports []store.CrewReport `json:"reports"`
+		}
+		if err := hub.Call(ctx, hosts.MethodCrewCollect, struct{}{}, &got); err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]bool{}
+		for _, th := range got.Threads {
+			seen[th.ThreadID] = true
+		}
+		for _, r := range got.Reports {
+			seen[r.ThreadID] = true
+		}
+		if len(seen) != crew {
+			t.Fatalf("a collection has %d of %d threads: the others are gone and so is their last report", len(seen), crew)
+		}
+	}
 }
 
 // The app can start crew with nothing but an attachment.

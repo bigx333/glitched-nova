@@ -1440,6 +1440,11 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		requestedHost = resolvedHost.ID
 	}
 	prompt := firstNonEmptyStr(args.Prompt, args.InitialPrompt)
+	providerID := firstNonEmptyStr(args.ProviderSnake, args.ProviderID, current.ProviderID)
+	modelID := firstNonEmptyStr(args.ModelSnake, args.ModelID)
+	if modelID == "" && providerID == current.ProviderID {
+		modelID = current.ModelID
+	}
 
 	captainID := s.currentCaptainID(current)
 	if captainID != "" {
@@ -1452,8 +1457,8 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 			Title:          title,
 			Prompt:         prompt,
 			ProjectID:      firstNonEmptyStr(args.ProjectIDSnake, args.ProjectID),
-			ProviderID:     firstNonEmptyStr(args.ProviderSnake, args.ProviderID, current.ProviderID),
-			ModelID:        firstNonEmptyStr(args.ModelSnake, args.ModelID, current.ModelID),
+			ProviderID:     providerID,
+			ModelID:        modelID,
 			Effort:         protocol.ReasoningEffort(firstNonEmptyStr(args.Effort, string(current.Effort))),
 			PermissionMode: protocol.PermissionMode(firstNonEmptyStr(string(permMode), string(current.PermissionMode))),
 			WorktreeMode:   worktreeMode,
@@ -1484,11 +1489,6 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 	projectID := s.effectiveProjectID(firstNonEmptyStr(args.ProjectIDSnake, args.ProjectID))
 	if projectID == "" {
 		projectID = current.ProjectID
-	}
-	providerID := firstNonEmptyStr(args.ProviderSnake, args.ProviderID, current.ProviderID)
-	modelID := firstNonEmptyStr(args.ModelSnake, args.ModelID)
-	if modelID == "" && providerID == current.ProviderID {
-		modelID = current.ModelID
 	}
 	effort := protocol.ReasoningEffort(firstNonEmptyStr(args.Effort, string(current.Effort)))
 	if permMode == "" {
