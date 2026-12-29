@@ -206,8 +206,39 @@ func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*
 	}
 }
 
+// composerScenes are the composer's states on a small and a usual phone.
+func composerScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth} {
+		for _, sc := range []struct {
+			name, chat, draft string
+			hold              bool
+		}{
+			{"empty", galChat, "", false},
+			{"text", galChat, "Also run the tests", false},
+			{"working", galWorking, "", false},
+			{"working-text", galWorking, "Also run the tests", false},
+			{"working-held", galWorking, "Also run the tests", true},
+		} {
+			out = append(out, mobileScene{name: fmt.Sprintf("composer-%s-%.0f", sc.name, w), setup: func(g *mobileGallery) {
+				g.tt.Resize(w, 640)
+				for i := range g.st.Providers {
+					g.st.Providers[i].Capabilities.SteerInFlight = true
+				}
+				openChat(sc.chat)(g)
+				g.sh.DraftText = sc.draft
+				g.settle()
+				if sc.hold {
+					holdByLabel(g.t, g.tt, "Send message")
+				}
+			}})
+		}
+	}
+	return out
+}
+
 func mobileGalleryScenes() []mobileScene {
-	return []mobileScene{
+	return append(composerScenes(), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -325,6 +356,7 @@ func mobileGalleryScenes() []mobileScene {
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
+		{name: "captain-access-sheet", setup: withSheet(galCaptain, func(s *Shell) { s.AccessSheetOpen = true })},
 		{name: "project-sheet-projects", setup: projectSheet(0)},
 		{name: "project-sheet-github", setup: projectSheet(1)},
 		{name: "project-sheet-browse", setup: projectSheet(2)},
@@ -349,6 +381,18 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.ActiveTab = TabAgents
 		}},
 		{name: "new-captain-sheet", setup: func(g *mobileGallery) {
+			for i := range g.st.SandboxProviders {
+				g.st.SandboxProviders[i].Credentials.Configured = true
+			}
+			for i := range g.st.Hosts {
+				g.st.Hosts[i].Enabled = true
+			}
+			g.st.Projects = append(g.st.Projects, protocol.Project{ID: "proj-boat", HostID: "host-gal-boat", Name: "on-the-boat", RootPath: "/workspace/app"})
+			g.sh.ActiveTab = TabAgents
+			g.settle()
+			openMobileNewCaptainSheet(g.st, g.sh)
+		}},
+		{name: "new-captain-no-sandbox", setup: func(g *mobileGallery) {
 			g.sh.ActiveTab = TabAgents
 			g.settle()
 			openMobileNewCaptainSheet(g.st, g.sh)
@@ -401,7 +445,7 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "confirm-sandbox-320", setup: deleteQuestionScene(320, 568, askCurrent)},
 		{name: "confirm-history-loss", setup: deleteQuestionScene(galWidth, galHeight, askLoss)},
 		{name: "confirm-history-loss-320", setup: deleteQuestionScene(320, 568, askLoss)},
-	}
+	}...)
 }
 
 const (

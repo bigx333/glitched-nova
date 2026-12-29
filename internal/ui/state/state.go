@@ -356,6 +356,8 @@ type AppState struct {
 	// streaming message.list snapshot of one is always stale.
 	turnEndedMessages          map[string]map[string]bool
 	sendingMessages            map[string]*protocol.Message // see TrackSendingMessage
+	earlierThan                map[string]string            // by thread, the oldest message here that the hub has earlier ones than
+	afterCopy                  map[string]string            // by thread, the message that a page from a copy was put before
 	ActiveTurnItems            map[string][]protocol.TurnItem
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
@@ -2311,7 +2313,32 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			oldestIncoming = m.CreatedAt
 		}
 	}
-	for _, cur := range existing {
+	// The page may begin after messages that never got here. What is from before
+	// those then goes, as loading earlier messages begins at the oldest one and
+	// would never fill the gap.
+	if s.earlierThan == nil {
+		s.earlierThan = make(map[string]string)
+	}
+	from, joins := 0, 0 // the existing messages to keep before the page
+	if before := s.afterCopy[threadID]; before != "" && !res.Cached {
+		delete(s.afterCopy, threadID)
+		from = max(0, slices.IndexFunc(existing, func(m protocol.Message) bool { return m.ID == before }))
+	}
+	if res.HasMore && len(res.Messages) > 0 {
+		first := slices.MinFunc(res.Messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
+		joins = max(0, slices.IndexFunc(existing, func(m protocol.Message) bool { return m.ID == first.ID }))
+		if joins <= from {
+			joins = 0
+			s.earlierThan[threadID] = first.ID
+		} else if from > 0 {
+			s.earlierThan[threadID] = existing[from].ID
+		}
+	}
+	var older []protocol.Message
+	for i, cur := range existing {
+		if res.HasMore && (joins == 0 || i < from) && cur.CreatedAt.Before(oldestIncoming) {
+			continue
+		}
 		if cur.Status == "streaming" {
 			idx := slices.IndexFunc(merged, func(m protocol.Message) bool { return m.ID == cur.ID })
 			if idx >= 0 {
@@ -2343,11 +2370,12 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			}
 		}
 		// Keep previously paged-in older messages when the latest page is partial.
-		if res.HasMore && len(res.Messages) > 0 && cur.CreatedAt.Before(oldestIncoming) && !have[cur.ID] {
-			merged = append(merged, cur)
+		if i < joins && !have[cur.ID] {
+			older = append(older, cur)
 			have[cur.ID] = true
 		}
 	}
+	merged = append(older, merged...)
 	sortMessagesByCreatedAt(merged)
 	sending, sendingQueue := s.stillSending(existing, s.QueuedMessages[threadID], res)
 	merged = append(merged, sending...)
@@ -2527,6 +2555,32 @@ func (s *AppState) stillSending(shown []protocol.Message, shownQueue []protocol.
 		}
 	}
 	return messages, queue
+}
+
+// HasEarlierMessages reports whether the hub has messages from before the
+// oldest one here, as far as the latest page told.
+func (s *AppState) HasEarlierMessages(threadID string) bool {
+	msgs := s.ActiveMessages[threadID]
+	return len(msgs) > 0 && msgs[0].ID == s.earlierThan[threadID]
+}
+
+// MergeOlderPage adds a page of messages from before the loaded ones. A copy of
+// a chat, unlike the thread's machine, may miss some in between, so what it has
+// goes again once the machine gives the latest page.
+func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResult) {
+	if loaded := s.ActiveMessages[threadID]; page.Cached && len(loaded) > 0 && len(page.Messages) > 0 && s.afterCopy[threadID] == "" {
+		if s.afterCopy == nil {
+			s.afterCopy = make(map[string]string)
+		}
+		s.afterCopy[threadID] = loaded[0].ID
+	}
+	delete(s.earlierThan, threadID)
+	s.MergeOlderMessages(threadID, page.Messages)
+}
+
+// UpToDate reports whether res, the latest page, changes nothing here.
+func (s *AppState) UpToDate(threadID string, res protocol.MessageListResult) bool {
+	return res.Unchanged && len(s.ActiveMessages[threadID]) > 0 && (s.afterCopy[threadID] == "" || len(res.Messages) == 0)
 }
 
 // MergeOlderMessages adds an older message.list page (fetched with BeforeID)

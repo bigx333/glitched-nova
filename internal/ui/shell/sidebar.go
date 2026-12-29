@@ -16,6 +16,7 @@ import (
 	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // tryThreadChange shows a change of a thread at once and has the hub make
@@ -1348,6 +1349,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			m.Item("Rename…").OnClick(func() {
 				st.BeginThreadRename(captainID, state.RenameSurfaceSidebar)
 			})
+			thread.CaptainAccessMenu(m, st, captainID)
 		}
 		if isError {
 			m.Item("Retry").OnClick(func() {
@@ -2407,7 +2409,11 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 			m.Item("No projects").Disabled(true)
 		}
 	})
-	if targets := sidebarMoveTargetHosts(st, th.HostID); len(targets) > 0 {
+	targets := sidebarMoveTargetHosts(st, th.HostID)
+	if th.Kind == protocol.ThreadKindCaptain {
+		targets = slices.DeleteFunc(targets, func(h protocol.Host) bool { return !st.CaptainCanMoveTo(h.ID) })
+	}
+	if len(targets) > 0 {
 		m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
 			for _, target := range targets {
 				dst := target

@@ -817,6 +817,8 @@ type ThreadMoveHostParams struct {
 	CaptainID    string         `json:"-"`
 	CaptainMode  PermissionMode `json:"-"`
 	SourceHostID string         `json:"-"`
+	// NoCaptain refuses the move if the thread turns out to be a Captain.
+	NoCaptain error `json:"-"`
 }
 
 type ThreadMoveHostResult struct {

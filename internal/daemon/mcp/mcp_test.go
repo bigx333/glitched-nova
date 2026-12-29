@@ -21,12 +21,14 @@ import (
 	"github.com/coder/websocket"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 type rpcResp struct {
@@ -199,6 +201,11 @@ func decodeToolJSON[T any](t *testing.T, res mcp.CallToolResult) T {
 
 func startTestDaemon(t *testing.T) (*server.Server, string) {
 	t.Helper()
+	return startTestDaemonIn(t, nil)
+}
+
+func startTestDaemonIn(t *testing.T, sandbox *sandboxgithub.Setup) (*server.Server, string) {
+	t.Helper()
 	dataDir := t.TempDir()
 	reg := provider.NewRegistry(provider.NewMockAdapter())
 	srv, err := server.New(server.Config{
@@ -208,6 +215,8 @@ func startTestDaemon(t *testing.T) (*server.Server, string) {
 		BuildID:    "mcp-test",
 		Registry:   reg,
 		SkipLock:   true,
+
+		SandboxGitHub: sandbox,
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
@@ -765,16 +774,13 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
-	captain, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	captain := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:      "Fleet Captain",
 		ProjectID:  proj.ID,
 		ProviderID: provider.MockDriverID,
 		ModelID:    "mock-fast",
 		Meta:       protocol.CaptainMeta{Alias: "fleet"},
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
 	vol, err := fullClient.DriveVolumeCreate(ctx, protocol.DriveVolumeCreateParams{
 		Scope:   protocol.DriveScopeProject,
 		ScopeID: proj.ID,
@@ -1089,15 +1095,11 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	}
 
 	// 6. Extended Nova orchestration tools: captain_*, subagent_*, thread_*, wait, automation_*, memory_supersede, clarify_questions, message_agent.
-	capCreateRes, _ := h.callTool("captain_create", map[string]any{
-		"name":        "Reliability Captain",
-		"alias":       "rel",
-		"description": "Owns reliability",
-	})
-	newCap := decodeToolJSON[protocol.Thread](t, capCreateRes)
-	if newCap.ID == "" || newCap.Kind != protocol.ThreadKindCaptain || newCap.ProjectID != proj.ID {
-		t.Fatalf("unexpected captain_create result: %+v", newCap)
+	capCreateRes, _ := h.callTool("captain_create", map[string]any{"name": "Hub Captain"})
+	if !capCreateRes.IsError || !strings.Contains(capCreateRes.Content[0].Text, "sandbox") {
+		t.Fatalf("captain_create on the hub: %+v", capCreateRes)
 	}
+	newCap := *captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{Title: "Reliability Captain", ProjectID: proj.ID})
 
 	// captain_create without project_id on a session with no ProjectID must fail cleanly.
 	noProjH := newServerHarness(t, mcp.Config{
@@ -2907,13 +2909,10 @@ func TestMCP_ClarifyQuestions_NonBlockingDefaultShorthandAndBlocking(t *testing.
 	if err != nil {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
-	capThread, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	capThread := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Clarify Captain",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
 
 	h := newServerHarness(t, mcp.Config{
 		DataDir:    dataDir,
@@ -3043,13 +3042,10 @@ func TestMCP_MessageAgent_DeliversStructuredNotification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
-	captain, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	captain := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Ops Captain",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate: %v", err)
-	}
 	crew, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		Title:          "Migration Worker",
 		ProjectID:      proj.ID,
@@ -3148,13 +3144,10 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	}
 
 	// 1. drive_create_volume works with agent-scoped token and is discoverable under "drive".
-	cap1, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	cap1 := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Legacy Captain One",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate cap1: %v", err)
-	}
 	removeCaptainVolumes(cap1.ID)
 
 	h1 := newServerHarness(t, mcp.Config{
@@ -3200,13 +3193,10 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	}
 
 	// 2. Older Captain with NO volume calling drive_write with placeholder "captain", "", and threadID.
-	cap2, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	cap2 := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Legacy Captain Two",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate cap2: %v", err)
-	}
 	removeCaptainVolumes(cap2.ID)
 
 	h2 := newServerHarness(t, mcp.Config{
@@ -3260,13 +3250,10 @@ func TestMCP_CaptainDriveResilienceAndCreateVolume(t *testing.T) {
 	}
 
 	// 3. Captain with NO volume passing a stale/missing volumeId triggers volume-not-found recovery and retry once.
-	cap3, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	cap3 := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Legacy Captain Three",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("CaptainCreate cap3: %v", err)
-	}
 	removeCaptainVolumes(cap3.ID)
 
 	h3 := newServerHarness(t, mcp.Config{
@@ -3306,13 +3293,10 @@ func TestMCPThreadLinksAndRolePrompts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	capThread, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	capThread := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 		Title:     "Link Captain",
 		ProjectID: proj.ID,
 	})
-	if err != nil {
-		t.Fatalf("create captain: %v", err)
-	}
 
 	h := newServerHarness(t, mcp.Config{
 		DataDir:    dataDir,
@@ -3425,5 +3409,27 @@ func TestMCP_ManagedSubagentLifecycle(t *testing.T) {
 	list, _ := h.callTool("subagent_list", map[string]any{"tree": true})
 	if got := decodeToolJSON[protocol.SubagentListResult](t, list); len(got.Subagents) != 2 {
 		t.Fatal(got)
+	}
+}
+
+// An agent on a sandbox can start another Captain there.
+func TestMCP_CaptainCreateOnASandbox(t *testing.T) {
+	srv, _ := startTestDaemonIn(t, captaintest.InSandbox(t))
+	cli := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := cli.ProjectCreate(t.Context(), protocol.ProjectCreateParams{Name: "P", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newServerHarness(t, mcp.Config{DataDir: t.TempDir(), Client: cli, ProjectID: proj.ID})
+	res, _ := h.callTool("captain_create", map[string]any{
+		"name":        "Reliability Captain",
+		"alias":       "rel",
+		"description": "Owns reliability",
+	})
+	if c := decodeToolJSON[protocol.Thread](t, res); c.ID == "" || c.Kind != protocol.ThreadKindCaptain || c.ProjectID != proj.ID || c.CaptainMeta == nil || c.CaptainMeta.Alias != "rel" {
+		t.Errorf("captain_create = %+v", c)
+	}
+	if _, rpc := h.callTool("captain_create", map[string]any{"name": "New", "host_id": "cloud:boat"}); rpc.Error == nil || !strings.Contains(rpc.Error.Message, "sandbox_create") {
+		t.Errorf("captain_create on a sandbox still to be made: %+v", rpc.Error)
 	}
 }
