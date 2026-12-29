@@ -230,7 +230,10 @@ func (s *AppState) SandboxInstanceStatus(sb protocol.SandboxInstance) BoatStatus
 const BoatWakeTimeout = 2*time.Minute + SandboxProvisionTimeout
 
 func (s *AppState) MessageTimeout(threadID string, fallback time.Duration) time.Duration {
-	if s.ThreadBoatStatus(threadID).Label != "" {
+	// A machine that isn't known yet may be asleep, too.
+	hostID := s.threadHostID(threadID)
+	_, known := s.HostByID(hostID)
+	if s.BoatHostStatus(hostID).Label != "" || s.IsRemoteHost(hostID) && !known {
 		return BoatWakeTimeout
 	}
 	return fallback

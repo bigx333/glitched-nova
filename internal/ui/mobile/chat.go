@@ -2322,9 +2322,28 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 		st.TrackThreadMessages(threadID)
 		return st.QueuedFollowUps(threadID)
 	}
+	waiting := func() []protocol.QueuedMessage {
+		_ = st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		return st.WaitingMessages(threadID)
+	}
+	renderWaitingMessages("mobile-waiting", waiting, func() string {
+		title, _ := state.WaitingTitle(waiting())
+		return title
+	}, func() string {
+		_, reason := state.WaitingTitle(waiting())
+		return reason
+	}, func(qm protocol.QueuedMessage) waitingMessage {
+		m := waitingMessage{id: qm.ID, text: qm.Text, icon: "moon.zzz", drop: "Cancel message", onDrop: func() { st.CancelQueued(threadID, qm.ID) }}
+		if qm.Error != "" {
+			m.icon, m.drop = "exclamationmark.triangle", "Discard"
+			m.send, m.onSend = "Retry", func() { st.RetryWaiting(threadID, qm.ID) }
+		}
+		return m
+	})
 	renderWaitingMessages("mobile-queue", queued, func() string {
 		return fmt.Sprintf("Queued for after this turn (%d)", len(queued()))
-	}, func(qm protocol.QueuedMessage) waitingMessage {
+	}, nil, func(qm protocol.QueuedMessage) waitingMessage {
 		return waitingMessage{
 			id: qm.ID, text: qm.Text, icon: "clock",
 			send: "Send now", onSend: func() {
@@ -2346,7 +2365,7 @@ func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(comm
 	renderWaitingMessages("mobile-unsent", unsent, func() string {
 		msgs := unsent()
 		return fmt.Sprintf("%s (%d)", state.UnsentTitle(msgs), len(msgs))
-	}, func(m state.UnsentMessage) waitingMessage {
+	}, nil, func(m state.UnsentMessage) waitingMessage {
 		return waitingMessage{
 			id: m.CommandID, text: m.Text, icon: "exclamationmark.triangle",
 			send: "Send again", onSend: func() { sendAgain(m.CommandID) },
@@ -2358,20 +2377,25 @@ func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(comm
 // waitingMessage is a message above the composer with its two actions.
 type waitingMessage struct {
 	id, text, icon string
-	send, drop     string // what the buttons are called
+	send, drop     string // what the buttons are called; without send, there is only drop
 	onSend, onDrop func()
 }
 
-// renderWaitingMessages lists messages above the composer under a title. More
-// than two scroll, with the third showing in part.
-func renderWaitingMessages[T any](key string, items func() []T, title func() string, row func(T) waitingMessage) {
+// renderWaitingMessages lists messages above the composer under a title and an
+// optional note. More than two scroll, with the third showing in part.
+func renderWaitingMessages[T any](key string, items func() []T, title, note func() string, row func(T) waitingMessage) {
 	ui.Show(func() bool { return len(items()) > 0 }, func() {
 		ui.Column().Key(key).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 10), mygostyle.Gap(4), mygostyle.NoShrink(true)).
 			Children(func() {
 				LabelBind(Meta, title, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
+				if note != nil {
+					ui.Show(func() bool { return note() != "" }, func() {
+						LabelBind(Meta, note, mygostyle.Palette.TextMuted).Style(mygostyle.MaxLines(3))
+					})
+				}
 				ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
-					ui.For(items, func(it T) string { return row(it).id }, func(it T) {
+					ui.For(items, func(it T) string { return row(it).id + row(it).send }, func(it T) {
 						m := row(it)
 						_, text := protocol.SplitMessageLinkedThreads(m.text)
 						text = cmp.Or(strings.TrimSpace(text), "Attachments")
@@ -2379,10 +2403,12 @@ func renderWaitingMessages[T any](key string, items func() []T, title func() str
 							theme.Icon(m.icon, 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 							Label(Meta, text, mygostyle.Color{}).
 								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-							Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
-								mygo.Haptics.Light()
-								m.onSend()
-							})
+							if m.send != "" {
+								Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
+									mygo.Haptics.Light()
+									m.onSend()
+								})
+							}
 							Button("qcancel-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: m.drop + ": " + text}).OnClick(func() {
 								mygo.Haptics.Selection()
 								m.onDrop()
