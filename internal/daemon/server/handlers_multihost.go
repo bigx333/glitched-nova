@@ -2778,9 +2778,7 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 				snapped = true
 				cachedThreads = make([]protocol.Thread, 0, len(res.Threads))
 				for _, th := range res.Threads {
-					if th.Status == protocol.ThreadStatusWorking ||
-						th.Status == protocol.ThreadStatusWaiting ||
-						strings.TrimSpace(th.ActiveRunID) != "" {
+					if th.AtWork() || th.Status == protocol.ThreadStatusWaiting {
 						busy = true
 						break
 					}

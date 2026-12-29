@@ -63,6 +63,8 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	sh.ActiveThreadID = "th-42"
 	sh.DraftText = "half-written prompt"
 	sh.DraftPermission = protocol.PermissionFullAccess
+	photo := protocol.Attachment{ID: "att-1", Filename: "beach.jpg", MimeType: "image/jpeg", Size: 7}
+	sh.RestoreDraftFiles([]mobile.DraftFile{{Attachment: photo, HubID: "hub-1"}})
 
 	st, restoredState := state.NewAppState(nil), state.NewAppState(nil)
 	unsent := state.UnsentMessage{CommandID: "c1", Text: "the hub never answered", MayHaveArrived: true}
@@ -77,6 +79,10 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 		restored.DraftText != "half-written prompt" || restored.DraftPermission != protocol.PermissionFullAccess {
 		t.Fatalf("restored shell = tab %d thread %q draft %q permission %q",
 			restored.ActiveTab, restored.ActiveThreadID, restored.DraftText, restored.DraftPermission)
+	}
+
+	if files := restored.DraftFiles(); len(files) != 1 || files[0].Attachment != photo || files[0].HubID != "hub-1" {
+		t.Fatalf("restored draft files = %+v", files)
 	}
 
 	if encodeKeptMobileState(nil, nil) != nil {

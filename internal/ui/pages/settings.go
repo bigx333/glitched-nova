@@ -2968,7 +2968,7 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 						idx := i
 						stDef := st.IssueStates[idx]
 						sid := stDef.ID
-						col := stateColor(pal.Get(), stDef)
+						col := state.IssueStateColor(pal.Get(), stDef)
 						setListItem("set-ist-" + sid).
 							Children(func() {
 								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {

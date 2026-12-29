@@ -1,11 +1,13 @@
 package mobile
 
 import (
+	"errors"
 	"fmt"
 	"image/png"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // mobileGalleryEnv names the output directory. The gallery test skips without it.
@@ -206,6 +209,46 @@ func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*
 	}
 }
 
+// issuesScene opens the Issues tab with issues.
+func issuesScene(issues []protocol.Issue, then func(*mobileGallery)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		now := time.Now()
+		g.st.Backend = &phoneIssueHub{mockMobileBackend: g.be, issues: issues, comments: map[string][]protocol.IssueComment{"i0": {
+			{ID: "c1", Author: "Release Captain", Body: "I can reproduce it with 300 threads. The list is measured **twice** per frame.", CreatedAt: now.Add(-3 * time.Hour)},
+			{ID: "c2", Author: "local", Body: "Please fix it before the next build.\n\n- Keep the scroll position\n- Check the light theme", CreatedAt: now.Add(-4 * time.Minute)},
+		}}}
+		g.st.Issues, g.st.IssueStates = issues, phoneIssueStates()
+		g.sh.ActiveTab = TabIssues
+		g.sh.Sync()
+		g.settle()
+		if then != nil {
+			then(g)
+		}
+	}
+}
+
+func openGalIssue(g *mobileGallery) {
+	g.sh.issues.open.Set("i0")
+	g.settle()
+}
+
+func galIssues(n int) []protocol.Issue {
+	titles := []string{"The thread list stutters while a Captain's crew is running on many machines at once", "Paste an image into the composer", "Say why a sandbox could not start", "Rename a project"}
+	states := []string{"doing", "todo", "todo", "done"}
+	projects := []string{"proj-nova", "", "proj-nova", "proj-site"}
+	out := make([]protocol.Issue, 0, n)
+	for i := range n {
+		k := i % len(titles)
+		out = append(out, protocol.Issue{
+			ID: fmt.Sprint("i", i), Code: fmt.Sprint("CAP-", 93-i), Title: titles[k], StateID: states[k], ProjectID: projects[k],
+			Priority: protocol.IssuePriority((i + 1) % 5), Assignee: "Release Captain",
+			Description:     "Scrolling the inbox drops frames while the crew works.\n\n1. Start a Captain with **six** crew threads\n2. Scroll the inbox\n\nExpected: it stays smooth. `renderThreadRow` runs for every row.",
+			LinkedThreadIDs: []string{galChat}, LinkedPRURLs: []string{"https://github.com/acme/glitched-nova/pull/244"},
+		})
+	}
+	return out
+}
+
 // composerScenes are the composer's states on a small and a usual phone.
 func composerScenes() []mobileScene {
 	var out []mobileScene
@@ -233,6 +276,76 @@ func composerScenes() []mobileScene {
 				}
 			}})
 		}
+	}
+	return append(out, attachmentScenes()...)
+}
+
+// attachmentScenes show picked files in the composer, on a phone whose
+// keyboard is open, and in a sent message.
+func attachmentScenes() []mobileScene {
+	thumb, err := ui.DecodeBitmapScaled(testPhoto(400, 300), 256)
+	if err != nil {
+		panic(err)
+	}
+	photo := func(name string) DraftFile {
+		return DraftFile{Attachment: protocol.Attachment{ID: "att-" + name, Filename: name, MimeType: "image/png"}, thumb: thumb}
+	}
+	notes := DraftFile{Attachment: protocol.Attachment{ID: "att-notes", Filename: "release-notes-2026.pdf", MimeType: "application/pdf"}}
+	uploading, waiting, failed := photo("harbor.png"), photo("market.png"), photo("panorama.png")
+	uploading.Attachment.ID, waiting.Attachment.ID, waiting.thumb, failed.Attachment.ID = "", "", nil, ""
+	uploading.Path, waiting.Path, failed.Path = "harbor.png", "market.png", "panorama.png"
+	failed.Err = "it is larger than 16 MB"
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth} {
+		scene := func(name, chat, draft string, setup func(g *mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("attach-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.tt.Resize(w, 640)
+				openChat(chat)(g)
+				g.sh.DraftText = draft
+				setup(g)
+				g.settle()
+			}})
+		}
+		files := func(files ...DraftFile) func(g *mobileGallery) {
+			return func(g *mobileGallery) {
+				for i := range files {
+					files[i].HubID = g.st.ActiveHub.ID
+				}
+				g.sh.RestoreDraftFiles(files)
+				g.sh.files().Set(slices.Collect(func(yield func(DraftFile) bool) {
+					for _, f := range g.sh.DraftFiles() {
+						if f.Err == "The upload was interrupted." {
+							f.Err = ""
+						}
+						if !yield(f) {
+							return
+						}
+					}
+				}))
+			}
+		}
+		scene("sheet", galChat, "", func(g *mobileGallery) {
+			g.settle()
+			g.tap("Attach photos or files")
+		})
+		scene("picked", galChat, "", files(photo("beach.png"), notes))
+		scene("uploading", galWorking, "What do you see here?", files(photo("beach.png"), uploading, waiting))
+		scene("failed", galChat, "What do you see here?", files(photo("beach.png"), failed, notes))
+		scene("keyboard", galWorking, "What do you see here?\nAnd which one is the best?", func(g *mobileGallery) {
+			g.tt.Resize(w, 400)
+			files(photo("beach.png"), failed)(g)
+		})
+		scene("sent", galChat, "", func(g *mobileGallery) {
+			g.st.Backend = &uploadBackend{mockMobileBackend: g.be}
+			files(photo("beach.png"), photo("harbor.png"), photo("market.png"), photo("pier.png"), notes)(g)
+			for _, f := range g.sh.DraftFiles() {
+				thread.CacheAttachmentThumb(f.Attachment, f.thumb)
+			}
+			atts := g.sh.draftAttachments()
+			g.sh.clearDraft()
+			g.sh.postMessage(g.st, protocol.MessageSendParams{ThreadID: galChat, Text: "What do you see here?", AttachmentIDs: attachmentIDs(atts)}, atts, false)
+			g.sh.postMessage(g.st, protocol.MessageSendParams{ThreadID: galChat, AttachmentIDs: attachmentIDs(atts[:1])}, atts[:1], false)
+		})
 	}
 	return out
 }
@@ -289,6 +402,14 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-code", setup: chatAt("Code")},
 		{name: "chat-table", setup: chatAt("Results")},
 		{name: "chat-working", setup: openChat(galWorking)},
+		{name: "chat-background", setup: func(g *mobileGallery) {
+			seedBackground(g)
+			openChat(galWorking)(g)
+		}},
+		{name: "inbox-background", setup: func(g *mobileGallery) {
+			seedBackground(g)
+			inboxBucket(bucketWorking)(g)
+		}},
 		{name: "chat-tools-open", setup: func(g *mobileGallery) {
 			openChat(galWorking)(g)
 			g.settle()
@@ -399,6 +520,46 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 
 		// Machines.
+		{name: "issues", setup: issuesScene(galIssues(4), nil)},
+		{name: "issues-long", setup: issuesScene(galIssues(40), func(g *mobileGallery) {
+			g.sh.issues.project.Set("proj-nova")
+		})},
+		{name: "issues-empty", setup: issuesScene(nil, nil)},
+		{name: "issues-loading", setup: func(g *mobileGallery) { g.sh.ActiveTab = TabIssues }},
+		{name: "issues-offline", setup: func(g *mobileGallery) {
+			g.sh.ActiveTab = TabIssues
+			g.st.Connection = state.ConnReconnecting
+		}},
+		{name: "issues-offline-list", setup: issuesScene(galIssues(2), func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })},
+		{name: "issues-no-match", setup: issuesScene(galIssues(2), func(g *mobileGallery) { g.sh.issues.search.Set("zebra") })},
+		{name: "issue", setup: issuesScene(galIssues(2), openGalIssue)},
+		{name: "issue-comments", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
+			openGalIssue(g)
+			g.tt.Scroll(ui.Point{X: galWidth / 2, Y: 400}, 0, 2000)
+		})},
+		{name: "issue-keyboard", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.tt.SetInsets(47, 0, 300, 0)
+			openGalIssue(g)
+			g.sh.issues.talk.Drafts("i0").Comment.Set("It also happens on a narrow phone, with the keyboard open.")
+		})},
+		{name: "issue-refused", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
+			openGalIssue(g)
+			g.st.Backend.(*phoneIssueHub).fail = errors.New("The hub refused the change.")
+			g.st.MoveIssue("i0", "done")
+		})},
+		{name: "issue-state-sheet", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
+			openGalIssue(g)
+			g.sh.issues.stateSheet.Set(true)
+		})},
+		{name: "issue-new", setup: issuesScene(galIssues(2), func(g *mobileGallery) { openIssueForm(g.st, g.sh.issues, "") })},
+		{name: "issue-edit-keyboard", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.tt.SetInsets(47, 0, 300, 0)
+			openGalIssue(g)
+			openIssueForm(g.st, g.sh.issues, "i0")
+			g.sh.issues.forms["i0"].problem.Set("The hub refused the change.")
+		})},
 		{name: "machines", setup: openTab(TabMachines)},
 		{name: "machines-appearance", setup: func(g *mobileGallery) {
 			g.sh.ActiveTab = TabMachines

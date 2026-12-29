@@ -747,7 +747,7 @@ func collectAgentsView(st *state.AppState) (activeRuns, captains, crew []protoco
 		seen[th.ID] = true
 		if th.Kind == protocol.ThreadKindCaptain {
 			captains = append(captains, th)
-		} else if th.Status == protocol.ThreadStatusWorking || th.Status == protocol.ThreadStatusWaiting || th.ActiveRunID != "" || len(st.PendingRequestsFor(th.ID)) > 0 {
+		} else if th.AtWork() || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
 			activeRuns = append(activeRuns, th)
 		}
 	}
@@ -769,6 +769,9 @@ func agentStatus(st *state.AppState, th protocol.Thread) (Status, string) {
 	}
 	if th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "" {
 		return StatusRunning, "Running"
+	}
+	if th.Status == protocol.ThreadStatusBackground {
+		return StatusBackground, state.BackgroundLabel
 	}
 	if th.Status == protocol.ThreadStatusError {
 		return StatusFailed, "Error"

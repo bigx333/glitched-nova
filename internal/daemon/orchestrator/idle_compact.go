@@ -64,7 +64,7 @@ func IdleCompactWindow(t protocol.Thread, lastTurn IdleCompactLastTurn, now time
 	if t.Kind == protocol.ThreadKindSubagent || t.Kind == protocol.ThreadKindSideThread || strings.TrimSpace(t.ParentThreadID) != "" {
 		return time.Time{}, time.Time{}, false
 	}
-	if t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusWaiting || strings.TrimSpace(t.ActiveRunID) != "" {
+	if atWork(t) {
 		return time.Time{}, time.Time{}, false
 	}
 	if lastTurn.HasQueuedMessages || lastTurn.HasPendingRequest {

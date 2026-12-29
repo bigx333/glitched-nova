@@ -234,6 +234,7 @@ const (
 	EventHeartbeat          AgentEventKind = "heartbeat"
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
 	EventCompacted          AgentEventKind = "compacted"
+	EventBackgroundWork     AgentEventKind = "background_work"
 )
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
@@ -246,6 +247,9 @@ type AgentEvent struct {
 	// MidBlock tells that this output came while another block of the agent's
 	// text streams, which goes on after it, such as a background subagent's.
 	MidBlock bool `json:"midBlock,omitempty"`
+
+	// BackgroundWork is all that runs in the background after such a change.
+	BackgroundWork []BackgroundWork `json:"backgroundWork,omitempty"`
 
 	SessionStarted     *SessionStartedEvent     `json:"sessionStarted,omitempty"`
 	TurnStarted        *TurnStartedEvent        `json:"turnStarted,omitempty"`

@@ -33,7 +33,7 @@ func sidebarFlatGroups(threads []protocol.Thread) []sidebarThreadGroup {
 			pinned = append(pinned, th)
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
 			asks = append(asks, th)
-		case th.Status == protocol.ThreadStatusWorking:
+		case th.AtWork():
 			working = append(working, th)
 		case th.Kind == protocol.ThreadKindAutomation:
 			automations = append(automations, th)

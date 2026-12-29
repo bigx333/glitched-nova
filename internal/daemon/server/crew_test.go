@@ -17,6 +17,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
@@ -33,13 +34,15 @@ type crewFixture struct {
 	vms     []*server.Server // the daemons of its sandboxes, in the order they are made
 }
 
-func newCrewFixture(t *testing.T, vms int) *crewFixture {
+// newCrewFixture gives each of its sandboxes the next of these agents, or a mock.
+func newCrewFixture(t *testing.T, vms int, agents ...provider.ProviderAdapter) *crewFixture {
 	t.Helper()
-	f := &crewFixture{launchFixture: newLaunchFixture(t)}
+	agent := func(i int) []provider.ProviderAdapter { return agents[min(i, len(agents)):min(i+1, len(agents))] }
+	f := &crewFixture{launchFixture: newLaunchFixture(t, agent(0)...)}
 	for i := range vms {
 		vm := f.peer
 		if i > 0 {
-			vm = startTestSandbox(t)
+			vm = startTestSandbox(t, agent(i)...)
 		}
 		f.vms = append(f.vms, vm)
 	}
