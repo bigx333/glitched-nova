@@ -1193,9 +1193,16 @@ func (s *Server) streamSubscribeFS(ctx context.Context, req protocol.Request, em
 	if strings.TrimSpace(p.RootPath) == "" {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "rootPath is required", false)
 	}
+	registered, ok := ctx.Value(onSubscribedContextKey{}).(func())
+	if !ok {
+		registered = func() {}
+	}
 	if s.isRemoteHost(p.HostID) {
 		hostID := p.HostID
 		p.HostID = ""
+		// Connecting to another host can take long: don't hold up the client's
+		// other requests for it.
+		registered()
 		return s.proxyRemoteStream(ctx, hostID, protocol.MethodSubscribeFS, p, true, emit)
 	}
 	watchSub, err := s.watchHub.Watch(p.RootPath)
@@ -1203,6 +1210,7 @@ func (s *Server) streamSubscribeFS(ctx context.Context, req protocol.Request, em
 		return err
 	}
 	defer watchSub.Close()
+	registered()
 
 	for {
 		select {

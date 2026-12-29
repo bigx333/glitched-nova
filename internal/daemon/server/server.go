@@ -2117,8 +2117,8 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	_ = c.sendResponse(frame)
 }
 
-// onSubscribedContextKey holds the function that an event stream calls once
-// it is registered.
+// onSubscribedContextKey holds the function that an event or file stream calls
+// once it is registered.
 type onSubscribedContextKey struct{}
 
 func (c *wsConn) startStream(req protocol.Request) {
@@ -2134,8 +2134,8 @@ func (c *wsConn) startStream(req protocol.Request) {
 	subscribed := make(chan struct{})
 	onSubscribed := sync.OnceFunc(func() { close(subscribed) })
 	streamCtx = context.WithValue(streamCtx, onSubscribedContextKey{}, onSubscribed)
-	if req.Method == protocol.MethodSubscribeEvents {
-		// Whatever the client reads next must not miss events after it.
+	if req.Method == protocol.MethodSubscribeEvents || req.Method == protocol.MethodSubscribeFS {
+		// Whatever the client reads or writes next must not miss events after it.
 		defer func() { <-subscribed }()
 	}
 
