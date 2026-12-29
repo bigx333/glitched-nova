@@ -266,8 +266,8 @@ func homeThreadMeta(st *state.AppState, th protocol.Thread) string {
 func homeStatusGlyph(th protocol.Thread) {
 	ui.Box().Style(style.Width(theme.IconRow), style.Height(theme.IconRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 		switch {
-		case th.Status == protocol.ThreadStatusWorking:
-			theme.Activity(14, true)
+		case th.AtWork():
+			theme.Activity(14, th.Status != protocol.ThreadStatusBackground)
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
 			theme.Lamp(style.Palette.Warning)
 		case th.Status == protocol.ThreadStatusError:

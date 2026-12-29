@@ -54,6 +54,7 @@ type MockTurnScript struct {
 	Outcome          string // defaults to "settled"
 	Error            string
 	PromptSuggestion string // optional suggestion emitted after a settled turn
+	Background       []BackgroundWork // left running when the turn ends
 	StepDelay        time.Duration
 	WaitUntilStopped bool          // blocks until StopTurn or Close
 	StopDelay        time.Duration // with WaitUntilStopped: delay before the interrupted turn ends, like a real CLI winding down
@@ -709,6 +710,7 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 		})
 	}
 
+	s.emit(AgentEvent{Kind: EventBackgroundWork, BackgroundWork: script.Background})
 	outcome := script.Outcome
 	if outcome == "" {
 		outcome = "settled"

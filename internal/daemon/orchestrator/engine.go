@@ -167,7 +167,7 @@ type Engine struct {
 	// followUpWindow bounds the wait for a provider's follow-up turn.
 	followUpWindow time.Duration
 	// workLimit is backgroundWorkLimit, except in tests.
-	workLimit time.Duration
+	workLimit  time.Duration
 	beforeHold func() // Tests only.
 	// carriedRuns has the held runs that end because another one begins.
 	carriedRuns sync.Map

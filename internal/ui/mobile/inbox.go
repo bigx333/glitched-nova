@@ -761,7 +761,7 @@ func threadNeedsYou(st *state.AppState, th protocol.Thread) bool {
 }
 
 func threadRunning(th protocol.Thread) bool {
-	return th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
+	return th.AtWork()
 }
 
 // threadStatus is what the leading glyph of a thread row shows.
@@ -769,6 +769,8 @@ func threadStatus(st *state.AppState, th protocol.Thread) Status {
 	switch {
 	case threadNeedsYou(st, th):
 		return StatusNeedsYou
+	case th.Status == protocol.ThreadStatusBackground:
+		return StatusBackground
 	case threadRunning(th):
 		return StatusRunning
 	case th.Status == protocol.ThreadStatusError:

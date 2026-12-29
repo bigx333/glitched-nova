@@ -120,7 +120,7 @@ func (s *Server) registerOrchestrationTools() {
 
 	s.registerTool(
 		"captain_status",
-		"Inspect fleet health, crew counts by status, crew roster (with clickable `link` URLs for Markdown `[Title](nova://thread/<thread_id>)` references), and token usage for a Captain (defaults to 'this').",
+		"Inspect fleet health, crew counts by status (`background`: the agent waits for its own background work and goes on by itself), crew roster (with clickable `link` URLs for Markdown `[Title](nova://thread/<thread_id>)` references), and token usage for a Captain (defaults to 'this').",
 		objSchema(map[string]any{
 			"captain": strSchema("Captain thread ID, code, alias, name, or 'this'. Defaults to 'this'."),
 		}),

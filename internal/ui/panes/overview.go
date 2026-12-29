@@ -599,7 +599,7 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 								icon = "bubble.left.and.bubble.right"
 							}
 							if state.CrewWorking(ch) {
-								theme.Activity(theme.IconControl, true)
+								theme.Activity(theme.IconControl, ch.Status != protocol.ThreadStatusBackground)
 							} else {
 								theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
 							}
@@ -609,7 +609,7 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 							}
 							dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.MinWidth(crewTitleMin), style.SingleLine(true))
 							hostplace.Mark(st, ch)
-							theme.TonalChip(threadStatusTone(ch.Status), string(ch.Status))
+							theme.TonalChip(threadStatusTone(ch.Status), state.StatusLabel(ch.Status))
 						})
 						if depth < 3 {
 							if grand := childrenOf(ch.ID); len(grand) > 0 {
@@ -907,6 +907,8 @@ func threadStatusTone(s protocol.ThreadStatus) theme.Tone {
 	switch s {
 	case protocol.ThreadStatusWorking:
 		return theme.ToneAccent
+	case protocol.ThreadStatusBackground:
+		return theme.ToneInfo
 	case protocol.ThreadStatusWaiting:
 		return theme.ToneWarning
 	case protocol.ThreadStatusError:

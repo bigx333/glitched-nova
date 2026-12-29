@@ -57,7 +57,7 @@ func (m *Manager) askToRevert(ds *diffsPaneState, st *state.AppState, threadID s
 		}
 		body = "In " + f.Path + ", " + strings.Join(does, " and ") + ". The rest of the file stays as it is."
 	}
-	if th, ok := st.FindThread(threadID); ok && th != nil && th.Status == protocol.ThreadStatusWorking {
+	if th, ok := st.FindThread(threadID); ok && th != nil && th.AtWork() {
 		body += "\n\nThe agent is still working and may be changing this file."
 	}
 	target := diffGitTargetFor(st, threadID)

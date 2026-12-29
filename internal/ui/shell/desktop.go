@@ -233,7 +233,7 @@ func collectNonArchivedThreads(st *state.AppState) []protocol.Thread {
 }
 
 func threadHasActiveRun(th protocol.Thread) bool {
-	return th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
+	return th.AtWork()
 }
 
 func threadNeedsAttention(st *state.AppState, th protocol.Thread) bool {

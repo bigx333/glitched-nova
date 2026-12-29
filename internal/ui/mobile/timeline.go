@@ -20,6 +20,7 @@ const (
 	rowReplyActions = "reply-actions"
 	rowSetup        = "setup"
 	rowThinking     = "thinking"
+	rowBackground   = "background"
 )
 
 // chatRow is one row of the phone's chat: a message, work from the timeline
@@ -97,6 +98,8 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 		add(rowSetup, chatRow{})
 	} else if ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") {
 		add(rowThinking, chatRow{})
+	} else if ok && th.Status == protocol.ThreadStatusBackground {
+		add(rowBackground, chatRow{})
 	}
 	return rows
 }
@@ -191,6 +194,9 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 					return
 				case rowThinking:
 					renderThinkingRow()
+					return
+				case rowBackground:
+					renderBackgroundRow(func() { stopMobileThread(st, threadID) })
 					return
 				}
 				if row.msgKey != "" {

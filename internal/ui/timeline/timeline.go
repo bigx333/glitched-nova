@@ -28,6 +28,7 @@ const (
 	KindVisualError
 	KindDiffCard
 	KindWaitingMarker
+	KindBackgroundMarker // the agent waits for its work in the background
 	KindSummaryCard
 	KindErrorRow
 	KindSetupProgress
@@ -394,6 +395,9 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 			MessageIdx: -1,
 			Title:      "Thinking…",
 		})
+	}
+	if th != nil && th.Status == protocol.ThreadStatusBackground {
+		entries = append(entries, Entry{Key: "background-" + threadID, Kind: KindBackgroundMarker, MessageIdx: -1})
 	}
 
 	return entries
