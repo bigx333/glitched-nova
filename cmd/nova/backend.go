@@ -1820,10 +1820,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 // it ends, and then reads everything. In this order, since the hub doesn't
 // repeat what it told before a client listened.
 func (b *clientBackend) startSession(ctx, connCtx context.Context, st *state.AppState, hubID string, streamDone chan struct{}) {
-	listening := make(chan struct{})
+	listening, readAgain := make(chan struct{}), make(chan struct{}, 1)
 	go func() {
 		defer close(streamDone)
-		if err := b.runEventStream(connCtx, st, st.Sound, listening); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
+		if err := b.runEventStream(connCtx, st, st.Sound, listening, readAgain); err != nil && connCtx.Err() == nil && !errors.Is(err, client.ErrClientClosed) {
 			log.Printf("nova: event stream stopped (%s): %v", hubID, err)
 		}
 	}()
@@ -1835,7 +1835,7 @@ func (b *clientBackend) startSession(ctx, connCtx context.Context, st *state.App
 	}
 	if err := b.Hydrate(ctx, st); err != nil && connCtx.Err() == nil {
 		if ctx.Err() != nil { // no time left for the caller, but the session goes on
-			go func() { _ = b.Hydrate(connCtx, st) }()
+			readAgain <- struct{}{}
 			return
 		}
 		log.Printf("nova: hub hydrate warning (%s): %v", hubID, err)
@@ -1976,11 +1976,12 @@ func (b *clientBackend) listCrew(ctx context.Context, cli *client.Client, captai
 // thread, triggers targeted refreshes on CDC HintEvents, and plays completion/
 // attention audio cues and optional OS notifications.
 func (b *clientBackend) RunEventStream(ctx context.Context, st *state.AppState, soundPlayer *theme.SoundPlayer) error {
-	return b.runEventStream(ctx, st, soundPlayer, nil)
+	return b.runEventStream(ctx, st, soundPlayer, nil, nil)
 }
 
 // runEventStream closes listening once the hub sends events for the first time.
-func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, soundPlayer *theme.SoundPlayer, listening chan struct{}) error {
+// It reads everything when readAgain says so, but not before that.
+func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, soundPlayer *theme.SoundPlayer, listening chan struct{}, readAgain <-chan struct{}) error {
 	if st == nil {
 		return errors.New("app state is required")
 	}
@@ -2020,12 +2021,23 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 	rehydrate := make(chan struct{}, 1)
 	defer close(rehydrate)
 	bgWG.Add(1)
-	go func() {
+	go func(listening <-chan struct{}) {
 		defer bgWG.Done()
-		for range rehydrate {
+		for {
+			select {
+			case _, ok := <-rehydrate:
+				if !ok {
+					return
+				}
+			case <-readAgain:
+				select {
+				case <-listening:
+				case <-ctx.Done():
+				}
+			}
 			_ = b.Hydrate(ctx, st)
 		}
-	}()
+	}(listening)
 
 	for {
 		if err := ctx.Err(); err != nil {

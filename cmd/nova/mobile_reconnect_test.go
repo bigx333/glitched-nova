@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,16 +91,20 @@ func (p phoneApp) start(t *testing.T) error {
 func TestPhoneActiveBeforeTheFirstConnectionIsUp(t *testing.T) {
 	srv := startMockDaemon(t)
 	dialing, goOn := make(chan struct{}, 9), make(chan struct{})
+	var starting atomic.Bool
 	app := newPhoneApp(t, func(r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/ws") {
 			dialing <- struct{}{}
-			<-goOn
+			if starting.Load() {
+				<-goOn
+			}
 		}
 	}, map[string]*server.Server{hostOf(srv): srv}, hostOf(srv))
 
 	if err := app.becomeActive(t); err != nil || len(dialing) != 0 {
 		t.Fatalf("active before Start: %d connections, %v", len(dialing), err)
 	}
+	starting.Store(true)
 	started, active := make(chan error, 1), make(chan error, 1)
 	go func() { started <- app.start(t) }()
 	<-dialing
