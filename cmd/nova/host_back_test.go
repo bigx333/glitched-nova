@@ -156,8 +156,12 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				}
 				t.Fatalf("no %s on screen: %q", what, tt.Texts())
 			}
-			// A chat is read twice when it opens. Neither may see the second reply.
-			eventually("first reply", func() bool { return tt.HasText("First reply") && loads.n.Load() >= 2 })
+			// The reads of a chat that opens must not see the second reply yet.
+			reads := int32(2)
+			if tc.phone {
+				reads = 1
+			}
+			eventually("first reply", func() bool { return tt.HasText("First reply") && loads.n.Load() >= reads })
 			if tc.heard {
 				if _, err := onVM.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Title: new("Renamed")}); err != nil {
 					t.Fatal(err)

@@ -61,8 +61,8 @@ type Config struct {
 	LocalGit       *git.Runner
 	LocalWorktrees *git.WorktreeManager
 	EventSink      func(protocol.RealtimeEvent)
-	// EventsMissed is called when a host left out events of its stream, once
-	// new ones arrive again.
+	// EventsMissed is called when events of a host arrive again after its stream
+	// had ended: not all of those in between come again.
 	EventsMissed   func(hostID string)
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
@@ -120,6 +120,7 @@ type Manager struct {
 	mu              sync.RWMutex
 	closed          bool
 	peers           map[string]*peerConn
+	followed        map[string]bool // hosts whose events arrived before
 	activeRPCs      map[string]int
 	secrets         map[string]storedSecret
 	pinnedHostIDs   map[string]string
@@ -170,6 +171,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		ownsTunnels:     ownsTunnels,
 		probeTimeout:    probeTimeout,
 		peers:           make(map[string]*peerConn),
+		followed:        make(map[string]bool),
 		secrets:         make(map[string]storedSecret),
 		pinnedHostIDs:   make(map[string]string),
 		unpinnedAutoIDs: make(map[string]bool),
@@ -1040,9 +1042,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		return protocol.Host{}, ErrManagerClosed
 	}
 	m.peers[host.ID] = pc
+	again := m.followed[host.ID]
+	m.followed[host.ID] = true
 	m.mu.Unlock()
 
 	m.emitHostHint(protocol.HintUpdate, saved.ID)
+	if again {
+		m.eventsMissed(host.ID)
+	}
 	return m.enrichHost(saved), nil
 }
 
@@ -1647,21 +1654,16 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 	defer pc.wg.Done()
 	cur := stream
 	var lastSeq int64
-	missed := false
 	for {
 		if cur != nil {
 			for {
 				var ev protocol.RealtimeEvent
-				ok, err := cur.NextContext(ctx, &ev)
+				ok, _ := cur.NextContext(ctx, &ev)
 				if !ok {
 					_ = cur.Cancel()
 					cur = nil
 					if ctx.Err() != nil {
 						return
-					}
-					var rpcErr *protocol.RPCError
-					if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeEventsMissed {
-						missed = true
 					}
 					break
 				}
@@ -1696,8 +1698,8 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq, ForHub: true})
 		if err == nil {
 			cur = nextStream
-			// The peer replays only a bounded number of missed events, so have
-			// clients read its threads again as well.
+			// The peer replays only some of the missed events, so clients reload.
+			// Those of other hubs at least read its threads again.
 			m.emitEvent(protocol.RealtimeEvent{
 				Type: protocol.RealtimeHint,
 				Hint: &protocol.HintEvent{
@@ -1707,11 +1709,14 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 					Timestamp: time.Now().UTC(),
 				},
 			})
-			if missed && m.cfg.EventsMissed != nil {
-				m.cfg.EventsMissed(pc.hostID)
-			}
-			missed = false
+			m.eventsMissed(pc.hostID)
 		}
+	}
+}
+
+func (m *Manager) eventsMissed(hostID string) {
+	if m.cfg.EventsMissed != nil {
+		m.cfg.EventsMissed(hostID)
 	}
 }
 
