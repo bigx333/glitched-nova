@@ -65,7 +65,8 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 		}
 		return
 	}
-	if force {
+	stream := st.ThreadStreamSeq(threadID)
+	if force || s.messagesStream[threadID] != stream {
 		delete(s.MessagesLoaded, threadID)
 		delete(s.MessagesFailures, threadID)
 		delete(s.MessagesRetryAfter, threadID)
@@ -80,6 +81,7 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			return
 		}
 	}
+	s.messagesStream[threadID] = stream
 	s.messageLoads++
 	load, epoch := s.messageLoads, st.HubEpoch()
 	s.MessagesLoading[threadID] = load

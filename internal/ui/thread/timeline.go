@@ -439,9 +439,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	// again, so once events flow, or a piece turns out to be missing, the
 	// messages are read again. The hub stores text a moment after it sends it.
 	ui.Watch(func() [2]uint64 {
-		st.Track(state.DomainConnection)
+		st.Track(state.DomainConnection, state.DomainThreads)
 		st.TrackThreadMessages(threadID)
-		return [2]uint64{st.TextGaps(threadID), st.EventStreamSeq}
+		return [2]uint64{st.TextGaps(threadID), st.ThreadStreamSeq(threadID)}
 	}, func(now, before [2]uint64) {
 		if isPending || now == before {
 			return
