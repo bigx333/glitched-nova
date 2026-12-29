@@ -228,7 +228,7 @@ func (s *Server) mayLinkThread(ctx context.Context, hostID string, captains []st
 
 // issueProject returns the hub's project for one that a sandbox names.
 func (s *Server) issueProject(ctx context.Context, id string, there *protocol.LaunchProject) string {
-	projects, err := s.store.ListProjectsByHost(ctx, protocol.ProjectListParams{HostID: s.hostID})
+	projects, err := s.store.ListProjectsByHost(ctx, protocol.ProjectListParams{HostID: string(protocol.HostKindLocal)})
 	if err != nil {
 		return ""
 	}
@@ -236,7 +236,9 @@ func (s *Server) issueProject(ctx context.Context, id string, there *protocol.La
 		if there == nil {
 			return p.ID == id && id != ""
 		}
-		return p.RepoIdentity != "" && strings.EqualFold(p.RepoIdentity, there.RepoIdentity)
+		// A machine that only cloned the repo may have its URL as the identity.
+		url := protocol.ProjectCloneURL(p)
+		return (p.RepoIdentity != "" && strings.EqualFold(p.RepoIdentity, there.RepoIdentity)) || (url != "" && strings.EqualFold(url, there.CloneURL))
 	})
 	if i < 0 {
 		return ""
