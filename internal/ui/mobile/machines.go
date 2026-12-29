@@ -78,7 +78,7 @@ func fetchMobileMachines(st *state.AppState, s *Shell) {
 		s.MachinesLoading = false
 		s.MachinesFetched = true
 		if gotHosts && len(hostsRes.Hosts) > 0 {
-			st.Hosts = hostsRes.Hosts
+			st.SetHosts(hostsRes)
 		}
 		if gotProv && len(sbProvRes.Providers) > 0 {
 			st.SandboxProviders = sbProvRes.Providers

@@ -1994,7 +1994,7 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 	var deletedSilent bool
 	for _, call := range rec.calls {
 		if call.Method == protocol.MethodThreadDelete {
-			if p, ok := call.Params.(protocol.IDParams); ok && p.ID == capEmpty.ID {
+			if p, ok := call.Params.(protocol.ThreadDeleteParams); ok && p.ID == capEmpty.ID {
 				deletedSilent = true
 			}
 		}
@@ -2021,7 +2021,7 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 	var deletedBroken bool
 	for _, call := range rec.calls {
 		if call.Method == protocol.MethodThreadDelete {
-			if p, ok := call.Params.(protocol.IDParams); ok && p.ID == capErr.ID {
+			if p, ok := call.Params.(protocol.ThreadDeleteParams); ok && p.ID == capErr.ID {
 				deletedBroken = true
 			}
 		}

@@ -42,6 +42,9 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 		return err
 	}
 	defer s.writeMu.Unlock()
+	if s.replicaClosed(hostID, threadID) {
+		return nil
+	}
 	_, err = s.writer.Execute(ctx, `INSERT INTO remote_threads_replica
 		(thread_id, host_id, parent_thread_id, captain_id, kind, title, thread_json, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -131,6 +134,9 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 		return err
 	}
 	defer s.writeMu.Unlock()
+	if s.replicaClosed(hostID, threadID) {
+		return nil
+	}
 
 	if res.Unchanged {
 		if p.SinceSeq <= 0 {
@@ -143,6 +149,19 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 			res.HighSeq, res.HighSeq, now, threadID, p.SinceSeq,
 		)
 		return err
+	}
+
+	if res.HighSeq > 0 {
+		// Two reads can end in the wrong order. The older one must not win, nor
+		// bring back messages that a rollback removed in between.
+		rows, err := s.readQuery(ctx, `SELECT 1 FROM remote_threads_replica
+			WHERE thread_id = ? AND host_id = ? AND history_synced_at > 0 AND high_seq > ?`, threadID, hostID, res.HighSeq)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) > 0 {
+			return nil
+		}
 	}
 
 	requests := res.Requests
@@ -247,8 +266,9 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 					text = excluded.text,
 					created_at = excluded.created_at,
 					updated_at = excluded.updated_at,
-					payload_json = excluded.payload_json`,
-			Args: []any{threadID, m.ID, hostID, string(m.Role), m.Text, createdAt, updatedAt, string(payload)},
+					payload_json = excluded.payload_json
+				WHERE ? = '' OR excluded.updated_at >= remote_messages_replica.updated_at`,
+			Args: []any{threadID, m.ID, hostID, string(m.Role), m.Text, createdAt, updatedAt, string(payload), p.BeforeID},
 		})
 	}
 
@@ -264,8 +284,9 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 		Args: []any{threadID, threadID, maxReplicatedRemoteMessages},
 	})
 
-	// Turn items: ListMessages always returns the complete shown turn-item list for the thread.
-	if p.BeforeID == "" || len(res.TurnItems) > 0 {
+	// Turn items: ListMessages always returns the complete shown turn-item list
+	// for the thread. Only the latest page, whose age is known, may replace it.
+	if p.BeforeID == "" {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`,
 			Args: []any{threadID},

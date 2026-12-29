@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/visuals"
@@ -168,7 +169,7 @@ func resolveVisualActions(st *state.AppState, c *ui.Context) visuals.HostActions
 		}
 		if act.OpenFile == nil {
 			act.OpenFile = func(threadID, path string, line int) {
-				st.OpenWorkspaceFile(threadID, path, line)
+				panes.OpenFileFromChat(st, threadID, path, line)
 			}
 		}
 		if act.CopyText == nil && c != nil {
@@ -207,7 +208,7 @@ func resolveVisualActions(st *state.AppState, c *ui.Context) visuals.HostActions
 		},
 		OpenFile: func(threadID, path string, line int) {
 			if st != nil {
-				st.OpenWorkspaceFile(threadID, path, line)
+				panes.OpenFileFromChat(st, threadID, path, line)
 			}
 		},
 		OpenURL: func(rawURL string) {

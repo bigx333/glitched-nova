@@ -159,11 +159,30 @@ func TestBoatSleepingHistoryCachedOnHubWithoutWake(t *testing.T) {
 		t.Fatalf("MessageList after restart unexpectedly woke sleeping Boat VM")
 	}
 
-	// 3. Deleting the sandbox clears cached remote thread history from hub SQLite.
-	if _, err := cli.SandboxDelete(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: sbID, HostID: hostID}); err != nil {
+	// 3. Deleting the sleeping sandbox warns that newer messages may be lost, and
+	// the hub's copy of its chats outlives it.
+	del := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: sbID, HostID: hostID, Confirm: true}
+	_, err = cli.SandboxDelete(ctx, del)
+	if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].Copy != protocol.SandboxCopyAsleep {
+		t.Fatalf("SandboxDelete of a sleeping sandbox = %v, want a warning", err)
+	}
+	del.AllowHistoryLoss = true
+	if _, err := cli.SandboxDelete(ctx, del); err != nil {
 		t.Fatalf("SandboxDelete: %v", err)
 	}
+	if len(boat.starting) != 0 {
+		t.Fatalf("SandboxDelete unexpectedly woke Boat VM")
+	}
+	kept, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil || len(kept.Messages) < 2 || kept.Messages[0].Text != "Remember this while sleeping" {
+		t.Fatalf("MessageList after SandboxDelete = %+v %v, want the kept history", kept, err)
+	}
+
+	// 4. Removing what is kept from the machine clears it from hub SQLite.
+	if _, err := cli.HostForgetDeleted(ctx, hostID); err != nil {
+		t.Fatalf("HostForgetDeleted: %v", err)
+	}
 	if _, ok, err := hub.Store().GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: th.ID}); err != nil || ok {
-		t.Fatalf("expected hub cache deleted after SandboxDelete, got ok=%v err=%v", ok, err)
+		t.Fatalf("expected hub cache deleted after HostForgetDeleted, got ok=%v err=%v", ok, err)
 	}
 }

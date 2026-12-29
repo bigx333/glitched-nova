@@ -201,7 +201,9 @@ func (s *Server) createManagedSubagent(ctx context.Context, p protocol.ThreadCre
 
 // Walk only managed subagent edges. Running the normal handlers preserves
 // provider teardown, artifact cleanup and UI invalidation for each child.
-func (s *Server) cleanupSubagents(ctx context.Context, parent protocol.Thread, remove bool) error {
+// A nil del archives the children instead of deleting them.
+func (s *Server) cleanupSubagents(ctx context.Context, parent protocol.Thread, del *protocol.ThreadDeleteParams) error {
+	remove := del != nil
 	children, err := s.store.ListThreadChildren(ctx, parent.ID)
 	if err != nil {
 		return err
@@ -211,10 +213,11 @@ func (s *Server) cleanupSubagents(ctx context.Context, parent protocol.Thread, r
 			continue
 		}
 		method := protocol.MethodThreadArchive
+		raw, _ := json.Marshal(protocol.ThreadToggleParams{ID: t.ID, Value: true})
 		if remove {
 			method = protocol.MethodThreadDelete
+			raw, _ = json.Marshal(protocol.ThreadDeleteParams{ID: t.ID, DeleteSandbox: del.DeleteSandbox, AllowHistoryLoss: del.AllowHistoryLoss})
 		}
-		raw, _ := json.Marshal(protocol.ThreadToggleParams{ID: t.ID, Value: true})
 		if _, err := s.handleThreadRPC(ctx, protocol.Request{Method: method, Params: raw}); err != nil {
 			return err
 		}

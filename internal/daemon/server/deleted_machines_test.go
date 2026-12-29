@@ -1,0 +1,789 @@
+package server_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+// sandboxHub is a real hub with one sandbox, whose novad is a second real daemon.
+type sandboxHub struct {
+	t       *testing.T
+	ctx     context.Context
+	dir     string
+	creds   *sandbox.SecretStore
+	peer    *server.Server
+	adapter *mockSandboxAdapter
+	hub     *server.Server
+	cli     *client.Client
+	hostID  string
+	sbID    string
+}
+
+// vanish deletes a sandbox behind Nova's back.
+func (a *mockSandboxAdapter) vanish(id string) {
+	a.mu.Lock()
+	delete(a.sandboxes, id)
+	a.mu.Unlock()
+}
+
+func newSandboxHub(t *testing.T, providerID protocol.SandboxProviderID, ephemeral bool) *sandboxHub {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	t.Cleanup(cancel)
+	h := &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestServer(t)}
+	h.adapter = newMockSandboxAdapter(providerID, h.peer)
+	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})
+	if providerID == protocol.SandboxProviderBoat {
+		seedMockBoatOAuth(t, h.creds, "boat_deleted_machines")
+	} else if err := h.creds.Set(providerID, map[string]string{sandbox.CredAPIKey: "key_1234"}); err != nil {
+		t.Fatal(err)
+	}
+	h.start()
+	created, err := h.cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: providerID, Name: "blue-box", Ephemeral: ephemeral})
+	if err != nil || created.Host == nil {
+		t.Fatalf("SandboxCreate: %+v %v", created, err)
+	}
+	h.hostID, h.sbID = created.Host.ID, created.Sandbox.ID
+	return h
+}
+
+func (h *sandboxHub) start() {
+	h.t.Helper()
+	hub, err := server.New(server.Config{
+		DataDir: h.dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: sandbox.NewRegistry(h.creds, h.adapter), SkipSandboxBootstrap: true,
+		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := hub.Start(h.ctx); err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	h.hub, h.cli = hub, newConnectedClient(h.t, hub, hub.Tokens().Full, protocol.ScopeFull)
+}
+
+func (h *sandboxHub) restart() {
+	h.t.Helper()
+	_ = h.cli.Close()
+	if err := h.hub.Shutdown(h.ctx); err != nil {
+		h.t.Fatal(err)
+	}
+	h.start()
+}
+
+// thread makes a thread on the sandbox with n messages the hub has not seen.
+func (h *sandboxHub) thread(title string, n int, change ...func(*protocol.ThreadCreateParams)) protocol.Thread {
+	h.t.Helper()
+	p := protocol.ThreadCreateParams{HostID: h.hostID, Title: title, WorktreeMode: "scratch"}
+	for _, c := range change {
+		c(&p)
+	}
+	th, err := h.cli.ThreadCreate(h.ctx, p)
+	if err != nil {
+		h.t.Fatalf("ThreadCreate %s: %v", title, err)
+	}
+	h.say(th.ID, 0, n)
+	return *th
+}
+
+// say stores the messages from..to of a thread on the sandbox.
+func (h *sandboxHub) say(threadID string, from, to int) {
+	h.t.Helper()
+	for i := from; i < to; i++ {
+		if _, err := h.peer.Store().CreateMessage(h.ctx, protocol.Message{
+			ThreadID: threadID, Role: protocol.RoleUser, Text: fmt.Sprintf("message %d", i), Status: "complete",
+		}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+// delete calls thread.delete or sandbox.delete the way any client can. It uses
+// plain parameters so that the same tests also run on a hub without them.
+func (h *sandboxHub) delete(method, id string, confirm ...string) error {
+	params := map[string]any{"id": id}
+	if method == protocol.MethodSandboxDelete {
+		params = map[string]any{"providerId": h.adapter.providerID, "sandboxId": id, "hostId": h.hostID}
+	}
+	for _, c := range confirm {
+		params[c] = true
+	}
+	return h.cli.Call(h.ctx, method, params, nil)
+}
+
+// wantKept checks that a thread is listed and that all n messages are readable.
+func (h *sandboxHub) wantKept(id string, n int) {
+	h.t.Helper()
+	list, err := h.cli.ThreadList(h.ctx, protocol.ThreadListParams{IncludeArchived: true})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	listed := false
+	for _, th := range list.Threads {
+		if th.ID == id {
+			listed = true
+			if th.HostID != h.hostID || th.Status == protocol.ThreadStatusWorking {
+				h.t.Errorf("listed thread = host %q, status %q", th.HostID, th.Status)
+			}
+		}
+	}
+	if !listed {
+		h.t.Errorf("thread %s is no longer in the list", id)
+	}
+	if th, err := h.cli.ThreadGet(h.ctx, id); err != nil || th.HostID != h.hostID {
+		h.t.Errorf("thread.get = %+v, %v", th, err)
+	}
+	var texts []string
+	for before := ""; ; {
+		res, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: id, Limit: 150, BeforeID: before})
+		if err != nil {
+			h.t.Fatalf("message.list of a thread on a deleted machine: %v", err)
+		}
+		page := make([]string, 0, len(res.Messages))
+		for _, m := range res.Messages {
+			page = append(page, m.Text)
+		}
+		texts = append(page, texts...)
+		if !res.HasMore || len(res.Messages) == 0 {
+			break
+		}
+		before = res.Messages[0].ID
+	}
+	if len(texts) != n {
+		h.t.Fatalf("%d messages kept, want %d", len(texts), n)
+	}
+	for i, text := range texts {
+		if text != fmt.Sprintf("message %d", i) {
+			h.t.Fatalf("message %d is %q", i, text)
+		}
+	}
+}
+
+func (h *sandboxHub) wantGone(id string) {
+	h.t.Helper()
+	if th, err := h.cli.ThreadGet(h.ctx, id); err == nil {
+		h.t.Errorf("thread %q can still be opened after it was deleted", th.Title)
+	}
+	list, err := h.cli.ThreadList(h.ctx, protocol.ThreadListParams{IncludeArchived: true, IncludeSubagent: true})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, th := range list.Threads {
+		if th.ID == id {
+			h.t.Errorf("thread %q is still listed after it was deleted", th.Title)
+		}
+	}
+}
+
+func (h *sandboxHub) wantRefused(err error, words ...string) {
+	h.t.Helper()
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeConflict {
+		h.t.Fatalf("err = %v, want a request to confirm", err)
+	}
+	for _, w := range words {
+		if !strings.Contains(rpcErr.Message, w) {
+			h.t.Errorf("%q does not mention %q", rpcErr.Message, w)
+		}
+	}
+	if n := h.adapter.deleteCalls.Load(); n != 0 {
+		h.t.Fatalf("the sandbox was deleted %d times without a confirmation", n)
+	}
+}
+
+func TestDeleteSandboxKeepsItsChats(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	long := h.thread("Long", 3)
+	other := h.thread("Other", 2)
+	if _, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: long.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// More than one page arrives after the hub last looked.
+	h.say(long.ID, 3, 450)
+
+	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID), "blue-box", "uncommitted and unpushed work", "2 chats stay")
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err != nil {
+		t.Fatal(err)
+	}
+	h.wantKept(long.ID, 450)
+	h.wantKept(other.ID, 2)
+
+	_, err := h.cli.MessageSend(h.ctx, protocol.MessageSendParams{ThreadID: long.ID, Text: "hello?"})
+	if err == nil || !strings.Contains(err.Error(), "blue-box") || !strings.Contains(err.Error(), "was deleted") || !strings.Contains(err.Error(), "not sent") {
+		t.Errorf("message.send = %v, want it to say that the machine was deleted", err)
+	}
+
+	h.restart()
+	h.wantKept(long.ID, 450)
+
+	// A thread that the user deletes is really deleted.
+	if err := h.delete(protocol.MethodThreadDelete, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.wantGone(other.ID)
+	h.wantKept(long.ID, 450)
+}
+
+func TestDeleteLastThreadAsksAndKeepsTheOthers(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	old := h.thread("Old", 4)
+	if _, err := h.cli.ThreadArchive(h.ctx, protocol.ThreadToggleParams{ID: old.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	last := h.thread("Last", 2)
+
+	err := h.delete(protocol.MethodThreadDelete, last.ID)
+	h.wantRefused(err, "blue-box", "files", "uncommitted and unpushed work", "issues", "memories", "automations", "Drive")
+	if _, err := h.cli.ThreadGet(h.ctx, last.ID); err != nil {
+		t.Fatalf("a refused delete removed the thread: %v", err)
+	}
+
+	if err := h.delete(protocol.MethodThreadDelete, last.ID, "deleteSandbox"); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.adapter.deleteCalls.Load(); n != 1 {
+		t.Fatalf("sandbox deleted %d times", n)
+	}
+	h.wantGone(last.ID)
+	h.wantKept(old.ID, 4)
+
+	// A read that was under way during the delete may end only now.
+	stale := protocol.MessageListResult{Messages: []protocol.Message{{ID: "stale", Text: "stale"}}}
+	for _, th := range []protocol.Thread{last, old} {
+		if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, th); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.hub.Store().UpsertRemoteThreadHistoryCache(h.ctx, h.hostID, protocol.MessageListParams{ThreadID: th.ID}, stale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.wantGone(last.ID)
+	h.wantKept(old.ID, 4)
+}
+
+// A thread that is still on the sandbox would come back with the next list.
+func TestFailedThreadDeleteIsReported(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	one, _ := h.thread("One", 1), h.thread("Two", 1)
+	if _, err := h.cli.ThreadList(h.ctx, protocol.ThreadListParams{}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.peer.Shutdown(h.ctx)
+	if err := h.delete(protocol.MethodThreadDelete, one.ID); err == nil {
+		t.Fatal("a thread that is still on the sandbox was reported deleted")
+	}
+}
+
+func TestDeleteCaptainDeletesItsCrewAndKeepsTheOthers(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	old := h.thread("Old", 4)
+	if _, err := h.cli.ThreadArchive(h.ctx, protocol.ThreadToggleParams{ID: old.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	project, err := h.cli.ProjectCreate(h.ctx, protocol.ProjectCreateParams{HostID: h.hostID, Name: "Repo", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	captain, err := h.cli.CaptainCreate(h.ctx, protocol.CaptainCreateParams{HostID: h.hostID, ProjectID: project.ID, Title: "Atlas"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crew := h.thread("Crew", 2, func(p *protocol.ThreadCreateParams) { p.HostID, p.CaptainID = "", captain.ID })
+
+	h.wantRefused(h.delete(protocol.MethodThreadDelete, captain.ID), "blue-box")
+	if err := h.delete(protocol.MethodThreadDelete, captain.ID, "deleteSandbox"); err != nil {
+		t.Fatal(err)
+	}
+	h.wantGone(captain.ID)
+	h.wantGone(crew.ID)
+	h.wantKept(old.ID, 4)
+}
+
+func TestProviderDeletedSandboxKeepsItsChats(t *testing.T) {
+	t.Parallel()
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+		t.Run(string(providerID), func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, providerID, false)
+			th := h.thread("Chat", 5)
+			if _, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: th.ID}); err != nil {
+				t.Fatal(err)
+			}
+			h.adapter.vanish(h.sbID)
+			_ = h.peer.Shutdown(h.ctx)
+			// Without a call to the provider, nobody can know.
+			if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true}); err != nil {
+				t.Fatal(err)
+			}
+			h.wantKept(th.ID, 5)
+			h.restart()
+			h.wantKept(th.ID, 5)
+		})
+	}
+}
+
+// A sandbox that becomes empty on its own still has the user's files.
+func TestThreadDeletedOnTheSandboxLeavesIt(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	th := h.thread("Only", 1)
+	events, err := h.cli.SubscribeEvents(h.ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = events.Cancel() }()
+	deadline := time.Now().Add(10 * time.Second)
+	for h.hub.Engine().Hub().SubscriberCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	peer := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+	if _, err := peer.ThreadDelete(h.ctx, th.ID); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var ev protocol.RealtimeEvent
+		if ok, err := events.NextContext(h.ctx, &ev); !ok {
+			t.Fatalf("no event for the deleted thread: %v", err)
+		}
+		if ev.Hint != nil && ev.Hint.Op == protocol.HintDelete && ev.Hint.EntityID == th.ID {
+			break
+		}
+	}
+	if _, err := h.cli.HostGet(h.ctx, protocol.HostGetParams{ID: h.hostID}); err != nil {
+		t.Errorf("the sandbox was removed: %v", err)
+	}
+	if n := h.adapter.deleteCalls.Load(); n != 0 {
+		t.Errorf("the sandbox was deleted %d times", n)
+	}
+}
+
+func TestDeleteUnreachableSandboxSaysWhatMayBeLost(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th := h.thread("Chat", 5)
+	if _, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.peer.Shutdown(h.ctx)
+
+	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "could not", "lost", "allowHistoryLoss")
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+		t.Fatal(err)
+	}
+	h.wantKept(th.ID, 5)
+}
+
+func TestProviderFailureKeepsTheSandboxKnown(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th := h.thread("Chat", 5)
+	h.adapter.failDelete.Store(true)
+	for _, call := range []func() error{
+		func() error { return h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm") },
+		func() error {
+			_, err := h.cli.HostRemove(h.ctx, protocol.HostRemoveParams{ID: h.hostID, DeleteSandbox: true, Confirm: true})
+			return err
+		},
+	} {
+		if err := call(); err == nil || !strings.Contains(err.Error(), "provider unavailable") {
+			t.Fatalf("err = %v, want the provider's", err)
+		}
+		if _, err := h.cli.HostGet(h.ctx, protocol.HostGetParams{ID: h.hostID}); err != nil {
+			t.Fatalf("Nova forgot a sandbox that still exists: %v", err)
+		}
+	}
+	h.wantKept(th.ID, 5)
+	h.adapter.failDelete.Store(false)
+	if _, err := h.cli.HostRemove(h.ctx, protocol.HostRemoveParams{ID: h.hostID, DeleteSandbox: true, Confirm: true}); err != nil {
+		t.Fatal(err)
+	}
+	h.wantKept(th.ID, 5)
+}
+
+func TestForgetDeletedMachine(t *testing.T) {
+	t.Parallel()
+	for _, byProvider := range []bool{false, true} {
+		t.Run(fmt.Sprintf("byProvider=%v", byProvider), func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+			th := h.thread("Chat", 3)
+			if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err == nil {
+				t.Fatal("a machine that exists was forgotten")
+			}
+			if byProvider {
+				if _, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: th.ID}); err != nil {
+					t.Fatal(err)
+				}
+				h.adapter.vanish(h.sbID)
+				if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true}); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err != nil {
+				t.Fatal(err)
+			}
+			hosts, err := h.cli.HostList(h.ctx, protocol.HostListParams{})
+			if err != nil || len(hosts.Deleted) != 1 || hosts.Deleted[0].Name != "blue-box" || hosts.Deleted[0].Threads != 1 {
+				t.Fatalf("host.list = %+v, %v", hosts, err)
+			}
+
+			if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil {
+				t.Fatal(err)
+			}
+			h.wantGone(th.ID)
+			if left, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(left) != 0 {
+				t.Errorf("kept threads = %+v, %v", left, err)
+			}
+			hosts, err = h.cli.HostList(h.ctx, protocol.HostListParams{})
+			if err != nil || len(hosts.Deleted) != 0 {
+				t.Errorf("host.list = %+v, %v", hosts, err)
+			}
+			for _, host := range hosts.Hosts {
+				if host.ID == h.hostID {
+					t.Error("the host record is still there")
+				}
+			}
+		})
+	}
+}
+
+// wantListed checks that a sandbox which its provider failed to delete is still
+// listed with the error, and that it can be deleted once the provider is back.
+func wantListed(t *testing.T, cli *client.Client, adapter *mockSandboxAdapter, sandboxID string) {
+	t.Helper()
+	ctx := context.Background()
+	res, err := cli.SandboxList(ctx, protocol.SandboxListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostID := ""
+	for _, sb := range res.Sandboxes {
+		if sb.ID == sandboxID {
+			hostID = sb.HostID
+			if !strings.Contains(sb.LastError, "provider unavailable") {
+				t.Errorf("error of the sandbox = %q, want the provider's", sb.LastError)
+			}
+		}
+	}
+	if hostID == "" {
+		t.Fatalf("sandbox %s still exists but is not listed: %+v", sandboxID, res.Sandboxes)
+	}
+	if _, err := cli.HostGet(ctx, protocol.HostGetParams{ID: hostID}); err != nil {
+		t.Errorf("host of the sandbox: %v", err)
+	}
+	adapter.failDelete.Store(false)
+	if err := cli.Call(ctx, protocol.MethodSandboxDelete, map[string]any{
+		"providerId": adapter.providerID, "sandboxId": sandboxID, "confirm": true, "allowHistoryLoss": true,
+	}, nil); err != nil {
+		t.Fatalf("second try: %v", err)
+	}
+	if left, _ := adapter.List(ctx, nil); slices.ContainsFunc(left, func(sb protocol.SandboxInstance) bool { return sb.ID == sandboxID }) {
+		t.Error("the second try did not delete it")
+	}
+}
+
+func TestFailedDeleteWithTheLastThreadKeepsTheSandboxListed(t *testing.T) {
+	t.Parallel()
+	for _, captain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("captain=%v", captain), func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, protocol.SandboxProviderBoat, !captain)
+			old := h.thread("Old", 2)
+			if _, err := h.cli.ThreadArchive(h.ctx, protocol.ThreadToggleParams{ID: old.ID, Value: true}); err != nil {
+				t.Fatal(err)
+			}
+			var last string
+			if captain {
+				project, err := h.cli.ProjectCreate(h.ctx, protocol.ProjectCreateParams{HostID: h.hostID, Name: "Repo", RootPath: t.TempDir()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				c, err := h.cli.CaptainCreate(h.ctx, protocol.CaptainCreateParams{HostID: h.hostID, ProjectID: project.ID, Title: "Atlas"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				last = c.ID
+			} else {
+				last = h.thread("Last", 1).ID
+			}
+			h.adapter.failDelete.Store(true)
+			if err := h.delete(protocol.MethodThreadDelete, last, "deleteSandbox"); err == nil || !strings.Contains(err.Error(), "provider unavailable") {
+				t.Errorf("err = %v, want the provider's", err)
+			}
+			h.wantKept(old.ID, 2)
+			wantListed(t, h.cli, h.adapter, h.sbID)
+			h.wantKept(old.ID, 2)
+		})
+	}
+}
+
+// Setups that fail delete their new sandbox themselves. When that fails too,
+// it must not go on running unseen.
+func TestFailedSetupKeepsAnUndeletedSandboxListed(t *testing.T) {
+	f := newLaunchFixture(t)
+	close(f.adapter.gate)
+	cli := f.client(t)
+	proj := f.project(t, cli)
+	ctx := context.Background()
+
+	moved := f.remote + ".moved"
+	if err := os.Rename(f.remote, moved); err != nil {
+		t.Fatal(err)
+	}
+	f.adapter.failDelete.Store(true)
+	startLaunch(t, cli, protocol.LaunchStartParams{ID: "pending-1", Title: "Captain", Captain: &protocol.CaptainCreateParams{
+		HostID: "cloud:boat", ProjectID: proj.ID, Branch: "main", WorktreeMode: "worktree", ProviderID: "mock", ModelID: "mock-sonnet",
+	}})
+	waitLaunch(t, cli, "pending-1", protocol.LaunchFailed)
+	wantListed(t, cli, f.adapter.mockSandboxAdapter, "sbx-1")
+
+	made, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "source"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No novad can be reached in the next ones.
+	f.adapter.mu.Lock()
+	f.adapter.targetServer = nil
+	f.adapter.mu.Unlock()
+
+	f.adapter.failDelete.Store(true)
+	if _, err := cli.SandboxFork(ctx, protocol.SandboxForkParams{ProviderID: made.Sandbox.ProviderID, SandboxID: made.Sandbox.ID}); err == nil {
+		t.Fatal("the fork did not fail")
+	}
+	wantListed(t, cli, f.adapter.mockSandboxAdapter, "sbx-3")
+
+	f.adapter.failDelete.Store(true)
+	if _, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "eph", Ephemeral: true}); err == nil {
+		t.Fatal("the setup did not fail")
+	}
+	wantListed(t, cli, f.adapter.mockSandboxAdapter, "sbx-4")
+}
+
+// A sandbox made for a launch goes when its first Captain can't start, but not
+// once anything else was done there.
+func TestUsedSandboxIsNoLongerFresh(t *testing.T) {
+	t.Parallel()
+	for name, use := range map[string]func(h *sandboxHub, dir string) error{
+		"file": func(h *sandboxHub, dir string) error {
+			return h.cli.Call(h.ctx, protocol.MethodFSWrite, protocol.FSWriteParams{HostID: h.hostID, RootPath: dir, RelPath: "a.txt", Content: "work"}, nil)
+		},
+		"terminal": func(h *sandboxHub, dir string) error {
+			return h.cli.Call(h.ctx, protocol.MethodTerminalCreate, protocol.TerminalCreateParams{HostID: h.hostID, Cwd: dir}, nil)
+		},
+		"command": func(h *sandboxHub, _ string) error {
+			return h.cli.Call(h.ctx, protocol.MethodSandboxExec, protocol.SandboxExecParams{ProviderID: h.adapter.providerID, SandboxID: h.sbID, Command: "make"}, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+			dir := t.TempDir()
+			if _, err := h.cli.ProjectCreate(h.ctx, protocol.ProjectCreateParams{HostID: h.hostID, Name: "Repo", RootPath: dir}); err != nil {
+				t.Fatal(err)
+			}
+			if !h.hub.SandboxIsFresh(h.hostID) {
+				t.Fatal("its own setup counted as use")
+			}
+			_ = use(h, dir) // Even a failed call may have done something.
+			if h.hub.SandboxIsFresh(h.hostID) {
+				t.Error("a failed Captain would still delete this sandbox")
+			}
+		})
+	}
+}
+
+// The store ignores a page that is older than what it has. The copy made before
+// a delete must then not pass for complete.
+func TestCopyReportsPagesItCouldNotStore(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th := h.thread("Chat", 3)
+	if err := h.hub.Store().UpsertRemoteThreadHistoryCache(h.ctx, h.hostID, protocol.MessageListParams{ThreadID: th.ID},
+		protocol.MessageListResult{HighSeq: 1 << 40}); err != nil {
+		t.Fatal(err)
+	}
+	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "kept changing", "lost")
+}
+
+// A chat that starts on a new sandbox while the hub cleans up after its first
+// Captain is not part of the failed setup.
+func TestCleanupLeavesASandboxWithANewChat(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	// The hub knows of it, but the list that it got from the sandbox is older.
+	th := protocol.Thread{ID: "new-chat", Title: "New"}
+	if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, th); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.CleanUpAfterFailedCaptain(h.hostID, "captain")
+	if n := h.adapter.deleteCalls.Load(); n != 0 {
+		t.Fatalf("the sandbox was deleted %d times", n)
+	}
+	if left, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(left) != 1 {
+		t.Errorf("threads of the sandbox = %+v, %v", left, err)
+	}
+
+	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(h.ctx, th.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.CleanUpAfterFailedCaptain(h.hostID, "captain")
+	if n := h.adapter.deleteCalls.Load(); n != 1 {
+		t.Errorf("an empty sandbox was deleted %d times, want 1", n)
+	}
+}
+
+func TestDeleteErrorOutlivesStateChanges(t *testing.T) {
+	t.Parallel()
+	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+		t.Run(string(providerID), func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, providerID, false)
+			h.adapter.failDelete.Store(true)
+			if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err == nil {
+				t.Fatal("the delete did not fail")
+			}
+			// It goes to sleep on its own, and the hub hears of it.
+			if _, err := h.adapter.Stop(h.ctx, nil, h.sbID); err != nil {
+				t.Fatal(err)
+			}
+			res, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true})
+			if err != nil || len(res.Sandboxes) != 1 || res.Sandboxes[0].State != sandbox.StateStopped {
+				t.Fatalf("sandbox.list = %+v, %v", res, err)
+			}
+			wantListed(t, h.cli, h.adapter, h.sbID)
+		})
+	}
+}
+
+// The provider reports a sandbox as running although Nova could not set it up.
+func TestRefreshKeepsTheErrorOfAFailedSetup(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
+	sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb.LastError = "novad did not start"
+	if _, err := h.hub.Store().UpsertSandbox(h.ctx, sb); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true})
+	if err != nil || len(res.Sandboxes) != 1 || res.Sandboxes[0].LastError != "novad did not start" {
+		t.Fatalf("sandbox.list = %+v, %v", res, err)
+	}
+}
+
+func TestDeletingAKeptChatRemovesItsVisuals(t *testing.T) {
+	t.Parallel()
+	for _, forget := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wholeMachine=%v", forget), func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+			th := h.thread("Chat", 1)
+			copied := waitVisualCopy(t, h.ctx, h.hub, publishVisual(t, h.ctx, h.peer, th.ID, "vis_kept", protocol.VisualKindImage, testImage(t)))
+			if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err != nil {
+				t.Fatal(err)
+			}
+			if list, err := h.cli.VisualList(h.ctx, protocol.VisualListParams{ThreadID: th.ID}); err != nil || len(list.Visuals) != 1 {
+				t.Fatalf("visuals of the kept chat = %+v, %v", list, err)
+			}
+			if forget {
+				if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := h.delete(protocol.MethodThreadDelete, th.ID); err != nil {
+				t.Fatal(err)
+			}
+			if left, err := h.hub.Store().ListRemoteVisuals(h.ctx, th.ID); err != nil || len(left) != 0 {
+				t.Errorf("copies left = %+v, %v", left, err)
+			}
+			if _, err := os.Stat(copied.StoragePath); !os.IsNotExist(err) {
+				t.Errorf("the file of the visual is still there: %v", err)
+			}
+		})
+	}
+}
+
+// stallConn is a connection whose writes wait while the other side does not read.
+type stallConn struct {
+	net.Conn
+	stalled *atomic.Bool
+	resume  chan struct{}
+}
+
+func (c stallConn) Write(b []byte) (int, error) {
+	if c.stalled.Load() {
+		<-c.resume
+	}
+	return c.Conn.Write(b)
+}
+
+func TestSandboxThatStopsReadingDoesNotHoldUpItsDelete(t *testing.T) {
+	t.Parallel()
+	peer := startTestServer(t)
+	var stalled atomic.Bool
+	resume := make(chan struct{})
+	cli, err := client.New(client.Options{
+		StaticConfig: &protocol.BootstrapConfig{
+			HTTPURL: peer.URL(), WSURL: peer.WSURL(), Token: peer.Tokens().Full,
+			Scope: protocol.ScopeFull, ProtocolVersion: protocol.ProtocolVersion,
+		},
+		HTTPClient: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+			return stallConn{conn, &stalled, resume}, err
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+	th, err := cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "Last", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stalled.Store(true)
+	returned := make(chan struct{})
+	go func() {
+		server.TakeOffSandbox(t.Context(), cli, []string{th.ID}, 50*time.Millisecond)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Error("still waiting for a sandbox that has stopped reading")
+	}
+
+	// The connection serves other callers, so it must survive.
+	stalled.Store(false)
+	close(resume)
+	if _, err := cli.ThreadList(t.Context(), protocol.ThreadListParams{}); err != nil {
+		t.Errorf("the shared connection was cut: %v", err)
+	}
+	if state := cli.State(); state != client.StateConnected {
+		t.Errorf("connection state = %s", state)
+	}
+}

@@ -127,6 +127,9 @@ func (s *Server) fetchAndCacheRemoteThreadHistory(ctx context.Context, hostID st
 		if !older.HasMore || len(older.Messages) == 0 {
 			return
 		}
+		if s.store.GetRemoteThreadHistorySyncState(ctx, threadID).OldestMsgID == syncSt.OldestMsgID {
+			return // A newer read came first, so this page was not stored. The next sync goes on.
+		}
 	}
 }
 
@@ -175,6 +178,11 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 
 			if cli := s.hosts.ConnectedPeerClient(curHost); cli != nil {
 				syncCtx, cancel := context.WithTimeout(bg, 5*time.Second)
+				// The thread itself too: nobody can ask for its title or todos
+				// once the sandbox is gone.
+				if th, err := cli.ThreadGet(syncCtx, threadID); err == nil && th != nil {
+					_ = s.store.UpsertRemoteThreadReplicaMeta(syncCtx, curHost, *th)
+				}
 				s.fetchAndCacheRemoteThreadHistory(syncCtx, curHost, cli, threadID, false)
 				cancel()
 			}

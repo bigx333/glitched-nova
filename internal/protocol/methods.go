@@ -78,6 +78,7 @@ const (
 	MethodHostAdd               = "host.add"
 	MethodHostUpdate            = "host.update"
 	MethodHostRemove            = "host.remove"
+	MethodHostForgetDeleted     = "host.forgetDeleted"
 	MethodHostTest              = "host.test"
 	MethodHostConnect           = "host.connect"
 	MethodHostDisconnect        = "host.disconnect"
@@ -96,6 +97,7 @@ const (
 	MethodSandboxStart             = "sandbox.start"
 	MethodSandboxStop              = "sandbox.stop"
 	MethodSandboxDelete            = "sandbox.delete"
+	MethodSandboxDeletePreview     = "sandbox.deletePreview"
 	MethodSandboxFork              = "sandbox.fork"
 	MethodSandboxSnapshotCreate    = "sandbox.snapshotCreate"
 	MethodSandboxSnapshotList      = "sandbox.snapshotList"
@@ -448,6 +450,16 @@ func RequiredScope(method string) Scope {
 // OKResult is returned by mutation methods that have no richer payload.
 type OKResult struct {
 	OK bool `json:"ok"`
+}
+
+// ThreadDeleteParams deletes a thread. When that would also destroy the
+// sandbox it ran on, the call is refused with SandboxDeleteNeedsConfirm unless
+// DeleteSandbox is set.
+type ThreadDeleteParams struct {
+	ID            string `json:"id"`
+	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
+	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
+	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
 }
 
 // IDParams addresses a single resource by ID.
@@ -1934,6 +1946,8 @@ type HostListParams struct {
 
 type HostListResult struct {
 	Hosts []Host `json:"hosts"`
+	// Deleted lists sandboxes that no longer exist, but whose chats the hub keeps.
+	Deleted []DeletedMachine `json:"deleted,omitempty"`
 }
 
 type HostGetParams struct {
@@ -1976,6 +1990,9 @@ type HostUpdateParams struct {
 type HostRemoveParams struct {
 	ID            string `json:"id"`
 	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
+	// Confirm and AllowHistoryLoss go with DeleteSandbox; see SandboxDeleteParams.
+	Confirm          bool `json:"confirm,omitempty"`
+	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
 }
 
 type HostTestParams struct {
@@ -2108,6 +2125,17 @@ type SandboxActionParams struct {
 	ProviderID SandboxProviderID `json:"providerId,omitempty"`
 	SandboxID  string            `json:"sandboxId,omitempty"`
 	HostID     string            `json:"hostId,omitempty"`
+}
+
+// SandboxDeleteParams deletes a sandbox. The hub first copies the newest
+// messages from it. It refuses with SandboxDeleteNeedsConfirm, which names what
+// is lost, unless Confirm is set, and AllowHistoryLoss if the copy fell short.
+type SandboxDeleteParams struct {
+	ProviderID       SandboxProviderID `json:"providerId,omitempty"`
+	SandboxID        string            `json:"sandboxId,omitempty"`
+	HostID           string            `json:"hostId,omitempty"`
+	Confirm          bool              `json:"confirm,omitempty"`
+	AllowHistoryLoss bool              `json:"allowHistoryLoss,omitempty"`
 }
 
 type SandboxForkParams struct {

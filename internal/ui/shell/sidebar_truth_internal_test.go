@@ -19,7 +19,7 @@ type noBackend struct{ state.BaseBackend }
 var errNo = errors.New("the machine is offline")
 
 func (noBackend) Call(context.Context, string, any, any) error      { return errNo }
-func (noBackend) DeleteThread(context.Context, string) error        { return errNo }
+func (noBackend) DeleteThread(context.Context, protocol.ThreadDeleteParams) error { return errNo }
 func (noBackend) ArchiveThread(context.Context, string, bool) error { return errNo }
 func (noBackend) PinThread(context.Context, string, bool) error     { return errNo }
 func (noBackend) UpdateThread(context.Context, protocol.ThreadUpdateParams) (protocol.Thread, error) {
