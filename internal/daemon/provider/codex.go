@@ -113,7 +113,7 @@ func (a *CodexAdapter) setCachedModels(models []protocol.ModelInfo, defaultModel
 func (a *CodexAdapter) observeSessionModel(modelID string) {
 	modelID = normalizeWireModel(modelID)
 	// Codex repeats the model it was asked for, also one it does not have.
-	if owner := modelOwner(modelID); modelID == "" || (owner != "" && owner != CodexDriverID) {
+	if owner := protocol.ModelOwner(modelID); modelID == "" || (owner != "" && owner != CodexDriverID) {
 		return
 	}
 	a.mu.Lock()

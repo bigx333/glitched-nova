@@ -559,6 +559,7 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 		Text:          wakePrompt,
 		AttachmentIDs: attachmentIDs,
 		Notification:  notification,
+		StopEpoch:     e.threadStopEpoch(thread.ID),
 	})
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandType: "notification.steer",

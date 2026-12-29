@@ -403,7 +403,7 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 			if s.NewCaptainProviderID == "" {
 				s.NewCaptainProviderID = strings.TrimSpace(st.Preferences.DefaultProviderID)
 			}
-			if s.NewCaptainModelID == "" {
+			if s.NewCaptainModelID == "" && s.NewCaptainProviderID == strings.TrimSpace(st.Preferences.DefaultProviderID) {
 				s.NewCaptainModelID = strings.TrimSpace(st.Preferences.DefaultModelID)
 			}
 			if st.Preferences.DefaultEffort != "" {
@@ -424,23 +424,7 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 		s.NewCaptainProjectID = projs[0].ID
 	}
 
-	models := availableModels(st, s.NewCaptainHostID, "")
-	if len(models) > 0 {
-		found := false
-		for _, m := range models {
-			if m.ID == s.NewCaptainModelID && (s.NewCaptainProviderID == "" || m.ProviderID == s.NewCaptainProviderID) {
-				if s.NewCaptainProviderID == "" {
-					s.NewCaptainProviderID = m.ProviderID
-				}
-				found = true
-				break
-			}
-		}
-		if !found {
-			s.NewCaptainProviderID = models[0].ProviderID
-			s.NewCaptainModelID = models[0].ID
-		}
-	}
+	s.NewCaptainProviderID, s.NewCaptainModelID = listedMobileModel(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID)
 
 	if s.NewCaptainEffort == "" {
 		s.NewCaptainEffort = protocol.EffortMedium
@@ -461,20 +445,7 @@ func selectMobileCaptainHost(st *state.AppState, s *Shell, hostID string) {
 	} else {
 		s.NewCaptainProjectID = ""
 	}
-	models := availableModels(st, s.NewCaptainHostID, "")
-	if len(models) > 0 {
-		found := false
-		for _, m := range models {
-			if m.ID == s.NewCaptainModelID && (s.NewCaptainProviderID == "" || m.ProviderID == s.NewCaptainProviderID) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			s.NewCaptainProviderID = models[0].ProviderID
-			s.NewCaptainModelID = models[0].ID
-		}
-	}
+	s.NewCaptainProviderID, s.NewCaptainModelID = listedMobileModel(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID)
 	if s.NewCaptainSpeed != protocol.ModelSpeedStandard {
 		if mod, ok := findMobileModelInfo(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID); !ok || !modelSupportsSpeed(mod, s.NewCaptainSpeed) {
 			s.NewCaptainSpeed = protocol.ModelSpeedStandard
