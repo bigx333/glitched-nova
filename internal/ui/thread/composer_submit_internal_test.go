@@ -348,3 +348,55 @@ func TestPlanCommandInCaptain(t *testing.T) {
 		t.Fatalf("/plan must end a Captain's plan mode without giving it more than asking: %q", cap.PermissionMode)
 	}
 }
+
+func TestHomeLaunchShowsItsAttachments(t *testing.T) {
+	st := state.NewAppState(sendBackend{})
+	cs := newComposerState()
+	cs.Attachments.Set([]composerAttachment{{ID: "a1", Filename: "one.png", MimeType: "image/png"}, {ID: "a2", Filename: "two.png", MimeType: "image/png"}})
+	launchNewThread(st, cs, "look at these")
+	for id := range st.PendingLaunches {
+		if msgs := st.ActiveMessages[id]; len(msgs) == 1 && len(msgs[0].Attachments) == 2 {
+			return
+		}
+	}
+	t.Fatalf("no placeholder shows both images: %+v", st.ActiveMessages)
+}
+
+type refreshingBackend struct {
+	state.BaseBackend
+	onSend func()
+}
+
+func (b *refreshingBackend) SendMessage(context.Context, protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	b.onSend()
+	return protocol.MessageSendResult{}, nil
+}
+
+// Copying images to the thread's host takes a while. A message list read
+// meanwhile, which can't have the message yet, doesn't take it away.
+func TestMessageBeingSentSurvivesARefresh(t *testing.T) {
+	b := &refreshingBackend{}
+	st := state.NewAppState(b)
+	st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+	files := []composerAttachment{{ID: "a1", Filename: "shot.png", MimeType: "image/png"}}
+	saved := protocol.Message{ID: "m-saved", Role: protocol.RoleUser, Text: "look"}
+	b.onSend = func() {
+		st.ApplyMessageList("th", protocol.MessageListResult{})
+		if msgs := st.ActiveMessages["th"]; len(msgs) != 1 || len(msgs[0].Attachments) != 1 {
+			t.Errorf("a refresh during the send left %+v", msgs)
+		}
+		st.ApplyMessageList("th", protocol.MessageListResult{Messages: []protocol.Message{saved}})
+		if msgs := st.ActiveMessages["th"]; len(msgs) != 1 || msgs[0].ID != saved.ID {
+			t.Errorf("the hub's copy should replace the message, got %+v", msgs)
+		}
+	}
+	sendThreadMessage(st, newComposerState(), "th", "look", files, false)
+
+	// Once answered, the hub's list is all there is.
+	b.onSend = func() {}
+	sendThreadMessage(st, newComposerState(), "th", "again", nil, false)
+	st.ApplyMessageList("th", protocol.MessageListResult{Messages: []protocol.Message{saved}})
+	if msgs := st.ActiveMessages["th"]; len(msgs) != 1 {
+		t.Errorf("an answered send stayed next to the hub's list: %+v", msgs)
+	}
+}

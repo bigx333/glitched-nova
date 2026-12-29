@@ -53,6 +53,7 @@ type composerAttachment struct {
 	Path     string
 	MimeType string
 	Size     int64
+	SHA256   string
 	Thumb    *ui.Bitmap // preview of an image attachment; nil shows a chip
 	// Card is what a browser annotation's JSON shows as a card, with its
 	// screenshot, the attachment named Card.Image; nil for other files.
@@ -2494,6 +2495,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 					Path:     fullPath,
 					MimeType: mt,
 					Size:     sz,
+					SHA256:   uploaded.SHA256,
 					Thumb:    thumb,
 					Card:     card,
 				})
@@ -2548,6 +2550,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 					Path:     fullPath,
 					MimeType: mt,
 					Size:     sz,
+					SHA256:   uploaded.SHA256,
 					Thumb:    thumb,
 					Card:     card,
 				})

@@ -198,6 +198,7 @@ type PendingLaunch struct {
 	ProviderID    string
 	ModelID       string
 	InitialPrompt string
+	Attachments   []protocol.Attachment // of the first message; only where the launch started
 	StartedAt     time.Time
 	Steps         []LaunchStep
 	Error         string
@@ -344,6 +345,7 @@ type AppState struct {
 	// settled. The daemon persists their final status before that delta, so a
 	// streaming message.list snapshot of one is always stale.
 	turnEndedMessages          map[string]map[string]bool
+	sendingMessages            map[string]bool // see TrackSendingMessage
 	ActiveTurnItems            map[string][]protocol.TurnItem
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
@@ -2325,6 +2327,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		}
 	}
 	sortMessagesByCreatedAt(merged)
+	merged = append(merged, s.stillSending(existing, res.Messages)...)
 	incomingActions := slices.Clone(res.ReplyActions)
 	for _, m := range res.Messages {
 		incomingActions = append(incomingActions, m.Actions...)
@@ -2384,6 +2387,51 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	copy(queue, res.Queue)
 	s.QueuedMessages[threadID] = queue
 	s.TouchThreadMessages(threadID)
+}
+
+// TrackSendingMessage notes that the user message id is shown before the hub
+// has it, so a message list read in the meantime doesn't take it away.
+func (s *AppState) TrackSendingMessage(id string) {
+	if s.sendingMessages == nil {
+		s.sendingMessages = make(map[string]bool)
+	}
+	s.sendingMessages[id] = true
+}
+
+// SendingMessageAnswered notes that the hub answered the send of id: from here
+// on its message lists have the message, or the send failed.
+func (s *AppState) SendingMessageAnswered(id string) {
+	delete(s.sendingMessages, id)
+}
+
+// stillSending returns the messages of existing that are being sent and that
+// incoming doesn't have yet under the hub's ID.
+func (s *AppState) stillSending(existing, incoming []protocol.Message) []protocol.Message {
+	if len(s.sendingMessages) == 0 {
+		return nil
+	}
+	known := make(map[string]bool, len(existing))
+	for _, m := range existing {
+		known[m.ID] = true
+	}
+	arrived := make(map[string]int)
+	for _, m := range incoming {
+		if m.Role == protocol.RoleUser && !known[m.ID] {
+			arrived[m.Text]++
+		}
+	}
+	var out []protocol.Message
+	for _, m := range existing {
+		if !s.sendingMessages[m.ID] {
+			continue
+		}
+		if arrived[m.Text] > 0 {
+			arrived[m.Text]--
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // MergeOlderMessages adds an older message.list page (fetched with BeforeID)

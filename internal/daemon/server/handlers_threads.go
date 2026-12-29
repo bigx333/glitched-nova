@@ -1318,6 +1318,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = ""
+			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", p.AttachmentIDs); err != nil {
+				return nil, err
+			}
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote); err != nil {
 				return nil, err
@@ -1485,7 +1488,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			RootThreadID: th.ParentThreadID,
 		})
 
-		if strings.TrimSpace(p.InitialPrompt) != "" {
+		if strings.TrimSpace(p.InitialPrompt) != "" || len(p.AttachmentIDs) > 0 {
 			_, _ = s.engine.SendMessage(ctx, orchestrator.PromptCommandID(req.CommandID), protocol.MessageSendParams{
 				ThreadID:       th.ID,
 				Text:           p.InitialPrompt,
@@ -2324,6 +2327,9 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 				}
 				p.PermissionMode = normMode
 			}
+			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
+				return nil, err
+			}
 			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageSend, p, true)
 		}
 		if isAgent {
@@ -2350,6 +2356,9 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+				return nil, err
+			}
+			if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
 			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageSteer, p, true)
