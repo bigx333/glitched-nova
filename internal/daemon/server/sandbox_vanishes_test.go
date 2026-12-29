@@ -241,15 +241,10 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	}, "the first turn did not ask")
 	writeFile(t, filepath.Join(th.WorktreePath, "uncommitted.txt"), "two\n")
 	must[*protocol.RuntimeRequest](t, "RequestResolve")(vm.RequestResolve(ctx, protocol.RequestResolveParams{ID: "may-build", Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}))
-	var turn protocol.TurnDiff
 	eventually(t, vmPatience, func() bool {
 		got, err := vm.ThreadGet(ctx, th.ID)
 		turns, terr := vm.GitTurns(ctx, th.ID)
-		if err != nil || terr != nil || got.ActiveRunID != "" || len(turns.Turns) == 0 {
-			return false
-		}
-		turn = turns.Turns[0]
-		return true
+		return err == nil && terr == nil && got.ActiveRunID == "" && len(turns.Turns) > 0
 	}, "the first turn did not finish")
 
 	// The app reads the hub's copy of a chat first.
@@ -290,6 +285,11 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	checks["runs"] = usage(func(r *protocol.UsageThreadResult) bool { return len(r.Runs) > 0 })
 	checks["usage"] = usage(func(r *protocol.UsageThreadResult) bool { return r.Usage.TotalTokens > 0 })
 	checks["diffs"] = has(func(ctx context.Context, at place) (*protocol.GitDiffResult, error) {
+		turns, err := at.cli.GitTurns(ctx, th.ID)
+		if err != nil || len(turns.Turns) == 0 {
+			return &protocol.GitDiffResult{}, err
+		}
+		turn := turns.Turns[0]
 		return at.cli.GitDiff(ctx, protocol.GitDiffParams{ThreadID: th.ID, Scope: protocol.DiffScopeTurn, FromSHA: turn.FromSHA, ToSHA: turn.ToSHA})
 	}, func(r *protocol.GitDiffResult) bool {
 		return slices.ContainsFunc(r.Files, func(f protocol.DiffFile) bool {
