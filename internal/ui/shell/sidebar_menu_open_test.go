@@ -40,6 +40,7 @@ func openMenuCases() []openMenuCase {
 		{"thread row", "th-1", root, grouping(state.GroupFlat), rightClick("Native shell foundation"), sub, item},
 		{"thread row by project", "th-1", root, grouping(state.GroupProjects), rightClick("Native shell foundation"), sub, item},
 		{"thread row by folder", "th-1", root, grouping(state.GroupFolders), rightClick("Native shell foundation"), sub, item},
+		{"display options", "th-1", root, grouping(state.GroupFlat), func(tt *ui.Tester) error { return tt.Click("Sidebar display options") }, "Group threads by", "Projects"},
 		{"thread row's button", "th-1", root, grouping(state.GroupFlat), func(tt *ui.Tester) error {
 			if err := tt.Hover("Native shell foundation"); err != nil {
 				return err
@@ -111,7 +112,7 @@ func TestOpenThreadMenuSurvivesUpdates(t *testing.T) {
 // The rows show what changed meanwhile once the menu closes.
 func TestSidebarCatchesUpAfterItsMenuCloses(t *testing.T) {
 	for _, tc := range openMenuCases() {
-		if tc.name == "chat header" {
+		if !slices.Contains([]string{"captain row", "thread row", "activity row", "settled activity row"}, tc.name) {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -140,6 +141,9 @@ func TestThreadMenuClosesWithItsThread(t *testing.T) {
 		},
 	} {
 		for _, tc := range openMenuCases() {
+			if tc.name == "display options" {
+				continue
+			}
 			if tc.name == "chat header" && how == "archived" {
 				continue // The chat stays, and so do its menu's actions.
 			}

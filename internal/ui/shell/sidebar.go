@@ -657,8 +657,9 @@ func AppSidebar(st *state.AppState) ui.Element {
 				filterField.Key("sb-thread-filter").Style(style.Grow(1))
 				st.Sidebar.FilterInputHandle = filterField.Element
 
+				updates := sidebarUpdates(st, act, state.DomainTheme)
 				ui.Dynamic(func() {
-					st.Track(state.DomainTheme)
+					updates.Get()
 					optsBtn := theme.IconButton("slider.horizontal.3", "Sidebar display options", false).Key("sb-view-opts")
 					optsBtn.PopoverMenuButton(func(m *ui.Menu) {
 						m.Item("Activity").Radio(st.Sidebar.Mode == state.SidebarModeActivity).OnClick(func() {
@@ -785,7 +786,7 @@ func AppSidebar(st *state.AppState) ui.Element {
 		theme.Divider()
 
 		// Sidebar Footer (Bottom Icon Nav bar + Settings)
-		renderSidebarFooter(st, showBottomNav.Get, useUsageStrip.Get)
+		renderSidebarFooter(st, act, showBottomNav.Get, useUsageStrip.Get)
 	})
 
 	return sb
@@ -1020,21 +1021,27 @@ func sidebarCaptains(st *state.AppState) (visible []protocol.Thread, total int) 
 
 const captainsGroupKey = "captains"
 
-// sidebarRows makes rows with build, anew after each update, but not while a
-// menu is open: a row made anew closes the menu opened from it. The rows catch
-// up as the menu closes. Only new colors, which build reads, reach them at once.
-func sidebarRows(st *state.AppState, act *sidebarActivityState, build func()) {
+// sidebarUpdates counts the updates of domains, but not while a menu is open:
+// what an update makes anew closes the menu opened from it. The count catches
+// up as the menu closes.
+func sidebarUpdates(st *state.AppState, act *sidebarActivityState, domains ...state.Domain) *ui.Memo[uint64] {
 	c := ui.Current()
-	var made uint64
-	rev := ui.NewMemo(func() uint64 {
-		now := act.version.Get() + st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+	var shown uint64
+	return ui.NewMemo(func() uint64 {
+		now := act.version.Get() + st.Track(domains...)
 		if open, pressed := c.PopoverMenuOpen(), act.pressed.Get(); !open && !pressed {
-			made = now
+			shown = now
 		}
-		return made
+		return shown
 	})
+}
+
+// sidebarRows makes rows with build, anew after each of the sidebarUpdates.
+// New colors, which build reads, reach them at once.
+func sidebarRows(st *state.AppState, act *sidebarActivityState, build func()) {
+	updates := sidebarUpdates(st, act, state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
 	ui.Dynamic(func() {
-		rev.Get()
+		updates.Get()
 		build()
 	})
 }
@@ -1043,12 +1050,17 @@ func sidebarRows(st *state.AppState, act *sidebarActivityState, build func()) {
 // closes a menu, so that it reaches the row it was made on.
 func holdRowsForPress(sb ui.Element, act *sidebarActivityState) {
 	c := ui.Current()
-	done := func() { act.pressed.Set(false) }
+	stop := func() {}
+	done := func() {
+		stop()
+		act.pressed.Set(false)
+	}
 	sb.ObserveInput(func(ev ui.InputEvent) {
 		switch {
 		case ev.Kind == ui.InputPointerDown && c.PopoverMenuOpen():
+			stop()
 			act.pressed.Set(true)
-			c.After(time.Second, done) // For a release outside sb.
+			stop = c.After(time.Second, done) // For a release outside sb.
 		case ev.Kind == ui.InputPointerUp && act.pressed.Peek():
 			c.Post(done) // After the click.
 		}
@@ -1074,8 +1086,9 @@ func renderSidebarCaptains(st *state.AppState, act *sidebarActivityState, collap
 	})
 	// Rows are keyed by Captain ID so an update keeps every row, and a
 	// row being renamed keeps its field and focus.
+	updates := sidebarUpdates(st, act, state.DomainSidebar, state.DomainThreads, state.DomainData)
 	ui.For(func() []string {
-		st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData)
+		updates.Get()
 		if collapsible && st.Sidebar.CollapsedGroups[captainsGroupKey] {
 			return nil
 		}
@@ -2393,6 +2406,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 	if !ok {
 		return
 	}
+	act.version.Get() // Bumped when a snooze ends.
 	now := ui.Current().Now()
 	curCat := classifyActivityThread(st, th, now)
 
@@ -3091,7 +3105,7 @@ func sidebarFooterButtonBase(key string, active bool, width float32) (ui.Element
 	return btn, fg
 }
 
-func renderSidebarFooter(st *state.AppState, showBottomNav, useUsageStrip func() bool) {
+func renderSidebarFooter(st *state.AppState, act *sidebarActivityState, showBottomNav, useUsageStrip func() bool) {
 	// The bottom padding matches the main panel's margin, so the footer
 	// controls and the panel end on the same line.
 	ui.Row().Key("sb-footer").
@@ -3101,8 +3115,9 @@ func renderSidebarFooter(st *state.AppState, showBottomNav, useUsageStrip func()
 				ui.Row().Key("sb-bottom-nav").
 					Style(style.Align(style.Center), style.Gap(2), style.NoShrink(true)).
 					Children(func() {
+						updates := sidebarUpdates(st, act, state.DomainNav, state.DomainSidebar, state.DomainTheme)
 						ui.Dynamic(func() {
-							st.Track(state.DomainNav, state.DomainSidebar, state.DomainTheme)
+							updates.Get()
 							activeRoute := st.ActiveRoute()
 							var primary, overflow []state.NavPage
 							for _, page := range st.Sidebar.NavPages {
