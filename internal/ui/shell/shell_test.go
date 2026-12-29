@@ -2020,9 +2020,12 @@ func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
 	}
 	st = state.NewAppState(mb)
 	st.Sound.SetMuted(true)
+	st.Hosts = []protocol.Host{{ID: "host-sb-1", Name: "box", Kind: protocol.HostKindSandbox, Enabled: true}}
+	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb-1", HostID: "host-sb-1", State: "running"}}
 	st.Projects = []protocol.Project{
 		{
 			ID:            "proj-1",
+			HostID:        "host-sb-1",
 			Name:          "glitched-nova",
 			RootPath:      "/tmp/glitched-nova",
 			RepoIdentity:  "https://github.com/acme/glitched-nova.git",
