@@ -12,12 +12,12 @@ import (
 // go on where they are.
 func TestCaptainsOnlyInSandboxes(t *testing.T) {
 	ctx := t.Context()
-	f := newCrewFixture(t, 1)
+	f := newCrewFixture(t, 2)
 	close(f.adapter.gate)
 
 	machine := startTestServer(t)
 	machineCli := newConnectedClient(t, machine, machine.Tokens().Full, protocol.ScopeFull)
-	pair, err := machineCli.PairStart(ctx, protocol.PairStartParams{Label: "workshop"})
+	pair, err := machineCli.HostPairCreate(ctx, protocol.HostPairCreateParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,8 +26,9 @@ func TestCaptainsOnlyInSandboxes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Calling a machine a sandbox doesn't make it one.
+	other := startTestServer(t)
 	posing, err := f.app.HostAdd(ctx, protocol.HostAddParams{
-		Name: "posing", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportDirect, HTTPURL: machine.URL(), WSURL: machine.WSURL(), Token: machine.Tokens().Full,
+		Name: "posing", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportDirect, HTTPURL: other.URL(), WSURL: other.WSURL(), Token: other.Tokens().Full,
 		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "sbx-posing"},
 	})
 	if err != nil {
