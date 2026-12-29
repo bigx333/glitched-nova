@@ -778,25 +778,3 @@ func TestCrewBesideOthersInANamedProject(t *testing.T) {
 		t.Errorf("the start failed with %q", l.Error)
 	}
 }
-
-// TEMPORARY: does any thread of a VM get crew with full access by a claim?
-func TestProbeClaim(t *testing.T) {
-	f := newVMCaptainFixture(t, 1)
-	ctx := t.Context()
-	f.hub.ForgetAskedCaptains()
-	low := protocol.PermissionSupervised
-	guest, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: f.kirk.HostID, Title: "Guest", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: low})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.vms[0].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET kind = 'captain', permission_mode = 'full_access' WHERE id = ?`, Args: []any{guest.ID}}}); err != nil {
-		t.Fatal(err)
-	}
-	p := crewParams("Pirate")
-	p.PermissionMode, p.WorktreeMode = protocol.PermissionFullAccess, "scratch"
-	res, err := newAgentClient(t, f.vms[0], guest.ID).CaptainCrewStart(ctx, p)
-	if err != nil {
-		t.Fatalf("refused: %v", err)
-	}
-	t.Fatalf("PROBE: an ordinary supervised thread got %s crew, %+v", res.Thread.PermissionMode, res.Place)
-}
