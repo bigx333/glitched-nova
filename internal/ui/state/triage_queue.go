@@ -24,11 +24,10 @@ func (s *AppState) ClassifyActivityThread(th protocol.Thread, now time.Time) Act
 	if now.IsZero() {
 		now = time.Now()
 	}
+	if Snoozed(th, now) {
+		return ActivitySnoozed
+	}
 	switch th.Disposition {
-	case protocol.DispositionSnoozed:
-		if th.SnoozedUntil == nil || now.Before(*th.SnoozedUntil) {
-			return ActivitySnoozed
-		}
 	case protocol.DispositionSettled:
 		return ActivitySettled
 	case "":
