@@ -31,15 +31,16 @@ type gatedBoat struct {
 
 func (a *gatedBoat) Create(ctx context.Context, creds map[string]string, params protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
 	a.lastCreateTTL.Store(int32(params.TTLSeconds))
-	sb, err := a.mockSandboxAdapter.Create(ctx, creds, params)
-	if err == nil && a.via != "" {
+	return a.mockSandboxAdapter.Create(ctx, creds, params)
+}
+
+func (a *gatedBoat) Endpoint(ctx context.Context, creds map[string]string, id string) (sandbox.EndpointInfo, error) {
+	ep, err := a.mockSandboxAdapter.Endpoint(ctx, creds, id)
+	if a.via != "" {
 		own := a.targetServer.Addr()
-		sb.HTTPURL, sb.WSURL = strings.Replace(sb.HTTPURL, own, a.via, 1), strings.Replace(sb.WSURL, own, a.via, 1)
-		a.mu.Lock()
-		a.sandboxes[sb.ID] = sb
-		a.mu.Unlock()
+		ep.HTTPURL, ep.WSURL = strings.Replace(ep.HTTPURL, own, a.via, 1), strings.Replace(ep.WSURL, own, a.via, 1)
 	}
-	return sb, err
+	return ep, err
 }
 
 func (a *gatedBoat) KeepAlive(_ context.Context, _ map[string]string, _ string, ttlSeconds int) error {

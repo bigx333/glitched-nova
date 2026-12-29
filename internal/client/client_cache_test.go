@@ -248,7 +248,6 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 // A message that waits on the hub can go without an event, so a copy of it
 // would stay after it was cancelled.
 func TestHistoryCacheLeavesOutWhatWaitsOnTheHub(t *testing.T) {
@@ -266,7 +265,9 @@ func TestHistoryCacheLeavesOutWhatWaitsOnTheHub(t *testing.T) {
 	}
 	if res, ok := c.LoadThreadHistory(t.Context(), "https://hub.example", p); !ok || len(res.Queue) != 1 || res.Queue[0].ID != "q" {
 		t.Errorf("cached %+v %v", res.Queue, ok)
-=======
+	}
+}
+
 // A latest page that doesn't reach back to the cached messages takes their
 // place: nothing would tell that some are missing in between.
 func TestClientCacheKeepsNoMessagesFromBeforeAGap(t *testing.T) {
@@ -332,6 +333,5 @@ func TestClientCacheKeepsNoMessagesFromBeforeAGap(t *testing.T) {
 		if got, ok := cache.LoadThreadHistory(ctx, "hub-a", p); !ok || len(got.Messages) != 6 || !got.HasMore {
 			t.Errorf("after an older page before %s: %d messages, more: %v", before, len(got.Messages), got.HasMore)
 		}
->>>>>>> origin/main
 	}
 }
