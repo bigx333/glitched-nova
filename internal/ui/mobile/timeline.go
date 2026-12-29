@@ -206,7 +206,7 @@ func renderActivityCluster(s *Shell, threadID, key string, itemsFn func() []prot
 				default:
 					StatusGlyph(StatusSettled)
 				}
-				Label(MetaStrong, clusterLabel(stats), ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				Label(MetaStrong, clusterLine(stats), ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			})
 			ui.DynamicOn(isOpen, func(open bool) {
 				chev := "chevron.right"
@@ -243,21 +243,21 @@ func renderActivityCluster(s *Shell, threadID, key string, itemsFn func() []prot
 	})
 }
 
-// clusterLabel is the line for a cluster. It stays one line on the narrowest
-// phone: failures come first, also while other calls run, and how long it took
-// shows only when there is nothing else to say.
-func clusterLabel(s timeline.ClusterStats) string {
-	if s.Running == 0 && s.Failed == 0 {
+// clusterLine is the line for a cluster, short enough for the narrowest phone.
+// It tells of failures also while other calls run, which the glyph shows.
+func clusterLine(s timeline.ClusterStats) string {
+	if s.Failed == 0 {
 		return s.Label()
 	}
-	label := timeline.ClusterStats{Total: s.Total}.Label()
-	if s.Failed > 0 {
-		label += fmt.Sprintf(" · %d failed", s.Failed)
+	return timeline.ClusterStats{Total: s.Total, Failed: s.Failed}.Label()
+}
+
+// clusterLabel is clusterLine for assistive technology, which hears no glyph.
+func clusterLabel(s timeline.ClusterStats) string {
+	if s.Failed > 0 && s.Running > 0 {
+		return fmt.Sprintf("%s · %d running", clusterLine(s), s.Running)
 	}
-	if s.Running > 0 {
-		label += fmt.Sprintf(" · %d running", s.Running)
-	}
-	return label
+	return clusterLine(s)
 }
 
 // toolCall is what the phone shows of a tool call.
