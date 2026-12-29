@@ -211,7 +211,7 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 		want string
 	}{
 		{"older page", protocol.MessageListParams{BeforeID: "m2"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 10}, "two|a longer reply"},
-		{"page as new, older text", protocol.MessageListParams{BeforeID: "m4"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1), early}, HighSeq: 20}, "one|two|a longer reply"},
+		{"page as new, older text", protocol.MessageListParams{BeforeID: "m3"}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1), early}, HighSeq: 20}, "one|two|a longer reply"},
 		{"same event, older text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), early}, HighSeq: 20}, "two|a longer reply"},
 		{"same event, newer text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), late}, HighSeq: 20}, "two|a longer reply, done"},
 		{"hub started over", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3}, "one"},
