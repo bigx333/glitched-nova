@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,18 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
+// countingBackend counts how often messages were read.
+type countingBackend struct {
+	*clientBackend
+	n atomic.Int32
+}
+
+func (b *countingBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	res, err := b.clientBackend.ListMessages(ctx, p)
+	b.n.Add(1)
+	return res, err
+}
+
 // What happens in an open chat while its hub can't reach the chat's host shows
 // up once the host is back.
 func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
@@ -28,13 +41,14 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 		phone bool
 		heard bool // the hub got events of the host before
 		off   int  // other changes on the host meanwhile
+		anew  bool // the hub makes a new connection instead of mending the old one
 	}{
-		{"desktop, few changes", false, true, 0},
-		{"desktop, many changes", false, true, 200},
-		{"desktop, first event missed", false, false, 0},
-		{"phone, few changes", true, true, 0},
-		{"phone, many changes", true, true, 200},
-		{"phone, first event missed", true, false, 0},
+		{"desktop, many changes", false, true, 200, false},
+		{"desktop, first event missed", false, false, 0, false},
+		{"desktop, connected anew", false, true, 0, true},
+		{"phone, many changes", true, true, 200, false},
+		{"phone, first event missed", true, false, 0, false},
+		{"phone, connected anew", true, true, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
@@ -77,7 +91,7 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				if n != 2 {
 					return
 				}
-				ask(2)
+				ask(2) // while the hub gets no events
 				for i := range tc.off {
 					if _, err := onVM.TagCreate(ctx, protocol.TagCreateParams{Name: fmt.Sprint("offline ", i)}); err != nil {
 						t.Error(err)
@@ -100,7 +114,8 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 			backend.cliUpdateInitialDelay = -1
 			var queue uiQueue
 			backend.SetDispatcher(queue.Post)
-			st := state.NewAppState(backend)
+			loads := &countingBackend{clientBackend: backend}
+			st := state.NewAppState(loads)
 			st.Sound.SetMuted(true)
 			st.ActiveHub = state.HubProfileView{ID: "hub", Name: "My VPS", Kind: "remote", Active: true}
 			st.Connection = state.ConnConnected
@@ -141,14 +156,24 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				}
 				t.Fatalf("no %s on screen: %q", what, tt.Texts())
 			}
-			eventually("first reply", func() bool { return tt.HasText("First reply") })
+			// A chat is read twice when it opens. Neither may see the second reply.
+			eventually("first reply", func() bool { return tt.HasText("First reply") && loads.n.Load() >= 2 })
 			if tc.heard {
 				if _, err := onVM.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Title: new("Renamed")}); err != nil {
 					t.Fatal(err)
 				}
 				eventually("new title", func() bool { return tt.HasText("Renamed") })
 			}
-			proxy.drop()
+			if tc.anew {
+				if _, err := onHub.HostDisconnect(ctx, host.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := onHub.HostConnect(ctx, host.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				proxy.drop()
+			}
 			eventually("second reply", func() bool { return tt.HasText("Second reply") })
 		})
 	}
