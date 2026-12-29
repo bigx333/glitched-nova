@@ -421,6 +421,58 @@ func TestProviderFailureKeepsTheSandboxKnown(t *testing.T) {
 	h.wantKept(th.ID, 5)
 }
 
+func TestRemovingASandboxAsksBeforeItsCopiesGo(t *testing.T) {
+	t.Parallel()
+	remove := func(h *sandboxHub, allow bool) error {
+		_, err := h.cli.HostRemove(h.ctx, protocol.HostRemoveParams{ID: h.hostID, AllowHistoryLoss: allow})
+		return err
+	}
+	wantCopies := func(h *sandboxHub, want int) {
+		h.t.Helper()
+		if n, err := h.hub.Store().CountRemoteThreadReplicas(h.ctx, h.hostID); err != nil || n != want {
+			h.t.Fatalf("%d copies, %v; want %d", n, err, want)
+		}
+	}
+	t.Run("with chats", func(t *testing.T) {
+		t.Parallel()
+		h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+		one := h.thread("One", 2)
+		two := h.thread("Two", 1)
+		for _, id := range []string{one.ID, two.ID} { // The hub has their messages before it lists them.
+			if _, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: id}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.restart()
+		h.wantRefused(remove(h, false), "blue-box", "not removed", "copies of 2 chats (subagents included)", "originals stay on the sandbox", "allowHistoryLoss", "deleteSandbox")
+		wantCopies(h, 2)
+		h.wantKept(one.ID, 2) // Nothing has changed.
+		if err := remove(h, true); err != nil {
+			t.Fatal(err)
+		}
+		wantCopies(h, 0)
+	})
+	t.Run("without chats", func(t *testing.T) {
+		t.Parallel()
+		if err := remove(newSandboxHub(t, protocol.SandboxProviderBoat, false), false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("already gone", func(t *testing.T) {
+		t.Parallel()
+		h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+		th := h.thread("Chat", 2)
+		if _, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: th.ID}); err != nil {
+			t.Fatal(err)
+		}
+		h.adapter.vanish(h.sbID)
+		if err := remove(h, true); err != nil { // Even then: these are the last copies.
+			t.Fatal(err)
+		}
+		h.wantKept(th.ID, 2)
+	})
+}
+
 func TestForgetDeletedMachine(t *testing.T) {
 	t.Parallel()
 	for _, byProvider := range []bool{false, true} {
