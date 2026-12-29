@@ -82,7 +82,7 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 					return
 				}
 				have := len(st.MessagesFor(src.threadID))
-				if have > 0 && (res.Unchanged || src.asleep && !hasHistory(res)) {
+				if st.UpToDate(src.threadID, res) || have > 0 && src.asleep && !hasHistory(res) {
 					if res.HasMore && have <= params.Limit {
 						h.hasMore.Set(true)
 					}

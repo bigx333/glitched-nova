@@ -2,8 +2,9 @@ package store
 
 import (
 	"context"
-	"slices"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -262,5 +263,100 @@ func TestStoreListMessagesSinceSeqIncrementalSync(t *testing.T) {
 	changed, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50, SinceSeq: stillSame.HighSeq})
 	if err != nil || changed.Unchanged || len(changed.Messages) != 2 {
 		t.Fatalf("ListMessages after new message = (%+v, %v), want 2 messages with Unchanged=false", changed, err)
+	}
+}
+
+// The copy of a chat marks where messages are missing, gives none from the
+// other side of such a gap with a page, and forgets it once it is filled.
+func TestRemoteThreadHistoryCacheKnowsItsGaps(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(ctx, Options{DBPath: filepath.Join(t.TempDir(), "nova.sqlite")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	start := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	seq := int64(0)
+	save := func(before string, from, to int) {
+		t.Helper()
+		seq++
+		res := protocol.MessageListResult{HasMore: from > 1, HighSeq: seq}
+		for n := from; n <= to; n++ {
+			res.Messages = append(res.Messages, protocol.Message{ID: fmt.Sprintf("m%02d", n), ThreadID: "th", CreatedAt: start.Add(time.Duration(n) * time.Minute)})
+		}
+		if err := st.UpsertRemoteThreadHistoryCache(ctx, "host", protocol.MessageListParams{ThreadID: "th", BeforeID: before}, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(what, before, want string, more bool, gap string) {
+		t.Helper()
+		got, _, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "th", BeforeID: before, Limit: 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := ""
+		if n := len(got.Messages); n > 0 {
+			ids = fmt.Sprintf("%s-%s (%d)", got.Messages[0].ID, got.Messages[n-1].ID, n)
+		}
+		if ids != want || got.HasMore != more {
+			t.Errorf("%s: got %s, more: %v, want %s, more: %v", what, ids, got.HasMore, want, more)
+		}
+		all, err := st.ListRemoteThreadHistoryCacheStatus(ctx, "host")
+		if one := st.GetRemoteThreadHistorySyncState(ctx, "th"); err != nil || one.GapMsgID != gap || all["th"].GapMsgID != gap {
+			t.Errorf("%s: gap before %q and %q, want %q (%v)", what, one.GapMsgID, all["th"].GapMsgID, gap, err)
+		}
+	}
+
+	save("", 1, 5)
+	check("complete", "", "m01-m05 (5)", false, "")
+	save("", 4, 7)
+	check("a page that joins", "", "m01-m07 (7)", false, "")
+	save("", 21, 23)
+	check("a page that doesn't", "", "m21-m23 (3)", true, "m21")
+	check("behind the gap", "m21", "m01-m07 (7)", false, "m21")
+	save("", 21, 24)
+	check("the same page again", "", "m21-m24 (4)", true, "m21")
+	save("", 22, 25)
+	check("a page after the gap", "", "m21-m25 (5)", true, "m21")
+	save("m21", 15, 20)
+	check("half filled", "", "m15-m25 (11)", true, "m15")
+	save("m40", 30, 39)
+	check("a page that goes with nothing here", "", "m15-m25 (11)", true, "m15")
+	save("", 31, 33)
+	check("a second gap", "", "m31-m33 (3)", true, "m31")
+	check("between the gaps", "m31", "m15-m25 (11)", true, "m31")
+	save("m31", 24, 30)
+	check("the second one filled", "", "m15-m33 (19)", true, "m15")
+	save("m15", 6, 14)
+	check("both filled", "", "m01-m33 (33)", false, "")
+
+	save("", 41, 42)
+	if got, _, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "th", Limit: 200, SinceSeq: seq}); err != nil || !got.Unchanged || !got.HasMore {
+		t.Errorf("unchanged, after a gap: %+v %v", got, err)
+	}
+
+	// Messages of exactly one time can be on both sides of where a page begins.
+	twin := func(id string) protocol.Message {
+		return protocol.Message{ID: id, ThreadID: "twins", CreatedAt: start}
+	}
+	for _, res := range []protocol.MessageListResult{
+		{Messages: []protocol.Message{twin("a"), twin("b")}, HighSeq: 1},
+		{Messages: []protocol.Message{twin("b")}, HasMore: true, HighSeq: 2},
+	} {
+		if err := st.UpsertRemoteThreadHistoryCache(ctx, "host", protocol.MessageListParams{ThreadID: "twins"}, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "twins"}); err != nil || len(got.Messages) != 2 {
+		t.Errorf("%d messages of one time, want 2 (%v)", len(got.Messages), err)
+	}
+	// With a gap between them, those from before it don't show after it.
+	late := twin("c")
+	late.CreatedAt = start.Add(time.Second)
+	if err := st.UpsertRemoteThreadHistoryCache(ctx, "host", protocol.MessageListParams{ThreadID: "twins"}, protocol.MessageListResult{Messages: []protocol.Message{twin("0"), late}, HasMore: true, HighSeq: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "twins", Limit: 2}); err != nil || len(got.Messages) != 2 || got.Messages[0].ID != "0" || !got.HasMore {
+		t.Errorf("after a gap between messages of one time: %+v (%v)", got.Messages, err)
 	}
 }

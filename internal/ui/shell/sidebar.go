@@ -540,6 +540,7 @@ func AppSidebar(st *state.AppState) ui.Element {
 			style.Gap(2),
 			style.Background(func() style.Color { return pal.Get().Chrome }),
 		)
+	holdRowsForPress(sb, act)
 
 	isSplit := ui.NewMemo(func() bool {
 		st.Track(state.DomainSidebar)
@@ -656,8 +657,9 @@ func AppSidebar(st *state.AppState) ui.Element {
 				filterField.Key("sb-thread-filter").Style(style.Grow(1))
 				st.Sidebar.FilterInputHandle = filterField.Element
 
+				updates := sidebarUpdates(st, act, state.DomainTheme)
 				ui.Dynamic(func() {
-					st.Track(state.DomainTheme)
+					updates.Get()
 					optsBtn := theme.IconButton("slider.horizontal.3", "Sidebar display options", false).Key("sb-view-opts")
 					optsBtn.PopoverMenuButton(func(m *ui.Menu) {
 						m.Item("Activity").Radio(st.Sidebar.Mode == state.SidebarModeActivity).OnClick(func() {
@@ -740,22 +742,20 @@ func AppSidebar(st *state.AppState) ui.Element {
 				}, func(l listLayout) {
 					split := l.mode == state.SidebarSplit
 					if split && l.tab == state.SplitTabCaptains {
-						renderSidebarCaptains(st, false)
+						renderSidebarCaptains(st, act, false)
 						return
 					}
 					if !split {
 						// Hybrid and Activity modes keep Captains at the top.
-						renderSidebarCaptains(st, true)
+						renderSidebarCaptains(st, act, true)
 					}
-					ui.Dynamic(func() {
-						st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+					sidebarRows(st, act, func() {
 						if l.mode != state.SidebarModeActivity {
 							renderSidebarThreads(st, act)
 							return
 						}
 						// Inbox / Working / Snoozed stay in the top scroll area;
 						// Settled is pinned below.
-						_ = act.version.Get()
 						pruneAndScheduleGags(c, act, c.Now())
 						renderSidebarActivity(st, act, collectActivityBuckets(st, act, filteredSidebarThreads(st)))
 					})
@@ -763,12 +763,10 @@ func AppSidebar(st *state.AppState) ui.Element {
 			})
 
 		// Pin Settled to the bottom of the Activity sidebar above the footer divider.
-		ui.Dynamic(func() {
-			st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+		sidebarRows(st, act, func() {
 			if st.Sidebar.Mode != state.SidebarModeActivity {
 				return
 			}
-			_ = act.version.Get()
 			activityBuckets := collectActivityBuckets(st, act, filteredSidebarThreads(st))
 			if len(activityBuckets[actCatSettled]) == 0 {
 				return
@@ -788,7 +786,7 @@ func AppSidebar(st *state.AppState) ui.Element {
 		theme.Divider()
 
 		// Sidebar Footer (Bottom Icon Nav bar + Settings)
-		renderSidebarFooter(st, showBottomNav.Get, useUsageStrip.Get)
+		renderSidebarFooter(st, act, showBottomNav.Get, useUsageStrip.Get)
 	})
 
 	return sb
@@ -1023,15 +1021,74 @@ func sidebarCaptains(st *state.AppState) (visible []protocol.Thread, total int) 
 
 const captainsGroupKey = "captains"
 
-func renderSidebarCaptains(st *state.AppState, collapsible bool) {
+// sidebarUpdates counts the updates of domains, but not while a menu is open:
+// what an update makes anew closes the menu opened from it. The count catches
+// up as the menu closes.
+func sidebarUpdates(st *state.AppState, act *sidebarActivityState, domains ...state.Domain) *ui.Memo[uint64] {
+	c := ui.Current()
+	var shown uint64
+	return ui.NewMemo(func() uint64 {
+		now := act.version.Get() + st.Track(domains...)
+		if open, pressed := c.PopoverMenuOpen(), act.pressed.Get(); !open && !pressed {
+			shown = now
+		}
+		return shown
+	})
+}
+
+// sidebarRows makes rows with build, anew after each of the sidebarUpdates.
+// New colors, which build reads, reach them at once.
+func sidebarRows(st *state.AppState, act *sidebarActivityState, build func()) {
+	updates := sidebarUpdates(st, act, state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+	ui.Dynamic(func() {
+		updates.Get()
+		build()
+	})
+}
+
+// holdRowsForPress keeps the rows of sb where they are through a press that
+// closes a menu, so that it reaches the row it was made on.
+func holdRowsForPress(sb ui.Element, act *sidebarActivityState) {
+	c := ui.Current()
+	stop := func() {}
+	done := func() {
+		stop()
+		act.pressed.Set(false)
+	}
+	sb.ObserveInput(func(ev ui.InputEvent) {
+		switch {
+		case ev.Kind == ui.InputPointerDown && c.PopoverMenuOpen():
+			stop()
+			act.pressed.Set(true)
+			stop = c.After(time.Second, done) // For a release outside sb.
+		case ev.Kind == ui.InputPointerUp && act.pressed.Peek():
+			c.Post(done) // After the click.
+		}
+	})
+}
+
+// menuThread returns the thread that a sidebar menu is of, for the menu to
+// follow it. It returns false, for an empty menu, which closes, once the
+// thread is deleted or archived.
+func menuThread(st *state.AppState, id string) (protocol.Thread, bool) {
+	st.Track(state.DomainThreads, state.DomainData)
+	th, ok := st.FindThread(id)
+	if !ok || th.Archived {
+		return protocol.Thread{}, false
+	}
+	return *th, true
+}
+
+func renderSidebarCaptains(st *state.AppState, act *sidebarActivityState, collapsible bool) {
 	ui.Dynamic(func() {
 		st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
 		renderSidebarCaptainsHeader(st, collapsible)
 	})
 	// Rows are keyed by Captain ID so an update keeps every row, and a
 	// row being renamed keeps its field and focus.
+	updates := sidebarUpdates(st, act, state.DomainSidebar, state.DomainThreads, state.DomainData)
 	ui.For(func() []string {
-		st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData)
+		updates.Get()
 		if collapsible && st.Sidebar.CollapsedGroups[captainsGroupKey] {
 			return nil
 		}
@@ -1054,8 +1111,7 @@ func renderSidebarCaptains(st *state.AppState, collapsible bool) {
 				return struct{}{}
 			})
 		}, func() {
-			ui.Dynamic(func() {
-				st.Track(state.DomainSidebar, state.DomainThreads, state.DomainData, state.DomainNav, state.DomainTheme)
+			sidebarRows(st, act, func() {
 				if capThread, ok := findCaptain(st, id); ok {
 					visible, _ := sidebarCaptains(st)
 					renderCaptainRow(st, capThread, threadIDsOf(visible))
@@ -1342,6 +1398,10 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	pendingLaunch := st.PendingLaunch(captainID)
 	isPending := state.IsPendingLaunchID(captainID)
 	row.PopoverMenu(func(m *ui.Menu) {
+		capThread, ok := menuThread(st, captainID)
+		if !ok {
+			return
+		}
 		m.Item("Open in New Tab").OnClick(func() {
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
 		})
@@ -1351,7 +1411,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			})
 			thread.CaptainAccessMenu(m, st, captainID)
 		}
-		if isError {
+		if capThread.Status == protocol.ThreadStatusError {
 			m.Item("Retry").OnClick(func() {
 				retryCaptainThread(st, capThread)
 				st.OpenOrFocusThread(captainID)
@@ -1687,6 +1747,10 @@ func renderFolderDropSection(st *state.AppState, act *sidebarActivityState, fold
 }
 
 func buildProjectGroupMenu(m *ui.Menu, st *state.AppState, projectID string) {
+	st.Track(state.DomainData)
+	if !slices.ContainsFunc(st.Projects, func(p protocol.Project) bool { return p.ID == projectID }) {
+		return // Removed: an empty menu closes.
+	}
 	m.Item("Project settings…").OnClick(func() {
 		st.Sidebar.SettingsProjectID = projectID
 		st.Touch(state.DomainSidebar)
@@ -1856,9 +1920,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	})
 
 	now := c.Now()
-	curCat := classifyActivityThread(st, th, now)
 	row.PopoverMenu(func(m *ui.Menu) {
-		buildThreadContextMenu(m, st, act, th, curCat)
+		buildThreadContextMenu(m, st, act, threadID)
 	})
 
 	ts := th.UpdatedAt
@@ -1895,7 +1958,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					}),
 				).IgnoreInput(func() bool { return !hovered.Get() })
 				more.PopoverMenuButton(func(m *ui.Menu) {
-					buildThreadContextMenu(m, st, act, th, curCat)
+					buildThreadContextMenu(m, st, act, threadID)
 				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: style.End}})
 				if relTime != "" {
 					theme.Tabular(theme.Label(theme.Readout, relTime, p.TextMuted)).Style(
@@ -2338,10 +2401,14 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string
 	})
 }
 
-func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivityState, th protocol.Thread, curCat activityCategory) {
-	c := ui.Current()
-	threadID := th.ID
-	now := c.Now()
+func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivityState, threadID string) {
+	th, ok := menuThread(st, threadID)
+	if !ok {
+		return
+	}
+	act.version.Get() // Bumped when a snooze ends.
+	now := ui.Current().Now()
+	curCat := classifyActivityThread(st, th, now)
 
 	m.Item("Open in New Tab").OnClick(func() {
 		st.NewTab(state.Route{Kind: state.RouteThread, ID: threadID})
@@ -2678,7 +2745,7 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 	}
 
 	row.PopoverMenu(func(m *ui.Menu) {
-		buildThreadContextMenu(m, st, act, th, spec.cat)
+		buildThreadContextMenu(m, st, act, threadID)
 	})
 
 	projName := sidebarProjectName(st, th.ProjectID)
@@ -3042,7 +3109,7 @@ func sidebarFooterButtonBase(key string, active bool, width float32) (ui.Element
 	return btn, fg
 }
 
-func renderSidebarFooter(st *state.AppState, showBottomNav, useUsageStrip func() bool) {
+func renderSidebarFooter(st *state.AppState, act *sidebarActivityState, showBottomNav, useUsageStrip func() bool) {
 	// The bottom padding matches the main panel's margin, so the footer
 	// controls and the panel end on the same line.
 	ui.Row().Key("sb-footer").
@@ -3052,8 +3119,9 @@ func renderSidebarFooter(st *state.AppState, showBottomNav, useUsageStrip func()
 				ui.Row().Key("sb-bottom-nav").
 					Style(style.Align(style.Center), style.Gap(2), style.NoShrink(true)).
 					Children(func() {
+						updates := sidebarUpdates(st, act, state.DomainNav, state.DomainSidebar, state.DomainTheme)
 						ui.Dynamic(func() {
-							st.Track(state.DomainNav, state.DomainSidebar, state.DomainTheme)
+							updates.Get()
 							activeRoute := st.ActiveRoute()
 							var primary, overflow []state.NavPage
 							for _, page := range st.Sidebar.NavPages {

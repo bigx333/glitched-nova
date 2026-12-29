@@ -1057,6 +1057,10 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 					Style(mygostyle.TextColor(func() mygostyle.Color { return theme.PaletteFromContext(c).Text }), mygostyle.SingleLine(true))
 			})
 		el.PopoverMenu(func(m *ui.Menu) {
+			st.Track(state.DomainThreads)
+			if _, ok := st.FindThread(threadID); !ok {
+				return // Deleted: an empty menu closes.
+			}
 			m.Item("Rename…").OnClick(rename)
 			CaptainAccessMenu(m, st, threadID)
 		})

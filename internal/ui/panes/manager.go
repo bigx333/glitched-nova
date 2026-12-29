@@ -64,7 +64,6 @@ type Manager struct {
 	fileTrees map[string]*filesPaneState
 	files     map[string]*filePaneState
 	diffs     map[string]*diffsPaneState
-	todoSaves map[string]*todoSave // by thread
 	shells    map[string]*shellPaneState
 	browsers  map[string]*browserTab
 	previews  map[string]*servicePreviewState
