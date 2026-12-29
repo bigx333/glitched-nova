@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"glitched-nova/internal/daemon/store"
 )
 
 const (
@@ -94,7 +96,7 @@ func openDriveMount(cwd, id string, create, ensureIgnored bool) (*os.Root, error
 			return nil, err
 		}
 		if !bytes.Equal(data, []byte("*\n")) {
-			if err := writeDriveFile(drive, ".gitignore", []byte("*\n")); err != nil {
+			if err := store.WriteIgnoreRule(drive); err != nil {
 				return nil, err
 			}
 		}

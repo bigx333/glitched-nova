@@ -1,14 +1,19 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -426,6 +431,58 @@ func TestProviderFailureKeepsTheSandboxKnown(t *testing.T) {
 	h.wantKept(th.ID, 5)
 }
 
+func TestRemovingASandboxAsksBeforeItsCopiesGo(t *testing.T) {
+	t.Parallel()
+	remove := func(h *sandboxHub, allow bool) error {
+		_, err := h.cli.HostRemove(h.ctx, protocol.HostRemoveParams{ID: h.hostID, AllowHistoryLoss: allow})
+		return err
+	}
+	wantCopies := func(h *sandboxHub, want int) {
+		h.t.Helper()
+		if n, err := h.hub.Store().CountRemoteThreadReplicas(h.ctx, h.hostID); err != nil || n != want {
+			h.t.Fatalf("%d copies, %v; want %d", n, err, want)
+		}
+	}
+	t.Run("with chats", func(t *testing.T) {
+		t.Parallel()
+		h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+		one := h.thread("One", 2)
+		two := h.thread("Two", 1)
+		for _, id := range []string{one.ID, two.ID} { // The hub has their messages before it lists them.
+			if _, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: id}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.restart()
+		h.wantRefused(remove(h, false), "blue-box", "not removed", "copies of 2 chats (subagents included)", "originals stay on the sandbox", "allowHistoryLoss", "deleteSandbox")
+		wantCopies(h, 2)
+		h.wantKept(one.ID, 2) // Nothing has changed.
+		if err := remove(h, true); err != nil {
+			t.Fatal(err)
+		}
+		wantCopies(h, 0)
+	})
+	t.Run("without chats", func(t *testing.T) {
+		t.Parallel()
+		if err := remove(newSandboxHub(t, protocol.SandboxProviderBoat, false), false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("already gone", func(t *testing.T) {
+		t.Parallel()
+		h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+		th := h.thread("Chat", 2)
+		if _, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: th.ID}); err != nil {
+			t.Fatal(err)
+		}
+		h.adapter.vanish(h.sbID)
+		if err := remove(h, true); err != nil { // Even then: these are the last copies.
+			t.Fatal(err)
+		}
+		h.wantKept(th.ID, 2)
+	})
+}
+
 func TestForgetDeletedMachine(t *testing.T) {
 	t.Parallel()
 	for _, byProvider := range []bool{false, true} {
@@ -726,6 +783,123 @@ func TestDeletingAKeptChatRemovesItsVisuals(t *testing.T) {
 				t.Errorf("the file of the visual is still there: %v", err)
 			}
 		})
+	}
+}
+
+// visualsThrough puts a proxy in front of the sandbox, which passes downloads of
+// visuals to serve first. That reports whether it has answered.
+func (h *sandboxHub) visualsThrough(serve func(w http.ResponseWriter, r *http.Request) bool) {
+	h.t.Helper()
+	target, err := url.Parse(h.peer.URL())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/visuals/") || !serve(w, r) {
+			proxy.ServeHTTP(w, r)
+		}
+	}))
+	h.t.Cleanup(front.Close)
+	addr, ws := front.URL, strings.Replace(h.peer.WSURL(), target.Host, strings.TrimPrefix(front.URL, "http://"), 1)
+	if _, err := h.cli.HostUpdate(h.ctx, protocol.HostUpdateParams{ID: h.hostID, Address: &addr, HTTPURL: &addr, WSURL: &ws}); err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.cli.HostDisconnect(h.ctx, h.hostID); err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.cli.HostConnect(h.ctx, h.hostID); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestSandboxDeleteWaitsForVisuals(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th := h.thread("Chat", 1)
+	started, gate := make(chan struct{}, 100), make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	h.visualsThrough(func(_ http.ResponseWriter, r *http.Request) bool {
+		started <- struct{}{}
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+		}
+		return false
+	})
+	t.Cleanup(release)
+	vis := publishVisual(t, h.ctx, h.peer, th.ID, "vis_late", protocol.VisualKindImage, testImage(t))
+	select {
+	case <-started: // The hub is copying it.
+	case <-h.ctx.Done():
+		t.Fatal("the hub never copied the visual")
+	}
+	deleted := make(chan error, 1)
+	go func() { deleted <- h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm") }()
+	select {
+	case err := <-deleted:
+		t.Fatalf("the delete didn't wait for the visual: %v", err)
+	case <-started: // It copies the visual itself too, and waits for that.
+	}
+	release()
+	if err := <-deleted; err != nil {
+		t.Fatal(err)
+	}
+	if list, err := h.cli.VisualList(h.ctx, protocol.VisualListParams{ThreadID: th.ID}); err != nil || len(list.Visuals) != 1 {
+		t.Fatalf("visuals of the kept chat = %+v, %v", list, err)
+	}
+	if data, _, err := h.cli.VisualDownload(h.ctx, vis.ID, vis.Version); err != nil || !bytes.Equal(data, testImage(t)) {
+		t.Fatalf("the kept visual = %d bytes, %v", len(data), err)
+	}
+}
+
+func TestSandboxDeleteSaysWhichVisualsAreLost(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th, other := h.thread("Chat", 1), h.thread("Other", 1)
+	h.visualsThrough(func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Path, "vis_broken") {
+			return false
+		}
+		http.Error(w, "busy", http.StatusInternalServerError)
+		return true
+	})
+	publishVisual(t, h.ctx, h.peer, th.ID, "vis_broken", protocol.VisualKindImage, testImage(t))
+	publishVisual(t, h.ctx, h.peer, th.ID, "vis_fine", protocol.VisualKindImage, testImage(t))
+	publishVisual(t, h.ctx, h.peer, other.ID, "vis_other", protocol.VisualKindImage, testImage(t))
+
+	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "could not copy everything", "some images or other visuals of 1 of the chats could not be saved", "allowHistoryLoss")
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{th.ID: "vis_fine", other.ID: "vis_other"} {
+		if list, err := h.cli.VisualList(h.ctx, protocol.VisualListParams{ThreadID: id}); err != nil || len(list.Visuals) != 1 || list.Visuals[0].ID != want {
+			t.Errorf("visuals = %+v, %v; want %s", list, err, want)
+		}
+	}
+}
+
+// An image that can't be saved doesn't keep the thread that the user deletes on
+// a sandbox that then can't be deleted.
+func TestThreadLeavesTheSandboxDespiteUnsavedVisuals(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	old := h.thread("Old", 1)
+	if _, err := h.cli.ThreadArchive(h.ctx, protocol.ThreadToggleParams{ID: old.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	last := h.thread("Last", 1)
+	h.visualsThrough(func(w http.ResponseWriter, _ *http.Request) bool {
+		http.Error(w, "busy", http.StatusInternalServerError)
+		return true
+	})
+	publishVisual(t, h.ctx, h.peer, old.ID, "vis_broken", protocol.VisualKindImage, testImage(t))
+	h.adapter.failDelete.Store(true)
+	if err := h.delete(protocol.MethodThreadDelete, last.ID, "deleteSandbox", "allowHistoryLoss"); err == nil {
+		t.Fatal("the sandbox that could not be deleted was reported deleted")
+	}
+	if _, err := h.peer.Store().GetThread(h.ctx, last.ID); err == nil {
+		t.Error("the thread is still on the sandbox")
 	}
 }
 

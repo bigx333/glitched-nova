@@ -1993,7 +1993,9 @@ type HostUpdateParams struct {
 type HostRemoveParams struct {
 	ID            string `json:"id"`
 	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
-	// Confirm and AllowHistoryLoss go with DeleteSandbox; see SandboxDeleteParams.
+	// Confirm goes with DeleteSandbox; see SandboxDeleteParams. So does
+	// AllowHistoryLoss, which is also needed to remove a sandbox without deleting
+	// it while the hub has copies of its chats.
 	Confirm          bool `json:"confirm,omitempty"`
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
 }
