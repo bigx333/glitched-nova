@@ -1787,9 +1787,9 @@ func (m *mockMultiHostDaemon) dispatch(req protocol.Request) (any, *protocol.RPC
 		}
 		return th, nil
 
-	case protocol.MethodThreadCreate:
+	case protocol.MethodThreadCreate, protocol.MethodCaptainCrewStart:
 		var p protocol.ThreadCreateParams
-		_ = json.Unmarshal(req.Params, &p)
+		_ = json.Unmarshal(req.Params, &p) // both name what is used here alike
 		m.createdParams = append(m.createdParams, p)
 		m.nextThreadSeq++
 		id := fmt.Sprintf("thr_child_%d", m.nextThreadSeq)
@@ -1813,6 +1813,9 @@ func (m *mockMultiHostDaemon) dispatch(req protocol.Request) (any, *protocol.RPC
 			UpdatedAt:      now,
 		}
 		m.threads[id] = th
+		if req.Method == protocol.MethodCaptainCrewStart {
+			return protocol.CrewStartResult{Thread: th, Place: protocol.CrewPlace{HostID: p.HostID, Machine: "Linux Build Box"}}, nil
+		}
 		return th, nil
 
 	case protocol.MethodThreadList:

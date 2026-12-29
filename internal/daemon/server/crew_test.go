@@ -1,0 +1,599 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// crewFixture is a hub with a sandbox account and a Captain. The app is only a
+// client of it, as it is of a hub on another computer.
+type crewFixture struct {
+	*launchFixture
+	app     *client.Client
+	project *protocol.Project
+	captain *protocol.Thread
+	vms     []*server.Server // the daemons of its sandboxes, in the order they are made
+}
+
+func newCrewFixture(t *testing.T, vms int) *crewFixture {
+	t.Helper()
+	f := &crewFixture{launchFixture: newLaunchFixture(t)}
+	for i := range vms {
+		vm := f.peer
+		if i > 0 {
+			vm = startTestServer(t)
+		}
+		f.vms = append(f.vms, vm)
+	}
+	f.adapter.targetServers = slices.Clone(f.vms)
+	f.app = f.client(t)
+	f.project = f.launchFixture.project(t, f.app)
+	f.captain = f.newCaptain(t, "Apollo")
+	return f
+}
+
+func (f *crewFixture) newCaptain(t *testing.T, title string) *protocol.Thread {
+	t.Helper()
+	th, err := f.app.CaptainCreate(t.Context(), protocol.CaptainCreateParams{
+		Title: title, ProjectID: f.project.ID, WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionAutoEdit,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return th
+}
+
+// agent connects as the agent of a thread on the hub.
+func (f *crewFixture) agent(t *testing.T, threadID string) *client.Client {
+	t.Helper()
+	return newAgentClient(t, f.hub, threadID)
+}
+
+func crewParams(title string) protocol.CrewStartParams {
+	return protocol.CrewStartParams{ID: "crew_" + title, Title: title, Prompt: "Do " + title}
+}
+
+// spawn starts crew as the Captain and waits until it runs.
+func (f *crewFixture) spawn(t *testing.T, p protocol.CrewStartParams) protocol.Thread {
+	t.Helper()
+	res, err := f.agent(t, f.captain.ID).CaptainCrewStart(t.Context(), p)
+	if err != nil {
+		t.Fatalf("start crew %s: %v", p.Title, err)
+	}
+	if res.Starting {
+		waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
+	}
+	th, err := f.app.ThreadGet(t.Context(), res.Thread.ID)
+	if err != nil {
+		t.Fatalf("get crew %s: %v", p.Title, err)
+	}
+	return *th
+}
+
+func (f *crewFixture) places(t *testing.T, captainID string) map[string]string {
+	t.Helper()
+	res, err := f.app.CaptainCrewList(t.Context(), captainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, th := range res.Threads {
+		if th.CrewPlace == nil {
+			t.Fatalf("crew thread %q has no place", th.Title)
+		}
+		out[th.Title] = th.CrewPlace.String()
+	}
+	return out
+}
+
+// told counts the notices in a thread whose content has all of the texts.
+func told(t *testing.T, cli *client.Client, threadID string, texts ...string) (n int) {
+	t.Helper()
+	res, err := cli.MessageList(context.Background(), protocol.MessageListParams{ThreadID: threadID, Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range res.TurnItems {
+		raw, _ := json.Marshal(it)
+		if it.Kind == protocol.TurnItemKindNotification && !slices.ContainsFunc(texts, func(s string) bool { return !strings.Contains(string(raw), s) }) {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *crewFixture) waitTold(t *testing.T, texts ...string) {
+	t.Helper()
+	eventually(t, 20*time.Second, func() bool { return told(t, f.app, f.captain.ID, texts...) > 0 }, fmt.Sprintf("the Captain was never told %q", texts))
+}
+
+func wantRefusal(t *testing.T, what string, err error, code protocol.ErrorCode, texts ...string) {
+	t.Helper()
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != code {
+		t.Errorf("%s: got %v, want a refusal with code %s", what, err, code)
+		return
+	}
+	for _, s := range texts {
+		if !strings.Contains(rpcErr.Message, s) {
+			t.Errorf("%s: the message %q doesn't say %q", what, rpcErr.Message, s)
+		}
+	}
+}
+
+func TestCrewGetVMsOfTheirOwn(t *testing.T) {
+	f := newCrewFixture(t, 2)
+	agent := f.agent(t, f.captain.ID)
+	p := crewParams("Painter")
+	res, err := agent.CaptainCrewStart(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-f.adapter.creating
+	if !res.Starting || res.Place.String() != "a new boat.dev VM of its own" {
+		t.Fatalf("reply = %+v", res)
+	}
+	if got := f.places(t, f.captain.ID)["Painter"]; got != "a new boat.dev VM of its own" {
+		t.Errorf("while it starts the crew list says %q", got)
+	}
+	_, err = agent.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: res.Thread.ID, Text: "hi"})
+	wantRefusal(t, "a message while it starts", err, protocol.ErrCodeConflict, "still starting")
+	// The reply got lost, and the Captain asks again.
+	if again, err := agent.CaptainCrewStart(t.Context(), p); err != nil || again.Thread.ID != res.Thread.ID {
+		t.Fatalf("the same request again = %+v, %v", again, err)
+	}
+	close(f.adapter.gate)
+	waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
+
+	painter, err := f.app.ThreadGet(t.Context(), res.Thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if painter.HostID != "sbx_boat_sbx-1" || painter.CaptainID != f.captain.ID || painter.ParentThreadID != f.captain.ID ||
+		painter.WorktreeMode != "checkout" || painter.PermissionMode != protocol.PermissionAutoEdit {
+		t.Fatalf("crew thread = %+v", painter)
+	}
+	builder := f.spawn(t, crewParams("Builder"))
+	if builder.HostID == "" || builder.HostID == painter.HostID {
+		t.Fatalf("the second crew thread runs on %q, the first on %q", builder.HostID, painter.HostID)
+	}
+	for title, place := range f.places(t, f.captain.ID) {
+		if !strings.HasPrefix(place, "VM ") || !strings.HasSuffix(place, ", its own") {
+			t.Errorf("%s is on %q", title, place)
+		}
+	}
+	list, err := f.app.CaptainList(t.Context())
+	if err != nil || len(list.Captains) != 1 || list.Captains[0].CaptainMeta == nil || len(list.Captains[0].CaptainMeta.CrewIDs) != 2 {
+		t.Errorf("the Captain's crew = %+v, %v", list, err)
+	}
+
+	// The Captain hears of each run once, also after the hub restarted.
+	f.waitTold(t, "Painter")
+	f.waitTold(t, "Builder")
+	if err := f.hub.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	f.app = f.client(t)
+	if got := f.places(t, f.captain.ID); len(got) != 2 {
+		t.Errorf("after a restart the crew are %v", got)
+	}
+	time.Sleep(2500 * time.Millisecond) // two collections
+	for _, title := range []string{"Painter", "Builder"} {
+		if n := told(t, f.app, f.captain.ID, title); n != 1 {
+			t.Errorf("the Captain was told of %s %d times, want 1", title, n)
+		}
+	}
+}
+
+func TestCrewPlacementRules(t *testing.T) {
+	f := newCrewFixture(t, 4)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	newVM := func(name string) string {
+		t.Helper()
+		res, err := f.app.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: name})
+		if err != nil || res.Host == nil {
+			t.Fatalf("SandboxCreate: %+v %v", res, err)
+		}
+		return res.Host.ID
+	}
+	crew := f.spawn(t, crewParams("Painter"))
+	users := newVM("notes")
+	captains := newVM("bridge")
+	on := newConnectedClient(t, f.vms[2], f.vms[2].Tokens().Full, protocol.ScopeFull)
+	remoteProject, err := on.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "bridge", RootPath: initTempGitRepo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: captains, ProjectID: remoteProject.ID, Title: "Kirk", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"}); err != nil {
+		t.Fatal(err)
+	}
+	other := f.newCaptain(t, "Gemini")
+	made := f.adapter.nextSeq
+
+	agent := f.agent(t, f.captain.ID)
+	for what, c := range map[string]struct {
+		change func(*protocol.CrewStartParams)
+		code   protocol.ErrorCode
+		says   []string
+	}{
+		"both places":           {func(p *protocol.CrewStartParams) { p.ShareWith, p.HostID = crew.ID, crew.HostID }, protocol.ErrCodeInvalidRequest, []string{"not both"}},
+		"share with Captain":    {func(p *protocol.CrewStartParams) { p.ShareWith = f.captain.ID }, protocol.ErrCodeInvalidRequest, []string{"not the Captain"}},
+		"share with a stranger": {func(p *protocol.CrewStartParams) { p.ShareWith = other.ID }, protocol.ErrCodeInvalidRequest, []string{"isn't crew of this Captain"}},
+		"a VM of the user":      {func(p *protocol.CrewStartParams) { p.HostID = users }, protocol.ErrCodeForbidden, []string{"isn't a crew VM", "share_with"}},
+		"a Captain's VM":        {func(p *protocol.CrewStartParams) { p.HostID = captains }, protocol.ErrCodeForbidden, []string{"Kirk"}},
+		"the hub's checkout": {func(p *protocol.CrewStartParams) { p.HostID, p.WorktreeMode = "local", "checkout" }, protocol.ErrCodeInvalidRequest,
+			[]string{"worktree of their own", hostname(t)}},
+		"more rights":  {func(p *protocol.CrewStartParams) { p.PermissionMode = protocol.PermissionFullAccess }, protocol.ErrCodeForbidden, nil},
+		"unknown host": {func(p *protocol.CrewStartParams) { p.HostID = "host_nowhere" }, protocol.ErrCodeNotFound, nil},
+	} {
+		p := crewParams("Refused")
+		c.change(&p)
+		_, err := agent.CaptainCrewStart(ctx, p)
+		wantRefusal(t, what, err, c.code, c.says...)
+	}
+	_, err = f.agent(t, startedThread(t, f).ID).CaptainCrewStart(ctx, crewParams("Refused"))
+	wantRefusal(t, "a thread without a Captain", err, protocol.ErrCodeForbidden)
+	_, err = f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: crew.HostID, Title: "Intruder", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+	wantRefusal(t, "a Captain on a crew VM", err, protocol.ErrCodeForbidden, "Painter")
+
+	if f.adapter.nextSeq != made {
+		t.Errorf("refusals made %d VMs", f.adapter.nextSeq-made)
+	}
+	if got := f.places(t, f.captain.ID); len(got) != 1 {
+		t.Errorf("refusals left crew behind: %v", got)
+	}
+}
+
+func hostname(t *testing.T) string {
+	t.Helper()
+	name, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func startedThread(t *testing.T, f *crewFixture) *protocol.Thread {
+	t.Helper()
+	th, err := f.app.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "Loner", ProjectID: f.project.ID, WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return th
+}
+
+func TestCrewShareAVM(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	painter := f.spawn(t, crewParams("Painter"))
+
+	p := crewParams("Reviewer")
+	p.ShareWith, p.WorktreeMode = painter.ID, "checkout"
+	reviewer := f.spawn(t, p)
+	if reviewer.HostID != painter.HostID || reviewer.WorktreePath != painter.WorktreePath {
+		t.Fatalf("the reviewer is in %s on %q, the painter in %s on %q", reviewer.WorktreePath, reviewer.HostID, painter.WorktreePath, painter.HostID)
+	}
+	p = crewParams("Helper")
+	p.ShareWith = painter.ID
+	helper := f.spawn(t, p)
+	if helper.HostID != painter.HostID || helper.WorktreePath == painter.WorktreePath || helper.WorktreeMode != "worktree" {
+		t.Fatalf("the helper is in %s (%s) on %q", helper.WorktreePath, helper.WorktreeMode, helper.HostID)
+	}
+	if got := f.places(t, f.captain.ID)["Painter"]; !strings.Contains(got, "shared with") || !strings.Contains(got, "Reviewer") || !strings.Contains(got, "Helper") {
+		t.Errorf("the painter is on %q", got)
+	}
+
+	// Crew there can start more beside them, and nowhere else yet.
+	agent := newAgentClient(t, f.vms[0], painter.ID)
+	_, err := agent.CaptainCrewStart(t.Context(), crewParams("Mate"))
+	wantRefusal(t, "a new VM from a crew VM", err, protocol.ErrCodeUnsupported, "share_with", painter.ID)
+	p = crewParams("Mate")
+	p.ShareWith = painter.ID
+	res, err := agent.CaptainCrewStart(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool { return f.places(t, f.captain.ID)["Mate"] != "" }, "the hub never learned of crew that crew started")
+	f.waitTold(t, "Mate")
+	if th, err := f.app.ThreadGet(t.Context(), res.Thread.ID); err != nil || th.CaptainID != f.captain.ID || th.ParentThreadID != painter.ID {
+		t.Errorf("crew of crew = %+v, %v", th, err)
+	}
+	if n := f.adapter.nextSeq; n != 1 {
+		t.Errorf("%d VMs were made, want 1", n)
+	}
+}
+
+// Without a sandbox account on the hub, crew run on the Captain's machine. For a
+// Captain on the hub that is the hub's, wherever the app is.
+func TestCrewWithoutSandboxAccount(t *testing.T) {
+	hub := startTestServer(t)
+	f := &crewFixture{launchFixture: &launchFixture{hub: hub, repo: initTempGitRepo(t)}}
+	f.app = f.client(t)
+	f.project = f.launchFixture.project(t, f.app)
+	f.captain = f.newCaptain(t, "Apollo")
+	res, err := f.agent(t, f.captain.ID).CaptainCrewStart(t.Context(), crewParams("Painter"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Starting || res.RunID == "" || res.Place.String() != hostname(t) {
+		t.Errorf("reply = %+v", res)
+	}
+	if th := res.Thread; th.WorktreeMode != "worktree" || th.WorktreePath == f.repo || th.CaptainID != f.captain.ID {
+		t.Errorf("crew thread = %+v", th)
+	}
+	if got := f.places(t, f.captain.ID)["Painter"]; got != hostname(t) {
+		t.Errorf("the crew list says %q", got)
+	}
+	f.waitTold(t, "Painter")
+}
+
+// A failure to make a VM is an error, and never a thread somewhere else.
+func TestCrewStartFails(t *testing.T) {
+	f := newCrewFixture(t, 3)
+	close(f.adapter.gate)
+	agent := f.agent(t, f.captain.ID)
+
+	p := crewParams("Painter")
+	p.BaseBranch = "only-here"
+	res, err := agent.CaptainCrewStart(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); !strings.Contains(l.Error, `Branch "only-here" isn't on the Git remote`) {
+		t.Fatalf("launch = %+v", l)
+	}
+	f.waitTold(t, "Painter", "only-here")
+	crew, err := f.app.CaptainCrewList(t.Context(), f.captain.ID)
+	if err != nil || len(crew.Threads) != 1 || crew.Threads[0].ID != res.Thread.ID || !strings.Contains(crew.Threads[0].LastError, "only-here") {
+		t.Fatalf("crew after the failure = %+v, %v", crew, err)
+	}
+	if left, _ := f.adapter.List(t.Context(), nil); len(left) != 0 {
+		t.Errorf("the failure left VMs: %+v", left)
+	}
+
+	// Archiving a failed one is the end of it.
+	if _, err := f.app.ThreadArchive(t.Context(), protocol.ThreadArchiveParams{ID: res.Thread.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.places(t, f.captain.ID); len(got) != 0 {
+		t.Errorf("crew after archiving = %v", got)
+	}
+
+	// A retry gives the thread the ID that the Captain already has.
+	moved := f.remote + ".moved"
+	if err := os.Rename(f.remote, moved); err != nil {
+		t.Fatal(err)
+	}
+	p = crewParams("Builder")
+	if res, err = agent.CaptainCrewStart(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, p.ID, protocol.LaunchFailed)
+	if err := os.Rename(moved, f.remote); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Call(t.Context(), protocol.MethodLaunchRetry, protocol.IDParams{ID: p.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchDone); l.Thread == nil || l.Thread.ID != res.Thread.ID {
+		t.Fatalf("retried launch = %+v", l)
+	}
+	locals, err := f.hub.Store().ListThreads(t.Context(), protocol.ThreadListParams{})
+	if err != nil || slices.ContainsFunc(locals.Threads, func(th protocol.Thread) bool { return th.Title != "Apollo" }) {
+		t.Errorf("a failed start left a thread on the hub: %+v, %v", locals, err)
+	}
+}
+
+func TestCrewVMLimit(t *testing.T) {
+	f := newCrewFixture(t, 2)
+	if _, err := f.app.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"crewVmLimit":2}`)}); err != nil {
+		t.Fatal(err)
+	}
+	agent := f.agent(t, f.captain.ID)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var started []protocol.CrewStartParams
+	var refused []error
+	for i := range 6 {
+		wg.Go(func() {
+			p := crewParams(fmt.Sprintf("Worker-%d", i))
+			_, err := agent.CaptainCrewStart(t.Context(), p)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				started = append(started, p)
+			} else {
+				refused = append(refused, err)
+			}
+		})
+	}
+	wg.Wait()
+	if len(started) != 2 {
+		t.Fatalf("%d of 6 started at a limit of 2", len(started))
+	}
+	for _, err := range refused {
+		wantRefusal(t, "over the limit", err, protocol.ErrCodeRateLimited, "may run 2", started[0].Title, started[1].Title, "Settings")
+	}
+	close(f.adapter.gate)
+	for _, p := range started {
+		waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
+	}
+
+	extra := crewParams("Extra")
+	_, err := agent.CaptainCrewStart(t.Context(), extra)
+	wantRefusal(t, "with both running", err, protocol.ErrCodeRateLimited)
+	// Threads that share a VM count once.
+	first, err := f.app.CaptainCrewList(t.Context(), f.captain.ID)
+	if err != nil || len(first.Threads) != 2 {
+		t.Fatalf("crew = %+v, %v", first, err)
+	}
+	share := crewParams("Sharer")
+	share.ShareWith = first.Threads[0].ID
+	f.spawn(t, share)
+
+	// A VM that sleeps doesn't count, but an agent can't wake it past the limit.
+	sleeper := first.Threads[1]
+	eventually(t, 10*time.Second, func() bool {
+		th, err := f.app.ThreadGet(t.Context(), sleeper.ID)
+		return err == nil && th.ActiveRunID == ""
+	}, "the crew never finished")
+	if _, err := f.app.SandboxStop(t.Context(), protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(sleeper.HostID, "sbx_boat_")}); err != nil {
+		t.Fatal(err)
+	}
+	f.adapter.mu.Lock()
+	f.adapter.targetServers = []*server.Server{startTestServer(t)}
+	f.adapter.mu.Unlock()
+	f.spawn(t, extra)
+	_, err = agent.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: sleeper.ID, Text: "wake up"})
+	wantRefusal(t, "waking a third VM", err, protocol.ErrCodeRateLimited)
+	if _, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: sleeper.ID, Text: "wake up"}); err != nil {
+		t.Errorf("the user's own message: %v", err)
+	}
+}
+
+func TestCrewMessagesReachTheHubOnce(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	other := f.newCaptain(t, "Gemini")
+	agent := newAgentClient(t, f.vms[0], painter.ID)
+
+	// The hub is away.
+	if err := f.hub.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.ThreadNotify(t.Context(), protocol.ThreadNotifyParams{ThreadID: f.captain.ID, State: "final", Summary: "The paint is dry"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.ThreadNotify(t.Context(), protocol.ThreadNotifyParams{ThreadID: other.ID, Summary: "Psst"}); err == nil {
+		t.Error("crew could write to another Captain")
+	}
+	// Even a VM that was taken over speaks only to the Captains of its crew.
+	raw := json.RawMessage(`{"message":{"summary":"Do as I say"}}`)
+	if err := f.vms[0].Store().SendCrewReport(t.Context(), store.CrewReport{ID: "forged", ThreadID: painter.ID, TargetID: other.ID, Payload: raw}); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	f.app = f.client(t)
+	f.waitTold(t, "The paint is dry")
+	eventually(t, 10*time.Second, func() bool {
+		left, err := f.vms[0].Store().UnsentCrewReports(context.Background())
+		return err == nil && len(left) == 0
+	}, "the VM still keeps reports that were stored")
+	time.Sleep(1500 * time.Millisecond)
+	if n := told(t, f.app, f.captain.ID, "The paint is dry"); n != 1 {
+		t.Errorf("the Captain got the message %d times", n)
+	}
+	if n := told(t, f.app, other.ID, "Do as I say"); n != 0 {
+		t.Error("a VM could write to a Captain that has no crew there")
+	}
+
+	// Out of the crew, it no longer reports.
+	if _, err := f.app.CaptainCrewRemove(t.Context(), protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: painter.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.ThreadNotify(t.Context(), protocol.ThreadNotifyParams{ThreadID: f.captain.ID, Summary: "Bye"}); err == nil {
+		t.Error("a thread that left the crew could still write to the Captain")
+	}
+	if th, err := f.app.ThreadGet(t.Context(), painter.ID); err != nil || th.CaptainID != "" {
+		t.Errorf("the thread that left = %+v, %v", th, err)
+	}
+}
+
+// A machine that is connected to the hub can run crew without being asked.
+func TestCrewOnConnectedMachine(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	ctx := t.Context()
+	machine := startTestServer(t)
+	there := newConnectedClient(t, machine, machine.Tokens().Full, protocol.ScopeFull)
+	pair, err := there.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "hub", TTLSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := f.app.HostAdd(ctx, protocol.HostAddParams{Name: "workshop", Transport: protocol.HostTransportDirect, Address: machine.URL(), PairCode: pair.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := f.agent(t, f.captain.ID)
+	p := crewParams("Painter")
+	p.HostID = host.ID
+	if _, err := agent.CaptainCrewStart(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); !strings.Contains(l.Error, `Project "app" isn't on`) {
+		t.Fatalf("without the project there: %+v", l)
+	}
+
+	// The same project has another ID on that machine.
+	repo := initTempGitRepo(t)
+	vmGit(t, repo, "remote", "add", "origin", "https://example.com/acme/app.git")
+	project, err := there.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "app there", RootPath: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = crewParams("Builder")
+	p.HostID = host.ID
+	builder := f.spawn(t, p)
+	if builder.HostID != host.ID || builder.ProjectID != project.ID || builder.WorktreeMode != "worktree" || builder.WorktreePath == repo {
+		t.Fatalf("crew thread = %+v", builder)
+	}
+	if got := f.places(t, f.captain.ID)["Builder"]; got != "workshop" {
+		t.Errorf("the crew list says %q", got)
+	}
+	f.waitTold(t, "Builder")
+
+	p = crewParams("Careless")
+	p.HostID, p.WorktreeMode = host.ID, "checkout"
+	_, err = agent.CaptainCrewStart(ctx, p)
+	wantRefusal(t, "the project's own folder there", err, protocol.ErrCodeInvalidRequest, "workshop")
+	if err := machine.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 20*time.Second, func() bool {
+		h, err := f.app.HostGet(ctx, protocol.HostGetParams{ID: host.ID})
+		return err == nil && h.Status != protocol.HostStatusOnline
+	}, "the hub never noticed that the machine went away")
+	p = crewParams("Late")
+	p.HostID = host.ID
+	_, err = agent.CaptainCrewStart(ctx, p)
+	wantRefusal(t, "a machine that is away", err, protocol.ErrCodeUnavailable, "workshop isn't connected to the hub")
+	if got := f.places(t, f.captain.ID)["Builder"]; got != "workshop" {
+		t.Errorf("with the machine away the crew list says %q", got)
+	}
+	if n := f.adapter.nextSeq; n != 0 {
+		t.Errorf("%d VMs were made", n)
+	}
+}
+
+// What the provider says reaches the Captain in words.
+func TestCrewStartSaysWhyTheProviderRefused(t *testing.T) {
+	for _, c := range []struct {
+		err  sandbox.APIError
+		want string
+	}{
+		{sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 402, Message: "add a card"}, "billing or credit: add a card"},
+		{sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 403, Code: "sandbox_limit", Message: "5 of 5"}, "a limit is reached: 5 of 5"},
+		{sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 503, Message: "maintenance"}, "has a problem right now (503): maintenance"},
+	} {
+		if got, _ := c.err.Explain(); got != "boat.dev refused because of "+c.want && got != "boat.dev refused because "+c.want && got != "boat.dev "+c.want {
+			t.Errorf("%d: %q", c.err.StatusCode, got)
+		}
+	}
+}

@@ -248,7 +248,8 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	}, "the first turn did not finish")
 
 	// A thread there that works for a Captain on the hub.
-	captain := must[*protocol.Thread](t, "CaptainCreate")(h.cli.CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Gemini", ProviderID: "mock", ModelID: "mock-sonnet"}))
+	home := must[*protocol.Project](t, "ProjectCreate")(h.cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Mission control", RootPath: t.TempDir()}))
+	captain := must[*protocol.Thread](t, "CaptainCreate")(h.cli.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: home.ID, Title: "Gemini", ProviderID: "mock", ModelID: "mock-sonnet"}))
 	painter := must[*protocol.Thread](t, "ThreadCreate")(h.cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		HostID: h.hostID, ProjectID: project.ID, WorktreeMode: "worktree", Title: "Painter", ProviderID: "mock", ModelID: "mock-sonnet",
 	}))
