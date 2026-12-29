@@ -396,11 +396,7 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		// Take them off the sandbox first: it may turn out that it can't be
 		// deleted. One that has just failed to answer is not asked again.
 		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil && preview.Copy == protocol.SandboxCopyCurrent {
-			offCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			for _, id := range append(with, p.ID) {
-				_, _ = cli.ThreadDelete(offCtx, id)
-			}
-			cancel()
+			takeOffSandbox(ctx, cli, append([]string{p.ID}, with...), 10*time.Second)
 		}
 		if err := s.destroySandbox(ctx, host, append(with, p.ID)); err != nil {
 			return nil, fmt.Errorf("the sandbox %q could not be deleted: %w", preview.Name, err)
@@ -426,6 +422,20 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		res = json.RawMessage(`{"ok":true}`)
 	}
 	return res, s.forgetThreadOf(ctx, hostID, p.ID)
+}
+
+// takeOffSandbox deletes threads on a sandbox, but waits no longer than limit.
+// The context does not end a write to a sandbox that has stopped reading. Such
+// a write is left behind, as other calls share the connection, and ends with it.
+func takeOffSandbox(ctx context.Context, cli *client.Client, ids []string, limit time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	go func() {
+		defer cancel()
+		for _, id := range ids {
+			_, _ = cli.ThreadDelete(ctx, id)
+		}
+	}()
+	<-ctx.Done()
 }
 
 // confirmSubagentSandboxes refuses to delete a thread of this machine when its

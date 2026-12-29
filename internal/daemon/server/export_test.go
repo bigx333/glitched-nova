@@ -53,3 +53,6 @@ func (s *Server) SandboxIsFresh(hostID string) bool {
 func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {
 	s.maybeTeardownEmptyEphemeralSandbox(hostID, captainID)
 }
+
+// TakeOffSandbox deletes threads on a sandbox that is about to be deleted.
+var TakeOffSandbox = takeOffSandbox

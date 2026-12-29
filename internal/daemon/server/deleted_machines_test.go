@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -718,5 +721,69 @@ func TestDeletingAKeptChatRemovesItsVisuals(t *testing.T) {
 				t.Errorf("the file of the visual is still there: %v", err)
 			}
 		})
+	}
+}
+
+// stallConn is a connection whose writes wait while the other side does not read.
+type stallConn struct {
+	net.Conn
+	stalled *atomic.Bool
+	resume  chan struct{}
+}
+
+func (c stallConn) Write(b []byte) (int, error) {
+	if c.stalled.Load() {
+		<-c.resume
+	}
+	return c.Conn.Write(b)
+}
+
+func TestSandboxThatStopsReadingDoesNotHoldUpItsDelete(t *testing.T) {
+	t.Parallel()
+	peer := startTestServer(t)
+	var stalled atomic.Bool
+	resume := make(chan struct{})
+	cli, err := client.New(client.Options{
+		StaticConfig: &protocol.BootstrapConfig{
+			HTTPURL: peer.URL(), WSURL: peer.WSURL(), Token: peer.Tokens().Full,
+			Scope: protocol.ScopeFull, ProtocolVersion: protocol.ProtocolVersion,
+		},
+		HTTPClient: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+			return stallConn{conn, &stalled, resume}, err
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+	th, err := cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "Last", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stalled.Store(true)
+	returned := make(chan struct{})
+	go func() {
+		server.TakeOffSandbox(t.Context(), cli, []string{th.ID}, 50*time.Millisecond)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(10 * time.Second):
+		t.Error("still waiting for a sandbox that has stopped reading")
+	}
+
+	// The connection serves other callers, so it must survive.
+	stalled.Store(false)
+	close(resume)
+	if _, err := cli.ThreadList(t.Context(), protocol.ThreadListParams{}); err != nil {
+		t.Errorf("the shared connection was cut: %v", err)
+	}
+	if state := cli.State(); state != client.StateConnected {
+		t.Errorf("connection state = %s", state)
 	}
 }
