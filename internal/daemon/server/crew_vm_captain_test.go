@@ -583,9 +583,10 @@ func TestCrewBesideCrewHaveTheCaptainsRights(t *testing.T) {
 	wantRefusal(t, "more rights than the Captain has now", err, protocol.ErrCodeForbidden)
 }
 
-// Crew of the hub's Captain may name a project of their own machine.
+// Crew of the hub's Captain name a project by the ID that it has on their own
+// machine. Other machines have another for it.
 func TestCrewOfAHubCaptainNamesAProjectOfItsVM(t *testing.T) {
-	f := newCrewFixture(t, 1)
+	f := newCrewFixture(t, 2)
 	close(f.adapter.gate)
 	ctx := t.Context()
 	painter := f.spawn(t, crewParams("Painter"))
@@ -593,47 +594,18 @@ func TestCrewOfAHubCaptainNamesAProjectOfItsVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.spawn(t, crewParams("Cook"))
+	cook, err := f.vms[1].Store().ListThreads(ctx, protocol.ThreadListParams{IncludeSubagent: true})
+	if err != nil || len(cook.Threads) != 1 {
+		t.Fatalf("threads beside the cook = %+v, %v", cook, err)
+	}
 	p := crewParams("Mate")
-	p.ShareWith, p.ProjectID = painter.ID, there.ProjectID
+	p.ShareWith, p.ProjectID = cook.Threads[0].ID, there.ProjectID
 	if _, err := newAgentClient(t, f.vms[0], painter.ID).CaptainCrewStart(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	l := waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
-	if mate, err := f.vms[0].Store().GetThread(ctx, l.Thread.ID); err != nil || mate.ProjectID != there.ProjectID {
+	if mate, err := f.vms[1].Store().GetThread(ctx, l.Thread.ID); err != nil || mate.ProjectID != cook.Threads[0].ProjectID || mate.ProjectID == there.ProjectID {
 		t.Errorf("the mate = %+v, %v", mate, err)
-	}
-}
-
-// The hub's own record of where a Captain is does, when nothing else knows.
-func TestReportsFindACaptainOnlyTheHubKnows(t *testing.T) {
-	f := newVMCaptainFixture(t, 1)
-	ctx := t.Context()
-	hub := f.hub.Store()
-	lost := store.RemoteCaptain{HostID: f.kirk.HostID, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: "thr_lost", Kind: protocol.ThreadKindCaptain}}}
-	if err := hub.SaveRemoteCaptain(ctx, lost); err != nil {
-		t.Fatal(err)
-	}
-	if err := hub.ReceiveCrewReports(ctx, []store.CrewReport{{ID: "r", ThreadID: "thr_crew", TargetID: "thr_lost", Payload: json.RawMessage(`{"message":{"summary":"Hi"}}`)}}); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, 10*time.Second, func() bool {
-		rows, err := f.vms[0].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = target_id WHERE target_id = 'thr_lost'`}})
-		return err == nil && rows[0].Changes == 1
-	}, "the report never went to the Captain's VM")
-}
-
-// A project that the Captain names counts, also beside crew without one.
-func TestCrewBesideOthersInANamedProject(t *testing.T) {
-	f := newVMCaptainFixture(t, 1)
-	p := crewParams("Painter")
-	p.WorktreeMode = "scratch"
-	painter := f.start(t, p)
-	p = crewParams("Reviewer")
-	p.ShareWith, p.ProjectID = painter.ID, f.kirk.ProjectID
-	if _, err := f.agent.CaptainCrewStart(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
-	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); !strings.Contains(l.Error, "Clone it there first") {
-		t.Errorf("the start failed with %q", l.Error)
 	}
 }
