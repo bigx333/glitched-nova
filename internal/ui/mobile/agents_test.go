@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -170,39 +171,48 @@ func TestAgentsTabUpdatesOnlyWhatChanged(t *testing.T) {
 		crew = append(crew, crewThread(fmt.Sprintf("c%03d", i), protocol.ThreadStatusWorking, i))
 	}
 	a := openAgentsTab(t, 393, crew...)
-	made := func(change func()) int {
-		t.Helper()
-		sum := func() (n int) {
-			for _, r := range a.tt.Remakes() {
-				if strings.Contains(r.At, "mobile/agents.go") {
-					n += r.Count
-				}
+	// ids returns the element of each tab and row by its name.
+	ids := func() map[string]uint64 {
+		out := map[string]uint64{}
+		for _, e := range a.tt.AccessAll() {
+			if name, _, _ := strings.Cut(e.Name, ","); e.Role == ui.RoleTab || e.Role == ui.RoleButton {
+				out[name] = e.ID
 			}
-			return n
 		}
-		before := sum()
-		change()
-		return sum() - before
+		return out
 	}
-	if n := made(func() {
-		for i := range 50 {
-			a.st.Threads[i].UpdatedAt = time.Now()
-			a.st.Touch(state.DomainThreads)
-			a.tt.Frame()
+	before := ids()
+	for i := range 50 {
+		a.st.Threads[i].UpdatedAt = time.Now()
+		a.st.Touch(state.DomainThreads)
+		a.tt.Frame()
+	}
+	a.st.Hosts = append(a.st.Hosts, protocol.Host{ID: "other", Name: "other", Kind: protocol.HostKindMachine})
+	a.st.Touch(state.DomainData)
+	a.settle()
+	if after := ids(); !maps.Equal(before, after) {
+		t.Errorf("updates that show nowhere rebuilt parts of the tab: %v, then %v", before, after)
+	}
+	a.set("c001", func(t *protocol.Thread) { t.Title = "renamed" })
+	after := ids()
+	delete(before, "c001")
+	delete(after, "renamed")
+	if !maps.Equal(before, after) {
+		t.Errorf("one row's title rebuilt others: %v, then %v", before, after)
+	}
+
+	// A row that changes group moves, and the others stay as they are.
+	a.set("c005", func(t *protocol.Thread) { t.NeedsAttention = true })
+	after = ids()
+	for _, name := range []string{"Release Captain", "c000", "c002", "c007"} {
+		if before[name] != after[name] {
+			t.Errorf("%s was rebuilt when another row moved", name)
 		}
-		a.st.Hosts = append(a.st.Hosts, protocol.Host{ID: "other", Name: "other", Kind: protocol.HostKindMachine})
-		a.st.Touch(state.DomainData)
-		a.settle()
-	}); n != 0 {
-		t.Errorf("updates that show nowhere rebuilt parts of the tab %d times", n)
 	}
-	if n := made(func() { a.set("c001", func(t *protocol.Thread) { t.Title = "renamed" }) }); n > 1 {
-		t.Errorf("one row's title rebuilt %d parts of the tab", n)
-	}
+	a.wantRows("needs you", "Release Captain c005 c000 renamed c002 c003 c004 c006 c007")
 	if !a.tt.HasExactText("renamed") {
 		t.Error("a shown row no longer updates")
 	}
-	a.wantRows("order", "Release Captain c000 renamed c002 c003 c004 c005 c006 c007")
 }
 
 // Counts of three digits still fit the smallest phone, with 44-point targets.
