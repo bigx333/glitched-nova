@@ -332,7 +332,7 @@ func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneSt
 		if th == nil {
 			return progress{}
 		}
-		done, total := state.TodoProgress(th.Todos)
+		done, total := state.TodoProgress(st.ThreadTodos(th))
 		return progress{done, total}
 	})
 
@@ -373,12 +373,12 @@ func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneSt
 						}
 						os.newTodoText.Set("")
 						os.showNewTodo.Set(false)
+						td := protocol.TodoItem{ID: fmt.Sprintf("todo-%d", time.Now().UnixNano()), Title: txt, Status: "pending"}
 						st.EditThreadTodos(threadID, func(todos []protocol.TodoItem) []protocol.TodoItem {
-							return append(todos, protocol.TodoItem{
-								ID:     fmt.Sprintf("todo-%d", time.Now().UnixNano()),
-								Title:  txt,
-								Status: "pending",
-							})
+							if slices.ContainsFunc(todos, func(t protocol.TodoItem) bool { return t.ID == td.ID }) {
+								return todos // The hub has it already.
+							}
+							return append(todos, td)
 						})
 					}
 					inp := theme.Field(os.newTodoText, theme.FieldSpec{Size: theme.SizeCompact}).
@@ -397,7 +397,7 @@ func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneSt
 			th, _ := st.FindThread(threadID)
 			var todos []protocol.TodoItem
 			if th != nil {
-				todos = th.Todos
+				todos = st.ThreadTodos(th)
 			}
 			if len(todos) == 0 {
 				ui.Show(func() bool { return !os.showNewTodo.Get() }, func() {

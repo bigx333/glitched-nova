@@ -16,7 +16,7 @@ import (
 func chatTodos(st *state.AppState, threadID string) []protocol.TodoItem {
 	_ = st.Track(state.DomainThreads)
 	if th, ok := chatThread(st, threadID); ok {
-		return th.Todos
+		return st.ThreadTodos(th)
 	}
 	return nil
 }

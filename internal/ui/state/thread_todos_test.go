@@ -16,6 +16,8 @@ type todoHub struct {
 	sent    [][]protocol.TodoItem
 	fail    error // what thread.update answers
 	failGet bool
+	// after runs once, right after the next thread.update, as the agent does.
+	after func()
 }
 
 func (h *todoHub) Call(_ context.Context, method string, params, result any) error {
@@ -23,10 +25,16 @@ func (h *todoHub) Call(_ context.Context, method string, params, result any) err
 	case protocol.MethodThreadUpdate:
 		p := params.(ThreadTodosUpdateParams)
 		h.sent = append(h.sent, p.Todos)
+		if h.fail == nil {
+			h.todos = p.Todos
+		}
+		if h.after != nil {
+			h.after()
+			h.after = nil
+		}
 		if h.fail != nil {
 			return h.fail
 		}
-		h.todos = p.Todos
 	case protocol.MethodThreadGet:
 		if h.failGet {
 			return ErrBackendUnavailable
@@ -58,10 +66,15 @@ func todoApp(hub *todoHub) (*AppState, chan func()) {
 func wantTodos(t *testing.T, s *AppState, want []protocol.TodoItem) {
 	t.Helper()
 	for where, th := range map[string]protocol.Thread{"the thread list": s.Threads[0], "the crew": s.CaptainRosters["cap"][0]} {
-		if !slices.Equal(th.Todos, want) {
-			t.Errorf("%s has %+v, want %+v", where, th.Todos, want)
+		if got := s.ThreadTodos(&th); !slices.Equal(got, want) {
+			t.Errorf("%s shows %+v, want %+v", where, got, want)
 		}
 	}
+}
+
+// syncTodos shows a list that was read from the hub.
+func syncTodos(s *AppState, todos []protocol.TodoItem) {
+	s.UpdateThreadCopies("t", func(th *protocol.Thread) { th.Todos = slices.Clone(todos) })
 }
 
 func TestTodoChangesReachTheHubInOrder(t *testing.T) {
@@ -72,7 +85,8 @@ func TestTodoChangesReachTheHubInOrder(t *testing.T) {
 	s.SetThreadTodoDone("t", 0, old[0], true)
 	wantTodos(t, s, todoList("completed", "in_progress")) // before the answer
 	// A list the hub read before the first change must not undo it.
-	s.UpdateThreadCopies("t", func(th *protocol.Thread) { th.Todos = slices.Clone(old) })
+	syncTodos(s, old)
+	wantTodos(t, s, todoList("completed", "in_progress"))
 	s.SetThreadTodoDone("t", 1, old[1], true)
 	(<-answers)()
 	(<-answers)()
@@ -112,7 +126,7 @@ func TestTodoChangeThatFailsGoesBack(t *testing.T) {
 			s, answers := todoApp(tc.hub)
 			s.SetThreadTodoDone("t", 0, was[0], true)
 			if tc.meanwhile != nil {
-				s.UpdateThreadCopies("t", func(th *protocol.Thread) { th.Todos = slices.Clone(tc.meanwhile) })
+				syncTodos(s, tc.meanwhile)
 			}
 			(<-answers)()
 			wantTodos(t, s, tc.want)
@@ -148,5 +162,99 @@ func TestTodoTickedInAListThatChanged(t *testing.T) {
 func TestTodoProgress(t *testing.T) {
 	if done, total := TodoProgress(todoList("completed", "pending", "canceled", "in_progress", "completed")); done != 2 || total != 4 {
 		t.Errorf("%d of %d, want 2 of 4", done, total)
+	}
+}
+
+// The agent adds an item while a tick is being saved and another waits. The
+// app may have its list before the answer, and no order of them loses anything.
+func TestTodosTheAgentChangesMeanwhile(t *testing.T) {
+	was := todoList("pending", "pending")
+	for _, tc := range []struct {
+		name   string
+		fail   error
+		synced bool // the agent's list is in the app before the answer
+		want   []protocol.TodoItem
+	}{
+		{"saved", nil, false, todoList("completed", "completed", "pending")},
+		{"saved, list came first", nil, true, todoList("completed", "completed", "pending")},
+		{"refused", errors.New("no"), false, todoList("pending", "completed", "pending")},
+		{"refused, list came first", errors.New("no"), true, todoList("pending", "completed", "pending")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := &todoHub{todos: slices.Clone(was), fail: tc.fail}
+			s, answers := todoApp(hub)
+			hub.after = func() { hub.todos = append(slices.Clone(hub.todos), todoList("", "", "pending")[2]) }
+			s.SetThreadTodoDone("t", 0, was[0], true)
+			first := <-answers
+			s.SetThreadTodoDone("t", 1, was[1], true)
+			if tc.synced {
+				syncTodos(s, hub.todos)
+			}
+			hub.fail = nil
+			first()
+			for len(s.todoEdits) > 0 {
+				(<-answers)()
+			}
+			wantTodos(t, s, tc.want)
+			if !slices.Equal(hub.todos, tc.want) {
+				t.Errorf("the hub has %+v, want %+v", hub.todos, tc.want)
+			}
+		})
+	}
+}
+
+// A list that the agent clears, or writes anew, right after a change is what
+// shows in the end, whatever the answer to the change has.
+func TestTodosTheAgentWritesLast(t *testing.T) {
+	was := todoList("pending")
+	for name, last := range map[string][]protocol.TodoItem{"cleared": nil, "new": todoList("completed", "in_progress")} {
+		for _, fail := range []error{nil, errors.New("no")} {
+			hub := &todoHub{todos: slices.Clone(was), fail: fail}
+			s, answers := todoApp(hub)
+			hub.after = func() { hub.todos = last }
+			s.SetThreadTodoDone("t", 0, was[0], true)
+			(<-answers)()
+			wantTodos(t, s, last)
+			if len(s.todoEdits) != 0 {
+				t.Errorf("%s, %v: still waits", name, fail)
+			}
+		}
+	}
+
+	// The read after a refusal is older than the list the app got since.
+	hub := &todoHub{todos: slices.Clone(was), fail: errors.New("no")}
+	s, answers := todoApp(hub)
+	s.SetThreadTodoDone("t", 0, was[0], true)
+	answer := <-answers
+	hub.todos = todoList("in_progress", "pending")
+	syncTodos(s, hub.todos)
+	answer()
+	(<-answers)()
+	wantTodos(t, s, hub.todos)
+}
+
+// pinnedHub is a backend whose hub the user can switch.
+type pinnedHub struct {
+	BaseBackend
+	active *todoHub
+}
+
+func (p *pinnedHub) PinCall() func(context.Context, string, any, any) error { return p.active.Call }
+
+// A change goes to the hub it was made on, also when it is sent after a switch.
+func TestTodoChangeStaysOnItsHub(t *testing.T) {
+	hub, other := &todoHub{todos: todoList("pending")}, &todoHub{todos: todoList("pending")}
+	s, _ := todoApp(hub)
+	backend := &pinnedHub{active: hub}
+	s.Backend = backend
+	var answer func()
+	done := make(chan struct{})
+	s.asyncDispatch = func(fn func()) { answer = fn; close(done) }
+	s.SetThreadTodoDone("t", 0, hub.todos[0], true)
+	backend.active = other
+	<-done
+	answer()
+	if len(hub.sent) != 1 || len(other.sent) != 0 {
+		t.Errorf("sent %+v to its hub and %+v to the other", hub.sent, other.sent)
 	}
 }
