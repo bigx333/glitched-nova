@@ -129,7 +129,14 @@ func TestACPNamesTextBlocks(t *testing.T) {
 		params, _ := json.Marshal(map[string]any{"sessionId": "s", "update": json.RawMessage(update)})
 		s.handleNotification("session/update", params, params)
 	}
-	checkBlocks(t, drainEvents(s.events), []string{"One word.", "Two.", "Three.", "Four."},
+	evs := drainEvents(s.events)
+	// Only the call that already ran reported in the middle of the text.
+	for _, ev := range evs {
+		if mid := ev.ToolCallUpdate != nil && ev.ToolCallUpdate.ItemID == "before"; ev.MidBlock != mid {
+			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
+		}
+	}
+	checkBlocks(t, evs, []string{"One word.", "Two.", "Three.", "Four."},
 		[]string{"Plan.", "Plan:\n- [ ] Step\n", "Hm."})
 }
 
