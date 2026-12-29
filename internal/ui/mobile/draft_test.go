@@ -115,7 +115,7 @@ func TestPhoneDraftFollowsItsChat(t *testing.T) {
 	wantDraft(t, tt, sh, "another chat meanwhile", "")
 	launched := protocol.Thread{ID: "th-paint", Title: "Paint", Status: protocol.ThreadStatusIdle}
 	sh.MessagesLoaded[launched.ID] = true
-	st.ApplyLaunch(protocol.Launch{ID: pending, Status: protocol.LaunchDone, Thread: &launched})
+	st.ApplyLaunch(protocol.Launch{ID: pending, Rev: 1, Status: protocol.LaunchDone, Thread: &launched})
 	tt.Frame()
 	sh.openThread(st, launched.ID)
 	wantDraft(t, tt, sh, "the thread that it became", "Then paint it", "beach.png")
