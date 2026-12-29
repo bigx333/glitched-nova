@@ -50,7 +50,7 @@ func (s *AppState) BusyDelivery(canSteer bool) string {
 // StartingTurn reports whether threadID's turn is still to be confirmed by the
 // hub, which can take minutes while a sandbox wakes.
 func (s *AppState) StartingTurn(threadID string) bool {
-	if th, ok := s.FindThread(threadID); !ok || th.ActiveRunID != "" {
+	if th, ok := s.FindThread(threadID); ok && th.ActiveRunID != "" {
 		return false
 	}
 	return slices.ContainsFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool {
