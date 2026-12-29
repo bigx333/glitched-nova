@@ -318,8 +318,8 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	l.crew = append(l.crew, mixedCrew()...)
 	l.sync()
 	l.tt.Frame()
-	if l.tt.HasText("Idle 4") {
-		t.Error("the filter came while the pointer was over the rows")
+	if l.tt.HasText("Idle 4") || l.tt.HasText("Show more") {
+		t.Error("the filter or paging came while the pointer was over the rows")
 	}
 	l.tt.MoveTo(ui.Point{})
 	l.settle()
@@ -335,6 +335,8 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	l.sync()
 	l.settle()
 	l.click("All 0")
+	l.wantTexts("No current crew.")
+	l = openCrewList(t, 720, &archiveBackend{archived: []protocol.Thread{archived(crewMember("a-1", idle, 3))}})
 	l.wantTexts("No current crew.")
 
 	var crew []protocol.Thread

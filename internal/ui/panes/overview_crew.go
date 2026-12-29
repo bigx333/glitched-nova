@@ -45,6 +45,7 @@ type crewListState struct {
 	// while the pointer is over them.
 	shown    []protocol.Thread
 	shownFor crewPage
+	paged    bool // some crew were behind "Show more" then
 	filtered bool // the filter has shown, so it stays
 
 	// archived is the Captain's archived crew, which no roster carries.
@@ -247,8 +248,8 @@ func (l *crewListState) view(st *state.AppState, crew []protocol.Thread, hold bo
 				rows[row] = *t
 			} else if needsYou(t) {
 				rows = append(rows, *t)
-			} else if matches(t) {
-				v.left++
+			} else if matches(t) && l.paged {
+				v.left++ // but no paging appears under the pointer
 			}
 		}
 	} else {
@@ -276,6 +277,7 @@ func (l *crewListState) view(st *state.AppState, crew []protocol.Thread, hold bo
 		for _, i := range order {
 			rows = append(rows, all[i])
 		}
+		l.paged = v.left > 0
 	}
 	l.shown, l.shownFor = rows, page
 
@@ -284,7 +286,7 @@ func (l *crewListState) view(st *state.AppState, crew []protocol.Thread, hold bo
 		v.rows[i] = crewRow{th: rows[i], needsYou: needsYou(&rows[i])}
 	}
 	v.expanded = page.extra > 0 && len(rows)+v.left > crewFirstRows+crewSlackRows
-	v.noMatch = v.showFilter && v.counts[page.filter] == 0
+	v.noMatch = v.counts[page.filter] == 0 && (v.showFilter || len(all) > 0)
 	if page.filter == state.CrewDone {
 		v.archivedErr = l.archivedErr
 	}
@@ -483,10 +485,10 @@ func (m *Manager) renderCrewFoot(c *ui.Context, st *state.AppState, threadID str
 			os.crewList.archivedFor = ""
 			m.fetchArchivedCrew(c, st, threadID, os)
 		})
-	case f.empty:
-		note("No crew threads assigned to this Captain yet.")
 	case f.noMatch && f.filter == state.CrewAll:
 		note("No current crew.")
+	case f.empty:
+		note("No crew threads assigned to this Captain yet.")
 	case f.noMatch:
 		note("No " + strings.ToLower(f.filter.String()) + " crew.")
 	}
