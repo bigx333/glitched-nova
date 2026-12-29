@@ -84,7 +84,7 @@ func (s *Server) greetHub(ctx context.Context) {
 		if err := s.pool.WaitRelay(ctx); err != nil {
 			return
 		}
-		status, _, err := s.askHub(ctx, hubHelloPath, nil)
+		status, _, err := s.askHub(ctx, hubCallWait, hubHelloPath, nil)
 		if err == nil {
 			s.hubManages.Store(status == http.StatusOK)
 			return
@@ -96,12 +96,12 @@ func (s *Server) greetHub(ctx context.Context) {
 	}
 }
 
-func (s *Server) askHub(ctx context.Context, path string, body []byte) (int, []byte, error) {
+func (s *Server) askHub(ctx context.Context, wait time.Duration, path string, body []byte) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, accountpool.RelayBaseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
-	resp, err := s.pool.RelayClient(hubCallWait).Do(req)
+	resp, err := s.pool.RelayClient(wait).Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -222,7 +222,7 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 			if err != nil {
 				return nil, true, err
 			}
-			call.Project = &protocol.LaunchProject{Name: project.Name, CloneURL: protocol.ProjectCloneURL(project), RepoIdentity: project.RepoIdentity}
+			call.Project = launchProject(project)
 		}
 		inheritModel(&start, own)
 		start.Effort = cmp.Or(start.Effort, own.Effort)
@@ -258,7 +258,7 @@ func (s *Server) callHub(ctx context.Context, call hubCall) (json.RawMessage, er
 	if err != nil {
 		return nil, err
 	}
-	status, raw, err := s.askHub(ctx, hubCallPath, body)
+	status, raw, err := s.askHub(ctx, hubCallWait, hubCallPath, body)
 	if err != nil {
 		return nil, hubAway()
 	}
@@ -288,20 +288,26 @@ func (s *Server) serveHubRPC(w http.ResponseWriter, r *http.Request, hostID stri
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	case r.URL.Path == hubHelloPath:
 	case r.URL.Path == hubCallPath:
-		var call hubCall
-		var reply hubReply
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, hubCallLimit)).Decode(&call); err != nil {
-			reply.Error = protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "unreadable call", false)
-		} else if res, err := s.answerSandbox(r.Context(), hostID, call); err != nil {
-			reply.Error = mapRPCError(err)
-		} else if reply.Result, err = json.Marshal(res); err != nil {
-			reply.Error = mapRPCError(err)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(reply)
+		answerHubCall(w, r, func(ctx context.Context, call hubCall) (any, error) { return s.answerSandbox(ctx, hostID, call) })
+	case r.URL.Path == hubIssuesPath:
+		answerHubCall(w, r, func(ctx context.Context, call hubIssueCall) (any, error) { return s.answerIssues(ctx, hostID, call) })
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func answerHubCall[T any](w http.ResponseWriter, r *http.Request, answer func(context.Context, T) (any, error)) {
+	var call T
+	var reply hubReply
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, hubCallLimit)).Decode(&call); err != nil {
+		reply.Error = protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "unreadable call", false)
+	} else if res, err := answer(r.Context(), call); err != nil {
+		reply.Error = mapRPCError(err)
+	} else if reply.Result, err = json.Marshal(res); err != nil {
+		reply.Error = mapRPCError(err)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(reply)
 }
 
 // captainOfCaller returns whose crew an agent on hostID may work with: its

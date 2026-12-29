@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -184,5 +185,87 @@ func TestBoatSleepingHistoryCachedOnHubWithoutWake(t *testing.T) {
 	}
 	if _, ok, err := hub.Store().GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: th.ID}); err != nil || ok {
 		t.Fatalf("expected hub cache deleted after HostForgetDeleted, got ok=%v err=%v", ok, err)
+	}
+}
+
+// The hub's copy has no gap that it doesn't know: a short read leaves it as it
+// is, and messages missing after a long absence are copied before the machine
+// sleeps.
+func TestCopyOfALongChatIsWhole(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	e := newRemoteAttachmentEnv(t)
+	th := e.createThread(t, "Start")
+	base := time.Now().UTC().Add(time.Minute)
+	n := 0
+	add := func(count int) {
+		t.Helper()
+		for range count {
+			n++
+			if _, err := e.peer.Store().CreateMessage(ctx, protocol.Message{ID: fmt.Sprintf("m%03d", n), ThreadID: th.ID, Role: protocol.RoleAssistant, Text: "x", CreatedAt: base.Add(time.Duration(n) * time.Second)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		title := fmt.Sprint("With ", n) // a change with an event, so that it isn't "unchanged"
+		if _, err := e.cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Title: &title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(p protocol.MessageListParams) *protocol.MessageListResult {
+		t.Helper()
+		p.ThreadID = th.ID
+		res, err := e.cli.MessageList(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	// whole fails unless the copy has all messages up to its newest one, or says
+	// where it hasn't.
+	whole := func(when string) int {
+		t.Helper()
+		got, last, before := 0, -1, ""
+		for {
+			page := read(protocol.MessageListParams{CacheOnly: true, Limit: 200, BeforeID: before})
+			for i := len(page.Messages) - 1; i >= 0; i-- {
+				var k int
+				if _, err := fmt.Sscanf(page.Messages[i].ID, "m%d", &k); err != nil {
+					continue
+				}
+				if last > 0 && k != last-1 {
+					t.Errorf("%s: m%03d comes right before m%03d", when, k, last)
+				}
+				got, last = got+1, k
+			}
+			if !page.HasMore || len(page.Messages) == 0 {
+				return got
+			}
+			before = page.Messages[0].ID
+		}
+	}
+
+	add(30)
+	read(protocol.MessageListParams{Limit: 200})
+	whole("after the first read")
+	add(230)
+	if got := read(protocol.MessageListParams{Limit: 20}); len(got.Messages) != 20 {
+		t.Fatalf("%d messages, want 20", len(got.Messages))
+	}
+	whole("after a short read")
+	read(protocol.MessageListParams{Limit: 200})
+	if got := read(protocol.MessageListParams{CacheOnly: true, Limit: 200}); len(got.Messages) != 200 || !got.HasMore {
+		t.Errorf("the copy's page has %d messages, more: %v", len(got.Messages), got.HasMore)
+	}
+
+	sandboxes, err := e.cli.SandboxList(ctx, protocol.SandboxListParams{})
+	if err != nil || len(sandboxes.Sandboxes) != 1 {
+		t.Fatalf("%+v %v", sandboxes, err)
+	}
+	if _, err := e.cli.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: sandboxes.Sandboxes[0].ID, HostID: e.hostID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := whole("asleep"); got != n {
+		t.Errorf("the copy has %d messages once the machine sleeps, want %d", got, n)
 	}
 }

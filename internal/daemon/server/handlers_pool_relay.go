@@ -59,7 +59,11 @@ func (s *Server) servePoolRelayOnce(ctx context.Context, hostID string, cli *cli
 	if err != nil {
 		return err
 	}
-	return s.pool.ServeRelay(ctx, accountpool.RelayConn(ctx, ws), hostID, attached)
+	s.issueTakeovers.Store(hostID, &issueTakeover{}) // before it can ask for issues
+	return s.pool.ServeRelay(ctx, accountpool.RelayConn(ctx, ws), hostID, func() {
+		go s.greetIssuesOf(ctx, hostID)
+		attached()
+	})
 }
 
 // handlePoolRelay accepts the pool owner's relay. Whoever holds it sees and
