@@ -299,6 +299,9 @@ func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
 			st.OpenOrFocusThread(res.TargetThread.ID)
 		}
 		dest := st.HostDisplayName(targetHostID)
+		if place := st.HostPlace(targetHostID); place.Hub {
+			dest = place.Label
+		}
 		body := "Moved to " + dest
 		if len(res.Warnings) > 0 {
 			body += " · Warning: " + strings.Join(res.Warnings, "; ")

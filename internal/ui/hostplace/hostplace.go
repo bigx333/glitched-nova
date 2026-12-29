@@ -28,7 +28,7 @@ func Chip(place state.HostPlace) ui.Element {
 		Label:    place.Label,
 		MaxLabel: maxLabel,
 	}).Tooltip(full).Label(full)
-	if place.Kind == state.HostPlaceMachine {
+	if place.LabelNamesMachine() {
 		chip.Style(style.NoShrink(false), style.Shrink(4), style.MinWidth(minMachine))
 	}
 	return chip

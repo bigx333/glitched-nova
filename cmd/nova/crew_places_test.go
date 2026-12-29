@@ -174,7 +174,7 @@ func TestCrewPlacesInMenusAndSearch(t *testing.T) {
 
 	g.clickPrefix("3 Needs you")
 	g.settle()
-	if !g.tt.HasText("Docker · nova-e2e · Needs you") {
+	if !g.tt.HasText("Docker on prod-vps · nova-e2e · Needs you") {
 		t.Errorf("the Needs you menu does not say where crew run; texts=%q", g.tt.Texts())
 	}
 	g.tt.CloseMenu()

@@ -32,7 +32,8 @@ type HostPlace struct {
 	// Icon is the SF Symbol of the kind.
 	Icon string
 	// Label is the short visible text: the kind of a sandbox, whose name is
-	// usually generated, and the name of a machine.
+	// usually generated, and the name of a machine. A Docker sandbox on a
+	// remote hub has both.
 	Label string
 	// Title is the kind in words, as "Cloud sandbox".
 	Title string
@@ -53,6 +54,12 @@ func (p HostPlace) Elsewhere() bool { return p.Kind != HostPlaceLocal }
 // "Cloud sandbox · boat-api · Sleeping".
 func (p HostPlace) Description() string {
 	return strings.Join(slices.DeleteFunc([]string{p.Title, p.Name, p.Status}, func(s string) bool { return s == "" }), " · ")
+}
+
+// LabelNamesMachine reports whether Label holds the name of a machine, which
+// can be long.
+func (p HostPlace) LabelNamesMachine() bool {
+	return p.Kind == HostPlaceMachine || p.Kind == HostPlaceDocker && p.Label != "Docker"
 }
 
 // NamedLabel is Label with the name of a sandbox, for surfaces without
@@ -200,7 +207,7 @@ func (s *AppState) sandboxPlace(provider protocol.SandboxProviderID, name string
 	if SandboxProviderIsLocal(provider) {
 		p.Kind, p.Label, p.Title = HostPlaceDocker, "Docker", "Local Docker sandbox"
 		if s != nil && !s.hubIsHere() {
-			p.Title = "Docker sandbox on " + s.ActiveHubLabel()
+			p.Label, p.Title = "Docker on "+s.ActiveHubLabel(), "Docker sandbox on "+s.ActiveHubLabel()
 		}
 	}
 	return p

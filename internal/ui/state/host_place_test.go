@@ -79,7 +79,7 @@ func TestHostPlaceOnRemoteHub(t *testing.T) {
 		t.Errorf("this computer as a peer of the hub: %+v", got)
 	}
 	// Docker sandboxes are the hub's, not this computer's.
-	if got := st.HostPlace("cloud:docker"); got.Description() != "Docker sandbox on prod-vps" {
+	if got := st.HostPlace("cloud:docker"); got.Label != "Docker on prod-vps" || got.Description() != "Docker sandbox on prod-vps" {
 		t.Errorf("a Docker sandbox on the hub: %+v", got)
 	}
 
