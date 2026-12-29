@@ -20,6 +20,9 @@ import (
 const (
 	defaultMaxSourceCacheEntries = 24
 	sourceFetchTimeout           = 10 * time.Second
+	// lightboxImagesKept is how many images on each side of the shown one stay
+	// loaded, so that going back and forth doesn't load them again.
+	lightboxImagesKept = 2
 )
 
 // RuntimeConfig configures a cohesive visuals.Runtime facade shared by
@@ -617,9 +620,11 @@ func (rt *Runtime) OpenImages(items []ImageItem, index int) {
 }
 
 // forgetLoaded drops the images that OpenImages loaded, and stops loading them.
-func (rt *Runtime) forgetLoaded() {
-	for _, it := range rt.lbLoaded {
-		if it.Load != nil {
+func (rt *Runtime) forgetLoaded() { rt.forgetLoadedExcept(func(int) bool { return false }) }
+
+func (rt *Runtime) forgetLoadedExcept(keep func(i int) bool) {
+	for i, it := range rt.lbLoaded {
+		if it.Load != nil && !keep(i) {
 			rt.Images.Forget(it)
 		}
 	}
@@ -701,6 +706,13 @@ func (rt *Runtime) RenderLightbox() {
 			rt.releaseLightboxHTML()
 			rt.forgetLoaded()
 		}
+	})
+	// Going through many large images keeps only those nearest to the one shown.
+	ui.Watch(rt.Lightbox.ImageIndex.Get, func(at, _ int) {
+		rt.forgetLoadedExcept(func(i int) bool {
+			away := max(i-at, at-i)
+			return min(away, len(rt.lbLoaded)-away) <= lightboxImagesKept
+		})
 	})
 	RenderLightbox(rt.Lightbox, rt.Images, func(zoom float64) {
 		_ = rt.lbRev.Get()
