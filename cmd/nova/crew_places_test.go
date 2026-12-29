@@ -116,9 +116,7 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 		{"timeline cards", func(g *gallery) {
 			g.st.Sidebar.Open = false
 			g.st.OpenOrFocusThread(placesCaptain)
-			if l := g.st.LayoutForThread(placesCaptain); l.Root.LeafCount() > 1 {
-				g.st.ToggleRightPane(placesCaptain) // the Overview marks them too
-			}
+			g.st.ToggleRightPane(placesCaptain) // hide the Overview, which marks them too
 		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -241,11 +239,20 @@ func TestCrewPlacesStayPutWhileCrewStream(t *testing.T) {
 		t.Errorf("the deltas did not reach the thread: %+v", msgs)
 	}
 
+	count := func(want string) (n int) {
+		for _, a := range g.tt.AccessAll() {
+			if strings.Contains(a.Name, want) {
+				n++
+			}
+		}
+		return n
+	}
+	marks := count("Cloud sandbox · boat-api")
 	g.st.Hosts[2].Name = "boat-renamed"
 	g.st.Touch(state.DomainData)
 	g.tt.Frame()
-	if !accessContains(g.tt, "Cloud sandbox · boat-renamed") || accessContains(g.tt, "Cloud sandbox · boat-api") {
-		t.Error("the marks no longer follow their hosts")
+	if n := count("Cloud sandbox · boat-renamed"); marks < 2 || n != marks {
+		t.Errorf("%d of %d marks follow their host's new name", n, marks)
 	}
 }
 
