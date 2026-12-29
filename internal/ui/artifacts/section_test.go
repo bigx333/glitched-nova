@@ -22,6 +22,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/visuals"
 )
 
 type captureBackend struct {
@@ -142,6 +143,72 @@ func TestArtifactSectionLayoutAndActions(t *testing.T) {
 	backend.mu.Unlock()
 	if callsAfter != callsBefore {
 		t.Fatalf("unrelated Notify() triggered %d extra artifact.list calls", callsAfter-callsBefore)
+	}
+	if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 {
+		t.Fatalf("untracked %v static %v", tt.Untracked(), tt.StaticEffects())
+	}
+}
+
+func TestScreenshotPreviewEnlarges(t *testing.T) {
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2880, 1800))); err != nil {
+		t.Fatal(err)
+	}
+	const name = "crew-locations-desktop.png"
+	backend := &captureBackend{data: b.Bytes(), items: []protocol.ThreadArtifact{
+		{ID: "shot", ThreadID: "thread", Kind: protocol.ArtifactScreenshot, FileName: name, SizeBytes: int64(b.Len()), SHA256: fmt.Sprintf("%x", sha256.Sum256(b.Bytes()))},
+	}}
+	st := state.NewAppState(backend)
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+	t.Cleanup(rt.Close)
+	st.VisualRuntime = rt
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		ui.Column().Style(s.Width(420), s.Height(s.Fill)).Children(func() {
+			artifacts.Section(st, "artifacts", protocol.ArtifactListParams{ThreadID: "thread"})
+		})
+		rt.RenderLightbox()
+	}, 1200, 800)
+	awaitView(t, tt, "Open "+name, true)
+	if err := tt.Click("Open " + name); err != nil {
+		t.Fatal(err)
+	}
+	awaitView(t, tt, "Enlarge "+name, true)
+	if btn, ok := tt.AccessByRole(ui.RoleButton, "Enlarge "+name); !ok || btn.Bounds.X+btn.Bounds.W > 420 {
+		t.Fatalf("preview button = %+v, %v", btn, ok)
+	}
+	if !tt.HasExactText("Enlarge") {
+		t.Fatalf("the preview does not say that it enlarges: %v", tt.Texts())
+	}
+
+	// With the mouse, then with the keyboard; Escape closes it and gives the
+	// focus back to the preview.
+	for _, open := range []func() error{
+		func() error { return tt.Click("Enlarge " + name) },
+		func() error {
+			if err := tt.Focus("Enlarge " + name); err != nil {
+				return err
+			}
+			tt.Key(0, ui.KeyEnter)
+			return nil
+		},
+	} {
+		if err := open(); err != nil {
+			t.Fatal(err)
+		}
+		awaitView(t, tt, "Close lightbox", true)
+		if img, ok := tt.AccessByRole(ui.RoleImage, name); !ok || img.Bounds.W < 900 {
+			t.Fatalf("enlarged image = %+v, %v", img, ok)
+		}
+		tt.Key(0, ui.KeyEscape)
+		if rt.Lightbox.Open.Peek() {
+			t.Fatal("Escape did not close the lightbox")
+		}
+		tt.Advance(time.Second) // it fades out
+		awaitView(t, tt, "Close lightbox", false)
+		if !tt.Focused("Enlarge " + name) {
+			t.Fatal("closing did not give the focus back to the preview")
+		}
 	}
 	if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 {
 		t.Fatalf("untracked %v static %v", tt.Untracked(), tt.StaticEffects())
