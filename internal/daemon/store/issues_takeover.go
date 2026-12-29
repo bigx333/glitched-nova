@@ -24,7 +24,7 @@ type IssueExport struct {
 // What one machine can hand over at once. The rest comes the next time.
 const (
 	maxIssuesTaken  = 2000
-	maxIssueRows    = 500 // comments, links, relations and labels of one issue, each
+	maxIssueRows    = 500 // comments, links, relations and labels of one issue, each, and all labels
 	maxIssueText    = 1 << 20
 	maxIssueName    = 1000
 	maxIssueNumber  = 1_000_000
@@ -108,7 +108,7 @@ func (s *Store) TakeOverIssues(ctx context.Context, hostID, hostName string, the
 			if j := slices.IndexFunc(labels, func(l protocol.IssueLabel) bool { return l.Name == name }); j >= 0 {
 				return labels[j].ID
 			}
-			if name == "" {
+			if name == "" || len(labels) >= maxIssueRows {
 				return ""
 			}
 			l := protocol.IssueLabel{ID: "lbl_" + uuid.NewString(), Name: name, Color: cut(there.Labels[i].Color, 32)}
