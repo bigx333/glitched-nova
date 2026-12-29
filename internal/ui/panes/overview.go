@@ -13,6 +13,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/artifacts"
+	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/prcontrols"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -285,17 +286,10 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 					theme.Label(theme.Small, label, style.Color{}).Style(style.SingleLine(true), style.MinWidth(0), style.Shrink(1))
 				})
 			}
-			hostID := resolveThreadHostID(st, th.ID)
-			if st.IsRemoteHost(hostID) {
-				hostIcon := "laptopcomputer"
-				if h, ok := st.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
-					if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderDocker {
-						hostIcon = "shippingbox"
-					} else {
-						hostIcon = "cloud"
-					}
-				}
-				prop(hostIcon, st.HostDisplayName(hostID))
+			placed := *th
+			placed.HostID = resolveThreadHostID(st, th.ID)
+			if place, marked := st.ThreadPlace(placed); marked {
+				prop(place.Icon, place.NamedLabel())
 			}
 			if pr := projectForThread(st, th.ID); pr != nil {
 				prop("folder", pr.Name)
@@ -602,8 +596,8 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 							if ch.Kind == protocol.ThreadKindSideThread {
 								icon = "bubble.left.and.bubble.right"
 							}
-							if isCrewActive(ch) {
-								theme.Spinner(theme.IconControl, style.Palette.Accent)
+							if state.CrewWorking(ch) {
+								theme.Activity(theme.IconControl, true)
 							} else {
 								theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
 							}
@@ -611,10 +605,8 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 							if title == "" {
 								title = ch.ID
 							}
-							dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
-							if st.IsRemoteHost(ch.HostID) {
-								theme.NeutralChip(st.HostDisplayName(ch.HostID))
-							}
+							dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.MinWidth(crewTitleMin), style.SingleLine(true))
+							hostplace.Mark(st, ch)
 							theme.TonalChip(threadStatusTone(ch.Status), string(ch.Status))
 						})
 						if depth < 3 {
@@ -680,9 +672,9 @@ func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []prot
 	return crew
 }
 
-func isCrewActive(t protocol.Thread) bool {
-	return t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusWaiting
-}
+// crewTitleMin is what a crew row's title keeps in a narrow pane; the name of
+// the machine it runs on gives way instead.
+const crewTitleMin float32 = 64
 
 func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
 	ui.Dynamic(func() {
@@ -750,14 +742,12 @@ func renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *
 					})
 					row.Children(func() {
 						if state.CrewWorking(mb) {
-							theme.Spinner(theme.IconControl, style.Palette.Accent)
+							theme.Activity(theme.IconControl, true)
 						} else {
 							theme.Icon("person.crop.circle", theme.IconControl, style.Palette.TextMuted)
 						}
-						dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
-						if st.IsRemoteHost(mb.HostID) {
-							theme.NeutralChip(st.HostDisplayName(mb.HostID))
-						}
+						dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.MinWidth(crewTitleMin), style.SingleLine(true))
+						hostplace.Mark(st, mb)
 						theme.TonalChip(threadStatusTone(mb.Status), string(mb.Status))
 					})
 				}

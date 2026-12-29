@@ -18,6 +18,7 @@ import (
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
@@ -3482,6 +3483,7 @@ func renderNotificationCard(
 								if data.Branch != "" {
 									theme.Label(theme.Mono, "Branch: "+data.Branch, p.TextMuted).Style(mygostyle.SingleLine(true))
 								}
+								hostplace.MarkCrew(st, data.FromThreadID)
 								if data.FromThreadID != "" {
 									targetID := data.FromThreadID
 									theme.Button(key+"-open-crew", theme.ButtonSpec{
@@ -3497,14 +3499,19 @@ func renderNotificationCard(
 						}
 					})
 			}, func() {
-				if data.Preview != "" {
-					var previews *state.PlainPreviewCache
-					if ts != nil {
-						previews = &ts.NotifPreviews
-					}
-					theme.Label(theme.Small, previews.Text(expandKey, data.Preview), p.TextSecondary).
-						Style(mygostyle.Padding(0, 0, 0, theme.SizeCompact.Height()+theme.Space8), mygostyle.SingleLine(true))
+				if data.Preview == "" && data.FromThreadID == "" {
+					return
 				}
+				var previews *state.PlainPreviewCache
+				if ts != nil {
+					previews = &ts.NotifPreviews
+				}
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8),
+					mygostyle.Padding(0, 0, 0, theme.SizeCompact.Height()+theme.Space8)).Children(func() {
+					theme.Label(theme.Small, previews.Text(expandKey, data.Preview), p.TextSecondary).
+						Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+					hostplace.MarkCrew(st, data.FromThreadID)
+				})
 			})
 		})
 }
