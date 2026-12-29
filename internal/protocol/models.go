@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"slices"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -330,6 +331,39 @@ type TodoItem struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
 	Status string `json:"status"` // "pending" | "in_progress" | "completed" | "canceled"
+}
+
+const (
+	TodoChangeSet    = "set" // the status
+	TodoChangeAdd    = "add"
+	TodoChangeRemove = "remove"
+)
+
+// TodoChange changes one item of a thread's to-dos and leaves the rest as it is.
+type TodoChange struct {
+	Op    string   `json:"op"`
+	Index int      `json:"index"` // Where the item was shown. Agents name the items, so two can have one ID.
+	Item  TodoItem `json:"item"`
+}
+
+// Apply returns a copy of todos with the change. An item that is gone, or is
+// already as the change wants it, changes nothing.
+func (c TodoChange) Apply(todos []TodoItem) []TodoItem {
+	todos = append([]TodoItem{}, todos...)
+	same := func(t TodoItem) bool { return t.ID == c.Item.ID && t.Title == c.Item.Title }
+	i := c.Index
+	if i < 0 || i >= len(todos) || !same(todos[i]) {
+		i = slices.IndexFunc(todos, same)
+	}
+	switch {
+	case c.Op == TodoChangeAdd && i < 0:
+		todos = append(todos, c.Item)
+	case c.Op == TodoChangeSet && i >= 0:
+		todos[i].Status = c.Item.Status
+	case c.Op == TodoChangeRemove && i >= 0:
+		todos = slices.Delete(todos, i, i+1)
+	}
+	return todos
 }
 
 // Thread is the core conversation & workspace entity (Nova "Jam").

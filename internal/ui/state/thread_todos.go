@@ -18,7 +18,8 @@ const (
 )
 
 // ThreadTodosUpdateParams carries a thread's whole to-do list over
-// protocol.MethodThreadUpdate, also an empty one.
+// protocol.MethodThreadUpdate, also an empty one, for daemons that don't know
+// protocol.TodoChange.
 type ThreadTodosUpdateParams struct {
 	ID    string              `json:"id"`
 	Todos []protocol.TodoItem `json:"todos"`
@@ -40,219 +41,121 @@ func TodoProgress(todos []protocol.TodoItem) (done, total int) {
 	return done, total
 }
 
-// todoEdit changes a list of to-dos of its own. It can run more than once, on
-// newer lists too.
-type todoEdit func([]protocol.TodoItem) []protocol.TodoItem
-
 // todoEdits are the changes of one thread's to-dos that the hub has not
-// answered. The copies of the thread keep the hub's list meanwhile, and
-// ThreadTodos lays the changes over it. The hub takes only whole lists, so they
-// are sent one after another, each made from the list the hub has just then.
+// answered, oldest first. They go to the hub that the first was made on, one
+// after another, so that the last tap of an item is what stays.
 type todoEdits struct {
-	// call and epoch are of the hub the first change was made on.
 	call    func(context.Context, string, any, any) error
 	epoch   uint64
-	waiting []todoEdit
-	onHub   []protocol.TodoItem // the newest list known to be on the hub
-	// seen has the hub's lists that led to onHub. A sync read earlier can bring
-	// one back; any other list is somebody else's change.
-	seen [][]protocol.TodoItem
-}
-
-func (f *todoEdits) knows(todos []protocol.TodoItem) bool {
-	return slices.ContainsFunc(f.seen, func(l []protocol.TodoItem) bool { return slices.Equal(l, todos) })
-}
-
-func (f *todoEdits) setHub(todos []protocol.TodoItem) {
-	f.onHub, f.seen = todos, append(f.seen, todos)
-}
-
-// over returns todos with the waiting changes.
-func (f *todoEdits) over(todos []protocol.TodoItem) []protocol.TodoItem {
-	return editTodos(todos, f.waiting)
-}
-
-func editTodos(todos []protocol.TodoItem, edits []todoEdit) []protocol.TodoItem {
-	todos = append([]protocol.TodoItem{}, todos...)
-	for _, edit := range edits {
-		todos = edit(todos)
-	}
-	return todos
+	waiting []protocol.TodoChange
 }
 
 // ThreadTodos returns the to-dos of th, a cached thread, as they are shown:
 // with the changes that the hub has not answered.
 func (s *AppState) ThreadTodos(th *protocol.Thread) []protocol.TodoItem {
-	f := s.todoEdits[th.ID]
-	if f == nil {
-		return th.Todos
+	todos := th.Todos
+	if f := s.todoEdits[th.ID]; f != nil {
+		for _, change := range f.waiting {
+			todos = change.Apply(todos)
+		}
 	}
-	if f.knows(th.Todos) {
-		return f.over(f.onHub)
-	}
-	return f.over(th.Todos)
+	return todos
 }
 
 // SetThreadTodoDone ticks td, item i of the thread's to-dos as shown, on or
-// off and saves the list.
+// off and saves it.
 func (s *AppState) SetThreadTodoDone(threadID string, i int, td protocol.TodoItem, done bool) {
-	s.EditThreadTodos(threadID, func(todos []protocol.TodoItem) []protocol.TodoItem {
-		if i := findTodo(todos, i, td); i >= 0 {
-			todos[i].Status = todoPending
-			if done {
-				todos[i].Status = todoCompleted
-			}
-		}
-		return todos
-	})
-}
-
-// DeleteThreadTodo removes td, item i of the thread's to-dos as shown, and
-// saves the list.
-func (s *AppState) DeleteThreadTodo(threadID string, i int, td protocol.TodoItem) {
-	s.EditThreadTodos(threadID, func(todos []protocol.TodoItem) []protocol.TodoItem {
-		if i := findTodo(todos, i, td); i >= 0 {
-			todos = slices.Delete(todos, i, i+1)
-		}
-		return todos
-	})
-}
-
-// findTodo returns where td is in todos, or -1. Agents name the items, so two
-// can have one ID: the place it was shown at goes first.
-func findTodo(todos []protocol.TodoItem, i int, td protocol.TodoItem) int {
-	same := func(t protocol.TodoItem) bool { return t.ID == td.ID && t.Title == td.Title }
-	if i >= 0 && i < len(todos) && same(todos[i]) {
-		return i
+	td.Status = todoPending
+	if done {
+		td.Status = todoCompleted
 	}
-	return slices.IndexFunc(todos, same)
+	s.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeSet, Index: i, Item: td})
 }
 
-// EditThreadTodos shows the thread's to-dos as edit changes them (see
-// ThreadTodos) and saves them on the hub. If that fails, the change goes away
-// again and the reason is in a toast and in TodoSaveError.
-func (s *AppState) EditThreadTodos(threadID string, edit func([]protocol.TodoItem) []protocol.TodoItem) {
-	f, sending := s.todoEdits[threadID]
-	if !sending {
-		f = &todoEdits{call: PinCall(s.Backend), epoch: s.HubEpoch()}
-		s.updateThreadCopies(threadID, func(t *protocol.Thread) {
-			if f.seen == nil {
-				f.onHub = t.Todos // the copy that is shown
-			}
-			f.seen = append(f.seen, t.Todos)
-		})
-		if f.seen == nil {
-			return
-		}
-	}
-	s.noteTodos(threadID, f)
-	if before := f.over(f.onHub); slices.Equal(before, edit(slices.Clone(before))) {
+// ChangeThreadTodo shows the thread's to-dos with the change (see ThreadTodos)
+// and saves it on the hub. If that fails, the change goes away again and the
+// reason is in a toast and in TodoSaveError.
+func (s *AppState) ChangeThreadTodo(threadID string, change protocol.TodoChange) {
+	th, _ := s.FindThread(threadID)
+	if th == nil {
 		return
 	}
-	f.waiting = append(f.waiting, edit)
+	shown := s.ThreadTodos(th)
+	todos := change.Apply(shown)
+	if slices.Equal(shown, todos) {
+		return
+	}
 	delete(s.todoErrors, threadID)
 	if s.Backend == nil {
-		todos := f.over(f.onHub)
 		s.UpdateThreadCopies(threadID, func(t *protocol.Thread) { t.Todos = slices.Clone(todos) })
 		return
 	}
+	f := s.todoEdits[threadID]
+	if f != nil {
+		f.waiting = append(f.waiting, change)
+		s.Touch(DomainThreads)
+		return
+	}
+	f = &todoEdits{call: PinCall(s.Backend), epoch: s.HubEpoch(), waiting: []protocol.TodoChange{change}}
 	if s.todoEdits == nil {
 		s.todoEdits = make(map[string]*todoEdits)
 	}
 	s.todoEdits[threadID] = f
 	s.Touch(DomainThreads)
-	if !sending {
-		s.sendTodos(threadID, f)
-	}
+	s.sendTodoChange(threadID, f)
 }
 
-// noteTodos takes over a list that somebody else made and a sync brought, and
-// reports whether there was one.
-func (s *AppState) noteTodos(threadID string, f *todoEdits) (news bool) {
-	s.updateThreadCopies(threadID, func(t *protocol.Thread) {
-		if !f.knows(t.Todos) {
-			f.setHub(t.Todos)
-			news = true
-		}
-	})
-	return news
-}
-
-// sendTodos saves the hub's list with all waiting changes.
-func (s *AppState) sendTodos(threadID string, f *todoEdits) {
-	s.noteTodos(threadID, f)
-	base, edits, sent := f.onHub, slices.Clone(f.waiting), len(f.waiting)
-	var list []protocol.TodoItem
+func (s *AppState) sendTodoChange(threadID string, f *todoEdits) {
+	change := f.waiting[0]
+	var before [][]protocol.TodoItem
+	s.updateThreadCopies(threadID, func(t *protocol.Thread) { before = append(before, t.Todos) })
 	var onHub protocol.Thread
-	read := func(ctx context.Context) error {
-		onHub = protocol.Thread{}
-		return f.call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, &onHub)
-	}
-	// settle ends the sent changes once onHub, if it was read, is what the hub
-	// has. If somebody else's list came meanwhile, either can be the newer one:
-	// a list read now is newer than both.
-	var settle func()
-	settle = func() {
-		if news := s.noteTodos(threadID, f); onHub.ID != "" {
-			if news {
-				s.runAsync(threadTodosTimeout, read, func(err error) {
-					if f.epoch != s.HubEpoch() {
-						return
-					}
-					if err != nil {
-						onHub.ID = ""
-					}
-					settle()
-				})
-				return
-			}
-			f.setHub(onHub.Todos)
-		}
-		f.waiting = f.waiting[sent:]
-		if len(f.waiting) > 0 {
-			s.Touch(DomainThreads)
-			s.sendTodos(threadID, f)
-			return
-		}
-		delete(s.todoEdits, threadID)
-		s.UpdateThreadCopies(threadID, func(t *protocol.Thread) { t.Todos = slices.Clone(f.onHub) })
-	}
 	s.runAsync(threadTodosTimeout, func(ctx context.Context) error {
-		// The agent may have changed its list since the app last got it.
-		fresh := read(ctx) == nil && onHub.ID != ""
-		if fresh {
-			base = onHub.Todos
+		err := f.call(ctx, protocol.MethodThreadUpdate, protocol.ThreadUpdateParams{ID: threadID, TodoChange: &change}, &onHub)
+		if err != nil {
+			return err
 		}
-		list = editTodos(base, edits)
-		if fresh && slices.Equal(list, base) {
-			return nil
+		if onHub.ID == "" && len(before) > 0 {
+			onHub.Todos = before[0]
 		}
-		onHub = protocol.Thread{}
-		err := f.call(ctx, protocol.MethodThreadUpdate, ThreadTodosUpdateParams{ID: threadID, Todos: list}, &onHub)
-		if err != nil && read(ctx) != nil {
-			onHub.ID = ""
+		// An older daemon answers with its list as it was: it takes only whole ones.
+		if todos := change.Apply(onHub.Todos); !slices.Equal(todos, onHub.Todos) {
+			onHub.Todos = todos
+			return f.call(ctx, protocol.MethodThreadUpdate, ThreadTodosUpdateParams{ID: threadID, Todos: todos}, &protocol.Thread{})
 		}
-		return err
+		return nil
 	}, func(err error) {
 		if f.epoch != s.HubEpoch() {
 			return
 		}
-		f.seen = append(f.seen, base, list)
-		if err == nil && onHub.ID == "" {
-			onHub = protocol.Thread{ID: threadID, Todos: list}
-		}
-		if err != nil {
-			f.waiting, sent = f.waiting[sent:], 0
+		f.waiting = f.waiting[1:]
+		if err == nil {
+			s.updateThreadCopies(threadID, func(t *protocol.Thread) {
+				// A list that a sync brought meanwhile can be newer than the answer.
+				if slices.ContainsFunc(before, func(l []protocol.TodoItem) bool { return sameTodos(l, t.Todos) }) {
+					t.Todos = slices.Clone(onHub.Todos)
+				}
+			})
+		} else {
 			reason := todoSaveReason(err)
 			if s.todoErrors == nil {
 				s.todoErrors = make(map[string]string)
 			}
 			s.todoErrors[threadID] = reason
 			s.PushToast(ToastError, "Failed to save todos", reason)
-			s.Touch(DomainThreads)
 		}
-		settle()
+		if len(f.waiting) > 0 {
+			s.sendTodoChange(threadID, f)
+		} else {
+			delete(s.todoEdits, threadID)
+		}
+		s.Touch(DomainThreads)
 	})
+}
+
+// sameTodos reports whether a and b are one list, not just equal ones.
+func sameTodos(a, b []protocol.TodoItem) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 func todoSaveReason(err error) string {

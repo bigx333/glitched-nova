@@ -22,17 +22,12 @@ type phoneTodoHub struct {
 }
 
 func (h *phoneTodoHub) Call(ctx context.Context, method string, params, result any) error {
-	switch p := params.(type) {
-	case state.ThreadTodosUpdateParams:
+	if p, ok := params.(protocol.ThreadUpdateParams); ok && p.TodoChange != nil {
 		if h.fail != nil {
 			return h.fail
 		}
-		h.todos = p.Todos
+		h.todos = p.TodoChange.Apply(h.todos)
 		return copyJSON(protocol.Thread{ID: p.ID, Todos: h.todos}, result)
-	case protocol.IDParams:
-		if method == protocol.MethodThreadGet {
-			return copyJSON(protocol.Thread{ID: p.ID, Todos: h.todos}, result)
-		}
 	}
 	return h.mockMobileBackend.Call(ctx, method, params, result)
 }

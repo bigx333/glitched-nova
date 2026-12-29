@@ -52,10 +52,16 @@ func TestTodosOfAThreadOnAnotherMachine(t *testing.T) {
 	}
 	listed(todos)
 
-	ticked := slices.Clone(todos)
-	ticked[0].Status = "completed"
-	if _, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Todos: &ticked}); err != nil {
+	// The agent added an item that the client has not seen: it stays.
+	more := append(slices.Clone(todos), protocol.TodoItem{ID: "3", Title: "Test", Status: "pending"})
+	if _, err := onBox.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Todos: &more}); err != nil {
 		t.Fatal(err)
+	}
+	ticked := slices.Clone(more)
+	ticked[0].Status = "completed"
+	got, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, TodoChange: &protocol.TodoChange{Op: protocol.TodoChangeSet, Item: ticked[0]}})
+	if err != nil || !slices.Equal(got.Todos, ticked) {
+		t.Fatalf("the answer has %+v (%v), want %+v", got, err, ticked)
 	}
 	listed(ticked)
 	if got, err := onBox.ThreadGet(ctx, th.ID); err != nil || !slices.Equal(got.Todos, ticked) {

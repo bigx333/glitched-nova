@@ -374,12 +374,7 @@ func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneSt
 						os.newTodoText.Set("")
 						os.showNewTodo.Set(false)
 						td := protocol.TodoItem{ID: fmt.Sprintf("todo-%d", time.Now().UnixNano()), Title: txt, Status: "pending"}
-						st.EditThreadTodos(threadID, func(todos []protocol.TodoItem) []protocol.TodoItem {
-							if slices.ContainsFunc(todos, func(t protocol.TodoItem) bool { return t.ID == td.ID }) {
-								return todos // The hub has it already.
-							}
-							return append(todos, td)
-						})
+						st.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeAdd, Index: -1, Item: td})
 					}
 					inp := theme.Field(os.newTodoText, theme.FieldSpec{Size: theme.SizeCompact}).
 						Placeholder("Add thread todo...").
@@ -441,7 +436,7 @@ func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneSt
 						theme.TonalChip(theme.ToneAccent, "active")
 					}
 					paneIconButton(fmt.Sprintf("ov-todo-del-%s-%d-%s", key, idx, td.ID), "xmark", "Delete "+td.Title, false).OnClick(func() {
-						st.DeleteThreadTodo(threadID, idx, td)
+						st.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeRemove, Index: idx, Item: td})
 					})
 				})
 			}
