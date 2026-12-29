@@ -32,13 +32,7 @@ type issuesPageState struct {
 
 	SelectedIssueID *ui.Signal[string]
 	LastRouteID     string
-	drafts          map[string]*issueDrafts // By issue.
-	Comments        map[string][]protocol.IssueComment
-	CommentsFetched map[string]bool
-	CommentsLoading map[string]bool
-	commentsRev     *ui.Signal[uint64]
-	commentsAgain   map[string]bool   // changed while they were read
-	commentsProblem map[string]string // why they couldn't be read
+	state.IssueTalk
 
 	// Bulk selection in List view
 	Selected *ui.Set[string]
@@ -73,10 +67,6 @@ func newIssuesPageState() issuesPageState {
 		PriorityFilter:      ui.NewSignal(-1),
 		LabelFilter:         ui.NewSignal(""),
 		SelectedIssueID:     ui.NewSignal(""),
-		Comments:            make(map[string][]protocol.IssueComment),
-		CommentsFetched:     make(map[string]bool),
-		CommentsLoading:     make(map[string]bool),
-		commentsRev:         ui.NewSignal(uint64(0)),
 		Selected:            ui.NewSet[string](),
 		NewModalOpen:        ui.NewSignal(false),
 		NewTitle:            ui.NewSignal(""),
@@ -117,21 +107,6 @@ func ensureIssuesMaps(is *issuesPageState) {
 	}
 	if is.SelectedIssueID == nil {
 		is.SelectedIssueID = ui.NewSignal("")
-	}
-	if is.Comments == nil {
-		is.Comments = make(map[string][]protocol.IssueComment)
-	}
-	if is.CommentsFetched == nil {
-		is.CommentsFetched = make(map[string]bool)
-	}
-	if is.CommentsLoading == nil {
-		is.CommentsLoading = make(map[string]bool)
-	}
-	if is.commentsAgain == nil {
-		is.commentsAgain, is.commentsProblem = make(map[string]bool), make(map[string]string)
-	}
-	if is.commentsRev == nil {
-		is.commentsRev = ui.NewSignal(uint64(0))
 	}
 	if is.Selected == nil {
 		is.Selected = ui.NewSet[string]()
@@ -185,48 +160,7 @@ func openIssue(st *state.AppState, is *issuesPageState, iss protocol.Issue) {
 	is.SelectedIssueID.Set(iss.ID)
 }
 
-func fetchIssueComments(st *state.AppState, is *issuesPageState, issueID string, refresh bool) {
-	ensureIssuesMaps(is)
-	if issueID == "" {
-		return
-	}
-	if is.CommentsLoading[issueID] {
-		is.commentsAgain[issueID] = is.commentsAgain[issueID] || refresh
-		return
-	}
-	is.CommentsLoading[issueID] = true
-	var res protocol.IssueCommentsResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodIssueComments, protocol.IDParams{ID: issueID}, &res)
-	}, func(err error) {
-		is.CommentsLoading[issueID] = false
-		is.CommentsFetched[issueID] = err == nil
-		is.commentsProblem[issueID] = ""
-		if err != nil {
-			is.commentsProblem[issueID] = err.Error()
-		} else {
-			is.Comments[issueID] = res.Comments
-		}
-		if is.commentsAgain[issueID] {
-			delete(is.commentsAgain, issueID)
-			fetchIssueComments(st, is, issueID, false)
-		}
-		is.commentsRev.Set(is.commentsRev.Peek() + 1)
-	})
-}
-
 const issueStatesLoadingText = "Loading workflow states…"
-
-func activeIssueStates(st *state.AppState) []protocol.IssueState {
-	if len(st.IssueStates) == 0 {
-		return nil
-	}
-	out := slices.Clone(st.IssueStates)
-	slices.SortFunc(out, func(a, b protocol.IssueState) int {
-		return a.Position - b.Position
-	})
-	return out
-}
 
 func renderIssueStatesLoading() {
 	ui.Row().Key("iss-states-loading").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16)).Children(func() {
@@ -238,57 +172,6 @@ func hasIssueState(states []protocol.IssueState, id string) bool {
 	return slices.ContainsFunc(states, func(s protocol.IssueState) bool { return s.ID == id })
 }
 
-// defaultIssueStateID returns the daemon's default state, or "" before the
-// states hydrate so issue.create lets the daemon choose.
-func defaultIssueStateID(states []protocol.IssueState) string {
-	if len(states) == 0 {
-		return ""
-	}
-	for _, s := range states {
-		if s.IsDefault {
-			return s.ID
-		}
-	}
-	return states[0].ID
-}
-
-// issueDrafts is what is being written about one issue.
-type issueDrafts struct {
-	Editing       *ui.Signal[bool] // The description is open for editing.
-	Desc, Comment *ui.Signal[string]
-}
-
-// unsaved names the issues whose description or comment is half written.
-func (is *issuesPageState) unsaved(st *state.AppState) []string {
-	var out []string
-	for id, d := range is.drafts {
-		if !d.Editing.Peek() && strings.TrimSpace(d.Comment.Peek()) == "" {
-			continue
-		}
-		name := "an issue"
-		for _, iss := range st.Issues {
-			if iss.ID == id {
-				name = iss.Code + " " + iss.Title
-			}
-		}
-		out = append(out, name)
-	}
-	return out
-}
-
-// Drafts returns what is being written about the issue id.
-func (is *issuesPageState) Drafts(id string) *issueDrafts {
-	if is.drafts == nil {
-		is.drafts = make(map[string]*issueDrafts)
-	}
-	d := is.drafts[id]
-	if d == nil {
-		d = &issueDrafts{Editing: ui.NewSignal(false), Desc: ui.NewSignal(""), Comment: ui.NewSignal("")}
-		is.drafts[id] = d
-	}
-	return d
-}
-
 // RenderIssues renders Nova's Linear-style local Issue tracker with List View,
 // drag-and-drop Kanban Board View, New Issue modal, and slide-in Detail panel.
 func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
@@ -296,7 +179,7 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 	pal := pagePalette(st)
 	p.forHub(st)
 	is := &p.Issues
-	st.TrackUnsaved("issues", func() []string { return is.unsaved(st) })
+	st.TrackUnsaved("issues", func() []string { return is.Unsaved(st) })
 	ensureIssuesMaps(is)
 	is.viewModeSig = ui.NewSignal(is.ViewMode)
 	ui.Watch(is.viewModeSig.Get, func(v, _ int) {
@@ -323,7 +206,7 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 
 	states := ui.NewMemoFunc(func() []protocol.IssueState {
 		st.Track(state.DomainData)
-		return activeIssueStates(st)
+		return st.OrderedIssueStates()
 	}, slices.Equal)
 
 	// Reconcile NewStateID and StateFilter when workflow states change/hydrate.
@@ -331,7 +214,7 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 		return states.Get()
 	}, func(cur, _ []protocol.IssueState) {
 		if !hasIssueState(cur, is.NewStateID.Peek()) {
-			is.NewStateID.Set(defaultIssueStateID(cur))
+			is.NewStateID.Set(state.DefaultIssueStateID(cur))
 		}
 		if sf := is.StateFilter.Peek(); sf != "" && !hasIssueState(cur, sf) {
 			is.StateFilter.Set("")
@@ -347,10 +230,10 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 		st.Track(state.DomainData)
 		return openedIssue{is.SelectedIssueID.Get(), st.TableRev(protocol.TableIssueComments)}
 	}, func(cur, _ openedIssue) {
-		fetchIssueComments(st, is, cur.id, true)
+		is.Fetch(st, cur.id, true)
 	})
 	if sel := is.SelectedIssueID.Peek(); sel != "" {
-		ui.Current().Post(func() { fetchIssueComments(st, is, sel, false) })
+		ui.Current().Post(func() { is.Fetch(st, sel, false) })
 	}
 
 	filterGoesWith(st, is.LabelFilter, func(id string) bool {
@@ -392,15 +275,9 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 						m.Item("All priorities").Radio(cur == -1).OnClick(func() {
 							is.PriorityFilter.Set(-1)
 						})
-						for _, pr := range []protocol.IssuePriority{
-							protocol.IssuePriorityUrgent,
-							protocol.IssuePriorityHigh,
-							protocol.IssuePriorityMedium,
-							protocol.IssuePriorityLow,
-							protocol.IssuePriorityNone,
-						} {
+						for _, pr := range state.IssuePriorities {
 							pv := int(pr)
-							m.Item(issuePriorityLabel(pr)).Radio(cur == pv).OnClick(func() {
+							m.Item(state.IssuePriorityLabel(pr)).Radio(cur == pv).OnClick(func() {
 								is.PriorityFilter.Set(pv)
 							})
 						}
@@ -418,7 +295,7 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 								is.StateFilter.Set(sid)
 							})
 						}
-					}, func() string { return stateNameByID(states.Get(), is.StateFilter.Get()) }, pal)
+					}, func() string { return state.IssueStateName(states.Get(), is.StateFilter.Get()) }, pal)
 
 					// Label filter popover
 					renderThreadFilterMenu("iss-flt-label", "Label", is.LabelFilter, func(m *ui.Menu) {
@@ -486,31 +363,12 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 }
 
 func filterIssues(issues []protocol.Issue, is *issuesPageState) []protocol.Issue {
-	stateFilter := is.StateFilter.Get()
-	priorityFilter := is.PriorityFilter.Get()
-	labelFilter := is.LabelFilter.Get()
-	search := is.Search.Get()
-
-	out := make([]protocol.Issue, 0, len(issues))
-	for _, iss := range issues {
-		if iss.ArchivedAt != nil {
-			continue
-		}
-		if stateFilter != "" && iss.StateID != stateFilter {
-			continue
-		}
-		if priorityFilter >= 0 && int(iss.Priority) != priorityFilter {
-			continue
-		}
-		if labelFilter != "" && !slices.Contains(iss.LabelIDs, labelFilter) {
-			continue
-		}
-		if !matchesQuery(search, iss.Code, iss.Title, iss.Description, iss.Assignee) {
-			continue
-		}
-		out = append(out, iss)
-	}
-	return out
+	return state.IssueFilter{
+		Query:    is.Search.Get(),
+		StateID:  is.StateFilter.Get(),
+		LabelID:  is.LabelFilter.Get(),
+		Priority: is.PriorityFilter.Get(),
+	}.Of(issues)
 }
 
 func selectedIssueIDs(visible []protocol.Issue, sel *ui.Set[string]) []string {
@@ -546,15 +404,9 @@ func renderIssuesBulkBar(st *state.AppState, is *issuesPageState, states *ui.Mem
 
 		prioBtn := subtleActionButton("iss-bulk-prio", "exclamationmark.triangle", "Set Priority", false, nil)
 		prioBtn.PopoverMenuButton(func(m *ui.Menu) {
-			for _, pr := range []protocol.IssuePriority{
-				protocol.IssuePriorityUrgent,
-				protocol.IssuePriorityHigh,
-				protocol.IssuePriorityMedium,
-				protocol.IssuePriorityLow,
-				protocol.IssuePriorityNone,
-			} {
+			for _, pr := range state.IssuePriorities {
 				pv := pr
-				m.Item(issuePriorityLabel(pv)).OnClick(func() {
+				m.Item(state.IssuePriorityLabel(pv)).OnClick(func() {
 					ids := selectedIDs.Peek()
 					for _, id := range ids {
 						setIssuePriority(st, id, pv)
@@ -682,7 +534,7 @@ func renderIssuesList(st *state.AppState, is *issuesPageState, states *ui.Memo[[
 							continue
 						}
 						ui.Column().Key("iss-list-grp-" + s.ID).Style(style.Width(style.Fill)).Children(func() {
-							groupLabel("iss-list-hdr-"+s.ID, s.Name, len(group), stateColor(p, s))
+							groupLabel("iss-list-hdr-"+s.ID, s.Name, len(group), state.IssueStateColor(p, s))
 							ui.Column().Key("iss-list-rows-" + s.ID).Style(style.Width(style.Fill)).Children(func() {
 								for _, iss := range group {
 									renderIssueListRow(st, is, iss, anySelected.Get, pal, narrow, beside)
@@ -804,8 +656,8 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 					theme.Label(theme.Readout, iss.Code, style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))
 					if beside {
 						ui.Spacer()
-						icon, col := priorityGlyph(ui.Untrack(pal.Get), iss.Priority)
-						theme.Icon(icon, 12, col).Tooltip(issuePriorityLabel(iss.Priority))
+						icon, col := state.IssuePriorityGlyph(ui.Untrack(pal.Get), iss.Priority)
+						theme.Icon(icon, 12, col).Tooltip(state.IssuePriorityLabel(iss.Priority))
 						return
 					}
 				} else {
@@ -853,10 +705,10 @@ func issueLabelChips(st *state.AppState, ids []string) {
 
 // priorityCell is the fixed-width priority column: icon and Small text.
 func priorityCell(pr protocol.IssuePriority) {
-	icon, col := priorityGlyph(ui.Untrack(theme.Current), pr)
+	icon, col := state.IssuePriorityGlyph(ui.Untrack(theme.Current), pr)
 	ui.Row().Style(style.Width(colPriority), style.Align(style.Center), style.Justify(style.End), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 		theme.Icon(icon, 12, col)
-		theme.Small.Apply(ui.Text(issuePriorityLabel(pr))).Style(style.TextColor(func() style.Color {
+		theme.Small.Apply(ui.Text(state.IssuePriorityLabel(pr))).Style(style.TextColor(func() style.Color {
 			pal := theme.Current()
 			if pr == protocol.IssuePriorityNone {
 				return pal.TextFaint
@@ -868,21 +720,6 @@ func priorityCell(pr protocol.IssuePriority) {
 
 // priorityGlyph returns the icon and its color for a priority. Urgent and
 // High carry a tone; the rest stay neutral.
-func priorityGlyph(pal theme.Palette, pr protocol.IssuePriority) (string, style.Color) {
-	switch pr {
-	case protocol.IssuePriorityUrgent:
-		return "exclamationmark.square.fill", pal.Tone(theme.ToneDanger).Solid
-	case protocol.IssuePriorityHigh:
-		return "arrow.up", pal.Tone(theme.ToneWarning).Solid
-	case protocol.IssuePriorityMedium:
-		return "equal", pal.TextMuted
-	case protocol.IssuePriorityLow:
-		return "arrow.down", pal.TextMuted
-	default:
-		return "minus", pal.TextFaint
-	}
-}
-
 // renderIssuesBoard builds the Kanban board: one track per state with a
 // section label head, cards inside, and drag and drop between tracks.
 func renderIssuesBoard(st *state.AppState, is *issuesPageState, states *ui.Memo[[]protocol.IssueState], filtered *ui.Memo[[]protocol.Issue], pal *ui.Memo[theme.Palette]) {
@@ -923,13 +760,13 @@ func renderIssuesBoard(st *state.AppState, is *issuesPageState, states *ui.Memo[
 						style.Background(func() style.Color {
 							p := pal.Get()
 							if dragOver.Get() {
-								return stateColor(p, stDef).Alpha(0.13)
+								return state.IssueStateColor(p, stDef).Alpha(0.13)
 							}
 							return p.Panel.Mix(p.Text, 0.025)
 						}),
 						style.BorderColor(func() style.Color {
 							if dragOver.Get() {
-								return stateColor(pal.Get(), stDef)
+								return state.IssueStateColor(pal.Get(), stDef)
 							}
 							return pal.Get().BorderSubtle
 						}),
@@ -944,14 +781,14 @@ func renderIssuesBoard(st *state.AppState, is *issuesPageState, states *ui.Memo[
 
 				// A light top wash tints each lane using the workflow state's color.
 				col.Draw(func(pt *ui.Painter, r ui.Rect) {
-					hue := stateColor(pal.Peek(), stDef)
+					hue := state.IssueStateColor(pal.Peek(), stDef)
 					pt.FillGradient(r, ui.LinearGradient{Angle: 180, From: hue.Alpha(0.095), To: hue.Alpha(0), End: min(1, 148/max(1, r.H))}, theme.CardRadius)
 				})
 				col.Children(func() {
 					ui.Row().
 						Style(style.Width(style.Fill), style.Height(32), style.Align(style.Center), style.Padding(0, theme.Space2, 0, theme.Space6), style.Gap(theme.Space6), style.NoShrink(true)).
 						Children(func() {
-							ui.DynamicOn(func() style.Color { return stateColor(pal.Get(), stDef) }, func(c style.Color) {
+							ui.DynamicOn(func() style.Color { return state.IssueStateColor(pal.Get(), stDef) }, func(c style.Color) {
 								theme.Lamp(c)
 							})
 							theme.BodyStrong.Apply(ui.Text(stDef.Name)).Style(style.TextColor(style.Palette.Text), style.SingleLine(true), style.MinWidth(0), style.Shrink(1)).Tooltip(stDef.Name)
@@ -971,7 +808,7 @@ func renderIssuesBoard(st *state.AppState, is *issuesPageState, states *ui.Memo[
 						Style(style.Grow(1), style.Width(style.Fill), style.Gap(theme.Space6)).
 						Children(func() {
 							ui.Show(func() bool { return len(colIssues.Get()) == 0 }, func() {
-								ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space16, theme.Space8), style.Radius(theme.RowRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(func() style.Color { return stateColor(pal.Get(), stDef).Alpha(0.18) }), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space16, theme.Space8), style.Radius(theme.RowRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(func() style.Color { return state.IssueStateColor(pal.Get(), stDef).Alpha(0.18) }), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 									theme.Small.Apply(ui.Text("Drop issues here")).Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }))
 								})
 							}, func() {
@@ -1036,8 +873,8 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 			ui.Row().Style(style.Width(style.Fill), style.Height(theme.SizeCompact.Height()), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 				theme.Tabular(theme.Readout.Apply(ui.Text(iss.Code))).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 				ui.Box().Style(style.Grow(1))
-				icon, col := priorityGlyph(p, iss.Priority)
-				theme.Icon(icon, 12, col).Tooltip(issuePriorityLabel(iss.Priority))
+				icon, col := state.IssuePriorityGlyph(p, iss.Priority)
+				theme.Icon(icon, 12, col).Tooltip(state.IssuePriorityLabel(iss.Priority))
 			})
 			theme.BodyStrong.Apply(ui.Text(iss.Title)).Style(style.TextColor(style.Palette.Text), style.LineHeight(1.35), style.Width(style.Fill))
 			if len(iss.LabelIDs) > 0 || iss.Assignee != "" || len(iss.LinkedThreadIDs) > 0 {
@@ -1057,20 +894,16 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 }
 
 func moveIssueToState(st *state.AppState, issueID, targetStateID, targetStateName string) {
-	i := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == issueID })
-	if i < 0 || st.Issues[i].StateID == targetStateID {
+	iss := st.FindIssue(issueID)
+	if iss == nil || iss.StateID == targetStateID {
 		return
 	}
-	st.PushToast(state.ToastInfo, "Issue moved", fmt.Sprintf("%s moved to %s", st.Issues[i].Code, targetStateName))
-	changeIssue(st, issueID, func(cur *protocol.Issue) {
-		cur.StateID, cur.UpdatedAt = targetStateID, time.Now()
-	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
-		back(&cur.StateID, tried.StateID, was.StateID)
-	}, protocol.MethodIssueMove, protocol.IssueMoveParams{ID: issueID, StateID: targetStateID})
+	st.PushToast(state.ToastInfo, "Issue moved", fmt.Sprintf("%s moved to %s", iss.Code, targetStateName))
+	st.MoveIssue(issueID, targetStateID)
 }
 
 func setIssuePriority(st *state.AppState, id string, priority protocol.IssuePriority) {
-	changeIssue(st, id, func(cur *protocol.Issue) {
+	st.ChangeIssue(id, func(cur *protocol.Issue) {
 		cur.Priority, cur.UpdatedAt = priority, time.Now()
 	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
 		back(&cur.Priority, tried.Priority, was.Priority)
@@ -1091,7 +924,7 @@ func toggleIssueLabel(st *state.AppState, id, labelID string) {
 		return out
 	}
 	labels := with(st.Issues[i].LabelIDs, !had)
-	changeIssue(st, id, func(cur *protocol.Issue) {
+	st.ChangeIssue(id, func(cur *protocol.Issue) {
 		cur.LabelIDs = labels
 	}, func(cur *protocol.Issue, _, _ protocol.Issue) {
 		cur.LabelIDs = with(cur.LabelIDs, had)
@@ -1101,22 +934,13 @@ func toggleIssueLabel(st *state.AppState, id, labelID string) {
 func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui.Memo[[]protocol.IssueState], pal *ui.Memo[theme.Palette]) {
 	is := &p.Issues
 	ensureIssuesMaps(is)
-	findIssue := func() *protocol.Issue {
-		for i := range st.Issues {
-			if st.Issues[i].ID == id {
-				return &st.Issues[i]
-			}
-		}
-		return nil
-	}
+	findIssue := func() *protocol.Issue { return st.FindIssue(id) }
 	iss := findIssue()
 	if iss == nil {
 		return
 	}
-	if !is.CommentsFetched[id] && !is.CommentsLoading[id] {
-		ui.Current().Post(func() {
-			fetchIssueComments(st, is, id, false)
-		})
+	if _, known := is.Comments[id]; !known {
+		ui.Current().Post(func() { is.Fetch(st, id, false) })
 	}
 
 	ui.Column().Key("issue-detail-"+id).
@@ -1165,7 +989,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								if cur == nil {
 									return "None"
 								}
-								return nonEmpty(stateNameByID(states.Get(), cur.StateID), "None")
+								return nonEmpty(state.IssueStateName(states.Get(), cur.StateID), "None")
 							}, func(m *ui.Menu) {
 								cur := findIssue()
 								curState := ""
@@ -1186,24 +1010,18 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 							propMenu("iss-pick-prio", "Priority", func() string {
 								st.Track(state.DomainData)
 								if cur := findIssue(); cur != nil {
-									return issuePriorityLabel(cur.Priority)
+									return state.IssuePriorityLabel(cur.Priority)
 								}
-								return issuePriorityLabel(protocol.IssuePriorityNone)
+								return state.IssuePriorityLabel(protocol.IssuePriorityNone)
 							}, func(m *ui.Menu) {
 								cur := findIssue()
 								curPrio := protocol.IssuePriorityNone
 								if cur != nil {
 									curPrio = cur.Priority
 								}
-								for _, pr := range []protocol.IssuePriority{
-									protocol.IssuePriorityUrgent,
-									protocol.IssuePriorityHigh,
-									protocol.IssuePriorityMedium,
-									protocol.IssuePriorityLow,
-									protocol.IssuePriorityNone,
-								} {
+								for _, pr := range state.IssuePriorities {
 									pv := pr
-									m.Item(issuePriorityLabel(pv)).Radio(curPrio == pv).OnClick(func() {
+									m.Item(state.IssuePriorityLabel(pv)).Radio(curPrio == pv).OnClick(func() {
 										setIssuePriority(st, id, pv)
 									})
 								}
@@ -1261,7 +1079,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								primaryActionButton("iss-desc-save", "checkmark", "Save", func() {
 									desc := is.Drafts(id).Desc.Peek()
 									is.Drafts(id).Editing.Set(false)
-									changeIssue(st, id, func(cur *protocol.Issue) {
+									st.ChangeIssue(id, func(cur *protocol.Issue) {
 										cur.Description, cur.UpdatedAt = desc, time.Now()
 									}, func(cur *protocol.Issue, tried, was protocol.Issue) {
 										back(&cur.Description, tried.Description, was.Description)
@@ -1462,11 +1280,11 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 					// Comments
 					detailSection("iss-comments-card", "Comments", -1, nil, func() {
 						ui.Dynamic(func() {
-							_ = is.commentsRev.Get()
-							if why := is.commentsProblem[id]; why != "" {
+							comments, _, why := is.Of(id)
+							if why != "" {
 								theme.Small.Apply(ui.Text("Couldn't load the comments: "+why)).Style(style.TextColor(func() style.Color { return pal.Get().DangerInk }), style.Width(style.Fill))
 							}
-							for _, cm := range is.Comments[id] {
+							for _, cm := range comments {
 								commentCard("iss-cm-"+cm.ID, cm.Author, cm.CreatedAt, func() {
 									markdown.View(cm.Body, &p.MarkdownOpts).
 										Key("iss-cm-md-" + cm.ID).
@@ -1480,37 +1298,8 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 							Style(style.Width(style.Fill), style.Height(64))
 						ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 							primaryActionButton("iss-cm-post", "checkmark", "Comment", func() {
-								body := strings.TrimSpace(is.Drafts(id).Comment.Peek())
-								if body == "" {
-									return
-								}
-								author := st.Preferences.UserName
-								if author == "" {
-									author = "local"
-								}
-								var created protocol.IssueComment
-								is.sending.run(st, "comment-"+id, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodIssueAddComment, protocol.IssueAddCommentParams{
-										IssueID: id,
-										Author:  author,
-										Body:    body,
-									}, &created)
-								}, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "Comment failed", err.Error())
-										return
-									}
-									if created.ID == "" {
-										st.PushToast(state.ToastError, "Comment failed", "daemon returned empty comment ID")
-										return
-									}
-									if !slices.ContainsFunc(is.Comments[id], func(cm protocol.IssueComment) bool { return cm.ID == created.ID }) {
-										is.Comments[id] = append(is.Comments[id], created)
-									}
-									is.commentsRev.Set(is.commentsRev.Peek() + 1)
-									clearSent(is.Drafts(id).Comment, body)
-								})
-							}).Disabled(is.sending.has("comment-" + id))
+								is.Post(st, id)
+							}).Disabled(func() bool { return is.Posting(id) })
 						})
 					})
 				})
@@ -1558,25 +1347,19 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 						is.NewStateID.Set(sid)
 					})
 				}
-			}, func() string { return nonEmpty(stateNameByID(states.Get(), is.NewStateID.Get()), "Default") }, pal)
+			}, func() string { return nonEmpty(state.IssueStateName(states.Get(), is.NewStateID.Get()), "Default") }, pal)
 
 			renderFilterMenu("new-iss-prio", "Priority", func() bool {
 				return true
 			}, func(m *ui.Menu) {
 				cur := is.NewPriority.Peek()
-				for _, pr := range []protocol.IssuePriority{
-					protocol.IssuePriorityUrgent,
-					protocol.IssuePriorityHigh,
-					protocol.IssuePriorityMedium,
-					protocol.IssuePriorityLow,
-					protocol.IssuePriorityNone,
-				} {
+				for _, pr := range state.IssuePriorities {
 					pv := int(pr)
-					m.Item(issuePriorityLabel(pr)).Radio(cur == pv).OnClick(func() {
+					m.Item(state.IssuePriorityLabel(pr)).Radio(cur == pv).OnClick(func() {
 						is.NewPriority.Set(pv)
 					})
 				}
-			}, func() string { return issuePriorityLabel(protocol.IssuePriority(is.NewPriority.Get())) }, pal)
+			}, func() string { return state.IssuePriorityLabel(protocol.IssuePriority(is.NewPriority.Get())) }, pal)
 
 			theme.Field(is.NewAssignee, theme.FieldSpec{}).
 				Placeholder("Assignee (optional)").
@@ -1602,44 +1385,25 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 					Assignee:    strings.TrimSpace(is.NewAssignee.Peek()),
 				}
 				var created protocol.Issue
-				is.sending.run(st, "create", func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodIssueCreate, params, &created)
+				is.sending.run(st, "create", func(ctx context.Context) (err error) {
+					created, err = state.CreateIssue(ctx, st.Backend, params)
+					return err
 				}, func(err error) {
 					if err != nil {
 						st.PushToast(state.ToastError, "Create issue failed", err.Error())
 						return
 					}
-					if created.ID == "" {
-						st.PushToast(state.ToastError, "Create issue failed", "daemon returned empty issue ID")
-						return
-					}
-					st.Issues = withNewest(st.Issues, created, func(x protocol.Issue) string { return x.ID })
+					st.ShowIssue(created)
 					is.SelectedIssueID.Set(created.ID)
 					is.NewTitle.Set("")
 					is.NewDesc.Set("")
 					is.NewAssignee.Set("")
 					is.NewModalOpen.Set(false)
-					st.Touch(state.DomainData)
 					st.PushToast(state.ToastSuccess, "Issue created", nonEmpty(created.Code, created.ID)+" · "+created.Title)
 				})
 			}).Disabled(is.sending.has("create"))
 		})
 	})
-}
-
-func issuePriorityLabel(pr protocol.IssuePriority) string {
-	switch pr {
-	case protocol.IssuePriorityUrgent:
-		return "Urgent"
-	case protocol.IssuePriorityHigh:
-		return "High"
-	case protocol.IssuePriorityMedium:
-		return "Medium"
-	case protocol.IssuePriorityLow:
-		return "Low"
-	default:
-		return "None"
-	}
 }
 
 func priorityFilterKey(v int) string {
@@ -1653,37 +1417,7 @@ func priorityFilterLabel(v int) string {
 	if v < 0 {
 		return ""
 	}
-	return issuePriorityLabel(protocol.IssuePriority(v))
-}
-
-func stateColor(pal theme.Palette, s protocol.IssueState) style.Color {
-	if col, ok := theme.ParseHex(s.Color); ok {
-		return col
-	}
-	switch s.Category {
-	case protocol.IssueCategoryStarted:
-		return pal.Progress
-	case protocol.IssueCategoryCompleted:
-		return pal.Complete
-	case protocol.IssueCategoryCanceled:
-		return pal.TextFaint
-	case protocol.IssueCategoryUnstarted:
-		return pal.TextFaint
-	default:
-		return pal.TextFaint
-	}
-}
-
-func stateNameByID(states []protocol.IssueState, id string) string {
-	if id == "" {
-		return ""
-	}
-	for _, s := range states {
-		if s.ID == id {
-			return s.Name
-		}
-	}
-	return id
+	return state.IssuePriorityLabel(protocol.IssuePriority(v))
 }
 
 func labelNameByID(labels []protocol.IssueLabel, id string) string {

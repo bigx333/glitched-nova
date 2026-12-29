@@ -57,37 +57,6 @@ func (f *inFlight) run(st *state.AppState, key string, call func(ctx context.Con
 // was tried.
 func back[V comparable](cur *V, tried, was V) { state.Back(cur, tried, was) }
 
-// changeIssue shows a change of an issue at once and has the hub make it.
-// When the hub refuses, undo takes back what still stands as tried.
-func changeIssue(st *state.AppState, id string, change func(*protocol.Issue), undo func(cur *protocol.Issue, tried, was protocol.Issue), method string, params any) {
-	find := func() *protocol.Issue {
-		if i := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == id }); i >= 0 {
-			return &st.Issues[i]
-		}
-		return nil
-	}
-	cur := find()
-	if cur == nil {
-		return
-	}
-	was := *cur
-	change(cur)
-	tried := *cur
-	st.Touch(state.DomainData)
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, method, params, nil)
-	}, func(err error) {
-		if err == nil {
-			return
-		}
-		if cur := find(); cur != nil {
-			undo(cur, tried, was)
-			st.Touch(state.DomainData)
-		}
-		st.PushToast(state.ToastError, nonEmpty(was.Code, "Issue")+" was not changed", err.Error())
-	})
-}
-
 // threadChange is one change of the threads ids. It shows at once; undo
 // takes it back on those the hub refused, as far as it still stands.
 type threadChange struct {
