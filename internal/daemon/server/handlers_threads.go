@@ -2161,7 +2161,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 		}
-		if err := s.enterSandbox(ctx, p.TargetHostID); err != nil {
+		if err := s.enterSandbox(ctx, p.TargetHostID, req.Method); err != nil {
 			return nil, err
 		}
 		res, err := hosts.MoveThreadToHost(ctx, s.store, s.git, s.hosts, s.engine, p)

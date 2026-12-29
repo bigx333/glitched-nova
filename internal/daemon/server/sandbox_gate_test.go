@@ -207,6 +207,22 @@ func TestSandboxIsClosedDuringTheCleanup(t *testing.T) {
 	wantOpen(t, cli)
 }
 
+// A chat that the app starts on the sandbox is a launch as well, but another one.
+func TestAnotherLaunchIsOtherWork(t *testing.T) {
+	f := newLaunchFixture(t)
+	close(f.adapter.gate)
+	cli := f.client(t)
+	startLaunch(t, cli, captainLaunch(f.project(t, cli).ID))
+	waitLaunch(t, cli, "gate", protocol.LaunchDone)
+	second := boatThread("", "")
+	second.HostID, second.WorktreeMode = gateBox, "scratch"
+	startLaunch(t, cli, protocol.LaunchStartParams{ID: "second", Title: "Second", Thread: second})
+	waitLaunch(t, cli, "second", protocol.LaunchDone)
+	if f.hub.SandboxIsFresh(gateBox) {
+		t.Error("a failed Captain would still delete this sandbox")
+	}
+}
+
 // A hub that restarts during the setup for a crew thread deletes its sandbox.
 func TestSandboxIsClosedDuringTheCleanupAfterARestart(t *testing.T) {
 	f := newCrewFixture(t, 1)

@@ -72,7 +72,7 @@ type Config struct {
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
 	// EnterHost is asked before anything but a passive call goes to a host.
-	EnterHost func(ctx context.Context, hostID string) error
+	EnterHost func(ctx context.Context, hostID, method string) error
 	HTTPClient      *http.Client
 	SSHTunnels     *SSHTunnelManager
 	ProbeTimeout   time.Duration
@@ -1445,7 +1445,7 @@ func IsPassiveRemoteMethod(method string) bool {
 func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params any) (json.RawMessage, error) {
 	passive := IsPassiveRemoteMethod(method)
 	if !passive && m.cfg.EnterHost != nil {
-		if err := m.cfg.EnterHost(ctx, hostID); err != nil {
+		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
 			return nil, err
 		}
 	}
@@ -1483,7 +1483,7 @@ func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params
 	if IsPassiveRemoteMethod(method) {
 		wakePolicy = wakeNonBoatSandboxes
 	} else if m.cfg.EnterHost != nil {
-		if err := m.cfg.EnterHost(ctx, hostID); err != nil {
+		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
 			return nil, err
 		}
 	}

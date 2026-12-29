@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
 )
 
 // SetSandboxWaitPollIntervalForTest overrides sandboxWaitPollInterval for tests
@@ -77,7 +78,7 @@ func (s *Server) SandboxIsFresh(hostID string) bool {
 
 // EnterSandbox lets work into a sandbox, as every call that starts some does.
 func (s *Server) EnterSandbox(ctx context.Context, hostID string) error {
-	return s.enterSandbox(ctx, hostID)
+	return s.enterSandbox(ctx, hostID, protocol.MethodThreadCreate)
 }
 
 // CleanUpAfterFailedCaptain is what the hub does when the first Captain of a new

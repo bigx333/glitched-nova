@@ -32,6 +32,9 @@ func (s *Server) forwardAttachments(ctx context.Context, hostID, threadID string
 	if len(ids) == 0 {
 		return ids, nil
 	}
+	if err := s.enterSandbox(ctx, hostID, protocol.MethodThreadCreate); err != nil {
+		return nil, err
+	}
 	cli, err := s.hosts.PeerClient(ctx, hostID)
 	if err != nil {
 		return nil, err

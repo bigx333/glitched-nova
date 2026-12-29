@@ -609,7 +609,10 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if strings.TrimSpace(inst.Name) == "" {
 			inst.Name = firstString(p.Name, fmt.Sprintf("%s-%s", inst.ProviderID, inst.ID))
 		}
-		byLaunch := s.launches.claimHost(p.LaunchID, inst.HostID) // Before anyone can find it.
+		launchID := "" // if this hub runs it
+		if s.launches.claimHost(p.LaunchID, inst.HostID) { // Before anyone can find it.
+			launchID = p.LaunchID
+		}
 
 		autoStopIdleMs := p.AutoStopIdleMs
 
@@ -628,7 +631,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 			savedHost := s.syncSandboxHostRecord(persistCtx, savedSB, ep, p.Ephemeral, autoStopIdleMs, hasToken)
 			if p.Ephemeral {
-				s.freshSandboxes.Store(savedSB.HostID, byLaunch)
+				s.freshSandboxes.Store(savedSB.HostID, launchID)
 			}
 			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 			if savedHost != nil {
@@ -1326,10 +1329,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		hostID := sandboxHostID(providerID, sandboxID) // Of the sandbox that runs it, whatever p.HostID is.
-		if err := s.enterSandbox(ctx, hostID); err != nil {
+		if err := s.enterSandbox(ctx, hostID, req.Method); err != nil {
 			return nil, err
 		}
-		s.freshSandboxes.Delete(hostID)
 		return s.sandboxes.Exec(ctx, providerID, sandboxID, p)
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
@@ -2311,12 +2313,6 @@ func (s *Server) touchSandboxActivity(hostID string, at time.Time) {
 func (s *Server) touchSandboxActivityForMethod(hostID, method string) {
 	if hosts.IsPassiveRemoteMethod(method) {
 		return
-	}
-	switch method {
-	case protocol.MethodProjectClone, protocol.MethodProjectCreate, protocol.MethodThreadCreate, protocol.MethodCaptainCreate:
-	default:
-		// More than its setup happened there, so it may hold work.
-		s.freshSandboxes.Delete(hostID)
 	}
 	s.touchSandboxActivity(hostID, time.Now().UTC())
 }
