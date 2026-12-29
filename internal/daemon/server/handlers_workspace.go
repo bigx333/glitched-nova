@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/runtime/pty"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
