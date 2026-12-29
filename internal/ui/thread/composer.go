@@ -616,7 +616,9 @@ func (cur *composerDefaultsSnapshot) follow(th *protocol.Thread, opened func() c
 	if now == cur.Seen {
 		return
 	}
-	if now.ModelID == "" && cur.Seen.ModelID != "" && cur.ModelID == cur.Seen.ModelID {
+	was := cur.Seen
+	dropped := now.ModelID == "" && was.ProviderID+was.ModelID != "" && (now.ProviderID != was.ProviderID || was.ModelID != "")
+	if dropped && cur.ModelID == was.ModelID && (was.ProviderID == "" || cur.ProviderID == was.ProviderID) {
 		o := opened()
 		cur.ProviderID, cur.ModelID, cur.UserPickedModel = o.ProviderID, o.ModelID, false
 	} else if now.ModelID != "" && (now.ModelID != cur.Seen.ModelID || now.ProviderID != cur.Seen.ProviderID) {

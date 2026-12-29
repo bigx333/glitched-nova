@@ -240,3 +240,19 @@ func TestDesktopPlanModeTheHubRefuses(t *testing.T) {
 		t.Errorf("toasts %+v, want only the error", st.Toasts)
 	}
 }
+
+// A provider without listed models is picked without one.
+func TestDesktopRefusedProviderInAReopenedComposer(t *testing.T) {
+	_, st, _, _ := settingsDesktop(t, func(th *protocol.Thread) { *th = protocol.Thread{ID: th.ID} })
+	st.SetProviders(append(st.Providers, protocol.ProviderInfo{ID: "gemini", Name: "Gemini", Available: true, Authenticated: true}))
+	st.Threads[0].ProviderID = "gemini"
+	reopened := newComposerStateFor(st, "th-1")
+	if got := reopened.ProviderID.Peek(); got != "gemini" {
+		t.Fatalf("the reopened composer has %q", got)
+	}
+	st.Threads[0].ProviderID = ""
+	resolveComposerDefaults(reopened, st, "th-1")
+	if p, m := reopened.ProviderID.Peek(), reopened.ModelID.Peek(); p != "claude" || m != "a" {
+		t.Errorf("the reopened composer has %q and %q", p, m)
+	}
+}
