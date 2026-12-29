@@ -40,6 +40,7 @@ type mockSandboxAdapter struct {
 	startCalls       atomic.Int32
 	stopCalls        atomic.Int32
 	failStop         atomic.Bool
+	failDelete       atomic.Bool
 	deleteCalls      atomic.Int32
 	execCalls        atomic.Int32
 	deletedIDs       []string
@@ -244,6 +245,9 @@ func (m *mockSandboxAdapter) Stop(_ context.Context, _ map[string]string, id str
 }
 
 func (m *mockSandboxAdapter) Delete(_ context.Context, _ map[string]string, id string) error {
+	if m.failDelete.Load() {
+		return errors.New("provider unavailable")
+	}
 	m.deleteCalls.Add(1)
 	m.mu.Lock()
 	defer m.mu.Unlock()

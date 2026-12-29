@@ -104,8 +104,17 @@ func TestRemoteThreadHistoryCacheCRUDAndPagination(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Upsert late read: %v", err)
 	}
+	stale := m3
+	stale.Text = "stale"
+	if err := st.UpsertRemoteThreadHistoryCache(ctx, "host-boat", protocol.MessageListParams{ThreadID: "th-remote", BeforeID: "m4", Limit: 2}, protocol.MessageListResult{
+		Messages:  []protocol.Message{{ID: "rolled-back", ThreadID: "th-remote", CreatedAt: base}, stale},
+		TurnItems: []protocol.TurnItem{{ID: "stale", ThreadID: "th-remote"}},
+		HighSeq:   44,
+	}); err != nil {
+		t.Fatalf("Upsert late older page: %v", err)
+	}
 	gotAll, ok, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "th-remote", Limit: 10})
-	if err != nil || !ok || len(gotAll.Messages) != 4 || gotAll.Messages[3].Text != "fourth-edited" {
+	if err != nil || !ok || len(gotAll.Messages) != 4 || gotAll.Messages[3].Text != "fourth-edited" || gotAll.Messages[2].Text != m3.Text {
 		t.Fatalf("expected all 4 messages preserved with edit, got (%+v, %v, %v)", gotAll.Messages, ok, err)
 	}
 
