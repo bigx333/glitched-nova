@@ -1510,6 +1510,7 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	content := buildClaudeUserContent(TurnInput{Text: text, Attachments: attachments}) // Reads files, so not in the lock.
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	// The CLI would begin a turn with a steer that comes after the interrupt,
@@ -1539,7 +1540,7 @@ func (s *claudeSession) Steer(ctx context.Context, steerID, text string, attachm
 		"steer_id": entry.ID,
 		"message": map[string]any{
 			"role":    "user",
-			"content": buildClaudeUserContent(TurnInput{Text: text, Attachments: entry.Attachments}),
+			"content": content,
 		},
 	}
 	if err := s.writeJSONLocked(payload); err != nil {
