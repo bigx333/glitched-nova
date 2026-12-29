@@ -830,6 +830,11 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 			return nil, errors.New("current thread has no parent or captain to report upward to")
 		}
 		target, err = s.client.ThreadGet(ctx, parentID)
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound && current.CaptainID != "" {
+			// It runs on another machine, and the daemon passes the message on.
+			target, err = &protocol.Thread{ID: parentID}, nil
+		}
 		if err != nil {
 			return nil, err
 		}

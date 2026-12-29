@@ -698,6 +698,14 @@ func (c *Client) CaptainCrewList(ctx context.Context, captainID string) (*protoc
 	return &out, nil
 }
 
+func (c *Client) CaptainCrewStart(ctx context.Context, p protocol.CrewStartParams) (*protocol.CrewStartResult, error) {
+	var out protocol.CrewStartResult
+	if err := c.Call(ctx, protocol.MethodCaptainCrewStart, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) CaptainCrewAdd(ctx context.Context, p protocol.CaptainCrewParams) (*protocol.OKResult, error) {
 	var out protocol.OKResult
 	if err := c.Call(ctx, protocol.MethodCaptainCrewAdd, p, &out); err != nil {

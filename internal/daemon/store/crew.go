@@ -1,0 +1,302 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/protocol"
+)
+
+// A crew thread can run on another machine than its Captain. The hub keeps the
+// link between the two. The crew's machine keeps the name of its Captain, which
+// has no row in its threads table, and what the crew has to tell it until the
+// hub has stored that.
+
+// CrewLink is the hub's record of a crew thread on another machine.
+type CrewLink struct {
+	ThreadID       string
+	HostID         string
+	CaptainID      string
+	ParentThreadID string // who started it, when that isn't the Captain
+	Title          string
+	Starting       bool // the thread may not exist yet
+	Archived       bool
+	CreatedAt      time.Time
+}
+
+// CrewCaptain is what a crew thread's machine knows about a Captain elsewhere.
+type CrewCaptain struct {
+	CaptainID      string `json:"captainId"`
+	ParentThreadID string `json:"parentThreadId,omitempty"` // when that is elsewhere too
+	Title          string `json:"title,omitempty"`
+	Alias          string `json:"alias,omitempty"`
+	Rules          string `json:"rules,omitempty"` // CREW.md of its Drive
+}
+
+// CrewReport is something for a Captain (or the crew thread that started this
+// one) from crew on another machine: a finished run, or a message.
+type CrewReport struct {
+	ID        string          `json:"id"` // the same whenever the report is sent again
+	ThreadID  string          `json:"threadId"`
+	TargetID  string          `json:"targetId"`
+	Payload   json.RawMessage `json:"payload"`
+	CreatedAt time.Time       `json:"createdAt"`
+}
+
+// keepDeliveredCrewReports is how long the hub remembers reports, so that one
+// sent again after a lost confirmation isn't delivered twice.
+const keepDeliveredCrewReports = 30 * 24 * time.Hour
+
+// --- On the hub ---
+
+func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
+	if l.ThreadID == "" || l.HostID == "" || l.CaptainID == "" {
+		return ErrInvalidInput
+	}
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id, captain_id = excluded.captain_id,
+			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), nowUTC().UnixNano()},
+	}})
+	return err
+}
+
+func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]CrewLink, error) {
+	rows, err := s.readQuery(ctx, `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, created_at
+		FROM crew_links `+where+` ORDER BY created_at, thread_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CrewLink, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		l := CrewLink{ThreadID: asString(r[0]), HostID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]),
+			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6])}
+		if at := asTimePtr(r[7]); at != nil {
+			l.CreatedAt = *at
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// CrewLinks returns the links of all crew that run on other machines.
+func (s *Store) CrewLinks(ctx context.Context) ([]CrewLink, error) { return s.crewLinks(ctx, "") }
+
+func (s *Store) CrewLinksOf(ctx context.Context, captainID string) ([]CrewLink, error) {
+	return s.crewLinks(ctx, "WHERE captain_id = ?", captainID)
+}
+
+func (s *Store) CrewLinksOn(ctx context.Context, hostID string) ([]CrewLink, error) {
+	return s.crewLinks(ctx, "WHERE host_id = ?", hostID)
+}
+
+func (s *Store) CrewLink(ctx context.Context, threadID string) (CrewLink, error) {
+	links, err := s.crewLinks(ctx, "WHERE thread_id = ?", threadID)
+	if err == nil && len(links) == 0 {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return CrewLink{}, err
+	}
+	return links[0], nil
+}
+
+func (s *Store) DeleteCrewLink(ctx context.Context, threadID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM crew_links WHERE thread_id = ?`, Args: []any{threadID}}})
+	return err
+}
+
+func (s *Store) DeleteCrewLinksOn(ctx context.Context, hostID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM crew_links WHERE host_id = ?`, Args: []any{hostID}}})
+	return err
+}
+
+// ReceiveCrewReports stores reports for delivery. One that was received before
+// is ignored, whether or not it has been delivered.
+func (s *Store) ReceiveCrewReports(ctx context.Context, reports []CrewReport) error {
+	if len(reports) == 0 {
+		return nil
+	}
+	stmts := []sqlite.Statement{{SQL: `DELETE FROM crew_inbox WHERE delivered_at < ?`, Args: []any{nowUTC().Add(-keepDeliveredCrewReports).UnixNano()}}}
+	for _, r := range reports {
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `INSERT OR IGNORE INTO crew_inbox (id, thread_id, target_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`,
+			Args: []any{r.ID, r.ThreadID, r.TargetID, string(r.Payload), r.CreatedAt.UnixNano()},
+		})
+	}
+	_, err := s.WriteTx(ctx, stmts)
+	return err
+}
+
+// UndeliveredCrewReports returns what was received and not delivered, oldest first.
+func (s *Store) UndeliveredCrewReports(ctx context.Context) ([]CrewReport, error) {
+	return s.crewReports(ctx, `SELECT id, thread_id, target_id, payload_json, created_at FROM crew_inbox WHERE delivered_at IS NULL ORDER BY created_at, id`)
+}
+
+func (s *Store) MarkCrewReportsDelivered(ctx context.Context, ids []string) error {
+	stmts := make([]sqlite.Statement, 0, len(ids))
+	for _, id := range ids {
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE crew_inbox SET delivered_at = ? WHERE id = ?`, Args: []any{nowUTC().UnixNano(), id}})
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err := s.WriteTx(ctx, stmts)
+	return err
+}
+
+func (s *Store) crewReports(ctx context.Context, sql string, args ...any) ([]CrewReport, error) {
+	rows, err := s.readQuery(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CrewReport, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		rep := CrewReport{ID: asString(r[0]), ThreadID: asString(r[1]), TargetID: asString(r[2]), Payload: json.RawMessage(asString(r[3]))}
+		if at := asTimePtr(r[4]); at != nil {
+			rep.CreatedAt = *at
+		}
+		out = append(out, rep)
+	}
+	return out, nil
+}
+
+// --- On the crew's machine ---
+
+// CreateCrewThread creates the thread id for a Captain on another machine.
+func (s *Store) CreateCrewThread(ctx context.Context, id string, p protocol.ThreadCreateParams, captain CrewCaptain) (protocol.Thread, error) {
+	if id == "" || captain.CaptainID == "" {
+		return protocol.Thread{}, ErrInvalidInput
+	}
+	p.CaptainID, p.ParentThreadID = "", ""
+	return s.createThread(ctx, p, nil, &newCrew{id: id, captain: captain})
+}
+
+type newCrew struct {
+	id      string
+	captain CrewCaptain
+}
+
+// CrewCaptain returns the Captain of a crew thread if that is on another
+// machine, and ErrNotFound otherwise.
+func (s *Store) CrewCaptain(ctx context.Context, threadID string) (CrewCaptain, error) {
+	var c CrewCaptain
+	err := s.withReader(ctx, func(db *sqlite.DB) (err error) {
+		c, err = findCrewCaptain(ctx, db, `thread_id = ?`, threadID)
+		return err
+	})
+	return c, err
+}
+
+func findCrewCaptain(ctx context.Context, db *sqlite.DB, where string, arg any) (CrewCaptain, error) {
+	rows, err := db.Query(ctx, `SELECT captain_id, parent_thread_id, title, alias, rules FROM crew_captains WHERE `+where+` LIMIT 1`, arg)
+	if err != nil {
+		return CrewCaptain{}, err
+	}
+	if len(rows.Values) == 0 {
+		return CrewCaptain{}, ErrNotFound
+	}
+	r := rows.Values[0]
+	return CrewCaptain{CaptainID: asString(r[0]), ParentThreadID: asString(r[1]), Title: asString(r[2]), Alias: asString(r[3]), Rules: asString(r[4])}, nil
+}
+
+// captainElsewhere returns the record of captainID if it is a Captain on
+// another machine that has crew here, or nil. A thread that joins that crew has
+// a parent on this machine.
+func captainElsewhere(ctx context.Context, db *sqlite.DB, captainID string) (*CrewCaptain, error) {
+	if captainID == "" {
+		return nil, nil
+	}
+	rows, err := db.Query(ctx, `SELECT 1 FROM threads WHERE id = ?`, captainID)
+	if err != nil || len(rows.Values) > 0 {
+		return nil, err
+	}
+	c, err := findCrewCaptain(ctx, db, `captain_id = ?`, captainID)
+	if err == ErrNotFound {
+		return nil, nil
+	}
+	c.ParentThreadID = ""
+	return &c, err
+}
+
+func setCrewCaptain(threadID string, c CrewCaptain) sqlite.Statement {
+	return sqlite.Statement{
+		SQL: `INSERT INTO crew_captains (thread_id, captain_id, parent_thread_id, title, alias, rules) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT(thread_id) DO UPDATE SET captain_id = excluded.captain_id, parent_thread_id = excluded.parent_thread_id,
+			title = excluded.title, alias = excluded.alias, rules = excluded.rules`,
+		Args: []any{threadID, c.CaptainID, c.ParentThreadID, c.Title, c.Alias, c.Rules},
+	}
+}
+
+func dropCrewCaptain(threadID string) sqlite.Statement {
+	return sqlite.Statement{SQL: `DELETE FROM crew_captains WHERE thread_id = ?`, Args: []any{threadID}}
+}
+
+// JoinCrew gives a thread a Captain on another machine.
+func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain) error {
+	if threadID == "" || c.CaptainID == "" {
+		return ErrInvalidInput
+	}
+	res, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ?`, Args: []any{nowUTC().UnixNano(), threadID}},
+		setCrewCaptain(threadID, c),
+	})
+	if err == nil && res[0].Changes == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
+// UpdateCrewCaptain stores what the hub says now about a Captain with crew here.
+func (s *Store) UpdateCrewCaptain(ctx context.Context, c CrewCaptain) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE crew_captains SET title = ?, alias = ?, rules = ? WHERE captain_id = ?`,
+		Args: []any{c.Title, c.Alias, c.Rules, c.CaptainID},
+	}})
+	return err
+}
+
+// CrewElsewhere returns the threads here whose Captain is on another machine.
+func (s *Store) CrewElsewhere(ctx context.Context) ([]CrewLink, error) {
+	rows, err := s.readQuery(ctx, `SELECT t.id, c.captain_id, COALESCE(NULLIF(c.parent_thread_id, ''), t.parent_thread_id, ''), t.title, t.archived
+		FROM crew_captains c JOIN threads t ON t.id = c.thread_id ORDER BY t.created_at, t.id`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CrewLink, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, CrewLink{ThreadID: asString(r[0]), CaptainID: asString(r[1]), ParentThreadID: asString(r[2]), Title: asString(r[3]), Archived: asBool(r[4])})
+	}
+	return out, nil
+}
+
+// SendCrewReport keeps a report until the hub has stored it.
+func (s *Store) SendCrewReport(ctx context.Context, r CrewReport) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `INSERT OR IGNORE INTO crew_outbox (id, thread_id, target_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`,
+		Args: []any{r.ID, r.ThreadID, r.TargetID, string(r.Payload), nowUTC().UnixNano()},
+	}})
+	return err
+}
+
+func (s *Store) UnsentCrewReports(ctx context.Context) ([]CrewReport, error) {
+	return s.crewReports(ctx, `SELECT id, thread_id, target_id, payload_json, created_at FROM crew_outbox ORDER BY created_at, id LIMIT 100`)
+}
+
+// ConfirmCrewReports removes reports that the hub has stored.
+func (s *Store) ConfirmCrewReports(ctx context.Context, ids []string) error {
+	stmts := make([]sqlite.Statement, 0, len(ids))
+	for _, id := range ids {
+		stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM crew_outbox WHERE id = ?`, Args: []any{id}})
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err := s.WriteTx(ctx, stmts)
+	return err
+}

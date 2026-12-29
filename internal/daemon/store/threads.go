@@ -16,7 +16,9 @@ import (
 )
 
 const threadSelectCols = `
-	t.id, t.code, t.kind, t.project_id, t.parent_thread_id, t.captain_id, t.automation_id,
+	t.id, t.code, t.kind, t.project_id,
+	COALESCE(t.parent_thread_id, (SELECT NULLIF(c.parent_thread_id, '') FROM crew_captains c WHERE c.thread_id = t.id)),
+	COALESCE(t.captain_id, (SELECT c.captain_id FROM crew_captains c WHERE c.thread_id = t.id)), t.automation_id,
 	t.title, t.title_custom, t.captain_meta_json, t.folder_id, t.pinned, t.settled, t.archived,
 	t.unread_count, t.needs_attention, t.status, t.active_run_id, t.provider_id, t.model_id,
 	t.effort, t.permission_mode, t.worktree_path, t.worktree_mode, t.branch,
@@ -29,10 +31,10 @@ const threadSelectCols = `
 // CreateThread creates a new thread (or captain/side_thread/subagent/automation),
 // assigns optional folder membership and tags atomically, and returns it.
 func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
-	return s.createThread(ctx, p, nil)
+	return s.createThread(ctx, p, nil, nil)
 }
 
-func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams, draft *SubagentState) (protocol.Thread, error) {
+func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams, draft *SubagentState, crew *newCrew) (protocol.Thread, error) {
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 
@@ -48,12 +50,25 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 	if draft != nil && draft.ThreadID != "" {
 		id = draft.ThreadID
 	}
+	if crew != nil {
+		id = crew.id
+	}
 	captainMetaJSON, err := marshalOptionalJSON(p.CaptainMeta)
 	if err != nil {
 		return protocol.Thread{}, err
 	}
 
 	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		if crew == nil {
+			// Crew on this machine starting more crew.
+			captain, err := captainElsewhere(ctx, writer, p.CaptainID)
+			if err != nil {
+				return err
+			}
+			if captain != nil {
+				crew, p.CaptainID = &newCrew{captain: *captain}, ""
+			}
+		}
 		var code string
 		if p.ProjectID != "" {
 			pRows, err := writer.Query(ctx, `SELECT code FROM projects WHERE id = ?`, p.ProjectID)
@@ -103,6 +118,9 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 			},
 		}
 
+		if crew != nil {
+			stmts = append(stmts, setCrewCaptain(id, crew.captain))
+		}
 		if draft != nil {
 			projection, err := draftProjection(ctx, writer, id, *draft, nowNS)
 			if err != nil {
@@ -193,8 +211,8 @@ func (s *Store) ListThreads(ctx context.Context, p protocol.ThreadListParams) (p
 			args = append(args, p.TagID)
 		}
 		if p.CaptainID != "" {
-			where = append(where, "t.captain_id = ?")
-			args = append(args, p.CaptainID)
+			where = append(where, "(t.captain_id = ? OR t.id IN (SELECT thread_id FROM crew_captains WHERE captain_id = ?))")
+			args = append(args, p.CaptainID, p.CaptainID)
 		}
 		if p.Kind != "" {
 			where = append(where, "t.kind = ?")
@@ -862,6 +880,13 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 			return ErrNotFound
 		}
 		orig := scanThread(rows.Values[0])
+		captain, err := captainElsewhere(ctx, writer, orig.CaptainID)
+		if err != nil {
+			return err
+		}
+		if captain != nil {
+			orig.CaptainID = ""
+		}
 
 		title := strings.TrimSpace(p.Title)
 		if title == "" {
@@ -920,6 +945,10 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 					string(orig.Speed), string(protocol.DispositionOpen),
 				},
 			},
+		}
+
+		if captain != nil {
+			stmts = append(stmts, setCrewCaptain(newID, *captain))
 		}
 
 		var prevNewMsgID string
@@ -1074,6 +1103,7 @@ func (s *Store) PromoteThreadToCaptain(ctx context.Context, p protocol.CaptainPr
 				SQL:  `UPDATE threads SET kind = ?, captain_id = NULL, captain_meta_json = ?, updated_at = ? WHERE id = ?`,
 				Args: []any{string(protocol.ThreadKindCaptain), metaJSON, nowNS, p.ThreadID},
 			},
+			dropCrewCaptain(p.ThreadID),
 		})
 		return err
 	})
@@ -1136,12 +1166,23 @@ func (s *Store) AddCaptainCrew(ctx context.Context, captainID, threadID string) 
 	if captainID == "" || threadID == "" || captainID == threadID {
 		return fmt.Errorf("%w: valid distinct captainId and threadId are required", ErrInvalidInput)
 	}
+	var captain *CrewCaptain
+	if err := s.withReader(ctx, func(db *sqlite.DB) (err error) {
+		captain, err = captainElsewhere(ctx, db, captainID)
+		return err
+	}); err != nil {
+		return err
+	}
+	if captain != nil {
+		return s.JoinCrew(ctx, threadID, *captain)
+	}
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL:  `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ?`,
 			Args: []any{captainID, nowNS, threadID},
 		},
+		dropCrewCaptain(threadID),
 	})
 	if err != nil {
 		return err
@@ -1156,16 +1197,17 @@ func (s *Store) AddCaptainCrew(ctx context.Context, captainID, threadID string) 
 func (s *Store) RemoveCaptainCrew(ctx context.Context, captainID, threadID string) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		freeCrew(`id = ? AND captain_id = ?`, threadID, captainID),
+		freeCrew(`id = ?1 AND (captain_id = ?2 OR id IN (SELECT thread_id FROM crew_captains WHERE captain_id = ?2))`, threadID, captainID),
 		{
 			SQL:  `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ? AND captain_id = ?`,
 			Args: []any{nowNS, threadID, captainID},
 		},
+		{SQL: `DELETE FROM crew_captains WHERE thread_id = ? AND captain_id = ?`, Args: []any{threadID, captainID}},
 	})
 	if err != nil {
 		return err
 	}
-	if len(results) < 2 || results[1].Changes == 0 {
+	if len(results) < 3 || results[1].Changes+results[2].Changes == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -3236,7 +3278,9 @@ func hydrateThreadConn(ctx context.Context, db *sqlite.DB, thr *protocol.Thread)
 	}
 
 	if thr.Kind == protocol.ThreadKindCaptain {
-		crewRows, err := db.Query(ctx, `SELECT id FROM threads WHERE captain_id = ? AND archived = 0 ORDER BY created_at ASC`, thr.ID)
+		crewRows, err := db.Query(ctx, `SELECT id FROM (
+			SELECT id, created_at FROM threads WHERE captain_id = ?1 AND archived = 0
+			UNION SELECT thread_id, created_at FROM crew_links WHERE captain_id = ?1 AND archived = 0 AND starting = 0) ORDER BY created_at ASC`, thr.ID)
 		if err != nil {
 			return err
 		}

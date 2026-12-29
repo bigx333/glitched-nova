@@ -85,6 +85,7 @@ var Tables = []Entry{
 	e(HubOwned, "pool_accounts", "provider accounts"),
 	e(HubOwned, "pool_active_account", "provider accounts"),
 	e(HubOwned, "pool_thread_bypass", "provider accounts"),
+	e(HubOwned, "crew_links", "crew"),
 
 	e(Produced, "threads", "threads", "todos"),
 	e(Produced, "subagent_states", "subagents"),
@@ -103,7 +104,9 @@ var Tables = []Entry{
 	e(Produced, "visual_artifacts", "visuals"),
 	e(Produced, "thread_artifacts", "artifacts"),
 	e(Produced, "dismissed_artifacts", "artifacts"),
-	// The hub's copies of chats on its sandboxes.
+	e(Produced, "crew_outbox", "crew"),
+	// The hub's copies of what comes from its sandboxes.
+	e(Produced, "crew_inbox", "crew"),
 	e(Produced, "remote_threads_replica", "threads", "requests", "queued messages", "reply actions"),
 	e(Produced, "remote_messages_replica", "messages"),
 	e(Produced, "remote_turn_items_replica", "turn items"),
@@ -113,6 +116,7 @@ var Tables = []Entry{
 	note(Disposable, "command_receipts", "stops a client's retry from running twice"),
 	note(Disposable, "effect_outbox", "work this daemon has yet to do for its own provider sessions"),
 	note(Disposable, "pool_quotas", "last known usage limits, asked again from the provider"),
+	note(Disposable, "crew_captains", "what a crew thread's machine knows of a Captain elsewhere; the hub sends it again from crew_links"),
 	note(Disposable, "pool_affinity", "which account a session used last"),
 
 	note(Machine, "hosts", "the machines this daemon is connected to"),

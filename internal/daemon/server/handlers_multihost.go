@@ -3130,6 +3130,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 	if hostID == "" {
 		return
 	}
+	_ = s.store.DeleteCrewLinksOn(context.Background(), hostID)
 	s.remoteIndexMu.Lock()
 	for id, hid := range s.remoteThreads {
 		if hid == hostID {
@@ -3287,6 +3288,9 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	s.remoteIndexMu.RUnlock()
 	if cached != "" {
 		return cached
+	}
+	if link, err := s.store.CrewLink(ctx, threadID); err == nil {
+		return link.HostID
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
 		cli, err := s.hosts.PeerClient(ctx, h.ID)

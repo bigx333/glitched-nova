@@ -859,8 +859,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.engine.StartEffectWorkers(context.Background())
 	s.engine.EnableCaptainReactor()
-	s.serveWG.Add(1)
+	s.serveWG.Add(2)
 	go s.watchSubagentPeers(bgCtx)
+	go s.watchCrew(bgCtx)
 	_ = s.scheduler.Start(ctx)
 	s.autopilot.Start(bgCtx)
 
