@@ -89,9 +89,22 @@ func (r *Runner) dataDirOfRepo(ctx context.Context, dir string) (top, rel string
 	if err != nil {
 		return "", "", err
 	}
-	if main := filepath.Dir(common); filepath.Base(common) == ".git" && main != top {
-		rel, err = r.dataDirIn(main)
-		return main, rel, err
+	for _, main := range r.checkoutsAboveDataDir() {
+		if other, err := r.commonDir(ctx, main); err != nil {
+			return "", "", err
+		} else if other == common {
+			rel, err = r.dataDirIn(main)
+			return main, rel, err
+		}
+	}
+	// The main worktree's folder can also be a setting.
+	if main, err := r.RunText(ctx, dir, PriorityInteractive, map[string]string{"GIT_DIR": common}, "config", "--get", "core.worktree"); err == nil && main != "" {
+		main = canonicalPath(resolveRelative(common, main))
+		if rel, err = r.dataDirIn(main); err == nil {
+			return main, rel, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", "", err
+		}
 	}
 	return top, "", nil
 }
@@ -326,7 +339,7 @@ func (r *Runner) RestoreTree(ctx context.Context, dir string, env map[string]str
 	if err != nil {
 		return err
 	}
-	rel, err := r.dataDirIn(top)
+	place, rel, err := r.dataDirOfRepo(ctx, dir)
 	if err != nil {
 		return err
 	}
@@ -341,9 +354,12 @@ func (r *Runner) RestoreTree(ctx context.Context, dir string, env map[string]str
 		if err != nil {
 			return err
 		}
-		stored, err := r.dataDirInTree(ctx, all, top, rel, tree)
+		stored, err := r.dataDirInTree(ctx, all, place, rel, tree)
 		if err != nil {
 			return err
+		}
+		if place != top {
+			staged = nil // Another worktree may lose its copies, but not get any.
 		}
 		if len(staged)+len(stored) > 0 {
 			return fmt.Errorf("%w: going back would change files in it, so no file was changed", ErrDataDir)
@@ -383,7 +399,7 @@ func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string
 	if err != nil {
 		return nil, err
 	}
-	rel, err := r.dataDirIn(top)
+	place, rel, err := r.dataDirOfRepo(ctx, dir)
 	if err != nil || rel == "" {
 		return []string{"checkout", branch, "--"}, err
 	}
@@ -411,15 +427,17 @@ func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string
 	}
 	var now []string
 	if head, err := r.ResolveRev(ctx, dir, "HEAD^{commit}"); err == nil {
-		if now, err = r.dataDirInTree(ctx, nil, top, rel, head); err != nil {
+		if now, err = r.dataDirInTree(ctx, nil, place, rel, head); err != nil {
 			return nil, err
 		}
 	}
-	then, err := r.dataDirInTree(ctx, nil, top, rel, target)
+	then, err := r.dataDirInTree(ctx, nil, place, rel, target)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Equal(now, then) { // git leaves alone what is the same in both.
+	// git leaves alone what is the same in both. Another worktree may lose its
+	// copies, but not get any.
+	if !slices.Equal(now, then) && (place == top || len(then) > 0) {
 		return nil, fmt.Errorf("%w: %s has other files in it, so switching would change them", ErrDataDir, branch)
 	}
 	return args, nil
@@ -469,6 +487,20 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 			src = "--all"
 		}
 	}
+	kinds := "commit"
+	if src == "--all" {
+		kinds, err = r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "--format=%(objecttype)%(*objecttype)")
+	} else {
+		_, err = r.commitOf(ctx, dir, src)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: only commits can be pushed where it is in the repository: %w", ErrDataDir, err)
+	}
+	for _, kind := range strings.Fields(kinds) {
+		if kind != "commit" && kind != "tagcommit" {
+			return fmt.Errorf("%w: only commits can be pushed where it is in the repository, and a tag isn't one", ErrDataDir)
+		}
+	}
 	list := func(has string) (string, error) {
 		out, _, err := r.RunWithStdin(ctx, dir, PriorityInteractive, nil, strings.NewReader(has),
 			"rev-list", "--full-history", "--max-count=1", "--ignore-missing", "--stdin", src, "--", onlyDataDir(rel))
@@ -478,10 +510,12 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 	if err != nil || out == "" {
 		return err
 	}
-	// Unless each place that it goes to has them already.
-	places := remote
-	if urls, err := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", "--push", "--all", remote); err == nil {
-		places = urls
+	refused := fmt.Errorf("%w: commit %.10s has files in it, so nothing was pushed", ErrDataDir, out)
+	// Unless each place that it goes to has them already. Only one that the user
+	// has set up is asked: another could say so to get them.
+	places, err := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", "--push", "--all", remote)
+	if err != nil {
+		return refused
 	}
 	for _, place := range strings.Split(places, "\n") {
 		refs, err := r.RunText(ctx, dir, PriorityInteractive, nil, "ls-remote", "--", place)
@@ -494,15 +528,11 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 				has.WriteString("^" + sha + "\n")
 			}
 		}
-		if out, err = list(has.String()); err != nil || out != "" {
-			break
+		if out, err := list(has.String()); err != nil {
+			return err
+		} else if out != "" {
+			return refused
 		}
-	}
-	if err != nil {
-		return err
-	}
-	if out != "" {
-		return fmt.Errorf("%w: commit %.10s has files in it, so nothing was pushed", ErrDataDir, out)
 	}
 	return nil
 }
@@ -545,11 +575,19 @@ func (r *Runner) commitOf(ctx context.Context, dir, rev string) (string, error) 
 // the data folder.
 const withoutDataDirFile = "without-data-folder"
 
-// dataDirNames are files that Nova keeps at the top of its data folder.
-var dataDirNames = []string{"nova.sqlite", "nova.sqlite-wal", "ipc-token", "cli-updates.json", "provider-models-cache.json", "provider-rate-limits.json"}
+// dataDirNames are files and folders that Nova keeps in its data folder, without
+// names that are common elsewhere, such as "secrets".
+var dataDirNames = []string{
+	"nova.sqlite", "nova.sqlite-wal", "nova.sqlite-shm", "ipc-token", "ipc-token-agent", "remote-token", "host-secrets.json",
+	"sandbox-secrets.json", "daemon-stderr.log", "novad.sock", "cli-updates.json", "client-cache.sqlite",
+	"client-models-cache.json", "provider-models-cache.json", "provider-rate-limits.json", "worktree-folders.json",
+	"account-pool", "mcp-configs", "worktree-archives", "run-skills", "html-artifacts",
+}
 
 func nameDataDir(paths []string) bool {
-	return slices.ContainsFunc(paths, func(p string) bool { return slices.Contains(dataDirNames, strings.ToLower(path.Base(p))) })
+	return slices.ContainsFunc(paths, func(p string) bool {
+		return slices.ContainsFunc(strings.Split(strings.ToLower(p), "/"), func(name string) bool { return slices.Contains(dataDirNames, name) })
+	})
 }
 
 // SnapshotUsable reports whether the snapshot tree with that store, read from
@@ -580,19 +618,22 @@ func (r *Runner) SnapshotUsable(ctx context.Context, dir, storePath, tree string
 	return true
 }
 
-// dataDirInCheckout reports whether any folder above the data folder is one of
-// a repository.
-func (r *Runner) dataDirInCheckout() bool {
+func (r *Runner) dataDirInCheckout() bool { return len(r.checkoutsAboveDataDir()) > 0 }
+
+// checkoutsAboveDataDir returns the folders above the data folder that are ones
+// of a repository.
+func (r *Runner) checkoutsAboveDataDir() []string {
 	if r.DataDir() == "" {
-		return false
+		return nil
 	}
+	var found []string
 	for cur := canonicalPath(r.DataDir()); ; {
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return false
+			return found
 		}
 		if _, err := os.Lstat(filepath.Join(parent, ".git")); !errors.Is(err, os.ErrNotExist) {
-			return true
+			found = append(found, parent)
 		}
 		cur = parent
 	}

@@ -223,7 +223,7 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 		"GIT_INDEX_FILE":                   tempIndex,
 	}
 
-	rel, err := m.runner.dataDirIn(ident.Path)
+	_, rel, err := m.runner.dataDirOfRepo(snapCtx, ident.Path)
 	if err != nil {
 		_ = os.RemoveAll(snapRoot)
 		return SnapshotResult{}, err
@@ -352,7 +352,7 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 // resolveCleanHead checks whether dir has a clean working tree with a valid HEAD.
 // If clean, returns (headSHA, headTreeSHA, true) with zero file hashing.
 func (m *SnapshotManager) resolveCleanHead(ctx context.Context, repoPath string, prio Priority) (headSHA, treeSHA string, ok bool) {
-	rel, err := m.runner.dataDirIn(repoPath)
+	place, rel, err := m.runner.dataDirOfRepo(ctx, repoPath)
 	if err != nil {
 		return "", "", false
 	}
@@ -369,7 +369,7 @@ func (m *SnapshotManager) resolveCleanHead(ctx context.Context, repoPath string,
 		return "", "", false
 	}
 	if rel != "" { // A snapshot hasn't got the data folder, also if HEAD has.
-		if has, err := m.runner.dataDirInTree(ctx, nil, repoPath, rel, treeSHA); err != nil || len(has) > 0 {
+		if has, err := m.runner.dataDirInTree(ctx, nil, place, rel, treeSHA); err != nil || len(has) > 0 {
 			return "", "", false
 		}
 	}

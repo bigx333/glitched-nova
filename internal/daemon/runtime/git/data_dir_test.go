@@ -338,8 +338,8 @@ func TestDataDirSnapshotUsable(t *testing.T) {
 	if !usable(old) || !slices.Equal(d.run.ChangedPaths(ctx, d.top, old, paths), paths) {
 		t.Error("with the data folder outside all checkouts, an old snapshot is refused")
 	}
-	d.write("nova/data/ipc-token", secretText)
-	paths = append(paths, "nova/data/ipc-token")
+	d.write("nova/data/remote-token", secretText)
+	paths = append(paths, "nova/data/remote-token")
 	if old = capture(NewRunner()); usable(old) || d.run.ChangedPaths(ctx, d.top, old, paths) != nil {
 		t.Error("an old snapshot with a data folder is used")
 	}
@@ -455,6 +455,10 @@ func TestDataDirIsNotPushed(t *testing.T) {
 		t.Error(err)
 	}
 	d.git("update-ref", "refs/remotes/origin/main", "main")
+	d.wantRefused("push to a place that isn't set up", d.run.Push(ctx, d.top, remote, "main", false))
+	d.wantRefused("push of a tree", d.run.Push(ctx, d.top, "", "HEAD~1^{tree}:refs/tags/tree", false))
+	d.git("tag", "tree", "HEAD^{tree}")
+	d.wantRefused("push of all, with a tree", d.run.Push(ctx, d.top, "", ":", false))
 	second := t.TempDir()
 	d.git("init", "-q", "--bare", second)
 	d.git("config", "remote.origin.pushurl", second)
@@ -629,8 +633,54 @@ func TestDataDirIsNotInNewWorktrees(t *testing.T) {
 	d.git("add", "nova/data/secrets/env", "nova/data/nova.db")
 	d.git("commit", "-q", "-m", "secrets")
 	d.git("branch", "with")
+	d.wantRefused("switching a worktree", d.run.Checkout(ctx, wt.Path, "with", false))
+	d.wantRefused("going back in a worktree", d.run.RestoreTree(ctx, wt.Path, nil, "with"))
+	// One from before may be switched away, and its snapshots haven't got them.
+	old := filepath.Join(t.TempDir(), "old")
+	d.git("branch", "with2")
+	d.git("worktree", "add", "-q", old, "with2")
+	snap, err := NewSnapshotManager(d.run, d.data).Capture(ctx, CaptureParams{ThreadID: "t", WorktreePath: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"GIT_ALTERNATE_OBJECT_DIRECTORIES": snap.Checkpoint.StorePath}
+	if out, err := NewRunner().RunText(ctx, old, PriorityInteractive, env, "ls-tree", "-r", "--name-only", snap.Checkpoint.TreeSHA); err != nil || out != "a.txt\nnova/readme.txt" {
+		t.Errorf("snapshot of a worktree = %q, %v", out, err)
+	}
+	d.git("branch", "clean", "HEAD~1")
+	if err := d.run.Checkout(ctx, old, "clean", false); err != nil {
+		t.Error(err)
+	}
 	for _, p := range []EnsureWorktreeParams{{RepoPath: d.top, Name: "a"}, {RepoPath: d.top, Name: "b", Branch: "with"}, {RepoPath: wt.Path, Name: "c", BaseBranch: "with"}} {
 		_, err := m.Ensure(ctx, p)
 		d.wantRefused("a worktree "+p.Name, err)
+	}
+}
+
+// The repository of a worktree is found also if it isn't in a folder .git.
+func TestDataDirInSeparateRepository(t *testing.T) {
+	ctx := context.Background()
+	for _, how := range []string{"file", "setting"} {
+		d := newDataDirRepo(t)
+		gitDir := filepath.Join(canonicalPath(t.TempDir()), "elsewhere")
+		other := filepath.Join(canonicalPath(t.TempDir()), "other")
+		if how == "file" {
+			d.git("init", "-q", "--separate-git-dir", gitDir)
+			d.git("worktree", "add", "-q", "-b", "other", other)
+		} else {
+			d.git("worktree", "add", "-q", "-b", "other", other)
+			d.git("worktree", "remove", other)
+			if err := os.Rename(filepath.Join(d.top, ".git"), gitDir); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"config", "core.worktree", d.top}, {"worktree", "add", "-q", other, "other"}} {
+				if _, err := NewRunner().RunText(ctx, gitDir, PriorityInteractive, map[string]string{"GIT_DIR": gitDir}, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if top, rel, err := d.run.dataDirOfRepo(ctx, other); err != nil || top != d.top || rel != "nova/data" {
+			t.Errorf("%s: data folder of a worktree's repository = %q in %q, %v", how, rel, top, err)
+		}
 	}
 }
