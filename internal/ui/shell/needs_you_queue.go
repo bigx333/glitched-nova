@@ -177,11 +177,17 @@ func NeedsYouPill(st *state.AppState) {
 				t := th
 				title := needsYouDisplayTitle(t)
 				isActive := route.Kind == state.RouteThread && route.ID == t.ID
+				subtitle, tip := st.AttentionLabel(t), st.AttentionTooltip(t)
+				if place, marked := st.ThreadPlace(t); marked {
+					// First, as a long request is cut short.
+					subtitle = place.NamedLabel() + " · " + subtitle
+					tip = place.Description() + "\n" + tip
+				}
 				item := m.Item(title).
 					ID("needs-you-" + t.ID).
-					Subtitle(st.AttentionLabel(t)).
+					Subtitle(subtitle).
 					Radio(isActive).
-					Tooltip(st.AttentionTooltip(t)).
+					Tooltip(tip).
 					OnClick(func() {
 						st.OpenOrFocusThread(t.ID)
 					})

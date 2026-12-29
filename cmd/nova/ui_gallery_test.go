@@ -185,6 +185,23 @@ func galleryScenes() []galleryScene {
 			g.settle()
 			g.clickAccessPrefix("Context ")
 		}},
+		{name: "crew-places", setup: crewPlaces(1440)},
+		{name: "crew-places-narrow", setup: crewPlaces(860)},
+	}
+}
+
+// crewPlaces opens a Captain whose crew run on every kind of host, next to its
+// Overview, in a window of the given width.
+func crewPlaces(width float32) func(*gallery) {
+	return func(g *gallery) {
+		seedCrewPlaces(g.st)
+		g.st.Sidebar.ThreadGrouping = state.GroupFlat
+		if width < 1000 {
+			g.st.Sidebar.Width = theme.SidebarMinWidth
+		}
+		g.st.Notify()
+		g.tt.Resize(width, 900)
+		openThreadWithPane(placesCaptain, state.PaneOverview, "Overview")(g)
 	}
 }
 

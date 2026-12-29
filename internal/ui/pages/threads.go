@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -804,7 +805,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 		}
 		openBtn := ui.ButtonBase().Key("th-open-"+tid).
 			Style(s.Grow(1), s.MinWidth(0), s.Shrink(1), s.Height(s.Fill), s.Align(s.Center), s.Gap(theme.Space8), s.Cursor(s.CursorPointer)).
-			Label(th.Title)
+			Label(hostplace.RowLabel(st, th, title))
 		openBtn.OnClick(func() {
 			st.OpenOrFocusThread(tid)
 		})
@@ -824,23 +825,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 				case th.Status == protocol.ThreadStatusError:
 					theme.TonalChip(theme.ToneDanger, "Error")
 				}
-				if st.IsRemoteHost(th.HostID) {
-					hostID := th.HostID
-					ui.DynamicOn(func() state.BoatStatus {
-						st.Track(state.DomainData)
-						return st.SandboxStatus(hostID)
-					}, func(status state.BoatStatus) {
-						if status.Label == "" {
-							return
-						}
-						theme.Chip(theme.ChipSpec{
-							Kind:  theme.ChipTonal,
-							Tone:  status.Tone,
-							Icon:  status.Icon(),
-							Label: status.Label,
-						}).Tooltip(status.Detail)
-					})
-				}
+				hostplace.StatusMark(st, th)
 				if th.Pinned {
 					theme.Icon("pin", 12, s.Palette.TextMuted)
 				}

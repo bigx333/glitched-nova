@@ -60,6 +60,18 @@ func TestWorkingRowSpinnerSurvivesHoverAndUpdates(t *testing.T) {
 		return n
 	}
 	step := func(d time.Duration) { still.Advance(d); busy.Advance(d) }
+	// settled is how many pixels still differ once both windows have repainted.
+	// The indicator repaints 24 times a second, so one put back between two
+	// repaints is up to a few frames ahead of the other.
+	settled := func() int {
+		n := differ(crop(still), crop(busy))
+		for i := 0; n > 0 && i < 4; i++ {
+			still.Frame()
+			busy.Frame()
+			n = differ(crop(still), crop(busy))
+		}
+		return n
+	}
 
 	before := crop(still)
 	step(200 * time.Millisecond)
@@ -79,14 +91,14 @@ func TestWorkingRowSpinnerSurvivesHoverAndUpdates(t *testing.T) {
 		busy.MoveTo(off)
 		still.MoveTo(off)
 		step(300 * time.Millisecond)
-		if n := differ(crop(still), crop(busy)); n > 0 {
+		if n := settled(); n > 0 {
 			t.Fatalf("hover %d: %d pixels of the spinner differ from one never hovered", i, n)
 		}
 	}
 	for i := range 10 {
 		st.Touch(state.DomainThreads)
 		step(50 * time.Millisecond)
-		if n := differ(crop(still), crop(busy)); n > 0 {
+		if n := settled(); n > 0 {
 			t.Fatalf("update %d: %d pixels of the spinner differ from one never rebuilt", i, n)
 		}
 	}

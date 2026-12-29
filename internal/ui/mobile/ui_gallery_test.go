@@ -255,6 +255,16 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Agents.
 		{name: "agents", setup: openTab(TabAgents)},
+		{name: "agents-crew-places", setup: func(g *mobileGallery) {
+			seedGalPlaces(g.st)
+			g.sh.ActiveTab = TabAgents
+			g.settle()
+			g.sh.AgentsScroll.ScrollTo(0, math.MaxFloat32)
+		}},
+		{name: "inbox-crew-places", setup: func(g *mobileGallery) {
+			seedGalPlaces(g.st)
+			g.sh.ActivityBucket = bucketWorking
+		}},
 		{name: "agents-empty", fixture: galEmpty, setup: openTab(TabAgents)},
 		{name: "agents-setup-progress", setup: func(g *mobileGallery) {
 			pendingLaunch(false)(g)
