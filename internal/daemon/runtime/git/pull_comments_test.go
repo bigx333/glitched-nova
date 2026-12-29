@@ -26,9 +26,7 @@ case "$*" in
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
 `
-	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, gh, script)
 	client, ctx := NewPullsClient(NewRunner(), WithGHBinary(gh)), context.Background()
 	took := func() string {
 		b, _ := os.ReadFile(log)

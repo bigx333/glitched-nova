@@ -246,9 +246,7 @@ func TestGuardLeavesAskedCommandsAlone(t *testing.T) {
 func TestGuardKeepsUsersAndKnownFilters(t *testing.T) {
 	bin := t.TempDir()
 	// Stands in for Git LFS: a pointer in the repository, the content in the work tree.
-	if err := os.WriteFile(filepath.Join(bin, "git-lfs"), []byte("#!/bin/sh\nif [ \"$1\" = push ]; then echo \"$@\" >> \"$LFS_LOG\"; elif [ \"$1\" = clean ]; then sed 's/^content /pointer /'; else sed 's/^pointer /content /'; fi\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, filepath.Join(bin, "git-lfs"), "#!/bin/sh\nif [ \"$1\" = push ]; then echo \"$@\" >> \"$LFS_LOG\"; elif [ \"$1\" = clean ]; then sed 's/^content /pointer /'; else sed 's/^pointer /content /'; fi\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, scope := range []string{"--global", "--local"} {
 		t.Run(scope, func(t *testing.T) {

@@ -90,9 +90,7 @@ case "$cmd" in
 esac
 `, logPath, listPath)
 
-	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake rift script: %v", err)
-	}
+	writeScript(t, binPath, script)
 	return fakeRiftFixture{
 		binPath:  binPath,
 		logPath:  logPath,
