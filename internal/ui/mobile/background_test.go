@@ -28,8 +28,8 @@ func TestBackgroundOnPhone(t *testing.T) {
 	seedBackground(g)
 	inboxBucket(bucketWorking)(g)
 	g.settle()
-	if !g.tt.HasText("Build PR review queue") {
-		t.Errorf("Working doesn't list the thread; texts=%q", g.tt.Texts())
+	if !g.tt.HasText("Build PR review queue") || !g.tt.HasText("In background") {
+		t.Errorf("Working doesn't list the thread as in background; texts=%q", g.tt.Texts())
 	}
 	th, _ := g.st.FindThread(galWorking)
 	if s, label := agentStatus(g.st, *th); s != StatusBackground || label != "In background" {

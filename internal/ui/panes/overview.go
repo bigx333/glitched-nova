@@ -279,7 +279,7 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 				title = "Untitled Thread"
 			}
 			theme.Label(theme.Title, title, style.Color{}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(title)
-			theme.TonalChip(tone, string(th.Status))
+			theme.TonalChip(tone, state.StatusLabel(th.Status))
 		})
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
 			prop := func(icon, label string) {

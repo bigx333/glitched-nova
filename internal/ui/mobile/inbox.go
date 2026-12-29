@@ -368,6 +368,8 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	meta, metaCol := threadMetaLine(st, th), p.TextMuted
 	if needsYou {
 		meta, metaCol = st.AttentionLabel(th), p.WarningInk
+	} else if th.Status == protocol.ThreadStatusBackground {
+		meta, metaCol = state.BackgroundLabel, p.InfoInk
 	}
 	titleCol := p.TextSecondary
 	if needsYou || th.UnreadCount > 0 {

@@ -1949,6 +1949,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 						}
 					}
 					subColor = p.DangerInk
+				case th.Status == protocol.ThreadStatusBackground:
+					subText, subColor = state.BackgroundLabel, p.InfoInk
 				case th.Branch != "" && projName != "":
 					subText = projName + " · " + th.Branch
 				case th.Branch != "":
