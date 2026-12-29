@@ -247,7 +247,7 @@ func TestCrewPlacementRules(t *testing.T) {
 		"a Captain's VM":        {func(p *protocol.CrewStartParams) { p.HostID = captains }, protocol.ErrCodeForbidden, []string{"Kirk"}},
 		"the hub's checkout": {func(p *protocol.CrewStartParams) { p.HostID, p.WorktreeMode = "local", "checkout" }, protocol.ErrCodeInvalidRequest,
 			[]string{"worktree of their own", hostname(t)}},
-		"more rights":  {func(p *protocol.CrewStartParams) { p.PermissionMode = protocol.PermissionFullAccess }, protocol.ErrCodeForbidden, nil},
+		"more rights": {func(p *protocol.CrewStartParams) { p.PermissionMode = protocol.PermissionFullAccess }, protocol.ErrCodeForbidden, nil},
 		"a model of another provider": {func(p *protocol.CrewStartParams) { p.ProviderID, p.ModelID = "codex", "claude-opus-5-6" }, protocol.ErrCodeInvalidRequest,
 			[]string{`belongs to provider "claude", not "codex"`}},
 		"unknown host": {func(p *protocol.CrewStartParams) { p.HostID = "host_nowhere" }, protocol.ErrCodeNotFound, nil},
