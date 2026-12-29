@@ -936,6 +936,8 @@ func EmptyState(spec theme.EmptyStateSpec) ui.Element {
 type SheetSpec struct {
 	// Detents are the heights it rests at, as fractions of the window's.
 	Detents []float32
+	// DetentsFunc returns them instead, for a sheet that fits its content.
+	DetentsFunc func() []float32
 	// Title and Subtitle draw a fixed header. Leave Title empty for a
 	// sheet whose content draws its own title in SheetTitle.
 	Title    string
@@ -943,6 +945,9 @@ type SheetSpec struct {
 	// Label names the sheet for assistive technology. The default is Title.
 	Label string
 }
+
+// sheetGrabberHeight is the room the grabber takes, with its margins.
+const sheetGrabberHeight float32 = 20
 
 // Sheet shows the phone bottom sheet while open is true: the Popover surface with a
 // top radius of 20, the grabber, a scrim behind, and the optional title.
@@ -952,10 +957,11 @@ func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
 	c := ui.Current()
 	safe := c.SafeArea()
 	umobile.Sheet(open, umobile.SheetOptions{
-		Detents:    spec.Detents,
-		NoGrabber:  true,
-		Background: mygostyle.Transparent,
-		Label:      nonEmpty(spec.Label, spec.Title),
+		Detents:     spec.Detents,
+		DetentsFunc: spec.DetentsFunc,
+		NoGrabber:   true,
+		Background:  mygostyle.Transparent,
+		Label:       nonEmpty(spec.Label, spec.Title),
 	}, func() {
 		// The sheet pads its content above the home indicator, so the
 		// surface is painted past it, down to the screen's edge.

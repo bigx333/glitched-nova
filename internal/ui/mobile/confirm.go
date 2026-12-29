@@ -1,0 +1,86 @@
+package mobile
+
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/state"
+)
+
+// renderConfirmSheet asks the question in st.Modal, which the desktop shows in
+// its GlobalModal. The sheet is as high as the question, up to 90% of the
+// screen; a longer one scrolls above the buttons.
+func renderConfirmSheet(st *state.AppState) {
+	c := ui.Current()
+	safe, window := c.SafeArea(), c.Size()
+	open := ui.NewSignal(false)
+	// asked stays while the sheet goes down.
+	asked := ui.NewSignal[*state.ModalState](nil)
+	height := ui.NewSignal[float32](0)
+
+	Sheet(open, SheetSpec{
+		DetentsFunc: func() []float32 {
+			h := max(window.Get().H, 1)
+			return []float32{min(max((sheetGrabberHeight+height.Get()+safe.Get().Bottom)/h, 0.1), 0.9)}
+		},
+		Label: "Confirm",
+	}, func() {
+		ui.DynamicOn(asked.Get, func(m *state.ModalState) {
+			if m == nil {
+				return
+			}
+			// answer closes the question, unless it has been answered already.
+			answer := func(then func()) {
+				if st.Modal != m {
+					return
+				}
+				st.Modal = nil
+				st.Touch(state.DomainModal)
+				if then != nil {
+					then()
+				}
+			}
+			var text, buttons ui.Element
+			ui.ScrollView().Key("mobile-confirm-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0)).Children(func() {
+				text = ui.Column().Style(style.Width(style.Fill), style.Padding(4, ScreenMargin, 0, ScreenMargin), style.Gap(8), style.NoShrink(true))
+				text.Children(func() {
+					Label(SheetTitle, m.Title, style.Color{}).Role(ui.RoleHeading).Level(1)
+					if m.Body != "" {
+						Label(Body, m.Body, style.Color{})
+					}
+				})
+			})
+			buttons = ui.Column().Style(style.Width(style.Fill), style.Padding(16, ScreenMargin, 12, ScreenMargin), style.Gap(8), style.NoShrink(true))
+			buttons.Children(func() {
+				variant := ButtonPrimary
+				if m.Danger {
+					variant = ButtonDangerFilled
+				}
+				Button("mobile-confirm-ok", ButtonSpec{Variant: variant, Label: nonEmpty(m.ConfirmLabel, "Confirm")}).
+					Style(style.Width(style.Fill)).OnClick(func() { answer(m.OnConfirm) })
+				if m.AltLabel != "" {
+					Button("mobile-confirm-alt", ButtonSpec{Variant: ButtonTonal, Label: m.AltLabel}).
+						Style(style.Width(style.Fill)).OnClick(func() { answer(m.OnAlt) })
+				}
+				Button("mobile-confirm-cancel", ButtonSpec{Variant: ButtonGhost, Label: nonEmpty(m.CancelLabel, "Cancel")}).
+					Style(style.Width(style.Fill)).OnClick(func() { answer(nil) })
+			})
+			ui.Watch(func() float32 { return text.LayoutBounds().H + buttons.LayoutBounds().H }, func(h, _ float32) { height.Set(h) })
+		})
+	})
+
+	// A tap outside, a drag down and back close the sheet: that is a no.
+	ui.Watch(open.Get, func(isOpen, _ bool) {
+		if !isOpen && st.Modal != nil {
+			st.Modal = nil
+			st.Touch(state.DomainModal)
+		}
+	})
+	ui.Effect(func() {
+		_ = st.Track(state.DomainModal)
+		if st.Modal != nil {
+			asked.Set(st.Modal)
+		}
+		open.Set(st.Modal != nil)
+	})
+}
