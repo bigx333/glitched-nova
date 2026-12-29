@@ -80,8 +80,8 @@ func (o *outbox) run() {
 	}
 }
 
-// write sends one message, and closes the connection when nothing goes out for
-// the stall time. A slow connection takes as long as it needs.
+// write sends one message, and closes the connection when a part of it takes
+// longer than the stall time. The message as a whole may take any time.
 func (o *outbox) write(payload []byte) error {
 	stalled := time.AfterFunc(o.stall, o.cancel)
 	defer stalled.Stop()
