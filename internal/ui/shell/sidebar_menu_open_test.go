@@ -202,7 +202,7 @@ func TestSidebarFollowsAppearanceWithAMenuOpen(t *testing.T) {
 func TestPressOnAnotherRowWithAMenuOpen(t *testing.T) {
 	for _, mode := range []state.SidebarMode{state.SidebarHybrid, state.SidebarModeActivity} {
 		for _, row := range []struct{ id, title, item string }{{"cap-1", "Release Captain", "Demote to Thread"}, {"th-2", "Approve database migration", "Move to Project"}} {
-			for button, what := range []string{"click", "right-click"} {
+			for _, what := range []string{"click", "right-click"} {
 				t.Run(string(mode)+" "+row.id+" "+what, func(t *testing.T) {
 					st := seedTestState()
 					st.Sidebar.Mode = mode
@@ -217,10 +217,14 @@ func TestPressOnAnotherRowWithAMenuOpen(t *testing.T) {
 						t.Fatalf("no row or no menu; texts=%q", tt.Texts())
 					}
 					p := ui.Point{X: at.X + 20, Y: at.Y + at.H/2}
-					tt.MoveTo(p)
-					tt.Press(p, button)
-					tt.Frame()
-					tt.Release(p)
+					if what == "click" {
+						tt.MoveTo(p)
+						tt.Press(p, 0)
+						tt.Frame()
+						tt.Release(p)
+					} else {
+						tt.RightClickAt(p)
+					}
 					tt.Frame()
 					if r := st.ActiveRoute(); what == "click" && (r.ID != row.id || tt.HasText("Snooze")) {
 						t.Errorf("the click did not open the thread: %+v", r)
