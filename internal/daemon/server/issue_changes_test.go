@@ -175,8 +175,9 @@ func TestIssueChangesSurviveARestartOfTheVM(t *testing.T) {
 	if err := f.vms[0].Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	tokens := f.vms[0].Tokens()
 	vm, err := server.New(server.Config{
-		DataDir: info.DataDir, ListenAddr: strings.TrimPrefix(f.vms[0].URL(), "http://"), Version: "0.1.0-test", SandboxGitHub: captaintest.InSandbox(t),
+		DataDir: info.DataDir, ListenAddr: strings.TrimPrefix(f.vms[0].URL(), "http://"), Version: "0.1.0-test", SandboxGitHub: captaintest.InSandbox(t), Tokens: &tokens,
 		Registry: provider.NewRegistry(provider.NewMockAdapter()),
 	})
 	if err != nil {

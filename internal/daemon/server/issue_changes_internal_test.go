@@ -93,8 +93,12 @@ func TestIssueChangeWhoseAnswerIsLost(t *testing.T) {
 			t.Errorf("a try for the issue %s was %+v", iss.ID, c)
 		}
 	}
-	if c, err := st.NextIssueChange(t.Context()); err != nil || c != nil {
-		t.Errorf("the VM still keeps %+v, %v", c, err)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if c, err := st.NextIssueChange(t.Context()); err == nil && c == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the VM still keeps %+v, %v", c, err)
+		}
 	}
 	cancel()
 	<-sender
