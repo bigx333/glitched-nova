@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -188,10 +189,11 @@ func isBlockedDataDir(dataDir, absPath string) bool {
 		return false
 	}
 	// Allow paths strictly inside a specific cloned project: {dataDir}/clones/<repo>/...,
-	// a project's own checkout. The folder of clones itself stays blocked.
+	// a project's own checkout. The folder of clones itself stays blocked, and so
+	// does Git metadata, also when it is the root that a request names.
 	if len(parts) >= 2 && parts[0] == ClonesDirName &&
 		parts[1] != "" && parts[1] != "." && parts[1] != ".." {
-		return false
+		return slices.ContainsFunc(parts[1:], isForbiddenSegment)
 	}
 	// Allow paths strictly inside a specific managed worktree: {dataDir}/worktrees/<repo>/<slug>/...
 	if len(parts) >= 3 && parts[0] == "worktrees" &&

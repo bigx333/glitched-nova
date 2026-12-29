@@ -396,6 +396,7 @@ func TestManagedCloneOpensNothingElseInDataDir(t *testing.T) {
 	}
 	write(filepath.Join(clone, "main.go"))
 	write(filepath.Join(clone, ".git", "config"))
+	write(filepath.Join(clone, ".git", "hooks", "x"))
 
 	wfs := NewFS(WithDataDir(dataDir))
 	search := NewSearchService(WithSearchDataDir(dataDir))
@@ -428,7 +429,7 @@ func TestManagedCloneOpensNothingElseInDataDir(t *testing.T) {
 	// As the root itself, or through a link among the clones.
 	link(filepath.Join(dataDir, "secrets"), filepath.Join(dataDir, ClonesDirName, "to-secrets"))
 	link(dataDir, filepath.Join(dataDir, ClonesDirName, "to-data"))
-	for _, root := range []string{"", ClonesDirName, "secrets", "secrets/thr_1", "visuals", "visuals/vis_1", "clones/to-secrets", "clones/to-data", "clones/repo/..", "clones/repo/../../secrets"} {
+	for _, root := range []string{"", ClonesDirName, "secrets", "secrets/thr_1", "visuals", "visuals/vis_1", "clones/to-secrets", "clones/to-data", "clones/repo/..", "clones/repo/../../secrets", "clones/repo/.git", "clones/repo/.git/hooks"} {
 		abs := dataDir + "/" + root // not joined, which would drop the ".."
 		refused(abs, "x", ErrForbiddenPath)
 		if _, err := wfs.ListEntries(ctx, abs, "", 4); !errors.Is(err, ErrForbiddenPath) {
@@ -458,7 +459,7 @@ func TestManagedCloneOpensNothingElseInDataDir(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Path != "main.go" {
 		t.Errorf("ListEntries(clone) = %+v, %v, want main.go only", entries, err)
 	}
-	res, err := search.SearchContent(ctx, protocol.SearchContentParams{RootPath: clone, Query: secret})
+	res, err := search.SearchContent(ctx, protocol.SearchContentParams{RootPath: clone, Query: secret, Globs: []string{"main.go", ".git/**"}})
 	if err != nil || len(res.Matches) != 1 || res.Matches[0].Path != "main.go" {
 		t.Errorf("SearchContent(clone) = %+v, %v, want main.go only", res.Matches, err)
 	}

@@ -1269,7 +1269,7 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 			fs.saving.Set(false)
 			if saveErr != nil {
 				fs.errMsg.Set(fileErrText(saveErr))
-				st.PushToast(state.ToastError, "Save failed", saveErr.Error())
+				st.PushToast(state.ToastError, "Save failed", fileErrText(saveErr))
 				return
 			}
 			if newSHA != "" {
