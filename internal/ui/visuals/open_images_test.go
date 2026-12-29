@@ -26,7 +26,9 @@ func TestLightboxKeepsFewLoadedImages(t *testing.T) {
 	var items []visuals.ImageItem
 	for i := range 12 {
 		items = append(items, visuals.ImageItem{ID: fmt.Sprint(i), Title: fmt.Sprintf("%d.png", i), Load: func() visuals.ImageLoader {
-			return func(context.Context) (visuals.LoadedImage, error) { return visuals.LoadedImage{Data: file.Bytes()}, nil }
+			return func(context.Context) (visuals.LoadedImage, error) {
+				return visuals.LoadedImage{Data: file.Bytes()}, nil
+			}
 		}})
 	}
 	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
