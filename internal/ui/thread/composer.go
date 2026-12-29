@@ -408,28 +408,7 @@ func runBackendWithTimeout(st *state.AppState, timeout time.Duration, work func(
 	if st == nil {
 		return
 	}
-	if timeout <= 0 {
-		timeout = 20 * time.Second
-	}
-	if st.Window() == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		err := work(ctx)
-		if apply != nil {
-			apply(err)
-		}
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		err := work(ctx)
-		if apply != nil {
-			st.Dispatch(func() {
-				apply(err)
-			})
-		}
-	}()
+	st.RunBackend(timeout, work, apply)
 }
 
 // groupedProviders returns providers and live-discovered models strictly from
@@ -961,15 +940,7 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 	}
 	queuedItems := func() []protocol.QueuedMessage {
 		st.TrackThreadMessages(threadID)
-		rawQueued := st.QueuedMessages[threadID]
-		queued := make([]protocol.QueuedMessage, 0, len(rawQueued))
-		for _, qm := range rawQueued {
-			if strings.EqualFold(strings.TrimSpace(qm.Mode), protocol.QueuedMessageModeNotification) {
-				continue
-			}
-			queued = append(queued, qm)
-		}
-		return queued
+		return st.QueuedFollowUps(threadID)
 	}
 	ui.Show(func() bool { return len(queuedItems()) > 0 }, func() {
 		box := theme.CardSurface(ui.Column().Key("msg-queue-"+threadID), theme.Palette{}).
@@ -1021,52 +992,22 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 }
 
 // composerCanSteer reports whether the thread's provider can take a message
-// into its running turn (ProviderCapabilities.SteerInFlight). While a turn is
-// running the hub steers into that turn's provider, so the composer's provider
-// pick only applies when the thread is idle.
+// into its running turn.
 func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bool {
 	if st == nil {
 		return false
 	}
 	provID := ""
-	th, ok := st.FindThread(threadID)
-	if ok && th != nil && th.Subagent != nil {
-		return false
-	}
-	running := ok && th != nil && (th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking)
-	if running {
-		provID = th.ProviderID
-	}
-	if provID == "" && cs != nil && cs.ProviderID != nil {
+	if cs != nil && cs.ProviderID != nil {
 		provID = cs.ProviderID.Get()
 	}
-	if provID == "" && ok && th != nil {
-		provID = th.ProviderID
-	}
-	if provID == "" {
-		return false
-	}
-	hostID := activeHostForComposer(st, cs, threadID)
-	provs := st.ProvidersForHost(hostID)
-	if len(provs) == 0 && st.IsRemoteHost(hostID) {
-		provs = st.ProvidersForHost("")
-	}
-	for _, pr := range provs {
-		if pr.ID == provID {
-			return pr.Capabilities.SteerInFlight
-		}
-	}
-	return false
+	return st.CanSteer(threadID, provID, activeHostForComposer(st, cs, threadID))
 }
 
 // busyDeliveryFor picks how a message sent while the agent is busy is
-// delivered: "steer" by default when the provider supports it, otherwise
-// "queue" (or when the user chose Queue).
+// delivered, "steer" or "queue".
 func busyDeliveryFor(st *state.AppState, cs *composerState, threadID string) string {
-	if !composerCanSteer(st, cs, threadID) || st.Preferences.QueueWhileBusy() {
-		return "queue"
-	}
-	return "steer"
+	return st.BusyDelivery(composerCanSteer(st, cs, threadID))
 }
 
 // queuedPreview is a queued message in one line: its attachments' names if it
