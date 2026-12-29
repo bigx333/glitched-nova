@@ -314,9 +314,7 @@ func (r *Registry) List(ctx context.Context, providerID protocol.SandboxProvider
 			return nil, err
 		}
 		items, err := a.List(ctx, creds)
-		if err == nil {
-			r.claimListed(ctx, a, creds, items)
-		}
+		r.recordLogins(ctx, a, creds, items)
 		return items, err
 	}
 
@@ -339,7 +337,7 @@ func (r *Registry) List(ctx context.Context, providerID protocol.SandboxProvider
 		if lerr != nil {
 			continue
 		}
-		r.claimListed(ctx, a, creds, items)
+		r.recordLogins(ctx, a, creds, items)
 		out = append(out, items...)
 	}
 	return out, nil
@@ -365,13 +363,11 @@ func (r *Registry) Create(ctx context.Context, params protocol.SandboxCreatePara
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
-	account, name, err := r.login(ctx, a, creds)
-	if err != nil {
-		return protocol.SandboxInstance{}, err
-	}
 	params = r.prepareBaseEnv(ctx, a, creds, params)
 	inst, err := a.Create(ctx, creds, params)
-	r.setLogin(ctx, inst.ID, account, name)
+	if err == nil {
+		err = r.checkLogin(ctx, a, creds, inst.ID, inst, nil) // Records it.
+	}
 	return inst, err
 }
 
@@ -501,12 +497,10 @@ func (r *Registry) Fork(ctx context.Context, providerID protocol.SandboxProvider
 	if !ok {
 		return protocol.SandboxInstance{}, fmt.Errorf("%w: %s does not support fork", ErrNotSupported, providerID)
 	}
-	account, login, err := r.login(ctx, a, creds)
-	if err != nil {
-		return protocol.SandboxInstance{}, err
-	}
 	inst, err := forker.Fork(ctx, creds, id, name)
-	r.setLogin(ctx, inst.ID, account, login)
+	if err == nil {
+		err = r.checkLogin(ctx, a, creds, inst.ID, inst, nil) // Records it.
+	}
 	return inst, err
 }
 

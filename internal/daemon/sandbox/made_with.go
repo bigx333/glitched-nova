@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"glitched-nova/internal/protocol"
@@ -82,7 +83,7 @@ func (r *Registry) forSandbox(ctx context.Context, providerID protocol.SandboxPr
 
 // checkLogin looks at what the provider answered about a sandbox. Not found
 // counts only for the login that the sandbox was made with. One without a login
-// gets this one if it can see it.
+// gets this one if it can use it.
 func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]string, id string, inst protocol.SandboxInstance, answer error) error {
 	if answer != nil && !errors.Is(answer, ErrSandboxNotFound) {
 		return answer
@@ -94,6 +95,7 @@ func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]s
 	if account == "" {
 		return answer
 	}
+	access := inst.ProviderMeta["access"]
 	made, madeName, err := r.Logins.SandboxLogin(ctx, id)
 	switch {
 	case err != nil && answer != nil:
@@ -102,45 +104,30 @@ func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]s
 		return answer
 	case answer != nil:
 		return otherLogin(madeName)
-	case made == "" || inst.ProviderMeta["access"] == "owner":
-		r.setLogin(ctx, id, account, name)
+	case access == "owner" || made == "" && access != "view":
+		if err := r.Logins.SetSandboxLogin(context.WithoutCancel(ctx), id, account, name); err != nil {
+			slog.Error("record the login of a sandbox", "sandbox", id, "err", err)
+		}
 	}
 	return nil
 }
 
-// claimListed gives the login that sees them the sandboxes that have none yet.
-func (r *Registry) claimListed(ctx context.Context, a Adapter, creds map[string]string, listed []protocol.SandboxInstance) {
-	account, name, err := r.login(ctx, a, creds)
-	if err != nil || account == "" {
+// recordLogins gives Nova's sandboxes that have no login yet the one that listed them.
+func (r *Registry) recordLogins(ctx context.Context, a Adapter, creds map[string]string, seen []protocol.SandboxInstance) {
+	if r.Logins == nil || len(seen) == 0 {
 		return
 	}
-	without, err := r.Logins.SandboxesWithoutLogin(ctx, a.ID())
-	if err != nil || len(without) == 0 {
-		return
-	}
-	sees := make(map[string]bool, len(listed))
-	for _, inst := range listed {
-		sees[inst.ID] = true
-	}
-	for _, id := range without {
-		if sees[id] {
-			r.setLogin(ctx, id, account, name)
+	without, _ := r.Logins.SandboxesWithoutLogin(ctx, a.ID())
+	for _, inst := range seen {
+		if slices.Contains(without, inst.ID) {
+			_ = r.checkLogin(ctx, a, creds, inst.ID, inst, nil)
 		}
-	}
-}
-
-func (r *Registry) setLogin(ctx context.Context, id, account, name string) {
-	if account == "" || id == "" {
-		return
-	}
-	if err := r.Logins.SetSandboxLogin(context.WithoutCancel(ctx), id, account, name); err != nil {
-		slog.Error("record the login of a sandbox", "sandbox", id, "err", err)
 	}
 }
 
 func otherLogin(name string) error {
 	if name == "" {
-		return fmt.Errorf("%w: the login that is signed in can't see it. Sign in with the one that made it in Settings > Machines & sandboxes", ErrOtherLogin)
+		return fmt.Errorf("%w: the login that is signed in can't use it. Sign in with the one that made it in Settings > Machines & sandboxes", ErrOtherLogin)
 	}
 	return fmt.Errorf("%w: sign in as %s in Settings > Machines & sandboxes to use it", ErrOtherLogin, name)
 }

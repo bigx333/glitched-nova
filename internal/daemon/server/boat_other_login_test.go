@@ -44,7 +44,11 @@ func (b *boatWithLogins) List(ctx context.Context, creds map[string]string) ([]p
 	if b.access(creds) == "" {
 		return nil, nil
 	}
-	return b.mockSandboxAdapter.List(ctx, creds)
+	items, err := b.mockSandboxAdapter.List(ctx, creds)
+	for i := range items {
+		items[i].ProviderMeta = map[string]string{"access": b.access(creds)}
+	}
+	return items, err
 }
 
 func (b *boatWithLogins) Get(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
@@ -249,6 +253,12 @@ func TestOldSandboxesGetTheLoginThatSeesThem(t *testing.T) {
 	h.wantOtherLogin("Sign in with the one that made it")
 	if got := h.state(); got != sandbox.StateRunning || login() != "" {
 		t.Fatalf("state %q, login %q after a login that can't see it", got, login())
+	}
+	h.boat.shared.Store("view")
+	h.look()
+	h.wantOtherLogin("Sign in with the one that made it")
+	if got := login(); got != "" {
+		t.Fatalf("login = %q, of one that may only look at it", got)
 	}
 	h.signIn(boatMaker)
 	h.hub.ReapIdleSandboxesOnceForTest(h.ctx, time.Now())
