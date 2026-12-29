@@ -1,7 +1,11 @@
 package mobile
 
 import (
+	"maps"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -42,7 +46,7 @@ func TestPhoneSteerThatMustWait(t *testing.T) {
 }
 
 func TestPhoneSendsWhileTheAgentWorks(t *testing.T) {
-	const queueLabel, steerLabel = "Queue: send after this turn", "Steer: send into the current turn"
+	const queueLabel, steerLabel = "Queue the message, Send it after this turn", "Steer the agent, Send it into the current turn"
 	for _, tc := range []struct {
 		name, setting string
 		canSteer      bool
@@ -55,7 +59,8 @@ func TestPhoneSendsWhileTheAgentWorks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			be, st, sh, tt := busyPhone(t, tc.canSteer, tc.setting)
-			if _, ok := tt.Find("Send message"); ok {
+			tapByLabel(t, tt, "Send message")
+			if len(be.sent) != 0 {
 				t.Fatal("there is nothing to send yet")
 			}
 			compose := func(text string) {
@@ -89,16 +94,14 @@ func TestPhoneSendsWhileTheAgentWorks(t *testing.T) {
 			}
 
 			compose("also run the tests")
-			buttons := []string{"Send message", "Stop run"}
-			if tc.other != "" {
-				buttons = []string{tc.otherLabel, "Send message", "Stop run"}
-			} else {
-				for _, l := range []string{queueLabel, steerLabel} {
-					if _, ok := tt.Find(l); ok {
-						t.Fatalf("a provider that can't steer must not offer %q", l)
-					}
-				}
+			if n := len(sendButtons(tt)); n != 1 {
+				t.Fatalf("%d Send buttons", n)
 			}
+			hint := map[string]string{"queue": "Hold to queue the message instead", "auto": "Hold to steer the agent instead"}[tc.other]
+			if b, _ := tt.AccessNamed("Send message"); b.Description != hint {
+				t.Fatalf("Send is described as %q, want %q", b.Description, hint)
+			}
+			buttons := []string{"Stop run", "Send message"}
 			right := float32(0)
 			for _, name := range buttons {
 				r := findRect(t, tt, name)
@@ -112,13 +115,110 @@ func TestPhoneSendsWhileTheAgentWorks(t *testing.T) {
 			sent(1, "also run the tests", tc.send)
 			if tc.other != "" {
 				compose("and the linter")
+				holdByLabel(t, tt, "Send message")
+				if len(be.sent) != 1 {
+					t.Fatal("holding Send sent the message")
+				}
+				if r := findRect(t, tt, tc.otherLabel); r.H < HitMin || r.X < 0 || r.X+r.W > 320 || r.Y+r.H > 640-34 {
+					t.Fatalf("%s at %+v is small or clipped", tc.otherLabel, r)
+				}
 				tapByLabel(t, tt, tc.otherLabel)
 				sent(2, "and the linter", tc.other)
+				advanceFrames(tt, time.Second)
+				if _, ok := tt.Find(tc.otherLabel); ok {
+					t.Fatal("the sheet is still there")
+				}
+			} else {
+				compose("and the linter")
+				holdByLabel(t, tt, "Send message")
+				sent(2, "and the linter", tc.send)
 			}
 			tapByLabel(t, tt, "Stop run")
 			if len(be.stopped) != 1 {
 				t.Fatalf("Stop reached the hub %d times", len(be.stopped))
 			}
 		})
+	}
+}
+
+// sendButtons are the buttons on screen that would send the draft.
+func sendButtons(tt *ui.Tester) []ui.AccessInfo {
+	return slices.DeleteFunc(tt.AccessAll(), func(a ui.AccessInfo) bool {
+		return a.Role != ui.RoleButton || !strings.HasPrefix(a.Name, "Send") && !strings.HasPrefix(a.Name, "Queue") && !strings.HasPrefix(a.Name, "Steer")
+	})
+}
+
+// holdByLabel holds what is labeled label for a second.
+func holdByLabel(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	r := findRect(t, tt, label)
+	at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tt.FingerDown(at)
+	advanceFrames(tt, time.Second)
+	tt.FingerUp(at)
+	advanceFrames(tt, time.Second)
+}
+
+// The agent starts and stops while the user types: the text box and Send stay
+// where they are, and what was typed stays.
+func TestPhoneComposerStaysPutAsTheAgentStartsAndStops(t *testing.T) {
+	_, st, sh, tt := busyPhone(t, true, "")
+	set := func(working bool, draft string) map[string]ui.Rect {
+		t.Helper()
+		changeChat(st, tt, func() {
+			st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
+			if working {
+				st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run-1"
+			}
+			sh.DraftText = draft
+			sh.Sync()
+		})
+		if _, ok := tt.Find("Stop run"); ok != working {
+			t.Fatalf("working %v, Stop shows %v", working, ok)
+		}
+		if n := len(sendButtons(tt)); n != 1 || sh.DraftText != draft {
+			t.Fatalf("working %v: %d Send buttons, draft %q", working, n, sh.DraftText)
+		}
+		out := map[string]ui.Rect{}
+		for _, l := range []string{"Message", "Send message"} {
+			out[l] = findRect(t, tt, l)
+		}
+		return out
+	}
+	want := set(false, "")
+	for _, draft := range []string{"", "also run"} {
+		for _, working := range []bool{true, false} {
+			if got := set(working, draft); !maps.Equal(got, want) {
+				t.Errorf("working %v, draft %q: %+v, want %+v", working, draft, got, want)
+			}
+		}
+	}
+}
+
+// A second tap on Send, once the draft is gone, must not stop the agent.
+func TestPhoneDoubleTapOnSendDoesNotStop(t *testing.T) {
+	be, _, sh, tt := busyPhone(t, true, "")
+	sh.DraftText = "also run the tests"
+	sh.Sync()
+	tt.Frame()
+	r := findRect(t, tt, "Send message")
+	tapRect(tt, r)
+	tapRect(tt, r)
+	if len(be.sent) != 1 || len(be.stopped) != 0 {
+		t.Fatalf("sent %d, stopped %d", len(be.sent), len(be.stopped))
+	}
+}
+
+// The agent may be done before the user picks from the sheet.
+func TestPhoneOtherWayAfterTheAgentIsDone(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	sh.DraftText = "also run the tests"
+	sh.Sync()
+	tt.Frame()
+	holdByLabel(t, tt, "Send message")
+	changeChat(st, tt, func() { st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, "" })
+	tapByLabel(t, tt, "Queue the message, Send it after this turn")
+	if len(be.sent) != 1 || be.sent[0].Delivery != "auto" || len(st.QueuedMessages["th-1"]) != 0 {
+		t.Fatalf("sent %+v, queued %+v", be.sent, st.QueuedMessages["th-1"])
 	}
 }
