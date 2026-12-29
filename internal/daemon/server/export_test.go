@@ -41,3 +41,6 @@ const LimitResumePrompt = limitResumePrompt
 
 // WatchedRootCountForTest is the number of folders whose watch has started.
 func (s *Server) WatchedRootCountForTest() int { return s.watchHub.WatchedRootCount() }
+
+// CollectCrew asks a machine for news of its crew, as the hub does every second.
+func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
