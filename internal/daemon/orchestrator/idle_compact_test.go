@@ -496,7 +496,8 @@ func TestNoCompactionBeginsWhileAMessageIsSent(t *testing.T) {
 		t.Fatal("no compaction began")
 	}
 
-	unlock := eng.threadLocks.Lock(th.ID)
+	unlock := sync.OnceFunc(eng.threadLocks.Lock(th.ID))
+	defer unlock()
 	eng.preemptIdleCompaction(th.ID) // as whoever sends a message does first
 	compactions := func() int {
 		ad.mu.Lock()
@@ -518,12 +519,15 @@ func TestNoCompactionBeginsWhileAMessageIsSent(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	_, err = eng.sendMessageWithExistingUserLocked(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "urgent"}, nil)
+	sent, err := eng.sendMessageWithExistingUserLocked(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "urgent"}, nil)
 	unlock()
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || sent.Run == nil {
+		t.Fatalf("no turn began: %+v, %v", sent, err)
 	}
 	waitThreadIdle(t, st, th.ID)
+	if run, err := st.GetRun(ctx, sent.Run.ID); err != nil || run.Status != protocol.RunStatusCompleted {
+		t.Errorf("the message's run: %+v, %v", run, err)
+	}
 	if n := compactions(); n != 1 {
 		t.Errorf("%d compactions, want only the one before the message", n)
 	}
