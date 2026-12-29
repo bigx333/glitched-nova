@@ -1576,6 +1576,14 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
+		if p.PermissionMode != nil {
+			// An agent's change is checked against the mode it replaces, and the hub
+			// records what a Captain's machine has, so they go one at a time.
+			defer s.accessLocks.Lock(p.ID)()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
 			if isAgent && (p.PermissionMode != nil || (p.WorktreePath != nil && strings.TrimSpace(*p.WorktreePath) != "")) {
 				if _, cerr := s.hosts.Connect(ctx, hostID); cerr != nil {
@@ -1604,7 +1612,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			if p.PermissionMode != nil && !isAgent {
-				if err := s.store.SetRemoteCaptainMode(ctx, p.ID, *p.PermissionMode); err != nil {
+				// Its machine has the change now, so record it even if the caller has gone.
+				if err := s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.ID, *p.PermissionMode); err != nil {
 					return nil, err
 				}
 			}

@@ -171,6 +171,20 @@ func galleryScenes() []galleryScene {
 			g.clickAccessPrefix("Host: ")
 		}},
 		{name: "new-captain-no-sandbox", setup: galleryNewCaptain(false)},
+		// still: the menu closes when its row is built again.
+		{name: "captain-access", still: true, setup: func(g *gallery) {
+			g.st.OpenOrFocusThread("cap-release")
+			g.settle()
+			g.settle()
+			if err := g.tt.RightClick("@release"); err != nil {
+				g.t.Fatal(err)
+			}
+			if err := g.tt.Hover("Access: Full access"); err != nil {
+				g.t.Fatal(err)
+			}
+			g.tt.Advance(250 * time.Millisecond)
+			g.tt.Frame()
+		}},
 		{name: "chat-diffs-pane", setup: openThreadWithPane(galleryChatThread, state.PaneDiffs, "Diffs")},
 		{name: "chat-files-pane", setup: openThreadWithPane(galleryChatThread, state.PaneFiles, "Files")},
 		{name: "chat-overview-pane", setup: openThreadWithPane(galleryStreamThread, state.PaneOverview, "Overview")},
