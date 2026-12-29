@@ -210,7 +210,7 @@ func NewEventPubSub(coalesceWindow time.Duration) *EventPubSub {
 // Publish broadcasts a RealtimeEvent to every matching subscriber without
 // blocking on slow consumers: one whose queue is full is cut off, see Err.
 func (h *EventPubSub) Publish(ev protocol.RealtimeEvent) {
-	h.seen.add(eventKeyOf(ev))
+	h.seen.add(eventKeyOf(ev), true)
 	h.sendTo(ev, func(f EventFilter) bool { return !f.ForHub })
 	h.mu.RLock()
 	forHubs := h.forHubs
