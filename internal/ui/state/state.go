@@ -2150,9 +2150,8 @@ func (s *AppState) MessagesFor(threadID string) []protocol.Message {
 // cards the user is not shown (protocol.IsQuietNotification).
 func (s *AppState) TurnItemsFor(threadID string) []protocol.TurnItem {
 	items := s.ActiveTurnItems[threadID]
-	quiet := func(it protocol.TurnItem) bool {
-		return protocol.IsQuietNotification(it, threadID, s.FindThread)
-	}
+	th, _ := s.FindThread(threadID)
+	quiet := func(it protocol.TurnItem) bool { return protocol.IsQuietNotification(it, th) }
 	if !slices.ContainsFunc(items, quiet) {
 		return items
 	}
