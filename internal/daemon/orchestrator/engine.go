@@ -182,6 +182,7 @@ type Engine struct {
 
 	stopEpochsMu sync.Mutex
 	stopEpochs   map[string]uint64
+	stoppedRuns  map[string]string // The run of each thread that was last stopped.
 
 	staleSessionsMu sync.Mutex
 	staleSessions   map[string]map[string]bool
@@ -970,8 +971,6 @@ type turnInterruptEffectPayload struct {
 	// StopEpoch is the thread's stop count from this stop on. A turn that
 	// began at that count or later came after it.
 	StopEpoch uint64 `json:"stopEpoch"`
-	// RunID is the thread's run that was stopped, if it had one.
-	RunID string `json:"runId,omitempty"`
 }
 
 type requestRespondEffectPayload struct {
@@ -996,6 +995,26 @@ func (e *Engine) threadStopEpoch(threadID string) uint64 {
 	e.stopEpochsMu.Lock()
 	defer e.stopEpochsMu.Unlock()
 	return e.stopEpochs[threadID]
+}
+
+// noteStoppedRun remembers that runID was stopped, so that it neither begins on
+// another session nor takes in messages while it ends.
+func (e *Engine) noteStoppedRun(threadID, runID string) {
+	if runID == "" {
+		return
+	}
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	if e.stoppedRuns == nil {
+		e.stoppedRuns = make(map[string]string)
+	}
+	e.stoppedRuns[threadID] = runID
+}
+
+func (e *Engine) wasStopped(threadID, runID string) bool {
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	return runID != "" && e.stoppedRuns[threadID] == runID
 }
 
 func (e *Engine) bumpThreadStopEpoch(threadID string) uint64 {
@@ -1127,7 +1146,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		if thread.Subagent != nil && delivery != "interrupt" {
 			delivery = "queue"
 		}
-		if (delivery == "auto" || delivery == "steer") && e.turnStopping(thread.ID) {
+		if (delivery == "auto" || delivery == "steer") && e.wasStopped(thread.ID, thread.ActiveRunID) {
 			// The turn that runs is ending: this message gets one of its own.
 			delivery = "interrupt"
 		}
@@ -1586,7 +1605,6 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		ThreadID:  p.ThreadID,
 		Teardown:  p.Teardown,
 		StopEpoch: e.threadStopEpoch(p.ThreadID) + 1,
-		RunID:     target.ActiveRunID,
 	})
 
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
@@ -1619,6 +1637,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
 	// lane is waiting on a blocking TurnControl hook.
+	e.noteStoppedRun(p.ThreadID, target.ActiveRunID)
 	e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
 	if target.Subagent != nil && target.ActiveRunID != "" && (p.Teardown || !e.hasActiveRun(target.ID)) {
 		// A cold start may have no session to emit an interrupted event.
@@ -2906,6 +2925,17 @@ func (e *Engine) dispatchTurnToSession(
 	// the turn had no session: the thread's run isn't this one any more.
 	fresh, err := e.store.GetThread(ctx, thread.ID)
 	if err != nil || (thread.Subagent != nil && fresh.Archived) || fresh.ActiveRunID != p.RunID {
+		unlockThread()
+		e.endUnsentRun(ctx, thread, p.RunID, assistantMsgID)
+		return
+	}
+	if e.wasStopped(thread.ID, p.RunID) {
+		// The stop came as the run moved here from another session.
+		status := protocol.ThreadStatusIdle
+		if fresh.NeedsAttention {
+			status = protocol.ThreadStatusWaiting
+		}
+		_ = e.store.UpdateThreadRuntimeState(ctx, thread.ID, status, "", fresh.NeedsAttention)
 		unlockThread()
 		e.endUnsentRun(ctx, thread, p.RunID, assistantMsgID)
 		return
@@ -5359,43 +5389,26 @@ func isTransientStoreError(err error) bool {
 }
 
 // stopLateSession is the second half of a stop: it ends a session that only
-// started while the stop was under way, and a stopped run that is moving to
-// another session. StopThread has done the rest, so what came after the stop is
-// left alone.
+// started while the stop was under way. StopThread has done the rest, so what
+// began after the stop, and a thread without a session, are left alone.
 func (e *Engine) stopLateSession(ctx context.Context, p turnInterruptEffectPayload) {
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
 	e.sessionsMu.Lock()
 	as := e.sessions[p.ThreadID]
 	e.sessionsMu.Unlock()
-	hasTurn, newer := false, false
-	if as != nil {
-		as.mu.Lock()
-		hasTurn = as.activeRunID != "" || as.settling || as.followUp != nil
-		newer = as.runStopEpoch >= p.StopEpoch && (p.RunID == "" || as.activeRunID != p.RunID)
-		as.mu.Unlock()
+	if as == nil {
+		return
 	}
-	if !hasTurn && p.RunID != "" {
-		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, p.ThreadID, p.RunID, protocol.ThreadStatusIdle, "", false)
-	}
-	if as != nil && !newer && (hasTurn || p.Teardown) {
+	as.mu.Lock()
+	newer := as.runStopEpoch >= p.StopEpoch
+	// Without a turn here, the thread's run may be one that came after the stop
+	// and is about to begin.
+	hasTurn := as.activeRunID != "" || as.settling || as.followUp != nil
+	as.mu.Unlock()
+	if !newer && (hasTurn || p.Teardown) {
 		e.stopSession(ctx, as, p.Teardown)
 	}
-}
-
-// turnStopping reports whether the thread was stopped and its turn has yet to
-// end.
-func (e *Engine) turnStopping(threadID string) bool {
-	e.sessionsMu.Lock()
-	as := e.sessions[threadID]
-	e.sessionsMu.Unlock()
-	if as == nil {
-		return false
-	}
-	epoch := e.threadStopEpoch(threadID)
-	as.mu.Lock()
-	defer as.mu.Unlock()
-	return (as.activeRunID != "" || as.settling) && as.runStopEpoch < epoch
 }
 
 func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {
