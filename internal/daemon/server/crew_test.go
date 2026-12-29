@@ -1103,6 +1103,40 @@ func TestAddingCrewWhileTheHubCollects(t *testing.T) {
 	}
 }
 
+// A thread that joined although the hub was told of an error leaves again. What
+// it said meanwhile still arrives.
+func TestJoiningWithoutAnAnswerKeepsReports(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	guest, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: painter.HostID, Title: "Guest", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := f.newCaptain(t, "Gemini") // without other crew there
+	// The guest reports at once, and the hub can't finish what it began.
+	if _, err := f.vms[0].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER eager AFTER INSERT ON crew_captains BEGIN
+		INSERT INTO crew_outbox (id, thread_id, target_id, payload_json, created_at) VALUES ('eager', NEW.thread_id, NEW.captain_id, '{"message":{"summary":"Already at work"}}', 1); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	const broken = `WHEN NEW.leaving = 0 BEGIN SELECT RAISE(ABORT, 'broken'); END`
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{
+		{SQL: `CREATE TRIGGER broken_insert BEFORE INSERT ON crew_links ` + broken}, {SQL: `CREATE TRIGGER broken_update BEFORE UPDATE ON crew_links ` + broken},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: other.ID, ThreadID: guest.ID}); err == nil {
+		t.Fatal("adding the thread worked")
+	}
+	eventually(t, 10*time.Second, func() bool { return told(t, f.app, other.ID, "Already at work") == 1 }, "the report was lost")
+	eventually(t, 10*time.Second, func() bool {
+		_, err := f.vms[0].Store().CrewCaptain(ctx, guest.ID)
+		links, lerr := f.hub.Store().AllCrewLinks(ctx)
+		return errors.Is(err, store.ErrNotFound) && lerr == nil && len(links) == 1 && links[0].ThreadID == painter.ID
+	}, "the thread stayed crew after the error")
+}
+
 // A machine that is slow to let a thread join doesn't hold up the collections
 // from others, which wait for each other.
 func TestCollectingSkipsABusyMachine(t *testing.T) {

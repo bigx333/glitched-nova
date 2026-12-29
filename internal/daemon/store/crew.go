@@ -58,11 +58,11 @@ func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
 		return ErrInvalidInput
 	}
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id, captain_id = excluded.captain_id,
-			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = 0`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), nowUTC().UnixNano()},
+			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = excluded.leaving`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), nowUTC().UnixNano()},
 	}})
 	return err
 }

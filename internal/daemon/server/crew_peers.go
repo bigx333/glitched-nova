@@ -259,13 +259,24 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	}
 	// A collection between the two would find crew that the hub doesn't know.
 	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
+	// Without an answer from the machine, the thread may have joined there all the
+	// same. A link that is leaving makes it leave again, but keeps its reports.
+	link := store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived, Leaving: true}
+	if _, err := s.store.CrewLink(ctx, threadID); errors.Is(err, store.ErrNotFound) {
+		if err := s.store.SaveCrewLink(ctx, link); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
 	join := peerCrewMember{ThreadID: threadID, Captain: s.crewCaptain(ctx, captain, "")}
 	joinCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if err := s.proxyTypedRPC(joinCtx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
 		return err
 	}
-	if err := s.store.SaveCrewLink(ctx, store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived}); err != nil {
+	link.Leaving = false
+	if err := s.store.SaveCrewLink(ctx, link); err != nil {
 		return err
 	}
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, captainID, protocol.HintScopes{ThreadID: captainID})
