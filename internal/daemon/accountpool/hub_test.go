@@ -1004,13 +1004,8 @@ func TestLoadBalancePrefersFewerInFlightRequests(t *testing.T) {
 	f.setRoutingMode(protocol.PoolRoutingLoadBalance)
 
 	slow := make(chan string, 1)
-	go func() {
-		resp := f.post(protocol.PoolProviderClaude, claudeTurn("claude-fable-5", "slow", ""), nil)
-		defer resp.Body.Close()
-		var out struct{ Account string }
-		_ = json.NewDecoder(resp.Body).Decode(&out)
-		slow <- out.Account
-	}()
+	// It reads the response to its end: until then, the request is in flight.
+	go func() { slow <- f.sendTurn(protocol.PoolProviderClaude, "slow", "") }()
 	<-entered
 	if got := f.sendTurn(protocol.PoolProviderClaude, "b", ""); got != "sk-second" {
 		t.Fatalf("b served by %s, want sk-second", got)
