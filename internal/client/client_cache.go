@@ -530,7 +530,7 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(hub_key, thread_id) DO UPDATE SET
 					remote_has_more = CASE WHEN excluded.remote_has_more = 0 THEN 0 ELSE client_thread_meta.remote_has_more END,
-					high_seq = CASE WHEN excluded.high_seq > 0 THEN excluded.high_seq ELSE client_thread_meta.high_seq END,
+					high_seq = excluded.high_seq,
 					requests_json = excluded.requests_json,
 					queue_json = excluded.queue_json,
 					reply_actions_json = excluded.reply_actions_json,

@@ -214,6 +214,7 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 		{"same event, older text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), early}, HighSeq: 20}, "two|a longer reply"},
 		{"same event, newer text", protocol.MessageListParams{}, protocol.MessageListResult{Messages: []protocol.Message{msg("m2", "two", 2), late}, HighSeq: 20}, "two|a longer reply, done"},
 		{"hub started over", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3}, "one"},
+		{"hub started over without events", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}}, "one"},
 		{"hub's old copy", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Messages: []protocol.Message{msg("m1", "one", 1)}, HighSeq: 3, Cached: true}, "two|a longer reply"},
 		{"hub has no copy", protocol.MessageListParams{SinceSeq: 20}, protocol.MessageListResult{Cached: true}, "two|a longer reply"},
 	} {
@@ -231,6 +232,9 @@ func TestOlderReadDoesNotReplaceNewerHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, _ := cache.LoadThreadHistory(ctx, "hub", protocol.MessageListParams{ThreadID: "th"})
+			if tc.want == "one" && got.HighSeq != tc.res.HighSeq {
+				t.Fatalf("the next read asks from %d, want %d", got.HighSeq, tc.res.HighSeq)
+			}
 			var texts []string
 			for _, m := range got.Messages {
 				texts = append(texts, m.Text)
