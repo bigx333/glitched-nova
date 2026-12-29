@@ -66,7 +66,12 @@ type agentAccessEnv struct {
 
 func newAgentAccessEnv(t *testing.T) *agentAccessEnv {
 	t.Helper()
-	e := &agentAccessEnv{srv: startTestServer(t), repo: initTempGitRepo(t)}
+	return newAgentAccessEnvOn(t, startTestServer(t))
+}
+
+func newAgentAccessEnvOn(t *testing.T, srv *server.Server) *agentAccessEnv {
+	t.Helper()
+	e := &agentAccessEnv{srv: srv, repo: initTempGitRepo(t)}
 	e.user = newConnectedClient(t, e.srv, e.srv.Tokens().Full, protocol.ScopeFull)
 	p, err := e.user.ProjectCreate(t.Context(), protocol.ProjectCreateParams{Name: "shop", RootPath: e.repo})
 	if err != nil {
@@ -315,8 +320,9 @@ func TestAgentCannotDriveThreadWithMoreRights(t *testing.T) {
 	_, err = asks.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: asksThread.ID, ThreadID: free.ID})
 	wantForbidden(t, "captain.crewAdd", err)
 	wantOK(t, "send to a thread with fewer rights", send(asks, low.ID))
-	_, err = newAgentClient(t, e.srv, low.ID).CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: e.project.ID, Title: "Cap", PermissionMode: protocol.PermissionSupervised, WorktreeMode: "checkout"})
-	wantForbidden(t, "captain.create with more rights", err)
+	box := newAgentAccessEnvOn(t, startTestSandbox(t)) // The hub itself has no new Captains.
+	_, err = newAgentClient(t, box.srv, box.thread(t, protocol.PermissionPlan).ID).CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: box.project.ID, Title: "Cap", PermissionMode: protocol.PermissionSupervised, WorktreeMode: "checkout"})
+	wantRefusal(t, "captain.create with more rights", err, protocol.ErrCodeForbidden, "exceeds ceiling")
 	wantOK(t, "the user sends", send(e.user, free.ID))
 
 	// A crew works together in both directions.

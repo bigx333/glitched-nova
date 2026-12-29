@@ -1,8 +1,11 @@
 package server_test
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/protocol"
@@ -129,4 +132,68 @@ func TestCaptainsOnlyInSandboxes(t *testing.T) {
 	if err := move(old.ID, box.Host.ID); err != nil {
 		t.Errorf("moving into a sandbox: %v", err)
 	}
+}
+
+// Captains from before stay on the hub or on a connected machine, also after
+// the hub restarted. Only new ones and moves there are refused.
+func TestCaptainsFromBeforeGoOn(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	machine := startTestServer(t)
+	host, err := f.app.HostAdd(ctx, protocol.HostAddParams{Name: "workshop", Transport: protocol.HostTransportDirect, HTTPURL: machine.URL(), WSURL: machine.WSURL(), Token: machine.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := f.app.ProjectCreate(ctx, protocol.ProjectCreateParams{HostID: host.ID, Name: "shed", RootPath: initTempGitRepo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	there := captaintest.OnHub(t, machine.Store(), protocol.CaptainCreateParams{ProjectID: project.ID, Title: "Gemini", ProviderID: "mock", ModelID: "mock-sonnet"})
+
+	// The hub hasn't seen this one yet, and asks its machine what it is.
+	for _, id := range []string{there.ID, " " + there.ID + " "} {
+		_, err = f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: id, TargetHostID: "local", WorktreeMode: "scratch"})
+		wantRefusal(t, "a move from a machine to the hub", err, protocol.ErrCodeForbidden, "sandbox that Nova made")
+	}
+
+	goesOn := func(when string) {
+		t.Helper()
+		for where, id := range map[string]string{"on the hub": f.captain.ID, "on a machine": there.ID} {
+			title := "Renamed " + when
+			if th, err := f.app.CaptainUpdate(ctx, protocol.CaptainUpdateParams{ID: id, Title: &title}); err != nil || th.Title != title {
+				t.Errorf("%s, renaming one %s: %+v, %v", when, where, th, err)
+			}
+			if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Go on " + when}); err != nil {
+				t.Errorf("%s, a message to one %s: %v", when, where, err)
+			}
+			eventually(t, 10*time.Second, func() bool {
+				th, err := f.app.ThreadGet(ctx, id)
+				msgs, merr := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: id})
+				return err == nil && merr == nil && th.Kind == protocol.ThreadKindCaptain && slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == "assistant" && m.Status == "complete" })
+			}, when+", no answer from one "+where)
+		}
+		p := crewParams("Mate " + when)
+		p.ShareWith, p.WorktreeMode = "", "checkout"
+		if _, err := newAgentClient(t, machine, there.ID).CaptainCrewStart(ctx, p); err != nil {
+			t.Errorf("%s, crew of one on a machine: %v", when, err)
+		}
+	}
+	goesOn("before")
+	f.spawn(t, crewParams("Painter"))
+
+	if err := f.hub.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	f.app = f.client(t)
+	if _, err := f.app.HostConnect(ctx, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	goesOn("after")
+	if got := f.places(t, f.captain.ID); len(got) != 1 {
+		t.Errorf("after a restart the crew are %v", got)
+	}
+	_, err = f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.project.ID, Title: "New", WorktreeMode: "checkout"})
+	wantRefusal(t, "a new one", err, protocol.ErrCodeForbidden, "sandbox that Nova made")
 }
