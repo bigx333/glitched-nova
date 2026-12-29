@@ -1656,33 +1656,19 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if srv, ok := r.Context().Value(tsCompanionCtxKey{}).(*http.Server); ok {
 		wc.companionSrv = srv
 	}
-	if wc.companionSrv != nil {
-		s.mu.RLock()
-		stale := s.shutting.Load() || s.tsHTTPServer != wc.companionSrv
-		if !stale {
-			s.connsMu.Lock()
-			s.conns[wc] = struct{}{}
-			s.connsMu.Unlock()
-		}
-		s.mu.RUnlock()
-		if stale {
-			wc.closeNow()
-			wc.cleanup()
-			return
-		}
-	} else {
-		// Shutdown closes only the connections that it finds here.
-		s.connsMu.Lock()
-		closing := s.shutting.Load()
-		if !closing {
-			s.conns[wc] = struct{}{}
-		}
-		s.connsMu.Unlock()
-		if closing {
-			wc.closeNow()
-			wc.cleanup()
-			return
-		}
+	// Shutdown closes only the connections that it finds here.
+	s.mu.RLock()
+	s.connsMu.Lock()
+	refused := s.shutting.Load() || (wc.companionSrv != nil && s.tsHTTPServer != wc.companionSrv)
+	if !refused {
+		s.conns[wc] = struct{}{}
+	}
+	s.connsMu.Unlock()
+	s.mu.RUnlock()
+	if refused {
+		wc.closeNow()
+		wc.cleanup()
+		return
 	}
 
 	defer func() {
