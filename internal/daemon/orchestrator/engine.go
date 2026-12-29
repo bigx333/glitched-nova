@@ -1193,8 +1193,8 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
 	permMode := p.PermissionMode
-	if p.FromQueue && p.FromAgent && allowsLess(thread.PermissionMode, permMode) {
-		permMode = thread.PermissionMode // It was lowered while the message waited.
+	if p.FromQueue && p.FromAgent {
+		permMode = e.cappedAccess(ctx, thread.ID, permMode)
 	}
 	if permMode == "" {
 		permMode = thread.PermissionMode
@@ -1252,7 +1252,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		if thread.Subagent != nil && delivery != "interrupt" {
 			delivery = "queue"
 		}
-		if p.FromQueue && !e.turnHasSettingsOf(p, permMode) {
+		if p.FromQueue && !e.turnHasSettingsOf(thread, p, permMode) {
 			// Steered into the turn that runs, it would run with that one's.
 			switch delivery {
 			case "steer": // Send now
@@ -1291,20 +1291,37 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		}
 	}
 
+	if p.FromQueue && p.FromAgent { // Once more, as an interrupt can take a while.
+		permMode = e.cappedAccess(ctx, thread.ID, permMode)
+	}
 	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg)
 }
 
 // turnHasSettingsOf reports whether the turn that runs has the settings that
-// the queued message p was sent with, if any. access is what p may use now.
-func (e *Engine) turnHasSettingsOf(p protocol.MessageSendParams, access protocol.PermissionMode) bool {
-	as := e.liveSession(p.ThreadID)
+// the queued message p was sent with, if any, and no more than access if p is
+// an agent's.
+func (e *Engine) turnHasSettingsOf(thread protocol.Thread, p protocol.MessageSendParams, access protocol.PermissionMode) bool {
+	if p.ProviderID == "" && p.PermissionMode == "" && !p.FromAgent {
+		return true
+	}
+	as := e.liveSession(thread.ID)
 	if as == nil {
-		return p.ProviderID == "" && p.PermissionMode == ""
+		return false
 	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return (p.PermissionMode == "" || as.permissionMode == access) &&
+	return as.activeRunID == thread.ActiveRunID && // Else it is the session of the turn before.
+		(p.PermissionMode == "" || as.permissionMode == access) &&
+		(!p.FromAgent || !allowsLess(access, as.permissionMode)) &&
 		(p.ProviderID == "" || as.providerID == p.ProviderID && as.modelID == p.ModelID && as.effort == p.Effort && as.speed == p.Speed)
+}
+
+// cappedAccess is mode, or the thread's access if that allows less by now.
+func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protocol.PermissionMode) protocol.PermissionMode {
+	if th, err := e.store.GetThread(ctx, threadID); err == nil && allowsLess(th.PermissionMode, mode) {
+		return th.PermissionMode
+	}
+	return mode
 }
 
 // allowsLess reports whether mode allows less than other. An unknown mode
@@ -1359,7 +1376,7 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 		qm.Position = existingQueue[0].Position - 1 // It was next, and still is.
 	}
 	var settingsJSON []byte
-	if p.ProviderID != "" || p.PermissionMode != "" {
+	if p.ProviderID != "" || p.PermissionMode != "" || p.FromAgent {
 		qm.Settings = &protocol.QueuedSettings{ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, Speed: p.Speed, PermissionMode: p.PermissionMode, FromAgent: p.FromAgent}
 		settingsJSON, _ = json.Marshal(qm.Settings)
 	}
@@ -1580,8 +1597,11 @@ func (e *Engine) startTurnLocked(
 		StartedAt:  now,
 	}
 
-	if !p.FromQueue {
-		thread.ProviderID, thread.ModelID, thread.Effort, thread.Speed, thread.PermissionMode = providerID, modelID, effort, speed, permMode
+	if !p.FromQueue { // The settings of a queued message are for its turn only.
+		projections = append(projections, sqlite.Statement{
+			SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ? WHERE id = ?`,
+			Args: []any{providerID, modelID, string(effort), string(speed), string(permMode), thread.ID},
+		})
 	}
 
 	e.turnModes.Store(run.ID, permMode)
@@ -1677,13 +1697,11 @@ func (e *Engine) startTurnLocked(
 			{
 				SQL: `UPDATE threads
 				        SET status = ?, active_run_id = ?, needs_attention = 0,
-				            provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?,
 				            subagent_report_turns=0, settled = 0, disposition = 'open', snoozed_until = NULL,
 				            last_message_at = ?, updated_at = ?
 				        WHERE id = ?`,
 				Args: []any{
 					string(protocol.ThreadStatusWorking), run.ID,
-					thread.ProviderID, thread.ModelID, string(thread.Effort), string(thread.Speed), string(thread.PermissionMode),
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
@@ -2476,7 +2494,8 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 		}
 		return e.sendWithoutUserMessage(ctx, threadID, target.Text, attIDs, delivery, target.Mode)
 	}
-	return e.SendMessage(ctx, commandID, queuedSendParams(*target, attIDs, delivery))
+	// It is out of the queue, so it has to be sent even if the caller is gone.
+	return e.SendMessage(context.WithoutCancel(ctx), commandID, queuedSendParams(*target, attIDs, delivery))
 }
 
 // queuedSendParams sends qm, taken out of its queue, with its own settings.

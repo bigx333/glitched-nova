@@ -198,18 +198,22 @@ func TestQueuedMessageWithOtherSettingsWaitsForItsOwnTurn(t *testing.T) {
 }
 
 func TestQueuedAgentMessageKeepsToTheThreadsAccess(t *testing.T) {
-	for _, sendNow := range []bool{false, true} {
-		t.Run(fmt.Sprintf("sendNow=%v", sendNow), func(t *testing.T) {
+	for _, c := range []struct {
+		sendNow bool
+		access  protocol.PermissionMode
+	}{{false, protocol.PermissionFullAccess}, {true, protocol.PermissionFullAccess}, {true, ""}} {
+		sendNow := c.sendNow
+		t.Run(fmt.Sprintf("sendNow=%v access=%q", sendNow, c.access), func(t *testing.T) {
 			script := endsSoon
 			if sendNow {
 				script = runsOn
 			}
 			e := newQueueEnv(t, openTestStore(t), script)
 			e.start()
-			full := protocol.MessageSendParams{Text: "agent", PermissionMode: protocol.PermissionFullAccess, FromAgent: true}
-			first := e.queue(full)
-			full.Text, full.FromAgent = "user", false
-			second := e.queue(full)
+			p := protocol.MessageSendParams{Text: "agent", PermissionMode: c.access, FromAgent: true}
+			first := e.queue(p)
+			p.Text, p.PermissionMode, p.FromAgent = "user", protocol.PermissionFullAccess, false
+			second := e.queue(p)
 			supervised := protocol.PermissionSupervised
 			if _, err := e.st.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: e.thread, PermissionMode: &supervised}); err != nil {
 				t.Fatal(err)

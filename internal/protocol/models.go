@@ -688,7 +688,7 @@ type QueuedMessage struct {
 	CreatedAt   time.Time    `json:"createdAt"`
 	Error       string       `json:"error,omitempty"` // why a waiting message could not be delivered
 
-	// Settings is nil for a message that was sent without its own.
+	// Settings is nil for a user's message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
 }
 
