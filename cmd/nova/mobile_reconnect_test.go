@@ -97,6 +97,9 @@ func TestPhoneActiveBeforeTheFirstConnectionIsUp(t *testing.T) {
 		}
 	}, map[string]*server.Server{hostOf(srv): srv}, hostOf(srv))
 
+	if err := app.becomeActive(t); err != nil || len(dialing) != 0 {
+		t.Fatalf("active before Start: %d connections, %v", len(dialing), err)
+	}
 	started, active := make(chan error, 1), make(chan error, 1)
 	go func() { started <- app.start(t) }()
 	<-dialing
@@ -139,16 +142,4 @@ func TestPhoneActiveAfterTheFirstConnectionFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.showsNews(t, second, "second")
-}
-
-func TestPhoneActiveBeforeStart(t *testing.T) {
-	srv := startMockDaemon(t)
-	app := newPhoneApp(t, func(*http.Request) {}, map[string]*server.Server{hostOf(srv): srv}, hostOf(srv))
-	if err := app.becomeActive(t); err != nil {
-		t.Fatal(err)
-	}
-	if err := app.start(t); err != nil {
-		t.Fatal(err)
-	}
-	app.showsNews(t, srv, "first")
 }

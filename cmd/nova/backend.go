@@ -1833,7 +1833,11 @@ func (b *clientBackend) startSession(ctx, connCtx context.Context, st *state.App
 	case <-ctx.Done():
 	case <-time.After(5 * time.Second): // a busy hub: the stream reads again once it is up
 	}
-	if err := b.Hydrate(ctx, st); err != nil && ctx.Err() == nil && connCtx.Err() == nil {
+	if err := b.Hydrate(ctx, st); err != nil && connCtx.Err() == nil {
+		if ctx.Err() != nil { // no time left for the caller, but the session goes on
+			go func() { _ = b.Hydrate(connCtx, st) }()
+			return
+		}
 		log.Printf("nova: hub hydrate warning (%s): %v", hubID, err)
 	}
 }

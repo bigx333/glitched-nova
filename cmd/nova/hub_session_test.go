@@ -371,6 +371,25 @@ func TestEventStreamThatEndsIsOpenedAgain(t *testing.T) {
 	ui.eventually(t, "the tag made after that", func() bool { return len(st.Tags) == 1 })
 }
 
+// The phone gives an attempt to connect a few seconds. What it had no time to
+// read is read all the same.
+func TestSessionReadsOnWhenTheCallerHasNoTimeLeft(t *testing.T) {
+	hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
+		if method == protocol.MethodTagList {
+			return protocol.TagListResult{Tags: []protocol.Tag{{ID: "t"}}}, nil
+		}
+		return nil, nil
+	})
+	b, st, ui := hub.dial(t)
+	caller, over := context.WithCancel(t.Context())
+	over()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-done })
+	b.startSession(caller, ctx, st, "test", done)
+	ui.eventually(t, "what the hub has", func() bool { return len(st.Tags) == 1 })
+}
+
 // A list of a thread's requests can be older than what the app has already.
 func TestSecondQuestionStaysWhileTheFirstIsRead(t *testing.T) {
 	question := func(id string) protocol.RuntimeRequest {

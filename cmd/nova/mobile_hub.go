@@ -308,12 +308,11 @@ func (m *MobileHubManager) Start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 	m.connMu.Lock()
 	m.parentCtx = ctx
 	m.connMu.Unlock()
-
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
 	return m.connectActiveLocked(ctx)
 }
 
@@ -932,8 +931,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 	}
 
 	if m.backend != nil && m.state != nil {
-		// Not ctx: it may end as soon as the hub is connected.
-		m.backend.startSession(connCtx, connCtx, m.state, target.ID, streamDone)
+		m.backend.startSession(ctx, connCtx, m.state, target.ID, streamDone)
 	} else {
 		close(streamDone)
 	}
