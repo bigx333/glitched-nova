@@ -145,14 +145,24 @@ func TestEarlierMessagesFromACopy(t *testing.T) {
 		t.Errorf("%d messages after loading all, want 13 and no earlier ones", got)
 	}
 
-	// The first page can be from a copy too.
+	// What the app itself had from before stays when the page joins it.
 	st.ActiveMessages[chat] = nil
-	gap := list(0, 3, true)
-	gap.Messages = append(gap.Messages, list(8, 12, true).Messages...)
-	st.ApplyMessageList(chat, gap)
-	st.ApplyMessageList(chat, list(8, 12, false))
-	if got, want := rows(st), "m8 m9 m10 m11"; got != want || !st.HasEarlierMessages(chat) {
-		t.Errorf("after a first page from a copy: %s, want %s and earlier ones", got, want)
+	st.ApplyMessageList(chat, list(8, 12, true))
+	st.ApplyMessageList(chat, list(9, 13, false))
+	if got, want := rows(st), "m8 m9 m10 m11 m12"; got != want {
+		t.Errorf("after the app's own page: %s, want %s", got, want)
+	}
+
+	// The machine may have nothing new to tell.
+	st.MergeOlderPage(chat, list(1, 3, true))
+	same := list(9, 13, false)
+	same.Unchanged = true
+	if st.UpToDate(chat, same) {
+		t.Error("an unchanged page leaves messages from a copy")
+	}
+	st.ApplyMessageList(chat, same)
+	if got := len(st.MessagesFor(chat)); got != 5 || !st.HasEarlierMessages(chat) || !st.UpToDate(chat, same) {
+		t.Errorf("%d messages after an unchanged page, want 5 and earlier ones", got)
 	}
 }
 

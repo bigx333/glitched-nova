@@ -399,7 +399,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				ts.HistoryFailures = 0
 				ts.HistoryRetryAfter = time.Time{}
 				ts.HistoryFailed.Set("")
-				if loaded.Unchanged && len(st.ActiveMessages[tid]) > 0 {
+				if st.UpToDate(tid, loaded) {
 					if loaded.HasMore && len(st.ActiveMessages[tid]) <= 200 {
 						ts.HistoryHasMore.Set(true)
 					}

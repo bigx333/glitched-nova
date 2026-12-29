@@ -583,9 +583,10 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 			Args: []any{key, threadID},
 		})
 	} else if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
+		// Another message of the same time may come before the page.
 		oldest := oldestClientMessageTime(res.Messages)
 		stmts = append(stmts, sqlite.Statement{
-			SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ? AND created_at >= ?`,
+			SQL:  `DELETE FROM client_messages WHERE hub_key = ? AND thread_id = ? AND created_at > ?`,
 			Args: []any{key, threadID, oldest.UTC().UnixMilli()},
 		})
 	}

@@ -351,7 +351,7 @@ type AppState struct {
 	turnEndedMessages          map[string]map[string]bool
 	sendingMessages            map[string]*protocol.Message // see TrackSendingMessage
 	earlierThan                map[string]string            // by thread, the oldest message here that the hub has earlier ones than
-	oldestSure                 map[string]string            // by thread with messages from a copy, the oldest that came from its machine
+	afterCopy                  map[string]string            // by thread, the message that a page from a copy was put before
 	ActiveTurnItems            map[string][]protocol.TurnItem
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
@@ -2314,14 +2314,9 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		s.earlierThan = make(map[string]string)
 	}
 	from, joins := 0, 0 // the existing messages to keep before the page
-	if res.Cached {
-		s.noteCopy(threadID, existing)
-	} else if surest, ok := s.oldestSure[threadID]; ok {
-		// Nor does a copy tell where it misses some.
-		delete(s.oldestSure, threadID)
-		if from = slices.IndexFunc(existing, func(m protocol.Message) bool { return m.ID == surest }); from < 0 {
-			from = len(existing)
-		}
+	if before := s.afterCopy[threadID]; before != "" && !res.Cached {
+		delete(s.afterCopy, threadID)
+		from = max(0, slices.IndexFunc(existing, func(m protocol.Message) bool { return m.ID == before }))
 	}
 	if res.HasMore && len(res.Messages) > 0 {
 		first := slices.MinFunc(res.Messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
@@ -2563,29 +2558,23 @@ func (s *AppState) HasEarlierMessages(threadID string) bool {
 	return len(msgs) > 0 && msgs[0].ID == s.earlierThan[threadID]
 }
 
-// MergeOlderPage adds a page of messages from before the loaded ones.
+// MergeOlderPage adds a page of messages from before the loaded ones. A copy of
+// a chat, unlike the thread's machine, may miss some in between, so what it has
+// goes again once the machine gives the latest page.
 func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResult) {
-	if page.Cached {
-		s.noteCopy(threadID, s.ActiveMessages[threadID])
+	if loaded := s.ActiveMessages[threadID]; page.Cached && len(loaded) > 0 && len(page.Messages) > 0 && s.afterCopy[threadID] == "" {
+		if s.afterCopy == nil {
+			s.afterCopy = make(map[string]string)
+		}
+		s.afterCopy[threadID] = loaded[0].ID
 	}
 	delete(s.earlierThan, threadID)
 	s.MergeOlderMessages(threadID, page.Messages)
 }
 
-// noteCopy keeps in mind that messages come from a copy, which, unlike the
-// thread's machine, may miss some in between. Only loaded, which came before,
-// has none missing. The rest goes again once the machine gives a page.
-func (s *AppState) noteCopy(threadID string, loaded []protocol.Message) {
-	if _, ok := s.oldestSure[threadID]; ok {
-		return
-	}
-	if s.oldestSure == nil {
-		s.oldestSure = make(map[string]string)
-	}
-	s.oldestSure[threadID] = ""
-	if len(loaded) > 0 {
-		s.oldestSure[threadID] = loaded[0].ID
-	}
+// UpToDate reports whether res, the latest page, changes nothing here.
+func (s *AppState) UpToDate(threadID string, res protocol.MessageListResult) bool {
+	return res.Unchanged && len(s.ActiveMessages[threadID]) > 0 && (s.afterCopy[threadID] == "" || len(res.Messages) == 0)
 }
 
 // MergeOlderMessages adds an older message.list page (fetched with BeforeID)

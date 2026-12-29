@@ -285,15 +285,28 @@ func TestClientCacheKeepsNoMessagesFromBeforeAGap(t *testing.T) {
 			t.Errorf("after the page to %d: %d messages, more: %v, want %d from %d, more: %v", step.res.HighSeq, len(got.Messages), got.HasMore, step.n, step.first, step.moreAfter)
 		}
 	}
+	// Messages of one time can be on both sides of where a page begins.
+	twins := page(8, 14, true)
+	twins.Messages[1].CreatedAt = twins.Messages[0].CreatedAt
+	if err := cache.SaveThreadHistory(ctx, "hub-a", p, twins); err != nil {
+		t.Fatal(err)
+	}
+	twins.Messages = twins.Messages[1:]
+	if err := cache.SaveThreadHistory(ctx, "hub-a", p, twins); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := cache.LoadThreadHistory(ctx, "hub-a", p); !ok || len(got.Messages) != 6 {
+		t.Errorf("%d messages after a page that begins between two of one time, want 6", len(got.Messages))
+	}
 	// An older page can come after the gap, or from a copy that has a gap itself.
 	older := page(0, 1, false)
-	older.HighSeq = 13
+	older.HighSeq = 14
 	for before, copied := range map[string]bool{"m01": false, "m08": true} {
 		older.Cached = copied
 		if err := cache.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th", BeforeID: before, Limit: 200}, older); err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := cache.LoadThreadHistory(ctx, "hub-a", p); !ok || len(got.Messages) != 5 || !got.HasMore {
+		if got, ok := cache.LoadThreadHistory(ctx, "hub-a", p); !ok || len(got.Messages) != 6 || !got.HasMore {
 			t.Errorf("after an older page before %s: %d messages, more: %v", before, len(got.Messages), got.HasMore)
 		}
 	}
