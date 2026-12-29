@@ -275,4 +275,13 @@ func TestCrewOnAVMOfTheUser(t *testing.T) {
 	if _, ok := listed(onHub); !ok {
 		t.Error("the VM stays hidden after its crew left")
 	}
+
+	// An archived Captain can come back, so its VM isn't for crew either.
+	if _, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.kirk.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	p = crewParams("Squatter")
+	p.HostID, p.WorktreeMode = f.kirk.HostID, "scratch"
+	_, err = onHub.CaptainCrewStart(ctx, p)
+	wantRefusal(t, "the VM of an archived Captain", err, protocol.ErrCodeForbidden, "Kirk")
 }

@@ -463,11 +463,21 @@ func (s *Server) noCaptainOn(ctx context.Context, hostID, captainID string) erro
 	if known, err := s.store.RemoteCaptain(ctx, captainID); err == nil && known.HostID == hostID {
 		return refuse(protocol.ErrCodeForbidden, onCaptainsVM)
 	}
-	for _, c := range s.activeCaptainsOnHost(ctx, hostID) {
+	captains := s.activeCaptainsOnHost(ctx, hostID)
+	ids, err := s.store.RemoteCaptainsOn(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids { // Also archived ones, which can come back.
+		if known, err := s.store.RemoteCaptain(ctx, id); err == nil {
+			captains = append(captains, known.Thread)
+		}
+	}
+	for _, c := range captains {
 		if c.ID == captainID {
 			return refuse(protocol.ErrCodeForbidden, onCaptainsVM)
 		}
-		return refuse(protocol.ErrCodeForbidden, "Crew can't run on VM %s, because the Captain %q runs there. %s", s.machineName(ctx, hostID), c.Title, useShareWith)
+		return refuse(protocol.ErrCodeForbidden, "Crew can't run on VM %s, because the Captain %q is there. %s", s.machineName(ctx, hostID), c.Title, useShareWith)
 	}
 	return nil
 }
