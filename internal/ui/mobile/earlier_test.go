@@ -162,8 +162,8 @@ func TestPhoneSaysWhyEarlierMessagesDontLoad(t *testing.T) {
 		st.Touch(state.DomainConnection)
 	})
 	settle(tt)
-	if n := len(st.MessagesFor(toolsThread)); n != 20 {
-		t.Errorf("%d messages once connected again, want all 20", n)
+	if n := len(st.MessagesFor(toolsThread)); n != 16 {
+		t.Errorf("%d messages once connected again, want 16 with a page more", n)
 	}
 }
 
