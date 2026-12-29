@@ -25,11 +25,11 @@ func TestSnoozesEndOnTimeInEverySidebarMode(t *testing.T) {
 			start := time.Unix(1_000_000, 0)
 			st.Threads = nil
 			for i := range 3 {
-				until := start.Add(time.Duration(i+1) * 10 * time.Minute)
+				until := start.Add(time.Duration(i+1)*10*time.Minute + 30*time.Second) // Between two looks at the clock.
 				st.Threads = append(st.Threads, protocol.Thread{ID: fmt.Sprint("th-", i), Title: fmt.Sprint("Nap ", i), Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &until})
 			}
 			tt := ui.NewTester(func() { theme.ApplyTheme(true, style.Color{}); shell.RootView(st, shell.RouteRenderer{}) }, 1280, 820)
-			tt.Advance(time.Minute)
+			tt.Advance(40 * time.Second)
 			for i := range 3 {
 				// The menu is open as the snooze ends, and follows it.
 				if err := tt.RightClick(fmt.Sprint("Nap ", i)); err != nil {

@@ -15,11 +15,11 @@ func TestSnoozesEndOnTimeOnThePhone(t *testing.T) {
 	start := time.Unix(1_000_000, 0)
 	st.Threads = nil
 	for i := range 3 {
-		until := start.Add(time.Duration(i+1) * 10 * time.Minute)
+		until := start.Add(time.Duration(i+1)*10*time.Minute + 30*time.Second) // Between two looks at the clock.
 		st.Threads = append(st.Threads, protocol.Thread{ID: fmt.Sprint("th-", i), Title: fmt.Sprint("Nap ", i), Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &until, UpdatedAt: start})
 	}
 	tt := newPhoneTester(st, NewShell())
-	tt.Advance(time.Minute)
+	tt.Advance(40 * time.Second)
 	for i := range 3 {
 		if tt.HasText(fmt.Sprint("Nap ", i)) {
 			t.Fatalf("Nap %d is in the inbox before its time; texts=%q", i, tt.Texts())
