@@ -249,6 +249,8 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	if err != nil {
 		return err
 	}
+	// A collection between the two would find crew that the hub doesn't know.
+	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
 	join := peerCrewMember{ThreadID: threadID, Captain: s.crewCaptain(ctx, captain, "")}
 	if err := s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
 		return err
@@ -318,6 +320,7 @@ func (s *Server) watchCrew(ctx context.Context) {
 }
 
 func (s *Server) collectCrew(ctx context.Context, hostID string) {
+	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	before, err := s.crewLinksByThread(ctx, hostID)
