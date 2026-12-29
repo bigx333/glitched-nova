@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
@@ -425,7 +426,7 @@ func TestEval_CaptainReactorCrewWake(t *testing.T) {
 
 	// Start the Captain idle (AutoStart: false) so any timeline items and turns
 	// come strictly from CaptainReactor reacting to the crew run completion.
-	captain, err := env.Client.CaptainCreate(ctx, protocol.CaptainCreateParams{
+	captain := captaintest.OnHub(t, env.Server.Store(), protocol.CaptainCreateParams{
 		Title:          "Eval Reactor Captain",
 		ProjectID:      proj.ID,
 		WorktreeMode:   "checkout",
@@ -438,9 +439,6 @@ func TestEval_CaptainReactorCrewWake(t *testing.T) {
 			Description: "Real-model eval Captain verifying automatic CaptainReactor crew-completion wake",
 		},
 	})
-	if err != nil {
-		t.Fatalf("captain.create: %v", err)
-	}
 	t.Cleanup(func() {
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stopCancel()

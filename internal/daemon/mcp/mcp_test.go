@@ -28,6 +28,7 @@ import (
 	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 type rpcResp struct {
@@ -200,6 +201,11 @@ func decodeToolJSON[T any](t *testing.T, res mcp.CallToolResult) T {
 
 func startTestDaemon(t *testing.T) (*server.Server, string) {
 	t.Helper()
+	return startTestDaemonIn(t, nil)
+}
+
+func startTestDaemonIn(t *testing.T, sandbox *sandboxgithub.Setup) (*server.Server, string) {
+	t.Helper()
 	dataDir := t.TempDir()
 	reg := provider.NewRegistry(provider.NewMockAdapter())
 	srv, err := server.New(server.Config{
@@ -209,6 +215,8 @@ func startTestDaemon(t *testing.T) (*server.Server, string) {
 		BuildID:    "mcp-test",
 		Registry:   reg,
 		SkipLock:   true,
+
+		SandboxGitHub: sandbox,
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
@@ -1087,15 +1095,11 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	}
 
 	// 6. Extended Nova orchestration tools: captain_*, subagent_*, thread_*, wait, automation_*, memory_supersede, clarify_questions, message_agent.
-	capCreateRes, _ := h.callTool("captain_create", map[string]any{
-		"name":        "Reliability Captain",
-		"alias":       "rel",
-		"description": "Owns reliability",
-	})
-	newCap := decodeToolJSON[protocol.Thread](t, capCreateRes)
-	if newCap.ID == "" || newCap.Kind != protocol.ThreadKindCaptain || newCap.ProjectID != proj.ID {
-		t.Fatalf("unexpected captain_create result: %+v", newCap)
+	capCreateRes, _ := h.callTool("captain_create", map[string]any{"name": "Hub Captain"})
+	if !capCreateRes.IsError || !strings.Contains(capCreateRes.Content[0].Text, "sandbox") {
+		t.Fatalf("captain_create on the hub: %+v", capCreateRes)
 	}
+	newCap := *captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{Title: "Reliability Captain", ProjectID: proj.ID})
 
 	// captain_create without project_id on a session with no ProjectID must fail cleanly.
 	noProjH := newServerHarness(t, mcp.Config{
@@ -3405,5 +3409,27 @@ func TestMCP_ManagedSubagentLifecycle(t *testing.T) {
 	list, _ := h.callTool("subagent_list", map[string]any{"tree": true})
 	if got := decodeToolJSON[protocol.SubagentListResult](t, list); len(got.Subagents) != 2 {
 		t.Fatal(got)
+	}
+}
+
+// An agent on a sandbox can start another Captain there.
+func TestMCP_CaptainCreateOnASandbox(t *testing.T) {
+	srv, _ := startTestDaemonIn(t, captaintest.InSandbox(t))
+	cli := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := cli.ProjectCreate(t.Context(), protocol.ProjectCreateParams{Name: "P", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newServerHarness(t, mcp.Config{DataDir: t.TempDir(), Client: cli, ProjectID: proj.ID})
+	res, _ := h.callTool("captain_create", map[string]any{
+		"name":        "Reliability Captain",
+		"alias":       "rel",
+		"description": "Owns reliability",
+	})
+	if c := decodeToolJSON[protocol.Thread](t, res); c.ID == "" || c.Kind != protocol.ThreadKindCaptain || c.ProjectID != proj.ID || c.CaptainMeta == nil || c.CaptainMeta.Alias != "rel" {
+		t.Errorf("captain_create = %+v", c)
+	}
+	if _, rpc := h.callTool("captain_create", map[string]any{"name": "New", "host_id": "cloud:boat"}); rpc.Error == nil || !strings.Contains(rpc.Error.Message, "sandbox_create") {
+		t.Errorf("captain_create on a sandbox still to be made: %+v", rpc.Error)
 	}
 }
