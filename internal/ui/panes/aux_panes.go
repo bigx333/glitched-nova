@@ -313,7 +313,7 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 		if targetID != "" {
 			th, _ = st.FindThread(targetID)
 		}
-		if th == nil {
+		if targetID == "" {
 			// Fall back to first child/side thread of parentThreadID if ResourceID wasn't set.
 			for i := range st.Threads {
 				if st.Threads[i].ParentThreadID == parentThreadID {

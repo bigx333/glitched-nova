@@ -38,7 +38,9 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 		updatedAt = nowUTC()
 	}
 
-	s.writeMu.Lock()
+	if err := s.lockWriter(); err != nil {
+		return err
+	}
 	defer s.writeMu.Unlock()
 	if s.replicaClosed(hostID, threadID) {
 		return nil
@@ -128,7 +130,9 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 
 	now := timeToInt64(nowUTC())
 
-	s.writeMu.Lock()
+	if err := s.lockWriter(); err != nil {
+		return err
+	}
 	defer s.writeMu.Unlock()
 	if s.replicaClosed(hostID, threadID) {
 		return nil
@@ -656,7 +660,9 @@ func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID str
 	if threadID == "" {
 		return nil
 	}
-	s.writeMu.Lock()
+	if err := s.lockWriter(); err != nil {
+		return err
+	}
 	defer s.writeMu.Unlock()
 	if s.deletedRemote == nil {
 		s.deletedRemote = make(map[string]bool)
@@ -689,7 +695,9 @@ func (s *Store) ClearRemoteThreadHistoryMessages(ctx context.Context, threadID s
 	if threadID == "" {
 		return nil
 	}
-	s.writeMu.Lock()
+	if err := s.lockWriter(); err != nil {
+		return err
+	}
 	defer s.writeMu.Unlock()
 	_, err := s.writer.Transaction(ctx, []sqlite.Statement{
 		{SQL: `DELETE FROM remote_messages_replica WHERE thread_id = ?`, Args: []any{threadID}},
@@ -706,7 +714,9 @@ func (s *Store) DeleteRemoteThreadHistoryCacheForHost(ctx context.Context, hostI
 	if hostID == "" {
 		return nil
 	}
-	s.writeMu.Lock()
+	if err := s.lockWriter(); err != nil {
+		return err
+	}
 	defer s.writeMu.Unlock()
 	_, err := s.writer.Transaction(ctx, []sqlite.Statement{
 		{SQL: `DELETE FROM remote_messages_replica WHERE host_id = ?`, Args: []any{hostID}},

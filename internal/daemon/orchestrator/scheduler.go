@@ -227,6 +227,23 @@ func (s *Scheduler) CancelRun(ctx context.Context, runID string) error {
 	return nil
 }
 
+// nextRunLocked is when an automation runs next, or nil. s.mu must be held.
+func (s *Scheduler) nextRunLocked(automationID string) *time.Time {
+	if s.cron == nil {
+		return nil
+	}
+	entryID, ok := s.entries[automationID]
+	if !ok {
+		return nil
+	}
+	next := s.cron.Entry(entryID).Next
+	if next.IsZero() {
+		return nil
+	}
+	next = next.UTC()
+	return &next
+}
+
 func (s *Scheduler) executeAutomation(ctx context.Context, automationID, trigger string) (protocol.AutomationRun, error) {
 	auto, err := s.store.GetAutomation(ctx, automationID)
 	if err != nil {
@@ -256,20 +273,30 @@ func (s *Scheduler) executeAutomation(ctx context.Context, automationID, trigger
 	}
 
 	// Spawn a dedicated automation thread.
-	thread, err := s.store.CreateThread(ctx, protocol.ThreadCreateParams{
-		Kind:           protocol.ThreadKindAutomation,
-		ProjectID:      auto.ProjectID,
-		Title:          fmt.Sprintf("%s (%s)", auto.Name, now.Format("Jan 2 15:04")),
-		ProviderID:     auto.ProviderID,
-		ModelID:        auto.ModelID,
-		Effort:         auto.Effort,
-		PermissionMode: auto.PermissionMode,
-		WorktreePath:   worktreePath,
-		WorktreeMode:   worktreeMode,
-	})
+	if s.engine != nil {
+		err = s.engine.CheckThreadModel(ctx, auto.ProviderID, auto.ModelID)
+	}
+	var thread protocol.Thread
+	if err == nil {
+		thread, err = s.store.CreateThread(ctx, protocol.ThreadCreateParams{
+			Kind:           protocol.ThreadKindAutomation,
+			ProjectID:      auto.ProjectID,
+			Title:          fmt.Sprintf("%s (%s)", auto.Name, now.Format("Jan 2 15:04")),
+			ProviderID:     auto.ProviderID,
+			ModelID:        auto.ModelID,
+			Effort:         auto.Effort,
+			PermissionMode: auto.PermissionMode,
+			WorktreePath:   worktreePath,
+			WorktreeMode:   worktreeMode,
+		})
+	}
 	if err != nil {
 		finished := time.Now().UTC()
 		_ = s.store.UpdateAutomationRun(ctx, run.ID, protocol.AutomationRunFailed, "", err.Error(), &finished)
+		s.mu.Lock()
+		nextRun := s.nextRunLocked(auto.ID)
+		s.mu.Unlock()
+		_ = s.store.UpdateAutomationSchedule(ctx, auto.ID, nextRun, &now, string(protocol.AutomationRunFailed))
 		run.Status = protocol.AutomationRunFailed
 		run.Error = err.Error()
 		run.FinishedAt = &finished
@@ -285,15 +312,7 @@ func (s *Scheduler) executeAutomation(ctx context.Context, automationID, trigger
 		runID:        run.ID,
 		automationID: auto.ID,
 	}
-	var nextRun *time.Time
-	if s.cron != nil {
-		if entryID, ok := s.entries[auto.ID]; ok {
-			if n := s.cron.Entry(entryID).Next; !n.IsZero() {
-				u := n.UTC()
-				nextRun = &u
-			}
-		}
-	}
+	nextRun := s.nextRunLocked(auto.ID)
 	s.mu.Unlock()
 
 	_ = s.store.UpdateAutomationSchedule(ctx, auto.ID, nextRun, &now, string(protocol.AutomationRunRunning))
@@ -336,13 +355,8 @@ func (s *Scheduler) handleThreadRunEnd(threadID string, status protocol.RunStatu
 		delete(s.activeRun, threadID)
 	}
 	var nextRun *time.Time
-	if ok && s.cron != nil {
-		if entryID, exists := s.entries[ar.automationID]; exists {
-			if n := s.cron.Entry(entryID).Next; !n.IsZero() {
-				u := n.UTC()
-				nextRun = &u
-			}
-		}
+	if ok {
+		nextRun = s.nextRunLocked(ar.automationID)
 	}
 	s.mu.Unlock()
 

@@ -182,6 +182,7 @@ type Engine struct {
 
 	stopEpochsMu sync.Mutex
 	stopEpochs   map[string]uint64
+	stoppedRuns  map[string]string // The run of each thread that was last stopped.
 
 	staleSessionsMu sync.Mutex
 	staleSessions   map[string]map[string]bool
@@ -995,6 +996,49 @@ func (e *Engine) threadStopEpoch(threadID string) uint64 {
 	return e.stopEpochs[threadID]
 }
 
+// noteStoppedRun remembers that runID was stopped, so that it neither begins on
+// another session nor takes in messages while it ends.
+func (e *Engine) noteStoppedRun(threadID, runID string) {
+	if runID == "" {
+		return
+	}
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	if e.stoppedRuns == nil {
+		e.stoppedRuns = make(map[string]string)
+	}
+	e.stoppedRuns[threadID] = runID
+}
+
+func (e *Engine) wasStopped(threadID, runID string) bool {
+	e.stopEpochsMu.Lock()
+	defer e.stopEpochsMu.Unlock()
+	return runID != "" && e.stoppedRuns[threadID] == runID
+}
+
+// stoppedTurnEnds reports whether what keeps the thread busy was stopped: its
+// run, or the turn that is to follow that for a steer.
+func (e *Engine) stoppedTurnEnds(thread protocol.Thread) bool {
+	if e.wasStopped(thread.ID, thread.ActiveRunID) {
+		return true
+	}
+	as := e.liveSession(thread.ID)
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return e.wasStopped(thread.ID, as.activeRunID) || as.followUp != nil && e.wasStopped(thread.ID, as.followUp.runID)
+}
+
+// runMayBegin reports whether runID, which has no turn yet, is still what the
+// thread works on: neither stopped nor followed by a newer message. The caller
+// holds the thread's lock.
+func (e *Engine) runMayBegin(ctx context.Context, threadID, runID string) bool {
+	th, err := e.store.GetThread(ctx, threadID)
+	return err == nil && (th.Subagent == nil || !th.Archived) && th.ActiveRunID == runID && !e.wasStopped(threadID, runID)
+}
+
 func (e *Engine) bumpThreadStopEpoch(threadID string) uint64 {
 	e.stopEpochsMu.Lock()
 	defer e.stopEpochsMu.Unlock()
@@ -1055,7 +1099,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	// Resolve provider/model/effort/permission overrides cleanly.
 	prefs, _ := e.store.GetPreferences(ctx)
 	providerID := firstNonEmpty(p.ProviderID, thread.ProviderID, prefs.DefaultProviderID, e.defaultProviderID())
-	modelID := firstNonEmpty(p.ModelID, thread.ModelID, prefs.DefaultModelID, e.defaultModelID(ctx, providerID))
+	modelID := firstNonEmpty(p.ModelID, e.modelForThread(ctx, thread, prefs, providerID))
 	effort := p.Effort
 	if effort == "" {
 		effort = thread.Effort
@@ -1123,6 +1167,10 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		// settled run across a provider follow-up window.
 		if thread.Subagent != nil && delivery != "interrupt" {
 			delivery = "queue"
+		}
+		if e.stoppedTurnEnds(thread) {
+			// The turn that runs is ending: this message gets one of its own.
+			delivery = "interrupt"
 		}
 		switch delivery {
 		case "queue":
@@ -1611,6 +1659,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
 	// lane is waiting on a blocking TurnControl hook.
+	e.noteStoppedRun(p.ThreadID, target.ActiveRunID)
 	e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
 	if target.Subagent != nil && target.ActiveRunID != "" && (p.Teardown || !e.hasActiveRun(target.ID)) {
 		// A cold start may have no session to emit an interrupted event.
@@ -2615,7 +2664,10 @@ func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protoc
 		p.ProviderID = captain.ProviderID
 	}
 	if p.ModelID == "" {
-		p.ModelID = captain.ModelID
+		p.ModelID = inheritedModel(captain, p.ProviderID)
+	}
+	if err := e.CheckThreadModel(ctx, p.ProviderID, p.ModelID); err != nil {
+		return protocol.Thread{}, err
 	}
 	if p.WorktreePath == "" {
 		p.WorktreePath = captain.WorktreePath
@@ -2822,7 +2874,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 
 	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
 	if err != nil {
-		e.failRunImmediately(ctx, thread, p.RunID, "", err.Error())
+		e.startFailed(ctx, thread, p, "", err)
 		return nil
 	}
 
@@ -2864,6 +2916,13 @@ func (e *Engine) dispatchTurnToSession(
 	assistantMsgID, turnID string,
 	alreadyRetried bool,
 ) {
+	unlockThread := e.threadLocks.Lock(thread.ID)
+	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
+		// The session may already be on the message that came after.
+		unlockThread()
+		e.endRefusedRun(ctx, thread, p, assistantMsgID)
+		return
+	}
 	// A follow-up turn this dispatch raced with is superseded: settle it, or
 	// publish the end of the run that was still waiting for one. Neither
 	// drains the queue, which would race this turn.
@@ -2871,6 +2930,7 @@ func (e *Engine) dispatchTurnToSession(
 	superseded := as.activeRunID != "" && as.activeRunID != p.RunID
 	fu := takeFollowUpLocked(as)
 	as.mu.Unlock()
+	unlockThread()
 	if fu != nil && fu.finish != nil {
 		fu.finish(false)
 	}
@@ -2888,18 +2948,15 @@ func (e *Engine) dispatchTurnToSession(
 	// Serialize final Stop check with activeRunID/BeginTurn registration under
 	// threadLocks so StopThread either cancels before dispatch (including
 	// Drive mount and fresh-session retries) or observes an interruptible turn.
-	unlockThread := e.threadLocks.Lock(thread.ID)
+	unlockThread = e.threadLocks.Lock(thread.ID)
 	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
 		unlockThread()
 		e.abortAssistantMessage(ctx, assistantMsgID)
 		return
 	}
-	// A stop, or a message that takes this one's place, may have come while
-	// the turn had no session: the thread's run isn't this one any more.
-	fresh, err := e.store.GetThread(ctx, thread.ID)
-	if err != nil || (thread.Subagent != nil && fresh.Archived) || fresh.ActiveRunID != p.RunID {
+	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
 		unlockThread()
-		e.endUnsentRun(ctx, thread, p.RunID, assistantMsgID)
+		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return
 	}
 
@@ -3015,6 +3072,7 @@ func (e *Engine) dispatchTurnToSession(
 		// exited), try again as the failure asks for instead of failing the run.
 		if resumedFrom != "" && !resumeConfirmed && ctx.Err() == nil && !e.closed.Load() {
 			next := e.nextAttempt(as, err.Error())
+			next.runID = p.RunID
 			as.mu.Lock()
 			as.activeRunID = ""
 			as.activeMessageID = ""
@@ -3030,7 +3088,7 @@ func (e *Engine) dispatchTurnToSession(
 				e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, p, assistantMsgID, turnID, true)
 				return
 			}
-			e.failRunImmediately(ctx, thread, p.RunID, assistantMsgID, startErr.Error())
+			e.startFailed(ctx, thread, p, assistantMsgID, startErr)
 			return
 		}
 		e.settleTurnTerminal(ctx, as, "error", err.Error(), nil)
@@ -3047,7 +3105,10 @@ type sessionAttempt struct {
 	resume   string // Resume this conversation for the second time.
 	fresh    bool   // Begin a new conversation, whatever the thread had before.
 	replaces string // The conversation the new one takes the place of, if it may still be there.
+	runID    string // The run that tries again: once it may not begin, the thread's session isn't its to touch.
 }
+
+var errRunRefused = errors.New("the run was stopped or replaced")
 
 // nextAttempt says how to go on after as failed to resume, with the agent's
 // own words for it.
@@ -3116,9 +3177,10 @@ func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeR
 		e.abortAssistantMessage(ctx, retry.assistantMsgID)
 		return
 	}
+	next.runID = retry.payload.RunID
 	freshAS, err := e.ensureSessionAttempt(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission), next)
 	if err != nil {
-		e.failRunImmediately(ctx, thread, retry.payload.RunID, retry.assistantMsgID, err.Error())
+		e.startFailed(ctx, thread, retry.payload, retry.assistantMsgID, err)
 		return
 	}
 	e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, retry.payload, retry.assistantMsgID, retry.turnID, true)
@@ -3385,6 +3447,15 @@ func (e *Engine) ensureSessionAttempt(
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 
+	// Another message may start its turn while a run tries again.
+	retryID, unlockRetry := attempt.runID, func() {}
+	if retryID != "" {
+		unlockRetry = e.threadLocks.Lock(thread.ID)
+		if !e.runMayBegin(ctx, thread.ID, retryID) {
+			unlockRetry()
+			return nil, errRunRefused
+		}
+	}
 	e.sessionsMu.Lock()
 	existing := e.sessions[thread.ID]
 	if existing != nil {
@@ -3411,11 +3482,13 @@ func (e *Engine) ensureSessionAttempt(
 		existing.mu.Unlock()
 		if reusable {
 			e.sessionsMu.Unlock()
+			unlockRetry()
 			return existing, nil
 		}
 		delete(e.sessions, thread.ID)
 	}
 	e.sessionsMu.Unlock()
+	unlockRetry()
 
 	var priorSessionID string
 	if existing != nil {
@@ -3548,6 +3621,15 @@ func (e *Engine) ensureSessionAttempt(
 		pumpDone:          make(chan struct{}),
 	}
 
+	if retryID != "" {
+		unlock := e.threadLocks.Lock(thread.ID)
+		defer unlock()
+		if !e.runMayBegin(ctx, thread.ID, retryID) {
+			ctrl.Cancel()
+			_ = sess.Close()
+			return nil, errRunRefused
+		}
+	}
 	e.sessionsMu.Lock()
 	e.sessions[thread.ID] = as
 	e.sessionsMu.Unlock()
@@ -5364,18 +5446,18 @@ func (e *Engine) stopLateSession(ctx context.Context, p turnInterruptEffectPaylo
 	}
 	as.mu.Lock()
 	newer := as.runStopEpoch >= p.StopEpoch
+	// Without a turn here, the thread's run may be one that came after the stop
+	// and is about to begin.
+	hasTurn := as.activeRunID != "" || as.settling || as.followUp != nil
 	as.mu.Unlock()
-	if !newer {
-		e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
+	if !newer && (hasTurn || p.Teardown) {
+		e.stopSession(ctx, as, p.Teardown)
 	}
 }
 
 func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
-	if teardown && as != nil {
-		delete(e.sessions, threadID)
-	}
 	e.sessionsMu.Unlock()
 
 	hasTurn := false
@@ -5389,11 +5471,19 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 		// tells a turn whose session still starts not to begin.
 		_ = e.store.UpdateThreadRuntimeState(ctx, threadID, protocol.ThreadStatusIdle, "", false)
 	}
-	if as == nil {
-		return
+	if as != nil {
+		e.stopSession(ctx, as, teardown)
 	}
+}
 
+// stopSession interrupts the turn of as, or with teardown ends as itself.
+func (e *Engine) stopSession(ctx context.Context, as *activeSession, teardown bool) {
 	if teardown {
+		e.sessionsMu.Lock()
+		if e.sessions[as.threadID] == as {
+			delete(e.sessions, as.threadID)
+		}
+		e.sessionsMu.Unlock()
 		if as.ctrl != nil {
 			as.ctrl.Cancel()
 		}
@@ -5760,6 +5850,37 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 	go e.deliverAnswers(context.Background(), thread.ID, answerSteers)
 }
 
+// startFailed ends a run whose session couldn't start, which is no error if the
+// run was not to begin any more.
+func (e *Engine) startFailed(ctx context.Context, thread protocol.Thread, p turnStartEffectPayload, assistantMsgID string, err error) {
+	unlock := e.threadLocks.Lock(thread.ID)
+	may := e.runMayBegin(ctx, thread.ID, p.RunID)
+	unlock()
+	if may {
+		e.failRunImmediately(ctx, thread, p.RunID, assistantMsgID, err.Error())
+		return
+	}
+	e.endRefusedRun(ctx, thread, p, assistantMsgID)
+}
+
+// endRefusedRun ends a run that runMayBegin refused.
+func (e *Engine) endRefusedRun(ctx context.Context, thread protocol.Thread, p turnStartEffectPayload, assistantMsgID string) {
+	unlock := e.threadLocks.Lock(thread.ID)
+	if p.Notification {
+		e.cancelStoppedPRStart(ctx, thread, p.RunID)
+	}
+	if fresh, err := e.store.GetThread(ctx, thread.ID); err == nil && fresh.ActiveRunID == p.RunID && e.wasStopped(thread.ID, p.RunID) {
+		// The stop came as the run moved here from another session.
+		status := protocol.ThreadStatusIdle
+		if fresh.NeedsAttention {
+			status = protocol.ThreadStatusWaiting
+		}
+		_ = e.store.UpdateThreadRuntimeState(ctx, thread.ID, status, "", fresh.NeedsAttention)
+	}
+	unlock()
+	e.endUnsentRun(ctx, thread, p.RunID, assistantMsgID)
+}
+
 // endUnsentRun ends a run whose turn was never sent, since the thread was
 // stopped or given another message before its session had started.
 func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID, assistantMsgID string) {
@@ -5961,6 +6082,45 @@ func (e *Engine) defaultProviderID() string {
 		return drivers[0]
 	}
 	return provider.ClaudeDriverID
+}
+
+// inheritedModel is from's model for a thread on providerID, or "" when that is
+// another provider, which may not have the model.
+func inheritedModel(from protocol.Thread, providerID string) string {
+	if from.ProviderID != providerID {
+		return ""
+	}
+	return from.ModelID
+}
+
+// modelForThread is the model a turn of thread runs with on providerID when
+// none is given: the thread's own, the user's default, or the provider's.
+func (e *Engine) modelForThread(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, providerID string) string {
+	preferred := firstNonEmpty(prefs.DefaultProviderID, e.defaultProviderID())
+	if thread.ModelID != "" && firstNonEmpty(thread.ProviderID, preferred) == providerID {
+		return thread.ModelID
+	}
+	// The two preferences can be saved one by one, so they may not match.
+	if prefs.DefaultModelID != "" && preferred == providerID && e.registry.CheckModel(ctx, providerID, prefs.DefaultModelID) == nil {
+		return prefs.DefaultModelID
+	}
+	return e.defaultModelID(ctx, providerID)
+}
+
+// CheckThreadModel refuses a new thread whose model clearly belongs to another
+// provider. An empty providerID is the one the thread would start with.
+func (e *Engine) CheckThreadModel(ctx context.Context, providerID, modelID string) error {
+	if modelID == "" {
+		return nil
+	}
+	if strings.TrimSpace(providerID) == "" {
+		prefs, _ := e.store.GetPreferences(ctx)
+		providerID = firstNonEmpty(prefs.DefaultProviderID, e.defaultProviderID())
+	}
+	if err := e.registry.CheckModel(ctx, providerID, modelID); err != nil {
+		return fmt.Errorf("%w: %w", store.ErrInvalidInput, err)
+	}
+	return nil
 }
 
 func (e *Engine) defaultModelID(ctx context.Context, providerID string) string {

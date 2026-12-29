@@ -187,6 +187,8 @@ func galleryScenes() []galleryScene {
 		}},
 		{name: "crew-places", setup: crewPlaces(1440)},
 		{name: "crew-places-narrow", setup: crewPlaces(860)},
+		{name: "crew-list", setup: crewList(1440)},
+		{name: "crew-list-narrow", setup: crewList(860)},
 	}
 }
 
@@ -389,5 +391,34 @@ func (g *gallery) write(path string) {
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
 	if err := enc.Encode(f, g.tt.Image()); err != nil {
 		g.t.Fatal(err)
+	}
+}
+
+// crewList opens a Captain with some twenty crew next to its Overview, in a
+// window of the given width.
+func crewList(width float32) func(*gallery) {
+	return func(g *gallery) {
+		crewPlaces(width)(g)
+		g.st.ActiveTurnItems[placesCaptain] = nil
+		for i, title := range []string{
+			"Cache the provider model list", "Trim the release notes", "Speed up the diff viewer", "Fix the tab order in settings",
+			"Retry dropped relay streams", "Document the hub protocol", "Shrink the installer", "Check colors in light mode",
+			"Import threads from a backup", "Group notifications by thread", "Remove the old sync code", "Add a keyboard cheat sheet",
+			"Test sleeping sandboxes", "Tidy the automations page",
+		} {
+			th := protocol.Thread{
+				ID: fmt.Sprintf("crew-more-%d", i), Title: title, CaptainID: placesCaptain, ParentThreadID: placesCaptain, Kind: protocol.ThreadKindThread,
+				ProjectID: "proj-nova", ProviderID: "claude", ModelID: "claude-opus-4-6", Status: protocol.ThreadStatusIdle, UpdatedAt: ago(time.Duration(i+1) * time.Hour),
+			}
+			switch {
+			case i < 2:
+				th.Status = protocol.ThreadStatusWorking
+			case i > 9:
+				th.Disposition, th.Settled = protocol.DispositionSettled, true
+			}
+			g.st.Threads = append(g.st.Threads, th)
+		}
+		g.st.Touch(state.DomainThreads, state.DomainMessages)
+		g.settle()
 	}
 }

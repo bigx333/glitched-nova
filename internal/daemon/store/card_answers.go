@@ -100,12 +100,13 @@ func (s *Store) OwedAnswers(ctx context.Context, threadID string) ([]protocol.Ru
 	return s.queryRequests(ctx, `thread_id = ? AND answer_state = 'owed'`, threadID)
 }
 
-// UndeliveredAnswers lists all answers that the thread's next turn has to
-// bring along, oldest first. A run that is over without a sign of life from
-// the provider hasn't delivered its own.
-func (s *Store) UndeliveredAnswers(ctx context.Context, threadID string) ([]protocol.RuntimeRequest, error) {
+// UndeliveredAnswers lists all answers that the thread's next turn, of the run
+// runID, has to bring along, oldest first. An earlier run without a sign of
+// life from the provider hasn't delivered its own, though a stopped one may
+// not have its end noted yet.
+func (s *Store) UndeliveredAnswers(ctx context.Context, threadID, runID string) ([]protocol.RuntimeRequest, error) {
 	return s.queryRequests(ctx, `thread_id = ? AND (answer_state IN ('owed', 'carry')
-		OR answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = answer_via AND runs.completed_at IS NOT NULL))`, threadID)
+		OR answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = answer_via AND (runs.completed_at IS NOT NULL OR runs.id != ?)))`, threadID, runID)
 }
 
 func (s *Store) queryRequests(ctx context.Context, where string, args ...any) ([]protocol.RuntimeRequest, error) {

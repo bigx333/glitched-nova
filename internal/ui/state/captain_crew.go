@@ -8,6 +8,35 @@ func CrewWorking(t protocol.Thread) bool {
 	return t.Status == protocol.ThreadStatusWorking
 }
 
+// CrewGroup sorts a Captain's crew for its filter. Each member is in exactly
+// one of CrewBusy, CrewIdle and CrewDone.
+type CrewGroup int
+
+const (
+	CrewAll  CrewGroup = iota // every member but the archived
+	CrewBusy                  // CrewWorking
+	CrewIdle                  // neither working nor done, as waiting or failed
+	CrewDone                  // settled or archived
+)
+
+func (g CrewGroup) String() string {
+	return [...]string{"All", "Working", "Idle", "Done"}[g]
+}
+
+// CrewGroupOf returns the group t is in. New work on a settled thread reopens
+// it; a flag left behind on one that is working does not make it done.
+func CrewGroupOf(t protocol.Thread) CrewGroup {
+	switch {
+	case t.Archived:
+		return CrewDone
+	case CrewWorking(t):
+		return CrewBusy
+	case t.Disposition == protocol.DispositionSettled, t.Disposition == "" && t.Settled:
+		return CrewDone
+	}
+	return CrewIdle
+}
+
 // ResolveCaptainCrew returns every crew member of captain. Membership is the
 // union of CaptainMeta.CrewIDs, cached threads whose CaptainID is the
 // Captain, and the fetched roster (captain.crewList, which also carries

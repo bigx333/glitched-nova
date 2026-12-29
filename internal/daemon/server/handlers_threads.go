@@ -1354,6 +1354,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			return remote, nil
 		}
+		if err := s.engine.CheckThreadModel(ctx, p.ProviderID, p.ModelID); err != nil {
+			return nil, err
+		}
 		p.ProjectID = strings.TrimSpace(p.ProjectID)
 		p.WorktreeMode = strings.TrimSpace(p.WorktreeMode)
 		p.WorktreePath = strings.TrimSpace(p.WorktreePath)
@@ -2839,6 +2842,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			return remote, nil
+		}
+		if err := s.engine.CheckThreadModel(ctx, p.ProviderID, p.ModelID); err != nil {
+			return nil, err
 		}
 		if isAgent && p.WorktreePath != "" {
 			canonPath, verr := s.validateAgentWorktreePath(ctx, p.WorktreePath, "")

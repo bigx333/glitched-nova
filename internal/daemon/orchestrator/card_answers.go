@@ -181,7 +181,8 @@ func (e *Engine) deliverAnswersLocked(ctx context.Context, threadID string, how 
 		if thread, err = e.store.GetThread(ctx, threadID); err != nil {
 			return sent, err
 		}
-		if e.threadBusy(thread) && how == answerInterrupts {
+		// As with a message, the answer doesn't go into a turn that was stopped.
+		if e.threadBusy(thread) && (how == answerInterrupts || e.stoppedTurnEnds(thread)) {
 			e.interruptAndAwaitSettleLocked(ctx, threadID)
 			how = answerSteers
 		} else if e.threadBusy(thread) {
@@ -295,7 +296,7 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 	if err != nil || thread.ActiveRunID != p.RunID {
 		return
 	}
-	left, err := e.store.UndeliveredAnswers(ctx, p.ThreadID)
+	left, err := e.store.UndeliveredAnswers(ctx, p.ThreadID, p.RunID)
 	if err != nil {
 		log.Printf("orchestrator: read card answers of thread %s: %v", p.ThreadID, err)
 	}

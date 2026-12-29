@@ -90,6 +90,9 @@ func (s *Server) handleSubagentPeer(ctx context.Context, req protocol.Request) (
 			return nil, fmt.Errorf("%w: inherited project is unavailable on the target host", store.ErrInvalidInput)
 		}
 		d.ProjectID = projectID
+		if err := s.engine.CheckThreadModel(ctx, d.ProviderID, d.ModelID); err != nil {
+			return nil, err
+		}
 		t, err = s.store.ImportSubagentDraft(ctx, d)
 		if err != nil {
 			return nil, err
