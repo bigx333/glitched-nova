@@ -952,8 +952,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	)
 	starter, err := r.store.GetThread(ctx, crew.ParentThreadID)
 	switch {
-	case crew.Kind != protocol.ThreadKindSubagent:
-		// The user's fork or side thread of a crew thread has a parent too.
+	case crew.Kind != protocol.ThreadKindSubagent: // The user's fork of a crew thread has a parent too.
 		captain.ParentThreadID = ""
 	case err == nil && crew.CaptainID != "" && starter.CaptainID == crew.CaptainID:
 		parent, isCaptainWake, elsewhere = starter, true, false
@@ -1285,8 +1284,7 @@ func formatCrewWakePrompt(items []CrewCompletionSummary, starter bool) string {
 	}
 	writeCompletionItemDetails(&b, "Crew", items)
 	if starter {
-		b.WriteString("\nYou started this crew thread, so its result comes to you and not to your Captain. Use `crew_read` if the summary isn't enough, then go on with your work.")
-		return b.String()
+		return b.String() + startersNote + "Use `crew_read` if the summary isn't enough, then go on with your work."
 	}
 	b.WriteString("\nVerify claims against PR checks, overview/comments, or crew_read before reporting; update affected issues and NOTES.md, then decide next steps.")
 	return b.String()

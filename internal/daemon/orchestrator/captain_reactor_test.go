@@ -1112,6 +1112,9 @@ func TestCaptainReactor_CrewReportToTheThreadThatStartedThem(t *testing.T) {
 				}
 				for _, it := range items {
 					if it.Kind == TurnItemKindNotification && strings.Contains(it.InputSummary, "VERDICT") {
+						if threadID == w.captain.ID && strings.Contains(it.InputSummary, "You started") {
+							t.Errorf("the Captain was told: %s", it.InputSummary)
+						}
 						n++
 					}
 				}

@@ -541,15 +541,13 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 	return links, nil
 }
 
-// captainInstead returns the Captain to tell if the crew thread that r is for
-// can't be, or "" if r is for the Captain.
+// captainInstead returns the Captain to tell if the crew thread that r is for can't be.
 func captainInstead(r store.CrewReport) string {
 	var p orchestrator.CrewReportPayload
 	_ = json.Unmarshal(r.Payload, &p)
 	return p.CaptainID
 }
 
-// isCrewOf reports whether a thread is still in the Captain's crew.
 func (s *Server) isCrewOf(ctx context.Context, captainID, threadID string) bool {
 	if l, err := s.store.CrewLink(ctx, threadID); err == nil {
 		return l.CaptainID == captainID

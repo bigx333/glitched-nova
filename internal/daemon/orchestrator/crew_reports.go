@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"slices"
 	"strings"
 
@@ -15,11 +16,9 @@ import (
 
 // CrewReportPayload is what a store.CrewReport carries. One of the two is set.
 type CrewReportPayload struct {
-	Run     *CrewCompletionSummary       `json:"run,omitempty"`
-	Message *protocol.ThreadNotifyParams `json:"message,omitempty"`
-	// CaptainID is set by the hub if the report is for the thread that started
-	// this one: it gets the report if that thread can't.
-	CaptainID string `json:"captainId,omitempty"`
+	Run       *CrewCompletionSummary       `json:"run,omitempty"`
+	Message   *protocol.ThreadNotifyParams `json:"message,omitempty"`
+	CaptainID string                       `json:"captainId,omitempty"` // Set by the hub, for when the target can't take it.
 }
 
 // ReportToCaptainElsewhere keeps a report for a Captain on another machine until
@@ -65,6 +64,9 @@ func (e *Engine) DeliverCrewReports(ctx context.Context, targetID string, report
 		}
 		if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 			done = append(done, runIDs...)
+			if err != nil {
+				log.Printf("crew reports to %s dropped: %v", targetID, err)
+			}
 		}
 	}
 	for i, r := range reports {
@@ -76,15 +78,14 @@ func (e *Engine) DeliverCrewReports(ctx context.Context, targetID string, report
 	return done
 }
 
-const crewNotice = "[Crew completion notification]\n"
+const crewNotice, startersNote = "[Crew completion notification]\n", "\nYou started this crew thread, so its result comes to you and not to your Captain. "
 
 // startedCrew says whether a thread that is told of crew is crew itself.
 func startedCrew(t protocol.Thread) bool {
 	return t.Kind != protocol.ThreadKindCaptain && t.CaptainID != ""
 }
 
-// deliverCrewRuns tells target of crew that finished. If it started them but is
-// archived or was stopped, its Captain is told instead.
+// deliverCrewRuns tells target of finished crew, or its Captain if target started them but is archived or was stopped.
 func (e *Engine) deliverCrewRuns(ctx context.Context, target protocol.Thread, isCaptain bool, runs []CrewCompletionSummary) error {
 	params := buildCrewBatchNotificationParams(target, isCaptain, runs)
 	params.unlessStopped = startedCrew(target)
@@ -101,15 +102,17 @@ func (e *Engine) deliverCrewRuns(ctx context.Context, target protocol.Thread, is
 // passUp gives the Captain a notice that a crew thread isn't there to take.
 func (e *Engine) passUp(ctx context.Context, starter protocol.Thread, text string) error {
 	if _, err := e.store.CrewCaptain(ctx, starter.ID); err == nil {
-		_, err = e.ReportToCaptainElsewhere(ctx, "", starter.ID, starter.CaptainID, CrewReportPayload{Message: &protocol.ThreadNotifyParams{FromTitle: starter.Title, State: "final", Summary: text}})
+		for part := range slices.Chunk([]rune(text), maxToolPreviewBytes) { // A longer message is cut.
+			_, serr := e.ReportToCaptainElsewhere(ctx, "", starter.ID, starter.CaptainID, CrewReportPayload{Message: &protocol.ThreadNotifyParams{FromTitle: starter.Title, State: "final", Summary: string(part)}})
+			err = errors.Join(err, serr)
+		}
 		return err
 	}
 	_, err := e.DeliverAgentNotification(ctx, AgentNotificationParams{TargetThreadID: starter.CaptainID, FromThreadID: starter.ID, FromTitle: starter.Title, State: "final", Summary: text, WakePrompt: text})
 	return err
 }
 
-// passUpQueued passes up what a crew thread hasn't read of crew that finished.
-// Its run was stopped or failed, so nothing else takes that from its queue.
+// passUpQueued empties the queue of a crew thread that was stopped or failed of notices about its crew.
 func (e *Engine) passUpQueued(threadID string) {
 	ctx := context.Background()
 	unlock := e.threadLocks.Lock(threadID) // A message that interrupts starts the next run under it.
@@ -120,7 +123,8 @@ func (e *Engine) passUpQueued(threadID string) {
 		return
 	}
 	for _, q := range queued {
-		if q.Mode == queuedMessageModeNotification && strings.HasPrefix(q.Text, crewNotice) && e.passUp(ctx, th, q.Text) == nil && e.store.DeleteQueuedMessage(ctx, threadID, q.ID) == nil {
+		text, _, _ := strings.Cut(q.Text, startersNote)
+		if q.Mode == queuedMessageModeNotification && strings.HasPrefix(text, crewNotice) && e.passUp(ctx, th, text) == nil && e.store.DeleteQueuedMessage(ctx, threadID, q.ID) == nil {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, q.ID, protocol.HintScopes{ThreadID: threadID})
 		}
 	}
