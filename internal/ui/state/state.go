@@ -286,6 +286,12 @@ type AppState struct {
 	// settingPicks has the unanswered changes per thread (see
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
+
+	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
+	// why the last one failed (see EditThreadTodos).
+	todoEdits  map[string]*todoEdits
+	todoErrors map[string]string
+
 	// asyncDispatch, set by tests, runs RenameThread's backend call on a
 	// goroutine and hands the result back through it.
 	asyncDispatch func(func())
