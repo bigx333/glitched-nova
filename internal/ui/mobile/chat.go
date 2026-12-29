@@ -2079,13 +2079,14 @@ func renderTouchComposer(
 				).Label("Message")
 
 				// Control row: model, speed and access chips in one row that
-				// scrolls sideways, up to the notch, with Stop at its end while the
-				// agent works.
+				// scrolls sideways, up to the notch. While the agent works, Stop
+				// covers its end, for which the row always has room, so that no
+				// chip moves as Stop comes and goes.
 				ui.Row().Key("mobile-composer-controls").
 					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, composerNotchSize-9+6, 0, 0)).
 					Children(func() {
 						chips := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Margin(0, 0, 0, -6)).Key("mobile-composer-chips")
-						edgeScroll(chips, 0, 6, func() {
+						edgeScrollUnder(chips, 0, 6, HitMin, workingFn, func() {
 							ui.Dynamic(func() {
 								_ = st.Track(state.DomainThreads, state.DomainData)
 								_ = s.track()
@@ -2093,7 +2094,10 @@ func renderTouchComposer(
 								renderComposerChips(st, s, theme.Current(), provID, modelID, hostID, effort, speed, perm, isCaptain)
 							})
 						})
-						ui.Show(workingFn, func() { renderStopButton(st, threadID) })
+						ui.Show(workingFn, func() {
+							ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Right(composerNotchSize-9+6), mygostyle.Top(0)).
+								Children(func() { renderStopButton(st, threadID) })
+						})
 					})
 
 				// Send, in the notch of the card's corner. It follows Settings ->
@@ -2427,16 +2431,13 @@ func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn fun
 
 	held := ui.NewSignal("") // the delivery that the sheet offers
 	open := ui.NewSignal(false)
-	ui.Effect(func() {
-		other := otherFn()
-		if other == "" {
-			btn.OnLongPress(nil) // A slow press sends, like a quick one.
-			return
-		}
-		btn.OnLongPress(func() {
+	btn.OnLongPress(func() {
+		if other := ui.Untrack(otherFn); other != "" {
 			held.Set(other)
 			open.Set(true)
-		})
+			return
+		}
+		submit("") // There is one way only: a slow press is a press.
 	})
 	renderDeliverySheet(open, held, submit)
 }

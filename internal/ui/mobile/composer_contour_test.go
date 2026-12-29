@@ -10,17 +10,17 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// The card's edge keeps the same distance all around the send or stop
-// circle, clear of the chips beside it, and lights up with the focus there.
+// The card's edge keeps the same distance all around the send circle, clear of the chips beside it, and lights up with the focus there.
 func TestComposerContourClearsControls(t *testing.T) {
 	for _, tc := range []struct {
-		name, action string
-		width        float32
-		running      bool
+		name    string
+		width   float32
+		running bool
 	}{
-		{"send", "Send message", 390, false},
-		{"stop", "Stop run", 390, true},
-		{"send narrow", "Send message", 320, false},
+		{"idle", 390, false},
+		{"working", 390, true},
+		{"idle narrow", 320, false},
+		{"working narrow", 320, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
@@ -36,14 +36,15 @@ func TestComposerContourClearsControls(t *testing.T) {
 			tt.Frame()
 			tt.Frame()
 
-			hit := findRect(t, tt, tc.action)
+			const action = "Send message"
+			hit := findRect(t, tt, action)
 			if hit.W != HitMin || hit.H != HitMin {
-				t.Fatalf("%s hit area is %vx%v", tc.action, hit.W, hit.H)
+				t.Fatalf("%s hit area is %vx%v", action, hit.W, hit.H)
 			}
 			// The card spans the dock, and ends where the button's inset says.
 			card := ui.Rect{X: 12, W: tc.width - 24}
 			if right := hit.X + hit.W + composerHitInset; right != card.X+card.W {
-				t.Fatalf("%s ends at %v, card at %v", tc.action, right, card.X+card.W)
+				t.Fatalf("%s ends at %v, card at %v", action, right, card.X+card.W)
 			}
 			input := findRect(t, tt, "Message")
 			card.Y = input.Y - 9
@@ -55,14 +56,18 @@ func TestComposerContourClearsControls(t *testing.T) {
 			for deg := 0; deg < 360; deg += 15 {
 				sin, cos := math.Sincos(float64(deg) * math.Pi / 180)
 				if x, y := cx+(reach-0.5)*float32(cos), cy+(reach-0.5)*float32(sin); edge.Contains(x, y) {
-					t.Errorf("the card reaches within the gap of %s at %d°", tc.action, deg)
+					t.Errorf("the card reaches within the gap of %s at %d°", action, deg)
 				}
 			}
 			if !edge.Contains(cx-reach-1, cy) {
-				t.Errorf("the card leaves more than the gap beside %s", tc.action)
+				t.Errorf("the card leaves more than the gap beside %s", action)
 			}
 			if input.X+input.W > card.X+card.W || input.Y+input.H > hit.Y {
 				t.Errorf("input %+v reaches the notch around %+v", input, hit)
+			}
+
+			if stop, ok := tt.Find("Stop run"); ok != tc.running || ok && (stop.W != HitMin || stop.H != HitMin || stop.X < card.X || stop.X+stop.W > cx-reach || stop.Y < input.Y+input.H || stop.Y+stop.H > card.Y+card.H) {
+				t.Errorf("Stop is at %+v (%v), want it in the card beside Send at %+v", stop, ok, hit)
 			}
 
 			// The focus ring runs through the gap, just outside the edge.
@@ -81,7 +86,7 @@ func TestComposerContourClearsControls(t *testing.T) {
 				moved += max(before[i]-after[i], after[i]-before[i])
 			}
 			if moved < 60 {
-				t.Errorf("focus left the edge beside %s at %v, was %v", tc.action, after, before)
+				t.Errorf("focus left the edge beside %s at %v, was %v", action, after, before)
 			}
 		})
 	}

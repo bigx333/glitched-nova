@@ -159,9 +159,10 @@ func holdByLabel(t *testing.T, tt *ui.Tester, label string) {
 	advanceFrames(tt, time.Second)
 }
 
-// The agent starts and stops while the user types: the text box and Send stay
-// where they are, and what was typed stays.
+// The agent starts and stops while the user types: the text box, the chips,
+// also scrolled to their end, and Send stay where they are.
 func TestPhoneComposerStaysPutAsTheAgentStartsAndStops(t *testing.T) {
+	const accessChip = "Access Ask for approval"
 	_, st, sh, tt := busyPhone(t, true, "")
 	set := func(working bool, draft string) map[string]ui.Rect {
 		t.Helper()
@@ -180,10 +181,22 @@ func TestPhoneComposerStaysPutAsTheAgentStartsAndStops(t *testing.T) {
 			t.Fatalf("working %v: %d Send buttons, draft %q", working, n, sh.DraftText)
 		}
 		out := map[string]ui.Rect{}
-		for _, l := range []string{"Message", "Send message"} {
+		for _, l := range []string{"Message", "Send message", accessChip} {
 			out[l] = findRect(t, tt, l)
 		}
 		return out
+	}
+	set(true, "")
+	chip := findRect(t, tt, accessChip)
+	tt.FingerDown(ui.Point{X: 150, Y: chip.Y + 20})
+	for x := float32(150); x > -400; x -= 50 {
+		tt.FingerMove(ui.Point{X: x, Y: chip.Y + 20})
+		tt.Frame()
+	}
+	tt.FingerUp(ui.Point{X: -400, Y: chip.Y + 20})
+	advanceFrames(tt, 2*time.Second)
+	if end, stop := findRect(t, tt, accessChip), findRect(t, tt, "Stop run"); end.X >= chip.X || end.X+end.W > stop.X+1 {
+		t.Fatalf("the last chip went from %+v to %+v, want it clear of Stop at %+v", chip, end, stop)
 	}
 	want := set(false, "")
 	for _, draft := range []string{"", "also run"} {
@@ -220,5 +233,24 @@ func TestPhoneOtherWayAfterTheAgentIsDone(t *testing.T) {
 	tapByLabel(t, tt, "Queue the message, Send it after this turn")
 	if len(be.sent) != 1 || be.sent[0].Delivery != "auto" || len(st.QueuedMessages["th-1"]) != 0 {
 		t.Fatalf("sent %+v, queued %+v", be.sent, st.QueuedMessages["th-1"])
+	}
+}
+
+// The agent finishes while a finger is on Send: it sends all the same.
+func TestPhoneAgentFinishesWhileSendIsHeld(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	sh.DraftText = "also run the tests"
+	sh.Sync()
+	tt.Frame()
+	r := findRect(t, tt, "Send message")
+	at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tt.FingerDown(at)
+	advanceFrames(tt, 200*time.Millisecond)
+	changeChat(st, tt, func() { st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, "" })
+	advanceFrames(tt, time.Second)
+	tt.FingerUp(at)
+	advanceFrames(tt, time.Second)
+	if len(be.sent) != 1 || sh.DraftText != "" {
+		t.Fatalf("sent %+v, draft %q", be.sent, sh.DraftText)
 	}
 }
