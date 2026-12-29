@@ -107,54 +107,57 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 // account. The first keeps its place and host, and takes the usage of the one
 // updated last. Entries whose account is unknown are never merged.
 func OnePerAccount(list []protocol.ProviderRateLimits) []protocol.ProviderRateLimits {
-	var out []protocol.ProviderRateLimits
+	var accounts [][]protocol.ProviderRateLimits
 	at := make(map[string]int)
 	for _, rl := range list {
-		if rl.AccountKey == "" {
-			out = append(out, rl)
-			continue
-		}
 		key := rl.ProviderID + "|" + rl.AccountKey
-		if i, seen := at[key]; seen {
-			hostID := out[i].HostID
-			out[i] = latestUsage(out[i], rl)
-			out[i].HostID = hostID
+		if i, seen := at[key]; seen && rl.AccountKey != "" {
+			accounts[i] = append(accounts[i], rl)
 			continue
 		}
-		at[key] = len(out)
+		at[key] = len(accounts)
+		accounts = append(accounts, []protocol.ProviderRateLimits{rl})
+	}
+	var out []protocol.ProviderRateLimits
+	for _, reports := range accounts {
+		hostID := reports[0].HostID
+		rl := latestUsage(reports)
+		rl.HostID = hostID
 		out = append(out, rl)
 	}
 	return out
 }
 
-// latestUsage merges two reports of one account. A report can lack windows
-// (a Claude turn names one), so the newer keeps those of the older that had
-// not reset by then.
-func latestUsage(a, b protocol.ProviderRateLimits) protocol.ProviderRateLimits {
-	if b.UpdatedAt == nil {
-		return a
+// latestUsage merges reports of one account, which it sorts. A report can lack
+// windows (a Claude turn names one), so the newest takes those from the next
+// newest that has them, unless they had reset by then.
+func latestUsage(reports []protocol.ProviderRateLimits) protocol.ProviderRateLimits {
+	updated := func(rl protocol.ProviderRateLimits) time.Time {
+		if rl.UpdatedAt == nil {
+			return time.Time{}
+		}
+		return *rl.UpdatedAt
 	}
-	newer, older := b, a
-	if a.UpdatedAt != nil && !b.UpdatedAt.After(*a.UpdatedAt) {
-		newer, older = a, b
-	}
-	if newer.PlanLabel == "" {
-		newer.PlanLabel = older.PlanLabel
-	}
-	windows := slices.Clone(newer.Windows)
-	for _, w := range older.Windows {
-		if _, has := newer.Window(w.ID); !has && w.ResetsAt != nil && w.ResetsAt.After(*newer.UpdatedAt) {
-			windows = append(windows, w)
+	slices.SortStableFunc(reports, func(a, b protocol.ProviderRateLimits) int { return updated(b).Compare(updated(a)) })
+	latest := reports[0]
+	latest.Windows = slices.Clone(latest.Windows)
+	for _, older := range reports[1:] {
+		if latest.PlanLabel == "" {
+			latest.PlanLabel = older.PlanLabel
+		}
+		for _, w := range older.Windows {
+			if _, has := latest.Window(w.ID); !has && w.ResetsAt != nil && w.ResetsAt.After(updated(latest)) {
+				latest.Windows = append(latest.Windows, w)
+			}
 		}
 	}
-	if len(windows) > len(newer.Windows) {
+	if len(latest.Windows) > len(reports[0].Windows) {
 		// Shortest first and a model's own after the shared one, as reported.
-		slices.SortStableFunc(windows, func(x, y protocol.RateLimitWindow) int {
+		slices.SortStableFunc(latest.Windows, func(x, y protocol.RateLimitWindow) int {
 			return cmp.Or(cmp.Compare(x.WindowDurationMins, y.WindowDurationMins), cmp.Compare(x.Scope, y.Scope))
 		})
 	}
-	newer.Windows = windows
-	return newer
+	return latest
 }
 
 // Highest grades the accounts' account-wide session and weekly windows

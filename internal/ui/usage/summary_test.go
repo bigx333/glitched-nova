@@ -122,6 +122,13 @@ func TestOnePerAccountKeepsWindowsOfOlderReport(t *testing.T) {
 			t.Fatalf("merged = %+v, want the new session and the known weekly usage", got)
 		}
 	}
+	// A third report between the two has the latest weekly usage.
+	other, between := limits("vps-2", "claude", 15, 25), now.Add(-10*time.Minute)
+	other.AccountKey, other.UpdatedAt = "a", &between
+	if got := usage.OnePerAccount([]protocol.ProviderRateLimits{hub, sandbox, other}); got[0].HostID != "local" ||
+		*got[0].Windows[0].UsedPercent != 30 || *got[0].Windows[1].UsedPercent != 25 {
+		t.Fatalf("merged = %+v, want each window's latest usage", got)
+	}
 	if len(sandbox.Windows) != 1 {
 		t.Fatal("merging changed the report")
 	}
