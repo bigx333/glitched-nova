@@ -82,28 +82,7 @@ func composerImagesUnsupported(st *state.AppState, cs *composerState, threadID s
 			providerID = th.ProviderID
 		}
 	}
-	if providerID == "" {
-		return ""
-	}
-	hostID := activeHostForComposer(st, cs, threadID)
-	provs := st.ProvidersForHost(hostID)
-	if len(provs) == 0 && st.IsRemoteHost(hostID) {
-		provs = st.ProvidersForHost("")
-	}
-	for _, pr := range provs {
-		if pr.ID != providerID {
-			continue
-		}
-		if pr.Capabilities.Images {
-			return ""
-		}
-		name := pr.Name
-		if name == "" {
-			name = pr.ID
-		}
-		return fmt.Sprintf("%s doesn't support image attachments", name)
-	}
-	return ""
+	return st.ImagesUnsupported(providerID, activeHostForComposer(st, cs, threadID))
 }
 
 // attachLocalFile queues a file for upload. Uploads run one at a time in the
