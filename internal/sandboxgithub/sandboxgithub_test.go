@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -224,6 +225,17 @@ func TestGitConfigWithRealGit(t *testing.T) {
 	if out, errs, _ := run(t, env, "", helperInput, "git", "-c", "credential.helper=store --file="+store, "credential", "fill"); strings.Contains(out+errs, testToken) || !strings.Contains(errs, "Another credential helper") {
 		t.Errorf("with a later helper: %q, stderr %q", out, errs)
 	}
+	gh := f.ghPath() + " auth git-credential"
+	for _, helpers := range [][]string{{"store"}, {"store", "!" + gh}, {"", "!" + gh, "store"}} {
+		var environ []string
+		for i, h := range helpers {
+			environ = append(environ, "GIT_CONFIG_KEY_"+strconv.Itoa(i+1)+"=credential.helper", "GIT_CONFIG_VALUE_"+strconv.Itoa(i+1)+"="+h)
+		}
+		environ = append(append(slices.Clone(env), environ...), "GIT_CONFIG_COUNT="+strconv.Itoa(1+len(helpers)), "PATH="+installFakeGH(t)+":"+os.Getenv("PATH"))
+		if out, _, code := run(t, environ, "", helperInput, f.ghPath(), "auth", "git-credential", "get"); code != 1 || strings.Contains(out, testToken) {
+			t.Errorf("gh with helpers %q: %q, exit %d", helpers, out, code)
+		}
+	}
 	if got := runGit(t, env, "", "", "config", "--get-urlmatch", "credential.helper", "https://gitlab.com/org/repo.git"); !strings.HasPrefix(got, "store") {
 		t.Errorf("non-GitHub credential.helper = %q, want store", got)
 	}
@@ -269,6 +281,16 @@ func TestGitWithoutLogin(t *testing.T) {
 	}
 	if _, err := os.Stat(ran); err == nil {
 		t.Error("the repository's own helper ran")
+	}
+
+	// The guard also repeats the user's own helpers, before Nova's.
+	guardedOwn := append(slices.Clone(env), "GIT_CONFIG_COUNT=5",
+		"GIT_CONFIG_KEY_1=credential.helper", "GIT_CONFIG_VALUE_1=",
+		"GIT_CONFIG_KEY_2=credential.helper", "GIT_CONFIG_VALUE_2=!f() { echo username=me; echo password=own; }; f",
+		"GIT_CONFIG_KEY_3=credential.https://github.com.helper", "GIT_CONFIG_VALUE_3=",
+		"GIT_CONFIG_KEY_4=credential.https://github.com.helper", "GIT_CONFIG_VALUE_4=!"+f.command(credentialCommand))
+	if got := runGit(t, guardedOwn, repo, helperInput, "credential", "fill"); !strings.Contains(got, "password=own") {
+		t.Errorf("guarded, with a login of its own: %q", got)
 	}
 
 	// Late login: the same environment works from the next command on.
@@ -333,6 +355,15 @@ func TestGHWrapper(t *testing.T) {
 		if strings.TrimSpace(out) != "args=pr list token="+testToken {
 			t.Errorf("bash with a new PATH: %q, stderr %q", out, errs)
 		}
+	}
+
+	// An alias can name another host.
+	aliases := t.TempDir()
+	if err := os.WriteFile(filepath.Join(aliases, "config.yml"), []byte("aliases:\n    corp: api user --hostname acme.ghe.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, _ := call(append(slices.Clone(env), "GH_CONFIG_DIR="+aliases), "gh corp"); strings.TrimSpace(out) != "args=corp token=" {
+		t.Errorf("alias for another host: %q", out)
 	}
 
 	f.set(t, signedOut)

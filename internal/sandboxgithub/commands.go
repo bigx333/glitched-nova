@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -133,8 +134,8 @@ func runCredential(ctx context.Context, dataDir, action string, c IO) int {
 	}
 	token := c.ownToken()
 	if token == "" {
-		if laterHelper(ctx, c.Environ) {
-			fmt.Fprintln(c.Stderr, "nova: Another credential helper is set for this command and could store the login, so Nova doesn't lend it. Leave out that helper to use Nova's.")
+		if sharedWithHelper(ctx, c.Environ) {
+			fmt.Fprintln(c.Stderr, sharedProblem)
 			return 0
 		}
 		r := fetch(ctx, dataDir)
@@ -155,27 +156,32 @@ func runCredential(ctx context.Context, dataDir, action string, c IO) int {
 	return 0
 }
 
+const sharedProblem = "nova: Another credential helper is set for this command and could store the login, so Nova doesn't lend it. Leave out that helper to use Nova's."
+
 // isOwnHelper recognizes Nova's helper in git's config.
 func isOwnHelper(value string) bool {
 	return strings.Contains(value, " "+credentialCommand+" --data-dir ")
 }
 
-// laterHelper reports whether git asks another helper after Nova's, as with
-// "git -c credential.helper=store". Git hands a login that worked to all.
-func laterHelper(ctx context.Context, environ []string) bool {
+// sharedWithHelper reports whether git also hands the login, once it worked, to
+// a helper that may store it, as with "git -c credential.helper=store".
+func sharedWithHelper(ctx context.Context, environ []string) bool {
 	cmd := exec.CommandContext(ctx, "git", "config", "-z", "--get-regexp", `^credential\.(.*\.)?helper$`)
-	cmd.Env = environ
+	cmd.Env = append([]string{}, environ...)
 	out, _ := cmd.Output()
-	own, later := false, false
-	for entry := range strings.SplitSeq(string(out), "\x00") {
+	lends, other := false, false
+	for entry := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
 		_, value, _ := strings.Cut(entry, "\n")
-		if isOwnHelper(value) {
-			own, later = true, false
-		} else if value != "" {
-			later = true
+		switch {
+		case value == "": // Clears the helpers before it.
+			lends, other = false, false
+		case isOwnHelper(value) || strings.HasSuffix(value, "gh auth git-credential"):
+			lends = true
+		default:
+			other = true
 		}
 	}
-	return own && later
+	return lends && other
 }
 
 // otherHelpers asks the credential helpers that the sandbox's own git config
@@ -185,19 +191,28 @@ func otherHelpers(ctx context.Context, dataDir, input string, environ []string) 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "credential", "fill")
-	config := Setup{DataDir: dataDir}.gitConfig()
 	for _, e := range environ {
-		k, v, _ := strings.Cut(e, "=")
-		switch {
-		case k == "GIT_ASKPASS" || k == "SSH_ASKPASS":
-			continue
-		case strings.HasPrefix(k, "GIT_CONFIG_VALUE_") && v == config:
-			e = k + "=" + os.DevNull
-		case strings.HasPrefix(k, "GIT_CONFIG_VALUE_") && isOwnHelper(v):
-			e = k + "=" // This helper must not ask itself.
+		if !strings.HasPrefix(e, "GIT_CONFIG_") || strings.HasPrefix(e, "GIT_CONFIG_GLOBAL=") || strings.HasPrefix(e, "GIT_CONFIG_SYSTEM=") ||
+			strings.HasPrefix(e, "GIT_CONFIG_NOSYSTEM=") || strings.HasPrefix(e, "GIT_CONFIG_PARAMETERS=") {
+			cmd.Env = append(cmd.Env, e)
 		}
-		cmd.Env = append(cmd.Env, e)
 	}
+	// Nova's helper must not ask itself, so its settings go, with the empty
+	// one that hides the helpers before it.
+	const helperKey = "credential.https://github.com.helper"
+	get := IO{Environ: environ}.getenv
+	count, _ := strconv.Atoi(get("GIT_CONFIG_COUNT"))
+	kept := 0
+	for i := range count {
+		key, value := get("GIT_CONFIG_KEY_"+strconv.Itoa(i)), get("GIT_CONFIG_VALUE_"+strconv.Itoa(i))
+		if value == (Setup{DataDir: dataDir}).gitConfig() || isOwnHelper(value) ||
+			key == helperKey && value == "" && isOwnHelper(get("GIT_CONFIG_VALUE_"+strconv.Itoa(i+1))) {
+			continue
+		}
+		cmd.Env = append(cmd.Env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", kept, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", kept, value))
+		kept++
+	}
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_COUNT="+strconv.Itoa(kept))
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "GIT_ASKPASS=", "SSH_ASKPASS=")
 	cmd.Stdin = strings.NewReader(input + "\n")
 	out, err := cmd.Output()
@@ -215,11 +230,15 @@ func runGH(ctx context.Context, dataDir string, args []string, c IO) int {
 		return 127
 	}
 	env := c.Environ
-	hosts := ghHosts(c)
+	hosts := ghFile(c, "hosts.yml")
 	if len(args) > 1 && args[0] == "auth" && args[1] == "token" && c.ownToken() == "" && hosts == "" {
 		fmt.Fprintln(c.Stderr, "nova: The login that Nova lends to this sandbox isn't shown. git and gh use it by themselves.")
 	}
-	if c.ownToken() == "" && usesLogin(args) && !otherHost(append(slices.Clone(args), c.getenv("GH_REPO")), c.getenv("GH_HOST"), hosts) {
+	if c.ownToken() == "" && usesLogin(args) && !otherHost(append(slices.Clone(args), c.getenv("GH_REPO")), c.getenv("GH_HOST"), hosts+ghFile(c, "config.yml")) {
+		if args[0] == "auth" && args[1] == "git-credential" && sharedWithHelper(ctx, c.Environ) {
+			fmt.Fprintln(c.Stderr, sharedProblem)
+			return 1
+		}
 		r := fetch(ctx, dataDir)
 		switch {
 		case r.Token != "":
@@ -291,12 +310,13 @@ func usesLogin(args []string) bool {
 }
 
 // otherHost reports whether gh might talk to another host with GH_TOKEN, which
-// gh also sends to the ghe.com hosts of GitHub Enterprise Cloud.
-func otherHost(args []string, ghHost, hosts string) bool {
+// gh also sends to the ghe.com hosts of GitHub Enterprise Cloud. config is what
+// gh's config files say.
+func otherHost(args []string, ghHost, config string) bool {
 	if ghHost != "" && !strings.EqualFold(ghHost, "github.com") {
 		return true
 	}
-	if strings.Contains(strings.ToLower(hosts), ".ghe.com") {
+	if strings.Contains(strings.ToLower(config), ".ghe.com") {
 		return true
 	}
 	for i, a := range args {
@@ -331,8 +351,9 @@ func hostOf(arg string) string {
 	return arg[strings.LastIndexByte(arg, '@')+1:]
 }
 
-// ghHosts returns the file with gh's own logins in the sandbox.
-func ghHosts(c IO) string {
+// ghFile returns a file of gh's own config in the sandbox: hosts.yml has its
+// logins, config.yml its aliases.
+func ghFile(c IO, name string) string {
 	dir := c.getenv("GH_CONFIG_DIR")
 	if dir == "" {
 		if x := c.getenv("XDG_CONFIG_HOME"); x != "" {
@@ -341,7 +362,7 @@ func ghHosts(c IO) string {
 			dir = filepath.Join(c.getenv("HOME"), ".config", "gh")
 		}
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
+	b, err := os.ReadFile(filepath.Join(dir, name))
 	if errors.Is(err, os.ErrNotExist) {
 		return ""
 	}
