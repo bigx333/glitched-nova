@@ -108,7 +108,12 @@ func TestCrewIsAddedThroughItsOwnHub(t *testing.T) {
 	defer cancel()
 	hubs := connectedHubs(t, ctx, 2, [][2]int{{0, 1}, {1, 0}}, (*server.Server).WSURL)
 	cli := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
-	captain, err := newConnectedClient(t, hubs[1], hubs[1].Tokens().Full, protocol.ScopeFull).CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Captain", ProviderID: "mock"})
+	other := newConnectedClient(t, hubs[1], hubs[1].Tokens().Full, protocol.ScopeFull)
+	project, err := other.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "App", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	captain, err := other.CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Captain", ProviderID: "mock", ProjectID: project.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
