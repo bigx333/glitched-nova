@@ -93,7 +93,7 @@ func TestArchivedCrewPaneLoadsHistory(t *testing.T) {
 func TestNestedPaneRetriesHistory(t *testing.T) {
 	be := &historyBackend{}
 	be.broken.Store(true)
-	_, tt := openNested(t, be, nil)
+	st, tt := openNested(t, be, nil)
 	waitText(t, tt, "hub is busy")
 	if tt.HasText("No messages") {
 		t.Errorf("a failed read looks like an empty thread; texts=%q", tt.Texts())
@@ -103,6 +103,20 @@ func TestNestedPaneRetriesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitText(t, tt, "Saved text of a-1")
+
+	// With messages on screen, a failed read still says so.
+	be.broken.Store(true)
+	st.EventStreamSeq++
+	st.Touch(state.DomainConnection)
+	waitText(t, tt, "Couldn't load the latest messages: hub is busy")
+	be.broken.Store(false)
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatal(err)
+	}
+	pump(tt, func() bool { return !tt.HasText("Couldn't load") })
+	if tt.HasText("Couldn't load") || !tt.HasText("Saved text of a-1") {
+		t.Errorf("after Retry: texts=%q", tt.Texts())
+	}
 }
 
 func TestNestedPaneLoadsHistoryOnceConnected(t *testing.T) {

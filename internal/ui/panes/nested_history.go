@@ -30,6 +30,7 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 	type source struct {
 		threadID  string
 		connected bool
+		online    bool // the thread's machine, when known
 		asleep    bool // only the hub's copy can be read, which doesn't wake the machine
 		stream    uint64
 	}
@@ -63,12 +64,13 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 			params.CacheOnly = true
 			read = cache.FetchHubCachedMessages
 		}
+		hub := st.HubEpoch()
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			res, err := read(ctx, params)
 			m.postUICtx(c, st, func() {
-				if mine != gen {
+				if mine != gen || hub != st.HubEpoch() {
 					return
 				}
 				h.loading.Set(false)
@@ -78,8 +80,11 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 					}
 					return
 				}
-				have := len(st.MessagesFor(src.threadID)) > 0
-				if have && (res.Unchanged || src.asleep && !hasHistory(res)) {
+				have := len(st.MessagesFor(src.threadID))
+				if have > 0 && (res.Unchanged || src.asleep && !hasHistory(res)) {
+					if res.HasMore && have <= params.Limit {
+						h.hasMore.Set(true)
+					}
 					return
 				}
 				h.hasMore.Set(res.HasMore)
@@ -91,9 +96,15 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 	current := func() source {
 		st.Track(state.DomainThreads, state.DomainConnection, state.DomainData)
 		id := target()
+		online := false
+		if th, ok := st.FindThread(id); ok {
+			host, known := st.HostByID(th.HostID)
+			online = known && host.Status == protocol.HostStatusOnline
+		}
 		return source{
 			threadID:  id,
 			connected: st.Connection == state.ConnConnected,
+			online:    online,
 			asleep:    st.ThreadBoatStatus(id).DeferReads,
 			stream:    st.EventStreamSeq,
 		}
