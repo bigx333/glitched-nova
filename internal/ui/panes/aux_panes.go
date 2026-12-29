@@ -354,7 +354,7 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 				targetID, th, title := resolveTarget()
 				theme.Label(theme.BodyStrong, title, style.Color{}).Style(style.Grow(1), style.SingleLine(true))
 				if th != nil {
-					theme.TonalChip(threadStatusTone(th.Status), string(th.Status))
+					theme.TonalChip(threadStatusTone(th.Status), state.StatusLabel(th.Status))
 				}
 				if targetID != "" {
 					compactButton("nested-open-full-"+key, "arrow.up.right.square", "Open as Tab", false).

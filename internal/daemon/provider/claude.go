@@ -1094,6 +1094,7 @@ type claudeOpenTool struct {
 	Kind         protocol.TurnItemKind
 	InputSummary string
 	TouchedPaths []string
+	Command      string // Bash only.
 	StartedAt    time.Time
 }
 
@@ -1139,7 +1140,7 @@ type claudeSession struct {
 	pendingRequests   map[string]*claudePendingRequest
 	allowedTools      map[string]bool
 	// What ending the process would lose, see Rest.
-	tasks       map[string]bool // background tasks, by ID
+	tasks       map[string]BackgroundWork // by ID
 	crons       int
 	wakesUntil  time.Time
 	granted     bool   // The user allowed something that only the CLI knows.
@@ -2656,9 +2657,14 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 
 			s.stateMu.Lock()
 			s.followTimerLocked(blk.Name)
+			var command string
+			if blk.Name == "Bash" {
+				command, _ = parsed["command"].(string)
+			}
 			if existing, ok := s.openTools[blk.ID]; ok {
 				existing.InputSummary = summary
 				existing.TouchedPaths = paths
+				existing.Command = command
 			} else {
 				s.openTools[blk.ID] = &claudeOpenTool{
 					ItemID:       blk.ID,
@@ -2667,6 +2673,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 					Kind:         kind,
 					InputSummary: summary,
 					TouchedPaths: paths,
+					Command:      command,
 					StartedAt:    time.Now(),
 				}
 			}

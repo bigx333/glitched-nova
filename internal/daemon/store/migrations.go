@@ -1189,6 +1189,23 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
+		Version: 23,
+		Name:    "waiting_messages",
+		Statements: []string{
+			// On the hub: messages for a sandbox that sleeps.
+			`CREATE TABLE waiting_messages (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				id TEXT NOT NULL UNIQUE,
+				thread_id TEXT NOT NULL,
+				host_id TEXT NOT NULL,
+				params_json TEXT NOT NULL,
+				shown_json TEXT NOT NULL,
+				error TEXT NOT NULL DEFAULT ''
+			)`,
+			`CREATE INDEX idx_waiting_messages_thread ON waiting_messages(thread_id)`,
+		},
+	},
+	{
 		Version: 24,
 		Name:    "issues_from_vms",
 		Statements: []string{

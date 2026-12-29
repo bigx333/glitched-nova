@@ -12,7 +12,6 @@ package pages
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/permissionflow"
@@ -96,9 +95,9 @@ func (p *Pages) forHub(st *state.AppState) {
 		return
 	}
 	p.hubEpoch = epoch
-	issueDrafts, pullDrafts, grouping, view := p.Issues.drafts, p.Pulls.drafts, p.Threads.Grouping, p.Issues.ViewMode
+	issueTalk, pullDrafts, grouping, view := p.Issues.OnlyDrafts(), p.Pulls.drafts, p.Threads.Grouping, p.Issues.ViewMode
 	p.Threads, p.Issues, p.Pulls = newThreadsPageState(), newIssuesPageState(), newPullsPageState()
-	p.Issues.drafts, p.Pulls.drafts = issueDrafts, pullDrafts
+	p.Issues.IssueTalk, p.Pulls.drafts = issueTalk, pullDrafts
 	p.Threads.Grouping = grouping
 	p.Issues.SetViewMode(view)
 	if !p.Automations.modified() {
@@ -764,18 +763,7 @@ func folderName(st *state.AppState, folderID string) string {
 	return folderID
 }
 
-func matchesQuery(query string, fields ...string) bool {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
-		return true
-	}
-	for _, f := range fields {
-		if strings.Contains(strings.ToLower(f), q) {
-			return true
-		}
-	}
-	return false
-}
+func matchesQuery(query string, fields ...string) bool { return state.MatchesQuery(query, fields...) }
 
 func editorStateFor(bufText, filename string, readOnly bool, fontSize float32) *editor.State {
 	buf := editor.NewBuffer(bufText)
