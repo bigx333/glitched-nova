@@ -223,6 +223,13 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 		"GIT_INDEX_FILE":                   tempIndex,
 	}
 
+	_, rel, err := m.runner.dataDirOfRepo(snapCtx, ident.Path)
+	if err != nil {
+		_ = os.RemoveAll(snapRoot)
+		return SnapshotResult{}, err
+	}
+	outside := withoutDataDir(rel)
+
 	// Seed temp index from HEAD (or empty tree on unborn repo).
 	if ident.HeadSHA != "" {
 		if _, _, err := m.runner.Run(snapCtx, ident.Path, prio, env, "read-tree", ident.HeadSHA); err != nil {
@@ -231,19 +238,26 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 		}
 	}
 
+	if rel != "" && ident.HeadSHA != "" { // HEAD may have the data folder.
+		if _, _, err := m.runner.Run(snapCtx, ident.Path, prio, env, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", onlyDataDir(rel)); err != nil {
+			_ = os.RemoveAll(snapRoot)
+			return SnapshotResult{}, fmt.Errorf("git snapshot: leave out the data folder: %w", err)
+		}
+	}
+
 	// Stage tracked modifications and deletions into the isolated temp index.
 	if ident.HeadSHA != "" {
-		if _, _, err := m.runner.Run(snapCtx, ident.Path, prio, env, "add", "-u"); err != nil {
+		if _, _, err := m.runner.Run(snapCtx, ident.Path, prio, env, append([]string{"add", "-u"}, outside...)...); err != nil {
 			_ = os.RemoveAll(snapRoot)
 			return SnapshotResult{}, fmt.Errorf("git snapshot: add -u: %w", err)
 		}
 	}
 
 	// Enumerate untracked non-ignored files and enforce caps before hashing into shadow objects.
-	untrackedOut, _, err := m.runner.Run(snapCtx, ident.Path, prio, env,
+	untrackedOut, _, err := m.runner.Run(snapCtx, ident.Path, prio, env, append([]string{
 		"-c", "core.quotepath=false",
 		"ls-files", "--others", "--exclude-standard", "-z",
-	)
+	}, outside...)...)
 	if err != nil {
 		_ = os.RemoveAll(snapRoot)
 		return SnapshotResult{}, fmt.Errorf("git snapshot: ls-files others: %w", err)
@@ -297,8 +311,16 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 		return SnapshotResult{}, fmt.Errorf("git snapshot: write-tree: %w", err)
 	}
 
+	if m.runner.DataDir() != "" {
+		if err := os.WriteFile(filepath.Join(snapRoot, withoutDataDirFile), nil, 0o600); err != nil {
+			_ = os.RemoveAll(snapRoot)
+			return SnapshotResult{}, fmt.Errorf("git snapshot: %w", err)
+		}
+	}
+
 	// Compute diff stats against baseSHA using our isolated object dir + real alternates.
 	numArgs := append(DeterministicDiffTreePrefix(), "-r", "--numstat", "-z", baseSHA, treeSHA)
+	numArgs = append(numArgs, outside...)
 	numOut, _, statErr := m.runner.Run(snapCtx, ident.Path, prio, map[string]string{
 		"GIT_OBJECT_DIRECTORY":             objectsDir,
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES": realObjectsDir,
@@ -330,7 +352,11 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 // resolveCleanHead checks whether dir has a clean working tree with a valid HEAD.
 // If clean, returns (headSHA, headTreeSHA, true) with zero file hashing.
 func (m *SnapshotManager) resolveCleanHead(ctx context.Context, repoPath string, prio Priority) (headSHA, treeSHA string, ok bool) {
-	statusOut, _, err := m.runner.Run(ctx, repoPath, prio, nil, "status", "--porcelain=v1", "-z")
+	place, rel, err := m.runner.dataDirOfRepo(ctx, repoPath)
+	if err != nil {
+		return "", "", false
+	}
+	statusOut, _, err := m.runner.Run(ctx, repoPath, prio, nil, append([]string{"status", "--porcelain=v1", "-z"}, withoutDataDir(rel)...)...)
 	if err != nil || len(statusOut) != 0 {
 		return "", "", false
 	}
@@ -341,6 +367,11 @@ func (m *SnapshotManager) resolveCleanHead(ctx context.Context, repoPath string,
 	treeSHA, err = m.runner.RunText(ctx, repoPath, prio, nil, "rev-parse", "--verify", "HEAD^{tree}")
 	if err != nil || treeSHA == "" {
 		return "", "", false
+	}
+	if rel != "" { // A snapshot hasn't got the data folder, also if HEAD has.
+		if has, err := m.runner.dataDirInTree(ctx, nil, place, rel, treeSHA); err != nil || len(has) > 0 {
+			return "", "", false
+		}
 	}
 	return headSHA, treeSHA, true
 }
@@ -360,19 +391,26 @@ func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, ob
 	if strings.ContainsRune(pathFilter, 0) {
 		return TreeDiffBundle{}, fmt.Errorf("%w: pathFilter contains NUL byte", ErrInvalidGitArg)
 	}
-	hasPathFilter := strings.TrimSpace(pathFilter) != ""
 	ident, err := m.runner.CheckoutIdentity(ctx, worktreePath)
 	if err != nil {
 		return TreeDiffBundle{}, err
 	}
 
 	env := buildAlternateObjectEnv(ident.CommonGitDir, objectDirs)
+	_, rel, err := m.runner.dataDirOfRepo(ctx, ident.Path)
+	if err != nil {
+		return TreeDiffBundle{}, err
+	}
+	only := []string{"--"}
+	if strings.TrimSpace(pathFilter) != "" {
+		only = withoutDataDir(rel, pathFilter)
+	} else if rel != "" {
+		only = withoutDataDir(rel)
+	}
 
 	// 1. Raw manifest (modes, OIDs, status).
-	rawArgs := append(DeterministicDiffTreePrefix(), "-r", "--raw", "-z", fromSHA, toSHA, "--")
-	if hasPathFilter {
-		rawArgs = append(rawArgs, pathFilter)
-	}
+	rawArgs := append(DeterministicDiffTreePrefix(), "-r", "--raw", "-z", fromSHA, toSHA)
+	rawArgs = append(rawArgs, only...)
 	rawOut, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, env, rawArgs...)
 	if err != nil {
 		return TreeDiffBundle{}, err
@@ -380,19 +418,15 @@ func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, ob
 	manifest := parseRawDiffTreeZ(rawOut)
 
 	// 2. Numstat to populate per-entry additions/deletions/binary flags.
-	numArgs := append(DeterministicDiffTreePrefix(), "-r", "--numstat", "-z", fromSHA, toSHA, "--")
-	if hasPathFilter {
-		numArgs = append(numArgs, pathFilter)
-	}
+	numArgs := append(DeterministicDiffTreePrefix(), "-r", "--numstat", "-z", fromSHA, toSHA)
+	numArgs = append(numArgs, only...)
 	if numOut, _, numErr := m.runner.Run(ctx, ident.Path, PriorityInteractive, env, numArgs...); numErr == nil {
 		applyNumstatToManifest(manifest, numOut)
 	}
 
 	// 3. Deterministic unified patches bounded by MaxDiffTotalBytes & MaxDiffFileBytes.
-	diffArgs := append(DeterministicDiffPrefix(), "--unified=3", fromSHA, toSHA, "--")
-	if hasPathFilter {
-		diffArgs = append(diffArgs, pathFilter)
-	}
+	diffArgs := append(DeterministicDiffPrefix(), "--unified=3", fromSHA, toSHA)
+	diffArgs = append(diffArgs, only...)
 	patchOut, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, env, diffArgs...)
 	if err != nil {
 		return TreeDiffBundle{}, err

@@ -130,7 +130,7 @@ func guardCommand(ctx context.Context, gitBin, dir string, env, args []string) (
 			return nil, nil, err
 		}
 	}
-	if verb == "add" && !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "GIT_INDEX_FILE=") }) {
+	if verb == "add" && !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "GIT_OBJECT_DIRECTORY=") }) {
 		// Refuse to store files whose filter was turned off: they could be
 		// secrets that the filter encrypts. The user can allow the filter in
 		// their own config.

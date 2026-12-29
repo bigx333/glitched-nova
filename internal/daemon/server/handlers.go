@@ -74,7 +74,8 @@ func mapRPCError(err error) *protocol.RPCError {
 	}
 	if errors.Is(err, hosts.ErrHostIdentityMismatch) ||
 		errors.Is(err, hosts.ErrTLSDowngrade) ||
-		errors.Is(err, workspace.ErrForbiddenPath) {
+		errors.Is(err, workspace.ErrForbiddenPath) ||
+		errors.Is(err, git.ErrDataDir) {
 		return protocol.NewRPCError(protocol.ErrCodeForbidden, err.Error(), false)
 	}
 	if errors.Is(err, provider.ErrUnsupported) ||

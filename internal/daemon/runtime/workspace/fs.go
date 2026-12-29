@@ -564,6 +564,16 @@ func (f *FS) CreateFile(ctx context.Context, rootPath, relPath, content string) 
 	return protocol.FSWriteResult{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}, nil
 }
 
+// Open opens the regular file relPath for reading. No link leads out of
+// rootPath, or to a file of the daemon.
+func (f *FS) Open(rootPath, relPath string) (*os.File, os.FileInfo, error) {
+	abs, err := f.ResolvePath(rootPath, relPath, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return openRegularReadOnly(abs)
+}
+
 // WriteFile writes UTF-8 content to rootPath/relPath atomically, optionally
 // enforcing an optimistic concurrency SHA-256 check (`expectedSHA` / `baseSha`).
 func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expectedSHA string) (protocol.FSWriteResult, error) {

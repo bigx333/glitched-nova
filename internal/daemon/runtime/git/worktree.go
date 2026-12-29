@@ -267,7 +267,12 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 		_, _, _ = m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "remove", "--force", "--", targetPath)
 	}
 
-	if m.UseRift() && !params.NoRift {
+	// Rift copies the checkout with all that is in it.
+	_, private, err := m.runner.dataDirOfRepo(ctx, ident.Path)
+	if err != nil {
+		return protocol.Worktree{}, err
+	}
+	if m.UseRift() && !params.NoRift && private == "" {
 		wt, err := m.ensureRift(ctx, ident, params, parent, repoSlug, slug, branch, baseBranch)
 		if err == nil {
 			if err = markMade(ident.CommonGitDir, wt.Path); err != nil {
@@ -280,6 +285,15 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 
 	// If branch already exists locally, attach to it; otherwise create `-b <branch> <baseBranch>`.
 	_, branchExistsErr := m.runner.RunText(ctx, ident.Path, PriorityInteractive, nil, "rev-parse", "--verify", "refs/heads/"+branch)
+	start := baseBranch
+	if branchExistsErr == nil {
+		start = "refs/heads/" + branch
+	}
+	if private != "" {
+		if err := m.runner.refuseWorktree(ctx, ident.Path, start); err != nil {
+			return protocol.Worktree{}, err
+		}
+	}
 	if branchExistsErr == nil {
 		if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "add", "--", targetPath, branch); err != nil {
 			return protocol.Worktree{}, err

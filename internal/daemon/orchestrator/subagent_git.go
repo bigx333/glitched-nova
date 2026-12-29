@@ -300,7 +300,7 @@ func (e *Engine) OpenSubagentPR(ctx context.Context, p protocol.SubagentOpenPRPa
 		return pr, errors.New("worktree changed while preparing publication")
 	}
 	if head != sha {
-		if _, err := e.git.RunText(git.Asked(ctx), wt.Path, git.PriorityInteractive, nil, "push", "--no-follow-tags", "--", "origin", sha+":refs/heads/"+wt.Branch); err != nil {
+		if err := e.git.PushRef(git.Asked(ctx), wt.Path, git.PriorityInteractive, "origin", sha+":refs/heads/"+wt.Branch, "--no-follow-tags"); err != nil {
 			return pr, err
 		}
 		if err := e.store.RecordSubagentPublication(context.WithoutCancel(ctx), t.ID, sha, nil); err != nil {
