@@ -61,8 +61,8 @@ type Config struct {
 	LocalGit       *git.Runner
 	LocalWorktrees *git.WorktreeManager
 	EventSink      func(protocol.RealtimeEvent)
-	// EventsMissed is called when events of a host arrive again after its stream
-	// had ended: not all of those in between come again.
+	// EventsMissed is called when a host left out events of its stream, once
+	// new ones arrive again.
 	EventsMissed   func(hostID string)
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
@@ -1048,7 +1048,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 
 	m.emitHostHint(protocol.HintUpdate, saved.ID)
 	if again {
-		m.eventsMissed(host.ID)
+		m.emitThreadsHint(host.ID)
 	}
 	return m.enrichHost(saved), nil
 }
@@ -1654,16 +1654,21 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 	defer pc.wg.Done()
 	cur := stream
 	var lastSeq int64
+	missed := false
 	for {
 		if cur != nil {
 			for {
 				var ev protocol.RealtimeEvent
-				ok, _ := cur.NextContext(ctx, &ev)
+				ok, err := cur.NextContext(ctx, &ev)
 				if !ok {
 					_ = cur.Cancel()
 					cur = nil
 					if ctx.Err() != nil {
 						return
+					}
+					var rpcErr *protocol.RPCError
+					if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeEventsMissed {
+						missed = true
 					}
 					break
 				}
@@ -1698,25 +1703,12 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq, ForHub: true})
 		if err == nil {
 			cur = nextStream
-			// The peer replays only some of the missed events, so clients reload.
-			// Those of other hubs at least read its threads again.
-			m.emitEvent(protocol.RealtimeEvent{
-				Type: protocol.RealtimeHint,
-				Hint: &protocol.HintEvent{
-					Table:     protocol.TableThreads,
-					Op:        protocol.HintUpdate,
-					Scopes:    protocol.HintScopes{HostID: pc.hostID},
-					Timestamp: time.Now().UTC(),
-				},
-			})
-			m.eventsMissed(pc.hostID)
+			m.emitThreadsHint(pc.hostID)
+			if missed && m.cfg.EventsMissed != nil {
+				m.cfg.EventsMissed(pc.hostID)
+			}
+			missed = false
 		}
-	}
-}
-
-func (m *Manager) eventsMissed(hostID string) {
-	if m.cfg.EventsMissed != nil {
-		m.cfg.EventsMissed(hostID)
 	}
 }
 
@@ -1984,6 +1976,20 @@ func (m *Manager) emitEvent(ev protocol.RealtimeEvent) {
 	if m.cfg.EventSink != nil {
 		m.cfg.EventSink(ev)
 	}
+}
+
+// emitThreadsHint has clients read the threads of hostID and their open chats
+// again: a host that is back replays only some of the events since, or none.
+func (m *Manager) emitThreadsHint(hostID string) {
+	m.emitEvent(protocol.RealtimeEvent{
+		Type: protocol.RealtimeHint,
+		Hint: &protocol.HintEvent{
+			Table:     protocol.TableThreads,
+			Op:        protocol.HintUpdate,
+			Scopes:    protocol.HintScopes{HostID: hostID},
+			Timestamp: time.Now().UTC(),
+		},
+	})
 }
 
 func (m *Manager) emitHostHint(op protocol.HintOp, hostID string) {

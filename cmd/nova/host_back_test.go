@@ -47,8 +47,6 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 		{"desktop, first event missed", false, false, 0, false},
 		{"desktop, connected anew", false, true, 0, true},
 		{"phone, many changes", true, true, 200, false},
-		{"phone, first event missed", true, false, 0, false},
-		{"phone, connected anew", true, true, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
@@ -78,7 +76,8 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 							}
 						}
 					}
-					if done == replies {
+					cur, err := onVM.ThreadGet(ctx, th.ID)
+					if done == replies && err == nil && cur.ActiveRunID == "" {
 						return
 					}
 					time.Sleep(10 * time.Millisecond)

@@ -321,7 +321,8 @@ type AppState struct {
 	// kind=subagent and absent from Threads) know when to refetch.
 	ThreadsSeq uint64
 
-	// EventStreamSeq increments every time the hub's event stream starts.
+	// EventStreamSeq increments every time the hub's event stream starts, or
+	// that of a host the hub follows starts again.
 	// Events of threads on other hosts are not replayed, so messages loaded
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
@@ -3294,6 +3295,9 @@ func (s *AppState) ApplyHint(h protocol.HintEvent) {
 		if delID != "" {
 			s.RemoveThread(delID)
 		}
+	}
+	if h.Table == protocol.TableThreads && h.Op == protocol.HintUpdate && h.Scopes.HostID != "" && h.EntityID == "" && h.Scopes.ThreadID == "" {
+		s.NoteEventStreamStarted() // that of a host, see hosts.Manager
 	}
 	if h.Table == protocol.TableProjects && h.Op == protocol.HintDelete {
 		if delID := strings.TrimSpace(h.EntityID); delID != "" {
