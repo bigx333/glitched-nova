@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/diffpatch"
@@ -28,9 +29,56 @@ type diffCommentItem struct {
 	// FileLines are the file lines the view lines show, one range per hunk.
 	FileLines []fileLineRange
 	Body      string
-	// SentAs is the message it was sent alone as. Sent again alone, it is the
-	// same message.
-	SentAs string
+	// Sent is the message it went out with, if the hub didn't take that.
+	Sent *sentReview
+}
+
+// sentReview is a message of review comments. They are sent again as the same
+// message, in case the hub has it.
+type sentReview struct {
+	commandID, text string
+	comments        int
+}
+
+// sendReview sends comments as one message with text, and queues them again
+// if the hub doesn't take it. sent is as in Manager.sendMessage.
+func (ds *diffsPaneState) sendReview(m *Manager, st *state.AppState, threadID, text string, comments []diffCommentItem, sent func()) {
+	review := comments[0].Sent
+	if review == nil {
+		review = &sentReview{commandID: uuid.NewString(), text: text, comments: len(comments)}
+	}
+	comments = slices.Clone(comments)
+	for i := range comments {
+		comments[i].Sent = review
+	}
+	m.sendMessage(st, threadID, state.UnsentMessage{CommandID: review.commandID, Text: review.text}, func() { ds.requeue(comments) }, sent)
+}
+
+// reviewMessages splits queued comments into messages: those that were sent
+// together again as they were, and the others in one.
+func reviewMessages(queued []diffCommentItem) [][]diffCommentItem {
+	var messages [][]diffCommentItem
+	var fresh []diffCommentItem
+	again := make(map[*sentReview][]diffCommentItem)
+	for _, cm := range queued {
+		if cm.Sent != nil {
+			again[cm.Sent] = append(again[cm.Sent], cm)
+		}
+	}
+	for _, cm := range queued {
+		together := again[cm.Sent]
+		switch {
+		case cm.Sent == nil || len(together) != cm.Sent.comments:
+			cm.Sent = nil // Without the removed ones it is another message.
+			fresh = append(fresh, cm)
+		case together[0].ID == cm.ID:
+			messages = append(messages, together)
+		}
+	}
+	if len(fresh) > 0 {
+		messages = append(messages, fresh)
+	}
+	return messages
 }
 
 // fileLines is FileLines, or the view lines for an item made without them.
@@ -1191,22 +1239,20 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 					if len(ds.queuedComments) == 0 {
 						return
 					}
-					sent := ds.queuedComments
-					formatted := formatBatchReviewComments(sent)
-					if len(sent) == 1 {
-						formatted = cmp.Or(sent[0].SentAs, formatted)
-					}
-					ds.postedComments = append(ds.postedComments, sent...)
+					messages := reviewMessages(ds.queuedComments)
+					ds.postedComments = append(ds.postedComments, ds.queuedComments...)
 					ds.queuedComments = nil
 					ds.syncAnnotations(ds.selectedPath.Peek())
 					ds.bumpComments()
-					m.sendReviewComment(st, threadID, formatted, func() { ds.requeue(sent) }, func() {
-						toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))
-						if len(sent) == 1 {
-							toastBody = "1 inline comment sent to agent"
-						}
-						st.PushToast(state.ToastSuccess, "Review sent", toastBody)
-					})
+					for _, sent := range messages {
+						ds.sendReview(m, st, threadID, formatBatchReviewComments(sent), sent, func() {
+							toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))
+							if len(sent) == 1 {
+								toastBody = "1 inline comment sent to agent"
+							}
+							st.PushToast(state.ToastSuccess, "Review sent", toastBody)
+						})
+					}
 				})
 		})
 	theme.Divider()
@@ -1616,13 +1662,12 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 									Body:      body,
 								}
 								formatted := fmt.Sprintf("Review comment on `%s`:\n%s", item.lineRef(), body)
-								item.SentAs = formatted
 								ds.postedComments = append(ds.postedComments, item)
 								ds.commentDraft.Set("")
 								ds.commenting.Set(false)
 								ds.syncAnnotations(filePath)
 								ds.bumpComments()
-								m.sendReviewComment(st, threadID, formatted, func() { ds.requeue([]diffCommentItem{item}) }, nil)
+								ds.sendReview(m, st, threadID, formatted, []diffCommentItem{item}, nil)
 							}
 							inp := theme.Field(ds.commentDraft, theme.FieldSpec{Size: theme.SizeCompact}).
 								Placeholder("Write a review comment for the agent...").

@@ -905,6 +905,67 @@ func TestReviewThatTheHubRefusesWaitsToBeSentAgain(t *testing.T) {
 	}
 }
 
+// Comments that may have arrived are sent again as the message they were,
+// apart from newer ones. Cleared and written anew, they are a new message.
+func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
+	bk := &diffReviewMockBackend{sendErr: context.DeadlineExceeded}
+	st := state.NewAppState(bk)
+	tid := "thread-again"
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, diffTab, "side", true)
+	}, 1200, 760)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	comment := func(text, button string) {
+		t.Helper()
+		mgr.StartDiffComment(tid, diffTab.ID, "internal/app/greeter.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 3, End: 4})
+		tt.Frame()
+		click("Review comment")
+		tt.Type(text)
+		click(button)
+	}
+	sent := func(n int) []protocol.MessageSendParams {
+		t.Helper()
+		waitUntil(t, tt, "the sends", func() bool {
+			bk.mu.Lock()
+			defer bk.mu.Unlock()
+			return len(bk.sentMessages) == n && len(st.Toasts) == n
+		})
+		return bk.sentMessages
+	}
+	comment("First.", "Send")
+	first := sent(1)[0]
+	comment("Second.", "Queue")
+	click("Send Review (2)")
+	again := 0
+	for _, p := range sent(3)[1:] {
+		if p.CommandID == first.CommandID && p.Text == first.Text {
+			again++
+		} else if strings.Contains(p.Text, "First.") || !strings.Contains(p.Text, "Second.") {
+			t.Errorf("the new comment went out as %q", p.Text)
+		}
+	}
+	if again != 1 {
+		t.Errorf("the first message was sent again %d times: %+v", again, bk.sentMessages)
+	}
+	click("Clear")
+	comment("First.", "Send")
+	if last := sent(4)[3]; last.Text != first.Text || last.CommandID == first.CommandID {
+		t.Errorf("a new comment went out as %+v, the cleared one as %+v", last, first)
+	}
+}
+
 func TestNestedChatKeepsUnsentMessagesOutOfTheBox(t *testing.T) {
 	bk := &diffReviewMockBackend{sendErr: context.DeadlineExceeded}
 	st := state.NewAppState(bk)

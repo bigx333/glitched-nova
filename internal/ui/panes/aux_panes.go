@@ -450,7 +450,7 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 							return
 						}
 						aux.draftMessage.Set("")
-						m.sendReviewComment(st, targetMemo.Peek(), txt, nil, nil)
+						m.sendMessage(st, targetMemo.Peek(), state.UnsentMessage{Text: txt}, nil, nil)
 					}
 					inp := theme.Field(aux.draftMessage, theme.FieldSpec{}).
 						Placeholder("Message " + title + "...").

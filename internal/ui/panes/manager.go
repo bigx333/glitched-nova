@@ -48,7 +48,6 @@ type Manager struct {
 	// Optional runtime hooks wired by cmd/nova or tests.
 	TerminalOpener       TerminalOpener
 	OnSendReviewComment  func(threadID, comment string)
-	failedComments       map[string]string // command IDs of review comments to send again; UI thread only
 	OnOpenExternalEditor func(path string)
 	browserOpener        browse.Opener
 	visualPreviewFn      func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
@@ -644,17 +643,12 @@ func (m *Manager) openFileTab(st *state.AppState, threadID, leafID, relPath stri
 // reviewCommentSendTimeout bounds a review comment's SendMessage call.
 const reviewCommentSendTimeout = 15 * time.Second
 
-// sendReviewComment routes a diff or file review comment to OnSendReviewComment
-// or directly into the thread via Backend.SendMessage. giveBack puts the words
-// back where they were written if the hub doesn't take them. sent, if not nil,
-// says that they arrived in place of the usual notice.
-func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string, giveBack, sent func()) {
-	m.sendMessage(st, threadID, state.UnsentMessage{Text: comment}, giveBack, sent)
-}
-
-// sendMessage is sendReviewComment for a message that may have been sent
-// before. Without giveBack, one the hub doesn't take waits with the thread's
-// unsent messages.
+// sendMessage routes a diff review or a message to a nested thread to
+// OnSendReviewComment or directly into the thread via Backend.SendMessage. One
+// sent before has its command ID. giveBack puts the words back where they were
+// written if the hub doesn't take them; without it they wait with the thread's
+// unsent messages. sent, if not nil, says that they arrived in place of the
+// usual notice.
 func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.UnsentMessage, giveBack, sent func()) {
 	comment := strings.TrimSpace(msg.Text)
 	if comment == "" && len(msg.Attachments) == 0 {
@@ -672,9 +666,7 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 		delivery := st.Preferences.MessageDelivery()
 		epoch := st.HubEpoch()
 		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
-		// The same words after a failure are the same comment.
-		key := threadID + "\n" + comment
-		commandID := cmp.Or(msg.CommandID, m.failedComments[key], uuid.NewString())
+		commandID := cmp.Or(msg.CommandID, uuid.NewString())
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
@@ -689,7 +681,6 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 				if epoch != st.HubEpoch() {
 					return
 				}
-				delete(m.failedComments, key)
 				switch {
 				case err != nil:
 					if giveBack == nil || st.ThreadBoatStatus(threadID).Label != "" {
@@ -698,10 +689,6 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 							MayHaveArrived: msg.MayHaveArrived || state.SendMayHaveArrived(err),
 						})
 					} else {
-						if m.failedComments == nil {
-							m.failedComments = make(map[string]string)
-						}
-						m.failedComments[key] = commandID
 						giveBack()
 					}
 					st.PushToast(state.ToastError, "Comment failed", err.Error())
