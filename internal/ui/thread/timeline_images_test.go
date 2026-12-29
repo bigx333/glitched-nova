@@ -12,10 +12,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/thread"
 )
@@ -110,7 +108,7 @@ func TestSentUserMessageNonImageKeepsChip(t *testing.T) {
 }
 
 func TestSentUserMessageThumbnailClickOpensAttachment(t *testing.T) {
-	st, _, tt, dir := imageComposerFixture(t, true)
+	st, _, tt, dir := lightboxFixture(t)
 	// No MIME type: the filename's extension alone marks it as an image. The
 	// blob itself has none, as novad stores it under its hash.
 	shot, _ := writeTestPNG(t, dir, "8c1f0e7a")
@@ -122,19 +120,12 @@ func TestSentUserMessageThumbnailClickOpensAttachment(t *testing.T) {
 	if err := tt.Click("Open diagram.png"); err != nil {
 		t.Fatalf("click thumbnail: %v; texts=%q", err, tt.Texts())
 	}
-	tab := findPaneTab(st.LayoutForThread("th-img-1").Root, state.PaneAttachment)
-	if tab == nil {
-		t.Fatalf("expected an attachment pane tab after clicking the thumbnail")
-	}
-	if tab.ResourceID != "att-sent-click" || tab.Path != shot || tab.Title != "diagram.png" {
-		t.Fatalf("unexpected attachment tab: %+v", *tab)
-	}
-	waitForPaneImage(t, st, "th-img-1", *tab, "Image diagram.png")
+	waitLightboxImage(t, st, tt, "diagram.png")
 }
 
 func TestSentUserMessageRemoteThumbnailClickDownloadsAttachment(t *testing.T) {
-	st, _, tt, _ := imageComposerFixture(t, true)
-	db := &downloadBackend{blobs: map[string][]byte{"att-remote-click": testPNG(t)}}
+	st, _, tt, _ := lightboxFixture(t)
+	db := &lightboxBackend{blobs: map[string][]byte{"att-remote-click": testPNG(t)}}
 	st.Backend = db
 	st.ActiveHub.Kind = "remote"
 	setSentUserMessage(st, "th-img-1", protocol.Attachment{
@@ -145,33 +136,10 @@ func TestSentUserMessageRemoteThumbnailClickDownloadsAttachment(t *testing.T) {
 	if err := tt.Click("Open far.png"); err != nil {
 		t.Fatalf("click thumbnail: %v; texts=%q", err, tt.Texts())
 	}
-	tab := findPaneTab(st.LayoutForThread("th-img-1").Root, state.PaneAttachment)
-	if tab == nil {
-		t.Fatalf("expected an attachment pane tab after clicking the thumbnail")
+	waitLightboxImage(t, st, tt, "far.png")
+	if n := db.count("att-remote-click"); n != 2 {
+		t.Fatalf("%d downloads, want thumbnail + full image", n)
 	}
-	waitForPaneImage(t, st, "th-img-1", *tab, "Image far.png")
-	if n := len(db.downloads); n != 2 {
-		t.Fatalf("downloads = %v, want thumbnail + pane", db.downloads)
-	}
-}
-
-// waitForPaneImage renders the attachment pane tab until it shows the image.
-func waitForPaneImage(t *testing.T, st *state.AppState, threadID string, tab state.PaneTab, label string) {
-	t.Helper()
-	mgr := panes.NewManager()
-	defer mgr.Close()
-	pt := ui.NewTester(func() {
-		mgr.RenderPane(st, threadID, tab, "side", true)
-	}, 900, 700)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		pt.Frame()
-		if _, ok := pt.Find(label); ok {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("attachment pane never showed %q; texts=%q", label, pt.Texts())
 }
 
 func TestSentUserMessageRemoteHubDownloadsImage(t *testing.T) {

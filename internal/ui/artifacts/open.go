@@ -1,15 +1,10 @@
 package artifacts
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,21 +12,39 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	_ "golang.org/x/image/webp"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/visuals"
 )
 
 type downloader interface {
 	DownloadArtifact(context.Context, string, string) ([]byte, error)
 }
 
-func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact, preview *ui.Signal[ui.ImageSource], loading *ui.Signal[bool]) {
+// open shows a screenshot in the lightbox, plays a recording in the system's
+// player and shows any other file in its folder.
+func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact, loading *ui.Signal[bool]) {
 	c := ui.Current()
 	d, ok := st.Backend.(downloader)
 	if !ok {
 		st.PushToast(state.ToastError, "Artifact unavailable", "Connect to the hub to open this file.")
+		return
+	}
+	if a.Kind == protocol.ArtifactScreenshot {
+		st.VisualRuntime.OpenImages([]visuals.ImageItem{{
+			ID:    "artifact-" + a.SHA256,
+			Title: a.FileName,
+			Load: func() visuals.ImageLoader {
+				return func(ctx context.Context) (visuals.LoadedImage, error) {
+					data, err := d.DownloadArtifact(ctx, a.ThreadID, a.SHA256)
+					if err == nil {
+						err = verify(a, data)
+					}
+					return visuals.LoadedImage{Data: data}, err
+				}
+			},
+		}}, 0)
 		return
 	}
 	loading.Set(true)
@@ -39,10 +52,9 @@ func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact,
 		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
 		data, err := d.DownloadArtifact(ctx, a.ThreadID, a.SHA256)
-		var img ui.ImageSource
 		var path string
 		if err == nil {
-			img, path, err = preparePreview(a, data)
+			path, err = saveForSystem(a, data)
 		}
 		c.Post(func() {
 			if parent.Err() != nil {
@@ -50,12 +62,9 @@ func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact,
 			}
 			loading.Set(false)
 			if err == nil {
-				switch {
-				case img != nil:
-					preview.Set(img)
-				case a.Kind == protocol.ArtifactRecording:
+				if a.Kind == protocol.ArtifactRecording {
 					err = mygo.Shell.OpenPath(path)
-				default:
+				} else {
 					err = mygo.Shell.RevealItem(path)
 				}
 			}
@@ -66,43 +75,42 @@ func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact,
 	}()
 }
 
+func verify(a protocol.ThreadArtifact, data []byte) error {
+	if int64(len(data)) != a.SizeBytes || fmt.Sprintf("%x", sha256.Sum256(data)) != a.SHA256 {
+		return errors.New("artifact download failed integrity check")
+	}
+	return nil
+}
+
 // Never pass a hub token to an external app or launch an arbitrary downloaded
 // executable. Only media with a known extension goes to a system player.
-func preparePreview(a protocol.ThreadArtifact, data []byte) (ui.ImageSource, string, error) {
-	if int64(len(data)) != a.SizeBytes || fmt.Sprintf("%x", sha256.Sum256(data)) != a.SHA256 {
-		return nil, "", errors.New("artifact download failed integrity check")
-	}
-	if a.Kind == protocol.ArtifactScreenshot {
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || int64(cfg.Width)*int64(cfg.Height) > protocol.MaxPreviewImagePixels {
-			return nil, "", errors.New("cannot preview image at this size")
-		}
-		img, err := ui.DecodeImage(data)
-		return img, "", err
+func saveForSystem(a protocol.ThreadArtifact, data []byte) (string, error) {
+	if err := verify(a, data); err != nil {
+		return "", err
 	}
 	if !filepath.IsLocal(a.FileName) || filepath.Base(a.FileName) != a.FileName {
-		return nil, "", errors.New("invalid filename")
+		return "", errors.New("invalid filename")
 	}
 	if a.Kind == protocol.ArtifactRecording {
 		switch strings.ToLower(filepath.Ext(a.FileName)) {
 		case ".mov", ".webm", ".mp4":
 		default:
-			return nil, "", errors.New("unsupported recording type")
+			return "", errors.New("unsupported recording type")
 		}
 	}
 	dir, err := os.MkdirTemp("", "nova-artifact-*")
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	path := filepath.Join(dir, a.FileName)
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		_ = os.RemoveAll(dir)
-		return nil, "", err
+		return "", err
 	}
 	// Give the system player time to open and seek within its private copy.
 	time.AfterFunc(time.Hour, func() {
 		_ = os.Remove(path)
 		_ = os.Remove(dir)
 	})
-	return nil, path, nil
+	return path, nil
 }

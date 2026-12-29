@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,9 @@ import (
 const (
 	defaultMaxSourceCacheEntries = 24
 	sourceFetchTimeout           = 10 * time.Second
+	// lightboxImagesKept is how many images on each side of the shown one stay
+	// loaded, so that going back and forth doesn't load them again.
+	lightboxImagesKept = 2
 )
 
 // RuntimeConfig configures a cohesive visuals.Runtime facade shared by
@@ -90,6 +94,7 @@ type Runtime struct {
 	lbHTMLToken string
 	lbHTMLURL   string
 	lbRev       *ui.Signal[uint64]
+	lbLoaded    []ImageItem // what OpenImages last opened; UI thread only
 }
 
 // NewRuntime constructs a Runtime with its protocol handler, WebView pool,
@@ -618,21 +623,28 @@ func (rt *Runtime) OpenSVGLightbox(svg *ui.SVG, title string) {
 	rt.Lightbox.OpenImages([]ImageItem{{ID: id, Version: 1, Title: title, Width: int(w), Height: int(h), ContentType: "image/svg+xml"}}, 0)
 }
 
-// OpenImageLightbox opens the fullscreen zoomable image lightbox on a decoded
-// image. The id names its content: the same id shows the same image.
-func (rt *Runtime) OpenImageLightbox(id string, img ui.ImageSource, title string) {
-	if svg, ok := img.(*ui.SVG); ok {
-		rt.OpenSVGLightbox(svg, title)
-		return
-	}
-	bmp, ok := img.(*ui.Bitmap)
-	if !ok || bmp == nil || rt == nil || rt.Lightbox == nil || rt.Images == nil {
+// OpenImages opens the fullscreen zoomable image lightbox at once on
+// items[index], loading each image as it shows. Images with a Load are full
+// size, so they are kept only while it is open.
+func (rt *Runtime) OpenImages(items []ImageItem, index int) {
+	if rt == nil || rt.Lightbox == nil || rt.Images == nil || len(items) == 0 {
 		return
 	}
 	rt.releaseLightboxHTML()
-	rt.Images.Put(id, 1, bmp)
-	w, h := bmp.Size()
-	rt.Lightbox.OpenImages([]ImageItem{{ID: id, Version: 1, Title: title, Width: w, Height: h}}, 0)
+	rt.forgetLoaded()
+	rt.lbLoaded = slices.Clone(items)
+	rt.Lightbox.OpenImages(items, index)
+}
+
+// forgetLoaded drops the images that OpenImages loaded, and stops loading them.
+func (rt *Runtime) forgetLoaded() { rt.forgetLoadedExcept(func(int) bool { return false }) }
+
+func (rt *Runtime) forgetLoadedExcept(keep func(i int) bool) {
+	for i, it := range rt.lbLoaded {
+		if it.Load != nil && !keep(i) {
+			rt.Images.Forget(it)
+		}
+	}
 }
 
 // OpenHTMLLightbox opens the fullscreen lightbox displaying an HTML visual in
@@ -709,7 +721,15 @@ func (rt *Runtime) RenderLightbox() {
 	ui.Watch(rt.Lightbox.Open.Get, func(open, prev bool) {
 		if !open && prev {
 			rt.releaseLightboxHTML()
+			rt.forgetLoaded()
 		}
+	})
+	// Going through many large images keeps only those nearest to the one shown.
+	ui.Watch(rt.Lightbox.ImageIndex.Get, func(at, _ int) {
+		rt.forgetLoadedExcept(func(i int) bool {
+			away := max(i-at, at-i)
+			return min(away, len(rt.lbLoaded)-away) <= lightboxImagesKept
+		})
 	})
 	RenderLightbox(rt.Lightbox, rt.Images, func(zoom float64) {
 		_ = rt.lbRev.Get()
