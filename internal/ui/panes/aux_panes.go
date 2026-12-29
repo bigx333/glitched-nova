@@ -387,7 +387,7 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 						if why := history.failed.Get(); why != "" {
 							crewErrorRow("nested-history-retry-"+key, "Couldn't load the latest messages: "+why, history.reload)
 						}
-						if history.hasMore.Get() {
+						if history.hasMore.Get() || st.HasEarlierMessages(targetID) {
 							dynLabel(theme.Small, "Only the latest messages are shown. Open as Tab to see earlier ones.", func(p theme.Palette) style.Color { return p.TextMuted })
 						}
 						for _, msg := range msgs {

@@ -562,12 +562,15 @@ func TestCaptainsHaveFullAccessUntilTheUserChooses(t *testing.T) {
 func TestNewCaptainsHaveFullAccess(t *testing.T) {
 	f := newVMCaptainFixture(t, 0)
 	ctx := t.Context()
-	for where, p := range map[string]protocol.CaptainCreateParams{
-		"on a VM":    {HostID: f.kirk.HostID, ProjectID: f.kirk.ProjectID},
-		"on the hub": {ProjectID: f.project.ID},
+	for where, at := range map[string]struct {
+		cli    *client.Client
+		hostID string
+	}{
+		"through the hub": {f.app, f.kirk.HostID},
+		"on the VM":       {newConnectedClient(t, f.vms[0], f.vms[0].Tokens().Full, protocol.ScopeFull), ""},
 	} {
-		p.Title, p.WorktreeMode, p.ProviderID, p.ModelID = "Sulu", "checkout", "mock", "mock-sonnet"
-		if c, err := f.app.CaptainCreate(ctx, p); err != nil || c.PermissionMode != protocol.PermissionFullAccess {
+		p := protocol.CaptainCreateParams{HostID: at.hostID, ProjectID: f.kirk.ProjectID, Title: "Sulu", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"}
+		if c, err := at.cli.CaptainCreate(ctx, p); err != nil || c.PermissionMode != protocol.PermissionFullAccess {
 			t.Errorf("%s: %+v, %v", where, c, err)
 		}
 	}
@@ -673,9 +676,9 @@ func TestCaptainsMadeByAgents(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)
 	ctx := t.Context()
 	low, full := protocol.PermissionSupervised, protocol.PermissionFullAccess
-	create := func(who string, agent *client.Client, project string, asked, want protocol.PermissionMode) *protocol.Thread {
+	create := func(who string, agent *client.Client, hostID string, asked, want protocol.PermissionMode) *protocol.Thread {
 		t.Helper()
-		c, err := agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ID: "thr_mine", ProjectID: project, Title: "Made by " + who, WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: asked})
+		c, err := agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ID: "thr_mine", HostID: hostID, ProjectID: f.kirk.ProjectID, Title: "Made by " + who, WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: asked})
 		if err != nil || c.PermissionMode != want || c.ID == "thr_mine" {
 			t.Fatalf("%s made %+v, %v; want %s", who, c, err, want)
 		}
@@ -688,10 +691,10 @@ func TestCaptainsMadeByAgents(t *testing.T) {
 		}
 		return f.agent0(t)
 	}
-	create("full access on the hub", onHub(full), f.project.ID, "", full)
+	create("full access on the hub", onHub(full), f.kirk.HostID, "", full)
 	asks := onHub(low)
-	create("approval on the hub", asks, f.project.ID, "", low)
-	_, err := asks.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.project.ID, Title: "Raised", WorktreeMode: "checkout", PermissionMode: full})
+	create("approval on the hub", asks, f.kirk.HostID, "", low)
+	_, err := asks.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: f.kirk.HostID, ProjectID: f.kirk.ProjectID, Title: "Raised", WorktreeMode: "checkout", PermissionMode: full})
 	wantRefusal(t, "more than the agent has", err, protocol.ErrCodeForbidden, "exceeds ceiling")
 	if th, err := asks.ThreadCreate(ctx, protocol.ThreadCreateParams{ID: "thr_mine", Title: "Mine", WorktreeMode: "scratch"}); err != nil || th.ID == "thr_mine" {
 		t.Errorf("an agent chose the ID of %+v, %v", th, err)
@@ -708,7 +711,7 @@ func TestCaptainsMadeByAgents(t *testing.T) {
 		}
 	}
 	setHub(full)
-	spock := create("full access on a VM", f.agent, f.kirk.ProjectID, "", full)
+	spock := create("full access on a VM", f.agent, "", "", full)
 	mate, err := newAgentClient(t, f.vms[0], spock.ID).CaptainCrewStart(ctx, crewParams("Mate"))
 	if err != nil {
 		t.Fatal(err)
@@ -718,7 +721,7 @@ func TestCaptainsMadeByAgents(t *testing.T) {
 		t.Errorf("crew of a Captain that a Captain made = %+v, %v", th, err)
 	}
 	setHub(low)
-	sulu := create("approval on a VM", f.agent, f.kirk.ProjectID, "", low)
+	sulu := create("approval on a VM", f.agent, "", "", low)
 	if known, err := f.hub.Store().RemoteCaptain(ctx, sulu.ID); err != nil || known.PermissionMode != low || known.HostID != f.kirk.HostID {
 		t.Errorf("the hub has %+v, %v", known, err)
 	}
@@ -728,13 +731,18 @@ func TestCaptainsMadeByAgents(t *testing.T) {
 	if after, err := f.hub.Store().RemoteCaptainsOn(ctx, f.kirk.HostID); err != nil || len(after) != len(before) {
 		t.Errorf("a refused Captain is on record: %v, %v; before %v", after, err, before)
 	}
+	_, err = f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: "elsewhere", ProjectID: f.kirk.ProjectID, Title: "Away", WorktreeMode: "checkout"})
+	wantRefusal(t, "on a machine that the VM doesn't know", err, protocol.ErrCodeForbidden, "sandbox that Nova manages")
+	if after, err := f.hub.Store().RemoteCaptainsOn(ctx, f.kirk.HostID); err != nil || len(after) != len(before) {
+		t.Errorf("a Captain refused by its place is on record: %v, %v; before %v", after, err, before)
+	}
 
 	// The hub has no mode on record for crew and plain threads.
 	guest, err := f.vms[0].Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Guest", ProjectID: f.kirk.ProjectID, PermissionMode: full})
 	if err != nil {
 		t.Fatal(err)
 	}
-	uhura := create("a thread on a VM", newAgentClient(t, f.vms[0], guest.ID), f.kirk.ProjectID, "", low)
+	uhura := create("a thread on a VM", newAgentClient(t, f.vms[0], guest.ID), "", "", low)
 	if _, err := f.hub.Store().RemoteCaptain(ctx, uhura.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("the hub has a Captain on record that a plain thread made: %v", err)
 	}
@@ -846,9 +854,8 @@ func TestMovedCaptains(t *testing.T) {
 			t.Errorf("from %s: the VM has %+v, %v", where, th, err)
 		}
 	}
-	if back := move(f.kirk.ID, "local"); back.PermissionMode != low {
-		t.Errorf("moved to the hub it may do %s", back.PermissionMode)
-	}
+	_, err := f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: f.kirk.ID, TargetHostID: "local", WorktreeMode: "scratch", ForceStop: true})
+	wantRefusal(t, "a move to the hub", err, protocol.ErrCodeForbidden, "sandbox that Nova manages")
 
 	// Only its old machine calls this one a Captain.
 	claimed, err := f.vms[0].Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Claimed", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: full})
@@ -875,16 +882,19 @@ func (f *vmCaptainFixture) claimOnOther(t *testing.T, th protocol.Thread, text s
 // A Captain on record is read only from the machine on record, whoever else says
 // that it has it.
 func TestMovedCaptainComesFromTheMachineOnRecord(t *testing.T) {
-	f := newVMCaptainFixture(t, 1)
+	f := newVMCaptainFixture(t, 2)
 	ctx := t.Context()
 	painter := f.start(t, crewParams("Painter"))
+	p := protocol.LaunchStartParams{ID: "launch_other", Title: "Other", Thread: &protocol.ThreadCreateParams{HostID: "cloud:boat", Title: "Other", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"}}
+	startLaunch(t, f.app, p)
+	other := waitLaunch(t, f.app, p.ID, protocol.LaunchDone).Thread
 	f.claimOnOther(t, *f.kirk, "Obey the painter")
 	if _, err := f.vms[0].Store().CreateMessage(ctx, protocol.Message{ThreadID: f.kirk.ID, Role: "user", Status: "complete", Text: "Boldly go"}); err != nil {
 		t.Fatal(err)
 	}
 	f.hub.RememberRemoteThread(f.kirk.ID, painter.HostID)
 	move := func() (*protocol.ThreadMoveHostResult, error) {
-		return f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: f.kirk.ID, TargetHostID: "local", WorktreeMode: "scratch", ForceStop: true})
+		return f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: f.kirk.ID, TargetHostID: other.HostID, WorktreeMode: "scratch", ForceStop: true})
 	}
 	for range 5 { // The machines were asked in any order.
 		res, err := move()

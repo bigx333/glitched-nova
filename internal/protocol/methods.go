@@ -732,6 +732,7 @@ type ThreadUpdateParams struct {
 	ClearSnooze    bool               `json:"clearSnooze,omitempty"`
 	CompactAt      *int64             `json:"compactAt,omitempty"`
 	Todos          *[]TodoItem      `json:"todos,omitempty"`
+	TodoChange     *TodoChange      `json:"todoChange,omitempty"` // Older daemons ignore it and answer without TodoChangeDone.
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
 }
 
@@ -816,6 +817,8 @@ type ThreadMoveHostParams struct {
 	CaptainID    string         `json:"-"`
 	CaptainMode  PermissionMode `json:"-"`
 	SourceHostID string         `json:"-"`
+	// NoCaptain refuses the move if the thread turns out to be a Captain.
+	NoCaptain error `json:"-"`
 }
 
 type ThreadMoveHostResult struct {
@@ -1569,6 +1572,8 @@ type IssueListResult struct {
 }
 
 type IssueCreateParams struct {
+	FromHostID string `json:"-"` // set by the hub for an issue made on a sandbox
+
 	ProjectID   string        `json:"projectId,omitempty"`
 	CaptainID   string        `json:"captainId,omitempty"`
 	Title       string        `json:"title"`

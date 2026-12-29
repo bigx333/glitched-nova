@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -564,5 +565,59 @@ func TestVisualThatLoadsLateKeepsTheNewestMessage(t *testing.T) {
 	wait("Loaded")
 	if after := inChat(t, tt, "loaded", "The newest message"); math.Abs(float64(after.Y-before.Y)) > 1 {
 		t.Errorf("the newest message moved from %v to %v", before.Y, after.Y)
+	}
+}
+
+// pageBackend gives the latest four messages of a long chat, and all its calls.
+type pageBackend struct {
+	*mockMobileBackend
+	msgs  []protocol.Message
+	items []protocol.TurnItem
+}
+
+func (b *pageBackend) ListMessages(context.Context, protocol.MessageListParams) (protocol.MessageListResult, error) {
+	return protocol.MessageListResult{Messages: slices.Clone(b.msgs[len(b.msgs)-4:]), TurnItems: slices.Clone(b.items), HasMore: true}, nil
+}
+
+// The phone opens a chat with what it has from before, and then gets the
+// latest page. Calls from in between must not stay below the newest message,
+// and those of a turn that goes on are at the end.
+func TestPhoneChatOpenedAfterManyMessages(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 1, false)
+	b := &pageBackend{mockMobileBackend: &mockMobileBackend{}}
+	now := time.Now().Add(-30 * time.Minute)
+	for k := range 12 {
+		id, at := fmt.Sprintf("late-%d", k), now.Add(time.Duration(k)*time.Minute)
+		b.msgs = append(b.msgs, protocol.Message{ID: id, ThreadID: toolsThread, RunID: id, Role: protocol.RoleAssistant, Status: "complete", Text: "Reply " + id, CreatedAt: at})
+		if k < 6 {
+			it := toolItem("call-"+id, id, at.Add(time.Second), protocol.TurnPhaseDone)
+			it.MessageID = id
+			b.items = append(b.items, it)
+		}
+	}
+	st.Backend = b
+	load := func() {
+		ensureThreadMessages(st, sh, toolsThread, true)
+		tt.Frame()
+		tt.Frame()
+	}
+	load()
+	if !tt.HasText("Reply late-11") || tt.HasText("Answer 0") {
+		t.Errorf("want only the latest page: %q", tt.Texts())
+	}
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "tool action") {
+			t.Errorf("calls of messages that aren't here: %q", text)
+		}
+	}
+
+	at := time.Now()
+	done, running := toolItem("next-1", "next", at, protocol.TurnPhaseDone), toolItem("next-2", "next", at.Add(time.Second), protocol.TurnPhaseRunning)
+	done.MessageID, running.MessageID = "next", "next"
+	b.items = append(b.items, done, running)
+	load()
+	line, ok := tt.Find("2 tool actions · 1 running")
+	if reply, _ := tt.Find("Reply late-11"); !ok || line.Y <= reply.Y {
+		t.Errorf("the turn that goes on isn't at the end: %q", tt.Texts())
 	}
 }

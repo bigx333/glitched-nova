@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,8 @@ import (
 type pagedBackend struct {
 	state.BaseBackend
 	msgs     []protocol.Message
+	items    []protocol.TurnItem
+	before   func() // happens while a page before a message is read
 	fail     error
 	failOnly string // fail only pages before a message, "older"
 	output   string
@@ -33,6 +36,9 @@ func (b *pagedBackend) ListMessages(_ context.Context, p protocol.MessageListPar
 	if b.fail != nil && (b.failOnly == "" || p.BeforeID != "") {
 		return protocol.MessageListResult{}, b.fail
 	}
+	if b.before != nil && p.BeforeID != "" {
+		defer b.before()
+	}
 	end := len(b.msgs)
 	for i, m := range b.msgs {
 		if m.ID == p.BeforeID {
@@ -40,7 +46,7 @@ func (b *pagedBackend) ListMessages(_ context.Context, p protocol.MessageListPar
 		}
 	}
 	from := max(0, end-4)
-	return protocol.MessageListResult{Messages: b.msgs[from:end], HasMore: from > 0}, nil
+	return protocol.MessageListResult{Messages: b.msgs[from:end], TurnItems: b.items, HasMore: from > 0}, nil
 }
 
 func (b *pagedBackend) StopThread(context.Context, protocol.ThreadStopParams) error { return b.stopErr }
@@ -235,5 +241,140 @@ func TestOldLoadDoesNotOverwriteNewerMessages(t *testing.T) {
 	}
 	if n := len(st.ActiveMessages["t"]); n != 3 {
 		t.Fatalf("the old load left %d messages, want 3", n)
+	}
+}
+
+// A chat opens with what the app has from before, and then gets the latest
+// page. Calls from in between must not stay below the newest message, and
+// earlier messages load from the page on, without a gap.
+func TestChatOpenedAfterManyMessages(t *testing.T) {
+	b := &pagedBackend{msgs: tocTestMessages("t", time.Now().Add(-time.Hour), 0, 20)}
+	st, open := newHistoryChat(t, b)
+	var calls []protocol.TurnItem
+	for _, m := range b.msgs[5:12] {
+		calls = append(calls, protocol.TurnItem{ID: "call-" + m.ID, ThreadID: "t", MessageID: m.ID, Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Title: "Step", CreatedAt: m.CreatedAt})
+	}
+	st.ActiveTurnItems["t"] = calls
+	st.ActiveMessages["t"] = slices.Clone(b.msgs[:4])
+	b.items = calls
+	tt := open()
+	tt.Frame()
+	if got := st.ActiveMessages["t"]; len(got) != 4 || got[0].ID != b.msgs[16].ID {
+		t.Errorf("%d messages, want only the latest page", len(got))
+	}
+	if tt.HasText("tool actions") {
+		t.Errorf("calls of messages that aren't here: %q", tt.Texts())
+	}
+	const more = "Load earlier messages into the conversation"
+	for range 4 {
+		if err := tt.Click(more); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if got := st.ActiveMessages["t"]; !slices.EqualFunc(got, b.msgs, func(a, b protocol.Message) bool { return a.ID == b.ID }) {
+		t.Errorf("%d messages after loading all, want %d in order", len(got), len(b.msgs))
+	}
+	if tt.Click(more) == nil {
+		t.Error("there is still more to load")
+	}
+}
+
+// Earlier messages that arrive after the chat has caught up don't join it.
+func TestEarlierMessagesThatComeTooLate(t *testing.T) {
+	b := &pagedBackend{msgs: tocTestMessages("t", time.Now().Add(-time.Hour), 0, 30)}
+	all := b.msgs
+	b.msgs = all[:12]
+	st, open := newHistoryChat(t, b)
+	tt := open()
+	b.before = func() {
+		b.before, b.msgs = nil, all
+		st.ApplyMessageList("t", protocol.MessageListResult{Messages: slices.Clone(all[26:]), HasMore: true})
+	}
+	if err := tt.Click("Load earlier messages into the conversation"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := st.ActiveMessages["t"]; len(got) != 4 || got[0].ID != all[26].ID {
+		t.Errorf("%d messages from %s, want only the latest page", len(got), got[0].ID)
+	}
+	if !st.HasEarlierMessages("t") {
+		t.Error("nothing says that there are earlier messages")
+	}
+}
+
+// sleepingBackend is a chat whose machine sleeps. The hub's copy has its first
+// messages and the latest page, and knows that some are missing in between.
+type sleepingBackend struct {
+	pagedBackend
+	copied int // how many of the first messages the copy has
+	latest protocol.MessageListResult
+}
+
+func (b *sleepingBackend) LoadCachedMessages(protocol.MessageListParams) (protocol.MessageListResult, bool) {
+	return protocol.MessageListResult{}, false
+}
+
+func (b *sleepingBackend) FetchHubCachedMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	switch p.BeforeID {
+	case "":
+		b.latest, _ = b.pagedBackend.ListMessages(context.Background(), p)
+		res := b.latest
+		res.Cached = true
+		return res, nil
+	case b.latest.Messages[0].ID:
+		return protocol.MessageListResult{Messages: b.msgs[:b.copied], Cached: true}, nil
+	}
+	return protocol.MessageListResult{Cached: true}, nil
+}
+
+// The machine has nothing newer than the copy, so its latest page is the one
+// that the app has.
+func (b *sleepingBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	res, err := b.pagedBackend.ListMessages(ctx, p)
+	res.Unchanged = p.BeforeID == ""
+	return res, err
+}
+
+func TestMessagesMissingWhileTheMachineSleptLoadOnceItWakes(t *testing.T) {
+	b := &sleepingBackend{copied: 3}
+	b.msgs = tocTestMessages("t", time.Now().Add(-time.Hour), 0, 15)
+	h := protocol.Host{ID: "box", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: "stopped"}}
+	st := state.NewAppState(b)
+	st.Sound.SetMuted(true)
+	st.Connection = state.ConnConnected
+	st.UpsertHost(h)
+	st.UpsertThread(protocol.Thread{ID: "t", HostID: h.ID, Status: protocol.ThreadStatusIdle})
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "t"})
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(false, style.Color{})
+		thread.ChatView(st, "t")
+	}, 500, 3000)
+	defer tt.Close()
+	tt.Frame()
+	tt.Frame()
+	const more = "Load earlier messages into the conversation"
+	if err := tt.Click(more); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if n := len(st.ActiveMessages["t"]); n != 7 {
+		t.Fatalf("%d messages while the machine sleeps, want the 7 of the copy", n)
+	}
+
+	awake := h
+	awake.Status, awake.Sandbox = protocol.HostStatusOnline, &protocol.HostSandboxMeta{ProviderID: h.Sandbox.ProviderID, SandboxID: "box", SandboxState: "running"}
+	st.UpsertHost(awake)
+	tt.Frame()
+	tt.Frame()
+	for range 3 {
+		if err := tt.Click(more); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if got := st.ActiveMessages["t"]; !slices.EqualFunc(got, b.msgs, func(a, b protocol.Message) bool { return a.ID == b.ID }) {
+		t.Errorf("%d messages once it is awake, want all %d in order", len(got), len(b.msgs))
 	}
 }

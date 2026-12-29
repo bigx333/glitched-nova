@@ -390,9 +390,9 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 		s.NewCaptainHostProvs = make(map[string]bool)
 	}
 	// A chosen host that became unavailable stays chosen, so that the Captain
-	// does not run on the hub instead.
-	if norm := st.NormalizeLaunchHostID(s.NewCaptainHostID); norm != "" || !st.IsRemoteHost(s.NewCaptainHostID) {
-		s.NewCaptainHostID = norm
+	// does not run somewhere else instead.
+	if s.NewCaptainHostID == "" {
+		s.NewCaptainHostID = st.CaptainHost("")
 	}
 	if !s.NewCaptainInitialized {
 		if st != nil {
@@ -438,7 +438,7 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 }
 
 func selectMobileCaptainHost(st *state.AppState, s *Shell, hostID string) {
-	s.NewCaptainHostID = st.NormalizeLaunchHostID(hostID)
+	s.NewCaptainHostID = st.CaptainHost(hostID)
 	projs := st.ProjectsForHost(s.NewCaptainHostID)
 	if len(projs) > 0 {
 		s.NewCaptainProjectID = projs[0].ID
@@ -502,10 +502,6 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 						ui.Dynamic(func() {
 							_ = s.track()
 							_ = st.Track(state.DomainData, state.DomainConnection)
-							localLabel := st.ActiveHubLabel()
-							renderMobileCaptainPill("cap-host-local", "Host "+localLabel, localLabel, !st.IsRemoteHost(s.NewCaptainHostID), func() {
-								selectMobileCaptainHost(st, s, "")
-							})
 							for _, sp := range st.ConfiguredSandboxProviders() {
 								prov := sp
 								cloudID := state.CloudProviderHostID(prov.ID)
@@ -514,16 +510,28 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 									selectMobileCaptainHost(st, s, cloudID)
 								})
 							}
-							for _, h := range st.Hosts {
-								if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-									continue
-								}
-								host := h
-								lbl := nonEmpty(host.Name, host.ID)
-								renderMobileCaptainPill("cap-host-"+host.ID, "Host "+lbl, lbl, s.NewCaptainHostID == host.ID, func() {
-									selectMobileCaptainHost(st, s, host.ID)
+							for _, id := range st.CaptainSandboxes() {
+								lbl := st.HostDisplayName(id)
+								renderMobileCaptainPill("cap-host-"+id, "Host "+lbl, lbl, s.NewCaptainHostID == id, func() {
+									selectMobileCaptainHost(st, s, id)
 								})
 							}
+						})
+					})
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainData, state.DomainConnection)
+						if !st.NeedsSandboxSetup() {
+							return
+						}
+						ui.Column().Key("mobile-cap-setup").Style(style.Width(style.Fill), style.Gap(12), style.Padding(0, ScreenMargin)).Children(func() {
+							Label(Body, "Captains run in a cloud or Docker sandbox, and none is set up yet.", theme.Current().TextSecondary)
+							Button("mobile-cap-setup-btn", ButtonSpec{Variant: ButtonSecondary, Label: "Set up a sandbox"}).OnClick(func() {
+								s.NewCaptainSheetOpen = false
+								s.newCaptainSheetSig.Set(false)
+								s.ActiveTab = TabMachines
+								s.activeTabSig.Set(TabMachines)
+								s.touch()
+							})
 						})
 					})
 				})
@@ -585,25 +593,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 						})
 					})
 
-					// 4. Local sandbox recommendation note (Captains always run with Full access)
-					ui.Dynamic(func() {
-						_ = s.track()
-						_ = st.Track(state.DomainData)
-						if !isLocalMobileCaptainHost(st, s.NewCaptainHostID) {
-							return
-						}
-						p := theme.Current()
-						warn := p.Tone(theme.ToneWarning)
-						ui.Row().Key("mobile-cap-local-sandbox-note").
-							Style(style.Width(style.Fill), style.Padding(12, 14), style.Radius(RadiusControl), style.Background(warn.Solid.Alpha(0.10)), style.Gap(10)).
-							Children(func() {
-								theme.Icon("shield", 16, warn.Ink).Style(style.NoShrink(true))
-								Label(Meta, "Captains run with full autonomous access. We recommend a sandbox.", p.TextSecondary).
-									Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
-							})
-					})
-
-					// 5. Optional Name
+					// 4. Optional Name
 					ui.Column().Key("mobile-cap-name-sec").Style(style.Width(style.Fill)).Children(func() {
 						Field("mobile-cap-name-in", s.newCaptainTitleSig, FieldSpec{Label: "Name (optional)"}).
 							Placeholder("Defaults to the project name").
@@ -624,7 +614,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 			_ = s.track()
 			_ = st.Track(state.DomainData)
 			missingProject := strings.TrimSpace(s.NewCaptainProjectID) == ""
-			launchDisabled := s.NewCaptainBusy || missingProject
+			launchDisabled := s.NewCaptainBusy || missingProject || s.NewCaptainHostID == ""
 			launchLbl := "Launch Captain"
 			if s.NewCaptainBusy {
 				launchLbl = "Launching…"
@@ -656,22 +646,6 @@ func renderMobileCaptainPill(key, a11yLabel, text string, active bool, onClick f
 	})
 }
 
-func isLocalMobileCaptainHost(st *state.AppState, hostID string) bool {
-	trimmed := strings.TrimSpace(hostID)
-	if trimmed == "" || trimmed == "local" {
-		return true
-	}
-	if st != nil && st.IsCloudProviderHost(trimmed) {
-		return false
-	}
-	if st != nil {
-		if h, ok := st.HostByID(trimmed); ok && h != nil {
-			return h.IsLocal || h.Kind == protocol.HostKindLocal
-		}
-	}
-	return false
-}
-
 func launchMobileCaptain(st *state.AppState, s *Shell) {
 	if st == nil || st.Backend == nil || s.NewCaptainBusy {
 		return
@@ -679,8 +653,8 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	title := strings.TrimSpace(s.NewCaptainTitle)
 	hostID := strings.TrimSpace(s.NewCaptainHostID)
 	projID := strings.TrimSpace(s.NewCaptainProjectID)
-	if st.NormalizeLaunchHostID(hostID) == "" && st.IsRemoteHost(hostID) {
-		s.NewCaptainError = "The chosen host is unavailable. Choose where to run this Captain."
+	if hostID == "" || st.CaptainHost(hostID) != hostID {
+		s.NewCaptainError = "The chosen sandbox is unavailable. Choose where to run this Captain."
 		s.touch()
 		return
 	}

@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -155,7 +156,7 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 
 func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 	pick, backend, epoch := f.waiting[0], s.Backend, s.HubEpoch()
-	s.runAsync(threadSettingsTimeout, func(ctx context.Context) error {
+	s.runAsync(s.MessageTimeout(threadID, threadSettingsTimeout), func(ctx context.Context) error {
 		_, err := backend.UpdateThread(ctx, pick.params)
 		return err
 	}, func(err error) {
@@ -218,6 +219,12 @@ func (f *settingPicks) dropSpeeds() (dropped []settingPick) {
 	}
 	f.waiting = kept
 	return dropped
+}
+
+// CaptainAccess is what a Captain may do. Without a mode of its own it goes by
+// the default.
+func (s *AppState) CaptainAccess(captain *protocol.Thread) protocol.PermissionMode {
+	return cmp.Or(captain.PermissionMode, s.Preferences.DefaultPermissions, protocol.PermissionSupervised)
 }
 
 func settingName(p protocol.ThreadUpdateParams) string {

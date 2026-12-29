@@ -140,7 +140,7 @@ func (s *Server) registerDefaultTools() {
 		"issue_list",
 		"List local Nova issues along with configured workflow states and labels.",
 		objSchema(map[string]any{
-			"projectId":       strSchema("Project ID filter. Defaults to the current project."),
+			"projectId":       strSchema("Project ID filter. Defaults to the current project. On a VM, for a project that the Nova hub doesn't have, the result is all issues of this VM and its Captain that have no project on the hub, so check that an issue is about your project before you change it."),
 			"captainId":       strSchema("Captain thread ID filter."),
 			"stateId":         strSchema("Workflow state ID filter."),
 			"labelId":         strSchema("Label ID filter."),

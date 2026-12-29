@@ -95,7 +95,7 @@ func newLaunchFixture(t *testing.T) *launchFixture {
 	}
 	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
 	t.Setenv("NOVA_LINUX_NOVAD_BIN", stubNovadBinary(t))
-	f.peer = startTestServer(t)
+	f.peer = startTestSandbox(t)
 	f.adapter = &gatedSandboxAdapter{
 		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, f.peer),
 		creating:           make(chan struct{}, 8), gate: make(chan struct{}),

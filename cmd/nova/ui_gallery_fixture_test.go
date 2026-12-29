@@ -129,9 +129,9 @@ func seedGalleryState(st *state.AppState) {
 	st.Threads = galleryThreads()
 	st.Captains = []protocol.Thread{{
 		ID: "cap-release", Kind: protocol.ThreadKindCaptain, ProjectID: "proj-nova", Title: "Release Captain",
-		Status:      protocol.ThreadStatusIdle,
-		CaptainMeta: &protocol.CaptainMeta{Alias: "release", Description: "Ships weekly builds and triages regressions", AvatarEmoji: "🚀", Color: "#8B5CF6"},
-		ProviderID:  "claude", ModelID: "claude-opus-4-6", CreatedAt: ago(30 * 24 * time.Hour), UpdatedAt: ago(2 * time.Hour),
+		Status:         protocol.ThreadStatusIdle,
+		CaptainMeta:    &protocol.CaptainMeta{Alias: "release", Description: "Ships weekly builds and triages regressions", AvatarEmoji: "🚀", Color: "#8B5CF6"},
+		PermissionMode: protocol.PermissionFullAccess, ProviderID: "claude", ModelID: "claude-opus-4-6", CreatedAt: ago(30 * 24 * time.Hour), UpdatedAt: ago(2 * time.Hour),
 	}}
 	st.IssueStates = []protocol.IssueState{
 		{ID: "st-backlog", Name: "Backlog", Category: protocol.IssueCategoryBacklog, Color: "#94A3B8", Position: 0},

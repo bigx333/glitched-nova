@@ -1188,6 +1188,22 @@ var schemaMigrations = []Migration{
 					AND thread_id NOT IN (SELECT thread_id FROM crew_links)`,
 		},
 	},
+	{
+		Version: 24,
+		Name:    "issues_from_vms",
+		Statements: []string{
+			// captain_id can only name a thread of this daemon.
+			`ALTER TABLE issues ADD COLUMN remote_captain_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE issues ADD COLUMN from_host_id TEXT NOT NULL DEFAULT ''`,
+			// The issues that the hub took over from its sandboxes, also those that
+			// the user has deleted since.
+			`CREATE TABLE issue_takeovers (
+				issue_id TEXT PRIMARY KEY,
+				host_id TEXT NOT NULL,
+				taken_at INTEGER NOT NULL
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

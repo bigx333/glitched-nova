@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
@@ -65,7 +66,12 @@ type agentAccessEnv struct {
 
 func newAgentAccessEnv(t *testing.T) *agentAccessEnv {
 	t.Helper()
-	e := &agentAccessEnv{srv: startTestServer(t), repo: initTempGitRepo(t)}
+	return newAgentAccessEnvOn(t, startTestServer(t))
+}
+
+func newAgentAccessEnvOn(t *testing.T, srv *server.Server) *agentAccessEnv {
+	t.Helper()
+	e := &agentAccessEnv{srv: srv, repo: initTempGitRepo(t)}
 	e.user = newConnectedClient(t, e.srv, e.srv.Tokens().Full, protocol.ScopeFull)
 	p, err := e.user.ProjectCreate(t.Context(), protocol.ProjectCreateParams{Name: "shop", RootPath: e.repo})
 	if err != nil {
@@ -314,15 +320,13 @@ func TestAgentCannotDriveThreadWithMoreRights(t *testing.T) {
 	_, err = asks.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: asksThread.ID, ThreadID: free.ID})
 	wantForbidden(t, "captain.crewAdd", err)
 	wantOK(t, "send to a thread with fewer rights", send(asks, low.ID))
-	_, err = newAgentClient(t, e.srv, low.ID).CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: e.project.ID, Title: "Cap", PermissionMode: protocol.PermissionSupervised, WorktreeMode: "checkout"})
-	wantForbidden(t, "captain.create with more rights", err)
+	box := newAgentAccessEnvOn(t, startTestSandbox(t)) // The hub itself has no new Captains.
+	_, err = newAgentClient(t, box.srv, box.thread(t, protocol.PermissionPlan).ID).CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: box.project.ID, Title: "Cap", PermissionMode: protocol.PermissionSupervised, WorktreeMode: "checkout"})
+	wantRefusal(t, "captain.create with more rights", err, protocol.ErrCodeForbidden, "exceeds ceiling")
 	wantOK(t, "the user sends", send(e.user, free.ID))
 
 	// A crew works together in both directions.
-	captain, err := e.user.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: e.project.ID, Title: "Cap", PermissionMode: protocol.PermissionFullAccess, WorktreeMode: "checkout", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	captain := captaintest.OnHub(t, e.srv.Store(), protocol.CaptainCreateParams{ProjectID: e.project.ID, Title: "Cap", PermissionMode: protocol.PermissionFullAccess, WorktreeMode: "checkout", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 	mate := e.thread(t, protocol.PermissionSupervised)
 	if _, err := e.user.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captain.ID, ThreadID: mate.ID}); err != nil {
 		t.Fatal(err)

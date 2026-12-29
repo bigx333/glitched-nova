@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/ownership"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
@@ -30,7 +31,6 @@ import (
 // CAP-12 is the plan for the hub to own all of it.
 var lostWithSandbox = map[string]string{
 	// Belongs on the hub, but tools on a sandbox write to its own daemon.
-	"issues": "CAP-11", "issue states": "CAP-11", "issue labels": "CAP-11", "issue comments": "CAP-11", "issue relations": "CAP-11", "issue links": "CAP-11",
 	"automations": "CAP-12", "automation runs": "CAP-12", "drive": "CAP-12", "memories": "CAP-12",
 	"skills": "CAP-12", "MCP servers": "CAP-12", "settings": "CAP-12", "folders": "CAP-12", "tags": "CAP-12",
 	"projects": "CAP-12", "project setup": "CAP-12", "environment variables": "CAP-12",
@@ -246,7 +246,7 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 
 	// A thread there that works for a Captain on the hub.
 	home := must[*protocol.Project](t, "ProjectCreate")(h.cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Mission control", RootPath: t.TempDir()}))
-	captain := must[*protocol.Thread](t, "CaptainCreate")(h.cli.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: home.ID, Title: "Gemini", ProviderID: "mock", ModelID: "mock-sonnet"}))
+	captain := captaintest.OnHub(t, h.hub.Store(), protocol.CaptainCreateParams{ProjectID: home.ID, Title: "Gemini", ProviderID: "mock", ModelID: "mock-sonnet"})
 	painter := must[*protocol.Thread](t, "ThreadCreate")(h.cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		HostID: h.hostID, ProjectID: project.ID, WorktreeMode: "worktree", Title: "Painter", ProviderID: "mock", ModelID: "mock-sonnet",
 	}))
@@ -360,14 +360,14 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	}
 
 	// What belongs to the user rather than to one thread.
-	state := must[*protocol.IssueState](t, "IssueStateUpsert")(vm.IssueStateUpsert(ctx, protocol.IssueState{Name: "On the pad", Category: protocol.IssueCategoryStarted}))
-	label := must[*protocol.IssueLabel](t, "IssueLabelUpsert")(vm.IssueLabelUpsert(ctx, protocol.IssueLabel{Name: "engine"}))
+	state := must[*protocol.IssueState](t, "IssueStateUpsert")(h.cli.IssueStateUpsert(ctx, protocol.IssueState{Name: "On the pad", Category: protocol.IssueCategoryStarted}))
+	label := must[*protocol.IssueLabel](t, "IssueLabelUpsert")(h.cli.IssueLabelUpsert(ctx, protocol.IssueLabel{Name: "engine"}))
 	blocker := must[*protocol.Issue](t, "IssueCreate")(vm.IssueCreate(ctx, protocol.IssueCreateParams{ProjectID: project.ID, Title: "Buy fuel"}))
 	issue := must[*protocol.Issue](t, "IssueCreate")(vm.IssueCreate(ctx, protocol.IssueCreateParams{
 		ProjectID: project.ID, Title: "Leaking tank", StateID: state.ID, LabelIDs: []string{label.ID},
 	}))
 	must[*protocol.IssueComment](t, "IssueAddComment")(vm.IssueAddComment(ctx, protocol.IssueAddCommentParams{IssueID: issue.ID, Body: "Found the hole"}))
-	must[*protocol.IssueRelation](t, "IssueRelationAdd")(vm.IssueRelationAdd(ctx, protocol.IssueRelationAddParams{IssueID: issue.ID, TargetIssueID: blocker.ID, Kind: protocol.IssueRelationBlockedBy}))
+	must[*protocol.IssueRelation](t, "IssueRelationAdd")(h.cli.IssueRelationAdd(ctx, protocol.IssueRelationAddParams{IssueID: issue.ID, TargetIssueID: blocker.ID, Kind: protocol.IssueRelationBlockedBy}))
 	must[*protocol.Issue](t, "IssueUpdate")(vm.IssueUpdate(ctx, protocol.IssueUpdateParams{ID: issue.ID, LinkedThreadIDs: []string{th.ID}}))
 	getIssue := func(found func(*protocol.Issue) bool) check {
 		return has(func(ctx context.Context, at place) (*protocol.Issue, error) { return at.cli.IssueGet(ctx, issue.ID) }, found)
