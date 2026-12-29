@@ -1,7 +1,7 @@
 package thread
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,7 +32,6 @@ const (
 
 	tocPanelWidth      float32 = 292
 	tocPanelListMax    float32 = 256
-	tocHistoryPage             = 200
 	tocPreviewMaxRunes         = 280
 )
 
@@ -619,67 +618,18 @@ func (ts *chatViewState) hasMore(st *state.AppState, threadID string) bool {
 // loadOlderThreadHistory fetches the page of messages before the oldest
 // loaded one and merges it into the thread.
 func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID string) {
-	msgs := st.ActiveMessages[threadID]
-	if ts.OlderLoading.Peek() || !(ts.HistoryHasMore.Peek() || st.HasEarlierMessages(threadID)) || len(msgs) == 0 || st.Backend == nil {
+	if ts.OlderLoading.Peek() || !(ts.HistoryHasMore.Peek() || st.HasEarlierMessages(threadID)) {
 		return
 	}
-	beforeID := msgs[0].ID
-	params := protocol.MessageListParams{
-		ThreadID: threadID,
-		BeforeID: beforeID,
-		Limit:    tocHistoryPage,
-	}
-	merge := func(loaded protocol.MessageListResult) {
-		if now := st.ActiveMessages[threadID]; len(now) == 0 || now[0].ID != beforeID {
-			return // The chat has caught up meanwhile, and no longer goes back that far.
-		}
-		ts.HistoryHasMore.Set(loaded.HasMore)
-		st.MergeOlderPage(threadID, loaded)
-	}
-	deferReads := st.ThreadBoatStatus(threadID).DeferReads || st.Connection != state.ConnConnected
-	if deferReads {
-		if cache, ok := st.Backend.(state.LocalHistoryCache); ok {
-			if cached, hit := cache.LoadCachedMessages(params); hit && len(cached.Messages) > 0 {
-				merge(cached)
-				return
-			}
-			if st.Connection == state.ConnConnected {
-				ts.OlderLoading.Set(true)
-				var loaded protocol.MessageListResult
-				runBackend(st, func(ctx context.Context) error {
-					p := params
-					p.CacheOnly = true
-					res, err := cache.FetchHubCachedMessages(ctx, p)
-					loaded = res
-					return err
-				}, func(err error) {
-					ts.OlderLoading.Set(false)
-					if err != nil {
-						st.ClearPendingMessageJump(threadID)
-						st.PushToast(state.ToastError, "Earlier messages couldn't be loaded", err.Error())
-						return
-					}
-					merge(loaded)
-				})
-				return
-			}
-			st.PushToast(state.ToastInfo, "Offline", "Reconnect to load earlier messages.")
-		}
-		return
-	}
-	ts.OlderLoading.Set(true)
-	var loaded protocol.MessageListResult
-	runBackend(st, func(ctx context.Context) error {
-		res, err := st.Backend.ListMessages(ctx, params)
-		loaded = res
-		return err
-	}, func(err error) {
-		ts.OlderLoading.Set(false)
-		if err != nil {
+	st.LoadOlderMessages(threadID, ts.OlderLoading.Set, func(page *protocol.MessageListResult, err error) {
+		switch {
+		case errors.Is(err, state.ErrOlderMessagesOffline):
+			st.PushToast(state.ToastInfo, "Offline", err.Error())
+		case err != nil:
 			st.ClearPendingMessageJump(threadID) // or it would be asked for again and again
 			st.PushToast(state.ToastError, "Earlier messages couldn't be loaded", err.Error())
-			return
+		case page != nil:
+			ts.HistoryHasMore.Set(page.HasMore)
 		}
-		merge(loaded)
 	})
 }

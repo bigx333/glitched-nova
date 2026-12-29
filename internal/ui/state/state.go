@@ -2552,7 +2552,7 @@ func (s *AppState) stillSending(shown []protocol.Message, shownQueue []protocol.
 }
 
 // HasEarlierMessages reports whether the hub has messages from before the
-// oldest one here, as far as the latest page told.
+// oldest one here, as far as the pages read told.
 func (s *AppState) HasEarlierMessages(threadID string) bool {
 	msgs := s.ActiveMessages[threadID]
 	return len(msgs) > 0 && msgs[0].ID == s.earlierThan[threadID]
@@ -2570,6 +2570,20 @@ func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResu
 	}
 	delete(s.earlierThan, threadID)
 	s.MergeOlderMessages(threadID, page.Messages)
+	if page.HasMore && len(page.Messages) > 0 {
+		s.NoteEarlierMessages(threadID)
+	}
+}
+
+// NoteEarlierMessages says that the hub has messages from before the oldest one
+// here.
+func (s *AppState) NoteEarlierMessages(threadID string) {
+	if msgs := s.ActiveMessages[threadID]; len(msgs) > 0 {
+		if s.earlierThan == nil {
+			s.earlierThan = make(map[string]string)
+		}
+		s.earlierThan[threadID] = msgs[0].ID
+	}
 }
 
 // UpToDate reports whether res, the latest page, changes nothing here.
