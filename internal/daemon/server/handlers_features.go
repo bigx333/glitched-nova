@@ -23,7 +23,20 @@ import (
 
 // --- 18. issue.* ---
 
+func (s *Server) createIssue(ctx context.Context, p protocol.IssueCreateParams) (protocol.Issue, error) {
+	iss, err := s.store.CreateIssue(ctx, p)
+	if err == nil {
+		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintInsert, iss.ID, protocol.HintScopes{ProjectID: iss.ProjectID, IssueID: iss.ID})
+	}
+	return iss, err
+}
+
 func (s *Server) handleIssueRPC(ctx context.Context, req protocol.Request) (any, error) {
+	if s.onManagedSandbox() {
+		if res, err := s.issuesOnHub(ctx, req); !errors.Is(err, errNotManaged) {
+			return res, err
+		}
+	}
 	switch req.Method {
 	case protocol.MethodIssueList:
 		p, err := decodeParams[protocol.IssueListParams](req.Params)
@@ -44,15 +57,7 @@ func (s *Server) handleIssueRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
-		iss, err := s.store.CreateIssue(ctx, p)
-		if err != nil {
-			return nil, err
-		}
-		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintInsert, iss.ID, protocol.HintScopes{
-			ProjectID: iss.ProjectID,
-			IssueID:   iss.ID,
-		})
-		return iss, nil
+		return s.createIssue(ctx, p)
 
 	case protocol.MethodIssueUpdate:
 		p, err := decodeParams[protocol.IssueUpdateParams](req.Params)

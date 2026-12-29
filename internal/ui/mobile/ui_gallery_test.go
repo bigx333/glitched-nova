@@ -79,6 +79,41 @@ func openChat(id string) func(*mobileGallery) {
 	}
 }
 
+// galTodos is a list of eight items of which done are finished; one of the
+// eight is canceled.
+func galTodos(done int) []protocol.TodoItem {
+	titles := []string{
+		"Read the review queue code", "List open pull requests per project",
+		"Group them by who has to act next, so that a pull request waiting for its author does not hide one that waits for a reviewer",
+		"Add keyboard navigation", "Write the tests", "Render the screens in light and dark", "Open the pull request",
+	}
+	var out []protocol.TodoItem
+	for i, title := range titles {
+		status := "pending"
+		if i < done {
+			status = "completed"
+		} else if i == done {
+			status = "in_progress"
+		}
+		out = append(out, protocol.TodoItem{ID: fmt.Sprint(i), Title: title, Status: status})
+	}
+	return append(out, protocol.TodoItem{ID: "c", Title: "Port the old queue", Status: "canceled"})
+}
+
+func galNoTodos(g *mobileGallery) { g.showTodos(galWorking, nil, false) }
+
+func galTodoScene(id string, done int, open bool) func(*mobileGallery) {
+	return func(g *mobileGallery) { g.showTodos(id, galTodos(done), open) }
+}
+
+// showTodos opens the chat of thread id with todos, and the whole list if open.
+func (g *mobileGallery) showTodos(id string, todos []protocol.TodoItem, open bool) {
+	g.st.UpdateThreadCopies(id, func(th *protocol.Thread) { th.Todos = todos })
+	openChat(id)(g)
+	g.settle()
+	g.sh.TodoSheetOpen = open
+}
+
 // chatAt opens the long markdown chat and scrolls the first text that starts
 // with prefix to just under the header.
 func chatAt(prefix string) func(*mobileGallery) {
@@ -342,6 +377,31 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},
 		{name: "chat-captain-error", setup: openChat(galCapError)},
+
+		// The agent's to-dos.
+		{name: "todos-none", setup: galNoTodos},
+		{name: "todos-some", setup: galTodoScene(galWorking, 4, false)},
+		{name: "todos-some-open", setup: galTodoScene(galWorking, 4, true)},
+		{name: "todos-all-done", setup: galTodoScene(galWorking, 7, false)},
+		{name: "todos-all-done-open", setup: galTodoScene(galWorking, 7, true)},
+		{name: "todos-captain", setup: galTodoScene(galCaptain, 2, false)},
+		{name: "todos-long-open", setup: func(g *mobileGallery) {
+			more := galTodos(4)
+			for i := range 24 {
+				more = append(more, protocol.TodoItem{ID: fmt.Sprint("m", i), Title: fmt.Sprintf("Check screen %d of the phone app again", i+1), Status: "pending"})
+			}
+			g.showTodos(galWorking, more, true)
+		}},
+		{name: "todos-keyboard", setup: func(g *mobileGallery) {
+			g.tt.SetInsets(47, 0, 336, 0)
+			g.showTodos(galWorking, galTodos(4), false)
+		}},
+		{name: "todos-save-failed", setup: func(g *mobileGallery) {
+			g.showTodos(galWorking, galTodos(4), true)
+			g.settle()
+			g.st.Backend = &phoneTodoHub{mockMobileBackend: g.be, todos: galTodos(4), fail: state.ErrBackendUnavailable}
+			g.tap("Open the pull request")
+		}},
 		{name: "composer-draft", setup: func(g *mobileGallery) {
 			openChat(galChat)(g)
 			g.sh.DraftText = "Also add a benchmark for the issue detail page and note the device in the PR."
