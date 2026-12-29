@@ -480,6 +480,79 @@ func TestManagedCloneOpensNothingElseInDataDir(t *testing.T) {
 	}
 }
 
+// A relative root counts from the daemon's working directory, which can be its
+// data directory, and must meet the same guard as the absolute one.
+func TestRelativeRootsMeetDataDirGuard(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	write := func(rel string) {
+		t.Helper()
+		p := filepath.Join(dataDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("NOVA_SENTINEL"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("remote-token")
+	write("secrets/env")
+	write("clones/repo/main.go")
+	// The working directory is a link to the data directory, as $PWD can say.
+	cwd := dataDir + "-link"
+	if err := os.Symlink(dataDir, cwd); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(cwd)
+
+	ctx := context.Background()
+	for _, configured := range []string{dataDir, "."} {
+		wfs := NewFS(WithDataDir(configured))
+		search := NewSearchService(WithSearchDataDir(configured))
+		check := func(op, root string, err error) {
+			t.Helper()
+			if !errors.Is(err, ErrForbiddenPath) {
+				t.Errorf("data dir %q: %s from root %q = %v, want ErrForbiddenPath", configured, op, root, err)
+			}
+		}
+		for _, tc := range []struct{ root, rel string }{
+			{"secrets", "env"},
+			{"./secrets", "env"},
+			{"clones/../secrets", "env"},
+			{"../data/secrets", "env"},
+			{".", "remote-token"},
+			{dataDir + "/secrets", "env"},
+		} {
+			_, err := wfs.ReadFile(ctx, tc.root, tc.rel, 0)
+			check("ReadFile", tc.root, err)
+			_, err = wfs.ListEntries(ctx, tc.root, "", 1)
+			check("ListEntries", tc.root, err)
+			_, err = wfs.Stat(ctx, tc.root, tc.rel)
+			check("Stat", tc.root, err)
+			_, err = wfs.CreateFile(ctx, tc.root, "new", "x")
+			check("CreateFile", tc.root, err)
+			_, err = wfs.WriteFile(ctx, tc.root, "new", "x", "")
+			check("WriteFile", tc.root, err)
+			check("Mkdir", tc.root, wfs.Mkdir(ctx, tc.root, "dir"))
+			check("Rename", tc.root, wfs.Rename(ctx, tc.root, tc.rel, "moved"))
+			check("DeleteFile", tc.root, wfs.DeleteFile(ctx, tc.root, tc.rel))
+			_, err = search.SearchFiles(ctx, protocol.SearchFilesParams{RootPath: tc.root})
+			check("SearchFiles", tc.root, err)
+			_, err = search.SearchContent(ctx, protocol.SearchContentParams{RootPath: tc.root, Query: "NOVA"})
+			check("SearchContent", tc.root, err)
+		}
+		// No root is not the working directory.
+		if entries, err := wfs.ListEntries(ctx, "", "", 1); err == nil {
+			t.Errorf("ListEntries without a root = %+v", entries)
+		}
+		if fc, err := wfs.ReadFile(ctx, "", "remote-token", 0); err == nil {
+			t.Errorf("ReadFile without a root = %+v", fc)
+		}
+		if fc, err := wfs.ReadFile(ctx, "clones/repo", "main.go", 0); err != nil || fc.Content != "NOVA_SENTINEL" {
+			t.Errorf("ReadFile in a clone by a relative root = %+v, %v", fc, err)
+		}
+	}
+}
+
 func TestFsWatchHubDebouncedHeadlessNotifications(t *testing.T) {
 	root := t.TempDir()
 	hub := NewFsWatchHub(

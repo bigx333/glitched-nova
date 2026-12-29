@@ -83,16 +83,8 @@ func WithRipgrepBinary(bin string) SearchOption {
 func WithSearchDataDir(dir string) SearchOption {
 	return func(s *SearchService) {
 		dir = strings.TrimSpace(dir)
-		if dir == "" {
-			return
-		}
-		if abs, err := filepath.Abs(dir); err == nil {
-			dir = abs
-		}
-		if resolved, err := evalSymlinksAllowMissing(dir, true); err == nil {
-			s.dataDir = filepath.Clean(resolved)
-		} else {
-			s.dataDir = filepath.Clean(dir)
+		if dir != "" {
+			s.dataDir = canonicalDataDir(dir)
 		}
 	}
 }
