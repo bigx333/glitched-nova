@@ -123,6 +123,7 @@ func DeterministicDiffPrefix() []string {
 		"--no-color",
 		"--no-ext-diff",
 		"--no-textconv",
+		"--submodule=short",
 		"--src-prefix=a/",
 		"--dst-prefix=b/",
 	}
@@ -137,6 +138,7 @@ func DeterministicDiffTreePrefix() []string {
 		"--no-color",
 		"--no-ext-diff",
 		"--no-textconv",
+		"--submodule=short",
 		"--src-prefix=a/",
 		"--dst-prefix=b/",
 	}

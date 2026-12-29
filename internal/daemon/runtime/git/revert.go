@@ -167,11 +167,7 @@ func (v *Reverter) lock(top string) func() {
 }
 
 func (v *Reverter) top(ctx context.Context, dir string) (string, error) {
-	out, err := v.run.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", err
-	}
-	return canonicalPath(resolveRelative(dir, strings.TrimSpace(out))), nil
+	return v.run.topLevel(ctx, dir)
 }
 
 // readState reads the file itself: no link leads to it.

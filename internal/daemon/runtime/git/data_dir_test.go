@@ -244,14 +244,269 @@ func TestDataDirElsewhereChangesNothing(t *testing.T) {
 	top := canonicalPath(t.TempDir())
 	r := NewRunner()
 	r.SetDataDir(t.TempDir())
-	if got := r.WithoutDataDir(top); got != nil {
-		t.Errorf("arguments = %q", got)
+	if got, err := r.WithoutDataDir(top); got != nil || err != nil {
+		t.Errorf("arguments = %q, %v", got, err)
 	}
-	if got := strings.Join(r.WithoutDataDir(top, "a"), " "); got != "-- a" {
-		t.Errorf("arguments with a path = %q", got)
+	if got, err := r.WithoutDataDir(top, "a"); strings.Join(got, " ") != "-- a" || err != nil {
+		t.Errorf("arguments with a path = %q, %v", got, err)
 	}
-	r.SetDataDir(filepath.Join(top, "data", "worktrees", "x"))
-	if got := r.WithoutDataDir(filepath.Join(top, "data", "worktrees", "x")); got != nil {
-		t.Errorf("arguments in the folder itself = %q", got)
+	inner := filepath.Join(top, "data", "worktrees", "x")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.SetDataDir(filepath.Join(top, "data"))
+	if got, err := r.WithoutDataDir(inner); got != nil || err != nil {
+		t.Errorf("arguments in a folder inside = %q, %v", got, err)
+	}
+}
+
+func (d *dataDirRepo) wantRefused(what string, err error) {
+	d.t.Helper()
+	if !errors.Is(err, ErrDataDir) {
+		d.t.Errorf("%s = %v, want ErrDataDir", what, err)
+	}
+	d.want("nova/data/nova.db", "live\n")
+	d.want("nova/data/secrets/env", "KEY="+secretText+"\n")
+}
+
+// Below the root of a commit, the data folder has another path.
+func TestDataDirByAnotherRevision(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	d.git("add", "-A")
+	d.git("commit", "-q", "-m", "all")
+	snapshot := d.git("rev-parse", "HEAD~1^{tree}")
+	check, err := d.run.ClientRevs(ctx, d.top, []string{snapshot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rev := range []string{"HEAD:nova", "HEAD:nova/data", d.git("rev-parse", "HEAD:nova"), "HEAD:nova/data/nova.db", "HEAD^{tree}"} {
+		_, err := check(rev)
+		d.wantRefused(rev, err)
+	}
+	for rev, want := range map[string]string{"HEAD": d.git("rev-parse", "HEAD"), snapshot: snapshot, EmptyTreeSHA: EmptyTreeSHA} {
+		if got, err := check(rev); err != nil || got != want {
+			t.Errorf("%s = %q, %v, want %q", rev, got, err, want)
+		}
+	}
+
+	// Another worktree has the same commits, but not the folder.
+	other := filepath.Join(t.TempDir(), "other")
+	d.git("worktree", "add", "-q", "-b", "other", other)
+	bundle, err := NewSnapshotManager(d.run, d.data).DiffTrees(ctx, other, nil, "HEAD~1", "HEAD", "")
+	if err != nil || len(bundle.Diff.Files) != 0 {
+		t.Errorf("diff in another worktree = %q, %v", diffPaths(bundle.Diff.Files), err)
+	}
+	if !d.run.SnapshotsFit(ctx, other, d.top) || !d.run.SnapshotsFit(ctx, d.top, other) {
+		t.Error("worktrees of one repository can't show each other's snapshots")
+	}
+	inner := filepath.Join(d.top, "nova")
+	d.git("init", "-q", inner)
+	if d.run.SnapshotsFit(ctx, d.top, inner) || d.run.SnapshotsFit(ctx, other, inner) {
+		t.Error("snapshots of a repository with another root are shown")
+	}
+}
+
+// A file where a folder above the data folder is would replace all of it.
+func TestDataDirUnderAFile(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	blob := d.git("rev-parse", "HEAD:a.txt")
+	index := map[string]string{"GIT_INDEX_FILE": filepath.Join(t.TempDir(), "index")}
+	if _, err := NewRunner().RunText(ctx, d.top, PriorityInteractive, index, "update-index", "--add", "--cacheinfo", "100644,"+blob+",nova"); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := NewRunner().RunText(ctx, d.top, PriorityInteractive, index, "write-tree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.wantRefused("going back", d.run.RestoreTree(ctx, d.top, nil, tree))
+	d.git("branch", "file", d.git("commit-tree", "-m", "file", "-p", "HEAD", tree))
+	d.wantRefused("switching", d.run.Checkout(ctx, d.top, "file", false))
+}
+
+func TestDataDirIsNotCheckedOut(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	d.git("add", "-A")
+	d.git("commit", "-q", "-m", "all")
+	d.git("branch", "with")
+	d.git("branch", "same")
+	d.git("rm", "-r", "-q", "--cached", "nova/data")
+	d.write(".gitignore", "/nova/data\n") // git overwrites ignored files.
+	d.git("add", ".gitignore")
+	d.git("commit", "-q", "-m", "without")
+	d.wantRefused("switching to files of the folder", d.run.Checkout(ctx, d.top, "with", false))
+	d.wantRefused("switching to a commit", d.run.Checkout(ctx, d.top, "HEAD~1", false))
+
+	d.git("update-ref", "refs/remotes/origin/far", "with")
+	d.git("config", "remote.origin.url", d.top)
+	d.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	d.wantRefused("switching to a branch of the remote", d.run.Checkout(ctx, d.top, "far", false))
+	d.git("update-ref", "refs/remotes/origin/fine", "main")
+	for _, branch := range []string{"fine", "main"} {
+		if err := d.run.Checkout(ctx, d.top, branch, false); err != nil || d.git("symbolic-ref", "--short", "HEAD") != branch {
+			t.Errorf("switching to %s: %v", branch, err)
+		}
+	}
+
+	// Between two commits with the same files in it, git leaves them alone.
+	d.git("symbolic-ref", "HEAD", "refs/heads/with")
+	d.git("reset", "-q", "--mixed")
+	if err := d.run.Checkout(ctx, d.top, "same", false); err != nil {
+		t.Error(err)
+	}
+	d.wantRefused("switching away from files of the folder", d.run.Checkout(ctx, d.top, "main", false))
+}
+
+func TestDataDirIsNotPushed(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	remote := t.TempDir()
+	d.git("init", "-q", "--bare", remote)
+	d.git("remote", "add", "origin", remote)
+	if err := d.run.Push(ctx, d.top, "", "", true); err != nil {
+		t.Fatal(err)
+	}
+	d.git("add", "-A")
+	d.git("commit", "-q", "-m", "all")
+	d.git("rm", "-r", "-q", "--cached", "nova/data")
+	d.git("commit", "-q", "-m", "without again")
+	other := filepath.Join(t.TempDir(), "other")
+	d.git("worktree", "add", "-q", "-b", "other", other)
+	d.wantRefused("push", d.run.Push(ctx, d.top, "", "", false))
+	d.wantRefused("push of a branch", d.run.Push(ctx, d.top, "origin", "main", true))
+	d.wantRefused("push from another worktree", d.run.Push(ctx, other, "origin", "other", false))
+	d.git("checkout", "-q", "-b", "fine", "origin/main")
+	d.git("config", "push.default", "matching")
+	d.wantRefused("push of all branches", d.run.Push(ctx, d.top, "", "", false))
+	if err := d.run.Push(ctx, d.top, "", "fine", false); err != nil {
+		t.Error(err)
+	}
+	// What the user pushed is no reason to refuse the next commit.
+	d.git("push", "-q", "origin", "main")
+	d.git("checkout", "-q", "main")
+	d.git("commit", "-q", "--allow-empty", "-m", "more")
+	if err := d.run.Push(ctx, d.top, "", "main", false); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestDataDirInFolderWithSpace(t *testing.T) {
+	ctx := context.Background()
+	top := filepath.Join(canonicalPath(t.TempDir()), "repo ")
+	d := &dataDirRepo{t: t, top: top, data: filepath.Join(top, "data"), run: NewRunner()}
+	d.write("data/env", secretText)
+	d.write("new.txt", "new\n")
+	d.git("init", "-q")
+	d.run.SetDataDir(d.data)
+	st, err := d.run.Status(ctx, top)
+	if err != nil || !slices.Equal(st.Untracked, []string{"new.txt"}) {
+		t.Errorf("status = %+v, %v", st, err)
+	}
+	if ident, err := d.run.CheckoutIdentity(ctx, top); err != nil || ident.Path != top {
+		t.Errorf("folder = %q, %v", ident.Path, err)
+	}
+	if _, err := d.run.WithoutDataDir(filepath.Join(top, "gone")); err == nil {
+		t.Error("a folder that can't be looked at is taken for one without the data folder")
+	}
+}
+
+func TestDataDirInSubmodule(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	d.git("add", "-A")
+	d.git("commit", "-q", "-m", "all")
+	outer := &dataDirRepo{t: t, top: canonicalPath(t.TempDir()), run: d.run}
+	outer.git("init", "-q")
+	outer.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", d.top, "sub")
+	outer.git("-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "sub")
+	outer.git("config", "diff.submodule", "diff")
+	outer.write("sub/nova/data/secrets/env", "KEY=changed "+secretText+"\n")
+	d.run.SetDataDir(filepath.Join(outer.top, "sub", "nova", "data"))
+	diff, err := d.run.DiffUncommitted(ctx, outer.top, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range diff.Files {
+		if strings.Contains(f.Patch, secretText) {
+			t.Errorf("the diff has the submodule's %s: %s", f.Path, f.Patch)
+		}
+	}
+}
+
+func TestDataDirOfHeadIsNotInSnapshots(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	d.git("add", "-A")
+	d.git("commit", "-q", "-m", "all")
+	snap, err := NewSnapshotManager(d.run, d.data).Capture(ctx, CaptureParams{ThreadID: "t", WorktreePath: d.top})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"GIT_ALTERNATE_OBJECT_DIRECTORIES": snap.Checkpoint.StorePath}
+	out, err := NewRunner().RunText(ctx, d.top, PriorityInteractive, env, "ls-tree", "-r", "--name-only", snap.Checkpoint.TreeSHA)
+	if err != nil || out != "a.txt\nnova/readme.txt" || snap.Checkpoint.Stats.FilesChanged != 0 {
+		t.Errorf("snapshot = %q, %+v, %v", out, snap.Checkpoint.Stats, err)
+	}
+	if got := d.git("ls-files", "nova/data"); got == "" {
+		t.Error("the snapshot changed the user's index")
+	}
+}
+
+// What was checked is what is committed: nobody else stages in between.
+func TestDataDirIndexIsLocked(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	d.write("a.txt", "two\n")
+	err := d.run.withIndex(ctx, d.top, func(env map[string]string) error {
+		if _, _, err := NewRunner().Run(ctx, d.top, PriorityInteractive, nil, "add", "nova/data/secrets/env"); err == nil {
+			t.Error("a file was staged meanwhile")
+		}
+		_, _, err := d.run.Run(ctx, d.top, PriorityInteractive, env, "add", "a.txt")
+		return err
+	})
+	if got := d.git("diff", "--cached", "--name-only"); err != nil || got != "a.txt" {
+		t.Errorf("staged = %q, %v", got, err)
+	}
+	lock := filepath.Join(d.top, ".git", "index.lock")
+	d.write(".git/index.lock", "")
+	if _, err := d.run.Commit(ctx, d.top, "locked", nil); err == nil || d.git("log", "-1", "--format=%s") != "first" {
+		t.Errorf("commit while another git has the index = %v", err)
+	}
+	if _, err := os.Stat(lock); err != nil {
+		t.Errorf("the other git's lock is gone: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(d.top, ".git", "index.nova-*")); len(left) > 0 {
+		t.Errorf("left behind: %q", left)
+	}
+}
+
+func TestDataDirIsNotPatched(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	d.git("add", "-A")
+	d.git("commit", "-q", "-m", "all")
+	patch := func(change func()) string {
+		change()
+		out, _, err := NewRunner().Run(ctx, d.top, PriorityInteractive, nil, "diff", "--cached", "-M", "--binary", "HEAD")
+		if err != nil || len(out) == 0 {
+			t.Fatalf("no patch: %v", err)
+		}
+		d.git("reset", "-q", "--hard")
+		return string(out)
+	}
+	for what, p := range map[string]string{
+		"into the folder":               patch(func() { d.git("mv", "a.txt", "nova/data/a.txt") }),
+		"out of the folder":             patch(func() { d.git("mv", "nova/data/nova.db", "b.txt") }),
+		"in place of a folder above it": "diff --git a/nova b/nova\nnew file mode 100644\n--- /dev/null\n+++ b/nova\n@@ -0,0 +1 @@\n+x\n",
+	} {
+		d.wantRefused("a patch "+what, d.run.RefusePatch(ctx, d.top, p))
+	}
+	if err := d.run.RefusePatch(ctx, d.top, patch(func() { d.git("mv", "a.txt", "nova/b.txt") })); err != nil {
+		t.Errorf("a patch beside the folder: %v", err)
+	}
+	if got := d.run.OutsideDataDir(ctx, filepath.Join(d.top, "nova"), []string{"a.txt", "nova/data/nova.db", "nova/data", "nova/database"}); !slices.Equal(got, []string{"a.txt", "nova/database"}) {
+		t.Errorf("outside = %q", got)
 	}
 }

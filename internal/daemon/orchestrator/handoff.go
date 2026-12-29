@@ -101,6 +101,11 @@ func (e *Engine) buildProviderHandoffPreamble(
 	}
 	turnItems, _ := e.store.ListTurnItems(ctx, thread.ID, "")
 	turnDiffs, _ := e.store.ListTurnDiffs(ctx, thread.ID)
+	if e.git != nil && thread.WorktreePath != "" {
+		for i := range turnDiffs {
+			turnDiffs[i].ChangedPaths = e.git.OutsideDataDir(ctx, thread.WorktreePath, turnDiffs[i].ChangedPaths)
+		}
+	}
 
 	return BuildContextHandoff(HandoffInput{
 		Thread:                thread,

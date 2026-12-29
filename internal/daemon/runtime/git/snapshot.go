@@ -223,13 +223,25 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 		"GIT_INDEX_FILE":                   tempIndex,
 	}
 
-	outside := m.runner.WithoutDataDir(ident.Path)
+	rel, err := m.runner.dataDirIn(ident.Path)
+	if err != nil {
+		_ = os.RemoveAll(snapRoot)
+		return SnapshotResult{}, err
+	}
+	outside := withoutDataDir(rel)
 
 	// Seed temp index from HEAD (or empty tree on unborn repo).
 	if ident.HeadSHA != "" {
 		if _, _, err := m.runner.Run(snapCtx, ident.Path, prio, env, "read-tree", ident.HeadSHA); err != nil {
 			_ = os.RemoveAll(snapRoot)
 			return SnapshotResult{}, fmt.Errorf("git snapshot: read-tree HEAD: %w", err)
+		}
+	}
+
+	if rel != "" && ident.HeadSHA != "" { // HEAD may have the data folder.
+		if _, _, err := m.runner.Run(snapCtx, ident.Path, prio, env, "rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", onlyDataDir(rel)); err != nil {
+			_ = os.RemoveAll(snapRoot)
+			return SnapshotResult{}, fmt.Errorf("git snapshot: leave out the data folder: %w", err)
 		}
 	}
 
@@ -301,6 +313,7 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 
 	// Compute diff stats against baseSHA using our isolated object dir + real alternates.
 	numArgs := append(DeterministicDiffTreePrefix(), "-r", "--numstat", "-z", baseSHA, treeSHA)
+	numArgs = append(numArgs, outside...)
 	numOut, _, statErr := m.runner.Run(snapCtx, ident.Path, prio, map[string]string{
 		"GIT_OBJECT_DIRECTORY":             objectsDir,
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES": realObjectsDir,
@@ -332,7 +345,11 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 // resolveCleanHead checks whether dir has a clean working tree with a valid HEAD.
 // If clean, returns (headSHA, headTreeSHA, true) with zero file hashing.
 func (m *SnapshotManager) resolveCleanHead(ctx context.Context, repoPath string, prio Priority) (headSHA, treeSHA string, ok bool) {
-	statusOut, _, err := m.runner.Run(ctx, repoPath, prio, nil, append([]string{"status", "--porcelain=v1", "-z"}, m.runner.WithoutDataDir(repoPath)...)...)
+	rel, err := m.runner.dataDirIn(repoPath)
+	if err != nil {
+		return "", "", false
+	}
+	statusOut, _, err := m.runner.Run(ctx, repoPath, prio, nil, append([]string{"status", "--porcelain=v1", "-z"}, withoutDataDir(rel)...)...)
 	if err != nil || len(statusOut) != 0 {
 		return "", "", false
 	}
@@ -343,6 +360,11 @@ func (m *SnapshotManager) resolveCleanHead(ctx context.Context, repoPath string,
 	treeSHA, err = m.runner.RunText(ctx, repoPath, prio, nil, "rev-parse", "--verify", "HEAD^{tree}")
 	if err != nil || treeSHA == "" {
 		return "", "", false
+	}
+	if rel != "" { // A snapshot hasn't got the data folder, also if HEAD has.
+		if has, err := m.runner.dataDirInTree(ctx, nil, repoPath, rel, treeSHA); err != nil || len(has) > 0 {
+			return "", "", false
+		}
 	}
 	return headSHA, treeSHA, true
 }
@@ -368,11 +390,15 @@ func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, ob
 	}
 
 	env := buildAlternateObjectEnv(ident.CommonGitDir, objectDirs)
+	_, rel, err := m.runner.dataDirOfRepo(ctx, ident.Path)
+	if err != nil {
+		return TreeDiffBundle{}, err
+	}
 	only := []string{"--"}
 	if strings.TrimSpace(pathFilter) != "" {
-		only = m.runner.WithoutDataDir(ident.Path, pathFilter)
-	} else if outside := m.runner.WithoutDataDir(ident.Path); outside != nil {
-		only = outside
+		only = withoutDataDir(rel, pathFilter)
+	} else if rel != "" {
+		only = withoutDataDir(rel)
 	}
 
 	// 1. Raw manifest (modes, OIDs, status).

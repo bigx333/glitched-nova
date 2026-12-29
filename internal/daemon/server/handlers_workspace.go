@@ -217,6 +217,19 @@ func (s *Server) findWorktreePath(ctx context.Context, explicitPath, threadID st
 	return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "worktreePath or threadId with worktree is required", false)
 }
 
+// clientRevs checks the two revisions of a diff that a client asks for.
+func (s *Server) clientRevs(ctx context.Context, dir string, trees []string, from, to string) (string, string, error) {
+	check, err := s.git.ClientRevs(ctx, dir, trees)
+	if err != nil {
+		return "", "", err
+	}
+	if from, err = check(from); err != nil {
+		return "", "", err
+	}
+	to, err = check(to)
+	return from, to, err
+}
+
 func (s *Server) resolveGitTargetHost(ctx context.Context, explicitHostID, threadID string) string {
 	if s.isRemoteHost(explicitHostID) {
 		return explicitHostID
@@ -330,11 +343,13 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		case protocol.DiffScopeTurn:
 			fromSHA := p.FromSHA
 			toSHA := p.ToSHA
-			var objDirs []string
-			if p.ThreadID != "" {
+			var objDirs, trees []string
+			from, _ := s.findWorktreePath(ctx, "", p.ThreadID)
+			if p.ThreadID != "" && s.git.SnapshotsFit(ctx, dir, from) {
 				cps, _ := s.store.ListCheckpoints(ctx, p.ThreadID)
 				seen := make(map[string]bool)
 				for _, cp := range cps {
+					trees = append(trees, cp.TreeSHA)
 					if cp.StorePath != "" && !seen[cp.StorePath] {
 						seen[cp.StorePath] = true
 						objDirs = append(objDirs, cp.StorePath)
@@ -343,6 +358,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 				if fromSHA == "" || toSHA == "" {
 					if tds, err := s.store.ListTurnDiffs(ctx, p.ThreadID); err == nil && len(tds) > 0 {
 						last := tds[len(tds)-1]
+						trees = append(trees, last.FromSHA, last.ToSHA)
 						if fromSHA == "" {
 							fromSHA = last.FromSHA
 						}
@@ -353,6 +369,9 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 				}
 			}
 			if fromSHA != "" && toSHA != "" {
+				if fromSHA, toSHA, err = s.clientRevs(ctx, dir, trees, fromSHA, toSHA); err != nil {
+					return nil, err
+				}
 				bundle, err := s.snapshots.DiffTrees(ctx, dir, objDirs, fromSHA, toSHA, p.Path)
 				if err != nil {
 					return nil, err
@@ -381,6 +400,9 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 				}
 			}
 			if fromSHA != "" && toSHA != "" {
+				if fromSHA, toSHA, err = s.clientRevs(ctx, dir, nil, fromSHA, toSHA); err != nil {
+					return nil, err
+				}
 				bundle, err := s.snapshots.DiffTrees(ctx, dir, nil, fromSHA, toSHA, p.Path)
 				if err != nil {
 					return nil, err
@@ -410,6 +432,11 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		turns, err := s.store.ListTurnDiffs(ctx, p.ID)
 		if err != nil {
 			return nil, err
+		}
+		if dir, err := s.findWorktreePath(ctx, "", p.ID); err == nil {
+			for i := range turns { // Old ones may name files of the data folder.
+				turns[i].ChangedPaths = s.git.OutsideDataDir(ctx, dir, turns[i].ChangedPaths)
+			}
 		}
 		return protocol.GitTurnsResult{Turns: turns}, nil
 

@@ -82,14 +82,14 @@ func (r *Runner) CheckoutIdentity(ctx context.Context, dir string) (protocol.Che
 	if err != nil {
 		return protocol.CheckoutInfo{}, err
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	lines := strings.Split(string(out), "\n")
 	if len(lines) < 3 {
 		return protocol.CheckoutInfo{}, fmt.Errorf("git: unexpected rev-parse output: %q", string(out))
 	}
 
-	topLevel := canonicalPath(resolveRelative(dir, strings.TrimSpace(lines[0])))
-	gitDir := canonicalPath(resolveRelative(dir, strings.TrimSpace(lines[1])))
-	commonGitDir := canonicalPath(resolveRelative(dir, strings.TrimSpace(lines[2])))
+	topLevel := canonicalPath(resolveRelative(dir, lines[0]))
+	gitDir := canonicalPath(resolveRelative(dir, lines[1]))
+	commonGitDir := canonicalPath(resolveRelative(dir, lines[2]))
 	isWorktree := gitDir != commonGitDir
 
 	branch, _ := r.RunText(ctx, topLevel, PriorityInteractive, nil, "symbolic-ref", "--short", "HEAD")
@@ -183,13 +183,14 @@ func parseRepoFullName(remoteURL string) string {
 // Status returns branch, upstream, ahead/behind, staged/modified/untracked/conflicted
 // file lists, and working-tree DiffStat for dir.
 func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, error) {
-	topLevel, err := r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--show-toplevel")
+	topLevel, err := r.topLevel(ctx, dir)
 	if err != nil {
 		return protocol.GitStatus{}, err
 	}
-	topLevel = canonicalPath(resolveRelative(dir, topLevel))
-
-	outside := r.WithoutDataDir(topLevel)
+	outside, err := r.WithoutDataDir(topLevel)
+	if err != nil {
+		return protocol.GitStatus{}, err
+	}
 	out, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil, append([]string{
 		"-c", "core.quotepath=false",
 		"status", "--porcelain=v2", "--branch", "-z",
@@ -323,7 +324,11 @@ func (r *Runner) Checkout(ctx context.Context, dir, branch string, create bool) 
 		_, _, err := r.Run(ctx, dir, PriorityInteractive, nil, "checkout", "-b", branch)
 		return err
 	}
-	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, "checkout", branch, "--")
+	args, err := r.checkoutArgs(ctx, dir, branch)
+	if err != nil {
+		return err
+	}
+	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, args...)
 	return err
 }
 
@@ -399,6 +404,9 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 		}
 		args = append(args, branch)
 	}
+	if err := r.RefusePush(ctx, dir, remote, branch); err != nil {
+		return err
+	}
 	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, args...)
 	return err
 }
@@ -446,15 +454,13 @@ func (r *Runner) DiffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 }
 
 func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter string) (protocol.GitDiffResult, error) {
-	topLevel, err := r.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(topLevel) == "" {
+	topLevel, err := r.topLevel(ctx, dir)
+	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
 			return protocol.GitDiffResult{}, ctx.Err()
 		}
 		return protocol.GitDiffResult{Scope: protocol.DiffScopeUncommitted}, nil
 	}
-	topLevel = canonicalPath(resolveRelative(dir, topLevel))
-
 	headSHA, err := r.ResolveRev(ctx, topLevel, base)
 	if err != nil {
 		if base != "HEAD" {
@@ -476,7 +482,10 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 	if pathFilter != "" {
 		paths = []string{pathFilter}
 	}
-	only := r.WithoutDataDir(topLevel, paths...)
+	only, err := r.WithoutDataDir(topLevel, paths...)
+	if err != nil {
+		return protocol.GitDiffResult{}, err
+	}
 	args = append(args, only...)
 	rawPatch, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil, args...)
 	if err != nil {

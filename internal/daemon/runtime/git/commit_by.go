@@ -1,11 +1,11 @@
 package git
 
 import (
-	"path/filepath"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -104,27 +104,43 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 	if strings.TrimSpace(message) == "" {
 		return "", errors.New("git: commit message is required")
 	}
-	stage, paths := []string{"add", "-A"}, []string(nil)
-	if len(o.Paths) > 0 {
-		stage, paths = []string{"add"}, append([]string{"--"}, o.Paths...)
+	rel, top := "", ""
+	if r.DataDir() != "" {
+		var err error
+		if top, err = r.topLevel(ctx, dir); err != nil {
+			return "", err
+		}
+		if rel, err = r.dataDirIn(top); err != nil {
+			return "", err
+		}
 	}
-	if r.dataDir.Load() != nil {
-		top, err := r.topLevel(ctx, dir)
-		if err != nil {
-			return "", err
-		}
-		if err := r.refuseStagedDataDir(ctx, top); err != nil {
-			return "", err
-		}
-		for _, p := range o.Paths {
-			if rel, err := filepath.Rel(top, canonicalPath(resolveRelative(dir, p))); err == nil && r.refuseDataDir(top, rel) != nil {
+	if rel == "" {
+		return r.commitStaging(ctx, dir, message, o, withoutDataDir("", o.Paths...), nil)
+	}
+	for _, p := range o.Paths {
+		if in, err := filepath.Rel(top, canonicalPath(resolveRelative(dir, p))); err == nil {
+			if inside, _ := placeOf(top, rel, in); inside {
 				return "", ErrDataDir
 			}
 		}
-		paths = r.WithoutDataDir(top, o.Paths...)
 	}
-	stage = append(stage, paths...)
-	if _, _, err := r.Run(ctx, dir, PriorityInteractive, nil, stage...); err != nil {
+	var sha string
+	err := r.withIndex(ctx, dir, func(index map[string]string) error {
+		err := r.refuseStagedDataDir(ctx, top, rel, index)
+		if err == nil {
+			sha, err = r.commitStaging(ctx, dir, message, o, withoutDataDir(rel, o.Paths...), index)
+		}
+		return err
+	})
+	return sha, err
+}
+
+func (r *Runner) commitStaging(ctx context.Context, dir, message string, o CommitOptions, paths []string, env map[string]string) (string, error) {
+	stage := []string{"add"}
+	if len(o.Paths) == 0 {
+		stage = append(stage, "-A")
+	}
+	if _, _, err := r.Run(ctx, dir, PriorityInteractive, env, append(stage, paths...)...); err != nil {
 		return "", err
 	}
 	args := r.identityArgs(ctx, dir, o.By)
@@ -140,7 +156,7 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 		run, cancel = context.WithTimeout(ctx, signingPatience)
 		defer cancel()
 	}
-	if _, _, err := r.Run(run, dir, PriorityInteractive, nil, append(args, commit...)...); err != nil {
+	if _, _, err := r.Run(run, dir, PriorityInteractive, env, append(args, commit...)...); err != nil {
 		if o.Sign {
 			return "", fmt.Errorf("nothing was committed, as it couldn't be signed; the changes are staged: %w", err)
 		}
