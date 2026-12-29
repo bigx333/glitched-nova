@@ -98,6 +98,8 @@ func galTodos(done int) []protocol.TodoItem {
 	return append(out, protocol.TodoItem{ID: "c", Title: "Port the old queue", Status: "canceled"})
 }
 
+func galNoTodos(g *mobileGallery) { g.showTodos(galWorking, nil, false) }
+
 func galTodoScene(id string, done int, open bool) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.showTodos(id, galTodos(done), open) }
 }
@@ -274,6 +276,7 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-captain-error", setup: openChat(galCapError)},
 
 		// The agent's to-dos.
+		{name: "todos-none", setup: galNoTodos},
 		{name: "todos-some", setup: galTodoScene(galWorking, 4, false)},
 		{name: "todos-some-open", setup: galTodoScene(galWorking, 4, true)},
 		{name: "todos-all-done", setup: galTodoScene(galWorking, 7, false)},

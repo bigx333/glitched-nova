@@ -155,7 +155,7 @@ func renderTodoRow(st *state.AppState, threadID string, i int, td protocol.TodoI
 		theme.Divider().Style(mygostyle.Margin(0, 0, 0, ScreenMargin+todoBox+rowGap))
 	}
 	row := ui.Row().Key("mobile-todo-row").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(12, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Start)).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(15, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Start)).
 		Focusable().Role(ui.RoleCheckBox).Label(td.Title).Checked(done).
 		OnClick(func() {
 			mygo.Haptics.Selection()
