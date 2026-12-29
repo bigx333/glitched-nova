@@ -207,7 +207,7 @@ type PendingLaunch struct {
 
 	request        *protocol.LaunchStartParams // when this client started it
 	startedHere    bool
-	hubID          string // the hub it is for
+	hubID          string    // the hub it is for
 	confirmedAt    time.Time // when the hub's record last arrived
 	cancelDelivery context.CancelFunc
 }

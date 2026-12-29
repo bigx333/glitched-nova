@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -42,5 +43,40 @@ func TestPinnedBackendStaysOnItsHub(t *testing.T) {
 	backend.ShowHub("B")
 	if err := send(state.PinHub(backend)); err != nil || hubB.count(protocol.MethodMessageSend) != 1 {
 		t.Fatalf("on B: %v, B got %d", err, hubB.count(protocol.MethodMessageSend))
+	}
+}
+
+// Both apps say which hub they show, or nothing could be sent after a switch.
+func TestMessagesCanBeSentAfterASwitch(t *testing.T) {
+	desktop, _, _ := newSessionManager(t, t.TempDir())
+	phoneBackend, ui := newClientBackend(nil), &lockedUI{}
+	phoneBackend.SetDispatcher(ui.run)
+	phone := NewMobileHubManager(MobileHubManagerOptions{DataDir: t.TempDir(), Backend: phoneBackend, State: state.NewAppState(phoneBackend)})
+	t.Cleanup(phone.Close)
+	for name, app := range map[string]struct {
+		hubs interface {
+			AddAndConnectHub(context.Context, state.HubConnectParams) (state.HubProfileView, error)
+		}
+		backend *clientBackend
+	}{"desktop": {desktop, desktop.backend}, "phone": {phone, phoneBackend}} {
+		t.Run(name, func(t *testing.T) {
+			var before state.Backend
+			for _, hub := range []string{"host-a", "host-b"} {
+				srv := startMockRemoteHubServer(t, hub, "NOVA-7777-8888", "tok")
+				if _, err := app.hubs.AddAndConnectHub(t.Context(), state.HubConnectParams{Name: hub, Address: srv.URL, Token: "tok", Activate: true}); err != nil {
+					t.Fatal(err)
+				}
+				now := state.PinHub(app.backend)
+				if _, err := now.(*clientBackend).ready(); err != nil {
+					t.Fatalf("on %s: %v", hub, err)
+				}
+				if before != nil {
+					if _, err := before.(*clientBackend).ready(); !errors.Is(err, state.ErrBackendUnavailable) {
+						t.Fatalf("pinned before the switch: %v", err)
+					}
+				}
+				before = now
+			}
+		})
 	}
 }
