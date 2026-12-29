@@ -251,6 +251,12 @@ func TestGitConfigWithRealGit(t *testing.T) {
 			t.Errorf("with %q: %q", config, out)
 		}
 	}
+	for _, extra := range []string{"GIT_CONFIG=/dev/null", "GIT_CONFIG_COUNT=bad"} {
+		environ := append(slices.Clone(env), extra)
+		if out, _, _ := run(t, environ, "", helperInput, "git", "-c", "credential.helper=store", "credential", "fill"); strings.Contains(out, testToken) {
+			t.Errorf("with %s and a later helper: %q", extra, out)
+		}
+	}
 	if out := fill("github.com", "credential.https://gitlab.com.helper=store"); !strings.Contains(out, "password="+testToken) {
 		t.Errorf("with a helper for another host: %q", out)
 	}

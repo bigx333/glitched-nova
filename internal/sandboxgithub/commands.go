@@ -172,8 +172,12 @@ var plainScope = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+$`)
 // a helper that may store it, as with "git -c credential.helper=store".
 func sharedWithHelper(ctx context.Context, environ []string) bool {
 	cmd := exec.CommandContext(ctx, "git", "config", "-z", "--get-regexp", `^credential\.(.*\.)?helper$`)
-	cmd.Env = append([]string{}, environ...)
-	out, _ := cmd.Output()
+	// GIT_CONFIG would make only "git config" read another file.
+	cmd.Env = slices.DeleteFunc(append([]string{}, environ...), func(e string) bool { return strings.HasPrefix(e, "GIT_CONFIG=") })
+	out, err := cmd.Output()
+	if exit := (*exec.ExitError)(nil); err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
+		return true // Unknown. Exit code 1 means that there is none.
+	}
 	shared := false
 	for entry := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
 		key, value, _ := strings.Cut(entry, "\n")
