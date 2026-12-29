@@ -3,7 +3,9 @@ package server_test
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 )
 
@@ -121,6 +123,12 @@ func TestRemovedSandboxKeepsItsChatsUntilItIsBack(t *testing.T) {
 				}
 			}
 			h.wantKept(long.ID, 700)
+			// The hub's own copies follow, for search and for when it is away.
+			eventually(t, 30*time.Second, func() bool {
+				found, err := h.cli.SearchGlobal(h.ctx, protocol.SearchGlobalParams{Query: "Gone"})
+				_, kept, kerr := h.hub.Store().GetRemoteThreadReplica(h.ctx, gone.ID)
+				return err == nil && kerr == nil && len(found.Threads) == 0 && !kept
+			}, "a chat that was deleted on the sandbox is still found")
 			// Live again: a change reaches the sandbox.
 			if _, err := h.cli.ThreadArchive(h.ctx, protocol.ThreadToggleParams{ID: long.ID, Value: true}); err != nil {
 				t.Fatal(err)
@@ -143,7 +151,7 @@ func TestRemovedSandboxKeepsItsChatsUntilItIsBack(t *testing.T) {
 
 func TestDeletingARemovedSandbox(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"in Nova", "by its provider", "by its provider once it is listed"} {
+	for _, name := range []string{"in Nova", "by its provider", "by its provider once it is listed", "by its provider, which still lists it"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
@@ -155,7 +163,15 @@ func TestDeletingARemovedSandbox(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				h.adapter.vanish(h.sbID)
+				if name == "by its provider, which still lists it" {
+					h.adapter.mu.Lock()
+					sb := h.adapter.sandboxes[h.sbID]
+					sb.State = sandbox.StateDeleted
+					h.adapter.sandboxes[h.sbID] = sb
+					h.adapter.mu.Unlock()
+				} else {
+					h.adapter.vanish(h.sbID)
+				}
 				if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true}); err != nil {
 					t.Fatal(err)
 				}

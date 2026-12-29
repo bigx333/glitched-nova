@@ -69,8 +69,8 @@ type Config struct {
 	SecretDelete   func(hostID string) error
 	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
 	// HostConnected is called with each new connection, under the host's lock
-	// and before anyone can use it.
-	HostConnected func(host protocol.Host)
+	// and before anyone can use it. An error ends the connection.
+	HostConnected func(hostID string) error
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
@@ -1010,6 +1010,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			host.Capabilities = info.Capabilities
 		}
 	}
+	if m.cfg.HostConnected != nil {
+		if err := m.cfg.HostConnected(host.ID); err != nil {
+			_ = initialStream.Cancel()
+			peerCancel()
+			_ = cli.Close()
+			return cleanupOnFailure(err)
+		}
+	}
 	host.Status = protocol.HostStatusOnline
 	if host.Sandbox != nil {
 		host.Sandbox.CachedThreads = nil
@@ -1034,10 +1042,6 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	saved, err := m.saveHost(ctx, host)
 	if err != nil {
 		saved = host
-	}
-
-	if m.cfg.HostConnected != nil {
-		m.cfg.HostConnected(saved)
 	}
 
 	// Start realtime event fan-in and the peer session before publishing the
