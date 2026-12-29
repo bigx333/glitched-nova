@@ -144,7 +144,7 @@ func TestOldCommandOutputIsForgotten(t *testing.T) {
 }
 
 func TestLateCopyOfTextKeepsHowTheTurnEnded(t *testing.T) {
-	s := state.NewAppState(nil)
+	s := NewAppState(nil)
 	apply := func(d protocol.DeltaEvent) {
 		d.ThreadID, d.RunID = "t", "r"
 		s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
