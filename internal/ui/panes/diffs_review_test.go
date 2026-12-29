@@ -28,6 +28,7 @@ type diffReviewMockBackend struct {
 	diffCalls    []protocol.GitDiffParams
 
 	sendErr   error
+	onSend    func()
 	commitSHA string
 	commitErr error
 	pushErr   error
@@ -41,8 +42,11 @@ type diffReviewMockBackend struct {
 func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.MessageSendParams) (protocol.MessageSendResult, error) {
 	b.mu.Lock()
 	b.sentMessages = append(b.sentMessages, params)
-	sendErr := b.sendErr
+	sendErr, onSend := b.sendErr, b.onSend
 	b.mu.Unlock()
+	if onSend != nil {
+		onSend()
+	}
 	if sendErr != nil {
 		return protocol.MessageSendResult{}, sendErr
 	}
@@ -959,6 +963,22 @@ func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 	comment("First.", "Send")
 	if last := sent(4)[3]; last.Text != first.Text || last.CommandID == first.CommandID {
 		t.Errorf("a new comment went out as %+v, the cleared one as %+v", last, first)
+	}
+
+	// The user changes hubs while the first of two messages is out.
+	comment("Third.", "Queue")
+	switched := make(chan struct{})
+	bk.mu.Lock()
+	bk.onSend = func() { <-switched }
+	bk.mu.Unlock()
+	click("Send Review (2)")
+	st.ResetForHubSwitch()
+	close(switched)
+	waitUntil(t, tt, "the unsent comment", func() bool { return tt.HasText("Send Review (1)") })
+	bk.mu.Lock()
+	defer bk.mu.Unlock()
+	if len(bk.sentMessages) != 5 {
+		t.Errorf("sent %+v after the hub changed", bk.sentMessages[5:])
 	}
 }
 

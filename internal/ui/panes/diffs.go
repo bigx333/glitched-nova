@@ -1246,9 +1246,15 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 					ds.syncAnnotations(ds.selectedPath.Peek())
 					ds.bumpComments()
 					// One after another, so they arrive in this order.
+					epoch := st.HubEpoch()
 					var next func()
 					next = func() {
 						if len(messages) == 0 {
+							return
+						}
+						if epoch != st.HubEpoch() {
+							// Another hub's now: the rest waits for this one.
+							ds.requeue(slices.Concat(messages...))
 							return
 						}
 						sent := messages[0]

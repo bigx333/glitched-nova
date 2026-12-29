@@ -681,11 +681,11 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 				Delivery:      delivery,
 			})
 			m.postUI(st, func() {
-				if epoch != st.HubEpoch() {
-					return
-				}
 				if done != nil {
 					defer done()
+				}
+				if epoch != st.HubEpoch() {
+					return
 				}
 				switch {
 				case err != nil:
