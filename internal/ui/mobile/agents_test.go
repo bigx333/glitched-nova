@@ -89,7 +89,7 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	far, stale := crewThread("far", idle, 70), crewThread("gone", working, 1)
 	a.st.Subagents = []protocol.Thread{sub}
 	a.st.CaptainRosters = map[string][]protocol.Thread{"cap-1": {far, sub, stale, crewThread("w-new", idle, 2)}}
-	a.st.UpsertThread(a.st.Captains[0]) // now in both lists
+	a.st.UpsertThread(a.st.Captains[0])                 // now in both lists
 	for _, tab := range []int{TabMachines, TabAgents} { // the order starts anew
 		a.sh.ActiveTab = tab
 		a.sh.touch()
