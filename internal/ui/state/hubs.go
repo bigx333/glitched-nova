@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
@@ -167,6 +168,11 @@ func (s *AppState) ResetForHubSwitch() {
 	s.PendingMessageJump = make(map[string]string)
 	s.resetLaunches()
 	s.ThreadErrors = make(map[string]string)
+	for _, msgs := range s.UnsentMessages {
+		for i := range msgs { // An older version kept them without their hub.
+			msgs[i].HubID = cmp.Or(msgs[i].HubID, s.ActiveHub.ID)
+		}
+	}
 	s.boatWaking = nil
 	s.ActiveMessages = make(map[string][]protocol.Message)
 	s.turnEndedMessages = nil
@@ -278,6 +284,7 @@ func (s *AppState) RefreshHubs() {
 		}
 		return
 	}
+	epoch := s.HubEpoch()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -286,7 +293,9 @@ func (s *AppState) RefreshHubs() {
 			return
 		}
 		s.Dispatch(func() {
-			s.ApplyHubProfiles(list, activeID)
+			if epoch == s.HubEpoch() { // PinHub goes by ActiveHub
+				s.ApplyHubProfiles(list, activeID)
+			}
 		})
 	}()
 }

@@ -988,11 +988,10 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 		Speed:          speed,
 		PermissionMode: perm,
 	}
-	hub := st.PinHub()
 	runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
-		_, err := hub.SendMessage(ctx, params)
+		_, err := st.Backend.SendMessage(ctx, params)
 		if errors.Is(err, state.ErrBackendUnavailable) {
-			return hub.Call(ctx, protocol.MethodMessageSend, params, nil)
+			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
 		}
 		return err
 	}, func(err error) {

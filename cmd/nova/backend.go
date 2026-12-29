@@ -627,7 +627,7 @@ func (b *clientBackend) ready() (*client.Client, error) {
 	}
 	if b.pinnedTo != nil {
 		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
-		if hubKey != "" && hubKey != b.activeHubKey {
+		if err == nil && hubKey != b.activeHubKey {
 			return nil, fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
 		}
 		return cli, err

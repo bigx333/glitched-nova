@@ -84,6 +84,20 @@ func TestMessageGoesToTheHubOfTheTap(t *testing.T) {
 	}
 }
 
+// A phone can restore messages that an older version kept without their hub.
+func TestRestoredUnsentMessageGetsItsHub(t *testing.T) {
+	hubs, s := switchingState()
+	s.UnsentMessages = map[string][]UnsentMessage{"th": {{CommandID: "c", Text: "Mine"}}}
+	hubs.moveTo(s, "B")
+	if len(s.Unsent("th")) != 0 {
+		t.Fatal("another hub offers it")
+	}
+	hubs.moveTo(s, "A")
+	if len(s.Unsent("th")) != 1 {
+		t.Fatal("it is lost")
+	}
+}
+
 func TestQueuedMessageActionsStayOnTheHubOfTheTap(t *testing.T) {
 	qm := protocol.QueuedMessage{ID: "q1", ThreadID: "th", Text: "Later"}
 	for name, act := range map[string]func(*AppState){
