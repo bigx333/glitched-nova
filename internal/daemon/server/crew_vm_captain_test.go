@@ -543,15 +543,18 @@ func TestReportsFindACaptainOnlyTheHubKnows(t *testing.T) {
 	}, "the report never went to the Captain's VM")
 }
 
+// A project that the Captain names counts, also beside crew without one.
 func TestCrewBesideOthersInANamedProject(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)
-	painter := f.start(t, crewParams("Painter"))
-	p := crewParams("Mate")
-	p.ShareWith, p.WorktreeMode = painter.ID, "scratch"
-	mate := f.start(t, p)
+	p := crewParams("Painter")
+	p.WorktreeMode = "scratch"
+	painter := f.start(t, p)
 	p = crewParams("Reviewer")
-	p.ShareWith, p.ProjectID, p.WorktreeMode = mate.ID, f.kirk.ProjectID, ""
-	if reviewer := f.start(t, p); mate.ProjectID != "" || reviewer.ProjectID != painter.ProjectID {
-		t.Errorf("projects: painter %q, mate %q, reviewer %q", painter.ProjectID, mate.ProjectID, reviewer.ProjectID)
+	p.ShareWith, p.ProjectID = painter.ID, f.kirk.ProjectID
+	if _, err := f.agent.CaptainCrewStart(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); !strings.Contains(l.Error, "Clone it there first") {
+		t.Errorf("the start failed with %q", l.Error)
 	}
 }
