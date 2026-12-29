@@ -252,7 +252,8 @@ func TestPhoneIssueForm(t *testing.T) {
 	f.title.Set("Broken on the phone")
 	f.desc.Set("Steps:\n1. Open it")
 	tapByLabel(t, tt, "Project Site")
-	tapByLabel(t, tt, "Priority Urgent")
+	f.priority.Set(protocol.IssuePriorityUrgent)
+	tt.Frame()
 	hub.fail = errors.New("no room")
 	tapByLabel(t, tt, "Create issue")
 	wantTexts(t, tt, "Not saved. no room")
@@ -280,7 +281,7 @@ func TestPhoneIssueForm(t *testing.T) {
 		t.Fatalf("the draft is %q", f.desc.Peek())
 	}
 	wantTexts(t, tt, "This issue changed while you were editing. Saving replaces the newer text.")
-	tapByLabel(t, tt, "Save")
+	tapByLabel(t, tt, "Save issue")
 	advanceFrames(tt, 600*time.Millisecond)
 	if len(hub.updates) != 1 || hub.updates[0].Title != nil || hub.updates[0].Priority != nil || *hub.updates[0].Description != "Better words." {
 		t.Errorf("sent %+v", hub.updates)

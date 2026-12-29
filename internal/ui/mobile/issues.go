@@ -667,18 +667,32 @@ func renderIssueFormSheet(st *state.AppState, s *Shell) {
 }
 
 func renderIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
-	title, action := "New issue", "Create issue"
+	title, action := "New issue", "Create"
 	if id != "" {
 		title, action = "Edit "+f.was.Code, "Save"
 	}
-	ui.Row().Style(style.Width(style.Fill), style.Padding(0, 8, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		Label(SheetTitle, title, style.Color{}).Style(style.Grow(1), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
+	// The buttons are up here, so that the keyboard leaves room for the text.
+	ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		Label(SheetTitle, title, style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
 		Button("mobile-issue-form-discard", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Discard"}).OnClick(func() {
 			if !f.busy.Peek() {
 				delete(is.forms, id)
 			}
 			is.formSheet.Set(false)
 		})
+		ui.Dynamic(func() {
+			busy := f.busy.Get()
+			off := busy || strings.TrimSpace(f.title.Get()) == ""
+			Button("mobile-issue-form-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: action, AccessLabel: action + " issue", Loading: busy, Disabled: off}).OnClick(func() {
+				if !off {
+					mygo.Haptics.Light()
+					saveIssueForm(st, is, id, f)
+				}
+			})
+		})
+	})
+	ui.Show(func() bool { return f.problem.Get() != "" }, func() {
+		sheetInset().Style(style.Padding(0, ScreenMargin, 8, ScreenMargin)).Children(func() { Notice(theme.ToneDanger, "Not saved. "+f.problem.Get()) })
 	})
 	ui.ScrollView().Key("mobile-issue-form-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(16), style.Padding(4, 0, 16, 0)).Children(func() {
@@ -721,21 +735,6 @@ func renderIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) 
 				}
 				return out
 			}, st)
-		})
-	})
-	ui.Dynamic(func() {
-		busy, problem := f.busy.Get(), f.problem.Get()
-		off := busy || strings.TrimSpace(f.title.Get()) == ""
-		ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 8, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
-			if problem != "" {
-				Notice(theme.ToneDanger, "Not saved. "+problem)
-			}
-			Button("mobile-issue-form-save", ButtonSpec{Variant: ButtonPrimary, Label: action, Loading: busy, Disabled: off}).Style(style.Width(style.Fill)).OnClick(func() {
-				if !off {
-					mygo.Haptics.Light()
-					saveIssueForm(st, is, id, f)
-				}
-			})
 		})
 	})
 }
