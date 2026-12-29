@@ -73,6 +73,9 @@ func TestClaudeNamesTextBlocks(t *testing.T) {
 		if sub := ev.ToolCallUpdate != nil; ev.MidBlock != sub {
 			t.Errorf("MidBlock = %v for %s", ev.MidBlock, ev.Kind)
 		}
+		if d := ev.TextDelta; d != nil && d.Delta == "Sub says." && d.MessageID != "" {
+			t.Errorf("the subagent's text would answer a steer as message %q", d.MessageID)
+		}
 	}
 }
 

@@ -1254,6 +1254,13 @@ func (s *claudeSession) emit(ev AgentEvent) {
 		switch ev.Kind {
 		case EventTextDelta, EventReasoningDelta:
 			if ev.TextDelta != nil && ev.TextDelta.BlockID != open || ev.ReasoningDelta != nil && ev.ReasoningDelta.BlockID != open {
+				// Once shown, its message ID would look like the agent's next
+				// message, which answers a pending steer.
+				if ev.TextDelta != nil {
+					ev.TextDelta.MessageID = ""
+				} else {
+					ev.ReasoningDelta.MessageID = ""
+				}
 				s.afterBlock = append(s.afterBlock, ev)
 				s.blockMu.Unlock()
 				return
@@ -1837,6 +1844,7 @@ func (s *claudeSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 			}
 		}
 		if err != nil {
+			s.setOpenBlock("") // Before an error settles the run.
 			if !errors.Is(err, io.EOF) {
 				s.emit(AgentEvent{
 					Kind: EventError,
