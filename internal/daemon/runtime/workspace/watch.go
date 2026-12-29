@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -114,6 +115,7 @@ type WatchSubscription struct {
 	once     sync.Once
 	sendMu   sync.Mutex
 	closed   bool
+	dropping bool // the last delivery dropped a batch
 }
 
 func (s *WatchSubscription) closeCh() {
@@ -133,15 +135,20 @@ func (s *WatchSubscription) deliver(delta protocol.FSChangeDelta) {
 	}
 	select {
 	case s.ch <- delta:
+		s.dropping = false
+		return
 	default:
-		select {
-		case <-s.ch:
-		default:
-		}
-		select {
-		case s.ch <- delta:
-		default:
-		}
+	}
+	// Drop the oldest batch, and have the newest one say that paths are missing.
+	select {
+	case <-s.ch:
+	default:
+	}
+	delta.Overflow = true
+	s.ch <- delta // only deliver sends, so there is room now
+	if !s.dropping {
+		s.dropping = true
+		log.Printf("workspace: a watcher of %s is too far behind, dropping file changes", s.rootPath)
 	}
 }
 

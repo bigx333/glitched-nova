@@ -291,9 +291,11 @@ type GitChangeDelta struct {
 	Cause        string    `json:"cause,omitempty"` // "watch" | "invocation" | "explicit" | "turn"
 	DiffStat     *DiffStat `json:"diffStat,omitempty"`
 	DirtyPaths   []string  `json:"dirtyPaths,omitempty"`
+	Overflow     bool      `json:"overflow,omitempty"` // DirtyPaths leaves out changes
 }
 
 // FSChangeDelta notifies viewers of debounced workspace filesystem changes.
+// With Overflow, Paths leaves out changes: anything under RootPath may differ.
 type FSChangeDelta struct {
 	RootPath string   `json:"rootPath"`
 	Paths    []string `json:"paths"`

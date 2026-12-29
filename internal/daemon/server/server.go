@@ -573,6 +573,7 @@ func New(cfg Config) (*Server, error) {
 			LocalGit:        gitRunner,
 			LocalWorktrees:  wtMgr,
 			EventSink:       s.publishRemoteRealtime,
+			EventsMissed:    engine.Hub().HostEventsMissed,
 			SecretLookup:    hostSec.Lookup,
 			SecretSave:      hostSec.Save,
 			SecretDelete:    hostSec.Delete,
