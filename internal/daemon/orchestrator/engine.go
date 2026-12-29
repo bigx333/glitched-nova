@@ -5865,7 +5865,7 @@ func (e *Engine) CheckThreadModel(ctx context.Context, providerID, modelID strin
 	if modelID == "" {
 		return nil
 	}
-	if providerID == "" {
+	if strings.TrimSpace(providerID) == "" {
 		prefs, _ := e.store.GetPreferences(ctx)
 		providerID = firstNonEmpty(prefs.DefaultProviderID, e.defaultProviderID())
 	}
