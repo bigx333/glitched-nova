@@ -312,7 +312,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		DataDir:   dataDir,
 		ThreadID:  parent.ID,
 		ProjectID: proj.ID,
-		Client:    agentClient,
+		Client:    newAgentClient(t, srv, parent.ID),
 	}, "request_credentials", map[string]any{
 		"reason": "Need OpenAI key and database URL for verification.",
 		"fields": []map[string]any{

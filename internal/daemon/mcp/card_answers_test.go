@@ -3,9 +3,11 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/protocol"
 )
@@ -80,6 +82,15 @@ func TestMCP_BlockingCardAnswerComesOnce(t *testing.T) {
 	out := decodeToolJSON[output](t, res)
 	if !out.TimedOut {
 		t.Fatalf("want a timeout, got %+v", out)
+	}
+	for name, other := range map[string]*client.Client{
+		"another thread": connectAgentClient(t, srv, "thr_other"),
+		"no thread":      connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent),
+	} {
+		var rpcErr *protocol.RPCError
+		if _, err := other.RequestCollect(ctx, protocol.RequestCollectParams{ID: out.RequestID}); !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeForbidden {
+			t.Errorf("collect as the agent of %s: want forbidden, got %v", name, err)
+		}
 	}
 	if err := resolve(out.RequestID); err != nil {
 		t.Fatalf("RequestResolve: %v", err)
