@@ -5,10 +5,12 @@ package main
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
 
@@ -119,4 +121,46 @@ func (b *clientBackend) heardOf(threadID string, end time.Time) bool {
 	defer b.mu.RUnlock()
 	e := b.turnEnds[threadID]
 	return e != nil && !e.told.Before(end)
+}
+
+// A hub knows how a run on another host ended only from that host.
+func TestHowARunOnAnotherHostEnded(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	hub, vm := startMockDaemon(t), startMockDaemon(t)
+	cli := dialDaemon(t, hub, strings.TrimPrefix(hub.URL(), "http://"))
+	host, err := cli.HostAdd(ctx, protocol.HostAddParams{
+		Name: "VM", Transport: protocol.HostTransportDirect,
+		HTTPURL: vm.URL(), WSURL: vm.WSURL(), Token: vm.Tokens().Full,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.HostConnect(ctx, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	onVM := dialDaemon(t, vm, strings.TrimPrefix(vm.URL(), "http://"))
+	th, err := onVM.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := onVM.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Go"}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		list, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(list.Threads, func(x protocol.Thread) bool { return x.ID == th.ID })
+		if i >= 0 && list.Threads[i].LastTurnEndedAt != nil && list.Threads[i].Status == protocol.ThreadStatusIdle {
+			end := *list.Threads[i].LastTurnEndedAt
+			if status, err := howRunEnded(ctx, cli, th.ID, end); err != nil || status != protocol.RunStatusCompleted {
+				t.Errorf("the run ended as %q, %v", status, err)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
