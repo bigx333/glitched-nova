@@ -351,6 +351,7 @@ type AppState struct {
 	turnEndedMessages          map[string]map[string]bool
 	sendingMessages            map[string]*protocol.Message // see TrackSendingMessage
 	earlierThan                map[string]string            // by thread, the oldest message here that the hub has earlier ones than
+	oldestSure                 map[string]string            // by thread with messages from a copy, the oldest that came from its machine
 	ActiveTurnItems            map[string][]protocol.TurnItem
 	ActiveRequests             map[string][]protocol.RuntimeRequest
 	QueuedMessages             map[string][]protocol.QueuedMessage
@@ -2309,19 +2310,32 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	// The page may begin after messages that never got here. What is from before
 	// those then goes, as loading earlier messages begins at the oldest one and
 	// would never fill the gap.
-	joins := 0 // how many of the existing messages come before the page
+	if s.earlierThan == nil {
+		s.earlierThan = make(map[string]string)
+	}
+	from, joins := 0, 0 // the existing messages to keep before the page
+	if res.Cached {
+		s.noteCopy(threadID, existing)
+	} else if surest, ok := s.oldestSure[threadID]; ok {
+		// Nor does a copy tell where it misses some.
+		delete(s.oldestSure, threadID)
+		if from = slices.IndexFunc(existing, func(m protocol.Message) bool { return m.ID == surest }); from < 0 {
+			from = len(existing)
+		}
+	}
 	if res.HasMore && len(res.Messages) > 0 {
 		first := slices.MinFunc(res.Messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
 		joins = max(0, slices.IndexFunc(existing, func(m protocol.Message) bool { return m.ID == first.ID }))
-		if joins == 0 {
-			if s.earlierThan == nil {
-				s.earlierThan = make(map[string]string)
-			}
+		if joins <= from {
+			joins = 0
 			s.earlierThan[threadID] = first.ID
+		} else if from > 0 {
+			s.earlierThan[threadID] = existing[from].ID
 		}
 	}
+	var older []protocol.Message
 	for i, cur := range existing {
-		if res.HasMore && joins == 0 && cur.CreatedAt.Before(oldestIncoming) {
+		if res.HasMore && (joins == 0 || i < from) && cur.CreatedAt.Before(oldestIncoming) {
 			continue
 		}
 		if cur.Status == "streaming" {
@@ -2356,10 +2370,11 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		}
 		// Keep previously paged-in older messages when the latest page is partial.
 		if i < joins && !have[cur.ID] {
-			merged = append(merged, cur)
+			older = append(older, cur)
 			have[cur.ID] = true
 		}
 	}
+	merged = append(older, merged...)
 	sortMessagesByCreatedAt(merged)
 	sending, sendingQueue := s.stillSending(existing, s.QueuedMessages[threadID], res)
 	merged = append(merged, sending...)
@@ -2548,10 +2563,34 @@ func (s *AppState) HasEarlierMessages(threadID string) bool {
 	return len(msgs) > 0 && msgs[0].ID == s.earlierThan[threadID]
 }
 
+// MergeOlderPage adds a page of messages from before the loaded ones.
+func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResult) {
+	if page.Cached {
+		s.noteCopy(threadID, s.ActiveMessages[threadID])
+	}
+	delete(s.earlierThan, threadID)
+	s.MergeOlderMessages(threadID, page.Messages)
+}
+
+// noteCopy keeps in mind that messages come from a copy, which, unlike the
+// thread's machine, may miss some in between. Only loaded, which came before,
+// has none missing. The rest goes again once the machine gives a page.
+func (s *AppState) noteCopy(threadID string, loaded []protocol.Message) {
+	if _, ok := s.oldestSure[threadID]; ok {
+		return
+	}
+	if s.oldestSure == nil {
+		s.oldestSure = make(map[string]string)
+	}
+	s.oldestSure[threadID] = ""
+	if len(loaded) > 0 {
+		s.oldestSure[threadID] = loaded[0].ID
+	}
+}
+
 // MergeOlderMessages adds an older message.list page (fetched with BeforeID)
 // to a thread's loaded messages, skipping ones it already has.
 func (s *AppState) MergeOlderMessages(threadID string, older []protocol.Message) {
-	delete(s.earlierThan, threadID)
 	if threadID == "" || len(older) == 0 {
 		return
 	}

@@ -285,4 +285,16 @@ func TestClientCacheKeepsNoMessagesFromBeforeAGap(t *testing.T) {
 			t.Errorf("after the page to %d: %d messages, more: %v, want %d from %d, more: %v", step.res.HighSeq, len(got.Messages), got.HasMore, step.n, step.first, step.moreAfter)
 		}
 	}
+	// An older page can come after the gap, or from a copy that has a gap itself.
+	older := page(0, 1, false)
+	older.HighSeq = 13
+	for before, copied := range map[string]bool{"m01": false, "m08": true} {
+		older.Cached = copied
+		if err := cache.SaveThreadHistory(ctx, "hub-a", protocol.MessageListParams{ThreadID: "th", BeforeID: before, Limit: 200}, older); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := cache.LoadThreadHistory(ctx, "hub-a", p); !ok || len(got.Messages) != 5 || !got.HasMore {
+			t.Errorf("after an older page before %s: %d messages, more: %v", before, len(got.Messages), got.HasMore)
+		}
+	}
 }

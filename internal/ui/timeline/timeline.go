@@ -3,6 +3,7 @@
 package timeline
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -262,17 +263,7 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	// Unlinked items go where they happened in time, not after every message,
 	// so they don't pin themselves to the bottom of the chat. Items without a
 	// timestamp keep the old place at the end.
-	slices.SortStableFunc(unlinkedItems, func(a, b protocol.TurnItem) int {
-		switch {
-		case a.CreatedAt.IsZero() && b.CreatedAt.IsZero():
-			return 0
-		case a.CreatedAt.IsZero():
-			return 1
-		case b.CreatedAt.IsZero():
-			return -1
-		}
-		return a.CreatedAt.Compare(b.CreatedAt)
-	})
+	slices.SortStableFunc(unlinkedItems, func(a, b protocol.TurnItem) int { return compareTime(a.CreatedAt, b.CreatedAt) })
 	nextOrphan := 0
 	placeOrphansBefore := func(m protocol.Message) {
 		start := nextOrphan
@@ -350,6 +341,10 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	}
 
 	if tail := slices.Concat(unlinkedItems[nextOrphan:], liveItems); len(tail) > 0 {
+		// A call keeps its place when it finishes.
+		slices.SortStableFunc(tail, func(a, b protocol.TurnItem) int {
+			return cmp.Or(compareTime(a.CreatedAt, b.CreatedAt), cmp.Compare(a.Ordinal, b.Ordinal), cmp.Compare(a.ID, b.ID))
+		})
 		appendItemsEntries("orphan", tail)
 	}
 	entries = dedupeVisualEntries(entries)
@@ -385,6 +380,19 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	}
 
 	return entries
+}
+
+// compareTime sorts a missing time last.
+func compareTime(a, b time.Time) int {
+	switch {
+	case a.IsZero() && b.IsZero():
+		return 0
+	case a.IsZero():
+		return 1
+	case b.IsZero():
+		return -1
+	}
+	return a.Compare(b)
 }
 
 func isCompactionMessage(m protocol.Message) bool {

@@ -525,17 +525,28 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 	}
 
 	stmts := make([]sqlite.Statement, 0, len(res.Messages)+len(res.TurnItems)+7)
+	has := func(id string) (bool, error) {
+		rows, err := db.Query(ctx, `SELECT 1 FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`, key, threadID, id)
+		return len(rows.Values) > 0, err
+	}
+	if p.BeforeID != "" {
+		// The hub's copy may miss messages after these, and a latest page may have
+		// taken the place of what they go with.
+		if joins, err := has(p.BeforeID); err != nil || !joins || res.Cached {
+			return err
+		}
+	}
 
 	// Messages from before a latest page that doesn't reach back to them go, as
 	// nothing would tell that some are missing in between.
 	pastGap := false
 	if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
 		first := slices.MinFunc(res.Messages, func(a, b protocol.Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
-		rows, err := db.Query(ctx, `SELECT 1 FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`, key, threadID, first.ID)
+		joins, err := has(first.ID)
 		if err != nil {
 			return err
 		}
-		pastGap = len(rows.Values) == 0
+		pastGap = !joins
 	}
 
 	if p.BeforeID == "" {

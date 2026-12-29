@@ -105,12 +105,89 @@ func TestCatchingUpWithALongChat(t *testing.T) {
 	if !st.HasEarlierMessages(chat) {
 		t.Error("nothing says that there are earlier messages")
 	}
-	st.MergeOlderMessages(chat, messages[3:7])
-	st.MergeOlderMessages(chat, messages[:3])
+	st.MergeOlderPage(chat, protocol.MessageListResult{Messages: messages[3:7], HasMore: true})
+	st.MergeOlderPage(chat, protocol.MessageListResult{Messages: messages[:3]})
 	if got := rows(st); strings.Count(got, "m") != 12 || !strings.HasSuffix(got, "[c11] m11") || strings.Contains(got, " c") {
 		t.Errorf("with the earlier messages: %s", got)
 	}
 	if st.HasEarlierMessages(chat) {
 		t.Error("there are still earlier messages")
+	}
+}
+
+// The copy of a chat whose machine sleeps may miss messages. What it gives
+// goes again once the machine is there, so that the missing ones can load.
+func TestEarlierMessagesFromACopy(t *testing.T) {
+	list := func(from, to int, cached bool) protocol.MessageListResult {
+		res := protocol.MessageListResult{HasMore: from > 0, Cached: cached}
+		for n := from; n < to; n++ {
+			res.Messages = append(res.Messages, message(n, "r"))
+		}
+		return res
+	}
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: chat}}
+	st.ApplyMessageList(chat, list(8, 12, false))
+	st.ApplyMessageList(chat, list(8, 12, true))
+	st.MergeOlderPage(chat, list(1, 3, true))
+	st.MergeOlderPage(chat, list(0, 1, true))
+	st.ApplyMessageList(chat, list(8, 12, true))
+	if got, want := rows(st), "m0 m1 m2 m8 m9 m10 m11"; got != want {
+		t.Errorf("while the machine sleeps: %s, want %s", got, want)
+	}
+	st.ApplyMessageList(chat, list(9, 13, false))
+	if got, want := rows(st), "m8 m9 m10 m11 m12"; got != want || !st.HasEarlierMessages(chat) {
+		t.Errorf("once it is there: %s, want %s and earlier ones", got, want)
+	}
+	st.MergeOlderPage(chat, list(0, 8, false))
+	st.ApplyMessageList(chat, list(9, 13, false))
+	if got := len(st.MessagesFor(chat)); got != 13 || st.HasEarlierMessages(chat) {
+		t.Errorf("%d messages after loading all, want 13 and no earlier ones", got)
+	}
+
+	// The first page can be from a copy too.
+	st.ActiveMessages[chat] = nil
+	gap := list(0, 3, true)
+	gap.Messages = append(gap.Messages, list(8, 12, true).Messages...)
+	st.ApplyMessageList(chat, gap)
+	st.ApplyMessageList(chat, list(8, 12, false))
+	if got, want := rows(st), "m8 m9 m10 m11"; got != want || !st.HasEarlierMessages(chat) {
+		t.Errorf("after a first page from a copy: %s, want %s and earlier ones", got, want)
+	}
+}
+
+func TestRowsStayWhenCallsFinish(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: chat, ActiveRunID: "r"}}
+	st.ActiveMessages[chat] = []protocol.Message{message(1, "r")}
+	calls := []protocol.TurnItem{call(2, "r"), call(3, "r")}
+	calls[0].Phase, calls[1].Phase, calls[1].MessageID = protocol.TurnPhaseRunning, protocol.TurnPhaseRunning, "m2"
+	st.ActiveTurnItems[chat] = calls
+	key := func() string { e := timeline.Build(st, chat, &st.Threads[0]); return e[len(e)-1].Key }
+	before := key()
+	for _, step := range []func(){
+		func() { calls[1].Phase = protocol.TurnPhaseDone },
+		func() { calls[0].Phase = protocol.TurnPhaseDone },
+		func() { st.Threads[0].ActiveRunID = "" },
+	} {
+		step()
+		if got := rows(st); got != "m1 [c2 c3]" || key() != before {
+			t.Errorf("got %s, key %s, was %s", got, key(), before)
+		}
+	}
+}
+
+// Messages of the same time stay in the hub's order when a page begins between
+// them.
+func TestPageThatBeginsBetweenMessagesOfOneTime(t *testing.T) {
+	a, b, c := message(1, "r"), message(2, "r"), message(3, "r")
+	b.CreatedAt = a.CreatedAt
+	st := state.NewAppState(nil)
+	page := protocol.MessageListResult{Messages: []protocol.Message{b, c}, HasMore: true}
+	st.ApplyMessageList(chat, page)
+	st.MergeOlderPage(chat, protocol.MessageListResult{Messages: []protocol.Message{a}})
+	st.ApplyMessageList(chat, page)
+	if got := rows(st); got != "m1 m2 m3" {
+		t.Errorf("got %s", got)
 	}
 }

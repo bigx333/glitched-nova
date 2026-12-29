@@ -634,7 +634,7 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 			return // The chat has caught up meanwhile, and no longer goes back that far.
 		}
 		ts.HistoryHasMore.Set(loaded.HasMore)
-		st.MergeOlderMessages(threadID, loaded.Messages)
+		st.MergeOlderPage(threadID, loaded)
 	}
 	deferReads := st.ThreadBoatStatus(threadID).DeferReads || st.Connection != state.ConnConnected
 	if deferReads {
