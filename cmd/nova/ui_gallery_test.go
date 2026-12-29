@@ -41,6 +41,9 @@ type galleryScene struct {
 	view  func()           // renders in place of the app shell
 	setup func(g *gallery) // runs after the first frame
 	still bool             // setup leaves a frame mid-animation; skip the final settle
+	// start is the page the app opens on instead of the home page, whose wave
+	// is slow to draw on the CPU.
+	start state.Route
 }
 
 func nav(r state.Route) func(*gallery) {
@@ -324,6 +327,9 @@ func newGallery(t *testing.T, sc galleryScene, dark bool) *gallery {
 	paneMgr := panes.NewManager()
 	routes := buildRouteRenderer(paneMgr, pg)
 
+	if sc.start.Kind != "" {
+		st.Navigate(sc.start)
+	}
 	view := func() {
 		c := ui.Current()
 		c.SetMenuPresentation(ui.PopoverMenus)

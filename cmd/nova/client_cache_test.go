@@ -2,10 +2,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
@@ -142,5 +148,93 @@ func TestMobileClientSQLiteCacheHydratesBeforeNetwork(t *testing.T) {
 		!shouldFallbackToClientHistoryCache(client.ErrConnectionLost) ||
 		!shouldFallbackToClientHistoryCache(state.ErrBackendUnavailable) {
 		t.Fatal("expected unavailable/timeout/transport errors to allow client cache fallback")
+	}
+}
+
+// A chat load that started first but ends last doesn't replace what a later
+// one cached, so the chat shows the newer messages once the hub is gone.
+func TestSlowChatLoadKeepsNewerCachedMessages(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC()
+	msgs := []protocol.Message{
+		{ID: "m1", ThreadID: "t", Role: protocol.RoleUser, Text: "question", CreatedAt: now.Add(-2 * time.Second)},
+		{ID: "m2", ThreadID: "t", Role: protocol.RoleAssistant, Text: "answer", CreatedAt: now.Add(-time.Second)},
+	}
+	asked, release := make(chan struct{}), make(chan struct{})
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		answer := func(id uint64, res protocol.MessageListResult) {
+			ok, _ := json.Marshal(res)
+			raw, _ := json.Marshal(protocol.Response{ID: id, OK: ok})
+			_ = conn.Write(ctx, websocket.MessageText, append(raw, '\n'))
+		}
+		first := true
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Request
+			if json.Unmarshal(data, &req) != nil || req.Method != protocol.MethodMessageList {
+				continue
+			}
+			if !first {
+				answer(req.ID, protocol.MessageListResult{Messages: msgs, HighSeq: 20})
+				continue
+			}
+			first = false
+			close(asked)
+			go func() {
+				<-release
+				answer(req.ID, protocol.MessageListResult{Messages: msgs[:1], HighSeq: 10})
+			}()
+		}
+	}))
+	defer hub.Close()
+
+	cli, err := client.New(client.Options{StaticConfig: &protocol.BootstrapConfig{
+		HTTPURL: hub.URL, WSURL: "ws" + strings.TrimPrefix(hub.URL, "http"), Token: "t", ProtocolVersion: protocol.ProtocolVersion,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cli.Close() }()
+	if err := cli.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	backend := newClientBackend(cli)
+	backend.SetClientCachePath(filepath.Join(t.TempDir(), client.ClientCacheFileName))
+	backend.SetActiveHubKey("hub")
+	defer backend.CloseClientCache()
+
+	p := protocol.MessageListParams{ThreadID: "t", Limit: 200}
+	slow := make(chan error, 1)
+	go func() {
+		_, err := backend.ListMessages(ctx, p)
+		slow <- err
+	}()
+	select {
+	case <-asked:
+	case <-ctx.Done():
+		t.Fatal("the hub was not asked")
+	}
+	if _, err := backend.ListMessages(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-slow; err != nil {
+		t.Fatal(err)
+	}
+
+	backend.SetClient(nil)
+	got, err := backend.ListMessages(ctx, p)
+	if err != nil || !got.Cached || len(got.Messages) != 2 {
+		t.Fatalf("without the hub: %d messages, cached %v, %v; want the 2 newer ones", len(got.Messages), got.Cached, err)
 	}
 }

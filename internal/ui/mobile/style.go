@@ -338,10 +338,12 @@ func Button(key any, spec ButtonSpec) ui.Element {
 }
 
 func button(key any, spec ButtonSpec, square bool, content func(ink mygostyle.Color)) ui.Element {
-	p := ui.Untrack(theme.Current)
-	f := buttonFaceOf(p, spec.Variant, spec.Tone)
-	if spec.Disabled {
-		f = disabledFace(p)
+	ink := func() mygostyle.Color {
+		cur := theme.Current()
+		if spec.Disabled {
+			return disabledFace(cur).ink
+		}
+		return buttonFaceOf(cur, spec.Variant, spec.Tone).ink
 	}
 	h, radius, padX, gap, ts := ButtonHeight, RadiusControl, float32(18), float32(8), RowTitle
 	if spec.Compact {
@@ -363,14 +365,7 @@ func button(key any, spec ButtonSpec, square bool, content func(ink mygostyle.Co
 				}
 				return cf.fill
 			}),
-			mygostyle.TextColor(func() mygostyle.Color {
-				cur := theme.Current()
-				cf := buttonFaceOf(cur, spec.Variant, spec.Tone)
-				if spec.Disabled {
-					cf = disabledFace(cur)
-				}
-				return cf.ink
-			}),
+			mygostyle.TextColor(ink),
 		}
 		if !spec.Disabled && (spec.Variant == ButtonPrimary || spec.Variant == ButtonDangerFilled) {
 			faceAttrs = append(faceAttrs, mygostyle.Shadow(mygostyle.BoxShadow{Y: 1, Color: mygostyle.RGBA(255, 255, 255, 0.18), Inset: true}))
@@ -382,7 +377,8 @@ func button(key any, spec ButtonSpec, square bool, content func(ink mygostyle.Co
 			faceAttrs = append(faceAttrs, mygostyle.MinWidth(0))
 		}
 		ts.Apply(face).Style(faceAttrs...)
-		face.Children(func() { content(f.ink) })
+		// An icon takes its color as it is made.
+		face.Children(func() { ui.DynamicOn(ink, content) })
 	})
 	if name := nonEmpty(spec.AccessLabel, spec.Label); name != "" {
 		b.Label(name)
