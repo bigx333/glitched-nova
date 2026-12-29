@@ -1305,12 +1305,19 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	}
 
 	// Clarify questions: creates live RuntimeRequest and unblocks when user resolves it via daemon RPC.
+	// The new Captain asks. The first one may be in a turn about its finished crew,
+	// and an answer that comes after such a turn is sent as a message instead.
+	askHarness := newServerHarness(t, mcp.Config{
+		ThreadID:  newCap.ID,
+		ProjectID: proj.ID,
+		Client:    fullClient,
+	})
 	resolveDone := make(chan error, 1)
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
 			reqs, rerr := fullClient.RequestList(ctx, protocol.RequestListParams{
-				ThreadID: captain.ID,
+				ThreadID: newCap.ID,
 				Status:   protocol.RequestStatusPending,
 			})
 			if rerr == nil && reqs != nil && len(reqs.Requests) > 0 {
@@ -1330,7 +1337,7 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 		resolveDone <- context.DeadlineExceeded
 	}()
 
-	clarifyRes, _ := h.callTool("clarify_questions", map[string]any{
+	clarifyRes, _ := askHarness.callTool("clarify_questions", map[string]any{
 		"title": "Database Choice",
 		"questions": []map[string]any{
 			{
