@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 
 	"glitched-nova/internal/protocol"
 )
@@ -83,7 +82,7 @@ func (r *Registry) forSandbox(ctx context.Context, providerID protocol.SandboxPr
 
 // checkLogin looks at what the provider answered about a sandbox. Not found
 // counts only for the login that the sandbox was made with. One without a login
-// gets this one if it can use it.
+// gets this one if it sees it as its own, not as one that others share with it.
 func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]string, id string, inst protocol.SandboxInstance, answer error) error {
 	if answer != nil && !errors.Is(answer, ErrSandboxNotFound) {
 		return answer
@@ -104,7 +103,7 @@ func (r *Registry) checkLogin(ctx context.Context, a Adapter, creds map[string]s
 		return answer
 	case answer != nil:
 		return otherLogin(madeName)
-	case access == "owner" || made == "" && access != "view":
+	case access == "owner" || made == "" && access == "":
 		if err := r.Logins.SetSandboxLogin(context.WithoutCancel(ctx), id, account, name); err != nil {
 			slog.Error("record the login of a sandbox", "sandbox", id, "err", err)
 		}
@@ -138,8 +137,9 @@ func (a *BoatAdapter) Login(ctx context.Context, creds map[string]string) (accou
 	if _, _, err := doJSONRequest(ctx, a.HTTPClient, a.ID(), "GET", resolveBaseURL(creds, a.BaseURL, DefaultBoatBaseURL)+"/me", a.headers(creds), nil, &me); err != nil {
 		return "", "", err
 	}
-	if account = strings.TrimSpace(me.User.ID); account == "" {
-		return "", "", errors.New("the answer has no account ID")
+	name = firstNonEmpty(me.User.Login, me.User.Email)
+	if account = firstNonEmpty(me.User.ID, name); account == "" { // Boat need not send the ID.
+		return "", "", errors.New("the answer names no account")
 	}
-	return account, firstNonEmpty(strings.TrimSpace(me.User.Login), strings.TrimSpace(me.User.Email)), nil
+	return account, name, nil
 }

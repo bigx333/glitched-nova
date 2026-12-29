@@ -21,6 +21,7 @@ type boatWithLogins struct {
 	t       *testing.T
 	shared  atomic.Value // the access that other logins have, "" for none
 	offline atomic.Bool
+	unshare atomic.Bool // during the next start
 }
 
 const boatMaker = "ann"
@@ -80,6 +81,16 @@ func (b *boatWithLogins) Stop(ctx context.Context, creds map[string]string, id s
 func (b *boatWithLogins) KeepAlive(_ context.Context, creds map[string]string, _ string, _ int) error {
 	b.touch("renewal", creds)
 	return nil
+}
+
+// StartWithTTL says that there is no such sandbox when ann stops sharing it halfway.
+func (b *boatWithLogins) StartWithTTL(ctx context.Context, creds map[string]string, id string, _ int) (protocol.SandboxInstance, bool, error) {
+	if b.unshare.Load() {
+		b.shared.Store("")
+		return protocol.SandboxInstance{}, false, sandbox.ErrSandboxNotFound
+	}
+	inst, err := b.Start(ctx, creds, id)
+	return inst, true, err
 }
 
 // Delete answers other logins that there is no such sandbox, shared or not.
@@ -254,11 +265,12 @@ func TestOldSandboxesGetTheLoginThatSeesThem(t *testing.T) {
 	if got := h.state(); got != sandbox.StateRunning || login() != "" {
 		t.Fatalf("state %q, login %q after a login that can't see it", got, login())
 	}
-	h.boat.shared.Store("view")
-	h.look()
-	h.wantOtherLogin("Sign in with the one that made it")
-	if got := login(); got != "" {
-		t.Fatalf("login = %q, of one that may only look at it", got)
+	for _, access := range []string{"view", "use"} {
+		h.boat.shared.Store(access)
+		h.look()
+		if got := login(); got != "" {
+			t.Fatalf("login = %q, of one that ann lets %s it", got, access)
+		}
 	}
 	h.signIn(boatMaker)
 	h.hub.ReapIdleSandboxesOnceForTest(h.ctx, time.Now())
@@ -288,7 +300,17 @@ func TestSharedBoatSandboxesWorkForOtherLogins(t *testing.T) {
 	if _, err := h.hub.Store().GetHost(h.ctx, h.hostID); err != nil {
 		t.Errorf("the sandbox is gone from Nova: %v", err)
 	}
-	// Bob could see it when it had no login. Ann made it all the same.
+	if _, err := h.cli.SandboxStop(h.ctx, protocol.SandboxActionParams{SandboxID: h.sbID}); err != nil {
+		t.Fatal(err)
+	}
+	h.boat.unshare.Store(true)
+	if _, err := h.cli.HostConnect(h.ctx, h.hostID); err == nil || !strings.Contains(err.Error(), "sign in as ann") {
+		t.Errorf("waking a sandbox that is no longer shared = %v", err)
+	}
+	if got := h.state(); got != sandbox.StateStopped {
+		t.Errorf("state = %q, want stopped", got)
+	}
+	// A login on record that isn't the maker's gives way to the maker's.
 	if err := h.hub.Store().SetSandboxLogin(h.ctx, h.sbID, "id-bob", "bob"); err != nil {
 		t.Fatal(err)
 	}

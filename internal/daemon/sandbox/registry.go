@@ -442,11 +442,12 @@ func (r *Registry) StartWithTTL(ctx context.Context, providerID protocol.Sandbox
 	}
 	if ttlSeconds > 0 {
 		if ts, ok := a.(TTLStarter); ok {
-			return ts.StartWithTTL(ctx, creds, id, ttlSeconds)
+			inst, applied, err := ts.StartWithTTL(ctx, creds, id, ttlSeconds)
+			return inst, applied, r.checkLogin(ctx, a, creds, id, inst, err)
 		}
 	}
 	inst, err := a.Start(ctx, creds, id)
-	return inst, false, err
+	return inst, false, r.checkLogin(ctx, a, creds, id, inst, err)
 }
 
 // KeepAlive extends the idle auto-stop TTL for providers implementing KeepAliver.
@@ -477,14 +478,10 @@ func (r *Registry) Delete(ctx context.Context, providerID protocol.SandboxProvid
 	if err != nil {
 		return err
 	}
-	err = a.Delete(ctx, creds, id)
-	if errors.Is(err, ErrSandboxNotFound) {
-		// Not found may also mean that this login isn't allowed to.
-		if _, err = r.Get(ctx, providerID, id); err == nil {
-			err = fmt.Errorf("%w: %s didn't let the login that is signed in delete it", ErrOtherLogin, a.Info().Name)
-		}
+	if err := a.Delete(ctx, creds, id); err != nil {
+		return r.checkLogin(ctx, a, creds, id, protocol.SandboxInstance{}, err)
 	}
-	return err
+	return nil
 }
 
 // Fork clones an existing sandbox when the provider implements Forker.
