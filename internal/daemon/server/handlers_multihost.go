@@ -516,6 +516,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 						if inst.Name == "" {
 							inst.Name = prev.Name
 						}
+						if inst.LastError == "" && inst.State == prev.State {
+							inst.LastError = prev.LastError
+						}
 					}
 					if inst.HostID == "" {
 						inst.HostID = sandboxHostID(inst.ProviderID, inst.ID)
@@ -614,28 +617,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		cleanupEphemeral := func(sb protocol.SandboxInstance) {
-			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			providerID := sb.ProviderID
-			if providerID == "" {
-				providerID = inst.ProviderID
-			}
-			sandboxID := sb.ID
-			if sandboxID == "" {
-				sandboxID = inst.ID
-			}
-			hostID := sb.HostID
-			if hostID == "" {
-				hostID = inst.HostID
-			}
-			if providerID != "" && sandboxID != "" {
-				if derr := s.sandboxes.Delete(cleanCtx, providerID, sandboxID); derr != nil && !errors.Is(derr, sandbox.ErrSandboxNotFound) {
-					_ = derr
-				}
-			}
-			if s.hostSecrets != nil && hostID != "" {
-				_ = s.hostSecrets.Delete(hostID)
-			}
+			sb.ProviderID = protocol.SandboxProviderID(firstString(string(sb.ProviderID), string(inst.ProviderID)))
+			sb.ID = firstString(sb.ID, inst.ID)
+			sb.HostID = firstString(sb.HostID, inst.HostID)
+			sb.Name = firstString(sb.Name, inst.Name)
+			_ = s.destroyFailedSetup(ctx, failedSetupHost(sb, true, autoStopIdleMs)) // Listed with the error.
 		}
 
 		handleCreateFailure := func(sb protocol.SandboxInstance, cause error, rpcMsg string) (any, error) {
@@ -1018,9 +1004,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		deleteFailedFork := func() {
-			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-			_ = s.sandboxes.Delete(cleanCtx, inst.ProviderID, inst.ID)
-			cancel()
+			_ = s.destroyFailedSetup(ctx, failedSetupHost(inst, false, 0)) // Listed with the error.
 		}
 
 		// Wait until the forked sandbox reaches running state; delete it on boot
@@ -1316,10 +1300,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		providerID, sandboxID, _, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
 		}
+		s.freshSandboxes.Delete(firstString(existing.HostID, p.HostID))
 		return s.sandboxes.Exec(ctx, providerID, sandboxID, p)
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
@@ -1876,27 +1861,6 @@ func isEphemeralSandboxHost(h protocol.Host) bool {
 	return h.Kind == protocol.HostKindSandbox && h.Sandbox != nil && h.Sandbox.Ephemeral
 }
 
-// deleteFailedLaunchSandbox deletes a sandbox whose setup failed, and everything
-// the hub knows about its host. For any other sandbox see destroySandbox.
-func (s *Server) deleteFailedLaunchSandbox(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID, hostID string) error {
-	if err := s.sandboxes.Delete(ctx, providerID, sandboxID); err != nil && !errors.Is(err, sandbox.ErrSandboxNotFound) {
-		return err
-	}
-	_ = s.store.DeleteSandbox(ctx, sandboxID)
-	if hostID != "" {
-		if s.hosts != nil {
-			_ = s.hosts.RemoveHost(ctx, hostID)
-			s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
-		}
-		if s.hostSecrets != nil {
-			_ = s.hostSecrets.Delete(hostID)
-		}
-		s.forgetRemoteHost(hostID)
-	}
-	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
-	return nil
-}
-
 func sandboxLinkedCaptainsConflictError(caps []protocol.Thread) error {
 	if len(caps) == 1 {
 		capTitle := strings.TrimSpace(caps[0].Title)
@@ -2072,10 +2036,9 @@ func (s *Server) maybeTeardownEmptyEphemeralSandbox(hostID, deletedThreadID stri
 	if err != nil || !isEphemeralSandboxHost(host) {
 		return
 	}
-	if left, err := s.remainingThreadsOnHost(ctx, hostID, deletedThreadID); err == nil && left == 0 {
-		if err := s.deleteFailedLaunchSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, hostID); err != nil {
-			slog.Warn("delete the sandbox of a failed launch", "sandbox", host.Sandbox.SandboxID, "err", err)
-		}
+	left, err := s.remainingThreadsOnHost(ctx, hostID, deletedThreadID)
+	if _, fresh := s.freshSandboxes.Load(hostID); err == nil && left == 0 && fresh {
+		_ = s.destroyFailedSetup(ctx, host) // Listed with the error.
 	}
 }
 
@@ -2314,6 +2277,12 @@ func (s *Server) touchSandboxActivity(hostID string, at time.Time) {
 func (s *Server) touchSandboxActivityForMethod(hostID, method string) {
 	if hosts.IsPassiveRemoteMethod(method) {
 		return
+	}
+	switch method {
+	case protocol.MethodProjectClone, protocol.MethodProjectCreate, protocol.MethodThreadCreate, protocol.MethodCaptainCreate:
+	default:
+		// More than its setup happened there, so it may hold work.
+		s.freshSandboxes.Delete(hostID)
 	}
 	s.touchSandboxActivity(hostID, time.Now().UTC())
 }

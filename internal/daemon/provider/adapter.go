@@ -279,6 +279,10 @@ type TurnStartedEvent struct {
 // TextDeltaEvent streams incremental assistant text.
 type TextDeltaEvent struct {
 	MessageID string `json:"messageId,omitempty"`
+	// BlockID names the block of text that Delta is a piece of. Pieces of one
+	// block join as sent; another block starts a new paragraph. Without a
+	// BlockID, Delta goes on with the block before it.
+	BlockID string `json:"blockId,omitempty"`
 	Index     int    `json:"index,omitempty"`
 	Delta     string `json:"delta"`
 	Done      bool   `json:"done,omitempty"`
@@ -287,6 +291,7 @@ type TextDeltaEvent struct {
 // ReasoningDeltaEvent streams incremental thinking / reasoning text.
 type ReasoningDeltaEvent struct {
 	MessageID string `json:"messageId,omitempty"`
+	BlockID   string `json:"blockId,omitempty"` // As in TextDeltaEvent.
 	Index     int    `json:"index,omitempty"`
 	Delta     string `json:"delta"`
 	Done      bool   `json:"done,omitempty"`

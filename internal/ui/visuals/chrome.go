@@ -2,6 +2,7 @@ package visuals
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -15,6 +16,9 @@ const (
 	lightboxMinZoom  = 50
 	lightboxMaxZoom  = 200
 	lightboxZoomStep = 25
+
+	lightboxMaxImageZoom = 400
+	lightboxPanStep      = 80
 )
 
 // VisualChromeSpec configures the quiet frameless header and action affordances
@@ -309,6 +313,14 @@ type LightboxState struct {
 	ZoomPercent *ui.Signal[int]
 	Images      *ui.Signal[[]ImageItem]
 	ImageIndex  *ui.Signal[int]
+
+	// In image mode ZoomPercent is of the image's own size, one image pixel to
+	// a DIP at 100, and follows the size that fits the stage while fit is set.
+	fit       *ui.Signal[bool]
+	pan       *ui.ScrollState
+	stage     ui.Size // room for the image, as last laid out
+	natural   ui.Size // the shown image's own size
+	pinchRest float64 // zoom asked for by a pinch or wheel but below 1%
 }
 
 // NewLightboxState constructs a closed LightboxState at 100% zoom.
@@ -321,6 +333,9 @@ func NewLightboxState() *LightboxState {
 		ZoomPercent: ui.NewSignal(100),
 		Images:      ui.NewSignalFunc([]ImageItem(nil), nil),
 		ImageIndex:  ui.NewSignal(0),
+		fit:         ui.NewSignal(true),
+		pan:         ui.NewScrollState(),
+		pinchRest:   1,
 	}
 }
 
@@ -354,6 +369,9 @@ func (l *LightboxState) OpenImages(items []ImageItem, startIndex int) {
 	l.Title.Set(items[idx].Title)
 	l.Description.Set(items[idx].Description)
 	l.ZoomPercent.Set(100)
+	l.fit.Set(true)
+	l.pan.ScrollTo(0, 0)
+	l.pinchRest = 1
 	l.Open.Set(true)
 }
 
@@ -362,19 +380,146 @@ func (l *LightboxState) Close() {
 	l.Open.Set(false)
 }
 
-// ZoomIn increases zoom by 25% up to 200%.
+// ZoomIn increases zoom by 25%, up to 200%, or 400% for images.
 func (l *LightboxState) ZoomIn() {
+	if l.Mode.Peek() == LightboxImageGallery {
+		l.zoomImageTo((l.ZoomPercent.Peek()/lightboxZoomStep+1)*lightboxZoomStep, l.stageCenter())
+		return
+	}
 	l.ZoomPercent.Set(min(lightboxMaxZoom, l.ZoomPercent.Peek()+lightboxZoomStep))
 }
 
-// ZoomOut decreases zoom by 25% down to 50%.
+// ZoomOut decreases zoom by 25% down to 50%, or to where a larger image fits.
 func (l *LightboxState) ZoomOut() {
+	if l.Mode.Peek() == LightboxImageGallery {
+		l.zoomImageTo((l.ZoomPercent.Peek()-1)/lightboxZoomStep*lightboxZoomStep, l.stageCenter())
+		return
+	}
 	l.ZoomPercent.Set(max(lightboxMinZoom, l.ZoomPercent.Peek()-lightboxZoomStep))
 }
 
-// ResetZoom resets zoom to 100%.
+// ResetZoom resets zoom to 100%, or fits an image in the lightbox.
 func (l *LightboxState) ResetZoom() {
+	if l.Mode.Peek() == LightboxImageGallery {
+		l.zoomImageTo(l.fitPercent(), l.stageCenter())
+		return
+	}
 	l.ZoomPercent.Set(100)
+}
+
+// ActualSize shows an image at its own size.
+func (l *LightboxState) ActualSize() {
+	if l.Mode.Peek() == LightboxImageGallery {
+		l.zoomImageTo(100, l.stageCenter())
+	}
+}
+
+func (l *LightboxState) stageCenter() ui.Point {
+	return ui.Point{X: l.stage.Width / 2, Y: l.stage.Height / 2}
+}
+
+// fitPercent is the zoom at which the whole image shows, never enlarging it.
+func (l *LightboxState) fitPercent() int {
+	if l.natural.Width <= 0 || l.natural.Height <= 0 || l.stage.Width <= 0 || l.stage.Height <= 0 {
+		return 100
+	}
+	return clampInt(int(100*min(l.stage.Width/l.natural.Width, l.stage.Height/l.natural.Height)), 1, 100)
+}
+
+// zoomImageTo zooms the image, keeping what it shows at a point of the stage
+// under that point.
+func (l *LightboxState) zoomImageTo(percent int, at ui.Point) {
+	fit := l.fitPercent()
+	from, to := l.ZoomPercent.Peek(), clampInt(percent, min(lightboxMinZoom, fit), lightboxMaxImageZoom)
+	l.fit.Set(to == fit)
+	l.pinchRest = 1
+	if to == from {
+		return
+	}
+	along := func(scrolled, at, natural, stage float32) float32 {
+		before, after := natural*float32(from)/100, natural*float32(to)/100
+		onImage := (scrolled + at - max(0, (stage-before)/2)) / before
+		return max(0, onImage*after+max(0, (stage-after)/2)-at)
+	}
+	// Several zooms can come before the first is laid out, as from a fast pinch.
+	left, top := l.pan.X(), l.pan.Y()
+	if x, y, ok := l.pan.Target(); ok {
+		zoom := float32(from) / 100
+		left = min(x, max(0, l.natural.Width*zoom-l.stage.Width))
+		top = min(y, max(0, l.natural.Height*zoom-l.stage.Height))
+	}
+	x := along(left, at.X, l.natural.Width, l.stage.Width)
+	y := along(top, at.Y, l.natural.Height, l.stage.Height)
+	l.ZoomPercent.Set(to)
+	l.pan.ScrollTo(x, y)
+}
+
+// zoomImageBy zooms the image by a pinch's or wheel's factor around a point of
+// the stage, adding up steps too small to show.
+func (l *LightboxState) zoomImageBy(factor float64, at ui.Point) {
+	from := l.ZoomPercent.Peek()
+	want := float64(from) * l.pinchRest * factor
+	if to := int(math.Round(want)); to != from {
+		l.zoomImageTo(to, at)
+		return
+	}
+	l.pinchRest = want / float64(from)
+}
+
+// toggleImageZoom goes between the whole image and its own size, or twice that
+// for an image that already fits at its own.
+func (l *LightboxState) toggleImageZoom(at ui.Point) {
+	switch {
+	case !l.fit.Peek():
+		l.zoomImageTo(l.fitPercent(), at)
+	case l.fitPercent() < 100:
+		l.zoomImageTo(100, at)
+	default:
+		l.zoomImageTo(200, at)
+	}
+}
+
+// imageKey handles the keys of image mode: +, - and 0 zoom, 1 shows the actual
+// size, the arrows move a zoomed image or else go through the gallery, and
+// Escape closes.
+func (l *LightboxState) imageKey(k ui.KeyEvent) bool {
+	if k.Mods != 0 && !(k.Mods == ui.Shift && k.Key == ui.KeyEqual) {
+		return false
+	}
+	pannable := l.pan.MaxX() > 0 || l.pan.MaxY() > 0
+	move := func(dx, dy float32) bool {
+		if pannable {
+			l.pan.ScrollTo(max(0, l.pan.X()+dx), max(0, l.pan.Y()+dy))
+		}
+		return pannable
+	}
+	switch k.Key {
+	case ui.KeyEqual:
+		l.ZoomIn()
+	case ui.KeyMinus:
+		l.ZoomOut()
+	case ui.Key0:
+		l.ResetZoom()
+	case ui.Key1:
+		l.ActualSize()
+	case ui.KeyEscape: // here, before a button's tip takes it
+		l.Close()
+	case ui.KeyUp:
+		return move(0, -lightboxPanStep)
+	case ui.KeyDown:
+		return move(0, lightboxPanStep)
+	case ui.KeyLeft:
+		if !move(-lightboxPanStep, 0) {
+			l.PrevImage()
+		}
+	case ui.KeyRight:
+		if !move(lightboxPanStep, 0) {
+			l.NextImage()
+		}
+	default:
+		return false
+	}
+	return true
 }
 
 // NextImage advances to the next image in gallery mode (wrapping around).
@@ -402,7 +547,7 @@ func (l *LightboxState) PrevImage() {
 }
 
 // RenderLightbox mounts the in-app fullscreen visual inspection dialog using
-// ui.DialogBase (supporting Escape and backdrop dismissal plus 50%..200% zoom).
+// ui.DialogBase (supporting Escape and backdrop dismissal plus zoom).
 func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom float64), renderWidget func()) {
 	if st == nil {
 		return
@@ -417,27 +562,23 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 		theme.ModalSurface(panel, theme.Palette{}).Key("visual-lightbox-panel").Style(
 			s.Width(s.Percent(92)),
 			s.Height(s.Percent(90)),
-			s.MaxWidth(1160),
-			s.MaxHeight(860),
+			// An image takes all the room there is.
+			s.MaxWidth(func() float32 {
+				if st.Mode.Get() == LightboxImageGallery {
+					return math.MaxInt16
+				}
+				return 1160
+			}),
+			s.MaxHeight(func() float32 {
+				if st.Mode.Get() == LightboxImageGallery {
+					return math.MaxInt16
+				}
+				return 860
+			}),
 			s.Overflow(s.Clip),
 		)
 		panel.OnKey(func(k ui.KeyEvent) bool {
-			if k.Mods != 0 {
-				return false
-			}
-			switch k.Key {
-			case ui.KeyRight:
-				if st.Mode.Peek() == LightboxImageGallery {
-					st.NextImage()
-					return true
-				}
-			case ui.KeyLeft:
-				if st.Mode.Peek() == LightboxImageGallery {
-					st.PrevImage()
-					return true
-				}
-			}
-			return false
+			return st.Mode.Peek() == LightboxImageGallery && st.imageKey(k)
 		})
 
 		// Top lightbox toolbar
@@ -501,6 +642,14 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 						Label:   "+",
 						Tooltip: "Zoom in",
 					}).Label("Zoom in").OnClick(st.ZoomIn)
+				})
+				ui.Show(func() bool { return st.Mode.Get() == LightboxImageGallery }, func() {
+					theme.Button("visual-lightbox-actual-size", theme.ButtonSpec{
+						Variant: theme.ButtonGhost,
+						Size:    theme.SizeCompact,
+						Label:   "1:1",
+						Tooltip: "Actual size (1)",
+					}).Label("Actual size").OnClick(st.ActualSize)
 				})
 
 				theme.Button("visual-lightbox-close", theme.ButtonSpec{
@@ -578,46 +727,7 @@ func renderLightboxGallery(st *LightboxState, cache *ImageCache) {
 				}).Label("Previous image").OnClick(st.PrevImage)
 			})
 
-			ui.ScrollView().Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(theme.Space8)).Children(func() {
-					ui.DynamicOn(func() string {
-						rev := uint64(0)
-						if cache != nil {
-							rev = cache.Rev().Get()
-						}
-						return fmt.Sprintf("%d:%d:%d", st.ImageIndex.Get(), st.ZoomPercent.Get(), rev)
-					}, func(string) {
-						imgs := st.Images.Peek()
-						idx := st.ImageIndex.Peek()
-						if idx < 0 || idx >= len(imgs) {
-							return
-						}
-						item := imgs[idx]
-						zoomScale := float32(st.ZoomPercent.Peek()) / 100.0
-						cached, ok := cache.Lookup(item)
-						if !ok {
-							theme.Spinner(24, s.Palette.Accent)
-							return
-						}
-						if !cached.Valid() {
-							theme.Small.Apply(ui.Text("Unable to load image")).Style(
-								s.TextColor(func() s.Color { return theme.Current().TextMuted }),
-							)
-							return
-						}
-						iw, ih := cached.Width, cached.Height
-						if iw <= 0 || ih <= 0 {
-							iw, ih = item.Width, item.Height
-						}
-						baseW, baseH := fittedImageBox(iw, ih, 840, 620)
-						cached.imageElement().Fit(ui.Contain).Key("visual-lightbox-img").Style(
-							s.Width(baseW*zoomScale),
-							s.Height(baseH*zoomScale),
-							s.Radius(theme.CardRadius),
-						)
-					})
-				})
-			})
+			renderLightboxImageStage(st, cache)
 
 			ui.Show(func() bool { return len(st.Images.Get()) > 1 }, func() {
 				theme.Button("visual-lightbox-next", theme.ButtonSpec{
@@ -636,6 +746,147 @@ func renderLightboxGallery(st *LightboxState, cache *ImageCache) {
 			)
 		})
 	})
+}
+
+// renderLightboxImageStage shows the gallery's current image, which the wheel, a
+// drag and the arrow keys move once it is zoomed beyond the stage.
+func renderLightboxImageStage(st *LightboxState, cache *ImageCache) {
+	// The stage takes the focus as the lightbox opens: on the first button of
+	// the bar, that button's tip would take the first Escape.
+	stage := ui.Box().Key("visual-lightbox-stage").Label("Image viewer").TrackScroll(st.pan).
+		TabStop(false).AutoFocus(ui.FocusOptions{NoRing: true}).
+		Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Height(s.Fill), s.Overflow(s.ScrollBoth))
+	size := stage.Size()
+	current := func() (ImageItem, CachedImage, bool) {
+		if cache != nil {
+			cache.Rev().Get()
+		}
+		imgs, idx := st.Images.Get(), st.ImageIndex.Get()
+		if idx < 0 || idx >= len(imgs) {
+			return ImageItem{}, CachedImage{}, false
+		}
+		cached, ok := cache.Lookup(imgs[idx])
+		return imgs[idx], cached, ok
+	}
+	type view struct {
+		natural, stage ui.Size
+		fit            bool
+	}
+	ui.Watch(func() view {
+		item, cached, _ := current()
+		return view{naturalImageSize(item, cached), size.Get(), st.fit.Get()}
+	}, func(v, _ view) {
+		st.natural, st.stage = v.natural, v.stage
+		if v.fit {
+			st.ZoomPercent.Set(st.fitPercent())
+		}
+	})
+	// at is a point of the window on the stage.
+	at := func(p ui.Point) ui.Point {
+		b := stage.LayoutBounds()
+		return ui.Point{X: p.X - b.X, Y: p.Y - b.Y}
+	}
+	stage.OnScroll(func(ev ui.ScrollEvent) bool {
+		if ev.Mods&(ui.Cmd|ui.Ctrl) == 0 {
+			return false
+		}
+		st.zoomImageBy(math.Exp(-float64(ev.DY)/200), ui.Point{X: ev.X, Y: ev.Y})
+		return true
+	})
+	stage.OnPinch(func(p ui.Pinch) { st.zoomImageBy(float64(p.Scale), ui.Point{X: p.X, Y: p.Y}) })
+
+	stage.Children(func() {
+		ui.DynamicOn(func() string {
+			rev := uint64(0)
+			if cache != nil {
+				rev = cache.Rev().Get()
+			}
+			return fmt.Sprintf("%d:%d:%t", st.ImageIndex.Get(), rev, size.Get().Width > 0)
+		}, func(string) {
+			if size.Peek().Width <= 0 {
+				return
+			}
+			var item ImageItem
+			var cached CachedImage
+			var ok bool
+			ui.Untrack(func() bool { item, cached, ok = current(); return ok })
+			natural := naturalImageSize(item, cached)
+			zoomed := func() ui.Size {
+				zoom := float32(st.ZoomPercent.Get()) / 100
+				return ui.Size{Width: natural.Width * zoom, Height: natural.Height * zoom}
+			}
+			if !ok || !cached.Valid() {
+				zoomed = func() ui.Size { return ui.Size{} }
+			}
+			canvas := ui.Row().Key("visual-lightbox-canvas").Style(
+				s.Width(func() float32 { return max(size.Get().Width, zoomed().Width) }),
+				s.Height(func() float32 { return max(size.Get().Height, zoomed().Height) }),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+			)
+			canvas.Children(func() {
+				if !ok {
+					theme.Spinner(24, s.Palette.Accent)
+					return
+				}
+				if !cached.Valid() {
+					theme.Small.Apply(ui.Text("Unable to load image")).Style(
+						s.TextColor(func() s.Color { return theme.Current().TextMuted }),
+					)
+					return
+				}
+				label := item.Title
+				if label == "" {
+					label = "Image"
+				}
+				img := cached.imageElement().Fit(ui.Contain).Key("visual-lightbox-img").Label(label).Style(
+					s.Width(func() float32 { return zoomed().Width }),
+					s.Height(func() float32 { return zoomed().Height }),
+					s.NoShrink(true),
+					s.Cursor(func() s.CursorShape {
+						if st.fit.Get() {
+							return s.CursorZoomIn
+						}
+						return s.CursorGrab
+					}),
+				)
+				var pressed, scrolled ui.Point
+				var dragged bool
+				img.OnPointer(func(ev ui.PointerEvent) {
+					if ev.Button != 0 {
+						return
+					}
+					switch ev.Kind {
+					case ui.PointerPress:
+						pressed, scrolled, dragged = ev.Window, ui.Point{X: st.pan.X(), Y: st.pan.Y()}, false
+					case ui.PointerMove:
+						dx, dy := ev.Window.X-pressed.X, ev.Window.Y-pressed.Y
+						if dragged = dragged || max(dx, -dx, dy, -dy) > 4; dragged {
+							st.pan.ScrollTo(max(0, scrolled.X-dx), max(0, scrolled.Y-dy))
+						}
+					case ui.PointerRelease:
+						// A finger taps twice, as in photo apps.
+						if !dragged && (ev.Pointer != ui.PointerTouch || ev.Clicks == 2) {
+							st.toggleImageZoom(at(ev.Window))
+						}
+					}
+				})
+			})
+		})
+	})
+}
+
+// naturalImageSize is the size an image shows at 100%.
+func naturalImageSize(item ImageItem, cached CachedImage) ui.Size {
+	w, h := cached.Width, cached.Height
+	if w <= 0 || h <= 0 {
+		w, h = item.Width, item.Height
+	}
+	if w <= 0 || h <= 0 {
+		w, h = 480, 280
+	}
+	return ui.Size{Width: float32(w), Height: float32(h)}
 }
 
 // RenderHTMLBody renders an inline HTML visual's live WebView (or cached PNG

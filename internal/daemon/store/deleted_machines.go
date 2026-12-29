@@ -48,12 +48,16 @@ func (s *Store) ListDeletedMachines(ctx context.Context) ([]protocol.DeletedMach
 // ForgetDeletedMachine removes the record of a deleted machine and every chat
 // kept from it.
 func (s *Store) ForgetDeletedMachine(ctx context.Context, hostID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `DELETE FROM remote_messages_replica WHERE host_id = ?`, Args: []any{hostID}},
-		{SQL: `DELETE FROM remote_turn_items_replica WHERE host_id = ?`, Args: []any{hostID}},
-		{SQL: `DELETE FROM remote_threads_replica WHERE host_id = ?`, Args: []any{hostID}},
-		{SQL: `DELETE FROM deleted_machines WHERE host_id = ?`, Args: []any{hostID}},
-	})
+	rows, err := s.readQuery(ctx, `SELECT thread_id FROM remote_threads_replica WHERE host_id = ?`, hostID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows.Values {
+		if err := s.DeleteRemoteThreadHistoryCache(ctx, asString(r[0])); err != nil {
+			return err
+		}
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM deleted_machines WHERE host_id = ?`, Args: []any{hostID}}})
 	return err
 }
 

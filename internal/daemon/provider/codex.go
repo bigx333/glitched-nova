@@ -2325,18 +2325,26 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			Raw:  append(json.RawMessage(nil), rawLine...),
 			TextDelta: &TextDeltaEvent{
 				MessageID: msgID,
+				BlockID:   p.ItemID,
 				Delta:     p.Delta,
 			},
 		})
 
 	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		var p struct {
-			ItemID string `json:"itemId"`
-			Delta  string `json:"delta"`
+			ItemID       string `json:"itemId"`
+			SummaryIndex int    `json:"summaryIndex"`
+			ContentIndex int    `json:"contentIndex"`
+			Delta        string `json:"delta"`
 		}
 		_ = json.Unmarshal(params, &p)
 		if p.Delta == "" {
 			return
+		}
+		// One reasoning item has several parts, each a text of its own.
+		var blockID string
+		if p.ItemID != "" {
+			blockID = fmt.Sprintf("%s/%s/%d/%d", p.ItemID, method, p.SummaryIndex, p.ContentIndex)
 		}
 		s.stateMu.Lock()
 		msgID := s.activeMessageID
@@ -2346,6 +2354,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			Raw:  append(json.RawMessage(nil), rawLine...),
 			ReasoningDelta: &ReasoningDeltaEvent{
 				MessageID: msgID,
+				BlockID:   blockID,
 				Delta:     p.Delta,
 			},
 		})
@@ -2564,6 +2573,7 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 				Raw:  append(json.RawMessage(nil), rawLine...),
 				TextDelta: &TextDeltaEvent{
 					MessageID: msgID,
+					BlockID:   it.ID,
 					Delta:     it.Text,
 					Done:      true,
 				},

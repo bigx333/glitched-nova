@@ -3326,10 +3326,10 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 		t.Fatalf("expected quiet 'CLI updates available' toast, got %+v", st.Toasts)
 	}
 
-	// 3. Providers section: Anthropic / OpenAI / Google headings + inline version & update badges.
+	// 3. Providers section: Anthropic / OpenAI / Antigravity headings + inline version & update badges.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
 	tt.Frame()
-	for _, want := range []string{"Anthropic", "OpenAI", "Google", "v1.4.0", "Update v1.5.0", "Up to date"} {
+	for _, want := range []string{"Anthropic", "OpenAI", "Antigravity", "v1.4.0", "Update v1.5.0", "Up to date"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in Providers settings; texts=%q", want, tt.Texts())
 		}

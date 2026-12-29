@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -197,11 +198,20 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 
 func (s *Server) copyHistoryPage(ctx context.Context, cli *client.Client, hostID, threadID, before string) (*protocol.MessageListResult, error) {
 	p := protocol.MessageListParams{ThreadID: threadID, Limit: remoteHistoryCacheDefaultLimit, BeforeID: before}
-	res, err := cli.MessageList(ctx, p)
-	if err != nil {
-		return nil, err
+	for range 5 {
+		res, err := cli.MessageList(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, p, *res); err != nil {
+			return nil, err
+		}
+		// The store drops a page that is older than what it has. Read it again.
+		if res.HighSeq == 0 || s.store.GetRemoteThreadReplicaHighSeq(ctx, threadID) <= res.HighSeq {
+			return res, nil
+		}
 	}
-	return res, s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, p, *res)
+	return nil, errors.New("the chat kept changing while it was copied")
 }
 
 // deleteSandboxKeepingChats deletes the sandbox of h once the caller has
@@ -226,6 +236,7 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 	delCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	if err := s.sandboxes.Delete(delCtx, h.Sandbox.ProviderID, sandboxID); err != nil && !isSandboxNotFound(err) {
+		s.noteDeleteFailed(ctx, h, err)
 		return err
 	}
 	for _, id := range leaving {
@@ -250,6 +261,58 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, hostID, protocol.HintScopes{HostID: hostID})
 	}
 	return nil
+}
+
+// noteDeleteFailed lists a sandbox that could not be deleted with the error, so
+// that the user sees that it still runs and can try again.
+func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause error) {
+	sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID)
+	if err != nil { // Its setup failed before it was stored.
+		sb = protocol.SandboxInstance{
+			ID: h.Sandbox.SandboxID, ProviderID: h.Sandbox.ProviderID, HostID: h.ID, Name: h.Name,
+			State: firstString(h.Sandbox.SandboxState, sandbox.StateError),
+			Size:  h.Sandbox.Size, Image: h.Sandbox.Image,
+		}
+	}
+	sb.LastError = "Could not delete this sandbox: " + cause.Error()
+	saved, err := s.store.UpsertSandbox(ctx, sb)
+	if err != nil {
+		slog.Error("record a failed sandbox delete", "sandbox", sb.ID, "err", err)
+		return
+	}
+	scope := protocol.HintScopes{HostID: h.ID}
+	if _, err := s.store.GetHost(ctx, h.ID); err != nil && h.ID != "" {
+		s.syncSandboxHostRecord(ctx, saved, nil, h.Sandbox.Ephemeral, h.Sandbox.AutoStopIdleMs, h.HasToken)
+		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintInsert, h.ID, scope)
+	}
+	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, saved.ID, scope)
+}
+
+// destroyFailedSetup deletes a sandbox whose setup failed, with any thread that
+// the setup made there. The user has never worked on it, so nobody is asked.
+func (s *Server) destroyFailedSetup(ctx context.Context, h protocol.Host) error {
+	var made []string
+	if h.ID != "" {
+		for _, th := range s.threadsOnHost(ctx, h.ID) {
+			made = append(made, th.ID)
+		}
+	}
+	err := s.destroySandbox(ctx, h, made)
+	if err != nil {
+		slog.Warn("delete a sandbox whose setup failed", "sandbox", h.Sandbox.SandboxID, "err", err)
+	}
+	return err
+}
+
+// failedSetupHost describes a new sandbox that may have no records yet.
+func failedSetupHost(sb protocol.SandboxInstance, ephemeral bool, autoStopIdleMs int64) protocol.Host {
+	return protocol.Host{
+		ID: sb.HostID, Name: sb.Name, Kind: protocol.HostKindSandbox,
+		Sandbox: &protocol.HostSandboxMeta{
+			ProviderID: sb.ProviderID, SandboxID: sb.ID, SandboxState: sb.State, Size: sb.Size, Image: sb.Image,
+			Ephemeral: ephemeral, AutoStopIdleMs: autoStopIdleMs,
+		},
+	}
 }
 
 // threadsOnHost lists the threads of a remote host without waking it, from the

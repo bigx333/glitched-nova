@@ -1060,7 +1060,13 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
-		Version: 17,
+		// Changes nothing: messages from before the time it is applied may
+		// miss the breaks between blocks of text; see joined_text.go.
+		Version: joinedTextMigration,
+		Name:    "text_block_breaks",
+	},
+	{
+		Version: 20,
 		Name:    "deleted_machines",
 		Statements: []string{
 			`CREATE TABLE IF NOT EXISTS deleted_machines (

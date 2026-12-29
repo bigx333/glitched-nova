@@ -146,18 +146,17 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 		return err
 	}
 
-	late := false
 	if res.HighSeq > 0 {
-		// Two reads can end in the wrong order. The older one must not win.
+		// Two reads can end in the wrong order. The older one must not win, nor
+		// bring back messages that a rollback removed in between.
 		rows, err := s.readQuery(ctx, `SELECT 1 FROM remote_threads_replica
 			WHERE thread_id = ? AND host_id = ? AND history_synced_at > 0 AND high_seq > ?`, threadID, hostID, res.HighSeq)
 		if err != nil {
 			return err
 		}
-		late = len(rows.Values) > 0
-	}
-	if late && p.BeforeID == "" {
-		return nil
+		if len(rows.Values) > 0 {
+			return nil
+		}
 	}
 
 	requests := res.Requests
@@ -280,7 +279,7 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 	})
 
 	// Turn items: ListMessages always returns the complete shown turn-item list for the thread.
-	if !late && (p.BeforeID == "" || len(res.TurnItems) > 0) {
+	if p.BeforeID == "" || len(res.TurnItems) > 0 {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`,
 			Args: []any{threadID},

@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +34,10 @@ const (
 	// MaxMediaReadBytes caps binary/media preview reads (8 MiB).
 	MaxMediaReadBytes int64 = 8 << 20
 )
+
+// ClonesDirName is the folder of the daemon data directory where project.clone
+// puts each repository, as {dataDir}/clones/<repo>, unless told otherwise.
+const ClonesDirName = "clones"
 
 var (
 	ErrPathEscape     = errors.New("workspace fs: path escapes workspace root")
@@ -162,6 +167,14 @@ func (f *FS) ResolvePath(rootPath, relPath string, allowMissingLeaf bool) (strin
 	if f.isInsideDataDir(resolved) {
 		return "", ErrForbiddenPath
 	}
+	// A clone opens only as the project itself. From a root above the data
+	// directory, one request could span several of them.
+	if f.dataDir != "" && isContained(canonRoot, f.dataDir) {
+		clones := filepath.Join(f.dataDir, ClonesDirName)
+		if isContained(clones, joined) || isContained(clones, resolved) {
+			return "", ErrForbiddenPath
+		}
+	}
 	return resolved, nil
 }
 
@@ -182,6 +195,13 @@ func isBlockedDataDir(dataDir, absPath string) bool {
 	if len(parts) >= 2 && parts[0] == "scratch" &&
 		parts[1] != "" && parts[1] != "." && parts[1] != ".." {
 		return false
+	}
+	// Allow paths strictly inside a specific cloned project: {dataDir}/clones/<repo>/...,
+	// a project's own checkout. The folder of clones itself stays blocked, and so
+	// does Git metadata, also when it is the root that a request names.
+	if len(parts) >= 2 && parts[0] == ClonesDirName &&
+		parts[1] != "" && parts[1] != "." && parts[1] != ".." {
+		return slices.ContainsFunc(parts[1:], isForbiddenSegment)
 	}
 	// Allow paths strictly inside a specific managed worktree: {dataDir}/worktrees/<repo>/<slug>/...
 	if len(parts) >= 3 && parts[0] == "worktrees" &&

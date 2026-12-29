@@ -572,7 +572,16 @@ func parseClaudeAssistantMessage(raw json.RawMessage) (text, reasoning, model st
 			})
 		}
 	}
-	return strings.Join(textParts, "\n"), strings.Join(thinkParts, "\n"), model, usage, tools
+	return joinParagraphs(textParts), joinParagraphs(thinkParts), model, usage, tools
+}
+
+// joinParagraphs joins blocks of an agent's text as a live turn does.
+func joinParagraphs(blocks []string) string {
+	var text string
+	for _, b := range blocks {
+		text += protocol.ParagraphGap(text, b) + b
+	}
+	return text
 }
 
 func decodeClaudeProjectDir(dirName string) string {
@@ -705,7 +714,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 					if json.Unmarshal(rec.Payload, &item) == nil {
 						switch item.Type {
 						case "message":
-							text := extractCodexMessageContent(item.Content)
+							text := extractCodexMessageContent(item.Content, strings.EqualFold(item.Role, "user"))
 							if strings.TrimSpace(text) == "" {
 								break
 							}
@@ -743,10 +752,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 						case "reasoning":
 							for _, s := range item.Summary {
 								if s.Text != "" {
-									if pendingReason.Len() > 0 {
-										pendingReason.WriteByte('\n')
-									}
-									pendingReason.WriteString(s.Text)
+									pendingReason.WriteString(protocol.ParagraphGap(pendingReason.String(), s.Text) + s.Text)
 								}
 							}
 
@@ -835,10 +841,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 							}
 						case "agent_reasoning":
 							if strings.TrimSpace(body) != "" {
-								if pendingReason.Len() > 0 {
-									pendingReason.WriteByte('\n')
-								}
-								pendingReason.WriteString(body)
+								pendingReason.WriteString(protocol.ParagraphGap(pendingReason.String(), body) + body)
 							}
 						}
 					}
@@ -846,7 +849,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 				default:
 					// Fallback for flat legacy Codex JSONL records with direct role/content.
 					if rec.Role == "user" || rec.Role == "assistant" {
-						text := extractCodexMessageContent(rec.Content)
+						text := extractCodexMessageContent(rec.Content, rec.Role == "user")
 						if strings.TrimSpace(text) != "" {
 							role := protocol.RoleAssistant
 							if rec.Role == "user" {
@@ -935,7 +938,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 	}, nil
 }
 
-func extractCodexMessageContent(raw json.RawMessage) string {
+func extractCodexMessageContent(raw json.RawMessage, user bool) string {
 	if len(raw) == 0 {
 		return ""
 	}
@@ -951,7 +954,9 @@ func extractCodexMessageContent(raw json.RawMessage) string {
 		var sb strings.Builder
 		for _, p := range parts {
 			if p.Text != "" {
-				if sb.Len() > 0 {
+				if !user {
+					sb.WriteString(protocol.ParagraphGap(sb.String(), p.Text))
+				} else if sb.Len() > 0 {
 					sb.WriteByte('\n')
 				}
 				sb.WriteString(p.Text)

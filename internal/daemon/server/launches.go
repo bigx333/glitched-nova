@@ -353,7 +353,8 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		defer cancel()
 		// Not sandbox.delete, which spares a sandbox with a Captain: when the
 		// reply to its creation got lost, the sandbox has this launch's own.
-		_ = s.deleteFailedLaunchSandbox(cleanCtx, provider, sb.Sandbox.ID, sbHostID)
+		host := s.sandboxHost(cleanCtx, provider, sb.Sandbox.ID, sbHostID, sb.Sandbox.Name)
+		_ = s.destroyFailedSetup(cleanCtx, host) // Listed with the error.
 	}
 	return th, err
 }
