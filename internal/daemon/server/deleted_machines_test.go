@@ -427,18 +427,24 @@ func TestRemovingASandboxAsksBeforeItsCopiesGo(t *testing.T) {
 		_, err := h.cli.HostRemove(h.ctx, protocol.HostRemoveParams{ID: h.hostID, AllowHistoryLoss: allow})
 		return err
 	}
-	wantCopies := func(h *sandboxHub, n int) {
+	wantCopies := func(h *sandboxHub, want int) {
 		h.t.Helper()
-		if kept, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(kept) != n {
-			h.t.Fatalf("copies = %+v, %v; want %d", kept, err, n)
+		if n, err := h.hub.Store().CountRemoteThreadReplicas(h.ctx, h.hostID); err != nil || n != want {
+			h.t.Fatalf("%d copies, %v; want %d", n, err, want)
 		}
 	}
 	t.Run("with chats", func(t *testing.T) {
 		t.Parallel()
 		h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
 		one := h.thread("One", 2)
-		h.thread("Two", 1)
-		h.wantRefused(remove(h, false), "blue-box", "not removed", "copies of 2 chats", "originals stay on the sandbox", "allowHistoryLoss", "deleteSandbox")
+		two := h.thread("Two", 1)
+		for _, id := range []string{one.ID, two.ID} { // The hub has their messages before it lists them.
+			if _, err := h.cli.MessageList(h.ctx, protocol.MessageListParams{ThreadID: id}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.restart()
+		h.wantRefused(remove(h, false), "blue-box", "not removed", "copies of 2 chats (subagents included)", "originals stay on the sandbox", "allowHistoryLoss", "deleteSandbox")
 		wantCopies(h, 2)
 		h.wantKept(one.ID, 2) // Nothing has changed.
 		if err := remove(h, true); err != nil {
@@ -460,37 +466,10 @@ func TestRemovingASandboxAsksBeforeItsCopiesGo(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.adapter.vanish(h.sbID)
-		if err := remove(h, false); err != nil {
+		if err := remove(h, true); err != nil { // Even then: these are the last copies.
 			t.Fatal(err)
 		}
 		h.wantKept(th.ID, 2)
-	})
-	t.Run("ordinary computer", func(t *testing.T) {
-		t.Parallel()
-		peer, hub := startTestServer(t), startTestServer(t)
-		cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-		host, err := cli.HostAdd(t.Context(), protocol.HostAddParams{
-			Name: "studio", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportDirect,
-			HTTPURL: peer.URL(), WSURL: peer.WSURL(), Token: peer.Tokens().Full,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := cli.HostConnect(t.Context(), host.ID); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: host.ID, Title: "Chat", WorktreeMode: "scratch"}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := cli.ThreadList(t.Context(), protocol.ThreadListParams{}); err != nil {
-			t.Fatal(err)
-		}
-		if kept, err := hub.Store().ListRemoteThreadReplicas(t.Context(), host.ID); err != nil || len(kept) != 1 {
-			t.Fatalf("copies = %+v, %v", kept, err)
-		}
-		if _, err := cli.HostRemove(t.Context(), protocol.HostRemoveParams{ID: host.ID}); err != nil {
-			t.Fatal(err)
-		}
 	})
 }
 

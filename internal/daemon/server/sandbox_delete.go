@@ -228,20 +228,19 @@ func (s *Server) copyHistoryPage(ctx context.Context, cli *client.Client, hostID
 }
 
 // errIfCopiesWouldGo refuses to remove a sandbox without deleting it while the
-// hub has copies of its chats, because those go with its record. The copies of a
-// sandbox that no longer exists stay.
-func (s *Server) errIfCopiesWouldGo(ctx context.Context, h protocol.Host) error {
-	s.storeSeenThreads(ctx, h) // It may have the messages of a chat, but not the chat yet.
-	kept, err := s.store.ListRemoteThreadReplicas(ctx, h.ID)
+// hub has copies of its chats, unless allowed, because those go with its record.
+// The copies of a sandbox that no longer exists stay.
+func (s *Server) errIfCopiesWouldGo(ctx context.Context, h protocol.Host, allowed bool) error {
+	n, err := s.store.CountRemoteThreadReplicas(ctx, h.ID)
 	if err != nil {
 		return err
 	}
-	if len(kept) == 0 || s.checkSandboxGone(ctx, h) {
+	if n == 0 || s.checkSandboxGone(ctx, h) || allowed {
 		return nil
 	}
 	copies := "copy of 1 chat"
-	if len(kept) > 1 {
-		copies = fmt.Sprintf("copies of %d chats", len(kept))
+	if n > 1 {
+		copies = fmt.Sprintf("copies of %d chats (subagents included)", n)
 	}
 	return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("The sandbox %q was not removed. The hub's %s would go with it; the originals stay on the sandbox. "+
 		"Set allowHistoryLoss to remove it anyway, or deleteSandbox to delete the sandbox, which keeps the chats in Nova for reading.", h.Name, copies), false)
