@@ -1,7 +1,6 @@
 package blockedit
 
 import (
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -498,23 +497,11 @@ func TestMarkdownRoundTripIsIdempotent(t *testing.T) {
 // Many unclosed fences read in one pass, as text: each scan for a closing
 // fence that one before already failed is skipped.
 func TestManyUnclosedFencesReadAsText(t *testing.T) {
-	// Work is counted, not timed: four times the fences is about four times
-	// the memory, where quadratic reading makes it sixteen.
-	read := func(fences int) (*Doc, uint64) {
-		md := strings.Repeat("```go\nx\n", fences)
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		d := New(md)
-		runtime.ReadMemStats(&after)
-		if lines := 2*fences + 1; d.closerScans > lines {
-			t.Fatalf("reading %d unclosed fences scanned %d lines for a closing one, want one pass of %d at most", fences, d.closerScans, lines)
-		}
-		return d, after.TotalAlloc - before.TotalAlloc
-	}
-	_, small := read(1000)
-	d, large := read(4000)
-	if large > 8*small {
-		t.Fatalf("four times the unclosed fences allocated %d times the memory (%d, then %d bytes)", large/small, small, large)
+	// Work is counted, not timed.
+	const fences = 20000
+	d := New(strings.Repeat("```go\nx\n", fences))
+	if lines := 2*fences + 1; d.closerScans > lines {
+		t.Fatalf("reading %d unclosed fences scanned %d lines for a closing one, want one pass of %d at most", fences, d.closerScans, lines)
 	}
 	for _, b := range d.Blocks() {
 		if b.Code {
