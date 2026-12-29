@@ -70,7 +70,7 @@ func (s *Server) askHubGitHub(ctx context.Context, wait time.Duration, path stri
 	fail := func(state protocol.GitHubAccessState, message, fix string) sandboxgithub.Reply {
 		return sandboxgithub.Reply{Access: protocol.SandboxGitHubAccess{State: state, Message: message, Fix: fix, CheckedAt: time.Now().UTC()}}
 	}
-	gone := fail(protocol.GitHubAccessDisconnected, "The hub, the machine where the main Nova daemon runs, is not connected to this sandbox.", "Check that Nova runs on the hub, that the hub is online, and that it shows this sandbox as connected.")
+	gone := fail(protocol.GitHubAccessDisconnected, "The hub, the machine where the main Nova daemon runs, is not connected to this sandbox.", "Check that the Nova daemon runs on the hub, that the hub is online, and that it shows this sandbox as connected.")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, accountpool.RelayBaseURL+path, nil)
 	if err != nil {
 		return gone
@@ -83,7 +83,7 @@ func (s *Server) askHubGitHub(ctx context.Context, wait time.Duration, path stri
 	var r sandboxgithub.Reply
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return fail(protocol.GitHubAccessUnsupported, "The hub, the machine where the main Nova daemon runs, is too old to share its GitHub login.", "Update Nova on the hub.")
+		return fail(protocol.GitHubAccessUnsupported, "The hub, the machine where the main Nova daemon runs, is too old to share its GitHub login.", "Update the Nova daemon on the hub.")
 	case resp.StatusCode == http.StatusForbidden:
 		return fail(protocol.GitHubAccessUnsupported, "This machine is not a sandbox that Nova manages, so it gets no GitHub login.", `Run "gh auth login" on it.`)
 	case resp.StatusCode != http.StatusOK, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r) != nil:

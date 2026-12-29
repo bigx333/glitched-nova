@@ -42,7 +42,7 @@ func TestSandboxTellsAnOldHubFromAMissingOne(t *testing.T) {
 		t.Fatal("no relay")
 	}
 	r := s.askHubGitHub(t.Context(), time.Second, sandboxgithub.RelayLoginPath)
-	if r.Access.State != protocol.GitHubAccessUnsupported || r.Access.Fix != "Update Nova on the hub." || r.Token != "" {
+	if r.Access.State != protocol.GitHubAccessUnsupported || r.Access.Fix != "Update the Nova daemon on the hub." || r.Token != "" {
 		t.Errorf("old hub: %+v", r.Access)
 	}
 }

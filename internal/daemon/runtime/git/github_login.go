@@ -158,7 +158,7 @@ func (c *PullsClient) githubToken(ctx context.Context) (string, error) {
 		return "", &GitHubLoginError{
 			State:   protocol.GitHubAccessNoCLI,
 			Message: "GitHub CLI (gh) was not found on " + hubMachine() + ".",
-			Fix:     `Install it from https://cli.github.com, then run "gh auth login" in a terminal on ` + hubName() + `. If it is installed already, restart Nova there.`,
+			Fix:     `Install it from https://cli.github.com, then run "gh auth login" in a terminal on ` + hubName() + `. If it is installed already, restart the Nova daemon on ` + hubName() + `.`,
 		}
 	case ctx.Err() != nil:
 		return "", &GitHubLoginError{
