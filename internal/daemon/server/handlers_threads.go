@@ -1810,7 +1810,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if th.WorktreePath != "" {
 				_, _ = s.engine.ScanThreadArtifacts(ctx, th)
 			}
-			if existing.ActiveRunID == "" && existing.Status != protocol.ThreadStatusWorking && existing.Status != protocol.ThreadStatusWaiting {
+			if !existing.AtWork() && existing.Status != protocol.ThreadStatusWaiting {
 				_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true})
 			}
 		}
@@ -2640,7 +2640,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		})
 		if rerr == nil && len(remaining) == 0 {
 			if th, terr := s.store.GetThread(ctx, resolved.ThreadID); terr == nil && th.NeedsAttention {
-				nextStatus := protocol.ThreadStatusIdle
+				nextStatus := s.engine.RestingStatus(resolved.ThreadID)
 				if th.ActiveRunID != "" || s.engine.HasActiveRun(resolved.ThreadID) {
 					nextStatus = protocol.ThreadStatusWorking
 				}

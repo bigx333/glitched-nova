@@ -96,7 +96,7 @@ func MoveThreadToHost(
 	}
 
 	// Reject moving an actively running thread unless ForceStop is requested.
-	busy := srcThread.Status == protocol.ThreadStatusWorking || srcThread.Status == protocol.ThreadStatusWaiting || srcThread.ActiveRunID != ""
+	busy := srcThread.AtWork() || srcThread.Status == protocol.ThreadStatusWaiting
 	if busy {
 		if !params.ForceStop {
 			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: source thread %s is currently %s (set forceStop=true to stop before moving)", srcThread.ID, srcThread.Status)
@@ -414,7 +414,7 @@ func stopAndSettle(ctx context.Context, localStore *store.Store, runs LocalRuns,
 	running := func() bool {
 		if srcClient != nil {
 			th, err := srcClient.ThreadGet(ctx, threadID)
-			return err != nil || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking
+			return err != nil || th.AtWork()
 		}
 		th, err := localStore.GetThread(ctx, threadID)
 		return err != nil || th.ActiveRunID != "" || runs.HasActiveRun(threadID)

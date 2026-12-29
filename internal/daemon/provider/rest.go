@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,37 +81,88 @@ func (s *acpSession) Rest() Resting {
 	return Resting{}
 }
 
+// BackgroundWork is something that the agent started and that runs on after its
+// turn. The agent goes on by itself once it is over.
+type BackgroundWork struct {
+	Name    string    `json:"name,omitempty"`
+	Started time.Time `json:"started"`
+	Endless bool      `json:"endless,omitempty"` // Such as a dev server: nobody waits for its end.
+}
+
+var (
+	commandEnd = regexp.MustCompile(`\n|;|&&|\|\||\s&(?:\s|$)`)
+	// endlessCommand matches the last part of a command that serves or watches
+	// until it is ended.
+	endlessCommand = regexp.MustCompile(`^(?:\w+=\S*\s+|(?:npx|bunx|exec|nohup|sudo|uv run|poetry run|bundle exec|pnpm exec|python[\d.]* -m)\s+)*(?:` +
+		`(?:npm|pnpm|yarn|bun|deno)(?:\s+(?:run|task|-\S+(?:\s+\S+)?))*\s+(?:(?:start:)?dev|start|serve|watch|preview)(?:\s|$)|` +
+		`(?:next|nuxt|astro|remix|gatsby|expo|wrangler|hugo|jekyll|mkdocs|ng|webpack)\s+(?:dev|start|serve|server)\b|` +
+		`vite(?:\s+(?:dev|serve|preview|-.*))?\s*(?:[|>\d].*)?$|` +
+		`(?:http\.server|webpack-dev-server|http-server|live-server|nodemon|uvicorn|gunicorn|hypercorn|redis-server|flask\s+run|php\s+-S|rails\s+s(?:erver)?|cargo\s+watch)\b|` +
+		`python[\d.]*\s+\S*manage\.py\s+runserver\b|` +
+		`docker(?:-|\s+)compose\s.*\bup\b|` +
+		`tail\s+(?:.*\s)?(?:-\w*[fF]|--follow)\b|` +
+		`.*\s--watch(?:\s|=true|$))`)
+	// endsAnyway matches what ends although the above is in it.
+	endsAnyway = regexp.MustCompile(`^(?:timeout|gh)\s|\|\s*(?:head|grep\s.*-m)\b|--(?:abort-on-container|exit-code-from)`)
+)
+
+func endless(command string) bool {
+	parts := commandEnd.Split(command, -1)
+	for i := len(parts) - 1; i >= 0; i-- {
+		if last := strings.TrimSpace(parts[i]); last != "" {
+			return endlessCommand.MatchString(last) && !endsAnyway.MatchString(last)
+		}
+	}
+	return false
+}
+
 // followTask keeps track of the background tasks Claude Code tells of. Newer
 // versions tell the whole list with each change.
 func (s *claudeSession) followTask(raw []byte) {
 	var f struct {
-		Subtype string `json:"subtype"`
-		TaskID  string `json:"task_id"`
-		Patch   struct {
+		Subtype      string `json:"subtype"`
+		TaskID       string `json:"task_id"`
+		ToolUseID    string `json:"tool_use_id"`
+		Description  string `json:"description"`
+		Backgrounded *bool  `json:"is_backgrounded"`
+		Patch        struct {
 			Status string `json:"status"`
 		} `json:"patch"`
 		Tasks []struct {
-			TaskID string `json:"task_id"`
+			TaskID      string `json:"task_id"`
+			Description string `json:"description"`
 		} `json:"tasks"`
 	}
 	if json.Unmarshal(raw, &f) != nil {
 		return
 	}
 	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
+	before := maps.Clone(s.tasks)
 	if s.tasks == nil {
-		s.tasks = make(map[string]bool)
+		s.tasks = make(map[string]BackgroundWork)
 	}
 	switch f.Subtype {
 	case "background_tasks_changed":
 		clear(s.tasks)
 		for _, t := range f.Tasks {
-			s.tasks[t.TaskID] = true
+			w, known := before[t.TaskID]
+			if !known {
+				w = BackgroundWork{Name: t.Description, Started: time.Now()}
+			}
+			s.tasks[t.TaskID] = w
 		}
 	case "task_started":
-		if f.TaskID != "" {
-			s.tasks[f.TaskID] = true
+		if f.TaskID == "" || f.Backgrounded != nil && !*f.Backgrounded {
+			break
 		}
+		w, known := before[f.TaskID]
+		if !known {
+			w = BackgroundWork{Name: f.Description, Started: time.Now()}
+		}
+		if tool := s.openTools[f.ToolUseID]; tool != nil {
+			w.Endless = endless(tool.Command)
+		}
+		s.tasks[f.TaskID] = w
 	case "task_notification":
 		delete(s.tasks, f.TaskID)
 	case "task_updated":
@@ -118,6 +170,12 @@ func (s *claudeSession) followTask(raw []byte) {
 		case "completed", "failed", "stopped", "killed", "cancelled":
 			delete(s.tasks, f.TaskID)
 		}
+	}
+	changed := !maps.Equal(before, s.tasks)
+	now := slices.SortedFunc(maps.Values(s.tasks), func(a, b BackgroundWork) int { return a.Started.Compare(b.Started) })
+	s.stateMu.Unlock()
+	if changed {
+		s.emit(AgentEvent{Kind: EventBackgroundWork, BackgroundWork: now})
 	}
 }
 

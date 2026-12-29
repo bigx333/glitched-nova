@@ -275,7 +275,7 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 				title = "Untitled Thread"
 			}
 			theme.Label(theme.Title, title, style.Color{}).Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(title)
-			theme.TonalChip(tone, string(th.Status))
+			theme.TonalChip(tone, state.StatusLabel(th.Status))
 		})
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
 			prop := func(icon, label string) {
@@ -491,7 +491,7 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 								icon = "bubble.left.and.bubble.right"
 							}
 							if state.CrewWorking(ch) {
-								theme.Activity(theme.IconControl, true)
+								theme.Activity(theme.IconControl, ch.Status != protocol.ThreadStatusBackground)
 							} else {
 								theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
 							}
@@ -501,7 +501,7 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 							}
 							dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.MinWidth(crewTitleMin), style.SingleLine(true))
 							hostplace.Mark(st, ch)
-							theme.TonalChip(threadStatusTone(ch.Status), string(ch.Status))
+							theme.TonalChip(threadStatusTone(ch.Status), state.StatusLabel(ch.Status))
 						})
 						if depth < 3 {
 							if grand := childrenOf(ch.ID); len(grand) > 0 {
@@ -799,6 +799,8 @@ func threadStatusTone(s protocol.ThreadStatus) theme.Tone {
 	switch s {
 	case protocol.ThreadStatusWorking:
 		return theme.ToneAccent
+	case protocol.ThreadStatusBackground:
+		return theme.ToneInfo
 	case protocol.ThreadStatusWaiting:
 		return theme.ToneWarning
 	case protocol.ThreadStatusError:

@@ -25,6 +25,8 @@ func TestFakeClaudeCLI(t *testing.T) {
 		runFakeClaudeBlocks()
 	case "answered", "stopped before the result", "stopped after the result":
 		runFakeClaudeLateResult(scenario)
+	case "background":
+		runFakeClaudeBackground(os.Getenv("NOVA_FAKE_CLAUDE_CUES"))
 	default:
 		runFakeClaudeCLI(scenario)
 	}

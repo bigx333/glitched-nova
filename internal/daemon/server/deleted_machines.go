@@ -195,7 +195,7 @@ func (s *Server) releaseSubagentsOf(ctx context.Context, hostID string) {
 // keptThread takes out of a kept thread what only a live machine can continue.
 func keptThread(th protocol.Thread) protocol.Thread {
 	switch th.Status {
-	case protocol.ThreadStatusWorking, protocol.ThreadStatusWaiting:
+	case protocol.ThreadStatusWorking, protocol.ThreadStatusWaiting, protocol.ThreadStatusBackground:
 		th.Status = protocol.ThreadStatusIdle
 	}
 	th.ActiveRunID, th.LivePermissionMode = "", ""

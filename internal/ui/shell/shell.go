@@ -6,11 +6,13 @@ package shell
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
@@ -641,7 +643,9 @@ func homeStatus(st *state.AppState, p theme.Palette) {
 		Style(s.Padding(0, theme.Space4), s.Gap(theme.Space8)).
 		OnClick(func() { st.Navigate(state.Route{Kind: state.RouteThreads}) }).
 		Children(func() {
-			theme.Activity(16, n > 0)
+			theme.Activity(16, slices.ContainsFunc(collectNonArchivedThreads(st), func(th protocol.Thread) bool {
+				return threadHasActiveRun(th) && th.Status != protocol.ThreadStatusBackground
+			}))
 			theme.Label(theme.Readout, status, p.TextSecondary)
 		})
 	if n := len(st.Projects); n > 0 {

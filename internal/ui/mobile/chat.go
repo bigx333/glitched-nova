@@ -195,9 +195,9 @@ func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
 	return nil, false
 }
 
-func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
-	c := ui.Current()
-	s.ensureMarkdownLinks(st)
+// bindMarkdownTheme keeps the markdown of the screen being built in the app's
+// colors.
+func (s *Shell) bindMarkdownTheme(st *state.AppState) {
 	s.MarkdownOpts.CodeBlock = mobileCodeBlock
 
 	// Markdown views take their theme as they mount. Rebuild options and
@@ -226,6 +226,12 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			s.markdownRev.Set(s.markdownRev.Peek() + 1)
 		}
 	})
+}
+
+func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
+	c := ui.Current()
+	s.ensureMarkdownLinks(st)
+	s.bindMarkdownTheme(st)
 
 	type historyState struct{ working, deferred bool }
 	ui.Watch(func() historyState {
@@ -1233,6 +1239,18 @@ func renderThinkingRow() {
 			}, func() {
 				theme.ShimmerText("Thinking…", typeScale[Meta].Size, mygostyle.Color{}, mygostyle.Color{})
 			})
+		})
+}
+
+// renderBackgroundRow says that the agent waits for its work in the
+// background. The composer sends as in an idle thread, so the stop is here.
+func renderBackgroundRow(stop func()) {
+	ui.Row().Key("mobile-background").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
+		Children(func() {
+			theme.Activity(16, false)
+			Label(Meta, state.BackgroundTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true}).OnClick(stop)
 		})
 }
 

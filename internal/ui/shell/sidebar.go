@@ -1448,8 +1448,8 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 						theme.Label(theme.BodyStrong, title, fg).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 					}
 					switch {
-					case capThread.Status == protocol.ThreadStatusWorking:
-						theme.Activity(14, true)
+					case capThread.AtWork():
+						workMark(capThread)
 					case isError:
 						theme.Lamp(p.Danger)
 					case needsAttention:
@@ -1483,6 +1483,8 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 						theme.Label(theme.Small, captainCrewSubtitle(crewCount, workingCrew), p.TextMuted).Style(style.SingleLine(true))
 					case capThread.Status == protocol.ThreadStatusWorking:
 						theme.Label(theme.Small, "Active", p.AccentInk).Style(style.SingleLine(true))
+					case capThread.Status == protocol.ThreadStatusBackground:
+						theme.Label(theme.Small, state.BackgroundLabel, p.TextMuted).Style(style.SingleLine(true))
 					default:
 						sub := "Captain"
 						if capThread.CaptainMeta != nil && capThread.CaptainMeta.Alias != "" {
@@ -1789,6 +1791,15 @@ func formatRelativeTime(now, ts time.Time) string {
 	}
 }
 
+// workMark draws the activity display of a thread at work. It stands still
+// while the thread only waits for its work in the background.
+func workMark(th protocol.Thread) {
+	mark := theme.Activity(14, th.Status != protocol.ThreadStatusBackground)
+	if th.Status == protocol.ThreadStatusBackground {
+		mark.PassThrough(false).Tooltip(state.BackgroundTitle)
+	}
+}
+
 // sidebarStatusGlyph draws the fixed 16px leading status column of a thread
 // row: spinner while running, amber dot when it needs you, danger dot when it
 // failed, check when settled, hollow dot when idle and unread.
@@ -1800,8 +1811,8 @@ func sidebarStatusGlyph(th protocol.Thread, needsAttention bool) {
 			theme.Lamp(p.Danger)
 		case needsAttention:
 			theme.Lamp(p.Warning)
-		case th.Status == protocol.ThreadStatusWorking:
-			theme.Activity(14, true)
+		case th.AtWork():
+			workMark(th)
 		case th.Settled || th.Disposition == protocol.DispositionSettled:
 			theme.Icon("checkmark", 10, p.TextFaint)
 		case th.UnreadCount > 0:
@@ -1964,6 +1975,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 						}
 					}
 					subColor = p.DangerInk
+				case th.Status == protocol.ThreadStatusBackground:
+					subText, subColor = state.BackgroundLabel, p.InfoInk
 				case th.Branch != "" && projName != "":
 					subText = projName + " · " + th.Branch
 				case th.Branch != "":
@@ -2817,7 +2830,7 @@ func renderActivityRowTile(st *state.AppState, th protocol.Thread) {
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0):
 			ui.Box().
 				Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(p.Warning), style.BorderWidth(1.5), style.BorderColor(p.Chrome), style.Position(style.Absolute), style.Right(-2), style.Bottom(-2))
-		case th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "":
+		case th.AtWork():
 			ui.Box().
 				Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(activityTintWorking), style.BorderWidth(1.5), style.BorderColor(p.Chrome), style.Position(style.Absolute), style.Right(-2), style.Bottom(-2))
 		}
@@ -2844,7 +2857,7 @@ func renderActivityRowMark(st *state.AppState, th protocol.Thread, cat activityC
 		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0) {
 			theme.Label(theme.SmallStrong, "Needs you", p.WarningInk).Style(style.SingleLine(true), style.Shrink(0))
 		} else {
-			theme.Activity(14, true)
+			workMark(th)
 		}
 	case th.UnreadCount > 0:
 		ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
