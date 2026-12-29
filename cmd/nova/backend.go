@@ -1071,7 +1071,40 @@ func (b *clientBackend) VisualDownload(ctx context.Context, id string, version i
 	if err != nil {
 		return nil, "", err
 	}
-	return cli.VisualDownload(ctx, id, version)
+	data, contentType, err := cli.VisualDownload(ctx, id, version)
+	return data, contentType, explainVisualError(err)
+}
+
+// visualError is a failed visual download in words for the user.
+type visualError struct {
+	message string
+	cause   error
+}
+
+func (e *visualError) Error() string { return e.message }
+func (e *visualError) Unwrap() error { return e.cause }
+
+// explainVisualError says why a visual can't be shown. The hub's own words for
+// a machine that is asleep or away (503) are for the user already.
+func explainVisualError(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
+	}
+	message := "This visual couldn't be loaded. Try again."
+	var httpErr *client.HubHTTPError
+	if errors.As(err, &httpErr) {
+		switch httpErr.StatusCode {
+		case http.StatusServiceUnavailable, http.StatusBadGateway:
+			if m := httpErr.Message; m != "" && len(m) <= 300 && !strings.ContainsAny(m, "<\n") {
+				message = m
+			}
+		case http.StatusNotFound:
+			message = "This visual is no longer available. It may have been replaced, or its thread or machine removed."
+		}
+	} else if client.IsTransportOrUnavailableError(err) {
+		message = "Loading this visual took too long or the connection dropped. Try again."
+	}
+	return &visualError{message: message, cause: err}
 }
 
 func (b *clientBackend) GetSettings(ctx context.Context) (protocol.AppPreferences, error) {

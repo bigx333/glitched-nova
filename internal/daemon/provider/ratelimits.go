@@ -33,7 +33,9 @@ const (
 // Windows merge by ID: fields a window leaves nil keep their earlier value.
 // Replace drops windows the update does not list (a full probe snapshot).
 type RateLimitUpdate struct {
-	ProviderID  string
+	ProviderID string
+	// AccountKey identifies the account Windows belong to; empty is unknown.
+	AccountKey  string
 	PlanLabel   string
 	Windows     []protocol.RateLimitWindow
 	Replace     bool
@@ -63,6 +65,8 @@ type RateLimitStore struct {
 	listeners []func(protocol.ProviderRateLimits)
 	path      string
 	now       func() time.Time
+	// pooled looks up the account that served a pooled session.
+	pooled func(providerID, sessionID string) string
 	// rejectedAt is when each provider last reported a rejected window.
 	rejectedAt map[string]time.Time
 	// seq orders snapshots; outMu serializes persisting and publishing them
@@ -88,6 +92,27 @@ func (s *RateLimitStore) SetPath(path string) {
 	s.mu.Lock()
 	s.path = strings.TrimSpace(path)
 	s.mu.Unlock()
+}
+
+// SetPooledAccounts sets how to look up the account that last served a
+// session through the account pool.
+func (s *RateLimitStore) SetPooledAccounts(fn func(providerID, sessionID string) string) {
+	s.mu.Lock()
+	s.pooled = fn
+	s.mu.Unlock()
+}
+
+func (s *RateLimitStore) pooledAccount(providerID, sessionID string) string {
+	if s == nil || sessionID == "" {
+		return ""
+	}
+	s.mu.Lock()
+	fn := s.pooled
+	s.mu.Unlock()
+	if fn == nil {
+		return ""
+	}
+	return fn(providerID, sessionID)
 }
 
 // Load restores persisted values, marking them stale until confirmed.
@@ -259,6 +284,14 @@ func mergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now ti
 		return next
 	}
 
+	if u.AccountKey != next.AccountKey {
+		// Windows of another account, or an unknown one, say nothing about
+		// this one.
+		next.Windows = nil
+		next.PlanLabel = strings.TrimSpace(u.PlanLabel)
+	}
+	next.AccountKey = u.AccountKey
+
 	byID := make(map[string]int, len(next.Windows))
 	for i, w := range next.Windows {
 		byID[w.ID] = i
@@ -356,7 +389,7 @@ func sortWindows(ws []protocol.RateLimitWindow) {
 }
 
 func rateLimitsEquivalent(a, b protocol.ProviderRateLimits) bool {
-	if a.PlanLabel != b.PlanLabel || a.Stale != b.Stale || a.Unavailable != b.Unavailable || len(a.Windows) != len(b.Windows) {
+	if a.AccountKey != b.AccountKey || a.PlanLabel != b.PlanLabel || a.Stale != b.Stale || a.Unavailable != b.Unavailable || len(a.Windows) != len(b.Windows) {
 		return false
 	}
 	if (a.UpdatedAt == nil) != (b.UpdatedAt == nil) {

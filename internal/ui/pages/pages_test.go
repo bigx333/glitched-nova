@@ -3346,7 +3346,7 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
-	}, 1440, 2400)
+	}, 1440, 3200) // Tall enough for both cards in Edit mode with any font.
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
 	tt.Frame()

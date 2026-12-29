@@ -95,3 +95,29 @@ func TestSettingsAutoResumeAfterLimitDefaultsOn(t *testing.T) {
 		t.Fatalf("expected persisted AutoResumeAfterLimit=false, got %v", last.AutoResumeAfterLimit)
 	}
 }
+
+func TestSettingsUsageOneCardPerAccount(t *testing.T) {
+	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	st.Hosts = []protocol.Host{{ID: "vps-1", Name: "VPS", Kind: protocol.HostKindMachine}}
+	st.SetProviders([]protocol.ProviderInfo{{ID: "codex", Name: "Codex", Available: true, Authenticated: true}})
+	usageOf := func(host, account string, used float64, age time.Duration) protocol.ProviderRateLimits {
+		seen, reset := time.Now().Add(-age), time.Now().Add(3*time.Hour)
+		return protocol.ProviderRateLimits{
+			ProviderID: "codex", HostID: host, AccountKey: account, UpdatedAt: &seen,
+			Windows: []protocol.RateLimitWindow{{ID: "primary", Kind: protocol.RateLimitSession, Label: "Session (5h)", WindowDurationMins: 300, UsedPercent: &used, ResetsAt: &reset}},
+		}
+	}
+	st.SetRateLimits([]protocol.ProviderRateLimits{usageOf("local", "a", 11, time.Hour), usageOf("vps-1", "a", 77, time.Minute)})
+	routes := newTestPages().RouteRenderer()
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
+	tt.Frame()
+	if !tt.HasText("77%") || tt.HasText("11%") || tt.HasText("Codex · VPS") {
+		t.Fatalf("one account must have one card with its latest usage; texts=%q", tt.Texts())
+	}
+	st.UpsertRateLimits(usageOf("vps-1", "b", 77, time.Minute))
+	tt.Frame()
+	if !tt.HasText("77%") || !tt.HasText("11%") || !tt.HasText("Codex · VPS") {
+		t.Fatalf("two accounts must keep a card each; texts=%q", tt.Texts())
+	}
+}

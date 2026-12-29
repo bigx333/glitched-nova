@@ -1134,7 +1134,7 @@ func renderToolActivityList(st *state.AppState, s *Shell, p theme.Palette, threa
 						continue
 					}
 					if vis.Failed {
-						renderMobileVisualError(p, itemKey(i), vis.Title, vis.ErrorText)
+						renderMobileVisualError(p, itemKey(i), vis.Title, vis.ErrorText, nil)
 						i++
 						continue
 					}

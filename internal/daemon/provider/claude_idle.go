@@ -329,6 +329,23 @@ func claudeFlagSettings(workspace string, args []string) []claudeSettings {
 	return out
 }
 
+// claudeConfigPaths returns Claude Code's global .claude.json and its
+// configuration directory for an environment.
+func claudeConfigPaths(getenv func(string) string) (global, dir string) {
+	home := strings.TrimSpace(getenv("HOME"))
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	dir = strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))
+	if dir == "" {
+		return filepath.Join(home, ".claude.json"), filepath.Join(home, ".claude")
+	}
+	if strings.HasPrefix(dir, "~/") && home != "" {
+		dir = filepath.Join(home, dir[2:])
+	}
+	return filepath.Join(dir, ".claude.json"), dir
+}
+
 // claudeIdleSettings reads Claude Code's idle and auto-compaction settings
 // in the same precedence order as Claude Code: OS environment + provider and
 // session env overrides, then:
@@ -356,22 +373,7 @@ func claudeIdleSettings(workspace string, args []string, envLayers ...map[string
 		}
 	}
 
-	home := strings.TrimSpace(env["HOME"])
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-
-	dir := strings.TrimSpace(env["CLAUDE_CONFIG_DIR"])
-	var globalPath string
-	if dir != "" {
-		if strings.HasPrefix(dir, "~/") && home != "" {
-			dir = filepath.Join(home, dir[2:])
-		}
-		globalPath = filepath.Join(dir, ".claude.json")
-	} else {
-		dir = filepath.Join(home, ".claude")
-		globalPath = filepath.Join(home, ".claude.json")
-	}
+	globalPath, dir := claudeConfigPaths(func(key string) string { return env[key] })
 
 	idle, auto := true, true
 	policy := claudeAutoCompactPolicy{}

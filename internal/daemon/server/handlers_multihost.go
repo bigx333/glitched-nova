@@ -2977,6 +2977,11 @@ func (s *Server) forgetRemoteThread(threadID string) {
 	s.remoteIndexMu.Lock()
 	delete(s.remoteThreads, threadID)
 	delete(s.remoteThreadMeta, threadID)
+	for id, owner := range s.remoteVisuals {
+		if owner.threadID == threadID {
+			delete(s.remoteVisuals, id)
+		}
+	}
 	s.remoteIndexMu.Unlock()
 	if s.store != nil {
 		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -3401,6 +3406,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 		cp := *ev.Hint
 		cp.Seq = 0
 		ev.Hint = &cp
+		s.noteRemoteVisualHint(cp)
 		if cp.Table == protocol.TableThreads && cp.Op == protocol.HintDelete {
 			deletedThreadID = strings.TrimSpace(cp.EntityID)
 			deletedHostID = strings.TrimSpace(cp.Scopes.HostID)
