@@ -91,6 +91,16 @@ func (s *Store) UpdateKeptThread(ctx context.Context, th protocol.Thread) error 
 	return err
 }
 
+// CountRemoteThreadReplicas counts the threads of hostID of which the hub has a
+// copy, also those of which it only has the messages so far.
+func (s *Store) CountRemoteThreadReplicas(ctx context.Context, hostID string) (int, error) {
+	rows, err := s.readQuery(ctx, `SELECT COUNT(*) FROM remote_threads_replica WHERE host_id = ?`, hostID)
+	if err != nil || len(rows.Values) == 0 {
+		return 0, err
+	}
+	return asInt(rows.Values[0][0]), nil
+}
+
 // ListRemoteThreadReplicas returns the hub's copies of the threads of hostID,
 // newest first.
 func (s *Store) ListRemoteThreadReplicas(ctx context.Context, hostID string) ([]protocol.Thread, error) {
