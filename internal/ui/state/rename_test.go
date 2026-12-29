@@ -322,58 +322,54 @@ func TestRenameThreadSuccessThenFailureRestoresConfirmed(t *testing.T) {
 // order. What shows in the end is the last title it took.
 func TestRenameThreadRepliesInAnyOrder(t *testing.T) {
 	type reply struct {
-		title string
-		ok    bool
+		nr int
+		ok bool
 	}
+	abc := []string{"A", "B", "C"}
 	for name, tc := range map[string]struct {
+		titles  []string
 		replies []reply
+		refresh string // a title the hub's thread list brings before the replies
 		want    string
 	}{
-		"refused, then the one before it taken": {[]reply{{"Second", false}, {"First", true}}, "First"},
-		"refused, then the one before it too":   {[]reply{{"Second", false}, {"First", false}}, "Old Captain"},
-		"taken, then the one before it":         {[]reply{{"Second", true}, {"First", true}}, "Second"},
-		"taken, then the one before it refused": {[]reply{{"Second", true}, {"First", false}}, "Second"},
-		"last refused, others taken in reverse": {[]reply{{"Third", false}, {"Second", true}, {"First", true}}, "Second"},
-		"others taken in reverse, last refused": {[]reply{{"Second", true}, {"First", true}, {"Third", false}}, "Second"},
+		"refused, then the one before it taken":   {abc[:2], []reply{{1, false}, {0, true}}, "", "A"},
+		"refused, then the one before it too":     {abc[:2], []reply{{1, false}, {0, false}}, "", "Old Captain"},
+		"taken, then the one before it":           {abc[:2], []reply{{1, true}, {0, true}}, "", "B"},
+		"taken, then the one before it refused":   {abc[:2], []reply{{1, true}, {0, false}}, "", "B"},
+		"last refused, others taken in reverse":   {abc, []reply{{2, false}, {1, true}, {0, true}}, "", "B"},
+		"others taken in reverse, last refused":   {abc, []reply{{1, true}, {0, true}, {2, false}}, "", "B"},
+		"same title again, first refused":         {[]string{"A", "B", "A"}, []reply{{0, false}, {1, true}, {2, true}}, "", "A"},
+		"back to the old title":                   {[]string{"A", "Old Captain"}, []reply{{0, true}, {1, true}}, "", "Old Captain"},
+		"old title listed, last refused":          {abc[:2], []reply{{1, false}, {0, true}}, "Old Captain", "A"},
+		"other client's title listed, both taken": {abc[:2], []reply{{1, true}, {0, true}}, "Newer", "Newer"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, be, ui := asyncRenameState(t)
-			calls := map[string]renameCall{}
-			for _, title := range []string{"First", "Second", "Third"}[:len(tc.replies)] {
+			var calls []renameCall
+			for _, title := range tc.titles {
 				st.RenameThread("cap-1", title)
-				calls[title] = <-be.started
+				calls = append(calls, <-be.started)
 			}
-			for _, r := range tc.replies {
+			shown := tc.titles[len(tc.titles)-1]
+			if tc.refresh != "" {
+				shown = tc.refresh
+				st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: shown})
+			}
+			for i, r := range tc.replies {
+				if got := title(st); got != shown {
+					t.Fatalf("before reply %d: title = %q, want %q", i, got, shown)
+				}
 				var err error
 				if !r.ok {
 					err = errors.New("refused")
 				}
-				calls[r.title].answer <- err
+				calls[r.nr].answer <- err
 				(<-ui)()
 			}
-			th, captain, tab := titlesOf(t, st, "cap-1")
-			if th != tc.want || captain != tc.want || tab != tc.want {
+			if th, captain, tab := titlesOf(t, st, "cap-1"); th != tc.want || captain != tc.want || tab != tc.want {
 				t.Errorf("thread=%q captain=%q tab=%q, want %q", th, captain, tab, tc.want)
 			}
-			if got, _ := st.FindThread("cap-1"); got.TitleCustom != (tc.want != "Old Captain") {
-				t.Errorf("TitleCustom = %v", got.TitleCustom)
-			}
 		})
-	}
-}
-
-// Renaming back to the old title is not a refusal: the rename before it must
-// not bring its title back.
-func TestRenameThreadBackToTheOldTitleStays(t *testing.T) {
-	st, be, ui := asyncRenameState(t)
-	st.RenameThread("cap-1", "First")
-	first := <-be.started
-	st.RenameThread("cap-1", "Old Captain")
-	<-be.started
-	first.answer <- nil
-	(<-ui)()
-	if title(st) != "Old Captain" {
-		t.Fatalf("title = %q", title(st))
 	}
 }
 

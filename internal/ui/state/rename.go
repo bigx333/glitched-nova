@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -37,17 +38,15 @@ func (r ThreadRenameState) Editing(threadID, surface string) bool {
 	return r.ThreadID != "" && r.ThreadID == threadID && r.Surface == surface
 }
 
-// renameFlight is the in-flight renames of one thread and the last title the
-// hub confirmed, which a failed rename restores. Replies can come in another
-// order than the renames.
+// renameFlight is the in-flight renames of one thread. The hub answers them
+// in any order.
 type renameFlight struct {
 	pending int
-	title   string
-	custom  bool
-	// sent counts the renames; confirmed is the number of title's.
-	sent, confirmed int
-	// restored says that title shows because the latest rename failed.
-	restored bool
+	// titles are the title before the renames and then the one of each.
+	titles []string
+	custom bool // whether titles[0] was custom
+	// confirmed is the index of the last title the hub took.
+	confirmed int
 }
 
 // trimTitle trims spaces and invisible format characters (zero-width space,
@@ -125,10 +124,10 @@ func (s *AppState) CommitThreadRename() {
 }
 
 // RenameThread sets threadID's title optimistically and persists it with
-// thread.update (titleCustom=true so auto-titling keeps it). If the latest
-// rename fails while its title still shows, the last title the hub confirmed
-// comes back, with an error toast; if an earlier rename succeeds after that,
-// its title shows. It reports whether a rename was sent.
+// thread.update (titleCustom=true so auto-titling keeps it). A failure shows
+// an error toast. Once every rename of the thread is answered, the last title
+// the hub took shows, unless the title was changed elsewhere meanwhile. It
+// reports whether a rename was sent.
 func (s *AppState) RenameThread(threadID, title string) bool {
 	title = NormalizeThreadTitle(title)
 	th, ok := s.FindThread(threadID)
@@ -140,13 +139,12 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 	}
 	flight := s.renames[threadID]
 	if flight == nil {
-		flight = &renameFlight{title: th.Title, custom: th.TitleCustom}
+		flight = &renameFlight{titles: []string{th.Title}, custom: th.TitleCustom}
 		s.renames[threadID] = flight
 	}
 	flight.pending++
-	flight.sent++
-	flight.restored = false
-	nr := flight.sent
+	nr := len(flight.titles)
+	flight.titles = append(flight.titles, title)
 	isCaptain := th.Kind == protocol.ThreadKindCaptain
 	s.setThreadTitle(threadID, title, true)
 
@@ -158,29 +156,23 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 			return
 		}
 		flight.pending--
-		if flight.pending == 0 {
-			delete(s.renames, threadID)
-		}
-		cur, ok := s.FindThread(threadID)
 		if err == nil {
-			if nr < flight.confirmed {
-				return
+			flight.confirmed = max(flight.confirmed, nr)
+		} else {
+			what := "thread"
+			if isCaptain {
+				what = "Captain"
 			}
-			if ok && flight.restored && cur.Title == flight.title {
-				s.setThreadTitle(threadID, title, true)
-			}
-			flight.title, flight.custom, flight.confirmed = title, true, nr
+			s.PushToast(ToastError, "Couldn't rename "+what, err.Error())
+		}
+		if flight.pending > 0 {
 			return
 		}
-		if ok && cur.Title == title {
-			s.setThreadTitle(threadID, flight.title, flight.custom)
-			flight.restored = true
+		delete(s.renames, threadID)
+		last, custom := flight.titles[flight.confirmed], flight.confirmed > 0 || flight.custom
+		if cur, ok := s.FindThread(threadID); ok && slices.Contains(flight.titles, cur.Title) {
+			s.setThreadTitle(threadID, last, custom)
 		}
-		what := "thread"
-		if isCaptain {
-			what = "Captain"
-		}
-		s.PushToast(ToastError, "Couldn't rename "+what, err.Error())
 	}
 	work := func() error {
 		if s.Backend == nil {
