@@ -2105,7 +2105,9 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 			s.DraftEffort = th.Effort
 		}
 		s.DraftSpeed = th.Speed
-		if th.PermissionMode != "" && th.PermissionMode != protocol.PermissionPlan {
+		if th.Kind == protocol.ThreadKindCaptain {
+			// The next new chat doesn't start with a Captain's access.
+		} else if th.PermissionMode != "" && th.PermissionMode != protocol.PermissionPlan {
 			s.DraftPermission = th.PermissionMode
 		} else if th.PermissionMode == protocol.PermissionPlan {
 			s.DraftPermission = protocol.PermissionSupervised

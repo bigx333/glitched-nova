@@ -2823,6 +2823,11 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 								mygo.Haptics.Selection()
 								s.AccessSheetOpen = false
 								s.accessSheetSig.Set(false)
+								if th != nil && th.Kind == protocol.ThreadKindCaptain {
+									// Not in the draft, which the next new chat starts with.
+									st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &o.mode}, func(func(*protocol.Thread)) {})
+									return
+								}
 								changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{PermissionMode: &o.mode})
 							})
 						}

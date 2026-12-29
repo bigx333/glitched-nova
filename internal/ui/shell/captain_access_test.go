@@ -39,7 +39,8 @@ func TestCaptainMenusChangeItsAccess(t *testing.T) {
 			be := &accessBackend{}
 			st := state.NewAppState(be)
 			st.Sound.SetMuted(true)
-			st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Kirk", PermissionMode: protocol.PermissionFullAccess, Status: protocol.ThreadStatusIdle})
+			st.Preferences.DefaultPermissions = protocol.PermissionFullAccess // What a Captain without its own has.
+			st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Kirk", Status: protocol.ThreadStatusIdle})
 			st.ActiveMessages["cap-1"] = []protocol.Message{{ID: "m1", ThreadID: "cap-1", Role: protocol.RoleUser, Status: "complete", Text: "hello"}}
 			tt := ui.NewTester(func() { theme.ApplyTheme(true, style.Color{}); view(st) }, 1280, 820)
 			pick := func(shown, next string) {
@@ -72,17 +73,5 @@ func TestCaptainMenusChangeItsAccess(t *testing.T) {
 				t.Errorf("no reason shown: %+v", st.Toasts)
 			}
 		})
-	}
-}
-
-func TestCaptainAccessWithoutItsOwn(t *testing.T) {
-	st := state.NewAppState(&accessBackend{})
-	c := &protocol.Thread{Kind: protocol.ThreadKindCaptain}
-	if got := st.CaptainAccess(c); got != protocol.PermissionSupervised {
-		t.Errorf("without a default: %s", got)
-	}
-	st.Preferences.DefaultPermissions = protocol.PermissionAutoEdit
-	if got := st.CaptainAccess(c); got != protocol.PermissionAutoEdit {
-		t.Errorf("with a default: %s", got)
 	}
 }

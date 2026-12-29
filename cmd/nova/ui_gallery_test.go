@@ -155,12 +155,8 @@ func galleryScenes() []galleryScene {
 				g.t.Fatal(err)
 			}
 			g.settle()
-			for _, s := range g.tt.Texts() {
-				if strings.HasPrefix(s, "Access: ") {
-					if err := g.tt.Hover(s); err != nil {
-						g.t.Fatal(err)
-					}
-				}
+			if err := g.tt.Hover("Access: Full access"); err != nil {
+				g.t.Fatal(err)
 			}
 		}},
 		{name: "chat-diffs-pane", setup: openThreadWithPane(galleryChatThread, state.PaneDiffs, "Diffs")},
