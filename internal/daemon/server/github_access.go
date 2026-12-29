@@ -28,15 +28,6 @@ const (
 	githubLookupTime = 20 * time.Second
 )
 
-// GitHubLoginSource gives the GitHub login that managed sandboxes use. An error
-// may be a *git.GitHubLoginError, which users see.
-type GitHubLoginSource interface {
-	GitHubLogin(ctx context.Context) (git.GitHubLogin, error)
-}
-
-// gitHubLoginStamper is a source that can cheaply tell that its login changed.
-type gitHubLoginStamper interface{ GitHubLoginStamp() string }
-
 var githubOff = protocol.SandboxGitHubAccess{
 	State:   protocol.GitHubAccessOff,
 	Message: "GitHub access for sandboxes is turned off in Nova.",
@@ -46,7 +37,7 @@ var githubOff = protocol.SandboxGitHubAccess{
 // githubAccess is the hub's side: it looks the login up when a sandbox needs
 // it, and tells sandboxes and apps when its state changes. It keeps no token.
 type githubAccess struct {
-	source   GitHubLoginSource
+	pulls    *git.PullsClient
 	enabled  func(context.Context) bool
 	onChange func()
 
@@ -63,12 +54,12 @@ type githubLookup struct {
 	reply sandboxgithub.Reply
 }
 
-func newGitHubAccess(source GitHubLoginSource, enabled func(context.Context) bool, onChange func()) *githubAccess {
+func newGitHubAccess(pulls *git.PullsClient, enabled func(context.Context) bool, onChange func()) *githubAccess {
 	// Revisions of an earlier run of the hub must not look current.
-	return &githubAccess{source: source, enabled: enabled, onChange: onChange, rev: time.Now().UnixNano(), changed: make(chan struct{}), hosts: map[string]int{}}
+	return &githubAccess{pulls: pulls, enabled: enabled, onChange: onChange, rev: time.Now().UnixNano(), changed: make(chan struct{}), hosts: map[string]int{}}
 }
 
-// lookup asks the source now. Callers at the same time share one answer.
+// lookup asks gh now. Callers at the same time share one answer.
 func (g *githubAccess) lookup(ctx context.Context) sandboxgithub.Reply {
 	if !g.enabled(ctx) {
 		return g.record(sandboxgithub.Reply{Access: githubOff})
@@ -104,7 +95,7 @@ func (g *githubAccess) lookup(ctx context.Context) sandboxgithub.Reply {
 }
 
 func (g *githubAccess) ask(ctx context.Context) sandboxgithub.Reply {
-	login, err := g.source.GitHubLogin(ctx)
+	login, err := g.pulls.GitHubLogin(ctx)
 	if err == nil && login.Token != "" {
 		return sandboxgithub.Reply{
 			Access: protocol.SandboxGitHubAccess{State: protocol.GitHubAccessReady, Account: login.Account},
@@ -169,7 +160,6 @@ func (g *githubAccess) preferenceChanged(on bool) {
 func (g *githubAccess) watch(ctx context.Context) {
 	t := time.NewTicker(githubWatchTick)
 	defer t.Stop()
-	stamper, _ := g.source.(gitHubLoginStamper)
 	last := ""
 	for {
 		select {
@@ -183,10 +173,7 @@ func (g *githubAccess) watch(ctx context.Context) {
 		if !followed {
 			continue
 		}
-		stamp := ""
-		if stamper != nil {
-			stamp = stamper.GitHubLoginStamp()
-		}
+		stamp := g.pulls.GitHubLoginStamp()
 		age := time.Since(cur.CheckedAt)
 		waiting := cur.State != protocol.GitHubAccessReady && cur.State != protocol.GitHubAccessTimeout
 		if stamp != last || age >= githubRecheck || waiting && age >= githubRetry {
@@ -248,11 +235,7 @@ func writeGitHubReply(w http.ResponseWriter, reply sandboxgithub.Reply) {
 }
 
 func (s *Server) wireGitHubAccess() {
-	source := s.cfg.GitHubLogins
-	if source == nil {
-		source = s.pulls
-	}
-	s.github = newGitHubAccess(source, func(ctx context.Context) bool {
+	s.github = newGitHubAccess(s.pulls, func(ctx context.Context) bool {
 		prefs, err := s.store.GetPreferences(context.WithoutCancel(ctx))
 		return err == nil && prefs.SandboxGitCredentialsEnabled()
 	}, func() {

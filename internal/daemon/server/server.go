@@ -99,9 +99,6 @@ type Config struct {
 	KeepAwake     *orchestrator.KeepAwakeController
 	Hosts         *hosts.Manager
 	Sandboxes     *sandbox.Registry
-	// GitHubLogins is where managed sandboxes get their GitHub login from.
-	// Defaults to Pulls, which asks gh.
-	GitHubLogins GitHubLoginSource
 	// SandboxGitHub is set in a managed sandbox, whose git and gh use the
 	// login of the hub.
 	SandboxGitHub *sandboxgithub.Setup
