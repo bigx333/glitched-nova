@@ -152,7 +152,7 @@ func galThreads(now time.Time) []protocol.Thread {
 func galCaptains(now time.Time) []protocol.Thread {
 	return []protocol.Thread{
 		{
-			ID: galCaptain, Kind: protocol.ThreadKindCaptain, Title: "Release Captain", HostID: "local", ProjectID: "proj-nova",
+			ID: galCaptain, PermissionMode: protocol.PermissionFullAccess, Kind: protocol.ThreadKindCaptain, Title: "Release Captain", HostID: "local", ProjectID: "proj-nova",
 			ProviderID: "claude", ModelID: "claude-opus-4-6", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-gal-cap",
 			CaptainMeta: &protocol.CaptainMeta{Alias: "Release Captain", Description: "Ships the nightly mobile builds", CrewIDs: []string{"th-gal-crew1", "th-gal-crew2"}},
 			UpdatedAt:   now.Add(-time.Minute),

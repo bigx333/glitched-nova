@@ -87,6 +87,27 @@ func permissionModeLabel(mode protocol.PermissionMode) string {
 	}
 }
 
+// CaptainAccessMenu adds the access of a Captain, which its composer doesn't
+// show, to m.
+func CaptainAccessMenu(m *ui.Menu, st *state.AppState, captainID string) {
+	th, ok := st.FindThread(captainID)
+	if !ok || th.Kind != protocol.ThreadKindCaptain {
+		return
+	}
+	cur := st.CaptainAccess(th)
+	label := permissionModeLabel(cur)
+	if cur == protocol.PermissionPlan {
+		label = "Plan"
+	}
+	m.Submenu("Access: "+label, func(m *ui.Menu) {
+		for _, spec := range accessModeSpecs {
+			m.Item(spec.name).Subtitle(spec.desc).Radio(cur == spec.mode).OnClick(func() {
+				st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: captainID, PermissionMode: &spec.mode}, func(func(*protocol.Thread)) {})
+			})
+		}
+	})
+}
+
 func accessModeColor(mode protocol.PermissionMode, p theme.Palette) style.Color {
 	switch normalizePermissionMode(mode) {
 	case protocol.PermissionAutoEdit:
