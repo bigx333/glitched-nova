@@ -212,11 +212,10 @@ func (h *FsWatchHub) Watch(rootPath string) (*WatchSubscription, error) {
 // other changes from the end of Scan on. Multiple subscribers to the same
 // canonical root share one directory scan entry.
 func (h *FsWatchHub) Subscribe(rootPath string) (*WatchSubscription, error) {
-	canon, err := filepath.EvalSymlinks(rootPath)
+	canon, err := resolveRoot(rootPath)
 	if err != nil {
 		return nil, err
 	}
-	canon = filepath.Clean(canon)
 	info, err := os.Stat(canon)
 	if err != nil {
 		return nil, err
@@ -269,9 +268,14 @@ func (s *WatchSubscription) Scan() {
 }
 
 // Notify injects known changed relative paths (e.g. from internal daemon writes
-// or tests) into the hub's debounce/burst coalescer immediately.
+// or tests) into the hub's debounce/burst coalescer immediately. Unlike a scan
+// it also reports paths in the data directory: a daemon write has passed the
+// guard, which allows the project folders there and nothing else.
 func (h *FsWatchHub) Notify(rootPath string, relPaths ...string) {
-	canon := canonicalEval(rootPath)
+	canon, err := resolveRoot(rootPath)
+	if err != nil {
+		return
+	}
 	now := time.Now()
 	h.mu.Lock()
 	wr, ok := h.roots[canon]

@@ -1219,9 +1219,9 @@ func (s *Server) streamSubscribeFS(ctx context.Context, req protocol.Request, em
 	}
 	defer watchSub.Close()
 	// What the client writes next is reported from here on. Don't hold it up
-	// for the scan, which can take long.
+	// or the events for the scan, which can take long.
 	noteSubscribed(ctx)
-	watchSub.Scan()
+	go watchSub.Scan()
 
 	for {
 		select {

@@ -631,6 +631,34 @@ func TestFsWatchHubReportsNotifyBeforeFirstScan(t *testing.T) {
 	}
 }
 
+// The client that writes may name the root another way than the one that watches.
+func TestFsWatchHubNotifyFindsRootByOtherNames(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "project")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(root, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	hub := NewFsWatchHub(WithWatchDebounce(time.Millisecond))
+	defer hub.Close()
+	sub, err := hub.Subscribe(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	for _, name := range []string{"./project", "link", root + "/", " " + root} {
+		hub.Notify(name, "a.txt")
+		select {
+		case <-sub.Events():
+		case <-time.After(30 * time.Second):
+			t.Fatalf("a write below %q is not reported", name)
+		}
+	}
+}
+
 // Watching a folder above the data directory must not tell what is in it.
 func TestFsWatchHubHidesDataDirBelowRoot(t *testing.T) {
 	root := t.TempDir()
