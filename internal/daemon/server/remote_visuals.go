@@ -74,19 +74,32 @@ func (s *Server) noteRemoteVisualHint(h protocol.HintEvent) {
 }
 
 // visualThreadHost returns the remote host of a thread, "" for one of this
-// machine. The kept history knows the threads of hosts that are away.
+// machine. The kept history knows the threads of hosts that are away. Unlike
+// resolveThreadHost it asks only hosts that are connected, so it wakes none.
 func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
-	if hostID := s.resolveThreadHost(ctx, threadID); hostID != "" {
+	if t, err := s.store.GetThread(ctx, threadID); err == nil {
+		if t.Subagent != nil && t.Subagent.Status != protocol.SubagentStatusDraft && s.isRemoteHost(t.HostID) {
+			return t.HostID
+		}
+		return ""
+	}
+	s.remoteIndexMu.RLock()
+	hostID := s.remoteThreads[threadID]
+	s.remoteIndexMu.RUnlock()
+	if hostID != "" {
 		return hostID
 	}
-	if _, err := s.store.GetThread(ctx, threadID); err == nil {
-		return ""
+	if hostID, _, _ := s.store.LookupRemoteThreadHistoryCacheHost(ctx, threadID); hostID != "" && s.isRemoteHost(hostID) {
+		return hostID
 	}
-	hostID, _, _ := s.store.LookupRemoteThreadHistoryCacheHost(ctx, threadID)
-	if !s.isRemoteHost(hostID) {
-		return ""
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		if peer := s.connectedVisualPeer(h.ID); peer != nil {
+			if th, err := peer.ThreadGet(ctx, threadID); err == nil && th != nil {
+				return h.ID
+			}
+		}
 	}
-	return hostID
+	return ""
 }
 
 // visualPeer connects to hostID without waking it: looking at a visual isn't
@@ -108,16 +121,26 @@ func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual,
 	s.remoteIndexMu.RLock()
 	owner, known := s.remoteVisuals[id]
 	s.remoteIndexMu.RUnlock()
-	hostIDs := []string{owner.hostID}
-	if c, err := s.store.GetRemoteVisual(ctx, id); !known && err == nil {
-		hostIDs[0] = c.HostID
-	} else if !known {
-		if hostIDs, err = s.store.RemoteHostsMentioningVisual(ctx, id); err != nil {
+	var owners []remoteVisualOwner
+	if c, err := s.store.GetRemoteVisual(ctx, id); err == nil {
+		owners = append(owners, remoteVisualOwner{threadID: c.ThreadID, hostID: c.HostID})
+	} else if known {
+		// A host speaks only for its own threads.
+		if s.visualThreadHost(ctx, owner.threadID) == owner.hostID {
+			owners = append(owners, owner)
+		}
+	} else {
+		threads, err := s.store.RemoteThreadsMentioningVisual(ctx, id)
+		if err != nil {
 			return remoteVisual{}, err
+		}
+		for _, t := range threads {
+			owners = append(owners, remoteVisualOwner{threadID: t[0], hostID: t[1]})
 		}
 	}
 	var failed error
-	for _, hostID := range hostIDs {
+	for _, owner := range owners {
+		hostID := owner.hostID
 		if !s.isRemoteHost(hostID) {
 			continue
 		}
@@ -132,8 +155,7 @@ func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual,
 			}
 			continue
 		}
-		// A host speaks only for its own threads.
-		if res.Artifact.ID != id || s.visualThreadHost(ctx, res.Artifact.ThreadID) != hostID {
+		if res.Artifact.ID != id || res.Artifact.ThreadID != owner.threadID {
 			continue
 		}
 		s.rememberRemoteVisual(id, res.Artifact.ThreadID, hostID)
@@ -266,7 +288,6 @@ func (s *Server) findRemoteVisualInTime(ctx context.Context, id string) (remoteV
 // publishing one here, and keeps a copy. The content type follows from its kind
 // and bytes, not from what the host says.
 func (s *Server) remoteVisualContent(ctx context.Context, v remoteVisual) ([]byte, string, error) {
-	s.rememberRemoteThread(v.ThreadID, v.hostID)
 	data, _, err := v.peer.VisualDownload(ctx, v.ID, v.Version)
 	if err != nil {
 		return nil, "", s.visualHostError(ctx, v.hostID, err)
@@ -277,7 +298,8 @@ func (s *Server) remoteVisualContent(ctx context.Context, v remoteVisual) ([]byt
 		return nil, "", protocol.NewRPCError(protocol.ErrCodeInternal, "This visual arrived damaged from "+s.hostLabel(ctx, v.hostID)+". Try again.", true)
 	}
 	if err := s.saveVisualCopy(ctx, v.hostID, v.VisualArtifact, data, contentType); err != nil {
-		slog.Warn("remote visual not copied", "host", v.hostID, "visual", v.ID, "error", err)
+		slog.Warn("remote visual not copied yet", "host", v.hostID, "visual", v.ID, "error", err)
+		s.queueVisualCopy(v.hostID, v.ID)
 	}
 	return data, contentType, nil
 }

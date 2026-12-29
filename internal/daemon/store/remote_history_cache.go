@@ -459,19 +459,19 @@ func (s *Store) LookupRemoteThreadHistoryCacheHost(ctx context.Context, threadID
 	return hostID, hostID != "", nil
 }
 
-// RemoteHostsMentioningVisual returns the hosts whose replicated turn items
-// name the visual id, most recent first. A tool's output is JSON inside the
-// item's JSON, so its quotes may be escaped.
-func (s *Store) RemoteHostsMentioningVisual(ctx context.Context, id string) ([]string, error) {
-	rows, err := s.readQuery(ctx, `SELECT host_id FROM remote_turn_items_replica
+// RemoteThreadsMentioningVisual returns the remote threads whose replicated
+// turn items name the visual id, as thread and host IDs, most recent first. A
+// tool's output is JSON inside the item's JSON, so its quotes may be escaped.
+func (s *Store) RemoteThreadsMentioningVisual(ctx context.Context, id string) ([][2]string, error) {
+	rows, err := s.readQuery(ctx, `SELECT thread_id, host_id FROM remote_turn_items_replica
 		WHERE instr(payload_json, ?) > 0 OR instr(payload_json, ?) > 0
-		GROUP BY host_id ORDER BY MAX(created_at) DESC`, `"`+id+`"`, `"`+id+`\"`)
+		GROUP BY thread_id, host_id ORDER BY MAX(created_at) DESC`, `"`+id+`"`, `"`+id+`\"`)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(rows.Values))
+	out := make([][2]string, 0, len(rows.Values))
 	for _, row := range rows.Values {
-		out = append(out, asString(row[0]))
+		out = append(out, [2]string{asString(row[0]), asString(row[1])})
 	}
 	return out, nil
 }
@@ -637,6 +637,10 @@ func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID str
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if s.deletedRemote == nil {
+		s.deletedRemote = make(map[string]bool)
+	}
+	s.deletedRemote[threadID] = true
 	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ?`, threadID)
 	if err != nil {
 		return err

@@ -16,7 +16,7 @@ type RemoteVisualRecord struct {
 }
 
 // SaveRemoteVisual inserts or replaces the copy of a visual, with the version
-// and times its host gave it.
+// and times its host gave it. It returns ErrNotFound if the thread was deleted.
 func (s *Store) SaveRemoteVisual(ctx context.Context, rec RemoteVisualRecord) error {
 	if rec.ID == "" || rec.ThreadID == "" || rec.HostID == "" || rec.StoragePath == "" || !rec.Kind.Valid() {
 		return ErrInvalidInput
@@ -26,6 +26,9 @@ func (s *Store) SaveRemoteVisual(ctx context.Context, rec RemoteVisualRecord) er
 		return err
 	}
 	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		if s.deletedRemote[rec.ThreadID] {
+			return ErrNotFound
+		}
 		_, err := w.Execute(ctx, `INSERT OR REPLACE INTO remote_visuals_replica (`+visualArtifactColumns+`, host_id)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			rec.ID, rec.ThreadID, rec.RunID, rec.TurnItemID, string(rec.Kind), rec.Version,

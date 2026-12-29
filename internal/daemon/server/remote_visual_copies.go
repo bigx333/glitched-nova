@@ -137,7 +137,6 @@ func (s *Server) copyVisual(ctx context.Context, hostID string, peer *client.Cli
 	if !isSafeVisualID(a.ID) || s.visualThreadHost(ctx, a.ThreadID) != hostID {
 		return nil
 	}
-	s.rememberRemoteThread(a.ThreadID, hostID)
 	s.rememberRemoteVisual(a.ID, a.ThreadID, hostID)
 	copies, err := s.store.ListRemoteVisuals(ctx, a.ThreadID)
 	if err != nil {
@@ -169,8 +168,9 @@ func (s *Server) copyVisual(ctx context.Context, hostID string, peer *client.Cli
 	return s.saveVisualCopy(ctx, hostID, a, data, contentType)
 }
 
-// saveVisualCopy stores a and its checked content. It does nothing if the
-// thread was deleted meanwhile, or a newer copy is there.
+// saveVisualCopy stores a and its checked content, and tells the clients if it
+// replaces a version they may have. It does nothing if the thread was deleted
+// meanwhile, or a newer copy is there.
 func (s *Server) saveVisualCopy(ctx context.Context, hostID string, a protocol.VisualArtifact, data []byte, contentType string) error {
 	dir := sanitizeVisualSegment(a.ThreadID)
 	if dir == "" {
@@ -193,14 +193,6 @@ func (s *Server) saveVisualCopy(ctx context.Context, hostID string, a protocol.V
 			oldPath = c.StoragePath
 		}
 	}
-
-	// Deleting a thread first forgets its host, then its copies. Holding the
-	// index until the copy is recorded keeps a deleted thread's from returning.
-	s.remoteIndexMu.RLock()
-	defer s.remoteIndexMu.RUnlock()
-	if s.remoteThreads[a.ThreadID] != hostID {
-		return nil
-	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -217,7 +209,16 @@ func (s *Server) saveVisualCopy(ctx context.Context, hostID string, a protocol.V
 		if path != oldPath {
 			_ = os.Remove(path)
 		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
 		return err
+	}
+	if oldPath != "" {
+		s.engine.PublishRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &protocol.HintEvent{
+			Table: protocol.TableVisualArtifacts, Op: protocol.HintUpdate, EntityID: a.ID,
+			Scopes: protocol.HintScopes{HostID: hostID, ThreadID: a.ThreadID}, Timestamp: time.Now().UTC(),
+		}})
 	}
 	if oldPath != "" && oldPath != path {
 		_ = os.Remove(oldPath)
