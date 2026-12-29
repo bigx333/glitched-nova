@@ -169,7 +169,8 @@ type Engine struct {
 	// workLimit is backgroundWorkLimit, except in tests.
 	workLimit  time.Duration
 	beforeHold func() // Tests only.
-	// carriedRuns has the held runs that end because another one begins.
+	// carriedRuns has, by thread, the runs that ended because another one
+	// began, until that one is reported.
 	carriedRuns sync.Map
 	// turnStartWatch bounds how long a provider turn start may wait for
 	// its first output, see armProviderTurnLocked.
@@ -644,6 +645,9 @@ func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunS
 	}
 	for _, fn := range hooks {
 		fn(threadID, runID, status, errMsg)
+	}
+	if (status == protocol.RunStatusCompleted || status == protocol.RunStatusFailed) && !slices.Contains(e.carriedBy(threadID), runID) {
+		e.carriedRuns.Delete(threadID)
 	}
 }
 
@@ -3006,7 +3010,8 @@ func (e *Engine) dispatchTurnToSession(
 	// publish the end of the run that was still waiting for one. Neither
 	// drains the queue, which would race this turn.
 	as.mu.Lock()
-	superseded := as.activeRunID != "" && as.activeRunID != p.RunID
+	supersededRun := as.activeRunID
+	superseded := supersededRun != "" && supersededRun != p.RunID
 	fu := takeFollowUpLocked(as)
 	as.mu.Unlock()
 	unlockThread()
@@ -3014,6 +3019,7 @@ func (e *Engine) dispatchTurnToSession(
 		fu.finish(false)
 	}
 	if superseded {
+		e.carryRun(thread.ID, supersededRun)
 		e.settleTurn(ctx, as, "settled", "", nil, false)
 		e.finishFollowUp(as, false)
 	}
@@ -3878,10 +3884,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 		e.syncKeepAwake()
 	}
 	as.mu.Lock()
-	var held *waitingRun
-	if !e.closed.Load() { // Or the next start of the daemon ends it.
-		held = takeWaitLocked(as)
-	}
+	held := takeWaitLocked(as)
 	as.mu.Unlock()
 	if held != nil {
 		e.endWait(as, held, protocol.RunStatusFailed, "the agent's process ended while its background work was running", false)
@@ -3993,6 +3996,10 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		cp.OutputPreview = secrets.RedactCut(cp.OutputPreview, vals)
 		cp.Error = secrets.RedactCut(cp.Error, vals)
 		ev.ToolCallUpdate = &cp
+	}
+	ev.BackgroundWork = slices.Clone(ev.BackgroundWork)
+	for i := range ev.BackgroundWork {
+		ev.BackgroundWork[i].Name = secrets.RedactCut(ev.BackgroundWork[i].Name, vals)
 	}
 	if ev.RuntimeRequest != nil {
 		cp := *ev.RuntimeRequest
@@ -4797,7 +4804,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 	// Work in the background holds it open too, see background.go.
 	var held *waitingRun
-	if fu == nil && drain && as.lastSettledRunID != "" && !as.closed && !isolatedWorktree && (as.wakeDue || e.workLeftLocked(as) > 0) {
+	if drain && as.lastSettledRunID != "" && !as.closed && !isolatedWorktree && (as.wakeDue || e.workLeftLocked(as) > 0) {
 		held = &waitingRun{runID: runID, stopEpoch: runStopEpoch, managedSubagent: managedSubagent, since: time.Now()}
 	}
 	as.wakeDue = false
@@ -5131,6 +5138,17 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 
 	if held != nil {
 		held.thread = thread
+		as.mu.Lock()
+		if fu != nil && as.followUp == fu { // First for the answer to the steer.
+			e.waitBehind(as, fu, held)
+			e.armFollowUpLocked(as, fu)
+			as.mu.Unlock()
+			return
+		}
+		if fu != nil && fu.dequeued != nil { // Its steer was refused meanwhile.
+			held.dequeued = func() { close(fu.dequeued) }
+		}
+		as.mu.Unlock()
 		if e.beforeHold != nil {
 			e.beforeHold()
 		}

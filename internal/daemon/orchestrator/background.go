@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,14 @@ type waitingRun struct {
 	managedSubagent bool
 	since           time.Time
 	timer           *time.Timer
+	timed           int    // How often timer was set. An older one says nothing.
+	dequeued        func() // Set if someone waits until the queue has been looked at.
+}
+
+// mayHold reports whether a run may wait for w: not for a server, nor for what
+// was left running by a stop.
+func (as *activeSession) mayHold(w provider.BackgroundWork) bool {
+	return !w.Endless && w.Started.After(as.stoppedAt)
 }
 
 // workLeftLocked is how much longer the session's background work can hold a
@@ -35,7 +44,7 @@ type waitingRun struct {
 func (e *Engine) workLeftLocked(as *activeSession) time.Duration {
 	var left time.Duration
 	for _, w := range as.work {
-		if !w.Endless && w.Started.After(as.stoppedAt) {
+		if as.mayHold(w) {
 			left = max(left, time.Until(w.Started.Add(e.workLimit)))
 		}
 	}
@@ -46,9 +55,9 @@ func (e *Engine) workLeftLocked(as *activeSession) time.Duration {
 func (e *Engine) backgroundWorkChanged(as *activeSession, work []provider.BackgroundWork) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	if len(work) < len(as.work) {
-		as.wakeDue = true
-	}
+	as.wakeDue = as.wakeDue || slices.ContainsFunc(as.work, func(w provider.BackgroundWork) bool {
+		return as.mayHold(w) && !slices.Contains(work, w)
+	})
 	as.work = work
 	if as.waiting != nil {
 		e.timeWaitLocked(as, as.waiting)
@@ -73,7 +82,13 @@ func (e *Engine) holdRun(as *activeSession, w *waitingRun) {
 	as.mu.Unlock()
 	e.syncKeepAwake()
 	// What was queued during the turn doesn't wait for the work.
-	e.drainNextQueued(as.threadID, w.thread.ProjectID, "", w.stopEpoch, w.managedSubagent, nil)
+	dequeued := w.dequeued
+	w.dequeued = nil
+	e.drainNextQueued(as.threadID, w.thread.ProjectID, "", w.stopEpoch, w.managedSubagent, func(bool) {
+		if dequeued != nil {
+			dequeued()
+		}
+	})
 }
 
 // timeWaitLocked ends the wait when the work has reached its limit or, once
@@ -82,9 +97,14 @@ func (e *Engine) timeWaitLocked(as *activeSession, w *waitingRun) {
 	if w.timer != nil {
 		w.timer.Stop()
 	}
-	w.timer = time.AfterFunc(max(e.workLeftLocked(as), e.followUpWindow), func() {
+	w.timed++
+	timed, wait := w.timed, e.workLeftLocked(as)
+	if wait <= 0 {
+		wait = e.followUpWindow
+	}
+	w.timer = time.AfterFunc(wait, func() {
 		as.mu.Lock()
-		if as.waiting != w {
+		if as.waiting != w || w.timed != timed {
 			as.mu.Unlock()
 			return
 		}
@@ -120,10 +140,20 @@ func (e *Engine) followWaitLocked(as *activeSession, fu *followUpTurn) {
 	if w == nil {
 		return
 	}
-	fu.runID, fu.wait = w.runID, w
+	fu.runID = w.runID
+	e.waitBehind(as, fu, w)
+}
+
+// waitBehind has w wait for the turn fu: it goes on with w's run or, if it
+// doesn't come, leaves w to wait for the work.
+func (e *Engine) waitBehind(as *activeSession, fu *followUpTurn, w *waitingRun) {
+	fu.wait = w
 	fu.finish = func(drain bool) { // It ended without output.
 		as.mu.Lock()
 		left := e.workLeftLocked(as)
+		if dequeued := fu.dequeued; dequeued != nil {
+			w.dequeued = func() { close(dequeued) }
+		}
 		as.mu.Unlock()
 		if drain && left > 0 {
 			e.holdRun(as, w)
@@ -167,6 +197,12 @@ func (e *Engine) stopWait(as *activeSession) {
 
 // endWait ends a held run. A carried one is not reported to the Captain.
 func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunStatus, errMsg string, carried bool) {
+	if e.closed.Load() { // The next start aborts the run.
+		if w.dequeued != nil {
+			w.dequeued()
+		}
+		return
+	}
 	ctx, now := context.Background(), e.nowFn()
 	e.syncKeepAwake()
 	_ = e.store.UpdateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
@@ -191,11 +227,22 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	})
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, as.threadID, protocol.HintScopes{ProjectID: w.thread.ProjectID, ThreadID: as.threadID, RunID: w.runID})
 	if carried {
-		e.carriedRuns.Store(w.runID, true)
-		defer e.carriedRuns.Delete(w.runID)
+		e.carryRun(as.threadID, w.runID)
 	}
 	drain := !carried && status != protocol.RunStatusInterrupted
-	e.finishSettledRun(ctx, as, w.thread, w.runID, status, errMsg, len(pending) > 0, drain, w.stopEpoch, w.managedSubagent, nil)
+	e.finishSettledRun(ctx, as, w.thread, w.runID, status, errMsg, len(pending) > 0, drain, w.stopEpoch, w.managedSubagent, w.dequeued)
+}
+
+// carryRun leaves it to the thread's next run to report what runID said.
+func (e *Engine) carryRun(threadID, runID string) {
+	e.carriedRuns.Store(threadID, append(slices.Clone(e.carriedBy(threadID)), runID))
+}
+
+// carriedBy are the runs that the thread's next report is about as well.
+func (e *Engine) carriedBy(threadID string) []string {
+	ids, _ := e.carriedRuns.Load(threadID)
+	runs, _ := ids.([]string)
+	return runs
 }
 
 // RestingStatus is the status of a thread that has no turn and needs nobody.

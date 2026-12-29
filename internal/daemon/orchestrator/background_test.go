@@ -18,15 +18,15 @@ import (
 
 // runFakeClaudeBackground mimics CLI 2.1.358 with background work. A message
 // "start suite", "start helper" or "start server" starts that work and ends the
-// turn. The test then gives cues as files in dir, named 0, 1 and so on:
-// "finish X" ends the work and has the CLI begin a turn of its own, "drop X"
-// ends it without one, and "exit" ends the process.
+// turn; with "and stay" the turn goes on until the next message, which it leaves
+// unanswered. The test then gives cues as files in dir, named 0, 1 and so on:
+// "finish X" ends the work and has the CLI begin a turn of its own, "begin X"
+// does so too, but that turn ends only once the next message is there, "drop X"
+// ends the work without a turn, and "exit" ends the process.
 func runFakeClaudeBackground(dir string) {
-	var mu sync.Mutex
+	var mu sync.Mutex // Held while a cue or a message is answered.
 	out := json.NewEncoder(os.Stdout)
 	write := func(frames ...map[string]any) {
-		mu.Lock()
-		defer mu.Unlock()
 		for _, f := range frames {
 			_ = out.Encode(f)
 		}
@@ -50,6 +50,7 @@ func runFakeClaudeBackground(dir string) {
 		"helper": {"name": "Agent", "input": frame{"description": "code search", "run_in_background": true}},
 	}
 	var running []string
+	inTurn, ignoresNext := false, false
 	list := func() frame {
 		tasks := []frame{}
 		for _, id := range running {
@@ -80,7 +81,11 @@ func runFakeClaudeBackground(dir string) {
 			}
 			n++
 			what, id, _ := strings.Cut(string(raw), " ")
+			mu.Lock()
 			switch what {
+			case "begin":
+				write(append(end(id, "completed"), initFrame(), text("The "+id+" is done."))...)
+				inTurn = true
 			case "finish":
 				write(append(end(id, "completed"), initFrame(), text("The "+id+" is done."), result)...)
 			case "drop":
@@ -88,6 +93,7 @@ func runFakeClaudeBackground(dir string) {
 			case "exit":
 				os.Exit(0)
 			}
+			mu.Unlock()
 		}
 	}()
 	in := bufio.NewScanner(os.Stdin)
@@ -105,6 +111,7 @@ func runFakeClaudeBackground(dir string) {
 		if json.Unmarshal(in.Bytes(), &msg) != nil {
 			continue
 		}
+		mu.Lock()
 		switch msg.Type {
 		case "control_request":
 			if msg.Request.Subtype == "interrupt" { // It ends helpers, not commands.
@@ -112,7 +119,16 @@ func runFakeClaudeBackground(dir string) {
 			}
 			write(frame{"type": "control_response", "response": frame{"subtype": "success", "request_id": msg.RequestID, "response": frame{}}})
 		case "user":
-			write(lifecycle(msg.UUID, "queued"), lifecycle(msg.UUID, "started"), initFrame())
+			write(lifecycle(msg.UUID, "queued"))
+			if inTurn {
+				inTurn = false
+				write(result)
+			}
+			if ignoresNext {
+				ignoresNext = false
+				break
+			}
+			write(lifecycle(msg.UUID, "started"), initFrame())
 			reply := "Answered."
 			for id, tool := range tools {
 				if !strings.Contains(string(msg.Message), "start "+id) {
@@ -125,8 +141,13 @@ func runFakeClaudeBackground(dir string) {
 					frame{"type": "user", "session_id": "fake_sess", "message": frame{"content": []frame{{"type": "tool_result", "tool_use_id": "use_" + id, "content": "started"}}}})
 				reply = "Waiting for the " + id + "."
 			}
-			write(text(reply), result, lifecycle(msg.UUID, "completed"))
+			if write(text(reply)); strings.Contains(string(msg.Message), "and stay") {
+				inTurn, ignoresNext = true, true
+				break
+			}
+			write(result, lifecycle(msg.UUID, "completed"))
 		}
+		mu.Unlock()
 	}
 }
 
@@ -320,10 +341,81 @@ func TestBackgroundThreadTakesMessages(t *testing.T) {
 				t.Fatalf("the Captain was told while the suite still runs: %+v", got)
 			}
 			c.cue("finish suite")
-			if got := c.awaitReports(1)[0]; got.RunID != second || !strings.Contains(got.Summary, "The suite is done.") {
-				t.Errorf("report = %+v, want run %s with the end of the suite", got, second)
+			got := c.awaitReports(1)[0]
+			if got.RunID != second {
+				t.Errorf("report = %+v, want run %s", got, second)
+			}
+			for _, said := range []string{"Waiting for the suite.", "Answered.", "The suite is done."} {
+				if !strings.Contains(got.Summary, said) {
+					t.Errorf("summary = %q, want it to have %q", got.Summary, said)
+				}
 			}
 		})
+	}
+}
+
+// A message is accepted, and before its turn is sent, Claude goes on by itself.
+// The message keeps the thread, and one report has what both turns said.
+func TestMessageMeetsTheTurnAfterBackgroundWork(t *testing.T) {
+	c, ctx := newBackgroundCrew(t, nil), context.Background()
+	first := c.send("start suite")
+	c.awaitTurnEnd(first)
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	// As SendMessage commits it.
+	second, err := c.eng.createFollowUpRun(ctx, c.eng.session(c.id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.eng.store.UpdateThreadRuntimeState(ctx, c.id, protocol.ThreadStatusWorking, second.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	c.cue("begin suite")
+	waitUntil(t, 10*time.Second, func() bool { return c.run(first).Status == protocol.RunStatusRunning }, "Claude didn't go on")
+	th := c.thread()
+	if err := c.eng.runProviderTurnStart(ctx, turnStartEffectPayload{ThreadID: c.id, RunID: second.ID, RunOrdinal: second.Ordinal, ProviderID: th.ProviderID, ModelID: th.ModelID, Text: "Hello"}); err != nil {
+		t.Fatal(err)
+	}
+	got := c.awaitReports(1)[0]
+	if got.RunID != second.ID || got.Status != "completed" || !strings.Contains(got.Summary, "The suite is done.") || !strings.Contains(got.Summary, "Answered.") {
+		t.Errorf("report = %+v, want run %s with both turns", got, second.ID)
+	}
+	c.awaitNoActivity()
+	if a, th := c.run(first).Status, c.thread(); a != protocol.RunStatusCompleted || th.Status != protocol.ThreadStatusIdle || len(c.reports()) != 1 {
+		t.Errorf("the first run is %q, the thread %q, and the Captain has %d reports", a, th.Status, len(c.reports()))
+	}
+}
+
+// A steer that the turn left unanswered doesn't end the wait for the work.
+func TestUnansweredSteerWhileBackgroundWorkRuns(t *testing.T) {
+	c := newBackgroundCrew(t, func(e *Engine) { e.followUpWindow = 300 * time.Millisecond })
+	first := c.send("start suite and stay")
+	waitUntil(t, 10*time.Second, func() bool { return c.eng.stillRunning(c.id) != "" }, "the suite didn't start")
+	if res, err := c.eng.SendMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: c.id, Text: "Hurry"}); err != nil || res.Run != nil || res.Queued != nil {
+		t.Fatalf("SendMessage = (%+v, %v), want a steer", res, err)
+	}
+	c.awaitTurnEnd(first)
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	waitUntil(t, 10*time.Second, func() bool { return !c.eng.followUpPending(c.id) }, "the steer is still awaited")
+	if got := c.reports(); len(got) > 0 || c.thread().Status != protocol.ThreadStatusBackground {
+		t.Fatalf("while the suite runs the thread is %q and the Captain has %+v", c.thread().Status, got)
+	}
+	c.cue("finish suite")
+	if got := c.awaitReports(1)[0]; got.RunID != first || !strings.Contains(got.Summary, "The suite is done.") {
+		t.Errorf("report = %+v, want run %s with the end of the suite", got, first)
+	}
+}
+
+// Work left by a stop is over: no later turn waits for what comes of it.
+func TestWorkLeftByAStopWakesNobody(t *testing.T) {
+	now := time.Now()
+	as := &activeSession{stoppedAt: now, work: []provider.BackgroundWork{{Name: "old", Started: now.Add(-time.Minute)}, {Name: "server", Started: now.Add(time.Minute), Endless: true}}}
+	e := &Engine{}
+	if e.backgroundWorkChanged(as, nil); as.wakeDue {
+		t.Error("the end of old work is awaited")
+	}
+	as.work = []provider.BackgroundWork{{Name: "new", Started: now.Add(time.Minute)}}
+	if e.backgroundWorkChanged(as, nil); !as.wakeDue {
+		t.Error("the end of new work isn't awaited")
 	}
 }
 

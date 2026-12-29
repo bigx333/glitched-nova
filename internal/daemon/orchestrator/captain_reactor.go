@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -914,7 +915,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if threadID == "" {
 		return
 	}
-	if _, carried := r.engine.carriedRuns.Load(runID); carried {
+	if slices.Contains(r.engine.carriedBy(threadID), runID) {
 		return // The run that takes over reports for both.
 	}
 
@@ -1027,7 +1028,7 @@ func (r *Engine) buildCrewCompletionSummary(
 ) CrewCompletionSummary {
 	title := firstNonEmpty(strings.TrimSpace(crew.Title), strings.TrimSpace(crew.Code), crew.ID)
 	left := r.stillRunning(crew.ID)
-	summaryText := r.latestAssistantSnippet(ctx, crew.ID, runID, maxCrewSummaryChars-utf8.RuneCountInString(left))
+	summaryText := r.latestAssistantSnippet(ctx, crew.ID, append(slices.Clone(r.carriedBy(crew.ID)), runID), maxCrewSummaryChars-utf8.RuneCountInString(left))
 	if left != "" {
 		summaryText = strings.TrimSpace(summaryText + "\n" + left)
 	}
@@ -1050,7 +1051,7 @@ func (r *Engine) buildCrewCompletionSummary(
 	}
 }
 
-func (r *Engine) latestAssistantSnippet(ctx context.Context, threadID, runID string, maxChars int) string {
+func (r *Engine) latestAssistantSnippet(ctx context.Context, threadID string, runIDs []string, maxChars int) string {
 	res, err := r.store.ListMessages(ctx, protocol.MessageListParams{
 		ThreadID: threadID,
 		Limit:    25,
@@ -1058,9 +1059,11 @@ func (r *Engine) latestAssistantSnippet(ctx context.Context, threadID, runID str
 	if err != nil || len(res.Messages) == 0 {
 		return ""
 	}
-	// A run that waited for background work has a message for each turn. The
-	// last one matters most; those before it get the room it leaves.
-	var ofRun, fallback string
+	// A run that waited for background work has a message for each turn, and
+	// may have been followed by another one. The last message matters most;
+	// those before it get what it leaves, but at least a third.
+	var ofRun []string
+	var fallback string
 	for i := len(res.Messages) - 1; i >= 0; i-- {
 		m := res.Messages[i]
 		if m.Role != protocol.RoleAssistant {
@@ -1070,19 +1073,28 @@ func (r *Engine) latestAssistantSnippet(ctx context.Context, threadID, runID str
 		if txt == "" {
 			continue
 		}
-		if runID != "" && m.RunID == runID {
-			if ofRun == "" {
-				ofRun = truncateRunes(txt, maxChars)
-			} else if room := maxChars - utf8.RuneCountInString(ofRun) - 1; room >= minEarlierChars {
-				ofRun = truncateRunes(txt, room) + "\n" + ofRun
-			}
+		if m.RunID != "" && slices.Contains(runIDs, m.RunID) {
+			ofRun = append(ofRun, txt)
 		}
 		if fallback == "" {
 			fallback = txt
 		}
 	}
-	if ofRun != "" {
-		return ofRun
+	out, room := "", maxChars
+	for i, txt := range ofRun {
+		if i > 0 && room < minEarlierChars {
+			break
+		}
+		keep := 0
+		if i+1 < len(ofRun) {
+			keep = min(room/3, utf8.RuneCountInString(ofRun[i+1])+1)
+		}
+		txt = truncateRunes(txt, room-keep)
+		out = strings.TrimSpace(txt + "\n" + out)
+		room = maxChars - utf8.RuneCountInString(out) - 1
+	}
+	if out != "" {
+		return out
 	}
 	return truncateRunes(fallback, maxChars)
 }
