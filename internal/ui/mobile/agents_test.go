@@ -27,7 +27,7 @@ func openAgentsTab(t *testing.T, width float32, threads ...protocol.Thread) *age
 	st.Captains[0].CaptainMeta.CrewIDs = nil
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	a := &agentsTab{t: t, st: st, sh: sh, tt: ui.NewTester(func() { RootView(st, sh) }, width, 3000)}
+	a := &agentsTab{t: t, st: st, sh: sh, tt: ui.NewTester(func() { RootView(st, sh) }, width, 4000)}
 	t.Cleanup(a.tt.Close)
 	a.settle()
 	return a
@@ -90,8 +90,11 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	a.st.Subagents = []protocol.Thread{sub}
 	a.st.CaptainRosters = map[string][]protocol.Thread{"cap-1": {far, sub, stale, crewThread("w-new", idle, 2)}}
 	a.st.UpsertThread(a.st.Captains[0]) // now in both lists
-	a.st.Touch(state.DomainThreads)
-	a.settle()
+	for _, tab := range []int{TabMachines, TabAgents} { // the order starts anew
+		a.sh.ActiveTab = tab
+		a.sh.touch()
+		a.settle()
+	}
 
 	const above = "alone Release Captain "
 	a.wantRows("all", above+"needs w-new w-old sub i-new i-old far done")

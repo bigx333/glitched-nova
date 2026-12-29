@@ -166,18 +166,18 @@ func renderCrewPaging(list *state.CrewList, f agentsCrewFoot) {
 	if f.left == 0 && !f.expanded {
 		return
 	}
-	button := func(id, icon, label string, press func()) {
-		Button("agents-crew-"+id, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: icon, Label: label}).OnClick(func() {
+	button := func(id, label string, press func()) {
+		Button("agents-crew-"+id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label}).OnClick(func() {
 			mygo.Haptics.Selection()
 			press()
 		})
 	}
 	ui.Row().Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
 		if f.left > 0 {
-			button("more", "chevron.down", fmt.Sprintf("Show more (%d left)", f.left), list.ShowMore)
+			button("more", fmt.Sprintf("Show more (%d left)", f.left), list.ShowMore)
 		}
 		if f.expanded {
-			button("less", "chevron.up", "Show less", list.ShowLess)
+			button("less", "Show less", list.ShowLess)
 		}
 	})
 }
