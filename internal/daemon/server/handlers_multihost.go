@@ -2925,6 +2925,7 @@ func (s *Server) isRemoteHost(hostID string) bool {
 	return s.hosts != nil && !s.hosts.IsLocalHost(hostID)
 }
 
+// onlineRemoteHosts returns the hosts to ask for the request of ctx.
 func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 	if s.hosts == nil {
 		return nil
@@ -2940,7 +2941,7 @@ func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 		}
 		out = append(out, h)
 	}
-	return out
+	return s.notAskedYet(ctx, out)
 }
 
 func (s *Server) rememberRemoteThread(threadID, hostID string) {

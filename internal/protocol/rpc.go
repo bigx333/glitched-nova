@@ -88,6 +88,9 @@ type Request struct {
 	CommandID string          `json:"commandId,omitempty"`
 	Cancel    bool            `json:"cancel,omitempty"`
 	Ack       int             `json:"ack,omitempty"`
+	// Via holds the host IDs of the hubs that the request, or the one it was
+	// made for, passed. Hubs can be connected in circles.
+	Via []string `json:"via,omitempty"`
 }
 
 // Cancel is a typed helper representing a stream cancellation frame:

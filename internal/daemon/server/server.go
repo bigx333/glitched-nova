@@ -191,6 +191,8 @@ type Server struct {
 	sandboxes     *sandbox.Registry
 
 	hostID      string
+	lookupsMu   sync.Mutex
+	lookups     map[string]int // that run and don't say which hubs they passed
 	hostSecrets *hostSecretStore
 
 	engine    *orchestrator.Engine
@@ -523,6 +525,7 @@ func New(cfg Config) (*Server, error) {
 		engine:                   engine,
 		scheduler:                sched,
 		autopilot:                autopilot,
+		lookups:                  make(map[string]int),
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
 		remoteProjects:           make(map[string]string),
@@ -2145,6 +2148,8 @@ func (c *wsConn) unary(req protocol.Request) func() {
 }
 
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
+	reqCtx, answered := c.server.withRequestVia(reqCtx, req)
+	defer answered()
 	var res any
 	var err error
 	if c.scope != protocol.ScopeFull {

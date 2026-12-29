@@ -357,6 +357,19 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	return c.CallWithCommandID(ctx, method, "", params, result)
 }
 
+type viaContextKey struct{}
+
+// WithVia has calls made with the context say which hubs they passed.
+func WithVia(ctx context.Context, via []string) context.Context {
+	return context.WithValue(ctx, viaContextKey{}, via)
+}
+
+// Via returns what WithVia set.
+func Via(ctx context.Context) []string {
+	via, _ := ctx.Value(viaContextKey{}).([]string)
+	return via
+}
+
 // CallWithCommandID invokes a unary NDJSON RPC method carrying an explicit
 // idempotence commandId.
 func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string, params any, result any) error {
@@ -389,6 +402,7 @@ func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string
 		Method:    method,
 		Params:    rawParams,
 		CommandID: commandID,
+		Via:       Via(ctx),
 	}
 	if err := c.sendFrame(req); err != nil {
 		c.removePending(id)
