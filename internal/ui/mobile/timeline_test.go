@@ -456,12 +456,13 @@ func TestSentMessageShowsToAReader(t *testing.T) {
 	}{
 		{name: "sent", button: "Send message", ends: true},
 		{name: "sent again", button: "Send again: Mine", unsent: true, ends: true},
-		{name: "queued", button: "Queue message", working: true},
+		{name: "queued", button: "Queue: send after this turn", working: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			st, sh, tt := toolsChat(t, 390, 60, c.working)
 			changeChat(st, tt, func() {
 				if c.unsent {
+					st.Backend.(*mockMobileBackend).sendRes = &protocol.MessageSendResult{Message: &protocol.Message{ID: "hub", ThreadID: toolsThread}}
 					st.UnsentMessages = map[string][]state.UnsentMessage{toolsThread: {{CommandID: "c", Text: "Mine"}}}
 				} else {
 					sh.DraftText = "Mine"
