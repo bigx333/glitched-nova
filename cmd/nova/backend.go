@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
@@ -845,6 +846,9 @@ func (b *clientBackend) SendMessage(ctx context.Context, p protocol.MessageSendP
 	cli, err := b.ready()
 	if err != nil {
 		return protocol.MessageSendResult{}, err
+	}
+	if p.CommandID == "" {
+		p.CommandID = uuid.NewString()
 	}
 	res, err := cli.MessageSend(ctx, p)
 	if err != nil || res == nil {
@@ -2346,8 +2350,8 @@ type uiEventBatcher struct {
 	nextGen             uint64
 	appliedGen          uint64
 	coalesce            map[eventCoalesceKey]int
-	evictedCmdItems     map[string]string            // itemID -> threadID to clear stale partial output on next drain
-	invalidatedCmdItems map[string]struct{}          // itemIDs whose live tail was evicted; ignore append-only chunks until replace
+	evictedCmdItems     map[string]string             // itemID -> threadID to clear stale partial output on next drain
+	invalidatedCmdItems map[string]struct{}           // itemIDs whose live tail was evicted; ignore append-only chunks until replace
 	evictedHints        map[string]protocol.HintEvent // latest evicted hint per table so TableRev/DirtyTables never misses an invalidation
 	notFull             chan struct{}
 	scheduled           bool

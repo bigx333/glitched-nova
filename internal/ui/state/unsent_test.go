@@ -1,0 +1,74 @@
+package state
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+type lossyBackend struct {
+	BaseBackend
+	sent []protocol.MessageSendParams
+	res  protocol.MessageSendResult
+	err  error
+}
+
+func (b *lossyBackend) SendMessage(_ context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	b.sent = append(b.sent, p)
+	return b.res, b.err
+}
+
+func TestUnsentMessageKeepsItsCommandID(t *testing.T) {
+	be := &lossyBackend{err: context.DeadlineExceeded}
+	st := NewAppState(be)
+	st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+	atts := []protocol.Attachment{{ID: "a1"}}
+	st.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "one", AttachmentIDs: []string{"a1"}}, atts, false, true)
+	st.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "one"}, nil, false, true)
+	unsent := st.UnsentMessages["th"]
+	if len(unsent) != 2 || unsent[0].CommandID == "" || unsent[0].CommandID == unsent[1].CommandID || !unsent[0].MayHaveArrived {
+		t.Fatalf("unsent %+v", unsent)
+	}
+
+	// The hub had it all the same, and its turn has ended since.
+	done := time.Now()
+	be.err, be.res = nil, protocol.MessageSendResult{
+		Message: &protocol.Message{ID: "m1", ThreadID: "th", Role: protocol.RoleUser, Text: "one"},
+		Run:     &protocol.Run{ID: "r1", Status: protocol.RunStatusCompleted, CompletedAt: &done},
+	}
+	msg, ok := st.TakeUnsentMessage("th", unsent[0].CommandID)
+	if !ok || len(st.UnsentMessages["th"]) != 1 {
+		t.Fatalf("took %+v %v, left %+v", msg, ok, st.UnsentMessages["th"])
+	}
+	if _, twice := st.TakeUnsentMessage("th", msg.CommandID); twice {
+		t.Fatal("a message was taken twice")
+	}
+	st.PostMessage(protocol.MessageSendParams{CommandID: msg.CommandID, ThreadID: "th", Text: msg.Text, AttachmentIDs: msg.AttachmentIDs()}, msg.Attachments, false, true)
+	if last := be.sent[2]; last.CommandID != be.sent[0].CommandID || len(last.AttachmentIDs) != 1 {
+		t.Errorf("sent again as %+v, first as %+v", last, be.sent[0])
+	}
+	if th, _ := st.FindThread("th"); th.Status != protocol.ThreadStatusIdle {
+		t.Errorf("the thread shows %q for a turn that is over", th.Status)
+	}
+}
+
+func TestSendMayHaveArrived(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{ErrBackendUnavailable, false},
+		{protocol.NewRPCError(protocol.ErrCodeInternal, "disk full", false), false},
+		{protocol.NewRPCError(protocol.ErrCodeInternal, "connection lost. "+protocol.MayHaveArrived, false), true},
+		{context.DeadlineExceeded, true},
+		{errors.New("connection lost"), true},
+	} {
+		if got := SendMayHaveArrived(tc.err); got != tc.want {
+			t.Errorf("%v: %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}

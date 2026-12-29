@@ -889,6 +889,16 @@ func TestReviewThatTheHubRefusesWaitsToBeSentAgain(t *testing.T) {
 				t.Errorf("%s: said to be sent: %+v", button, toast)
 			}
 		}
+		if err := tt.Click("Send Review (1)"); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, tt, "the second refusal", func() bool { return len(st.Toasts) > 1 && tt.HasText("Send Review (1)") })
+		bk.mu.Lock()
+		first, again := bk.sentMessages[len(bk.sentMessages)-2], bk.sentMessages[len(bk.sentMessages)-1]
+		bk.mu.Unlock()
+		if first.CommandID == "" || (first.Text == again.Text) != (first.CommandID == again.CommandID) {
+			t.Errorf("%s: sent as %q, then again as %q", button, first.CommandID, again.CommandID)
+		}
 		if err := tt.Click("Clear"); err != nil {
 			t.Fatal(err)
 		}

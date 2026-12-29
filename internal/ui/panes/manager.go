@@ -7,6 +7,7 @@
 package panes
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/browse"
 	"glitched-nova/internal/browsermcp"
@@ -46,6 +48,7 @@ type Manager struct {
 	// Optional runtime hooks wired by cmd/nova or tests.
 	TerminalOpener       TerminalOpener
 	OnSendReviewComment  func(threadID, comment string)
+	unanswered           map[string]string // command IDs of review comments that got no answer; UI thread only
 	OnOpenExternalEditor func(path string)
 	browserOpener        browse.Opener
 	visualPreviewFn      func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
@@ -662,23 +665,34 @@ func (m *Manager) sendReviewComment(st *state.AppState, threadID, comment string
 		delivery := st.Preferences.MessageDelivery()
 		epoch := st.HubEpoch()
 		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
+		// The same words after an answer that didn't come are the same comment.
+		key := threadID + "\n" + comment
+		commandID := cmp.Or(m.unanswered[key], uuid.NewString())
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			res, err := backend.SendMessage(ctx, protocol.MessageSendParams{
-				ThreadID: threadID,
-				Text:     comment,
-				Delivery: delivery,
+				CommandID: commandID,
+				ThreadID:  threadID,
+				Text:      comment,
+				Delivery:  delivery,
 			})
 			m.postUI(st, func() {
 				if epoch != st.HubEpoch() {
 					return
 				}
+				delete(m.unanswered, key)
 				switch {
 				case err != nil:
 					if st.ThreadBoatStatus(threadID).Label != "" {
-						st.SaveUnsentMessage(threadID, comment, nil)
+						st.SaveUnsentMessage(threadID, state.UnsentMessage{CommandID: commandID, Text: comment, MayHaveArrived: state.SendMayHaveArrived(err)})
 					} else if giveBack != nil {
+						if state.SendMayHaveArrived(err) {
+							if m.unanswered == nil {
+								m.unanswered = make(map[string]string)
+							}
+							m.unanswered[key] = commandID
+						}
 						giveBack()
 					}
 					st.PushToast(state.ToastError, "Comment failed", err.Error())

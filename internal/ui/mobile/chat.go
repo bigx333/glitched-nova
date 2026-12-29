@@ -2161,42 +2161,6 @@ func renderTouchComposer(
 ) {
 	_ = bottomBarVisible
 
-	epoch := st.HubEpoch()
-	// New clears the shared composer before this chat unmounts. Keep the
-	// latest edit to a recovered message while this thread still owns it.
-	var recovered string
-	ui.OnCleanup(func() {
-		if recovered != "" {
-			if epoch == st.HubEpoch() {
-				st.SaveUnsentMessage(threadID, recovered, nil)
-			}
-			s.DraftText = ""
-			s.draftTextSig.Set("")
-		}
-	})
-	type draftState struct {
-		text    string
-		pending bool
-	}
-	ui.Watch(func() draftState {
-		st.TrackThreadMessages(threadID)
-		return draftState{s.draftTextSig.Get(), len(st.UnsentMessages[threadID]) > 0}
-	}, func(draft, _ draftState) {
-		if threadID != s.currentChatThreadID(st) {
-			return
-		}
-		if recovered != "" {
-			recovered = draft.text
-		}
-		if draft.pending && draft.text == "" {
-			pending := st.UnsentMessages[threadID]
-			recovered = pending[0].Text
-			s.DraftText = recovered
-			s.draftTextSig.Set(s.DraftText)
-			st.UnsentMessages[threadID] = pending[1:]
-		}
-	})
-
 	configOf := func() (
 		provID, modelID string,
 		effort protocol.ReasoningEffort,
@@ -2221,6 +2185,28 @@ func renderTouchComposer(
 	send := func(busyDelivery string) {
 		provID, modelID, effort, speed, perm, hostID, projID, _, _, _, _ := configOf()
 		sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID, busyDelivery)
+	}
+	sendAgain := func(commandID string) {
+		provID, modelID, effort, speed, perm, hostID, _, _, _, isPending, isWorking := configOf()
+		if isPending {
+			return
+		}
+		msg, ok := st.TakeUnsentMessage(threadID, commandID)
+		if !ok {
+			return
+		}
+		st.PostMessage(protocol.MessageSendParams{
+			CommandID:      msg.CommandID,
+			ThreadID:       threadID,
+			Text:           msg.Text,
+			AttachmentIDs:  msg.AttachmentIDs(),
+			Delivery:       st.BusyDelivery(st.CanSteer(threadID, provID, hostID)),
+			ProviderID:     provID,
+			ModelID:        modelID,
+			Effort:         effort,
+			Speed:          speed,
+			PermissionMode: perm,
+		}, msg.Attachments, isWorking, true)
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2249,6 +2235,7 @@ func renderTouchComposer(
 				}
 			})
 
+			renderMobileUnsent(st, threadID, sendAgain)
 			renderMobileQueue(st, threadID)
 
 			// The composer card: Card surface, accent ring and glow on focus,
@@ -2510,34 +2497,74 @@ func renderComposerChips(
 }
 
 // renderMobileQueue lists the messages waiting for the turn to end, each to
-// send now or cancel. More than two scroll, with the third showing in part.
+// send now or cancel.
 func renderMobileQueue(st *state.AppState, threadID string) {
 	queued := func() []protocol.QueuedMessage {
 		_ = st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
 		return st.QueuedFollowUps(threadID)
 	}
-	ui.Show(func() bool { return len(queued()) > 0 }, func() {
-		ui.Column().Key("mobile-queue").
+	renderWaitingMessages("mobile-queue", queued, func() string {
+		return fmt.Sprintf("Queued for after this turn (%d)", len(queued()))
+	}, func(qm protocol.QueuedMessage) waitingMessage {
+		return waitingMessage{
+			id: qm.ID, text: qm.Text, icon: "clock",
+			send: "Send now", onSend: func() { st.SendQueuedNow(threadID, qm) },
+			drop: "Cancel queued message", onDrop: func() { st.CancelQueued(threadID, qm.ID) },
+		}
+	})
+}
+
+// renderMobileUnsent lists the messages the hub didn't take, each to send
+// again or discard.
+func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(commandID string)) {
+	unsent := func() []state.UnsentMessage {
+		st.TrackThreadMessages(threadID)
+		return slices.Clone(st.UnsentMessages[threadID])
+	}
+	renderWaitingMessages("mobile-unsent", unsent, func() string {
+		msgs := unsent()
+		return fmt.Sprintf("%s (%d)", state.UnsentTitle(msgs), len(msgs))
+	}, func(m state.UnsentMessage) waitingMessage {
+		return waitingMessage{
+			id: m.CommandID, text: m.Text, icon: "exclamationmark.triangle",
+			send: "Send again", onSend: func() { sendAgain(m.CommandID) },
+			drop: "Discard", onDrop: func() { st.TakeUnsentMessage(threadID, m.CommandID) },
+		}
+	})
+}
+
+// waitingMessage is a message above the composer with its two actions.
+type waitingMessage struct {
+	id, text, icon string
+	send, drop     string // what the buttons are called
+	onSend, onDrop func()
+}
+
+// renderWaitingMessages lists messages above the composer under a title. More
+// than two scroll, with the third showing in part.
+func renderWaitingMessages[T any](key string, items func() []T, title func() string, row func(T) waitingMessage) {
+	ui.Show(func() bool { return len(items()) > 0 }, func() {
+		ui.Column().Key(key).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 10), mygostyle.Gap(4), mygostyle.NoShrink(true)).
 			Children(func() {
-				LabelBind(Meta, func() string { return fmt.Sprintf("Queued for after this turn (%d)", len(queued())) }, mygostyle.Palette.TextMuted).
-					Style(mygostyle.SingleLine(true))
-				ui.ScrollView().Key("mobile-queue-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
-					ui.For(queued, func(qm protocol.QueuedMessage) string { return qm.ID }, func(qm protocol.QueuedMessage) {
-						_, text := protocol.SplitMessageLinkedThreads(qm.Text)
+				LabelBind(Meta, title, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
+				ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
+					ui.For(items, func(it T) string { return row(it).id }, func(it T) {
+						m := row(it)
+						_, text := protocol.SplitMessageLinkedThreads(m.text)
 						text = cmp.Or(strings.TrimSpace(text), "Attachments")
 						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
-							theme.Icon("clock", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+							theme.Icon(m.icon, 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 							Label(Meta, text, mygostyle.Color{}).
 								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-							Button("qsend-"+qm.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Send now", AccessLabel: "Send now: " + text}).OnClick(func() {
+							Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
 								mygo.Haptics.Light()
-								st.SendQueuedNow(threadID, qm)
+								m.onSend()
 							})
-							Button("qcancel-"+qm.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Cancel queued message: " + text}).OnClick(func() {
+							Button("qcancel-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: m.drop + ": " + text}).OnClick(func() {
 								mygo.Haptics.Selection()
-								st.CancelQueued(threadID, qm.ID)
+								m.onDrop()
 							})
 						})
 					})
@@ -2597,6 +2624,7 @@ func renderComposerSendButton(st *state.AppState, s *Shell, threadID string, wor
 
 func renderSendCircle(st *state.AppState, key string, canSendFn func() bool, send func()) {
 	const size = CompactHeight
+	c := ui.Current()
 	pressed := ui.NewSignal(false)
 	btn := ui.ButtonBase().Key(key).
 		Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
@@ -2606,6 +2634,8 @@ func renderSendCircle(st *state.AppState, key string, canSendFn func() bool, sen
 		OnClick(func() {
 			if canSendFn() {
 				mygo.Haptics.Light()
+				// Without the focus, a keyboard's Enter can't press it again.
+				c.Blur()
 				send()
 			}
 		})
