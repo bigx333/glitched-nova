@@ -132,7 +132,7 @@ func (s *AppState) confirmSandboxDelete(run RunCall, target protocol.SandboxActi
 	s.Confirm(fmt.Sprintf("Delete the sandbox %q?", name), body, "Delete", func() {
 		run(SandboxDeleteTimeout, func(ctx context.Context) error {
 			return s.Backend.Call(ctx, protocol.MethodSandboxDelete, protocol.SandboxDeleteParams{
-				ProviderID: target.ProviderID, SandboxID: target.SandboxID, HostID: target.HostID, AllowHistoryLoss: allowLoss,
+				ProviderID: target.ProviderID, SandboxID: target.SandboxID, HostID: target.HostID, Confirm: true, AllowHistoryLoss: allowLoss,
 			}, nil)
 		}, func(err error) {
 			if ask := protocol.SandboxDeletesToConfirm(err); len(ask) > 0 {

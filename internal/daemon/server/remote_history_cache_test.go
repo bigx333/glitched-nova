@@ -161,7 +161,7 @@ func TestBoatSleepingHistoryCachedOnHubWithoutWake(t *testing.T) {
 
 	// 3. Deleting the sleeping sandbox warns that newer messages may be lost, and
 	// the hub's copy of its chats outlives it.
-	del := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: sbID, HostID: hostID}
+	del := protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: sbID, HostID: hostID, Confirm: true}
 	_, err = cli.SandboxDelete(ctx, del)
 	if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].Copy != protocol.SandboxCopyAsleep {
 		t.Fatalf("SandboxDelete of a sleeping sandbox = %v, want a warning", err)

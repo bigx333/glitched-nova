@@ -110,49 +110,75 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 	}
 	p.Copy = protocol.SandboxCopyCurrent
 	listed := make(map[string]bool, len(res.Threads))
-	sem := make(chan struct{}, remoteHistoryFetchConcurrency)
-	var (
-		wg sync.WaitGroup
-		mu sync.Mutex
-	)
+	var todo []protocol.Thread
 	for _, th := range res.Threads {
 		listed[th.ID] = true
 		if th.ID == "" || skip[th.ID] {
 			continue
 		}
+		todo = append(todo, th)
 		if th.Status == protocol.ThreadStatusWorking && th.Kind != protocol.ThreadKindSubagent {
 			p.WorkingThreads++
 		}
 	}
-	for _, th := range res.Threads {
-		if th.ID == "" || skip[th.ID] {
-			continue
+	var mu sync.Mutex
+	each := func(threads []protocol.Thread, copy func(protocol.Thread) error) {
+		sem := make(chan struct{}, remoteHistoryFetchConcurrency)
+		var wg sync.WaitGroup
+		for _, th := range threads {
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				err := copy(th)
+				if isPeerNotFound(err) {
+					s.forgetRemoteThread(th.ID) // Deleted meanwhile.
+				} else if err != nil {
+					mu.Lock()
+					defer mu.Unlock()
+					p.UncopiedThreads++
+					fail(err)
+				}
+			})
 		}
-		sem <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-sem }()
-			th.HostID = hostID
-			err := s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, th)
-			shortened := false
-			if err == nil {
-				shortened, err = s.copyWholeHistory(ctx, cli, hostID, th.ID)
-			}
-			if isPeerNotFound(err) {
-				s.forgetRemoteThread(th.ID) // Deleted meanwhile.
-				return
-			}
+		wg.Wait()
+	}
+	// The newest messages of every thread come before the older ones of any.
+	older := map[string]string{}
+	var long []protocol.Thread
+	each(todo, func(th protocol.Thread) error {
+		if err := s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, th); err != nil {
+			return err
+		}
+		page, err := s.copyHistoryPage(ctx, cli, hostID, th.ID, "")
+		if err == nil && page.HasMore && len(page.Messages) > 0 {
 			mu.Lock()
 			defer mu.Unlock()
-			if shortened {
-				p.ShortenedThreads++
-			}
+			long, older[th.ID] = append(long, th), page.Messages[0].ID
+		}
+		return err
+	})
+	each(long, func(th protocol.Thread) error {
+		mu.Lock()
+		before := older[th.ID]
+		mu.Unlock()
+		// The usual sync reads only the newest page, so it leaves a gap after a
+		// longer absence. Copy every page, up to the most that the hub keeps.
+		for copied := remoteHistoryCacheDefaultLimit; copied < remoteHistoryMaxBackfillMsgs; {
+			page, err := s.copyHistoryPage(ctx, cli, hostID, th.ID, before)
 			if err != nil {
-				p.UncopiedThreads++
-				fail(err)
+				return err
 			}
-		})
-	}
-	wg.Wait()
+			if !page.HasMore || len(page.Messages) == 0 {
+				return nil
+			}
+			copied += len(page.Messages)
+			before = page.Messages[0].ID
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		p.ShortenedThreads++
+		return nil
+	})
 
 	// A thread deleted on the sandbox while the hub was away must not come back.
 	known, err := s.store.ListRemoteThreadReplicas(ctx, hostID)
@@ -169,37 +195,22 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 	}
 }
 
-// copyWholeHistory copies every page of a thread, up to the most that the hub
-// keeps, and reports whether older messages were left out. The usual sync
-// reads only the newest page, so it leaves a gap after a longer absence.
-func (s *Server) copyWholeHistory(ctx context.Context, cli *client.Client, hostID, threadID string) (bool, error) {
-	p := protocol.MessageListParams{ThreadID: threadID, Limit: remoteHistoryCacheDefaultLimit}
-	for copied := 0; ; {
-		res, err := cli.MessageList(ctx, p)
-		if err != nil {
-			return false, err
-		}
-		if err := s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, p, *res); err != nil {
-			return false, err
-		}
-		copied += len(res.Messages)
-		if !res.HasMore || len(res.Messages) == 0 {
-			return false, nil
-		}
-		if copied >= remoteHistoryMaxBackfillMsgs {
-			return true, nil
-		}
-		p.BeforeID = res.Messages[0].ID
+func (s *Server) copyHistoryPage(ctx context.Context, cli *client.Client, hostID, threadID, before string) (*protocol.MessageListResult, error) {
+	p := protocol.MessageListParams{ThreadID: threadID, Limit: remoteHistoryCacheDefaultLimit, BeforeID: before}
+	res, err := cli.MessageList(ctx, p)
+	if err != nil {
+		return nil, err
 	}
+	return res, s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, p, *res)
 }
 
-// deleteSandboxKeepingChats deletes the sandbox of h because the caller asked
-// for exactly that.
-func (s *Server) deleteSandboxKeepingChats(ctx context.Context, h protocol.Host, allowLoss bool) error {
+// deleteSandboxKeepingChats deletes the sandbox of h once the caller has
+// confirmed what goes with it.
+func (s *Server) deleteSandboxKeepingChats(ctx context.Context, h protocol.Host, confirmed, allowLoss bool) error {
 	p := s.copySandboxChats(ctx, h, nil)
-	if p.MayLoseMessages() && !allowLoss {
+	if !confirmed || (p.MayLoseMessages() && !allowLoss) {
 		return protocol.NewSandboxDeleteNeedsConfirm(fmt.Sprintf("The sandbox %q was not deleted.", p.Name),
-			"Set allowHistoryLoss to delete it anyway.", p)
+			"Set confirm to delete it, and allowHistoryLoss if messages may be lost.", p)
 	}
 	return s.destroySandbox(ctx, h, nil)
 }

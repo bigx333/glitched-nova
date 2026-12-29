@@ -228,7 +228,8 @@ func TestDeleteSandboxKeepsItsChats(t *testing.T) {
 	// More than one page arrives after the hub last looked.
 	h.say(long.ID, 3, 450)
 
-	if err := h.delete(protocol.MethodSandboxDelete, h.sbID); err != nil {
+	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID), "blue-box", "uncommitted and unpushed work", "2 chats stay")
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err != nil {
 		t.Fatal(err)
 	}
 	h.wantKept(long.ID, 450)
@@ -395,8 +396,8 @@ func TestDeleteUnreachableSandboxSaysWhatMayBeLost(t *testing.T) {
 	}
 	_ = h.peer.Shutdown(h.ctx)
 
-	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID), "could not", "lost", "allowHistoryLoss")
-	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "allowHistoryLoss"); err != nil {
+	h.wantRefused(h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"), "could not", "lost", "allowHistoryLoss")
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
 		t.Fatal(err)
 	}
 	h.wantKept(th.ID, 5)
@@ -408,9 +409,9 @@ func TestProviderFailureKeepsTheSandboxKnown(t *testing.T) {
 	th := h.thread("Chat", 5)
 	h.adapter.fail.Store(true)
 	for _, call := range []func() error{
-		func() error { return h.delete(protocol.MethodSandboxDelete, h.sbID) },
+		func() error { return h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm") },
 		func() error {
-			_, err := h.cli.HostRemove(h.ctx, protocol.HostRemoveParams{ID: h.hostID, DeleteSandbox: true})
+			_, err := h.cli.HostRemove(h.ctx, protocol.HostRemoveParams{ID: h.hostID, DeleteSandbox: true, Confirm: true})
 			return err
 		},
 	} {
@@ -423,7 +424,7 @@ func TestProviderFailureKeepsTheSandboxKnown(t *testing.T) {
 	}
 	h.wantKept(th.ID, 5)
 	h.adapter.fail.Store(false)
-	if _, err := h.cli.HostRemove(h.ctx, protocol.HostRemoveParams{ID: h.hostID, DeleteSandbox: true}); err != nil {
+	if _, err := h.cli.HostRemove(h.ctx, protocol.HostRemoveParams{ID: h.hostID, DeleteSandbox: true, Confirm: true}); err != nil {
 		t.Fatal(err)
 	}
 	h.wantKept(th.ID, 5)
@@ -447,7 +448,7 @@ func TestForgetDeletedMachine(t *testing.T) {
 				if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true}); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := h.delete(protocol.MethodSandboxDelete, h.sbID); err != nil {
+			} else if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err != nil {
 				t.Fatal(err)
 			}
 			hosts, err := h.cli.HostList(h.ctx, protocol.HostListParams{})

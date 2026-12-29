@@ -1970,7 +1970,8 @@ type HostUpdateParams struct {
 type HostRemoveParams struct {
 	ID            string `json:"id"`
 	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
-	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
+	// Confirm and AllowHistoryLoss go with DeleteSandbox; see SandboxDeleteParams.
+	Confirm          bool `json:"confirm,omitempty"`
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
 }
 
@@ -2107,11 +2108,13 @@ type SandboxActionParams struct {
 }
 
 // SandboxDeleteParams deletes a sandbox. The hub first copies the newest
-// messages from it, and refuses when it can't unless AllowHistoryLoss is set.
+// messages from it. It refuses with SandboxDeleteNeedsConfirm, which names what
+// is lost, unless Confirm is set, and AllowHistoryLoss if the copy fell short.
 type SandboxDeleteParams struct {
 	ProviderID       SandboxProviderID `json:"providerId,omitempty"`
 	SandboxID        string            `json:"sandboxId,omitempty"`
 	HostID           string            `json:"hostId,omitempty"`
+	Confirm          bool              `json:"confirm,omitempty"`
 	AllowHistoryLoss bool              `json:"allowHistoryLoss,omitempty"`
 }
 

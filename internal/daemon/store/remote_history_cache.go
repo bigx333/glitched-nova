@@ -146,6 +146,18 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 		return err
 	}
 
+	if p.BeforeID == "" && res.HighSeq > 0 {
+		// Two reads can end in the wrong order. The older one must not win.
+		rows, err := s.readQuery(ctx, `SELECT 1 FROM remote_threads_replica
+			WHERE thread_id = ? AND host_id = ? AND history_synced_at > 0 AND high_seq > ?`, threadID, hostID, res.HighSeq)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) > 0 {
+			return nil
+		}
+	}
+
 	requests := res.Requests
 	if requests == nil {
 		requests = []protocol.RuntimeRequest{}

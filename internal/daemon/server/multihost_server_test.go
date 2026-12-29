@@ -875,10 +875,10 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	if err != nil || forkedSB.Sandbox.ID == "" || forkedSB.Host == nil {
 		t.Fatalf("unexpected SandboxFork: %+v err=%v", forkedSB, err)
 	}
-	if _, err := hubClient.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: forkedSB.Sandbox.ID}); err != nil {
+	if _, err := hubClient.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: forkedSB.Sandbox.ID, Confirm: true}); err != nil {
 		t.Fatalf("SandboxDelete fork: %v", err)
 	}
-	if _, err := hubClient.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: createdSB.Sandbox.ID}); err != nil {
+	if _, err := hubClient.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: createdSB.Sandbox.ID, Confirm: true}); err != nil {
 		t.Fatalf("SandboxDelete primary: %v", err)
 	}
 	sbListAfter, err := hubClient.SandboxList(ctx, protocol.SandboxListParams{})
