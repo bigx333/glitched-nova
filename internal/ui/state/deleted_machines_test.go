@@ -70,7 +70,7 @@ func TestDeleteThreadAsksBeforeItsSandboxGoes(t *testing.T) {
 		t.Fatalf("before the answer: done %d, calls %+v", done, be.threads)
 	}
 	asked := confirm(t, st)
-	for _, want := range []string{"blue-box", "files, uncommitted and unpushed work", "issues, memories, automations and Drive files", "2 chats stay in Nova", "newest messages of 1 chat (no route)"} {
+	for _, want := range []string{"blue-box", "files, uncommitted and unpushed work", "issues, memories, automations and Drive files", "2 chats stay in Nova", "all messages of 1 chat (no route)"} {
 		if !strings.Contains(asked, want) {
 			t.Errorf("%q does not mention %q", asked, want)
 		}

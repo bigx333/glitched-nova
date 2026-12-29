@@ -2044,6 +2044,7 @@ func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThre
 	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
 		HostID:          hosts.LocalHostIDAlias,
 		IncludeArchived: true,
+		IncludeSubagent: true,
 	}, &list)
 	if err != nil {
 		return 0, err

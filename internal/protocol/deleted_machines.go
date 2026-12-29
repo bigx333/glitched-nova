@@ -44,7 +44,7 @@ type SandboxDeletePreview struct {
 	CopyError  string            `json:"copyError,omitempty"`
 	// KeptThreads counts the chats that stay readable on the hub.
 	KeptThreads int `json:"keptThreads"`
-	// UncopiedThreads counts the chats whose newest messages were not copied.
+	// UncopiedThreads counts the chats of which some messages could not be copied.
 	UncopiedThreads int `json:"uncopiedThreads,omitempty"`
 	// ShortenedThreads counts the chats of which the hub keeps only the newest part.
 	ShortenedThreads int `json:"shortenedThreads,omitempty"`
@@ -81,7 +81,7 @@ func (p SandboxDeletePreview) Consequences() string {
 			why = " (" + why + ")"
 		}
 		if p.UncopiedThreads > 0 {
-			out = append(out, fmt.Sprintf("Nova could not copy the newest messages of %s%s. Those messages will be lost.", countChats(p.UncopiedThreads, "", ""), why))
+			out = append(out, fmt.Sprintf("Nova could not copy all messages of %s%s. Those it lacks will be lost.", countChats(p.UncopiedThreads, "", ""), why))
 		} else {
 			out = append(out, fmt.Sprintf("Nova could not check the sandbox for newer messages%s. Any it has will be lost.", why))
 		}
