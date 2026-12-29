@@ -47,11 +47,11 @@ func (s *Store) GetSubagentState(ctx context.Context, id string) (SubagentState,
 
 // Active descendants only. A working grandchild makes its own parent waiting.
 const subagentTree = `WITH RECURSIVE tree(id,parent,busy,unread) AS (
- SELECT s.thread_id,s.parent_thread_id,t.active_run_id<>'' OR t.status='working' OR EXISTS(SELECT 1 FROM subagent_peers WHERE thread_id=t.id AND active=1),s.report_at IS NOT NULL
+ SELECT s.thread_id,s.parent_thread_id,t.active_run_id<>'' OR t.status IN ('working','background') OR EXISTS(SELECT 1 FROM subagent_peers WHERE thread_id=t.id AND active=1),s.report_at IS NOT NULL
  FROM subagent_states s JOIN threads t ON t.id=s.thread_id
  WHERE s.parent_thread_id=? AND t.archived=0 AND t.kind='subagent' AND t.captain_id IS NULL
  UNION ALL
- SELECT s.thread_id,s.parent_thread_id,t.active_run_id<>'' OR t.status='working' OR EXISTS(SELECT 1 FROM subagent_peers WHERE thread_id=t.id AND active=1),s.report_at IS NOT NULL
+ SELECT s.thread_id,s.parent_thread_id,t.active_run_id<>'' OR t.status IN ('working','background') OR EXISTS(SELECT 1 FROM subagent_peers WHERE thread_id=t.id AND active=1),s.report_at IS NOT NULL
  FROM tree JOIN subagent_states s ON s.parent_thread_id=tree.id JOIN threads t ON t.id=s.thread_id
  WHERE t.archived=0 AND t.kind='subagent' AND t.captain_id IS NULL
 ) `
@@ -82,7 +82,7 @@ func hydrateSubagent(ctx context.Context, db *sqlite.DB, t *protocol.Thread) err
 		a.Prompt = asString(r[2])
 	case t.ActiveRunID != "" || t.Status == protocol.ThreadStatusWorking:
 		a.Status = protocol.SubagentStatusWorking
-	case asBool(r[11]) || r[15] != nil:
+	case t.Status == protocol.ThreadStatusBackground || asBool(r[11]) || r[15] != nil:
 		a.Status = protocol.SubagentStatusWaiting
 	case t.Status == protocol.ThreadStatusError || asString(r[12]) == "failed":
 		a.Status = protocol.SubagentStatusFailed
@@ -211,7 +211,7 @@ func releaseSubagentReport(id, runID string, now int64) sqlite.Statement {
 	return sqlite.Statement{SQL: subagentTree + `UPDATE subagent_states SET report_at=deferred_report_at,deferred_report_at=NULL,
  report_released_by_run_id=COALESCE(NULLIF(?,''),report_run_id),updated_at=?
  WHERE thread_id=? AND deferred_report_at IS NOT NULL
- AND EXISTS(SELECT 1 FROM threads WHERE id=? AND archived=0 AND active_run_id='' AND status<>'working' AND captain_id IS NULL)
+ AND EXISTS(SELECT 1 FROM threads WHERE id=? AND archived=0 AND active_run_id='' AND status NOT IN ('working','background') AND captain_id IS NULL)
  AND NOT EXISTS(SELECT 1 FROM tree WHERE busy OR unread)`, Args: []any{id, runID, now, id, id}}
 }
 

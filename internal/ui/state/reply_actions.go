@@ -229,7 +229,7 @@ func (s *AppState) ReplyActionPhaseOf(a protocol.ReplyAction) ReplyActionPhase {
 			return ReplyActionErrored
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(s.PendingRequestsFor(th.ID)) > 0:
 			return ReplyActionWaiting
-		case th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "":
+		case th.AtWork():
 			return ReplyActionRunning
 		}
 		return ReplyActionDone

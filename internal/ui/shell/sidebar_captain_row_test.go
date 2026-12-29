@@ -222,6 +222,18 @@ func TestCaptainRowCaptainIdleCrewWorking(t *testing.T) {
 	assertNoIdleRepaint(t, tt, frames)
 }
 
+// A Captain and crew that wait for their own background work are at work, but
+// nothing moves.
+func TestCaptainRowInBackground(t *testing.T) {
+	roster := idleRoster()
+	roster[2].Status = protocol.ThreadStatusBackground
+	_, tt, _, frames := captainRow(t, protocol.ThreadStatusBackground, roster, nil, nil)
+	if got := capSubtitle(t, tt); got != "3 crew · 1 working" {
+		t.Fatalf("subtitle = %q, want the crew counted as working", got)
+	}
+	assertNoIdleRepaint(t, tt, frames)
+}
+
 func TestCaptainRowBothIdle(t *testing.T) {
 	_, tt, _, frames := captainRow(t, protocol.ThreadStatusIdle, idleRoster(), nil, nil)
 	if got := capSubtitle(t, tt); got != "3 crew" {

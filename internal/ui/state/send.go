@@ -63,7 +63,56 @@ func (s *AppState) StartingTurn(threadID string) bool {
 // QueuedFollowUps lists the user's messages waiting for threadID's turn to end.
 func (s *AppState) QueuedFollowUps(threadID string) []protocol.QueuedMessage {
 	return slices.DeleteFunc(slices.Clone(s.QueuedMessages[threadID]), func(qm protocol.QueuedMessage) bool {
-		return strings.EqualFold(strings.TrimSpace(qm.Mode), protocol.QueuedMessageModeNotification)
+		mode := strings.TrimSpace(qm.Mode)
+		return strings.EqualFold(mode, protocol.QueuedMessageModeNotification) || mode == protocol.QueuedMessageModeWaiting
+	})
+}
+
+// WaitingMessages lists the messages that the hub keeps until threadID's
+// machine is awake.
+func (s *AppState) WaitingMessages(threadID string) []protocol.QueuedMessage {
+	return slices.DeleteFunc(slices.Clone(s.QueuedMessages[threadID]), func(qm protocol.QueuedMessage) bool {
+		return qm.Mode != protocol.QueuedMessageModeWaiting
+	})
+}
+
+// WaitingTitle says what msgs wait for, and why they could not be delivered if
+// that was tried.
+func WaitingTitle(msgs []protocol.QueuedMessage) (title, reason string) {
+	for _, qm := range msgs {
+		if qm.Error != "" {
+			return fmt.Sprintf("Not delivered (%d)", len(msgs)), qm.Error
+		}
+	}
+	return fmt.Sprintf("Waiting for the machine to wake (%d)", len(msgs)), ""
+}
+
+// RetryWaiting has the hub try again to wake the machine of threadID and to
+// deliver what waits for it.
+func (s *AppState) RetryWaiting(threadID, itemID string) {
+	before := s.QueuedMessages[threadID]
+	queue := slices.Clone(before)
+	for i := range queue {
+		queue[i].Error = ""
+	}
+	s.QueuedMessages[threadID] = queue
+	s.Touch(DomainMessages, DomainData)
+	epoch, backend := s.HubEpoch(), s.Backend
+	s.RunBackend(20*time.Second, func(ctx context.Context) error {
+		return backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: threadID, ItemID: itemID}, nil)
+	}, func(err error) {
+		if err == nil || epoch != s.HubEpoch() {
+			return
+		}
+		now := slices.Clone(s.QueuedMessages[threadID])
+		for i := range now {
+			if at := slices.IndexFunc(before, func(qm protocol.QueuedMessage) bool { return qm.ID == now[i].ID }); at >= 0 && now[i].Error == "" {
+				now[i].Error = before[at].Error
+			}
+		}
+		s.QueuedMessages[threadID] = now
+		s.Touch(DomainMessages, DomainData)
+		s.PushToast(ToastError, "Could not retry", err.Error())
 	})
 }
 
@@ -149,6 +198,21 @@ func (s *AppState) CancelQueued(threadID, itemID string) {
 		s.Touch(DomainMessages, DomainData)
 		s.PushToast(ToastError, "Could not cancel the queued message", err.Error())
 	})
+}
+
+// ImagesUnsupported returns why providerID on hostID cannot take images, or ""
+// when it can or is not known yet.
+func (s *AppState) ImagesUnsupported(providerID, hostID string) string {
+	provs := s.ProvidersForHost(hostID)
+	if len(provs) == 0 && s.IsRemoteHost(hostID) {
+		provs = s.ProvidersForHost("")
+	}
+	for _, pr := range provs {
+		if pr.ID == providerID && providerID != "" && !pr.Capabilities.Images {
+			return cmp.Or(pr.Name, pr.ID) + " doesn't support image attachments"
+		}
+	}
+	return ""
 }
 
 // attachmentSendTime is what copying atts to a thread's host may add to a
@@ -253,8 +317,10 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 				s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == shown })
 				s.Touch(DomainMessages, DomainData)
 			}
-			// The hub had it already, and its turn is over: no event will say so.
-			if again && !steer && (res.Run == nil || res.Run.CompletedAt != nil) {
+			// The hub had it already, and its turn is over, or it waits for the
+			// machine to wake: no event will say so.
+			waits := res.Queued != nil && res.Queued.Mode == protocol.QueuedMessageModeWaiting
+			if (again || waits) && !steer && (res.Run == nil || res.Run.CompletedAt != nil) {
 				if cur, ok := s.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
 					s.SetThreadStatus(threadID, prevStatus)
 				}

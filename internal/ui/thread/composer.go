@@ -959,11 +959,20 @@ func refreshComposerModels(st *state.AppState, hostID string) {
 	})
 }
 
-// renderMessageQueue renders queued follow-up messages waiting while an agent run is active.
+// renderMessageQueue renders the messages waiting for the thread's machine to
+// wake, and queued follow-ups waiting while an agent run is active.
 func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 	if st == nil || threadID == "" {
 		return ui.Element{}
 	}
+	renderQueueBox(st, threadID, "msg-waiting-", st.WaitingMessages, state.WaitingTitle)
+	renderQueueBox(st, threadID, "msg-queue-", st.QueuedFollowUps, func(msgs []protocol.QueuedMessage) (string, string) {
+		return fmt.Sprintf("Queued follow-ups (%d)", len(msgs)), "Runs next when current turn settles"
+	})
+	return ui.Element{}
+}
+
+func renderQueueBox(st *state.AppState, threadID, key string, list func(string) []protocol.QueuedMessage, title func([]protocol.QueuedMessage) (title, note string)) {
 	c := ui.Current()
 	pFn := func() theme.Palette {
 		st.Track(state.DomainTheme)
@@ -971,21 +980,25 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 	}
 	queuedItems := func() []protocol.QueuedMessage {
 		st.TrackThreadMessages(threadID)
-		return st.QueuedFollowUps(threadID)
+		return list(threadID)
 	}
 	ui.Show(func() bool { return len(queuedItems()) > 0 }, func() {
-		box := theme.CardSurface(ui.Column().Key("msg-queue-"+threadID), theme.Palette{}).
+		box := theme.CardSurface(ui.Column().Key(key+threadID), theme.Palette{}).
 			Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space4), style.NoShrink(true))
 
 		box.Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
 				theme.Icon("tray.full", 12, ui.Untrack(pFn).TextMuted)
 				theme.SmallStrong.Apply(ui.Text(func() string {
-					return fmt.Sprintf("Queued follow-ups (%d)", len(queuedItems()))
-				})).Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true))
-				ui.Spacer()
-				theme.Small.Apply(ui.Text("Runs next when current turn settles")).
-					Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
+					title, _ := title(queuedItems())
+					return title
+				})).Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.NoShrink(true))
+				note := func() string {
+					_, note := title(queuedItems())
+					return note
+				}
+				theme.Small.Apply(ui.Text(note)).Tooltip(note).
+					Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.MaxLines(3), style.TextAlign(style.End), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			})
 
 			type indexedQueued struct {
@@ -1000,7 +1013,7 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 				}
 				return out
 			}
-			ui.For(indexedFn, func(it indexedQueued) string { return it.qm.ID }, func(it indexedQueued) {
+			ui.For(indexedFn, func(it indexedQueued) string { return it.qm.ID + it.qm.Error }, func(it indexedQueued) {
 				qm := it.qm
 				ui.Row().Key("qrow-"+qm.ID).
 					Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Padding(0, theme.Space4), style.Radius(theme.RowRadius), style.Align(style.Center), style.Gap(theme.Space8)).
@@ -1010,17 +1023,24 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 						theme.Body.Apply(ui.Text(queuedPreview(qm))).
 							Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						renderQueuedImages(c, st, threadID, qm, func() novaTokens { return novaStyle(pFn()) })
-						theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
-							OnClick(func() { steerQueuedMessage(st, threadID, qm) })
+						cancel, cancelLabel := "Cancel", "Cancel queued message"
+						switch {
+						case qm.Error != "":
+							cancel, cancelLabel = "Discard", "Discard message"
+							theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).
+								OnClick(func() { st.RetryWaiting(threadID, qm.ID) })
+						case qm.Mode != protocol.QueuedMessageModeWaiting:
+							theme.Button("qsend-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Send now"}).
+								OnClick(func() { steerQueuedMessage(st, threadID, qm) })
+						}
 						cancelBtn := theme.ButtonFrame("qcancel-"+qm.ID, theme.ButtonGhost, theme.SizeCompact, false).
-							Label("Cancel queued message")
+							Label(cancelLabel)
 						cancelBtn.OnClick(func() { cancelQueuedMessage(st, threadID, qm.ID) })
-						cancelBtn.Children(func() { ui.Text("Cancel").Style(style.SingleLine(true)) })
+						cancelBtn.Children(func() { ui.Text(cancel).Style(style.SingleLine(true)) })
 					})
 			})
 		})
 	})
-	return ui.Element{}
 }
 
 // composerCanSteer reports whether the thread's provider can take a message

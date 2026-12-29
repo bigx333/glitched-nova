@@ -286,6 +286,7 @@ type AppState struct {
 	// settingPicks has the unanswered changes per thread (see
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
+	issueMoves   map[string]bool // the issues whose move is unanswered
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
@@ -2562,7 +2563,7 @@ func (s *AppState) stillSending(shown []protocol.Message, shownQueue []protocol.
 }
 
 // HasEarlierMessages reports whether the hub has messages from before the
-// oldest one here, as far as the latest page told.
+// oldest one here, as far as the pages read told.
 func (s *AppState) HasEarlierMessages(threadID string) bool {
 	msgs := s.ActiveMessages[threadID]
 	return len(msgs) > 0 && msgs[0].ID == s.earlierThan[threadID]
@@ -2578,8 +2579,23 @@ func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResu
 		}
 		s.afterCopy[threadID] = loaded[0].ID
 	}
+	from := s.earlierThan[threadID]
 	delete(s.earlierThan, threadID)
 	s.MergeOlderMessages(threadID, page.Messages)
+	if msgs := s.ActiveMessages[threadID]; page.HasMore && len(msgs) > 0 && msgs[0].ID != from {
+		s.NoteEarlierMessages(threadID)
+	}
+}
+
+// NoteEarlierMessages says that the hub has messages from before the oldest one
+// here.
+func (s *AppState) NoteEarlierMessages(threadID string) {
+	if msgs := s.ActiveMessages[threadID]; len(msgs) > 0 {
+		if s.earlierThan == nil {
+			s.earlierThan = make(map[string]string)
+		}
+		s.earlierThan[threadID] = msgs[0].ID
+	}
 }
 
 // UpToDate reports whether res, the latest page, changes nothing here.

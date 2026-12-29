@@ -258,7 +258,7 @@ func renderCrewRow(st *state.AppState, threadID, leafID, key string, r state.Cre
 	})
 	row.Children(func() {
 		if state.CrewWorking(mb) && !mb.Archived {
-			theme.Activity(theme.IconControl, true)
+			theme.Activity(theme.IconControl, mb.Status != protocol.ThreadStatusBackground)
 		} else {
 			theme.Icon("person.crop.circle", theme.IconControl, style.Palette.TextMuted)
 		}
@@ -272,7 +272,7 @@ func renderCrewRow(st *state.AppState, threadID, leafID, key string, r state.Cre
 		case state.CrewGroupOf(mb) == state.CrewDone:
 			theme.NeutralChip("done")
 		default:
-			theme.TonalChip(threadStatusTone(mb.Status), string(mb.Status))
+			theme.TonalChip(threadStatusTone(mb.Status), state.StatusLabel(mb.Status))
 		}
 	})
 }

@@ -130,6 +130,17 @@ func galleryScenes() []galleryScene {
 			g.clickPrefix("Thinking")
 		}},
 		{name: "chat-streaming", setup: openThread(galleryStreamThread)},
+		{name: "chat-background", setup: backgroundScene(openThread(galleryStreamThread))},
+		{name: "threads-background", setup: backgroundScene(nav(state.Route{Kind: state.RouteThreads}))},
+		{name: "crew-background", setup: func(g *gallery) {
+			crewList(1440)(g)
+			for i := range g.st.Threads {
+				if strings.HasPrefix(g.st.Threads[i].ID, "crew-more-1") {
+					g.st.Threads[i].Status = protocol.ThreadStatusBackground
+				}
+			}
+			g.st.Notify()
+		}},
 		{name: "threads", setup: nav(state.Route{Kind: state.RouteThreads})},
 		{name: "issues-list", setup: nav(state.Route{Kind: state.RouteIssues})},
 		{name: "issues-board", setup: func(g *gallery) {
@@ -226,6 +237,22 @@ func galleryScenes() []galleryScene {
 		{name: "crew-places-narrow", setup: crewPlaces(860)},
 		{name: "crew-list", setup: crewList(1440)},
 		{name: "crew-list-narrow", setup: crewList(860)},
+	}
+}
+
+// backgroundScene has the streaming thread wait for its own background work.
+func backgroundScene(open func(*gallery)) func(*gallery) {
+	return func(g *gallery) {
+		th, _ := g.st.FindThread(galleryStreamThread)
+		th.Status, th.ActiveRunID = protocol.ThreadStatusBackground, ""
+		msgs := g.st.ActiveMessages[galleryStreamThread]
+		last := &msgs[len(msgs)-1]
+		last.Status, last.Text = "complete", "The review queue is in place. The full test suite runs in the background; I'll go on when it's done."
+		for i := range g.st.ActiveTurnItems[galleryStreamThread] {
+			g.st.ActiveTurnItems[galleryStreamThread][i].Phase = protocol.TurnPhaseDone
+		}
+		g.st.Notify()
+		open(g)
 	}
 }
 

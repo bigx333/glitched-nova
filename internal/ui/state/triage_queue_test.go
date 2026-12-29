@@ -31,6 +31,7 @@ func triageFixture(t *testing.T) (*AppState, time.Time) {
 		{ID: "needs", NeedsAttention: true, UpdatedAt: at(-10)},
 		{ID: "pend", UpdatedAt: at(-10)},
 		{ID: "working", Status: protocol.ThreadStatusWorking, UpdatedAt: at(0)},
+		{ID: "background", Status: protocol.ThreadStatusBackground, UpdatedAt: at(0)},
 		{ID: "running", ActiveRunID: "run-1", UpdatedAt: at(0)},
 		{ID: "settled", Disposition: protocol.DispositionSettled, UpdatedAt: at(0)},
 		{ID: "settled-legacy", Settled: true, UpdatedAt: at(0)},

@@ -26,11 +26,21 @@ type gatedBoat struct {
 	lastCreateTTL atomic.Int32
 	lastStartTTL  atomic.Int32
 	keepAliveErr  atomic.Pointer[error]
+	via           string // the address to reach its machines at, if not their own
 }
 
 func (a *gatedBoat) Create(ctx context.Context, creds map[string]string, params protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
 	a.lastCreateTTL.Store(int32(params.TTLSeconds))
 	return a.mockSandboxAdapter.Create(ctx, creds, params)
+}
+
+func (a *gatedBoat) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
+	ep, err := a.mockSandboxAdapter.Endpoint(ctx, creds, id, port)
+	if a.via != "" {
+		own := a.targetServer.Addr()
+		ep.HTTPURL, ep.WSURL = strings.Replace(ep.HTTPURL, own, a.via, 1), strings.Replace(ep.WSURL, own, a.via, 1)
+	}
+	return ep, err
 }
 
 func (a *gatedBoat) KeepAlive(_ context.Context, _ map[string]string, _ string, ttlSeconds int) error {
@@ -135,17 +145,26 @@ func TestBoatMessageWake(t *testing.T) {
 		}
 		return h
 	}
-	sent := make(chan error, 4)
+	// The hub answers at once and delivers the message when the machine is awake.
 	send := func(tid string) {
-		_, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: tid, Text: "hello " + tid, ProviderID: "mock", ModelID: "mock-model"})
-		sent <- err
+		t.Helper()
+		res, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: tid, Text: "hello " + tid, ProviderID: "mock", ModelID: "mock-model"})
+		if err != nil || res.Queued == nil || res.Queued.Mode != protocol.QueuedMessageModeWaiting {
+			t.Fatalf("send to a sleeping machine: %+v %v", res, err)
+		}
+	}
+	waiting := func(tid string) []protocol.QueuedMessage {
+		t.Helper()
+		res, err := cli.MessageQueueList(ctx, tid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Items
 	}
 	awaitWake := func() {
 		t.Helper()
 		select {
 		case <-boat.starting:
-		case err := <-sent:
-			t.Fatalf("send completed before machine started: %v", err)
 		case <-ctx.Done():
 			t.Fatal("no wake attempt")
 		}
@@ -154,15 +173,19 @@ func TestBoatMessageWake(t *testing.T) {
 	// Boat started archiving before our next status check. Even an apparently
 	// live socket must not be used to send into the disappearing machine.
 	boat.setState(id, sandbox.StateStopping)
-	go send(one)
+	send(one)
 	awaitWake()
 	if h := host(); h.Status != protocol.HostStatusConnecting || h.Sandbox.SandboxState != sandbox.StateStopping {
 		t.Fatalf("expected wake in progress: %+v", h)
 	}
 	assertVisible()
 	boat.finish <- errors.New("resume refused")
-	if err := <-sent; err == nil || !strings.Contains(err.Error(), "resume refused") {
-		t.Fatalf("expected provider error, got %v", err)
+	waitUntil(t, "the provider error", func() bool { return waiting(one)[0].Error != "" })
+	if q := waiting(one); len(q) != 1 || !strings.Contains(q[0].Error, "resume refused") {
+		t.Fatalf("expected provider error, got %+v", q)
+	}
+	if err := cli.Call(ctx, protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{ThreadID: one, ItemID: waiting(one)[0].ID}, nil); err != nil {
+		t.Fatal(err)
 	}
 	if h := host(); h.Status != protocol.HostStatusError || !strings.Contains(h.LastError, "resume refused") {
 		t.Fatalf("wake error was lost: %+v", h)
@@ -196,21 +219,13 @@ func TestBoatMessageWake(t *testing.T) {
 	assertPassive(nil, cli.Call(readCtx, protocol.MethodGitDiff, protocol.GitDiffParams{HostID: hostID, Path: "/project"}, nil))
 	assertPassive(nil, cli.Call(readCtx, protocol.MethodFSList, protocol.FSListParams{HostID: hostID, RootPath: "/project"}, nil))
 	// Two independent messages share a single resume and bootstrap.
-	go send(one)
+	send(one)
 	awaitWake()
-	go send(two)
+	send(two)
 	boat.finish <- nil
-	for range 2 {
-		select {
-		case err := <-sent:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-boat.starting:
-			t.Fatal("duplicate resume")
-		case <-ctx.Done():
-			t.Fatal("send timed out")
-		}
+	waitUntil(t, "the messages to be delivered", func() bool { return len(waiting(one))+len(waiting(two)) == 0 })
+	if len(boat.starting) != 0 {
+		t.Fatal("duplicate resume")
 	}
 	if h := host(); h.Status != protocol.HostStatusOnline || h.Sandbox.SandboxState != sandbox.StateRunning || h.LastError != "" {
 		t.Fatalf("expected online: %+v", h)
@@ -579,5 +594,98 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	}
 	if got := boat.stopCalls.Load(); got != stopsBefore {
 		t.Fatalf("reaper must abort stop when a message arrived after idle snapshot (before=%d, after=%d)", stopsBefore, got)
+	}
+}
+
+// A thread that waits for its background work keeps its sandbox awake, until
+// that work has run for so long that it may never end.
+func TestBoatStaysAwakeForBackgroundWork(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // only a hang guard
+	defer cancel()
+	left := func(age time.Duration) provider.MockTurnScript {
+		return provider.MockTurnScript{TextChunks: []string{"ok"}, Background: []provider.BackgroundWork{{Name: "suite", Started: time.Now().Add(-age)}}}
+	}
+	peer, err := server.New(server.Config{
+		DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", SkipLock: true, SkipWriteFiles: true, DisableCLIUpdateChecker: true,
+		Registry: provider.NewRegistry(provider.NewMockAdapter(left(0), left(3*time.Hour))),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
+	boat := &gatedBoat{
+		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		starting:           make(chan struct{}, 4),
+		finish:             make(chan error, 4),
+	}
+	dir := t.TempDir()
+	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, creds, "boat_background_work")
+	hub, err := server.New(server.Config{
+		DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: sandbox.NewRegistry(creds, boat), NovadBinaryPath: stubNovadBinary(t),
+		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "background"})
+	if err != nil || created.Host == nil {
+		t.Fatalf("create: %+v %v", created, err)
+	}
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID: created.Host.ID, WorktreeMode: "scratch", Title: "suite", ProviderID: "mock", ModelID: "mock-model", PermissionMode: protocol.PermissionSupervised,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(want protocol.ThreadStatus) {
+		t.Helper()
+		if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "go", ProviderID: "mock", ModelID: "mock-model"}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			got, err := cli.ThreadGet(ctx, th.ID)
+			if err != nil {
+				t.Fatalf("waiting for status %q: %v", want, err)
+			}
+			if got.Status == want && got.ActiveRunID == "" {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		awaitPeerEvents(t, ctx, cli, peer, created.Host.ID)
+	}
+	at := time.Now().UTC()
+	renewals := func(passes int) int32 {
+		before := boat.keepAlives.Load()
+		for range passes {
+			at = at.Add(30 * time.Second)
+			hub.ReapIdleSandboxesOnceForTest(ctx, at)
+		}
+		return boat.keepAlives.Load() - before
+	}
+
+	send(protocol.ThreadStatusBackground)
+	if got := renewals(4); got != 4 {
+		t.Errorf("%d of 4 passes renewed the sandbox while the work runs", got)
+	}
+	at = at.Add(time.Hour)
+	if renewals(1); boat.stopCalls.Load() != 0 {
+		t.Error("the sandbox was put to sleep while the work runs")
+	}
+	send(protocol.ThreadStatusIdle)
+	renewals(1) // for the message
+	if got := renewals(4); got != 0 {
+		t.Errorf("%d of 4 passes renewed the sandbox for work past its limit", got)
 	}
 }

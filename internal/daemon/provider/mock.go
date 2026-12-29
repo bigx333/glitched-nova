@@ -53,7 +53,8 @@ type MockTurnScript struct {
 	Usage            *protocol.TokenUsage
 	Outcome          string // defaults to "settled"
 	Error            string
-	PromptSuggestion string // optional suggestion emitted after a settled turn
+	PromptSuggestion string           // optional suggestion emitted after a settled turn
+	Background       []BackgroundWork // left running when the turn ends
 	StepDelay        time.Duration
 	WaitUntilStopped bool          // blocks until StopTurn or Close
 	StopDelay        time.Duration // with WaitUntilStopped: delay before the interrupted turn ends, like a real CLI winding down
@@ -709,6 +710,7 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 		})
 	}
 
+	s.emit(AgentEvent{Kind: EventBackgroundWork, BackgroundWork: script.Background})
 	outcome := script.Outcome
 	if outcome == "" {
 		outcome = "settled"
@@ -855,6 +857,9 @@ func (s *MockSession) Close() error {
 
 // CompactSupport lets tests compact a mock conversation.
 func (a *MockAdapter) CompactSupport() CompactSupport { return CompactSupport{Instructions: true} }
+
+// Emit has the session report ev by itself, outside a turn.
+func (s *MockSession) Emit(ev AgentEvent) { s.emit(ev) }
 
 // SetRest scripts what the session says about being ended.
 func (s *MockSession) SetRest(r Resting) {

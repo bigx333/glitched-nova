@@ -162,7 +162,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 			continue
 		}
 		todo = append(todo, th)
-		if th.Status == protocol.ThreadStatusWorking && isChat(th) {
+		if th.AtWork() && isChat(th) {
 			p.WorkingThreads++
 		}
 	}

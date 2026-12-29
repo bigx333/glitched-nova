@@ -40,7 +40,9 @@ type followUpTurn struct {
 	// the queue drain) if the follow-up never comes. Nil when the run had
 	// already finished before the steer was written.
 	finish func(drain bool)
-	timer  *time.Timer
+	// wait is the run held for background work that this turn goes on with.
+	wait  *waitingRun
+	timer *time.Timer
 	// opening is set while openFollowUpTurn writes the reopened message: the
 	// follow-up stays armed (the thread stays busy) but can no longer expire.
 	opening bool
@@ -179,6 +181,7 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 	if as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
 		fu.runID = as.lastSettledRunID
 	}
+	e.followWaitLocked(as, fu)
 	as.runStopEpoch = epoch
 	as.followUp = fu
 	fu.timer = time.AfterFunc(e.turnStartWatch, func() {
@@ -189,6 +192,10 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 		}
 		takeFollowUpLocked(as)
 		as.mu.Unlock()
+		if fu.finish != nil {
+			fu.finish(true)
+			return
+		}
 		e.drainAfterProviderTurn(as, fu.stopEpoch)
 	})
 }
@@ -496,6 +503,9 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		return
 	}
 	takeFollowUpLocked(as)
+	if as.waiting != nil && as.waiting.runID == runID {
+		takeWaitLocked(as) // It goes on, and is settled again.
+	}
 	if newRunOrdinal > 0 {
 		as.turnOrdinal = newRunOrdinal
 	}
@@ -544,7 +554,8 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	e.ClearPromptSuggestion(as.threadID)
 	_ = e.store.ReopenRun(ctx, runID)
 	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, providerSessionID, "", nil, nil)
-	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWorking, runID, false)
+	// Not if a message has begun another run meanwhile: its turn takes over.
+	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, protocol.ThreadStatusWorking, runID, false)
 
 	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, scopes)
