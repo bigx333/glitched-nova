@@ -193,16 +193,20 @@ func renderActivityCluster(s *Shell, threadID, key string, itemsFn func() []prot
 				stats, p := statsFn(), theme.Current()
 				ink := p.TextSecondary
 				switch {
-				case stats.Running > 0:
-					ink = p.AccentInk
-					StatusGlyph(StatusRunning)
 				case stats.Failed > 0:
 					ink = p.DangerInk
+				case stats.Running > 0:
+					ink = p.AccentInk
+				}
+				switch {
+				case stats.Running > 0:
+					StatusGlyph(StatusRunning)
+				case stats.Failed > 0:
 					failedGlyph(p)
 				default:
 					StatusGlyph(StatusSettled)
 				}
-				Label(MetaStrong, clusterLabel(stats), ink).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				Label(MetaStrong, clusterLabel(stats), ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			})
 			ui.DynamicOn(isOpen, func(open bool) {
 				chev := "chevron.right"
@@ -239,13 +243,21 @@ func renderActivityCluster(s *Shell, threadID, key string, itemsFn func() []prot
 	})
 }
 
-// clusterLabel is the desktop's line for a cluster, which also tells of failed
-// calls while others still run.
+// clusterLabel is the line for a cluster. It stays one line on the narrowest
+// phone: failures come first, also while other calls run, and how long it took
+// shows only when there is nothing else to say.
 func clusterLabel(s timeline.ClusterStats) string {
-	if s.Running > 0 && s.Failed > 0 {
-		return fmt.Sprintf("%s · %d failed", s.Label(), s.Failed)
+	if s.Running == 0 && s.Failed == 0 {
+		return s.Label()
 	}
-	return s.Label()
+	label := timeline.ClusterStats{Total: s.Total}.Label()
+	if s.Failed > 0 {
+		label += fmt.Sprintf(" · %d failed", s.Failed)
+	}
+	if s.Running > 0 {
+		label += fmt.Sprintf(" · %d running", s.Running)
+	}
+	return label
 }
 
 // toolCall is what the phone shows of a tool call.

@@ -101,7 +101,10 @@ func TestMobileShowVisualInlineAndHTMLRenderSheet(t *testing.T) {
 	sh.MessagesLoaded[tid] = true
 	tt := newPhoneTester(st, sh)
 
-	// 1. html_preview renders quietly with crisp label "Previewed visual".
+	// 1. html_preview renders quietly with crisp label "Previewed visual", in
+	// the group of tool calls.
+	tapByLabel(t, tt, "1 tool action")
+	tt.Frame()
 	if !tt.HasText("Previewed visual") {
 		t.Fatalf("expected html_preview row labeled 'Previewed visual'; texts=%q", tt.Texts())
 	}
