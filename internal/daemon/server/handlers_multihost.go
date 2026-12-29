@@ -248,6 +248,11 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 				}
 				return protocol.OKResult{OK: true}, nil
 			}
+			if existing.Kind == protocol.HostKindSandbox && existing.Sandbox != nil && !p.AllowHistoryLoss {
+				if err := s.errIfCopiesWouldGo(ctx, existing); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if err := s.hosts.RemoveHost(ctx, p.ID); err != nil {
 			return nil, err
