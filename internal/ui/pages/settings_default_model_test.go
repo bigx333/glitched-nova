@@ -81,8 +81,8 @@ func TestSettingsDefaultModelProviderDefaultDoesNotLeakOtherModel(t *testing.T) 
 		t.Fatalf("open default model menu: %v", err)
 	}
 	tt.Frame()
-	if err := chooseSelectOption(tt, "Google Default"); err != nil {
-		t.Fatalf("choose Google Default: %v; texts=%q", err, tt.Texts())
+	if err := chooseSelectOption(tt, "Antigravity Default"); err != nil {
+		t.Fatalf("choose Antigravity Default: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
 
@@ -92,11 +92,11 @@ func TestSettingsDefaultModelProviderDefaultDoesNotLeakOtherModel(t *testing.T) 
 	if saved := lastSavedPrefs(t, bk); saved.DefaultProviderID != "antigravity" || saved.DefaultModelID != "" {
 		t.Fatalf("expected persisted antigravity with no model, got %q/%q", saved.DefaultProviderID, saved.DefaultModelID)
 	}
-	if !tt.HasText("Google Default") {
-		t.Fatalf("expected Google Default label; texts=%q", tt.Texts())
+	if !tt.HasText("Antigravity Default") {
+		t.Fatalf("expected Antigravity Default label; texts=%q", tt.Texts())
 	}
 	for _, txt := range tt.Texts() {
-		if strings.Contains(txt, "Google ·") {
+		if strings.Contains(txt, "Antigravity ·") {
 			t.Fatalf("expected no model from another provider, found %q", txt)
 		}
 	}
