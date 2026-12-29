@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -243,6 +244,15 @@ func sidebarMoveTargetHosts(st *state.AppState, currentHostID string) []protocol
 		}}, out...)
 	}
 	return out
+}
+
+// sidebarMoveTargetLabel names h in the menu that moves a thread. A remote hub
+// calls its own machine local, so it goes by the app's name for the hub.
+func sidebarMoveTargetLabel(st *state.AppState, h protocol.Host) (name, subtitle string) {
+	if place := st.HostPlace(h.ID); place.Hub {
+		return place.Label, place.Title
+	}
+	return cmp.Or(h.Name, st.HostDisplayName(h.ID)), sidebarHostSubtitle(h)
 }
 
 func sidebarHostSubtitle(h protocol.Host) string {
@@ -2400,11 +2410,8 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 		m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
 			for _, target := range targets {
 				dst := target
-				name := dst.Name
-				if name == "" {
-					name = st.HostDisplayName(dst.ID)
-				}
-				sub.Item(name).Subtitle(sidebarHostSubtitle(dst)).OnClick(func() {
+				name, subtitle := sidebarMoveTargetLabel(st, dst)
+				sub.Item(name).Subtitle(subtitle).OnClick(func() {
 					moveThreadToHost(st, threadID, dst.ID)
 				})
 			}

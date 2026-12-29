@@ -190,7 +190,7 @@ func TestCrewPlacesInMenusAndSearch(t *testing.T) {
 	}
 	g.st.Touch(state.DomainThreads)
 	g.settle()
-	if !accessContains(g.tt, "Migrate settings to SQLite, Local Docker sandbox · nova-e2e") {
+	if !accessContains(g.tt, "Migrate settings to SQLite, Docker sandbox on prod-vps · nova-e2e") {
 		t.Error("a search result does not follow its thread to another host")
 	}
 }

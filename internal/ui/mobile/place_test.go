@@ -32,7 +32,7 @@ func TestRowsShowWhereCrewRun(t *testing.T) {
 					t.Errorf("missing visible %q; texts=%q", want, g.tt.Texts())
 				}
 			}
-			for _, want := range []string{"Remote hub · Nova VPS", "Paired machine · build-box", "Cloud sandbox · boat-worker", "Local Docker sandbox · nova-e2e", "Unknown host · No longer in Nova"} {
+			for _, want := range []string{"Remote hub · Nova VPS", "Paired machine · build-box", "Cloud sandbox · boat-worker", "Docker sandbox on Nova VPS · nova-e2e", "Unknown host · No longer in Nova"} {
 				if !contains(g.tt, want) {
 					t.Errorf("missing accessible %q", want)
 				}

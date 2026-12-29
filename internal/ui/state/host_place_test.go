@@ -78,6 +78,10 @@ func TestHostPlaceOnRemoteHub(t *testing.T) {
 	if got := st.HostPlace("h-mac"); got.Kind != state.HostPlaceLocal {
 		t.Errorf("this computer as a peer of the hub: %+v", got)
 	}
+	// Docker sandboxes are the hub's, not this computer's.
+	if got := st.HostPlace("cloud:docker"); got.Description() != "Docker sandbox on prod-vps" {
+		t.Errorf("a Docker sandbox on the hub: %+v", got)
+	}
 
 	if _, marked := st.ThreadPlace(protocol.Thread{ID: "t"}); marked {
 		t.Error("an ordinary thread on the hub should not be marked")
@@ -86,5 +90,26 @@ func TestHostPlaceOnRemoteHub(t *testing.T) {
 		if _, marked := st.ThreadPlace(crew); !marked {
 			t.Errorf("crew on the hub should be marked: %+v", crew)
 		}
+	}
+}
+
+// A hub added by its address can still be this computer's own daemon.
+func TestHostPlaceOnOwnHubByAddress(t *testing.T) {
+	st := state.NewAppState(state.BaseBackend{})
+	st.ApplyHubProfiles([]state.HubProfileView{
+		{ID: "local", Kind: "local", Name: "This Mac", HostID: "h-mac"},
+		{ID: "self", Kind: "remote", Name: "mac.tailnet", HostID: "h-mac"},
+	}, "self")
+	if got := st.HostPlace(""); got.Kind != state.HostPlaceLocal {
+		t.Errorf("own hub by address: %+v", got)
+	}
+}
+
+// A phone has no hub until one is paired. Nothing runs on "this computer" then.
+func TestHostPlaceWithoutHub(t *testing.T) {
+	st := state.NewAppState(state.BaseBackend{})
+	st.ActiveHub = state.HubProfileView{}
+	if got := st.HostPlace(""); got.Description() != "Unknown host · Not connected" {
+		t.Errorf("without a hub: %+v", got)
 	}
 }

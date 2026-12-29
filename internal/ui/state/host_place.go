@@ -14,13 +14,14 @@ const (
 	// HostPlaceUnknown is a host Nova cannot tell the kind of, as one that
 	// was removed or has not loaded yet.
 	HostPlaceUnknown HostPlaceKind = iota
-	// HostPlaceLocal is this computer.
+	// HostPlaceLocal is the computer the app runs on. The hub, which calls its
+	// own machine local, can be another one.
 	HostPlaceLocal
 	// HostPlaceMachine is another machine: a paired one, or the remote hub.
 	HostPlaceMachine
 	// HostPlaceCloud is a cloud sandbox.
 	HostPlaceCloud
-	// HostPlaceDocker is a Docker sandbox.
+	// HostPlaceDocker is a Docker sandbox on the hub's machine.
 	HostPlaceDocker
 )
 
@@ -68,15 +69,20 @@ func (p HostPlace) NamedLabel() string {
 func (s *AppState) HostPlace(hostID string) HostPlace {
 	id := strings.TrimSpace(hostID)
 	if pid, ok := ParseCloudProviderHostID(id); ok {
-		return sandboxPlace(pid, "")
+		return s.sandboxPlace(pid, "")
 	}
 	if s == nil {
 		return unknownPlace("Unknown host")
 	}
-	if s.IsLocalMacHost(id) {
-		return localPlace(s.HostDisplayName(id))
-	}
 	if !s.IsRemoteHost(id) {
+		if strings.TrimSpace(s.ActiveHub.Kind) == "" { // a phone without a hub
+			place := unknownPlace("Unknown host")
+			place.Status = "Not connected"
+			return place
+		}
+		if s.hubIsHere() {
+			return localPlace(s.HostDisplayName(id))
+		}
 		// The app's own name for the hub: the hub's record of itself can say
 		// "This Machine", which is not true from here.
 		name := s.ActiveHubLabel()
@@ -94,7 +100,7 @@ func (s *AppState) HostPlace(hostID string) HostPlace {
 	var place HostPlace
 	switch {
 	case provider != "":
-		place = sandboxPlace(provider, s.HostDisplayName(id))
+		place = s.sandboxPlace(provider, s.HostDisplayName(id))
 	case sandbox:
 		place = unknownPlace("Sandbox")
 		place.Name = s.HostDisplayName(id)
@@ -161,10 +167,20 @@ func (s *AppState) hostSandboxProvider(id string, h *protocol.Host) (provider pr
 	return "", h != nil && (h.Kind == protocol.HostKindSandbox || h.Sandbox != nil)
 }
 
+// hubIsHere reports whether the hub runs on this computer: it is the app's own
+// daemon, or that daemon reached by its address.
+func (s *AppState) hubIsHere() bool {
+	if !s.IsRemoteHub() {
+		return true
+	}
+	_, here := s.thisComputerOnHub(s.ActiveHub.HostID)
+	return here
+}
+
 // thisComputerOnHub returns this computer's own hub profile when id is how the
 // remote hub in use knows this computer: as a machine paired with it.
 func (s *AppState) thisComputerOnHub(id string) (HubProfileView, bool) {
-	if s.IsRemoteHub() {
+	if id != "" && s.IsRemoteHub() {
 		for _, hub := range s.SavedHubs {
 			if hub.HostID == id && (hub.ID == "local" || strings.EqualFold(hub.Kind, "local")) {
 				return hub, true
@@ -178,10 +194,14 @@ func localPlace(name string) HostPlace {
 	return HostPlace{Kind: HostPlaceLocal, Icon: "laptopcomputer", Label: name, Title: "This computer", Name: name}
 }
 
-func sandboxPlace(provider protocol.SandboxProviderID, name string) HostPlace {
+// sandboxPlace is a sandbox of provider. Docker ones run on the hub's machine.
+func (s *AppState) sandboxPlace(provider protocol.SandboxProviderID, name string) HostPlace {
 	p := HostPlace{Kind: HostPlaceCloud, Icon: SandboxProviderIcon(provider), Label: "Cloud", Title: "Cloud sandbox", Name: name}
 	if SandboxProviderIsLocal(provider) {
 		p.Kind, p.Label, p.Title = HostPlaceDocker, "Docker", "Local Docker sandbox"
+		if s != nil && !s.hubIsHere() {
+			p.Title = "Docker sandbox on " + s.ActiveHubLabel()
+		}
 	}
 	return p
 }
