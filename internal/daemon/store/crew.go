@@ -312,18 +312,34 @@ func (s *Store) UpdateCrewCaptain(ctx context.Context, c CrewCaptain) error {
 	return err
 }
 
-// CrewElsewhere returns the threads here whose Captain is on another machine.
-func (s *Store) CrewElsewhere(ctx context.Context) ([]CrewLink, error) {
-	rows, err := s.readQuery(ctx, `SELECT t.id, c.captain_id, COALESCE(NULLIF(c.parent_thread_id, ''), t.parent_thread_id, ''), t.title, t.archived
-		FROM crew_captains c JOIN threads t ON t.id = c.thread_id ORDER BY t.created_at, t.id`)
+// CrewNews returns the threads here whose Captain is on another machine, and the
+// reports that the hub doesn't have yet. It is one statement, so a thread that
+// joins, moves or leaves meanwhile can't have its report in one and not fit the
+// other.
+func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) {
+	rows, err := s.readQuery(ctx, `
+		SELECT 0, t.id, c.captain_id, COALESCE(NULLIF(c.parent_thread_id, ''), t.parent_thread_id, ''), t.title, t.archived, t.created_at AS at
+			FROM crew_captains c JOIN threads t ON t.id = c.thread_id
+		UNION ALL
+		SELECT 1, id, thread_id, target_id, payload_json, 0, created_at
+			FROM (SELECT * FROM crew_outbox ORDER BY created_at, id LIMIT 100)
+		ORDER BY 1, at, 2`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := make([]CrewLink, 0, len(rows.Values))
+	threads, reports := []CrewLink{}, []CrewReport{}
 	for _, r := range rows.Values {
-		out = append(out, CrewLink{ThreadID: asString(r[0]), CaptainID: asString(r[1]), ParentThreadID: asString(r[2]), Title: asString(r[3]), Archived: asBool(r[4])})
+		if !asBool(r[0]) {
+			threads = append(threads, CrewLink{ThreadID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]), Title: asString(r[4]), Archived: asBool(r[5])})
+			continue
+		}
+		rep := CrewReport{ID: asString(r[1]), ThreadID: asString(r[2]), TargetID: asString(r[3]), Payload: json.RawMessage(asString(r[4]))}
+		if at := asTimePtr(r[6]); at != nil {
+			rep.CreatedAt = *at
+		}
+		reports = append(reports, rep)
 	}
-	return out, nil
+	return threads, reports, nil
 }
 
 // SendCrewReport keeps a report until the hub has stored it. If the thread got
