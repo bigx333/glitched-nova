@@ -834,7 +834,7 @@ func TestDeletingACrewVMCollectsEveryReport(t *testing.T) {
 	if left, err := f.vms[0].Store().UnsentCrewReports(ctx); err != nil || len(left) != 0 {
 		t.Errorf("%d reports are still on the VM, %v", len(left), err)
 	}
-	rows, err := f.hub.Store().ReadQuery(ctx, `SELECT COUNT(*) FROM crew_inbox WHERE id LIKE '%/r%'`)
+	rows, err := f.hub.Store().ReadQuery(ctx, `SELECT COUNT(*) FROM crew_inbox WHERE payload_json LIKE '%"More"%'`)
 	if err != nil || fmt.Sprint(rows.Values[0][0]) != fmt.Sprint(reports) {
 		t.Errorf("the hub has %v reports, %v; want %d", rows, err, reports)
 	}
