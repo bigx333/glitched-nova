@@ -713,7 +713,7 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 	} else {
 		diffArgs = append(diffArgs, "--cached")
 	}
-	outside, err := localGit.WithoutDataDir(st.WorktreePath)
+	outside, err := localGit.WithoutDataDir(ctx, st.WorktreePath)
 	if err != nil {
 		snap.Warnings = append(snap.Warnings, fmt.Sprintf("could not read the source worktree: %v", err))
 		return snap

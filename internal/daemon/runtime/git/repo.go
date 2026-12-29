@@ -187,7 +187,7 @@ func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, er
 	if err != nil {
 		return protocol.GitStatus{}, err
 	}
-	outside, err := r.WithoutDataDir(topLevel)
+	outside, err := r.WithoutDataDir(ctx, topLevel)
 	if err != nil {
 		return protocol.GitStatus{}, err
 	}
@@ -486,7 +486,7 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 	if pathFilter != "" {
 		paths = []string{pathFilter}
 	}
-	only, err := r.WithoutDataDir(topLevel, paths...)
+	only, err := r.WithoutDataDir(ctx, topLevel, paths...)
 	if err != nil {
 		return protocol.GitDiffResult{}, err
 	}

@@ -243,19 +243,34 @@ func TestDataDirIsNotReverted(t *testing.T) {
 func TestDataDirElsewhereChangesNothing(t *testing.T) {
 	top := canonicalPath(t.TempDir())
 	r := NewRunner()
+	if _, err := r.RunText(context.Background(), top, PriorityInteractive, nil, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
 	r.SetDataDir(t.TempDir())
-	if got, err := r.WithoutDataDir(top); got != nil || err != nil {
+	if got, err := r.WithoutDataDir(context.Background(), top); got != nil || err != nil {
 		t.Errorf("arguments = %q, %v", got, err)
 	}
-	if got, err := r.WithoutDataDir(top, "a"); strings.Join(got, " ") != "-- a" || err != nil {
+	if got, err := r.WithoutDataDir(context.Background(), top, "a"); strings.Join(got, " ") != "-- a" || err != nil {
 		t.Errorf("arguments with a path = %q, %v", got, err)
 	}
 	inner := filepath.Join(top, "data", "worktrees", "x")
 	if err := os.MkdirAll(inner, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := r.RunText(context.Background(), inner, PriorityInteractive, nil, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
 	r.SetDataDir(filepath.Join(top, "data"))
-	if got, err := r.WithoutDataDir(inner); got != nil || err != nil {
+	// A .git that leads nowhere is no reason to stop.
+	if err := os.WriteFile(filepath.Join(top, "data", "worktrees", ".git"), []byte("gitdir: /gone\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.SetDataDir(filepath.Join(top, "data", "worktrees", "y"))
+	if got, err := r.WithoutDataDir(context.Background(), inner); got != nil || err != nil {
+		t.Errorf("arguments beside a broken checkout = %q, %v", got, err)
+	}
+	r.SetDataDir(filepath.Join(top, "data"))
+	if got, err := r.WithoutDataDir(context.Background(), inner); got != nil || err != nil {
 		t.Errorf("arguments in a folder inside = %q, %v", got, err)
 	}
 }
@@ -337,6 +352,9 @@ func TestDataDirSnapshotUsable(t *testing.T) {
 	d.run.SetDataDir(t.TempDir())
 	if !usable(old) || !slices.Equal(d.run.ChangedPaths(ctx, d.top, old, paths), paths) {
 		t.Error("with the data folder outside all checkouts, an old snapshot is refused")
+	}
+	if !nameDataDir([]string{"a", "nova/data/secrets/thr_1/KEY"}) || nameDataDir([]string{"deploy/secrets/env", "thr_1/KEY"}) {
+		t.Error("a thread's secrets aren't told from other files")
 	}
 	d.write("nova/data/remote-token", secretText)
 	paths = append(paths, "nova/data/remote-token")
@@ -480,7 +498,7 @@ func TestDataDirInFolderWithSpace(t *testing.T) {
 	if ident, err := d.run.CheckoutIdentity(ctx, top); err != nil || ident.Path != top {
 		t.Errorf("folder = %q, %v", ident.Path, err)
 	}
-	if _, err := d.run.WithoutDataDir(filepath.Join(top, "gone")); err == nil {
+	if _, err := d.run.WithoutDataDir(ctx, filepath.Join(top, "gone")); err == nil {
 		t.Error("a folder that can't be looked at is taken for one without the data folder")
 	}
 }
@@ -646,6 +664,19 @@ func TestDataDirIsNotInNewWorktrees(t *testing.T) {
 	env := map[string]string{"GIT_ALTERNATE_OBJECT_DIRECTORIES": snap.Checkpoint.StorePath}
 	if out, err := NewRunner().RunText(ctx, old, PriorityInteractive, env, "ls-tree", "-r", "--name-only", snap.Checkpoint.TreeSHA); err != nil || out != "a.txt\nnova/readme.txt" {
 		t.Errorf("snapshot of a worktree = %q, %v", out, err)
+	}
+	// Its status and diff don't tell what it had, nor does a commit take it.
+	if err := os.Remove(filepath.Join(old, "nova", "data", "secrets", "env")); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := d.run.Status(ctx, old); err != nil || !st.Clean {
+		t.Errorf("status of a worktree = %+v, %v", st, err)
+	}
+	if diff, err := d.run.DiffUncommitted(ctx, old, ""); err != nil || len(diff.Files) != 0 {
+		t.Errorf("diff of a worktree = %q, %v", diffPaths(diff.Files), err)
+	}
+	if _, err := d.run.Commit(ctx, old, "secrets", []string{"nova/data/secrets/env"}); !errors.Is(err, ErrDataDir) {
+		t.Errorf("commit in a worktree = %v", err)
 	}
 	d.git("branch", "clean", "HEAD~1")
 	if err := d.run.Checkout(ctx, old, "clean", false); err != nil {

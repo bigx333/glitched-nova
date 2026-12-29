@@ -90,7 +90,9 @@ func (r *Runner) dataDirOfRepo(ctx context.Context, dir string) (top, rel string
 		return "", "", err
 	}
 	for _, main := range r.checkoutsAboveDataDir() {
-		if other, err := r.commonDir(ctx, main); err != nil {
+		if other, err := r.commonDir(ctx, main); IsNotRepo(err) {
+			continue // Such as a .git that names a folder that is gone.
+		} else if err != nil {
 			return "", "", err
 		} else if other == common {
 			rel, err = r.dataDirIn(main)
@@ -120,8 +122,8 @@ func onlyDataDir(rel string) string { return dataDirSpec("top,literal", rel) }
 
 // WithoutDataDir returns the arguments, from "--" on, that limit a command in
 // the repository top to paths, or to all of it, and leave the data folder out.
-func (r *Runner) WithoutDataDir(top string, paths ...string) ([]string, error) {
-	rel, err := r.dataDirIn(top)
+func (r *Runner) WithoutDataDir(ctx context.Context, top string, paths ...string) ([]string, error) {
+	_, rel, err := r.dataDirOfRepo(ctx, top)
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +178,8 @@ func placeOf(top, rel, p string) (inside, above bool) {
 }
 
 // refuseDataDir refuses a path below top that is in the data folder.
-func (r *Runner) refuseDataDir(top, p string) error {
-	rel, err := r.dataDirIn(top)
+func (r *Runner) refuseDataDir(ctx context.Context, dir, p string) error {
+	top, rel, err := r.dataDirOfRepo(ctx, dir)
 	if err != nil || rel == "" {
 		return err
 	}
@@ -586,7 +588,14 @@ var dataDirNames = []string{
 
 func nameDataDir(paths []string) bool {
 	return slices.ContainsFunc(paths, func(p string) bool {
-		return slices.ContainsFunc(strings.Split(strings.ToLower(p), "/"), func(name string) bool { return slices.Contains(dataDirNames, name) })
+		names := strings.Split(strings.ToLower(p), "/")
+		for i, name := range names {
+			// A thread's secrets are in a folder with its ID.
+			if slices.Contains(dataDirNames, name) || strings.HasPrefix(name, "thr_") && i > 0 && names[i-1] == "secrets" {
+				return true
+			}
+		}
+		return false
 	})
 }
 

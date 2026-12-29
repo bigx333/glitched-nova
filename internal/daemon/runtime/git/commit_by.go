@@ -104,13 +104,13 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 	if strings.TrimSpace(message) == "" {
 		return "", errors.New("git: commit message is required")
 	}
-	rel, top := "", ""
+	rel, top, place := "", "", ""
 	if r.DataDir() != "" {
 		var err error
 		if top, err = r.topLevel(ctx, dir); err != nil {
 			return "", err
 		}
-		if rel, err = r.dataDirIn(top); err != nil {
+		if place, rel, err = r.dataDirOfRepo(ctx, dir); err != nil {
 			return "", err
 		}
 	}
@@ -119,7 +119,7 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 	}
 	for _, p := range o.Paths {
 		if in, err := filepath.Rel(top, canonicalPath(resolveRelative(dir, p))); err == nil {
-			if inside, _ := placeOf(top, rel, in); inside {
+			if inside, _ := placeOf(place, rel, in); inside {
 				return "", ErrDataDir
 			}
 		}
