@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 func (s *Server) registerMultiHostTools() {
 	s.registerTool(
 		"host_list",
-		"List available Nova hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries. On a VM, `crewMachines` are the machines of the Nova hub that crew can be started on with crew_spawn and host_id; other tools can't use them.",
+		"List available Nova hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries. `crewMachines` are the machines that a Captain and its crew can start crew on with crew_spawn and host_id; on a VM, other tools can't use them. One marked `notMadeForCrew` is a VM with a purpose of its own: name it only when the task calls for that VM.",
 		objSchema(map[string]any{
 			"kind": enumSchema("string", "Optional host kind filter.", "local", "machine", "sandbox"),
 		}),
@@ -109,6 +110,7 @@ type hostSummary struct {
 	Kind            protocol.HostKind   `json:"kind"`
 	Status          protocol.HostStatus `json:"status"`
 	IsLocal         bool                `json:"isLocal,omitempty"`
+	NotMadeForCrew  bool                `json:"notMadeForCrew,omitempty"`
 	Platform        string              `json:"platform,omitempty"`
 	Arch            string              `json:"arch,omitempty"`
 	Version         string              `json:"version,omitempty"`
@@ -123,7 +125,7 @@ type hostSummary struct {
 
 type hostListResponse struct {
 	Hosts []hostSummary `json:"hosts"`
-	// Of the hub, when that is another machine.
+	// Of the hub, which can be another machine.
 	CrewMachines      []hostSummary `json:"crewMachines,omitempty"`
 	CrewMachinesError string        `json:"crewMachinesError,omitempty"`
 }
@@ -219,6 +221,7 @@ func summarizeHost(h protocol.Host) hostSummary {
 		Kind:            h.Kind,
 		Status:          h.Status,
 		IsLocal:         h.IsLocal,
+		NotMadeForCrew:  h.NotMadeForCrew,
 		Platform:        h.Platform,
 		Arch:            h.Arch,
 		Version:         h.Version,
@@ -554,15 +557,24 @@ func (s *Server) findHost(ctx context.Context, ref string, forCrew bool) (*proto
 	if forCrew {
 		res, err = s.client.HostList(ctx, protocol.HostListParams{ForCrew: true})
 	}
-	if err == nil && (res == nil || len(res.Hosts) == 0) {
+	var hosts []protocol.Host
+	if err == nil {
+		if res != nil {
+			hosts = res.Hosts
+		}
 		res, err = s.client.HostList(ctx, protocol.HostListParams{IncludeDisabled: false})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list hosts to validate %q: %w", ref, err)
 	}
-	var hosts []protocol.Host
 	if res != nil {
-		hosts = res.Hosts
+		known := hosts
+		for _, h := range res.Hosts {
+			// The local one of a VM isn't the hub's. The hub says why crew can't use the others.
+			if len(known) == 0 || (!h.IsLocal && !slices.ContainsFunc(known, func(k protocol.Host) bool { return k.ID == h.ID })) {
+				hosts = append(hosts, h)
+			}
+		}
 	}
 
 	var matched *protocol.Host

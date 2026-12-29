@@ -181,7 +181,24 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 			return nil, err
 		}
 		if p.ForCrew {
-			return protocol.HostListResult{}, nil // viaHub has the others.
+			// viaHub answers for agents on a VM.
+			res := protocol.HostListResult{Hosts: []protocol.Host{}}
+			own := s.agentSelf(ctx)
+			captainID := own.CaptainID
+			if own.Kind == protocol.ThreadKindCaptain {
+				captainID = own.ID
+			}
+			if captainID == "" {
+				return res, nil
+			}
+			captain, err := s.captain(ctx, captainID)
+			if errors.Is(err, store.ErrNotFound) {
+				return res, nil
+			} else if err != nil {
+				return nil, err
+			}
+			res.Hosts, err = s.machinesForAgent(ctx, captain, p.Kind)
+			return res, err
 		}
 		list, err := s.hosts.ListHosts(ctx, p)
 		if err != nil {

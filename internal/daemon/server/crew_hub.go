@@ -429,14 +429,8 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if err != nil {
 			return nil, err
 		}
-		machines, err := s.crewMachines(ctx, captain)
-		res := protocol.HostListResult{Hosts: []protocol.Host{}}
-		for _, h := range machines {
-			if p.Kind == "" || p.Kind == h.Kind {
-				res.Hosts = append(res.Hosts, forSandbox(h))
-			}
-		}
-		return res, err
+		machines, err := s.machinesForAgent(ctx, captain, p.Kind)
+		return protocol.HostListResult{Hosts: machines}, err
 	case protocol.MethodCaptainCrewList:
 		crew, err := s.listCrew(ctx, captainID)
 		return protocol.ThreadListResult{Threads: crew, Total: len(crew)}, err
@@ -516,9 +510,20 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	return nil, forbidden("%s isn't available to sandboxes", call.Method)
 }
 
+func (s *Server) machinesForAgent(ctx context.Context, captain protocol.Thread, kind protocol.HostKind) ([]protocol.Host, error) {
+	machines, err := s.crewMachines(ctx, captain)
+	out := []protocol.Host{}
+	for _, h := range machines {
+		if kind == "" || kind == h.Kind {
+			out = append(out, forSandbox(h))
+		}
+	}
+	return out, err
+}
+
 // forSandbox is what a sandbox learns of another machine: not how to reach it.
 func forSandbox(h protocol.Host) protocol.Host {
-	out := protocol.Host{ID: h.ID, Name: h.Name, Kind: h.Kind, Status: h.Status, Enabled: h.Enabled, Platform: h.Platform, Arch: h.Arch, Version: h.Version, LastSeenAt: h.LastSeenAt}
+	out := protocol.Host{ID: h.ID, Name: h.Name, Kind: h.Kind, Status: h.Status, Enabled: h.Enabled, Platform: h.Platform, Arch: h.Arch, Version: h.Version, LastSeenAt: h.LastSeenAt, IsLocal: h.IsLocal, NotMadeForCrew: h.NotMadeForCrew}
 	for _, c := range h.Capabilities {
 		if strings.HasPrefix(c, "provider:") || strings.HasPrefix(c, "model:") {
 			out.Capabilities = append(out.Capabilities, c)

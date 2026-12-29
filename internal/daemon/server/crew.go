@@ -286,23 +286,57 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
 		return crewTarget{}, err
 	}
-	return crewTarget{hostID: hostID}, s.checkCheckout(p, s.machineName(ctx, hostID), host.Kind == protocol.HostKindSandbox)
+	if s.sandboxGate.settingUp(hostID) {
+		return crewTarget{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("VM %s is still being set up for something else. %s", s.machineName(ctx, hostID), useShareWith), true)
+	}
+	links, err := s.store.CrewLinksOn(ctx, hostID)
+	if err != nil {
+		return crewTarget{}, err
+	}
+	own, _ := crewOn(links, hostID, captain.ID)
+	return crewTarget{hostID: hostID}, s.checkCheckout(p, s.machineName(ctx, hostID), own && isEphemeralSandboxHost(host))
 }
 
-// crewMachines returns the machines that a Captain can name. One on a VM doesn't
-// learn of the VMs that others use.
+// crewMachines returns the machines that a Captain can name. It asks none of
+// them. VMs with a Captain, or with crew of others, are left out.
 func (s *Server) crewMachines(ctx context.Context, captain protocol.Thread) ([]protocol.Host, error) {
 	all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
-	if err != nil || !s.isRemoteHost(captain.HostID) {
-		return all, err
+	if err != nil {
+		return nil, err
 	}
-	own := map[string]bool{}
-	for _, l := range s.crewNames(ctx, captain.ID) {
-		own[l.HostID] = own[l.HostID] || !l.Archived
+	links, err := s.store.CrewLinks(ctx)
+	if err != nil {
+		return nil, err
 	}
-	return slices.DeleteFunc(all, func(h protocol.Host) bool {
-		return !h.Enabled || (h.Kind == protocol.HostKindSandbox && !own[h.ID])
-	}), nil
+	var out []protocol.Host
+	for _, h := range all {
+		if !h.Enabled {
+			continue
+		}
+		if h.Kind == protocol.HostKindSandbox {
+			own, others := crewOn(links, h.ID, captain.ID)
+			captains, err := s.store.RemoteCaptainsOn(ctx, h.ID)
+			if err != nil {
+				return nil, err
+			}
+			if (others && !own) || len(captains) > 0 || len(s.cachedActiveCaptainsForHostRecord(h.ID, &h)) > 0 || s.sandboxGate.settingUp(h.ID) || (h.Sandbox != nil && h.Sandbox.SandboxState == sandbox.StateDeleted) {
+				continue
+			}
+			h.NotMadeForCrew = !own || !isEphemeralSandboxHost(h)
+		}
+		out = append(out, h)
+	}
+	return out, nil
+}
+
+// crewOn reports whether a Captain has crew on a machine, and whether others do.
+func crewOn(links []store.CrewLink, hostID, captainID string) (own, others bool) {
+	for _, l := range links {
+		if l.HostID == hostID && !l.Archived {
+			own, others = own || l.CaptainID == captainID, others || l.CaptainID != captainID
+		}
+	}
+	return own, others
 }
 
 // crewMachine finds a machine by its ID or its name.
@@ -314,6 +348,10 @@ func (s *Server) crewMachine(ctx context.Context, ref string, captain protocol.T
 		return ref, nil
 	}
 	machines, err := s.crewMachines(ctx, captain)
+	if !s.isRemoteHost(captain.HostID) {
+		// It may know the others, and is told why it can't use one.
+		machines, err = s.hosts.ListHosts(ctx, protocol.HostListParams{})
+	}
 	if err != nil {
 		return "", err
 	}
@@ -333,9 +371,9 @@ func (s *Server) crewMachine(ctx context.Context, ref string, captain protocol.T
 }
 
 // checkCheckout keeps crew out of the project's own checkout on machines that
-// aren't sandboxes: someone may be working there.
-func (s *Server) checkCheckout(p protocol.CrewStartParams, machine string, vm bool) error {
-	if p.WorktreeMode == "checkout" && !vm {
+// weren't made for crew: someone may be working there.
+func (s *Server) checkCheckout(p protocol.CrewStartParams, machine string, forCrew bool) error {
+	if p.WorktreeMode == "checkout" && !forCrew {
 		return refuse(protocol.ErrCodeInvalidRequest, ownWorktreeMsg, machine)
 	}
 	return nil
@@ -377,8 +415,8 @@ func (s *Server) shareWith(ctx context.Context, threadID, captainID string) (pro
 	return share, nil
 }
 
-// mayHostCrew refuses machines that captain's crew can't run on: a VM has to be
-// a crew VM, and anything else has to be reachable.
+// mayHostCrew refuses machines that captain's crew can't run on: a VM with a
+// Captain or only with crew of others, and any other that can't be reached.
 func (s *Server) mayHostCrew(ctx context.Context, hostID string, captain protocol.Thread) error {
 	host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
 	if err != nil {
@@ -413,8 +451,8 @@ func (s *Server) mayHostCrew(ctx context.Context, hostID string, captain protoco
 	if err != nil {
 		return err
 	}
-	if len(links) == 0 {
-		return refuse(protocol.ErrCodeForbidden, "VM %s isn't a crew VM. %s", name, useShareWith)
+	if own, others := crewOn(links, hostID, captain.ID); others && !own {
+		return refuse(protocol.ErrCodeForbidden, "Crew of another Captain run on VM %s. %s", name, useShareWith)
 	}
 	return nil
 }
@@ -683,6 +721,14 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 
 // --- The limit ---
 
+// wakesCrewVM reports whether work on a machine would wake a VM that the limit
+// is for. A VM that the user made stays theirs, and Nova never puts it to sleep
+// for its crew.
+func (s *Server) wakesCrewVM(ctx context.Context, hostID string) bool {
+	host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	return err == nil && isEphemeralSandboxHost(host) && s.isHostStoppedSandbox(ctx, hostID)
+}
+
 // checkCrewLimit refuses another running crew VM when the hub has as many as it
 // may. setUp are the machines being set up now, by title, in launches of crew.
 // The caller holds the launch lock, so starts at the same time can't pass it.
@@ -704,7 +750,7 @@ func (s *Server) checkCrewLimit(ctx context.Context, settingUp []string, madeHos
 		}
 		seen[l.HostID] = true
 		host, err := s.store.GetHost(ctx, l.HostID)
-		if err != nil || host.Kind != protocol.HostKindSandbox || host.Sandbox == nil || s.isHostStoppedSandbox(ctx, l.HostID) || host.Sandbox.SandboxState == sandbox.StateDeleted {
+		if err != nil || host.Kind != protocol.HostKindSandbox || host.Sandbox == nil || !host.Sandbox.Ephemeral || s.isHostStoppedSandbox(ctx, l.HostID) || host.Sandbox.SandboxState == sandbox.StateDeleted {
 			continue
 		}
 		running = append(running, fmt.Sprintf("%s (%s)", l.Title, l.ThreadID))
@@ -753,6 +799,11 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	}
 	if captain.Kind != protocol.ThreadKindCaptain || captain.Archived {
 		return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "%q isn't an active Captain any more.", captain.Title)
+	}
+	if s.isRemoteHost(hostID) { // A Captain or other crew may have come since.
+		if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
+			return protocol.Thread{}, err
+		}
 	}
 	// It may have fewer rights now than when it asked.
 	ceiling := s.effectivePermissionMode(ctx, captain)

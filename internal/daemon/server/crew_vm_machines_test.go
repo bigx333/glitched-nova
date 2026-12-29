@@ -198,3 +198,72 @@ func TestCaptainOnAVMUsesConnectedMachines(t *testing.T) {
 		t.Errorf("without a machine it runs on %s", th.HostID)
 	}
 }
+
+// A VM that the user made is theirs: crew run there only when it is named, and
+// it outlasts them.
+func TestCrewOnAVMOfTheUser(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	made, err := f.app.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes := made.Host.ID
+	onHub := f.crewFixture.agent(t, f.captain.ID)
+	listed := func(cli *client.Client) (h protocol.Host, ok bool) {
+		t.Helper()
+		res, err := cli.HostList(ctx, protocol.HostListParams{ForCrew: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range res.Hosts {
+			if h.ID == f.kirk.HostID {
+				t.Error("the VM of a Captain is offered for crew")
+			}
+			if h.ID == notes {
+				return h, true
+			}
+		}
+		return h, false
+	}
+	for who, cli := range map[string]*client.Client{"on the hub": onHub, "on a VM": f.agent} {
+		if h, ok := listed(cli); !ok || !h.NotMadeForCrew {
+			t.Errorf("to the Captain %s the VM is %+v, %v", who, h, ok)
+		}
+	}
+	if text, failed := f.tool(t, "host_list", map[string]any{}); failed || !strings.Contains(text, "notMadeForCrew") {
+		t.Errorf("host_list doesn't mark it: %s", text)
+	}
+
+	p := crewParams("Librarian")
+	p.HostID, p.WorktreeMode = "notes", "scratch"
+	crew := f.start(t, p)
+	if crew.HostID != notes {
+		t.Fatalf("it runs on %s, want %s", crew.HostID, notes)
+	}
+	f.waitKirkTold(t, "Librarian")
+	if h, ok := listed(f.agent); !ok || !h.NotMadeForCrew {
+		t.Errorf("with crew there it is %+v, %v", h, ok)
+	}
+	if h, ok := listed(onHub); ok {
+		t.Errorf("another Captain sees %+v", h)
+	}
+	p = crewParams("Intruder")
+	p.HostID, p.WorktreeMode = notes, "scratch"
+	_, err = onHub.CaptainCrewStart(ctx, p)
+	wantRefusal(t, "a VM with crew of another Captain", err, protocol.ErrCodeForbidden, "another Captain")
+
+	if _, err := f.agent.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: crew.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.ThreadDelete(ctx, crew.ID); err != nil {
+		t.Errorf("delete the last crew thread: %v", err)
+	}
+	time.Sleep(time.Second) // for a clean-up that shouldn't come
+	if h, err := f.app.HostGet(ctx, protocol.HostGetParams{ID: notes}); err != nil || h.Status != protocol.HostStatusOnline || f.adapter.stopCalls.Load()+f.adapter.deleteCalls.Load() != 0 {
+		t.Errorf("after its last crew the VM is %+v, %v", h, err)
+	}
+	if _, ok := listed(onHub); !ok {
+		t.Error("the VM stays hidden after its crew left")
+	}
+}

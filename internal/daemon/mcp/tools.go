@@ -301,7 +301,7 @@ func (s *Server) registerDefaultTools() {
 			"projectId":       strSchema("Alias for project_id."),
 			"share_with":      strSchema("ID of a crew thread of the same Captain, to run on its machine instead of a new VM. With worktree 'checkout' the new thread works in that thread's folder, for example to review uncommitted files. Crew may name themselves."),
 			"shareWith":       strSchema("Alias for share_with."),
-			"host_id":         strSchema("ID or unique name of a machine connected to the hub, from host_list ('local' is the hub's own). A machine that isn't a VM needs the project there already, unless worktree is 'scratch'. Or 'cloud:boat' / 'cloud:docker' for a new VM of that provider. Not together with share_with."),
+			"host_id":         strSchema("ID or unique name of a machine connected to the hub, from host_list ('local' is the hub's own). A machine that wasn't made for crew needs the project there already, unless worktree is 'scratch'. Or 'cloud:boat' / 'cloud:docker' for a new VM of that provider. Not together with share_with."),
 			"hostId":          strSchema("Alias for host_id."),
 			"provider_id":     strSchema("Optional provider ID override (e.g. 'claude', 'codex')."),
 			"providerId":      strSchema("Alias for provider_id."),

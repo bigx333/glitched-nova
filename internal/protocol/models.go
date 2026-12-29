@@ -1800,6 +1800,7 @@ type Host struct {
 	Transport       HostTransport     `json:"transport"`
 	Status          HostStatus        `json:"status"`
 	IsLocal         bool              `json:"isLocal,omitempty"`
+	NotMadeForCrew  bool              `json:"notMadeForCrew,omitempty"` // a VM, only in host.list for crew
 	Address         string            `json:"address,omitempty"`
 	HTTPURL         string            `json:"httpUrl,omitempty"`
 	WSURL           string            `json:"wsUrl,omitempty"`

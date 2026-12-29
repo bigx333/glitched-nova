@@ -317,7 +317,7 @@ func (m *launchManager) dismissCrewOf(captainID string) {
 func (m *launchManager) wake(ctx context.Context, hostID string) (done func(), err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.s.isHostStoppedSandbox(ctx, hostID) {
+	if !m.s.wakesCrewVM(ctx, hostID) {
 		return func() {}, nil
 	}
 	if err := m.checkCrewLimitLocked(ctx, hostID); err != nil {
@@ -336,7 +336,7 @@ func (m *launchManager) wake(ctx context.Context, hostID string) (done func(), e
 // checkCrewLimitLocked applies the limit on crew VMs to a start on hostID. Only
 // one that adds a running VM can be refused.
 func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string) error {
-	if _, isNew := protocol.ParseCloudProviderHostID(hostID); hostID != "" && !isNew && !m.s.isHostStoppedSandbox(ctx, hostID) {
+	if _, isNew := protocol.ParseCloudProviderHostID(hostID); hostID != "" && !isNew && !m.s.wakesCrewVM(ctx, hostID) {
 		return nil
 	}
 	var settingUp []string
@@ -350,7 +350,7 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 		host := it.hostID
 		if !isNew {
 			host = it.Params.Thread.HostID
-			if counted[host] || !m.s.isHostStoppedSandbox(ctx, host) {
+			if counted[host] || !m.s.wakesCrewVM(ctx, host) {
 				continue
 			}
 		}
