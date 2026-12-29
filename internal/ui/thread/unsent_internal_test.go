@@ -36,6 +36,8 @@ func TestUnsentMessagesWaitApartFromTheComposer(t *testing.T) {
 	tt.Frame()
 	files := []composerAttachment{{ID: "a1", Filename: "notes.txt"}}
 	sendThreadMessage(st, newComposerState(), "th", "first message", files, false, "")
+	tt.Frame()
+	tt.Frame()
 	typeDraft(t, tt, "second message")
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
