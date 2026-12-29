@@ -52,9 +52,16 @@ func pickFiles(photos bool) ([]string, error) {
 	return mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "Attach files", Multiple: true})
 }
 
+func (s *Shell) files() *ui.Signal[[]DraftFile] {
+	if s.draftFiles == nil {
+		s.draftFiles = ui.NewSignalFunc[[]DraftFile](nil, nil)
+	}
+	return s.draftFiles
+}
+
 // DraftFiles are the files picked for the next message, to keep while the
 // system has the app closed.
-func (s *Shell) DraftFiles() []DraftFile { return s.draftFiles.Peek() }
+func (s *Shell) DraftFiles() []DraftFile { return s.files().Peek() }
 
 // RestoreDraftFiles puts back what DraftFiles gave before the app was closed.
 func (s *Shell) RestoreDraftFiles(files []DraftFile) {
@@ -66,7 +73,7 @@ func (s *Shell) RestoreDraftFiles(files []DraftFile) {
 			files[i].Err = "The upload was interrupted."
 		}
 	}
-	s.draftFiles.Set(files)
+	s.files().Set(files)
 }
 
 // clearDraft empties the composer.
@@ -82,7 +89,7 @@ func (s *Shell) clearDraft() {
 // uploads and the picker's copies.
 func (s *Shell) keepDraftFiles(keep func(DraftFile) bool) {
 	var left []DraftFile
-	all := s.draftFiles.Peek()
+	all := s.files().Peek()
 	for _, f := range all {
 		if keep(f) {
 			left = append(left, f)
@@ -95,18 +102,18 @@ func (s *Shell) keepDraftFiles(keep func(DraftFile) bool) {
 		}
 	}
 	if len(left) != len(all) {
-		s.draftFiles.Set(left)
+		s.files().Set(left)
 	}
 }
 
 func (s *Shell) changeDraftFile(key int, change func(*DraftFile)) (found bool) {
-	files := slices.Clone(s.draftFiles.Peek())
+	files := slices.Clone(s.files().Peek())
 	i := slices.IndexFunc(files, func(f DraftFile) bool { return f.key == key })
 	if i < 0 {
 		return false
 	}
 	change(&files[i])
-	s.draftFiles.Set(files)
+	s.files().Set(files)
 	return true
 }
 
@@ -119,7 +126,7 @@ func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
 			if err != nil {
 				st.PushToast(state.ToastError, "Could not attach files", err.Error())
 			}
-			files := slices.Clone(s.draftFiles.Peek())
+			files := slices.Clone(s.files().Peek())
 			for _, path := range paths {
 				s.draftFileKey++
 				files = append(files, DraftFile{
@@ -127,7 +134,7 @@ func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
 					Path:       path, HubID: hubID, key: s.draftFileKey,
 				})
 			}
-			s.draftFiles.Set(files)
+			s.files().Set(files)
 			s.dropOtherHubsFiles(st)
 			s.uploadNext(st)
 		})
@@ -150,7 +157,7 @@ func (s *Shell) dropOtherHubsFiles(st *state.AppState) {
 // uploadNext uploads the first file that waits for it. One at a time holds
 // only one file in memory.
 func (s *Shell) uploadNext(st *state.AppState) {
-	files := s.draftFiles.Peek()
+	files := s.files().Peek()
 	i := slices.IndexFunc(files, DraftFile.waiting)
 	if i < 0 || s.cancelUpload != nil {
 		return
@@ -211,7 +218,7 @@ func (s *Shell) uploadNext(st *state.AppState) {
 // sendBlocked says to the user why the draft's files keep it from being sent
 // now, if they do.
 func (s *Shell) sendBlocked(st *state.AppState, providerID, hostID string) bool {
-	files := s.draftFiles.Peek()
+	files := s.files().Peek()
 	if i := slices.IndexFunc(files, func(f DraftFile) bool { return f.Err != "" }); i >= 0 {
 		st.PushToast(state.ToastWarning, "Not sent", files[i].Attachment.Filename+" isn't uploaded. Try it again or remove it.")
 		return true
@@ -232,7 +239,7 @@ func (s *Shell) sendBlocked(st *state.AppState, providerID, hostID string) bool 
 // draftAttachments are the draft's uploaded files, as a message has them.
 func (s *Shell) draftAttachments() []protocol.Attachment {
 	var atts []protocol.Attachment
-	for _, f := range s.draftFiles.Peek() {
+	for _, f := range s.files().Peek() {
 		atts = append(atts, f.Attachment)
 	}
 	return atts
@@ -285,13 +292,13 @@ const draftFileSize float32 = 64
 // why one of them couldn't be uploaded.
 func renderDraftFiles(st *state.AppState, s *Shell) {
 	c := ui.Current()
-	ui.Show(func() bool { return len(s.draftFiles.Get()) > 0 }, func() {
+	ui.Show(func() bool { return len(s.files().Get()) > 0 }, func() {
 		strip := ui.ScrollView().Key("mobile-draft-files").
 			Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true))
 		edgeScroll(strip, 6, 8, func() {
-			ui.For(s.draftFiles.Get, func(f DraftFile) int { return f.key }, func(f DraftFile) {
+			ui.For(s.files().Get, func(f DraftFile) int { return f.key }, func(f DraftFile) {
 				ui.Dynamic(func() {
-					files := s.draftFiles.Get()
+					files := s.files().Get()
 					if i := slices.IndexFunc(files, func(x DraftFile) bool { return x.key == f.key }); i >= 0 {
 						renderDraftFile(c, st, s, files[i])
 					}
@@ -300,7 +307,7 @@ func renderDraftFiles(st *state.AppState, s *Shell) {
 		})
 
 		failed := func() (failed []DraftFile) {
-			for _, f := range s.draftFiles.Get() {
+			for _, f := range s.files().Get() {
 				if f.Err != "" {
 					failed = append(failed, f)
 				}

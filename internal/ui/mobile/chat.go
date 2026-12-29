@@ -2396,7 +2396,7 @@ func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn fun
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = s.track()
 		return st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) &&
-			(strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.draftFiles.Get()) > 0)
+			(strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.files().Get()) > 0)
 	}
 	submit := func(delivery string) {
 		if ui.Untrack(canSendFn) {
@@ -2582,7 +2582,7 @@ func sendMobileMessage(
 	if text == "" {
 		text = strings.TrimSpace(s.DraftText)
 	}
-	if text == "" && len(s.draftFiles.Peek()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
+	if text == "" && len(s.files().Peek()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
 	launchHostID := st.NormalizeLaunchHostID(hostID)

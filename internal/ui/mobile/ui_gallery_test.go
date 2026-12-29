@@ -235,7 +235,7 @@ func attachmentScenes() []mobileScene {
 					files[i].HubID = g.st.ActiveHub.ID
 				}
 				g.sh.RestoreDraftFiles(files)
-				g.sh.draftFiles.Set(slices.Collect(func(yield func(DraftFile) bool) {
+				g.sh.files().Set(slices.Collect(func(yield func(DraftFile) bool) {
 					for _, f := range g.sh.DraftFiles() {
 						if f.Err == "The upload was interrupted." {
 							f.Err = ""

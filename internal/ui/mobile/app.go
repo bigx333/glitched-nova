@@ -77,7 +77,7 @@ type Shell struct {
 	// Composer & thread chat state.
 	DraftText               string
 	ComposerEl              ui.Element
-	draftFiles              *ui.Signal[[]DraftFile]
+	draftFiles              *ui.Signal[[]DraftFile] // read through files
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs
 	pickFiles               func(photos bool) ([]string, error) // returns copies for the caller to delete
@@ -295,7 +295,6 @@ func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
 		DraftPermission:         protocol.PermissionSupervised,
-		draftFiles:              ui.NewSignalFunc[[]DraftFile](nil, nil),
 		pickFiles:               pickFiles,
 		MessagesLoaded:          make(map[string]bool),
 		CacheMessagesLoaded:     make(map[string]bool),
