@@ -11,8 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"mime"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -175,7 +175,7 @@ type Server struct {
 	git           *git.Runner
 	snapshots     *git.SnapshotManager
 	worktrees     *git.WorktreeManager
-	reverts       *git.Reverter
+	reverts *git.Reverter
 	pulls         *git.PullsClient
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
@@ -202,12 +202,12 @@ type Server struct {
 
 	// Lightweight remote resource routing caches (entityID -> hostID) for
 	// transparent Hub-Proxy forwarding when callers omit hostId.
-	remoteIndexMu        sync.RWMutex
-	remoteThreads        map[string]string
-	remoteThreadMeta     map[string]protocol.Thread
-	remoteProjects       map[string]string
-	remoteTerms          map[string]string
-	remoteReqs           map[string]string
+	remoteIndexMu      sync.RWMutex
+	remoteThreads      map[string]string
+	remoteThreadMeta   map[string]protocol.Thread
+	remoteProjects     map[string]string
+	remoteTerms        map[string]string
+	remoteReqs         map[string]string
 	remoteDriveVolumes   map[string]string
 	remoteArtifacts      map[string]string
 	remoteVisuals        map[string]remoteVisualOwner
@@ -219,21 +219,21 @@ type Server struct {
 	prBodyMu    sync.Mutex
 	prBodyLocks map[string]*sync.Mutex
 
-	mu           sync.RWMutex
-	started      bool
-	ready        atomic.Bool
-	shutting     atomic.Bool
-	startedAt    time.Time
-	lock         *lifecycle.InstanceLock
-	tokens       lifecycle.TokenPair
+	mu         sync.RWMutex
+	started    bool
+	ready      atomic.Bool
+	shutting   atomic.Bool
+	startedAt  time.Time
+	lock       *lifecycle.InstanceLock
+	tokens     lifecycle.TokenPair
 	listener     net.Listener
 	tsListener   net.Listener
 	tsHTTPServer *http.Server
 	httpServer   *http.Server
-	addr         string
-	tsAddr       string
-	httpURL      string
-	wsURL        string
+	addr       string
+	tsAddr     string
+	httpURL    string
+	wsURL      string
 
 	ticketsMu sync.Mutex
 	tickets   map[string]wsTicket
@@ -252,7 +252,7 @@ type Server struct {
 
 	// Last import scan candidates cached for import.run lookups.
 	importMu         sync.Mutex
-	importRunMu      sync.Mutex // one import at a time
+	importRunMu sync.Mutex // one import at a time
 	importCandidates map[string]protocol.ImportCandidate
 
 	// Serializes visual artifact versioning, atomic disk writes, and DB commits.
@@ -498,14 +498,14 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:       cfg,
-		ownsStore: ownsStore,
-		store:     st,
-		registry:  reg,
-		pty:       ptyMgr,
-		git:       gitRunner,
-		snapshots: snapMgr,
-		worktrees: wtMgr,
+		cfg:                      cfg,
+		ownsStore:                ownsStore,
+		store:                    st,
+		registry:                 reg,
+		pty:                      ptyMgr,
+		git:                      gitRunner,
+		snapshots:                snapMgr,
+		worktrees:                wtMgr,
 		reverts: git.NewReverter(gitRunner, func(ctx context.Context, root, rel string, content []byte, expected string) error {
 			var err error
 			if expected == "" {
@@ -567,6 +567,7 @@ func New(cfg Config) (*Server, error) {
 		pairAttempts:             make(map[string][]time.Time),
 	}
 	s.launches = newLaunchManager(s)
+
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
 	engine.AddOnThreadRunEnd(s.scheduleLimitResume)
@@ -1978,7 +1979,7 @@ func (w *outputWindow) ack(credits int) {
 type activeStream struct {
 	cancel   context.CancelFunc
 	detached bool // keeps running when the client disconnects
-	window   *outputWindow
+	window *outputWindow
 }
 
 type wsConn struct {
