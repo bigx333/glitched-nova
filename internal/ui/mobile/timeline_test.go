@@ -167,6 +167,10 @@ func TestGrowingToolGroupDoesNotMoveWhatIsRead(t *testing.T) {
 			st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], toolItem(fmt.Sprintf("live-%d", i), "run-live", time.Now(), protocol.TurnPhaseDone))
 		}
 	})
+	sh.ChatScroll.ScrollTo(0, 0) // to the group: the chat opens at its end
+	tt.Frame()
+	tt.Frame()
+	inChat(t, tt, "at the top", "4 tool actions")
 	tapByLabel(t, tt, "4 tool actions")
 	tt.Frame()
 	if !tt.HasText("Step live-3") {
