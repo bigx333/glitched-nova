@@ -77,6 +77,10 @@ type Shell struct {
 	// Composer & thread chat state.
 	DraftText               string
 	ComposerEl              ui.Element
+	draftFiles              *ui.Signal[[]DraftFile]
+	draftFileKey            int
+	cancelUpload            context.CancelFunc                  // of the upload that runs
+	pickFiles               func(photos bool) ([]string, error) // returns copies for the caller to delete
 	DraftProviderID         string
 	DraftModelID            string
 	DraftEffort             protocol.ReasoningEffort
@@ -291,6 +295,8 @@ func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
 		DraftPermission:         protocol.PermissionSupervised,
+		draftFiles:              ui.NewSignal[[]DraftFile](nil),
+		pickFiles:               pickFiles,
 		MessagesLoaded:          make(map[string]bool),
 		CacheMessagesLoaded:     make(map[string]bool),
 		HubCacheChecked:         make(map[string]bool),
@@ -708,6 +714,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 				s.HydrateCachedProviders(st)
 			}
 		}
+		s.dropOtherHubsFiles(st)
 		s.syncSignalsFromFields(st)
 	})
 
@@ -1089,8 +1096,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			}).OnClick(func() {
 				mygo.Haptics.Selection()
 				s.LastThreadID = ""
-				s.DraftText = ""
-				s.draftTextSig.Set("")
+				s.clearDraft()
 				s.touch()
 			})
 		}, func() {
@@ -2122,10 +2128,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 func (s *Shell) startNewThread(st *state.AppState) {
 	s.ActiveThreadID = ""
 	s.ComposingNew = true
-	s.DraftText = ""
-	if s.draftTextSig != nil {
-		s.draftTextSig.Set("")
-	}
+	s.clearDraft()
 	s.DraftSpeed = protocol.ModelSpeedStandard
 	if s.DraftProviderID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		s.DraftProviderID = st.Preferences.DefaultProviderID
