@@ -1,0 +1,412 @@
+package orchestrator
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+const cardAnswer = "Decision for \"Approve the plan\":\n- Approve it"
+
+// cardRig is a thread with a card and a mock provider. Turns that run
+// heldTurn go on until release.
+type cardRig struct {
+	t    *testing.T
+	eng  *Engine
+	st   *store.Store
+	mock *provider.MockAdapter
+	th   protocol.Thread
+}
+
+func heldTurn() provider.MockTurnScript {
+	return provider.MockTurnScript{Requests: []provider.MockRequestScript{{ID: "hold", Kind: protocol.RequestKindPermission, Title: "hold"}}}
+}
+
+func newCardEngine(t *testing.T, st *store.Store, mock *provider.MockAdapter) *Engine {
+	t.Helper()
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(mock), EffectPollInterval: 20 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	return eng
+}
+
+func newCardRig(t *testing.T, steers bool, scripts ...provider.MockTurnScript) *cardRig {
+	t.Helper()
+	mock := provider.NewMockAdapter(scripts...)
+	caps := mock.Capabilities()
+	caps.SteerInFlight = steers
+	mock.SetCapabilities(caps)
+	st := openTestStore(t)
+	r := &cardRig{t: t, st: st, mock: mock, eng: newCardEngine(t, st, mock)}
+	r.eng.StartEffectWorkers(context.Background())
+	th, err := st.CreateThread(context.Background(), protocol.ThreadCreateParams{Title: "Cards", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	r.th = th
+	return r
+}
+
+func (r *cardRig) start() {
+	r.t.Helper()
+	if _, err := r.eng.SendMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "work"}); err != nil {
+		r.t.Fatalf("SendMessage: %v", err)
+	}
+	r.waitTurns(1)
+}
+
+// waitHeld waits until the running turn has asked what release answers.
+func (r *cardRig) waitHeld() string {
+	r.t.Helper()
+	var id string
+	waitUntil(r.t, 5*time.Second, func() bool {
+		reqs, _ := r.st.ListRuntimeRequests(context.Background(), protocol.RequestListParams{ThreadID: r.th.ID, Status: protocol.RequestStatusPending})
+		for _, q := range reqs {
+			if q.Title == "hold" {
+				id = q.ID
+			}
+		}
+		return id != ""
+	}, "the turn did not reach its hold")
+	return id
+}
+
+func (r *cardRig) release() {
+	r.t.Helper()
+	if _, err := r.eng.RespondRequest(context.Background(), "", protocol.RequestResolveParams{ID: r.waitHeld(), Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
+		r.t.Fatalf("release the turn: %v", err)
+	}
+}
+
+func (r *cardRig) card(kind protocol.RuntimeRequestKind, awaited bool) protocol.RuntimeRequest {
+	r.t.Helper()
+	p := protocol.RequestCreateParams{ThreadID: r.th.ID, Kind: kind, Title: "Approve the plan", Awaited: awaited}
+	if kind == protocol.RequestKindClarify {
+		p.Questions = []protocol.ClarifyQuestion{{ID: "q-1", Prompt: "Approve?", Options: []protocol.ClarifyOption{{ID: "approve", Label: "Approve it"}}}}
+	}
+	req, err := r.eng.CreateRuntimeRequest(context.Background(), p)
+	if err != nil {
+		r.t.Fatalf("CreateRuntimeRequest: %v", err)
+	}
+	return req
+}
+
+func (r *cardRig) answer(id string) {
+	r.t.Helper()
+	r.resolve(id, protocol.RuntimeRequestResolution{Decision: "confirm", Answers: map[string][]string{"q-1": {"approve"}}})
+}
+
+func (r *cardRig) resolve(id string, res protocol.RuntimeRequestResolution) {
+	r.t.Helper()
+	if _, err := r.eng.RespondRequest(context.Background(), "", protocol.RequestResolveParams{ID: id, Resolution: res}); err != nil {
+		r.t.Fatalf("RespondRequest: %v", err)
+	}
+}
+
+// received lists all that the provider was given, in order: turns, then the
+// steers of each session.
+func (r *cardRig) received() (turns, steers []string) {
+	for _, s := range r.mock.Sessions() {
+		for _, in := range s.SentTurns() {
+			turns = append(turns, in.Text)
+		}
+		for _, st := range s.RecordedSteers() {
+			steers = append(steers, st.Text)
+		}
+	}
+	return turns, steers
+}
+
+func (r *cardRig) waitTurns(n int) []string {
+	r.t.Helper()
+	var turns []string
+	waitUntil(r.t, 5*time.Second, func() bool { turns, _ = r.received(); return len(turns) >= n }, "the provider did not get the turn")
+	return turns
+}
+
+func (r *cardRig) waitState(id string, want store.AnswerState) {
+	r.t.Helper()
+	waitUntil(r.t, 5*time.Second, func() bool {
+		got, err := r.st.RequestAnswerState(context.Background(), id)
+		return err == nil && got == want
+	}, "the answer did not become "+string(want))
+}
+
+func (r *cardRig) waitIdle() {
+	r.t.Helper()
+	waitUntil(r.t, 5*time.Second, func() bool {
+		th, err := r.st.GetThread(context.Background(), r.th.ID)
+		return err == nil && th.ActiveRunID == "" && !r.eng.threadBusy(th)
+	}, "the thread did not become idle")
+}
+
+// wantOnce checks that the agent was told text exactly once, and that the
+// user sees it once.
+func (r *cardRig) wantOnce(text string, shown int) {
+	r.t.Helper()
+	turns, steers := r.received()
+	if n := strings.Count(strings.Join(append(turns, steers...), "\n"), text); n != 1 {
+		r.t.Errorf("the agent got the answer %d times, want once\nturns: %q\nsteers: %q", n, turns, steers)
+	}
+	if n := countUserMessages(r.t, r.eng, r.th.ID, text); n != shown {
+		r.t.Errorf("%d user messages show the answer, want %d", n, shown)
+	}
+}
+
+func TestCardAnswer_IdleThreadStartsTurn(t *testing.T) {
+	r := newCardRig(t, true)
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	r.answer(card.ID) // A double click.
+	r.waitState(card.ID, store.AnswerDelivered)
+	r.waitIdle()
+	r.wantOnce(cardAnswer, 1)
+}
+
+func TestCardAnswer_SteersIntoRunningTurn(t *testing.T) {
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	r.waitState(card.ID, store.AnswerDelivered)
+	r.wantOnce(cardAnswer, 1)
+}
+
+// Without steering, the answer is the next turn, before what was queued.
+func TestCardAnswer_GoesBeforeQueuedNotifications(t *testing.T) {
+	r := newCardRig(t, false, heldTurn())
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.waitHeld()
+	if _, err := r.eng.DeliverAgentNotification(context.Background(), AgentNotificationParams{TargetThreadID: r.th.ID, FromTitle: "Crew", Status: "completed", Summary: "crew is done"}); err != nil {
+		t.Fatalf("DeliverAgentNotification: %v", err)
+	}
+	r.answer(card.ID)
+	if turns, steers := r.received(); len(turns) != 1 || len(steers) != 0 {
+		t.Fatalf("the running turn was disturbed: turns %q, steers %q", turns, steers)
+	}
+	r.release()
+	turns := r.waitTurns(3)
+	if turns[1] != cardAnswer || !strings.Contains(turns[2], "crew is done") {
+		t.Fatalf("want the answer, then the notification, got %q", turns[1:])
+	}
+	r.waitState(card.ID, store.AnswerDelivered)
+	r.wantOnce(cardAnswer, 1)
+}
+
+// A steer that the provider never confirms before its process ends is given
+// to the next one.
+func TestCardAnswer_SurvivesProviderCrash(t *testing.T) {
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true, CrashAfterSteer: true})
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	if turns := r.waitTurns(2); turns[1] != cardAnswer {
+		t.Fatalf("turn after the crash = %q", turns[1])
+	}
+	r.waitState(card.ID, store.AnswerDelivered)
+	if n := countUserMessages(t, r.eng, r.th.ID, cardAnswer); n != 1 {
+		t.Errorf("%d user messages show the answer, want 1", n)
+	}
+}
+
+// After a stop nothing starts by itself. The next message brings the answer.
+func TestCardAnswer_StoppedThreadGetsItWithNextTurn(t *testing.T) {
+	r := newCardRig(t, false, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	if err := r.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+		t.Fatalf("StopThread: %v", err)
+	}
+	r.waitIdle()
+	r.waitState(card.ID, store.AnswerCarry)
+	if _, err := r.eng.SendMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if turns := r.waitTurns(2); !strings.HasPrefix(turns[1], cardAnswer) || !strings.HasSuffix(turns[1], "go on") {
+		t.Fatalf("next turn = %q, want the answer and the message", turns[1])
+	}
+	r.waitState(card.ID, store.AnswerDelivered)
+	r.wantOnce(cardAnswer, 1)
+}
+
+// The daemon ends right after the answer, before or while it is delivered.
+func TestCardAnswer_SurvivesRestart(t *testing.T) {
+	for _, steers := range []bool{false, true} {
+		name := "queued"
+		if steers {
+			name = "steered but not confirmed"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, noAck := context.Background(), false
+			r := newCardRig(t, steers, provider.MockTurnScript{WaitUntilStopped: true, AckSteers: &noAck})
+			r.start()
+			card := r.card(protocol.RequestKindClarify, false)
+			r.answer(card.ID)
+			if steers {
+				waitUntil(t, 5*time.Second, func() bool { _, s := r.received(); return len(s) == 1 }, "the answer was not steered")
+			}
+			if err := r.eng.Shutdown(ctx); err != nil {
+				t.Fatalf("Shutdown: %v", err)
+			}
+
+			r.mock = provider.NewMockAdapter()
+			r.eng = newCardEngine(t, r.st, r.mock)
+			if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+				t.Fatalf("RecoverOnBoot: %v", err)
+			}
+			r.eng.StartEffectWorkers(ctx)
+			r.waitTurns(1)
+			r.waitState(card.ID, store.AnswerDelivered)
+			r.waitIdle()
+			r.wantOnce(cardAnswer, 1)
+
+			// It isn't delivered again by the start after that.
+			if err := r.eng.Shutdown(ctx); err != nil {
+				t.Fatalf("Shutdown: %v", err)
+			}
+			r.eng = newCardEngine(t, r.st, r.mock)
+			if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+				t.Fatalf("RecoverOnBoot: %v", err)
+			}
+			if owed, err := r.st.ThreadsOwedAnswers(ctx); err != nil || len(owed) != 0 {
+				t.Fatalf("still owed after delivery: %v, %v", owed, err)
+			}
+		})
+	}
+}
+
+// A dismissed card tells a running agent, but wakes no idle one.
+func TestCardAnswer_Dismissed(t *testing.T) {
+	const told = `The user dismissed your card "Approve the plan" without an answer.`
+	dismiss := map[string]func(*cardRig, string){
+		"resolve": func(r *cardRig, id string) { r.resolve(id, protocol.RuntimeRequestResolution{Decision: "dismiss"}) },
+		"dismiss": func(r *cardRig, id string) {
+			if _, err := r.eng.DismissRequest(context.Background(), "", id); err != nil {
+				r.t.Fatalf("DismissRequest: %v", err)
+			}
+		},
+	}
+	for name, do := range dismiss {
+		t.Run(name+" busy", func(t *testing.T) {
+			r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+			r.start()
+			card := r.card(protocol.RequestKindClarify, false)
+			do(r, card.ID)
+			r.waitState(card.ID, store.AnswerDelivered)
+			r.wantOnce(told, 0)
+		})
+		t.Run(name+" idle", func(t *testing.T) {
+			r := newCardRig(t, true)
+			card := r.card(protocol.RequestKindClarify, false)
+			do(r, card.ID)
+			if runs, err := r.st.ListRuns(context.Background(), r.th.ID); err != nil || len(runs) != 0 {
+				t.Fatalf("a dismissed card started %d runs (%v)", len(runs), err)
+			}
+			r.waitState(card.ID, store.AnswerCarry)
+			r.start()
+			r.waitState(card.ID, store.AnswerDelivered)
+			r.wantOnce(told, 0)
+		})
+	}
+}
+
+// A tool call that waits gets the answer, and nothing else does.
+func TestCardAnswer_AwaitedIsCollectedOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+	r.eng.answerCollectGrace = time.Hour
+	r.start()
+	card := r.card(protocol.RequestKindClarify, true)
+	collect := func() protocol.RequestCollectResult {
+		t.Helper()
+		res, err := r.eng.CollectRequest(ctx, protocol.RequestCollectParams{ID: card.ID})
+		if err != nil {
+			t.Fatalf("CollectRequest: %v", err)
+		}
+		return res
+	}
+	if collect().Collected {
+		t.Fatal("collected before there was an answer")
+	}
+	r.answer(card.ID)
+	if res := collect(); !res.Collected || res.Request.Resolution == nil || res.Request.Resolution.Answers["q-1"][0] != "approve" {
+		t.Fatalf("collected %+v", res)
+	}
+	if collect().Collected {
+		t.Fatal("the answer was collected twice")
+	}
+	if turns, steers := r.received(); len(turns) != 1 || len(steers) != 0 {
+		t.Fatalf("the answer also came as a message: turns %q, steers %q", turns, steers)
+	}
+}
+
+// If the tool call is gone, the answer comes as a message after all.
+func TestCardAnswer_AwaitedButNotCollected(t *testing.T) {
+	ctx := context.Background()
+	release := func(r *cardRig, id string) {
+		if res, err := r.eng.CollectRequest(ctx, protocol.RequestCollectParams{ID: id, Release: true}); err != nil || res.Collected {
+			r.t.Fatalf("release: %+v, %v", res, err)
+		}
+	}
+	for name, do := range map[string]func(*cardRig, string){
+		"timed out before the answer": func(r *cardRig, id string) { release(r, id); r.answer(id) },
+		"canceled after the answer":   func(r *cardRig, id string) { r.answer(id); release(r, id) },
+		"killed":                      func(r *cardRig, id string) { r.eng.answerCollectGrace = time.Millisecond; r.answer(id) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+			r.eng.answerCollectGrace = time.Hour
+			r.start()
+			card := r.card(protocol.RequestKindClarify, true)
+			do(r, card.ID)
+			r.waitState(card.ID, store.AnswerDelivered)
+			if res, err := r.eng.CollectRequest(ctx, protocol.RequestCollectParams{ID: card.ID}); err != nil || res.Collected {
+				t.Fatalf("delivered and collected: %+v, %v", res, err)
+			}
+			r.wantOnce(cardAnswer, 1)
+		})
+	}
+}
+
+// Credentials come as names, never as values.
+func TestCardAnswer_CredentialsAfterToolCallGaveUp(t *testing.T) {
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	card := r.card(protocol.RequestKindEnvRequest, false)
+	r.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": "s3cret-value"}})
+	r.waitState(card.ID, store.AnswerDelivered)
+	_, steers := r.received()
+	if len(steers) != 1 || !strings.Contains(steers[0], "API_KEY") || strings.Contains(steers[0], "s3cret-value") {
+		t.Fatalf("steers = %q", steers)
+	}
+}
+
+// The user can interrupt the turn for an answer that the provider holds.
+func TestCardAnswer_InterruptForSteeredAnswer(t *testing.T) {
+	noAck := false
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true, AckSteers: &noAck}, provider.MockTurnScript{TextChunks: []string{"ok"}})
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	waitUntil(t, 5*time.Second, func() bool { _, s := r.received(); return len(s) == 1 }, "the answer was not steered")
+	res, err := r.eng.InterruptSteer(context.Background(), r.th.ID, "ans_"+card.ID)
+	if err != nil || res.Run == nil {
+		t.Fatalf("InterruptSteer: %+v, %v", res, err)
+	}
+	if turns := r.waitTurns(2); turns[1] != cardAnswer {
+		t.Fatalf("turn after the interrupt = %q", turns[1])
+	}
+	r.waitState(card.ID, store.AnswerDelivered)
+	if n := countUserMessages(t, r.eng, r.th.ID, cardAnswer); n != 1 {
+		t.Errorf("%d user messages show the answer, want 1", n)
+	}
+}

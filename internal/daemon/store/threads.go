@@ -2587,6 +2587,12 @@ func scanTurnItem(r []any) protocol.TurnItem {
 
 // CreateRuntimeRequest records a pending clarify/permission/env_request takeover card.
 func (s *Store) CreateRuntimeRequest(ctx context.Context, req protocol.RuntimeRequest) (protocol.RuntimeRequest, error) {
+	return s.CreateRuntimeRequestAs(ctx, req, AnswerNone)
+}
+
+// CreateRuntimeRequestAs is CreateRuntimeRequest with the first state of the
+// card's answer.
+func (s *Store) CreateRuntimeRequestAs(ctx context.Context, req protocol.RuntimeRequest, answer AnswerState) (protocol.RuntimeRequest, error) {
 	if req.ThreadID == "" || req.Kind == "" {
 		return protocol.RuntimeRequest{}, fmt.Errorf("%w: threadId and kind are required", ErrInvalidInput)
 	}
@@ -2617,12 +2623,12 @@ func (s *Store) CreateRuntimeRequest(ctx context.Context, req protocol.RuntimeRe
 			SQL: `INSERT INTO runtime_requests (
 				id, thread_id, run_id, tool_call_id, kind, status, title, description,
 				tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json,
-				created_at, resolved_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				created_at, resolved_at, answer_state
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
 				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath, req.EnvFile,
-				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt),
+				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer),
 			},
 		},
 		{
@@ -2714,11 +2720,18 @@ func (s *Store) ResolveRuntimeRequest(ctx context.Context, p protocol.RequestRes
 	return s.GetRuntimeRequest(ctx, p.ID)
 }
 
-// DismissRuntimeRequest marks a runtime request dismissed.
+// DismissRuntimeRequest marks a runtime request dismissed by Nova itself: the
+// agent isn't told.
 func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {
+	return s.DismissRuntimeRequestAs(ctx, id, AnswerNone)
+}
+
+// DismissRuntimeRequestAs marks a runtime request dismissed, and says how the
+// agent is to hear of it.
+func (s *Store) DismissRuntimeRequestAs(ctx context.Context, id string, answer AnswerState) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ? WHERE id = ?`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, id}},
+		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ?, answer_state = ? WHERE id = ?`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), id}},
 	})
 	if err != nil {
 		return err

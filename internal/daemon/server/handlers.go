@@ -222,7 +222,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodRequestGet,
 		protocol.MethodRequestCreate,
 		protocol.MethodRequestResolve,
-		protocol.MethodRequestDismiss:
+		protocol.MethodRequestDismiss,
+		protocol.MethodRequestCollect:
 		return s.handleRequestRPC(ctx, req)
 
 	// --- 7. folder.* ---

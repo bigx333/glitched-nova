@@ -1,0 +1,138 @@
+package store
+
+import (
+	"context"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/protocol"
+)
+
+// AnswerState says where the user's answer to a card is on its way to the
+// agent. It is stored with the answer, so a restart can't lose it.
+type AnswerState string
+
+const (
+	// AnswerNone is a card that owes the agent nothing, or not yet.
+	AnswerNone AnswerState = ""
+	// AnswerAwaited is a card whose tool call waits and collects the answer.
+	AnswerAwaited AnswerState = "awaited"
+	// AnswerOwed is an answer that is to reach the agent as soon as it can,
+	// with a turn of its own if none runs.
+	AnswerOwed AnswerState = "owed"
+	// AnswerCarry is an answer that goes along with the next turn but starts
+	// none: a dismissed card, or what the user stopped.
+	AnswerCarry AnswerState = "carry"
+	// AnswerSent is an answer given to the run or steer in answer_via, which
+	// the provider hasn't confirmed.
+	AnswerSent AnswerState = "sent"
+	// AnswerDelivered is an answer that the agent has.
+	AnswerDelivered AnswerState = "delivered"
+)
+
+const requestColumns = `id, thread_id, run_id, tool_call_id, kind, status, title, description,
+	tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json, created_at, resolved_at`
+
+// RequestAnswerState returns the state of a card's answer.
+func (s *Store) RequestAnswerState(ctx context.Context, id string) (AnswerState, error) {
+	rows, err := s.readQuery(ctx, `SELECT answer_state FROM runtime_requests WHERE id = ?`, id)
+	if err != nil {
+		return "", err
+	}
+	if len(rows.Values) == 0 {
+		return "", ErrNotFound
+	}
+	return AnswerState(asString(rows.Values[0][0])), nil
+}
+
+// MoveRequestAnswer changes the state of a card's answer, if it is still from.
+func (s *Store) MoveRequestAnswer(ctx context.Context, id string, from, to AnswerState) (bool, error) {
+	return s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = ?, answer_via = '' WHERE id = ? AND answer_state = ?`, string(to), id, string(from))
+}
+
+// SettleSentAnswers changes the state of the answers given to the run or steer via.
+func (s *Store) SettleSentAnswers(ctx context.Context, via string, to AnswerState) (bool, error) {
+	return s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = ?, answer_via = '' WHERE answer_via = ? AND answer_state = 'sent'`, string(to), via)
+}
+
+// HasSentAnswers reports whether answers given to the run or steer via still
+// wait for the provider's confirmation.
+func (s *Store) HasSentAnswers(ctx context.Context, via string) (bool, error) {
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM runtime_requests WHERE answer_via = ? AND answer_state = 'sent' LIMIT 1`, via)
+	return len(rows.Values) > 0, err
+}
+
+// HoldOwedAnswers has the thread's owed answers wait for its next turn.
+func (s *Store) HoldOwedAnswers(ctx context.Context, threadID string) error {
+	_, err := s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = 'carry' WHERE thread_id = ? AND answer_state = 'owed'`, threadID)
+	return err
+}
+
+func (s *Store) changeAnswers(ctx context.Context, sql string, args ...any) (bool, error) {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: sql, Args: args}})
+	if err != nil {
+		return false, err
+	}
+	return len(results) > 0 && results[0].Changes > 0, nil
+}
+
+// AnswerSentProjection marks the card's answer as given to the run or steer via.
+func AnswerSentProjection(id, via string) sqlite.Statement {
+	return sqlite.Statement{SQL: `UPDATE runtime_requests SET answer_state = 'sent', answer_via = ? WHERE id = ?`, Args: []any{via, id}}
+}
+
+// OwedAnswers lists the thread's answers that are to start or join a turn now,
+// oldest first.
+func (s *Store) OwedAnswers(ctx context.Context, threadID string) ([]protocol.RuntimeRequest, error) {
+	return s.queryRequests(ctx, `thread_id = ? AND answer_state = 'owed'`, threadID)
+}
+
+// UndeliveredAnswers lists all answers that the thread's next turn has to
+// bring along, oldest first. A run that is over without a sign of life from
+// the provider hasn't delivered its own.
+func (s *Store) UndeliveredAnswers(ctx context.Context, threadID string) ([]protocol.RuntimeRequest, error) {
+	return s.queryRequests(ctx, `thread_id = ? AND (answer_state IN ('owed', 'carry')
+		OR answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = answer_via AND runs.completed_at IS NOT NULL))`, threadID)
+}
+
+func (s *Store) queryRequests(ctx context.Context, where string, args ...any) ([]protocol.RuntimeRequest, error) {
+	rows, err := s.readQuery(ctx, `SELECT `+requestColumns+` FROM runtime_requests WHERE `+where+` ORDER BY resolved_at ASC, created_at ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.RuntimeRequest, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, scanRuntimeRequest(r))
+	}
+	return out, nil
+}
+
+// RecoverAnswers takes back the answers that the last daemon process was
+// delivering. It must run before that process's runs and cards are closed. A
+// run that failed or was stopped, and a dismissed card, start no turn. One
+// whose process ended, as in a shutdown (aborted), does.
+func (s *Store) RecoverAnswers(ctx context.Context) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE runtime_requests SET answer_state = 'carry', answer_via = ''
+			WHERE answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = answer_via AND runs.completed_at IS NOT NULL AND runs.status != 'aborted')`},
+		{SQL: `UPDATE runtime_requests SET answer_state = 'owed', answer_via = '' WHERE answer_state = 'sent' AND status = 'resolved'`},
+		{SQL: `UPDATE runtime_requests SET answer_state = 'carry', answer_via = '' WHERE answer_state = 'sent'`},
+		// The tool calls that waited are gone.
+		{SQL: `UPDATE runtime_requests SET answer_state = CASE status WHEN 'pending' THEN '' WHEN 'resolved' THEN 'owed' ELSE 'carry' END
+			WHERE answer_state = 'awaited'`},
+	})
+	return err
+}
+
+// ThreadsOwedAnswers lists the threads with answers that are to start a turn.
+func (s *Store) ThreadsOwedAnswers(ctx context.Context) ([]string, error) {
+	rows, err := s.readQuery(ctx, `SELECT DISTINCT thread_id FROM runtime_requests WHERE answer_state = 'owed'`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, asString(r[0]))
+	}
+	return out, nil
+}
