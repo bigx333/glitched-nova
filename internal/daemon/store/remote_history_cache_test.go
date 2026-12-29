@@ -329,4 +329,25 @@ func TestRemoteThreadHistoryCacheKnowsItsGaps(t *testing.T) {
 	check("the second one filled", "", "m15-m33 (19)", true, "m15")
 	save("m15", 6, 14)
 	check("both filled", "", "m01-m33 (33)", false, "")
+
+	save("", 41, 42)
+	if got, _, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "th", Limit: 200, SinceSeq: seq}); err != nil || !got.Unchanged || !got.HasMore {
+		t.Errorf("unchanged, after a gap: %+v %v", got, err)
+	}
+
+	// Messages of exactly one time can be on both sides of where a page begins.
+	twin := func(id string) protocol.Message {
+		return protocol.Message{ID: id, ThreadID: "twins", CreatedAt: start}
+	}
+	for _, res := range []protocol.MessageListResult{
+		{Messages: []protocol.Message{twin("a"), twin("b")}, HighSeq: 1},
+		{Messages: []protocol.Message{twin("b")}, HasMore: true, HighSeq: 2},
+	} {
+		if err := st.UpsertRemoteThreadHistoryCache(ctx, "host", protocol.MessageListParams{ThreadID: "twins"}, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "twins"}); err != nil || len(got.Messages) != 2 {
+		t.Errorf("%d messages of one time, want 2 (%v)", len(got.Messages), err)
+	}
 }

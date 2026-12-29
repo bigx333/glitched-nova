@@ -132,9 +132,6 @@ func (s *Server) fetchAndCacheRemoteThreadHistory(ctx context.Context, hostID st
 			return
 		}
 		_ = s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, pageParams, *older)
-		if !older.HasMore || len(older.Messages) == 0 {
-			return
-		}
 		if now := s.store.GetRemoteThreadHistorySyncState(ctx, threadID); now.GapMsgID == syncSt.GapMsgID && now.OldestMsgID == syncSt.OldestMsgID {
 			return // A newer read came first, so this page was not stored. The next sync goes on.
 		}

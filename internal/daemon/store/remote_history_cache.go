@@ -268,10 +268,11 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 	} else if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
 		// Partial latest-page refresh: keep older cached messages strictly before
 		// the oldest message in this page, and replace the window from oldestIncoming onward
-		// so edits/deletions within the latest page stay exact.
+		// so edits/deletions within the latest page stay exact. A message of exactly
+		// the same time may come before the page, so it stays.
 		oldest := oldestMessageTime(res.Messages)
 		stmts = append(stmts, sqlite.Statement{
-			SQL:  `DELETE FROM remote_messages_replica WHERE thread_id = ? AND created_at >= ?`,
+			SQL:  `DELETE FROM remote_messages_replica WHERE thread_id = ? AND created_at > ?`,
 			Args: []any{threadID, timeToInt64(oldest)},
 		})
 	}
@@ -309,9 +310,9 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 	if p.BeforeID != "" {
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `UPDATE remote_messages_replica SET payload_json = json_remove(payload_json, '$.afterGap')
-				WHERE thread_id = ? AND id <> ? AND created_at >= ? AND ` + replicaGap + `
-					AND created_at <= (SELECT created_at FROM remote_messages_replica WHERE thread_id = ? AND id = ?)`,
-			Args: []any{threadID, first.ID, timeToInt64(first.CreatedAt), threadID, p.BeforeID},
+				WHERE thread_id = ? AND ` + replicaGap + ` AND (id = ? OR created_at > ?
+					AND created_at < (SELECT created_at FROM remote_messages_replica WHERE thread_id = ? AND id = ?))`,
+			Args: []any{threadID, p.BeforeID, timeToInt64(first.CreatedAt), threadID, p.BeforeID},
 		}, sqlite.Statement{
 			SQL: `UPDATE remote_threads_replica SET remote_has_more = 1
 				WHERE thread_id = ? AND EXISTS (SELECT 1 FROM remote_messages_replica WHERE thread_id = ? AND ` + replicaGap + `)`,
@@ -403,6 +404,8 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 		if p.SinceSeq > 0 && p.BeforeID == "" && highSeq > 0 && p.SinceSeq >= highSeq {
 			hasMore := false
 			if moreRows, merr := reader.Query(ctx, `SELECT 1 FROM remote_messages_replica WHERE thread_id = ? LIMIT 1 OFFSET ?`, threadID, limit); merr == nil && len(moreRows.Values) > 0 {
+				hasMore = true
+			} else if gapRows, gerr := reader.Query(ctx, `SELECT 1 FROM remote_messages_replica WHERE thread_id = ? AND `+replicaGap+` LIMIT 1`, threadID); gerr == nil && len(gapRows.Values) > 0 {
 				hasMore = true
 			}
 			res = protocol.MessageListResult{
@@ -614,8 +617,8 @@ func (s *Store) ListRemoteThreadHistoryCacheStatus(ctx context.Context, hostID s
 	rows, err := s.readQuery(ctx, `SELECT rt.thread_id, rt.history_synced_at, rt.remote_has_more,
 			(SELECT COUNT(*) FROM remote_messages_replica rm WHERE rm.thread_id = rt.thread_id),
 			CASE WHEN rt.remote_has_more THEN (SELECT rm.id FROM remote_messages_replica rm WHERE rm.thread_id = rt.thread_id AND `+replicaGap+`
-				AND EXISTS (SELECT 1 FROM remote_messages_replica o WHERE o.thread_id = rm.thread_id AND o.created_at < rm.created_at)
-				ORDER BY rm.created_at DESC LIMIT 1) END
+				AND EXISTS (SELECT 1 FROM remote_messages_replica o WHERE o.thread_id = rm.thread_id AND (o.created_at, o.id) < (rm.created_at, rm.id))
+				ORDER BY rm.created_at DESC, rm.id DESC LIMIT 1) END
 		FROM remote_threads_replica rt
 		WHERE rt.host_id = ? AND rt.history_synced_at > 0`, hostID)
 	if err != nil {
