@@ -515,7 +515,7 @@ func TestCardAnswer_AwaitedPastTheEndOfItsTurn(t *testing.T) {
 	ctx := context.Background()
 	for _, busy := range []bool{false, true} {
 		t.Run(fmt.Sprintf("another turn runs %v", busy), func(t *testing.T) {
-			r := newCardRig(t, true, heldTurn(), provider.MockTurnScript{WaitUntilStopped: busy})
+			r := newCardRig(t, true, heldTurn(), provider.MockTurnScript{TextChunks: []string{"ok"}, WaitUntilStopped: busy})
 			r.eng.answerCollectGrace = time.Hour
 			r.start()
 			r.waitHeld()
