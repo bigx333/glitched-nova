@@ -254,9 +254,15 @@ func (c *Client) ThreadUpdate(ctx context.Context, p protocol.ThreadUpdateParams
 	return &out, nil
 }
 
+// ThreadDelete deletes a thread. It is refused when the thread's sandbox would
+// go with it; ThreadDeleteWith can confirm that.
 func (c *Client) ThreadDelete(ctx context.Context, id string) (*protocol.OKResult, error) {
+	return c.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: id})
+}
+
+func (c *Client) ThreadDeleteWith(ctx context.Context, p protocol.ThreadDeleteParams) (*protocol.OKResult, error) {
 	var out protocol.OKResult
-	if err := c.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: id}, &out); err != nil {
+	if err := c.Call(ctx, protocol.MethodThreadDelete, p, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1882,7 +1888,24 @@ func (c *Client) SandboxStop(ctx context.Context, p protocol.SandboxActionParams
 	return &out, nil
 }
 
-func (c *Client) SandboxDelete(ctx context.Context, p protocol.SandboxActionParams) (*protocol.OKResult, error) {
+func (c *Client) SandboxDeletePreview(ctx context.Context, p protocol.SandboxActionParams) (*protocol.SandboxDeletePreview, error) {
+	var out protocol.SandboxDeletePreview
+	if err := c.Call(ctx, protocol.MethodSandboxDeletePreview, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// HostForgetDeleted removes the chats kept from a deleted machine.
+func (c *Client) HostForgetDeleted(ctx context.Context, hostID string) (*protocol.OKResult, error) {
+	var out protocol.OKResult
+	if err := c.Call(ctx, protocol.MethodHostForgetDeleted, protocol.IDParams{ID: hostID}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) SandboxDelete(ctx context.Context, p protocol.SandboxDeleteParams) (*protocol.OKResult, error) {
 	var out protocol.OKResult
 	if err := c.Call(ctx, protocol.MethodSandboxDelete, p, &out); err != nil {
 		return nil, err

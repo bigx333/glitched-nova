@@ -449,7 +449,7 @@ func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache
 		st.Captains = ws.Captains
 	}
 	if len(ws.Hosts) > 0 {
-		st.Hosts = ws.Hosts
+		st.SetHosts(protocol.HostListResult{Hosts: ws.Hosts, Deleted: ws.DeletedMachines})
 	}
 	if len(ws.Sandboxes) > 0 {
 		st.Sandboxes = ws.Sandboxes
@@ -496,7 +496,7 @@ func (b *clientBackend) saveWorkspaceCacheForHub(hubKey string, snap hydrateSnap
 			ws.Captains = snap.captains
 		}
 		if snap.hasHosts {
-			ws.Hosts = snap.hosts
+			ws.Hosts, ws.DeletedMachines = snap.hosts.Hosts, snap.hosts.Deleted
 		}
 		if snap.hasSandboxes {
 			ws.Sandboxes = snap.sandboxes
@@ -717,14 +717,14 @@ func (b *clientBackend) UpdateThread(ctx context.Context, p protocol.ThreadUpdat
 	return *res, nil
 }
 
-func (b *clientBackend) DeleteThread(ctx context.Context, id string) error {
+func (b *clientBackend) DeleteThread(ctx context.Context, p protocol.ThreadDeleteParams) error {
 	cli, hubKey, err := b.readyWithHubKey()
 	if err != nil {
 		return err
 	}
-	_, err = cli.ThreadDelete(ctx, id)
+	_, err = cli.ThreadDeleteWith(ctx, p)
 	if err == nil {
-		b.deleteCachedThreadForHub(hubKey, id)
+		b.deleteCachedThreadForHub(hubKey, p.ID)
 	}
 	return err
 }
@@ -1266,7 +1266,7 @@ type hydrateSnapshot struct {
 	reqsToken           uint64
 	reqsGen             uint64
 	reqsFailedHosts     []string
-	hosts               []protocol.Host
+	hosts               protocol.HostListResult
 	hasHosts            bool
 	sandboxProviders    []protocol.SandboxProviderInfo
 	hasSandboxProviders bool
@@ -1617,7 +1617,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			return err
 		}
 		mu.Lock()
-		snap.hosts = res.Hosts
+		snap.hosts = *res
 		snap.hasHosts = true
 		mu.Unlock()
 		return nil
@@ -1734,7 +1734,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.SyncNotifications(snap.notifications, false)
 		}
 		if snap.hasHosts {
-			st.Hosts = snap.hosts
+			st.SetHosts(snap.hosts)
 		}
 		if snap.hasSandboxProviders {
 			st.SandboxProviders = snap.sandboxProviders
@@ -3505,9 +3505,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case protocol.TableHosts:
 		res, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true})
 		if got(err) && res != nil {
-			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: res.Hosts, hasHosts: true})
+			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: *res, hasHosts: true})
 			r.dispatchCDC(protocol.TableHosts, func() {
-				r.state.Hosts = res.Hosts
+				r.state.SetHosts(*res)
 				r.state.Touch(state.DomainData, state.DomainThreads)
 			})
 		}
@@ -3531,10 +3531,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
-			wsSnap.hosts, wsSnap.hasHosts = hres.Hosts, true
-			hosts := hres.Hosts
+			wsSnap.hosts, wsSnap.hasHosts = *hres, true
 			r.dispatchCDC(protocol.TableHosts, func() {
-				r.state.Hosts = hosts
+				r.state.SetHosts(*hres)
 				r.state.Touch(state.DomainData, state.DomainThreads)
 			})
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -96,11 +97,16 @@ type threadChange struct {
 	done   func(n int) // told once, of how many the hub took
 	failed string      // e.g. "Not archived"
 	gone   bool        // what the hub took is deleted
+	// ask, if set, gets the threads the hub refused to delete because their
+	// sandboxes would go too. They don't count as failed.
+	ask func(ids []string, sandboxes []protocol.SandboxDeletePreview)
 }
 
 func (tc threadChange) run(st *state.AppState, ids []string) {
 	ok, left := 0, len(ids)
 	var lastErr error
+	var refused []string
+	var sandboxes []protocol.SandboxDeletePreview
 	for _, id := range ids {
 		var was, tried protocol.Thread
 		if th, found := st.FindThread(id); found {
@@ -114,7 +120,11 @@ func (tc threadChange) run(st *state.AppState, ids []string) {
 			tried = *th
 			tried.Tags = slices.Clone(th.Tags)
 		}
-		runRPC(st, func(ctx context.Context) error { return tc.call(ctx, id) }, func(err error) {
+		timeout := 15 * time.Second
+		if tc.gone {
+			timeout = state.SandboxDeleteTimeout
+		}
+		runRPCWithTimeout(st, timeout, func(ctx context.Context) error { return tc.call(ctx, id) }, func(err error) {
 			left--
 			if err == nil {
 				ok++
@@ -123,6 +133,13 @@ func (tc threadChange) run(st *state.AppState, ids []string) {
 					st.Threads = slices.DeleteFunc(st.Threads, isIt)
 					st.Captains = slices.DeleteFunc(st.Captains, isIt)
 					st.Touch(state.DomainThreads)
+				}
+			} else if ask := protocol.SandboxDeletesToConfirm(err); tc.ask != nil && len(ask) > 0 {
+				refused = append(refused, id)
+				for _, p := range ask {
+					if !slices.ContainsFunc(sandboxes, func(have protocol.SandboxDeletePreview) bool { return have.HostID == p.HostID }) {
+						sandboxes = append(sandboxes, p)
+					}
 				}
 			} else {
 				lastErr = err
@@ -138,7 +155,10 @@ func (tc threadChange) run(st *state.AppState, ids []string) {
 				tc.done(ok)
 			}
 			if lastErr != nil {
-				st.PushToast(state.ToastError, fmt.Sprintf("%s: %d of %d threads", tc.failed, len(ids)-ok, len(ids)), lastErr.Error())
+				st.PushToast(state.ToastError, fmt.Sprintf("%s: %d of %d threads", tc.failed, len(ids)-ok-len(refused), len(ids)), lastErr.Error())
+			}
+			if len(refused) > 0 {
+				tc.ask(refused, sandboxes)
 			}
 		})
 	}

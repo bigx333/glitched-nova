@@ -89,6 +89,9 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		}
 		s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, cache)
 		state = saved.State
+		if state == sandbox.StateDeleted {
+			s.keepDeletedMachine(ctx, h)
+		}
 		scope := protocol.HintScopes{HostID: h.ID}
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, id, scope)
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, scope)

@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/plugins/permissionflow"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/shell"
@@ -70,6 +71,25 @@ func chatScrolledUp(steps int) func(*gallery) {
 			g.tt.Frame()
 		}
 	}
+}
+
+// galleryDeleteMachine makes two threads ones of a sandbox that is gone.
+func galleryDeleteMachine(g *gallery) {
+	g.st.DeletedMachines = []protocol.DeletedMachine{{
+		HostID: "sbx_boat_atlas", Name: "atlas-box", ProviderID: protocol.SandboxProviderBoat, Threads: 2,
+		DeletedAt: time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC),
+	}}
+	n := 0
+	for i := range g.st.Threads {
+		th := &g.st.Threads[i]
+		if th.ID == galleryChatThread || (n == 0 && th.Status == protocol.ThreadStatusIdle && th.Kind != protocol.ThreadKindSubagent) {
+			if th.ID != galleryChatThread {
+				n++
+			}
+			th.HostID, th.Status, th.ActiveRunID, th.NeedsAttention = "sbx_boat_atlas", protocol.ThreadStatusIdle, "", false
+		}
+	}
+	g.st.Touch(state.DomainData, state.DomainThreads)
 }
 
 func galleryScenes() []galleryScene {
@@ -135,6 +155,30 @@ func galleryScenes() []galleryScene {
 		kitchenSinkScene(),
 		dangerChargedScene("danger-charged-hover", false),
 		dangerChargedScene("danger-charged-press", true),
+		{name: "chat-deleted-machine", setup: func(g *gallery) {
+			galleryDeleteMachine(g)
+			g.st.OpenOrFocusThread(galleryChatThread)
+		}},
+		{name: "threads-deleted-machine", setup: func(g *gallery) {
+			galleryDeleteMachine(g)
+			g.st.Navigate(state.Route{Kind: state.RouteThreads})
+		}},
+		{name: "settings-deleted-machine", setup: func(g *gallery) {
+			galleryDeleteMachine(g)
+			g.st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+			g.settle()
+			for range 20 {
+				g.tt.Wheel(ui.Point{X: 800, Y: 500}, 0, 300, true, 0)
+				g.tt.Frame()
+			}
+		}},
+		{name: "delete-sandbox-confirm", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RouteThreads})
+			g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{{
+				Name: "atlas-box", Copy: protocol.SandboxCopyFailed, CopyError: "connection refused",
+				KeptThreads: 3, UncopiedThreads: 1, WorkingThreads: 1,
+			}}, func(bool) {})
+		}},
 		{name: "chat-context-popover", setup: func(g *gallery) {
 			g.st.OpenOrFocusThread(galleryChatThread)
 			g.settle()

@@ -353,7 +353,7 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		defer cancel()
 		// Not sandbox.delete, which spares a sandbox with a Captain: when the
 		// reply to its creation got lost, the sandbox has this launch's own.
-		_ = s.deleteSandbox(cleanCtx, provider, sb.Sandbox.ID, sbHostID)
+		_ = s.deleteFailedLaunchSandbox(cleanCtx, provider, sb.Sandbox.ID, sbHostID)
 	}
 	return th, err
 }
@@ -496,6 +496,7 @@ func outlivesConnection(method string) bool {
 		protocol.MethodSandboxStart,
 		protocol.MethodSandboxStop,
 		protocol.MethodSandboxDelete,
+		protocol.MethodThreadDelete,
 		protocol.MethodSandboxFork,
 		protocol.MethodSandboxSnapshotCreate,
 		protocol.MethodSandboxSnapshotDelete,

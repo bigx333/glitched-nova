@@ -384,6 +384,8 @@ func TestMultiHostAndSandboxMethodScopes(t *testing.T) {
 		MethodSandboxDeleteCredentials,
 		MethodSandboxTestCredentials,
 		MethodSandboxDelete,
+		MethodSandboxDeletePreview,
+		MethodHostForgetDeleted,
 		MethodSandboxFork,
 		MethodSandboxSnapshotCreate,
 		MethodSandboxSnapshotList,

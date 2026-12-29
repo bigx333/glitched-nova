@@ -1059,6 +1059,19 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_remote_turn_items_replica_host ON remote_turn_items_replica(host_id)`,
 		},
 	},
+	{
+		Version: 17,
+		Name:    "deleted_machines",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS deleted_machines (
+				host_id TEXT PRIMARY KEY,
+				name TEXT NOT NULL,
+				provider_id TEXT NOT NULL DEFAULT '',
+				sandbox_id TEXT NOT NULL DEFAULT '',
+				deleted_at INTEGER NOT NULL
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

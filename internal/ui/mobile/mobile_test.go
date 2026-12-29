@@ -2062,7 +2062,7 @@ func TestMobileCaptainErrorRowAndActionableChatBanner(t *testing.T) {
 	var deleted bool
 	for _, call := range be.rpcCalls {
 		if call.Method == protocol.MethodThreadDelete {
-			if p, ok := call.Params.(protocol.IDParams); ok && p.ID == capID {
+			if p, ok := call.Params.(protocol.ThreadDeleteParams); ok && p.ID == capID {
 				deleted = true
 			}
 		}

@@ -343,6 +343,9 @@ func (s *Server) listSubagentTreeWithOwners(ctx context.Context, p protocol.Suba
 		if !s.isRemoteHost(t.HostID) || t.Subagent.Status == protocol.SubagentStatusDraft {
 			continue
 		}
+		if _, gone := s.deletedMachine(t.HostID); gone {
+			continue // Its own subagents went with the machine.
+		}
 		owners[t.ID] = t.ID
 		var remote protocol.SubagentListResult
 		if err := s.proxyTypedRPC(ctx, t.HostID, protocol.MethodSubagentList, protocol.SubagentListParams{ParentThreadID: t.ID, Tree: true}, &remote); err != nil {

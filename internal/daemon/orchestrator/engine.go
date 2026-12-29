@@ -802,14 +802,13 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 // EmitHint persists a lightweight HintEvent to EventSink and broadcasts it to
 // EventPubSub AFTER commit so SubscribeEvents(afterSeq) stays race-free.
 func (e *Engine) EmitHint(ctx context.Context, table string, op protocol.HintOp, entityID string, scopes protocol.HintScopes) int64 {
-	now := e.nowFn()
-	hint := protocol.HintEvent{
-		Table:     table,
-		Op:        op,
-		EntityID:  entityID,
-		Scopes:    scopes,
-		Timestamp: now,
-	}
+	return e.EmitHintEvent(ctx, protocol.HintEvent{Table: table, Op: op, EntityID: entityID, Scopes: scopes})
+}
+
+// EmitHintEvent is EmitHint for a hint with more to say.
+func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int64 {
+	now, scopes := e.nowFn(), hint.Scopes
+	hint.Timestamp = now
 	payload, _ := json.Marshal(hint)
 	res, err := e.store.EventSink().Commit(ctx, store.CommitRequest{
 		ThreadID: scopes.ThreadID,

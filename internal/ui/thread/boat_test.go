@@ -290,3 +290,30 @@ func TestBoatSleepingChatShowsLocalAndHubCachedHistory(t *testing.T) {
 		t.Fatalf("Case B expected 1 local read, 1 hub cache read, 0 live reads; got local=%d hub=%d live=%d", beB.localCacheReads, beB.hubCacheCalls, beB.listMessagesCalls)
 	}
 }
+
+func TestChatOnDeletedMachineIsMarkedAndReadable(t *testing.T) {
+	st := state.NewAppState(&boatBackend{})
+	st.Sound.SetMuted(true)
+	st.Connection = state.ConnConnected
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "gone", Name: "blue-box"}}
+	st.UpsertThread(protocol.Thread{ID: "chat", Title: "Build", HostID: "gone", Status: protocol.ThreadStatusIdle})
+	st.ApplyMessageList("chat", protocol.MessageListResult{Messages: []protocol.Message{
+		{ID: "m1", ThreadID: "chat", Role: protocol.RoleUser, Text: "Remember this"},
+	}})
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "chat"})
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
+		thread.ThreadWorkspaceView(st, "chat", mgr.RendererForThread(st, "chat", nil))
+	}, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("Machine deleted") || !tt.HasText("Remember this") {
+		t.Errorf("texts = %q", tt.Texts())
+	}
+	for _, offer := range []string{"Wake", "Wake machine", "Connect", "Reconnect"} {
+		if tt.HasText(offer) {
+			t.Errorf("a deleted machine offers %q", offer)
+		}
+	}
+}

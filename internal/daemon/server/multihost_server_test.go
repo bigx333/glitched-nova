@@ -875,10 +875,10 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	if err != nil || forkedSB.Sandbox.ID == "" || forkedSB.Host == nil {
 		t.Fatalf("unexpected SandboxFork: %+v err=%v", forkedSB, err)
 	}
-	if _, err := hubClient.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: forkedSB.Sandbox.ID}); err != nil {
+	if _, err := hubClient.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: forkedSB.Sandbox.ID}); err != nil {
 		t.Fatalf("SandboxDelete fork: %v", err)
 	}
-	if _, err := hubClient.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: createdSB.Sandbox.ID}); err != nil {
+	if _, err := hubClient.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: createdSB.Sandbox.ID}); err != nil {
 		t.Fatalf("SandboxDelete primary: %v", err)
 	}
 	sbListAfter, err := hubClient.SandboxList(ctx, protocol.SandboxListParams{})
@@ -1402,7 +1402,14 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 		t.Fatalf("expected ephemeral host to remain while t2 exists, err=%v", err)
 	}
 
-	if _, err := cli.ThreadDelete(ctx, t2.ID); err != nil {
+	// The last one takes the sandbox along, so it needs a confirmation.
+	if _, err := cli.ThreadDelete(ctx, t2.ID); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
+		t.Fatalf("ThreadDelete t2 = %v, want a request to confirm", err)
+	}
+	if adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("sandbox deleted without confirmation")
+	}
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t2.ID, DeleteSandbox: true}); err != nil {
 		t.Fatalf("ThreadDelete t2: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 1 {
@@ -1462,7 +1469,10 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	// Shut down backing peer so proxying ThreadDelete fails.
 	_ = peerDead.Shutdown(ctx)
 
-	if _, err := cli.ThreadDelete(ctx, t4.ID); err != nil {
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, DeleteSandbox: true}); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
+		t.Fatalf("ThreadDelete on a dead sandbox = %v, want a warning about lost messages", err)
+	}
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t4.ID, DeleteSandbox: true, AllowHistoryLoss: true}); err != nil {
 		t.Fatalf("expected ThreadDelete on dead ephemeral sandbox to succeed and clean up, got: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 2 {
@@ -2382,7 +2392,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	}
 
 	// 2. While online, both sandbox.delete and host.remove MUST be rejected with ErrCodeConflict.
-	_, err = cli.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: sbID})
+	_, err = cli.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: sbID})
 	assertConflict("SandboxDelete online", err, "Atlas Captain", "delete the Captain")
 
 	_, err = cli.HostRemove(ctx, protocol.HostRemoveParams{ID: sbHostID, DeleteSandbox: false})
@@ -2401,7 +2411,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	}
 	startsBeforeStoppedDelete := adapter.startCalls.Load()
 
-	_, err = cli.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: sbID})
+	_, err = cli.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: sbID})
 	assertConflict("SandboxDelete stopped/cached", err, "Atlas Captain")
 
 	_, err = cli.HostRemove(ctx, protocol.HostRemoveParams{ID: sbHostID, DeleteSandbox: true})
@@ -2424,7 +2434,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptainCreate cap2: %v", err)
 	}
-	_, err = cli.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: sbID})
+	_, err = cli.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: sbID})
 	assertConflict("SandboxDelete two captains", err, "2 active Captains", "Atlas Captain", "Orion Captain")
 
 	// Deleting only cap2 keeps the sandbox alive because cap1 is still active.
@@ -2436,7 +2446,12 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	}
 
 	// 5. Deleting cap1 (with active child crew1 & crew2!) deletes child crew AND tears down the linked non-ephemeral sandbox + host!
-	if _, err := cli.ThreadDelete(ctx, cap1.ID); err != nil {
+	_, err = cli.ThreadDelete(ctx, cap1.ID)
+	assertConflict("ThreadDelete last Captain", err, "atlas-box", "deleteSandbox")
+	if adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("sandbox deleted without confirmation")
+	}
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: cap1.ID, DeleteSandbox: true}); err != nil {
 		t.Fatalf("ThreadDelete cap1: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 1 {
@@ -2634,7 +2649,7 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 	}
 
 	// Standalone delete while sleeping MUST still be rejected without waking.
-	if _, delErr := cli.SandboxDelete(ctx, protocol.SandboxActionParams{SandboxID: sbID}); delErr == nil {
+	if _, delErr := cli.SandboxDelete(ctx, protocol.SandboxDeleteParams{SandboxID: sbID}); delErr == nil {
 		t.Fatalf("expected SandboxDelete while sleeping with cached Captain to fail with conflict")
 	}
 
