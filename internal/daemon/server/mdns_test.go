@@ -80,6 +80,56 @@ func TestServeMDNSConnRepliesUnicastOnQU(t *testing.T) {
 	}
 }
 
+// Shutdown closes the connections that it finds. One over Tailscale that is only
+// being added then must not stay open on the closed daemon.
+func TestShutdownRefusesALateTailscaleConnection(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	srv, err := New(Config{DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", SkipWriteFiles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		srv.shutting.Store(false) // Only the test had set it.
+		_ = srv.Shutdown(context.Background())
+	}()
+	if err := srv.attachCompanionListener("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.connsMu.Lock() // As Shutdown does to look for connections.
+	ws, _, err := websocket.Dial(ctx, "ws://"+srv.TailscaleAddr()+"/ws", &websocket.DialOptions{HTTPHeader: http.Header{"X-Nova-Token": {srv.Tokens().Full}}})
+	if err != nil {
+		srv.connsMu.Unlock()
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	// The connection is about to be added once it holds mu and waits for connsMu.
+	for held := 0; held < 20 && ctx.Err() == nil; time.Sleep(time.Millisecond) {
+		if srv.mu.TryLock() {
+			srv.mu.Unlock()
+			held = 0
+		} else {
+			held++
+		}
+	}
+	srv.shutting.Store(true)
+	srv.connsMu.Unlock()
+
+	if _, _, err := ws.Read(ctx); websocket.CloseStatus(err) != websocket.StatusGoingAway {
+		t.Errorf("the late connection ended with %v, want it closed by the daemon", err)
+	}
+	srv.connsMu.Lock()
+	defer srv.connsMu.Unlock()
+	if n := len(srv.conns); n != 0 {
+		t.Errorf("the closing daemon has %d connections, want none", n)
+	}
+}
+
 func TestAttachTailscaleCompanionListenerAuthAndShutdown(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
