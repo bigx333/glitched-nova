@@ -133,7 +133,7 @@ func (s *Server) visualPeer(ctx context.Context, hostID string) (*client.Client,
 	return peer, err
 }
 
-// findRemoteVisual finds a visual this machine doesn't have on the host of the
+// findRemoteVisual finds a visual the hub doesn't have on the host of the
 // thread that published it. If that isn't known, it is one whose kept history
 // names the visual; no other host is asked.
 func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual, error) {
