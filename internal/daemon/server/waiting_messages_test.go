@@ -433,6 +433,9 @@ func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
 	if got := h.arrived(); len(got) != 2 {
 		t.Errorf("before the hub sends it again, the agent got %q", got)
 	}
+	if q := h.waiting(); len(q) != 1 {
+		t.Errorf("waiting while the machine is silent: %+v", q)
+	}
 	link.hold.Unlock()
 	if err != nil || res.Queued == nil || res.Queued.ID != "c2" {
 		t.Fatalf("answer %+v %v", res, err)

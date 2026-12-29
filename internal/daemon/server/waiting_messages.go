@@ -299,16 +299,17 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 }
 
 // remoteQueue returns the queue of a thread on hostID. A machine that sleeps
-// stays asleep: the hub's copy of the queue has to do.
+// stays asleep, and one that messages wait for may not answer: the hub's copy
+// of the queue has to do.
 func (s *Server) remoteQueue(ctx context.Context, hostID string, p protocol.IDParams) (protocol.MessageQueueListResult, error) {
 	var res protocol.MessageQueueListResult
 	h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
 	if err != nil {
 		return res, err
 	}
-	if !hosts.NeedsWake(h) {
+	if !hosts.NeedsWake(h) && !s.hasWaiting(ctx, p.ID) {
 		err = s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageQueueList, p, &res)
-		if err == nil || !shouldFallbackToRemoteHistoryCache(err) && !s.hasWaiting(ctx, p.ID) {
+		if !shouldFallbackToRemoteHistoryCache(err) {
 			return res, err
 		}
 	}
