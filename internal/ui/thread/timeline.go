@@ -3877,7 +3877,7 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 		res, err = st.Backend.SendMessage(ctx, params)
 		return err
 	}, func(err error) {
-		st.SendingMessageAnswered(cmp.Or(optimisticID, queuedID), res)
+		st.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
 		if st.HubEpoch() != epoch || err == nil {
 			return
 		}

@@ -2327,7 +2327,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		}
 	}
 	sortMessagesByCreatedAt(merged)
-	merged = append(merged, s.stillSending(existing, res.Messages)...)
+	merged = append(merged, s.stillSending(existing, res)...)
 	incomingActions := slices.Clone(res.ReplyActions)
 	for _, m := range res.Messages {
 		incomingActions = append(incomingActions, m.Actions...)
@@ -2387,19 +2387,22 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	copy(queue, res.Queue)
 	was := s.QueuedMessages[threadID]
 	arrived := slices.DeleteFunc(slices.Clone(res.Queue), func(q protocol.QueuedMessage) bool {
-		return slices.ContainsFunc(was, func(cur protocol.QueuedMessage) bool { return cur.ID == q.ID })
+		return slices.ContainsFunc(was, func(cur protocol.QueuedMessage) bool {
+			saved := s.sendingMessages[cur.ID]
+			return cur.ID == q.ID || saved != nil && saved.ID == q.ID
+		})
 	})
 	for _, cur := range was {
 		saved, sending := s.sendingMessages[cur.ID]
 		if !sending {
 			continue
 		}
-		if saved != nil && (slices.ContainsFunc(res.Queue, func(q protocol.QueuedMessage) bool { return q.ID == saved.ID }) ||
-			slices.ContainsFunc(res.Messages, func(m protocol.Message) bool { return m.CreatedAt.After(saved.CreatedAt) })) {
-			delete(s.sendingMessages, cur.ID)
-			continue
-		}
-		if i := slices.IndexFunc(arrived, func(q protocol.QueuedMessage) bool {
+		if saved != nil {
+			if listIsAfter(res, saved) {
+				delete(s.sendingMessages, cur.ID)
+				continue
+			}
+		} else if i := slices.IndexFunc(arrived, func(q protocol.QueuedMessage) bool {
 			return sentContent(q.Text, q.Attachments) == sentContent(cur.Text, cur.Attachments)
 		}); i >= 0 {
 			arrived = slices.Delete(arrived, i, i+1)
@@ -2422,22 +2425,39 @@ func (s *AppState) TrackSendingMessage(id string) {
 }
 
 // SendingMessageAnswered notes that the hub answered the send of id with res,
-// empty if it failed. What the hub saved stays until a list has it, as one
-// read before the answer may still come.
-func (s *AppState) SendingMessageAnswered(id string, res protocol.MessageSendResult) {
-	if q := res.Queued; q != nil {
-		queue := s.QueuedMessages[q.ThreadID]
-		if i := slices.IndexFunc(queue, func(m protocol.QueuedMessage) bool { return m.ID == id }); i >= 0 {
-			queue[i] = *q
-			s.sendingMessages[q.ID] = &protocol.Message{ID: q.ID, CreatedAt: q.CreatedAt}
-			s.Touch(DomainData)
-		}
+// empty if it failed. id stays until a list has what the hub saved, as one
+// read before the answer may still come. The hub may have queued what was
+// shown as sent, or sent what was shown as queued.
+func (s *AppState) SendingMessageAnswered(threadID, id string, res protocol.MessageSendResult) {
+	if _, sending := s.sendingMessages[id]; !sending {
+		return // another hub's
 	}
-	if saved := res.Message; saved != nil && slices.ContainsFunc(s.ActiveMessages[saved.ThreadID], func(m protocol.Message) bool { return m.ID == id }) {
+	delete(s.sendingMessages, id)
+	saved := res.Message
+	if q := res.Queued; q != nil {
+		saved = &protocol.Message{ID: q.ID, CreatedAt: q.CreatedAt}
+	}
+	if saved == nil {
+		return
+	}
+	if !listHas(s.ActiveMessages[threadID], s.QueuedMessages[threadID], saved) {
 		s.sendingMessages[id] = saved
 		return
 	}
-	delete(s.sendingMessages, id)
+	s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == id })
+	s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(q protocol.QueuedMessage) bool { return q.ID == id })
+	s.Touch(DomainMessages, DomainData)
+}
+
+func listHas(messages []protocol.Message, queue []protocol.QueuedMessage, saved *protocol.Message) bool {
+	return slices.ContainsFunc(messages, func(m protocol.Message) bool { return m.ID == saved.ID }) ||
+		slices.ContainsFunc(queue, func(q protocol.QueuedMessage) bool { return q.ID == saved.ID })
+}
+
+// listIsAfter reports whether a message list was read after saved was.
+func listIsAfter(res protocol.MessageListResult, saved *protocol.Message) bool {
+	return listHas(res.Messages, res.Queue, saved) ||
+		slices.ContainsFunc(res.Messages, func(m protocol.Message) bool { return m.CreatedAt.After(saved.CreatedAt) })
 }
 
 // sentContent tells messages being sent apart before the hub's ID is known.
@@ -2448,9 +2468,9 @@ func sentContent(text string, atts []protocol.Attachment) string {
 	return text
 }
 
-// stillSending returns the messages of existing that incoming, a message list,
+// stillSending returns the messages of existing that the message list res
 // doesn't have yet under the hub's ID.
-func (s *AppState) stillSending(existing, incoming []protocol.Message) []protocol.Message {
+func (s *AppState) stillSending(existing []protocol.Message, res protocol.MessageListResult) []protocol.Message {
 	if len(s.sendingMessages) == 0 {
 		return nil
 	}
@@ -2462,7 +2482,7 @@ func (s *AppState) stillSending(existing, incoming []protocol.Message) []protoco
 		}
 	}
 	arrived := make(map[string]int)
-	for _, m := range incoming {
+	for _, m := range res.Messages {
 		if m.Role == protocol.RoleUser && !known[m.ID] {
 			arrived[sentContent(m.Text, m.Attachments)]++
 		}
@@ -2474,7 +2494,7 @@ func (s *AppState) stillSending(existing, incoming []protocol.Message) []protoco
 			continue
 		}
 		if saved != nil {
-			if slices.ContainsFunc(incoming, func(in protocol.Message) bool { return in.ID == saved.ID || in.CreatedAt.After(saved.CreatedAt) }) {
+			if listIsAfter(res, saved) {
 				delete(s.sendingMessages, m.ID)
 				continue
 			}

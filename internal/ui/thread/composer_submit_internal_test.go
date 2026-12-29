@@ -462,6 +462,59 @@ func TestImageBeingSentSurvivesOtherLists(t *testing.T) {
 	}
 }
 
+// A turn that ends while its follow-up's image is copied: the hub sends what
+// the app shows as queued. A steer that misses its turn is queued instead.
+// Either way the image is shown once, all the time.
+func TestImageDeliveredAnotherWayStaysOnce(t *testing.T) {
+	atts := []protocol.Attachment{{ID: "hub-one", SHA256: "one"}}
+	msg := protocol.Message{ID: "m-one", ThreadID: "th", Role: protocol.RoleUser, Attachments: atts, CreatedAt: time.Now()}
+	item := protocol.QueuedMessage{ID: "q-one", ThreadID: "th", Attachments: atts, CreatedAt: time.Now()}
+	for _, tc := range []struct {
+		delivery string
+		res      protocol.MessageSendResult
+		list     protocol.MessageListResult
+	}{
+		{"queue", protocol.MessageSendResult{Message: &msg}, protocol.MessageListResult{Messages: []protocol.Message{msg}}},
+		{"steer", protocol.MessageSendResult{Queued: &item}, protocol.MessageListResult{Queue: []protocol.QueuedMessage{item}}},
+	} {
+		for _, listFirst := range []bool{false, true} {
+			b := &refreshingBackend{res: tc.res}
+			st := state.NewAppState(b)
+			st.Preferences.BusyDelivery = tc.delivery
+			st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusWorking, ProviderID: "p"})
+			st.SetProviders([]protocol.ProviderInfo{{ID: "p", Capabilities: protocol.ProviderCapabilities{SteerInFlight: true}}})
+			check := func(when string) {
+				t.Helper()
+				if n := len(st.ActiveMessages["th"]) + len(st.QueuedMessages["th"]); n != 1 {
+					t.Errorf("%s, list first %v, %s: the image is shown %d times", tc.delivery, listFirst, when, n)
+				}
+			}
+			b.onSend = func() {
+				check("while sending")
+				if listFirst {
+					st.ApplyMessageList("th", tc.list)
+				}
+			}
+			sendThreadMessage(st, newComposerState(), "th", "", []composerAttachment{{ID: "one", Filename: "one.png", MimeType: "image/png", SHA256: "one"}}, true)
+			check("once answered")
+			if !listFirst {
+				st.ApplyMessageList("th", protocol.MessageListResult{})
+				check("with a list read before the answer")
+			}
+			st.ApplyMessageList("th", tc.list)
+			check("in the end")
+		}
+	}
+}
+
+func TestAnswerAfterAHubSwitch(t *testing.T) {
+	st := state.NewAppState(sendBackend{})
+	st.SendingMessageAnswered("th", "msg-user-1", protocol.MessageSendResult{Message: &protocol.Message{ID: "m"}})
+	if len(st.ActiveMessages["th"]) != 0 {
+		t.Error("another hub's message is shown")
+	}
+}
+
 func TestQueuedImageHasAName(t *testing.T) {
 	if got := queuedPreview(protocol.QueuedMessage{Attachments: []protocol.Attachment{{Filename: "a.png"}, {Filename: "b.png"}}}); got != "a.png, b.png" {
 		t.Errorf("queued images show %q", got)
