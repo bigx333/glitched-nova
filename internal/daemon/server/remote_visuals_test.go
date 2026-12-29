@@ -140,6 +140,10 @@ func TestRemoteVisualsLoadThroughHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sub.Cancel()
+	// Answered only once the subscription is registered.
+	if _, err := cli.DaemonInfo(ctx); err != nil {
+		t.Fatal(err)
+	}
 	waitHint := func(id string, op protocol.HintOp) {
 		t.Helper()
 		hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)

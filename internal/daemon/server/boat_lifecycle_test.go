@@ -268,9 +268,36 @@ func TestBoatMessageWake(t *testing.T) {
 	}
 }
 
+// awaitPeerEvents returns once the hub has taken in every event the sandbox's
+// daemon published before the call: events arrive in order, so it publishes one
+// that is no activity and waits for that.
+func awaitPeerEvents(t *testing.T, ctx context.Context, hub *client.Client, peer *server.Server, hostID string) {
+	t.Helper()
+	stream, err := hub.SubscribeEvents(ctx, protocol.SubscribeEventsParams{HostID: hostID, Tables: []string{protocol.TableTags}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Cancel()
+	// The hub answers this only once the subscription is registered.
+	if _, err := hub.DaemonInfo(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "peer-events-marker"
+	peer.Engine().EmitHint(ctx, protocol.TableTags, protocol.HintUpdate, marker, protocol.HintScopes{})
+	for {
+		var ev protocol.RealtimeEvent
+		if ok, err := stream.NextContext(ctx, &ev); err != nil || !ok {
+			t.Fatalf("waiting for the sandbox's events: ok=%v err=%v", ok, err)
+		}
+		if ev.Hint != nil && ev.Hint.EntityID == marker {
+			return
+		}
+	}
+}
+
 func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // only a hang guard
 	defer cancel()
 	peer := startTestServer(t)
 	boat := &gatedBoat{
@@ -309,6 +336,10 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// The sandbox's events about the new thread count as activity too, so have
+	// the hub take them in before the first reap.
+	awaitPeerEvents(t, ctx, cli, peer, hostID)
 
 	// First reap renews once for the create/thread activity; subsequent idle
 	// passes must not keep pushing the archive deadline out.
@@ -418,13 +449,12 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	}
 	// Wait for the mock run on peer to finish before restarting hub so post-restart
 	// renewal assertions observe an idle peer regardless of CI scheduling delay.
-	deadline := time.Now().Add(5 * time.Second)
 	for {
 		cur, gerr := cli.ThreadGet(ctx, th.ID)
 		if gerr == nil && cur != nil && cur.Status == protocol.ThreadStatusIdle && strings.TrimSpace(cur.ActiveRunID) == "" {
 			break
 		}
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			t.Fatalf("timed out waiting for peer run to settle before hub restart: cur=%+v err=%v", cur, gerr)
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -466,6 +496,11 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	if _, err := cli2.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(`{"sandboxAutoSleepMinutes":5}`)}); err != nil {
 		t.Fatalf("SettingsUpdate(5): %v", err)
 	}
+	// It is a machine of its own, with its own threads: on a shared peer, the hub
+	// could send this thread's messages to either sandbox.
+	boat.mu.Lock()
+	boat.targetServers = []*server.Server{startTestServer(t)}
+	boat.mu.Unlock()
 	explicitSB, err := cli2.SandboxCreate(ctx, protocol.SandboxCreateParams{
 		ProviderID:     protocol.SandboxProviderBoat,
 		Name:           "explicit-60m",
