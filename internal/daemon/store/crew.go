@@ -122,9 +122,13 @@ func (s *Store) CrewLink(ctx context.Context, threadID string) (CrewLink, error)
 // AllCrewLinks also returns the links of threads that are leaving.
 func (s *Store) AllCrewLinks(ctx context.Context) ([]CrewLink, error) { return s.crewLinks(ctx, "") }
 
-// LeaveCrewLink ends a link. It is kept until the thread's machine knows.
-func (s *Store) LeaveCrewLink(ctx context.Context, threadID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET leaving = 1 WHERE thread_id = ?`, Args: []any{threadID}}})
+// LeaveCrewLink ends a link. It is kept until the thread's machine knows. A
+// thread that has moved to another Captain meanwhile stays there.
+func (s *Store) LeaveCrewLink(ctx context.Context, threadID, captainID string) error {
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET leaving = 1 WHERE thread_id = ? AND captain_id = ?`, Args: []any{threadID, captainID}}})
+	if err == nil && res[0].Changes == 0 {
+		err = ErrNotFound
+	}
 	return err
 }
 

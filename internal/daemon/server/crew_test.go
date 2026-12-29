@@ -871,6 +871,23 @@ func TestAddingCrewWhileTheHubCollects(t *testing.T) {
 	}
 }
 
+// A machine that is slow to let a thread join doesn't hold up the collections
+// from others, which wait for each other.
+func TestCollectingSkipsABusyMachine(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	painter := f.spawn(t, crewParams("Painter"))
+	unlock := f.hub.LockCrewOn(painter.HostID)
+	defer unlock()
+	done := make(chan struct{})
+	go func() { f.hub.CollectCrew(t.Context(), painter.HostID); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Error("the collection waits for the machine")
+	}
+}
+
 // The app can start crew with nothing but an attachment.
 func TestCrewGetTheirFirstAttachment(t *testing.T) {
 	f := newCrewFixture(t, 1)

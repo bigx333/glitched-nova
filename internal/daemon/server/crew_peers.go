@@ -252,7 +252,9 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	// A collection between the two would find crew that the hub doesn't know.
 	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
 	join := peerCrewMember{ThreadID: threadID, Captain: s.crewCaptain(ctx, captain, "")}
-	if err := s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
+	joinCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := s.proxyTypedRPC(joinCtx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
 		return err
 	}
 	if err := s.store.SaveCrewLink(ctx, store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived}); err != nil {
@@ -265,7 +267,7 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 // leaveCrewElsewhere undoes the link. Its machine is told now, or by the next
 // collection there.
 func (s *Server) leaveCrewElsewhere(ctx context.Context, link store.CrewLink) error {
-	if err := s.store.LeaveCrewLink(ctx, link.ThreadID); err != nil {
+	if err := s.store.LeaveCrewLink(ctx, link.ThreadID, link.CaptainID); err != nil {
 		return err
 	}
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, link.CaptainID, protocol.HintScopes{ThreadID: link.CaptainID})
@@ -320,7 +322,11 @@ func (s *Server) watchCrew(ctx context.Context) {
 }
 
 func (s *Server) collectCrew(ctx context.Context, hostID string) {
-	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
+	unlock, ok := s.subagentPeerLocks.TryLock("crew:" + hostID)
+	if !ok {
+		return // A thread is joining there. The other machines don't wait for it.
+	}
+	defer unlock()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	before, err := s.crewLinksByThread(ctx, hostID)

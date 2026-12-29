@@ -116,6 +116,29 @@ func (kl *KeyedLock) Lock(key string) func() {
 	}
 }
 
+// TryLock is Lock, but reports false instead of waiting when key is locked.
+func (kl *KeyedLock) TryLock(key string) (unlock func(), ok bool) {
+	kl.mu.Lock()
+	_, busy := kl.locks[key]
+	if busy {
+		kl.mu.Unlock()
+		return nil, false
+	}
+	km := &keyedMutex{refs: 1}
+	km.mu.Lock()
+	kl.locks[key] = km
+	kl.mu.Unlock()
+	return func() {
+		km.mu.Unlock()
+		kl.mu.Lock()
+		km.refs--
+		if km.refs <= 0 {
+			delete(kl.locks, key)
+		}
+		kl.mu.Unlock()
+	}, true
+}
+
 // Engine owns per-thread serialized command execution, atomic EventSink commits,
 // durable EffectWorker lanes, provider session lifecycles, crash recovery, and
 // realtime publication to EventPubSub and CommandOutputHub.

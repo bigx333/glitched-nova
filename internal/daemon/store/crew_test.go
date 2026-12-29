@@ -98,6 +98,31 @@ func TestCrewOfCaptainElsewhere(t *testing.T) {
 	}
 }
 
+func TestLeavingACaptainAfterAMove(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	link := CrewLink{ThreadID: "thr_crew", HostID: "vm", CaptainID: "thr_next"}
+	if err := s.SaveCrewLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LeaveCrewLink(ctx, link.ThreadID, "thr_captain"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("leaving the Captain from before the move: %v", err)
+	}
+	if got, err := s.CrewLink(ctx, link.ThreadID); err != nil || got.Leaving {
+		t.Errorf("the link to the new Captain = %+v, %v", got, err)
+	}
+	if err := s.LeaveCrewLink(ctx, link.ThreadID, link.CaptainID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CrewLink(ctx, link.ThreadID); err == nil && !got.Leaving {
+		t.Errorf("the link after leaving = %+v", got)
+	}
+}
+
 // A report that is to a Captain comes with the thread as crew of that Captain,
 // whatever happens to the thread meanwhile. The hub refuses it otherwise.
 func TestCrewNewsFitTogether(t *testing.T) {
