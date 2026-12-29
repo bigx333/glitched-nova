@@ -604,23 +604,25 @@ func (rt *Runtime) OpenSVGLightbox(svg *ui.SVG, title string) {
 }
 
 // OpenImages opens the fullscreen zoomable image lightbox at once on
-// items[index], loading each image as it shows. These are full-size images, so
-// only the last opened ones are kept.
+// items[index], loading each image as it shows. Images with a Load are full
+// size, so they are kept only while it is open.
 func (rt *Runtime) OpenImages(items []ImageItem, index int) {
 	if rt == nil || rt.Lightbox == nil || rt.Images == nil || len(items) == 0 {
 		return
 	}
 	rt.releaseLightboxHTML()
-	for _, old := range rt.lbLoaded {
-		if !slices.ContainsFunc(items, func(it ImageItem) bool { return it.ID == old.ID }) {
-			rt.Images.Forget(old)
-		}
-	}
-	for _, it := range items {
-		rt.Images.forgetFailed(it)
-	}
+	rt.forgetLoaded()
 	rt.lbLoaded = slices.Clone(items)
 	rt.Lightbox.OpenImages(items, index)
+}
+
+// forgetLoaded drops the images that OpenImages loaded, and stops loading them.
+func (rt *Runtime) forgetLoaded() {
+	for _, it := range rt.lbLoaded {
+		if it.Load != nil {
+			rt.Images.Forget(it)
+		}
+	}
 }
 
 // OpenHTMLLightbox opens the fullscreen lightbox displaying an HTML visual in
@@ -697,6 +699,7 @@ func (rt *Runtime) RenderLightbox() {
 	ui.Watch(rt.Lightbox.Open.Get, func(open, prev bool) {
 		if !open && prev {
 			rt.releaseLightboxHTML()
+			rt.forgetLoaded()
 		}
 	})
 	RenderLightbox(rt.Lightbox, rt.Images, func(zoom float64) {

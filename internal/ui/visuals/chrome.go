@@ -376,6 +376,15 @@ func (l *LightboxState) OpenImages(items []ImageItem, startIndex int) {
 	l.Open.Set(true)
 }
 
+// image is the image shown in image mode.
+func (l *LightboxState) image() (ImageItem, bool) {
+	imgs, idx := l.Images.Get(), l.ImageIndex.Get()
+	if l.Mode.Get() != LightboxImageGallery || idx < 0 || idx >= len(imgs) {
+		return ImageItem{}, false
+	}
+	return imgs[idx], true
+}
+
 // Close dismisses the lightbox modal.
 func (l *LightboxState) Close() {
 	l.Open.Set(false)
@@ -644,6 +653,19 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 						Tooltip: "Zoom in",
 					}).Label("Zoom in").OnClick(st.ZoomIn)
 				})
+				ui.Show(func() bool {
+					item, ok := st.image()
+					return ok && item.Reloads
+				}, func() {
+					theme.Button("visual-lightbox-reload", theme.ButtonSpec{
+						Variant: theme.ButtonGhost,
+						Size:    theme.SizeCompact,
+						Icon:    "arrow.clockwise",
+						Tooltip: "Reload image",
+					}).Label("Reload image").OnClick(func() {
+						cache.Retry(ui.Untrack(func() ImageItem { item, _ := st.image(); return item }))
+					})
+				})
 				ui.Show(func() bool { return st.Mode.Get() == LightboxImageGallery }, func() {
 					theme.Button("visual-lightbox-actual-size", theme.ButtonSpec{
 						Variant: theme.ButtonGhost,
@@ -762,12 +784,12 @@ func renderLightboxImageStage(st *LightboxState, cache *ImageCache) {
 		if cache != nil {
 			cache.Rev().Get()
 		}
-		imgs, idx := st.Images.Get(), st.ImageIndex.Get()
-		if idx < 0 || idx >= len(imgs) {
+		item, ok := st.image()
+		if !ok {
 			return ImageItem{}, CachedImage{}, false
 		}
-		cached, ok := cache.Lookup(imgs[idx])
-		return imgs[idx], cached, ok
+		cached, ok := cache.Lookup(item)
+		return item, cached, ok
 	}
 	type view struct {
 		natural, stage ui.Size

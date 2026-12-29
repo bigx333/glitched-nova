@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,8 @@ import (
 	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/visuals"
 )
+
+const testSVG = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30"/></svg>`
 
 // lightboxBackend serves attachments, workspace files, drive files and visual
 // artifacts from blobs, by attachment ID, path or visual ID.
@@ -107,6 +110,10 @@ func (b *lightboxBackend) Call(ctx context.Context, method string, params, out a
 	if err != nil {
 		return err
 	}
+	if filepath.Ext(path) == ".svg" { // the hub reads it as text
+		*out.(*protocol.FileContent) = protocol.FileContent{Path: path, Kind: "text", MimeType: "image/svg+xml", Size: int64(len(data)), Content: string(data)}
+		return nil
+	}
 	*out.(*protocol.FileContent) = protocol.FileContent{Path: path, Kind: "binary", MimeType: "image/png", Size: int64(len(data)), Base64: base64.StdEncoding.EncodeToString(data)}
 	return nil
 }
@@ -188,7 +195,7 @@ func TestEveryImageInTheChatOpensInTheLightbox(t *testing.T) {
 		}, click("Open draft.png")},
 		{"in the composer without a preview", "vector.svg", func(t *testing.T, _ *state.AppState, tt *ui.Tester, dir string) {
 			path := filepath.Join(dir, "vector.svg")
-			if err := os.WriteFile(path, []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30"/></svg>`), 0o600); err != nil {
+			if err := os.WriteFile(path, []byte(testSVG), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			dropOnComposer(t, tt, path)
@@ -214,6 +221,9 @@ func TestEveryImageInTheChatOpensInTheLightbox(t *testing.T) {
 		{"linked in a reply", "linked.png", func(t *testing.T, st *state.AppState, _ *ui.Tester, _ string) {
 			setReply(st, protocol.Message{Text: "See [the shot](shots/linked.png)."})
 		}, func(t *testing.T, tt *ui.Tester) error { tt.Frame(); return clickMarkdownLink(tt, "the shot") }},
+		{"SVG linked in a reply", "logo.svg", func(t *testing.T, st *state.AppState, _ *ui.Tester, _ string) {
+			setReply(st, protocol.Message{Text: "See [the logo](shots/logo.svg)."})
+		}, func(t *testing.T, tt *ui.Tester) error { tt.Frame(); return clickMarkdownLink(tt, "the logo") }},
 		{"touched by a tool", "made.png", func(t *testing.T, st *state.AppState, _ *ui.Tester, _ string) {
 			now := time.Now()
 			setReply(st, protocol.Message{}, protocol.TurnItem{ID: "ti-made", ThreadID: tid, RunID: "run-1", MessageID: "m-asst", Kind: protocol.TurnItemFileEdit,
@@ -229,7 +239,7 @@ func TestEveryImageInTheChatOpensInTheLightbox(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			st, _, tt, dir := lightboxFixture(t)
 			db := &lightboxBackend{blobs: map[string][]byte{
-				"agent-shot": testPNG(t), "shots/linked.png": testPNG(t), "shots/part.png": testPNG(t), "shots/made.png": testPNG(t), "vol:shots/drive.png": testPNG(t),
+				"agent-shot": testPNG(t), "shots/linked.png": testPNG(t), "shots/part.png": testPNG(t), "shots/made.png": testPNG(t), "shots/logo.svg": []byte(testSVG), "vol:shots/drive.png": testPNG(t),
 				t.Name() + "json": []byte(annotationJSON),
 			}}
 			outer := "TestEveryImageInTheChatOpensInTheLightbox"
@@ -334,17 +344,44 @@ func TestImageThatCannotBeShownOffersItsFile(t *testing.T) {
 	assertNoFileTab(t, st)
 }
 
-// An image file is read from the thread's host, and again each time, as it may
-// have changed.
+// moveToFarHost puts the fixture's thread on a remote host.
+func moveToFarHost(t *testing.T, st *state.AppState) {
+	t.Helper()
+	st.Hosts = []protocol.Host{{ID: "far", Name: "Far", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline}}
+	th, ok := st.FindThread("th-img-1")
+	if !ok {
+		t.Fatal("no thread")
+	}
+	moved := *th
+	moved.HostID = "far"
+	st.UpsertThread(moved)
+}
+
+// An attachment's path is on the thread's host, so for a remote one the
+// lightbox doesn't take a file of this computer that has the same path.
+func TestImageOfARemoteThreadIsNotReadFromThisComputer(t *testing.T) {
+	st, _, tt, dir := lightboxFixture(t)
+	st.Backend = &lightboxBackend{}
+	moveToFarHost(t, st)
+	path, _ := writeTestPNG(t, dir, "far.png")
+	setSentUserMessage(st, "th-img-1", protocol.Attachment{ID: "att-far-path", Filename: "far.png", MimeType: "image/png", LocalPath: path})
+	waitTexts(t, tt, "the image", func() bool { _, ok := tt.AccessByRole(ui.RoleButton, "Open far.png"); return ok })
+	if err := tt.Click("Open far.png"); err != nil {
+		t.Fatal(err)
+	}
+	waitTexts(t, tt, "the error", func() bool { return tt.HasText(errHubUnreachable.Error()) })
+	if tt.HasText("Reveal in Finder") {
+		t.Fatal("offers a file that is on another computer")
+	}
+}
+
+// An image file is read from the thread's host, and again each time it is
+// opened or reloaded, as it may have changed.
 func TestLinkedImageIsReadFromTheThreadsHost(t *testing.T) {
 	st, _, tt, _ := lightboxFixture(t)
 	db := &lightboxBackend{blobs: map[string][]byte{"shots/shot.png": testPNG(t)}}
 	st.Backend = db
-	st.Hosts = []protocol.Host{{ID: "far", Name: "Far", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline}}
-	th, _ := st.FindThread("th-img-1")
-	moved := *th
-	moved.HostID = "far"
-	st.UpsertThread(moved)
+	moveToFarHost(t, st)
 	setReply(st, protocol.Message{Text: "See [the shot](shots/shot.png)."})
 	for range 2 {
 		tt.Frame()
@@ -352,13 +389,19 @@ func TestLinkedImageIsReadFromTheThreadsHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitLightboxImage(t, st, tt, "shot.png")
+		reads := db.count("shots/shot.png")
+		if err := tt.Click("Reload image"); err != nil {
+			t.Fatal(err)
+		}
+		waitTexts(t, tt, "another read", func() bool { return db.count("shots/shot.png") == reads+1 })
+		waitLightboxImage(t, st, tt, "shot.png")
 		tt.Key(0, ui.KeyEscape)
 		tt.Advance(time.Second)
 	}
 	db.lbMu.Lock()
 	defer db.lbMu.Unlock()
-	if len(db.hosts) != 2 || db.hosts[0] != "far" || db.hosts[1] != "far" {
-		t.Fatalf("read from hosts %q, want far twice", db.hosts)
+	if want := []string{"far", "far", "far", "far"}; !slices.Equal(db.hosts, want) {
+		t.Fatalf("read from hosts %q, want %q", db.hosts, want)
 	}
 }
 

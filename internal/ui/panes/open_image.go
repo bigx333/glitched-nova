@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"sync/atomic"
+	"strings"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -15,10 +15,11 @@ import (
 )
 
 // OpenAttachmentImages opens image attachments in the lightbox, at
-// atts[index]. readLocal says that their LocalPath is on this computer, and
-// not on a remote hub.
-func OpenAttachmentImages(st *state.AppState, atts []protocol.Attachment, index int, readLocal bool) {
+// atts[index]. The LocalPath of a message's attachment is on the thread's
+// host; stillHere says that these haven't left this computer.
+func OpenAttachmentImages(st *state.AppState, threadID string, atts []protocol.Attachment, index int, stillHere bool) {
 	backend := st.Backend
+	readLocal := stillHere || st.IsLocalMacHost(resolveThreadHostID(st, threadID))
 	items := make([]visuals.ImageItem, len(atts))
 	for i, a := range atts {
 		tab := state.PaneTab{Kind: state.PaneAttachment, Title: a.Filename, ResourceID: a.ID, Path: a.LocalPath}
@@ -31,20 +32,17 @@ func OpenAttachmentImages(st *state.AppState, atts []protocol.Attachment, index 
 	st.VisualRuntime.OpenImages(items, index)
 }
 
-// openedFileImages numbers the files opened in the lightbox: a file can change
-// between two times it is opened, so each time reads it.
-var openedFileImages atomic.Uint64
-
 // OpenImageFile opens tab's workspace or drive file in the lightbox and
 // reports true if it is an image. It opens no pane tab.
 func OpenImageFile(st *state.AppState, threadID string, tab state.PaneTab) bool {
-	if st == nil || st.VisualRuntime == nil || !isImagePath(tab.Path) {
+	if st == nil || st.VisualRuntime == nil || !isImagePath(tab.Path) && !strings.EqualFold(filepath.Ext(tab.Path), ".svg") {
 		return false
 	}
 	st.VisualRuntime.OpenImages([]visuals.ImageItem{{
-		ID:    fmt.Sprintf("file-%d", openedFileImages.Add(1)),
-		Title: filepath.Base(tab.Path),
-		Load:  func() visuals.ImageLoader { return fileImageLoader(st, threadID, tab) },
+		ID:      fmt.Sprintf("file-%s-%s-%s", threadID, tab.ResourceID, tab.Path),
+		Title:   filepath.Base(tab.Path),
+		Load:    func() visuals.ImageLoader { return fileImageLoader(st, threadID, tab) },
+		Reloads: true,
 	}}, 0)
 	return true
 }
@@ -67,7 +65,7 @@ func fileImageLoader(st *state.AppState, threadID string, tab state.PaneTab) vis
 	hostID, rootPath := resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID)
 	read := newPaneFileReader(st, threadID, tab, hostID, rootPath)
 	inWorkspace := tab.Kind == state.PaneFile
-	local := inWorkspace && !st.IsRemoteHost(hostID) && !st.IsRemoteHub()
+	local := inWorkspace && st.IsLocalMacHost(hostID)
 	machine := st.BoatHostStatus(hostID)
 	return func(ctx context.Context) (visuals.LoadedImage, error) {
 		var res visuals.LoadedImage
@@ -88,8 +86,10 @@ func fileImageLoader(st *state.AppState, threadID string, tab state.PaneTab) vis
 			return res, errors.New(imageTooLarge)
 		}
 		res.Data = file.raw
-		if res.Data == nil {
+		if res.Data == nil && file.fc.Base64 != "" {
 			res.Data, _ = base64.StdEncoding.DecodeString(file.fc.Base64)
+		} else if res.Data == nil {
+			res.Data = []byte(file.fc.Content) // an SVG
 		}
 		if file.fc == (protocol.FileContent{}) {
 			return res, imageLoadError(state.ErrBackendUnavailable)

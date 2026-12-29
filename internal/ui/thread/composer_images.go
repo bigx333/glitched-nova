@@ -636,7 +636,7 @@ func openSentAttachment(st *state.AppState, threadID string, atts []protocol.Att
 		openAttachmentPane(st, threadID, a)
 		return
 	}
-	openImageAttachments(st, atts, a.ID, !st.IsRemoteHub())
+	openImageAttachments(st, threadID, atts, a.ID, false)
 }
 
 // openComposerImage opens an image that is still in the composer, whose path
@@ -646,15 +646,15 @@ func openComposerImage(st *state.AppState, cs *composerState, id string) {
 	for _, a := range cs.Attachments.Peek() {
 		atts = append(atts, protocol.Attachment{ID: a.ID, Filename: a.Filename, MimeType: a.MimeType, LocalPath: a.Path})
 	}
-	openImageAttachments(st, atts, id, true)
+	openImageAttachments(st, "", atts, id, true)
 }
 
 // openImageAttachments opens the images among atts in the lightbox, at the
 // one with id.
-func openImageAttachments(st *state.AppState, atts []protocol.Attachment, id string, readLocal bool) {
+func openImageAttachments(st *state.AppState, threadID string, atts []protocol.Attachment, id string, stillHere bool) {
 	images := slices.DeleteFunc(slices.Clone(atts), func(a protocol.Attachment) bool { return !isImageMIME(sentAttachmentMIME(a)) })
 	at := slices.IndexFunc(images, func(a protocol.Attachment) bool { return a.ID == id })
-	panes.OpenAttachmentImages(st, images, at, readLocal)
+	panes.OpenAttachmentImages(st, threadID, images, at, stillHere)
 }
 
 func openAttachmentPane(st *state.AppState, threadID string, a protocol.Attachment) {

@@ -52,6 +52,8 @@ type ImageItem struct {
 	// that isn't a visual artifact. It runs on the UI thread, and the function
 	// it returns off it. The error is shown to the user as it is.
 	Load func() ImageLoader
+	// Reloads offers to load the image again, for a file that may change.
+	Reloads bool
 }
 
 // ImageLoader reads an image file.
@@ -304,16 +306,6 @@ func (c *ImageCache) Forget(item ImageItem) {
 func (c *ImageCache) Retry(item ImageItem) {
 	c.Forget(item)
 	c.bump()
-}
-
-// forgetFailed drops item's image if it could not be loaded.
-func (c *ImageCache) forgetFailed(item ImageItem) {
-	c.mu.Lock()
-	entry, ok := c.lru.get(visualVersionKey(item.ID, max(item.Version, 1)))
-	c.mu.Unlock()
-	if ok && !entry.Valid() {
-		c.Forget(item)
-	}
 }
 
 // SetOnUI updates the UI dispatcher used to notify image decode completion.
