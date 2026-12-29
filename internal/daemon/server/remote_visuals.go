@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -78,22 +79,10 @@ func (s *Server) noteRemoteVisualHint(h protocol.HintEvent) {
 }
 
 // visualThreadHost returns the remote host of a thread, "" for one of this
-// machine. The kept history knows the threads of hosts that are away. Unlike
-// resolveThreadHost it asks only hosts that are connected, so it wakes none.
+// machine. Unlike resolveThreadHost it asks only hosts that are connected, so
+// it wakes none.
 func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
-	if t, err := s.store.GetThread(ctx, threadID); err == nil {
-		if t.Subagent != nil && t.Subagent.Status != protocol.SubagentStatusDraft && s.isRemoteHost(t.HostID) {
-			return t.HostID
-		}
-		return ""
-	}
-	s.remoteIndexMu.RLock()
-	hostID := s.remoteThreads[threadID]
-	s.remoteIndexMu.RUnlock()
-	if hostID != "" {
-		return hostID
-	}
-	if hostID, _, _ := s.store.LookupRemoteThreadHistoryCacheHost(ctx, threadID); hostID != "" && s.isRemoteHost(hostID) {
+	if hostID, known := s.knownThreadHost(ctx, threadID); known {
 		return hostID
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
@@ -101,7 +90,9 @@ func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
 		if peer == nil {
 			continue
 		}
-		own, err := peer.ThreadList(ctx, hostOwnThreads)
+		callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		own, err := peer.ThreadList(callCtx, hostOwnThreads)
+		cancel()
 		if err != nil {
 			continue
 		}
@@ -113,6 +104,24 @@ func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
 		}
 	}
 	return ""
+}
+
+// knownThreadHost is visualThreadHost without asking anyone. The kept history
+// knows the threads of hosts that are away.
+func (s *Server) knownThreadHost(ctx context.Context, threadID string) (hostID string, known bool) {
+	if t, err := s.store.GetThread(ctx, threadID); err == nil {
+		if t.Subagent != nil && t.Subagent.Status != protocol.SubagentStatusDraft && s.isRemoteHost(t.HostID) {
+			return t.HostID, true
+		}
+		return "", true
+	}
+	s.remoteIndexMu.RLock()
+	hostID = s.remoteThreads[threadID]
+	s.remoteIndexMu.RUnlock()
+	if hostID == "" {
+		hostID, _, _ = s.store.LookupRemoteThreadHistoryCacheHost(ctx, threadID)
+	}
+	return hostID, hostID != "" && s.isRemoteHost(hostID)
 }
 
 // visualPeer connects to hostID without waking it: looking at a visual isn't
@@ -150,6 +159,10 @@ func (s *Server) findRemoteVisual(ctx context.Context, id string) (remoteVisual,
 		for _, t := range threads {
 			owners = append(owners, remoteVisualOwner{threadID: t[0], hostID: t[1]})
 		}
+		// A host that is away must not use up the time of one that answers.
+		sort.SliceStable(owners, func(i, j int) bool {
+			return s.connectedVisualPeer(owners[i].hostID) != nil && s.connectedVisualPeer(owners[j].hostID) == nil
+		})
 	}
 	var failed error
 	for _, owner := range owners {
