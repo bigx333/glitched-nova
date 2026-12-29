@@ -815,7 +815,7 @@ func (g PRGitPublisher) Prepare(ctx context.Context, repoDir string, a protocol.
 		return "", err
 	}
 	dir := filepath.Join(tmp, "checkout")
-	if _, err = run(ctx, "-c", "core.hooksPath="+os.DevNull, "worktree", "add", "--detach", dir, a.HeadSHA); err != nil {
+	if err = g.Runner.AddDetachedWorktree(ctx, repoDir, dir, a.HeadSHA); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		_, _ = run(cleanupCtx, "worktree", "remove", "--force", dir)
 		cancel()
@@ -921,10 +921,14 @@ func (g PRGitPublisher) Publish(ctx context.Context, dir string, a protocol.PRAu
 	if err := g.rejectForbiddenPaths(ctx, dir, a.HeadSHA, sha); err != nil {
 		return false, err
 	}
+	// Before the LFS files too, which are sent on their own.
+	if err = g.Runner.RefusePush(ctx, dir, "origin", sha); err != nil {
+		return false, err
+	}
 	if err = g.Runner.PushLFS(ctx, dir, sha); err != nil {
 		return false, err
 	}
-	_, err = g.Runner.RunText(ctx, dir, git.PriorityBackground, nil, "push", "--", "origin", sha+":refs/heads/"+a.HeadBranch)
+	err = g.Runner.PushRef(ctx, dir, git.PriorityBackground, "origin", sha+":refs/heads/"+a.HeadBranch)
 	return err == nil, err
 }
 

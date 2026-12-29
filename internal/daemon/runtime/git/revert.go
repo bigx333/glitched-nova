@@ -83,6 +83,9 @@ func (v *Reverter) Revert(ctx context.Context, dir, path, digest string, n int) 
 	if top, err = v.top(ctx, dir); err != nil {
 		return "", "", false, err
 	}
+	if err := v.run.refuseDataDir(ctx, top, path); err != nil {
+		return top, "", false, err
+	}
 	defer v.lock(top)()
 	was, err := readState(top, path)
 	if err != nil {
@@ -132,6 +135,9 @@ func (v *Reverter) Undo(ctx context.Context, id string) (top, path string, err e
 	}
 	u := v.undos[i]
 	v.mu.Unlock()
+	if err := v.run.refuseDataDir(ctx, u.top, u.path); err != nil {
+		return u.top, u.path, err
+	}
 	defer v.lock(u.top)()
 	now, err := readState(u.top, u.path)
 	if err != nil {
@@ -161,11 +167,7 @@ func (v *Reverter) lock(top string) func() {
 }
 
 func (v *Reverter) top(ctx context.Context, dir string) (string, error) {
-	out, err := v.run.RunText(ctx, dir, PriorityInteractive, nil, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", err
-	}
-	return canonicalPath(resolveRelative(dir, strings.TrimSpace(out))), nil
+	return v.run.topLevel(ctx, dir)
 }
 
 // readState reads the file itself: no link leads to it.

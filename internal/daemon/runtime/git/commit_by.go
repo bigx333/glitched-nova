@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -103,11 +104,43 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 	if strings.TrimSpace(message) == "" {
 		return "", errors.New("git: commit message is required")
 	}
-	stage := []string{"add", "-A"}
-	if len(o.Paths) > 0 {
-		stage = append([]string{"add", "--"}, o.Paths...)
+	rel, top, place := "", "", ""
+	if r.DataDir() != "" {
+		var err error
+		if top, err = r.topLevel(ctx, dir); err != nil {
+			return "", err
+		}
+		if place, rel, err = r.dataDirOfRepo(ctx, dir); err != nil {
+			return "", err
+		}
 	}
-	if _, _, err := r.Run(ctx, dir, PriorityInteractive, nil, stage...); err != nil {
+	if rel == "" {
+		return r.commitStaging(ctx, dir, message, o, withoutDataDir("", o.Paths...), nil)
+	}
+	for _, p := range o.Paths {
+		if in, err := filepath.Rel(top, canonicalPath(resolveRelative(dir, p))); err == nil {
+			if inside, _ := placeOf(place, rel, in); inside {
+				return "", ErrDataDir
+			}
+		}
+	}
+	var sha string
+	err := r.withIndex(ctx, dir, func(index map[string]string) error {
+		err := r.refuseStagedDataDir(ctx, top, rel, index)
+		if err == nil {
+			sha, err = r.commitStaging(ctx, dir, message, o, withoutDataDir(rel, o.Paths...), index)
+		}
+		return err
+	})
+	return sha, err
+}
+
+func (r *Runner) commitStaging(ctx context.Context, dir, message string, o CommitOptions, paths []string, env map[string]string) (string, error) {
+	stage := []string{"add"}
+	if len(o.Paths) == 0 {
+		stage = append(stage, "-A")
+	}
+	if _, _, err := r.Run(ctx, dir, PriorityInteractive, env, append(stage, paths...)...); err != nil {
 		return "", err
 	}
 	args := r.identityArgs(ctx, dir, o.By)
@@ -123,7 +156,7 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 		run, cancel = context.WithTimeout(ctx, signingPatience)
 		defer cancel()
 	}
-	if _, _, err := r.Run(run, dir, PriorityInteractive, nil, append(args, commit...)...); err != nil {
+	if _, _, err := r.Run(run, dir, PriorityInteractive, env, append(args, commit...)...); err != nil {
 		if o.Sign {
 			return "", fmt.Errorf("nothing was committed, as it couldn't be signed; the changes are staged: %w", err)
 		}

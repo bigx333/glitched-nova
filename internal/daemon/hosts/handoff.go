@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -734,6 +736,13 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 	} else {
 		diffArgs = append(diffArgs, "--cached")
 	}
+	outside, err := localGit.WithoutDataDir(ctx, st.WorktreePath)
+	if err != nil {
+		snap.Warnings = append(snap.Warnings, fmt.Sprintf("could not read the source worktree: %v", err))
+		return snap
+	}
+	diffArgs = append(diffArgs, outside...)
+	files := workspace.NewFS(workspace.WithDataDir(localGit.DataDir()))
 	if rawOut, _, rerr := localGit.Run(ctx, worktreePath, git.PriorityInteractive, nil, diffArgs...); rerr == nil {
 		if len(rawOut) <= maxDirtyTransferBytes {
 			snap.RawPatch = string(rawOut)
@@ -745,7 +754,7 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 	usedBytes := len(snap.RawPatch)
 	for _, df := range snap.DiffFiles {
 		if df.Status == "added" && !df.Binary {
-			if data, rerr := os.ReadFile(filepath.Join(worktreePath, filepath.FromSlash(df.Path))); rerr == nil && utf8.Valid(data) {
+			if data, tooLarge, rerr := readDirtyFile(files, st.WorktreePath, df.Path, maxDirtyTransferBytes); rerr == nil && !tooLarge && utf8.Valid(data) {
 				if usedBytes+len(data) <= maxDirtyTransferBytes {
 					snap.AddedContent[df.Path] = string(data)
 					usedBytes += len(data)
@@ -755,16 +764,14 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 	}
 
 	for _, rel := range st.Untracked {
-		fullPath := filepath.Join(worktreePath, filepath.FromSlash(rel))
-		info, serr := os.Stat(fullPath)
-		if serr != nil || info.IsDir() {
-			continue
+		data, tooLarge, rerr := readDirtyFile(files, st.WorktreePath, rel, maxDirtyTransferBytes-usedBytes)
+		if errors.Is(rerr, workspace.ErrNotRegularFile) || errors.Is(rerr, os.ErrNotExist) {
+			continue // Such as a new folder, which git names as one.
 		}
-		if int64(usedBytes)+info.Size() > maxDirtyTransferBytes {
+		if tooLarge {
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("skipped untracked file %s: transfer size cap exceeded", rel))
 			continue
 		}
-		data, rerr := os.ReadFile(fullPath)
 		if rerr != nil {
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("failed reading untracked file %s: %v", rel, rerr))
 			continue
@@ -783,17 +790,54 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 	return snap
 }
 
+// readDirtyFile reads a file of the checkout root as a client may read it.
+func readDirtyFile(files *workspace.FS, root, rel string, limit int) (data []byte, tooLarge bool, err error) {
+	if err := plainName(rel); err != nil {
+		return nil, false, err
+	}
+	f, info, err := files.Open(root, rel)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	if info.Size() > int64(limit) {
+		return nil, true, nil
+	}
+	data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	return data, err == nil && len(data) > limit, err
+}
+
+// plainName refuses names that the workspace would take for another file's.
+func plainName(rel string) error {
+	if strings.TrimSpace(rel) != rel || strings.Contains(rel, `\`) {
+		return errors.New("a file with such a name can't be moved")
+	}
+	return nil
+}
+
 func applyDirtySnapshotLocal(ctx context.Context, localGit *git.Runner, targetDir string, snap *dirtySnapshot) (bool, []string) {
 	var warnings []string
 	hadFailure := false
 	appliedAny := false
+	dataDir := ""
+	if localGit != nil {
+		dataDir = localGit.DataDir()
+	}
+	files := workspace.NewFS(workspace.WithDataDir(dataDir))
+	if _, err := files.ResolvePath(targetDir, "", false); err != nil {
+		return false, []string{fmt.Sprintf("the changes were not applied: %v", err)}
+	}
 
 	if strings.TrimSpace(snap.RawPatch) != "" {
 		if localGit == nil {
 			warnings = append(warnings, "local git runner unavailable; could not apply dirty patch")
 			hadFailure = true
 		} else {
-			_, _, err := localGit.RunWithStdin(ctx, targetDir, git.PriorityInteractive, nil,
+			err := localGit.RefusePatch(ctx, targetDir, snap.RawPatch)
+			if err != nil {
+				return false, append(warnings, fmt.Sprintf("dirty patch was not applied, nor was any file copied: %v", err))
+			}
+			_, _, err = localGit.RunWithStdin(ctx, targetDir, git.PriorityInteractive, nil,
 				strings.NewReader(snap.RawPatch), "apply", "--3way", "--whitespace=nowarn")
 			if err != nil {
 				_, _, err2 := localGit.RunWithStdin(ctx, targetDir, git.PriorityInteractive, nil,
@@ -817,13 +861,13 @@ func applyDirtySnapshotLocal(ctx context.Context, localGit *git.Runner, targetDi
 			hadFailure = true
 			continue
 		}
-		dst := filepath.Join(targetDir, cleanRel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			warnings = append(warnings, fmt.Sprintf("mkdir for untracked file %s failed: %v", uf.RelPath, err))
-			hadFailure = true
-			continue
+		err := plainName(uf.RelPath)
+		if err == nil {
+			if _, err = files.CreateFile(ctx, targetDir, uf.RelPath, uf.Content); errors.Is(err, store.ErrAlreadyExists) {
+				_, err = files.WriteFile(ctx, targetDir, uf.RelPath, uf.Content, "")
+			}
 		}
-		if err := os.WriteFile(dst, []byte(uf.Content), 0o644); err != nil {
+		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("write untracked file %s failed: %v", uf.RelPath, err))
 			hadFailure = true
 			continue

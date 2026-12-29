@@ -2627,11 +2627,14 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 
 	// Restore files from the isolated snapshot tree if worktree & git runner exist.
 	if e.git != nil && worktreePath != "" && cp.TreeSHA != "" {
+		if !e.git.SnapshotUsable(ctx, worktreePath, cp.StorePath, cp.TreeSHA) {
+			return fmt.Errorf("%w: this older snapshot may have files of it, so no file was changed", git.ErrDataDir)
+		}
 		extraEnv := map[string]string{}
 		if cp.StorePath != "" {
 			extraEnv["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = cp.StorePath
 		}
-		if _, _, err := e.git.Run(ctx, worktreePath, git.PriorityInteractive, extraEnv, "read-tree", "--reset", "-u", cp.TreeSHA); err != nil {
+		if err := e.git.RestoreTree(ctx, worktreePath, extraEnv, cp.TreeSHA); err != nil {
 			return fmt.Errorf("restore checkpoint tree %s: %w", cp.TreeSHA, err)
 		}
 	}
@@ -5708,10 +5711,11 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 	}
 	if len(prevCPs) > 0 {
 		prev := prevCPs[len(prevCPs)-1]
-		if prev.TreeSHA != "" {
+		usable := e.git == nil || e.git.SnapshotUsable(ctx, p.WorktreePath, prev.StorePath, prev.TreeSHA)
+		if prev.TreeSHA != "" && usable {
 			fromSHA = prev.TreeSHA
 		}
-		if prev.StorePath != "" && prev.StorePath != snapRes.Checkpoint.StorePath {
+		if usable && prev.StorePath != "" && prev.StorePath != snapRes.Checkpoint.StorePath {
 			objDirs = append(objDirs, prev.StorePath)
 		}
 	}

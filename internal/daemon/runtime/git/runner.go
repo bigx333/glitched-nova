@@ -95,6 +95,7 @@ type Runner struct {
 	interactiveSem chan struct{}
 	backgroundSem  chan struct{}
 	person         atomic.Pointer[func() Person] // SetPerson
+	dataDir        atomic.Pointer[string]        // SetDataDir
 }
 
 // NewRunner constructs a Runner with 8 interactive and 2 background slots.
@@ -122,6 +123,7 @@ func DeterministicDiffPrefix() []string {
 		"--no-color",
 		"--no-ext-diff",
 		"--no-textconv",
+		"--submodule=short",
 		"--src-prefix=a/",
 		"--dst-prefix=b/",
 	}
@@ -136,6 +138,7 @@ func DeterministicDiffTreePrefix() []string {
 		"--no-color",
 		"--no-ext-diff",
 		"--no-textconv",
+		"--submodule=short",
 		"--src-prefix=a/",
 		"--dst-prefix=b/",
 	}
@@ -234,7 +237,9 @@ func nonInteractiveGitEnv(base []string, extra map[string]string) []string {
 		// Strip inherited GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_OBJECT_DIRECTORY
 		// so parent shells or hooks cannot corrupt targeted repo commands.
 		switch k {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES":
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+			// Nova's paths have marks of their own.
+			"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS":
 			continue
 		}
 		merged[k] = v
