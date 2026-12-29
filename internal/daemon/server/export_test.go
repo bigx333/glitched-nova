@@ -50,6 +50,18 @@ func (s *Server) CollectLastNews(ctx context.Context, hostID string) error {
 	return s.collectLastNews(ctx, hostID)
 }
 
+// TellCrewToLeave corrects a machine that still has a thread as crew.
+func (s *Server) TellCrewToLeave(ctx context.Context, hostID string, l store.CrewLink) {
+	s.tellCrewToLeave(ctx, hostID, l)
+}
+
+// OpenConns counts the connections of clients.
+func (s *Server) OpenConns() int {
+	s.connsMu.Lock()
+	defer s.connsMu.Unlock()
+	return len(s.conns)
+}
+
 // LockCrewOn holds up collections from a machine, as a joining thread does.
 func (s *Server) LockCrewOn(hostID string) (unlock func()) {
 	return s.subagentPeerLocks.Lock("crew:" + hostID)

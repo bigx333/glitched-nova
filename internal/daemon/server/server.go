@@ -1671,9 +1671,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		// Shutdown closes only the connections that it finds here.
 		s.connsMu.Lock()
-		s.conns[wc] = struct{}{}
+		closing := s.shutting.Load()
+		if !closing {
+			s.conns[wc] = struct{}{}
+		}
 		s.connsMu.Unlock()
+		if closing {
+			wc.closeNow()
+			wc.cleanup()
+			return
+		}
 	}
 
 	defer func() {

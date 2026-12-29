@@ -3776,3 +3776,16 @@ func TestServerShutdownConcurrentWithRequestResolveAndCaptainCreate(t *testing.T
 		_ = agentCli.Close()
 	}
 }
+
+// Clients come back at once when their connection closes, also to a daemon that
+// is closing. None of them may be left with a connection that nobody serves.
+func TestShutdownLeavesNoConnectionOpen(t *testing.T) {
+	srv := startTestServer(t)
+	for range 30 {
+		newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	}
+	if err := srv.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, func() bool { return srv.OpenConns() == 0 }, "the closed daemon still has connections")
+}
