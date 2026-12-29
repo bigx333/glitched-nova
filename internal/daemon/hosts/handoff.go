@@ -87,6 +87,10 @@ func MoveThreadToHost(
 		return protocol.ThreadMoveHostResult{}, err
 	}
 
+	if srcThread.Kind == protocol.ThreadKindCaptain && params.NoCaptain != nil {
+		return protocol.ThreadMoveHostResult{}, params.NoCaptain
+	}
+
 	if params.CaptainMode != "" {
 		srcThread.PermissionMode = params.CaptainMode
 	}
