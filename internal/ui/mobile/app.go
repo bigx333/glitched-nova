@@ -1024,6 +1024,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 			theme.Icon("chevron.left", IconNav, style.Palette.Text)
 		}).OnClick(goBack)
 	}, func() {
+		renderCaptainAccessButton(st, s)
 		ui.Dynamic(func() {
 			_ = s.track()
 			_ = st.Track(state.DomainThreads, state.DomainData)
@@ -1105,6 +1106,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		})
 	}, func() {
 		ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
+			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			renderHubStatusPill(st, s)
 		})
@@ -2108,7 +2110,9 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 			s.DraftEffort = th.Effort
 		}
 		s.DraftSpeed = th.Speed
-		if th.PermissionMode != "" && th.PermissionMode != protocol.PermissionPlan {
+		if th.Kind == protocol.ThreadKindCaptain {
+			// The next new chat doesn't start with a Captain's access.
+		} else if th.PermissionMode != "" && th.PermissionMode != protocol.PermissionPlan {
 			s.DraftPermission = th.PermissionMode
 		} else if th.PermissionMode == protocol.PermissionPlan {
 			s.DraftPermission = protocol.PermissionSupervised
