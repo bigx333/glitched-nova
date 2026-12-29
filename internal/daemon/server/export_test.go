@@ -75,6 +75,11 @@ func (s *Server) SandboxIsFresh(hostID string) bool {
 	return fresh
 }
 
+// EnterSandbox lets work into a sandbox, as every call that starts some does.
+func (s *Server) EnterSandbox(ctx context.Context, hostID string) (leave func(), err error) {
+	return s.enterSandbox(ctx, hostID)
+}
+
 // CleanUpAfterFailedCaptain is what the hub does when the first Captain of a new
 // sandbox could not start.
 func (s *Server) CleanUpAfterFailedCaptain(hostID, captainID string) {

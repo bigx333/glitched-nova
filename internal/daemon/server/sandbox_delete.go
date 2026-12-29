@@ -362,7 +362,6 @@ func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause er
 // destroyFailedSetup deletes a sandbox whose setup failed, with any thread that
 // the setup made there. The user has never worked on it, so nobody is asked.
 func (s *Server) destroyFailedSetup(ctx context.Context, h protocol.Host) error {
-	defer s.closeSandbox(h.ID)()
 	var made []string
 	if h.ID != "" {
 		for _, th := range s.threadsOnHost(ctx, h.ID) {
