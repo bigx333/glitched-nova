@@ -311,6 +311,13 @@ func (m *SnapshotManager) Capture(ctx context.Context, params CaptureParams) (Sn
 		return SnapshotResult{}, fmt.Errorf("git snapshot: write-tree: %w", err)
 	}
 
+	if m.runner.DataDir() != "" {
+		if err := os.WriteFile(filepath.Join(snapRoot, withoutDataDirFile), nil, 0o600); err != nil {
+			_ = os.RemoveAll(snapRoot)
+			return SnapshotResult{}, fmt.Errorf("git snapshot: %w", err)
+		}
+	}
+
 	// Compute diff stats against baseSHA using our isolated object dir + real alternates.
 	numArgs := append(DeterministicDiffTreePrefix(), "-r", "--numstat", "-z", baseSHA, treeSHA)
 	numArgs = append(numArgs, outside...)

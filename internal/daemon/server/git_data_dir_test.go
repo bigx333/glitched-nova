@@ -151,7 +151,13 @@ func TestServer_GitLeavesDataDirAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.Store().CreateTurnDiff(ctx, th.ID, protocol.TurnDiff{TurnIndex: 1, FromSHA: "a", ToSHA: "b", ChangedPaths: []string{secret, "new.txt"}}); err != nil {
+	store := filepath.Join(repo, "data", "snapshots", "t", "s", "objects")
+	write("data/snapshots/t/s/without-data-folder", "")
+	cp, err := srv.Store().CreateCheckpoint(ctx, protocol.Checkpoint{ThreadID: th.ID, TurnIndex: 1, TreeSHA: "b", BaseSHA: "a", StorePath: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store().CreateTurnDiff(ctx, th.ID, protocol.TurnDiff{TurnIndex: 1, CheckpointID: cp.ID, FromSHA: "a", ToSHA: "b", ChangedPaths: []string{secret, "new.txt"}}); err != nil {
 		t.Fatal(err)
 	}
 	var turns protocol.GitTurnsResult

@@ -407,7 +407,11 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 	if err := r.RefusePush(ctx, dir, remote, branch); err != nil {
 		return err
 	}
-	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, args...)
+	settings, err := r.pushSubmodules(ctx, dir)
+	if err != nil {
+		return err
+	}
+	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, append(settings, args...)...)
 	return err
 }
 

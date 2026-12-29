@@ -197,7 +197,9 @@ func (r *Runner) RefusePatch(ctx context.Context, dir, patch string) error {
 		return nil
 	}
 	top, err := r.topLevel(ctx, dir)
-	if err != nil {
+	if IsNotRepo(err) {
+		return nil // Such as a scratch folder.
+	} else if err != nil {
 		return err
 	}
 	rel, err := r.dataDirIn(top)
@@ -353,9 +355,8 @@ func (r *Runner) RestoreTree(ctx context.Context, dir string, env map[string]str
 // checkoutArgs returns the arguments that switch dir to branch. It refuses if
 // that would change files in the data folder.
 func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string, error) {
-	args := []string{"checkout", branch, "--"}
 	if r.DataDir() == "" {
-		return args, nil
+		return []string{"checkout", branch, "--"}, nil
 	}
 	top, err := r.topLevel(ctx, dir)
 	if err != nil {
@@ -363,11 +364,13 @@ func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string
 	}
 	rel, err := r.dataDirIn(top)
 	if err != nil || rel == "" {
-		return args, err
+		return []string{"checkout", branch, "--"}, err
 	}
+	// The data folder could be in a submodule.
+	args := []string{"-c", "submodule.recurse=false", "checkout", branch, "--"}
 	var targets []string
 	for _, rev := range []string{"refs/heads/" + branch, branch} { // As git looks for it.
-		if sha, err := r.ResolveRev(ctx, dir, rev+"^{commit}"); err == nil {
+		if sha, err := r.commitOf(ctx, dir, rev); err == nil {
 			targets = []string{sha}
 			break
 		}
@@ -379,7 +382,7 @@ func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string
 		}
 		if targets = strings.Fields(out); len(targets) == 0 {
 			// Not from a place that wasn't looked at.
-			return []string{"checkout", "--no-guess", branch, "--"}, nil
+			return []string{"-c", "submodule.recurse=false", "checkout", "--no-guess", branch, "--"}, nil
 		}
 	}
 	var now []string
@@ -400,6 +403,24 @@ func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string
 	return args, nil
 }
 
+// pushSubmodules returns the setting that has git refuse, rather than push,
+// commits of submodules, where it would push them: the data folder could be in one.
+func (r *Runner) pushSubmodules(ctx context.Context, dir string) ([]string, error) {
+	if r.DataDir() == "" {
+		return nil, nil
+	}
+	_, rel, err := r.dataDirOfRepo(ctx, dir)
+	if err != nil || rel == "" {
+		return nil, err
+	}
+	for _, key := range []string{"push.recurseSubmodules", "submodule.recurse"} {
+		if v, err := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", key); err == nil && !slices.Contains([]string{"no", "false", "off", "0"}, strings.ToLower(v)) {
+			return []string{"-c", "push.recurseSubmodules=check"}, nil
+		}
+	}
+	return nil, nil
+}
+
 // RefusePush refuses to push ref from dir, or what git would push if it is "",
 // if that takes along commits with files of the data folder.
 func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error {
@@ -407,7 +428,8 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 	if err != nil || rel == "" {
 		return err
 	}
-	src, _, _ := strings.Cut(strings.TrimPrefix(ref, "+"), ":")
+	ref = strings.TrimPrefix(ref, "+")
+	src, _, _ := strings.Cut(ref, ":")
 	switch {
 	case src != "":
 	case strings.HasPrefix(ref, ":") && ref != ":":
@@ -421,8 +443,13 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 			src = "--all"
 		}
 	}
-	out, err := r.RunText(ctx, dir, PriorityInteractive, nil, "rev-list", "--full-history", "--max-count=1", src,
-		"--not", "--remotes="+remote, "--", onlyDataDir(rel))
+	args := []string{"rev-list", "--full-history", "--max-count=1", src}
+	from, ferr := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", "--all", remote)
+	to, terr := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", "--push", "--all", remote)
+	if ferr == nil && terr == nil && from == to {
+		args = append(args, "--not", "--remotes="+remote) // It has these already.
+	}
+	out, err := r.RunText(ctx, dir, PriorityInteractive, nil, append(args, "--", onlyDataDir(rel))...)
 	if err != nil {
 		return err
 	}
@@ -433,48 +460,82 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 }
 
 // ClientRevs returns a check for revisions that a client names to see what they
-// have in the repository of dir. Only the whole of a commit or of one of trees
-// may be shown: elsewhere in it, the data folder would have another path.
-func (r *Runner) ClientRevs(ctx context.Context, dir string, trees []string) (func(rev string) (string, error), error) {
+// have in the repository of dir. Only the whole of a commit, or a snapshot, may
+// be shown: elsewhere in a commit, the data folder would have another path.
+// clean has the commits of snapshots that are those commits.
+func (r *Runner) ClientRevs(ctx context.Context, dir string, snapshots []string, clean map[string]string) (func(rev string) (string, error), error) {
 	_, rel, err := r.dataDirOfRepo(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
 	return func(rev string) (string, error) {
-		if rel == "" || rev == "" || rev == EmptyTreeSHA || slices.Contains(trees, rev) {
+		if rel == "" || rev == "" || rev == EmptyTreeSHA || slices.Contains(snapshots, rev) {
 			return rev, nil
 		}
-		sha, err := r.ResolveRev(ctx, dir, rev+"^{commit}")
+		if base := clean[rev]; base != "" {
+			rev = base
+		}
+		sha, err := r.commitOf(ctx, dir, rev)
 		if err != nil {
-			return "", fmt.Errorf("%w: only commits and snapshots can be compared where it is in the repository: %w", ErrDataDir, err)
+			return "", fmt.Errorf("%w: only commits and newer snapshots can be compared where it is in the repository: %w", ErrDataDir, err)
 		}
 		return sha, nil
 	}, nil
 }
 
-// SnapshotsFit reports whether snapshots of the checkout from may be shown for
-// dir: those of another repository could have the data folder elsewhere.
-func (r *Runner) SnapshotsFit(ctx context.Context, dir, from string) bool {
-	if r.DataDir() == "" || dir == from {
+// commitOf resolves rev by itself first: at the end of "commit:path", "^{commit}"
+// would be a part of the path.
+func (r *Runner) commitOf(ctx context.Context, dir, rev string) (string, error) {
+	sha, err := r.ResolveRev(ctx, dir, rev)
+	if err != nil {
+		return "", err
+	}
+	return r.ResolveRev(ctx, dir, sha+"^{commit}")
+}
+
+// withoutDataDirFile is beside the objects of a snapshot that was made without
+// the data folder.
+const withoutDataDirFile = "without-data-folder"
+
+// SnapshotUsable reports whether the snapshot with that store may be shown or
+// gone back to. Older ones could have the data folder, at a place that depends
+// on the checkout they were made of, which isn't known.
+func (r *Runner) SnapshotUsable(storePath string) bool {
+	if storePath == "" || !r.dataDirInCheckout() {
 		return true
 	}
-	_, here, err := r.dataDirOfRepo(ctx, dir)
-	if err != nil {
+	_, err := os.Lstat(filepath.Join(filepath.Dir(storePath), withoutDataDirFile))
+	return err == nil
+}
+
+// dataDirInCheckout reports whether any folder above the data folder is one of
+// a repository.
+func (r *Runner) dataDirInCheckout() bool {
+	if r.DataDir() == "" {
 		return false
 	}
-	_, there, err := r.dataDirOfRepo(ctx, from)
-	if err != nil { // It is gone.
-		return here == ""
+	for cur := canonicalPath(r.DataDir()); ; {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		if _, err := os.Lstat(filepath.Join(parent, ".git")); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		cur = parent
 	}
-	if here == "" && there == "" {
-		return true
+}
+
+// ChangedPaths returns the files that a turn changed, without those of the data
+// folder. They are left out if it can't be told which those are.
+func (r *Runner) ChangedPaths(ctx context.Context, dir, storePath string, paths []string) []string {
+	if !r.dataDirInCheckout() {
+		return paths
 	}
-	a, err := r.commonDir(ctx, dir)
-	if err != nil {
-		return false
+	if storePath == "" || !r.SnapshotUsable(storePath) {
+		return nil
 	}
-	b, err := r.commonDir(ctx, from)
-	return err == nil && a == b
+	return r.OutsideDataDir(ctx, dir, paths)
 }
 
 func (r *Runner) topLevel(ctx context.Context, dir string) (string, error) {

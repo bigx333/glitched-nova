@@ -218,8 +218,8 @@ func (s *Server) findWorktreePath(ctx context.Context, explicitPath, threadID st
 }
 
 // clientRevs checks the two revisions of a diff that a client asks for.
-func (s *Server) clientRevs(ctx context.Context, dir string, trees []string, from, to string) (string, string, error) {
-	check, err := s.git.ClientRevs(ctx, dir, trees)
+func (s *Server) clientRevs(ctx context.Context, dir string, snapshots []string, clean map[string]string, from, to string) (string, string, error) {
+	check, err := s.git.ClientRevs(ctx, dir, snapshots, clean)
 	if err != nil {
 		return "", "", err
 	}
@@ -343,13 +343,20 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		case protocol.DiffScopeTurn:
 			fromSHA := p.FromSHA
 			toSHA := p.ToSHA
-			var objDirs, trees []string
-			from, _ := s.findWorktreePath(ctx, "", p.ThreadID)
-			if p.ThreadID != "" && s.git.SnapshotsFit(ctx, dir, from) {
+			var objDirs, snapshots []string
+			clean := map[string]string{}
+			if p.ThreadID != "" {
 				cps, _ := s.store.ListCheckpoints(ctx, p.ThreadID)
 				seen := make(map[string]bool)
 				for _, cp := range cps {
-					trees = append(trees, cp.TreeSHA)
+					if !s.git.SnapshotUsable(cp.StorePath) {
+						continue
+					}
+					if cp.StorePath == "" {
+						clean[cp.TreeSHA] = cp.BaseSHA
+					} else {
+						snapshots = append(snapshots, cp.TreeSHA)
+					}
 					if cp.StorePath != "" && !seen[cp.StorePath] {
 						seen[cp.StorePath] = true
 						objDirs = append(objDirs, cp.StorePath)
@@ -358,7 +365,6 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 				if fromSHA == "" || toSHA == "" {
 					if tds, err := s.store.ListTurnDiffs(ctx, p.ThreadID); err == nil && len(tds) > 0 {
 						last := tds[len(tds)-1]
-						trees = append(trees, last.FromSHA, last.ToSHA)
 						if fromSHA == "" {
 							fromSHA = last.FromSHA
 						}
@@ -369,13 +375,15 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 				}
 			}
 			if fromSHA != "" && toSHA != "" {
-				if fromSHA, toSHA, err = s.clientRevs(ctx, dir, trees, fromSHA, toSHA); err != nil {
-					return nil, err
-				}
-				bundle, err := s.snapshots.DiffTrees(ctx, dir, objDirs, fromSHA, toSHA, p.Path)
+				from, to, err := s.clientRevs(ctx, dir, snapshots, clean, fromSHA, toSHA)
 				if err != nil {
 					return nil, err
 				}
+				bundle, err := s.snapshots.DiffTrees(ctx, dir, objDirs, from, to, p.Path)
+				if err != nil {
+					return nil, err
+				}
+				bundle.Diff.FromSHA, bundle.Diff.ToSHA = fromSHA, toSHA
 				bundle.Diff.Scope = protocol.DiffScopeTurn
 				return bundle.Diff, nil
 			}
@@ -400,13 +408,15 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 				}
 			}
 			if fromSHA != "" && toSHA != "" {
-				if fromSHA, toSHA, err = s.clientRevs(ctx, dir, nil, fromSHA, toSHA); err != nil {
-					return nil, err
-				}
-				bundle, err := s.snapshots.DiffTrees(ctx, dir, nil, fromSHA, toSHA, p.Path)
+				from, to, err := s.clientRevs(ctx, dir, nil, nil, fromSHA, toSHA)
 				if err != nil {
 					return nil, err
 				}
+				bundle, err := s.snapshots.DiffTrees(ctx, dir, nil, from, to, p.Path)
+				if err != nil {
+					return nil, err
+				}
+				bundle.Diff.FromSHA, bundle.Diff.ToSHA = fromSHA, toSHA
 				bundle.Diff.Scope = protocol.DiffScopePRPreview
 				return bundle.Diff, nil
 			}
@@ -433,10 +443,15 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		if err != nil {
 			return nil, err
 		}
-		if dir, err := s.findWorktreePath(ctx, "", p.ID); err == nil {
-			for i := range turns { // Old ones may name files of the data folder.
-				turns[i].ChangedPaths = s.git.OutsideDataDir(ctx, dir, turns[i].ChangedPaths)
+		dir, _ := s.findWorktreePath(ctx, "", p.ID)
+		stores := map[string]string{}
+		if cps, err := s.store.ListCheckpoints(ctx, p.ID); err == nil {
+			for _, cp := range cps {
+				stores[cp.ID] = cp.StorePath
 			}
+		}
+		for i, t := range turns { // Old ones may name files of the data folder.
+			turns[i].ChangedPaths = s.git.ChangedPaths(ctx, dir, stores[t.CheckpointID], t.ChangedPaths)
 		}
 		return protocol.GitTurnsResult{Turns: turns}, nil
 

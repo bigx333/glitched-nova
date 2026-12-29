@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -730,7 +731,7 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 	usedBytes := len(snap.RawPatch)
 	for _, df := range snap.DiffFiles {
 		if df.Status == "added" && !df.Binary {
-			if data, _, rerr := readDirtyFile(files, st.WorktreePath, df.Path, maxDirtyTransferBytes); rerr == nil && utf8.Valid(data) {
+			if data, tooLarge, rerr := readDirtyFile(files, st.WorktreePath, df.Path, maxDirtyTransferBytes); rerr == nil && !tooLarge && utf8.Valid(data) {
 				if usedBytes+len(data) <= maxDirtyTransferBytes {
 					snap.AddedContent[df.Path] = string(data)
 					usedBytes += len(data)
@@ -741,7 +742,7 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 
 	for _, rel := range st.Untracked {
 		data, tooLarge, rerr := readDirtyFile(files, st.WorktreePath, rel, maxDirtyTransferBytes-usedBytes)
-		if errors.Is(rerr, errNotAFile) || errors.Is(rerr, os.ErrNotExist) {
+		if errors.Is(rerr, workspace.ErrNotRegularFile) || errors.Is(rerr, os.ErrNotExist) {
 			continue // Such as a new folder, which git names as one.
 		}
 		if tooLarge {
@@ -766,29 +767,21 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 	return snap
 }
 
-var errNotAFile = errors.New("not a regular file")
-
 // readDirtyFile reads a file of the checkout root as a client may read it.
 func readDirtyFile(files *workspace.FS, root, rel string, limit int) (data []byte, tooLarge bool, err error) {
 	if err := plainName(rel); err != nil {
 		return nil, false, err
 	}
-	abs, err := files.ResolvePath(root, rel, false)
+	f, info, err := files.Open(root, rel)
 	if err != nil {
 		return nil, false, err
 	}
-	info, err := os.Lstat(abs)
-	if err != nil {
-		return nil, false, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, false, errNotAFile
-	}
+	defer f.Close()
 	if info.Size() > int64(limit) {
 		return nil, true, nil
 	}
-	data, err = os.ReadFile(abs)
-	return data, false, err
+	data, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	return data, err == nil && len(data) > limit, err
 }
 
 // plainName refuses names that the workspace would take for another file's.

@@ -274,17 +274,23 @@ func TestDataDirByAnotherRevision(t *testing.T) {
 	ctx := context.Background()
 	d := newDataDirRepo(t)
 	d.git("add", "-A")
+	// A folder with a name that git can take for a request for a commit.
+	index := map[string]string{"GIT_INDEX_FILE": filepath.Join(d.top, ".git", "index")}
+	if _, err := NewRunner().RunText(ctx, d.top, PriorityInteractive, index, "update-index", "--add", "--cacheinfo", "100644,"+d.git("rev-parse", "HEAD:a.txt")+",odd^{commit}/secret"); err != nil {
+		t.Fatal(err)
+	}
+	const odd = "HEAD:odd"
 	d.git("commit", "-q", "-m", "all")
 	snapshot := d.git("rev-parse", "HEAD~1^{tree}")
-	check, err := d.run.ClientRevs(ctx, d.top, []string{snapshot})
+	check, err := d.run.ClientRevs(ctx, d.top, []string{snapshot}, map[string]string{"clean": "HEAD~1", "odd": "HEAD:nova"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rev := range []string{"HEAD:nova", "HEAD:nova/data", d.git("rev-parse", "HEAD:nova"), "HEAD:nova/data/nova.db", "HEAD^{tree}"} {
+	for _, rev := range []string{"HEAD:nova", "HEAD:nova/data", d.git("rev-parse", "HEAD:nova"), "HEAD:nova/data/nova.db", "HEAD^{tree}", "odd", odd} {
 		_, err := check(rev)
 		d.wantRefused(rev, err)
 	}
-	for rev, want := range map[string]string{"HEAD": d.git("rev-parse", "HEAD"), snapshot: snapshot, EmptyTreeSHA: EmptyTreeSHA} {
+	for rev, want := range map[string]string{"HEAD": d.git("rev-parse", "HEAD"), snapshot: snapshot, EmptyTreeSHA: EmptyTreeSHA, "clean": d.git("rev-parse", "HEAD~1")} {
 		if got, err := check(rev); err != nil || got != want {
 			t.Errorf("%s = %q, %v, want %q", rev, got, err, want)
 		}
@@ -297,13 +303,48 @@ func TestDataDirByAnotherRevision(t *testing.T) {
 	if err != nil || len(bundle.Diff.Files) != 0 {
 		t.Errorf("diff in another worktree = %q, %v", diffPaths(bundle.Diff.Files), err)
 	}
-	if !d.run.SnapshotsFit(ctx, other, d.top) || !d.run.SnapshotsFit(ctx, d.top, other) {
-		t.Error("worktrees of one repository can't show each other's snapshots")
+}
+
+// Snapshots from before the data folder was left out aren't used any more, as a
+// thread can have moved to another checkout since. Others don't lose theirs.
+func TestDataDirSnapshotUsable(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	d.write("a.txt", "two\n")
+	capture := func(r *Runner) string {
+		t.Helper()
+		snap, err := NewSnapshotManager(r, d.data).Capture(ctx, CaptureParams{ThreadID: "t", WorktreePath: d.top})
+		if err != nil || snap.Checkpoint.StorePath == "" {
+			t.Fatalf("%+v, %v", snap, err)
+		}
+		return snap.Checkpoint.StorePath
 	}
-	inner := filepath.Join(d.top, "nova")
-	d.git("init", "-q", inner)
-	if d.run.SnapshotsFit(ctx, d.top, inner) || d.run.SnapshotsFit(ctx, other, inner) {
-		t.Error("snapshots of a repository with another root are shown")
+	old, now := capture(NewRunner()), capture(d.run)
+	if d.run.SnapshotUsable(old) || !d.run.SnapshotUsable(now) || !d.run.SnapshotUsable("") {
+		t.Error("only the old snapshot is one that may have the data folder")
+	}
+	paths := []string{"a.txt", "nova/data/nova.db"}
+	if got := d.run.ChangedPaths(ctx, d.top, old, paths); got != nil {
+		t.Errorf("files of the old one = %q", got)
+	}
+	if got := d.run.ChangedPaths(ctx, d.top, now, paths); !slices.Equal(got, paths[:1]) {
+		t.Errorf("files of the new one = %q", got)
+	}
+	d.run.SetDataDir(t.TempDir())
+	if !d.run.SnapshotUsable(old) || !slices.Equal(d.run.ChangedPaths(ctx, d.top, old, paths), paths) {
+		t.Error("with the data folder outside all checkouts, an old snapshot is refused")
+	}
+}
+
+func TestDataDirIgnoresPathspecSettings(t *testing.T) {
+	t.Setenv("GIT_LITERAL_PATHSPECS", "1")
+	d := newDataDirRepo(t)
+	d.write("a.txt", "two\n")
+	for filter, want := range map[string][]string{"": {"a.txt"}, "nova/data/secrets/env": nil} {
+		diff, err := d.run.DiffUncommitted(context.Background(), d.top, filter)
+		if got := diffPaths(diff.Files); err != nil || !slices.Equal(got, want) {
+			t.Errorf("diff of %q = %q, %v, want %q", filter, got, err, want)
+		}
 	}
 }
 
@@ -380,6 +421,8 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	d.git("checkout", "-q", "-b", "fine", "origin/main")
 	d.git("config", "push.default", "matching")
 	d.wantRefused("push of all branches", d.run.Push(ctx, d.top, "", "", false))
+	d.git("config", "push.default", "simple")
+	d.wantRefused("forced push of all branches", d.run.Push(ctx, d.top, "", "+:", false))
 	if err := d.run.Push(ctx, d.top, "", "fine", false); err != nil {
 		t.Error(err)
 	}
@@ -390,6 +433,10 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	if err := d.run.Push(ctx, d.top, "", "main", false); err != nil {
 		t.Error(err)
 	}
+	second := t.TempDir()
+	d.git("init", "-q", "--bare", second)
+	d.git("config", "remote.origin.pushurl", second)
+	d.wantRefused("push to a place that hasn't got it", d.run.Push(ctx, d.top, "", "main", false))
 }
 
 func TestDataDirInFolderWithSpace(t *testing.T) {
@@ -424,6 +471,13 @@ func TestDataDirInSubmodule(t *testing.T) {
 	outer.git("config", "diff.submodule", "diff")
 	outer.write("sub/nova/data/secrets/env", "KEY=changed "+secretText+"\n")
 	d.run.SetDataDir(filepath.Join(outer.top, "sub", "nova", "data"))
+	outer.git("config", "submodule.recurse", "true")
+	if args, err := d.run.checkoutArgs(ctx, outer.top, "HEAD"); err != nil || !slices.Contains(args, "submodule.recurse=false") {
+		t.Errorf("switching = git %q, %v", args, err)
+	}
+	if args, err := d.run.pushSubmodules(ctx, outer.top); err != nil || !slices.Contains(args, "push.recurseSubmodules=check") {
+		t.Errorf("push = git %q, %v", args, err)
+	}
 	diff, err := d.run.DiffUncommitted(ctx, outer.top, "")
 	if err != nil {
 		t.Fatal(err)
@@ -505,6 +559,9 @@ func TestDataDirIsNotPatched(t *testing.T) {
 	}
 	if err := d.run.RefusePatch(ctx, d.top, patch(func() { d.git("mv", "a.txt", "nova/b.txt") })); err != nil {
 		t.Errorf("a patch beside the folder: %v", err)
+	}
+	if err := d.run.RefusePatch(ctx, t.TempDir(), "x"); err != nil {
+		t.Errorf("a patch for a folder without git: %v", err)
 	}
 	if got := d.run.OutsideDataDir(ctx, filepath.Join(d.top, "nova"), []string{"a.txt", "nova/data/nova.db", "nova/data", "nova/database"}); !slices.Equal(got, []string{"a.txt", "nova/database"}) {
 		t.Errorf("outside = %q", got)
