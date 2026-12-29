@@ -183,11 +183,8 @@ func (e *Engine) threadAtRest(ctx context.Context, as *activeSession) bool {
 	if err != nil || len(queued) > 0 {
 		return false
 	}
-	e.compactMu.Lock()
-	compacting := e.activeCompactions[t.ID] != nil
-	e.compactMu.Unlock()
 	adapter, err := e.registry.Get(as.providerID)
-	if compacting || err != nil || !adapter.Capabilities().ResumeSession {
+	if e.compacting(t.ID) || err != nil || !adapter.Capabilities().ResumeSession {
 		return false
 	}
 	as.mu.Lock()

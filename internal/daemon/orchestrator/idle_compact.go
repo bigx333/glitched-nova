@@ -191,6 +191,14 @@ func (e *Engine) isSilentCompacted(threadID, runID string) bool {
 	return e.silentCompactedRun[threadID] == runID
 }
 
+// compacting reports whether a compaction runs on threadID, in the background
+// or because the user asked for it.
+func (e *Engine) compacting(threadID string) bool {
+	e.compactMu.Lock()
+	defer e.compactMu.Unlock()
+	return e.activeCompactions[threadID] != nil
+}
+
 // preemptIdleCompaction cancels any in-flight silent /compact on threadID and
 // waits for it to release its provider session before a user turn begins.
 func (e *Engine) preemptIdleCompaction(threadID string) {
@@ -281,7 +289,8 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		if _, isRunning := running[id]; isRunning {
 			return
 		}
-		if !e.idleCompactEnabled.Load() {
+		// CompactThread has the thread looked at again when it is over.
+		if !e.idleCompactEnabled.Load() || e.compacting(id) {
 			stopOne(id)
 			return
 		}
@@ -426,15 +435,19 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 		}
 	}()
 
-	compactCtx, cancel := context.WithCancel(parentCtx)
-	doneCh := make(chan struct{})
-	active := &activeIdleCompaction{cancel: cancel, done: doneCh}
-
 	// Whoever sends a message holds the thread's lock from calling compactions
 	// off until the thread is busy. Without it, one that begins in between
 	// would still find the thread idle, and take the message's session.
 	unlock := sync.OnceFunc(e.threadLocks.Lock(thread.ID))
 	defer unlock()
+
+	if e.compacting(thread.ID) {
+		return // The user has asked for one, which is as good.
+	}
+
+	compactCtx, cancel := context.WithCancel(parentCtx)
+	doneCh := make(chan struct{})
+	active := &activeIdleCompaction{cancel: cancel, done: doneCh}
 
 	e.compactMu.Lock()
 	e.activeCompactions[thread.ID] = active

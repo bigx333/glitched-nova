@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -177,6 +178,9 @@ func (a *idleCompactMockAdapter) DriverID() string { return a.driverID }
 func (a *idleCompactMockAdapter) Capabilities() protocol.ProviderCapabilities {
 	return protocol.ProviderCapabilities{Streaming: true, ResumeSession: true}
 }
+func (a *idleCompactMockAdapter) CompactSupport() provider.CompactSupport {
+	return provider.CompactSupport{}
+}
 func (a *idleCompactMockAdapter) Probe(context.Context) (protocol.ProviderInfo, error) {
 	return protocol.ProviderInfo{ID: a.driverID, Available: true, Authenticated: true}, nil
 }
@@ -269,6 +273,9 @@ func (s *idleCompactMockSession) SendTurn(ctx context.Context, input provider.Tu
 					s.adapter.preempted.Store(true)
 					return
 				}
+			}
+			if input.Compact {
+				s.emit(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{}})
 			}
 			s.emit(provider.AgentEvent{
 				Kind: provider.EventUsageUpdate,
@@ -530,6 +537,139 @@ func TestNoCompactionBeginsWhileAMessageIsSent(t *testing.T) {
 	}
 	if n := compactions(); n != 1 {
 		t.Errorf("%d compactions, want only the one before the message", n)
+	}
+}
+
+// A compaction that the user asks for takes the place of one in the background,
+// and none begins there until it is over.
+func TestAskedCompactionRunsAlone(t *testing.T) {
+	for name, finishes := range map[string]bool{"finishes": true, "is given up": false} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			st, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			ad := &idleCompactMockAdapter{driverID: provider.ClaudeDriverID, compactBlock: make(chan struct{})}
+			reg := provider.NewRegistry()
+			reg.Register(ad)
+			now := time.Date(2026, 11, 30, 12, 54, 10, 0, time.UTC)
+			eng, err := NewEngine(Config{Store: st, Registry: reg, Now: func() time.Time { return now }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// began counts the thread's compactions: those in the background,
+			// and those asked for.
+			began := func(th protocol.Thread) (background, asked int) {
+				ad.mu.Lock()
+				defer ad.mu.Unlock()
+				for _, c := range ad.compactCalls {
+					if c.ThreadID == th.ID && c.CompactAsked {
+						asked++
+					} else if c.ThreadID == th.ID {
+						background++
+					}
+				}
+				return background, asked
+			}
+			until := func(what string, done func() bool) {
+				t.Helper()
+				for !done() {
+					if ctx.Err() != nil {
+						t.Fatal("waited in vain until " + what)
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+
+			th := seedCompletedClaudeThread(t, st, now.Add(-54*time.Minute-10*time.Second), now.Add(5*time.Minute+50*time.Second))
+			last, ok := eng.loadIdleCompactLastTurn(ctx, th)
+			if !ok {
+				t.Fatal("no last turn")
+			}
+			eng.SetIdleCompaction(true)
+			defer eng.Shutdown(context.Background())
+			defer cancel() // Shutdown waits for compactions that still run.
+			// The loop begins later, so that nothing else starts one here.
+			begin := func() *atomic.Bool {
+				var over atomic.Bool
+				eng.workersWG.Add(1)
+				go func() {
+					eng.runSilentIdleCompaction(ctx, th, last)
+					over.Store(true)
+				}()
+				return &over
+			}
+
+			first := begin()
+			until("one runs in the background", func() bool { n, _ := began(th); return n == 1 })
+			askedCtx, giveUp := context.WithCancel(ctx)
+			defer giveUp()
+			asked := make(chan error, 1)
+			go func() { asked <- eng.CompactThread(askedCtx, "", protocol.ThreadCompactParams{ThreadID: th.ID}) }()
+			until("the one asked for runs", func() bool { _, n := began(th); return n == 1 })
+
+			until("the first one is over", first.Load)
+
+			second := begin()
+			until("another one begins or stays out", func() bool { n, _ := began(th); return n > 1 || second.Load() })
+			if n, _ := began(th); n != 1 {
+				t.Fatal("one began in the background beside the one asked for")
+			}
+
+			// Once the loop has dealt with both that are over, only the end of
+			// the one asked for can make it look at the thread again.
+			eng.StartEffectWorkers(ctx)
+			until("the loop has heard of both", func() bool { return len(eng.compactDone)+len(eng.compactRescan) == 0 })
+			eng.NotifyThreadChanged("none") // Taken only after what came before is dealt with.
+			until("the loop has gone round", func() bool { return len(eng.compactCheck) == 0 })
+
+			if finishes {
+				close(ad.compactBlock)
+				if err := <-asked; err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			giveUp()
+			if err := <-asked; err == nil {
+				t.Error("a compaction that was given up succeeded")
+			}
+			until("the background has its turn", func() bool { n, _ := began(th); return n == 2 })
+		})
+	}
+}
+
+// One that takes long to end after it was called off still has the
+// conversation, so the next one can't have it yet.
+func TestAskedCompactionWaitsForTheOneBefore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ad := &idleCompactMockAdapter{driverID: provider.ClaudeDriverID}
+	reg := provider.NewRegistry()
+	reg.Register(ad)
+	eng, err := NewEngine(Config{Store: st, Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Shutdown(context.Background())
+	th := seedCompletedClaudeThread(t, st, time.Now(), time.Now().Add(time.Hour))
+	before := &activeIdleCompaction{cancel: func() {}, done: make(chan struct{})}
+	eng.activeCompactions[th.ID] = before
+	err = eng.CompactThread(ctx, "", protocol.ThreadCompactParams{ThreadID: th.ID})
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeUnavailable || !rpcErr.Retryable {
+		t.Errorf("beside one that is still ending: %v", err)
+	}
+	if len(ad.compactCalls) != 0 || eng.activeCompactions[th.ID] != before {
+		t.Error("it took the place of the one that is still ending")
 	}
 }
 
