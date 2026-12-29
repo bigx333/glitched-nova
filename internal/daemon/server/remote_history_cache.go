@@ -178,6 +178,11 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 
 			if cli := s.hosts.ConnectedPeerClient(curHost); cli != nil {
 				syncCtx, cancel := context.WithTimeout(bg, 5*time.Second)
+				// The thread itself too: nobody can ask for its title or todos
+				// once the sandbox is gone.
+				if th, err := cli.ThreadGet(syncCtx, threadID); err == nil && th != nil {
+					_ = s.store.UpsertRemoteThreadReplicaMeta(syncCtx, curHost, *th)
+				}
 				s.fetchAndCacheRemoteThreadHistory(syncCtx, curHost, cli, threadID, false)
 				cancel()
 			}

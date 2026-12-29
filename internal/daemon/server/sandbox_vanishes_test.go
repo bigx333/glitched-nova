@@ -39,8 +39,8 @@ var lostWithSandbox = map[string]string{
 	// Made by threads and never sent to the hub.
 	"visuals":   "CAP-6",
 	"artifacts": "CAP-12", "attachments": "CAP-12", "runs": "CAP-12", "usage": "CAP-12", "tool output": "CAP-12", "diffs": "CAP-12",
-	// The hub copies these only when an app asks for them.
-	"todos": "CAP-12", "subagents": "CAP-12",
+	// The hub copies a draft only when an app asks for it.
+	"subagents": "CAP-12",
 
 	"commits": "CAP-12", "uncommitted changes": "CAP-12",
 }
