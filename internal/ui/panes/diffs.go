@@ -591,6 +591,28 @@ func (ds *diffsPaneState) requeue(comments []diffCommentItem) {
 	ds.bumpComments()
 }
 
+// takeQueued moves the comments of a message from the queue to the posted
+// ones. The user may have removed some of them: the rest is a new message.
+func (ds *diffsPaneState) takeQueued(message []diffCommentItem) []diffCommentItem {
+	in := func(items []diffCommentItem) func(diffCommentItem) bool {
+		return func(c diffCommentItem) bool {
+			return slices.ContainsFunc(items, func(i diffCommentItem) bool { return i.ID == c.ID })
+		}
+	}
+	queued := in(ds.queuedComments)
+	taken := slices.DeleteFunc(slices.Clone(message), func(c diffCommentItem) bool { return !queued(c) })
+	if len(taken) != len(message) {
+		for i := range taken {
+			taken[i].Sent = nil
+		}
+	}
+	ds.queuedComments = slices.DeleteFunc(slices.Clone(ds.queuedComments), in(taken))
+	ds.postedComments = append(ds.postedComments, taken...)
+	ds.syncAnnotations(ds.selectedPath.Peek())
+	ds.bumpComments()
+	return taken
+}
+
 func (ds *diffsPaneState) nextCommentID(prefix string) string {
 	ds.nextCommentSeq++
 	return fmt.Sprintf("%s-%d", prefix, ds.nextCommentSeq)
@@ -1241,24 +1263,18 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 						return
 					}
 					messages := reviewMessages(ds.queuedComments)
-					ds.postedComments = append(ds.postedComments, ds.queuedComments...)
-					ds.queuedComments = nil
-					ds.syncAnnotations(ds.selectedPath.Peek())
-					ds.bumpComments()
-					// One after another, so they arrive in this order.
-					epoch := st.HubEpoch()
+					// One after another, so they arrive in this order. Each stays
+					// queued until its turn, in case that never comes.
 					var next func()
 					next = func() {
-						if len(messages) == 0 {
-							return
+						var sent []diffCommentItem
+						for len(sent) == 0 {
+							if len(messages) == 0 {
+								return
+							}
+							sent = ds.takeQueued(messages[0])
+							messages = messages[1:]
 						}
-						if epoch != st.HubEpoch() {
-							// Another hub's now: the rest waits for this one.
-							ds.requeue(slices.Concat(messages...))
-							return
-						}
-						sent := messages[0]
-						messages = messages[1:]
 						ds.sendReview(m, st, threadID, formatBatchReviewComments(sent), sent, func() {
 							toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))
 							if len(sent) == 1 {

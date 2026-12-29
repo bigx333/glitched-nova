@@ -972,9 +972,10 @@ func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 	bk.onSend = func() { <-switched }
 	bk.mu.Unlock()
 	click("Send Review (2)")
+	waitUntil(t, tt, "the second message to wait its turn", func() bool { return tt.HasText("Send Review (1)") })
 	st.ResetForHubSwitch()
 	close(switched)
-	waitUntil(t, tt, "the unsent comment", func() bool { return tt.HasText("Send Review (1)") })
+	waitUntil(t, tt, "the first message back", func() bool { return tt.HasText("Send Review (2)") })
 	bk.mu.Lock()
 	defer bk.mu.Unlock()
 	if len(bk.sentMessages) != 5 {

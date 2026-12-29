@@ -648,7 +648,8 @@ const reviewCommentSendTimeout = 15 * time.Second
 // sent before has its command ID. giveBack puts the words back where they were
 // written if the hub doesn't take them; without it they wait with the thread's
 // unsent messages. sent, if not nil, says that they arrived in place of the
-// usual notice. done, if not nil, runs once the hub has answered or failed to.
+// usual notice. done, if not nil, runs once the hub has answered or failed to,
+// unless the user has changed hubs.
 func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.UnsentMessage, giveBack, sent, done func()) {
 	comment := strings.TrimSpace(msg.Text)
 	if comment == "" && len(msg.Attachments) == 0 {
@@ -681,11 +682,14 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 				Delivery:      delivery,
 			})
 			m.postUI(st, func() {
+				if epoch != st.HubEpoch() {
+					if err != nil && giveBack != nil {
+						giveBack()
+					}
+					return
+				}
 				if done != nil {
 					defer done()
-				}
-				if epoch != st.HubEpoch() {
-					return
 				}
 				switch {
 				case err != nil:
