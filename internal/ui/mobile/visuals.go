@@ -470,7 +470,7 @@ func renderMobileWidgetVisual(st *state.AppState, s *Shell, p theme.Palette, thr
 			}
 			if !hasSpec {
 				if errText != "" {
-					renderMobileVisualError(p, key+"-err", curVis.Title, errText)
+					renderMobileVisualError(p, key+"-err", curVis.Title, errText, func() { s.retryWidgetSpec(st, curVis.ID, version) })
 					return
 				}
 				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
@@ -530,7 +530,21 @@ func renderMobileImageVisualGroup(st *state.AppState, s *Shell, p theme.Palette,
 	visuals.RenderImageGroup("m-img-"+key, items, cache, p, onLightbox)
 }
 
-func renderMobileVisualError(p theme.Palette, key, title, errText string) {
+// retryWidgetSpec asks again for a widget that couldn't be loaded.
+func (s *Shell) retryWidgetSpec(st *state.AppState, id string, version int) {
+	if st != nil && st.VisualRuntime != nil && st.VisualRuntime.Fetcher != nil {
+		st.VisualRuntime.RetryContent(id, version)
+		return
+	}
+	delete(s.visualSpecs, fmt.Sprintf("%s@v%d", id, version))
+	s.visualSpecRev.Set(s.visualSpecRev.Peek() + 1)
+}
+
+func renderMobileVisualError(p theme.Palette, key, title, errText string, onRetry func()) {
+	maxLines := 2
+	if onRetry != nil {
+		maxLines = 4
+	}
 	ui.Row().Key("m-viserr-"+key).Style(
 		mygostyle.Width(mygostyle.Fill),
 		mygostyle.Align(mygostyle.Center),
@@ -540,7 +554,10 @@ func renderMobileVisualError(p theme.Palette, key, title, errText string) {
 		mygostyle.Background(p.Hover),
 	).Children(func() {
 		theme.Icon("exclamationmark.triangle", 13, p.TextMuted).Style(mygostyle.NoShrink(true))
-		Label(Meta, nonEmpty(title, "Visual")+" · "+nonEmpty(errText, "Failed to render"), p.TextMuted).Style(mygostyle.MaxLines(2), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+		Label(Meta, nonEmpty(title, "Visual")+" · "+nonEmpty(errText, "Failed to render"), p.TextMuted).Style(mygostyle.MaxLines(maxLines), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+		if onRetry != nil {
+			Button("m-viserr-retry-"+key, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Try again"}).OnClick(onRetry)
+		}
 	})
 }
 

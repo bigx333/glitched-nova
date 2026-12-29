@@ -107,6 +107,7 @@ var Tables = []Entry{
 	e(Produced, "remote_threads_replica", "threads", "requests", "queued messages", "reply actions"),
 	e(Produced, "remote_messages_replica", "messages"),
 	e(Produced, "remote_turn_items_replica", "turn items"),
+	e(Produced, "remote_visuals_replica", "visuals"),
 
 	note(Disposable, "worktrees", "where checkouts are on this disk; the code in them is listed under Files"),
 	note(Disposable, "events", "replay log for clients that reconnect; what it reports is in the other tables"),

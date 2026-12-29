@@ -200,6 +200,7 @@ type Server struct {
 	remoteReqs         map[string]string
 	remoteDriveVolumes   map[string]string
 	remoteArtifacts      map[string]string
+	remoteVisuals        map[string]remoteVisualOwner
 	remoteSubagentOwners map[string]string
 
 	remoteHistorySyncMu sync.Mutex
@@ -246,6 +247,11 @@ type Server struct {
 
 	// Serializes visual artifact versioning, atomic disk writes, and DB commits.
 	visualMu sync.Mutex
+
+	// visualCopies are the running copies of remote visuals; true asks for one
+	// more run.
+	visualCopyMu sync.Mutex
+	visualCopies map[visualCopyJob]bool
 
 	// CLI update checker and per-provider update serialization.
 	cliChecker   *cliupdate.Checker
@@ -510,6 +516,8 @@ func New(cfg Config) (*Server, error) {
 		remoteReqs:               make(map[string]string),
 		remoteDriveVolumes:       make(map[string]string),
 		remoteArtifacts:          make(map[string]string),
+		remoteVisuals:            make(map[string]remoteVisualOwner),
+		visualCopies:             make(map[visualCopyJob]bool),
 		remoteSubagentOwners:     make(map[string]string),
 		remoteHistorySync:        make(map[string]*remoteHistorySyncState),
 		prBodyLocks:              make(map[string]*sync.Mutex),
