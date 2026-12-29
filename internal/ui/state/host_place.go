@@ -25,6 +25,9 @@ const (
 	HostPlaceDocker
 	// HostPlaceDeleted is a sandbox that no longer exists. Its chats are kept.
 	HostPlaceDeleted
+	// HostPlaceRemoved is a sandbox that was taken out of Nova but still exists.
+	// Its chats are kept until it is added again.
+	HostPlaceRemoved
 )
 
 // HostPlace says where a host is, for the surfaces that mark where a thread
@@ -59,10 +62,13 @@ func (p HostPlace) Description() string {
 }
 
 // LongLabel reports whether Label can be long: it holds the name of a machine,
-// or says that the machine was deleted.
+// or says that the machine was deleted or removed.
 func (p HostPlace) LongLabel() bool {
-	return p.Kind == HostPlaceDeleted || p.Kind == HostPlaceMachine || p.Kind == HostPlaceDocker && p.Label != "Docker"
+	return p.OnlyChats() || p.Kind == HostPlaceMachine || p.Kind == HostPlaceDocker && p.Label != "Docker"
 }
+
+// OnlyChats reports whether only the chats of the machine are left in Nova.
+func (p HostPlace) OnlyChats() bool { return p.Kind == HostPlaceDeleted || p.Kind == HostPlaceRemoved }
 
 // NamedLabel is Label with the name of a sandbox, for surfaces without
 // tooltips: "Cloud · boat-api".
@@ -97,8 +103,12 @@ func (s *AppState) HostPlace(hostID string) HostPlace {
 		name := s.ActiveHubLabel()
 		return HostPlace{Kind: HostPlaceMachine, Icon: "server.rack", Label: name, Title: "Remote hub", Name: name, Hub: true}
 	}
-	if m, gone := s.DeletedMachine(id); gone {
-		return HostPlace{Kind: HostPlaceDeleted, Icon: SandboxProviderIcon(m.ProviderID), Label: machineDeletedLabel, Title: machineDeletedLabel, Name: strings.TrimSpace(m.Name)}
+	if m, known := s.DeletedMachine(id); known {
+		kind, label := HostPlaceDeleted, machineDeletedLabel
+		if m.Removed {
+			kind, label = HostPlaceRemoved, machineRemovedLabel
+		}
+		return HostPlace{Kind: kind, Icon: SandboxProviderIcon(m.ProviderID), Label: label, Title: label, Name: strings.TrimSpace(m.Name)}
 	}
 	if hub, ok := s.thisComputerOnHub(id); ok {
 		if h, ok := s.HostByID(id); ok && strings.TrimSpace(h.Name) != "" {

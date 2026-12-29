@@ -141,3 +141,30 @@ func TestThreadsOfADeletedMachineAreMarked(t *testing.T) {
 		t.Errorf("left: %+v %+v", st.Threads, st.DeletedMachines)
 	}
 }
+
+func TestThreadsOfARemovedMachineAreMarked(t *testing.T) {
+	st := NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "kept", HostID: "h"}}
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "h", Name: "blue-box", Removed: true}}
+	// The account still has it, so it can be back in the list.
+	st.Hosts = []protocol.Host{{ID: "h", Name: "blue-box", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxState: "running"}}}
+
+	status := st.ThreadSandboxStatus("kept")
+	if status.Label != "Machine removed" || status.IsDeleted() || !status.DeferReads || !strings.Contains(status.Detail, "blue-box") || strings.Contains(status.Detail, "no longer exists") {
+		t.Errorf("status = %+v", status)
+	}
+	if st.MachineGone("h") {
+		t.Error("a removed machine counts as gone")
+	}
+	st.ForgetDeletedMachine("h")
+	if _, listed := st.HostByID("h"); !listed || len(st.Threads) != 0 || len(st.DeletedMachines) != 0 {
+		t.Errorf("after its history was removed: %+v %+v %+v", st.Hosts, st.Threads, st.DeletedMachines)
+	}
+
+	// It can be deleted later.
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "h", Name: "blue-box", Removed: true}}
+	st.MachineDeleted("h", "blue-box")
+	if got := st.HostPlace("h").Label; got != "Machine deleted" || len(st.DeletedMachines) != 1 {
+		t.Errorf("label = %q, machines = %+v", got, st.DeletedMachines)
+	}
+}

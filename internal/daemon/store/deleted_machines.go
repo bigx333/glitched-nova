@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -10,12 +11,14 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// SaveDeletedMachine records that a sandbox is gone. The first record stays.
+// SaveDeletedMachine records that a sandbox is gone or was removed. The first
+// record stays, except that a removed sandbox can be deleted later.
 func (s *Store) SaveDeletedMachine(ctx context.Context, m protocol.DeletedMachine) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at)
-			VALUES (?, ?, ?, ?, ?) ON CONFLICT(host_id) DO NOTHING`,
-		Args: []any{m.HostID, m.Name, string(m.ProviderID), m.SandboxID, timeToInt64(m.DeletedAt)},
+		SQL: `INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at, removed)
+			VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(host_id) DO UPDATE SET deleted_at = excluded.deleted_at, removed = 0
+			WHERE deleted_machines.removed = 1 AND excluded.removed = 0`,
+		Args: []any{m.HostID, m.Name, string(m.ProviderID), m.SandboxID, timeToInt64(m.DeletedAt), boolToInt(m.Removed)},
 	}})
 	return err
 }
@@ -24,7 +27,7 @@ func (s *Store) SaveDeletedMachine(ctx context.Context, m protocol.DeletedMachin
 // the number of chats kept from each. Subagents are not counted: they show
 // under their parent. Crew are, though they are of the same kind.
 func (s *Store) ListDeletedMachines(ctx context.Context) ([]protocol.DeletedMachine, error) {
-	rows, err := s.readQuery(ctx, `SELECT m.host_id, m.name, m.provider_id, m.sandbox_id, m.deleted_at,
+	rows, err := s.readQuery(ctx, `SELECT m.host_id, m.name, m.provider_id, m.sandbox_id, m.deleted_at, m.removed,
 			(SELECT COUNT(*) FROM remote_threads_replica rt
 				WHERE rt.host_id = m.host_id AND rt.thread_json <> '{}' AND (rt.kind <> ? OR COALESCE(json_extract(rt.thread_json, '$.captainId'), '') <> ''))
 		FROM deleted_machines m ORDER BY m.deleted_at DESC, m.host_id`, string(protocol.ThreadKindSubagent))
@@ -39,7 +42,8 @@ func (s *Store) ListDeletedMachines(ctx context.Context) ([]protocol.DeletedMach
 			ProviderID: protocol.SandboxProviderID(asString(r[2])),
 			SandboxID:  asString(r[3]),
 			DeletedAt:  int64ToTime(asInt64(r[4])),
-			Threads:    asInt(r[5]),
+			Removed:    asInt(r[5]) != 0,
+			Threads:    asInt(r[6]),
 		})
 	}
 	return out, nil
@@ -71,6 +75,21 @@ func (s *Store) CloseReplicas(hostID, threadID string) {
 		s.closedReplicas = make(map[[2]string]bool)
 	}
 	s.closedReplicas[[2]string{hostID, threadID}] = true
+}
+
+// OpenReplicas undoes CloseReplicas for a host and all its threads, because the
+// machine can be reached again.
+func (s *Store) OpenReplicas(hostID string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	maps.DeleteFunc(s.closedReplicas, func(key [2]string, _ bool) bool { return key[0] == hostID })
+}
+
+// ReturnRemovedMachine drops the record of a removed machine that is back. The
+// copies of its chats stay and are brought up to date like those of any machine.
+func (s *Store) ReturnRemovedMachine(ctx context.Context, hostID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM deleted_machines WHERE host_id = ? AND removed = 1`, Args: []any{hostID}}})
+	return err
 }
 
 // replicaClosed reports whether CloseReplicas covers a thread. The caller holds writeMu.

@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// DeletedMachine is a sandbox that no longer exists. The hub still has the
-// chats that ran on it, for reading only.
+// DeletedMachine is a sandbox that no longer exists, or that the user took out
+// of Nova. The hub still has the chats that ran on it, for reading only.
 type DeletedMachine struct {
 	HostID     string            `json:"hostId"`
 	Name       string            `json:"name"`
@@ -17,6 +17,8 @@ type DeletedMachine struct {
 	SandboxID  string            `json:"sandboxId,omitempty"`
 	DeletedAt  time.Time         `json:"deletedAt"`
 	Threads    int               `json:"threads"`
+	// Removed: the machine still exists. Its chats go on when it is added again.
+	Removed bool `json:"removed,omitempty"`
 }
 
 // SandboxCopyState tells how far the hub's copy of a sandbox's chats is known

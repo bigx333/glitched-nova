@@ -3123,7 +3123,7 @@ func renderFixedPlacement(st *state.AppState, s *Shell) {
 		return placement{st.HostPlace(th.HostID), st.HostDisplayName(th.HostID), firstNonEmptyStr(projectNameByID(st, th.ProjectID), th.ProjectID, "Scratch workspace")}
 	}, func(at placement) {
 		hostNote := "Host"
-		if at.place.Kind == state.HostPlaceDeleted {
+		if at.place.OnlyChats() {
 			hostNote += " · " + at.place.Title
 		}
 		sheetInset().Style(mygostyle.Gap(12)).Children(func() {

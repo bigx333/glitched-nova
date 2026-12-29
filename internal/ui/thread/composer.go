@@ -3451,7 +3451,7 @@ func moveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
 			}
 			continue
 		}
-		if _, gone := st.DeletedMachine(h.ID); gone || h.ID == "" || h.ID == currentHostID {
+		if st.MachineGone(h.ID) || h.ID == "" || h.ID == currentHostID {
 			continue
 		}
 		if h.Kind == protocol.HostKindSandbox {

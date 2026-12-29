@@ -2487,6 +2487,30 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 		slices.ContainsFunc(st.Threads, func(th protocol.Thread) bool { return th.ID == "kept" }) {
 		t.Fatalf("history not removed: %+v", st.DeletedMachines)
 	}
+
+	// 7. A sandbox that was only removed from Nova isn't called deleted.
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "out", Name: "red-box", Threads: 1, DeletedAt: time.Now(), Removed: true}}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if !tt.HasText("Removed machines") || !tt.HasText("red-box") || tt.HasText("Deleted machines") {
+		t.Fatalf("removed machine not listed as such: %q", tt.Texts())
+	}
+	if err := tt.Click("Add red-box again"); err != nil {
+		t.Fatal(err)
+	}
+	if !bk.hasCall(protocol.MethodSandboxStart) || !bk.hasCall(protocol.MethodHostConnect) {
+		t.Fatal("the sandbox was not started and connected")
+	}
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "out", Name: "red-box", Threads: 1, DeletedAt: time.Now(), Removed: true}}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if err := tt.Click("Remove history of red-box"); err != nil {
+		t.Fatal(err)
+	}
+	if st.Modal == nil || strings.Contains(st.Modal.Body, "no longer exists") || !strings.Contains(st.Modal.Body, "still has its own") {
+		t.Fatalf("modal = %+v", st.Modal)
+	}
+	st.Modal = nil
 }
 
 type mockPageHubController struct {

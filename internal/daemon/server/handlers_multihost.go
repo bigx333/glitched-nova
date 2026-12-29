@@ -248,6 +248,13 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 				}
 				return protocol.OKResult{OK: true}, nil
 			}
+			if existing.Kind == protocol.HostKindSandbox && existing.Sandbox != nil {
+				if err := s.removeSandboxKeepingChats(ctx, existing); err != nil {
+					return nil, err
+				}
+				s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, p.ID, protocol.HintScopes{HostID: p.ID})
+				return protocol.OKResult{OK: true}, nil
+			}
 		}
 		if err := s.hosts.RemoveHost(ctx, p.ID); err != nil {
 			return nil, err
@@ -976,7 +983,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			hostID = sandboxHostID(providerID, sandboxID)
 		}
 		host := s.sandboxHost(ctx, providerID, sandboxID, hostID, existing.Name)
-		if _, gone := s.deletedMachine(hostID); hostID != "" && !gone {
+		if hostID != "" && !s.machineGone(hostID) {
 			if caps := s.activeCaptainsOnHost(ctx, hostID); len(caps) > 0 && !s.checkSandboxGone(ctx, host) {
 				return nil, sandboxLinkedCaptainsConflictError(caps)
 			}
@@ -3005,13 +3012,16 @@ func (s *Server) forgetRemoteThread(threadID string) {
 	}
 }
 
-// forgetRemoteHost drops what the hub knows of a host. The chats of a deleted
-// sandbox stay; those of a machine that was only removed are still on it.
+// forgetRemoteHost drops what the hub knows of a host. The chats of a sandbox
+// that is deleted or removed stay. Those of any other machine are still on it.
 func (s *Server) forgetRemoteHost(hostID string) {
 	if hostID == "" {
 		return
 	}
-	_ = s.store.DeleteCrewLinksOn(context.Background(), hostID)
+	kept, isKept := s.deletedMachine(hostID)
+	if !kept.Removed { // Crew on a removed sandbox stay with their Captain.
+		_ = s.store.DeleteCrewLinksOn(context.Background(), hostID)
+	}
 	s.remoteIndexMu.Lock()
 	for id, hid := range s.remoteThreads {
 		if hid == hostID {
@@ -3050,7 +3060,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 	}
 	s.remoteIndexMu.Unlock()
 	s.forgetSandboxActivity(hostID)
-	if _, gone := s.deletedMachine(hostID); s.store != nil && !gone {
+	if s.store != nil && !isKept {
 		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = s.store.DeleteRemoteThreadHistoryCacheForHost(delCtx, hostID)
 		cancel()

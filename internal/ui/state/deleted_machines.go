@@ -16,7 +16,10 @@ import (
 // deleting it at its provider.
 const SandboxDeleteTimeout = 3 * time.Minute
 
-const machineDeletedLabel = "Machine deleted"
+const (
+	machineDeletedLabel = "Machine deleted"
+	machineRemovedLabel = "Machine removed"
+)
 
 // IsDeleted reports whether the machine no longer exists.
 func (b BoatStatus) IsDeleted() bool { return b.Label == machineDeletedLabel }
@@ -26,7 +29,14 @@ func (s *AppState) SetHosts(res protocol.HostListResult) {
 	s.Hosts, s.DeletedMachines = res.Hosts, res.Deleted
 }
 
-// DeletedMachine returns the deleted machine that had hostID.
+// MachineGone reports whether the machine that had hostID no longer exists.
+func (s *AppState) MachineGone(hostID string) bool {
+	m, known := s.DeletedMachine(hostID)
+	return known && !m.Removed
+}
+
+// DeletedMachine returns the machine that had hostID if only its chats are left:
+// it was deleted, or removed from Nova.
 func (s *AppState) DeletedMachine(hostID string) (protocol.DeletedMachine, bool) {
 	hostID = strings.TrimSpace(hostID)
 	if s == nil || hostID == "" {
@@ -46,7 +56,8 @@ func (s *AppState) MachineDeleted(hostID, name string) {
 	if hostID == "" {
 		return
 	}
-	if _, known := s.DeletedMachine(hostID); !known {
+	if !s.MachineGone(hostID) {
+		s.DeletedMachines = slices.DeleteFunc(s.DeletedMachines, func(m protocol.DeletedMachine) bool { return m.HostID == hostID })
 		h, _ := s.HostByID(hostID)
 		provider, _ := s.hostSandboxProvider(hostID, h)
 		s.DeletedMachines = append(s.DeletedMachines, protocol.DeletedMachine{HostID: hostID, Name: name, ProviderID: provider, DeletedAt: time.Now()})
@@ -56,6 +67,14 @@ func (s *AppState) MachineDeleted(hostID, name string) {
 }
 
 func deletedMachineStatus(m protocol.DeletedMachine) BoatStatus {
+	if m.Removed {
+		return BoatStatus{
+			Label:      machineRemovedLabel,
+			Detail:     fmt.Sprintf("%q was removed from Nova. This chat is kept for reading. Add the machine again to continue it.", m.Name),
+			Tone:       theme.ToneNeutral,
+			DeferReads: true,
+		}
+	}
 	return BoatStatus{
 		Label:      machineDeletedLabel,
 		Detail:     fmt.Sprintf("%q no longer exists. This chat is kept for reading.", m.Name),
@@ -148,7 +167,8 @@ func (s *AppState) confirmSandboxDelete(run RunCall, target protocol.SandboxActi
 	})
 }
 
-// ForgetDeletedMachine takes a deleted machine and its chats out of the window.
+// ForgetDeletedMachine takes what is kept from a deleted or removed machine out
+// of the window.
 func (s *AppState) ForgetDeletedMachine(hostID string) {
 	var ids []string
 	for _, list := range [][]protocol.Thread{s.Threads, s.Captains, s.Subagents} {
@@ -161,7 +181,10 @@ func (s *AppState) ForgetDeletedMachine(hostID string) {
 	for _, id := range ids {
 		s.RemoveThread(id)
 	}
+	gone := s.MachineGone(hostID)
 	s.DeletedMachines = slices.DeleteFunc(s.DeletedMachines, func(m protocol.DeletedMachine) bool { return m.HostID == hostID })
-	s.RemoveHost(hostID)
-	s.Touch(DomainThreads)
+	if gone {
+		s.RemoveHost(hostID)
+	}
+	s.Touch(DomainData, DomainThreads)
 }

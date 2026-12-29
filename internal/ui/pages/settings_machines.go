@@ -239,7 +239,8 @@ func (p *Pages) renderSettingsMachinesAndSandboxes(st *state.AppState, q func() 
 	p.renderHubSettingsCard(st, q, pal)
 	p.renderSandboxProvidersCard(st, q, pal)
 	p.renderManagedSandboxesCard(st, q, pal)
-	p.renderDeletedMachinesCard(st, q, pal)
+	p.renderKeptMachinesCard(st, q, pal, false)
+	p.renderKeptMachinesCard(st, q, pal, true)
 }
 
 // renderHubSettingsCard edits machine settings of whichever novad is the active Hub.

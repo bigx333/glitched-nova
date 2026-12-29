@@ -81,6 +81,9 @@ func galleryDeleteMachine(g *gallery) {
 	g.st.DeletedMachines = []protocol.DeletedMachine{{
 		HostID: "sbx_boat_atlas", Name: "atlas-box", ProviderID: protocol.SandboxProviderBoat, Threads: 2,
 		DeletedAt: time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC),
+	}, {
+		HostID: "sbx_boat_borea", Name: "borea-box", ProviderID: protocol.SandboxProviderBoat, Threads: 1, Removed: true,
+		DeletedAt: time.Date(2026, 1, 8, 12, 0, 0, 0, time.UTC),
 	}}
 	n := 0
 	for i := range g.st.Threads {
@@ -161,6 +164,11 @@ func galleryScenes() []galleryScene {
 		dangerChargedScene("danger-charged-press", true),
 		{name: "chat-deleted-machine", setup: func(g *gallery) {
 			galleryDeleteMachine(g)
+			g.st.OpenOrFocusThread(galleryChatThread)
+		}},
+		{name: "chat-removed-machine", setup: func(g *gallery) {
+			galleryDeleteMachine(g)
+			g.st.DeletedMachines[0].Removed = true
 			g.st.OpenOrFocusThread(galleryChatThread)
 		}},
 		{name: "threads-deleted-machine", setup: func(g *gallery) {

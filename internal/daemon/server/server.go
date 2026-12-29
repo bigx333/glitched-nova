@@ -578,6 +578,7 @@ func New(cfg Config) (*Server, error) {
 			SecretSave:      hostSec.Save,
 			SecretDelete:    hostSec.Delete,
 			SandboxWaker:    s.wakeSandboxHost,
+			HostConnected:   s.machineIsBack,
 			HostDeleted:     s.errIfMachineDeleted,
 			OnProxyActivity: s.onRemoteProxyActivity,
 			LocalStatus:     s.localHostStatus,

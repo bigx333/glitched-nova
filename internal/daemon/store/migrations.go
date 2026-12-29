@@ -1166,6 +1166,13 @@ var schemaMigrations = []Migration{
 			)`,
 		},
 	},
+	{
+		Version: 22,
+		Name:    "removed_machines",
+		Statements: []string{
+			`ALTER TABLE deleted_machines ADD COLUMN removed INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

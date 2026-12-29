@@ -25,6 +25,7 @@ func TestHostPlace(t *testing.T) {
 	st.DeletedMachines = []protocol.DeletedMachine{
 		{HostID: "h-deleted", Name: "blue-box", ProviderID: protocol.SandboxProviderBoat},
 		{HostID: "h-deleted-docker", ProviderID: protocol.SandboxProviderDocker},
+		{HostID: "h-taken-out", Name: "red-box", ProviderID: protocol.SandboxProviderBoat, Removed: true},
 	}
 	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb-1", HostID: "h-gone-docker", ProviderID: protocol.SandboxProviderDocker, Name: "nova-old"}}
 
@@ -50,6 +51,7 @@ func TestHostPlace(t *testing.T) {
 		{"h-removed", state.HostPlaceUnknown, "questionmark.circle", "Unknown host", "Unknown host · No longer in Nova"},
 		{"h-deleted", state.HostPlaceDeleted, "cloud", "Machine deleted", "Machine deleted · blue-box"},
 		{"h-deleted-docker", state.HostPlaceDeleted, "shippingbox", "Machine deleted", "Machine deleted"},
+		{"h-taken-out", state.HostPlaceRemoved, "cloud", "Machine removed", "Machine removed · red-box"},
 	} {
 		got := st.HostPlace(tc.host)
 		if got.Kind != tc.kind || got.Icon != tc.icon || got.Label != tc.label || got.Description() != tc.description {

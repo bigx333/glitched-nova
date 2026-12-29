@@ -68,6 +68,9 @@ type Config struct {
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	SecretDelete   func(hostID string) error
 	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
+	// HostConnected is called with each new connection, under the host's lock
+	// and before anyone can use it.
+	HostConnected func(host protocol.Host)
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
@@ -516,6 +519,12 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 // RemoveHost disconnects any active peer session & SSH tunnel, clears stored
 // credentials, and deletes the host record from SQLite (never deleting remote data).
 func (m *Manager) RemoveHost(ctx context.Context, id string) error {
+	return m.RemoveHostAfter(ctx, id, nil)
+}
+
+// RemoveHostAfter is RemoveHost with a last step while the host is disconnected
+// and can't connect again. If that fails, the host stays.
+func (m *Manager) RemoveHostAfter(ctx context.Context, id string, last func() error) error {
 	id = strings.TrimSpace(id)
 	if id == "" || m.IsLocalHost(id) {
 		return errors.New("hosts: cannot remove local host")
@@ -527,6 +536,11 @@ func (m *Manager) RemoveHost(ctx context.Context, id string) error {
 	defer unlock()
 
 	m.disconnectLocked(ctx, id)
+	if last != nil {
+		if err := last(); err != nil {
+			return err
+		}
+	}
 	_ = m.deleteSecret(id)
 
 	m.mu.Lock()
@@ -1020,6 +1034,10 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	saved, err := m.saveHost(ctx, host)
 	if err != nil {
 		saved = host
+	}
+
+	if m.cfg.HostConnected != nil {
+		m.cfg.HostConnected(saved)
 	}
 
 	// Start realtime event fan-in and the peer session before publishing the

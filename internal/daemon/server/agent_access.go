@@ -153,7 +153,7 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 			mode = s.effectivePermissionMode(ctx, target)
 			break
 		}
-		if _, gone := s.deletedMachine(hostID); gone {
+		if s.errIfMachineDeleted(hostID) != nil {
 			return nil // It can't do anything; the handler says why.
 		}
 		_, _ = s.hosts.Connect(ctx, hostID)
