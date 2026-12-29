@@ -72,6 +72,12 @@ func (e *Engine) ResolveSubagent(ctx context.Context, parentID, ref string) (pro
 	return e.store.FindSubagent(ctx, parentID, ref, protocol.ResolveSubagentPath(path, ref))
 }
 
+// draftIsRemote tells whether a draft of parent for hostID starts on another
+// machine, which then checks the model against its own providers.
+func draftIsRemote(hostID string, parent protocol.Thread) bool {
+	return hostID != "" && hostID != "local" && hostID != parent.HostID
+}
+
 func (e *Engine) DraftSubagent(ctx context.Context, p protocol.SubagentDraftParams) (protocol.SubagentResult, error) {
 	parent, err := e.SubagentParent(ctx, p.ParentThreadID)
 	if err != nil {
@@ -100,8 +106,10 @@ func (e *Engine) DraftSubagent(ctx context.Context, p protocol.SubagentDraftPara
 		providerID := firstNonEmpty(p.ProviderID, t.ProviderID)
 		t.ModelID = firstNonEmpty(p.ModelID, inheritedModel(t, providerID))
 		t.ProviderID = providerID
-		if err := e.CheckThreadModel(ctx, t.ProviderID, t.ModelID); err != nil {
-			return protocol.SubagentResult{}, err
+		if !draftIsRemote(t.HostID, parent) {
+			if err := e.CheckThreadModel(ctx, t.ProviderID, t.ModelID); err != nil {
+				return protocol.SubagentResult{}, err
+			}
 		}
 		if p.Effort != "" {
 			t.Effort = p.Effort
@@ -121,14 +129,16 @@ func (e *Engine) DraftSubagent(ctx context.Context, p protocol.SubagentDraftPara
 		if p.Effort == "" {
 			p.Effort = parent.Effort
 		}
-		remote := p.HostID != "" && p.HostID != "local" && p.HostID != parent.HostID
+		remote := draftIsRemote(p.HostID, parent)
 		if !remote && p.ProjectID != "" && p.ProjectID != parent.ProjectID {
 			return protocol.SubagentResult{}, fmt.Errorf("%w: subagent must use its parent's project", store.ErrInvalidInput)
 		}
 		providerID := firstNonEmpty(p.ProviderID, parent.ProviderID)
 		modelID := firstNonEmpty(p.ModelID, inheritedModel(parent, providerID))
-		if err := e.CheckThreadModel(ctx, providerID, modelID); err != nil {
-			return protocol.SubagentResult{}, err
+		if !remote {
+			if err := e.CheckThreadModel(ctx, providerID, modelID); err != nil {
+				return protocol.SubagentResult{}, err
+			}
 		}
 		create := protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent,
 			ParentThreadID: parent.ID, HostID: firstNonEmpty(p.HostID, parent.HostID), ProjectID: parent.ProjectID,

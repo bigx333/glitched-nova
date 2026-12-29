@@ -49,14 +49,18 @@ func TestTurnWithoutAModelUsesTheProvidersOwn(t *testing.T) {
 		{"moved to another provider", protocol.ThreadCreateParams{ProviderID: "claude", ModelID: "claude-opus-5-6"}, "codex", "codex", "gpt-6.2-sol"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			th, err := st.CreateThread(t.Context(), c.thread)
-			if err != nil {
-				t.Fatal(err)
-			}
 			if c.send == "" {
+				th, err := st.CreateThread(t.Context(), c.thread)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if p, m, _, _, _, _ := e.resolveThreadExecutionConfigLocked(t.Context(), th); p != c.provider || m != c.want {
 					t.Errorf("a turn Nova starts runs on %s with %q", p, m)
 				}
+			}
+			th, err := st.CreateThread(t.Context(), c.thread)
+			if err != nil {
+				t.Fatal(err)
 			}
 			res, err := e.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", ProviderID: c.send})
 			if err != nil {
@@ -116,5 +120,8 @@ func TestAutomationWithAnotherProvidersModelFails(t *testing.T) {
 	run, err := NewScheduler(st, e).TriggerNow(t.Context(), auto.ID)
 	if !errors.Is(err, store.ErrInvalidInput) || run.Status != protocol.AutomationRunFailed || run.Error == "" || run.ThreadID != "" {
 		t.Fatalf("run %+v, %v", run, err)
+	}
+	if auto, err = st.GetAutomation(t.Context(), auto.ID); err != nil || auto.LastRunStatus != string(protocol.AutomationRunFailed) {
+		t.Fatalf("the automation shows %q, %v", auto.LastRunStatus, err)
 	}
 }

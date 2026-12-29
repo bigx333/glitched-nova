@@ -5852,7 +5852,8 @@ func (e *Engine) modelForThread(ctx context.Context, thread protocol.Thread, pre
 	if thread.ModelID != "" && firstNonEmpty(thread.ProviderID, preferred) == providerID {
 		return thread.ModelID
 	}
-	if prefs.DefaultModelID != "" && preferred == providerID {
+	// The two preferences can be saved one by one, so they may not match.
+	if prefs.DefaultModelID != "" && preferred == providerID && e.registry.CheckModel(ctx, providerID, prefs.DefaultModelID) == nil {
 		return prefs.DefaultModelID
 	}
 	return e.defaultModelID(ctx, providerID)

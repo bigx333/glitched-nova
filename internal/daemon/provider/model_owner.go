@@ -30,6 +30,7 @@ func modelOwner(modelID string) string {
 // others offer models of several makers. A model that the provider lists, as
 // one behind a custom gateway, is fine under any name.
 func (r *Registry) CheckModel(ctx context.Context, providerID, modelID string) error {
+	providerID = strings.TrimSpace(providerID)
 	owner := modelOwner(modelID)
 	if owner == "" || owner == providerID || (providerID != ClaudeDriverID && providerID != CodexDriverID) {
 		return nil
