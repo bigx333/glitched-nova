@@ -858,6 +858,9 @@ func (s *MockSession) Close() error {
 // CompactSupport lets tests compact a mock conversation.
 func (a *MockAdapter) CompactSupport() CompactSupport { return CompactSupport{Instructions: true} }
 
+// Emit has the session report ev by itself, outside a turn.
+func (s *MockSession) Emit(ev AgentEvent) { s.emit(ev) }
+
 // SetRest scripts what the session says about being ended.
 func (s *MockSession) SetRest(r Resting) {
 	s.mu.Lock()

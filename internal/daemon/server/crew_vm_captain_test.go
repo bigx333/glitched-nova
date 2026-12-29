@@ -28,7 +28,12 @@ type vmCaptainFixture struct {
 
 func newVMCaptainFixture(t *testing.T, crewVMs int) *vmCaptainFixture {
 	t.Helper()
-	f := &vmCaptainFixture{crewFixture: newCrewFixture(t, crewVMs+1)}
+	return putCaptainOnVM(t, newCrewFixture(t, crewVMs+1))
+}
+
+func putCaptainOnVM(t *testing.T, crew *crewFixture) *vmCaptainFixture {
+	t.Helper()
+	f := &vmCaptainFixture{crewFixture: crew}
 	close(f.adapter.gate)
 	p := protocol.LaunchStartParams{ID: "launch_kirk", Title: "Kirk", Captain: &protocol.CaptainCreateParams{
 		HostID: "cloud:boat", ProjectID: f.project.ID, Title: "Kirk", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionAutoEdit,
