@@ -701,6 +701,11 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		create.ProjectName = ""
 	}
 	link := store.CrewLink{ThreadID: c.ThreadID, HostID: hostID, CaptainID: c.CaptainID, ParentThreadID: c.ParentThreadID, Title: p.Title, Starting: true, ByHub: true}
+	if c.ShareWith != "" {
+		// Beside a thread that is only said to be there, this one is no better.
+		share, err := s.store.CrewLink(ctx, c.ShareWith)
+		link.ByHub = err == nil && share.ByHub
+	}
 	if err := s.store.SaveCrewLink(ctx, link); err != nil {
 		return protocol.Thread{}, err
 	}

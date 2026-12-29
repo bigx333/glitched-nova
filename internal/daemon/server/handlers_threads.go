@@ -1320,7 +1320,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		} else if strings.TrimSpace(p.HostID) == "" && strings.TrimSpace(p.ProjectID) != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
-		lookedUp := targetHost != "" && targetHost != p.HostID // On the word of that machine.
 		if targetHost == "" && strings.TrimSpace(p.HostID) == "" && strings.TrimSpace(p.CaptainID) != "" {
 			targetHost = s.resolveThreadHost(ctx, p.CaptainID)
 		}
@@ -1329,8 +1328,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
 			}
 			if captain, cerr := s.captain(ctx, p.CaptainID); cerr == nil && captain.Kind == protocol.ThreadKindCaptain {
-				if lookedUp {
-					return nil, refuse(protocol.ErrCodeInvalidRequest, "Name the machine for this crew thread with hostId. Its project isn't on the hub.")
+				if targetHost != p.HostID && targetHost != captain.HostID {
+					return nil, refuse(protocol.ErrCodeInvalidRequest, "The project of this crew thread isn't on the hub, so name the machine to start it on: pass host_id (hostId in the API) with an ID from host_list.")
 				}
 				if err := s.mayHostCrew(ctx, targetHost, captain); err != nil {
 					return nil, err
@@ -1360,7 +1359,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote)
 				return remote.ID, err
 			}
-			if p.Kind == protocol.ThreadKindCaptain && !lookedUp {
+			// One that was looked up is only what that machine says.
+			if p.Kind == protocol.ThreadKindCaptain && targetHost == p.HostID {
 				err = s.makeCaptain(ctx, targetHost, p.Title, p.PermissionMode, create)
 			} else {
 				_, err = create("")
@@ -2945,7 +2945,6 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		} else if strings.TrimSpace(p.HostID) == "" && p.ProjectID != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
-		lookedUp := targetHost != "" && targetHost != p.HostID // On the word of that machine.
 		if targetHost != "" {
 			if err := s.noCrewOn(ctx, targetHost, ""); err != nil {
 				return nil, err
@@ -2961,10 +2960,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, rp, &remote)
 				return remote.ID, err
 			}
-			if lookedUp {
-				_, err = create("")
-			} else {
+			if targetHost == p.HostID {
 				err = s.makeCaptain(ctx, targetHost, p.Title, p.PermissionMode, create)
+			} else {
+				_, err = create("") // Looked up, which is only what that machine says.
 			}
 			if err != nil {
 				return nil, err

@@ -932,6 +932,34 @@ func TestAddedCrewDontActForTheirCaptain(t *testing.T) {
 	}
 }
 
+// Crew from before the hub recorded that it started them go on having others
+// review their work beside them.
+func TestCrewFromBeforeTheUpgradeGetReviewers(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET by_hub = 0`}}); err != nil {
+		t.Fatal(err)
+	}
+	p := crewParams("Reviewer")
+	p.ShareWith, p.WorktreeMode = painter.ID, "checkout"
+	res, err := newAgentClient(t, f.vms[1], painter.ID).CaptainCrewStart(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Thread.WorktreePath != painter.WorktreePath || res.Thread.WorktreePath == "" || res.Thread.CaptainID != f.kirk.ID || res.Thread.PermissionMode != painter.PermissionMode {
+		t.Errorf("the reviewer of %+v = %+v", painter, res.Thread)
+	}
+	f.waitKirkTold(t, "Reviewer")
+
+	// One that the Captain has started there gets no more than they have.
+	p = crewParams("Second")
+	p.ShareWith, p.WorktreeMode = painter.ID, "checkout"
+	second := f.start(t, p)
+	_, err = newAgentClient(t, f.vms[1], second.ID).CaptainCrewStart(ctx, crewParams("Raised"))
+	wantRefusal(t, "a start by crew beside them", err, protocol.ErrCodeUnsupported, "share_with")
+}
+
 // Without a machine in the request, only machines say which one has the project.
 func TestMachinesThatWereOnlyLookedUp(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)
@@ -944,13 +972,28 @@ func TestMachinesThatWereOnlyLookedUp(t *testing.T) {
 	if _, err := f.hub.Store().RemoteCaptain(ctx, c.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a Captain whose machine nobody named is on record: %v", err)
 	}
+	// Nor is one whose machine is that of a Captain which isn't on record.
+	claimed, err := f.vms[0].Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Claimed", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, CaptainID: claimed.ID, Title: "Beside", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.vms[0].Store().GetThread(ctx, beside.ID); err != nil {
+		t.Fatalf("the Captain isn't on that VM: %v", err)
+	}
+	if _, err := f.hub.Store().RemoteCaptain(ctx, beside.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a Captain beside a claimed one is on record: %v", err)
+	}
 	there, err := f.vms[1].Store().GetThread(ctx, painter.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	crew := protocol.ThreadCreateParams{CaptainID: f.captain.ID, ProjectID: there.ProjectID, Title: "Mate", ProviderID: "mock", ModelID: "mock-sonnet"}
 	_, err = f.app.ThreadCreate(ctx, crew)
-	wantRefusal(t, "crew on a machine that was looked up", err, protocol.ErrCodeInvalidRequest, "Name the machine")
+	wantRefusal(t, "crew on a machine that was looked up", err, protocol.ErrCodeInvalidRequest, "pass host_id")
 	crew.HostID = painter.HostID
 	if _, err := f.app.ThreadCreate(ctx, crew); err != nil {
 		t.Errorf("on a machine that was named: %v", err)

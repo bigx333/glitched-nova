@@ -533,6 +533,9 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 		if err != nil {
 			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read this Captain on its machine: %w", err)
 		}
+		if thr.ID != threadID {
+			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this Captain answered with another thread")
+		}
 		thr.HostID = hostID
 		return *thr, hostID, cli, nil
 	}
