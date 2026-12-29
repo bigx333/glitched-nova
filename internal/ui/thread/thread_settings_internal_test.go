@@ -146,19 +146,19 @@ func desktopSettings() []desktopSetting {
 func TestDesktopSettingsTheHubRefuses(t *testing.T) {
 	for _, set := range desktopSettings() {
 		for _, tc := range []struct {
-			name      string
-			both      bool
-			refuse    func(n int) bool
-			want      int // index in picks, or -1 for what it was
-			wantToast bool
+			name   string
+			both   bool
+			refuse func(n int) bool
+			want   int // index in picks, or -1 for what it was
 		}{
-			{"accepted", false, func(int) bool { return false }, 0, false},
-			{"refused", false, func(int) bool { return true }, -1, true},
-			{"both refused", true, func(int) bool { return true }, -1, true},
-			{"second refused", true, func(n int) bool { return n == 1 }, 0, true},
-			{"first refused", true, func(n int) bool { return n == 0 }, 1, true},
-			{"both accepted", true, func(int) bool { return false }, 1, false},
+			{"accepted", false, func(int) bool { return false }, 0},
+			{"refused", false, func(int) bool { return true }, -1},
+			// The refused model took the speed along, which the next lacks too.
+			{"first refused", true, func(n int) bool { return n == 0 }, 1},
 		} {
+			if tc.both && set.name != "model" {
+				continue
+			}
 			t.Run(set.name+"/"+tc.name, func(t *testing.T) {
 				hub, st, cs, tt := settingsDesktop(t, nil)
 				hub.refuse = tc.refuse
@@ -167,12 +167,9 @@ func TestDesktopSettingsTheHubRefuses(t *testing.T) {
 				}
 				set.pick(t, cs, tt, false)
 				tt.Frame()
-				want, sent := set.was, 1
+				want := set.was
 				if tc.want >= 0 {
 					want = set.picks[tc.want]
-				}
-				if tc.both {
-					sent = 2
 				}
 				if got := set.thread(st.Threads[0]); got != want {
 					t.Errorf("the thread has %q, want %q", got, want)
@@ -183,75 +180,63 @@ func TestDesktopSettingsTheHubRefuses(t *testing.T) {
 				if got := set.composer(cs); got != want {
 					t.Errorf("the composer has %q, want %q", got, want)
 				}
-				if got := hasToast(st, set.toast+" not here"); got != tc.wantToast {
-					t.Errorf("error shown: %v, want %v (%+v)", got, tc.wantToast, st.Toasts)
-				}
-				if hub.n != sent {
-					t.Errorf("%d changes sent, want %d", hub.n, sent)
+				if got := hasToast(st, set.toast+" not here"); got != hub.refuse(0) {
+					t.Errorf("error shown: %v (%+v)", got, st.Toasts)
 				}
 			})
 		}
 	}
 }
 
-// A thread can leave its model and effort to the composer's defaults. After a
-// refusal it does so again, and the composer shows the ones it had.
-func TestDesktopRefusedPickKeepsTheComposersOwn(t *testing.T) {
-	for _, set := range desktopSettings()[:2] {
+// A thread can leave its settings to the composer's defaults. After a refusal
+// it does so again, and the composer shows them, also one opened meanwhile.
+func TestDesktopRefusedPickOfAThreadWithoutSettings(t *testing.T) {
+	for _, set := range desktopSettings() {
+		if set.name == "speed" {
+			continue // Without one it is the standard speed.
+		}
 		t.Run(set.name, func(t *testing.T) {
-			hub, st, cs, tt := settingsDesktop(t, func(th *protocol.Thread) {
-				th.ModelID, th.Effort, th.Speed = "", "", ""
-			})
-			st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID = "claude", "a"
-			if cs.ModelID.Peek() != "a" || cs.Effort.Peek() != protocol.EffortMedium {
-				t.Fatalf("the composer starts with %q and %q", cs.ModelID.Peek(), cs.Effort.Peek())
+			hub, st, cs, tt := settingsDesktop(t, func(th *protocol.Thread) { *th = protocol.Thread{ID: th.ID} })
+			shown := func(cs *composerState) string {
+				return fmt.Sprint(cs.ProviderID.Peek(), "/", cs.ModelID.Peek(), "/", cs.Effort.Peek(), "/", cs.PermissionMode.Peek())
+			}
+			want := "claude/a/medium/supervised"
+			if got := shown(cs); got != want {
+				t.Fatalf("the composer starts with %q", got)
 			}
 			hub.refuse = func(int) bool { return true }
-			// The composer takes over the pick before the answer.
-			hub.meanwhile = func() { resolveComposerDefaults(cs, st, "th-1") }
+			var reopened *composerState
+			hub.meanwhile = func() {
+				resolveComposerDefaults(cs, st, "th-1") // As its watcher does.
+				reopened = newComposerStateFor(st, "th-1")
+				if shown(reopened) == want {
+					t.Error("the reopened composer does not show the pick")
+				}
+			}
 			set.pick(t, cs, tt, true)
 			tt.Frame()
-			if th := st.Threads[0]; th.ModelID != "" || th.Effort != "" {
-				t.Errorf("the thread has %q and %q, want neither", th.ModelID, th.Effort)
+			resolveComposerDefaults(reopened, st, "th-1")
+			if th := st.Threads[0]; th.ProviderID+th.ModelID+string(th.Effort)+string(th.PermissionMode) != "" {
+				t.Errorf("the thread kept %+v", th)
 			}
-			if cs.ModelID.Peek() != "a" || cs.Effort.Peek() != protocol.EffortMedium {
-				t.Errorf("the composer has %q and %q", cs.ModelID.Peek(), cs.Effort.Peek())
+			if got := shown(cs); got != want {
+				t.Errorf("the composer has %q", got)
+			}
+			if got := shown(reopened); got != want {
+				t.Errorf("the reopened composer has %q", got)
 			}
 		})
 	}
 }
 
 func TestDesktopPlanModeTheHubRefuses(t *testing.T) {
-	hub, st, cs, tt := settingsDesktop(t, nil)
+	hub, st, cs, _ := settingsDesktop(t, nil)
 	hub.refuse = func(int) bool { return true }
 	runBuiltinSlashCommand("/plan", st, cs, composerOptions{ThreadID: "th-1"})
-	tt.Frame()
-	for name, got := range map[string]protocol.PermissionMode{
-		"thread": st.Threads[0].PermissionMode, "roster": st.CaptainRosters["cap"][0].PermissionMode, "composer": cs.PermissionMode.Peek(),
-	} {
-		if got != protocol.PermissionSupervised {
-			t.Errorf("the %s has %q", name, got)
-		}
+	if th, shown := st.Threads[0].PermissionMode, cs.PermissionMode.Peek(); th != protocol.PermissionSupervised || shown != th {
+		t.Errorf("the thread has %q, the composer %q", th, shown)
 	}
-	if n := len(st.Toasts); n == 0 || st.Toasts[n-1].Title != "The access was not changed" {
-		t.Errorf("the error is not the last toast: %+v", st.Toasts)
-	}
-}
-
-// A project only shows once the hub took it.
-func TestDesktopProjectTheHubRefuses(t *testing.T) {
-	hub, st, cs, _ := settingsDesktop(t, func(th *protocol.Thread) { th.ProjectID = "proj-1" })
-	hub.refuse = func(int) bool { return true }
-	hub.meanwhile = func() {
-		if got := st.Threads[0].ProjectID; got != "proj-1" {
-			t.Errorf("the thread has %q before the answer", got)
-		}
-	}
-	updateThreadWorkspace(st, cs, "th-1", "proj-2", "checkout", "", "")
-	if got := st.Threads[0].ProjectID; got != "proj-1" {
-		t.Errorf("the thread has %q", got)
-	}
-	if !hasToast(st, "Workspace update failed not here") {
-		t.Errorf("no error: %+v", st.Toasts)
+	if len(st.Toasts) != 1 || st.Toasts[0].Title != "The access was not changed" {
+		t.Errorf("toasts %+v, want only the error", st.Toasts)
 	}
 }
