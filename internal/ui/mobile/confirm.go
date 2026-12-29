@@ -41,7 +41,9 @@ func renderConfirmSheet(st *state.AppState) {
 				}
 			}
 			var text, buttons ui.Element
-			ui.ScrollView().Key("mobile-confirm-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0)).Children(func() {
+			scroll := ui.ScrollView().Key("mobile-confirm-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0))
+			fadeMoreBelow(scroll)
+			scroll.Children(func() {
 				text = ui.Column().Style(style.Width(style.Fill), style.Padding(4, ScreenMargin, 0, ScreenMargin), style.Gap(8), style.NoShrink(true))
 				text.Children(func() {
 					Label(SheetTitle, m.Title, style.Color{}).Role(ui.RoleHeading).Level(1)
@@ -85,5 +87,23 @@ func renderConfirmSheet(st *state.AppState) {
 			asked.Set(m)
 		}
 		open.Set(m != nil)
+	})
+}
+
+// fadeMoreBelow fades the bottom edge of scroll while there is more below it,
+// so that text cut between two lines does not read as all there is.
+func fadeMoreBelow(scroll ui.Element) {
+	sc := ui.NewScrollState()
+	scroll.TrackScroll(sc)
+	ui.Effect(func() {
+		if sc.Y() >= sc.MaxY()-0.5 {
+			scroll.Mask()
+			return
+		}
+		black := style.RGB(0, 0, 0)
+		scroll.Mask(ui.Mask{Image: ui.LinearGradient{
+			Angle: 180,
+			Stops: []ui.GradientStop{{Color: black, At: 0}, {Color: black, At: 1 - 2*edgeFade}, {Color: style.Transparent, At: 1}},
+		}})
 	})
 }
