@@ -72,6 +72,7 @@ var Tables = []Entry{
 	e(HubOwned, "issue_comments", "issue comments"),
 	e(HubOwned, "issue_relations", "issue relations"),
 	e(HubOwned, "issue_links", "issue links"),
+	e(HubOwned, "issue_takeovers", "issues"),
 	e(HubOwned, "automations", "automations"),
 	e(HubOwned, "automation_runs", "automation runs"),
 	e(HubOwned, "drive_volumes", "drive"),

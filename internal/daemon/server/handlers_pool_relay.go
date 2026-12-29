@@ -28,6 +28,7 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 	if host.Kind != protocol.HostKindSandbox {
 		return
 	}
+	go s.greetIssuesOf(ctx, host.ID)
 	backoff := poolRelayMinBackoff
 	logged := false
 	for ctx.Err() == nil {

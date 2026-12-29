@@ -176,6 +176,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodWorktreeInstallRift:
 		return s.handleWorktreeRPC(ctx, req)
 
+	case methodIssueExport:
+		return s.exportIssues(ctx)
 	case methodCrewPeer, methodCrewCollect:
 		return s.handleCrewPeer(ctx, req)
 	case methodSubagentPeer:

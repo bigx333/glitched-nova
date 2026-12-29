@@ -1,0 +1,310 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// The hub owns the issues of its sandboxes. A sandbox passes every call about
+// them on, and the hub decides by its own record which ones that machine may
+// see: those made there, and those of the Captains that it starts crew for there.
+
+const (
+	hubIssuesPath     = hubRPCPrefix + "issues"
+	methodIssueExport = "issue.export"
+)
+
+// hubIssueCall is a call about issues that a sandbox passes on.
+type hubIssueCall struct {
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+	// CaptainID is that of the agent who asks, for the issues it makes.
+	CaptainID string `json:"captainId,omitempty"`
+	// Project is the one in Params, whose ID means nothing to the hub.
+	Project *protocol.LaunchProject `json:"project,omitempty"`
+}
+
+// --- On the sandbox ---
+
+func (s *Server) issuesOnHub(ctx context.Context, req protocol.Request) (any, error) {
+	call := hubIssueCall{Method: req.Method, Params: req.Params}
+	if own := s.agentSelf(ctx); own.Kind == protocol.ThreadKindCaptain {
+		call.CaptainID = own.ID
+	} else if call.CaptainID = own.CaptainID; call.CaptainID == "" && own.ID != "" {
+		if c, err := s.store.CrewCaptain(ctx, own.ID); err == nil {
+			call.CaptainID = c.CaptainID
+		}
+	}
+	var named struct {
+		ProjectID string `json:"projectId"`
+	}
+	_ = json.Unmarshal(req.Params, &named)
+	if named.ProjectID != "" {
+		if p, err := s.store.GetProject(ctx, named.ProjectID); err == nil {
+			call.Project = launchProject(p)
+		}
+	}
+	body, err := json.Marshal(call)
+	if err != nil {
+		return nil, err
+	}
+	status, raw, err := s.askHub(ctx, hubIssuesPath, body)
+	var reply hubReply
+	switch {
+	case err == nil && status == http.StatusForbidden:
+		return nil, errNotManaged
+	case err == nil && status == http.StatusNotFound:
+		return nil, refuse(protocol.ErrCodeUnsupported, "The Nova hub keeps the issues, but it runs an older version that can't share them with a VM. Update it first.")
+	case err != nil || status != http.StatusOK || json.Unmarshal(raw, &reply) != nil:
+		return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub, which keeps the issues, didn't answer. Nothing was saved on this VM. If you were changing something, look whether it arrived before you try again.", true)
+	case reply.Error != nil:
+		return nil, reply.Error
+	}
+	return reply.Result, nil
+}
+
+func launchProject(p protocol.Project) *protocol.LaunchProject {
+	return &protocol.LaunchProject{Name: p.Name, CloneURL: protocol.ProjectCloneURL(p), RepoIdentity: p.RepoIdentity}
+}
+
+// exportIssues returns the issues that are only on this machine.
+func (s *Server) exportIssues(ctx context.Context) (store.IssueExport, error) {
+	list, err := s.store.ListIssues(ctx, protocol.IssueListParams{IncludeArchived: true})
+	out := store.IssueExport{IssueListResult: list, Projects: map[string]protocol.LaunchProject{}}
+	for _, iss := range list.Issues {
+		comments, cerr := s.store.ListIssueComments(ctx, iss.ID)
+		err = errors.Join(err, cerr)
+		out.Comments = append(out.Comments, comments...)
+		if p, perr := s.store.GetProject(ctx, iss.ProjectID); perr == nil {
+			out.Projects[p.ID] = *launchProject(p)
+		}
+	}
+	return out, err
+}
+
+// --- On the hub ---
+
+// issueCaptains returns the Captains whose issues a sandbox may see.
+func (s *Server) issueCaptains(ctx context.Context, hostID string) ([]string, error) {
+	ids, err := s.store.RemoteCaptainsOn(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	links, err := s.store.CrewLinksOn(ctx, hostID)
+	for _, l := range links {
+		if l.ByHub {
+			ids = append(ids, l.CaptainID)
+		}
+	}
+	return ids, err
+}
+
+// answerIssues does what a sandbox asks for, with the issues it may see.
+func (s *Server) answerIssues(ctx context.Context, hostID string, call hubIssueCall) (any, error) {
+	if err := s.takeOverIssues(ctx, hostID); err != nil {
+		return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub couldn't take over the issues that are on this VM yet: "+err.Error()+". Try again.", true)
+	}
+	captains, err := s.issueCaptains(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	mayUse := func(iss protocol.Issue) bool {
+		return iss.FromHostID == hostID || (iss.CaptainID != "" && slices.Contains(captains, iss.CaptainID))
+	}
+	get := func(id string) (protocol.Issue, error) {
+		iss, err := s.store.GetIssue(ctx, id)
+		if err != nil || !mayUse(iss) {
+			return iss, protocol.NewRPCError(protocol.ErrCodeNotFound, "issue "+id+" isn't one of this VM or its Captain", false)
+		}
+		return iss, nil
+	}
+	show := func(iss protocol.Issue) protocol.Issue {
+		iss.Relations = slices.DeleteFunc(iss.Relations, func(r protocol.IssueRelation) bool { _, err := get(r.TargetIssueID); return err != nil })
+		return iss
+	}
+	do := func(params any) (any, error) {
+		raw, err := protocol.MarshalParams(params)
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.handleIssueRPC(ctx, protocol.Request{Method: call.Method, Params: raw})
+		if iss, ok := res.(protocol.Issue); ok {
+			res = show(iss)
+		}
+		return res, err
+	}
+
+	switch call.Method {
+	case protocol.MethodIssueList:
+		p, err := decodeParams[protocol.IssueListParams](call.Params)
+		if err != nil {
+			return nil, err
+		}
+		p.ProjectID = s.issueProject(ctx, p.ProjectID, call.Project)
+		res, err := s.store.ListIssues(ctx, p)
+		res.Issues = slices.DeleteFunc(res.Issues, func(iss protocol.Issue) bool { return !mayUse(iss) })
+		for i := range res.Issues {
+			res.Issues[i] = show(res.Issues[i])
+		}
+		return res, err
+	case protocol.MethodIssueGet, protocol.MethodIssueComments:
+		p, err := decodeParams[protocol.IDParams](call.Params)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := get(p.ID); err != nil {
+			return nil, err
+		}
+		return do(p)
+	case protocol.MethodIssueCreate:
+		p, err := decodeParams[protocol.IssueCreateParams](call.Params)
+		if err != nil {
+			return nil, err
+		}
+		if p.CaptainID == "" && slices.Contains(captains, call.CaptainID) {
+			p.CaptainID = call.CaptainID
+		} else if p.CaptainID != "" && !slices.Contains(captains, p.CaptainID) {
+			return nil, forbidden("%q isn't a Captain that the hub knows on this VM", p.CaptainID)
+		}
+		p.ProjectID, p.FromHostID = s.issueProject(ctx, p.ProjectID, call.Project), hostID
+		return s.createIssue(ctx, p)
+	case protocol.MethodIssueUpdate:
+		p, err := decodeParams[protocol.IssueUpdateParams](call.Params)
+		if err != nil {
+			return nil, err
+		}
+		iss, err := get(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range p.LinkedThreadIDs {
+			if !slices.Contains(iss.LinkedThreadIDs, id) && !s.mayLinkThread(ctx, hostID, captains, id) {
+				return nil, forbidden("thread %q belongs to another machine and another Captain, so it can't be linked from here", id)
+			}
+		}
+		return do(p)
+	case protocol.MethodIssueAddComment:
+		p, err := decodeParams[protocol.IssueAddCommentParams](call.Params)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := get(p.IssueID); err != nil {
+			return nil, err
+		}
+		return do(p)
+	case protocol.MethodIssueStateList, protocol.MethodIssueLabelList:
+		return do(struct{}{})
+	}
+	return nil, forbidden("%s isn't available on a VM. The user can do that in the Nova app.", call.Method)
+}
+
+// mayLinkThread reports whether a sandbox may link a thread: one of its own or
+// of its Captains, going by the hub's record of who has it.
+func (s *Server) mayLinkThread(ctx context.Context, hostID string, captains []string, id string) bool {
+	if slices.Contains(captains, id) {
+		return true
+	}
+	if l, err := s.store.CrewLink(ctx, id); err == nil {
+		return l.HostID == hostID || slices.Contains(captains, l.CaptainID)
+	}
+	if th, err := s.store.GetThread(ctx, id); err == nil {
+		return th.CaptainID != "" && slices.Contains(captains, th.CaptainID)
+	}
+	if c, err := s.store.RemoteCaptain(ctx, id); err == nil {
+		return c.HostID == hostID
+	}
+	host, _, err := s.store.LookupRemoteThreadHistoryCacheHost(ctx, id)
+	return err == nil && (host == "" || host == hostID) // A thread that is new to the hub is no other machine's.
+}
+
+// issueProject returns the hub's project for one that a sandbox names.
+func (s *Server) issueProject(ctx context.Context, id string, there *protocol.LaunchProject) string {
+	projects, err := s.store.ListProjectsByHost(ctx, protocol.ProjectListParams{HostID: s.hostID})
+	if err != nil {
+		return ""
+	}
+	i := slices.IndexFunc(projects, func(p protocol.Project) bool {
+		if there == nil {
+			return p.ID == id && id != ""
+		}
+		return p.RepoIdentity != "" && strings.EqualFold(p.RepoIdentity, there.RepoIdentity)
+	})
+	if i < 0 {
+		return ""
+	}
+	return projects[i].ID
+}
+
+// takeOverIssues asks a sandbox once for the issues on it since it connected.
+func (s *Server) takeOverIssues(ctx context.Context, hostID string) error {
+	defer s.sandboxDeleteLocks.Lock("issues:" + hostID)()
+	if _, done := s.issuesTaken.Load(hostID); done {
+		return nil
+	}
+	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	return s.takeOverIssuesFrom(ctx, hostID, cli)
+}
+
+// takeOverIssuesFrom copies the issues that are only on a sandbox to the hub, all
+// or none. The hub remembers each one that it took, so this can run again.
+func (s *Server) takeOverIssuesFrom(ctx context.Context, hostID string, cli *client.Client) error {
+	var there store.IssueExport
+	if err := cli.Call(ctx, methodIssueExport, struct{}{}, &there); err != nil {
+		return err
+	}
+	captains, err := s.issueCaptains(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	here, err := s.store.RemoteCaptainsOn(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	for i := range there.Issues {
+		iss := &there.Issues[i]
+		if !slices.Contains(captains, iss.CaptainID) {
+			iss.CaptainID = ""
+			if len(here) == 1 {
+				iss.CaptainID = here[0]
+			}
+		}
+		project, ok := there.Projects[iss.ProjectID]
+		if iss.ProjectID = ""; ok {
+			iss.ProjectID = s.issueProject(ctx, "", &project)
+		}
+		iss.LinkedThreadIDs = slices.DeleteFunc(iss.LinkedThreadIDs, func(id string) bool { return !s.mayLinkThread(ctx, hostID, captains, id) })
+	}
+	taken, err := s.store.TakeOverIssues(ctx, hostID, s.machineName(ctx, hostID), there)
+	if err != nil {
+		return err
+	}
+	for _, id := range taken {
+		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintInsert, id, protocol.HintScopes{IssueID: id})
+	}
+	s.issuesTaken.Store(hostID, true)
+	return nil
+}
+
+// greetIssuesOf takes over the issues of a sandbox that has connected.
+func (s *Server) greetIssuesOf(ctx context.Context, hostID string) {
+	s.issuesTaken.Delete(hostID)
+	if !s.managesSandbox(ctx, hostID) {
+		return
+	}
+	if err := s.takeOverIssues(ctx, hostID); err != nil && ctx.Err() == nil {
+		// One with an older novad has no such call.
+		slog.Info("the issues of a sandbox stay there for now", "host", hostID, "err", err)
+	}
+}

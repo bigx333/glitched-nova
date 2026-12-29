@@ -997,6 +997,7 @@ type Issue struct {
 	Number          int             `json:"number"`
 	ProjectID       string          `json:"projectId,omitempty"`
 	CaptainID       string          `json:"captainId,omitempty"`
+	FromHostID      string          `json:"fromHostId,omitempty"` // the sandbox it was made on
 	Title           string          `json:"title"`
 	Description     string          `json:"description,omitempty"`
 	StateID         string          `json:"stateId"`
