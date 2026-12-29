@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -14,15 +15,9 @@ import (
 func TestTodosOfAThreadOnAnotherMachine(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	hub, box := startTestServer(t), startTestServer(t)
+	hubs := connectedHubs(t, ctx, 2, [][2]int{{0, 1}}, (*server.Server).WSURL)
+	hub, box := hubs[0], hubs[1]
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	host, err := cli.HostAdd(ctx, protocol.HostAddParams{ID: box.HostID(), Name: "box", Transport: protocol.HostTransportDirect, HTTPURL: box.URL(), WSURL: wsURL(box), Token: box.Tokens().Full})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cli.HostConnect(ctx, host.ID); err != nil {
-		t.Fatal(err)
-	}
 	onBox := newConnectedClient(t, box, box.Tokens().Full, protocol.ScopeFull)
 	th, err := onBox.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Far", ProviderID: "mock", ModelID: "mock-fast"})
 	if err != nil {

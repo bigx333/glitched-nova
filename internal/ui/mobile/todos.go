@@ -83,8 +83,15 @@ func renderTodoStrip(st *state.AppState, s *Shell, threadID string) {
 // renderTodoSheet is the whole to-do list of the open chat's agent.
 func renderTodoSheet(st *state.AppState, s *Shell) {
 	Sheet(s.todoSheetSig, SheetSpec{
-		Detents: []float32{0.6, 0.92},
-		Title:   "To-dos",
+		// One height at a time: at a lower rest, a sheet's end is off the screen.
+		DetentsFunc: func() []float32 {
+			_ = s.track()
+			if len(chatTodos(st, s.currentChatThreadID(st))) > 6 {
+				return []float32{0.85}
+			}
+			return []float32{0.6}
+		},
+		Title: "To-dos",
 	}, func() {
 		ui.DynamicOn(func() string {
 			_ = s.track()
