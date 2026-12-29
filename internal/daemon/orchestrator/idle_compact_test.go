@@ -622,14 +622,9 @@ func TestAskedCompactionRunsAlone(t *testing.T) {
 			// Once the loop has dealt with both that are over, only the end of
 			// the one asked for can make it look at the thread again.
 			eng.StartEffectWorkers(ctx)
-			until("the loop has heard of both", func() bool { return len(eng.compactDone) == 0 })
-			for range 3 { // There is room for one, so the loop has gone round when the last fits.
-				select {
-				case eng.compactRescan <- struct{}{}:
-				case <-ctx.Done():
-					t.Fatal("the loop doesn't go round")
-				}
-			}
+			until("the loop has heard of both", func() bool { return len(eng.compactDone)+len(eng.compactRescan) == 0 })
+			eng.NotifyThreadChanged("none") // Taken only after what came before is dealt with.
+			until("the loop has gone round", func() bool { return len(eng.compactCheck) == 0 })
 
 			if finishes {
 				close(ad.compactBlock)
