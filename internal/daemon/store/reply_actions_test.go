@@ -39,6 +39,9 @@ func TestReplyActionsMigrationUpgradesV9Database(t *testing.T) {
 	thr := newReplyActionThread(t, s)
 	// Roll the database back to schema 9.
 	if _, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `ALTER TABLE issues DROP COLUMN remote_captain_id`},
+		{SQL: `ALTER TABLE issues DROP COLUMN from_host_id`},
+		{SQL: `DROP TABLE issue_takeovers`},
 		{SQL: `DROP TABLE crew_links`},
 		{SQL: `DROP TABLE crew_inbox`},
 		{SQL: `DROP TABLE crew_captains`},

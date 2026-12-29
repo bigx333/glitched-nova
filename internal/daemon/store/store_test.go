@@ -96,8 +96,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 23 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (23, nil)", ver, err)
+	if err != nil || ver != 24 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (24, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).

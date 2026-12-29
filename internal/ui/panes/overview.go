@@ -2,7 +2,6 @@ package panes
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,10 +19,7 @@ import (
 )
 
 // ThreadTodosUpdateParams carries thread todo mutations over protocol.MethodThreadUpdate.
-type ThreadTodosUpdateParams struct {
-	ID    string              `json:"id"`
-	Todos []protocol.TodoItem `json:"todos"`
-}
+type ThreadTodosUpdateParams = state.ThreadTodosUpdateParams
 
 type overviewPaneState struct {
 	loadedChildren bool
@@ -213,7 +209,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 						renderOverviewSummaryCard(st, th, key, open(state.PaneDiffs, "Diffs"))
 					}
 				})
-				m.renderOverviewTodos(st, threadID, os, key)
+				renderOverviewTodos(st, threadID, os, key)
 				theme.Divider()
 				renderOverviewSubagents(st, threadID, leafID, os, key)
 				ui.Show(func() bool {
@@ -328,97 +324,16 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 	})
 }
 
-// todoSave is the sending of one thread's todos: one list after the other, the
-// latest last, so that no older one is kept on the hub or comes back on screen.
-type todoSave struct {
-	busy bool
-	next []protocol.TodoItem // what to send after the one under way
-	more bool
-}
-
-func (m *Manager) persistThreadTodos(c *ui.Context, st *state.AppState, threadID string, todos []protocol.TodoItem) {
-	if st == nil || st.Backend == nil || threadID == "" {
-		return
-	}
-	m.mu.Lock()
-	if m.todoSaves == nil {
-		m.todoSaves = make(map[string]*todoSave)
-	}
-	save := m.todoSaves[threadID]
-	if save == nil {
-		save = &todoSave{}
-		m.todoSaves[threadID] = save
-	}
-	todos = append([]protocol.TodoItem{}, todos...)
-	if save.busy {
-		save.next, save.more = todos, true
-		m.mu.Unlock()
-		return
-	}
-	save.busy = true
-	m.mu.Unlock()
-	m.sendThreadTodos(c, st, threadID, save, todos)
-}
-
-func (m *Manager) sendThreadTodos(c *ui.Context, st *state.AppState, threadID string, save *todoSave, todos []protocol.TodoItem) {
-	backend := st.Backend
-	call := func(ctx context.Context) (onHub protocol.Thread, known bool, err error) {
-		err = backend.Call(ctx, protocol.MethodThreadUpdate, ThreadTodosUpdateParams{ID: threadID, Todos: todos}, &onHub)
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-			// Refused: show what the hub has.
-			known = backend.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, &onHub) == nil && onHub.ID != ""
-			return onHub, known, err
-		}
-		return onHub, err == nil && onHub.ID != "" && len(onHub.Todos) > 0, err
-	}
-	done := func(onHub protocol.Thread, known bool, err error) {
-		m.mu.Lock()
-		next, more := save.next, save.more
-		save.next, save.more, save.busy = nil, false, more
-		m.mu.Unlock()
-		if more {
-			m.sendThreadTodos(c, st, threadID, save, next)
-			return
-		}
-		if th, ok := st.FindThread(threadID); ok && th != nil && known {
-			th.Todos = slices.Clone(onHub.Todos)
-			st.Touch(state.DomainThreads)
-		}
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-			st.PushToast(state.ToastError, "Failed to save todos", err.Error())
-		}
-	}
-	if st.Window() == nil {
-		// Without a window (headless ui.Tester) backends answer at once.
-		done(call(context.Background()))
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		onHub, known, err := call(ctx)
-		m.postUICtx(c, st, func() { done(onHub, known, err) })
-	}()
-}
-
-func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneState, key string) {
-	c := ui.Current()
-	todoRev := ui.NewSignal(uint64(0))
+func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneState, key string) {
 	type progress struct{ done, total int }
 	completion := ui.NewMemo(func() progress {
 		_ = st.Track(state.DomainThreads)
-		_ = todoRev.Get()
 		th, _ := st.FindThread(threadID)
-		if th == nil || len(th.Todos) == 0 {
+		if th == nil {
 			return progress{}
 		}
-		doneCount := 0
-		for _, td := range th.Todos {
-			if td.Status == "completed" {
-				doneCount++
-			}
-		}
-		return progress{doneCount, len(th.Todos)}
+		done, total := state.TodoProgress(st.ThreadTodos(th))
+		return progress{done, total}
 	})
 
 	ui.Column().Key("ov-todos-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
@@ -453,19 +368,13 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 				Children(func() {
 					addFn := func() {
 						txt := strings.TrimSpace(os.newTodoText.Peek())
-						th, _ := st.FindThread(threadID)
-						if txt == "" || th == nil {
+						if th, _ := st.FindThread(threadID); txt == "" || th == nil {
 							return
 						}
-						th.Todos = append(th.Todos, protocol.TodoItem{
-							ID:     fmt.Sprintf("todo-%d", time.Now().UnixNano()),
-							Title:  txt,
-							Status: "pending",
-						})
 						os.newTodoText.Set("")
 						os.showNewTodo.Set(false)
-						todoRev.Set(todoRev.Peek() + 1)
-						m.persistThreadTodos(c, st, threadID, th.Todos)
+						td := protocol.TodoItem{ID: fmt.Sprintf("todo-%d", time.Now().UnixNano()), Title: txt, Status: "pending"}
+						st.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeAdd, Index: -1, Item: td})
 					}
 					inp := theme.Field(os.newTodoText, theme.FieldSpec{Size: theme.SizeCompact}).
 						Placeholder("Add thread todo...").
@@ -480,11 +389,10 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 
 		ui.Dynamic(func() {
 			_ = st.Track(state.DomainThreads)
-			_ = todoRev.Get()
 			th, _ := st.FindThread(threadID)
 			var todos []protocol.TodoItem
 			if th != nil {
-				todos = th.Todos
+				todos = st.ThreadTodos(th)
 			}
 			if len(todos) == 0 {
 				ui.Show(func() bool { return !os.showNewTodo.Get() }, func() {
@@ -502,17 +410,7 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 						firstRun = false
 						return
 					}
-					tCur, _ := st.FindThread(threadID)
-					if tCur == nil || idx >= len(tCur.Todos) {
-						return
-					}
-					if on {
-						tCur.Todos[idx].Status = "completed"
-					} else {
-						tCur.Todos[idx].Status = "pending"
-					}
-					todoRev.Set(todoRev.Peek() + 1)
-					m.persistThreadTodos(c, st, threadID, tCur.Todos)
+					st.SetThreadTodoDone(threadID, idx, td, on)
 				})
 				row := ui.Row().Key(fmt.Sprintf("ov-todo-%s-%d-%s", key, idx, td.ID)).
 					Style(
@@ -538,13 +436,7 @@ func (m *Manager) renderOverviewTodos(st *state.AppState, threadID string, os *o
 						theme.TonalChip(theme.ToneAccent, "active")
 					}
 					paneIconButton(fmt.Sprintf("ov-todo-del-%s-%d-%s", key, idx, td.ID), "xmark", "Delete "+td.Title, false).OnClick(func() {
-						tCur, _ := st.FindThread(threadID)
-						if tCur == nil || idx < 0 || idx >= len(tCur.Todos) {
-							return
-						}
-						tCur.Todos = slices.Delete(tCur.Todos, idx, idx+1)
-						todoRev.Set(todoRev.Peek() + 1)
-						m.persistThreadTodos(c, st, threadID, tCur.Todos)
+						st.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeRemove, Index: idx, Item: td})
 					})
 				})
 			}

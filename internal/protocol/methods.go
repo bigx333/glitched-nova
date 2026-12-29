@@ -732,6 +732,7 @@ type ThreadUpdateParams struct {
 	ClearSnooze    bool               `json:"clearSnooze,omitempty"`
 	CompactAt      *int64             `json:"compactAt,omitempty"`
 	Todos          *[]TodoItem      `json:"todos,omitempty"`
+	TodoChange     *TodoChange      `json:"todoChange,omitempty"` // Older daemons ignore it and answer without TodoChangeDone.
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
 }
 
@@ -1571,6 +1572,8 @@ type IssueListResult struct {
 }
 
 type IssueCreateParams struct {
+	FromHostID string `json:"-"` // set by the hub for an issue made on a sandbox
+
 	ProjectID   string        `json:"projectId,omitempty"`
 	CaptainID   string        `json:"captainId,omitempty"`
 	Title       string        `json:"title"`

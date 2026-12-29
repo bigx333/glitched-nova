@@ -292,6 +292,7 @@ type Server struct {
 	// ID of the launch, or "" if a client runs it.
 	freshSandboxes sync.Map
 	sandboxGate    sandboxGate
+	issueTakeovers sync.Map // *issueTakeover by host ID
 
 	// deletedMachines holds the sandboxes that are gone but have chats kept here.
 	deletedMu       sync.RWMutex
