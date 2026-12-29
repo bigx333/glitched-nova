@@ -1159,6 +1159,8 @@ type claudeSession struct {
 	// reports it started or dropped. A result before that is of another turn,
 	// one the CLI began by itself or was still stopping.
 	turnCommand string
+	// resultSkipped is set once a result has come before turnCommand started.
+	resultSkipped bool
 	// turnsReported is set once the CLI has reported a turn's command. One
 	// that doesn't, as older ones, has all its results taken as the turn's.
 	turnsReported bool
@@ -1351,7 +1353,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.activeMessageID = msgID
 	s.turnActive = true
 	commandID := uuid.NewString()
-	s.turnCommand = commandID
+	s.turnCommand, s.resultSkipped = commandID, false
 	s.blocks = make(map[int]*claudeBlockState)
 	s.lastPromptTokens = 0
 	s.cacheExpires = time.Time{}
@@ -2062,14 +2064,22 @@ func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
 	}
 	s.stateMu.Lock()
 	ofTurn := frame.CommandID != "" && frame.CommandID == s.turnCommand
+	dropped := false
 	if ofTurn {
 		s.turnsReported = true
 		if frame.State != "queued" {
 			s.turnCommand = ""
+			dropped = frame.State != "started" && frame.State != "completed"
 		}
 	}
+	skipped := s.resultSkipped
 	s.stateMu.Unlock()
 	if ofTurn {
+		// Without a skipped result, that of the turn before is still to come
+		// and ends this one.
+		if dropped && skipped {
+			s.endDroppedTurn(rawLine)
+		}
 		return
 	}
 	delivered := false
@@ -2119,6 +2129,24 @@ func (s *claudeSession) handleCommandLifecycle(rawLine []byte) {
 		Raw:          append(json.RawMessage(nil), rawLine...),
 		SteerDropped: &SteerDroppedEvent{Steer: steer, State: frame.State},
 	})
+}
+
+// endDroppedTurn ends a turn that the CLI dropped before it began, and for
+// which no result comes.
+func (s *claudeSession) endDroppedTurn(rawLine []byte) {
+	s.stateMu.Lock()
+	turnID, msgID := s.activeTurnID, s.activeMessageID
+	s.activeRunID = ""
+	s.activeTurnID = ""
+	s.turnActive = false
+	s.lastSettledOutcome, s.lastSettledRunID = "interrupted", ""
+	s.stateMu.Unlock()
+	s.emit(AgentEvent{
+		Kind:          EventTurnCompleted,
+		Raw:           append(json.RawMessage(nil), rawLine...),
+		TurnCompleted: &TurnCompletedEvent{TurnID: turnID, MessageID: msgID, Outcome: "interrupted"},
+	})
+	s.ctrl.EndTurn()
 }
 
 func (s *claudeSession) handlePromptSuggestion(line []byte) {
@@ -3080,6 +3108,7 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 
 	s.stateMu.Lock()
 	if s.turnCommand != "" && s.turnsReported {
+		s.resultSkipped = true
 		s.stateMu.Unlock()
 		s.setOpenBlock("")
 		return // Of another turn; ours has not started.

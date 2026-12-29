@@ -15,9 +15,9 @@ import (
 // runFakeClaudeLateResult mimics CLI 2.1.358, which reports each message as
 // "queued", "started" and "completed" and gives its result in between. When
 // the second message comes, a turn of the CLI's own still runs: its result
-// comes before that message starts. With stopped, the message waits behind
-// that turn until an interrupt drops both.
-func runFakeClaudeLateResult(stopped bool) {
+// comes before that message starts. In the "stopped" scenarios the message
+// waits until an interrupt drops it, before or after that result.
+func runFakeClaudeLateResult(scenario string) {
 	out := json.NewEncoder(os.Stdout)
 	system := func() {
 		_ = out.Encode(map[string]any{"type": "system", "subtype": "init", "session_id": "fake_sess", "model": "claude-sonnet-4-6", "cwd": "."})
@@ -49,7 +49,9 @@ func runFakeClaudeLateResult(stopped bool) {
 			if msg.Request.Subtype == "interrupt" && waits {
 				lifecycle(waiting, "cancelled")
 				waits = false
-				result("error_during_execution")
+				if scenario == "stopped before the result" {
+					result("error_during_execution")
+				}
 			}
 			_ = out.Encode(map[string]any{"type": "control_response", "response": map[string]any{
 				"subtype": "success", "request_id": msg.RequestID, "response": map[string]any{},
@@ -58,12 +60,16 @@ func runFakeClaudeLateResult(stopped bool) {
 			prompts++
 			if prompts == 2 {
 				system()
-				if stopped {
+				if scenario != "answered" {
 					lifecycle(msg.UUID, "queued")
 					waiting, waits = msg.UUID, true
+				}
+				if scenario != "stopped before the result" {
+					result("error_during_execution")
+				}
+				if waits {
 					continue
 				}
-				result("error_during_execution")
 			}
 			lifecycle(msg.UUID, "queued")
 			lifecycle(msg.UUID, "started")
@@ -81,7 +87,7 @@ func runFakeClaudeLateResult(stopped bool) {
 // The result of a turn that the CLI was still ending must not end the user's
 // new turn.
 func TestClaudeLateResultOfAnotherTurn(t *testing.T) {
-	for _, scenario := range []string{"late result", "late result, stopped"} {
+	for _, scenario := range []string{"answered", "stopped before the result", "stopped after the result"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			eng, err := NewEngine(Config{
@@ -123,12 +129,11 @@ func TestClaudeLateResultOfAnotherTurn(t *testing.T) {
 			if status := end(); status != protocol.RunStatusCompleted {
 				t.Fatalf("first run ended as %q", status)
 			}
-			waitUntil(t, 5*time.Second, func() bool { return !eng.hasActiveRun(th.ID) }, "first run did not settle")
 			runID := send("Second")
 			want := protocol.RunStatusCompleted
-			if scenario == "late result, stopped" {
+			if scenario != "answered" {
 				want = protocol.RunStatusInterrupted
-				waitUntil(t, 5*time.Second, func() bool { return eng.hasActiveRun(th.ID) && len(mustRuns(t, eng, th.ID)) == 2 }, "second run did not start")
+				waitUntil(t, 5*time.Second, func() bool { return eng.hasActiveRun(th.ID) }, "second run did not start")
 				if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
 					t.Fatalf("StopThread: %v", err)
 				}
@@ -142,18 +147,9 @@ func TestClaudeLateResultOfAnotherTurn(t *testing.T) {
 					t.Errorf("last message = %q in run %s, want the answer in the user's run %s", last.Text, last.RunID, runID)
 				}
 			}
-			if runs := mustRuns(t, eng, th.ID); len(runs) != 2 {
-				t.Errorf("%d runs, want 2", len(runs))
+			if runs, err := eng.store.ListRuns(ctx, th.ID); err != nil || len(runs) != 2 {
+				t.Errorf("ListRuns = (%d runs, %v), want 2", len(runs), err)
 			}
 		})
 	}
-}
-
-func mustRuns(t *testing.T, eng *Engine, threadID string) []protocol.Run {
-	t.Helper()
-	runs, err := eng.store.ListRuns(context.Background(), threadID)
-	if err != nil {
-		t.Fatalf("ListRuns: %v", err)
-	}
-	return runs
 }

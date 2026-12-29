@@ -23,8 +23,8 @@ func TestFakeClaudeCLI(t *testing.T) {
 	switch scenario := os.Getenv("NOVA_FAKE_CLAUDE_SCENARIO"); scenario {
 	case "blocks":
 		runFakeClaudeBlocks()
-	case "late result", "late result, stopped":
-		runFakeClaudeLateResult(scenario == "late result, stopped")
+	case "answered", "stopped before the result", "stopped after the result":
+		runFakeClaudeLateResult(scenario)
 	default:
 		runFakeClaudeCLI(scenario)
 	}
