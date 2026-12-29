@@ -70,7 +70,7 @@ func deletedMachineStatus(m protocol.DeletedMachine) BoatStatus {
 	if m.Removed {
 		return BoatStatus{
 			Label:      machineRemovedLabel,
-			Detail:     fmt.Sprintf("%q was removed from Nova. This chat is kept for reading. Add the machine again to continue it.", m.Name),
+			Detail:     fmt.Sprintf("%q was removed from Nova. Add it again to continue this chat.", m.Name),
 			Tone:       theme.ToneNeutral,
 			DeferReads: true,
 		}
