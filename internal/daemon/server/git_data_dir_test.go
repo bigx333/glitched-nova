@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,7 +106,7 @@ func TestServer_GitLeavesDataDirAlone(t *testing.T) {
 			if ok && err == nil && ev.Delta != nil && ev.Delta.GitChange != nil {
 				return ev.Delta, nil
 			}
-			if next.Err() == nil || wait.Err() != nil {
+			if !errors.Is(err, context.DeadlineExceeded) || wait.Err() != nil {
 				return nil, err
 			}
 		}
