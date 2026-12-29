@@ -36,7 +36,8 @@ func openScreenshot(t *testing.T) (*ui.Tester, *visuals.LightboxState) {
 		theme.ApplyTheme(true, style.Color{})
 		rt.RenderLightbox()
 	}, 1200, 800)
-	rt.OpenImageLightbox("shot", ui.NewBitmap(img), "crew.png")
+	rt.Images.Put("shot", 1, ui.NewBitmap(img))
+	rt.OpenImages([]visuals.ImageItem{{ID: "shot", Title: "crew.png"}}, 0)
 	tt.Frame()
 	tt.Frame()
 	return tt, rt.Lightbox

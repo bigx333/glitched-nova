@@ -69,6 +69,17 @@ func awaitView(t *testing.T, tt *ui.Tester, label string, visible bool) {
 	t.Fatalf("%s visibility != %v. Texts %v", label, visible, tt.Texts())
 }
 
+func awaitImage(t *testing.T, tt *ui.Tester, name string) {
+	t.Helper()
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		tt.Frame()
+		if _, ok := tt.AccessByRole(ui.RoleImage, name); ok {
+			return
+		}
+	}
+	t.Fatalf("image %s did not load. Texts %v", name, tt.Texts())
+}
+
 func TestArtifactSectionLayoutAndActions(t *testing.T) {
 	var b bytes.Buffer
 	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 5, 5))); err != nil {
@@ -80,11 +91,16 @@ func TestArtifactSectionLayoutAndActions(t *testing.T) {
 		{ID: "second", ThreadID: "thread", Kind: protocol.ArtifactRecording, FileName: "login.webm", SizeBytes: 5 << 20, DurationSeconds: 65},
 	}}
 	st := state.NewAppState(backend)
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+	t.Cleanup(rt.Close)
+	st.VisualRuntime = rt
 	tt := ui.NewTester(func() {
 		theme.ApplySystemTheme(theme.Overrides{})
+		rt.AttachFactory(nil, ui.Current().Post)
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return theme.Current().Card })).Children(func() {
 			artifacts.Section(st, "artifacts", protocol.ArtifactListParams{ThreadID: "thread"})
 		})
+		rt.RenderLightbox()
 	}, 240, 480)
 	awaitView(t, tt, "Open "+name, true)
 	for _, width := range []float32{240, 420} {
@@ -118,9 +134,10 @@ func TestArtifactSectionLayoutAndActions(t *testing.T) {
 		}
 	}
 	click("Open " + name)
-	awaitView(t, tt, "Preview "+name, true)
-	click("Open " + name)
-	awaitView(t, tt, "Preview "+name, false)
+	awaitView(t, tt, "Close lightbox", true)
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(time.Second)
+	awaitView(t, tt, "Close lightbox", false)
 	click("Scan")
 	awaitView(t, tt, "output.txt", true)
 	click("Delete output.txt")
@@ -149,7 +166,7 @@ func TestArtifactSectionLayoutAndActions(t *testing.T) {
 	}
 }
 
-func TestScreenshotPreviewEnlarges(t *testing.T) {
+func TestScreenshotOpensInTheLightbox(t *testing.T) {
 	var b bytes.Buffer
 	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2880, 1800))); err != nil {
 		t.Fatal(err)
@@ -164,29 +181,20 @@ func TestScreenshotPreviewEnlarges(t *testing.T) {
 	st.VisualRuntime = rt
 	tt := ui.NewTester(func() {
 		theme.ApplySystemTheme(theme.Overrides{})
+		rt.AttachFactory(nil, ui.Current().Post)
 		ui.Column().Style(s.Width(420), s.Height(s.Fill)).Children(func() {
 			artifacts.Section(st, "artifacts", protocol.ArtifactListParams{ThreadID: "thread"})
 		})
 		rt.RenderLightbox()
 	}, 1200, 800)
 	awaitView(t, tt, "Open "+name, true)
-	if err := tt.Click("Open " + name); err != nil {
-		t.Fatal(err)
-	}
-	awaitView(t, tt, "Enlarge "+name, true)
-	if btn, ok := tt.AccessByRole(ui.RoleButton, "Enlarge "+name); !ok || btn.Bounds.X+btn.Bounds.W > 420 {
-		t.Fatalf("preview button = %+v, %v", btn, ok)
-	}
-	if !tt.HasExactText("Enlarge") {
-		t.Fatalf("the preview does not say that it enlarges: %v", tt.Texts())
-	}
 
 	// With the mouse, then with the keyboard; Escape closes it and gives the
-	// focus back to the preview.
+	// focus back to the row.
 	for _, open := range []func() error{
-		func() error { return tt.Click("Enlarge " + name) },
+		func() error { return tt.Click("Open " + name) },
 		func() error {
-			if err := tt.Focus("Enlarge " + name); err != nil {
+			if err := tt.Focus("Open " + name); err != nil {
 				return err
 			}
 			tt.Key(0, ui.KeyEnter)
@@ -197,6 +205,7 @@ func TestScreenshotPreviewEnlarges(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitView(t, tt, "Close lightbox", true)
+		awaitImage(t, tt, name)
 		if img, ok := tt.AccessByRole(ui.RoleImage, name); !ok || img.Bounds.W < 900 {
 			t.Fatalf("enlarged image = %+v, %v", img, ok)
 		}
@@ -206,13 +215,36 @@ func TestScreenshotPreviewEnlarges(t *testing.T) {
 		}
 		tt.Advance(time.Second) // it fades out
 		awaitView(t, tt, "Close lightbox", false)
-		if !tt.Focused("Enlarge " + name) {
-			t.Fatal("closing did not give the focus back to the preview")
+		if !tt.Focused("Open " + name) {
+			t.Fatal("closing did not give the focus back to the row")
 		}
 	}
 	if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 {
 		t.Fatalf("untracked %v static %v", tt.Untracked(), tt.StaticEffects())
 	}
+}
+
+// A screenshot that arrives damaged is not shown, and the lightbox says why.
+func TestDamagedScreenshotSaysWhy(t *testing.T) {
+	backend := &captureBackend{data: []byte("cut off"), items: []protocol.ThreadArtifact{
+		{ID: "shot", ThreadID: "thread", Kind: protocol.ArtifactScreenshot, FileName: "shot.png", SizeBytes: 100, SHA256: fmt.Sprintf("%x", sha256.Sum256(nil))},
+	}}
+	st := state.NewAppState(backend)
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+	t.Cleanup(rt.Close)
+	st.VisualRuntime = rt
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		rt.AttachFactory(nil, ui.Current().Post)
+		artifacts.Section(st, "artifacts", protocol.ArtifactListParams{ThreadID: "thread"})
+		rt.RenderLightbox()
+	}, 900, 700)
+	awaitView(t, tt, "Open shot.png", true)
+	if err := tt.Click("Open shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	awaitView(t, tt, "artifact download failed integrity check", true)
+	awaitView(t, tt, "Try again", true)
 }
 
 func TestPRArtifactsAreReadOnly(t *testing.T) {

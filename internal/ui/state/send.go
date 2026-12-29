@@ -17,7 +17,7 @@ import (
 // the hub steers into that turn's provider, so the composer's own picks,
 // providerID and hostID, only fill in what the thread doesn't say.
 func (s *AppState) CanSteer(threadID, providerID, hostID string) bool {
-	if th, ok := s.FindThread(threadID); ok && th != nil {
+	if th, ok := s.CrewThread(threadID); ok {
 		if th.Subagent != nil {
 			return false
 		}

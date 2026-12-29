@@ -146,7 +146,7 @@ func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *p
 		if res.Suggestion == nil || strings.TrimSpace(res.Suggestion.Text) == "" {
 			return
 		}
-		if curTh, ok := st.FindThread(threadID); !ok || curTh.Archived || curTh.Status == protocol.ThreadStatusWorking || curTh.ActiveRunID != "" {
+		if curTh, ok := chatThread(st, threadID); !ok || curTh.Archived || curTh.Status == protocol.ThreadStatusWorking || curTh.ActiveRunID != "" {
 			return
 		}
 		if curSug, exists := st.PromptSuggestions[threadID]; exists && strings.TrimSpace(curSug.Text) != "" {
@@ -155,6 +155,22 @@ func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *p
 		st.SetPromptSuggestion(threadID, res.Suggestion)
 		st.Touch(state.DomainData)
 	})
+}
+
+// chatThread returns the thread with id for its chat, from the cache or else
+// from the crew rosters, which hold crew that never reach the cache.
+func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
+	if th, ok := st.FindThread(id); ok {
+		return th, true
+	}
+	for _, roster := range st.CaptainRosters {
+		for i := range roster {
+			if roster[i].ID == id {
+				return &roster[i], true
+			}
+		}
+	}
+	return nil, false
 }
 
 func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
@@ -192,7 +208,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 	type historyState struct{ working, deferred bool }
 	ui.Watch(func() historyState {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		th, ok := st.FindThread(threadID)
+		th, ok := chatThread(st, threadID)
 		return historyState{working: ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), deferred: st.ThreadBoatStatus(threadID).DeferReads}
 	}, func(cur, _ historyState) {
 		if threadID == "" {
@@ -204,7 +220,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		}
 		if st.PendingLaunch(threadID) == nil {
 			var th *protocol.Thread
-			if found, ok := st.FindThread(threadID); ok {
+			if found, ok := chatThread(st, threadID); ok {
 				th = found
 			}
 			ensurePromptSuggestion(st, s, threadID, th, cur.working)
@@ -231,7 +247,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		pl := st.PendingLaunch(threadID)
 		msgs := st.MessagesFor(threadID)
 		items := st.TurnItemsFor(threadID)
-		th, ok := st.FindThread(threadID)
+		th, ok := chatThread(st, threadID)
 		isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 		return pl != nil || len(msgs) > 0 || len(items) > 0 || isWorking
 	}
@@ -290,7 +306,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 							ui.Show(func() bool {
 								_ = st.Track(state.DomainThreads, state.DomainData)
 								pl := st.PendingLaunch(threadID)
-								th, ok := st.FindThread(threadID)
+								th, ok := chatThread(st, threadID)
 								isWorking := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 								return isWorking && pl == nil
 							}, func() {
@@ -308,7 +324,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				if threadID == "" || st.PendingLaunch(threadID) != nil {
 					return
 				}
-				if th, ok := st.FindThread(threadID); ok && th.Status == protocol.ThreadStatusError {
+				if th, ok := chatThread(st, threadID); ok && th.Status == protocol.ThreadStatusError {
 					renderMobileErrorBanner(st, s, theme.Current(), th, threadID)
 				}
 			})
@@ -670,7 +686,7 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 		hostID := s.DraftHostID
 		projID := s.DraftProjectID
 		if threadID != "" {
-			if th, ok := st.FindThread(threadID); ok {
+			if th, ok := chatThread(st, threadID); ok {
 				if th.HostID != "" {
 					hostID = th.HostID
 				}
@@ -1028,48 +1044,45 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	if th != nil {
 		title = th.Title
 	}
-	isPending := state.IsPendingLaunchID(threadID)
-	if isPending {
-		st.DismissPendingLaunch(threadID)
-	} else {
+	gone := func() {
 		st.RemoveThread(threadID)
+		if s != nil {
+			if s.LastThreadID == threadID {
+				s.LastThreadID = ""
+			}
+			if s.ActiveThreadID == threadID {
+				s.ActiveThreadID = ""
+				s.ComposingNew = false
+				tab := TabInbox
+				if isCaptain {
+					tab = TabAgents
+				}
+				s.ActiveTab = tab
+				s.activeTabSig.Set(tab)
+			}
+			s.touch()
+		}
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
 	}
-	if s != nil {
-		if s.ActiveThreadID == threadID {
-			s.ActiveThreadID = ""
-		}
-		if s.LastThreadID == threadID {
-			s.LastThreadID = ""
-		}
-		s.ComposingNew = false
-		if isCaptain {
-			s.ActiveTab = TabAgents
-			s.activeTabSig.Set(TabAgents)
-		} else {
-			s.ActiveTab = TabInbox
-			s.activeTabSig.Set(TabInbox)
-		}
-		s.touch()
-	}
-	st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
-	if isPending {
+	if state.IsPendingLaunchID(threadID) {
+		st.DismissPendingLaunch(threadID)
+		gone()
 		return
 	}
 	toastTitle := "Thread deleted"
 	if isCaptain {
 		toastTitle = "Captain deleted"
 	}
-	st.PushToast(state.ToastInfo, toastTitle, title)
-	runBackend(st, func(ctx context.Context) error {
-		err := st.Backend.DeleteThread(ctx, threadID)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil)
-		}
-		return err
-	}, func(err error) {
+	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runBackendWithTimeout(st, timeout, work, done)
+	}
+	st.DeleteThread(run, threadID, func(err error) {
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
+			return
 		}
+		gone()
+		st.PushToast(state.ToastInfo, toastTitle, title)
 	})
 }
 
@@ -2186,7 +2199,7 @@ func renderTouchComposer(
 		isCaptain, isPending, isWorking bool,
 	) {
 		if threadID != "" {
-			if found, ok := st.FindThread(threadID); ok {
+			if found, ok := chatThread(st, threadID); ok {
 				th = found
 			}
 		}
@@ -2697,7 +2710,7 @@ func sendMobileMessage(
 		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}))
 		return
 	}
-	th, ok := st.FindThread(threadID)
+	th, ok := chatThread(st, threadID)
 	st.PostMessage(protocol.MessageSendParams{
 		ThreadID:       threadID,
 		Text:           text,
@@ -2721,7 +2734,7 @@ func stopMobileThread(st *state.AppState, threadID string) {
 			st.PushToast(state.ToastError, "Stop failed", err.Error())
 			return
 		}
-		if th, ok := st.FindThread(threadID); ok {
+		if th, ok := chatThread(st, threadID); ok {
 			th.Status = protocol.ThreadStatusIdle
 			th.ActiveRunID = ""
 		}
@@ -2740,7 +2753,7 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 		configOf := func() (curProv, curModel string, curEffort protocol.ReasoningEffort, curSpeed protocol.ModelSpeed, hostID string, th *protocol.Thread) {
 			threadID := s.currentChatThreadID(st)
 			if threadID != "" {
-				if found, ok := st.FindThread(threadID); ok {
+				if found, ok := chatThread(st, threadID); ok {
 					th = found
 				}
 			}
@@ -2966,7 +2979,7 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 					threadID := s.currentChatThreadID(st)
 					var th *protocol.Thread
 					if threadID != "" {
-						if found, ok := st.FindThread(threadID); ok {
+						if found, ok := chatThread(st, threadID); ok {
 							th = found
 						}
 					}
@@ -3075,7 +3088,7 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 		configOf := func() (curHostID, curProjID string, th *protocol.Thread) {
 			threadID := s.currentChatThreadID(st)
 			if threadID != "" {
-				if found, ok := st.FindThread(threadID); ok {
+				if found, ok := chatThread(st, threadID); ok {
 					th = found
 				}
 			}
@@ -3147,7 +3160,7 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 			}, func(k projectTabKey) {
 				var th *protocol.Thread
 				if k.threadID != "" {
-					if found, ok := st.FindThread(k.threadID); ok {
+					if found, ok := chatThread(st, k.threadID); ok {
 						th = found
 					}
 				}

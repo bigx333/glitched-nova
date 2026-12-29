@@ -439,6 +439,17 @@ type segmentedThumb struct{ key string }
 // thumb is never the accent. key names the control, selected is the chosen
 // index, and onSelect runs for a new choice, after the selection haptic.
 func Segmented(key string, selected int, segments []Segment, onSelect func(int)) ui.Element {
+	return segmented(key, selected, segments, mygostyle.Basis(0), onSelect)
+}
+
+// SegmentedFit is Segmented with segments as wide as what they hold and an
+// equal share of the rest, for labels and counts too long for equal widths on
+// a small phone.
+func SegmentedFit(key string, selected int, segments []Segment, onSelect func(int)) ui.Element {
+	return segmented(key, selected, segments, mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 4)), onSelect)
+}
+
+func segmented(key string, selected int, segments []Segment, width mygostyle.Attr, onSelect func(int)) ui.Element {
 	const inset = (HitMin - CompactHeight) / 2
 	slide := !theme.ReduceMotion()
 	return ui.Row().Key(key).
@@ -471,7 +482,7 @@ func Segmented(key string, selected int, segments []Segment, onSelect func(int))
 					return cur.TextMuted
 				}
 				ui.Row().Key(segKey).
-					Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Height(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Gap(4)).
+					Style(mygostyle.Grow(1), width, mygostyle.MinWidth(0), mygostyle.Height(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Gap(4)).
 					Role(ui.RoleTab).
 					Label(nonEmpty(seg.AccessLabel, seg.Label)).
 					Checked(on).

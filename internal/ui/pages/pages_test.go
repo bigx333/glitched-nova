@@ -679,6 +679,10 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 		}, result)
 	case protocol.MethodSandboxStop, protocol.MethodSandboxDelete:
 		return decodeInto(protocol.OKResult{OK: true}, result)
+	case protocol.MethodSandboxDeletePreview:
+		return decodeInto(protocol.SandboxDeletePreview{Name: "boat-api", Copy: protocol.SandboxCopyAsleep, KeptThreads: 2}, result)
+	case protocol.MethodHostForgetDeleted:
+		return decodeInto(protocol.OKResult{OK: true}, result)
 	case protocol.MethodSandboxFork:
 		p, _ := params.(protocol.SandboxForkParams)
 		fid := b.nextID("sb-fork")
@@ -2442,11 +2446,46 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	if err := tt.Click("Delete boat-api"); err != nil {
 		t.Fatalf("click Delete boat-api: %v", err)
 	}
+	if st.Modal == nil || bk.hasCall(protocol.MethodSandboxDelete) {
+		t.Fatal("the sandbox was deleted without asking")
+	}
+	for _, want := range []string{"uncommitted and unpushed work", "2 chats stay in Nova", "asleep"} {
+		if !strings.Contains(st.Modal.Body, want) {
+			t.Errorf("%q does not mention %q", st.Modal.Body, want)
+		}
+	}
 	st.Modal.OnConfirm() // It asks first.
 	st.Modal = nil
 	st.Touch(state.DomainModal)
-	if !bk.hasCall(protocol.MethodSandboxDelete) || len(st.Sandboxes) != 1 {
+	deletes := bk.callsFor(protocol.MethodSandboxDelete)
+	if len(deletes) != 1 || len(st.Sandboxes) != 1 {
 		t.Fatalf("expected sandbox.delete call and only forked sandbox remaining, got %+v", st.Sandboxes)
+	}
+	if p, ok := deletes[0].Params.(protocol.SandboxDeleteParams); !ok || !p.AllowHistoryLoss {
+		t.Fatalf("sandbox.delete params = %+v, want the loss the user accepted", deletes[0].Params)
+	}
+
+	// 6. What is kept from it can be removed.
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "gone", Name: "old-box", Threads: 2, DeletedAt: time.Now()}}
+	st.Threads = append(st.Threads, protocol.Thread{ID: "kept", HostID: "gone"})
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if !tt.HasText("old-box") {
+		t.Fatalf("deleted machine not listed: %q", tt.Texts())
+	}
+	if err := tt.Click("Remove history of old-box"); err != nil {
+		t.Fatal(err)
+	}
+	if st.Modal == nil || bk.hasCall(protocol.MethodHostForgetDeleted) {
+		t.Fatal("the history was removed without asking")
+	}
+	st.Modal.OnConfirm()
+	st.Modal = nil
+	st.Touch(state.DomainModal)
+	tt.Frame()
+	if !bk.hasCall(protocol.MethodHostForgetDeleted) || len(st.DeletedMachines) != 0 || tt.HasText("Deleted machines") ||
+		slices.ContainsFunc(st.Threads, func(th protocol.Thread) bool { return th.ID == "kept" }) {
+		t.Fatalf("history not removed: %+v", st.DeletedMachines)
 	}
 }
 

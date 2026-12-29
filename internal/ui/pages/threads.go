@@ -656,25 +656,43 @@ func renderThreadsBulkBar(st *state.AppState, ts *threadsPageState, selectedIDs 
 			st.Modal = &state.ModalState{
 				Kind:         "confirm",
 				Title:        fmt.Sprintf("Delete %d thread(s)?", len(toDelete)),
-				Body:         "This removes the selected local thread records permanently.",
+				Body:         "This deletes the selected threads permanently.",
 				ConfirmLabel: "Delete",
 				Danger:       true,
 				OnConfirm: func() {
 					ts.Selected.Clear()
 					// They go once the hub has deleted them.
-					threadChange{
-						call: func(ctx context.Context, id string) error { return st.Backend.DeleteThread(ctx, id) },
-						gone: true,
-						done: func(n int) {
-							st.PushToast(state.ToastInfo, "Deleted threads", fmt.Sprintf("Removed %d threads", n))
-						},
-						failed: "Not deleted",
-					}.run(st, toDelete)
+					deleteThreads(st, toDelete, protocol.ThreadDeleteParams{})
 				},
 			}
 			st.Touch(state.DomainModal)
 		})
 	}, pal)
+}
+
+// deleteThreads deletes threads, asking about the sandboxes that would go too.
+func deleteThreads(st *state.AppState, ids []string, how protocol.ThreadDeleteParams) {
+	threadChange{
+		call: func(ctx context.Context, id string) error {
+			p := how
+			p.ID = id
+			return st.Backend.DeleteThread(ctx, p)
+		},
+		gone: true,
+		done: func(n int) {
+			st.PushToast(state.ToastInfo, "Deleted threads", fmt.Sprintf("Removed %d threads", n))
+		},
+		failed: "Not deleted",
+		ask: func(refused []string, sandboxes []protocol.SandboxDeletePreview) {
+			what := "this thread"
+			if len(refused) > 1 {
+				what = "these threads"
+			}
+			st.ConfirmSandboxDeletes(what, sandboxes, func(allowLoss bool) {
+				deleteThreads(st, refused, protocol.ThreadDeleteParams{DeleteSandbox: true, AllowHistoryLoss: allowLoss})
+			})
+		},
+	}.run(st, ids)
 }
 
 func renderThreadsDirByProject(st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette], narrow bool) {

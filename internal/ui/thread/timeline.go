@@ -21,6 +21,7 @@ import (
 	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
@@ -1183,7 +1184,7 @@ func buildMarkdownOptions(
 				return
 			}
 			if path, line, ok := state.ParseFileTarget(dest); ok {
-				st.OpenWorkspaceFile(threadID, path, line)
+				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
 			switch {
@@ -2164,14 +2165,17 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 											continue
 										}
 										var thumb *ui.Bitmap
+										var openImage func()
 										for _, img := range m.Attachments {
 											if isCardImage(*card, img.Filename) {
 												thumb = sentAttachmentThumbCtx(c, st, img)
+												openImage = func() { openSentAttachment(st, threadID, m.Attachments, img) }
 											}
 										}
 										openKey := msgID + "/" + att.ID
 										annotationCardView("umsg-ann-"+msgID+"-"+att.ID, *card,
 											func() *ui.Bitmap { return thumb },
+											openImage,
 											func() bool { return ts != nil && ts.OpenAnnotation.Get() == openKey },
 											pFn,
 											func() {
@@ -2206,7 +2210,8 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 								ui.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
 									for _, att := range m.Attachments {
 										if thumb, ok := thumbs[att.ID]; ok {
-											renderSentAttachmentThumb(st, threadID, "umsg-thumb-"+msgID+"-"+att.ID, att, thumb, tkFn)
+											renderSentAttachmentThumb("umsg-thumb-"+msgID+"-"+att.ID, att, thumb, tkFn,
+												func() { openSentAttachment(st, threadID, m.Attachments, att) })
 										}
 									}
 								})
@@ -2217,7 +2222,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 										a := att
 										chip := theme.ButtonFrame("umsg-att-"+msgID+"-"+a.ID, theme.ButtonSecondary, theme.SizeCompact, false).
 											Label(a.Filename)
-										chip.OnClick(func() { openAttachmentPane(st, threadID, a) })
+										chip.OnClick(func() { openSentAttachment(st, threadID, m.Attachments, a) })
 										chip.Children(func() {
 											theme.Icon("doc.text", 12, p.TextMuted)
 											ui.Text(a.Filename).Style(mygostyle.SingleLine(true))
@@ -2490,22 +2495,20 @@ func deleteFailedThread(st *state.AppState, th *protocol.Thread, threadID string
 	if th != nil {
 		title = th.Title
 	}
-	st.RemoveThread(threadID)
 	toastTitle := "Thread deleted"
 	if isCaptain {
 		toastTitle = "Captain deleted"
 	}
-	st.PushToast(state.ToastInfo, toastTitle, title)
-	runBackend(st, func(ctx context.Context) error {
-		err := st.Backend.DeleteThread(ctx, threadID)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			err = st.Backend.Call(ctx, protocol.MethodThreadDelete, protocol.IDParams{ID: threadID}, nil)
-		}
-		return err
-	}, func(err error) {
+	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runBackendWithTimeout(st, timeout, work, done)
+	}
+	st.DeleteThread(run, threadID, func(err error) {
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
+			return
 		}
+		st.RemoveThread(threadID)
+		st.PushToast(state.ToastInfo, toastTitle, title)
 	})
 }
 
@@ -2712,13 +2715,18 @@ func renderAgentMessage(
 						chip := theme.ButtonFrame(fmt.Sprintf("amsg-chip-%s-%d", msgID, i), theme.ButtonSecondary, theme.SizeCompact, false).
 							Label(lbl)
 						chip.OnClick(func() {
+							var tab state.PaneTab
 							switch part.Type {
 							case "diff_ref":
 								st.OpenPaneTab(threadID, "", state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Path: part.Path, Closable: true})
+								return
 							case "drive_ref":
-								st.OpenPaneTab(threadID, "", state.PaneTab{Kind: state.PaneDriveFile, Title: filepath.Base(lbl), ResourceID: part.VolumeID, Path: part.Path, Closable: true})
+								tab = state.PaneTab{Kind: state.PaneDriveFile, Title: filepath.Base(lbl), ResourceID: part.VolumeID, Path: part.Path, Closable: true}
 							default:
-								st.OpenPaneTab(threadID, "", state.PaneTab{Kind: state.PaneFile, Title: filepath.Base(lbl), Path: part.Path, Closable: true})
+								tab = state.PaneTab{Kind: state.PaneFile, Title: filepath.Base(lbl), Path: part.Path, Closable: true}
+							}
+							if !panes.OpenImageFile(st, threadID, tab) {
+								st.OpenPaneTab(threadID, "", tab)
 							}
 						})
 						chip.Children(func() {
@@ -3105,12 +3113,15 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 	// itself rather than from a second chip below it.
 	argPath := slices.Index(item.TouchedPaths, item.InputSummary)
 	openPath := func(path string) {
-		st.OpenPaneTab(threadID, "", state.PaneTab{
+		tab := state.PaneTab{
 			Kind:     state.PaneFile,
 			Title:    filepath.Base(path),
 			Path:     path,
 			Closable: true,
-		})
+		}
+		if !panes.OpenImageFile(st, threadID, tab) {
+			st.OpenPaneTab(threadID, "", tab)
+		}
 	}
 
 	ui.Row().Key("trow-"+item.ID).
@@ -3212,7 +3223,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 					})
 				})
 
-				// Touched files, each opening in a file pane.
+				// Touched files, each opening in a file pane, or an image in the lightbox.
 				if len(item.TouchedPaths) > 0 && (argPath < 0 || len(item.TouchedPaths) > 1) {
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space4)).Children(func() {
 						for i, tp := range item.TouchedPaths {

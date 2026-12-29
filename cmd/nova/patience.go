@@ -32,7 +32,7 @@ func callPatience(method string, params any) time.Duration {
 		protocol.MethodThreadArchive, protocol.MethodThreadDelete,
 		protocol.MethodWorktreeArchive, protocol.MethodWorktreeRestore, protocol.MethodWorktreeDelete, protocol.MethodWorktreeInstallRift,
 		protocol.MethodHostAdd, protocol.MethodHostConnect, protocol.MethodHostTest,
-		protocol.MethodSandboxCreate, protocol.MethodSandboxStart, protocol.MethodSandboxStop, protocol.MethodSandboxDelete,
+		protocol.MethodSandboxCreate, protocol.MethodSandboxStart, protocol.MethodSandboxStop, protocol.MethodSandboxDelete, protocol.MethodSandboxDeletePreview,
 		protocol.MethodSandboxFork, protocol.MethodSandboxSnapshotCreate, protocol.MethodSandboxStreamURL,
 		protocol.MethodSandboxSetCredentials, protocol.MethodSandboxTestCredentials,
 		protocol.MethodSandboxOAuthStart, protocol.MethodSandboxOAuthComplete, protocol.MethodSandboxOAuthDisconnect,
