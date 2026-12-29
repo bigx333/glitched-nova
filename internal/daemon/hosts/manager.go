@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -2334,6 +2335,7 @@ func cloneSandboxMeta(in *protocol.HostSandboxMeta) *protocol.HostSandboxMeta {
 	if len(in.CachedThreads) > 0 {
 		cp.CachedThreads = append([]protocol.Thread(nil), in.CachedThreads...)
 	}
+	cp.CachedProjects = slices.Clone(in.CachedProjects)
 	return &cp
 }
 

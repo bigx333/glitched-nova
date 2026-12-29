@@ -921,6 +921,8 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		}
 	})
 
+	st.WakeSnoozed()
+
 	// Chats loaded before the event stream (re)started may miss messages, tool
 	// calls and approvals. Reload the open one now and the others when opened.
 	ui.Watch(func() uint64 {

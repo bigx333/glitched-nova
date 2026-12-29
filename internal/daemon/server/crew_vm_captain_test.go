@@ -514,8 +514,11 @@ func TestCaptainsHaveFullAccessUntilTheUserChooses(t *testing.T) {
 	if _, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: f.kirk.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("promoting put it on record: %v", err)
+	if _, err := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID); err != nil {
+		t.Fatalf("promoting didn't put it on record: %v", err)
+	}
+	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
+		t.Fatal(err)
 	}
 	// As the upgrade records one that the hub had listed.
 	if err := f.hub.Store().SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: f.kirk.HostID, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: f.kirk.ID, Kind: protocol.ThreadKindCaptain}}}); err != nil {

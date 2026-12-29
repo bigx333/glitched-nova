@@ -65,6 +65,9 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 						s.rememberRemoteProject(remote.Projects[i].ID, h.ID)
 					}
 					projects = append(projects, remote.Projects...)
+					if !p.IncludeArchived {
+						s.keepSandboxProjects(ctx, h, remote.Projects)
+					}
 				}
 			}
 		}
@@ -2908,7 +2911,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			seen[th.ID] = struct{}{}
 			captains = append(captains, th)
 		}
-		return protocol.CaptainListResult{Captains: captains}, nil
+		return protocol.CaptainListResult{Captains: captains, Unrecorded: s.unrecordedCaptains(ctx, captains)}, nil
 
 	case protocol.MethodCaptainCreate:
 		p, err := decodeParams[protocol.CaptainCreateParams](req.Params)
@@ -3166,30 +3169,14 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if err := s.mayStartCaptain(ctx, hostID, p.ThreadID); err != nil {
-				if th, terr := s.threadAnywhere(ctx, p.ThreadID); terr == nil && th.Kind == protocol.ThreadKindCaptain {
-					return th, nil // Already one, from before.
-				}
-				return nil, err
-			}
-			if link, err := s.store.CrewLink(ctx, p.ThreadID); err == nil {
-				if err := s.leaveCrewElsewhere(ctx, link); err != nil {
-					return nil, err
-				}
-			}
-			var remote protocol.Thread
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainPromoteThread, p, &remote); err != nil {
-				return nil, err
-			}
-			remote.HostID = hostID
-			if remote.Kind == "" {
-				remote.Kind = protocol.ThreadKindCaptain
-			}
-			s.rememberRemoteThreadInfo(remote, hostID)
-			return remote, nil
-		}
+		p.ThreadID = strings.TrimSpace(p.ThreadID)
 		existing, gerr := s.store.GetThread(ctx, p.ThreadID)
+		if known := s.resolveThreadHost(ctx, p.ThreadID); gerr != nil && (s.isRemoteHost(known) || s.isRemoteHost(p.HostID)) {
+			return s.promoteElsewhere(ctx, known, p)
+		}
+		if s.isRemoteHost(p.HostID) {
+			return nil, refuse(protocol.ErrCodeConflict, "This thread is on %s, but also on %s. The hub can't tell whose it is, so it can't become a Captain.", s.machineName(ctx, p.HostID), s.machineName(ctx, ""))
+		}
 		if gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a project is required to promote a thread to a Captain", false)
 		}

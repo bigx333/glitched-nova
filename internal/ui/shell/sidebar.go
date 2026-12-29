@@ -488,48 +488,8 @@ func LeftSidebar(st *state.AppState) ui.Element {
 func AppSidebar(st *state.AppState) ui.Element {
 	c := ui.Current()
 	act := newSidebarActivityState()
-	var snoozeCancel func()
-	ui.OnCleanup(func() {
-		act.stopTimer()
-		if snoozeCancel != nil {
-			snoozeCancel()
-			snoozeCancel = nil
-		}
-	})
-
-	ui.Watch(func() uint64 {
-		st.Track(state.DomainSidebar)
-		_ = act.version.Get()
-		if st.Sidebar.Mode != state.SidebarModeActivity {
-			return 0
-		}
-		return st.Track(state.DomainThreads) + 1
-	}, func(v, _ uint64) {
-		if snoozeCancel != nil {
-			snoozeCancel()
-			snoozeCancel = nil
-		}
-		if v == 0 {
-			return
-		}
-		now := c.Now()
-		var nextWake time.Time
-		for _, th := range filteredSidebarThreads(st) {
-			if th.Disposition == protocol.DispositionSnoozed && th.SnoozedUntil != nil && now.Before(*th.SnoozedUntil) {
-				if nextWake.IsZero() || th.SnoozedUntil.Before(nextWake) {
-					nextWake = *th.SnoozedUntil
-				}
-			}
-		}
-		if !nextWake.IsZero() {
-			if d := nextWake.Sub(now); d > 0 {
-				snoozeCancel = c.After(d, func() {
-					snoozeCancel = nil
-					act.bump()
-				})
-			}
-		}
-	})
+	ui.OnCleanup(act.stopTimer)
+	st.WakeSnoozed()
 
 	pal := watchPalette(st)
 	sb := ui.Column().Key("app-sidebar").
@@ -1418,6 +1378,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			})
 		}
 		if !isPending {
+			makeCaptainItem(m, st, captainID)
 			m.Item("Demote to Thread").OnClick(func() {
 				demoteCaptain(st, captainID)
 			})
@@ -2419,7 +2380,6 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 	if !ok {
 		return
 	}
-	act.version.Get() // Bumped when a snooze ends.
 	now := ui.Current().Now()
 	curCat := classifyActivityThread(st, th, now)
 
@@ -2489,6 +2449,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 			m.Item("No projects").Disabled(true)
 		}
 	})
+	makeCaptainItem(m, st, threadID)
 	targets := sidebarMoveTargetHosts(st, th.HostID)
 	if th.Kind == protocol.ThreadKindCaptain {
 		targets = slices.DeleteFunc(targets, func(h protocol.Host) bool { return !st.CaptainCanMoveTo(h.ID) })

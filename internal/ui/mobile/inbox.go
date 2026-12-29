@@ -365,7 +365,7 @@ type rowAction struct {
 func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction) {
 	c := ui.Current()
 	threadID := th.ID
-	meta, metaCol := threadMetaLine(st, th), p.TextMuted
+	meta, metaCol := threadMetaLine(st, th, c.Now()), p.TextMuted
 	if needsYou {
 		meta, metaCol = st.AttentionLabel(th), p.WarningInk
 	} else if th.Status == protocol.ThreadStatusBackground {
@@ -468,7 +468,7 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 						}
 					})
 					Group(func() {
-						if th != nil && (th.Disposition == protocol.DispositionSnoozed || th.Disposition == protocol.DispositionSettled || th.Settled) {
+						if th != nil && (state.Snoozed(*th, now) || th.Disposition == protocol.DispositionSettled || th.Settled) {
 							GroupRow("snooze-back-inbox", GroupRowSpec{
 								Leading:  func() { IconTile("", theme.GlitchedSVG("undo")) },
 								Title:    "Back to inbox",
@@ -626,7 +626,7 @@ func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time
 	if threadRunning(th) {
 		return bucketWorking, true
 	}
-	if th.Disposition == protocol.DispositionSnoozed && (th.SnoozedUntil == nil || th.SnoozedUntil.After(now)) {
+	if state.Snoozed(th, now) {
 		return bucketSnoozed, true
 	}
 	if th.Disposition == protocol.DispositionSettled || th.Settled {
@@ -724,7 +724,7 @@ func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
 // threadMetaLine is the meta line of a thread row: the launch step while a
 // thread sets up, else, when it is snoozed, until when, then its project. Where
 // the thread runs follows it (metaWithPlace).
-func threadMetaLine(st *state.AppState, th protocol.Thread) string {
+func threadMetaLine(st *state.AppState, th protocol.Thread, now time.Time) string {
 	if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
 		if stepLbl := st.ActivePendingStepLabel(th.ID); stepLbl != "" {
 			return stepLbl
@@ -732,7 +732,7 @@ func threadMetaLine(st *state.AppState, th protocol.Thread) string {
 	}
 	var parts []string
 	// The wake time leads so that only the project ellipsizes.
-	if th.Disposition == protocol.DispositionSnoozed && th.SnoozedUntil != nil && !th.SnoozedUntil.IsZero() {
+	if state.Snoozed(th, now) && th.SnoozedUntil != nil {
 		parts = append(parts, "Until "+th.SnoozedUntil.Local().Format("Mon 3:04 PM"))
 	}
 	if proj := projectNameByID(st, th.ProjectID); proj != "" {
