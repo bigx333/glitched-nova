@@ -77,6 +77,45 @@ type notificationJSONPayload struct {
 	Summary      string `json:"summary"`
 	Branch       string `json:"branch"`
 	Error        string `json:"error"`
+	Reports      []struct {
+		CrewThreadID string `json:"crewThreadId"`
+		Title        string `json:"title"`
+		Status       string `json:"status"`
+		Branch       string `json:"branch"`
+		Summary      string `json:"summary"`
+		Error        string `json:"error"`
+	} `json:"reports"`
+}
+
+// keepFailedCrewReports narrows the card of a mixed crew batch, as saved by
+// older daemons, to its failed runs.
+func keepFailedCrewReports(item *protocol.TurnItem, meta *notificationJSONPayload) {
+	if !strings.Contains(item.Title, " crew runs finished (") {
+		return
+	}
+	var lines []string
+	for _, r := range meta.Reports {
+		if r.Status != string(protocol.RunStatusFailed) {
+			continue
+		}
+		detail := r.Error
+		if detail == "" {
+			detail = r.Summary
+		}
+		lines = append(lines, "- "+r.Title+": "+strings.Join(strings.Fields(detail), " "))
+		item.Title = "Crew failed: " + r.Title
+		meta.FromThreadID, meta.FromTitle, meta.Branch, meta.Error = r.CrewThreadID, r.Title, r.Branch, r.Error
+		meta.Summary = detail
+	}
+	if len(lines) == 0 {
+		return
+	}
+	if len(lines) > 1 {
+		item.Title = fmt.Sprintf("%d crew runs failed", len(lines))
+		meta.Branch, meta.Error = "", ""
+		meta.Summary = strings.Join(lines, "\n")
+	}
+	item.Error, item.OutputPreview = "", meta.Summary
 }
 
 // ParseNotificationTurnItem extracts structured metadata, status badge,
@@ -92,6 +131,7 @@ func ParseNotificationTurnItem(item protocol.TurnItem) NotificationCardData {
 	if !parsed && len(item.Meta) > 0 {
 		_ = json.Unmarshal(item.Meta, &meta)
 	}
+	keepFailedCrewReports(&item, &meta)
 
 	fromThreadID := strings.TrimSpace(meta.FromThreadID)
 	if fromThreadID == "" {

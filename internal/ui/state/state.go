@@ -2146,9 +2146,14 @@ func (s *AppState) MessagesFor(threadID string) []protocol.Message {
 	return s.ActiveMessages[threadID]
 }
 
-// TurnItemsFor returns cached tool/activity items for threadID.
+// TurnItemsFor returns cached tool/activity items for threadID, without the
+// cards for successful crew runs.
 func (s *AppState) TurnItemsFor(threadID string) []protocol.TurnItem {
-	return s.ActiveTurnItems[threadID]
+	items := s.ActiveTurnItems[threadID]
+	if !slices.ContainsFunc(items, protocol.IsCrewSuccessNotification) {
+		return items
+	}
+	return slices.DeleteFunc(slices.Clone(items), protocol.IsCrewSuccessNotification)
 }
 
 // PendingRequestsFor returns pending runtime takeover requests for threadID.
