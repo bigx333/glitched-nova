@@ -98,9 +98,9 @@ func TestCachedWorkspaceIsNotTheOneTheUIChanges(t *testing.T) {
 		"after changes": func(ctx context.Context, b *clientBackend, st *state.AppState) error {
 			r := newCDCRefresher(ctx, b, st)
 			defer r.stop()
+			// Projects come with the worktrees, and hosts with the sandboxes.
 			for _, table := range []string{
-				protocol.TableProjects, protocol.TableWorktrees, protocol.TableThreads, protocol.TableFolders,
-				protocol.TableTags, protocol.TableHosts, protocol.TableSandboxes,
+				protocol.TableWorktrees, protocol.TableThreads, protocol.TableFolders, protocol.TableTags, protocol.TableSandboxes,
 			} {
 				if err := r.refreshTable(protocol.HintEvent{Table: table, Op: protocol.HintUpdate}); err != nil {
 					return err
