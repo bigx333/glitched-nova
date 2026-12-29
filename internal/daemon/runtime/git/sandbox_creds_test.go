@@ -55,9 +55,7 @@ func TestScrubSecrets(t *testing.T) {
 func stubScript(t *testing.T, name, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, path, "#!/bin/sh\n"+body)
 	return path
 }
 
@@ -208,9 +206,7 @@ func TestGitHubLoginFindsGHOffPath(t *testing.T) {
 	clearGitHubTokenEnv(t)
 	brew := t.TempDir()
 	script := "#!/bin/sh\ncase \"$*\" in \"auth token\"*) case \"$PATH\" in *" + brew + "*) echo gho_brew; exit 0;; esac;; esac\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(brew, "gh"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, filepath.Join(brew, "gh"), script)
 	noGit := NewRunner(WithGitBinary(stubScript(t, "git", "exit 1\n")))
 	t.Setenv("PATH", t.TempDir())
 	if _, err := NewPullsClient(noGit).GitHubLogin(context.Background()); loginState(err) != protocol.GitHubAccessNoCLI {

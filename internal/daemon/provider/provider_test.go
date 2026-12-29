@@ -600,7 +600,8 @@ func runHelperClaude(args []string) {
 				if json.Unmarshal(scanner.Bytes(), &ctrlIn) != nil {
 					continue
 				}
-				if ctrlIn["type"] == "control_request" {
+				// Nova also asks for other things in a turn, such as context usage.
+				if req, _ := ctrlIn["request"].(map[string]any); ctrlIn["type"] == "control_request" && req["subtype"] == "interrupt" {
 					writeLine(map[string]any{
 						"type":       "result",
 						"subtype":    "interrupted",
