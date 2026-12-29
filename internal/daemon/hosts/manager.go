@@ -162,6 +162,11 @@ func NewManager(cfg Config) (*Manager, error) {
 		probeTimeout = defaultProbeTimeout
 	}
 
+	eventsMissed := cfg.EventsMissed
+	if eventsMissed == nil {
+		eventsMissed = func(string) {}
+	}
+
 	return &Manager{
 		cfg:             cfg,
 		localHostID:     localID,
@@ -171,7 +176,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		sshTunnels:      tunnels,
 		ownsTunnels:     ownsTunnels,
 		probeTimeout:    probeTimeout,
-		routes:          newEventRoutes(localID),
+		routes:          newEventRoutes(localID, eventsMissed),
 		peers:           make(map[string]*peerConn),
 		secrets:         make(map[string]storedSecret),
 		pinnedHostIDs:   make(map[string]string),
@@ -1647,17 +1652,16 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 	cur := stream
 	var lastSeq int64
 	missed := false
-	defer m.routes.setDirect(pc.daemonID, false)
 	for {
 		if cur != nil {
-			m.routes.setDirect(pc.daemonID, true)
+			m.routes.open(pc.hostID, pc.daemonID)
 			for {
 				var ev protocol.RealtimeEvent
 				ok, err := cur.NextContext(ctx, &ev)
 				if !ok {
 					_ = cur.Cancel()
 					cur = nil
-					m.routes.setDirect(pc.daemonID, false)
+					m.routes.close(pc.hostID)
 					if ctx.Err() != nil {
 						return
 					}
@@ -1673,7 +1677,7 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 				if ev.Delta != nil {
 					lastSeq = max(lastSeq, ev.Delta.Seq)
 				}
-				if !m.routes.take(pc.daemonID, &ev, time.Now()) {
+				if !m.routes.take(pc.hostID, pc.daemonID, &ev) {
 					continue
 				}
 				stampRealtimeEvent(&ev, pc.hostID)
@@ -1698,6 +1702,9 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 		if pc.client.State() != client.StateConnected {
 			continue
 		}
+		if m.routes.replaced(pc.hostID, pc.daemonID) {
+			lastSeq = 0 // its events came through another host meanwhile
+		}
 		nextStream, err := pc.client.SubscribeEvents(ctx, protocol.SubscribeEventsParams{AfterSeq: lastSeq})
 		if err == nil {
 			cur = nextStream
@@ -1712,8 +1719,8 @@ func (m *Manager) fanInLoop(ctx context.Context, pc *peerConn, stream *client.St
 					Timestamp: time.Now().UTC(),
 				},
 			})
-			if missed && m.cfg.EventsMissed != nil {
-				m.cfg.EventsMissed(pc.hostID)
+			if missed {
+				m.routes.missed(pc.hostID)
 			}
 			missed = false
 		}

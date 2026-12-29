@@ -186,6 +186,7 @@ type EventPubSub struct {
 	subs           map[uint64]*EventSubscription
 	coalesceWindow time.Duration
 	closed         bool
+	lastN          atomic.Int64 // see RealtimeEvent.N
 }
 
 // NewEventPubSub creates a new EventPubSub with the given coalescing window
@@ -194,15 +195,20 @@ func NewEventPubSub(coalesceWindow time.Duration) *EventPubSub {
 	if coalesceWindow <= 0 {
 		coalesceWindow = DefaultCoalesceWindow
 	}
-	return &EventPubSub{
+	h := &EventPubSub{
 		subs:           make(map[uint64]*EventSubscription),
 		coalesceWindow: coalesceWindow,
 	}
+	h.lastN.Store(time.Now().UnixNano()) // so that it counts up over restarts too
+	return h
 }
 
 // Publish broadcasts a RealtimeEvent to every matching subscriber without
 // blocking on slow consumers: one whose queue is full is cut off, see Err.
 func (h *EventPubSub) Publish(ev protocol.RealtimeEvent) {
+	if len(ev.Via) == 0 {
+		ev.N = h.lastN.Add(1)
+	}
 	h.mu.RLock()
 	if h.closed {
 		h.mu.RUnlock()
@@ -482,6 +488,7 @@ func mergeCoalescedEvent(existing, incoming protocol.RealtimeEvent) protocol.Rea
 		}
 	}
 	out.Delta = &d
+	out.N = max(existing.N, incoming.N)
 	return out
 }
 

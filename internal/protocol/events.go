@@ -182,6 +182,8 @@ type RealtimeEvent struct {
 	// Via lists the hubs that an event passed on its way to another hub, by
 	// their daemon's host ID, starting with the one it is from.
 	Via []string `json:"via,omitempty"`
+	// N counts up over the events of the hub that an event is from.
+	N int64 `json:"n,omitempty"`
 	// NoRelay keeps an event from subscribers that may be hubs, because a part
 	// of its way is unknown.
 	NoRelay bool `json:"-"`
