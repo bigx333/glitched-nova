@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,6 +62,11 @@ type clientBackend struct {
 	// requestsClient is the client whose open requests the UI state has. What
 	// a later hydration finds beyond them was asked while the link was down.
 	requestsClient *client.Client
+	// turnEnds is what is known of each thread's last turn that ended.
+	turnEnds map[string]*turnEnd
+	// runEndGrace is how long the event of a run's end may come after the
+	// thread list shows it (0: defaultRunEndGrace).
+	runEndGrace time.Duration
 	// askAgainAfter is the first pause before a busy hub is asked again
 	// (0: a second). It doubles each time.
 	askAgainAfter time.Duration
@@ -89,6 +95,7 @@ func (b *clientBackend) SetClient(cli *client.Client) {
 	b.client = cli
 	b.prefsClient = nil
 	b.requestsClient = nil
+	b.turnEnds = nil
 	b.missed = nil
 	b.mu.Unlock()
 }
@@ -1956,6 +1963,186 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
 }
 
+// turnEnd is what is known of the last turn that ended in a thread.
+type turnEnd struct {
+	listed time.Time // What the thread list has.
+	old    time.Time // This end is no news.
+	told   time.Time // The user heard of this end.
+	asking bool      // tellOfMissedRunEnd runs.
+}
+
+// defaultRunEndGrace is longer than a hub holds back the end of a run whose
+// last message to the agent has no answer yet (15 s).
+const defaultRunEndGrace = 20 * time.Second
+
+// noteRunEnd reports whether the end of a run at this time is news.
+func (b *clientBackend) noteRunEnd(threadID string, at time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e := b.turnEnds[threadID]
+	if e == nil {
+		e = &turnEnd{}
+		if b.turnEnds == nil {
+			b.turnEnds = make(map[string]*turnEnd)
+		}
+		b.turnEnds[threadID] = e
+	}
+	if !at.IsZero() && !at.After(e.told) {
+		return false
+	}
+	if at.After(e.told) {
+		e.told = at
+	}
+	return true
+}
+
+// missed reports whether the listed end is one that the user didn't hear of.
+func (e *turnEnd) missed() bool { return e.listed.After(e.old) && e.listed.After(e.told) }
+
+// noteTurnEnds looks in a thread list for runs that ended while no events came,
+// such as after a break of the link: a hub repeats few events. It must run
+// before the UI has the list, which changes it.
+func (r *cdcRefresher) noteTurnEnds(cli *client.Client, threads []protocol.Thread) {
+	b := r.backend
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.client != cli {
+		return
+	}
+	if b.turnEnds == nil {
+		b.turnEnds = make(map[string]*turnEnd)
+	}
+	for _, th := range threads {
+		var end time.Time
+		if th.LastTurnEndedAt != nil {
+			end = *th.LastTurnEndedAt
+		}
+		e := b.turnEnds[th.ID]
+		if e == nil { // What a thread has when it is first listed is no news.
+			b.turnEnds[th.ID] = &turnEnd{listed: end, old: end}
+			continue
+		}
+		e.listed = end
+		if !e.asking && e.missed() {
+			e.asking = true
+			r.wg.Add(1)
+			go r.tellOfMissedRunEnd(cli, th.ID, e)
+		}
+	}
+}
+
+// tellOfMissedRunEnd tells how a thread's last run ended, unless its event
+// still comes: mostly it is only on its way.
+func (r *cdcRefresher) tellOfMissedRunEnd(cli *client.Client, threadID string, e *turnEnd) {
+	defer r.wg.Done()
+	b := r.backend
+	grace := cmp.Or(b.runEndGrace, defaultRunEndGrace)
+	var end time.Time
+	waited, failed := false, 0
+	for {
+		b.mu.Lock()
+		if !e.listed.Equal(end) {
+			end, waited, failed = e.listed, false, 0
+		}
+		if r.ctx.Err() != nil || b.client != cli || !e.missed() || failed == maxAskAgain {
+			e.asking = false
+			b.mu.Unlock()
+			return
+		}
+		b.mu.Unlock()
+		if !waited {
+			waited = sleepCtx(r.ctx, grace)
+			continue
+		}
+		waited = false // Whatever comes next is given time again.
+		status, errText, err := howRunEnded(r.ctx, cli, threadID, end)
+		if err != nil {
+			failed++
+			continue
+		}
+		if status == "" {
+			b.mu.Lock()
+			e.old = end
+			b.mu.Unlock()
+			continue
+		}
+		at := end // The loop may go on to another end before the UI runs this.
+		b.dispatchUI(r.state, func() {
+			if b.Client() == cli && b.noteRunEnd(threadID, at) {
+				b.tellOfRunEnd(r.state, threadID, status, errText)
+			}
+		})
+	}
+}
+
+// howRunEnded tells by its last message how the run ended that ended a thread's
+// last turn at end. It returns "" if that run goes on after all, and an error
+// if another one ended since. It asks for what the host with the thread knows,
+// while a hub has only runs of its own.
+func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end time.Time) (status protocol.RunStatus, errText string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 20})
+	if err != nil {
+		return "", "", err
+	}
+	if res.Cached {
+		return "", "", errors.New("the thread's host is not reachable")
+	}
+	th, err := cli.ThreadGet(ctx, threadID)
+	if err != nil {
+		return "", "", err
+	}
+	if th.LastTurnEndedAt == nil || !th.LastTurnEndedAt.Equal(end) {
+		return "", "", errors.New("another turn ended")
+	}
+	running := map[string]bool{th.ActiveRunID: true}
+	for _, m := range slices.Backward(res.Messages) {
+		if m.Role != protocol.RoleAssistant || running[m.RunID] || m.CreatedAt.After(end) {
+			continue
+		}
+		if m.Status == "streaming" {
+			running[m.RunID] = true
+			continue
+		}
+		if m.UpdatedAt.Before(end) {
+			break
+		}
+		switch m.Status {
+		case "complete":
+			return protocol.RunStatusCompleted, "", nil
+		case "error":
+			return protocol.RunStatusFailed, th.LastError, nil
+		default:
+			return protocol.RunStatusAborted, "", nil
+		}
+	}
+	return "", "", nil
+}
+
+func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
+	if !st.Preferences.SystemNotifications {
+		return
+	}
+	title := "Turn completed"
+	body := "Your agent finished its run."
+	switch status {
+	case protocol.RunStatusCompleted:
+	case protocol.RunStatusFailed:
+		title = "Run failed"
+		if errText != "" {
+			body = errText
+		}
+	default:
+		return
+	}
+	subtitle := ""
+	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
+		subtitle = th.Title
+	}
+	b.notifyUser(title, subtitle, body, "nova.run."+threadID)
+}
+
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
 // kind=subagent crew that thread.list leaves out.
 func (b *clientBackend) listCrew(ctx context.Context, cli *client.Client, captainID string) ([]protocol.Thread, error) {
@@ -2196,22 +2383,8 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		if d.RunEnd.Status == protocol.RunStatusCompleted && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
 			soundPlayer.Play(st.Preferences.CompletionSound)
 		}
-		if st.Preferences.SystemNotifications {
-			title := "Turn completed"
-			body := "Your agent finished its run."
-			if d.RunEnd.Status == protocol.RunStatusFailed {
-				title = "Run failed"
-				if d.RunEnd.Error != "" {
-					body = d.RunEnd.Error
-				}
-			}
-			subtitle := ""
-			if th, ok := st.FindThread(d.ThreadID); ok && th.Title != "" {
-				subtitle = th.Title
-			}
-			if d.RunEnd.Status == protocol.RunStatusCompleted || d.RunEnd.Status == protocol.RunStatusFailed {
-				b.notifyUser(title, subtitle, body, "nova.run."+d.ThreadID)
-			}
+		if b.noteRunEnd(d.ThreadID, d.Timestamp) {
+			b.tellOfRunEnd(st, d.ThreadID, d.RunEnd.Status, d.RunEnd.Error)
 		}
 
 	case protocol.DeltaRuntimeRequest:
@@ -3303,6 +3476,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		if res, err := cli.ThreadList(ctx, protocol.ThreadListParams{Limit: 500}); got(err) && res != nil {
 			wsSnap.threads, wsSnap.hasThreads = res.Threads, true
 			threads := res.Threads
+			r.noteTurnEnds(cli, threads)
 			r.dispatchCDC(protocol.TableThreads, func() {
 				r.state.Threads = threads
 				r.state.ThreadsSeq++
@@ -3317,6 +3491,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		if subs, err := cli.ThreadList(ctx, subagentListParams); got(err) && subs != nil {
 			wsSnap.subagents, wsSnap.hasSubagents = subs.Threads, true
 			subagents := subs.Threads
+			r.noteTurnEnds(cli, subagents)
 			r.dispatchCDC("subagents", func() {
 				r.state.Subagents = subagents
 				r.state.Touch(state.DomainThreads)
@@ -3328,6 +3503,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			// Copy what the sweep needs before the list reaches the UI.
 			r.backend.rosterSyncFor(r.state).trigger(rosterTargets(caps.Captains), epoch)
 			captains := caps.Captains
+			r.noteTurnEnds(cli, captains)
 			r.dispatchCDC("captains", func() {
 				r.state.Captains = captains
 				r.state.SyncPendingThreadFlags()
