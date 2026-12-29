@@ -117,6 +117,7 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host) error 
 	s.deletedMachines[h.ID] = m
 	s.deletedMu.Unlock()
 	s.releaseSubagentsOf(ctx, h.ID)
+	s.forgetCaptainsOn(ctx, h.ID)
 	scope := protocol.HintScopes{HostID: h.ID}
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", scope)
 	// What it was waiting for the user to approve is moot.

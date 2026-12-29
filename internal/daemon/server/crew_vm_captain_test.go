@@ -252,13 +252,18 @@ func TestDeletingACaptainOnAVMFreesItsCrew(t *testing.T) {
 	}
 }
 
-// When only the VM is deleted, the Captain's chat is kept. It can't lead crew.
-func TestDeletingACaptainsVMFreesItsCrew(t *testing.T) {
+// Nova doesn't delete the VM of a Captain by itself, but the provider may. Then
+// the Captain's chat is kept, and can't lead crew any more.
+func TestLosingACaptainsVMFreesItsCrew(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)
 	ctx := t.Context()
 	painter := f.start(t, crewParams("Painter"))
 	f.waitKirkTold(t, "Painter")
-	if _, err := f.app.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(f.kirk.HostID, "sbx_boat_"), Confirm: true}); err != nil {
+	id := strings.TrimPrefix(f.kirk.HostID, "sbx_boat_")
+	_, err := f.app.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: id, Confirm: true})
+	wantRefusal(t, "deleting a Captain's VM", err, protocol.ErrCodeConflict, "active Captain")
+	f.adapter.vanish(id)
+	if _, err := f.app.SandboxList(ctx, protocol.SandboxListParams{Refresh: true}); err != nil {
 		t.Fatal(err)
 	}
 	f.wantFreed(t, painter.ID)
