@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -243,6 +244,72 @@ func TestCardAnswer_StoppedThreadGetsItWithNextTurn(t *testing.T) {
 	}
 	r.waitState(card.ID, store.AnswerDelivered)
 	r.wantOnce(cardAnswer, 1)
+}
+
+// A stopped run whose end isn't noted yet, as while it tries to resume, leaves
+// the answer it was to bring to the next message.
+func TestCardAnswer_StoppedRunLeavesItsAnswer(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, false, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	card := r.card(protocol.RequestKindClarify, false)
+	r.answer(card.ID)
+	old, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: r.th.ID, Ordinal: 2, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.WriteTx(ctx, []sqlite.Statement{store.AnswerSentProjection(card.ID, old.ID)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
+		t.Fatal(err)
+	}
+	if turns := r.waitTurns(2); turns[1] != cardAnswer+"\n\n---\n\ngo on" {
+		t.Fatalf("next turn = %q, want the answer and the message", turns[1])
+	}
+}
+
+// Around a stop whose turn is still ending, the user's answer and message reach
+// the agent in the order they were given, and none is lost.
+func TestCardAnswer_AndMessageAroundStop(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps string // a: the answer, s: the stop, m: a message
+		want  []string
+	}{
+		{"answer, stop, message", "asm", []string{cardAnswer + "\n\n---\n\ngo on"}},
+		{"stop, answer, message", "sam", []string{cardAnswer, "go on"}},
+		{"stop, message, answer", "sma", nil}, // One turn or two: the answer may come before the message's turn begins.
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCardRig(t, false)
+			as := idleSession(t, r.eng, r.st, r.th)
+			card := r.card(protocol.RequestKindClarify, false)
+			do := func(steps string) {
+				for _, step := range steps {
+					if step == 'a' {
+						r.answer(card.ID)
+					} else if _, err := r.eng.SendMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
+						t.Fatalf("SendMessage: %v", err)
+					}
+				}
+			}
+			before, after, _ := strings.Cut(tc.steps, "s")
+			stopSlowly(t, r.eng, r.st, r.th, as, func() { do(before) })
+			do(after)
+			if turns := r.waitTurns(1 + len(tc.want)); tc.want != nil && !slices.Equal(turns[1:], tc.want) {
+				t.Fatalf("turns after the stop = %q, want %q", turns[1:], tc.want)
+			}
+			r.waitState(card.ID, store.AnswerDelivered)
+			r.wantOnce(cardAnswer, 1)
+			if turns, _ := r.received(); strings.Count(strings.Join(turns, "\n"), "go on") != 1 {
+				t.Fatalf("the agent got %q, want the message once", turns)
+			}
+		})
+	}
 }
 
 // The daemon ends right after the answer, before or while it is delivered.
