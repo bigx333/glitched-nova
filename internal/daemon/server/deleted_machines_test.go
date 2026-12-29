@@ -671,3 +671,52 @@ func TestDeleteErrorOutlivesStateChanges(t *testing.T) {
 		})
 	}
 }
+
+// The provider reports a sandbox as running although Nova could not set it up.
+func TestRefreshKeepsTheErrorOfAFailedSetup(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
+	sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sb.LastError = "novad did not start"
+	if _, err := h.hub.Store().UpsertSandbox(h.ctx, sb); err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{Refresh: true})
+	if err != nil || len(res.Sandboxes) != 1 || res.Sandboxes[0].LastError != "novad did not start" {
+		t.Fatalf("sandbox.list = %+v, %v", res, err)
+	}
+}
+
+func TestDeletingAKeptChatRemovesItsVisuals(t *testing.T) {
+	t.Parallel()
+	for _, forget := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wholeMachine=%v", forget), func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+			th := h.thread("Chat", 1)
+			copied := waitVisualCopy(t, h.ctx, h.hub, publishVisual(t, h.ctx, h.peer, th.ID, "vis_kept", protocol.VisualKindImage, testImage(t)))
+			if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err != nil {
+				t.Fatal(err)
+			}
+			if list, err := h.cli.VisualList(h.ctx, protocol.VisualListParams{ThreadID: th.ID}); err != nil || len(list.Visuals) != 1 {
+				t.Fatalf("visuals of the kept chat = %+v, %v", list, err)
+			}
+			if forget {
+				if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := h.delete(protocol.MethodThreadDelete, th.ID); err != nil {
+				t.Fatal(err)
+			}
+			if left, err := h.hub.Store().ListRemoteVisuals(h.ctx, th.ID); err != nil || len(left) != 0 {
+				t.Errorf("copies left = %+v, %v", left, err)
+			}
+			if _, err := os.Stat(copied.StoragePath); !os.IsNotExist(err) {
+				t.Errorf("the file of the visual is still there: %v", err)
+			}
+		})
+	}
+}

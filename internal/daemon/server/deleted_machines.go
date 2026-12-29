@@ -131,7 +131,7 @@ func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) {
 	}
 	if sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID); err == nil {
 		sb.State = sandbox.StateDeleted
-		if saved, err := s.saveSandbox(ctx, sb); err == nil {
+		if saved, err := s.store.UpsertSandbox(ctx, sb); err == nil {
 			s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, nil)
 		}
 	}

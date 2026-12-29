@@ -1796,6 +1796,19 @@ func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertSandbox docker: %v", err)
 	}
+	// The error of a failed delete outlives a write that was read before it.
+	for _, step := range []struct{ state, lastError, want string }{
+		{"error", "setup failed", "setup failed"},
+		{"running", DeleteFailedPrefix + "outage", DeleteFailedPrefix + "outage"},
+		{"stopped", "", DeleteFailedPrefix + "outage"},
+		{"running", DeleteFailedPrefix + "timeout", DeleteFailedPrefix + "timeout"},
+		{"deleted", "", ""},
+	} {
+		sb1.State, sb1.LastError = step.state, step.lastError
+		if got, err := s.UpsertSandbox(ctx, sb1); err != nil || got.LastError != step.want {
+			t.Fatalf("UpsertSandbox %+v = (%q, %v)", step, got.LastError, err)
+		}
+	}
 	boatList, err := s.ListSandboxes(ctx, protocol.SandboxProviderBoat)
 	if err != nil || len(boatList) != 1 || boatList[0].ID != "bx_101" {
 		t.Fatalf("ListSandboxes(boat) = (%+v, %v)", boatList, err)
