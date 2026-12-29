@@ -128,4 +128,34 @@ func TestServer_GitLeavesDataDirAlone(t *testing.T) {
 	if out, err := exec.Command("git", "-C", repo, "ls-files").Output(); err != nil || string(out) != "a.txt\nnew.txt\n" {
 		t.Errorf("after git.commit the repository has %q, %v", out, err)
 	}
+
+	// Records and commits from before the folder was left out.
+	for _, args := range [][]string{{"add", "-f", secret}, {"commit", "-q", "-m", "secrets"}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	for _, scope := range []protocol.DiffScope{protocol.DiffScopeTurn, protocol.DiffScopePRPreview} {
+		_, err := cli.GitDiff(ctx, protocol.GitDiffParams{WorktreePath: repo, Scope: scope, FromSHA: git.EmptyTreeSHA, ToSHA: "HEAD:data"})
+		wantForbidden(t, string(scope)+" diff of a folder of a commit", err)
+		diff, err := cli.GitDiff(ctx, protocol.GitDiffParams{WorktreePath: repo, Scope: scope, FromSHA: "HEAD~1", ToSHA: "HEAD"})
+		if err != nil || len(diff.Files) != 0 {
+			t.Errorf("%s diff of the commit = %+v, %v", scope, diff, err)
+		}
+	}
+	proj, err := srv.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "p", RootPath: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	th, err := srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "t", WorktreePath: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store().CreateTurnDiff(ctx, th.ID, protocol.TurnDiff{TurnIndex: 1, FromSHA: "a", ToSHA: "b", ChangedPaths: []string{secret, "new.txt"}}); err != nil {
+		t.Fatal(err)
+	}
+	var turns protocol.GitTurnsResult
+	if err := cli.Call(ctx, protocol.MethodGitTurns, protocol.IDParams{ID: th.ID}, &turns); err != nil || len(turns.Turns) != 1 || !slices.Equal(turns.Turns[0].ChangedPaths, []string{"new.txt"}) {
+		t.Errorf("git.turns = %+v, %v", turns, err)
+	}
 }

@@ -741,6 +741,9 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 
 	for _, rel := range st.Untracked {
 		data, tooLarge, rerr := readDirtyFile(files, st.WorktreePath, rel, maxDirtyTransferBytes-usedBytes)
+		if errors.Is(rerr, errNotAFile) || errors.Is(rerr, os.ErrNotExist) {
+			continue // Such as a new folder, which git names as one.
+		}
 		if tooLarge {
 			snap.Warnings = append(snap.Warnings, fmt.Sprintf("skipped untracked file %s: transfer size cap exceeded", rel))
 			continue
@@ -763,6 +766,8 @@ func captureDirtySnapshot(ctx context.Context, localGit *git.Runner, srcClient *
 	return snap
 }
 
+var errNotAFile = errors.New("not a regular file")
+
 // readDirtyFile reads a file of the checkout root as a client may read it.
 func readDirtyFile(files *workspace.FS, root, rel string, limit int) (data []byte, tooLarge bool, err error) {
 	if err := plainName(rel); err != nil {
@@ -777,7 +782,7 @@ func readDirtyFile(files *workspace.FS, root, rel string, limit int) (data []byt
 		return nil, false, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, false, errors.New("not a regular file")
+		return nil, false, errNotAFile
 	}
 	if info.Size() > int64(limit) {
 		return nil, true, nil
