@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	"glitched-nova/internal/protocol"
 )
@@ -149,7 +149,7 @@ type skillFrontmatter struct {
 }
 
 // ParseSkillFile reads a SKILL.md file and parses its YAML frontmatter using
-// go.yaml.in/yaml/v3.
+// go.yaml.in/yaml/v4.
 func ParseSkillFile(path, scope, projectID string) (protocol.Skill, error) {
 	f, _, err := openRegularReadOnly(path)
 	if err != nil {

@@ -1582,7 +1582,6 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 		}
 	}
 
-	stepSig := ui.NewSignal(s.ClarifyStep[req.ID])
 	reqID := req.ID
 
 	ui.DynamicOn(func() int {
@@ -1593,9 +1592,6 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 		}
 		if stVal >= len(questions) {
 			stVal = len(questions) - 1
-		}
-		if stepSig.Peek() != stVal {
-			stepSig.Set(stVal)
 		}
 		return stVal
 	}, func(step int) {
