@@ -81,7 +81,14 @@ func TestMakeCaptain(t *testing.T) {
 	}
 	_, err = f.agent.CaptainCrewStart(ctx, crewParams("Second"))
 	wantRefusal(t, "crew of one that isn't on record", err, protocol.ErrCodeForbidden, "Make Captain", "sidebar")
+	alias := protocol.CaptainMeta{Alias: "Jim"}
+	if _, err := f.app.CaptainUpdate(ctx, protocol.CaptainUpdateParams{ID: f.kirk.ID, Meta: alias}); err != nil {
+		t.Fatal(err)
+	}
 	promote(f.kirk.ID, f.kirk.HostID)
+	if th, err := f.app.ThreadGet(ctx, f.kirk.ID); err != nil || th.CaptainMeta == nil || th.CaptainMeta.Alias != "Jim" {
+		t.Errorf("on record it lost its alias: %+v, %v", th, err)
+	}
 	f.start(t, crewParams("Second"))
 
 	// Doing it again leaves the access that the user chose since.
@@ -143,6 +150,9 @@ func TestMakeCaptainChecksWhoHasTheThread(t *testing.T) {
 		t.Fatalf("the hub forgot what the sleeping machine has: %+v, %v", h.Sandbox, err)
 	}
 	refused("also on a sleeping machine", plain.HostID, protocol.ErrCodeConflict, "also on "+name(painter.HostID))
+
+	_, err = f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: f.captain.ID, HostID: plain.HostID})
+	wantRefusal(t, "one that the hub has too", err, protocol.ErrCodeConflict, "also on "+hostname(t))
 
 	f.stopVM(t, plain.HostID)
 	refused("on a sleeping machine", plain.HostID, protocol.ErrCodeUnavailable, "can't reach "+name(plain.HostID), "try again")

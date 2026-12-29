@@ -45,9 +45,6 @@ func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.
 		}
 		return protocol.Thread{}, err
 	}
-	if err := s.enterSandbox(ctx, hostID, protocol.MethodCaptainPromoteThread); err != nil {
-		return protocol.Thread{}, err
-	}
 	defer s.accessLocks.Lock(p.ThreadID)()
 	th, err := s.onlyOwner(ctx, hostID, known, p.ThreadID)
 	if err != nil {
@@ -65,8 +62,10 @@ func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.
 	// and can be made a Captain again.
 	p.HostID = ""
 	var made protocol.Thread
-	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainPromoteThread, p, &made); err != nil {
-		return protocol.Thread{}, err
+	if th.Kind != protocol.ThreadKindCaptain { // One keeps its name, avatar and notes.
+		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainPromoteThread, p, &made); err != nil {
+			return protocol.Thread{}, err
+		}
 	}
 	full := protocol.PermissionFullAccess
 	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, protocol.ThreadUpdateParams{ID: p.ThreadID, PermissionMode: &full}, &made); err != nil {
@@ -178,7 +177,8 @@ func (s *Server) keepSandboxProjects(ctx context.Context, h protocol.Host, proje
 
 // unrecordedCaptains returns those on this hub's sandboxes that it has no
 // record of, which can't have crew on other machines.
-func (s *Server) unrecordedCaptains(ctx context.Context, captains []protocol.Thread) (ids []string) {
+func (s *Server) unrecordedCaptains(ctx context.Context, captains []protocol.Thread) []string {
+	ids := []string{} // Never nil, see CaptainListResult.
 	for _, c := range captains {
 		if !s.isRemoteHost(c.HostID) || !s.managesSandbox(ctx, c.HostID) {
 			continue

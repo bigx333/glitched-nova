@@ -74,7 +74,7 @@ func TestCanMakeCaptain(t *testing.T) {
 		st.Sandboxes = append(st.Sandboxes, protocol.SandboxInstance{ID: "sb-" + id, HostID: id, State: "running"})
 	}
 	st.Hosts = append(st.Hosts, protocol.Host{ID: "vps", Kind: protocol.HostKindMachine, Enabled: true})
-	st.Threads = []protocol.Thread{{ID: "crew", HostID: "crewed", CaptainID: "cap", ProjectID: "p"}}
+	st.Threads = []protocol.Thread{{ID: "crew", HostID: "crewed", CaptainID: "cap", ProjectID: "p", Kind: protocol.ThreadKindSubagent}}
 	st.UnrecordedCaptains = []string{"unrecorded"}
 	for name, tc := range map[string]struct {
 		th   protocol.Thread
@@ -88,13 +88,17 @@ func TestCanMakeCaptain(t *testing.T) {
 		"beside its own crew":     {protocol.Thread{ID: "cap", HostID: "crewed", ProjectID: "p"}, true},
 		"without a project":       {protocol.Thread{ID: "a", HostID: "box"}, false},
 		"archived":                {protocol.Thread{ID: "a", HostID: "box", ProjectID: "p", Archived: true}, false},
-		"a subagent":              {protocol.Thread{ID: "a", HostID: "box", ProjectID: "p", Kind: protocol.ThreadKindSubagent}, false},
+		"a subagent":              {protocol.Thread{ID: "a", HostID: "box", ProjectID: "p", Kind: protocol.ThreadKindSubagent, Subagent: &protocol.SubagentSummary{}}, false},
 		"a Captain on record":     {protocol.Thread{ID: "a", HostID: "box", ProjectID: "p", Kind: protocol.ThreadKindCaptain}, false},
 		"a Captain not on record": {protocol.Thread{ID: "unrecorded", HostID: "box", ProjectID: "p", Kind: protocol.ThreadKindCaptain}, true},
 	} {
 		if got := st.CanMakeCaptain(tc.th); got != tc.want {
 			t.Errorf("%s = %v", name, got)
 		}
+	}
+	st.UnrecordedCaptains = nil
+	if st.CanMakeCaptain(protocol.Thread{ID: "a", HostID: "box", ProjectID: "p"}) {
+		t.Error("an older hub would not put it on record")
 	}
 }
 

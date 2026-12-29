@@ -43,9 +43,9 @@ func (s *AppState) CaptainCanMoveTo(hostID string) bool { return s.captainCanRun
 // the hub's record: in a sandbox of the hub that no other crew runs in.
 func (s *AppState) CanMakeCaptain(th protocol.Thread) bool {
 	switch {
-	case s == nil, th.ID == "", th.Archived, th.ProjectID == "", th.Subagent != nil, IsPendingLaunchID(th.ID):
+	case s == nil, s.UnrecordedCaptains == nil, th.ID == "", th.Archived, th.ProjectID == "", th.Subagent != nil, IsPendingLaunchID(th.ID):
 		return false
-	case th.Kind == protocol.ThreadKindSubagent, th.Kind == protocol.ThreadKindCaptain && !slices.Contains(s.UnrecordedCaptains, th.ID):
+	case th.Kind == protocol.ThreadKindCaptain && !slices.Contains(s.UnrecordedCaptains, th.ID):
 		return false
 	}
 	return s.captainCanRunOn(th.HostID, th.ID)

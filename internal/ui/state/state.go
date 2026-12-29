@@ -384,7 +384,7 @@ type AppState struct {
 	Folders                 []protocol.Folder
 	Tags                    []protocol.Tag
 	Captains                []protocol.Thread
-	UnrecordedCaptains      []string // IDs of Captains that the hub has no record of
+	UnrecordedCaptains      []string // IDs of Captains that the hub has no record of, nil if it is too old to tell
 	Issues                  []protocol.Issue
 	IssueStates             []protocol.IssueState
 	IssueLabels             []protocol.IssueLabel

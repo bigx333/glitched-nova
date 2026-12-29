@@ -3171,6 +3171,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if known := s.resolveThreadHost(ctx, p.ThreadID); gerr != nil && (s.isRemoteHost(known) || s.isRemoteHost(p.HostID)) {
 			return s.promoteElsewhere(ctx, known, p)
 		}
+		if s.isRemoteHost(p.HostID) {
+			return nil, refuse(protocol.ErrCodeConflict, "This thread is on %s, but also on %s. The hub can't tell whose it is, so it can't become a Captain.", s.machineName(ctx, p.HostID), s.machineName(ctx, ""))
+		}
 		if gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a project is required to promote a thread to a Captain", false)
 		}

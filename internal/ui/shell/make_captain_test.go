@@ -47,6 +47,7 @@ func TestMakeCaptainInTheMenu(t *testing.T) {
 			st.Projects = []protocol.Project{{ID: "p", HostID: "box", Name: "app", RootPath: "/p"}}
 			st.UpsertThread(protocol.Thread{ID: "t1", HostID: "box", ProjectID: "p", Kind: kind, Title: "Kirk", Status: protocol.ThreadStatusIdle})
 			st.UpsertThread(protocol.Thread{ID: "t2", ProjectID: "p", Kind: kind, Title: "Homebody", Status: protocol.ThreadStatusIdle})
+			st.UnrecordedCaptains = []string{}
 			if kind == protocol.ThreadKindCaptain {
 				st.UnrecordedCaptains = []string{"t1"}
 			}
