@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
@@ -110,10 +111,7 @@ func TestCrewIsAddedThroughItsOwnHub(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			captain, err := other.CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Captain", ProviderID: "mock", ProjectID: project.ID})
-			if err != nil {
-				t.Fatal(err)
-			}
+			captain := captaintest.OnHub(t, hubs[1].Store(), protocol.CaptainCreateParams{Title: "Captain", ProviderID: "mock", ProjectID: project.ID})
 			th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Crew", ProviderID: "mock"})
 			if err != nil {
 				t.Fatal(err)

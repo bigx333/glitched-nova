@@ -1420,10 +1420,13 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		t.Fatalf("expected zero Promote UI on mobile Agents tab; texts=%q", tt.Texts())
 	}
 
-	// Tap New Captain to open the launch bottom sheet (always Full access, NO Access picker, shows local sandbox note).
+	// Tap New Captain to open the launch bottom sheet (always Full access, NO Access picker).
 	st.Hosts = append(st.Hosts, protocol.Host{
 		ID: "host-gpu-1", Name: "gpu-node", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
 	})
+	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
+	st.Projects = append(st.Projects, protocol.Project{ID: "proj-boat", HostID: "host-boat-1", Name: "on-the-boat", RootPath: "/workspace/on-the-boat"})
+	st.Hosts[1].Enabled = true
 	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
 	tapByLabel(t, tt, "New Captain")
 	if !sh.NewCaptainSheetOpen {
@@ -1434,7 +1437,6 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	}
 	advanceFrames(tt, 600*time.Millisecond)
 
-	const localSandboxNote = "Captains run with full autonomous access. We recommend a sandbox."
 	for _, want := range []string{
 		"New Captain",
 		"Uses built-in Captain orchestration prompts automatically.",
@@ -1444,7 +1446,6 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		"Anthropic",
 		"OpenAI",
 		"Antigravity",
-		localSandboxNote,
 		"Launch Captain",
 	} {
 		if !tt.HasText(want) {
@@ -1457,21 +1458,17 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		}
 	}
 
-	// Individual HostKindSandbox instances (boat-worker) are hidden from host pills; paired remote machines (gpu-node) remain shown.
-	if _, found := tt.Find("Host boat-worker"); found {
-		t.Fatalf("expected individual sandbox host boat-worker hidden from mobile New Captain host pills; texts=%q", tt.Texts())
+	// New and existing sandboxes are offered, and neither the hub nor the paired gpu-node.
+	for _, no := range []string{"Host Prod VPS", "Host gpu-node"} {
+		if _, found := tt.Find(no); found {
+			t.Fatalf("a Captain can't run on %q; texts=%q", no, tt.Texts())
+		}
 	}
-	// Selecting a remote machine hides the local sandbox recommendation note; switching back to local restores it.
-	tapByLabel(t, tt, "Host gpu-node")
+	if sh.NewCaptainHostID != "cloud:boat" {
+		t.Fatalf("expected a new cloud sandbox as the default, got %q", sh.NewCaptainHostID)
+	}
+	tapByLabel(t, tt, "Host boat-worker")
 	tt.Frame()
-	if tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note hidden when remote machine selected; texts=%q", tt.Texts())
-	}
-	tapByLabel(t, tt, "Host Prod VPS")
-	tt.Frame()
-	if !tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note visible again when local host selected; texts=%q", tt.Texts())
-	}
 
 	// Pick model GPT-5 Codex, keep optional name empty, and launch!
 	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
@@ -1491,7 +1488,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		t.Fatalf("expected 1 launch.start RPC call, got %d", len(capCalls))
 	}
 	got := capCalls[0]
-	if got.ProjectID != "proj-1" || got.ProviderID != "codex" || got.ModelID != "gpt-5-codex" ||
+	if got.HostID != "host-boat-1" || got.ProjectID != "proj-boat" || got.ProviderID != "codex" || got.ModelID != "gpt-5-codex" ||
 		got.PermissionMode != protocol.PermissionFullAccess || !got.AutoStart {
 		t.Fatalf("unexpected mobile CaptainCreateParams: %+v", got)
 	}
@@ -1562,20 +1559,10 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	tapByLabel(t, tt, "New Captain")
 	advanceFrames(tt, 600*time.Millisecond)
 
-	const localSandboxNote = "Captains run with full autonomous access. We recommend a sandbox."
-	if !tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note initially; texts=%q", tt.Texts())
-	}
 	if _, ok := tt.Find("Host Cloud"); !ok {
 		t.Fatalf("expected 'Host Cloud' pill with 1 configured provider; texts=%q", tt.Texts())
 	}
 
-	// Select Cloud pill -> hides local sandbox note and keeps Model list populated.
-	tapByLabel(t, tt, "Host Cloud")
-	tt.Frame()
-	if tt.HasText(localSandboxNote) {
-		t.Fatalf("expected local sandbox note hidden when Cloud selected; texts=%q", tt.Texts())
-	}
 	if !tt.HasText("Claude Opus 4.6") {
 		t.Fatalf("expected Claude Opus 4.6 still shown when Cloud selected; texts=%q", tt.Texts())
 	}

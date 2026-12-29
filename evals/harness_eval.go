@@ -23,6 +23,7 @@ import (
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 // evalEnv owns a live in-process novad Server, connected WebSocket Client, and
@@ -95,6 +96,12 @@ func runEvalMCPSubcommand(args []string) error {
 // registry, then connects a full-scope WebSocket client.
 func startEvalEnv(t *testing.T) *evalEnv {
 	t.Helper()
+	return startEvalEnvIn(t, nil)
+}
+
+// startEvalEnvIn is startEvalEnv for the novad of a sandbox, if sandboxSetup is set.
+func startEvalEnvIn(t *testing.T, sandboxSetup *sandboxgithub.Setup) *evalEnv {
+	t.Helper()
 
 	dataDir := t.TempDir()
 	provReg := provider.NewRegistry(
@@ -113,6 +120,7 @@ func startEvalEnv(t *testing.T) *evalEnv {
 		Registry:                provReg,
 		Sandboxes:               sbReg,
 		DisableCLIUpdateChecker: true,
+		SandboxGitHub:           sandboxSetup,
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)

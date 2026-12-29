@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/protocol"
 )
@@ -155,13 +156,10 @@ func TestMCP_DeferredDiscovery_EagerSetsEnvAndAutoDetect(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ProjectCreate: %v", err)
 		}
-		capThread, err := fullClient.CaptainCreate(ctx, protocol.CaptainCreateParams{
+		capThread := captaintest.OnHub(t, srv.Store(), protocol.CaptainCreateParams{
 			Title:     "Auto-Detected Captain",
 			ProjectID: proj.ID,
 		})
-		if err != nil {
-			t.Fatalf("CaptainCreate: %v", err)
-		}
 		normalThread, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
 			Title:     "Normal Worker Thread",
 			ProjectID: proj.ID,
