@@ -194,6 +194,14 @@ func TestCrewListGroupsCountsAndOrder(t *testing.T) {
 		t.Errorf("archiving a member fetched archived crew %d times, want once", got-n)
 	}
 	l.wantTexts("All 5", "Idle 2", "Done 3")
+
+	// One added and archived while the card was away is found on return.
+	l.visible.Set(false)
+	l.settle()
+	be.archived = append(be.archived, archived(crewMember("a-2", idle, 4)))
+	l.visible.Set(true)
+	l.settle()
+	l.wantTexts("All 5", "Done 4")
 }
 
 func TestCrewListKeepsStillWhileRead(t *testing.T) {
@@ -214,9 +222,33 @@ func TestCrewListKeepsStillWhileRead(t *testing.T) {
 	l.wantRows("hovered", "needs w-new w-old i-new i-old d-new")
 	l.wantTexts("Working 2")
 
+	// So does one that leaves the crew.
+	l.crew = slices.DeleteFunc(l.crew, func(t protocol.Thread) bool { return t.ID == "w-old" })
+	l.sync()
+	l.tt.Frame()
+	if !l.tt.HasExactText("w-old") || !l.tt.HasExactText("All 5") {
+		t.Errorf("a row under the pointer left with its crew; texts=%q", l.tt.Texts())
+	}
+
 	l.tt.MoveTo(ui.Point{})
 	l.settle()
-	l.wantRows("pointer gone", "needs i-old w-old w-new i-new d-new")
+	l.wantRows("pointer gone", "needs i-old w-new i-new d-new")
+}
+
+// An archived crew thread is not in the cache. Its pane must not show, or send
+// to, another child of the Captain instead.
+func TestArchivedCrewPaneShowsNoOtherThread(t *testing.T) {
+	st, tid := crewCaptainState(&archiveBackend{})
+	st.Threads = append(st.Threads, protocol.Thread{ID: "thr_other", ParentThreadID: tid, Title: "Other child"})
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tt := ui.NewTester(func() {
+		mgr.RenderPane(st, tid, state.PaneTab{ID: "tab-a", Kind: state.PaneTask, Title: "Archived one", ResourceID: "a-1"}, "side", true)
+	}, 720, 600)
+	defer tt.Close()
+	if tt.HasText("Other child") || !tt.HasText("Archived one") {
+		t.Errorf("another thread opened; texts=%q", tt.Texts())
+	}
 }
 
 func TestCrewListPaging(t *testing.T) {

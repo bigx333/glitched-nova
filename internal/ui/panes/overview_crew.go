@@ -45,11 +45,12 @@ type crewListState struct {
 	// while the pointer is over them.
 	shown    []protocol.Thread
 	shownFor crewPage
+	filtered bool // the filter has shown since the card was opened, so it stays
 
 	// archived is the Captain's archived crew, which no roster carries.
-	// archivedFor is the membership it was fetched for and members the current
-	// one: crew only become archived by leaving the roster, so nothing else
-	// needs a fetch.
+	// archivedFor is the membership it was fetched for since the card was
+	// opened and members the current one: crew only become archived by leaving
+	// the roster, so nothing else needs a fetch.
 	members         string
 	archived        []protocol.Thread
 	archivedFor     string
@@ -76,22 +77,24 @@ type crewOrder struct {
 
 func (o *crewOrder) reset() { *o = crewOrder{} }
 
-// arrange sorts crew, where rank gives a member's group.
-func (o *crewOrder) arrange(crew []protocol.Thread, rank func(protocol.Thread) int) []protocol.Thread {
+// arrange returns the indexes of crew in order, where rank gives a member's
+// group. It runs on every thread update, so it does not copy threads.
+func (o *crewOrder) arrange(crew []protocol.Thread, rank func(*protocol.Thread) int) []int {
 	was := make(map[string]int, len(o.ids))
 	for i, id := range o.ids {
 		was[id] = i
 	}
 	type entry struct {
-		th     protocol.Thread
+		at     int // in crew
 		rank   int
 		place  int // in the order before, or -1 where it joins its group
 		active time.Time
 	}
 	rows := make([]entry, len(crew))
 	next := make(map[string]int, len(crew))
-	for i, t := range crew {
-		e := entry{th: t, rank: rank(t), place: -1, active: crewActiveAt(t)}
+	for i := range crew {
+		t := &crew[i]
+		e := entry{at: i, rank: rank(t), place: -1, active: crewActiveAt(t)}
 		if at, ok := was[t.ID]; ok && o.rank[t.ID] == e.rank {
 			e.place = at
 		}
@@ -105,19 +108,19 @@ func (o *crewOrder) arrange(crew []protocol.Thread, rank func(protocol.Thread) i
 		if a.place >= 0 || b.place >= 0 {
 			return cmp.Compare(a.place, b.place)
 		}
-		return cmp.Or(b.active.Compare(a.active), cmp.Compare(a.th.ID, b.th.ID))
+		return cmp.Or(b.active.Compare(a.active), cmp.Compare(crew[a.at].ID, crew[b.at].ID))
 	})
-	out := make([]protocol.Thread, len(rows))
+	out := make([]int, len(rows))
 	o.ids = make([]string, len(rows))
 	for i, e := range rows {
-		out[i], o.ids[i] = e.th, e.th.ID
+		out[i], o.ids[i] = e.at, crew[e.at].ID
 	}
 	o.rank = next
 	return out
 }
 
 // crewActiveAt is when t was last active, as the hub sorts threads.
-func crewActiveAt(t protocol.Thread) time.Time {
+func crewActiveAt(t *protocol.Thread) time.Time {
 	if t.LastMessageAt != nil {
 		return *t.LastMessageAt
 	}
@@ -196,92 +199,91 @@ func (a crewView) foot() crewFoot {
 }
 
 // view lays out crew, the Captain's current crew. While hold is set the rows
-// shown stay where they are: they only update, and crew that come to need the
-// user join at the end.
+// shown stay where they are, even those of crew that left: they only update,
+// and crew that come to need the user join at the end.
 func (l *crewListState) view(st *state.AppState, crew []protocol.Thread, hold bool) crewView {
 	var v crewView
 	current := make(map[string]bool, len(crew))
-	for _, t := range crew {
-		current[t.ID] = true
-		v.counts[state.CrewGroupOf(t)]++
+	for i := range crew {
+		current[crew[i].ID] = true
+		v.counts[state.CrewGroupOf(crew[i])]++
 	}
 	v.counts[state.CrewAll] = len(crew)
-	all := slices.Clone(crew)
+	all := slices.Clip(crew)
 	for _, t := range l.archived {
 		if !current[t.ID] {
 			all = append(all, t)
 			v.counts[state.CrewDone]++
 		}
 	}
-	v.showFilter = len(all) >= crewFilterMin
+	l.filtered = l.filtered || len(all) >= crewFilterMin
+	v.showFilter = l.filtered
 	if v.showFilter {
 		v.filter = state.CrewGroup(l.filter.Get())
 	}
 	page := crewPage{filter: v.filter, extra: l.extra.Get()}
 
-	needsYou := func(t protocol.Thread) bool { return !t.Archived && st.NeedsYou(t) }
-	matches := func(t protocol.Thread) bool {
+	needsYou := func(t *protocol.Thread) bool { return !t.Archived && st.NeedsYou(*t) }
+	matches := func(t *protocol.Thread) bool {
 		if page.filter == state.CrewAll {
 			return !t.Archived
 		}
-		return state.CrewGroupOf(t) == page.filter
+		return state.CrewGroupOf(*t) == page.filter
 	}
 	if page.filter != l.shownFor.filter {
 		l.order.reset()
 	}
 
 	var rows []protocol.Thread
-	total := 0
 	if hold && page == l.shownFor {
-		byID := make(map[string]protocol.Thread, len(all))
-		for _, t := range all {
-			byID[t.ID] = t
-			if matches(t) || needsYou(t) {
-				total++
-			}
+		at := make(map[string]int, len(l.shown))
+		rows = slices.Clone(l.shown)
+		for i, t := range rows {
+			at[t.ID] = i
 		}
-		kept := make(map[string]bool, len(l.shown))
-		for _, was := range l.shown {
-			if t, ok := byID[was.ID]; ok {
-				rows = append(rows, t)
-				kept[t.ID] = true
-			}
-		}
-		for _, t := range all {
-			if needsYou(t) && !kept[t.ID] {
-				rows = append(rows, t)
+		for i := range all {
+			t := &all[i]
+			if row, ok := at[t.ID]; ok {
+				rows[row] = *t
+			} else if needsYou(t) {
+				rows = append(rows, *t)
+			} else if matches(t) {
+				v.left++
 			}
 		}
 	} else {
 		first := 0
-		for _, t := range l.order.arrange(all, func(t protocol.Thread) int {
+		var order []int
+		for _, i := range l.order.arrange(all, func(t *protocol.Thread) int {
 			if needsYou(t) {
 				return 0
 			}
-			return int(state.CrewGroupOf(t))
+			return int(state.CrewGroupOf(*t))
 		}) {
-			switch {
+			switch t := &all[i]; {
 			case needsYou(t):
 				first++
 			case !matches(t):
 				continue
 			}
-			rows = append(rows, t)
+			order = append(order, i)
 		}
-		total = len(rows)
 		// Crew that need the user are never paged away.
-		if n := max(crewFirstRows+page.extra, first); total > n+crewSlackRows {
-			rows = rows[:n]
+		if n := max(crewFirstRows+page.extra, first); len(order) > n+crewSlackRows {
+			v.left = len(order) - n
+			order = order[:n]
+		}
+		for _, i := range order {
+			rows = append(rows, all[i])
 		}
 	}
 	l.shown, l.shownFor = rows, page
 
 	v.rows = make([]crewRow, len(rows))
-	for i, t := range rows {
-		v.rows[i] = crewRow{th: t, needsYou: needsYou(t)}
+	for i := range rows {
+		v.rows[i] = crewRow{th: rows[i], needsYou: needsYou(&rows[i])}
 	}
-	v.left = max(0, total-len(rows))
-	v.expanded = page.extra > 0 && total > crewFirstRows+crewSlackRows
+	v.expanded = page.extra > 0 && len(rows)+v.left > crewFirstRows+crewSlackRows
 	v.noMatch = page.filter != state.CrewAll && v.counts[page.filter] == 0
 	if page.filter == state.CrewDone {
 		v.archivedErr = l.archivedErr
@@ -293,6 +295,8 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 	c := ui.Current()
 	list := &os.crewList
 	list.shownFor = crewPage{filter: -1} // shown again: start the order anew
+	list.filtered = false
+	list.archivedFor = "" // crew may have come and gone meanwhile
 	hovered := ui.NewSignal(false)
 
 	view := ui.NewMemoFunc(func() crewView {
@@ -321,8 +325,8 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 		v.pending = !os.crewLoaded && os.crewErr == "" && len(crewIDs) > len(crew)
 		if shared || os.crewLoaded {
 			ids := make([]string, len(crew))
-			for i, t := range crew {
-				ids[i] = t.ID
+			for i := range crew {
+				ids[i] = crew[i].ID
 			}
 			slices.Sort(ids)
 			v.members = "crew:" + strings.Join(ids, ",")
