@@ -709,7 +709,8 @@ func sortThreadsDesc(list []protocol.Thread) {
 func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
 	if strings.Contains(strings.ToLower(th.Title), q) ||
 		strings.Contains(strings.ToLower(th.Code), q) ||
-		strings.Contains(strings.ToLower(st.HostDisplayName(th.HostID)), q) {
+		strings.Contains(strings.ToLower(st.HostDisplayName(th.HostID)), q) ||
+		strings.Contains(strings.ToLower(st.HostPlace(th.HostID).NamedLabel()), q) {
 		return true
 	}
 	if projName := projectNameByID(st, th.ProjectID); projName != "" && strings.Contains(strings.ToLower(projName), q) {

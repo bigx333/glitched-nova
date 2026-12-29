@@ -152,6 +152,49 @@ func TestCrewOnRemoteHubIsNotThisComputer(t *testing.T) {
 	}
 }
 
+// Crew listed outside the Overview are marked too, and follow their host.
+func TestCrewPlacesInMenusAndSearch(t *testing.T) {
+	g := newGallery(t, galleryScene{}, true)
+	defer g.panes.Close()
+	seedCrewPlaces(g.st)
+	for i := range g.st.Threads {
+		if g.st.Threads[i].ID == "crew-local" {
+			g.st.Threads[i].ProjectID, g.st.Threads[i].Branch = "", ""
+		}
+	}
+	g.st.ApplyHubProfiles([]state.HubProfileView{
+		{ID: "local", Kind: "local", Name: "This Mac"},
+		{ID: "vps", Kind: "remote", Name: "prod-vps"},
+	}, "vps")
+	g.st.Touch(state.DomainThreads, state.DomainData, state.DomainConnection)
+	g.settle()
+	if g.tt.HasExactText("Local") {
+		t.Error("the sidebar calls crew on the remote hub Local")
+	}
+
+	g.clickPrefix("3 Needs you")
+	g.settle()
+	if !g.tt.HasText("Docker · nova-e2e · Needs you") {
+		t.Errorf("the Needs you menu does not say where crew run; texts=%q", g.tt.Texts())
+	}
+	g.tt.CloseMenu()
+
+	g.st.ToggleCommandPalette(state.CmdModeSearch)
+	g.settle()
+	g.tt.Type("Migrate settings")
+	g.settle()
+	for i := range g.st.Threads {
+		if g.st.Threads[i].ID == "crew-cloud" {
+			g.st.Threads[i].HostID = "h-docker"
+		}
+	}
+	g.st.Touch(state.DomainThreads)
+	g.settle()
+	if !accessContains(g.tt, "Migrate settings to SQLite, Local Docker sandbox · nova-e2e") {
+		t.Error("a search result does not follow its thread to another host")
+	}
+}
+
 // Text streaming in a crew thread must not rebuild the rows that mark it.
 func TestCrewPlacesStayPutWhileCrewStream(t *testing.T) {
 	g := newGallery(t, galleryScene{}, true)

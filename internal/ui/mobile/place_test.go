@@ -39,6 +39,33 @@ func TestRowsShowWhereCrewRun(t *testing.T) {
 			}
 		})
 	}
+	t.Run("small phone", func(t *testing.T) {
+		g := newMobileGallery(t, galFull, true, nil)
+		seedGalPlaces(g.st)
+		for i := range g.st.Threads {
+			g.st.Threads[i].Status, g.st.Threads[i].ActiveRunID = protocol.ThreadStatusIdle, ""
+		}
+		inboxBucket(bucketInbox)(g)
+		g.tt.Resize(320, 640)
+		g.settle()
+		mark, ok := g.tt.Find("Paired machine · build-box-frankfurt-02.tailnet.example")
+		action, found := g.tt.Find("Snooze Benchmark the relay")
+		if !ok || !found || mark.X+mark.W > action.X {
+			t.Errorf("a long host name runs into the row's actions: %+v, %+v", mark, action)
+		}
+	})
+	t.Run("search by shown hub name", func(t *testing.T) {
+		g := newMobileGallery(t, galFull, true, nil)
+		seedGalPlaces(g.st)
+		for i := range g.st.Hosts {
+			if g.st.Hosts[i].IsLocal {
+				g.st.Hosts[i].Name = "vm-4711"
+			}
+		}
+		if !threadMatchesQuery(g.st, g.st.Threads[0], "nova vps") {
+			t.Error("searching for the hub's name as shown does not find its crew")
+		}
+	})
 	t.Run("crew cards", func(t *testing.T) {
 		st := state.NewAppState(&mockMobileBackend{})
 		st.ActiveHub = galHub()

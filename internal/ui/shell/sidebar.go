@@ -1937,10 +1937,15 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					subText = "Automation"
 				case st.BoatHostStatus(th.HostID).Label != "":
 					subText = st.HostDisplayName(th.HostID)
-				case st.IsRemoteHost(th.HostID):
-					subText = "Remote"
 				default:
-					subText = "Local"
+					switch place := st.HostPlace(th.HostID); {
+					case place.Kind == state.HostPlaceLocal:
+						subText = "Local"
+					case place.Hub:
+						subText = place.Title
+					default:
+						subText = "Remote"
+					}
 				}
 				theme.Label(theme.Small, subText, subColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 

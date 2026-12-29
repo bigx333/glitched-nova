@@ -17,10 +17,10 @@ const placeLabelWidth float32 = 140
 // label. There are no tooltips here, so the label names sandboxes too.
 func placeMark(place state.HostPlace) {
 	ui.Row().Label(place.Description()).
-		Style(style.Align(style.Center), style.Gap(4), style.NoShrink(true)).
+		Style(style.Align(style.Center), style.Gap(4), style.Shrink(1), style.MinWidth(12)).
 		Children(func() {
 			theme.Icon(place.Icon, 12, style.Palette.TextMuted)
-			Label(Meta, place.NamedLabel(), style.Palette.TextMuted).Style(style.SingleLine(true), style.MaxWidth(placeLabelWidth))
+			Label(Meta, place.NamedLabel(), style.Palette.TextMuted).Style(style.SingleLine(true), style.MaxWidth(placeLabelWidth), style.Shrink(1), style.MinWidth(0))
 		})
 }
 

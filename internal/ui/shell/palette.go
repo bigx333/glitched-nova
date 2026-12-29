@@ -21,9 +21,15 @@ type paletteItem struct {
 	Subtitle string
 	Icon     string
 	Shortcut string
-	// Thread is set on a thread's item, to mark where it runs.
-	Thread *protocol.Thread
-	Run    func()
+	Place    state.HostPlace // where a thread runs, or zero if that needs no mark
+	Run      func()
+}
+
+func markedPlace(st *state.AppState, th protocol.Thread) state.HostPlace {
+	if place, marked := st.ThreadPlace(th); marked {
+		return place
+	}
+	return state.HostPlace{}
 }
 
 // CommandPalette renders Nova's Cmd+K modal overlay with fuzzy search across
@@ -80,7 +86,7 @@ func CommandPalette(st *state.AppState) {
 		})
 
 		itemsMemo := ui.NewMemoFunc(func() []paletteItem {
-			_ = st.Track(state.DomainData, state.DomainThreads, state.DomainNav, state.DomainPalette)
+			_ = st.Track(state.DomainData, state.DomainThreads, state.DomainNav, state.DomainPalette, state.DomainConnection)
 			return buildPaletteItemsForQuery(st, querySig.Get())
 		}, func(a, b []paletteItem) bool {
 			if len(a) != len(b) {
@@ -92,6 +98,7 @@ func CommandPalette(st *state.AppState) {
 					a[i].Title != b[i].Title ||
 					a[i].Subtitle != b[i].Subtitle ||
 					a[i].Icon != b[i].Icon ||
+					a[i].Place != b[i].Place ||
 					a[i].Shortcut != b[i].Shortcut {
 					return false
 				}
@@ -244,8 +251,8 @@ func CommandPalette(st *state.AppState) {
 							}
 							hovered := ui.NewSignal(false)
 							access := it.Title
-							if it.Thread != nil {
-								access = hostplace.RowLabel(st, *it.Thread, access)
+							if it.Place != (state.HostPlace{}) {
+								access += ", " + it.Place.Description()
 							}
 							row := ui.ButtonBase().Key("cmdk-row-"+it.ID).
 								Style(
@@ -302,8 +309,8 @@ func CommandPalette(st *state.AppState) {
 									theme.Label(theme.Small, it.Subtitle, p.TextMuted).Style(s.SingleLine(true), s.Shrink(1), s.MaxWidth(258)).Tooltip(it.Subtitle)
 								}
 								ui.Box().Style(s.Grow(1))
-								if it.Thread != nil {
-									hostplace.Mark(st, *it.Thread)
+								if it.Place != (state.HostPlace{}) {
+									hostplace.Chip(it.Place)
 								}
 								if it.Shortcut != "" {
 									theme.Keycap(it.Shortcut)
@@ -533,7 +540,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				Title:    title,
 				Subtitle: ask,
 				Icon:     icon,
-				Thread:   &th,
+				Place:    markedPlace(st, th),
 				Run:      func() { st.OpenOrFocusThread(tid) },
 			})
 		}
@@ -743,7 +750,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				Title:    th.Title,
 				Subtitle: sub,
 				Icon:     "bubble.left.and.bubble.right",
-				Thread:   &th,
+				Place:    markedPlace(st, th),
 				Run:      func() { st.OpenOrFocusThread(tid) },
 			})
 		}
