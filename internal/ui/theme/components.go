@@ -111,21 +111,6 @@ func IconFilled(sfName string, size float32, color s.Color) ui.Element {
 		Fallback(fallbackFor(sfName)).Element
 }
 
-// Spinner renders an animated native loading indicator via plugins/loading.
-func Spinner(size float32, color s.Color) ui.Element {
-	if size <= 0 {
-		size = 14
-	}
-	if color == (s.Color{}) {
-		color = s.Palette.Accent
-	}
-	return loading.Arc(loading.Options{
-		Size:   size,
-		Color:  color,
-		Easing: loading.EaseInOut,
-	})
-}
-
 // ThinkingDots renders a subtle three-dot agent thinking indicator.
 func ThinkingDots(size float32, color s.Color) ui.Element {
 	if size <= 0 {
