@@ -388,3 +388,143 @@ func TestStreamingReplyDoesNotReplay(t *testing.T) {
 		t.Errorf("the reply comes in again; texts=%q", tt.Texts())
 	}
 }
+
+// inChat fails unless text shows whole between the title bar and the composer,
+// and returns where.
+func inChat(t *testing.T, tt *ui.Tester, when, text string) ui.Rect {
+	t.Helper()
+	r, ok := tt.Find(text)
+	box, _ := tt.Find("Message")
+	if !ok || r.Y < 95 || r.Y+r.H > box.Y {
+		t.Errorf("%s: %q is at %v (made %v), want it above the composer at %v", when, text, r, ok, box.Y)
+	}
+	return r
+}
+
+func answer(id, text string) protocol.Message {
+	return protocol.Message{ID: id, ThreadID: toolsThread, Role: protocol.RoleAssistant, Status: "complete", Text: text, CreatedAt: time.Now()}
+}
+
+// A chat opens at its newest message and stays there as the hub's messages
+// replace the cached ones, as a row grows late, and as the keyboard opens.
+func TestChatOpensAtItsNewestMessage(t *testing.T) {
+	for _, width := range []float32{320, 390} {
+		st, sh, tt := toolsChat(t, width, 60, false)
+		inChat(t, tt, "opened", "Answer 59")
+
+		changeChat(st, tt, func() {
+			msgs := st.ActiveMessages[toolsThread]
+			hub := append([]protocol.Message{answer("early", "Earlier")}, msgs...)
+			hub[0].CreatedAt = msgs[0].CreatedAt.Add(-time.Minute)
+			for i := range 30 {
+				hub = append(hub, answer(fmt.Sprintf("hub-%d", i), fmt.Sprintf("From the hub %d", i)))
+			}
+			st.ActiveMessages[toolsThread] = hub
+		})
+		inChat(t, tt, "hub answered", "From the hub 29")
+
+		changeChat(st, tt, func() {
+			msgs := slices.Clone(st.ActiveMessages[toolsThread])
+			msgs[len(msgs)-2].Text = strings.Repeat("A row that grows late.\n\n", 30)
+			st.ActiveMessages[toolsThread] = msgs
+		})
+		inChat(t, tt, "a row above grew", "From the hub 29")
+
+		tt.SetInsets(47, 0, 336, 0)
+		tt.Frame()
+		tt.Frame()
+		inChat(t, tt, "keyboard open", "From the hub 29")
+		tt.SetInsets(47, 0, 34, 0)
+		tt.Frame()
+		tt.Frame()
+		inChat(t, tt, "keyboard closed", "From the hub 29")
+
+		// Opened again after reading further up, it is at the newest again.
+		sh.ChatScroll.ScrollTo(0, 0)
+		tt.Frame()
+		st.Dispatch(func() { sh.openThread(st, "th-1") })
+		tt.Frame()
+		tt.Frame()
+		st.Dispatch(func() { sh.openThread(st, toolsThread) })
+		tt.Frame()
+		tt.Frame()
+		inChat(t, tt, "opened again", "From the hub 29")
+	}
+}
+
+// A chat whose messages come only after it opened shows the newest too.
+func TestChatLoadedAfterItOpensShowsItsNewestMessage(t *testing.T) {
+	st, _, tt := toolsChat(t, 390, 0, false)
+	changeChat(st, tt, func() {
+		for i := range 60 {
+			st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], answer(fmt.Sprintf("m-%d", i), fmt.Sprintf("Loaded %d", i)))
+		}
+	})
+	inChat(t, tt, "loaded", "Loaded 59")
+}
+
+// New messages and steps don't move what the user scrolled up to read. Back at
+// the end, the chat follows again.
+func TestNewMessagesDoNotMoveAReader(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 60, true)
+	sh.ChatScroll.ScrollTo(0, 3000)
+	tt.Frame()
+	tt.Frame()
+	var read string
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "Answer ") {
+			read = s
+		}
+	}
+	before := inChat(t, tt, "reading", read)
+	for i := range 3 {
+		changeChat(st, tt, func() {
+			st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], toolItem(fmt.Sprintf("live-%d", i), "run-live", time.Now(), protocol.TurnPhaseRunning))
+			st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], answer(fmt.Sprintf("new-%d", i), fmt.Sprintf("New %d", i)))
+		})
+		if after := inChat(t, tt, "new message", read); math.Abs(float64(after.Y-before.Y)) > 1 {
+			t.Errorf("message %d moved %q from %v to %v", i, read, before.Y, after.Y)
+		}
+	}
+	sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
+	tt.Frame()
+	tt.Frame()
+	inChat(t, tt, "back at the end", "New 2")
+	changeChat(st, tt, func() {
+		st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], answer("last", strings.Repeat("Long.\n\n", 20)+"The very last"))
+	})
+	inChat(t, tt, "following", "The very last")
+}
+
+// Opening or closing a group, or a card, leaves what was tapped under the
+// finger, also at the end of the chat, which the chat follows.
+func TestOpeningAGroupDoesNotMoveIt(t *testing.T) {
+	st, _, tt := toolsChat(t, 390, 30, false)
+	changeChat(st, tt, func() {
+		for i := range 40 {
+			st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], toolItem(fmt.Sprintf("last-%d", i), "run-last", time.Now(), protocol.TurnPhaseDone))
+		}
+		m := answer("a-last", "All done")
+		m.RunID = "run-last"
+		st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], m, answer("after", "Anything else?"))
+		st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], protocol.TurnItem{
+			ID: "n", ThreadID: toolsThread, Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseFailed, Title: "Crew failed: Docs", CreatedAt: time.Now().Add(time.Second),
+			InputSummary: `{"fromThreadId":"x","status":"failed","summary":"` + strings.Repeat(`Line\n\n`, 30) + `"}`,
+		})
+	})
+	for _, name := range []string{"40 tool actions", "Crew failed: Docs"} {
+		before := inChat(t, tt, "at the end", name)
+		for _, when := range []string{"opened", "closed"} {
+			tapByLabel(t, tt, name)
+			tt.Frame()
+			tt.Frame()
+			if after := inChat(t, tt, when, name); math.Abs(float64(after.Y-before.Y)) > 1 {
+				t.Errorf("%s: %q moved from %v to %v", when, name, before.Y, after.Y)
+			}
+		}
+	}
+	changeChat(st, tt, func() {
+		st.ActiveMessages[toolsThread] = append(st.ActiveMessages[toolsThread], answer("new", "One more thing"))
+	})
+	inChat(t, tt, "closed again", "One more thing")
+}
