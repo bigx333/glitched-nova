@@ -245,7 +245,7 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 		var todo []string
 		for _, th := range snapshot {
 			tid := strings.TrimSpace(th.ID)
-			if tid == "" || th.Status == protocol.ThreadStatusWorking || strings.TrimSpace(th.ActiveRunID) != "" {
+			if tid == "" || th.AtWork() {
 				continue
 			}
 			if prev, ok := statusByID[tid]; ok {

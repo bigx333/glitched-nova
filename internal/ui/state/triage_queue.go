@@ -35,10 +35,9 @@ func (s *AppState) ClassifyActivityThread(th protocol.Thread, now time.Time) Act
 			return ActivitySettled
 		}
 	}
-	if th.Status == protocol.ThreadStatusWorking ||
+	if th.AtWork() ||
 		th.Status == protocol.ThreadStatusWaiting ||
 		th.NeedsAttention ||
-		th.ActiveRunID != "" ||
 		(s != nil && len(s.PendingRequestsFor(th.ID)) > 0) {
 		return ActivityWorking
 	}

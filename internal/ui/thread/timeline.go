@@ -43,6 +43,7 @@ const (
 	entryImageGallery     = timeline.KindImageGallery
 	entryDiffCard         = timeline.KindDiffCard
 	entryWaitingMarker    = timeline.KindWaitingMarker
+	entryBackgroundMarker = timeline.KindBackgroundMarker
 	entrySummaryCard      = timeline.KindSummaryCard
 	entryErrorRow         = timeline.KindErrorRow
 	entrySetupProgress    = timeline.KindSetupProgress
@@ -874,6 +875,8 @@ func renderThreadActionHeader(
 							theme.Lamp(mygostyle.Palette.Danger).Tooltip("Run failed")
 						case protocol.ThreadStatusWorking:
 							theme.Activity(16, true)
+						case protocol.ThreadStatusBackground:
+							theme.Activity(16, false).PassThrough(false).Tooltip(state.BackgroundTitle)
 						}
 					})
 				}
@@ -1276,6 +1279,8 @@ func renderTimelineRow(
 		renderDiffCard(st, threadID, entry.Key, entry.DiffPaths)
 	case entryWaitingMarker:
 		renderWaitingMarker(st, entry.Key, entry.Title, entry.Detail, onCancel)
+	case entryBackgroundMarker:
+		renderBackgroundMarker(entry.Key, onCancel)
 	case entrySummaryCard:
 		renderSummaryCard(st, ts, entry.Key, entry.Title, entry.Detail)
 	case entryErrorRow:
@@ -3234,6 +3239,20 @@ func renderWaitingMarker(st *state.AppState, key, title, detail string, onCancel
 			})
 			if onCancel != nil {
 				ghostAction(key+"-cancel", "Cancel active run", "Cancel", "", nil, onCancel)
+			}
+		})
+}
+
+// renderBackgroundMarker stands still, as the agent does until its work wakes
+// it. The composer sends as in an idle thread, so the marker has the stop.
+func renderBackgroundMarker(key string, onStop func()) {
+	ui.Row().Key(key).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
+		Children(func() {
+			theme.Activity(14, false)
+			theme.Label(theme.Small, state.BackgroundTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.MinWidth(0))
+			if onStop != nil {
+				ghostAction(key+"-stop", "Stop waiting and end helper agents", "Stop", "", nil, onStop)
 			}
 		})
 }

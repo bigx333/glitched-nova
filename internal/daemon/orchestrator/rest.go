@@ -89,7 +89,7 @@ func (as *activeSession) idleFor(now time.Time) time.Duration {
 }
 
 func (as *activeSession) idleLocked() bool {
-	return !as.closed && as.activeRunID == "" && !as.settling && as.followUp == nil &&
+	return !as.closed && as.activeRunID == "" && !as.settling && as.followUp == nil && as.waiting == nil &&
 		as.pendingSteerID == "" && len(as.openItems) == 0 && len(as.openRequests) == 0 && len(as.ledgerNotifications) == 0 &&
 		(as.ctrl == nil || len(as.ctrl.PendingSteers()) == 0)
 }
@@ -194,7 +194,7 @@ func (e *Engine) threadAtRest(ctx context.Context, as *activeSession) bool {
 }
 
 func atWork(t protocol.Thread) bool {
-	return t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusWaiting || t.ActiveRunID != ""
+	return t.AtWork() || t.Status == protocol.ThreadStatusWaiting
 }
 
 // hasWorkers reports whether a subagent, side thread or crew thread of the

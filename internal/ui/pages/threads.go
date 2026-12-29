@@ -755,8 +755,8 @@ func renderThreadGroup(st *state.AppState, ts *threadsPageState, kind, suffix, t
 func threadStatusGlyph(th protocol.Thread) {
 	ui.Row().Style(s.Width(theme.IconRow), s.Height(theme.IconRow), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
 		switch {
-		case th.Status == protocol.ThreadStatusWorking:
-			theme.Activity(14, true)
+		case th.AtWork():
+			theme.Activity(14, th.Status != protocol.ThreadStatusBackground)
 		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
 			theme.Lamp(s.Palette.Warning)
 		case th.Status == protocol.ThreadStatusError:
@@ -824,6 +824,8 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 					theme.TonalChip(theme.ToneWarning, "Needs You")
 				case th.Status == protocol.ThreadStatusError:
 					theme.TonalChip(theme.ToneDanger, "Error")
+				case th.Status == protocol.ThreadStatusBackground:
+					theme.TonalChip(theme.ToneInfo, state.BackgroundLabel)
 				}
 				hostplace.StatusMark(st, th)
 				if th.Pinned {
