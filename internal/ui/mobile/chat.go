@@ -3109,12 +3109,12 @@ func renderFixedPlacement(st *state.AppState, s *Shell) {
 		if !ok {
 			return placement{}
 		}
-		return placement{st.HostPlace(th.HostID).Icon, st.HostDisplayName(th.HostID), projectNameByID(st, th.ProjectID)}
+		return placement{st.HostPlace(th.HostID).Icon, st.HostDisplayName(th.HostID), firstNonEmptyStr(projectNameByID(st, th.ProjectID), th.ProjectID, "Scratch workspace")}
 	}, func(at placement) {
 		sheetInset().Style(mygostyle.Gap(12)).Children(func() {
 			Group(func() {
 				GroupRow("fixed-host", GroupRowSpec{Static: true, Leading: func() { IconTile(at.hostIcon, nil) }, Title: at.host, Subtitle: "Host"})
-				GroupRow("fixed-project", GroupRowSpec{Static: true, Leading: func() { IconTile("folder", nil) }, Title: nonEmpty(at.project, "Scratch workspace"), Subtitle: "Project"})
+				GroupRow("fixed-project", GroupRowSpec{Static: true, Leading: func() { IconTile("folder", nil) }, Title: at.project, Subtitle: "Project"})
 			})
 			Label(Meta, "A subagent keeps the host and project it was started with, so they can't be changed here.", mygostyle.Color{}).Style(mygostyle.Padding(0, 4))
 		})

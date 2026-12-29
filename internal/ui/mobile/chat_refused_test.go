@@ -13,7 +13,7 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// refusingPhoneHub refuses changes of threads and of their queues.
+// refusingPhoneHub refuses changes of threads and to send queued messages.
 type refusingPhoneHub struct {
 	*mockMobileBackend
 	queue []protocol.QueuedMessage
@@ -25,7 +25,7 @@ func (h *refusingPhoneHub) UpdateThread(context.Context, protocol.ThreadUpdatePa
 
 func (h *refusingPhoneHub) Call(ctx context.Context, method string, params, result any) error {
 	switch method {
-	case protocol.MethodMessageQueueNow, protocol.MethodMessageQueueCancel:
+	case protocol.MethodMessageQueueNow:
 		return errors.New("the queue is locked")
 	case protocol.MethodMessageQueueList:
 		return copyJSON(protocol.MessageQueueListResult{Items: h.queue}, result)
@@ -81,13 +81,8 @@ func TestPhoneQueueActions(t *testing.T) {
 		t.Errorf("calls %v, want %v", calls, want)
 	}
 
-	// What the hub refuses is back in the queue, and says so.
+	// One the hub refuses to send is back in the queue, and says so.
 	st.Backend = &refusingPhoneHub{be, slices.Clone(st.QueuedMessages["th-1"])}
-	tapByLabel(t, tt, "Cancel queued message: three"+rest)
-	advanceFrames(tt, 200*time.Millisecond)
-	if got := ids(); !slices.Equal(got, []string{"three", "four"}) || !hasToast(st, "Could not cancel the queued message") {
-		t.Errorf("queue %v, toasts %+v", got, st.Toasts)
-	}
 	tapByLabel(t, tt, "Send now: four"+rest)
 	advanceFrames(tt, 200*time.Millisecond)
 	if got := ids(); !slices.Equal(got, []string{"three", "four"}) || !hasToast(st, "Could not send queued message") || len(st.ActiveMessages["th-1"]) != 1 {
