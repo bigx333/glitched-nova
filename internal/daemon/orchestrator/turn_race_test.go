@@ -178,7 +178,9 @@ func TestStoppedRetryKeepsTheNextTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, 5*time.Second, func() bool { return eng.activeRun(th.ID) == res.Run.ID }, "the next turn did not begin")
+	waitUntil(t, 5*time.Second, func() bool {
+		return eng.activeRun(th.ID) == res.Run.ID && runStatuses(st, th.ID)[1] == protocol.RunStatusRunning
+	}, "the next turn did not begin")
 	as := eng.liveSession(th.ID)
 	retry := turnStartEffectPayload{ThreadID: th.ID, RunID: old.ID, Text: "old", ProviderID: provider.MockDriverID, ModelID: "mock-fast", RunOrdinal: 1}
 	eng.retryTurnWithSession(nil, resumeRetryState{payload: retry, turnID: "turn"}, sessionAttempt{fresh: true})
