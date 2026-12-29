@@ -125,9 +125,9 @@ func (s *AppState) CommitThreadRename() {
 
 // RenameThread sets threadID's title optimistically and persists it with
 // thread.update (titleCustom=true so auto-titling keeps it). A failure shows
-// an error toast. Once every rename of the thread is answered, the last title
-// the hub took shows, unless the title was changed elsewhere meanwhile. It
-// reports whether a rename was sent.
+// an error toast. If the latest rename fails, the last title the hub took
+// shows once every rename of the thread is answered, unless the title was
+// changed elsewhere meanwhile. It reports whether a rename was sent.
 func (s *AppState) RenameThread(threadID, title string) bool {
 	title = NormalizeThreadTitle(title)
 	th, ok := s.FindThread(threadID)
@@ -169,6 +169,9 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 			return
 		}
 		delete(s.renames, threadID)
+		if flight.confirmed == len(flight.titles)-1 {
+			return // nothing to undo
+		}
 		last, custom := flight.titles[flight.confirmed], flight.confirmed > 0 || flight.custom
 		if cur, ok := s.FindThread(threadID); ok && slices.Contains(flight.titles, cur.Title) {
 			s.setThreadTitle(threadID, last, custom)

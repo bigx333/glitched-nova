@@ -332,16 +332,17 @@ func TestRenameThreadRepliesInAnyOrder(t *testing.T) {
 		refresh string // a title the hub's thread list brings before the replies
 		want    string
 	}{
-		"refused, then the one before it taken":   {abc[:2], []reply{{1, false}, {0, true}}, "", "A"},
-		"refused, then the one before it too":     {abc[:2], []reply{{1, false}, {0, false}}, "", "Old Captain"},
-		"taken, then the one before it":           {abc[:2], []reply{{1, true}, {0, true}}, "", "B"},
-		"taken, then the one before it refused":   {abc[:2], []reply{{1, true}, {0, false}}, "", "B"},
-		"last refused, others taken in reverse":   {abc, []reply{{2, false}, {1, true}, {0, true}}, "", "B"},
-		"others taken in reverse, last refused":   {abc, []reply{{1, true}, {0, true}, {2, false}}, "", "B"},
-		"same title again, first refused":         {[]string{"A", "B", "A"}, []reply{{0, false}, {1, true}, {2, true}}, "", "A"},
-		"back to the old title":                   {[]string{"A", "Old Captain"}, []reply{{0, true}, {1, true}}, "", "Old Captain"},
-		"old title listed, last refused":          {abc[:2], []reply{{1, false}, {0, true}}, "Old Captain", "A"},
-		"other client's title listed, both taken": {abc[:2], []reply{{1, true}, {0, true}}, "Newer", "Newer"},
+		"refused, then the one before it taken":     {abc[:2], []reply{{1, false}, {0, true}}, "", "A"},
+		"refused, then the one before it too":       {abc[:2], []reply{{1, false}, {0, false}}, "", "Old Captain"},
+		"taken, then the one before it":             {abc[:2], []reply{{1, true}, {0, true}}, "", "B"},
+		"taken, then the one before it refused":     {abc[:2], []reply{{1, true}, {0, false}}, "", "B"},
+		"last refused, others taken in reverse":     {abc, []reply{{2, false}, {1, true}, {0, true}}, "", "B"},
+		"others taken in reverse, last refused":     {abc, []reply{{1, true}, {0, true}, {2, false}}, "", "B"},
+		"same title again, first refused":           {[]string{"A", "B", "A"}, []reply{{0, false}, {1, true}, {2, true}}, "", "A"},
+		"back to the old title":                     {[]string{"A", "Old Captain"}, []reply{{0, true}, {1, true}}, "", "Old Captain"},
+		"old title listed, last refused":            {abc[:2], []reply{{1, false}, {0, true}}, "Old Captain", "A"},
+		"other client's title listed, last refused": {abc[:2], []reply{{1, false}, {0, true}}, "Newer", "Newer"},
+		"other client's undo listed, both taken":    {abc[:2], []reply{{1, true}, {0, true}}, "Old Captain", "Old Captain"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, be, ui := asyncRenameState(t)
