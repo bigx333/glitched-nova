@@ -1,0 +1,36 @@
+package mcp_test
+
+import (
+	"strings"
+	"testing"
+
+	"glitched-nova/internal/daemon/mcp"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// On a crew VM the Captain's thread doesn't exist. Messages to it wait there for
+// the hub.
+func TestMessageAgentReachesCaptainElsewhere(t *testing.T) {
+	ctx := t.Context()
+	srv, dir := startTestDaemon(t)
+	th, err := srv.Store().CreateCrewThread(ctx, "thr_crew", protocol.ThreadCreateParams{Title: "Painter", ProviderID: provider.MockDriverID, ModelID: "mock-fast"},
+		store.CrewCaptain{CaptainID: "thr_captain", Title: "Apollo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newServerHarness(t, mcp.Config{DataDir: dir, ThreadID: th.ID, Client: connectAgentClient(t, srv, th.ID)})
+	res, rpc := h.callTool("message_agent", map[string]any{"text": "The paint is dry", "state": "final"})
+	if rpc.Error != nil || res.IsError {
+		t.Fatalf("message_agent = %+v, %+v", rpc.Error, res)
+	}
+	waiting, err := srv.Store().UnsentCrewReports(ctx)
+	if err != nil || len(waiting) != 1 || waiting[0].TargetID != "thr_captain" || waiting[0].ThreadID != th.ID || !strings.Contains(string(waiting[0].Payload), "The paint is dry") {
+		t.Fatalf("waiting for the hub = %+v, %v", waiting, err)
+	}
+	res, _ = h.callTool("message_agent", map[string]any{"to": "thr_other", "text": "Psst"})
+	if !res.IsError {
+		t.Error("crew could write to a thread that isn't here")
+	}
+}

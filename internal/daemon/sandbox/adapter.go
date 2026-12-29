@@ -457,3 +457,23 @@ func cloneStringMap(in map[string]string) map[string]string {
 	}
 	return out
 }
+
+// Explain says in words why the provider refused, or "" when only its own
+// message can tell. retry reports whether the same request may work later.
+func (e *APIError) Explain() (text string, retry bool) {
+	why := e.Message
+	if why == "" {
+		why = e.Error()
+	}
+	name := protocol.SandboxProviderShortName(e.Provider)
+	code := strings.ToLower(e.Code)
+	switch {
+	case e.StatusCode == http.StatusPaymentRequired:
+		return fmt.Sprintf("%s refused because of billing or credit: %s", name, why), false
+	case strings.Contains(code, "limit") || strings.Contains(code, "quota") || e.StatusCode == http.StatusTooManyRequests:
+		return fmt.Sprintf("%s refused because a limit is reached: %s", name, why), e.StatusCode == http.StatusTooManyRequests
+	case e.StatusCode >= 500:
+		return fmt.Sprintf("%s has a problem right now (%d): %s", name, e.StatusCode, why), true
+	}
+	return "", false
+}

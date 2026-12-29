@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -2007,6 +2008,12 @@ func (s *Server) reconcileCachedCaptainsForHost(hostID string, active []protocol
 	s.remoteIndexMu.Unlock()
 }
 
+// goesWithParent reports whether th is a subagent that ends with its parent.
+// Crew threads are of the same kind and don't.
+func goesWithParent(th protocol.Thread) bool {
+	return th.Kind == protocol.ThreadKindSubagent && th.ParentThreadID != "" && th.CaptainID == ""
+}
+
 func (s *Server) remainingThreadsOnHost(ctx context.Context, hostID, deletedThreadID string) (int, error) {
 	var list protocol.ThreadListResult
 	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
@@ -2043,7 +2050,7 @@ func (s *Server) maybeTeardownEmptyEphemeralSandbox(hostID, deletedThreadID stri
 	// The sandbox is asked once, right before the delete. What the hub has heard
 	// of since then counts too.
 	left, err := s.remainingThreadsOnHost(ctx, hostID, deletedThreadID)
-	if _, fresh := s.freshSandboxes.Load(hostID); err != nil || left > 0 || !fresh || s.knowsOtherThreads(ctx, hostID, deletedThreadID) {
+	if _, fresh := s.freshSandboxes.Load(hostID); err != nil || left > 0 || !fresh || s.knowsOtherThreads(ctx, hostID, deletedThreadID) || s.otherCrewOn(ctx, hostID, deletedThreadID, true) {
 		return
 	}
 	if err := s.destroySandbox(ctx, host, nil); err != nil { // Listed with the error.
@@ -2063,10 +2070,11 @@ func (s *Server) maybeStopIdleEphemeralSandbox(ctx context.Context, hostID strin
 	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadList, protocol.ThreadListParams{
 		HostID:          hosts.LocalHostIDAlias,
 		IncludeArchived: false,
+		IncludeSubagent: true,
 	}, &list); err != nil {
 		return
 	}
-	if len(list.Threads) == 0 {
+	if !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return !goesWithParent(th) }) && !s.otherCrewOn(ctx, hostID, "", false) {
 		s.stopEphemeralSandboxHost(ctx, host)
 	}
 }
@@ -3003,6 +3011,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 	if hostID == "" {
 		return
 	}
+	_ = s.store.DeleteCrewLinksOn(context.Background(), hostID)
 	s.remoteIndexMu.Lock()
 	for id, hid := range s.remoteThreads {
 		if hid == hostID {
@@ -3160,6 +3169,9 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	s.remoteIndexMu.RUnlock()
 	if cached != "" {
 		return cached
+	}
+	if link, err := s.store.CrewLink(ctx, threadID); err == nil {
+		return link.HostID
 	}
 	if hostID := s.deletedThreadHost(ctx, threadID); hostID != "" {
 		return hostID

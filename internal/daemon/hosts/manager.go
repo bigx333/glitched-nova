@@ -1357,6 +1357,10 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 	return health, nil
 }
 
+// MethodCrewCollect asks a machine what its crew has to tell Captains elsewhere.
+// Only the hub calls it, all the time, so it must not keep a sandbox awake.
+const MethodCrewCollect = "crew.collect"
+
 // IsPassiveRemoteMethod reports whether a background refresh should neither
 // wake a sleeping Boat machine nor extend the sandbox idle deadline.
 func IsPassiveRemoteMethod(method string) bool {
@@ -1368,7 +1372,8 @@ func IsPassiveRemoteMethod(method string) bool {
 		return true
 	}
 	switch method {
-	case protocol.MethodThreadList,
+	case MethodCrewCollect,
+		protocol.MethodThreadList,
 		protocol.MethodThreadGet,
 		protocol.MethodThreadChildren,
 		protocol.MethodArtifactList,

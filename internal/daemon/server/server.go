@@ -891,8 +891,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.engine.StartEffectWorkers(context.Background())
 	s.engine.EnableCaptainReactor()
-	s.serveWG.Add(1)
+	s.serveWG.Add(2)
 	go s.watchSubagentPeers(bgCtx)
+	go s.watchCrew(bgCtx)
 	_ = s.scheduler.Start(ctx)
 	s.autopilot.Start(bgCtx)
 
@@ -1671,9 +1672,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		// Shutdown closes only the connections that it finds here.
 		s.connsMu.Lock()
-		s.conns[wc] = struct{}{}
+		closing := s.shutting.Load()
+		if !closing {
+			s.conns[wc] = struct{}{}
+		}
 		s.connsMu.Unlock()
+		if closing {
+			wc.closeNow()
+			wc.cleanup()
+			return
+		}
 	}
 
 	defer func() {

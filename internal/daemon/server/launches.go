@@ -36,6 +36,8 @@ type launchManager struct {
 	s     *Server
 	mu    sync.Mutex
 	items map[string]*launchItem
+	// waking are crew VMs that agents wake with a message, and how many do.
+	waking map[string]int
 }
 
 type launchItem struct {
@@ -45,7 +47,7 @@ type launchItem struct {
 }
 
 func newLaunchManager(s *Server) *launchManager {
-	return &launchManager{s: s, items: make(map[string]*launchItem)}
+	return &launchManager{s: s, items: make(map[string]*launchItem), waking: make(map[string]int)}
 }
 
 // load reads the stored launches at startup. Whatever was running then was
@@ -65,6 +67,9 @@ func (m *launchManager) load() {
 			it.Launch.Fail("The hub restarted during setup. Retry to start again.", now)
 			it.Launch.Rev++
 			_ = m.s.store.SaveLaunch(context.Background(), it.LaunchRecord)
+			if rec.Params.Crew != nil {
+				m.cleanUpCrewLocked(it)
+			}
 		}
 	}
 	m.pruneLocked(now)
@@ -75,7 +80,7 @@ func (m *launchManager) pruneLocked(now time.Time) {
 		age := now.Sub(it.Launch.UpdatedAt)
 		if (it.Launch.Status == protocol.LaunchDone && age > keepDoneLaunch) ||
 			(it.Launch.Status == protocol.LaunchFailed && age > keepFailedLaunch) ||
-			(it.Launch.Status == protocol.LaunchDismissed && age > keepDismissedLaunch) {
+			(it.Launch.Status == protocol.LaunchDismissed && age > keepDismissedLaunch && (it.Params.Crew == nil || !it.Params.Crew.Stopped || age > keepFailedLaunch)) {
 			delete(m.items, id)
 			_ = m.s.store.DeleteLaunch(context.Background(), id)
 		}
@@ -94,6 +99,11 @@ func (m *launchManager) saveLocked(it *launchItem) {
 func (m *launchManager) acceptLocked(p protocol.LaunchStartParams, rev int64) (protocol.Launch, error) {
 	it := &launchItem{LaunchRecord: store.LaunchRecord{Launch: protocol.NewLaunch(p, time.Now().UTC()), Params: p}}
 	it.Launch.Rev = rev
+	if p.Crew != nil {
+		if err := m.checkCrewLimitLocked(m.s.bgCtx, p.Thread.HostID); err != nil {
+			return protocol.Launch{}, err
+		}
+	}
 	if err := m.s.store.SaveLaunch(context.Background(), it.LaunchRecord); err != nil {
 		return protocol.Launch{}, err
 	}
@@ -169,6 +179,15 @@ func (m *launchManager) dismiss(id string) {
 		it.Launch.ID = id
 		m.items[id] = it
 	}
+	m.dismissLocked(it)
+}
+
+func (m *launchManager) dismissLocked(it *launchItem) {
+	if c := it.Params.Crew; c != nil && (it.Launch.Status == protocol.LaunchRunning || it.Launch.Status == protocol.LaunchFailed) {
+		stopped := *c
+		stopped.Stopped = true
+		it.Params.Crew = &stopped
+	}
 	if it.cancel != nil {
 		it.cancel()
 	}
@@ -182,7 +201,191 @@ func (m *launchManager) claimHost(id, hostID string) {
 	defer m.mu.Unlock()
 	if it, ok := m.items[id]; ok && it.cancel != nil {
 		it.hostID = hostID
+		if it.Params.Crew != nil {
+			it.Launch.MadeHostID = hostID
+			m.saveLocked(it)
+		}
 	}
+}
+
+// startCrew is start for a crew thread. It returns the ID the thread will have,
+// which is that of the first request with this launch ID.
+func (m *launchManager) startCrew(p protocol.LaunchStartParams) (string, error) {
+	if _, err := m.start(p); err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if it, ok := m.items[p.ID]; ok && it.Params.Crew != nil {
+		return it.Params.Crew.ThreadID, nil
+	}
+	return "", refuse(protocol.ErrCodeConflict, "launch %q isn't one of a crew thread", p.ID)
+}
+
+// crewThread returns what is known of a crew thread that is still being started
+// or whose start failed. Once it runs, its machine has the thread itself.
+func (m *launchManager) crewThread(threadID string) (protocol.Thread, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if it := m.crewLocked(threadID); it != nil {
+		return it.crewThread(), true
+	}
+	return protocol.Thread{}, false
+}
+
+func (m *launchManager) crewLocked(threadID string) *launchItem {
+	for _, it := range m.items {
+		if c := it.Params.Crew; c != nil && c.ThreadID == threadID && threadID != "" &&
+			(it.Launch.Status == protocol.LaunchRunning || it.Launch.Status == protocol.LaunchFailed) {
+			return it
+		}
+	}
+	return nil
+}
+
+func (it *launchItem) crewThread() protocol.Thread {
+	c, t, l := it.Params.Crew, it.Params.Thread, it.Launch
+	th := protocol.Thread{
+		ID: c.ThreadID, Kind: t.Kind, Title: it.Params.Title, CaptainID: c.CaptainID, ParentThreadID: c.ParentThreadID,
+		ProviderID: t.ProviderID, ModelID: t.ModelID, Effort: t.Effort, PermissionMode: t.PermissionMode, Branch: t.BaseBranch,
+		Status: protocol.ThreadStatus("starting"), CreatedAt: l.StartedAt, UpdatedAt: l.UpdatedAt,
+	}
+	if l.Status == protocol.LaunchFailed {
+		th.Status, th.LastError = protocol.ThreadStatusError, "Starting the thread failed: "+l.Error
+	}
+	provider, isNew := protocol.ParseCloudProviderHostID(t.HostID)
+	if !isNew {
+		th.HostID = t.HostID
+	} else if l.Status == protocol.LaunchRunning {
+		th.CrewPlace = &protocol.CrewPlace{VM: true, New: true, Machine: protocol.SandboxProviderShortName(provider)}
+	} else {
+		th.CrewPlace = &protocol.CrewPlace{Machine: "nowhere, its VM was removed"}
+	}
+	return th
+}
+
+// crewOf returns the crew threads of a Captain that don't run yet.
+func (m *launchManager) crewOf(captainID string) []protocol.Thread {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []protocol.Thread
+	for _, it := range m.items {
+		if c := it.Params.Crew; c != nil && c.CaptainID == captainID && m.crewLocked(c.ThreadID) == it {
+			out = append(out, it.crewThread())
+		}
+	}
+	slices.SortFunc(out, func(a, b protocol.Thread) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out
+}
+
+// dismissCrew stops the start of a crew thread, or forgets a failed one. It
+// reports false when the thread isn't being started.
+func (m *launchManager) dismissCrew(threadID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	it := m.crewLocked(threadID)
+	if it == nil {
+		return false
+	}
+	m.dismissLocked(it)
+	return true
+}
+
+// stoppedCrew reports whether the start of a crew thread was stopped. A thread
+// that turns up all the same, once its machine is back, has to go.
+func (m *launchManager) stoppedCrew(threadID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, it := range m.items {
+		if c := it.Params.Crew; c != nil && c.Stopped && c.ThreadID == threadID {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *launchManager) dismissCrewOf(captainID string) {
+	for _, th := range m.crewOf(captainID) {
+		m.dismissCrew(th.ID)
+	}
+}
+
+// wake holds a place under the limit on crew VMs for hostID, if it sleeps, until
+// done is called.
+func (m *launchManager) wake(ctx context.Context, hostID string) (done func(), err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.s.isHostStoppedSandbox(ctx, hostID) {
+		return func() {}, nil
+	}
+	if err := m.checkCrewLimitLocked(ctx, hostID); err != nil {
+		return nil, err
+	}
+	m.waking[hostID]++
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.waking[hostID]--; m.waking[hostID] <= 0 {
+			delete(m.waking, hostID)
+		}
+	}, nil
+}
+
+// checkCrewLimitLocked applies the limit on crew VMs to a start on hostID. Only
+// one that adds a running VM can be refused.
+func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string) error {
+	if _, isNew := protocol.ParseCloudProviderHostID(hostID); hostID != "" && !isNew && !m.s.isHostStoppedSandbox(ctx, hostID) {
+		return nil
+	}
+	var settingUp []string
+	counted := map[string]bool{}
+	for _, it := range m.items {
+		c := it.Params.Crew
+		if c == nil || it.cancel == nil {
+			continue
+		}
+		_, isNew := protocol.ParseCloudProviderHostID(it.Params.Thread.HostID)
+		host := it.hostID
+		if !isNew {
+			host = it.Params.Thread.HostID
+			if counted[host] || !m.s.isHostStoppedSandbox(ctx, host) {
+				continue
+			}
+		}
+		if host != "" {
+			counted[host] = true
+		}
+		settingUp = append(settingUp, fmt.Sprintf("%s (%s, starting)", it.Params.Title, c.ThreadID))
+	}
+	for host := range m.waking {
+		if !counted[host] {
+			counted[host] = true
+			settingUp = append(settingUp, m.s.machineName(ctx, host)+" (waking)")
+		}
+	}
+	if counted[hostID] {
+		return nil // It has its place already.
+	}
+	return m.s.checkCrewLimit(ctx, settingUp, counted)
+}
+
+// cleanUpCrewLocked deals with a crew launch that the previous process of the
+// hub didn't finish: its VM goes, and the Captain is told.
+func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
+	m.s.tellCaptainOfFailedStart(it.Launch, it.Params)
+	hostID, threadID := it.Launch.MadeHostID, it.Params.Crew.ThreadID
+	m.s.goCleanup(func() {
+		ctx, cancel := context.WithTimeout(m.s.bgCtx, time.Minute)
+		defer cancel()
+		if hostID == "" {
+			// If it runs there after all, the next collection finds it.
+			_ = m.s.store.CrewLinkStarted(ctx, threadID)
+			return
+		}
+		if host, err := m.s.store.GetHost(ctx, hostID); err == nil && host.Sandbox != nil {
+			_ = m.s.destroyFailedSetup(ctx, host) // Listed with the error.
+		}
+	})
 }
 
 // settingUp reports whether hostID is the sandbox of an unfinished launch,
@@ -241,8 +444,13 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it.cancel, it.hostID = nil, ""
-	if it.Launch.Status != protocol.LaunchRunning {
-		return // dismissed
+	if it.Launch.Status != protocol.LaunchRunning { // dismissed
+		if c := it.Params.Crew; c != nil {
+			if _, err := m.s.store.CrewLink(context.Background(), c.ThreadID); err == nil {
+				m.s.dropStoppedCrew(c.ThreadID)
+			}
+		}
+		return
 	}
 	now := time.Now().UTC()
 	switch {
@@ -257,6 +465,9 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 		it.Launch.Fail(mapRPCError(err).Message, now)
 	}
 	m.saveLocked(it)
+	if it.Launch.Status == protocol.LaunchFailed && it.Params.Crew != nil {
+		m.s.tellCaptainOfFailedStart(it.Launch, it.Params)
+	}
 }
 
 func (s *Server) handleLaunchRPC(req protocol.Request) (any, error) {
@@ -270,6 +481,9 @@ func (s *Server) handleLaunchRPC(req protocol.Request) (any, error) {
 		}
 		if strings.TrimSpace(p.ID) == "" || (p.Thread == nil) == (p.Captain == nil) {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a launch needs an id and either a thread or a captain", false)
+		}
+		if p.Crew != nil {
+			return nil, refuse(protocol.ErrCodeInvalidRequest, "crew are started with %s", protocol.MethodCaptainCrewStart)
 		}
 		return s.launches.start(p)
 	}
@@ -374,6 +588,9 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 		}
 		cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone)
 		if cloneErr != nil && branch != "" && isMissingRemoteBranch(cloneErr) {
+			if p.Crew != nil {
+				return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Branch %q isn't on the Git remote. Push it first.", branch)
+			}
 			// The branch may exist only on the hub. Use the remote's default.
 			req.Branch, req.CreateProject.DefaultBranch, branch = "", "", ""
 			cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone)
@@ -394,7 +611,12 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 	}
 	t := p.Thread
 	t.HostID, t.WorktreePath = hostID, ""
-	if clone.Project != nil {
+	if p.Crew != nil && cloneErr != nil {
+		return protocol.Thread{}, fmt.Errorf("the repository could not be cloned: %w", cloneErr)
+	}
+	if clone.Project != nil && p.Crew != nil && t.WorktreeMode == "worktree" {
+		t.ProjectID, t.BaseBranch = clone.Project.ID, firstString(branch, clone.Project.DefaultBranch)
+	} else if clone.Project != nil {
 		t.ProjectID, t.WorktreeMode = clone.Project.ID, "checkout"
 		t.BaseBranch = firstString(branch, clone.Project.DefaultBranch)
 	} else {
@@ -415,7 +637,12 @@ func (s *Server) createLaunchThread(ctx context.Context, p protocol.LaunchStartP
 		th  protocol.Thread
 		err error
 	)
-	if p.Captain != nil {
+	if p.Crew != nil {
+		s.emitSetupProgress(p.ID, protocol.LaunchStepThread, "", "", "running", "")
+		if th, err = s.createCrewElsewhere(ctx, p); err != nil {
+			return th, err
+		}
+	} else if p.Captain != nil {
 		p.Captain.LaunchID = p.ID
 		err = s.callLocal(ctx, protocol.MethodCaptainCreate, *p.Captain, &th)
 		if th.Kind == "" {
@@ -488,6 +715,7 @@ func outlivesConnection(method string) bool {
 		protocol.MethodThreadCompact,
 		protocol.MethodThreadMoveHost,
 		protocol.MethodCaptainCreate,
+		protocol.MethodCaptainCrewStart,
 		protocol.MethodMessageSend,
 		protocol.MethodMessageRetry,
 		protocol.MethodMessageEdit,

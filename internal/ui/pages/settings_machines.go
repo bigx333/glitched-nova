@@ -279,6 +279,10 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		}
 		return 1
 	})
+	crewVMPresets := []int{5, 10, 20, 40}
+	crewVMSig := prefIntSignal(st, func() int {
+		return slices.Index(crewVMPresets, st.Preferences.EffectiveCrewVMLimit())
+	})
 	cloneSig := prefStringSignal(st, func() string { return st.Preferences.CloneFolder })
 	wtSig := prefStringSignal(st, func() string { return st.Preferences.WorktreeFolder })
 
@@ -319,6 +323,25 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 							mins := sandboxSleepPresets[idx]
 							st.Preferences.SandboxAutoSleepMinutes = &mins
 							st.Preferences.DockerAutoSleepMinutes = nil
+							persistPrefs(st)
+						}
+					})
+			},
+		)
+		settingRowItem(
+			"dev-crew-vm-limit",
+			"Crew VM limit",
+			"How many crew VMs the hub may keep running at once. Crew threads that share a VM count once.",
+			"crew captain vm sandbox limit maximum boat docker",
+			q,
+			pal,
+			func() {
+				theme.Segmented(crewVMSig, "5", "10", "20", "40").
+					Key("set-crew-vm-limit").
+					Label("Crew VM limit").
+					OnChange(func() {
+						if i := crewVMSig.Peek(); i >= 0 && i < len(crewVMPresets) {
+							st.Preferences.CrewVMLimit = crewVMPresets[i]
 							persistPrefs(st)
 						}
 					})

@@ -1119,6 +1119,53 @@ var schemaMigrations = []Migration{
 			)`,
 		},
 	},
+	{
+		Version: 21,
+		Name:    "crew_on_other_machines",
+		Statements: []string{
+			// On the hub: crew that run on other machines, and what they report.
+			`CREATE TABLE crew_links (
+				thread_id TEXT PRIMARY KEY,
+				host_id TEXT NOT NULL,
+				captain_id TEXT NOT NULL,
+				parent_thread_id TEXT NOT NULL DEFAULT '',
+				title TEXT NOT NULL DEFAULT '',
+				starting INTEGER NOT NULL DEFAULT 0,
+				archived INTEGER NOT NULL DEFAULT 0,
+				leaving INTEGER NOT NULL DEFAULT 0,
+				created_at INTEGER NOT NULL
+			)`,
+			`CREATE INDEX idx_crew_links_captain ON crew_links(captain_id)`,
+			`CREATE INDEX idx_crew_links_host ON crew_links(host_id)`,
+			`CREATE TABLE crew_inbox (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL,
+				target_id TEXT NOT NULL,
+				payload_json TEXT NOT NULL,
+				created_at INTEGER NOT NULL,
+				delivered_at INTEGER
+			)`,
+			`CREATE INDEX idx_crew_inbox_delivered ON crew_inbox(delivered_at)`,
+			// On the crew's machine: who their Captain is, which has no row in
+			// threads there, and reports that the hub hasn't stored yet.
+			`CREATE TABLE crew_captains (
+				thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+				captain_id TEXT NOT NULL,
+				parent_thread_id TEXT NOT NULL DEFAULT '',
+				title TEXT NOT NULL DEFAULT '',
+				alias TEXT NOT NULL DEFAULT '',
+				rules TEXT NOT NULL DEFAULT ''
+			)`,
+			`CREATE INDEX idx_crew_captains_captain ON crew_captains(captain_id)`,
+			`CREATE TABLE crew_outbox (
+				id TEXT PRIMARY KEY,
+				thread_id TEXT NOT NULL,
+				target_id TEXT NOT NULL,
+				payload_json TEXT NOT NULL,
+				created_at INTEGER NOT NULL
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
