@@ -75,6 +75,9 @@ func (s *Server) copySandboxChats(ctx context.Context, h protocol.Host, leaving 
 	// The count is of what is stored, whatever happened above.
 	countCtx, cancelCount := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelCount()
+	if p.Copy != protocol.SandboxCopyCurrent {
+		s.storeSeenThreads(countCtx, h)
+	}
 	if kept, err := s.store.ListRemoteThreadReplicas(countCtx, h.ID); err == nil {
 		for _, th := range kept {
 			if !skip[th.ID] && th.Kind != protocol.ThreadKindSubagent {

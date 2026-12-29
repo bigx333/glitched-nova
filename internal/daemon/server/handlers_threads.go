@@ -1328,7 +1328,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			remote.HostID = targetHost
 			s.rememberRemoteThreadInfo(remote, targetHost)
-			_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, targetHost, remote)
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}
@@ -2819,7 +2818,6 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				remote.Kind = protocol.ThreadKindCaptain
 			}
 			s.rememberRemoteThreadInfo(remote, targetHost)
-			_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, targetHost, remote)
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}

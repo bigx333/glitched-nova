@@ -89,6 +89,7 @@ func galleryDeleteMachine(g *gallery) {
 			th.HostID, th.Status, th.ActiveRunID, th.NeedsAttention = "sbx_boat_atlas", protocol.ThreadStatusIdle, "", false
 		}
 	}
+	delete(g.st.ActiveRequests, galleryChatThread) // The hub drops them.
 	g.st.Touch(state.DomainData, state.DomainThreads)
 }
 

@@ -55,7 +55,7 @@ func (s *AppState) MachineDeleted(hostID, name string) {
 func deletedMachineStatus(m protocol.DeletedMachine) BoatStatus {
 	return BoatStatus{
 		Label:      machineDeletedLabel,
-		Detail:     fmt.Sprintf("%q no longer exists. This chat is kept for reading; start a new thread to continue.", m.Name),
+		Detail:     fmt.Sprintf("%q no longer exists. This chat is kept for reading.", m.Name),
 		Tone:       theme.ToneDanger,
 		DeferReads: true,
 	}

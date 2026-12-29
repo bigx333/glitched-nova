@@ -2483,7 +2483,7 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	st.Modal = nil
 	st.Touch(state.DomainModal)
 	tt.Frame()
-	if !bk.hasCall(protocol.MethodHostForgetDeleted) || len(st.DeletedMachines) != 0 || tt.HasText("old-box") ||
+	if !bk.hasCall(protocol.MethodHostForgetDeleted) || len(st.DeletedMachines) != 0 || tt.HasText("Deleted machines") ||
 		slices.ContainsFunc(st.Threads, func(th protocol.Thread) bool { return th.ID == "kept" }) {
 		t.Fatalf("history not removed: %+v", st.DeletedMachines)
 	}

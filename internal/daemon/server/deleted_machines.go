@@ -40,6 +40,25 @@ func (s *Server) loadDeletedMachines(ctx context.Context) error {
 	return nil
 }
 
+// storeSeenThreads stores the threads of h that the hub knows of but has no
+// copy of yet: one that was only just made, say.
+func (s *Server) storeSeenThreads(ctx context.Context, h protocol.Host) {
+	stored, err := s.store.ListRemoteThreadReplicas(ctx, h.ID)
+	if err != nil {
+		return
+	}
+	seen := s.remoteThreadsOf(h.ID)
+	if len(stored) == 0 && len(seen) == 0 {
+		// It slept since before the hub kept copies: all there is are titles.
+		seen = h.Sandbox.CachedThreads
+	}
+	for _, th := range seen {
+		if !slices.ContainsFunc(stored, func(have protocol.Thread) bool { return have.ID == th.ID }) {
+			_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, h.ID, th)
+		}
+	}
+}
+
 // remoteThreadsOf lists the threads of a host that this run of the hub has seen.
 func (s *Server) remoteThreadsOf(hostID string) []protocol.Thread {
 	s.remoteIndexMu.RLock()
@@ -73,18 +92,7 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host) {
 	if _, known := s.deletedMachine(h.ID); known || h.ID == "" || h.Sandbox == nil {
 		return
 	}
-	if stored, err := s.store.ListRemoteThreadReplicas(ctx, h.ID); err == nil {
-		seen := s.remoteThreadsOf(h.ID)
-		if len(stored) == 0 && len(seen) == 0 {
-			// It slept since before the hub kept copies: all there is are titles.
-			seen = h.Sandbox.CachedThreads
-		}
-		for _, th := range seen {
-			if !slices.ContainsFunc(stored, func(have protocol.Thread) bool { return have.ID == th.ID }) {
-				_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, h.ID, th)
-			}
-		}
-	}
+	s.storeSeenThreads(ctx, h)
 	m := protocol.DeletedMachine{
 		HostID:     h.ID,
 		Name:       firstString(h.Name, h.Sandbox.SandboxID, h.ID),
@@ -99,7 +107,10 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host) {
 	s.deletedMachines[h.ID] = m
 	s.deletedMu.Unlock()
 	s.releaseSubagentsOf(ctx, h.ID)
-	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", protocol.HintScopes{HostID: h.ID})
+	scope := protocol.HintScopes{HostID: h.ID}
+	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", scope)
+	// What it was waiting for the user to approve is moot.
+	s.engine.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintUpdate, "", scope)
 }
 
 // noteSandboxGone records what the provider said: the sandbox does not exist.
