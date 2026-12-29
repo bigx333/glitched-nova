@@ -391,6 +391,16 @@ func (r *Runner) refuseWorktree(ctx context.Context, dir, rev string) error {
 	return nil
 }
 
+// AddDetachedWorktree checks out commit sha of the repository dir in the new
+// folder path, without running hooks.
+func (r *Runner) AddDetachedWorktree(ctx context.Context, dir, path, sha string) error {
+	if err := r.refuseWorktree(ctx, dir, sha); err != nil {
+		return err
+	}
+	_, _, err := r.Run(ctx, dir, PriorityBackground, nil, "-c", "core.hooksPath="+os.DevNull, "worktree", "add", "--detach", path, sha)
+	return err
+}
+
 // checkoutArgs returns the arguments that switch dir to branch. It refuses if
 // that would change files in the data folder.
 func (r *Runner) checkoutArgs(ctx context.Context, dir, branch string) ([]string, error) {

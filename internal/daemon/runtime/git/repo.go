@@ -385,9 +385,9 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 	if err != nil {
 		return err
 	}
-	args := []string{"push"}
+	var flags []string
 	if setUpstream {
-		args = append(args, "-u")
+		flags = append(flags, "-u")
 		if strings.TrimSpace(branch) == "" && !strings.ContainsAny(branch, "\r\n\x00") {
 			// A new branch has no upstream yet, so git wouldn't know which to
 			// push. Without a branch checked out git says what to do.
@@ -396,22 +396,33 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 			}
 		}
 	}
-	args = append(args, "--", remote)
 	if strings.TrimSpace(branch) != "" || strings.ContainsAny(branch, "\r\n\x00") {
 		branch, err = validateGitRef("branch", branch)
 		if err != nil {
 			return err
 		}
-		args = append(args, branch)
+	} else {
+		branch = ""
 	}
-	if err := r.RefusePush(ctx, dir, remote, branch); err != nil {
+	return r.PushRef(ctx, dir, PriorityInteractive, remote, branch, flags...)
+}
+
+// PushRef pushes ref, or what git would push if it is "", without anything of
+// the data folder. Every push of Nova goes through it.
+func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote, ref string, flags ...string) error {
+	if err := r.RefusePush(ctx, dir, remote, ref); err != nil {
 		return err
 	}
-	settings, err := r.pushSubmodules(ctx, dir)
+	args, err := r.pushSubmodules(ctx, dir)
 	if err != nil {
 		return err
 	}
-	_, _, err = r.Run(ctx, dir, PriorityInteractive, nil, append(settings, args...)...)
+	args = append(append(args, "push"), flags...)
+	args = append(args, "--", remote)
+	if ref != "" {
+		args = append(args, ref)
+	}
+	_, _, err = r.Run(ctx, dir, prio, nil, args...)
 	return err
 }
 
