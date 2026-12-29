@@ -38,7 +38,7 @@ func TestCardAnswersFromBeforeUpgradeStayQuiet(t *testing.T) {
 		{SQL: `DROP INDEX idx_runtime_requests_answer`},
 		{SQL: `ALTER TABLE runtime_requests DROP COLUMN answer_state`},
 		{SQL: `ALTER TABLE runtime_requests DROP COLUMN answer_via`},
-		{SQL: `DELETE FROM schema_migrations WHERE version = 17`},
+		{SQL: `DELETE FROM schema_migrations WHERE version = 18`},
 	}); err != nil {
 		t.Fatalf("go back to version 16: %v", err)
 	}

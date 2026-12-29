@@ -1062,7 +1062,7 @@ var schemaMigrations = []Migration{
 	{
 		// Where the answer to a card is on its way to the agent, see
 		// card_answers.go. Cards from before owe nothing.
-		Version: 17,
+		Version: 18,
 		Name:    "card_answer_delivery",
 		Statements: []string{
 			`ALTER TABLE runtime_requests ADD COLUMN answer_state TEXT NOT NULL DEFAULT ''`,
