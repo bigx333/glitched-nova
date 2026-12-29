@@ -393,11 +393,14 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		if !p.DeleteSandbox || (preview.MayLoseMessages() && !p.AllowHistoryLoss) {
 			return nil, confirmThreadDelete(preview)
 		}
-		// Take them off the sandbox first: it may turn out that it can't be deleted.
-		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil {
+		// Take them off the sandbox first: it may turn out that it can't be
+		// deleted. One that has just failed to answer is not asked again.
+		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil && preview.Copy == protocol.SandboxCopyCurrent {
+			offCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			for _, id := range append(with, p.ID) {
-				_, _ = cli.ThreadDelete(ctx, id)
+				_, _ = cli.ThreadDelete(offCtx, id)
 			}
+			cancel()
 		}
 		if err := s.destroySandbox(ctx, host, append(with, p.ID)); err != nil {
 			return nil, fmt.Errorf("the sandbox %q could not be deleted: %w", preview.Name, err)
