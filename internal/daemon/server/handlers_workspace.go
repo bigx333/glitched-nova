@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -1295,10 +1294,9 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 			}
 			stat := status.DiffStat
 			dirty := fsEv.Paths
-			if len(dirty) == 0 || fsEv.Overflow {
-				dirty = slices.Concat(dirty, status.Modified, status.Untracked)
-				slices.Sort(dirty)
-				dirty = slices.Compact(dirty)
+			if len(dirty) == 0 {
+				dirty = append(dirty, status.Modified...)
+				dirty = append(dirty, status.Untracked...)
 			}
 			delta := protocol.DeltaEvent{
 				Kind:      protocol.DeltaGitChange,
@@ -1310,6 +1308,7 @@ func (s *Server) streamSubscribeGit(ctx context.Context, req protocol.Request, e
 					Cause:        "watch",
 					DiffStat:     &stat,
 					DirtyPaths:   dirty,
+					Overflow:     fsEv.Overflow,
 				},
 			}
 			if err := emit(protocol.RealtimeEvent{

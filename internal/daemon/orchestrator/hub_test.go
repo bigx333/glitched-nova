@@ -88,7 +88,4 @@ func TestSubscriberFarBehindIsToldToReload(t *testing.T) {
 	if err := slow.Err(); !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeEventsMissed {
 		t.Fatalf("Err() = %v, want %s", err, protocol.ErrCodeEventsMissed)
 	}
-	if n := hub.SubscriberCount(); n != 0 {
-		t.Fatalf("%d subscribers left", n)
-	}
 }

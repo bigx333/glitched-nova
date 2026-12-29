@@ -49,6 +49,12 @@ func TestAppReloadsWhenItsHubMissedEvents(t *testing.T) {
 	if _, err := hub.Store().CreateTag(ctx, protocol.TagCreateParams{Name: "missed"}); err != nil {
 		t.Fatal(err)
 	}
-	vm.Engine().Hub().HostEventsMissed("another host")
-	ui.eventually(t, "the tag made without an event", has("missed"))
+	ui.eventually(t, "the tag made without an event", func() bool {
+		// More than the hub can keep up with. It doesn't pass launches on, so
+		// the app itself never falls behind.
+		for range 5000 {
+			vm.Engine().Hub().PublishHint(protocol.HintEvent{Table: protocol.TableLaunches})
+		}
+		return has("missed")()
+	})
 }

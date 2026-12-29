@@ -124,7 +124,8 @@ type EventSubscription struct {
 	closed    atomic.Bool
 
 	sendMu sync.Mutex
-	missed bool // an event was left out: rawCh is closed
+	ended  bool  // rawCh is closed
+	err    error // see Err
 }
 
 // Events returns the read-only channel of delivered RealtimeEvents.
@@ -132,41 +133,37 @@ func (s *EventSubscription) Events() <-chan protocol.RealtimeEvent {
 	return s.outCh
 }
 
-// Err returns why Events ended: an events_missed error when the subscriber
-// didn't get all events and has to load its data again, or nil.
+// Err returns an events_missed error when Events ended because the subscriber
+// was too far behind to get all events.
 func (s *EventSubscription) Err() error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	if !s.missed {
-		return nil
-	}
-	return protocol.NewRPCError(protocol.ErrCodeEventsMissed, "some events were missed: subscribe again and reload", true)
+	return s.err
 }
 
 func (s *EventSubscription) send(ev protocol.RealtimeEvent) {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
-	if s.missed {
+	if s.ended {
 		return
 	}
 	select {
 	case s.rawCh <- ev:
 	default:
-		s.endMissedLocked("it is too far behind")
+		s.err = protocol.NewRPCError(protocol.ErrCodeEventsMissed, "some events were missed: subscribe again and reload", true)
+		s.endLocked("it is too far behind")
 	}
 }
 
-// endMissedLocked ends Events once the subscriber has read what is queued.
-// Nothing after the first missed event is sent, so it can resume from the last
-// one it got.
-func (s *EventSubscription) endMissedLocked(why string) {
-	if s.missed || s.closed.Load() {
+// endLocked ends Events once the subscriber has read what is queued. Clients
+// then subscribe again and reload.
+func (s *EventSubscription) endLocked(why string) {
+	if s.ended {
 		return
 	}
-	s.missed = true
+	s.ended = true
 	close(s.rawCh)
-	s.hub.removeSubscriber(s.id)
-	log.Printf("orchestrator: event subscriber %d misses events, so it has to reload: %s", s.id, why)
+	log.Printf("orchestrator: ending the events of subscriber %d, so that it reloads: %s", s.id, why)
 }
 
 // Close unsubscribes from the hub and terminates the coalescer goroutine.
@@ -223,7 +220,8 @@ func (h *EventPubSub) Publish(ev protocol.RealtimeEvent) {
 }
 
 // HostEventsMissed has the subscribers that follow hostID reload, because this
-// daemon missed events of that host itself.
+// daemon missed events of that host itself. They get no events_missed error:
+// two hubs that follow each other would keep passing it on.
 func (h *EventPubSub) HostEventsMissed(hostID string) {
 	h.mu.RLock()
 	var targets []*EventSubscription
@@ -236,7 +234,7 @@ func (h *EventPubSub) HostEventsMissed(hostID string) {
 	h.mu.RUnlock()
 	for _, sub := range targets {
 		sub.sendMu.Lock()
-		sub.endMissedLocked("events of host " + hostID + " were missed")
+		sub.endLocked("events of host " + hostID + " were missed")
 		sub.sendMu.Unlock()
 	}
 }
