@@ -283,6 +283,9 @@ type AppState struct {
 	// renames tracks in-flight renames per thread (see RenameThread).
 	renames   map[string]*renameFlight
 	renameGen int
+	// settingPicks has the unanswered changes per thread (see
+	// ChangeThreadSettings).
+	settingPicks map[string]*settingPicks
 	// asyncDispatch, set by tests, runs RenameThread's backend call on a
 	// goroutine and hands the result back through it.
 	asyncDispatch func(func())
