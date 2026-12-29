@@ -1044,6 +1044,8 @@ type CaptainListResult struct {
 }
 
 type CaptainCreateParams struct {
+	// ID is chosen by the hub for a Captain on another machine. Agents can't.
+	ID             string          `json:"id,omitempty"`
 	Title          string          `json:"title,omitempty"`
 	HostID         string          `json:"hostId,omitempty"`
 	ProjectID      string          `json:"projectId,omitempty"`

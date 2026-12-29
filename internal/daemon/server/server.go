@@ -203,8 +203,6 @@ type Server struct {
 	remoteIndexMu      sync.RWMutex
 	remoteThreads      map[string]string
 	remoteThreadMeta   map[string]protocol.Thread
-	// askedCaptainModes has the lowest mode of the Captains asked for on a machine.
-	askedCaptainModes  map[string]protocol.PermissionMode
 	remoteProjects     map[string]string
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
@@ -529,7 +527,6 @@ func New(cfg Config) (*Server, error) {
 		autopilot:                autopilot,
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
-		askedCaptainModes:        make(map[string]protocol.PermissionMode),
 		remoteProjects:           make(map[string]string),
 		remoteTerms:              make(map[string]string),
 		remoteReqs:               make(map[string]string),

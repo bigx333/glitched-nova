@@ -1,0 +1,69 @@
+package store
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/protocol"
+)
+
+// The upgrade puts the Captains that the hub had listed on its sandboxes on
+// record, once. Later ones have to come through the hub.
+func TestCaptainsOnVMsAreTakenOverOnce(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	open := func() *Store {
+		t.Helper()
+		s, err := Open(ctx, Options{DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	list := func(s *Store, host, id string, kind protocol.ThreadKind) {
+		t.Helper()
+		if err := s.UpsertRemoteThreadReplicaMeta(ctx, host, protocol.Thread{ID: id, Kind: kind, Title: "Kirk", PermissionMode: protocol.PermissionSupervised}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := open()
+	for id, kind := range map[string]string{"vm": "sandbox", "laptop": "machine"} {
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `INSERT INTO hosts (id, name, kind, created_at, updated_at) VALUES (?, ?, ?, 1, 1)`, Args: []any{id, id, kind}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list(s, "vm", "thr_kirk", protocol.ThreadKindCaptain)
+	list(s, "vm", "thr_plain", protocol.ThreadKindThread)
+	list(s, "vm", "thr_crew", protocol.ThreadKindCaptain)
+	list(s, "laptop", "thr_laptop", protocol.ThreadKindCaptain)
+	list(s, "gone", "thr_gone", protocol.ThreadKindCaptain)
+	if err := s.SaveCrewLink(ctx, CrewLink{ThreadID: "thr_crew", HostID: "vm", CaptainID: "thr_kirk"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TABLE remote_captains`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 22`}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(s *Store) {
+		t.Helper()
+		kirk, err := s.RemoteCaptain(ctx, "thr_kirk")
+		if err != nil || kirk.HostID != "vm" || kirk.PermissionMode != "" || kirk.Thread.ID != "thr_kirk" || kirk.Thread.Kind != protocol.ThreadKindCaptain || kirk.Thread.Title != "Kirk" {
+			t.Errorf("the hub has %+v, %v", kirk, err)
+		}
+		for _, id := range []string{"thr_plain", "thr_crew", "thr_laptop", "thr_gone", "thr_later"} {
+			if _, err := s.RemoteCaptain(ctx, id); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s: %v", id, err)
+			}
+		}
+	}
+	for range 2 {
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s = open()
+		check(s)
+		list(s, "vm", "thr_later", protocol.ThreadKindCaptain)
+	}
+	_ = s.Close()
+}

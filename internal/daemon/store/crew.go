@@ -223,6 +223,8 @@ type RemoteCaptain struct {
 	// PermissionMode is what the user last chose through the hub, and empty before
 	// that. The Captain's machine can't change it.
 	PermissionMode protocol.PermissionMode
+	// AskedAt is when its machine was asked to make it, and zero once it has.
+	AskedAt time.Time
 	CaptainCard
 }
 
@@ -243,9 +245,9 @@ func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 		return err
 	}
 	_, err = s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `INSERT INTO remote_captains (captain_id, host_id, permission_mode, card_json) VALUES (?, ?, ?, ?)
-			ON CONFLICT(captain_id) DO UPDATE SET host_id = excluded.host_id, card_json = excluded.card_json`,
-		Args: []any{c.Thread.ID, c.HostID, string(c.PermissionMode), string(card)},
+		SQL: `INSERT INTO remote_captains (captain_id, host_id, permission_mode, card_json, asked_at) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(captain_id) DO UPDATE SET host_id = excluded.host_id, card_json = excluded.card_json, asked_at = excluded.asked_at`,
+		Args: []any{c.Thread.ID, c.HostID, string(c.PermissionMode), string(card), timeToInt64(c.AskedAt)},
 	}})
 	return err
 }
@@ -256,9 +258,15 @@ func (s *Store) SetRemoteCaptainMode(ctx context.Context, captainID string, mode
 	return err
 }
 
+// RemoteCaptainMade notes that a Captain's machine has made it.
+func (s *Store) RemoteCaptainMade(ctx context.Context, captainID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET asked_at = 0 WHERE captain_id = ?`, Args: []any{captainID}}})
+	return err
+}
+
 func (s *Store) RemoteCaptain(ctx context.Context, captainID string) (RemoteCaptain, error) {
 	var c RemoteCaptain
-	rows, err := s.readQuery(ctx, `SELECT host_id, permission_mode, card_json FROM remote_captains WHERE captain_id = ?`, captainID)
+	rows, err := s.readQuery(ctx, `SELECT host_id, permission_mode, card_json, asked_at FROM remote_captains WHERE captain_id = ?`, captainID)
 	if err != nil {
 		return c, err
 	}
@@ -269,7 +277,7 @@ func (s *Store) RemoteCaptain(ctx context.Context, captainID string) (RemoteCapt
 	if err := json.Unmarshal([]byte(asString(r[2])), &c.CaptainCard); err != nil {
 		return c, err
 	}
-	c.HostID, c.PermissionMode = asString(r[0]), protocol.PermissionMode(asString(r[1]))
+	c.HostID, c.PermissionMode, c.AskedAt = asString(r[0]), protocol.PermissionMode(asString(r[1])), int64ToTime(asInt64(r[3]))
 	return c, nil
 }
 
@@ -296,11 +304,10 @@ func (s *Store) CreateCrewThread(ctx context.Context, id string, p protocol.Thre
 		return protocol.Thread{}, ErrInvalidInput
 	}
 	p.CaptainID, p.ParentThreadID = "", ""
-	return s.createThread(ctx, p, nil, &newCrew{id: id, captain: captain})
+	return s.createThread(ctx, id, p, nil, &newCrew{captain: captain})
 }
 
 type newCrew struct {
-	id      string
 	captain CrewCaptain
 }
 

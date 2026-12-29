@@ -103,10 +103,3 @@ func (s *Server) CheckCaptains(ctx context.Context) { s.checkCaptains(ctx) }
 func (s *Server) RememberThread(th protocol.Thread, hostID string) {
 	s.rememberRemoteThreadInfo(th, hostID)
 }
-
-// ForgetAskedCaptains is what a restart of the hub does to them.
-func (s *Server) ForgetAskedCaptains() {
-	s.remoteIndexMu.Lock()
-	defer s.remoteIndexMu.Unlock()
-	clear(s.askedCaptainModes)
-}

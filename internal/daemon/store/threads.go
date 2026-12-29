@@ -1,10 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -31,10 +33,10 @@ const threadSelectCols = `
 // CreateThread creates a new thread (or captain/side_thread/subagent/automation),
 // assigns optional folder membership and tags atomically, and returns it.
 func (s *Store) CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
-	return s.createThread(ctx, p, nil, nil)
+	return s.createThread(ctx, "", p, nil, nil)
 }
 
-func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams, draft *SubagentState, crew *newCrew) (protocol.Thread, error) {
+func (s *Store) createThread(ctx context.Context, id string, p protocol.ThreadCreateParams, draft *SubagentState, crew *newCrew) (protocol.Thread, error) {
 	now := nowUTC()
 	nowNS := timeToInt64(now)
 
@@ -46,13 +48,10 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 	if title == "" {
 		title = "New Thread"
 	}
-	id := "thr_" + uuid.NewString()
-	if draft != nil && draft.ThreadID != "" {
+	if draft != nil {
 		id = draft.ThreadID
 	}
-	if crew != nil {
-		id = crew.id
-	}
+	id = cmp.Or(id, "thr_"+uuid.NewString())
 	captainMetaJSON, err := marshalOptionalJSON(p.CaptainMeta)
 	if err != nil {
 		return protocol.Thread{}, err
@@ -1023,7 +1022,7 @@ func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParam
 		perm = protocol.PermissionFullAccess
 	}
 	meta := p.Meta
-	return s.CreateThread(ctx, protocol.ThreadCreateParams{
+	return s.createThread(ctx, p.ID, protocol.ThreadCreateParams{
 		HostID:         p.HostID,
 		Kind:           protocol.ThreadKindCaptain,
 		Title:          title,
@@ -1037,7 +1036,7 @@ func (s *Store) CreateCaptain(ctx context.Context, p protocol.CaptainCreateParam
 		Speed:          p.Speed,
 		PermissionMode: perm,
 		CaptainMeta:    &meta,
-	})
+	}, nil, nil)
 }
 
 // UpdateCaptain updates a captain's title and CaptainMeta.
@@ -1086,6 +1085,9 @@ func (s *Store) PromoteThreadToCaptain(ctx context.Context, p protocol.CaptainPr
 	if err != nil {
 		return protocol.Thread{}, err
 	}
+	if reflect.ValueOf(p.Meta).IsZero() {
+		metaJSON = nil // One that is a Captain already keeps what it has.
+	}
 	nowNS := timeToInt64(nowUTC())
 	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		rows, err := writer.Query(ctx, `SELECT project_id FROM threads WHERE id = ?`, p.ThreadID)
@@ -1100,7 +1102,7 @@ func (s *Store) PromoteThreadToCaptain(ctx context.Context, p protocol.CaptainPr
 		}
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{
-				SQL:  `UPDATE threads SET kind = ?, captain_id = NULL, captain_meta_json = ?, updated_at = ? WHERE id = ?`,
+				SQL:  `UPDATE threads SET kind = ?, captain_id = NULL, captain_meta_json = COALESCE(?, captain_meta_json, '{}'), updated_at = ? WHERE id = ?`,
 				Args: []any{string(protocol.ThreadKindCaptain), metaJSON, nowNS, p.ThreadID},
 			},
 			dropCrewCaptain(p.ThreadID),

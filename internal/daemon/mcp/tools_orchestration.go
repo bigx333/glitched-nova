@@ -87,7 +87,7 @@ func (s *Server) registerOrchestrationTools() {
 	// --- Captain Management ---
 	s.registerTool(
 		"captain_create",
-		"Create a new persistent Captain thread attached to a project to coordinate a Crew of worker threads.",
+		"Create a new persistent Captain thread attached to a project to coordinate a Crew of worker threads. It has the same access as you, or approval on when the Nova hub has no record of what you may do.",
 		objSchema(map[string]any{
 			"name":         strSchema("Captain display name / title."),
 			"title":        strSchema("Alias for name."),

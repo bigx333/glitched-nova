@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -30,7 +32,13 @@ const (
 	hubCallLimit     = 16 << 20
 	crewDeliverRetry = 10 * time.Second
 	captainCheckWait = 15 * time.Second
+	captainMakeLimit = 10 * time.Minute
 )
+
+const notOnRecord = "The Nova hub has no record of this thread as a Captain, so it can't have crew on other machines. The user can create a new Captain in the Nova app, which can."
+
+// errNotOnRecord answers a thread that only its own machine calls a Captain.
+var errNotOnRecord = refuse(protocol.ErrCodeForbidden, notOnRecord)
 
 // hubCall is an agent's call that its sandbox passes on to the hub.
 type hubCall struct {
@@ -106,6 +114,37 @@ func (s *Server) refuseCrewHere(ctx context.Context, captainID string) error {
 		return nil
 	}
 	return refuse(protocol.ErrCodeForbidden, onCaptainsVM)
+}
+
+// askForCaptain has the hub record a Captain that an agent here is about to make,
+// and returns the ID and mode for it. The hub decides by its own record of the
+// agent. Without one there is no ID, and mode is the most that the agent may give.
+func (s *Server) askForCaptain(ctx context.Context, p protocol.CaptainCreateParams) (id string, mode protocol.PermissionMode, err error) {
+	own := s.agentSelf(ctx)
+	most := s.agentCeiling(ctx)
+	unknown := lowerPermissionMode(protocol.PermissionSupervised, most)
+	if own.Kind != protocol.ThreadKindCaptain {
+		return "", unknown, nil
+	}
+	raw, err := json.Marshal(protocol.CaptainCreateParams{Title: p.Title, PermissionMode: p.PermissionMode})
+	if err != nil {
+		return "", "", err
+	}
+	res, err := s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCreate, Params: raw, ThreadID: own.ID, Mode: most, Captain: &store.CaptainCard{Thread: own}})
+	var rpcErr *protocol.RPCError
+	switch {
+	case errors.Is(err, errNotManaged) || (errors.As(err, &rpcErr) && (rpcErr.Message == notOnRecord || rpcErr.Code == protocol.ErrCodeUnsupported)):
+		return "", unknown, nil
+	case errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeUnavailable:
+		return "", "", protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub can't be reached, so no Captain can be created. Try again when it is back.", true)
+	case err != nil:
+		return "", "", err
+	}
+	var made protocol.Thread
+	if err := json.Unmarshal(res, &made); err != nil {
+		return "", "", err
+	}
+	return made.ID, made.PermissionMode, nil
 }
 
 // viaHub passes an agent's call about crew on to the hub. It reports false when
@@ -276,18 +315,19 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 		return "", held
 	}
 	known, err := s.store.RemoteCaptain(ctx, call.ThreadID)
-	isNew := errors.Is(err, store.ErrNotFound)
-	if err != nil && !isNew {
+	if errors.Is(err, store.ErrNotFound) {
+		return "", errNotOnRecord
+	} else if err != nil {
 		return "", err
 	}
-	if !isNew && known.HostID != hostID {
+	if known.HostID != hostID {
 		return "", held
 	}
 	if call.Captain == nil || call.Captain.Thread.ID != call.ThreadID || call.Captain.Thread.Kind != protocol.ThreadKindCaptain || call.Captain.Thread.Archived {
 		return "", held
 	}
-	// What its machine says that it may do is never recorded: see unchosenMode.
-	if isNew || call.Captain.Rules != "" || known.Thread.Title != call.Captain.Thread.Title {
+	// What its machine says that it may do is never recorded.
+	if call.Captain.Rules != "" || known.Thread.Title != call.Captain.Thread.Title {
 		card := *call.Captain
 		card.Rules = cmp.Or(card.Rules, known.Rules)
 		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, CaptainCard: card}); err != nil {
@@ -301,6 +341,9 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 // that is about crew of its own Captain.
 func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall) (any, error) {
 	captainID, err := s.captainOfCaller(ctx, hostID, call)
+	if errors.Is(err, errNotOnRecord) && call.Method == protocol.MethodCaptainCrewList {
+		return protocol.ThreadListResult{}, nil // Its older crew are on its own machine.
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -332,6 +375,21 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	}
 
 	switch call.Method {
+	case protocol.MethodCaptainCreate:
+		p, err := decodeParams[protocol.CaptainCreateParams](call.Params)
+		if err != nil {
+			return nil, err
+		}
+		if call.ThreadID != captainID {
+			return nil, errNotOnRecord // The hub keeps no mode of crew.
+		}
+		if err := s.noCrewOn(ctx, hostID, ""); err != nil {
+			return nil, err
+		}
+		if p.PermissionMode, err = enforceServerPermissionCeiling(ceiling, cmp.Or(p.PermissionMode, ceiling)); err != nil {
+			return nil, err
+		}
+		return s.expectCaptain(ctx, hostID, p)
 	case protocol.MethodCaptainCrewStart:
 		p, err := decodeParams[protocol.CrewStartParams](call.Params)
 		if err != nil {
@@ -442,40 +500,34 @@ func (s *Server) captain(ctx context.Context, id string) (protocol.Thread, error
 	}
 	c.Thread.HostID, c.Thread.PermissionMode = c.HostID, c.PermissionMode
 	if isUnsetMode(c.PermissionMode) {
-		c.Thread.PermissionMode = s.unchosenMode(c.HostID)
+		c.Thread.PermissionMode = protocol.PermissionFullAccess // Until the user chooses.
 	}
 	return c.Thread, nil
 }
 
-// unchosenMode is what a Captain on a sandbox has while nobody has chosen that
-// through the hub: full access, as Captains run on machines of their own. It is
-// less if a Captain was asked for there with less, as this may be that one,
-// before its machine has answered.
-func (s *Server) unchosenMode(hostID string) protocol.PermissionMode {
-	s.remoteIndexMu.RLock()
-	defer s.remoteIndexMu.RUnlock()
-	return cmp.Or(s.askedCaptainModes[hostID], protocol.PermissionFullAccess)
+// The hub starts crew only for Captains on its record. They get there when the
+// user creates, promotes or moves one through the hub, or when a Captain on the
+// record makes one. What a machine claims puts none there.
+
+// expectCaptain records a Captain before its machine makes it, so that it isn't
+// lost with that machine's answer. It returns the ID and mode for it.
+func (s *Server) expectCaptain(ctx context.Context, hostID string, p protocol.CaptainCreateParams) (protocol.Thread, error) {
+	th := protocol.Thread{ID: "thr_" + uuid.NewString(), Kind: protocol.ThreadKindCaptain, Title: p.Title, PermissionMode: p.PermissionMode}
+	return th, s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: p.PermissionMode, AskedAt: time.Now(), CaptainCard: store.CaptainCard{Thread: th}})
 }
 
-// askCaptainMode notes that a Captain with mode is about to be made on hostID.
-func (s *Server) askCaptainMode(hostID string, mode protocol.PermissionMode) {
-	if isUnsetMode(mode) {
-		return
+// recordCaptain records a Captain that a sandbox has made for the hub under an ID
+// of its own. Its answer can't name a thread of another machine, nor change what
+// is on the record already.
+func (s *Server) recordCaptain(ctx context.Context, hostID, id, title string, mode protocol.PermissionMode) error {
+	if _, err := s.store.RemoteCaptain(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
-	s.remoteIndexMu.Lock()
-	defer s.remoteIndexMu.Unlock()
-	s.askedCaptainModes[hostID] = lowerPermissionMode(cmp.Or(s.askedCaptainModes[hostID], mode), mode)
-}
-
-// keepCaptainMode stores the mode that was chosen through the hub for a thread on
-// another machine, if that is a Captain on a sandbox.
-func (s *Server) keepCaptainMode(ctx context.Context, th protocol.Thread, hostID string, mode protocol.PermissionMode) error {
-	if _, err := s.store.RemoteCaptain(ctx, th.ID); errors.Is(err, store.ErrNotFound) && th.Kind == protocol.ThreadKindCaptain && s.managesSandbox(ctx, hostID) {
-		if err := s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: mode, CaptainCard: store.CaptainCard{Thread: th}}); err != nil {
-			return err
-		}
+	if !s.managesSandbox(ctx, hostID) || s.resolveThreadHost(ctx, id) != hostID {
+		return nil
 	}
-	return s.store.SetRemoteCaptainMode(ctx, th.ID, mode)
+	return s.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: hostID, PermissionMode: mode,
+		CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: id, Kind: protocol.ThreadKindCaptain, Title: title}}})
 }
 
 // forgetCaptain lets go of the crew of a Captain on a sandbox that is no more.
@@ -537,10 +589,19 @@ func (s *Server) checkCaptainsOn(ctx context.Context, hostID string, ids []strin
 		return
 	}
 	for _, id := range ids {
+		known, err := s.store.RemoteCaptain(ctx, id)
+		if err != nil {
+			continue
+		}
 		var th protocol.Thread
-		err := cli.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &th)
+		err = cli.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &th)
+		if isNotFound(err) && time.Since(known.AskedAt) < captainMakeLimit {
+			continue // It may still be in the making.
+		}
 		if isNotFound(err) || (err == nil && th.Kind != protocol.ThreadKindCaptain) {
 			s.forgetCaptain(ctx, id)
+		} else if err == nil && !known.AskedAt.IsZero() {
+			_ = s.store.RemoteCaptainMade(ctx, id)
 		}
 	}
 }

@@ -137,7 +137,7 @@ func draftProjection(ctx context.Context, db *sqlite.DB, id string, d SubagentSt
 func (s *Store) CreateSubagentDraft(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
 	p.Kind = protocol.ThreadKindSubagent
 	p.CaptainID = ""
-	return s.createThread(ctx, p, &SubagentState{ParentThreadID: p.ParentThreadID, Prompt: p.InitialPrompt}, nil)
+	return s.createThread(ctx, "", p, &SubagentState{ParentThreadID: p.ParentThreadID, Prompt: p.InitialPrompt}, nil)
 }
 
 func (s *Store) ReviseSubagentDraft(ctx context.Context, t protocol.Thread, prompt string) (protocol.Thread, error) {

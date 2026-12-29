@@ -1170,13 +1170,21 @@ var schemaMigrations = []Migration{
 		Version: 22,
 		Name:    "captains_on_vms",
 		Statements: []string{
-			// On the hub: Captains on its sandboxes that have crew elsewhere.
+			// On the hub: the Captains on its sandboxes that may have crew elsewhere.
 			`CREATE TABLE remote_captains (
 				captain_id TEXT PRIMARY KEY,
 				host_id TEXT NOT NULL,
 				permission_mode TEXT NOT NULL DEFAULT '',
-				card_json TEXT NOT NULL DEFAULT '{}'
+				card_json TEXT NOT NULL DEFAULT '{}',
+				asked_at INTEGER NOT NULL DEFAULT 0
 			)`,
+			// From now on, only what the user or a Captain on this record does puts
+			// one here. Those that the hub had listed before are taken over once.
+			`INSERT INTO remote_captains (captain_id, host_id, card_json)
+				SELECT thread_id, host_id, json_object('thread', json_object('id', thread_id, 'kind', 'captain', 'title', title))
+				FROM remote_threads_replica
+				WHERE kind = 'captain' AND host_id IN (SELECT id FROM hosts WHERE kind = 'sandbox')
+					AND thread_id NOT IN (SELECT thread_id FROM crew_links)`,
 		},
 	},
 }
