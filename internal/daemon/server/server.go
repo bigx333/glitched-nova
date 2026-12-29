@@ -191,6 +191,8 @@ type Server struct {
 	sandboxes     *sandbox.Registry
 
 	hostID      string
+	lookupsMu   sync.Mutex
+	lookups     map[string]int // that run and don't say which hubs they passed
 	hostSecrets *hostSecretStore
 
 	engine    *orchestrator.Engine
@@ -523,6 +525,7 @@ func New(cfg Config) (*Server, error) {
 		engine:                   engine,
 		scheduler:                sched,
 		autopilot:                autopilot,
+		lookups:                  make(map[string]int),
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
 		remoteProjects:           make(map[string]string),
@@ -2145,6 +2148,7 @@ func (c *wsConn) unary(req protocol.Request) func() {
 }
 
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
+	reqCtx, looked := c.server.withRequestVia(reqCtx, req)
 	var res any
 	var err error
 	if c.scope != protocol.ScopeFull {
@@ -2153,6 +2157,7 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	if err == nil {
 		res, err = c.server.dispatchRPC(reqCtx, req)
 	}
+	looked()
 	if err != nil {
 		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
 		return
@@ -2190,6 +2195,7 @@ func (c *wsConn) startStream(req protocol.Request) {
 	subscribed := make(chan struct{})
 	onSubscribed := sync.OnceFunc(func() { close(subscribed) })
 	streamCtx = context.WithValue(streamCtx, onSubscribedContextKey{}, onSubscribed)
+	streamCtx, _ = c.server.withRequestVia(streamCtx, req)
 	switch req.Method {
 	case protocol.MethodSubscribeEvents, protocol.MethodSubscribeThread, protocol.MethodSubscribeFS:
 		// Whatever the client asks next must not miss events after it.
