@@ -830,6 +830,47 @@ func TestCollectingLosesNoLastReport(t *testing.T) {
 	}
 }
 
+// The hub hears of its new crew thread before it has written the thread down.
+func TestAddingCrewWhileTheHubCollects(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	guest, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: painter.HostID, Title: "Guest", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := f.newCaptain(t, "Gemini") // without other crew there
+	collecting, stop := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() { stop(); wg.Wait() }()
+	for range 3 {
+		wg.Go(func() {
+			for collecting.Err() == nil {
+				f.hub.CollectCrew(collecting, painter.HostID)
+			}
+		})
+	}
+	member := protocol.CaptainCrewParams{CaptainID: other.ID, ThreadID: guest.ID}
+	for i := range 40 {
+		if _, err := f.app.CaptainCrewAdd(ctx, member); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			f.hub.CollectCrew(ctx, painter.HostID)
+		}
+		link, err := f.hub.Store().CrewLink(ctx, guest.ID)
+		captain, cerr := f.vms[0].Store().CrewCaptain(ctx, guest.ID)
+		if err != nil || cerr != nil || link.CaptainID != other.ID || captain.CaptainID != other.ID {
+			t.Fatalf("round %d: the hub has %+v (%v), the VM %+v (%v)", i, link, err, captain, cerr)
+		}
+		if _, err := f.app.CaptainCrewRemove(ctx, member); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 10*time.Second, func() bool { _, err := f.hub.Store().CrewLink(ctx, guest.ID); return errors.Is(err, store.ErrNotFound) }, "it never left")
+	}
+}
+
 // The app can start crew with nothing but an attachment.
 func TestCrewGetTheirFirstAttachment(t *testing.T) {
 	f := newCrewFixture(t, 1)
