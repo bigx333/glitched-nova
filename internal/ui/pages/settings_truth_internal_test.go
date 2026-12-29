@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -165,6 +167,8 @@ func TestSandboxProviderSettingsStay(t *testing.T) {
 	openSettings(st, "devices")
 	pg.Settings.ExpandedSandboxProvider.Set(protocol.SandboxProviderDocker)
 	pg.Settings.draftForSandboxProvider(protocol.SandboxProviderDocker, "").BaseURL.Set("/tmp/other.sock")
+	frames(tt)
+	tt.Scroll(ui.Point{X: 900, Y: 600}, 0, 300) // The card is below the hub's settings.
 	frames(tt)
 	if err := tt.Click("Test " + docker.Name); err != nil {
 		t.Fatal(err)

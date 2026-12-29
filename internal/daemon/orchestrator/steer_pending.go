@@ -124,6 +124,12 @@ func (e *Engine) InterruptSteer(ctx context.Context, threadID, messageID string)
 	e.untrackSteerMessage(steerID)
 	e.emitSteerMessageHint(ctx, sm)
 
+	if e.isAnswerSteer(steerID) {
+		e.takeBackAnswer(ctx, steerID, false)
+		defer e.threadLocks.Lock(threadID)()
+		res, err := e.deliverAnswersLocked(ctx, threadID, answerInterrupts)
+		return protocol.MessageInterruptSteerResult{MessageSendResult: res}, err
+	}
 	send := e.interruptSteerSend
 	if send == nil {
 		send = func(ctx context.Context, threadID, text string, attIDs []string) (protocol.MessageSendResult, error) {

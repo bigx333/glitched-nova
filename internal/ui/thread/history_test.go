@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -170,5 +172,63 @@ func TestStopThatFailsIsTakenBack(t *testing.T) {
 	}
 	if th, _ := st.FindThread("t"); th.Status != protocol.ThreadStatusWorking || th.ActiveRunID != "r" || len(st.Toasts) == 0 {
 		t.Fatalf("a thread that works on looks %s, %d notices", th.Status, len(st.Toasts))
+	}
+}
+
+// slowFirstBackend answers its first message list only once released, with
+// what it had when asked.
+type slowFirstBackend struct {
+	state.BaseBackend
+	msgs     []protocol.Message
+	calls    atomic.Int32
+	asked    chan struct{}
+	release  chan struct{}
+	answered chan struct{}
+}
+
+func (b *slowFirstBackend) ListMessages(context.Context, protocol.MessageListParams) (protocol.MessageListResult, error) {
+	res := protocol.MessageListResult{Messages: b.msgs}
+	if b.calls.Add(1) == 1 {
+		close(b.asked)
+		<-b.release
+		defer close(b.answered)
+	}
+	return res, nil
+}
+
+// Leaving a chat while it loads and coming back loads it again. The first
+// load, which ends last, doesn't take newer messages away.
+func TestOldLoadDoesNotOverwriteNewerMessages(t *testing.T) {
+	all := tocTestMessages("t", time.Now().Add(-time.Hour), 0, 3)
+	b := &slowFirstBackend{msgs: all[:2], asked: make(chan struct{}), release: make(chan struct{}), answered: make(chan struct{})}
+	st := state.NewAppState(b)
+	st.Sound.SetMuted(true)
+	st.Connection = state.ConnConnected
+	st.Threads = []protocol.Thread{{ID: "t", Title: "Chat", Status: protocol.ThreadStatusIdle}}
+	st.AttachWindow(&mygo.Window{}) // load in the background
+	open := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(false, style.Color{})
+		ui.Show(open.Get, func() { thread.ChatView(st, "t") })
+	}, 500, 3000)
+	tt.Frame()
+	<-b.asked
+
+	st.AttachWindow(nil) // from here on, results apply at once
+	open.Set(false)
+	tt.Frame()
+	b.msgs = all
+	open.Set(true)
+	tt.Frame()
+	if n := len(st.ActiveMessages["t"]); n != 3 {
+		t.Fatalf("%d messages after coming back, want 3", n)
+	}
+	open.Set(false) // the old load is handled on another goroutine, so nothing may draw
+	tt.Frame()
+	close(b.release)
+	<-b.answered
+	time.Sleep(100 * time.Millisecond) // it is handled right after
+	if n := len(st.ActiveMessages["t"]); n != 3 {
+		t.Fatalf("the old load left %d messages, want 3", n)
 	}
 }

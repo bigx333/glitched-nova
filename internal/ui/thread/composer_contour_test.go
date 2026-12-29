@@ -31,7 +31,8 @@ func TestComposerContourClearsControls(t *testing.T) {
 
 func testComposerContour(t *testing.T, width float32, running bool, draft string) {
 	st := state.NewAppState(nil)
-	st.UpsertThread(protocol.Thread{ID: "th", Title: "Contour", Status: protocol.ThreadStatusIdle})
+	st.UpsertThread(protocol.Thread{ID: "th", Title: "Contour", Status: protocol.ThreadStatusIdle, ProviderID: "p"})
+	st.SetProviders([]protocol.ProviderInfo{{ID: "p", Capabilities: protocol.ProviderCapabilities{SteerInFlight: true}}})
 	cs := newComposerState()
 	var card ui.Element
 	tt := ui.NewTester(func() {
@@ -79,7 +80,7 @@ func testComposerContour(t *testing.T, width float32, running bool, draft string
 
 	inside := []string{"Attach files", "Permissions: Ask for approval"}
 	if running && draft != "" {
-		inside = append(inside, map[bool]string{true: "Steer", false: "Queue"}[busyDeliveryFor(st, cs, "th") == "steer"])
+		inside = append(inside, "Queue")
 	}
 	for _, name := range inside {
 		el, ok := tt.AccessByRole(ui.RoleButton, name)

@@ -166,6 +166,26 @@ func (c *ImageCache) Lookup(item ImageItem) (CachedImage, bool) {
 	return CachedImage{}, false
 }
 
+// Retry asks again for an image that couldn't be loaded, and reports whether
+// item is one.
+func (c *ImageCache) Retry(item ImageItem) bool {
+	if c == nil {
+		return false
+	}
+	key := visualVersionKey(item.ID, max(item.Version, 1))
+	c.mu.Lock()
+	entry, ok := c.lru.get(key)
+	failed := ok && !entry.Valid()
+	if failed {
+		c.lru.remove(key)
+	}
+	c.mu.Unlock()
+	if failed {
+		c.bump()
+	}
+	return failed
+}
+
 func (c *ImageCache) fetchAndDecode(key string, item ImageItem, version int, fetcher ArtifactFetcher) {
 	ctx, cancel := context.WithTimeout(c.bgCtx, 10*time.Second)
 	defer cancel()
@@ -249,7 +269,7 @@ func RenderImageGroup(key string, items []ImageItem, cache *ImageCache, p theme.
 	}
 	if len(items) == 1 {
 		return renderSingleImage(key, items[0], cache, pal, func() {
-			if onOpenLightbox != nil {
+			if !cache.Retry(items[0]) && onOpenLightbox != nil {
 				onOpenLightbox(0)
 			}
 		})
@@ -338,7 +358,7 @@ func renderMultiImageGallery(key string, items []ImageItem, cache *ImageCache, p
 							s.Hover(s.BorderColor(s.Palette.BorderStrong)),
 						)
 						tile.OnClick(func() {
-							if onOpenLightbox != nil {
+							if !cache.Retry(item) && onOpenLightbox != nil {
 								onOpenLightbox(idx)
 							}
 						})
@@ -390,8 +410,10 @@ func renderCachedImageContent(key string, item ImageItem, cache *ImageCache, pal
 			} else {
 				attrs = append(attrs, s.Width(s.Fill), s.Height(s.Fill))
 			}
-			ui.Row().Key(key + "-err").Style(attrs...).Children(func() {
-				theme.Small.Apply(ui.Text(errText)).Style(s.TextColor(pal.TextMuted))
+			// A click on the image's frame tries again.
+			ui.Column().Key(key + "-err").Style(append(attrs, s.Gap(theme.Space4))...).Children(func() {
+				theme.Small.Apply(ui.Text(errText)).Style(s.TextColor(pal.TextMuted), s.TextAlign(s.Center), s.MaxWidth(s.Percent(100)))
+				theme.SmallStrong.Apply(ui.Text("Try again")).Style(s.TextColor(pal.AccentInk))
 			})
 			return
 		}

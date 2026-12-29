@@ -1,0 +1,553 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/google/uuid"
+
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// The user's answer to a card (clarify_questions, request_credentials) reaches
+// the agent that posted it once:
+//
+//   - A tool call that waits for the answer collects it (CollectRequest).
+//   - Otherwise it is a user message: steered into the running turn if the
+//     provider can, or else the thread's next turn, before anything queued.
+//   - A dismissed card starts no turn. It goes into the running one or along
+//     with the next.
+//
+// The answer is owed from the moment it is stored until the provider shows
+// that it has it, so neither a turn that fails nor a restart loses it. If the
+// daemon or the turn ends after the provider got the answer but before it said
+// anything, nobody knows, and the answer is sent again rather than lost. That
+// goes for what a tool call collected too, unless its reply is lost just as
+// another tool of the turn reports something. See store.AnswerState.
+//
+// Questions that the agent's own process asks are answered there instead, see
+// deliverRequestResolution.
+
+// defaultAnswerCollectGrace is how long a tool call may take to collect the answer it
+// waits for. It asks several times a second, so after this it is gone.
+const defaultAnswerCollectGrace = 30 * time.Second
+
+// answerDelivery is what may be done to a running turn to deliver an answer.
+type answerDelivery int
+
+const (
+	answerSteers     answerDelivery = iota // Steer it into the turn.
+	answerWaits                            // Leave the turn alone.
+	answerInterrupts                       // End the turn first.
+)
+
+// answerSteer is a steer with an answer, and the thread's stops until then.
+type answerSteer struct {
+	threadID  string
+	stopEpoch uint64
+}
+
+func isDismissDecision(decision string) bool {
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "dismiss", "cancel", "deny", "rejected", "later":
+		return true
+	}
+	return false
+}
+
+// dismissed reports whether the user closed the card without an answer.
+func dismissed(req protocol.RuntimeRequest) bool {
+	return req.Resolution == nil || req.Status != protocol.RequestStatusResolved || isDismissDecision(req.Resolution.Decision)
+}
+
+// answerStateFor says how an answer to the pending card req reaches the agent.
+func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest) (store.AnswerState, error) {
+	if req.ToolName == protocol.ToolCrossThreadSend || req.Kind != protocol.RequestKindClarify && req.Kind != protocol.RequestKindEnvRequest {
+		return store.AnswerNone, nil
+	}
+	if as := e.liveSession(req.ThreadID); as != nil {
+		as.mu.Lock()
+		_, own := as.requestNames[req.ID]
+		as.mu.Unlock()
+		if own {
+			return store.AnswerNone, nil // deliverRequestResolution answers it
+		}
+	}
+	state, err := e.store.RequestAnswerState(ctx, req.ID)
+	if err != nil {
+		return "", err
+	}
+	// A tool call doesn't outlive the run that made it.
+	if state == store.AnswerAwaited && (req.RunID == "" || req.RunID == thread.ActiveRunID) {
+		return store.AnswerAwaited, nil
+	}
+	return store.AnswerOwed, nil
+}
+
+// cardAnsweredLocked sends the stored answer on its way.
+func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeRequest, state store.AnswerState) {
+	switch state {
+	case store.AnswerAwaited:
+		time.AfterFunc(e.answerCollectGrace, func() { e.releaseAnswer(req) })
+	case store.AnswerOwed:
+		_, _ = e.deliverAnswersLocked(context.WithoutCancel(ctx), req.ThreadID, answerSteers)
+	}
+}
+
+// releaseAnswer delivers an answer that no tool call has collected.
+func (e *Engine) releaseAnswer(req protocol.RuntimeRequest) {
+	if e.closed.Load() {
+		return // The next start delivers it.
+	}
+	ctx := context.Background()
+	defer e.threadLocks.Lock(req.ThreadID)()
+	if moved, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed); err == nil && moved {
+		_, _ = e.deliverAnswersLocked(ctx, req.ThreadID, answerSteers)
+	}
+}
+
+// CollectRequest gives the answer to the tool call that waits for it, or, with
+// Release, notes that the call waits no more. An answer is given only once: if
+// it isn't collected here, it comes as a message.
+func (e *Engine) CollectRequest(ctx context.Context, p protocol.RequestCollectParams) (protocol.RequestCollectResult, error) {
+	req, unlock, err := e.lockRequest(ctx, p.ID)
+	if err != nil {
+		return protocol.RequestCollectResult{}, err
+	}
+	defer unlock()
+	out := protocol.RequestCollectResult{Request: req}
+	answered := req.Status != protocol.RequestStatusPending
+	switch {
+	case answered && p.Release:
+		moved, err := e.store.ReleaseAnswer(ctx, req.ID, e.activeRun(req.ThreadID))
+		if err == nil && moved {
+			_, _ = e.deliverAnswersLocked(context.WithoutCancel(ctx), req.ThreadID, answerSteers)
+		}
+		return out, err
+	case answered:
+		runID := e.activeRun(req.ThreadID)
+		if runID == "" { // Nothing that could confirm it.
+			out.Collected, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerDelivered)
+			break
+		}
+		if out.Collected, err = e.store.CollectAnswer(ctx, req.ID, runID); out.Collected {
+			e.awaitRunConfirmation(req.ThreadID, runID)
+		}
+	case p.Release:
+		_, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerNone)
+	}
+	return out, err
+}
+
+// --- Delivery ---
+
+func (e *Engine) deliverAnswers(ctx context.Context, threadID string, how answerDelivery) {
+	defer e.threadLocks.Lock(threadID)()
+	_, _ = e.deliverAnswersLocked(ctx, threadID, how)
+}
+
+// deliverAnswersLocked gives the thread's agent the answers it is owed. What
+// can't go into the running turn stays owed until that has ended.
+func (e *Engine) deliverAnswersLocked(ctx context.Context, threadID string, how answerDelivery) (sent protocol.MessageSendResult, err error) {
+	if e.closed.Load() {
+		return sent, nil // The next start delivers them.
+	}
+	defer func() {
+		if err != nil {
+			log.Printf("orchestrator: deliver card answers to thread %s: %v", threadID, err)
+		}
+	}()
+	owed, err := e.store.OwedAnswers(ctx, threadID)
+	if err != nil || len(owed) == 0 {
+		return sent, err
+	}
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil || thread.Archived || thread.ArchivedAt != nil {
+		return sent, err
+	}
+	e.preemptIdleCompaction(threadID)
+	e.ClearPromptSuggestion(threadID)
+	e.NotifyThreadChanged(threadID)
+	for _, req := range owed {
+		// The answer before this one may have started a turn.
+		if thread, err = e.store.GetThread(ctx, threadID); err != nil {
+			return sent, err
+		}
+		if e.threadBusy(thread) && how == answerInterrupts {
+			e.interruptAndAwaitSettleLocked(ctx, threadID)
+			how = answerSteers
+		} else if e.threadBusy(thread) {
+			if how == answerWaits || !e.canSteerAnswer(threadID) {
+				return sent, nil
+			}
+			if err = e.steerAnswerLocked(ctx, thread, req); err != nil {
+				return sent, err
+			}
+			continue
+		}
+		if dismissed(req) {
+			if _, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerOwed, store.AnswerCarry); err != nil {
+				return sent, err
+			}
+			continue
+		}
+		if sent, err = e.startAnswerTurnLocked(ctx, thread, req); err != nil {
+			return sent, err
+		}
+	}
+	return sent, nil
+}
+
+// canSteerAnswer is canSteer for an answer: a run in a worktree of its own has
+// another conversation, which knows nothing of the card.
+func (e *Engine) canSteerAnswer(threadID string) bool {
+	if as := e.liveSession(threadID); as != nil {
+		as.mu.Lock()
+		isolated := as.isolatedWorktree
+		as.mu.Unlock()
+		return !isolated && e.canSteer(threadID, nil)
+	}
+	return false
+}
+
+func (e *Engine) startAnswerTurnLocked(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest) (protocol.MessageSendResult, error) {
+	providerID, modelID, effort, speed, mode, thread := e.resolveThreadExecutionConfigLocked(ctx, thread)
+	msg, err := e.answerMessage(ctx, thread, req, "")
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
+	// startTurnLocked has made its run the thread's active one by then.
+	sent := sqlite.Statement{
+		SQL:  `UPDATE runtime_requests SET answer_state = 'sent', answer_via = (SELECT active_run_id FROM threads WHERE id = ?) WHERE id = ?`,
+		Args: []any{thread.ID, req.ID},
+	}
+	return e.startTurnLocked(ctx, "", thread, protocol.MessageSendParams{ThreadID: thread.ID, Text: msg.Text}, providerID, modelID, effort, speed, mode, &msg, sent)
+}
+
+func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest) error {
+	steerID, text, quiet := uuid.NewString(), cardAnswerText(req), dismissed(req)
+	if !quiet {
+		msg, err := e.answerMessage(ctx, thread, req, thread.ActiveRunID)
+		if err != nil {
+			return err
+		}
+		// Before the commit, as in steerLocked.
+		e.trackSteerMessage(steerID, steerMessage{threadID: thread.ID, messageID: msg.ID, text: text})
+	}
+	e.answerSteers.Store(steerID, answerSteer{thread.ID, e.threadStopEpoch(thread.ID)})
+	payload, _ := json.Marshal(turnSteerEffectPayload{ThreadID: thread.ID, SteerID: steerID, Text: text, Notification: quiet})
+	now := e.nowFn()
+	_, err := e.commitAndPublish(ctx, store.CommitRequest{
+		CommandType: "answer.steer",
+		ThreadID:    thread.ID,
+		ProjectionStatements: []sqlite.Statement{
+			{
+				SQL:  `UPDATE threads SET subagent_report_turns=0,last_message_at = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{now.UnixNano(), now.UnixNano(), thread.ID},
+			},
+			store.AnswerSentProjection(req.ID, steerID),
+		},
+		Effects: []store.EffectInput{{
+			ThreadID: thread.ID, Kind: EffectProviderTurnSteer, Payload: payload, MaxAttempts: 1, AvailableAt: now,
+		}},
+	}, nil)
+	if err != nil {
+		e.untrackSteerMessage(steerID)
+		e.answerSteers.Delete(steerID)
+	}
+	return err
+}
+
+// answerMessage returns the user message that shows the answer in the thread.
+// An answer that is delivered again keeps the one it has.
+func (e *Engine) answerMessage(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest, runID string) (protocol.Message, error) {
+	id := "ans_" + req.ID
+	msg, err := e.store.GetMessage(ctx, id)
+	if !errors.Is(err, store.ErrNotFound) {
+		return msg, err
+	}
+	now := e.nowFn()
+	msg, err = e.store.CreateMessage(ctx, protocol.Message{
+		ID: id, ThreadID: thread.ID, RunID: runID, Role: protocol.RoleUser, Status: "complete",
+		Text: cardAnswerText(req), CreatedAt: now, UpdatedAt: now,
+	})
+	if err == nil {
+		e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID, RunID: runID})
+	}
+	return msg, err
+}
+
+// carryAnswers adds what the agent hasn't heard yet to a turn about to start.
+func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
+	if p.CwdOverride != "" {
+		return // Another conversation, see canSteerAnswer.
+	}
+	defer e.threadLocks.Lock(p.ThreadID)()
+	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil || thread.ActiveRunID != p.RunID {
+		return
+	}
+	left, err := e.store.UndeliveredAnswers(ctx, p.ThreadID)
+	if err != nil {
+		log.Printf("orchestrator: read card answers of thread %s: %v", p.ThreadID, err)
+	}
+	var texts []string
+	var sent []sqlite.Statement
+	for _, req := range left {
+		if !dismissed(req) {
+			if _, err := e.answerMessage(ctx, thread, req, p.RunID); err != nil {
+				log.Printf("orchestrator: show answer to card %s: %v", req.ID, err)
+			}
+		}
+		texts = append(texts, cardAnswerText(req))
+		sent = append(sent, store.AnswerSentProjection(req.ID, p.RunID),
+			// A message from an earlier try is this run's now, not history.
+			sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, "ans_" + req.ID}})
+	}
+	if len(sent) > 0 {
+		if _, err := e.store.WriteTx(ctx, sent); err != nil {
+			log.Printf("orchestrator: carry card answers of thread %s: %v", p.ThreadID, err)
+			return // They stay undelivered, for a later turn.
+		}
+		p.carried = strings.Join(texts, "\n\n")
+	}
+	p.hasAnswers, _ = e.store.HasSentAnswers(ctx, p.RunID)
+}
+
+// --- Confirmation ---
+
+// activeRun returns the run that the thread's session works on, if any.
+func (e *Engine) activeRun(threadID string) string {
+	if as := e.liveSession(threadID); as != nil {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.activeRunID
+	}
+	return ""
+}
+
+// awaitRunConfirmation has the run's next output confirm its answers.
+func (e *Engine) awaitRunConfirmation(threadID, runID string) {
+	if as := e.liveSession(threadID); as != nil {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		if as.activeRunID == runID {
+			as.unconfirmedAnswers = runID
+		}
+	}
+}
+
+// confirmRunAnswers notes that the provider has the answers that its turn began
+// with or a tool call collected: it has said something since.
+func (e *Engine) confirmRunAnswers(ctx context.Context, as *activeSession) {
+	as.mu.Lock()
+	runID := as.unconfirmedAnswers
+	if runID == "" || runID != as.activeRunID {
+		as.mu.Unlock()
+		return
+	}
+	as.unconfirmedAnswers = ""
+	as.mu.Unlock()
+	e.settleAnswer(ctx, runID, store.AnswerDelivered)
+}
+
+// confirmAnswerSteer notes that the provider has taken a steered answer.
+func (e *Engine) confirmAnswerSteer(ctx context.Context, steerID string) {
+	if _, ok := e.answerSteers.LoadAndDelete(steerID); ok {
+		e.settleAnswer(ctx, steerID, store.AnswerDelivered)
+	}
+}
+
+func (e *Engine) isAnswerSteer(steerID string) bool {
+	_, ok := e.answerSteers.Load(steerID)
+	return ok
+}
+
+// takeBackAnswer has a steered answer that the provider didn't take delivered
+// another way. After a stop it waits for the next turn instead of starting one.
+func (e *Engine) takeBackAnswer(ctx context.Context, steerID string, stopped bool) {
+	v, ok := e.answerSteers.LoadAndDelete(steerID)
+	if !ok {
+		return
+	}
+	state := store.AnswerOwed
+	if stopped || e.stoppedSince(v.(answerSteer)) {
+		state = store.AnswerCarry
+	}
+	e.settleAnswer(ctx, steerID, state)
+}
+
+func (e *Engine) stoppedSince(s answerSteer) bool {
+	return e.threadStopEpoch(s.threadID) != s.stopEpoch
+}
+
+// returnAnswer takes back a steer that found no session and delivers its
+// answer anew. The lock has a stop that is under way finish first.
+func (e *Engine) returnAnswer(ctx context.Context, threadID, steerID string) {
+	defer e.threadLocks.Lock(threadID)()
+	e.takeBackAnswer(ctx, steerID, false)
+	_, _ = e.deliverAnswersLocked(ctx, threadID, answerSteers)
+}
+
+func (e *Engine) settleAnswer(ctx context.Context, via string, state store.AnswerState) {
+	if _, err := e.store.SettleSentAnswers(ctx, via, state); err != nil {
+		log.Printf("orchestrator: note card answer sent by %s as %s: %v", via, state, err)
+	}
+}
+
+// deliverOwedAnswers goes on with what the last daemon process left undone.
+func (e *Engine) deliverOwedAnswers(ctx context.Context) {
+	defer e.workersWG.Done()
+	threads, err := e.store.ThreadsOwedAnswers(ctx)
+	if err != nil {
+		log.Printf("orchestrator: read owed card answers: %v", err)
+	}
+	for _, id := range threads {
+		if ctx.Err() != nil {
+			return
+		}
+		e.deliverAnswers(ctx, id, answerSteers)
+	}
+}
+
+// --- The words ---
+
+// cardAnswerText tells the agent what the user did with its card. It never has
+// a secret's value: the stored answer has none.
+func cardAnswerText(req protocol.RuntimeRequest) string {
+	title := strings.TrimSpace(firstNonEmpty(req.Title, req.Description))
+	var res protocol.RuntimeRequestResolution
+	if req.Resolution != nil {
+		res = *req.Resolution
+	}
+	if dismissed(req) {
+		text := "The user dismissed your card without an answer."
+		if title != "" {
+			text = fmt.Sprintf("The user dismissed your card %q without an answer.", title)
+		}
+		if note := strings.TrimSpace(res.Note); note != "" {
+			text += " Note: " + note
+		}
+		return text
+	}
+	if req.Kind == protocol.RequestKindEnvRequest {
+		lines := []string{"The credentials you requested are saved privately: " + strings.Join(res.SavedKeys, ", ")}
+		if len(res.SavedKeys) == 0 {
+			lines[0] = "The user answered your credentials request, but saved none."
+		}
+		if res.EnvScriptPath != "" {
+			lines = append(lines, "- Load them in a shell with `. "+res.EnvScriptPath+"`")
+		}
+		if res.EnvFilePath != "" {
+			lines = append(lines, "- Also written to "+res.EnvFilePath)
+		}
+		if note := strings.TrimSpace(res.Note); note != "" {
+			lines = append(lines, "- Note: "+note)
+		}
+		return strings.Join(lines, "\n")
+	}
+	return clarifyAnswerText(title, req, res)
+}
+
+func clarifyAnswerText(title string, req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) string {
+	var lines []string
+	if title != "" {
+		lines = append(lines, fmt.Sprintf("Decision for %q:", title))
+	} else {
+		lines = append(lines, "Decision:")
+	}
+
+	resolveOptionLabels := func(q protocol.ClarifyQuestion, vals []string) []string {
+		labelByID := make(map[string]string, len(q.Options))
+		for _, opt := range q.Options {
+			if id := strings.TrimSpace(opt.ID); id != "" && strings.TrimSpace(opt.Label) != "" {
+				labelByID[id] = strings.TrimSpace(opt.Label)
+			}
+		}
+		var out []string
+		for _, raw := range vals {
+			v := strings.TrimSpace(raw)
+			if v == "" {
+				continue
+			}
+			if lbl, ok := labelByID[v]; ok {
+				out = append(out, lbl)
+			} else {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+
+	consumed := make(map[string]bool, len(req.Questions))
+	answeredCount := 0
+	for _, q := range req.Questions {
+		vals := res.Answers[q.ID]
+		consumed[q.ID] = true
+		labels := resolveOptionLabels(q, vals)
+		if len(labels) == 0 {
+			continue
+		}
+		answeredCount++
+		if len(req.Questions) == 1 {
+			for _, lbl := range labels {
+				lines = append(lines, "- "+lbl)
+			}
+		} else {
+			prompt := strings.TrimSpace(q.Prompt)
+			if prompt != "" {
+				lines = append(lines, fmt.Sprintf("- %s: %s", prompt, strings.Join(labels, ", ")))
+			} else {
+				lines = append(lines, "- "+strings.Join(labels, ", "))
+			}
+		}
+	}
+
+	// Include any extra answer keys not matched to req.Questions (deterministic order).
+	var extraKeys []string
+	for k := range res.Answers {
+		if !consumed[k] {
+			extraKeys = append(extraKeys, k)
+		}
+	}
+	slices.Sort(extraKeys)
+	for _, k := range extraKeys {
+		var vals []string
+		for _, raw := range res.Answers[k] {
+			if v := strings.TrimSpace(raw); v != "" {
+				vals = append(vals, v)
+			}
+		}
+		if len(vals) == 0 {
+			continue
+		}
+		answeredCount++
+		if len(req.Questions) == 0 && len(extraKeys) == 1 {
+			for _, v := range vals {
+				lines = append(lines, "- "+v)
+			}
+		} else {
+			lines = append(lines, fmt.Sprintf("- %s: %s", k, strings.Join(vals, ", ")))
+		}
+	}
+
+	note := strings.TrimSpace(res.Note)
+	if note != "" {
+		if answeredCount == 0 {
+			lines = append(lines, "- "+note)
+		} else {
+			lines = append(lines, "- Note: "+note)
+		}
+	} else if answeredCount == 0 {
+		lines = append(lines, "- Confirmed")
+	}
+	return strings.Join(lines, "\n")
+}

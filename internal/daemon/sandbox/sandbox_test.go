@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/lifecycle"
-	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
 )
 
@@ -3071,12 +3070,24 @@ func TestWaitForNovadHealthPreservesPriorErrorOnDeadlineCancel(t *testing.T) {
 	}
 }
 
+// launchHelper has every kind of quoting that a launch env may need.
+const launchHelper = `!f() { test "$1" = get && printf "password=%s\n" "$GH_TOKEN"; }; f`
+
 func sandboxGitLaunchEnv(token string) map[string]string {
-	env := git.SandboxGitHubConfigEnv()
-	env["GH_TOKEN"] = token
-	env["GIT_AUTHOR_NAME"] = "O'Brien"
-	env["GIT_AUTHOR_EMAIL"] = "42+octocat@users.noreply.github.com"
-	return env
+	return map[string]string{
+		"GIT_CONFIG_COUNT":   "4",
+		"GIT_CONFIG_KEY_0":   "credential.https://github.com.helper",
+		"GIT_CONFIG_VALUE_0": "",
+		"GIT_CONFIG_KEY_1":   "credential.https://github.com.helper",
+		"GIT_CONFIG_VALUE_1": launchHelper,
+		"GIT_CONFIG_KEY_2":   "url.https://github.com/.insteadOf",
+		"GIT_CONFIG_VALUE_2": "git@github.com:",
+		"GIT_CONFIG_KEY_3":   "url.https://github.com/.insteadOf",
+		"GIT_CONFIG_VALUE_3": "ssh://git@github.com/",
+		"GH_TOKEN":           token,
+		"GIT_AUTHOR_NAME":    "O'Brien",
+		"GIT_AUTHOR_EMAIL":   "42+octocat@users.noreply.github.com",
+	}
 }
 
 func TestCommandStringFromExecParamsExportsRoundTripUnderShell(t *testing.T) {
@@ -3110,7 +3121,7 @@ func TestCommandStringFromExecParamsExportsRoundTripUnderShell(t *testing.T) {
 	if _, ok := got["bad-key"]; ok {
 		t.Error("invalid env key was exported")
 	}
-	if got["GIT_CONFIG_VALUE_1"] != git.GitHubCredentialHelper {
+	if got["GIT_CONFIG_VALUE_1"] != launchHelper {
 		t.Errorf("credential helper did not survive quoting: %q", got["GIT_CONFIG_VALUE_1"])
 	}
 }

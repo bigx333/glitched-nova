@@ -44,11 +44,13 @@ func (a *claudeAdapter) requestHeaders(inbound http.Header, _ protocol.PoolAccou
 	return h, nil
 }
 
-func (a *claudeAdapter) quotaFromHeaders(prev protocol.PoolQuota, h http.Header, family protocol.PoolModelFamily, nowMS int64) protocol.PoolQuota {
+func (a *claudeAdapter) quotaFromHeaders(prev protocol.PoolQuota, h http.Header, family protocol.PoolModelFamily, _ quotaRefusal, nowMS int64) protocol.PoolQuota {
 	return QuotaFromClaudeHeaders(prev, h, family, nowMS)
 }
 
-func (a *claudeAdapter) isQuotaRejection(h http.Header) bool { return IsClaudeQuotaRejection(h) }
+func (a *claudeAdapter) quotaRefusal(h http.Header, _ func() []byte, _ int64) quotaRefusal {
+	return quotaRefusal{refused: IsClaudeQuotaRejection(h)}
+}
 
 func (a *claudeAdapter) refreshSecret(ctx context.Context, secret AccountSecret, force bool) (AccountSecret, bool, error) {
 	now := a.now()
@@ -114,14 +116,14 @@ func (a *claudeAdapter) fetchUsage(ctx context.Context, account protocol.PoolAcc
 	return out, nil
 }
 
-func (a *claudeAdapter) errorBody(status int, message string) []byte {
+func (a *claudeAdapter) errorBody(f failure, _ http.Header) []byte {
 	typ := "api_error"
-	switch status {
+	switch f.status {
 	case http.StatusUnauthorized:
 		typ = "authentication_error"
 	case http.StatusTooManyRequests:
 		typ = "rate_limit_error"
 	}
-	raw, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": typ, "message": message}})
+	raw, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": typ, "message": f.message}})
 	return raw
 }

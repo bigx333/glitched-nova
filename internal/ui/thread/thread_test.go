@@ -2541,21 +2541,21 @@ func TestGlitchedHeroViewShimmerThinkingQueueAndStop(t *testing.T) {
 		t.Fatalf("expected circular 30x30 Stop button while running, got ok=%v rect=%+v", okStop, stopRect)
 	}
 
-	// Typing a draft while working reveals the Height(30) Queue pill button.
+	// This provider can't steer, so Enter queues and no button offers the other way.
 	if err := ct.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
 		t.Fatalf("focus running composer failed: %v", err)
 	}
 	ct.Type("Also run race tests")
 	ct.Frame()
-	qRect, okQueue := ct.Find("Queue")
-	if !okQueue || qRect.H != 30 {
-		t.Fatalf("expected Height(30) Queue pill button while working with draft, got ok=%v rect=%+v", okQueue, qRect)
+	for _, name := range []string{"Queue", "Steer"} {
+		if _, ok := ct.AccessByRole(ui.RoleButton, name); ok {
+			t.Fatalf("a provider that can't steer must not offer %s", name)
+		}
 	}
-	if err := ct.Click("Queue"); err != nil {
-		t.Fatalf("click Queue pill failed: %v", err)
-	}
+	ct.Key(0, ui.KeyEnter)
+	ct.Frame()
 	if len(st.QueuedMessages[tid]) != 1 {
-		t.Fatalf("expected 1 queued message after clicking Queue pill, got %d", len(st.QueuedMessages[tid]))
+		t.Fatalf("expected 1 queued message after Enter, got %d", len(st.QueuedMessages[tid]))
 	}
 	if err := ct.Click("Stop"); err != nil {
 		t.Fatalf("click circular Stop button failed: %v", err)
@@ -5389,7 +5389,12 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 	}
 
-	t.Run("steer_is_default_with_a_single_send_pill", func(t *testing.T) {
+	button := func(tt *ui.Tester, name string) bool {
+		_, ok := tt.AccessByRole(ui.RoleButton, name)
+		return ok
+	}
+
+	t.Run("enter_steers_and_the_button_queues", func(t *testing.T) {
 		mb, st, tt, tid := newSetup(true)
 		const steerPlaceholder = "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
 		if err := tt.Click(steerPlaceholder); err != nil {
@@ -5397,11 +5402,11 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 		tt.Type("Use the new API instead")
 		tt.Frame()
-		if _, ok := tt.Find("Steer"); !ok {
-			t.Fatalf("expected a Steer send pill while busy; texts=%q", tt.Texts())
+		if !button(tt, "Queue") || button(tt, "Steer") {
+			t.Fatalf("with Enter steering, the button must be Queue; texts=%q", tt.Texts())
 		}
-		if _, ok := tt.Find("Queue"); ok {
-			t.Fatalf("composer must not offer a separate Queue button; the choice lives in Settings")
+		if r, _ := tt.Find("Queue"); r.W != 28 || r.H != 28 {
+			t.Fatalf("expected a round 28x28 icon button, got %+v", r)
 		}
 		tt.Key(0, ui.KeyEnter)
 		tt.Frame()
@@ -5416,22 +5421,38 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 			t.Fatalf("expected steered message in the timeline, got %+v", last)
 		}
 
-		// Clicking the pill also follows the setting and never changes it.
+		// The button sends this one message the other way, and never changes the setting.
 		tt.Type("Also update the docs")
 		tt.Frame()
-		if err := tt.Click("Steer"); err != nil {
-			t.Fatalf("click Steer pill: %v", err)
+		if err := tt.Click("Queue"); err != nil {
+			t.Fatalf("click Queue: %v", err)
 		}
 		tt.Frame()
-		if p := lastSend(t, mb, tt, 2); p.Delivery != "auto" {
-			t.Fatalf("Steer pill should steer, got %+v", p)
+		if q := st.QueuedMessages[tid]; len(q) != 1 || q[0].Text != "Also update the docs" {
+			t.Fatalf("the message must show as queued at once, got %+v", q)
+		}
+		if p := lastSend(t, mb, tt, 2); p.Delivery != "queue" || p.Text != "Also update the docs" {
+			t.Fatalf("Queue should send delivery queue, got %+v", p)
+		}
+		if len(st.ActiveMessages[tid]) != len(msgs) {
+			t.Fatal("a queued message must not join the timeline")
 		}
 		if st.Preferences.BusyDelivery != "" {
 			t.Fatalf("composer must not change the busy-delivery setting, got %q", st.Preferences.BusyDelivery)
 		}
+		if err := tt.Click(steerPlaceholder); err != nil {
+			t.Fatalf("Enter must still steer: %v; texts=%q", err, tt.Texts())
+		}
+		tt.Type("And the changelog")
+		tt.Frame()
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		if p := lastSend(t, mb, tt, 3); p.Delivery != "auto" {
+			t.Fatalf("the choice must apply to one message only, got %+v", p)
+		}
 	})
 
-	t.Run("queue_setting_queues", func(t *testing.T) {
+	t.Run("enter_queues_and_the_button_steers", func(t *testing.T) {
 		mb, st, tt, tid := newSetup(true)
 		st.Preferences.BusyDelivery = "queue"
 		st.Touch(state.DomainData)
@@ -5441,20 +5462,28 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 		tt.Type("Then run the tests")
 		tt.Frame()
-		if _, ok := tt.Find("Steer"); ok {
-			t.Fatalf("Steer pill must be hidden when the setting is Queue")
+		if !button(tt, "Steer") || button(tt, "Queue") {
+			t.Fatalf("with Enter queueing, the button must be Steer; texts=%q", tt.Texts())
 		}
-		if err := tt.Click("Queue"); err != nil {
-			t.Fatalf("click Queue pill: %v", err)
+		if err := tt.Click("Steer"); err != nil {
+			t.Fatalf("click Steer: %v", err)
 		}
-		if p := lastSend(t, mb, tt, 1); p.Delivery != "queue" {
-			t.Fatalf("Queue setting should send delivery queue, got %+v", p)
+		tt.Frame()
+		msgs := st.ActiveMessages[tid]
+		if last := msgs[len(msgs)-1]; last.Role != protocol.RoleUser || last.Text != "Then run the tests" {
+			t.Fatalf("the steered message must show in the timeline at once, got %+v", last)
 		}
-		if len(st.QueuedMessages[tid]) != 1 {
-			t.Fatalf("expected 1 queued item, got %d", len(st.QueuedMessages[tid]))
+		if p := lastSend(t, mb, tt, 1); p.Delivery != "auto" || p.Text != "Then run the tests" {
+			t.Fatalf("Steer should send delivery auto, got %+v", p)
+		}
+		if len(st.QueuedMessages[tid]) != 0 {
+			t.Fatalf("a steered message must not be queued, got %+v", st.QueuedMessages[tid])
+		}
+		if st.Preferences.BusyDelivery != "queue" {
+			t.Fatalf("composer must not change the busy-delivery setting, got %q", st.Preferences.BusyDelivery)
 		}
 
-		// Enter follows the setting too.
+		// Enter still follows the setting.
 		if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
 			t.Fatalf("refocus composer: %v; texts=%q", err, tt.Texts())
 		}
@@ -5465,8 +5494,8 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		if p := lastSend(t, mb, tt, 2); p.Delivery != "queue" || p.Text != "And update the changelog" {
 			t.Fatalf("Enter with Queue setting should send delivery queue, got %+v", p)
 		}
-		if len(st.QueuedMessages[tid]) != 2 {
-			t.Fatalf("expected 2 queued items, got %d", len(st.QueuedMessages[tid]))
+		if len(st.QueuedMessages[tid]) != 1 {
+			t.Fatalf("expected 1 queued item, got %d", len(st.QueuedMessages[tid]))
 		}
 	})
 
@@ -5477,12 +5506,11 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 		tt.Type("Follow-up")
 		tt.Frame()
-		if _, ok := tt.Find("Steer"); ok {
-			t.Fatalf("Steer must be hidden when the provider can't steer")
+		if button(tt, "Steer") || button(tt, "Queue") {
+			t.Fatalf("a provider that can't steer has no other way to offer")
 		}
-		if err := tt.Click("Queue"); err != nil {
-			t.Fatalf("click Queue: %v", err)
-		}
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
 		if p := lastSend(t, mb, tt, 1); p.Delivery != "queue" {
 			t.Fatalf("expected delivery queue, got %+v", p)
 		}

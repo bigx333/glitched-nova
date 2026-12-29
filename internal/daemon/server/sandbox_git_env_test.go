@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 const sandboxGitEnvTestToken = "gho_test_sandbox_token"
@@ -113,28 +114,19 @@ func startGitEnvHub(t *testing.T, ctx context.Context, sandboxPeer *server.Serve
 	return hub, cli, adapter
 }
 
-var wantSandboxGitEnv = map[string]string{
-	"GH_TOKEN":            sandboxGitEnvTestToken,
-	"GIT_CONFIG_COUNT":    "4",
-	"GIT_CONFIG_KEY_0":    "credential.https://github.com.helper",
-	"GIT_CONFIG_KEY_1":    "credential.https://github.com.helper",
-	"GIT_CONFIG_KEY_2":    "url.https://github.com/.insteadOf",
-	"GIT_CONFIG_VALUE_2":  "git@github.com:",
-	"GIT_CONFIG_VALUE_3":  "ssh://git@github.com/",
-	"GIT_AUTHOR_NAME":     "octocat",
-	"GIT_AUTHOR_EMAIL":    "42+octocat@users.noreply.github.com",
-	"GIT_COMMITTER_NAME":  "octocat",
-	"GIT_COMMITTER_EMAIL": "42+octocat@users.noreply.github.com",
-}
-
+// assertLaunchExportsGitHubEnv checks that a launch lets the sandbox ask for
+// the login, and doesn't hand it over, where it would outlive a sign-out.
 func assertLaunchExportsGitHubEnv(t *testing.T, call protocol.SandboxExecParams) {
 	t.Helper()
-	if strings.Contains(call.Command, sandboxGitEnvTestToken) {
-		t.Errorf("novad launch Command must not inline GH_TOKEN (Docker logs Cmd in exec events)")
+	if call.Env[sandboxgithub.EnvEnable] != "1" {
+		t.Errorf("novad launch Env[%s] = %q, want 1", sandboxgithub.EnvEnable, call.Env[sandboxgithub.EnvEnable])
 	}
-	for k, want := range wantSandboxGitEnv {
-		if got := call.Env[k]; got != want {
-			t.Errorf("novad launch Env[%s] = %q, want %q", k, got, want)
+	if strings.Contains(call.Command, sandboxGitEnvTestToken) {
+		t.Errorf("novad launch Command must not inline the GitHub token (Docker logs Cmd in exec events)")
+	}
+	for k, v := range call.Env {
+		if k == "GH_TOKEN" || strings.Contains(v, sandboxGitEnvTestToken) {
+			t.Errorf("novad launch Env[%s] holds the GitHub token", k)
 		}
 	}
 }
