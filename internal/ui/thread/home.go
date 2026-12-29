@@ -396,7 +396,7 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	groups := groupedProvidersForHost(st, norm)
 	provID := cs.ProviderID.Peek()
 	modID := cs.ModelID.Peek()
-	if len(groups) > 0 && !modelExistsInGroups(groups, provID, modID) {
+	if len(groups) > 0 && !canRunModel(groups, provID, modID) {
 		cs.UserPickedModel = false
 		if pid, mid, ok := pickDefaultProviderModel(groups, provID); ok {
 			provID, modID = pid, mid

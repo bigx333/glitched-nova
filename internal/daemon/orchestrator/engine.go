@@ -6098,7 +6098,8 @@ func inheritedModel(from protocol.Thread, providerID string) string {
 // none is given: the thread's own, the user's default, or the provider's.
 func (e *Engine) modelForThread(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, providerID string) string {
 	preferred := firstNonEmpty(prefs.DefaultProviderID, e.defaultProviderID())
-	if thread.ModelID != "" && firstNonEmpty(thread.ProviderID, preferred) == providerID {
+	// Threads from before new ones were checked can hold a wrong model too.
+	if thread.ModelID != "" && firstNonEmpty(thread.ProviderID, preferred) == providerID && e.registry.CheckModel(ctx, providerID, thread.ModelID) == nil {
 		return thread.ModelID
 	}
 	// The two preferences can be saved one by one, so they may not match.
