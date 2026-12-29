@@ -62,3 +62,42 @@ func TestLiveAgentUpdatesShowOnlyInstructions(t *testing.T) {
 		t.Errorf("Captain chat keeps %d saved items, want 1", n)
 	}
 }
+
+// An update that needs the Captain counts nowhere as needing the user. A card
+// the crew asks the user with does.
+func TestUpdateForTheCaptainDoesNotNeedTheUser(t *testing.T) {
+	st := NewAppState(nil)
+	st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain})
+	st.UpsertThread(protocol.Thread{ID: "crew", CaptainID: "cap"})
+	needsYou := func(id string) bool {
+		th, _ := st.FindThread(id)
+		return st.NeedsYou(*th)
+	}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+		Kind: protocol.DeltaToolActivity, ThreadID: "cap",
+		ToolActivity: &protocol.ToolActivityDelta{
+			ItemID: "ntf", Kind: protocol.TurnItemKindNotification, Phase: protocol.TurnPhaseDone,
+			Title: "Agent update (needs_you): Docs", Input: `{"fromThreadId":"crew","state":"needs_you"}`,
+		},
+	}})
+	if len(st.TurnItemsFor("cap")) != 0 || needsYou("cap") || needsYou("crew") || len(st.Notifications)+len(st.Toasts) != 0 {
+		t.Errorf("the update shows or needs the user: %+v, %+v", st.TurnItemsFor("cap"), st.Threads)
+	}
+	for _, kind := range []protocol.RuntimeRequestKind{protocol.RequestKindClarify, protocol.RequestKindEnvRequest, protocol.RequestKindPermission} {
+		req := protocol.RuntimeRequest{ID: "r-" + string(kind), ThreadID: "crew", Kind: kind, Status: protocol.RequestStatusPending}
+		send := func() {
+			st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+				Kind: protocol.DeltaRuntimeRequest, ThreadID: "crew", RuntimeRequest: &protocol.RuntimeRequestDelta{Request: req},
+			}})
+		}
+		send()
+		if !needsYou("crew") || len(st.PendingRequestsFor("crew")) != 1 {
+			t.Errorf("a pending %s does not need the user", kind)
+		}
+		req.Status = protocol.RequestStatusResolved
+		send()
+		if needsYou("crew") {
+			t.Errorf("an answered %s still needs the user", kind)
+		}
+	}
+}
