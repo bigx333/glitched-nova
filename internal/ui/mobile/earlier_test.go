@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func newLongChat(n int) *longChatBackend {
 	b := &longChatBackend{mockMobileBackend: &mockMobileBackend{}}
 	at := time.Now().Add(-5 * time.Hour)
 	for k := range n {
-		b.msgs = append(b.msgs, protocol.Message{ID: fmt.Sprintf("long-%02d", k), ThreadID: toolsThread, RunID: fmt.Sprint(k), Role: protocol.RoleAssistant, Status: "complete", Text: longText(k), CreatedAt: at.Add(time.Duration(k) * time.Minute)})
+		b.msgs = append(b.msgs, protocol.Message{ID: fmt.Sprintf("long-%02d", k), ThreadID: toolsThread, RunID: fmt.Sprint(k), Role: protocol.RoleAssistant, Status: "complete", Text: longText(k) + strings.Repeat("\n\nMore of it", 4), CreatedAt: at.Add(time.Duration(k) * time.Minute)})
 	}
 	return b
 }
