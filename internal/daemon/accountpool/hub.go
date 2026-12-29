@@ -767,16 +767,19 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 			}
 			resp := up.resp
 			now := h.now()
-			refused := resp.StatusCode == http.StatusTooManyRequests && adapter.isQuotaRejection(resp.Header, func() []byte { return peekBody(up) })
+			var refusal quotaRefusal
+			if resp.StatusCode == http.StatusTooManyRequests {
+				refusal = adapter.quotaRefusal(resp.Header, func() []byte { return peekBody(up) }, now)
+			}
 			h.updateQuota(ctx, id, func(q protocol.PoolQuota) protocol.PoolQuota {
-				return adapter.quotaFromHeaders(q, resp.Header, family, refused, now)
+				return adapter.quotaFromHeaders(q, resp.Header, family, refusal, now)
 			})
 			ok := resp.StatusCode/100 == 2
 			if pacing != nil && !ok {
 				releasePacing()
 			}
 			if resp.StatusCode == http.StatusTooManyRequests {
-				if refused {
+				if refusal.refused {
 					discardUpstream(up, false)
 					h.onChange()
 					break attempt
@@ -798,10 +801,19 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 					}
 					continue
 				}
-				if !sel.keepAffinity {
+				// Codex would silently wait out a long Retry-After passed through.
+				silentWait := provider == protocol.PoolProviderCodex && waitMS > maxInlineHoldMS
+				if !sel.keepAffinity || silentWait {
 					fail = &failure{
 						status: http.StatusTooManyRequests, message: discardUpstream(up, true),
 						header: retryAfterHeader(strconv.FormatInt(int64(math.Ceil(float64(waitMS)/1000)), 10)),
+					}
+					if silentWait {
+						fail.resetAt = held
+					}
+					if sel.keepAffinity {
+						writeAdapterError(w, adapter, *fail)
+						return
 					}
 					break attempt
 				}

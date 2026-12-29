@@ -118,20 +118,20 @@ func TestQuotaFromCodexHeadersAndUsage(t *testing.T) {
 	prev := emptyQuota()
 	prev.HeldUntil = i64(5)
 	prev.SevenDayStatus = "rejected"
-	q := QuotaFromCodexHeaders(prev, h, true, 1000)
+	q := QuotaFromCodexHeaders(prev, h, quotaRefusal{refused: true}, 1000)
 	if len(q.LimitWindows) != 2 || q.LimitWindows[0].Status != "rejected" || *q.LimitWindows[0].ResetAt != 61_000 {
 		t.Fatalf("windows = %+v", q.LimitWindows)
 	}
 	if q.HeldUntil != nil || q.SevenDayStatus != "" {
 		t.Fatal("codex observation must clear hold and Claude slots")
 	}
-	if !IsCodexQuotaRejection(h, nil) || IsCodexQuotaRejection(http.Header{"X-Codex-Primary-Used-Percent": {"99"}}, nil) {
+	if !IsCodexQuotaRejection(h) || IsCodexQuotaRejection(http.Header{"X-Codex-Primary-Used-Percent": {"99"}}) {
 		t.Fatal("IsCodexQuotaRejection")
 	}
 	if got := GoverningWeeklyResetAt(q, protocol.PoolFamilyOther); got == nil || *got != 1_800_000_500_000 {
 		t.Fatalf("weekly reset from 10080-minute window = %v", got)
 	}
-	if same := QuotaFromCodexHeaders(q, http.Header{}, false, 2000); *same.ObservedAt != 1000 {
+	if same := QuotaFromCodexHeaders(q, http.Header{}, quotaRefusal{}, 2000); *same.ObservedAt != 1000 {
 		t.Fatal("no codex headers must keep the quota")
 	}
 
@@ -171,13 +171,13 @@ func TestCodexFullWindowIsNotARefusal(t *testing.T) {
 		{"over the limit", full("x-codex-primary-over-limit", "true"), nil, true, true},
 		{"over the limit, credits", full("x-codex-primary-over-limit", "true", credits, "true"), nil, false, false},
 	} {
-		if got := IsCodexQuotaRejection(tc.h, tc.body); got != tc.refused {
+		if got := codexQuotaRefusal(tc.h, tc.body, 1000).refused; got != tc.refused {
 			t.Errorf("%s: refusal = %v", tc.name, got)
 		}
-		if got := IsQuotaExhausted(QuotaFromCodexHeaders(emptyQuota(), tc.h, false, 1000), protocol.PoolFamilyOther, 1000); got != tc.rejected {
+		if got := IsQuotaExhausted(QuotaFromCodexHeaders(emptyQuota(), tc.h, quotaRefusal{}, 1000), protocol.PoolFamilyOther, 1000); got != tc.rejected {
 			t.Errorf("%s: exhausted after a served request = %v", tc.name, got)
 		}
-		if !IsQuotaExhausted(QuotaFromCodexHeaders(emptyQuota(), tc.h, true, 1000), protocol.PoolFamilyOther, 1000) {
+		if !IsQuotaExhausted(QuotaFromCodexHeaders(emptyQuota(), tc.h, quotaRefusal{refused: true}, 1000), protocol.PoolFamilyOther, 1000) {
 			t.Errorf("%s: not exhausted after a refusal", tc.name)
 		}
 	}

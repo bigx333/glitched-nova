@@ -491,18 +491,21 @@ func withoutClaudeSlots(q protocol.PoolQuota) protocol.PoolQuota {
 }
 
 // QuotaFromCodexHeaders folds x-codex-{primary,secondary}-* headers into prev.
-// A full window alone is no refusal: credits may pay for more. refused says
-// that the provider did refuse this request.
-func QuotaFromCodexHeaders(prev protocol.PoolQuota, h http.Header, refused bool, nowMS int64) protocol.PoolQuota {
+// A full window alone is no refusal: credits may pay for more. refusal says
+// whether the provider did refuse this request.
+func QuotaFromCodexHeaders(prev protocol.PoolQuota, h http.Header, refusal quotaRefusal, nowMS int64) protocol.PoolQuota {
 	primary, pChanged := codexWindowFromHeaders(h, protocol.PoolSlotPrimary, previousWindow(prev, protocol.PoolSlotPrimary), nowMS)
 	secondary, sChanged := codexWindowFromHeaders(h, protocol.PoolSlotSecondary, previousWindow(prev, protocol.PoolSlotSecondary), nowMS)
 	if !pChanged && !sChanged {
+		if refusal.refused {
+			prev.HeldUntil = i64(refusal.until)
+		}
 		return prev
 	}
 	q := withoutClaudeSlots(prev)
 	q.LimitWindows = compactWindows(primary, secondary)
-	if refused {
-		rejectFullest(q.LimitWindows)
+	if refusal.refused {
+		rejectFullest(q.LimitWindows, refusal.until)
 	}
 	q.ObservedAt = i64(nowMS)
 	q.HeldUntil = nil
@@ -510,8 +513,9 @@ func QuotaFromCodexHeaders(prev protocol.PoolQuota, h http.Header, refused bool,
 }
 
 // rejectFullest marks the full windows as refused. When Codex names no window
-// and none is full, the fullest is the best guess.
-func rejectFullest(ws []protocol.PoolLimitWindow) {
+// and none is full, the fullest is the best guess. until is when a refused
+// window without a known reset resets.
+func rejectFullest(ws []protocol.PoolLimitWindow, until int64) {
 	best, marked := -1, false
 	for i := range ws {
 		if u := ws[i].Utilization; u != nil {
@@ -527,19 +531,38 @@ func rejectFullest(ws []protocol.PoolLimitWindow) {
 	if best >= 0 && !marked {
 		ws[best].Status = "rejected"
 	}
+	for i := range ws {
+		if ws[i].Status == "rejected" && ws[i].ResetAt == nil {
+			ws[i].ResetAt = i64(until)
+		}
+	}
 }
 
-// IsCodexQuotaRejection reports whether a 429 came from an exhausted window
-// rather than short-term pacing.
-func IsCodexQuotaRejection(h http.Header, body []byte) bool {
+// codexQuotaRefusal reports whether a 429 came from an exhausted window rather
+// than short-term pacing, and when the request may be sent again.
+func codexQuotaRefusal(h http.Header, body []byte, nowMS int64) quotaRefusal {
 	var p struct {
 		Error struct {
-			Type string `json:"type"`
+			Type            string   `json:"type"`
+			ResetsAt        *float64 `json:"resets_at"`
+			ResetsInSeconds *float64 `json:"resets_in_seconds"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(body, &p) == nil && p.Error.Type == codexLimitErrorType {
-		return true
+	_ = json.Unmarshal(body, &p)
+	r := quotaRefusal{until: nowMS + RetryAfterMS(h.Get("Retry-After"), nowMS)}
+	switch {
+	case p.Error.ResetsAt != nil:
+		r.until = EpochMS(*p.Error.ResetsAt)
+	case p.Error.ResetsInSeconds != nil:
+		r.until = nowMS + int64(math.Round(*p.Error.ResetsInSeconds*1000))
 	}
+	r.refused = p.Error.Type == codexLimitErrorType || IsCodexQuotaRejection(h)
+	return r
+}
+
+// IsCodexQuotaRejection reports whether a 429's usage headers show an
+// exhausted window that credits don't cover.
+func IsCodexQuotaRejection(h http.Header) bool {
 	if codexHasCredits(h) {
 		return false
 	}

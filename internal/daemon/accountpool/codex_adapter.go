@@ -57,12 +57,12 @@ func (a *codexAdapter) requestHeaders(inbound http.Header, account protocol.Pool
 	return h, nil
 }
 
-func (a *codexAdapter) quotaFromHeaders(prev protocol.PoolQuota, h http.Header, _ protocol.PoolModelFamily, refused bool, nowMS int64) protocol.PoolQuota {
-	return QuotaFromCodexHeaders(prev, h, refused, nowMS)
+func (a *codexAdapter) quotaFromHeaders(prev protocol.PoolQuota, h http.Header, _ protocol.PoolModelFamily, refusal quotaRefusal, nowMS int64) protocol.PoolQuota {
+	return QuotaFromCodexHeaders(prev, h, refusal, nowMS)
 }
 
-func (a *codexAdapter) isQuotaRejection(h http.Header, body func() []byte) bool {
-	return IsCodexQuotaRejection(h, body())
+func (a *codexAdapter) quotaRefusal(h http.Header, body func() []byte, nowMS int64) quotaRefusal {
+	return codexQuotaRefusal(h, body(), nowMS)
 }
 
 func (a *codexAdapter) refreshSecret(ctx context.Context, secret AccountSecret, force bool) (AccountSecret, bool, error) {

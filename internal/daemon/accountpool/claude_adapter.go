@@ -44,12 +44,12 @@ func (a *claudeAdapter) requestHeaders(inbound http.Header, _ protocol.PoolAccou
 	return h, nil
 }
 
-func (a *claudeAdapter) quotaFromHeaders(prev protocol.PoolQuota, h http.Header, family protocol.PoolModelFamily, _ bool, nowMS int64) protocol.PoolQuota {
+func (a *claudeAdapter) quotaFromHeaders(prev protocol.PoolQuota, h http.Header, family protocol.PoolModelFamily, _ quotaRefusal, nowMS int64) protocol.PoolQuota {
 	return QuotaFromClaudeHeaders(prev, h, family, nowMS)
 }
 
-func (a *claudeAdapter) isQuotaRejection(h http.Header, _ func() []byte) bool {
-	return IsClaudeQuotaRejection(h)
+func (a *claudeAdapter) quotaRefusal(h http.Header, _ func() []byte, _ int64) quotaRefusal {
+	return quotaRefusal{refused: IsClaudeQuotaRejection(h)}
 }
 
 func (a *claudeAdapter) refreshSecret(ctx context.Context, secret AccountSecret, force bool) (AccountSecret, bool, error) {

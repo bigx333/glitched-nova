@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -114,6 +116,45 @@ func TestCodexLimitErrorEndsTheTurn(t *testing.T) {
 	}
 	if got := f.gotAttempts(); len(got) != 1 {
 		t.Fatalf("attempts = %v, a refusal must be remembered", got)
+	}
+}
+
+// The first 429 already has to end the turn: without usage headers, and when
+// it asks for a long wait instead of naming the limit.
+func TestCodexLongWaitEndsTheTurn(t *testing.T) {
+	for _, tc := range []struct{ name, body, retryAfter string }{
+		{"limit named in the body only", `{"error":{"type":"usage_limit_reached","resets_in_seconds":9000}}`, ""},
+		{"long Retry-After", `{"error":{"type":"rate_limit_error"}}`, "9000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var limited atomic.Bool
+			f := newFixture(t, func(w http.ResponseWriter, _ *http.Request, key string) {
+				if !limited.Load() {
+					writeJSON(w, 200, nil, map[string]string{"account": key})
+					return
+				}
+				h := http.Header{}
+				if tc.retryAfter != "" {
+					h.Set("Retry-After", tc.retryAfter)
+				}
+				writeJSON(w, 429, h, json.RawMessage(tc.body))
+			}, nil)
+			f.addAccounts(protocol.PoolProviderCodex, "sk-first")
+			f.sendTurn(protocol.PoolProviderCodex, "pinned", "")
+			limited.Store(true)
+			for _, thread := range []string{"pinned", "pinned", "new"} {
+				resp := f.post(protocol.PoolProviderCodex, "{}", map[string]string{"thread-id": thread})
+				raw, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if want := `"resets_at":` + strconv.FormatInt(startMS/1000+9000, 10); resp.StatusCode != 429 ||
+					!strings.Contains(string(raw), `"usage_limit_reached"`) || !strings.Contains(string(raw), want) {
+					t.Fatalf("%s: status = %d, body = %s", thread, resp.StatusCode, raw)
+				}
+			}
+			if got := f.gotAttempts(); len(got) != 2 {
+				t.Fatalf("attempts = %v, a refusal must be remembered", got)
+			}
+		})
 	}
 }
 
