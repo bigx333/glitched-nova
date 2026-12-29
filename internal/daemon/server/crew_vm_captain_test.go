@@ -507,29 +507,44 @@ func TestOnlyTheUserGivesACaptainRights(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused("after a steering message")
-	if mate := f.start(t, crewParams("Mate")); mate.PermissionMode != protocol.PermissionSupervised {
-		t.Errorf("crew without a mode of their own may do %s", mate.PermissionMode)
+	// None asked for: they start with the default, and the Captain can say why.
+	text, failed := f.tool(t, "crew_spawn", map[string]any{"title": "Mate", "prompt": "Help"})
+	if failed || !strings.Contains(text, "no access of its own on record") {
+		t.Fatalf("crew_spawn = %v, %s", failed, text)
 	}
+	mateID := f.crewID(t, "Mate")
+	eventually(t, 20*time.Second, func() bool {
+		mate, err := f.agent.ThreadGet(ctx, mateID)
+		return err == nil && mate.HostID != "" && mate.PermissionMode == protocol.PermissionSupervised
+	}, "the mate never ran with the default")
 	if err := f.hub.Store().DeleteRemoteCaptain(ctx, f.kirk.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
 		t.Fatal(err)
 	}
-	p.ShareWith = f.crewID(t, "Mate")
+	p.ShareWith = mateID
 	if painter := f.start(t, p); painter.PermissionMode != full {
 		t.Errorf("after the user's choice crew may do %s", painter.PermissionMode)
 	}
+	text, failed = f.tool(t, "crew_spawn", map[string]any{"title": "Cook", "prompt": "Help", "share_with": mateID, "worktree": "scratch"})
+	if failed || strings.Contains(text, "on record") {
+		t.Errorf("after the user's choice crew_spawn = %v, %s", failed, text)
+	}
 }
 
-func (f *vmCaptainFixture) crewID(t *testing.T, title string) string {
+func (f *vmCaptainFixture) crewID(t *testing.T, title string) (id string) {
 	t.Helper()
-	links, err := f.hub.Store().AllCrewLinks(t.Context())
-	i := slices.IndexFunc(links, func(l store.CrewLink) bool { return l.Title == title })
-	if err != nil || i < 0 {
-		t.Fatalf("no crew %s in %+v, %v", title, links, err)
-	}
-	return links[i].ThreadID
+	eventually(t, 20*time.Second, func() bool {
+		links, err := f.hub.Store().AllCrewLinks(t.Context())
+		i := slices.IndexFunc(links, func(l store.CrewLink) bool { return l.Title == title && !l.Starting })
+		if err != nil || i < 0 {
+			return false
+		}
+		id = links[i].ThreadID
+		return true
+	}, "no crew "+title)
+	return id
 }
 
 // A new Captain has the rights that the user asked for, whatever its VM answers.

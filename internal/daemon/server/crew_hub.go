@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -343,10 +344,19 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			p.ProjectID = ""
 		}
 		most := s.effectivePermissionMode(ctx, captain)
-		if _, err := enforceServerPermissionCeiling(most, p.PermissionMode); err != nil && isUnsetMode(captain.PermissionMode) && !isUnsetMode(p.PermissionMode) {
-			return nil, forbidden("The hub has no access of its own on record for this Captain, so its crew get at most the hub's default, %q. The user can change that default with the access picker on Nova's home screen.", most)
+		note := ""
+		if _, err := enforceServerPermissionCeiling(most, cmp.Or(p.PermissionMode, call.Mode)); err != nil && isUnsetMode(captain.PermissionMode) {
+			note = fmt.Sprintf("The hub has no access of its own on record for this Captain, so its crew get at most the hub's default, %q. The user can change that default with the access picker on Nova's home screen.", most)
+			if !isUnsetMode(p.PermissionMode) {
+				return nil, forbidden("%s", note)
+			}
 		}
-		return s.startCrew(ctx, p, captain, ceiling, call.Project)
+		res, err := s.startCrew(ctx, p, captain, ceiling, call.Project)
+		if started, ok := res.(protocol.CrewStartResult); ok {
+			started.Note = note
+			res = started
+		}
+		return res, err
 	case protocol.MethodCaptainCrewList:
 		crew, err := s.listCrew(ctx, captainID)
 		return protocol.ThreadListResult{Threads: crew, Total: len(crew)}, err

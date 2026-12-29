@@ -45,6 +45,7 @@ type CrewStartResult struct {
 	Starting bool   `json:"starting,omitempty"`
 	LaunchID string `json:"launchId,omitempty"`
 	RunID    string `json:"runId,omitempty"`
+	Note     string `json:"note,omitempty"` // what the user should know
 }
 
 // CrewPlace says where a crew thread runs.

@@ -1405,6 +1405,7 @@ type crewSpawnResponse struct {
 	// Where the thread runs, and whether it is still being set up there.
 	Place    string `json:"place,omitempty"`
 	Starting bool   `json:"starting,omitempty"`
+	Note     string `json:"note,omitempty"`
 }
 
 func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1510,7 +1511,7 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 			ProviderID:     providerID,
 			ModelID:        modelID,
 			Effort:         protocol.ReasoningEffort(firstNonEmptyStr(args.Effort, string(current.Effort))),
-			PermissionMode: protocol.PermissionMode(firstNonEmptyStr(string(permMode), string(current.PermissionMode))),
+			PermissionMode: permMode, // Left out, it is the most that the hub allows.
 			WorktreeMode:   worktreeMode,
 			BaseBranch:     firstNonEmptyStr(args.BaseBranchSnk, args.BaseBranch),
 			ShareWith:      firstNonEmptyStr(args.ShareWithSnake, args.ShareWith),
@@ -1525,6 +1526,7 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 			RunID:    res.RunID,
 			Place:    res.Place.String(),
 			Starting: res.Starting,
+			Note:     res.Note,
 		}, nil
 	}
 	if kind == protocol.ThreadKindSubagent {
