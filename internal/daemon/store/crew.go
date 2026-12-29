@@ -232,8 +232,8 @@ type CaptainCard struct {
 	Rules  string          `json:"rules,omitempty"` // CREW.md of its Drive
 }
 
-// SaveRemoteCaptain stores what is new about a Captain, but not its permission
-// mode if the hub has one.
+// SaveRemoteCaptain stores what is new about a Captain, but not the permission
+// mode of one that is known. An empty one is a choice too: the hub's default.
 func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 	if c.Thread.ID == "" || c.HostID == "" {
 		return ErrInvalidInput
@@ -244,8 +244,7 @@ func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 	}
 	_, err = s.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `INSERT INTO remote_captains (captain_id, host_id, permission_mode, card_json) VALUES (?, ?, ?, ?)
-			ON CONFLICT(captain_id) DO UPDATE SET host_id = excluded.host_id, card_json = excluded.card_json,
-			permission_mode = COALESCE(NULLIF(permission_mode, ''), excluded.permission_mode)`,
+			ON CONFLICT(captain_id) DO UPDATE SET host_id = excluded.host_id, card_json = excluded.card_json`,
 		Args: []any{c.Thread.ID, c.HostID, string(c.PermissionMode), string(card)},
 	}})
 	return err

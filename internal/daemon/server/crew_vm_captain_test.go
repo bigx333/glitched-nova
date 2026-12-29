@@ -512,6 +512,24 @@ func TestCaptainsRightsAreKnownBeforeItsFirstCall(t *testing.T) {
 	}
 }
 
+// Back to the default is a choice too, which the Captain's VM can't fill in.
+func TestCaptainsVMCantReplaceTheDefaultRights(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	unset, full, title := protocol.PermissionMode(""), protocol.PermissionFullAccess, "James"
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &unset}); err != nil {
+		t.Fatal(err)
+	}
+	// A new title has the hub store again what the VM says of the Captain.
+	if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full, Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	p := crewParams("Painter")
+	p.PermissionMode = full
+	_, err := f.agent.CaptainCrewStart(ctx, p)
+	wantRefusal(t, "more rights than the default", err, protocol.ErrCodeForbidden)
+}
+
 func TestCrewListWhileTheCaptainsVMSleeps(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)
 	ctx := t.Context()
