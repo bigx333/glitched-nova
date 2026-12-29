@@ -116,11 +116,18 @@ func (s *Service) ServeRelay(ctx context.Context, conn net.Conn, hostID string, 
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 
 	pool := s.Handler()
+	s.relayExtraMu.RLock()
+	extraPrefix, extra := s.relayExtraPrefix, s.relayExtra
+	s.relayExtraMu.RUnlock()
 	var once sync.Once
 	srv := &http.Server{
 		Protocols: relayProtocols(),
 		HTTP2:     relayHTTP2(),
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if extra != nil && strings.HasPrefix(r.URL.Path, extraPrefix) {
+				extra(w, r, hostID)
+				return
+			}
 			if attached != nil {
 				once.Do(attached)
 			}
@@ -187,7 +194,11 @@ func (r *relayParent) used() bool {
 // RoundTrip sends req over the live relay, waiting briefly for the pool owner
 // to reconnect when there is none.
 func (r *relayParent) RoundTrip(req *http.Request) (*http.Response, error) {
-	timer := time.NewTimer(r.wait)
+	return r.roundTrip(req, r.wait)
+}
+
+func (r *relayParent) roundTrip(req *http.Request, wait time.Duration) (*http.Response, error) {
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
 		conn, attached, closed := r.current()
@@ -254,6 +265,54 @@ func (r *relayParent) close() {
 	r.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
+	}
+}
+
+// RelayBaseURL is the pool owner's address for requests made with RelayClient.
+const RelayBaseURL = "http://nova-hub.relay"
+
+// ErrRelayDetached reports that the pool owner is not connected.
+var ErrRelayDetached = errRelayDetached
+
+// SetRelayHandler also serves paths that start with prefix to the remote
+// daemons of ServeRelay. h gets the host that asks. A pool owner without h
+// answers such paths with 404.
+func (s *Service) SetRelayHandler(prefix string, h func(w http.ResponseWriter, r *http.Request, hostID string)) {
+	s.relayExtraMu.Lock()
+	defer s.relayExtraMu.Unlock()
+	s.relayExtraPrefix, s.relayExtra = prefix, h
+}
+
+type relayTransport struct {
+	relay *relayParent
+	wait  time.Duration
+}
+
+func (t relayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.relay.roundTrip(req, t.wait)
+}
+
+// RelayClient sends requests to the pool owner over the attached relay. With
+// none attached it waits up to wait, then fails with ErrRelayDetached.
+func (s *Service) RelayClient(wait time.Duration) *http.Client {
+	return &http.Client{Transport: relayTransport{relay: s.relay, wait: wait}}
+}
+
+// WaitRelay blocks until a relay is attached or ctx ends.
+func (s *Service) WaitRelay(ctx context.Context) error {
+	for {
+		conn, attached, closed := s.relay.current()
+		switch {
+		case closed:
+			return errRelayDetached
+		case conn != nil:
+			return nil
+		}
+		select {
+		case <-attached:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 

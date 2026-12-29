@@ -482,7 +482,8 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodSandboxOAuthComplete,
 		protocol.MethodSandboxOAuthStatus,
 		protocol.MethodSandboxOAuthDisconnect,
-		protocol.MethodSandboxExec:
+		protocol.MethodSandboxExec,
+		protocol.MethodSandboxGitHubAccess:
 		return s.handleSandboxRPC(ctx, req)
 
 	// --- launch.* ---
@@ -851,6 +852,9 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		prefs, err := s.store.UpdatePreferences(ctx, patch)
 		if err == nil && prevPrefsErr == nil {
 			s.onSandboxAutoSleepChanged(ctx, prevPrefs, prefs)
+			if prevPrefs.SandboxGitCredentialsEnabled() != prefs.SandboxGitCredentialsEnabled() {
+				s.github.preferenceChanged(prefs.SandboxGitCredentialsEnabled())
+			}
 		}
 		s.sandboxPrefMu.Unlock()
 		if err != nil {

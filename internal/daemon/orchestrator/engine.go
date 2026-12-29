@@ -134,6 +134,8 @@ type Engine struct {
 	poolRouterMu sync.RWMutex
 	poolRouter   AccountPoolRouter
 
+	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
 	keepAwake *KeepAwakeController
@@ -487,6 +489,29 @@ func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
 	e.poolRouterMu.Lock()
 	e.poolRouter = r
 	e.poolRouterMu.Unlock()
+}
+
+// SetExtraRedactions adds secrets that no thread's vault holds to what is kept
+// out of transcripts, events and requests. values is asked each time.
+func (e *Engine) SetExtraRedactions(values func() map[string]string) {
+	e.extraRedactions.Store(&values)
+}
+
+// redactValues returns every secret to hide in what threadID says, by name.
+func (e *Engine) redactValues(threadID string) map[string]string {
+	var vals map[string]string
+	if e.vault != nil {
+		vals = e.vault.RedactValues(threadID)
+	}
+	if extra := e.extraRedactions.Load(); extra != nil {
+		if more := (*extra)(); len(more) > 0 {
+			if vals == nil {
+				return more
+			}
+			maps.Copy(vals, more)
+		}
+	}
+	return vals
 }
 
 func (e *Engine) poolRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string) {
@@ -1664,10 +1689,8 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		EnvFields:   p.EnvFields,
 		CreatedAt:   now,
 	}
-	if e.vault != nil {
-		if vals := e.vault.RedactValues(threadID); len(vals) > 0 {
-			request = redactRequest(request, vals)
-		}
+	if vals := e.redactValues(threadID); len(vals) > 0 {
+		request = redactRequest(request, vals)
 	}
 	answer := store.AnswerNone
 	if p.Awaited {
@@ -1817,10 +1840,8 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			if len(p.Resolution.EnvValues) > 0 {
 				resCopy.Note = secrets.Redact(resCopy.Note, p.Resolution.EnvValues)
 			}
-			if e.vault != nil {
-				if rv := e.vault.RedactValues(existing.ThreadID); len(rv) > 0 {
-					resCopy.Note = secrets.Redact(resCopy.Note, rv)
-				}
+			if rv := e.redactValues(existing.ThreadID); len(rv) > 0 {
+				resCopy.Note = secrets.Redact(resCopy.Note, rv)
 			}
 		}
 		resCopy.EnvValues = nil
@@ -3628,10 +3649,7 @@ func (e *Engine) skillsOff(ctx context.Context, thread protocol.Thread, cwd stri
 
 // flushPausedText stores streamed text that came since the last write.
 func (e *Engine) flushPausedText(ctx context.Context, as *activeSession) {
-	var vals map[string]string
-	if e.vault != nil {
-		vals = e.vault.RedactValues(as.threadID)
-	}
+	vals := e.redactValues(as.threadID)
 	as.mu.Lock()
 	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
 	as.unsavedText = false
@@ -3948,10 +3966,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		now = e.nowFn()
 	}
 
-	var redactVals map[string]string
-	if e.vault != nil {
-		redactVals = e.vault.RedactValues(as.threadID)
-	}
+	redactVals := e.redactValues(as.threadID)
 	if len(redactVals) > 0 {
 		ev = redactAgentEvent(ev, redactVals)
 	}
@@ -4496,10 +4511,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		e.keepReplacement(ctx, as)
 	}
 
-	var redactVals map[string]string
-	if e.vault != nil {
-		redactVals = e.vault.RedactValues(as.threadID)
-	}
+	redactVals := e.redactValues(as.threadID)
 	if len(redactVals) > 0 && errMsg != "" {
 		errMsg = secrets.Redact(errMsg, redactVals)
 	}
@@ -6326,6 +6338,7 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	} else {
 		b.WriteString("- **Todos, Secrets, Tool Discovery & History:** `todos_get`, `todos_set`, `request_credentials` (ask the user for API keys/tokens/passwords via a private masked takeover card — never ask for secrets in chat or print/echo secret files; Claude Code exports them automatically via `CLAUDE_ENV_FILE`, other shells source `NOVA_SECRETS_ENV`), `tool_search` / `tool_call` (discover and invoke specialized deferred Nova tools on demand), `thread_read_item` (read full text/output of omitted or truncated items after a provider switch).\n")
 	}
+	b.WriteString("- **GitHub access:** in a managed sandbox, `git` and `gh` use the `gh` login of the hub, which is the machine where the main Nova daemon runs. It may be another machine than the one the user has the app on. If they report that access is missing, that is a setup problem: report the exact reason and fix they print and go on with work that doesn't need GitHub. Never ask the user for a GitHub token, in chat or with `request_credentials`.\n")
 	if thread.ID != "" && !isolated {
 		fmt.Fprintf(&b, "- Save verification screenshots and recordings in `%s/` for automatic capture. Use `artifact_save` for other files, `artifact_list` to inspect captures, and `artifact_attach_pr` to link them.\n", filepath.ToSlash(store.ArtifactDirectory(thread.ID)))
 	}

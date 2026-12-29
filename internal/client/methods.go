@@ -1867,6 +1867,16 @@ func (c *Client) SandboxList(ctx context.Context, p protocol.SandboxListParams) 
 	return &out, nil
 }
 
+// SandboxGitHubAccess reports whether managed sandboxes can use the hub's
+// GitHub login. It never returns the token.
+func (c *Client) SandboxGitHubAccess(ctx context.Context, p protocol.SandboxGitHubAccessParams) (*protocol.SandboxGitHubAccess, error) {
+	var out protocol.SandboxGitHubAccess
+	if err := c.Call(ctx, protocol.MethodSandboxGitHubAccess, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) SandboxCreate(ctx context.Context, p protocol.SandboxCreateParams) (*protocol.SandboxCreateResult, error) {
 	var out protocol.SandboxCreateResult
 	if err := c.Call(ctx, protocol.MethodSandboxCreate, p, &out); err != nil {

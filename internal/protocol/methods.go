@@ -106,6 +106,7 @@ const (
 	MethodSandboxOAuthStatus       = "sandbox.oauthStatus"
 	MethodSandboxOAuthDisconnect   = "sandbox.oauthDisconnect"
 	MethodSandboxExec              = "sandbox.exec"
+	MethodSandboxGitHubAccess      = "sandbox.githubAccess"
 
 	// launch.*
 	MethodLaunchStart   = "launch.start"
