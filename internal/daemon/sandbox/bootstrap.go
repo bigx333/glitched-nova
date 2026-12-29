@@ -746,8 +746,6 @@ var (
 	novadBuiltHere = map[string]bool{}
 )
 
-const novadCacheFor = 7 * 24 * time.Hour // since it was built
-
 // hubCommit is the Git commit this program was built from, or "" if that isn't
 // known or there were uncommitted changes. It is a variable for tests.
 var hubCommit = func() string {
@@ -814,14 +812,20 @@ func BuildOrCacheLinuxNovad(ctx context.Context, repoDir, cacheDir, arch string)
 			return outPath, nil
 		}
 	} else {
-		outPath = filepath.Join(novadCacheDir(), binName+"-"+cmp.Or(commit, fmt.Sprintf("process-%d", os.Getpid())))
-		if fits(outPath) || (novadBuiltHere[outPath] && fileExistsNonEmpty(outPath)) {
-			return outPath, nil
+		name := binName + "-" + cmp.Or(commit, fmt.Sprintf("process-%d", os.Getpid()))
+		dirs := novadCacheDirs()
+		for _, dir := range dirs {
+			path := filepath.Join(dir, name)
+			if fits(path) || (commit == "" && novadBuiltHere[path] && fileExistsNonEmpty(path)) {
+				return path, nil
+			}
 		}
-		old, _ := filepath.Glob(filepath.Join(filepath.Dir(outPath), binName+"-*"))
-		for _, path := range old {
-			if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) > novadCacheFor {
-				_ = os.Remove(path)
+		for _, dir := range dirs {
+			outPath = filepath.Join(dir, name)
+			_ = os.MkdirAll(dir, 0o700)
+			if probe, err := os.MkdirTemp(dir, ".novad-build-"); err == nil {
+				_ = os.Remove(probe)
+				break
 			}
 		}
 	}
@@ -838,18 +842,13 @@ func BuildOrCacheLinuxNovad(ctx context.Context, repoDir, cacheDir, arch string)
 	return outPath, nil
 }
 
-// novadCacheDir is in the home folder, or in the temp folder if that can't be
-// written to.
-func novadCacheDir() string {
+// novadCacheDirs are the home folder's, and the temp folder's in case that one
+// can't be written to.
+func novadCacheDirs() (dirs []string) {
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		dir := filepath.Join(home, ".glitched-nova", "bin")
-		_ = os.MkdirAll(dir, 0o700)
-		if probe, err := os.MkdirTemp(dir, ".novad-build-"); err == nil {
-			_ = os.Remove(probe)
-			return dir
-		}
+		dirs = append(dirs, filepath.Join(home, ".glitched-nova", "bin"))
 	}
-	return filepath.Join(os.TempDir(), "nova-bootstrap-cache")
+	return append(dirs, filepath.Join(os.TempDir(), "nova-bootstrap-cache"))
 }
 
 // buildLinuxNovad cross-compiles novad from a commit of the source, or from the
