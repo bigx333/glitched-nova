@@ -31,6 +31,7 @@ const (
 	hubCallWait      = 5 * time.Second
 	hubCallLimit     = 16 << 20
 	crewDeliverRetry = 10 * time.Second
+	crewStarterWait  = 10 * time.Minute // for the crew thread that started another
 	captainCheckWait = 15 * time.Second
 	captainMakeLimit = 10 * time.Minute
 )
@@ -591,8 +592,14 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 		for _, r := range reports {
 			ids = append(ids, r.ID)
 		}
-		if err == nil || errors.Is(err, store.ErrNotFound) || isNotFound(err) {
+		if err == nil {
 			_ = s.store.MarkCrewReportsDelivered(context.WithoutCancel(ctx), ids)
+			return
+		}
+		l, lerr := s.store.CrewLink(ctx, reports[0].ThreadID)
+		starter := lerr == nil && l.CaptainID != target // A Captain's machine is tried for good.
+		if errors.Is(err, store.ErrNotFound) || isNotFound(err) || (starter && time.Since(reports[0].CreatedAt) > crewStarterWait) {
+			s.giveToCaptain(context.WithoutCancel(ctx), reports)
 			return
 		}
 		log.Printf("crew reports to %s on %s: %v", target, hostID, err)

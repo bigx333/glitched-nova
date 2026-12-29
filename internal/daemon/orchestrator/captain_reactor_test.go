@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -1042,69 +1043,127 @@ func TestCaptainReactor_ForkedAndSideThreadsDoNotWakeRegularParent(t *testing.T)
 	}
 }
 
-// A crew thread that starts another one, such as a reviewer, waits for its
-// result. The user's fork of a crew thread is nobody's work.
-func TestCaptainReactor_CrewWakesTheThreadThatStartedIt(t *testing.T) {
+// The result of crew goes to the crew thread that started it. The Captain gets it
+// if that one can't take it, and hears of the user's forks of crew threads.
+func TestCaptainReactor_CrewReportToTheThreadThatStartedThem(t *testing.T) {
 	ctx := context.Background()
-	st := openTestStore(t)
-	reg := provider.NewRegistry()
-	mocks := map[string]*provider.MockAdapter{}
-	for _, id := range []string{"mock-captain", "mock-worker", "mock-reviewer"} {
-		mocks[id] = provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"Answer of " + id}, Outcome: "settled"})
-		mocks[id].SetDriverID(id)
-		reg.Register(mocks[id])
+	type world struct {
+		st                        *store.Store
+		eng                       *Engine
+		captain, worker, reviewer protocol.Thread
 	}
-	eng, err := NewEngine(Config{Store: st, Registry: reg, EffectPollInterval: 15 * time.Millisecond})
-	if err != nil {
+	for name, c := range map[string]struct {
+		kind       protocol.ThreadKind // of the thread that finishes
+		before     func(*testing.T, world)
+		toCaptain  bool
+		workerHold bool // the worker's own run goes on until it is stopped
+	}{
+		"the worker is there":      {kind: protocol.ThreadKindSubagent},
+		"the user's fork finishes": {kind: protocol.ThreadKindThread, toCaptain: true},
+		"the worker is archived": {kind: protocol.ThreadKindSubagent, toCaptain: true, before: func(t *testing.T, w world) {
+			if _, err := w.st.SetThreadArchived(ctx, w.worker.ID, true); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"the worker was stopped":    {kind: protocol.ThreadKindSubagent, toCaptain: true, workerHold: true, before: func(t *testing.T, w world) { stopHeldRun(t, w.st, w.eng, w.worker.ID) }},
+		"it waits, then is stopped": {kind: protocol.ThreadKindSubagent, toCaptain: true, workerHold: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := openTestStore(t)
+			reg := provider.NewRegistry()
+			mock := func(id string, script provider.MockTurnScript) *provider.MockAdapter {
+				m := provider.NewMockAdapter(script)
+				m.SetDriverID(id)
+				reg.Register(m)
+				return m
+			}
+			mock("mock-captain", provider.MockTurnScript{TextChunks: []string{"Noted."}, Outcome: "settled"})
+			workerScript := provider.MockTurnScript{TextChunks: []string{"Fixed."}, Outcome: "settled"}
+			if c.workerHold {
+				workerScript = provider.MockTurnScript{TextChunks: []string{"Working"}, WaitUntilStopped: true}
+			}
+			workerMock := mock("mock-worker", workerScript)
+			mock("mock-reviewer", provider.MockTurnScript{TextChunks: []string{"VERDICT: APPROVE"}, Outcome: "settled"})
+			eng, err := NewEngine(Config{Store: st, Registry: reg, EffectPollInterval: 15 * time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng.EnableCaptainReactor().SetCoalesceWindow(10 * time.Millisecond)
+			eng.StartEffectWorkers(ctx)
+			defer func() { _ = eng.Shutdown(context.Background()) }()
+			create := func(p protocol.ThreadCreateParams) protocol.Thread {
+				t.Helper()
+				p.ModelID = "mock-sonnet"
+				th, err := st.CreateThread(ctx, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return th
+			}
+			w := world{st: st, eng: eng}
+			w.captain = create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Captain", ProviderID: "mock-captain"})
+			w.worker = create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Worker", ProviderID: "mock-worker", CaptainID: w.captain.ID, ParentThreadID: w.captain.ID})
+			w.reviewer = create(protocol.ThreadCreateParams{Kind: c.kind, Title: "Reviewer", ProviderID: "mock-reviewer", CaptainID: w.captain.ID, ParentThreadID: w.worker.ID})
+			told := func(threadID string) (n int) {
+				items, err := st.ListTurnItems(ctx, threadID, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, it := range items {
+					if it.Kind == TurnItemKindNotification && strings.Contains(it.InputSummary, "VERDICT") {
+						n++
+					}
+				}
+				return n
+			}
+			if c.workerHold {
+				send(t, eng, w.worker.ID)
+			}
+			if c.before != nil {
+				c.before(t, w)
+			}
+			send(t, eng, w.reviewer.ID)
+			if c.workerHold && c.before == nil {
+				waitUntil(t, 5*time.Second, func() bool { q, _ := st.ListQueuedMessages(ctx, w.worker.ID); return len(q) == 1 }, "nothing waits for the worker")
+				stopHeldRun(t, st, eng, w.worker.ID)
+			}
+			if c.toCaptain {
+				waitUntil(t, 5*time.Second, func() bool { return told(w.captain.ID) == 1 }, "the Captain wasn't told")
+				waitUntil(t, 5*time.Second, func() bool { q, _ := st.ListQueuedMessages(ctx, w.worker.ID); return len(q) == 0 }, "the worker still has it in its queue")
+				return
+			}
+			// The worker goes on, and its own result is what the Captain hears.
+			waitUntil(t, 5*time.Second, func() bool {
+				runs, _ := st.ListRuns(ctx, w.captain.ID)
+				return len(runs) == 1 && runs[0].Status == protocol.RunStatusCompleted
+			}, "the Captain never heard from the worker")
+			if told(w.worker.ID) != 1 || told(w.captain.ID) != 0 {
+				t.Errorf("told %d times to the worker and %d times to the Captain, want 1 and 0", told(w.worker.ID), told(w.captain.ID))
+			}
+			if prompt := workerMock.Sessions()[0].SentTurns()[0].Text; !strings.Contains(prompt, "You started this crew thread") || strings.Contains(prompt, "NOTES.md") {
+				t.Errorf("the worker was woken with:\n%s", prompt)
+			}
+		})
+	}
+}
+
+func send(t *testing.T, eng *Engine, threadID string) {
+	t.Helper()
+	if _, err := eng.SendMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: threadID, Text: "Go"}); err != nil {
 		t.Fatal(err)
 	}
-	eng.EnableCaptainReactor().SetCoalesceWindow(10 * time.Millisecond)
-	eng.StartEffectWorkers(ctx)
-	defer func() { _ = eng.Shutdown(context.Background()) }()
+}
 
-	create := func(p protocol.ThreadCreateParams) protocol.Thread {
-		t.Helper()
-		p.ModelID = "mock-sonnet"
-		th, err := st.CreateThread(ctx, p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return th
+func stopHeldRun(t *testing.T, st *store.Store, eng *Engine, threadID string) {
+	t.Helper()
+	ctx := context.Background()
+	status := func(want protocol.RunStatus) func() bool {
+		return func() bool { runs, _ := st.ListRuns(ctx, threadID); return len(runs) == 1 && runs[0].Status == want }
 	}
-	captain := create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Captain", ProviderID: "mock-captain"})
-	worker := create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Worker", ProviderID: "mock-worker", CaptainID: captain.ID, ParentThreadID: captain.ID})
-	reviewer := create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Reviewer", ProviderID: "mock-reviewer", CaptainID: captain.ID, ParentThreadID: worker.ID})
-	fork := create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindThread, Title: "Fork", ProviderID: "mock-reviewer", CaptainID: captain.ID, ParentThreadID: worker.ID})
-
-	notices := func(threadID, about string) (n int) {
-		items, err := st.ListTurnItems(ctx, threadID, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, it := range items {
-			if it.Kind == TurnItemKindNotification && strings.Contains(it.InputSummary, about) {
-				n++
-			}
-		}
-		return n
+	waitUntil(t, 5*time.Second, status(protocol.RunStatusRunning), "the run didn't start")
+	if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: threadID}); err != nil {
+		t.Fatal(err)
 	}
-	for _, th := range []protocol.Thread{fork, reviewer} {
-		if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Go"}); err != nil {
-			t.Fatal(err)
-		}
-		waitUntil(t, 5*time.Second, func() bool { return notices(captain.ID, th.ID) == 1 }, "the Captain wasn't told of "+th.Title)
-	}
-	waitUntil(t, 5*time.Second, func() bool {
-		runs, _ := st.ListRuns(ctx, worker.ID)
-		return len(runs) == 1 && runs[0].Status == protocol.RunStatusCompleted
-	}, "the worker wasn't woken by its reviewer")
-	// The end of that run is told last, so everything else has arrived by then.
-	waitUntil(t, 5*time.Second, func() bool { return notices(captain.ID, worker.ID) == 1 }, "the Captain wasn't told of the worker")
-	if mine, forks := notices(worker.ID, reviewer.ID), notices(worker.ID, fork.ID); mine != 1 || forks != 0 {
-		t.Errorf("the worker was told %d times of its reviewer and %d times of the fork, want 1 and 0", mine, forks)
-	}
-	prompt := mocks["mock-worker"].Sessions()[0].SentTurns()[0].Text
-	if !strings.Contains(prompt, "Answer of mock-reviewer") || !strings.Contains(prompt, startersNextStep) || strings.Contains(prompt, "NOTES.md") {
-		t.Errorf("the worker was woken with:\n%s", prompt)
-	}
+	waitUntil(t, 5*time.Second, status(protocol.RunStatusInterrupted), "the run wasn't stopped")
 }

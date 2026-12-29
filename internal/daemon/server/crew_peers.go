@@ -533,6 +533,35 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 	return links, nil
 }
 
+// mayTake reports whether the target of r is its Captain, or is still in the crew.
+func (s *Server) mayTake(ctx context.Context, r store.CrewReport) bool {
+	l, err := s.store.CrewLink(ctx, r.ThreadID)
+	if err != nil || l.CaptainID == r.TargetID {
+		return true
+	}
+	if starter, err := s.store.CrewLink(ctx, r.TargetID); err == nil {
+		return starter.CaptainID == l.CaptainID
+	}
+	starter, err := s.store.GetThread(ctx, r.TargetID)
+	return err == nil && starter.CaptainID == l.CaptainID
+}
+
+// giveToCaptain has the Captain hear what the thread that started the reporting
+// one can't be told. Reports that were for the Captain are done with.
+func (s *Server) giveToCaptain(ctx context.Context, reports []store.CrewReport) {
+	for _, r := range reports {
+		var err error
+		if l, lerr := s.store.CrewLink(ctx, r.ThreadID); lerr == nil && r.TargetID != l.CaptainID {
+			err = s.store.RetargetCrewReport(ctx, r.ID, l.CaptainID)
+		} else {
+			err = s.store.MarkCrewReportsDelivered(ctx, []string{r.ID})
+		}
+		if err != nil {
+			log.Printf("crew report %s: %v", r.ID, err)
+		}
+	}
+}
+
 func (s *Server) deliverCrewReports(ctx context.Context) {
 	reports, err := s.store.UndeliveredCrewReports(ctx)
 	if err != nil || len(reports) == 0 {
@@ -541,6 +570,10 @@ func (s *Server) deliverCrewReports(ctx context.Context) {
 	var order []string
 	byTarget := map[string][]store.CrewReport{}
 	for _, r := range reports {
+		if !s.mayTake(ctx, r) {
+			s.giveToCaptain(ctx, []store.CrewReport{r}) // with the next delivery
+			continue
+		}
 		if byTarget[r.TargetID] == nil {
 			order = append(order, r.TargetID)
 		}

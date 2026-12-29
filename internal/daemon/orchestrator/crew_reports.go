@@ -56,11 +56,13 @@ func (e *Engine) DeliverCrewReports(ctx context.Context, targetID string, report
 		}
 	}
 	if len(runs) > 0 {
-		params := buildCrewBatchNotificationParams(targetID, true, runs)
-		if target, err := e.store.GetThread(ctx, targetID); err == nil {
-			forStarter(&params, target)
+		target, err := e.store.GetThread(ctx, targetID)
+		if err == nil {
+			err = e.deliverCrewRuns(ctx, target, true, runs)
 		}
-		deliver(params, runIDs...)
+		if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			done = append(done, runIDs...)
+		}
 	}
 	for i, r := range reports {
 		if m := payloads[i].Message; m != nil && !slices.Contains(done, r.ID) {
@@ -69,6 +71,58 @@ func (e *Engine) DeliverCrewReports(ctx context.Context, targetID string, report
 		}
 	}
 	return done
+}
+
+const crewNotice = "[Crew completion notification]\n"
+
+// startedCrew says whether a thread that is told of crew is crew itself.
+func startedCrew(t protocol.Thread) bool {
+	return t.Kind != protocol.ThreadKindCaptain && t.CaptainID != ""
+}
+
+// deliverCrewRuns tells target of crew that finished. If it started them but is
+// archived or was stopped, its Captain is told instead.
+func (e *Engine) deliverCrewRuns(ctx context.Context, target protocol.Thread, isCaptain bool, runs []CrewCompletionSummary) error {
+	if startedCrew(target) {
+		past, err := e.store.ListRuns(ctx, target.ID)
+		stopped := err == nil && len(past) > 0 && past[len(past)-1].Status == protocol.RunStatusInterrupted
+		if target.Archived || (stopped && target.ActiveRunID == "") {
+			return e.passUp(ctx, target, formatCrewWakePrompt(runs, false))
+		}
+	}
+	res, err := e.DeliverAgentNotification(ctx, buildCrewBatchNotificationParams(target, isCaptain, runs))
+	if res.Item.ID != "" {
+		return nil // With its card saved, trying again would show it twice.
+	}
+	return err
+}
+
+// passUp gives the Captain a notice that a crew thread isn't there to take.
+func (e *Engine) passUp(ctx context.Context, starter protocol.Thread, text string) error {
+	if _, err := e.store.CrewCaptain(ctx, starter.ID); err == nil {
+		_, err = e.ReportToCaptainElsewhere(ctx, "", starter.ID, starter.CaptainID, CrewReportPayload{Message: &protocol.ThreadNotifyParams{FromTitle: starter.Title, State: "final", Summary: text}})
+		return err
+	}
+	_, err := e.DeliverAgentNotification(ctx, AgentNotificationParams{TargetThreadID: starter.CaptainID, FromThreadID: starter.ID, FromTitle: starter.Title, State: "final", Summary: text})
+	return err
+}
+
+// passUpQueued passes up what a crew thread hasn't read of crew that finished.
+// Its run was stopped or failed, so nothing else takes that from its queue.
+func (e *Engine) passUpQueued(threadID string) {
+	ctx := context.Background()
+	unlock := e.threadLocks.Lock(threadID) // A message that interrupts starts the next run under it.
+	th, err := e.store.GetThread(ctx, threadID)
+	queued, _ := e.store.ListQueuedMessages(ctx, threadID)
+	unlock()
+	if err != nil || e.closed.Load() || !startedCrew(th) || th.ActiveRunID != "" {
+		return
+	}
+	for _, q := range queued {
+		if strings.HasPrefix(q.Text, crewNotice) && e.passUp(ctx, th, q.Text) == nil && e.store.DeleteQueuedMessage(ctx, threadID, q.ID) == nil {
+			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, q.ID, protocol.HintScopes{ThreadID: threadID})
+		}
+	}
 }
 
 // CrewRules returns the text of CREW.md on the Captain's Drive.
