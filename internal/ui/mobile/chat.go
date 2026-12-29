@@ -57,7 +57,9 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			}, func(err error) {
 				s.HubCacheLoading[threadID] = false
 				s.HubCacheChecked[threadID] = true
-				if err == nil && !s.MessagesLoaded[threadID] && !(res.Unchanged && len(st.ActiveMessages[threadID]) > 0) &&
+				if err == nil && !s.MessagesLoaded[threadID] && st.UpToDate(threadID, res) {
+					noteEarlierMessages(st, threadID, res)
+				} else if err == nil && !s.MessagesLoaded[threadID] &&
 					(len(res.Messages) > 0 || len(res.TurnItems) > 0 || len(res.Requests) > 0 || len(res.Queue) > 0 || len(res.ReplyActions) > 0) {
 					st.ApplyMessageList(threadID, res)
 				}
@@ -103,7 +105,9 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			delete(s.MessagesFailures, threadID)
 			delete(s.MessagesRetryAfter, threadID)
 			s.MessagesLoaded[threadID] = true
-			if !(res.Unchanged && len(st.ActiveMessages[threadID]) > 0) {
+			if st.UpToDate(threadID, res) {
+				noteEarlierMessages(st, threadID, res)
+			} else {
 				st.ApplyMessageList(threadID, res)
 			}
 			hydrateMobileThreadVisuals(st, threadID)
@@ -120,6 +124,14 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 		}
 		st.Touch(state.DomainMessages, state.DomainData)
 	})
+}
+
+// noteEarlierMessages keeps what a latest page without news says about earlier
+// messages, unless older pages are here already and know better.
+func noteEarlierMessages(st *state.AppState, threadID string, res protocol.MessageListResult) {
+	if res.HasMore && len(st.MessagesFor(threadID)) <= 200 {
+		st.NoteEarlierMessages(threadID)
+	}
 }
 
 func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *protocol.Thread, isWorking bool) {
