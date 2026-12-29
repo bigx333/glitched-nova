@@ -275,24 +275,35 @@ func PaintProviderRingIcon(pt *ui.Painter, r ui.Rect, providerID string, rings [
 	pt.Icon(theme.LabSVG(providerID), ui.Rect{X: cx - half, Y: cy - half, W: layout.IconSize, H: layout.IconSize}, iconCol)
 }
 
-func accountName(st *state.AppState, rl protocol.ProviderRateLimits) string {
-	name := ProviderName(rl.ProviderID)
-	if st != nil && st.IsRemoteHost(rl.HostID) {
-		name += " · " + st.HostDisplayName(rl.HostID)
+// AccountName names a provider account and the machine it is on: "Codex", or
+// "Codex · VPS" when that is not the machine the app runs on. The hub's own
+// account is on another machine when the app is connected to a remote hub.
+func AccountName(st *state.AppState, rl protocol.ProviderRateLimits) string {
+	return ProviderName(rl.ProviderID) + onMachine(st, rl.HostID)
+}
+
+func onMachine(st *state.AppState, hostID string) string {
+	switch {
+	case st == nil:
+		return ""
+	case st.IsRemoteHost(hostID):
+		return " · " + st.HostDisplayName(hostID)
+	case st.IsRemoteHub():
+		return " · " + st.ActiveHubLabel()
 	}
-	return name
+	return ""
 }
 
 // ProviderAccessibleLabel names an account's ring button: "Claude Code
 // usage limits", or "Claude Code · VPS usage limits" on a remote host.
 func ProviderAccessibleLabel(st *state.AppState, rl protocol.ProviderRateLimits) string {
-	return accountName(st, rl) + " usage limits"
+	return AccountName(st, rl) + " usage limits"
 }
 
 // ProviderTooltip summarises an account's rings: "Claude Code · 5h 58%
 // left · 7d 46% left".
 func ProviderTooltip(st *state.AppState, rl protocol.ProviderRateLimits, now time.Time) string {
-	parts := []string{accountName(st, rl)}
+	parts := []string{AccountName(st, rl)}
 	for _, ring := range ProviderRings(rl, now) {
 		parts = append(parts, ring.summary())
 	}

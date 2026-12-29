@@ -125,9 +125,11 @@ type failure struct {
 	message string
 	header  http.Header
 	// resetAt is when the pool can serve again, set when that is too long to
-	// keep a CLI waiting; window is the limit in the way, if known.
+	// keep a CLI waiting; window is the limit in the way, if known, and
+	// account the one it belongs to.
 	resetAt int64
 	window  *protocol.PoolLimitWindow
+	account protocol.PoolAccount
 }
 
 type upstreamCall struct {
@@ -172,6 +174,9 @@ type Hub struct {
 	lastUsageRefresh map[string]int64
 	pickSeq          uint64
 	lastPicked       map[string]uint64
+	// served maps a provider and conversation to the key of the account that
+	// last answered it.
+	served map[string]string
 }
 
 func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolProvider]providerAdapter, client *http.Client, now func() int64) *Hub {
@@ -188,7 +193,7 @@ func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolPro
 		rejections: map[string]refreshRejection{}, outages: map[protocol.PoolProvider]providerOutage{},
 		pacing: map[string]*pacingFlight{}, affinity: map[string]*list.Element{}, affinityOrder: list.New(),
 		active: map[protocol.PoolProvider]*activeAccount{}, usageRefreshes: map[string]chan struct{}{},
-		lastUsageRefresh: map[string]int64{}, lastPicked: map[string]uint64{},
+		lastUsageRefresh: map[string]int64{}, lastPicked: map[string]uint64{}, served: map[string]string{},
 	}
 }
 
@@ -506,6 +511,7 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 		writeAdapterError(w, adapter, failure{status: http.StatusBadGateway, message: message})
 		return
 	}
+	h.noteServed(adapter.provider(), up.resp.Header)
 	writeUpstream(w, up)
 }
 
@@ -857,6 +863,7 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 			if ok {
 				sel.accept()
 			}
+			h.nameAccount(resp.Header, sel.account, parsed.AffinityID)
 			writeUpstream(w, up)
 			return
 		}
@@ -869,7 +876,12 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 		writeAdapterError(w, adapter, *fail)
 		return
 	}
-	writeAdapterError(w, adapter, h.noEligible(ctx, accounts, family))
+	limited := h.noEligible(ctx, accounts, family)
+	if limited.window != nil {
+		// The error reports this account's usage.
+		h.nameAccount(limited.header, limited.account, parsed.AffinityID)
+	}
+	writeAdapterError(w, adapter, limited)
 }
 
 func (h *Hub) startPacing(id string, heldUntil, waitMS int64) *pacingFlight {
@@ -1004,6 +1016,7 @@ func (h *Hub) noEligible(ctx context.Context, accounts []protocol.PoolAccount, f
 	now := h.now()
 	var next *int64
 	var window *protocol.PoolLimitWindow
+	var account protocol.PoolAccount
 	for _, a := range accounts {
 		if !a.Enabled {
 			continue
@@ -1024,7 +1037,7 @@ func (h *Hub) noEligible(ctx context.Context, accounts []protocol.PoolAccount, f
 			at = *reset
 		}
 		if at > now && (next == nil || at < *next) {
-			next, window = i64(at), nil
+			next, window, account = i64(at), nil, a
 			for _, w := range q.LimitWindows {
 				if refusedWindow(w.PoolFamilyQuota, now) && w.ResetAt != nil && *w.ResetAt == at {
 					window = &w
@@ -1042,7 +1055,7 @@ func (h *Hub) noEligible(ctx context.Context, accounts []protocol.PoolAccount, f
 		header: retryAfterHeader(strconv.FormatInt(retry, 10)),
 	}
 	if target-now > maxInlineHoldMS {
-		fail.resetAt, fail.window = target, window
+		fail.resetAt, fail.window, fail.account = target, window, account
 	}
 	return fail
 }
