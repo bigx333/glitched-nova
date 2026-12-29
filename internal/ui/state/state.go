@@ -2327,7 +2327,8 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		}
 	}
 	sortMessagesByCreatedAt(merged)
-	merged = append(merged, s.stillSending(existing, res)...)
+	sending, sendingQueue := s.stillSending(existing, s.QueuedMessages[threadID], res)
+	merged = append(merged, sending...)
 	incomingActions := slices.Clone(res.ReplyActions)
 	for _, m := range res.Messages {
 		incomingActions = append(incomingActions, m.Actions...)
@@ -2383,33 +2384,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 
 	s.ReconcileRuntimeRequests(threadID, res.Requests, true)
 
-	queue := make([]protocol.QueuedMessage, len(res.Queue))
-	copy(queue, res.Queue)
-	was := s.QueuedMessages[threadID]
-	arrived := slices.DeleteFunc(slices.Clone(res.Queue), func(q protocol.QueuedMessage) bool {
-		return slices.ContainsFunc(was, func(cur protocol.QueuedMessage) bool {
-			saved := s.sendingMessages[cur.ID]
-			return cur.ID == q.ID || saved != nil && saved.ID == q.ID
-		})
-	})
-	for _, cur := range was {
-		saved, sending := s.sendingMessages[cur.ID]
-		if !sending {
-			continue
-		}
-		if saved != nil {
-			if listIsAfter(res, saved) {
-				delete(s.sendingMessages, cur.ID)
-				continue
-			}
-		} else if i := slices.IndexFunc(arrived, func(q protocol.QueuedMessage) bool {
-			return sentContent(q.Text, q.Attachments) == sentContent(cur.Text, cur.Attachments)
-		}); i >= 0 {
-			arrived = slices.Delete(arrived, i, i+1)
-			continue
-		}
-		queue = append(queue, cur)
-	}
+	queue := slices.Concat(res.Queue, sendingQueue)
 	s.QueuedMessages[threadID] = queue
 	s.TouchThreadMessages(threadID)
 }
@@ -2440,7 +2415,11 @@ func (s *AppState) SendingMessageAnswered(threadID, id string, res protocol.Mess
 	if saved == nil {
 		return
 	}
-	if !listHas(s.ActiveMessages[threadID], s.QueuedMessages[threadID], saved) {
+	if queue := s.QueuedMessages[threadID]; !listHas(s.ActiveMessages[threadID], queue, saved) {
+		if i := slices.IndexFunc(queue, func(q protocol.QueuedMessage) bool { return q.ID == id }); i >= 0 && res.Queued != nil {
+			queue[i], id = *res.Queued, saved.ID // Cancel and Send now need the hub's ID
+			s.Touch(DomainData)
+		}
 		s.sendingMessages[id] = saved
 		return
 	}
@@ -2468,18 +2447,24 @@ func sentContent(text string, atts []protocol.Attachment) string {
 	return text
 }
 
-// stillSending returns the messages of existing that the message list res
-// doesn't have yet under the hub's ID.
-func (s *AppState) stillSending(existing []protocol.Message, res protocol.MessageListResult) []protocol.Message {
+// stillSending returns the messages and queued messages shown that the
+// message list res doesn't have yet under the hub's ID.
+func (s *AppState) stillSending(shown []protocol.Message, shownQueue []protocol.QueuedMessage, res protocol.MessageListResult) (messages []protocol.Message, queue []protocol.QueuedMessage) {
 	if len(s.sendingMessages) == 0 {
-		return nil
+		return nil, nil
 	}
-	known := make(map[string]bool, len(existing))
-	for _, m := range existing {
-		known[m.ID] = true
-		if saved := s.sendingMessages[m.ID]; saved != nil {
+	known := make(map[string]bool, len(shown)+len(shownQueue))
+	know := func(id string) {
+		known[id] = true
+		if saved := s.sendingMessages[id]; saved != nil {
 			known[saved.ID] = true
 		}
+	}
+	for _, m := range shown {
+		know(m.ID)
+	}
+	for _, q := range shownQueue {
+		know(q.ID)
 	}
 	arrived := make(map[string]int)
 	for _, m := range res.Messages {
@@ -2487,24 +2472,34 @@ func (s *AppState) stillSending(existing []protocol.Message, res protocol.Messag
 			arrived[sentContent(m.Text, m.Attachments)]++
 		}
 	}
-	var out []protocol.Message
-	for _, m := range existing {
-		saved, sending := s.sendingMessages[m.ID]
-		if !sending {
-			continue
+	for _, q := range res.Queue {
+		if !known[q.ID] {
+			arrived[sentContent(q.Text, q.Attachments)]++
 		}
-		if saved != nil {
-			if listIsAfter(res, saved) {
-				delete(s.sendingMessages, m.ID)
-				continue
-			}
-		} else if c := sentContent(m.Text, m.Attachments); arrived[c] > 0 {
-			arrived[c]--
-			continue
-		}
-		out = append(out, m)
 	}
-	return out
+	missing := func(id, content string) bool {
+		saved, sending := s.sendingMessages[id]
+		if saved != nil && listIsAfter(res, saved) {
+			delete(s.sendingMessages, id)
+			return false
+		}
+		if sending && saved == nil && arrived[content] > 0 {
+			arrived[content]--
+			return false
+		}
+		return sending
+	}
+	for _, m := range shown {
+		if missing(m.ID, sentContent(m.Text, m.Attachments)) {
+			messages = append(messages, m)
+		}
+	}
+	for _, q := range shownQueue {
+		if missing(q.ID, sentContent(q.Text, q.Attachments)) {
+			queue = append(queue, q)
+		}
+	}
+	return messages, queue
 }
 
 // MergeOlderMessages adds an older message.list page (fetched with BeforeID)

@@ -457,6 +457,9 @@ func TestImageBeingSentSurvivesOtherLists(t *testing.T) {
 		stale := protocol.MessageListResult{Messages: list.Messages[:min(1, len(list.Messages))], Queue: list.Queue[:min(1, len(list.Queue))]}
 		st.ApplyMessageList("th", stale)
 		shown("with a list read before the answer", "one", "two")
+		if q := st.QueuedMessages["th"]; len(q) == 2 && q[1].ID != "q-two" {
+			t.Errorf("Cancel would use the ID %s", q[1].ID)
+		}
 		st.ApplyMessageList("th", list)
 		shown("in the end", "one", "two")
 	}
@@ -493,6 +496,7 @@ func TestImageDeliveredAnotherWayStaysOnce(t *testing.T) {
 				check("while sending")
 				if listFirst {
 					st.ApplyMessageList("th", tc.list)
+					check("with a list that has it")
 				}
 			}
 			sendThreadMessage(st, newComposerState(), "th", "", []composerAttachment{{ID: "one", Filename: "one.png", MimeType: "image/png", SHA256: "one"}}, true)
