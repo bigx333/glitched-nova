@@ -779,6 +779,7 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 				}).OnClick(func() {
 					mygo.Haptics.Selection()
 					if s != nil {
+						s.holdChat()
 						s.ensureMaps()
 						s.ExpandedItems[stateKey] = !open
 						s.touch()
@@ -1057,6 +1058,7 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			OnClick(func() {
 				mygo.Haptics.Selection()
 				if s != nil {
+					s.holdChat()
 					s.ensureMaps()
 					s.ExpandedItems[key] = !expanded
 					s.touch()

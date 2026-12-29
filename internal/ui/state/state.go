@@ -3571,10 +3571,13 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		msg := s.ensureAssistantMessage(tid, d.RunID, d.Text.MessageID, d.Timestamp)
+		// A late copy of text it has doesn't change how a turn ended.
+		late := s.turnEndedMessages[tid][msg.ID] && msg.Status != "streaming" &&
+			d.Text.Offset != nil && *d.Text.Offset+len(d.Text.Delta) <= len(msg.Text)
 		s.addTextPiece(tid, msg, replyText, d.Text.Delta, d.Text.Offset)
-		if d.Text.Done {
+		if d.Text.Done && !late {
 			msg.Status = "complete"
-		} else {
+		} else if !late {
 			msg.Status = "streaming"
 		}
 		msg.UpdatedAt = time.Now()

@@ -248,6 +248,11 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 				}
 				return protocol.OKResult{OK: true}, nil
 			}
+			if existing.Kind == protocol.HostKindSandbox {
+				if err := s.errIfCopiesWouldGo(ctx, existing, p.AllowHistoryLoss); err != nil {
+					return nil, err
+				}
+			}
 		}
 		if err := s.hosts.RemoveHost(ctx, p.ID); err != nil {
 			return nil, err
@@ -3461,7 +3466,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 			cancel()
 		}
 	}
-	s.engine.PublishRealtime(ev)
+	s.engine.Hub().PublishRelayed(ev)
 	if deletedHostID != "" && ev.Hint.NeverStarted && s.isRemoteHost(deletedHostID) {
 		if _, fresh := s.freshSandboxes.Load(deletedHostID); fresh {
 			s.goCleanup(func() {
