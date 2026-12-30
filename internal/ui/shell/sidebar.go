@@ -2063,10 +2063,10 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string
 }
 
 // stopItem, renameItem and copyLinkItem are in the menus of threads and Captains.
+// Stop run stays when there is nothing to stop: the entries below it would move
+// under the pointer, and an open submenu would close.
 func stopItem(m *ui.Menu, st *state.AppState, threadID string) {
-	if st.CanStop(threadID) {
-		m.Item("Stop run").OnClick(func() { st.StopThread(shellRunCall(st), threadID) })
-	}
+	m.Item("Stop run").Disabled(!st.CanStop(threadID)).OnClick(func() { st.StopThread(shellRunCall(st), threadID) })
 }
 
 func renameItem(m *ui.Menu, st *state.AppState, threadID string) {

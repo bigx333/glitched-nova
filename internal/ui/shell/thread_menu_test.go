@@ -90,8 +90,10 @@ func TestThreadMenusHaveThePhonesEntries(t *testing.T) {
 		if !slices.Contains(be.stopped, id) || st.CanStop(id) {
 			t.Errorf("%s: stopped %v", title, be.stopped)
 		}
-		if texts := open(title); slices.Contains(texts, "Stop run") {
-			t.Errorf("%s has nothing to stop: %q", title, texts)
+		n := len(be.stopped)
+		open(title)
+		if _ = tt.Click("Stop run"); len(be.stopped) != n {
+			t.Errorf("%s: stopped what doesn't run", title)
 		}
 		tt.Key(0, ui.KeyEscape)
 		tt.Frame()
