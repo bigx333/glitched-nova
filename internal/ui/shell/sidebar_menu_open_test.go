@@ -63,6 +63,7 @@ func openMenu(t *testing.T, tc openMenuCase) (*state.AppState, *ui.Tester) {
 	st.ActiveMessages["cap-1"] = []protocol.Message{{ID: "m1", ThreadID: "cap-1", Role: protocol.RoleUser, Status: "complete", Text: "hello"}}
 	tc.set(st)
 	tt := ui.NewTester(func() { theme.ApplyTheme(true, style.Color{}); tc.view(st) }, 1280, 820)
+	t.Cleanup(tt.Close)
 	if err := tc.open(tt); err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +175,7 @@ func TestSidebarFollowsAppearanceWithAMenuOpen(t *testing.T) {
 			ui.Watch(dark.Get, func(dark, _ bool) { theme.ApplyTheme(dark, style.Color{}) })
 			shell.RootView(st, shell.RouteRenderer{})
 		}, 1280, 820)
+		t.Cleanup(tt.Close)
 		if menu {
 			if err := tt.RightClick("Native shell foundation"); err != nil {
 				t.Fatal(err)
@@ -211,6 +213,7 @@ func TestPressOnAnotherRowWithAMenuOpen(t *testing.T) {
 					st := seedTestState()
 					st.Sidebar.Mode = mode
 					tt := ui.NewTester(func() { theme.ApplyTheme(true, style.Color{}); shell.RootView(st, shell.RouteRenderer{}) }, 1280, 820)
+					t.Cleanup(tt.Close)
 					if err := tt.RightClick("Nightly test sweep"); err != nil {
 						t.Fatal(err)
 					}

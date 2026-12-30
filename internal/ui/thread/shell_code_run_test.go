@@ -29,6 +29,7 @@ func shellRunChatTester(t *testing.T, tid string, msgs []protocol.Message) (*ui.
 		theme.ApplyTheme(false, style.Color{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return tt, st
 }

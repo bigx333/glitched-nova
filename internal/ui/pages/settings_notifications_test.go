@@ -30,6 +30,7 @@ func TestOpenSystemPermissionSettingsNotificationsMacOS(t *testing.T) {
 		theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
 		pg.RenderSettings(st, "notifications")
 	}, 1024, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// The first permission row is Notifications; clicking its System Settings button

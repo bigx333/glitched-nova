@@ -34,6 +34,7 @@ func TestSettingsUsageSubscriptionLimitsAndProviderPlan(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
 	tt.Frame()
@@ -68,6 +69,7 @@ func TestSettingsAutoResumeAfterLimitDefaultsOn(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
 	tt.Frame()
@@ -110,6 +112,7 @@ func TestSettingsUsageOneCardPerAccount(t *testing.T) {
 	st.SetRateLimits([]protocol.ProviderRateLimits{usageOf("local", "a", 11, time.Hour), usageOf("vps-1", "a", 77, time.Minute)})
 	routes := newTestPages().RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "usage"})
 	tt.Frame()
 	if !tt.HasText("77%") || tt.HasText("11%") || tt.HasText("Codex · VPS") {

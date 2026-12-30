@@ -65,6 +65,7 @@ func TestTakeoverCardStaysWhileAnotherRequestGoes(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		renderTakeoverStack(st, tid, func() bool { return false }, nil)
 	}, 900, 600)
+	t.Cleanup(tt.Close)
 	// The card names the tool; the pills above it name the requests.
 	shows := func(tool string) bool { return slices.Contains(tt.Texts(), tool) }
 	if err := tt.Click(takeoverShortLabel(st.ActiveRequests[tid][1], 1)); err != nil {
@@ -154,6 +155,7 @@ func TestMentionsLookOnTheThreadsMachine(t *testing.T) {
 			theme.ApplyTheme(true, s.Color{})
 			renderComposer(st, cs, composerOptions{KeyPrefix: "m", ThreadID: threadID, IsHome: threadID == ""})
 		}, 900, 500)
+		t.Cleanup(tt.Close)
 		cs.ProjectID.Set("")
 		typeDraft(t, tt, "see @fou")
 		tt.Frame()

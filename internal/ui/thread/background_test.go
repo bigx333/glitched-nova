@@ -29,6 +29,7 @@ func TestBackgroundInChat(t *testing.T) {
 		theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
 		thread.ThreadWorkspaceView(st, "chat", mgr.RendererForThread(st, "chat", nil))
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 	if !tt.HasText("Waiting for background work") || tt.HasText("Thinking…") {

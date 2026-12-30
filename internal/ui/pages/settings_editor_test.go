@@ -53,6 +53,7 @@ func renderGeneralSettings(t *testing.T, pref string, apps ...string) (*ui.Teste
 		theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
 		pg.RenderSettings(st, "general")
 	}, 1024, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return tt, st, bk
 }

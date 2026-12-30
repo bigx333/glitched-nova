@@ -29,6 +29,7 @@ func captainChat(t *testing.T, reqs ...protocol.RuntimeRequest) (*state.AppState
 		theme.ApplyTheme(true, s.Color{})
 		thread.ChatView(st, "cap")
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return st, mb, tt
 }
