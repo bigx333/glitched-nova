@@ -764,7 +764,11 @@ func threadMenuScenes() []mobileScene {
 		})
 		scene("delete", galCaptain, tap("Delete"))
 		scene("moved", galWorking, func(g *mobileGallery) {
-			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker", "Open", func() {})
+			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker · Only in the old thread: earlier messages, text of long messages, attachments", "Open", func() {})
+			g.settle()
+		})
+		scene("not-moved", galWorking, func(g *mobileGallery) {
+			g.st.PushToast(state.ToastError, "Failed to move thread", `the conversation didn't arrive, so the old thread stays active. The new one is now called "Empty: Fix the flaky login test", and you can archive it: forbidden: that machine doesn't take messages from here`)
 			g.settle()
 		})
 	}
