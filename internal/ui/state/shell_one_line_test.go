@@ -3,6 +3,7 @@ package state
 import (
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -116,9 +117,20 @@ func TestOneLineDoesTheSame(t *testing.T) {
 			return string(out) + strings.Join(files, " ")
 		}
 		for _, in := range notJoined {
-			if before, after := run(in), run(FormatForPlainTerminal(in)); before != after {
+			before, after := run(in), run(FormatForPlainTerminal(in))
+			if shell[0] == "dash" && strings.Contains(in, "&>") {
+				// To dash that is "&" and ">", so what comes next doesn't wait.
+				before, after = sortedLines(before), sortedLines(after)
+			}
+			if before != after {
 				t.Errorf("%s: %q\nsays %q\nand %q", shell[0], in, before, after)
 			}
 		}
 	}
+}
+
+func sortedLines(s string) string {
+	lines := strings.Split(s, "\n")
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
 }

@@ -138,7 +138,7 @@ func MoveThreadToHost(
 	// 4. Read where the source worktree is.
 	var warnings []string
 	source := readSourceCheckout(ctx, localGit, srcClient, srcThread)
-	repoIdentity = firstNonEmpty(source.RepoIdentity, repoIdentity)
+	repoIdentity = protocol.WithoutLogin(firstNonEmpty(source.RepoIdentity, repoIdentity))
 	sourceBranch := source.Branch
 
 	// 5. Resolve destination project & worktree mode.

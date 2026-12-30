@@ -164,6 +164,13 @@ func (s *Store) replicaClosed(hostID, threadID string) bool {
 	return s.closedReplicas[[2]string{hostID, ""}] || s.closedReplicas[[2]string{hostID, threadID}]
 }
 
+// ReplicaClosed is replicaClosed for callers without writeMu.
+func (s *Store) ReplicaClosed(hostID, threadID string) bool {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.replicaClosed(hostID, threadID)
+}
+
 // UpdateKeptThread changes a thread kept from a deleted machine.
 func (s *Store) UpdateKeptThread(ctx context.Context, th protocol.Thread) error {
 	raw, err := json.Marshal(th)

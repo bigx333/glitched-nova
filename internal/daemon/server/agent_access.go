@@ -134,14 +134,32 @@ func (s *Server) accessToSend(ctx context.Context, asked protocol.PermissionMode
 	return mode, err
 }
 
-func sameCrew(a, b protocol.Thread) bool {
-	if a.ID == b.ID {
-		return true
+// sameCrew reports whether own may direct target since both work in one crew, of
+// which either may be the Captain. Of a thread elsewhere only the ID is needed.
+func (s *Server) sameCrew(ctx context.Context, own, target protocol.Thread) bool {
+	mine := s.crewCaptainOf(ctx, own)
+	return mine != "" && (mine == target.ID || mine == s.crewCaptainOf(ctx, target))
+}
+
+// crewCaptainOf is the Captain in whose crew t works, or t if it is one. Only
+// here is it decided which record counts: the hub's link if there is one, which
+// gives no rights once the thread leaves. Its machine may not know of that yet,
+// and its start may still go on. With on, t is all that is known of the thread on
+// that machine, and a link to another one says nothing about it.
+func (s *Server) crewCaptainOf(ctx context.Context, t protocol.Thread, on ...string) string {
+	if t.Kind == protocol.ThreadKindCaptain {
+		return t.ID
 	}
-	if a.CaptainID != "" && (a.CaptainID == b.CaptainID || a.CaptainID == b.ID) {
-		return true
+	link, err := s.store.LastCrewLink(ctx, t.ID)
+	if err == nil && !link.Leaving && (len(on) == 0 || s.remoteID(link.HostID) == on[0]) {
+		return link.CaptainID
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return ""
 	}
-	return b.CaptainID != "" && b.CaptainID == a.ID
+	if th, ok := s.launches.crewThread(t.ID); ok && len(on) == 0 {
+		return th.CaptainID
+	}
+	return t.CaptainID
 }
 
 // recordedMode is the most that a thread on another machine may do, by what the
@@ -183,18 +201,15 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 	if targetID == "" || targetID == own.ID {
 		return nil
 	}
-	// Only the hub's own records say who is crew of whom.
-	mine := own.CaptainID
-	if own.Kind == protocol.ThreadKindCaptain {
-		mine = own.ID
-	} else if link, err := s.store.CrewLink(ctx, own.ID); err == nil {
-		mine = link.CaptainID // Crew on the hub of a Captain elsewhere.
+	target, err := s.store.GetThread(ctx, targetID)
+	if th, ok := s.launches.crewThread(targetID); ok { // Not started yet.
+		target, err = th, nil
 	}
-	if link, err := s.store.CrewLink(ctx, targetID); mine != "" && (mine == targetID || err == nil && link.CaptainID == mine) {
+	target.ID = targetID
+	if s.sameCrew(ctx, own, target) {
 		return nil
 	}
 	held := forbidden("thread %q may do more than you; ask the user to %s themselves", targetID, advice)
-	target, err := s.store.GetThread(ctx, targetID)
 	mode := protocol.PermissionMode("")
 	switch {
 	case err == nil && !s.isRemoteHost(target.HostID):
@@ -227,15 +242,131 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 			}
 		}
 	}
-	if own.ID != "" && sameCrew(own, target) {
-		return nil
-	}
 	top, _, ok := serverPermissionModeRank(s.agentCeiling(ctx))
 	want, _, known := serverPermissionModeRank(mode)
 	if !ok || !known || want > top {
 		return held
 	}
 	return nil
+}
+
+// agentCaller is the agent that makes a call. ID is empty if it proved none.
+type agentCaller struct {
+	ID, CaptainID string
+	Mode          protocol.PermissionMode
+}
+
+// callTarget is the thread that an agent's call is about, all found at once by
+// resolveTarget. The check decides by nothing else, and the call goes to HostID
+// (empty for this machine) and nowhere else. CaptainID is that of the crew it is
+// in, or its own if it is a Captain. A thread whose machine is Gone does nothing.
+type callTarget struct {
+	ID, HostID, ParentID, CaptainID string
+	Found, Gone                     bool
+	Mode                            protocol.PermissionMode // the most it may do
+}
+
+type callTargetKey struct{}
+
+// resolveTarget finds the thread id. If it is on another machine, records here
+// count only if they name that one, and it has a parent only if both agree on it.
+// Without one the thread counts as having full access, and nothing is woken.
+func (s *Server) resolveTarget(ctx context.Context, id string) callTarget {
+	id = strings.TrimSpace(id)
+	t := callTarget{ID: id, HostID: s.remoteID(s.resolveThreadHost(ctx, id)), Mode: protocol.PermissionFullAccess}
+	row, err := s.store.GetThread(ctx, id)
+	if t.HostID == "" {
+		if th, ok := s.launches.crewThread(id); ok { // Not started yet.
+			row, err = th, nil
+		}
+		if t.Found = err == nil; t.Found {
+			t.ParentID, t.CaptainID, t.Mode = row.ParentThreadID, s.crewCaptainOf(ctx, row, ""), s.drivenPermissionMode(ctx, row)
+		}
+		return t
+	}
+	_, t.Gone = s.deletedMachine(t.HostID)
+	t.Found = true
+	known, recorded := protocol.Thread{ID: id}, protocol.PermissionMode("")
+	child := err == nil && row.Subagent != nil && row.HostID == t.HostID
+	if child {
+		recorded = row.PermissionMode
+	} else if captain, err := s.store.RemoteCaptain(ctx, id); err == nil && captain.HostID == t.HostID {
+		known.Kind, recorded = protocol.ThreadKindCaptain, captain.PermissionMode
+	}
+	t.CaptainID = s.crewCaptainOf(ctx, known, t.HostID)
+	if t.Gone || !child && (isUnsetMode(recorded) || recorded == protocol.PermissionFullAccess) {
+		return t
+	}
+	_, _ = s.hosts.Connect(ctx, t.HostID)
+	var there protocol.Thread
+	if err := s.proxyTypedRPC(ctx, t.HostID, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &there); err != nil || there.ID != id {
+		return t
+	}
+	if child && there.ParentThreadID == row.ParentThreadID {
+		t.ParentID = row.ParentThreadID
+	}
+	if !isUnsetMode(recorded) && !isUnsetMode(there.PermissionMode) { // Else a default, which only that machine knows.
+		// The machine could say anything, so its word only counts for more.
+		t.Mode = higherPermissionMode(higherPermissionMode(recorded, there.PermissionMode), there.LivePermissionMode)
+	}
+	return t
+}
+
+// remoteID is hostID, or empty if that is this machine.
+func (s *Server) remoteID(hostID string) string {
+	if s.isRemoteHost(hostID) {
+		return hostID
+	}
+	return ""
+}
+
+// mayDrive is the rule for having t work: it may do no more than the agent, or
+// both are in one crew. It sees only what was resolved, and so can't look again.
+func (by agentCaller) mayDrive(t callTarget, advice string) error {
+	top, _, ok := serverPermissionModeRank(by.Mode)
+	want, _, known := serverPermissionModeRank(t.Mode)
+	switch {
+	case t.ID == "" || t.Gone: // The handler says what is wrong.
+		return nil
+	case !t.Found: // Nothing was checked, so only the hub may take the call.
+		return heldElsewhere{fmt.Errorf("%w: thread %s", store.ErrNotFound, t.ID)}
+	case t.HostID == "" && t.ID == by.ID, by.CaptainID != "" && by.CaptainID == t.CaptainID, ok && known && want <= top:
+		return nil
+	}
+	return heldElsewhere{forbidden("thread %q may do more than you; ask the user to %s themselves", t.ID, advice)}
+}
+
+// mayEnd is mayDrive for stopping or archiving t, which its parent may do too,
+// whatever t may do itself.
+func (by agentCaller) mayEnd(t callTarget, advice string) error {
+	if by.ID != "" && by.ID == t.ParentID {
+		return nil
+	}
+	return by.mayDrive(t, advice)
+}
+
+// resolveAgentEnd returns the check of an agent's call that stops or archives a
+// thread, and the context to carry the call out with: in it the thread stays
+// where it was found, whatever becomes known of it meanwhile.
+func (s *Server) resolveAgentEnd(ctx context.Context, req protocol.Request) (context.Context, func() error) {
+	p, err := decodeParams[struct{ ID, ThreadID, ParentThreadID string }](req.Params)
+	var id, advice string
+	switch req.Method {
+	case protocol.MethodThreadArchive:
+		id, advice = p.ID, "archive it"
+	case protocol.MethodThreadStop:
+		id, advice = p.ThreadID, "stop it"
+	case protocol.MethodSubagentStop:
+		id, advice = p.ParentThreadID, "stop its subagents"
+	default:
+		return ctx, func() error { return nil }
+	}
+	if err != nil {
+		return ctx, func() error { return err }
+	}
+	own, t := s.agentSelf(ctx), s.resolveTarget(ctx, id)
+	by := agentCaller{ID: own.ID, CaptainID: s.crewCaptainOf(ctx, own), Mode: s.agentCeiling(ctx)}
+	return context.WithValue(ctx, callTargetKey{}, t), func() error { return by.mayEnd(t, advice) }
 }
 
 // mayReport is mayDrive for messages, which a thread may also send up to the
