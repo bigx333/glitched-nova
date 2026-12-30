@@ -53,9 +53,9 @@ func TestAnswerOfTheLastHubIsDropped(t *testing.T) {
 }
 
 // What was sent while its hub is away is gone from the drafts that wait for the
-// hub. Where the next hub took them over, it may be sending the same text.
+// hub, whether the page was left before or after the answer.
 func TestSentWhileItsHubIsAway(t *testing.T) {
-	for want, leave := range map[string]func(*State) *State{"": (*State).ForReturn, "Nice": (*State).OnlyDrafts} {
+	for _, leftFirst := range []bool{true, false} {
 		hub := &switchingHub{}
 		st := state.NewAppState(hub)
 		st.Pulls = []protocol.PullRequest{{ID: "a/b#1", Number: 1}}
@@ -63,18 +63,20 @@ func TestSentWhileItsHubIsAway(t *testing.T) {
 		m.Drafts("a/b#1").Comment.Set("Nice")
 		var next *State
 		hub.during = func() {
-			next = leave(m)
-			if got := next.Commenting("a/b#1")(); got != (want == "") {
-				t.Errorf("want %q: on its way is %v", want, got)
+			if leftFirst {
+				next = m.OnlyDrafts()
+				if !next.Commenting("a/b#1")() {
+					t.Error("it doesn't say that the comment is on its way")
+				}
 			}
 			st.ResetForHubSwitch()
 		}
 		m.PostComment(st, "a/b#1")
-		if next == nil {
-			t.Fatal("nothing was sent")
+		if !leftFirst {
+			next = m.OnlyDrafts()
 		}
-		if got := next.Drafts("a/b#1").Comment.Peek(); got != want {
-			t.Errorf("the draft is %q, want %q", got, want)
+		if got := next.Drafts("a/b#1").Comment.Peek(); got != "" || next.Commenting("a/b#1")() {
+			t.Errorf("left first %v: the draft is %q", leftFirst, got)
 		}
 	}
 }

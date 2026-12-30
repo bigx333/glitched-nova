@@ -298,6 +298,8 @@ type Server struct {
 	// hub started, until anything but that launch uses them. The value is the
 	// ID of the launch, or "" if a client runs it.
 	freshSandboxes sync.Map
+
+	setupRuns sync.Map // folders where the setup of a project runs now
 	sandboxGate    sandboxGate
 	issueTakeovers sync.Map // *issueTakeover by host ID
 
@@ -389,6 +391,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.DataDir != "" && reg != nil {
 		reg.SetCachePath(filepath.Join(cfg.DataDir, "provider-models-cache.json"))
 		providersLoadedFromCache = reg.LoadCache()
+		marks, err := st.ModelMarks(context.Background())
+		if err != nil {
+			slog.Error("load the favorite and hidden models", "err", err)
+		}
+		reg.KeepModelFlags(marks, func(p protocol.ProviderSetModelFlagsParams) ([]protocol.ProviderSetModelFlagsParams, error) {
+			return st.MarkModel(context.Background(), p)
+		})
 	}
 	gitRunner := cfg.Git
 	if gitRunner == nil {
@@ -607,6 +616,7 @@ func New(cfg Config) (*Server, error) {
 			EventsMissed:    engine.Hub().HostEventsMissed,
 			SecretLookup:    hostSec.Lookup,
 			SecretSave:      hostSec.Save,
+			SecretSaveToken: hostSec.saveToken,
 			SecretDelete:    hostSec.Delete,
 			SandboxWaker:    s.wakeSandboxHost,
 			SandboxFailure:  whyHostFailed,

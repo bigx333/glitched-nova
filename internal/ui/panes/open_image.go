@@ -3,6 +3,7 @@ package panes
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -19,14 +20,27 @@ import (
 // host; stillHere says that these haven't left this computer.
 func OpenAttachmentImages(st *state.AppState, threadID string, atts []protocol.Attachment, index int, stillHere bool) {
 	backend := st.Backend
-	readLocal := stillHere || st.IsLocalMacHost(resolveThreadHostID(st, threadID))
+	readLocal := !stillHere && st.IsLocalMacHost(resolveThreadHostID(st, threadID))
 	items := make([]visuals.ImageItem, len(atts))
 	for i, a := range atts {
 		tab := state.PaneTab{Kind: state.PaneAttachment, Title: a.Filename, ResourceID: a.ID, Path: a.LocalPath}
 		items[i] = visuals.ImageItem{
 			ID:    "attachment-" + a.ID,
 			Title: attachmentName(tab),
-			Load:  func() visuals.ImageLoader { return attachmentImageLoader(backend, tab, readLocal) },
+			Load: func() visuals.ImageLoader {
+				load := attachmentImageLoader(backend, tab, readLocal)
+				if !stillHere {
+					return load
+				}
+				return func(ctx context.Context) (visuals.LoadedImage, error) {
+					// The hub may not have it yet, or be out of reach. But what it
+					// has is sent, also if the file was changed since.
+					if raw, err := readAttachmentFile(tab.Path); err == nil && (a.SHA256 == "" || fmt.Sprintf("%x", sha256.Sum256(raw)) == strings.ToLower(a.SHA256)) {
+						return visuals.LoadedImage{Data: raw, LocalPath: tab.Path}, nil
+					}
+					return load(ctx)
+				}
+			},
 		}
 	}
 	st.VisualRuntime.OpenImages(items, index)
@@ -113,7 +127,10 @@ func OpenFileFromChat(st *state.AppState, threadID, path string, line int) {
 	}
 }
 
-const imageTooLarge = "The file is too large to show here."
+const (
+	imageTooLarge  = "The file is too large to show here."
+	attachmentGone = "The hub no longer has this file."
+)
 
 // imageLoadError says in the user's words why an image could not be read.
 func imageLoadError(err error) error {
@@ -123,7 +140,7 @@ func imageLoadError(err error) error {
 	case errors.Is(err, protocol.ErrAttachmentTooLarge):
 		return errors.New(imageTooLarge)
 	case errors.Is(err, protocol.ErrAttachmentUnavailable):
-		return errors.New("The hub no longer has this file.")
+		return errors.New(attachmentGone)
 	}
 	return errors.New(fileErrText(err))
 }

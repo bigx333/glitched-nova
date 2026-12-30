@@ -42,6 +42,11 @@ type EventInput struct {
 	EventType  string
 	Payload    json.RawMessage
 	OccurredAt time.Time
+	// HostID is the machine whose copy of the thread the event is about, or ""
+	// for this one's.
+	HostID string
+	// OfDeletion records the event though the thread was deleted: it tells of that.
+	OfDeletion bool
 }
 
 // CommandReceipt records mark-before-execute idempotence for a client command.
@@ -118,6 +123,9 @@ func NewEventSink(s *Store) *EventSink {
 //     returns Duplicate=true with the cached receipt without re-applying anything.
 //  2. Applies ProjectionStatements, inserts Events, inserts the CommandReceipt,
 //     and inserts EffectOutbox rows in ONE sqlite.DB.Transaction.
+//
+// Of a thread that was deleted it records neither events, which then have no
+// Seq, nor effects: work that was still ending may commit some.
 func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult, error) {
 	if e.store.closed.Load() {
 		return CommitResult{}, ErrClosed
@@ -149,21 +157,10 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		acceptedAt = now
 	}
 
-	// Capture current high-water seq in case this commit writes 0 events.
-	var baseSeq int64
-	if len(req.Events) == 0 && req.CommandID != "" {
-		rows, err := e.store.writer.Query(ctx, "SELECT COALESCE(MAX(seq), 0) FROM events")
-		if err != nil {
-			return CommitResult{}, mapSQLiteError(err)
-		}
-		if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
-			baseSeq = asInt64(rows.Values[0][0])
-		}
-	}
-
 	stmts := make([]sqlite.Statement, 0, len(req.ProjectionStatements)+len(req.Events)+len(req.Effects)+1)
 	stmts = append(stmts, req.ProjectionStatements...)
 
+	recorded := false
 	eventIndices := make([]int, 0, len(req.Events))
 	preparedEvents := make([]StoredEvent, 0, len(req.Events))
 	for _, ev := range req.Events {
@@ -176,12 +173,6 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		if threadID == "" {
 			threadID = req.ThreadID
 		}
-		eventIndices = append(eventIndices, len(stmts))
-		stmts = append(stmts, sqlite.Statement{
-			SQL: `INSERT INTO events (thread_id, run_id, event_type, payload_json, occurred_at)
-			      VALUES (?, ?, ?, ?, ?)`,
-			Args: []any{threadID, ev.RunID, ev.EventType, string(payload), timeToInt64(occ)},
-		})
 		preparedEvents = append(preparedEvents, StoredEvent{
 			ThreadID:   threadID,
 			RunID:      ev.RunID,
@@ -189,6 +180,29 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 			Payload:    payload,
 			OccurredAt: occ,
 		})
+		if e.store.deletedThreads[[2]string{ev.HostID, threadID}] && !ev.OfDeletion {
+			eventIndices = append(eventIndices, -1)
+			continue
+		}
+		recorded = true
+		eventIndices = append(eventIndices, len(stmts))
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT INTO events (thread_id, run_id, event_type, payload_json, occurred_at)
+			      VALUES (?, ?, ?, ?, ?)`,
+			Args: []any{threadID, ev.RunID, ev.EventType, string(payload), timeToInt64(occ)},
+		})
+	}
+
+	// Capture current high-water seq in case this commit writes 0 events.
+	var baseSeq int64
+	if !recorded && req.CommandID != "" {
+		rows, err := e.store.writer.Query(ctx, "SELECT COALESCE(MAX(seq), 0) FROM events")
+		if err != nil {
+			return CommitResult{}, mapSQLiteError(err)
+		}
+		if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
+			baseSeq = asInt64(rows.Values[0][0])
+		}
 	}
 
 	if req.CommandID != "" {
@@ -218,6 +232,9 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		if threadID == "" {
 			threadID = req.ThreadID
 		}
+		if e.store.deletedThreads[[2]string{"", threadID}] {
+			continue
+		}
 		effectIndices = append(effectIndices, len(stmts))
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `INSERT INTO effect_outbox
@@ -238,7 +255,7 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 	}
 
 	if len(stmts) == 0 {
-		return CommitResult{}, nil
+		return CommitResult{Events: preparedEvents}, nil
 	}
 
 	results, err := e.store.writer.Transaction(ctx, stmts)
@@ -248,6 +265,9 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 
 	var resultSeq int64 = baseSeq
 	for i, idx := range eventIndices {
+		if idx < 0 {
+			continue
+		}
 		seq := results[idx].LastInsertID
 		preparedEvents[i].Seq = seq
 		resultSeq = seq

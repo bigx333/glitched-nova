@@ -685,7 +685,7 @@ func (s *Server) handleToolCall(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, err
 	}
 
-	res, err := target.handler(ctx, targetArgs)
+	res, err := target.call(ctx, targetArgs)
 	if err != nil {
 		return nil, err
 	}

@@ -84,7 +84,7 @@ func TestIssueSyncFormIsOfOneHub(t *testing.T) {
 	st, sh, tt := navPhone(t)
 	st.Backend = &phoneSyncHub{mockMobileBackend: &mockMobileBackend{}}
 	projects := slices.Clone(st.Projects)
-	sh.openPage(settingsPage("projects"), "")
+	sh.openPage(projectsPage, projects[0].ID)
 	tt.Frame()
 	tapByLabel(t, tt, "Sync issues with GitHub: "+projects[0].Name)
 	advanceFrames(tt, 300*time.Millisecond)
@@ -95,7 +95,7 @@ func TestIssueSyncFormIsOfOneHub(t *testing.T) {
 	st.Projects = projects // The next hub has the same ones.
 	st.Touch(state.DomainConnection, state.DomainData)
 	tt.Frame()
-	sh.openPage(settingsPage("projects"), "")
+	sh.openPage(projectsPage, projects[0].ID)
 	advanceFrames(tt, 300*time.Millisecond)
 	if tt.HasText("Turn on and publish") || !tt.HasText(projects[0].Name) {
 		t.Fatalf("the terms of the last hub: %q", tt.Texts())
@@ -406,4 +406,112 @@ func shown(tt *ui.Tester) []string {
 		out = append(out, fmt.Sprintf("%v %q = %q, on %v, open %v, selected %v", a.Role, a.Name, a.Value, a.Checked, a.Expanded, a.Selected))
 	}
 	return out
+}
+
+// overtakenHubs has the user ask for "C" before the end of the switch to "B" is
+// told. shown says whether the app shows "C" by then.
+type overtakenHubs struct {
+	*mockMobileHubs
+	shown bool
+	err   error
+}
+
+func (h overtakenHubs) SwitchHub(ctx context.Context, hubID string) error {
+	_ = h.mockMobileHubs.SwitchHub(ctx, hubID)
+	h.st.AskForHubSwitch()
+	if h.shown {
+		h.use(state.HubProfileView{ID: "C"})
+		h.st.HubSwitching = true
+	}
+	return h.err
+}
+
+func TestPhoneLateEndOfASwitch(t *testing.T) {
+	for want, how := range map[string]overtakenHubs{"C": {shown: true}, "B": {}, "B, failed": {err: errors.New("late")}} {
+		hubs := &mockMobileHubs{saved: []state.HubProfileView{{ID: "B"}, {ID: "C"}}}
+		st, sh := seededAppState(&mockMobileBackend{}, hubs), NewShell()
+		how.mockMobileHubs = hubs
+		st.Hubs, st.SavedHubs = how, hubs.saved
+		sh.LastThreadID = "opened since"
+		switchHub(st, sh, "B")
+		if st.ActiveHub.ID != want[:1] || !st.HubSwitching || sh.LastThreadID == "" || sh.HubStatusIsErr {
+			t.Errorf("%s: the hub is %q, switching %v, thread %q, error %v", want, st.ActiveHub.ID, st.HubSwitching, sh.LastThreadID, sh.HubStatusIsErr)
+		}
+	}
+}
+
+// The switch to B may end while C is being paired. Until C is there, no other
+// hub can be chosen.
+func TestPhoneNoSwitchWhilePairing(t *testing.T) {
+	hubs := &mockMobileHubs{}
+	st, sh := seededAppState(&mockMobileBackend{}, hubs), NewShell()
+	sh.HubConnectBusy = true // as submitHubConnect and a pairing link set it
+	hubs.use(state.HubProfileView{ID: "B"})
+	if switchHub(st, sh, "A"); len(hubs.switched) != 0 || st.ActiveHub.ID != "B" {
+		t.Fatalf("switched to %v, the hub is %q", hubs.switched, st.ActiveHub.ID)
+	}
+	sh.HubConnectBusy = false
+	if switchHub(st, sh, "A"); len(hubs.switched) != 1 {
+		t.Fatal("no switch once it is paired")
+	}
+}
+
+// A tap on a saved hub leaves the Add machine sheet open while another hub is
+// being paired in it: how the pairing ends shows there.
+func TestPhoneRefusedSwitchKeepsTheSheet(t *testing.T) {
+	saved := []state.HubProfileView{{ID: "B", Name: "Second", Address: "http://second.ts.net:3773"}}
+	hubs := &mockDiscoverMobileHubs{
+		mockMobileHubs: &mockMobileHubs{saved: saved},
+		discoverRes: state.HubDiscoverResult{Hubs: []state.DiscoveredHubView{
+			{Name: "Second", Address: saved[0].Address, Source: "saved", SavedHubID: "B"},
+		}},
+	}
+	st, sh := seededAppState(&mockMobileBackend{}, hubs.mockMobileHubs), NewShell()
+	st.Hubs, st.SavedHubs = hubs, saved
+	sh.MachinesFetched, sh.HubsFetched, sh.HubPairSheetOpen = true, true, true
+	tt := newPhoneTester(st, sh)
+	advanceFrames(tt, time.Second)
+
+	sh.HubConnectBusy = true
+	press(t, tt, "Second")
+	if !sh.HubPairSheetOpen || len(hubs.switched) != 0 {
+		t.Fatalf("the sheet is open: %v; switched to %v", sh.HubPairSheetOpen, hubs.switched)
+	}
+	sh.HubConnectBusy, sh.HubStatusMsg, sh.HubStatusIsErr = false, "The code has expired.", true
+	sh.touch()
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "The code has expired.")
+	press(t, tt, "Second")
+	if sh.HubPairSheetOpen || !slices.Equal(hubs.switched, []string{"B"}) {
+		t.Errorf("the sheet is open: %v; switched to %v", sh.HubPairSheetOpen, hubs.switched)
+	}
+}
+
+// Without a backend a call fails, as it does on the desktop, and whoever made
+// it hears of that: nothing stays on its way for good.
+func TestPhoneCallWithoutABackendFails(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Backend = nil
+	var got error
+	phoneRunCall(st)(0, func(context.Context) error {
+		t.Error("the call was made")
+		return nil
+	}, func(err error) { got = err })
+	if !errors.Is(got, state.ErrBackendUnavailable) {
+		t.Errorf("the call ended with %v", got)
+	}
+	ch := panes.NewChanges()
+	ch.Push(st, phoneRunCall(st), "th-1")
+	if ch.Busy.Peek() || len(st.Toasts) != 1 || st.Toasts[0].Title != "Push failed" {
+		t.Errorf("pushing: %v, toasts %+v", ch.Busy.Peek(), st.Toasts)
+	}
+	// Without a client, the real backend fails the same way.
+	for _, none := range []state.Backend{nil, state.BaseBackend{}} {
+		st.Backend, st.Toasts = none, nil
+		th, _ := st.FindThread("th-1")
+		deleteMobileThread(st, NewShell(), th, "th-1")
+		if _, there := st.FindThread("th-1"); !there || len(st.Toasts) != 1 || st.Toasts[0].Title != "Delete failed" {
+			t.Fatalf("%T: the thread is there: %v, toasts %+v", none, there, st.Toasts)
+		}
+	}
 }

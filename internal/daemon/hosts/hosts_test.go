@@ -370,15 +370,16 @@ func TestSandboxAutoWakeAndPairRedeem(t *testing.T) {
 			}
 			return "", nil, "", os.ErrNotExist
 		},
-		SandboxWaker: func(ctx context.Context, host protocol.Host) (protocol.Host, error) {
+		SandboxWaker: func(ctx context.Context, host protocol.Host) (func(*protocol.Host), error) {
 			wakeCalled.Add(1)
-			host.Status = protocol.HostStatusOnline
-			host.HTTPURL = peerSrv.URL()
-			host.WSURL = peerSrv.WSURL()
-			if host.Sandbox != nil {
-				host.Sandbox.SandboxState = "running"
-			}
-			return host, nil
+			return func(host *protocol.Host) {
+				host.Status = protocol.HostStatusOnline
+				host.HTTPURL = peerSrv.URL()
+				host.WSURL = peerSrv.WSURL()
+				if host.Sandbox != nil {
+					host.Sandbox.SandboxState = "running"
+				}
+			}, nil
 		},
 	})
 	if err != nil {

@@ -294,7 +294,3 @@ func archiveThreadProjection(id string, archived bool, at any, updated int64) sq
 	}
 	return sqlite.Statement{SQL: `UPDATE threads SET archived=?,archived_at=?,updated_at=? WHERE ` + condition, Args: []any{boolToInt(archived), at, updated, id}}
 }
-
-func deleteThreadProjection(id string) sqlite.Statement {
-	return sqlite.Statement{SQL: `DELETE FROM threads WHERE id IN (` + managedThreadIDs + `)`, Args: []any{id}}
-}

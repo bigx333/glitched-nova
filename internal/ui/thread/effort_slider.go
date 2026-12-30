@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
 
@@ -245,6 +246,24 @@ func effortsForSelection(groups []providerModelGroup, providerID, modelID string
 	}
 	return out
 }
+
+// EffortChoice is a level of reasoning that a provider has.
+type EffortChoice struct {
+	ID    protocol.ReasoningEffort
+	Label string
+}
+
+// EffortChoices are the levels to offer for a model on a host, lowest first.
+func EffortChoices(st *state.AppState, hostID, providerID, modelID string) []EffortChoice {
+	var out []EffortChoice
+	for _, e := range effortsForSelection(groupedProvidersForHost(st, hostID), providerID, modelID, false) {
+		out = append(out, EffortChoice{e.id, e.label})
+	}
+	return out
+}
+
+// EffortLabel is the name of a level.
+func EffortLabel(e protocol.ReasoningEffort) string { return effortInfoFor(e, false).label }
 
 // effortLevelIndex locates want in es, falling back to Medium or index 0.
 func effortLevelIndex(es []effortInfo, want protocol.ReasoningEffort) int {

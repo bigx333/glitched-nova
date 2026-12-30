@@ -135,15 +135,19 @@ type settingsPageState struct {
 	SandboxCredBusy         protocol.SandboxProviderID
 	BoatOAuthBusy           *ui.Signal[bool]
 	BoatOAuthEmail          *ui.Signal[string]
-	BoatOAuthClientID       *ui.Signal[string]
 	BoatChallenge           *ui.Signal[*boatauth.Challenge]
-	BoatOAuthStatusErr     *ui.Signal[string]
-	boatOAuthLocalListener *boatLocalOAuthListener
-	boatOAuthFlowID        uint64
-	boatOAuthServerFlowID  uint64
-	boatOAuthEpoch         uint64
-	boatOAuthPinnedCall    func(context.Context, string, any, any) error
+	ShowBoat                *ui.Signal[bool] // its account
+	boatClient              *ui.Signal[bool] // the hub can sign in without a code
+	boatClientSaves         int              // an older answer about boatClient doesn't count
+	boatShown               bool
+	BoatOAuthStatusErr      *ui.Signal[string]
+	boatOAuthLocalListener  *boatLocalOAuthListener
+	boatOAuthFlowID         uint64
+	boatOAuthServerFlowID   uint64
+	boatOAuthEpoch          uint64
+	boatOAuthPinnedCall     func(context.Context, string, any, any) error
 	SandboxStreamBusy       *ui.Signal[string]
+	branchTyped             *string // a branch prefix that isn't saved
 	ShowNewSandbox          *ui.Signal[bool]
 	ShowStoppedSandboxes    *ui.Signal[bool]
 	NewSandboxProviderIdx   *ui.Signal[int]
@@ -271,9 +275,10 @@ func newSettingsPageState() *settingsPageState {
 		SandboxDrafts:           make(map[protocol.SandboxProviderID]*sandboxCredDraft),
 		BoatOAuthBusy:           ui.NewSignal(false),
 		BoatOAuthEmail:          ui.NewSignal(""),
-		BoatOAuthClientID:       ui.NewSignal(""),
 		BoatChallenge:           ui.NewSignal[*boatauth.Challenge](nil),
 		BoatOAuthStatusErr:      ui.NewSignal(""),
+		ShowBoat:                ui.NewSignal(false),
+		boatClient:              ui.NewSignal(false),
 		SandboxStreamBusy:       ui.NewSignal(""),
 		ShowNewSandbox:          ui.NewSignal(false),
 		ShowStoppedSandboxes:    ui.NewSignal(false),
@@ -590,10 +595,12 @@ func settingRowCard(key, title, desc, keywords string, searchQuery func() string
 	})
 }
 
+// persistPrefs saves what the user has changed in the settings. Unlike a change
+// of the window's layout, it says so if there is no hub to save it.
 func persistPrefs(st *state.AppState) {
 	st.ApplyPreferences(st.Preferences)
 	st.Touch(state.DomainData)
-	st.SavePreferences(st.Preferences)
+	st.SavePreferencesThen(st.Preferences, func(error) {})
 }
 
 // savePrefsSaying saves the preferences, and says so once they are.
@@ -1047,7 +1054,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 				return st.Track(state.DomainTheme, state.DomainData)
 			}, func(_, _ uint64) { ss.showSavedTheme(st) })
 			isCustomActive := func() bool {
-				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-") || ss.CustomThemeOpen.Get()
+				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-")
 			}
 			customMode := func() string {
 				if ss.CustomThemeMode.Get() == 0 {
@@ -1773,6 +1780,7 @@ func effectiveShortcutsCatalog(saved []protocol.ShortcutBinding) []protocol.Shor
 func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := p.Settings
 
+	setBoxGap()
 	settingRowCard("sc-opt-meta", "Terminal Option-as-Meta", "Treat macOS Option key as Meta/Esc inside embedded PTY shell panes.", "option meta alt terminal", q, pal, func() {
 		prefSwitch(st, "set-opt-meta", "Terminal Option-as-Meta", func() bool {
 			return st.Preferences.OptionAsMeta
@@ -1781,7 +1789,10 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 		})
 	})
 
-	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+	if phoneKit() != nil {
+		setGroupTitle("Keys of the desktop app", nil)
+	}
+	setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
 		setField(ss.ShortcutSearch).
 			Placeholder("Search shortcuts...").
 			Key("sc-search").
@@ -1821,21 +1832,23 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 		return true
 	})
 
+	setBoxGap()
 	setCard("sc-list-card", func() {
 		ui.For(filteredShortcuts.Get, func(sc protocol.ShortcutBinding) string { return sc.Action }, func(sc protocol.ShortcutBinding) {
 			act := sc.Action
 			setListItem("sc-row-" + act).
 				Style(style.Padding(theme.Space6, theme.Space16)).
 				Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-						theme.Label(theme.BodyStrong, sc.Label, style.Color{}).Style(style.SingleLine(true))
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), setBeside(180), style.Wrap(phoneKit() != nil)).Children(func() {
+						theme.Label(theme.BodyStrong, sc.Label, style.Color{}).Style(style.SingleLine(phoneKit() == nil))
 						theme.Small.Apply(ui.Text(sc.Category)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					})
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(phoneKit() != nil)).Children(func() {
 						ui.Show(func() bool { return ss.RebindingAction.Get() == act }, func() {
 							setField(ss.RebindDraftKeys).
 								Key("sc-rebind-input-" + act).
 								Label("Keys for " + sc.Label).
+								Placeholder(phoneText("", "Such as Cmd+Shift+K")).
 								Style(style.Width(120))
 							setPrimaryButton("sc-rebind-save-"+act, "checkmark", "Set", func() {
 								if len(st.Preferences.Shortcuts) == 0 {
@@ -2404,8 +2417,9 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 		}
 	})
 
+	setBoxGap()
 	setBox("imp-header-card").Children(func() {
-		setBoxHeader("Import Local CLI Sessions", "Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", func() {
+		setBoxHeader(phoneText("Import Local CLI Sessions", "Claude Code and Codex sessions"), phoneText("Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", "Looks through ~/.claude and ~/.codex on the hub and makes threads of what it finds there."), func() {
 			setButton("imp-scan", "magnifyingglass", "Scan Disk", false, func() {
 				scanImportCandidates(st, ss, true)
 			})
@@ -2420,8 +2434,15 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 				}
 				return n
 			}
-			ui.DynamicOn(selectedCount, func(cnt int) {
-				setPrimaryButton("imp-run", "square.and.arrow.down", fmt.Sprintf("Import Selected (%d)", cnt), func() {
+			type importKey struct {
+				count   int
+				running bool
+			}
+			ui.DynamicOn(func() importKey { return importKey{selectedCount(), ss.ImportRunning.Get()} }, func(k importKey) {
+				setSpecButton("imp-run", theme.ButtonSpec{Variant: theme.ButtonPrimary, Icon: "square.and.arrow.down", Label: fmt.Sprintf("Import Selected (%d)", k.count), Loading: k.running, Disabled: k.running}).OnClick(func() {
+					if ss.ImportRunning.Peek() {
+						return
+					}
 					selIDs := make([]string, 0)
 					for _, cand := range ss.ImportCandidates {
 						if ss.ImportSelected.PeekHas(cand.ID) {
@@ -2508,7 +2529,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 						ui.DynamicOn(func() style.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c style.Color) {
 							theme.Icon("checkmark", theme.IconControl, c)
 						})
-						theme.Small.Apply(ui.Text(fmt.Sprintf("Imported %d session(s) into local Nova threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount))).
+						theme.Small.Apply(ui.Text(fmt.Sprintf(phoneText("Imported %d session(s) into local Nova threads (%d skipped).", "Imported %d session(s) (%d skipped)."), ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount))).
 							Style(style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneSuccess).Ink }))
 					})
 			})
@@ -2520,13 +2541,13 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 		}, func() {
 			ui.Text(func() string {
 				if ss.ImportScanning.Get() {
-					return "Scanning local Claude Code and Codex session transcripts..."
+					return phoneText("Scanning local Claude Code and Codex session transcripts...", "Looking for Claude Code and Codex sessions on the hub…")
 				}
 				_ = ss.importRev.Get()
 				if ss.importProblem != "" {
 					return "Couldn't look for sessions: " + ss.importProblem
 				}
-				return "No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan."
+				return phoneText("No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan.", "The hub has no Claude Code or Codex sessions of its own. Tap Scan Disk to look again.")
 			}).Style(style.TextColor(func() style.Color {
 				if ss.ImportScanning.Get() {
 					return pal.Get().TextMuted
@@ -2542,12 +2563,12 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 					cid := item.ID
 					setListItem("imp-row-" + cid).
 						Children(func() {
-							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-								renderCheckToggle("imp-chk-"+cid, func() bool { return ss.ImportSelected.Has(cid) }, func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), setBeside(260)).Children(func() {
+								setCheck("imp-chk-"+cid, "Import "+item.Title, func() bool { return ss.ImportSelected.Has(cid) }, func() {
 									ss.ImportSelected.Toggle(cid)
 								}, pal)
 								ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
-									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(phoneKit() != nil)).Children(func() {
 										theme.BodyStrong.Apply(ui.Text(item.Title)).Style(style.TextColor(style.Palette.Text))
 										theme.NeutralChip(item.Source)
 										if item.AlreadyImport {
@@ -2555,7 +2576,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 										}
 									})
 									theme.Small.Apply(ui.Text(item.SourcePath)).
-										Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true))
+										Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(phoneKit() == nil))
 								})
 							})
 							theme.Tabular(theme.Small.Apply(ui.Text(fmt.Sprintf("%d msgs · %s", item.MessageCount, formatRelTime(item.UpdatedAt))))).
@@ -2776,13 +2797,23 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 }
 
 func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	branchSig := prefStringSignal(st, func() string { return st.Preferences.BranchPref })
+	ss := p.Settings
+	branchSig := prefStringSignal(st, func() string {
+		if ss.branchTyped != nil {
+			return *ss.branchTyped
+		}
+		return st.Preferences.BranchPref
+	})
 
 	setGroupTitle("Commit & branch defaults", nil)
 	setCard("set-git-card", func() {
 		settingRowItem("git-branch-pref", "Branch prefix", "Begins the branches of new worktrees that nobody has named, in place of glitched-nova/.", "git branch prefix", q, pal, func() {
 			setField(branchSig).
 				Placeholder("glitched-nova/").
+				OnChange(func() {
+					typed := branchSig.Peek()
+					ss.branchTyped = &typed
+				}).
 				Key("set-git-branch-pref").
 				Style(style.Width(160))
 		})
@@ -2802,7 +2833,7 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 				st.PushToast(state.ToastWarning, "Branch prefix not saved", err.Error())
 				return
 			}
-			st.Preferences.BranchPref = prefix
+			st.Preferences.BranchPref, ss.branchTyped = prefix, nil
 			savePrefsSaying(st, state.ToastSuccess, "Saved", "Git & PR settings updated")
 		})
 	})

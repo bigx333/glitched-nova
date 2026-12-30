@@ -713,6 +713,12 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 				Branch: "main",
 			},
 		}, result)
+	case protocol.MethodSandboxOAuthStatus: // a hub that was given a client has one
+		configured := slices.ContainsFunc(b.calls, func(c recordedCall) bool {
+			p, _ := c.Params.(protocol.SandboxSetCredentialsParams)
+			return p.Extra["oauth_client_id"] != ""
+		})
+		return decodeInto(protocol.SandboxOAuthStatusResult{ProviderID: protocol.SandboxProviderBoat, ClientConfigured: configured}, result)
 	case protocol.MethodSandboxOAuthStart:
 		if b.boatOAuthStartRes != nil {
 			return decodeInto(b.boatOAuthStartRes, result)
@@ -1971,8 +1977,8 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add relation -> calls issue.relationAdd
-	pg.Issues.NewRelationTargetID.Set("iss-2")
-	pg.Issues.NewRelationKind.Set(protocol.IssueRelationRelated)
+	pg.Issues.Drafts(st, "iss-1").Target.Set("iss-2")
+	pg.Issues.Drafts(st, "iss-1").Kind.Set(protocol.IssueRelationRelated)
 	tt.Frame()
 	if err := tt.Click("Add Relation"); err != nil {
 		t.Fatalf("click Add Relation: %v", err)
@@ -2572,6 +2578,7 @@ type mockPageHubController struct {
 	switched     []string
 	removed      []string
 	peerJoinCall int
+	st           *state.AppState // the app that it switches, as the real one does
 }
 
 func (m *mockPageHubController) ListHubs(context.Context) ([]state.HubProfileView, string, error) {
@@ -2588,7 +2595,10 @@ func (m *mockPageHubController) SwitchHub(_ context.Context, hubID string) error
 	m.switched = append(m.switched, hubID)
 	m.activeID = hubID
 	for i := range m.hubs {
-		m.hubs[i].Active = m.hubs[i].ID == hubID
+		if m.hubs[i].Active = m.hubs[i].ID == hubID; m.hubs[i].Active {
+			m.st.SetActiveHub(m.hubs[i])
+			m.st.HubSwitching = false
+		}
 	}
 	return nil
 }
@@ -2618,6 +2628,8 @@ func (m *mockPageHubController) AddAndConnectHub(_ context.Context, params state
 		for i := range m.hubs {
 			m.hubs[i].Active = m.hubs[i].ID == prof.ID
 		}
+		m.st.SetActiveHub(prof)
+		m.st.HubSwitching = false
 	}
 	return prof, nil
 }
@@ -2672,7 +2684,7 @@ func newHubSettingsTester(t *testing.T) (*recordingBackend, *state.AppState, *mo
 	localHub := state.DefaultLocalHubProfile()
 	localHub.HostID = "host-macbook-peer"
 	hubCtrl := &mockPageHubController{activeID: "local", hubs: []state.HubProfileView{localHub}}
-	st.Hubs = hubCtrl
+	st.Hubs, hubCtrl.st = hubCtrl, st
 
 	pg := pages.NewPages()
 	pg.Settings.DevicesFetched = true
@@ -2757,7 +2769,7 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	if !st.IsRemoteHub() || st.ActiveHubLabel() != "prod-vps" {
 		t.Fatalf("expected active remote hub prod-vps, got %+v", st.ActiveHub)
 	}
-	if !tt.HasText("Hub server (vps-01)") || !tt.HasText("Threads created on this host run directly on your connected VPS hub.") {
+	if !tt.HasText("Hub server (vps-01)") || !tt.HasText("The machine that the hub runs on.") {
 		t.Fatalf("expected Hub server heading & subtitle on remote hub; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Enable pairing mode") || tt.HasText("Pairing mode") {
@@ -3032,10 +3044,14 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if tt.HasText("Apply & Save") {
 		t.Fatalf("expected Custom theme controls folded until Custom card is clicked; texts=%q", tt.Texts())
 	}
+	active := strings.Count(strings.Join(tt.Texts(), "\n"), "Active")
 	if err := tt.Click("Custom"); err != nil {
 		t.Fatalf("click Custom theme card: %v", err)
 	}
 	tt.Frame()
+	if got := strings.Count(strings.Join(tt.Texts(), "\n"), "Active"); got != active {
+		t.Fatalf("opening the editor changes the themes marked Active from %d to %d", active, got)
+	}
 	for _, wellLabel := range []string{"Accent color", "Background color", "Surface color"} {
 		if _, ok := tt.Find(wellLabel); !ok {
 			t.Fatalf("expected native ColorWell %q inside folded Custom theme panel; texts=%q", wellLabel, tt.Texts())
@@ -4747,6 +4763,21 @@ func TestSettingsProjectsEmptyState(t *testing.T) {
 	tt.Frame()
 	if !st.AddProjectModal.Open {
 		t.Fatalf("expected AddProjectModal opened from empty state")
+	}
+}
+
+// Without the projects of a machine that is away, nobody knows that there are none.
+func TestSettingsProjectsOfAMachineThatIsAway(t *testing.T) {
+	_, st, _, tt := newProjectSettingsTest(t, nil)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true})
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{}})
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if tt.HasText("No projects linked") || !tt.HasText("Attic didn't answer") || !tt.HasText("Add Project") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Try Again"); err != nil {
+		t.Fatal(err)
 	}
 }
 

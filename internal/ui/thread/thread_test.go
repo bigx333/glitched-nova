@@ -623,7 +623,8 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 			UpdatedAt:    now,
 		},
 	}
-	st.CommandOutputs["ti-1"] = "ok glitched-nova/internal/ui/thread (tail)"
+	out := state.ItemKey{ThreadID: tid, ItemID: "ti-1"}
+	st.CommandOutputs[out] = state.CommandOutput{Text: "ok glitched-nova/internal/ui/thread (tail)"}
 
 	view := func() {
 		theme.ApplySystemTheme(theme.Overrides{})
@@ -677,8 +678,8 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	if err := tt.Click("Load full output"); err != nil {
 		t.Fatalf("click Load full output failed: %v", err)
 	}
-	if !strings.Contains(st.CommandOutputs["ti-1"], "FULL_JOURNAL_LINE") {
-		t.Fatalf("expected full tool output loaded, got %q", st.CommandOutputs["ti-1"])
+	if !strings.Contains(st.CommandOutputs[out].Text, "FULL_JOURNAL_LINE") {
+		t.Fatalf("expected full tool output loaded, got %q", st.CommandOutputs[out].Text)
 	}
 
 	// 4. Click Copy on assistant message and verify clipboard populated.
@@ -1254,6 +1255,43 @@ func TestHomeViewConsumesRouteNewQueryAndComposeDraft(t *testing.T) {
 	}
 	if len(mb.createdThreads) != 2 || mb.createdThreads[1].InitialPrompt != "Audit daemon reconnect backoff" {
 		t.Fatalf("expected second thread with hydrated ComposeDraft, got %+v", mb.createdThreads)
+	}
+}
+
+// A new thread from an issue is for the issue's project if the hub has that,
+// whether the New thread page is open already or not.
+func TestHomeViewTakesTheProjectOfItsRoute(t *testing.T) {
+	for _, tc := range []struct{ project, wantHost, wantProject string }{
+		{"near", "", "near"}, {"far", "box", "far"}, {"gone", "", "first"}, {"nowhere", "", "first"}, {"", "", "first"},
+	} {
+		for _, open := range []bool{false, true} {
+			mb := &mockBackend{}
+			st := state.NewAppState(mb)
+			st.Sound.SetMuted(true)
+			st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+			st.Projects = []protocol.Project{{ID: "first", Name: "First", RootPath: "/first"}, {ID: "near", Name: "Near", RootPath: "/near"}, {ID: "far", Name: "Far", HostID: "box", RootPath: "/far"}, {ID: "nowhere", Name: "Nowhere", HostID: "box"}}
+			start := func() { st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-42", Project: tc.project}) }
+			if !open {
+				start()
+			}
+			tt := ui.NewTester(func() {
+				theme.ApplySystemTheme(theme.Overrides{})
+				thread.HomeView(st)
+			}, 1100, 760)
+			if open {
+				start()
+				tt.Frame()
+			}
+			if r := st.ActiveRoute(); r.Query != "" || r.Project != "" {
+				t.Errorf("the route keeps %+v", r)
+			}
+			if err := tt.Click("Start"); err != nil {
+				t.Fatalf("%q, open %v: %v; texts %q", tc.project, open, err, tt.Texts())
+			}
+			if len(mb.createdThreads) != 1 || mb.createdThreads[0].ProjectID != tc.wantProject || mb.createdThreads[0].HostID != tc.wantHost {
+				t.Errorf("%q, open %v: created %+v, want %q on %q", tc.project, open, mb.createdThreads, tc.wantProject, tc.wantHost)
+			}
+		}
 	}
 }
 
@@ -5576,7 +5614,7 @@ func TestAssistantCopyButtonHiddenWhileEmptyStreaming(t *testing.T) {
 }
 
 func TestUserMessageRendersMarkdownAndCopiesRawText(t *testing.T) {
-	st := state.NewAppState(nil)
+	st := state.NewAppState(&mockBackend{})
 	st.Sound.SetMuted(true)
 	tid := "thr-user-md"
 	now := time.Now()

@@ -24,13 +24,14 @@ type issuesUI struct {
 	talk state.IssueTalk
 
 	search, project *ui.Signal[string]
-	more            map[string]int // rows shown beyond the first ones, by state
+	more            map[string]int // rows shown beyond the first ones, by issueGroup.more
 	moreRev         *ui.Signal[int]
 	scroll          *ui.ScrollState
 	refreshing      *ui.Signal[bool]
 
 	filters issueFilters
 	picking issuePicking
+	relate  issueRelate
 
 	stateSheet, prioritySheet, labelsSheet *ui.Signal[bool]
 
@@ -43,13 +44,13 @@ func newIssuesUI() *issuesUI {
 	return &issuesUI{
 		open: ui.NewSignal(""), search: ui.NewSignal(""), project: ui.NewSignal(""),
 		more: make(map[string]int), moreRev: ui.NewSignal(0), scroll: ui.NewScrollState(), refreshing: ui.NewSignal(false),
-		filters: newIssueFilters(), picking: newIssuePicking(), stateSheet: ui.NewSignal(false), prioritySheet: ui.NewSignal(false), labelsSheet: ui.NewSignal(false),
+		filters: newIssueFilters(), picking: newIssuePicking(), relate: newIssueRelate(), stateSheet: ui.NewSignal(false), prioritySheet: ui.NewSignal(false), labelsSheet: ui.NewSignal(false),
 		formSheet: ui.NewSignal(false), formFor: ui.NewSignal(""), forms: make(map[string]*issueForm),
 	}
 }
 
 func (is *issuesUI) sheets() []*ui.Signal[bool] {
-	return []*ui.Signal[bool]{is.stateSheet, is.prioritySheet, is.labelsSheet, is.formSheet, is.filters.open, is.picking.sheet}
+	return []*ui.Signal[bool]{is.stateSheet, is.prioritySheet, is.labelsSheet, is.formSheet, is.filters.open, is.picking.sheet, is.relate.open}
 }
 
 func (is *issuesUI) closeSheets() {
@@ -69,6 +70,7 @@ func (is *issuesUI) leaveHub() {
 	is.project.Set("")
 	is.filters.state.Set("")
 	is.filters.label.Set("")
+	clear(is.more)
 	is.closeSheets()
 	is.picking.stop()
 	is.refreshing.Set(false)
@@ -88,6 +90,7 @@ type issueRow struct {
 
 type issueGroup struct {
 	state protocol.IssueState
+	more  string // its key in issuesUI.more
 	total int
 	rows  []issueRow
 }
@@ -109,15 +112,22 @@ func closedIssueState(st protocol.IssueState) bool {
 }
 
 func newIssuesView(st *state.AppState, is *issuesUI) issuesView {
-	states := st.OrderedIssueStates()
 	all := state.IssueFilter{Priority: state.AnyIssuePriority}
-	v := issuesView{waiting: states == nil, any: len(all.Of(st.Issues)) > 0}
+	found := len(all.Of(st.Issues)) > 0
 	all.Query, all.ProjectID = is.search.Get(), is.project.Get()
 	all.StateID, all.LabelID, all.Priority = is.filters.state.Get(), is.filters.label.Get(), is.filters.priority.Get()
-	issues := all.Of(st.Issues)
+	v := is.viewOf(st, all)
+	v.any = found
+	return v
+}
+
+// viewOf has the issues that pass all, by state.
+func (is *issuesUI) viewOf(st *state.AppState, all state.IssueFilter) issuesView {
+	states, issues := st.OrderedIssueStates(), all.Of(st.Issues)
+	v := issuesView{waiting: states == nil, any: len(issues) > 0}
 	for _, ws := range states {
-		g := issueGroup{state: ws}
-		show := is.more[ws.ID]
+		g := issueGroup{state: ws, more: all.CaptainID + "/" + ws.ID}
+		show := is.more[g.more]
 		if !closedIssueState(ws) || strings.TrimSpace(all.Query) != "" || all.StateID != "" {
 			show += issueRowsFirst
 		}
@@ -261,15 +271,20 @@ func renderIssueProjects(st *state.AppState, is *issuesUI) {
 	})
 }
 
+// renderIssuesWaiting says that the hub has not sent its issues yet.
+func renderIssuesWaiting(st *state.AppState) {
+	if issuesOffline(st) {
+		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."})
+		return
+	}
+	loadingState("Loading issues…")
+}
+
 func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	is := s.issues
 	switch {
-	case v.waiting && issuesOffline(st):
-		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."})
-		return
 	case v.waiting:
-		loadingState("Loading issues…")
-
+		renderIssuesWaiting(st)
 		return
 	case !v.any:
 		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No issues yet", Body: "Create one to track work, or ask an agent to.", Action: func() {
@@ -288,42 +303,48 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	}
 	picking := is.picking.on.Get()
 	for i, g := range v.groups {
-		ui.Column().Key("issues-state-"+g.state.ID).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-			label := theme.SectionLabelSpec{Title: g.state.Name, Count: strconv.Itoa(g.total), Dot: state.IssueStateColor(theme.Current(), g.state)}
-			if i == 0 && !picking {
-				label.Trailing = func() {
-					Button("mobile-issues-select", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Select", AccessLabel: "Select issues"}).
-						Style(style.Margin(-16, -8, -16, 0)). // no higher than the label, so that the list stays where it is
-						OnClick(func() {
-							mygo.Haptics.Selection()
-							is.picking.start("")
-						})
-				}
+		var trailing func()
+		if i == 0 && !picking {
+			trailing = func() {
+				Button("mobile-issues-select", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Select", AccessLabel: "Select issues"}).
+					Style(style.Margin(-16, -8, -16, 0)). // no higher than the label, so that the list stays where it is
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						is.picking.start("")
+					})
 			}
-			SectionLabel(label)
-			Group(func() {
-				for _, row := range g.rows {
-					renderIssueRow(is, row, g.state.Name, picking)
-				}
-				left := g.total - len(g.rows)
-				if left == 0 {
-					return
-				}
-				title, count := "Show more", strconv.Itoa(left)+" left"
-				if len(g.rows) == 0 {
-					title, count = "Show "+strings.ToLower(g.state.Name), strconv.Itoa(left)
-				}
-				GroupRow("issues-more-"+g.state.ID, GroupRowSpec{Title: title, Value: count, AccessLabel: title + ", " + count}).OnClick(func() {
-					mygo.Haptics.Selection()
-					is.more[g.state.ID] += issueRowsMore
-					is.moreRev.Set(is.moreRev.Peek() + 1)
-				})
-			})
-		})
+		}
+		renderIssueGroup(is, g, &is.picking, picking, trailing)
 	}
 }
 
-func renderIssueRow(is *issuesUI, it issueRow, stateName string, picking bool) {
+// renderIssueGroup has the issues of one state. Without pick, they can't be
+// selected.
+func renderIssueGroup(is *issuesUI, g issueGroup, pick *issuePicking, picking bool, trailing func()) {
+	ui.Column().Key("issues-state-"+g.state.ID).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+		SectionLabel(theme.SectionLabelSpec{Title: g.state.Name, Count: strconv.Itoa(g.total), Dot: state.IssueStateColor(theme.Current(), g.state), Trailing: trailing})
+		Group(func() {
+			for _, row := range g.rows {
+				renderIssueRow(is, row, g.state.Name, pick, picking)
+			}
+			left := g.total - len(g.rows)
+			if left == 0 {
+				return
+			}
+			title, count := "Show more", strconv.Itoa(left)+" left"
+			if len(g.rows) == 0 {
+				title, count = "Show "+strings.ToLower(g.state.Name), strconv.Itoa(left)
+			}
+			GroupRow("issues-more-"+g.state.ID, GroupRowSpec{Title: title, Value: count, AccessLabel: title + ", " + count}).OnClick(func() {
+				mygo.Haptics.Selection()
+				is.more[g.more] += issueRowsMore
+				is.moreRev.Set(is.moreRev.Peek() + 1)
+			})
+		})
+	})
+}
+
+func renderIssueRow(is *issuesUI, it issueRow, stateName string, pick *issuePicking, picking bool) {
 	RowSeparator(ScreenMargin + IconRow + rowGap)
 	row := ui.Row().Key("issue-"+it.id).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
@@ -332,22 +353,22 @@ func renderIssueRow(is *issuesUI, it issueRow, stateName string, picking bool) {
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			if picking {
-				is.picking.toggle(it.id)
+				pick.toggle(it.id)
 			} else {
 				is.open.Set(it.id)
 			}
 		})
 	if picking {
-		row.Checked(func() bool { return is.picking.has(it.id) })
-	} else {
+		row.Checked(func() bool { return pick.has(it.id) })
+	} else if pick != nil {
 		row.OnLongPress(func() {
 			mygo.Haptics.Selection()
-			is.picking.start(it.id)
+			pick.start(it.id)
 		})
 	}
 	PressFill(row, theme.Palette{}).Children(func() {
 		if picking {
-			pickCircle(func() bool { return is.picking.has(it.id) })
+			pickCircle(func() bool { return pick.has(it.id) })
 		} else {
 			issuePriorityIcon(it.priority)
 		}
@@ -439,7 +460,7 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		return "Issue"
 	}, func() {
 		backButton(st, s, "mobile-issue-back")
-	}, func() {
+	}, func(func() float32) {
 		ui.Show(func() bool { return issue() != nil }, func() {
 			navIconButton("mobile-issue-edit", "Edit issue", func() {
 				theme.Icon("square.and.pencil", IconNav, style.Palette.Text)
@@ -488,6 +509,11 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 					})
 					renderIssueDescription(s, issue)
 					ui.Dynamic(func() {
+						if iss := issue(); iss != nil {
+							renderIssueRelations(st, is, iss)
+						}
+					})
+					ui.Dynamic(func() {
 						_ = st.Track(state.DomainThreads)
 						if iss := issue(); iss != nil {
 							renderIssueLinks(st, s, iss)
@@ -498,7 +524,14 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 			})
 		renderCommentBox(st, is, id)
 	}, func() {
-		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "This issue is gone", Body: "It was deleted or archived."})
+		ui.Dynamic(func() { // A link can come before the issues.
+			_ = st.Track(state.DomainData, state.DomainConnection)
+			if st.OrderedIssueStates() == nil {
+				renderIssuesWaiting(st)
+				return
+			}
+			EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "This issue is gone", Body: "It was deleted or archived."})
+		})
 	})
 }
 
@@ -686,7 +719,8 @@ func textBox(key string, value *ui.Signal[string], placeholder, label string, mi
 type issueForm struct {
 	was            protocol.Issue // what is edited, as it was when the form opened
 	title, desc    *ui.Signal[string]
-	project, state *ui.Signal[string] // of a new issue, as is the priority
+	project, state *ui.Signal[string] // of a new issue, as are the two below
+	assignee       *ui.Signal[string]
 	priority       *ui.Signal[protocol.IssuePriority]
 	busy           *ui.Signal[bool]
 	problem        *ui.Signal[string] // why it was not saved
@@ -695,13 +729,14 @@ type issueForm struct {
 func newIssueForm(was protocol.Issue) *issueForm {
 	return &issueForm{
 		was: was, title: ui.NewSignal(was.Title), desc: ui.NewSignal(was.Description),
-		project: ui.NewSignal(was.ProjectID), state: ui.NewSignal(was.StateID), priority: ui.NewSignal(was.Priority),
+		project: ui.NewSignal(was.ProjectID), state: ui.NewSignal(was.StateID), assignee: ui.NewSignal(was.Assignee), priority: ui.NewSignal(was.Priority),
 		busy: ui.NewSignal(false), problem: ui.NewSignal(""),
 	}
 }
 
 func (f *issueForm) written() bool {
-	return f.title.Peek() != f.was.Title || f.desc.Peek() != f.was.Description || f.priority.Peek() != f.was.Priority
+	return f.title.Peek() != f.was.Title || f.desc.Peek() != f.was.Description || f.priority.Peek() != f.was.Priority ||
+		f.assignee.Peek() != f.was.Assignee
 }
 
 // openIssueForm opens the form of the issue id, or of a new one. It has what
@@ -804,6 +839,9 @@ func renderIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm)
 					}
 					return out
 				}, st)
+				sheetInset().Children(func() {
+					Field("mobile-issue-assignee", f.assignee, FieldSpec{Label: "Assignee"}).Placeholder("Optional")
+				})
 			}
 		})
 	})
@@ -856,7 +894,7 @@ func saveIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm) {
 	}
 	call, epoch := st.PinHub().Call, st.HubEpoch()
 	var got protocol.Issue
-	made := protocol.IssueCreateParams{Title: title, Description: desc, Priority: f.priority.Peek(), ProjectID: f.project.Peek(), StateID: f.state.Peek()}
+	made := protocol.IssueCreateParams{Title: title, Description: desc, Priority: f.priority.Peek(), ProjectID: f.project.Peek(), StateID: f.state.Peek(), Assignee: strings.TrimSpace(f.assignee.Peek())}
 	work := func(ctx context.Context) (err error) {
 		got, err = state.CreateIssue(ctx, call, made)
 		return err
@@ -888,8 +926,9 @@ func saveIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm) {
 		if epoch != st.HubEpoch() {
 			return
 		}
+		shown := is.formSheet.Peek() && is.formFor.Peek() == key
 		done(got)
-		if id == "" {
+		if id == "" && shown { // else the user went on to something else
 			is.open.Set(got.ID)
 		}
 	})

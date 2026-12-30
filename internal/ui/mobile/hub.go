@@ -51,8 +51,6 @@ func (s *Shell) watchHub(st *state.AppState) func(build func()) {
 		_ = st.TrackAll()
 		return inUse()
 	}, func(now, _ hub) {
-		// A switch begins the epoch and then sets the ID, so this can run for
-		// each: first with the old ID, which gives the old hub its drafts back.
 		if now.epoch != at.epoch || at.id != "" && now.id != at.id {
 			s.leaveHub(st, at.id)
 			left.Set(left.Peek() + 1) // after it is empty
@@ -81,8 +79,12 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)
 	s.contextSheet.Set(false)
-	s.syncBoatSignIn(st)
+	s.workSheet.Set(false)
+	s.gitQuestion++ // The answer is of this hub.
+	s.gitAsked = projectFolder{}
 	s.threadMenu.open.Set(false)
+	s.message.leaveHub()
+	s.tool.leaveHub()
 	s.issues.leaveHub()
 	if p := findPage(s.Page.Key); p != nil && p.InThread {
 		s.Page = PageRef{} // it is nothing without its thread
@@ -95,7 +97,7 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != "" || v.composing
 	})
 	for i := range s.trail {
-		s.trail[i].picks = draftPicks{}
+		s.trail[i].picks, s.trail[i].scroll = draftPicks{}, nil
 	}
 	s.ActiveThreadID, s.LastThreadID, s.ComposingNew = "", "", false
 	s.placed = false // back doesn't lead to what was open
@@ -113,7 +115,6 @@ type hubForms struct {
 	AccessSheetOpen      bool
 	TodoSheetOpen        bool
 	ProjectSheetOpen     bool
-	NewSandboxSheetOpen  bool
 	NewCaptainSheetOpen  bool
 	SnoozeSheetOpen      bool
 	NeedsYouSheetOpen    bool
@@ -166,14 +167,9 @@ type hubForms struct {
 	ProjectBrowseRequestSeq    int
 	ProjectCheckoutsRequestSeq int
 	ProjectInspectRequestSeq   int
-
-	// The form of a new sandbox.
-	NewSandboxProvider protocol.SandboxProviderID
-	NewSandboxName     string
-	NewSandboxSize     string
-	NewSandboxRepoURL  string
-	NewSandboxBusy     bool
-	NewSandboxError    string
+	addingProject              bool // see addProject
+	picksBeforeAdding          *draftPicks
+	projectSheetSession        int // counts the times the sheet was opened
 
 	// The form of a new Captain.
 	NewCaptainInitialized bool

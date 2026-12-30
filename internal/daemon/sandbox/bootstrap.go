@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 
+	novaclient "glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
 )
@@ -1095,7 +1096,7 @@ func waitForNovadHealth(
 	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := novaclient.StayOnHub(&http.Client{Timeout: 5 * time.Second})
 	var lastErr error
 
 	for {
@@ -1240,11 +1241,7 @@ func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method,
 
 	resp, err := client.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			ue.URL = redactURLForError(ue.URL)
-		}
-		return 0, nil, err
+		return 0, nil, novaclient.HubRequestError(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

@@ -76,7 +76,7 @@ func setBoxHeader(title, desc string, trailing func()) ui.Element {
 			}
 		})
 		if trailing != nil {
-			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(trailing)
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(!phone), s.Wrap(phone)).Children(trailing)
 		}
 	})
 }

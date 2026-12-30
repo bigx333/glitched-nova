@@ -59,12 +59,13 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 			renderTodoStrip(st, s, threadID)
-			renderChatTimeline(st, s, threadID)
+			chatHeight := renderChatTimeline(st, s, threadID)
 			if threadID != "" || !bottomBarVisible {
 				needsYouBar(st, s)
 			}
 
 			renderLimitNotice(st, threadID)
+			renderSandboxGitHubNotice(st, threadID)
 
 			// Actionable error banner docked above the composer when a thread/Captain errored.
 			ui.Dynamic(func() {
@@ -134,7 +135,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				})
 			})
 
-			renderTouchComposer(st, s, threadID, bottomBarVisible)
+			renderTouchComposer(st, s, threadID, bottomBarVisible, chatHeight)
 		})
 	})
 }

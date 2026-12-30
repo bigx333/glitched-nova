@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -33,6 +34,16 @@ type PhoneKit struct {
 	// CodeLink and OnLink follow the links in Markdown.
 	CodeLink func(code string) (dest string, ok bool)
 	OnLink   func(dest string)
+	// UseHub switches to a machine, or asks for what that takes.
+	UseHub func(e state.MachineEntry)
+	// NewThread starts a chat on a machine.
+	NewThread func(hostID string)
+	// OpenBoat shows the account of boat.dev on a screen of its own.
+	OpenBoat func()
+	// OpenProject shows a project on a screen of its own, and AddProject the
+	// ways to add one.
+	OpenProject func(id string)
+	AddProject  func()
 	// Notifications builds the switch of the phone's own notifications. The
 	// hub's preference is that of the desktop apps.
 	Notifications func()
@@ -56,10 +67,9 @@ var phoneNotes = map[string]string{
 	"gen-pages-pos":          desktopOnly,
 	"gen-floating-browser":   desktopOnly,
 	"gen-prompt-suggestions": "On the phone, tap the suggestion to fill it in.",
-	"app-code-font":          desktopOnly,
 	"app-diff-layout":        desktopOnly,
-	"th-subagents":           "Only for the desktop app; the phone has no tabs.",
-	"git-sign":               "Only for the desktop app; the phone doesn't commit.",
+	"th-subagents":           "Only for the desktop app; the phone has no thread tabs.",
+	"sc-opt-meta":            "Only for the desktop app.",
 	"notif-sys":              "This switch is for this phone alone.",
 	"app-bg":                 "The phone shows only Aurora; the others are for the desktop app.",
 }
@@ -95,17 +105,148 @@ func (p *Pages) RenderPhoneSettings(st *state.AppState, section string, kit *Pho
 	})
 }
 
-// RenderPhoneHubSettings builds the settings of the hub itself, which the
-// desktop has among its machines.
+// RenderPhoneHubSettings builds what the desktop has under its machines: the
+// settings of the hub itself, the sandbox providers and the deleted machines.
 func (p *Pages) RenderPhoneHubSettings(st *state.AppState, kit *PhoneKit) {
 	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		p.followBoatSignIn(st)
 		p.renderHubSettingsCard(st, q, pal)
+		p.renderSandboxProvidersCard(st, q, pal)
+		p.renderDeletedMachinesCard(st, q, pal)
 	})
+}
+
+// RenderPhoneMachine builds one machine with all that can be done with it.
+func (p *Pages) RenderPhoneMachine(st *state.AppState, key string, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		setCard("set-machine-card", func() {
+			ui.Dynamic(func() {
+				st.Track(state.DomainData, state.DomainConnection)
+				_ = p.Settings.devicesRev.Get()
+				for _, e := range state.UnifiedMachines(st) {
+					if e.Key == key {
+						p.renderMachineRow(st, e, q, pal)
+					}
+				}
+			})
+		})
+	})
+}
+
+// RenderPhoneProject builds the settings of a project.
+func (p *Pages) RenderPhoneProject(st *state.AppState, id string, kit *PhoneKit) {
+	ss := &p.Settings.projectSettingsState
+	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		ui.Watch(func() uint64 { return st.Track(state.DomainData) }, func(_, _ uint64) {
+			ss.SelectedProjectID.Set(id)
+			ss.reconcile(st)
+		})
+		ss.fetchWorktrees(st, id, true) // chats make them in the background
+		renderProjectDetail(st, ss, id, q, pal)
+	})
+}
+
+// RenderPhoneSandbox builds one sandbox with all that can be done with it.
+func (p *Pages) RenderPhoneSandbox(st *state.AppState, id string, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		setCard("set-sandbox-card", func() {
+			ui.Show(func() bool {
+				st.Track(state.DomainData)
+				_, ok := sandboxByID(st, id)
+				return ok
+			}, func() {
+				sb, _ := sandboxByID(st, id)
+				p.renderSandboxRow(st, sb, q, pal)
+			})
+		})
+	})
+}
+
+// RenderPhoneBoat builds the account of boat.dev, or the sign-in there.
+func (p *Pages) RenderPhoneBoat(st *state.AppState, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(func() string, *ui.Memo[theme.Palette]) {
+		ss := p.Settings
+		cred := func() protocol.SandboxCredentialStatus {
+			st.Track(state.DomainData)
+			_ = ss.devicesRev.Get()
+			return sandboxCredStatus(st, boatID)
+		}
+		p.followBoatSignIn(st)
+		ss.closeBoatOnceSettled(st, func() bool { return cred().Configured })
+		setCard("set-boat-card", func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space16)).Children(func() {
+				ss.renderBoatAccount(st, cred)
+			})
+		})
+	})
+}
+
+// followBoatSignIn ends a sign-in at boat.dev when the hub says how it went.
+func (p *Pages) followBoatSignIn(st *state.AppState) {
+	ui.Watch(func() uint64 { return st.Track(state.DomainData, state.DomainConnection) }, func(_, _ uint64) {
+		p.Settings.syncBoatSignIn(st)
+	})
+}
+
+func (p *Pages) RenderPhoneNewSandbox(st *state.AppState, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(_ func() string, pal *ui.Memo[theme.Palette]) {
+		setCard("set-new-sandbox-card", func() { p.renderNewSandboxForm(st, pal) })
+	})
+}
+
+// RenderPhoneAddMachine builds the form for a machine of the hub, and the
+// machines that the hub finds on its Tailscale network.
+func (p *Pages) RenderPhoneAddMachine(st *state.AppState, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(_ func() string, pal *ui.Memo[theme.Palette]) {
+		ss := p.Settings
+		setCard("set-add-machine-card", func() { p.renderAddMachineForm(st, pal) })
+		setGroupTitle("Tailscale", nil)
+		ui.DynamicOn(ss.TailscaleScanning.Get, func(scanning bool) {
+			setSpecButton("mach-discover-ts", theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "globe", Label: "Discover Tailscale", Loading: scanning, Disabled: scanning}).
+				OnClick(func() { p.discoverTailscale(st) })
+		})
+		ui.Show(ss.TailscaleScanned.Get, func() {
+			setBoxGap()
+			setCard("set-tailscale-card", func() { p.renderTailscaleResults(st, pal) })
+		})
+	})
+}
+
+func (p *Pages) openThread(st *state.AppState, id string) {
+	if p.phone != nil {
+		p.phone.OnLink("thread:" + id)
+		return
+	}
+	st.OpenOrFocusThread(id)
+}
+
+func (p *Pages) newThreadOn(st *state.AppState, hostID string) {
+	if p.phone != nil {
+		p.phone.NewThread(hostID)
+		return
+	}
+	st.Navigate(state.Route{Kind: state.RouteNew, ID: hostID})
+}
+
+func phoneText(desktop, phone string) string {
+	if phoneKit() != nil {
+		return phone
+	}
+	return desktop
+}
+
+// setActions builds the row of buttons at the end of a line, which wraps on
+// the phone.
+func setActions() ui.Element {
+	if phoneKit() != nil {
+		return ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Wrap(true))
+	}
+	return ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true))
 }
 
 func (p *Pages) phoneScreen(st *state.AppState, kit *PhoneKit, build func(q func() string, pal *ui.Memo[theme.Palette])) {
 	window := ui.Current().SafeArea()
-	phoneKits[window] = kit
+	phoneKits[window], p.phone = kit, kit
 	ui.OnCleanup(func() {
 		if phoneKits[window] == kit { // and not that of a screen after this one
 			delete(phoneKits, window)
@@ -171,6 +312,18 @@ func setCheck(key, name string, checked func() bool, toggle func(), pal *ui.Memo
 	on := ui.NewSignal(checked())
 	ui.Watch(checked, func(v, _ bool) { on.Set(v) })
 	k.Switch(on).Key(key).Label(name).OnChange(toggle)
+}
+
+// setCheckbox builds a box to check with its label, on the phone a switch.
+func setCheckbox(on *ui.Signal[bool], label string) ui.Element {
+	k := phoneKit()
+	if k == nil {
+		return ui.Checkbox(on, label)
+	}
+	return ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+		theme.Label(theme.Body, label, s.Color{})
+		k.Switch(on).Label(label)
+	})
 }
 
 // setBeside is on the phone the width that a row's content needs beside its

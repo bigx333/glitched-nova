@@ -29,7 +29,7 @@ type diffsLines struct {
 
 // renderDiffsFile shows one changed file. A tap or a drag on the numbers of its
 // lines chooses what the buttons below are about.
-func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes, threadID, name string) {
+func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes, threadID, name string, asleep func() bool, load func()) {
 	review := d.review(threadID)
 	chosen, reading := ui.NewSignal(diffsLines{}), ui.NewSignal(panes.DiffComment{})
 	var view *editor.DiffState
@@ -40,13 +40,24 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 		}
 		return protocol.DiffFile{Path: name}, false
 	}
+	// shown reports whether to show the file, and not why it can't be.
+	shown := func() bool {
+		_, ok := file()
+		if failed := asleep() || ch.Err.Get() != ""; failed {
+			return ok
+		}
+		return ch.Loaded.Get()
+	}
 	ui.Column().Key("mobile-diffs-file").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Dynamic(func() {
 			f, ok := file()
 			changedFileHead(f, ok, nil)
 		})
+		ui.Show(shown, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin), style.NoShrink(true)).Children(func() { renderDiffsOld(st, ch, threadID, asleep) })
+		})
 		theme.Divider()
-		ui.Show(func() bool { return ch.Loaded.Get() || ch.Err.Get() != "" }, func() {
+		ui.Show(shown, func() {
 			changedFileDiff(st, file, func(f protocol.DiffFile) *editor.DiffState {
 				v := review.OneColumn(f, diffsCommentHeight)
 				v.LineSelection = true
@@ -64,7 +75,11 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 				ui.Current().Post(func() { chosen.Set(diffsLines{}) }) // They were of the view before.
 				return v
 			})
-		}, func() { phoneLoading("Loading the changes…") })
+		}, func() {
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+				ui.Dynamic(func() { renderDiffsEmpty(st, ch, threadID, asleep(), load) })
+			})
+		})
 		renderDiffsFileBar(st, s, d, ch, threadID, file, chosen, func() *editor.DiffState { return view })
 	})
 	ui.OnCleanup(func() { d.sheets[diffsNote].Set(false); d.sheets[diffsRead].Set(false) })
@@ -205,17 +220,8 @@ func renderDiffsComment(review *panes.DiffReview, a editor.DiffAnnotation, read 
 
 // diffsSender sends what is written about a thread's changes to the thread.
 func diffsSender(st *state.AppState, threadID string) panes.Sender {
-	return func(msg state.UnsentMessage, giveBack, sent, done func()) {
-		if ui.Untrack(func() bool { return issuesOffline(st) }) {
-			// The hub went away after an earlier message of the review. The
-			// rest stays queued, as Send is off now.
-			giveBack()
-			if done != nil {
-				done()
-			}
-			return
-		}
-		panes.SendToThread(st, phoneRunCall(st), threadID, msg, giveBack, sent, done)
+	return func(msg state.UnsentMessage, sent, failed func()) {
+		panes.SendToThread(st, phoneRunCall(st), threadID, msg, sent, failed)
 	}
 }
 

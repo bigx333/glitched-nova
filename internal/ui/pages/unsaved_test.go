@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -49,7 +50,10 @@ func (b *hubBackend) Call(ctx context.Context, method string, params, result any
 			}
 			return decodeInto(fc, result)
 		}
-		text := b.files[p.Path]
+		text, ok := b.files[p.Path]
+		if !ok {
+			return errors.New("not found")
+		}
 		return decodeInto(protocol.FileContent{Path: p.Path, Kind: "text", Content: text, SHA256: digest(text)}, result)
 	case protocol.MethodDriveWrite:
 		p := params.(protocol.DriveWriteParams)

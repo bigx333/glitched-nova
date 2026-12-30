@@ -17,30 +17,25 @@ import (
 // The desktop's settings fit a phone: nothing is cut at its sides, and what
 // one taps is large enough.
 func TestSharedSettingsFitThePhone(t *testing.T) {
-	for _, slug := range []string{"general", "appearance", "notifications", "projects", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states", "projects", "import", "shortcuts"} {
 		st, sh, tt := navPhone(t)
 		fillSettings(st)
 		if slug == "projects" {
-			st.Backend = &phoneSyncHub{mockMobileBackend: &mockMobileBackend{}}
 			st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "a-project-with-quite-a-long-name-for-a-phone"})
 		}
 		st.Preferences.BackgroundMode = theme.BgEffectImage
+		fillProjects(st, perHub(sh, pages.NewPages))
 		sh.openPage(settingsPage(slug), "")
 		tt.Frame()
 		if slug == "appearance" {
 			tapByLabel(t, tt, "Custom")
 		}
-		if slug == "projects" {
-			tapByLabel(t, tt, "Sync issues with GitHub: "+st.Projects[0].Name)
-			settle(tt)
-			if !tt.HasText("Turn on and publish") {
-				t.Fatalf("no terms: %q", tt.Texts())
-			}
-		}
 		switch ss := perHub(sh, pages.NewPages).Settings; slug {
 		case "instructions":
 			ss.CaptainPromptMode.Set(1)
 			ss.CrewPromptMode.Set(1)
+		case "shortcuts":
+			ss.RebindingAction.Set("tab.new")
 		case "issue-states":
 			ss.EditingStateID.Set(st.IssueStates[1].ID)
 		}
@@ -53,32 +48,44 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 				tt.Frame()
 			}
 		}
-		for _, w := range []float32{320, 390, 430} {
-			tt.Resize(w, 6000) // all of it at once
-			advanceFrames(tt, 300*time.Millisecond)
-			seen := 0
-			for _, a := range tt.AccessAll() {
-				b := a.UnclippedBounds
-				if b.W == 0 || b.H == 0 {
-					continue
-				}
-				if b.X < 0 || b.X+b.W > w+0.5 {
-					t.Errorf("%s, %v wide: %q (%v) is cut: %+v", slug, w, a.Name, a.Role, b)
-				}
-				switch a.Role {
-				case ui.AccessRole(ui.RoleSwitch): // has the system's size
-					seen++
-				case ui.AccessRole(ui.RoleButton), ui.AccessRole(ui.RoleTextField), ui.AccessRole(ui.RoleColorWell):
-					if seen++; b.W < HitMin || b.H < HitMin {
-						t.Errorf("%s, %v wide: %q is %v by %v", slug, w, a.Name, b.W, b.H)
-					}
-				}
-			}
-			if few := slug == "usage" || slug == "threads"; seen < 5 && !few || seen == 0 {
-				t.Fatalf("%s: only %d controls found", slug, seen)
-			}
+		seen := wantFits(t, tt, slug)
+		if few := slug == "usage" || slug == "threads" || slug == "projects" || slug == "import"; seen < 5 && !few || seen == 0 {
+			t.Fatalf("%s: only %d controls found", slug, seen)
 		}
 	}
+}
+
+// wantFits checks the screen at the widths of phones, and returns the fewest
+// controls that one of them has.
+func wantFits(t *testing.T, tt *ui.Tester, name string) int {
+	t.Helper()
+	least := -1
+	for _, w := range []float32{320, 390, 430} {
+		tt.Resize(w, 6000) // all of it at once
+		advanceFrames(tt, 300*time.Millisecond)
+		seen := 0
+		for _, a := range tt.AccessAll() {
+			b := a.UnclippedBounds
+			if b.W == 0 || b.H == 0 {
+				continue
+			}
+			if b.X < 0 || b.X+b.W > w+0.5 {
+				t.Errorf("%s, %v wide: %q (%v) is cut: %+v", name, w, a.Name, a.Role, b)
+			}
+			switch a.Role {
+			case ui.AccessRole(ui.RoleSwitch): // has the system's size
+				seen++
+			case ui.AccessRole(ui.RoleButton), ui.AccessRole(ui.RoleTextField), ui.AccessRole(ui.RoleColorWell):
+				if seen++; b.W < HitMin || b.H < HitMin {
+					t.Errorf("%s, %v wide: %q is %v by %v", name, w, a.Name, b.W, b.H)
+				}
+			}
+		}
+		if least < 0 || seen < least {
+			least = seen
+		}
+	}
+	return least
 }
 
 // The screen keyboard doesn't cover the text one types. MyGo scrolls the

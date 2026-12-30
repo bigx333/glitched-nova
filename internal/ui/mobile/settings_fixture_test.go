@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -63,4 +64,61 @@ func fillSettings(st *state.AppState) {
 	st.Usage = sum
 	st.CLIUpdates = []protocol.CLIUpdateStatus{{Provider: "claude", Installed: "2.1.0", Latest: "2.2.0", Available: true, Checked: now}}
 	st.Touch(state.DomainData)
+}
+
+// fillMachines gives the hub a peer, a sandbox and one that was deleted.
+func fillMachines(st *state.AppState) {
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Capabilities: protocol.SandboxCapabilities{SupportsFork: true, SupportsSnapshots: true}, Credentials: protocol.SandboxCredentialStatus{Configured: true, AccountEmail: "dev@example.com"}},
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Description: "Containers on the hub's own Docker.", Capabilities: protocol.SandboxCapabilities{SupportsBaseURL: true}, Credentials: protocol.SandboxCredentialStatus{Configured: true, Source: "local"}},
+	}
+	st.Hosts = append(st.Hosts, protocol.Host{
+		ID: "peer", Name: "Workstation under the desk", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportTailscale, Status: protocol.HostStatusError,
+		HTTPURL: "https://workstation-under-the-desk.tailnet-1234.ts.net:28480", Platform: "linux", Arch: "amd64", Version: "v0.9.1", LastError: "dial tcp: i/o timeout", Enabled: true,
+	}, protocol.Host{
+		ID: "sbx-host", Name: "review-runner-for-the-phone", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Enabled: true,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sbx"},
+	})
+	st.Sandboxes = append(st.Sandboxes, protocol.SandboxInstance{ID: "sbx", ProviderID: protocol.SandboxProviderBoat, HostID: "sbx-host", Name: "review-runner-for-the-phone", Size: "large", State: "running", Platform: "linux", Arch: "amd64"})
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "gone", Name: "old-runner", ProviderID: protocol.SandboxProviderBoat, Threads: 12, DeletedAt: time.Now().Add(-72 * time.Hour)}}
+	st.Touch(state.DomainData)
+}
+
+// foundPeers are what the hub finds on its Tailscale network.
+func foundPeers(pg *pages.Pages) {
+	ss := pg.Settings
+	ss.TailscalePeers = []protocol.TailscalePeer{
+		{ID: "ts-1", HostName: "build-server-in-the-basement", HTTPURL: "http://build-server-in-the-basement.tailnet-1234.ts.net:28480", OS: "linux", Online: true, NovaDetected: true, PairingMode: true, Version: "v0.9.1"},
+		{ID: "ts-2", HostName: "laptop", TailscaleIPs: []string{"100.64.0.7"}, OS: "macOS", Online: true},
+	}
+	ss.TailscaleSelfDNS = "nova-vps.tailnet-1234.ts.net"
+	ss.TailscalePairTargetID.Set("ts-1")
+	ss.TailscaleScanned.Set(true)
+}
+
+// fillProjects gives the hub's first project scripts, variables and
+// worktrees, and the hub sessions to import.
+func fillProjects(st *state.AppState, pg *pages.Pages) (id string) {
+	id = st.Projects[0].ID
+	st.Projects[0].RootPath = "/home/nova/projects/a-folder-with-a-long-name/glitched-nova"
+	st.Projects[0].Setup = &protocol.ProjectSetup{ProjectID: id, InstallScript: "go mod download && npm ci", RunScript: "go run ./cmd/server"}
+	now := time.Now()
+	ss := pg.Settings
+	ss.EnvVars[id] = []protocol.EnvVar{
+		{ID: "e1", Key: "DATABASE_URL", Value: "postgres://localhost:5432/glitched_nova_development?sslmode=disable"},
+		{ID: "e2", Key: "STRIPE_KEY", Value: "sk-live-hidden", Secret: true},
+	}
+	ss.EnvVarsFetched[id] = true
+	ss.Worktrees[id] = []protocol.Worktree{
+		{ID: "w1", Branch: "glitched-nova/settings-like-the-desktop-on-the-phone", Path: "/home/nova/.glitched-nova/worktrees/glitched-nova/settings-like-the-desktop-on-the-phone", Dirty: true},
+		{ID: "w2", Branch: "old-branch", Path: "/home/nova/.glitched-nova/worktrees/glitched-nova/old-branch", ArchivedAt: &now},
+	}
+	ss.WorktreesFetched[id], ss.WorktreesLoading[id] = true, true
+	ss.ImportScanned = true
+	ss.ImportCandidates = []protocol.ImportCandidate{
+		{ID: "i1", Source: "claude", Title: "Fix the flaky reconnect test on the build server", SourcePath: "/home/nova/.claude/projects/-home-nova-glitched-nova/0b7c9a52.jsonl", MessageCount: 184, UpdatedAt: now.Add(-26 * time.Hour)},
+		{ID: "i2", Source: "codex", Title: "Rename a flag", SourcePath: "/home/nova/.codex/sessions/2026/12/a1.jsonl", MessageCount: 12, UpdatedAt: now.Add(-90 * time.Hour), AlreadyImport: true},
+	}
+	st.Touch(state.DomainData)
+	return id
 }
