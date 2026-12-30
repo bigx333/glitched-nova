@@ -64,11 +64,26 @@ func (s *Shell) resetProjectSheetCache() {
 }
 
 func renderProjectHostSheet(st *state.AppState, s *Shell) {
+	ui.Watch(s.projectSheetSig.Get, func(open, was bool) {
+		if open && !was {
+			s.projectSheetSession++
+		} else if was && !open {
+			s.projectSheetClosed()
+		}
+	})
 	Sheet(s.projectSheetSig, SheetSpec{
 		Detents: []float32{0.92},
-		Title:   "Project & host",
 		Label:   "Project and host",
 	}, func() {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, ScreenMargin, 16, ScreenMargin), mygostyle.NoShrink(true)).Children(func() {
+			LabelBind(SheetTitle, func() string {
+				_ = s.track()
+				if s.addingProject {
+					return "Add project"
+				}
+				return "Project & host"
+			}, mygostyle.Color{}).Role(ui.RoleHeading).Level(1)
+		})
 		ui.Show(func() bool {
 			_ = st.Track(state.DomainThreads)
 			_ = s.track()
@@ -177,6 +192,13 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 				}
 				return mode
 			}, func(mode int) {
+				if s.addingProject { // the page has the list of projects
+					renderSegmentedControl("mobile-proj-mode", mode-1, []string{"GitHub", "Browse", "Clone URL"}, func(idx int) {
+						s.ProjectSheetMode, s.ProjectActionStatus, s.ProjectActionIsErr = idx+1, "", false
+						s.touch()
+					})
+					return
+				}
 				renderSegmentedControl("mobile-proj-mode", mode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
 					s.ProjectSheetMode = idx
 					s.ProjectActionStatus = ""
@@ -1132,27 +1154,59 @@ func unlinkedCheckouts(st *state.AppState, hostID string, checkouts []protocol.C
 	return out
 }
 
+// startProjectAction begins to add a project, and returns the session of the
+// sheet that asked for it. One action runs at a time.
+func (s *Shell) startProjectAction() (session int) {
+	s.ProjectActionBusy = true
+	s.ProjectActionStatus, s.ProjectActionIsErr = "", false
+	s.touch()
+	return s.projectSheetSession
+}
+
+// endProjectAction notes how the action went, and reports whether it did.
+func (s *Shell) endProjectAction(st *state.AppState, session int, err error) bool {
+	s.ProjectActionBusy = false
+	if err != nil && session != s.projectSheetSession {
+		st.PushToast(state.ToastError, "Project not added", err.Error())
+	} else if err != nil {
+		s.ProjectActionStatus, s.ProjectActionIsErr = err.Error(), true
+	}
+	s.touch()
+	return err == nil
+}
+
 func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, proj protocol.Project) {
 	if s == nil {
 		return
 	}
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
+	adding := s.addingProject
 	s.ProjectSheetOpen = false
 	s.projectSheetSig.Set(false)
+	if adding {
+		st.Touch(state.DomainData)
+		s.openPage(projectsPage, proj.ID)
+		return
+	}
 	if proj.ID == "" {
 		th = nil // Nothing to ask the hub for.
 	}
 	changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{ProjectID: &proj.ID})
 }
 
-func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project) {
+func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project, session int) {
 	if st != nil && created.ID != "" {
 		if idx := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == created.ID }); idx >= 0 {
 			st.Projects[idx] = created
 		} else {
 			st.Projects = append([]protocol.Project{created}, st.Projects...)
 		}
+	}
+	if session != s.projectSheetSession {
+		st.Touch(state.DomainData)
+		st.PushToast(state.ToastSuccess, "Project added", created.Name)
+		return
 	}
 	selectProjectFromSheet(st, s, th, created)
 }
@@ -1345,10 +1399,7 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 		s.touch()
 		return
 	}
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var created protocol.Project
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
@@ -1360,17 +1411,13 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 		})
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = nonEmpty(repo.FullName, repoURL)
 		}
-		upsertAndSelectProject(st, s, th, created)
+		upsertAndSelectProject(st, s, th, created, session)
 	})
 }
 
@@ -1390,10 +1437,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if baseDir == "" {
 		baseDir = strings.TrimSpace(s.ProjectGHCloneBaseDir)
 	}
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
@@ -1426,17 +1470,13 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		})
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = firstNonEmptyStr(repo.FullName, cloned.Checkout.RepoIdentity, repo.CloneURL)
 		}
-		upsertAndSelectProject(st, s, th, created)
+		upsertAndSelectProject(st, s, th, created, session)
 	})
 }
 
@@ -1450,10 +1490,7 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
 	name := firstNonEmptyStr(co.RepoFullName, path.Base(strings.TrimRight(co.Path, "/")), co.Path)
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var created protocol.Project
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
@@ -1467,14 +1504,10 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 		})
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
-		upsertAndSelectProject(st, s, th, created)
+		upsertAndSelectProject(st, s, th, created, session)
 	})
 }
 
@@ -1509,10 +1542,7 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
 	initGit := s.projectInitGitSig.Peek() || s.ProjectInitGit
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var created protocol.Project
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
@@ -1525,21 +1555,19 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 		})
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
-		s.RemotePathInput = ""
-		s.RemoteProjectName = ""
-		s.ProjectInitGit = false
-		s.remotePathSig.Set("")
-		s.remoteProjNameSig.Set("")
-		s.projectInitGitSig.Set(false)
-		s.ProjectInspectResult = nil
-		upsertAndSelectProject(st, s, th, created)
+		if session == s.projectSheetSession {
+			s.RemotePathInput = ""
+			s.RemoteProjectName = ""
+			s.ProjectInitGit = false
+			s.remotePathSig.Set("")
+			s.remoteProjNameSig.Set("")
+			s.projectInitGitSig.Set(false)
+			s.ProjectInspectResult = nil
+		}
+		upsertAndSelectProject(st, s, th, created, session)
 	})
 }
 
@@ -1560,10 +1588,7 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 	}
 	normalized := normalizeRepoURLForProject(repoURL)
 	name := deriveRepoNameFromInput(repoURL)
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var created protocol.Project
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
@@ -1574,19 +1599,17 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 		})
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = normalized
 		}
-		s.CloneURLInput = ""
-		s.cloneURLSig.Set("")
-		upsertAndSelectProject(st, s, th, created)
+		if session == s.projectSheetSession {
+			s.CloneURLInput = ""
+			s.cloneURLSig.Set("")
+		}
+		upsertAndSelectProject(st, s, th, created, session)
 	})
 }
 
@@ -1613,10 +1636,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if baseDir == "" {
 		baseDir = strings.TrimSpace(s.CloneBaseDirInput)
 	}
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
@@ -1650,20 +1670,18 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		})
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = nonEmpty(cloned.Checkout.RepoIdentity, normalizeRepoURLForProject(repoURL))
 		}
-		s.CloneURLInput = ""
-		s.CloneBaseDirInput = ""
-		s.cloneURLSig.Set("")
-		s.cloneBaseDirSig.Set("")
-		upsertAndSelectProject(st, s, th, created)
+		if session == s.projectSheetSession {
+			s.CloneURLInput = ""
+			s.CloneBaseDirInput = ""
+			s.cloneURLSig.Set("")
+			s.cloneBaseDirSig.Set("")
+		}
+		upsertAndSelectProject(st, s, th, created, session)
 	})
 }

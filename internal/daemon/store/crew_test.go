@@ -198,3 +198,44 @@ func TestCrewNewsFitTogether(t *testing.T) {
 		})
 	}
 }
+
+// A machine can only send back what its own thread was given.
+func TestReturnCrewReport(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	for _, target := range []string{"thr_starter", "thr_other"} {
+		if err := s.ReceiveCrewReports(ctx, []CrewReport{{ID: "to " + target, ThreadID: "thr_crew", TargetID: target, Payload: json.RawMessage(`{"captainId":"thr_old","shown":true}`), CreatedAt: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MarkCrewReportsDelivered(ctx, target, []string{"to " + target}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	give := func(id string, want bool, unread int) {
+		t.Helper()
+		if got, err := s.ReturnCrewReport(ctx, id, "thr_starter", "thr_captain"); err != nil || got != want {
+			t.Errorf("%q: %v, %v, want %v", id, got, err, want)
+		}
+		rows, err := s.UndeliveredCrewReports(ctx)
+		if err != nil || len(rows) != unread {
+			t.Fatalf("%q: unread %+v, %v, want %d", id, rows, err, unread)
+		}
+		for _, r := range rows {
+			if r.TargetID != "thr_captain" || string(r.Payload) != `{"captainId":"thr_captain"}` {
+				t.Errorf("%q: %+v %s", id, r, r.Payload)
+			}
+		}
+	}
+	give("to nobody", false, 0)
+	give("to thr_other", false, 0)
+	give("to thr_starter", true, 1)
+	// A delivery to the starter that fails late changes nothing.
+	if err := s.RetargetCrewReport(ctx, "to thr_starter", "thr_starter", "thr_old"); err != nil {
+		t.Fatal(err)
+	}
+	give("to thr_starter", true, 1)
+	if err := s.MarkCrewReportsDelivered(ctx, "thr_captain", []string{"to thr_starter"}); err != nil {
+		t.Fatal(err)
+	}
+	give("to thr_starter", true, 0) // The Captain has it.
+}

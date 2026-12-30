@@ -30,6 +30,9 @@ type phonePage struct {
 	// given: "" for the page itself, or the item of it that is open.
 	// Give the scroll view s.screenScroll(st) to come back to its place.
 	Render func(st *state.AppState, s *Shell, id string)
+	// HasItem reports whether an item is still there. Back skips one that
+	// isn't. The default is that all are.
+	HasItem func(st *state.AppState, s *Shell, id string) bool
 	// ItemTitle is the header while an item is open. The default is Title.
 	ItemTitle func(st *state.AppState, id string) string
 }

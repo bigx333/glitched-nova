@@ -1294,3 +1294,44 @@ func TestCrewBesideOthersInANamedProject(t *testing.T) {
 		t.Errorf("the start failed with %q", l.Error)
 	}
 }
+
+// The hub gives crew's report to the thread that started it, on another machine.
+// If that one can't take it, its machine sends it back for the Captain. It is
+// the same report, whether or not the hub heard that it had arrived (CAP-193).
+func TestReportSentBackIsToldOnce(t *testing.T) {
+	for name, gaveUp := range map[string]bool{"the hub gave up waiting": true, "it arrived": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newCrewFixture(t, 1)
+			close(f.adapter.gate)
+			ctx := t.Context()
+			painter := f.spawn(t, crewParams("Painter"))
+			f.waitTold(t, "Painter")
+			vm, hub := f.vms[0].Store(), f.hub.Store()
+			if _, err := vm.SetThreadArchived(ctx, painter.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			report := []store.CrewReport{{ID: "sbx_other/run:r1", ThreadID: "thr_mate", TargetID: painter.ID, CreatedAt: time.Now(),
+				Payload: json.RawMessage(`{"run":{"runId":"r1","title":"Mate","status":"failed","error":"out of paint"},"captainId":"` + f.captain.ID + `"}`)}}
+			unlock := f.hub.LockCrewOn(painter.HostID) // The hub collects nothing meanwhile.
+			if err := hub.ReceiveCrewReports(ctx, report); err != nil {
+				t.Fatal(err)
+			}
+			if gaveUp { // As after crewStarterWait. The VM has it, but its answers were lost.
+				if err := hub.RetargetCrewReport(ctx, report[0].ID, painter.ID, f.captain.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := vm.ReceiveCrewReports(ctx, report); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eventually(t, 10*time.Second, func() bool { left, err := vm.UnsentCrewReports(ctx); return err == nil && len(left) == 1 }, "the VM doesn't send it back")
+			unlock()
+			f.waitTold(t, "out of paint")
+			eventually(t, 10*time.Second, func() bool { left, err := vm.UnsentCrewReports(ctx); return err == nil && len(left) == 0 }, "the hub never collected it")
+			time.Sleep(1500 * time.Millisecond)
+			if n := told(t, f.app, f.captain.ID, "out of paint"); n != 1 {
+				t.Errorf("the Captain was told %d times", n)
+			}
+		})
+	}
+}
