@@ -181,6 +181,8 @@ type Engine struct {
 	// workLimit is backgroundWorkLimit, except in tests.
 	workLimit  time.Duration
 	beforeHold func() // Tests only.
+	// beforeTurnSent runs between the begin of a turn and its message to the agent. Tests only.
+	beforeTurnSent func(as *activeSession)
 	// carriedRuns has, by thread, the runs that ended because another one
 	// began, until that one is reported.
 	carriedRuns map[string][]string
@@ -386,6 +388,9 @@ type activeSession struct {
 	lastSettledRunID    string
 	followUp            *followUpTurn
 	reopenBaseUsage     *protocol.TokenUsage
+	// turnUnsent is set while the agent hasn't been given the active turn yet.
+	// A result that comes then is of an earlier one.
+	turnUnsent bool
 	// inferredSteerRunID is the run in which steers (inferredSteerIDs) were
 	// taken as answered only because output came from a later provider
 	// message. Run-less output within followUpWindow of lastSettledAt may
@@ -3248,6 +3253,7 @@ func (e *Engine) dispatchTurnToSession(
 	}
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
+	as.turnUnsent = true
 	as.runStopEpoch = e.noteTurnBegins(thread.ID)
 	as.turnBeginsLocked()
 	if p.CwdOverride != "" {
@@ -3331,6 +3337,12 @@ func (e *Engine) dispatchTurnToSession(
 		}
 	}
 
+	if e.beforeTurnSent != nil {
+		e.beforeTurnSent(as)
+	}
+	as.mu.Lock()
+	as.turnUnsent = false
+	as.mu.Unlock()
 	if as.ctrl != nil && as.ctrl.StopRequested() {
 		e.settleTurnTerminal(ctx, as, "interrupted", "", nil)
 		return
@@ -4864,6 +4876,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	case provider.EventTurnCompleted:
 		if ev.TurnCompleted == nil {
 			return
+		}
+		as.mu.Lock()
+		late := as.turnUnsent
+		as.mu.Unlock()
+		if late {
+			return // Of an earlier turn, whose run has ended without it.
 		}
 		// A turn that ends properly with an error, such as a used-up plan, is
 		// no reason to give up its conversation.
