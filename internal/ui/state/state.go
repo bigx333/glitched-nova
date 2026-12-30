@@ -296,6 +296,8 @@ type AppState struct {
 	settingPicks map[string]*settingPicks
 	issueMoves   map[string]bool // the issues whose move is unanswered
 
+	issueLabeling map[string]bool // the same for a change of labels
+
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
 	todoEdits  map[string]*todoEdits

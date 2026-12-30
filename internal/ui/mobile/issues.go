@@ -30,18 +30,36 @@ type issuesUI struct {
 	scroll          *ui.ScrollState
 	refreshing      *ui.Signal[bool]
 
-	stateSheet *ui.Signal[bool]
-	formSheet  *ui.Signal[bool]
-	formFor    *ui.Signal[string]    // the issue it edits, or "" for a new one
-	forms      map[string]*issueForm // by issue; what is half written stays
+	filters issueFilters
+
+	stateSheet, prioritySheet, labelsSheet *ui.Signal[bool]
+
+	formSheet *ui.Signal[bool]
+	formFor   *ui.Signal[string]    // the issue it edits, or "" for a new one
+	forms     map[string]*issueForm // by issue; what is half written stays
 }
 
 func newIssuesUI() *issuesUI {
 	return &issuesUI{
 		open: ui.NewSignal(""), search: ui.NewSignal(""), project: ui.NewSignal(""),
 		more: make(map[string]int), moreRev: ui.NewSignal(0), scroll: ui.NewScrollState(), refreshing: ui.NewSignal(false),
-		stateSheet: ui.NewSignal(false), formSheet: ui.NewSignal(false), formFor: ui.NewSignal(""), forms: make(map[string]*issueForm),
+		filters: newIssueFilters(), stateSheet: ui.NewSignal(false), prioritySheet: ui.NewSignal(false), labelsSheet: ui.NewSignal(false),
+		formSheet: ui.NewSignal(false), formFor: ui.NewSignal(""), forms: make(map[string]*issueForm),
 	}
+}
+
+func (is *issuesUI) sheets() []*ui.Signal[bool] {
+	return []*ui.Signal[bool]{is.stateSheet, is.prioritySheet, is.labelsSheet, is.formSheet, is.filters.open}
+}
+
+func (is *issuesUI) closeSheets() {
+	for _, open := range is.sheets() {
+		open.Set(false)
+	}
+}
+
+func (is *issuesUI) sheetOpen() bool {
+	return slices.ContainsFunc(is.sheets(), func(open *ui.Signal[bool]) bool { return open.Peek() })
 }
 
 // watchIssuesHub closes what belongs to the last hub once another is used.
@@ -58,8 +76,9 @@ func (s *Shell) watchIssuesHub(st *state.AppState) {
 		is.open.Set("")
 		s.forgetHub()
 		is.project.Set("")
-		is.stateSheet.Set(false)
-		is.formSheet.Set(false)
+		is.filters.state.Set("")
+		is.filters.label.Set("")
+		is.closeSheets()
 		is.refreshing.Set(false)
 		is.talk = is.talk.OnlyDrafts()
 		if f := is.forms[""]; f != nil {
@@ -107,11 +126,12 @@ func newIssuesView(st *state.AppState, is *issuesUI) issuesView {
 	all := state.IssueFilter{Priority: state.AnyIssuePriority}
 	v := issuesView{waiting: states == nil, any: len(all.Of(st.Issues)) > 0}
 	all.Query, all.ProjectID = is.search.Get(), is.project.Get()
+	all.StateID, all.LabelID, all.Priority = is.filters.state.Get(), is.filters.label.Get(), is.filters.priority.Get()
 	issues := all.Of(st.Issues)
 	for _, ws := range states {
 		g := issueGroup{state: ws}
 		show := is.more[ws.ID]
-		if !closedIssueState(ws) || strings.TrimSpace(all.Query) != "" {
+		if !closedIssueState(ws) || strings.TrimSpace(all.Query) != "" || all.StateID != "" {
 			show += issueRowsFirst
 		}
 		for _, iss := range issues {
@@ -138,6 +158,9 @@ func newIssueRow(st *state.AppState, iss protocol.Issue, withProject bool) issue
 	if name := projectNameByID(st, iss.ProjectID); withProject && name != "" {
 		meta = append(meta, name)
 	}
+	if names := issueLabelNames(st, &iss); names != "" {
+		meta = append(meta, names)
+	}
 	return issueRow{id: iss.ID, code: iss.Code, title: iss.Title, meta: strings.Join(meta, " · "), priority: iss.Priority}
 }
 
@@ -148,6 +171,7 @@ func issuesOffline(st *state.AppState) bool {
 
 func renderIssuesTab(st *state.AppState, s *Shell) {
 	is := s.issues
+	is.filters.watch(st)
 	view := ui.NewMemoFunc(func() issuesView {
 		_ = st.Track(state.DomainData)
 		_ = is.moreRev.Get()
@@ -157,18 +181,21 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 	ui.Box().Key("mobile-issues-wrap").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0, 4, 0), style.Gap(4), style.NoShrink(true)).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin)).Children(func() {
-					Field("mobile-issues-search", is.search, FieldSpec{
-						Leading: func() {
-							theme.Icon("magnifyingglass", IconRow, style.Palette.TextMuted).Style(style.NoShrink(true))
-						},
-						Trailing: func() {
-							ui.Show(func() bool { return strings.TrimSpace(is.search.Get()) != "" }, func() {
-								Button("mobile-issues-search-clear", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Clear", AccessLabel: "Clear search"}).
-									OnClick(func() { is.search.Set("") })
-							}, func() { ui.Box().Style(style.Width(10)) })
-						},
-					}).Placeholder("Search issues…").ReturnKey(ui.ReturnSearch).Label("Search issues")
+				ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin), style.Gap(8)).Children(func() {
+					ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+						Field("mobile-issues-search", is.search, FieldSpec{
+							Leading: func() {
+								theme.Icon("magnifyingglass", IconRow, style.Palette.TextMuted).Style(style.NoShrink(true))
+							},
+							Trailing: func() {
+								ui.Show(func() bool { return strings.TrimSpace(is.search.Get()) != "" }, func() {
+									Button("mobile-issues-search-clear", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Clear", AccessLabel: "Clear search"}).
+										OnClick(func() { is.search.Set("") })
+								}, func() { ui.Box().Style(style.Width(10)) })
+							},
+						}).Placeholder("Search issues…").ReturnKey(ui.ReturnSearch).Label("Search issues")
+					})
+					is.filters.button()
 				})
 				renderIssueProjects(st, is)
 			})
@@ -263,10 +290,11 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 		}})
 		return
 	case len(v.groups) == 0:
-		EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No issues match", Body: "Nothing matches the search and the project.", Action: func() {
+		EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No issues match", Body: "Nothing matches the search and the filters.", Action: func() {
 			Button("mobile-issues-reset", ButtonSpec{Variant: ButtonSecondary, Label: "Show all issues"}).OnClick(func() {
 				is.search.Set("")
 				is.project.Set("")
+				is.filters.clear()
 			})
 		}})
 		return
@@ -419,15 +447,28 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 			Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
 			Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(16, ScreenMargin, 24, ScreenMargin), style.Gap(GroupGap)).Children(func() {
-					LabelBind(SheetTitle, func() string {
-						if iss := issue(); iss != nil {
-							return iss.Title
-						}
-						return ""
-					}, style.Color{}).Role(ui.RoleHeading).Level(2)
+					ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+						LabelBind(SheetTitle, func() string {
+							if iss := issue(); iss != nil {
+								return iss.Title
+							}
+							return ""
+						}, style.Color{}).Role(ui.RoleHeading).Level(2)
+						ui.Dynamic(func() {
+							if iss := issue(); iss != nil && !iss.UpdatedAt.IsZero() {
+								Label(Meta, "Updated "+relativeTime(c.Now(), iss.UpdatedAt), style.Color{})
+							}
+						})
+					})
 					ui.Dynamic(func() {
 						if iss := issue(); iss != nil {
 							renderIssueFacts(st, is, iss)
+						}
+					})
+					Button("mobile-issue-thread", ButtonSpec{Variant: ButtonSecondary, Icon: "bubble.left.and.bubble.right", Label: "Start thread"}).Style(style.Width(style.Fill)).OnClick(func() {
+						if iss := issue(); iss != nil {
+							mygo.Haptics.Selection()
+							s.startIssueThread(st, iss)
 						}
 					})
 					renderIssueDescription(s, issue)
@@ -448,17 +489,22 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 
 func renderIssueFacts(st *state.AppState, is *issuesUI, iss *protocol.Issue) {
 	Group(func() {
-		name := state.IssueStateName(st.IssueStates, iss.StateID)
-		GroupRow("mobile-issue-state", GroupRowSpec{Title: "State", Value: name, Chevron: true, AccessLabel: "State: " + name}).OnClick(func() {
-			mygo.Haptics.Selection()
-			is.stateSheet.Set(true)
-		})
+		change := func(title, value string, sheet *ui.Signal[bool]) {
+			GroupRow("mobile-issue-"+title, GroupRowSpec{Title: title, Value: value, Chevron: true, AccessLabel: title + ": " + value}).OnClick(func() {
+				mygo.Haptics.Selection()
+				sheet.Set(true)
+			})
+		}
+		change("State", state.IssueStateName(st.IssueStates, iss.StateID), is.stateSheet)
+		change("Priority", state.IssuePriorityLabel(iss.Priority), is.prioritySheet)
+		if len(st.IssueLabels) > 0 {
+			change("Labels", nonEmpty(issueLabelNames(st, iss), "None"), is.labelsSheet)
+		}
 		fact := func(title, value string) {
 			if value != "" {
 				GroupRow("mobile-issue-"+title, GroupRowSpec{Title: title, Value: value, Static: true})
 			}
 		}
-		fact("Priority", state.IssuePriorityLabel(iss.Priority))
 		fact("Project", projectNameByID(st, iss.ProjectID))
 		fact("Assignee", iss.Assignee)
 	})
@@ -602,38 +648,6 @@ func textBox(key string, value *ui.Signal[string], placeholder, label string, mi
 		style.TextColor(func() style.Color { return theme.Current().Text }),
 		style.PlaceholderColor(func() style.Color { return theme.Current().TextMuted }),
 	).Label(label)
-}
-
-func renderIssueStateSheet(st *state.AppState, s *Shell) {
-	is := s.issues
-	Sheet(is.stateSheet, SheetSpec{Detents: []float32{0.6}, Title: "State"}, func() {
-		ui.ScrollView().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
-			sheetInset().Children(func() {
-				ui.Dynamic(func() {
-					_ = st.Track(state.DomainData)
-					iss := st.FindIssue(is.open.Get())
-					if iss == nil {
-						return
-					}
-					id, cur, moving := iss.ID, iss.StateID, st.IssueMoving(iss.ID)
-					Group(func() {
-						for _, ws := range st.OrderedIssueStates() {
-							GroupRow("issue-to-"+ws.ID, GroupRowSpec{
-								Leading: func() { theme.Dot(state.IssueStateColor(theme.Current(), ws)) },
-								Title:   ws.Name, Checked: ws.ID == cur,
-							}).OnClick(func() {
-								mygo.Haptics.Selection()
-								is.stateSheet.Set(false)
-								if ws.ID != cur {
-									st.MoveIssue(id, ws.ID)
-								}
-							})
-						}
-					}).Disabled(moving)
-				})
-			})
-		})
-	})
 }
 
 // issueForm is a new issue, or the changes of one, while it is written.

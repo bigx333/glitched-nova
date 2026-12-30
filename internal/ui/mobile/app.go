@@ -1006,7 +1006,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	if st.VisualRuntime != nil {
 		st.VisualRuntime.RenderLightbox()
 	}
-	renderIssueStateSheet(st, s)
+	renderIssueSheets(st, s)
 	renderIssueFormSheet(st, s)
 	renderThreadMenu(st, s)
 	renderConfirmSheet(st)
@@ -2086,7 +2086,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
-		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
+		s.issues != nil && s.issues.sheetOpen() ||
 		s.pulls != nil && s.pulls.review.Peek()
 }
 

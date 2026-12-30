@@ -236,7 +236,7 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 		ui.Current().Post(func() { is.Fetch(st, sel, false) })
 	}
 
-	filterGoesWith(st, is.LabelFilter, func(id string) bool {
+	st.FilterGoesWith(is.LabelFilter, func(id string) bool {
 		return slices.ContainsFunc(st.IssueLabels, func(lb protocol.IssueLabel) bool { return lb.ID == id })
 	})
 
@@ -409,7 +409,7 @@ func renderIssuesBulkBar(st *state.AppState, is *issuesPageState, states *ui.Mem
 				m.Item(state.IssuePriorityLabel(pv)).OnClick(func() {
 					ids := selectedIDs.Peek()
 					for _, id := range ids {
-						setIssuePriority(st, id, pv)
+						st.SetIssuePriority(id, pv)
 					}
 					is.Selected.Clear()
 					st.Touch(state.DomainData)
@@ -694,11 +694,9 @@ func issueLabelChips(st *state.AppState, ids []string) {
 	fallback := ui.Untrack(theme.Current).Info
 	var names []string
 	var hues []style.Color
-	for _, lid := range ids {
-		if lb, ok := findIssueLabel(st.IssueLabels, lid); ok {
-			names = append(names, lb.Name)
-			hues = append(hues, parseColorOr(lb.Color, fallback))
-		}
+	for _, lb := range st.IssueLabelsOf(ids) {
+		names = append(names, lb.Name)
+		hues = append(hues, parseColorOr(lb.Color, fallback))
 	}
 	dotChips(names, hues)
 }
@@ -899,35 +897,6 @@ func moveIssueToState(st *state.AppState, issueID, targetStateID, targetStateNam
 	}
 }
 
-func setIssuePriority(st *state.AppState, id string, priority protocol.IssuePriority) {
-	st.ChangeIssue(id, func(cur *protocol.Issue) {
-		cur.Priority, cur.UpdatedAt = priority, time.Now()
-	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
-		back(&cur.Priority, tried.Priority, was.Priority)
-	}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: id, Priority: &priority})
-}
-
-func toggleIssueLabel(st *state.AppState, id, labelID string) {
-	i := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == id })
-	if i < 0 {
-		return
-	}
-	had := slices.Contains(st.Issues[i].LabelIDs, labelID)
-	with := func(labels []string, on bool) []string {
-		out := slices.DeleteFunc(append([]string{}, labels...), func(x string) bool { return x == labelID })
-		if on {
-			out = append(out, labelID)
-		}
-		return out
-	}
-	labels := with(st.Issues[i].LabelIDs, !had)
-	st.ChangeIssue(id, func(cur *protocol.Issue) {
-		cur.LabelIDs = labels
-	}, func(cur *protocol.Issue, _, _ protocol.Issue) {
-		cur.LabelIDs = with(cur.LabelIDs, had)
-	}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: id, LabelIDs: labels})
-}
-
 func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui.Memo[[]protocol.IssueState], pal *ui.Memo[theme.Palette]) {
 	is := &p.Issues
 	ensureIssuesMaps(is)
@@ -955,7 +924,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 						if cur == nil {
 							return
 						}
-						st.Navigate(state.Route{Kind: state.RouteNew, Query: cur.Code + ": " + cur.Title})
+						st.Navigate(state.Route{Kind: state.RouteNew, Query: state.IssuePrompt(cur)})
 					})
 					theme.Button("iss-det-close", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "xmark", Tooltip: "Close panel"}).OnClick(func() {
 						is.SelectedIssueID.Set("")
@@ -1019,7 +988,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								for _, pr := range state.IssuePriorities {
 									pv := pr
 									m.Item(state.IssuePriorityLabel(pv)).Radio(curPrio == pv).OnClick(func() {
-										setIssuePriority(st, id, pv)
+										st.SetIssuePriority(id, pv)
 									})
 								}
 							}, pal)
@@ -1039,7 +1008,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 											lid := lb.ID
 											has := cur != nil && slices.Contains(cur.LabelIDs, lid)
 											m.Item(lb.Name).Checked(has).OnClick(func() {
-												toggleIssueLabel(st, id, lid)
+												st.ToggleIssueLabel(id, lid)
 											})
 										}
 									}, func() string { return "" }, pal)
@@ -1431,15 +1400,6 @@ func labelNameByID(labels []protocol.IssueLabel, id string) string {
 		}
 	}
 	return id
-}
-
-func findIssueLabel(labels []protocol.IssueLabel, id string) (protocol.IssueLabel, bool) {
-	for _, lb := range labels {
-		if lb.ID == id {
-			return lb, true
-		}
-	}
-	return protocol.IssueLabel{}, false
 }
 
 func parseColorOr(hex string, fallback style.Color) style.Color {

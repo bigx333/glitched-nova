@@ -92,13 +92,13 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 	pal := pagePalette(st)
 
 	// A filter goes with what it filters by.
-	filterGoesWith(st, ts.ProjectFilter, func(id string) bool {
+	st.FilterGoesWith(ts.ProjectFilter, func(id string) bool {
 		return slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == id })
 	})
-	filterGoesWith(st, ts.FolderFilter, func(id string) bool {
+	st.FilterGoesWith(ts.FolderFilter, func(id string) bool {
 		return slices.ContainsFunc(st.Folders, func(f protocol.Folder) bool { return f.ID == id })
 	})
-	filterGoesWith(st, ts.TagFilter, func(name string) bool {
+	st.FilterGoesWith(ts.TagFilter, func(name string) bool {
 		return slices.ContainsFunc(st.Tags, func(tg protocol.Tag) bool { return tg.Name == name })
 	})
 

@@ -6,8 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -91,19 +89,6 @@ func (tc threadChange) run(st *state.AppState, ids []string) {
 		})
 	}
 	st.Touch(state.DomainThreads)
-}
-
-// filterGoesWith clears a filter once what it filters by is gone.
-func filterGoesWith(st *state.AppState, filter *ui.Signal[string], there func(string) bool) {
-	ui.Watch(func() bool {
-		st.Track(state.DomainData)
-		cur := filter.Get()
-		return cur != "" && !there(cur)
-	}, func(gone, _ bool) {
-		if gone {
-			filter.Set("")
-		}
-	})
 }
 
 // withNewest puts what was just made in front of a list, once: the hub may
