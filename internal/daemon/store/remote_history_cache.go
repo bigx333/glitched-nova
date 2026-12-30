@@ -62,6 +62,14 @@ func (s *Store) RecordThreadHost(ctx context.Context, threadID, hostID string) (
 	return hostID, err
 }
 
+// ForgetForksOf is for a machine that Nova forgets though it may still run: its
+// forks don't take over its threads.
+func (s *Store) ForgetForksOf(ctx context.Context, hostID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE hosts SET sandbox_json = json_remove(sandbox_json, '$.forkedFrom')
+		WHERE json_valid(sandbox_json) AND json_extract(sandbox_json, '$.forkedFrom') = ?`, Args: []any{hostID}}})
+	return err
+}
+
 // UpsertRemoteThreadReplicaMeta persists a remote/sandbox thread's metadata
 // into the hub's normalized replica table without touching its replicated
 // messages or history sync cursor.
@@ -853,8 +861,9 @@ func (s *Store) deleteThreadCopy(ctx context.Context, hostID, threadID string, c
 
 // ClearRemoteThreadHistoryMessages clears only the replicated messages/turn items
 // and resets the history sync cursor for threadID (preserving thread metadata),
-// used after remote compaction or rollback.
-func (s *Store) ClearRemoteThreadHistoryMessages(ctx context.Context, threadID string) error {
+// used after a compaction or rollback on hostID, unless another machine has the
+// thread by now.
+func (s *Store) ClearRemoteThreadHistoryMessages(ctx context.Context, hostID, threadID string) error {
 	threadID = strings.TrimSpace(threadID)
 	if threadID == "" {
 		return nil
@@ -863,6 +872,9 @@ func (s *Store) ClearRemoteThreadHistoryMessages(ctx context.Context, threadID s
 		return err
 	}
 	defer s.writeMu.Unlock()
+	if owner, err := s.RecordedThreadHost(ctx, threadID); err != nil || owner != "" && owner != hostID {
+		return err
+	}
 	_, err := s.writer.Transaction(ctx, []sqlite.Statement{
 		{SQL: `DELETE FROM remote_messages_replica WHERE thread_id = ?`, Args: []any{threadID}},
 		{SQL: `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`, Args: []any{threadID}},

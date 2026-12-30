@@ -53,6 +53,9 @@ func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) boo
 	}
 	s.remoteIndexMu.Lock()
 	defer s.remoteIndexMu.Unlock()
+	if known && s.remoteThreads[th.ID] != hostID {
+		return false // Another took over meanwhile.
+	}
 	s.remoteThreads[th.ID] = hostID
 	// Some proxy replies only include the fields changed by the RPC.
 	prev, had := s.remoteThreadMeta[th.ID]
@@ -207,7 +210,7 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 		case len(has) == 1:
 			hostID := group[has[0]].ID
 			if !s.rememberRemoteThreadInfo(*found[has[0]], hostID) {
-				hostID, _ = s.threadOnRecord(ctx, threadID) // Since just now.
+				hostID, _ = s.threadOnRecord(ctx, threadID) // Another took over meanwhile.
 				return s.unlessPassed(ctx, hostID)
 			}
 			return hostID

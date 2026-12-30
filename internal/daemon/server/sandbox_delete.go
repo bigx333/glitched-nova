@@ -344,6 +344,9 @@ func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host,
 			return err
 		}
 	}
+	if err := s.store.ForgetForksOf(ctx, h.ID); err != nil {
+		return err
+	}
 	return s.dropSandboxKeepingChats(ctx, h)
 }
 

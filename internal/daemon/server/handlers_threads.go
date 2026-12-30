@@ -2139,7 +2139,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadCompact, p)
 			if err == nil {
-				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, p.ThreadID)
+				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, hostID, p.ThreadID)
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 			}
 			return res, err
@@ -2172,7 +2172,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollback, p)
 			if err == nil {
-				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, p.ThreadID)
+				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, hostID, p.ThreadID)
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 			}
 			return res, err

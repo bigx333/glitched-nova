@@ -344,4 +344,50 @@ func TestThreadsPassToTheForkOfADeletedMachine(t *testing.T) {
 	if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Go on"}); err != nil {
 		t.Errorf("sent to the fork: %v", err)
 	}
+
+	// A late answer of the original changes nothing.
+	f.hub.RememberThread(protocol.Thread{ID: th.ID, Title: "Late"}, real)
+	if got := f.hub.RemoteThreadHost(th.ID); got != forked.Host.ID {
+		t.Errorf("after a late answer it is on %q", got)
+	}
+	st := f.hub.Store()
+	kept := func() int {
+		rows, err := st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_messages_replica SET id = id WHERE thread_id = ?`, Args: []any{th.ID}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int(rows[0].Changes)
+	}
+	eventually(t, 10*time.Second, func() bool { return kept() > 0 }, "the hub has no copy of the fork's messages")
+	if err := st.ClearRemoteThreadHistoryMessages(ctx, real, th.ID); err != nil || kept() == 0 {
+		t.Errorf("a late rollback of the original left %d messages, %v", kept(), err)
+	}
+}
+
+// Only the hub's own forks take over, and only from a machine that is deleted, not
+// from one that the hub just forgets.
+func TestOnlyForksOfDeletedMachinesTakeOver(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	claimed, err := h.cli.HostAdd(h.ctx, protocol.HostAddParams{Name: "claimer", Transport: protocol.HostTransportDirect, Address: "http://127.0.0.1:1", Token: "x",
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "claimer", ForkedFrom: h.hostID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := h.hub.Store()
+	if got, err := st.GetHost(h.ctx, claimed.ID); err != nil || got.Sandbox != nil && got.Sandbox.ForkedFrom != "" {
+		t.Errorf("an added machine is a fork: %+v, %v", got.Sandbox, err)
+	}
+	if _, err := st.UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "fork", ForkedFrom: h.hostID}}); err != nil {
+		t.Fatal(err)
+	}
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	if owner, err := st.RecordThreadHost(h.ctx, th.ID, "fork"); err != nil || owner != h.hostID {
+		t.Errorf("the thread of a machine that may still run went to %q, %v", owner, err)
+	}
 }

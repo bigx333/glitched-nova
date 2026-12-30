@@ -242,6 +242,9 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
+		if p.Sandbox != nil {
+			p.Sandbox.ForkedFrom = "" // Only sandbox.fork says so.
+		}
 		h, err := s.hosts.AddHost(ctx, p)
 		if err != nil {
 			return nil, err
