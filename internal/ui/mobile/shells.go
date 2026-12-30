@@ -152,10 +152,18 @@ func (sh *phoneShell) machine() string {
 	return cmp.Or(sh.place.HostID, "local")
 }
 
+// noShellAt says whether p's machine is disabled, and tells the user.
+func noShellAt(st *state.AppState, p terminals.Place) bool {
+	if !st.HostDisabled(p.HostID) {
+		return false
+	}
+	st.PushToast(state.ToastWarning, st.HostDisplayName(p.HostID)+" is disabled", "Shells can't be started there.")
+	return true
+}
+
 // startShell makes a new shell at p and shows it, in place of the one shown.
 func (s *Shell) startShell(st *state.AppState, u *shellsUI, p terminals.Place) {
-	if st.HostDisabled(p.HostID) {
-		st.PushToast(state.ToastWarning, st.HostDisplayName(p.HostID)+" is disabled", "Shells can't be started there.")
+	if noShellAt(st, p) {
 		return
 	}
 	mygo.Haptics.Selection()
@@ -448,7 +456,11 @@ func (sh *phoneShell) attach(c *ui.Context, st *state.AppState, s *Shell, u *she
 // again attaches anew to the shell, or to a new one in its place if it ended.
 // Only the user asks for that.
 func (sh *phoneShell) again(c *ui.Context, st *state.AppState, s *Shell, u *shellsUI) {
-	if sh.gone() {
+	ended := sh.gone()
+	if (ended || sh.ID.Peek() == "") && noShellAt(st, sh.place) {
+		return
+	}
+	if ended {
 		sh.ID.Set("")
 	}
 	sh.attach(c, st, s, u)

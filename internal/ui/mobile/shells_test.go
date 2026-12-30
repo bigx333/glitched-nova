@@ -682,6 +682,21 @@ func TestPhoneStartsNoShellOnADisabledMachine(t *testing.T) {
 	if !hasToast(p.st, "gpu-node is disabled") || p.sh.Page.ID != listedShell+"term_r" {
 		t.Errorf("a new shell was asked for: %+v", p.sh.Page)
 	}
+	p.hub.see(func() { code := 0; p.hub.conns["term_r"].exit = &code })
+	_ = p.hub.conns["term_r"].Close()
+	p.st.Toasts = nil
+	p.wait("its end", func() bool { return p.tt.HasText("Exited (0)") })
+	var again ui.AccessInfo // the lower of the two: below the bar's +
+	for _, a := range p.tt.AccessAll() {
+		if a.Name == "New shell" && a.Bounds.Y > again.Bounds.Y {
+			again = a
+		}
+	}
+	p.tt.ClickAt(again.Bounds.Center())
+	advanceFrames(p.tt, 300*time.Millisecond)
+	if !hasToast(p.st, "gpu-node is disabled") || perHub(p.sh, newShellsUI).open[listedShell+"term_r"].ID.Peek() != "term_r" {
+		t.Error("the shell that ended made way for one that can't be")
+	}
 	p.hub.see(func() {
 		if slices.Contains(p.hub.opened, "") {
 			t.Error("a new shell was asked for")
