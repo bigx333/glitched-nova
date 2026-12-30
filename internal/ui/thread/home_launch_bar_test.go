@@ -379,22 +379,23 @@ func TestHomeHasNothingToScroll(t *testing.T) {
 // The hub has to know whether a sandbox's branch was picked: one that was must
 // be on the Git remote.
 func TestSandboxGetsOnlyAPickedBranch(t *testing.T) {
-	for _, pick := range []string{"", "main", "develop", "not-listed"} {
-		t.Run("picked "+pick, func(t *testing.T) {
+	for _, tc := range []struct{ projectDefault, pick string }{
+		{"main", ""}, {"main", "main"}, {"main", "develop"}, {"not-listed", ""}, {"not-listed", "not-listed"}, {"not-listed", "main"},
+	} {
+		pick := tc.pick
+		t.Run(tc.projectDefault+", picked "+pick, func(t *testing.T) {
 			mb := &mockBackend{branchesRes: protocol.GitBranchesResult{Current: "develop", Branches: []string{"develop", "main"}}}
 			st := newLaunchBarState(t, mb)
 			st.Projects[0].RepoIdentity = "https://github.com/org/repo.git"
-			if pick == "not-listed" { // The menu has the project's default even so.
-				st.Projects[0].DefaultBranch = pick
-			}
+			st.Projects[0].DefaultBranch = tc.projectDefault
 			st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
 			choose := func(tt *ui.Tester) {
 				t.Helper()
+				mustAccess(t, tt, "Base branch: "+tc.projectDefault)
 				if pick == "" {
-					mustAccess(t, tt, "Base branch: main")
 					return
 				}
-				if err := tt.Click("Base branch: main"); err != nil {
+				if err := tt.Click("Base branch: " + tc.projectDefault); err != nil {
 					t.Fatal(err)
 				}
 				if err := chooseMenuItem(tt, pick); err != nil {

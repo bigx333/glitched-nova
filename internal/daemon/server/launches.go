@@ -558,7 +558,10 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		cloneURL = protocol.ProjectCloneURL(project)
 	}
 	if p.Crew != nil && p.Crew.Project != nil && projectID == "" {
-		project.Name, cloneURL = p.Crew.Project.Name, p.Crew.Project.CloneURL
+		project.Name, project.DefaultBranch, cloneURL = p.Crew.Project.Name, p.Crew.Project.DefaultBranch, p.Crew.Project.CloneURL
+	}
+	if branch != "" && cloneURL == "" {
+		return protocol.Thread{}, branchNotPushed(branch)
 	}
 	if p.Captain != nil && cloneURL == "" {
 		return protocol.Thread{}, errors.New("selected project has no Git remote URL to clone into the sandbox")
@@ -599,7 +602,7 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 	var clone protocol.ProjectCloneResult
 	var cloneErr error
 	picked := branch != "" // The apps send none if the user didn't pick one.
-	if !picked && p.Crew == nil {
+	if !picked {
 		branch = strings.TrimSpace(project.DefaultBranch)
 	}
 	if cloneURL != "" {
@@ -610,7 +613,7 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 		cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone)
 		if cloneErr != nil && branch != "" && isMissingRemoteBranch(cloneErr) {
 			if picked {
-				return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Branch %q isn't on the Git remote. Push it first.", branch)
+				return protocol.Thread{}, branchNotPushed(branch)
 			}
 			// The project's default may exist only on the hub. Use the remote's.
 			detail := fmt.Sprintf("Branch %q isn't on the Git remote, using the remote's default", branch)
@@ -727,6 +730,10 @@ func (s *Server) suggestedSetup(ctx context.Context, hostID, path, projectID str
 		return nil
 	}
 	return &setup
+}
+
+func branchNotPushed(branch string) error {
+	return refuse(protocol.ErrCodePrecondition, "Branch %q isn't on the Git remote. Push it first.", branch)
 }
 
 func isMissingRemoteBranch(err error) bool {

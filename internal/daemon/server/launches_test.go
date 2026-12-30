@@ -355,6 +355,28 @@ func TestLaunchNeedsThePickedBranchOnTheRemote(t *testing.T) {
 	}
 }
 
+// A project without a remote starts empty, but not if a branch was picked.
+func TestLaunchWithoutAGitRemote(t *testing.T) {
+	f := newLaunchFixture(t)
+	close(f.adapter.gate)
+	cli := f.client(t)
+	if out, err := exec.Command("git", "-C", f.repo, "remote", "remove", "origin").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	proj := f.project(t, cli)
+	startLaunch(t, cli, protocol.LaunchStartParams{ID: "picked", Thread: boatThread(proj.ID, "feature")})
+	if l := waitLaunch(t, cli, "picked", protocol.LaunchFailed); l.Error != `Branch "feature" isn't on the Git remote. Push it first.` {
+		t.Errorf("the launch says %q", l.Error)
+	}
+	if f.adapter.nextSeq != 0 {
+		t.Errorf("%d VMs were made", f.adapter.nextSeq)
+	}
+	startLaunch(t, cli, protocol.LaunchStartParams{ID: "unpicked", Thread: boatThread(proj.ID, "")})
+	if l := waitLaunch(t, cli, "unpicked", protocol.LaunchDone); l.Thread.WorktreeMode != "scratch" {
+		t.Errorf("started %+v", l.Thread)
+	}
+}
+
 // Without a pick, the project's default branch counts if the remote has it.
 func TestLaunchWithoutAPickedBranch(t *testing.T) {
 	for projectDefault, want := range map[string]string{"develop": "develop", "only-on-the-hub": "main", "only-a-tag": "main"} {

@@ -134,6 +134,29 @@ func TestCaptainOnAVMRunsCrewElsewhere(t *testing.T) {
 	f.waitKirkTold(t, "Crew completed: Mate")
 }
 
+// Crew without a base branch start like chats: from the project's default.
+func TestCrewStartFromTheProjectsDefaultBranch(t *testing.T) {
+	crew := newCrewFixture(t, 4)
+	crew.onRemote(t, "branch", "develop")
+	develop := "develop"
+	if _, err := crew.app.ProjectUpdate(t.Context(), protocol.ProjectUpdateParams{ID: crew.project.ID, DefaultBranch: &develop}); err != nil {
+		t.Fatal(err)
+	}
+	f := putCaptainOnVM(t, crew)
+	for where, th := range map[string]protocol.Thread{"the hub": crew.spawn(t, crewParams("Painter")), "a VM": f.start(t, crewParams("Builder"))} {
+		p, err := f.app.ProjectGet(t.Context(), th.ProjectID)
+		if err != nil || p.DefaultBranch != develop {
+			t.Errorf("crew of a Captain on %s works on %+v, %v", where, p, err)
+		}
+	}
+	// Without a repository, a base branch means nothing.
+	p := crewParams("Thinker")
+	p.WorktreeMode, p.BaseBranch = "scratch", "only-here"
+	if th := crew.spawn(t, p); th.WorktreeMode != "scratch" {
+		t.Errorf("started %+v", th)
+	}
+}
+
 func TestCrewStayOffTheirCaptainsVM(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)
 	ctx := t.Context()

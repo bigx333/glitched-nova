@@ -361,6 +361,11 @@ func TestPhoneSendsOnlyAPickedBranchToASandbox(t *testing.T) {
 		sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
 		sh.touch()
 		tt.Frame()
+		if pick == "not-listed" { // Shown before it is picked, too.
+			if p := sh.newThreadParams(st); p.BaseBranch != pick {
+				t.Errorf("the default is shown as %q", p.BaseBranch)
+			}
+		}
 		if pick != "" {
 			openWork(t, tt)
 			i := slices.IndexFunc(tt.AccessAll(), func(a ui.AccessInfo) bool { return a.Name == pick || strings.HasPrefix(a.Name, pick+", ") })
