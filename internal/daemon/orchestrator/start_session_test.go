@@ -183,7 +183,7 @@ func TestQuitOfAResumedTurnIsTriedOnceMore(t *testing.T) {
 	f.eng.evictAndCloseSession(as)
 	bin := filepath.Join(f.dir, "codex")
 	raw, _ := os.ReadFile(bin)
-	broken := strings.Replace(string(raw), "*'\"method\":\"turn/start\"'*)", "*'\"method\":\"turn/start\"'*)\n    if [ \"$(wc -l < \""+f.dir+"/starts\")\" = 2 ]; then echo broke >&2; exit 1; fi", 1)
+	broken := strings.Replace(string(raw), "*'\"method\":\"turn/start\"'*)", "*'\"method\":\"turn/start\"'*)\n    if [ \"$(wc -l < \""+f.dir+"/starts\")\" -eq 2 ]; then echo broke >&2; exit 1; fi", 1)
 	broken = strings.Replace(broken, `thread/start"'*)`, `thread/start"'*|*'"method":"thread/resume"'*)`, 1)
 	if broken == string(raw) {
 		t.Fatal("the fake was not changed")

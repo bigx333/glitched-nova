@@ -1090,8 +1090,9 @@ func TestPullsClientNoGitHubRepo(t *testing.T) {
 	r := NewRunner()
 	repoDir := initTestRepo(t, r)
 	for name, stderr := range map[string]string{
-		"no remotes": "no git remotes found",
-		"not a repo": "failed to run git: fatal: not a git repository (or any of the parent directories): .git",
+		"no remotes":                "no git remotes found",
+		"not a repo":                "failed to run git: fatal: not a git repository (or any of the parent directories): .git",
+		"a .git that leads nowhere": "failed to run git: fatal: gitfile does not point to a valid repository: /p/.git",
 	} {
 		script := filepath.Join(t.TempDir(), "gh")
 		testscript.Write(t, script, "#!/bin/sh\necho '"+stderr+"' >&2\nexit 1\n")
@@ -1141,5 +1142,18 @@ func TestWorktreeIsCompleteWhenTheCallerLeaves(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(filepath.Join(wt.Path, "a.txt")); string(raw) != "one\n" {
 		t.Errorf("the worktree is half made: %q", raw)
+	}
+}
+
+func TestIsNotRepo(t *testing.T) {
+	for stderr, want := range map[string]bool{
+		"fatal: not a git repository (or any of the parent directories): .git": true,
+		"fatal: not a git repository: /gone":                                   true,
+		"fatal: gitfile does not point to a valid repository: /p/.git":         true, // Since 2.56.
+		"fatal: error reading /p/.git":                                         false,
+	} {
+		if got := IsNotRepo(&GitError{ExitCode: 128, Stderr: stderr}); got != want {
+			t.Errorf("%q: %v, want %v", stderr, got, want)
+		}
 	}
 }
