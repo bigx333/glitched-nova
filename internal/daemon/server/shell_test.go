@@ -96,3 +96,20 @@ func TestShellFloodSizeAndExitCode(t *testing.T) {
 		t.Fatalf("the sizes of two windows on one shell: %q", out)
 	}
 }
+
+// The daemon says on the stream that it has no such shell, not on the attach.
+func TestAttachToAShellThatIsNotThere(t *testing.T) {
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	conn, err := cli.OpenTerminalConn(t.Context(), client.TerminalConnOptions{TerminalID: "term_none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if readAll(t, conn); !conn.Missing() {
+		t.Error("the shell doesn't count as missing")
+	}
+	if there := openShell(t, cli, "exit 0"); len(readAll(t, there)) != 0 || there.Missing() {
+		t.Error("a shell that was there counts as missing")
+	}
+}
