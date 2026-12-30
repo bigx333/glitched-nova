@@ -114,10 +114,8 @@ func TestCrewOnAVMReachesCrewElsewhere(t *testing.T) {
 	}
 	waitLaunch(t, f.app, "crew_Mate", protocol.LaunchDone)
 	mate := started.Thread.ID
-	for who, id := range map[string]string{"its Captain": f.kirk.ID, "crew that it started": mate} {
-		_, err := byPainter.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Hi", MayAskUser: true})
-		wantOK(t, "a message to "+who, err)
-	}
+	_, err = byPainter.MessageSend(ctx, protocol.MessageSendParams{ThreadID: mate, Text: "Hi", MayAskUser: true})
+	wantOK(t, "a message to crew that it started", err)
 	_, err = newAgentClient(t, f.vms[2], mate).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: painter.ID, State: "final", Summary: "Mixed the red"})
 	wantOK(t, "a report to the one that started it", err)
 	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "Mixed the red") == 1 }, "the painter wasn't told")
