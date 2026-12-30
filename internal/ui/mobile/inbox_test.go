@@ -204,7 +204,8 @@ func TestInboxRowsReadOnce(t *testing.T) {
 	}
 }
 
-// Another list opens as far down as this one, whatever groups they share.
+// Another list opens about as many rows down as this one, whatever groups they
+// share.
 func TestInboxKeepsTheOffsetBetweenLists(t *testing.T) {
 	st, sh, tt := settledPhone(200)
 	defer tt.Close()
