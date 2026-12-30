@@ -246,7 +246,7 @@ func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32,
 			s.Gap(theme.Space6),
 			s.Cursor(s.CursorPointer),
 			s.NoShrink(true),
-			theme.HoverFade,
+			theme.RowFade,
 			s.Dynamic(func() s.Attr {
 				p := pal.Get()
 				sh := heightFn()

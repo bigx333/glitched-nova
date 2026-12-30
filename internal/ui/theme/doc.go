@@ -61,8 +61,8 @@
 // # Motion
 //
 // MotionFast, MotionBase and MotionSlow are the durations, with EaseOut,
-// Ease and EaseInOut as curves. HoverFade, PressFade and SlideTransition are
-// the shared transitions, and Enter(EnterPop | EnterFade) is the entrance and
+// Ease and EaseInOut as curves. HoverFade, RowFade, PressFade and
+// SlideTransition are the shared transitions, and Enter(EnterPop | EnterFade) is the entrance and
 // exit for content that appears in place. ReduceMotion reports the desktop
 // preference; Enter, Segmented, the background effects and the animated
 // buttons honor it.

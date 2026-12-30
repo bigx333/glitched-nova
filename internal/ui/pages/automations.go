@@ -381,7 +381,7 @@ func renderAutomationRow(st *state.AppState, as *automationsPageState, item prot
 	row := ui.Row().Key("auto-card-"+item.ID).
 		Style(
 			style.Width(style.Fill), style.Padding(0, theme.Space8), style.Gap(theme.Space8), style.Align(style.Center), style.NoShrink(true),
-			style.Height(theme.RowHeightPage), style.Radius(theme.RowRadius), theme.HoverFade,
+			style.Height(theme.RowHeightPage), style.Radius(theme.RowRadius), theme.RowFade,
 			style.Dynamic(func() style.Attr {
 				cp := pal.Get()
 				if isSel() {
