@@ -370,6 +370,14 @@ func TestPhoneThreadsRowsSayWhatTheDesktopsDo(t *testing.T) {
 	if details.H < 1.5*one.H || details.H > 2.5*one.H || details.X+details.W > 320 {
 		t.Errorf("details %+v, one line %+v", details, one)
 	}
+
+	// A folder that isn't listed has no name to show.
+	id := st.Folders[0].ID
+	st.Folders = nil
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "NOVA-1 · opus-9, tagged")
+	wantNoTexts(t, tt, "opus-9 · ", id)
 }
 
 func TestInboxSearchFindsTheBranch(t *testing.T) {

@@ -286,6 +286,37 @@ func withSheet(id string, open func(*Shell)) func(*mobileGallery) {
 	}
 }
 
+// galContents opens the contents of a long chat, of which not all is loaded.
+func galContents(width, height float32, role thread.ContentsRole, earlier ...func(*earlierMessages)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		at := time.Now().Add(-5 * time.Hour)
+		var msgs []protocol.Message
+		for i, ask := range []string{
+			"Find out why the sync stops after an hour",
+			"The logs are in the same folder as last time. Look at the ones from Tuesday first, then compare them with those of the machine that works, and tell me what differs",
+			"Yes, do that",
+			"Add a test for it",
+			"https://example.com/a/very/long/address/without/any/space/in/it/that/does/not/fit/on/a/line",
+			"Now the same for the other one",
+			"Ship it",
+		} {
+			msgs = append(msgs,
+				protocol.Message{ID: fmt.Sprint("ask-", i), ThreadID: galChat, Role: protocol.RoleUser, Status: "complete", Text: ask, CreatedAt: at.Add(time.Duration(i) * time.Minute)},
+				protocol.Message{ID: fmt.Sprint("reply-", i), ThreadID: galChat, RunID: fmt.Sprint(i), Role: protocol.RoleAssistant, Status: "complete", Text: "Done with this part. " + strings.Repeat("The rest follows from what the logs say. ", i+1), CreatedAt: at.Add(time.Duration(i)*time.Minute + time.Second)})
+		}
+		g.st.ActiveMessages[galChat] = msgs
+		g.st.NoteEarlierMessages(galChat)
+		g.tt.Resize(width, height)
+		openChat(galChat)(g)
+		g.settle()
+		for _, change := range earlier {
+			change(&g.sh.chatView.earlier)
+		}
+		g.sh.openContents(g.st, g.sh.chatView)
+		g.sh.contents.role.Set(role)
+	}
+}
+
 func projectSheet(mode int) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.startNewThread(g.st)
@@ -1413,6 +1444,16 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 640)
 		}},
 
+		{name: "contents-sheet", setup: galContents(390, 844, thread.ContentsUser)},
+		{name: "contents-sheet-small", setup: galContents(320, 640, thread.ContentsUser)},
+		{name: "contents-sheet-agent-small", setup: galContents(320, 640, thread.ContentsAgent)},
+		{name: "contents-sheet-failed-small", setup: galContents(320, 640, thread.ContentsUser, func(e *earlierMessages) {
+			e.failed = state.ErrOlderMessagesOffline.Error
+		})},
+		{name: "contents-sheet-loading-small", setup: galContents(320, 640, thread.ContentsUser, func(e *earlierMessages) {
+			e.loading = func() bool { return true }
+		})},
+
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
@@ -1630,6 +1671,14 @@ func mobileGalleryScenes() []mobileScene {
 			openIssueForm(g.st, g.sh.issues, "i0")
 			g.sh.issues.forms[g.sh.issues.formFor.Peek()].problem.Set("The hub refused the change.")
 		})},
+		{name: "shells", setup: shellScene("", nil)},
+		{name: "shells-offline", setup: shellScene("", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })},
+		{name: "shell", setup: shellScene(listedShell+"term_a", nil)},
+		{name: "shell-keyboard", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.tt.SetInsets(47, 0, 300, 0)
+		})},
+		{name: "shell-gone", setup: shellScene(listedShell+"term_x", nil)},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
 		{name: "settings-general", setup: openSettings("general", 0)},

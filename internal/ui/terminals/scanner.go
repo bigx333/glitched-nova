@@ -1,6 +1,10 @@
 package terminals
 
-import "io"
+import (
+	"io"
+	"sync"
+	"time"
+)
 
 type decScannerState uint8
 
@@ -94,6 +98,21 @@ type shellReadinessConn struct {
 	sawOutput     bool
 	notifyPending bool
 	onApplied     func(sawOutput, bracketedPaste bool)
+
+	// Reading waits for the first size, if there is ready: what the shell sent
+	// before would be drawn 80 columns wide, and be garbled in a narrower view.
+	ready     chan struct{}
+	readyOnce sync.Once
+	begun     bool // for Read alone
+}
+
+// sizeWait is how long that takes at most, as for a view that isn't shown.
+const sizeWait = 500 * time.Millisecond
+
+func (w *shellReadinessConn) begin() {
+	if w.ready != nil {
+		w.readyOnce.Do(func() { close(w.ready) })
+	}
 }
 
 var (
@@ -102,6 +121,14 @@ var (
 )
 
 func (w *shellReadinessConn) Read(p []byte) (int, error) {
+	if w.ready != nil && !w.begun {
+		select {
+		case <-w.ready:
+		case <-time.After(sizeWait):
+			w.begin()
+		}
+		w.begun = true
+	}
 	if w.notifyPending {
 		w.notifyPending = false
 		if w.onApplied != nil {
@@ -126,10 +153,12 @@ func (w *shellReadinessConn) Write(p []byte) (int, error) {
 }
 
 func (w *shellReadinessConn) Close() error {
+	w.begin()
 	return w.conn.Close()
 }
 
 func (w *shellReadinessConn) Resize(cols, rows int) error {
+	defer w.begin()
 	if r, ok := w.conn.(interface{ Resize(cols, rows int) error }); ok {
 		return r.Resize(cols, rows)
 	}

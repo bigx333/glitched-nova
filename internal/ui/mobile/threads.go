@@ -317,8 +317,8 @@ func threadDetails(st *state.AppState, th protocol.Thread) string {
 	if th.ModelID != "" {
 		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
 	}
-	if th.FolderID != "" {
-		parts = append(parts, threads.FolderName(st, th.FolderID))
+	if name := threads.FolderName(st, th.FolderID); name != "" && th.FolderID != "" {
+		parts = append(parts, name)
 	}
 	return strings.Join(parts, " · ")
 }

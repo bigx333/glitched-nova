@@ -87,8 +87,8 @@ func TestRoutesInACircleAreMended(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hubs[0].RememberRemoteThread(th.ID, hubs[1].HostID())
-	hubs[1].RememberRemoteThread(th.ID, hubs[0].HostID())
+	hubs[0].RememberRoute(th.ID, hubs[1].HostID())
+	hubs[1].RememberRoute(th.ID, hubs[0].HostID())
 	cli := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
 	soon, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()

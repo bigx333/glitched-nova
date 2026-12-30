@@ -1090,3 +1090,21 @@ func TestFollowUpDoesNotOvertakeANewerList(t *testing.T) {
 		}
 	})
 }
+
+// A folder is renamed right after another one, or a tag, is deleted: the threads
+// that had it are still read again, once.
+func TestDeletedFolderSurvivesTheNextHint(t *testing.T) {
+	for _, table := range []string{protocol.TableFolders, protocol.TableTags} {
+		r := &cdcRefresher{pending: make(map[string]protocol.HintEvent), wakeCh: make(chan struct{}, 1)}
+		r.enqueue(protocol.HintEvent{Table: table, Op: protocol.HintUpdate})
+		if len(r.pending) != 1 {
+			t.Errorf("%s: a change alone asks for %v", table, r.pending)
+		}
+		r.enqueue(protocol.HintEvent{Table: table, Op: protocol.HintDelete})
+		r.enqueue(protocol.HintEvent{Table: table, Op: protocol.HintUpdate})
+		r.enqueue(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate})
+		if _, ok := r.pending[protocol.TableThreads]; !ok || len(r.pending) != 2 {
+			t.Errorf("%s: pending %v", table, r.pending)
+		}
+	}
+}

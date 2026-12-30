@@ -542,13 +542,14 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 						theme.DotChip(threads.TagColor(tg, pal.Get()), tg.Name)
 					}
 				})
+				folder := folderNameOrAll(st, th.FolderID)
 				where := threadProjectLabel(st, th.ProjectID)
 				if th.Branch != "" {
 					where += " · " + th.Branch
 				}
 				if narrow {
-					if th.FolderID != "" {
-						where += " · " + threads.FolderName(st, th.FolderID)
+					if folder != "" {
+						where += " · " + folder
 					}
 					recordMeta(where)
 					ui.Spacer()
@@ -562,8 +563,8 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 				// The branch gives way first, so the folder always shows.
 				ui.Row().Style(s.Width(colWhere), s.Justify(s.End), s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
 					recordMeta(where)
-					if th.FolderID != "" {
-						theme.Small.Apply(ui.Text("· "+threads.FolderName(st, th.FolderID))).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(colWhere/2), s.NoShrink(true))
+					if folder != "" {
+						theme.Small.Apply(ui.Text("· "+folder)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(colWhere/2), s.NoShrink(true))
 					}
 				})
 				ui.Row().Style(s.Width(colDiff), s.Justify(s.End), s.NoShrink(true)).Children(func() {

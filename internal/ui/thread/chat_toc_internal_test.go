@@ -43,27 +43,27 @@ func TestTocItemsOnlyMessages(t *testing.T) {
 		{Kind: entryErrorRow, MessageIdx: 3},
 		{Kind: entryCaptainBootstrap, MessageIdx: 0},
 	}
-	items := tocItemsFromEntries(entries, msgs)
+	items := ChatContents(entries, msgs)
 	if len(items) != 2 {
 		t.Fatalf("want user + agent text messages only, got %+v", items)
 	}
-	if items[0].MessageID != "u1" || items[0].Role != tocRoleUser || items[0].EntryIdx != 0 {
+	if items[0].MessageID != "u1" || items[0].Role != ContentsUser || items[0].EntryIdx != 0 {
 		t.Fatalf("bad user item %+v", items[0])
 	}
-	if items[1].MessageID != "a1" || items[1].Role != tocRoleAgent || items[1].EntryIdx != 2 {
+	if items[1].MessageID != "a1" || items[1].Role != ContentsAgent || items[1].EntryIdx != 2 {
 		t.Fatalf("bad agent item %+v", items[1])
 	}
 }
 
 func TestSelectTocRailItemsCapsAndSamples(t *testing.T) {
 	entries, msgs := tocTestTimeline(10)
-	items := tocItemsFromEntries(entries, msgs)
+	items := ChatContents(entries, msgs)
 	if got := selectTocRailItems(items, 3); len(got) != 10 {
 		t.Fatalf("short threads keep every tick, got %d", len(got))
 	}
 
 	entries, msgs = tocTestTimeline(101)
-	items = tocItemsFromEntries(entries, msgs)
+	items = ChatContents(entries, msgs)
 	got := selectTocRailItems(items, -1)
 	if len(got) != tocMaxRailTicks {
 		t.Fatalf("want %d ticks, got %d", tocMaxRailTicks, len(got))
@@ -98,12 +98,12 @@ func TestSelectTocRailItemsCapsAndSamples(t *testing.T) {
 
 func TestTocRailVisibility(t *testing.T) {
 	entries, msgs := tocTestTimeline(4) // 2 user messages
-	items := tocItemsFromEntries(entries, msgs)
+	items := ChatContents(entries, msgs)
 	if tocRailVisible(items, 1000) {
 		t.Fatal("rail must hide below 3 user messages")
 	}
 	entries, msgs = tocTestTimeline(5) // 3 user messages
-	items = tocItemsFromEntries(entries, msgs)
+	items = ChatContents(entries, msgs)
 	if !tocRailVisible(items, 1000) {
 		t.Fatal("rail must show at 3 user messages")
 	}
@@ -130,11 +130,11 @@ func TestTocPreviewLabels(t *testing.T) {
 		{"empty", protocol.Message{}, ""},
 	}
 	for _, tc := range cases {
-		if got := tocPreviewLabel(tc.msg); got != tc.want {
+		if got := contentsLabel(tc.msg); got != tc.want {
 			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
 		}
 	}
-	items := tocItemsFromEntries([]timelineEntry{{Kind: entryUserMessage, MessageIdx: 0}}, []protocol.Message{{ID: "u"}})
+	items := ChatContents([]timelineEntry{{Kind: entryUserMessage, MessageIdx: 0}}, []protocol.Message{{ID: "u"}})
 	if len(items) != 1 || items[0].Label != "Message" {
 		t.Fatalf("empty user message must read \"Message\", got %+v", items)
 	}
@@ -142,30 +142,30 @@ func TestTocPreviewLabels(t *testing.T) {
 
 func TestTocActiveAndTabDefault(t *testing.T) {
 	entries, msgs := tocTestTimeline(6) // entries: m0 u@0, m1 a@2, m2 u@4, m3 a@6, m4 u@8, m5 a@10
-	items := tocItemsFromEntries(entries, msgs)
+	items := ChatContents(entries, msgs)
 
-	if got := tocActiveIndex(items, 3, 9, false); items[got].MessageID != "m2" {
+	if got := ActiveContents(items, 3, 9, false); items[got].MessageID != "m2" {
 		t.Fatalf("first visible message should be active, got %s", items[got].MessageID)
 	}
-	if got := tocActiveIndex(items, 3, 9, true); items[got].MessageID != "m4" {
+	if got := ActiveContents(items, 3, 9, true); items[got].MessageID != "m4" {
 		t.Fatalf("at the end the last visible message should be active, got %s", items[got].MessageID)
 	}
-	if got := tocActiveIndex(items, 5, 5, false); items[got].MessageID != "m2" {
+	if got := ActiveContents(items, 5, 5, false); items[got].MessageID != "m2" {
 		t.Fatalf("with only tools in view the message above should be active, got %s", items[got].MessageID)
 	}
 
-	if tab := tocPanelTab(tocTabAuto, items, -1); tab != tocRoleUser {
+	if tab := tocPanelTab(tocTabAuto, items, -1); tab != ContentsUser {
 		t.Fatal("no active item defaults to Your messages")
 	}
-	agentActive := tocActiveIndex(items, 2, 3, false)
-	if tab := tocPanelTab(tocTabAuto, items, agentActive); tab != tocRoleAgent {
+	agentActive := ActiveContents(items, 2, 3, false)
+	if tab := tocPanelTab(tocTabAuto, items, agentActive); tab != ContentsAgent {
 		t.Fatal("tab should follow an active agent message")
 	}
-	if tab := tocPanelTab(tocTabUser, items, agentActive); tab != tocRoleUser {
+	if tab := tocPanelTab(tocTabUser, items, agentActive); tab != ContentsUser {
 		t.Fatal("a chosen tab wins over the active item")
 	}
-	userOnly := tocItemsByRole(items, tocRoleUser)
-	if tab := tocPanelTab(tocTabAgent, userOnly, 0); tab != tocRoleUser {
+	userOnly := ContentsByRole(items, ContentsUser)
+	if tab := tocPanelTab(tocTabAgent, userOnly, 0); tab != ContentsUser {
 		t.Fatal("agent tab needs agent messages")
 	}
 }
