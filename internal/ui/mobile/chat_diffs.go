@@ -9,10 +9,18 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
 )
+
+// threadFolder returns where a thread works, once the app knows.
+func threadFolder(st *state.AppState, threadID string) string {
+	_ = st.Track(state.DomainThreads, state.DomainData)
+	_, root := panes.ThreadFolder(st, threadID)
+	return root
+}
 
 // diffCardFiles is how many rows a card of changed files has at most.
 const diffCardFiles = 5

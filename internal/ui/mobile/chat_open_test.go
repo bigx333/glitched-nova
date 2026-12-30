@@ -232,7 +232,9 @@ func TestPhoneCardOfAThreadNotYetKnown(t *testing.T) {
 	press(t, tt, "Open diff for /srv/work/docs/a.md")
 	back(tt)
 
-	st.UpsertThread(protocol.Thread{ID: "th-late", Title: "Late", WorktreePath: "/srv/work"})
+	// Without a folder of its own, it works in the project's.
+	st.Projects = append(st.Projects, protocol.Project{ID: "proj-late", RootPath: "/srv/work"})
+	st.UpsertThread(protocol.Thread{ID: "th-late", Title: "Late", ProjectID: "proj-late"})
 	st.Notify()
 	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, "docs/")
