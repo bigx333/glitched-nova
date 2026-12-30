@@ -12,6 +12,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -1740,7 +1741,7 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && (s.Page == PageRef{Key: automationsPage} || s.Page == PageRef{Key: memoryPage}):
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage, drivePage}, s.Page.Key):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -1897,7 +1898,8 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newGroupsUI).choosing.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
-		perHub(s, newSettingsUI).models.Peek()
+		perHub(s, newSettingsUI).models.Peek() ||
+		perHub(s, newDriveUI).newSheet.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
@@ -1937,7 +1939,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openFileLink(st, dest) {
+		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openDriveLink(dest) || s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {
