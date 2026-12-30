@@ -123,3 +123,37 @@ func TestThreadsSayTheDefaultAccess(t *testing.T) {
 		}
 	}
 }
+
+// The app names the plan mode that it begins. A second one that comes too late
+// to begin it can't end it either, and nothing more than Supervised comes back
+// without the right name.
+func TestOnlyWhoBeganPlanNamesIt(t *testing.T) {
+	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
+	st := openTestStore(t)
+	th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "T", PermissionMode: full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, theirs, mine, blank, whole := plan, "theirs", "mine", "", "full_access theirs"
+	for _, c := range []struct {
+		p     protocol.ThreadUpdateParams
+		mode  protocol.PermissionMode
+		entry string
+	}{
+		{protocol.ThreadUpdateParams{PermissionMode: &mode, PlanEntry: &theirs}, plan, theirs},
+		{protocol.ThreadUpdateParams{PermissionMode: &mode, PlanEntry: &mine}, plan, theirs},
+		{protocol.ThreadUpdateParams{LeavePlan: &mine}, plan, theirs},
+		{protocol.ThreadUpdateParams{LeavePlan: &blank}, plan, theirs},
+		{protocol.ThreadUpdateParams{LeavePlan: &whole}, plan, theirs},
+		{protocol.ThreadUpdateParams{LeavePlan: &theirs}, full, ""},
+	} {
+		c.p.ID = th.ID
+		if th, err = st.UpdateThread(t.Context(), c.p); err != nil || th.PermissionMode != c.mode || th.PlanEntry != c.entry {
+			t.Errorf("%+v: %q, entry %q, %v", c.p, th.PermissionMode, th.PlanEntry, err)
+		}
+	}
+	// A blank name still gets an ID, so that a blank request can't match it.
+	if th, err = st.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &mode, PlanEntry: &blank}); err != nil || th.PlanEntry == "" {
+		t.Errorf("entry %q, %v", th.PlanEntry, err)
+	}
+}

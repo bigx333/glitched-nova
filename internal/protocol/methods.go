@@ -770,6 +770,9 @@ type ThreadUpdateParams struct {
 	// doesn't know. PermissionMode goes along as Supervised for an older machine,
 	// which ignores LeavePlan.
 	LeavePlan *string `json:"leavePlan,omitempty"`
+	// PlanEntry is the new ID that the thread gets as its PlanEntry if this
+	// change is what begins plan mode.
+	PlanEntry *string `json:"planEntry,omitempty"`
 }
 
 type ThreadToggleParams struct {

@@ -436,7 +436,7 @@ type Thread struct {
 	// DefaultAccess is what the thread's machine takes a blank PermissionMode for.
 	DefaultAccess PermissionMode `json:"defaultAccess,omitempty"`
 	// PlanEntry tells one time in plan mode from the next, for LeavePlan. It is
-	// blank if the thread's machine doesn't know what it had before.
+	// blank if the thread's machine doesn't know what the thread had before.
 	PlanEntry string `json:"planEntry,omitempty"`
 	// LivePermissionMode is what the running turn was started with. Only thread.get gives it.
 	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`

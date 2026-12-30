@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -145,7 +146,8 @@ func TogglePlan(st *state.AppState, threadID string, now protocol.PermissionMode
 			st.PushToast(state.ToastInfo, "No plan mode here", captainAccessNote(now))
 			return p, false
 		}
-		return protocol.ThreadUpdateParams{PermissionMode: &plan}, true
+		entry := uuid.NewString()
+		return protocol.ThreadUpdateParams{PermissionMode: &plan, PlanEntry: &entry}, true
 	}
 	next, title, body := plan, "Plan mode enabled", "Agent will operate read-only until switched back."
 	if now == plan {

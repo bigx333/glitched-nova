@@ -1621,7 +1621,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if isAgent {
-			p.LeavePlan = nil // An agent names what it wants, to be checked.
+			p.LeavePlan, p.PlanEntry = nil, nil // An agent names what it wants, to be checked.
 		} else if p.LeavePlan != nil && p.PermissionMode == nil {
 			ask := protocol.PermissionSupervised
 			p.PermissionMode = &ask

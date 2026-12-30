@@ -27,6 +27,7 @@ var threadSettings = []threadSetting{
 	newThreadSetting("effort", func(t *protocol.Thread) *protocol.ReasoningEffort { return &t.Effort }, func(p protocol.ThreadUpdateParams) *protocol.ReasoningEffort { return p.Effort }),
 	newThreadSetting("speed", func(t *protocol.Thread) *protocol.ModelSpeed { return &t.Speed }, func(p protocol.ThreadUpdateParams) *protocol.ModelSpeed { return p.Speed }),
 	newThreadSetting("access", func(t *protocol.Thread) *protocol.PermissionMode { return &t.PermissionMode }, func(p protocol.ThreadUpdateParams) *protocol.PermissionMode { return p.PermissionMode }),
+	newThreadSetting("access", func(t *protocol.Thread) *string { return &t.PlanEntry }, func(p protocol.ThreadUpdateParams) *string { return p.PlanEntry }),
 }
 
 func newThreadSetting[T ~string](name string, of func(*protocol.Thread) *T, in func(protocol.ThreadUpdateParams) *T) threadSetting {
@@ -208,17 +209,11 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 		f.waiting = f.waiting[1:]
 		if err == nil {
 			if pick.params.PermissionMode != nil && answer.ID != "" {
-				s.UpdateThreadCopies(threadID, func(t *protocol.Thread) {
-					t.DefaultAccess, t.PlanEntry = answer.DefaultAccess, answer.PlanEntry
-				})
-				for i := range f.waiting { // It was picked for what this change made.
-					if p := &f.waiting[i].params; p.LeavePlan != nil {
-						p.LeavePlan = &answer.PlanEntry
-					}
+				pick.params.PlanEntry = &answer.PlanEntry
+				if pick.params.LeavePlan != nil { // Its machine chose the access.
+					pick.params.PermissionMode = &answer.PermissionMode
 				}
-			}
-			if pick.params.LeavePlan != nil && answer.ID != "" { // Its machine chose the access.
-				pick.params.PermissionMode = &answer.PermissionMode
+				answered[0] = pick
 				for i, set := range threadSettings {
 					if v, ok := set.picked(pick.params); ok {
 						f.known[knownSetting{i, v}] = true

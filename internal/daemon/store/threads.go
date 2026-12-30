@@ -391,12 +391,13 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 		if p.Speed != nil {
 			thr.Speed = *p.Speed
 		}
+		beforePlan := asString(rows.Values[0][39])
 		if p.PermissionMode != nil || p.LeavePlan != nil {
 			was, now := thr.PermissionMode, cmp.Or(thr.PermissionMode, thr.DefaultAccess)
 			switch {
 			case p.LeavePlan != nil && (now != protocol.PermissionPlan || *p.LeavePlan != thr.PlanEntry): // Somebody else ended it.
 			case p.LeavePlan != nil:
-				before, _, _ := strings.Cut(thr.PlanEntry, " ")
+				before, _, _ := strings.Cut(beforePlan, " ")
 				thr.PermissionMode = cmp.Or(protocol.PermissionMode(before), protocol.PermissionSupervised)
 				follows := thr.PermissionMode == followedDefault
 				if thr.Kind == protocol.ThreadKindCaptain || follows && thr.DefaultAccess == protocol.PermissionPlan {
@@ -408,9 +409,13 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 				thr.PermissionMode = *p.PermissionMode
 			}
 			if thr.PermissionMode != protocol.PermissionPlan {
-				thr.PlanEntry = ""
+				beforePlan = ""
 			} else if was != protocol.PermissionPlan {
-				thr.PlanEntry = string(cmp.Or(was, followedDefault)) + " " + uuid.NewString()
+				id := uuid.NewString()
+				if p.PlanEntry != nil {
+					id = cmp.Or(*p.PlanEntry, id)
+				}
+				beforePlan = string(cmp.Or(was, followedDefault)) + " " + id
 			}
 		}
 		if p.Disposition != nil {
@@ -479,7 +484,7 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 				Args: []any{
 					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), nullString(thr.ProjectID),
 					thr.WorktreePath, thr.WorktreeMode, thr.Branch,
-					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.Speed), string(thr.PermissionMode), thr.PlanEntry,
+					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.Speed), string(thr.PermissionMode), beforePlan,
 					boolToInt(thr.Settled), string(thr.Disposition), nullTimeText(thr.SnoozedUntil),
 					ctxUsageJSON, todosJSON, paneJSON, nowNS, thr.ID,
 				},
@@ -3359,7 +3364,8 @@ func scanThread(r []any) protocol.Thread {
 		thr.LastTurnEndedAt = asTimeTextPtr(r[38])
 	}
 	if len(r) > 40 {
-		thr.PlanEntry, thr.DefaultAccess = asString(r[39]), protocol.PermissionMode(asString(r[40]))
+		_, thr.PlanEntry, _ = strings.Cut(asString(r[39]), " ")
+		thr.DefaultAccess = protocol.PermissionMode(asString(r[40]))
 	}
 	return thr
 }

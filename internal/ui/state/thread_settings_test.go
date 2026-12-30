@@ -3,7 +3,6 @@ package state_test
 import (
 	"context"
 	"errors"
-	"strconv"
 	"testing"
 	"time"
 
@@ -261,45 +260,68 @@ func TestMessageWaitsForAnAccessChange(t *testing.T) {
 	}
 }
 
-// planMachine gives each time in plan mode an entry, like the machine of a thread.
+// planMachine is the machine of a thread, which begins plan mode once.
 type planMachine struct {
 	heldBackend
-	n int
+	th protocol.Thread
 }
 
 func (b *planMachine) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
-	th, err := b.heldBackend.UpdateThread(ctx, p)
-	if th.PermissionMode, th.DefaultAccess = *p.PermissionMode, protocol.PermissionAutoEdit; p.LeavePlan != nil {
-		th.PermissionMode = ""
-	} else {
-		b.n++
-		th.PlanEntry = strconv.Itoa(b.n)
+	if _, err := b.heldBackend.UpdateThread(ctx, p); err != nil {
+		return protocol.Thread{}, err
 	}
-	return th, err
+	switch in := b.th.PermissionMode == protocol.PermissionPlan; {
+	case p.LeavePlan == nil && !in:
+		b.th.PermissionMode, b.th.PlanEntry = *p.PermissionMode, *p.PlanEntry
+	case p.LeavePlan != nil && in && *p.LeavePlan == b.th.PlanEntry:
+		b.th.PermissionMode, b.th.PlanEntry = "", ""
+	}
+	return b.th, nil
 }
 
-// Plan mode ended before the hub answered its start is ended for that start,
-// which the app doesn't know when the user asks for it.
+// Plan mode can be ended before the hub has answered its start. That ends what
+// the user began here, not what another app began just before.
 func TestPlanModeEndedBeforeItsStartIsAnswered(t *testing.T) {
-	be := &planMachine{heldBackend: heldBackend{asked: make(chan protocol.ThreadUpdateParams, 4), answer: make(chan error, 4)}}
-	st := state.NewAppState(be)
-	applied := make(chan func(), 4)
-	st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
-	st.UpsertThread(protocol.Thread{ID: "t"})
-	plan, ask, blank := protocol.PermissionPlan, protocol.PermissionSupervised, ""
-	for range 2 {
-		st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &plan}, func(func(*protocol.Thread)) {})
-		st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &ask, LeavePlan: &blank}, func(func(*protocol.Thread)) {})
-	}
-	for i, want := range []string{"", "1", "", "2"} {
-		p := <-be.asked
-		if (p.LeavePlan != nil) != (want != "") || want != "" && *p.LeavePlan != want {
-			t.Errorf("change %d is %+v, want entry %q", i, p, want)
+	const theirs = "theirs"
+	plan, ask := protocol.PermissionPlan, protocol.PermissionSupervised
+	for name, c := range map[string]struct {
+		other   bool
+		answers [4]error
+		want    protocol.PermissionMode
+	}{
+		"alone":              {},
+		"another app first":  {other: true, want: plan},
+		"the starts refused": {answers: [4]error{errors.New("no"), nil, errors.New("no"), nil}},
+		"the last refused":   {answers: [4]error{nil, nil, nil, errors.New("no")}, want: plan},
+	} {
+		be := &planMachine{heldBackend{asked: make(chan protocol.ThreadUpdateParams, 4), answer: make(chan error, 4)}, protocol.Thread{ID: "t"}}
+		st := state.NewAppState(be)
+		applied := make(chan func(), 4)
+		st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
+		st.UpsertThread(be.th)
+		if c.other {
+			be.th.PermissionMode, be.th.PlanEntry = plan, theirs
 		}
-		be.answer <- nil
-		(<-applied)()
-	}
-	if th, _ := st.FindThread("t"); th.PermissionMode != "" || th.PlanEntry != "" || st.ThreadAccess(th) != protocol.PermissionAutoEdit {
-		t.Errorf("shown %+v", th)
+		for _, id := range []string{"1", "2"} {
+			view := func(func(*protocol.Thread)) {}
+			st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &plan, PlanEntry: &id}, view)
+			th, _ := st.FindThread("t")
+			entry := th.PlanEntry
+			if entry != id {
+				t.Errorf("%s: it shows entry %q, want %q", name, entry, id)
+			}
+			st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &ask, LeavePlan: &entry}, view)
+		}
+		for _, err := range c.answers {
+			<-be.asked
+			be.answer <- err
+			(<-applied)()
+		}
+		if th, _ := st.FindThread("t"); th.PermissionMode != c.want || th.PermissionMode != be.th.PermissionMode || th.PlanEntry != be.th.PlanEntry {
+			t.Errorf("%s: shown %q, %q; the machine has %q, %q", name, th.PermissionMode, th.PlanEntry, be.th.PermissionMode, be.th.PlanEntry)
+		}
+		if c.other && be.th.PlanEntry != theirs {
+			t.Errorf("%s: it has entry %q", name, be.th.PlanEntry)
+		}
 	}
 }
