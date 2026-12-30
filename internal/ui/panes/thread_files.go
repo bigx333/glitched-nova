@@ -2,6 +2,7 @@ package panes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -75,6 +76,20 @@ func ReadFile(st *state.AppState, threadID, path string) func(context.Context) (
 	return func(ctx context.Context) (ThreadFile, error) {
 		res := read(ctx)
 		return ThreadFile{FileContent: res.fc, FromCrew: res.fromCrew}, res.err
+	}
+}
+
+// ReadAttachment returns a function that reads a file sent with a message. It
+// is used as ListFolder is.
+func ReadAttachment(st *state.AppState, threadID, id, name string) func(context.Context) (ThreadFile, error) {
+	hostID, root := ThreadFolder(st, threadID)
+	read := newPaneFileReader(st, threadID, state.PaneTab{Kind: state.PaneAttachment, Title: name, ResourceID: id}, hostID, root)
+	return func(ctx context.Context) (ThreadFile, error) {
+		res := read(ctx)
+		if errors.Is(res.err, protocol.ErrAttachmentUnavailable) {
+			return ThreadFile{}, errors.New(attachmentGone)
+		}
+		return ThreadFile{FileContent: res.fc}, res.err
 	}
 }
 

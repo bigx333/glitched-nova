@@ -482,7 +482,7 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 	ui.Column().Key("u-"+key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.End)).
 		Children(func() {
-			renderSentAttachments(st, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
+			renderSentAttachments(st, s, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
 			ui.Show(func() bool {
 				m := msgFn()
 				return strings.TrimSpace(m.Text) != "" || len(m.Attachments) == 0

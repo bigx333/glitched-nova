@@ -825,6 +825,24 @@ func attachmentScenes() []mobileScene {
 			g.tt.Resize(w, 400)
 			files(photo("beach.png"), failed)(g)
 		})
+		scene("queued", galWorking, "", func(g *mobileGallery) {
+			image := func(id string) protocol.Attachment {
+				a := protocol.Attachment{ID: id, Filename: id + ".png", MimeType: "image/png"}
+				thread.CacheAttachmentThumb(a, thumb)
+				return a
+			}
+			g.st.Backend = &uploadBackend{mockMobileBackend: g.be}
+			g.st.QueuedMessages[galWorking] = []protocol.QueuedMessage{
+				{ID: "q-1", ThreadID: galWorking, Text: "Then make the header look like this one", Attachments: []protocol.Attachment{image("beach")}},
+				{ID: "q-2", ThreadID: galWorking, Attachments: []protocol.Attachment{image("harbor"), notes.Attachment, image("pier"), image("market")}},
+			}
+			g.st.Touch(state.DomainData)
+		})
+		scene("file", galChat, "", func(g *mobileGallery) {
+			g.st.Backend = &uploadBackend{mockMobileBackend: g.be, texts: map[string]string{"notes": "# Release notes\n\n- Files of a message **open** on the phone.\n- So do images that aren't sent yet.\n"}}
+			g.sh.openAttachment(galChat, protocol.Attachment{ID: "notes", Filename: "release-notes-2026.md"})
+			g.settle()
+		})
 		scene("sent", galChat, "", func(g *mobileGallery) {
 			g.st.Backend = &uploadBackend{mockMobileBackend: g.be}
 			files(photo("beach.png"), photo("harbor.png"), photo("market.png"), photo("pier.png"), notes)(g)

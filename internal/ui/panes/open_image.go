@@ -26,7 +26,19 @@ func OpenAttachmentImages(st *state.AppState, threadID string, atts []protocol.A
 		items[i] = visuals.ImageItem{
 			ID:    "attachment-" + a.ID,
 			Title: attachmentName(tab),
-			Load:  func() visuals.ImageLoader { return attachmentImageLoader(backend, tab, readLocal) },
+			Load: func() visuals.ImageLoader {
+				load := attachmentImageLoader(backend, tab, readLocal)
+				if !stillHere {
+					return load
+				}
+				return func(ctx context.Context) (visuals.LoadedImage, error) {
+					// The hub may not have it yet, or be out of reach.
+					if raw, err := readAttachmentFile(tab.Path); err == nil {
+						return visuals.LoadedImage{Data: raw, LocalPath: tab.Path}, nil
+					}
+					return load(ctx)
+				}
+			},
 		}
 	}
 	st.VisualRuntime.OpenImages(items, index)
@@ -113,7 +125,10 @@ func OpenFileFromChat(st *state.AppState, threadID, path string, line int) {
 	}
 }
 
-const imageTooLarge = "The file is too large to show here."
+const (
+	imageTooLarge  = "The file is too large to show here."
+	attachmentGone = "The hub no longer has this file."
+)
 
 // imageLoadError says in the user's words why an image could not be read.
 func imageLoadError(err error) error {
@@ -123,7 +138,7 @@ func imageLoadError(err error) error {
 	case errors.Is(err, protocol.ErrAttachmentTooLarge):
 		return errors.New(imageTooLarge)
 	case errors.Is(err, protocol.ErrAttachmentUnavailable):
-		return errors.New("The hub no longer has this file.")
+		return errors.New(attachmentGone)
 	}
 	return errors.New(fileErrText(err))
 }

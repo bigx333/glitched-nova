@@ -41,19 +41,28 @@ type fileAt struct {
 	path   string
 	file   bool
 	line   int // to show in a file, from 1, or 0
+
+	attachment string // the ID of a file sent with a message, whose name path is
 }
 
 func (a fileAt) id() string {
 	kind := "dir"
-	if a.file {
+	if a.attachment != "" {
+		kind = sentFile + a.attachment
+	} else if a.file {
 		kind = strconv.Itoa(a.line)
 	}
 	return a.thread + ":" + kind + ":" + a.path
 }
 
+const sentFile = "sent-"
+
 func parseFileAt(id string) fileAt {
 	thread, rest, _ := strings.Cut(id, ":")
 	kind, p, _ := strings.Cut(rest, ":")
+	if sent, ok := strings.CutPrefix(kind, sentFile); ok {
+		return fileAt{thread: thread, path: p, file: true, attachment: sent}
+	}
 	line, err := strconv.Atoi(kind)
 	return fileAt{thread: thread, path: p, file: err == nil, line: line}
 }
@@ -64,6 +73,11 @@ func (s *Shell) openFiles(threadID string) { s.openPage(filesPage, fileAt{thread
 // openFile shows a file of a thread, at a line if that isn't 0.
 func (s *Shell) openFile(threadID, p string, line int) {
 	s.openPage(filesPage, fileAt{thread: threadID, path: path.Clean(p), file: true, line: line}.id())
+}
+
+// openAttachment shows a file sent with a message of a thread.
+func (s *Shell) openAttachment(threadID string, a protocol.Attachment) {
+	s.openPage(filesPage, fileAt{thread: threadID, path: a.Filename, file: true, attachment: a.ID}.id())
 }
 
 // filesThread is the thread that a file named on the screen belongs to, or "".
@@ -167,6 +181,9 @@ func (s *Shell) openFileAt(st *state.AppState, id string) *openFile {
 // or still comes, from another place doesn't count.
 func (f *openFile) follow(st *state.AppState) {
 	host, root := panes.ThreadFolder(st, f.at.thread)
+	if f.at.attachment != "" {
+		host, root = "", "" // The hub has it, wherever the thread's files are.
+	}
 	if from := [2]string{host, root}; f.from != from {
 		f.from = from
 		f.loaded.Set(false)
@@ -181,7 +198,7 @@ func (f *openFile) follow(st *state.AppState) {
 func (f *openFile) read(st *state.AppState) {
 	f.reads++ // what was asked before doesn't count any more, also if nothing is asked now
 	host, root := panes.ThreadFolder(st, f.at.thread)
-	if root == "" || st.BoatHostStatus(host).DeferReads {
+	if f.at.attachment == "" && (root == "" || st.BoatHostStatus(host).DeferReads) {
 		f.loading.Set(false)
 		return
 	}
@@ -190,14 +207,19 @@ func (f *openFile) read(st *state.AppState) {
 	var entries []protocol.FileEntry
 	var file panes.ThreadFile
 	work := func(ctx context.Context) (err error) { return nil }
-	if f.at.file {
+	timeout := 30 * time.Second
+	if f.at.attachment != "" {
+		timeout = 2 * time.Minute // as it can have 16 MB
+		read := panes.ReadAttachment(st, f.at.thread, f.at.attachment, f.at.path)
+		work = func(ctx context.Context) (err error) { file, err = read(ctx); return err }
+	} else if f.at.file {
 		read := panes.ReadFile(st, f.at.thread, f.at.path)
 		work = func(ctx context.Context) (err error) { file, err = read(ctx); return err }
 	} else {
 		list := panes.ListFolder(st, f.at.thread, f.at.path)
 		work = func(ctx context.Context) (err error) { entries, err = list(ctx); return err }
 	}
-	runBackendWithTimeout(st, 30*time.Second, work, func(err error) {
+	runBackendWithTimeout(st, timeout, work, func(err error) {
 		if this != f.reads || epoch != st.HubEpoch() {
 			return
 		}
@@ -273,7 +295,7 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 			return shown{"empty", "folder", "This thread is gone", "It was deleted, or belongs to another hub."}
 		}
 		host, root := panes.ThreadFolder(st, at.thread)
-		if root == "" {
+		if root == "" && at.attachment == "" {
 			return shown{"empty", "folder", "No files", "This thread has no project folder."}
 		}
 		if f.loaded.Get() {
@@ -283,7 +305,7 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 		if at.path != "" {
 			name = path.Base(at.path)
 		}
-		if bs := st.BoatHostStatus(host); bs.DeferReads {
+		if bs := st.BoatHostStatus(host); bs.DeferReads && at.attachment == "" {
 			icon, title, detail := panes.AsleepText(bs, name)
 			return shown{"empty", icon, title, detail}
 		}
@@ -334,6 +356,8 @@ func filePlace(f *openFile) {
 		where := f.at.path
 		if f.edit != nil {
 			where = f.edit.place
+		} else if f.at.attachment != "" {
+			where = "Sent in this chat"
 		} else if !path.IsAbs(where) {
 			where = path.Join(filepath.Base(f.from[1]), where)
 		}

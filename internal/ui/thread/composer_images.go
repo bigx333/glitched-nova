@@ -21,7 +21,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -142,36 +141,15 @@ func pickComposerAttachments(st *state.AppState, cs *composerState, threadID str
 	}
 }
 
-// pasteComposerImages attaches the images on the clipboard: files copied in
-// Finder when at least one is an image, or image data when no text is pasted alongside it (so
-// spreadsheet cells, which carry both, still paste as text). It reports
-// whether it took the paste.
+// pasteComposerImages attaches the images on the clipboard and reports whether
+// it took the paste.
 func pasteComposerImages(st *state.AppState, cs *composerState, threadID string, clip transfer.Data, text string) bool {
-	if files, err := clip.Files(); err == nil {
-		if slices.ContainsFunc(files, func(f string) bool { return isImageMIME(detectAttachmentMIME(f, nil)) }) {
-			// Attach every copied file, as a drop of the same files would.
-			attachLocalFiles(st, cs, threadID, files)
-			// Finder copies carry the file names as text; any other text that
-			// came along (a mixed paste) still pastes into the draft.
-			return clipboardTextIsFileNames(text, files)
-		}
+	files, took, err := PastedFiles(clip, text)
+	if err != nil && st != nil {
+		st.PushToast(state.ToastError, "Paste failed", err.Error())
 	}
-	if strings.TrimSpace(text) != "" {
-		return false
-	}
-	png, err := clip.Read(transfer.PNG)
-	if err != nil || len(png) == 0 {
-		return false
-	}
-	path, err := savePastedImage(png)
-	if err != nil {
-		if st != nil {
-			st.PushToast(state.ToastError, "Paste failed", err.Error())
-		}
-		return true
-	}
-	attachLocalFile(st, cs, threadID, path)
-	return true
+	attachLocalFiles(st, cs, threadID, files)
+	return took
 }
 
 // clipboardTextIsFileNames reports whether text is empty or only the copied
@@ -615,7 +593,7 @@ func openSentAttachment(st *state.AppState, threadID string, atts []protocol.Att
 		openAttachmentPane(st, threadID, a)
 		return
 	}
-	openImageAttachments(st, threadID, atts, a.ID, false)
+	OpenImageAttachments(st, threadID, atts, a.ID, false)
 }
 
 // openComposerImage opens an image that is still in the composer, whose path
@@ -625,15 +603,7 @@ func openComposerImage(st *state.AppState, cs *composerState, id string) {
 	for _, a := range cs.Attachments.Peek() {
 		atts = append(atts, protocol.Attachment{ID: a.ID, Filename: a.Filename, MimeType: a.MimeType, LocalPath: a.Path})
 	}
-	openImageAttachments(st, "", atts, id, true)
-}
-
-// openImageAttachments opens the images among atts in the lightbox, at the
-// one with id.
-func openImageAttachments(st *state.AppState, threadID string, atts []protocol.Attachment, id string, stillHere bool) {
-	images := slices.DeleteFunc(slices.Clone(atts), func(a protocol.Attachment) bool { return !isImageMIME(sentAttachmentMIME(a)) })
-	at := slices.IndexFunc(images, func(a protocol.Attachment) bool { return a.ID == id })
-	panes.OpenAttachmentImages(st, threadID, images, at, stillHere)
+	OpenImageAttachments(st, "", atts, id, true)
 }
 
 func openAttachmentPane(st *state.AppState, threadID string, a protocol.Attachment) {

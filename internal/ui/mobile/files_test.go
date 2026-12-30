@@ -199,7 +199,7 @@ func TestFileLinks(t *testing.T) {
 	open := func(dest string) { sh.MarkdownOpts.OnLink(dest); advanceFrames(tt, 200*time.Millisecond) }
 
 	open("internal/ui/row.go#L120")
-	if at := sh.shownFile(); at != (fileAt{"th-1", "internal/ui/row.go", true, 120}) {
+	if at := sh.shownFile(); at != (fileAt{"th-1", "internal/ui/row.go", true, 120, ""}) {
 		t.Fatalf("opened %+v", at)
 	}
 	if code := sh.openedFiles[sh.Page.ID].code; code.Buffer.Pos(code.Cursor()).Line != 119 {

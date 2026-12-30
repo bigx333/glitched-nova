@@ -3,10 +3,14 @@ package thread
 import (
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -41,4 +45,52 @@ func AttachmentThumb(c *ui.Context, st *state.AppState, a protocol.Attachment) (
 	_ = sentThumbsRev.Get()
 	thumb = sentAttachmentThumbCtx(c, st, a)
 	return thumb, thumb == nil && sentThumbLoading(a)
+}
+
+// OpenImageAttachments opens the images among atts in the lightbox, at the one
+// with id. stillHere is as for panes.OpenAttachmentImages.
+func OpenImageAttachments(st *state.AppState, threadID string, atts []protocol.Attachment, id string, stillHere bool) {
+	images := slices.DeleteFunc(slices.Clone(atts), func(a protocol.Attachment) bool { return !IsImageAttachment(a) })
+	at := slices.IndexFunc(images, func(a protocol.Attachment) bool { return a.ID == id })
+	panes.OpenAttachmentImages(st, threadID, images, at, stillHere)
+}
+
+// MessagePreview is a message in one line: its attachments' names if it has no
+// text.
+func MessagePreview(text string, atts []protocol.Attachment) string {
+	if text := strings.TrimSpace(linkedMessagePreview(text)); text != "" {
+		return text
+	}
+	names := make([]string, len(atts))
+	for i, a := range atts {
+		names[i] = a.Filename
+	}
+	return strings.Join(names, ", ")
+}
+
+// PastedFiles returns the files to attach for a paste of clip into a message:
+// files copied in Finder when at least one is an image, or image data when no
+// text is pasted alongside it (so spreadsheet cells, which carry both, still
+// paste as text). took says that text isn't to be pasted.
+func PastedFiles(clip transfer.Data, text string) (paths []string, took bool, err error) {
+	if files, err := clip.Files(); err == nil {
+		if slices.ContainsFunc(files, func(f string) bool { return isImageMIME(detectAttachmentMIME(f, nil)) }) {
+			// Attach every copied file, as a drop of the same files would.
+			// Finder copies carry the file names as text; any other text that
+			// came along (a mixed paste) still pastes into the draft.
+			return files, clipboardTextIsFileNames(text, files), nil
+		}
+	}
+	if strings.TrimSpace(text) != "" {
+		return nil, false, nil
+	}
+	png, err := clip.Read(transfer.PNG)
+	if err != nil || len(png) == 0 {
+		return nil, false, nil
+	}
+	path, err := savePastedImage(png)
+	if err != nil {
+		return nil, true, err
+	}
+	return []string{path}, true, nil
 }
