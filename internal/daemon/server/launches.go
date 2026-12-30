@@ -454,7 +454,9 @@ func (s *Server) withoutAddresses(hostID, text string) string {
 				at = u.Hostname()
 			}
 			if strings.ContainsAny(at, ".:") { // Not a word like localhost.
-				out = strings.ReplaceAll(out, at, "the machine")
+				// In a URL or with another port, it is of something else there, such as a Git server.
+				alone := regexp.MustCompile(`(^|[^/@\w.-])` + regexp.QuoteMeta(at) + `($|[^:\w.-]|[:.](?:\W|$))`)
+				out = alone.ReplaceAllString(out, "${1}the machine$2")
 			}
 		}
 	}

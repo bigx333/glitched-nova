@@ -91,6 +91,8 @@ func TestErrorsOfALaunchWithoutAddresses(t *testing.T) {
 		`dial a.example.dev: failed to send handshake request: Get "https://a.b/ws": EOF`: `failed to send handshake request: EOF`,
 		`HTTP 502 from https://a.example.dev/healthz`:                                     `HTTP 502`,
 		`certificate is valid for b, not ` + u.Hostname():                                 `certificate is valid for b, not the machine`,
+		`"` + u.Hostname() + `" refused, as did ` + u.Hostname() + `.`:                    `"the machine" refused, as did the machine.`,
+		`fatal: unable to access 'http://` + u.Hostname() + `:1/acme/app.git/': refused`:  `fatal: unable to access 'http://` + u.Hostname() + `:1/acme/app.git/': refused`,
 		`https://a.b redirects to https://c.d, which is another address. Nova doesn't.`:   `The machine redirects to another address. Nova doesn't.`,
 		host.HTTPURL + "/x redirects to " + u.Host:                                        `the machine/x redirects to the machine`,
 		`fatal: unable to access 'https://github.com/acme/app.git/': error 403`:           `fatal: unable to access 'https://github.com/acme/app.git/': error 403`,
