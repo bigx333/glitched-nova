@@ -503,3 +503,58 @@ func TestSkillsInALinkedFolder(t *testing.T) {
 		t.Errorf("the shared folder has %q", text)
 	}
 }
+
+// Saving a project's skill never writes among the global ones: without a
+// project, or a folder of it, nothing is saved at all (CAP-224).
+func TestSkillSaveStaysInItsScope(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("HOME", t.TempDir())
+	data := t.TempDir()
+	srv, err := server.New(server.Config{DataDir: data, ListenAddr: "127.0.0.1:0", SkipLock: true, SkipWriteFiles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(ctx)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	bare, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "No folder", RepoURL: "https://github.com/acme/tools"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	global, err := cli.SkillSave(ctx, protocol.SkillSaveParams{Name: "tidy", Scope: "global", Content: "the global one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(data, "skills", "tidy", "SKILL.md")
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, p := range map[string]protocol.SkillSaveParams{
+		"no project": {Scope: "project"},
+		// What the scope picker of the apps sends.
+		"no project, moved there":      {ID: global.ID, Scope: "project"},
+		"a project without a folder":   {Scope: "project", ProjectID: bare.ID},
+		"a project that isn't there":   {Scope: "project", ProjectID: "gone"},
+		"no scope, but such a project": {ProjectID: bare.ID},
+	} {
+		p.Name, p.Content = "tidy", "another one"
+		if sk, err := cli.SkillSave(ctx, p); err == nil {
+			t.Errorf("%s: saved as %+v", name, sk)
+		}
+		if now, err := os.ReadFile(file); err != nil || string(now) != string(before) {
+			t.Errorf("%s: the global copy has %q, %v", name, now, err)
+		}
+		rows, err := srv.Store().ListSkills(ctx, protocol.SkillListParams{})
+		if err != nil || len(rows) != 1 || rows[0].Scope != "global" || rows[0].Content != "the global one" {
+			t.Errorf("%s: the database has %+v, %v", name, rows, err)
+		}
+	}
+	// Any other scope is still a change away.
+	if sk, err := cli.SkillSave(ctx, protocol.SkillSaveParams{ID: global.ID, Name: "tidy", Scope: "drive"}); err != nil || sk.Scope != "drive" {
+		t.Errorf("to drive: %+v, %v", sk, err)
+	}
+}

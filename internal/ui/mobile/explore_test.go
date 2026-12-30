@@ -187,6 +187,18 @@ func TestPhoneRemovesASkill(t *testing.T) {
 	}
 }
 
+// A skill without a project can't be a project's, so that isn't offered: the hub
+// refuses it (CAP-224).
+func TestPhoneOffersOnlyScopesThatWork(t *testing.T) {
+	_, st, sh, tt := explorePhone(t)
+	st.Skills[1].ProjectID = "p1"
+	openExplore(tt, sh, exploreInstalled, exploreSkill+"s1")
+	wantTexts(t, tt, "Global", "Drive")
+	wantNoTexts(t, tt, "Project")
+	openExplore(tt, sh, exploreInstalled, exploreSkill+"s2")
+	wantTexts(t, tt, "Global", "Project", "Drive")
+}
+
 func TestPhoneSkillDirectory(t *testing.T) {
 	hub, st, sh, tt := explorePhone(t)
 	es := perHub(sh, newExploreUI)

@@ -745,9 +745,10 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		}
 		s.skillsMu.Lock()
 		defer s.skillsMu.Unlock()
+		// Without a place for its copy, nothing is saved.
 		_, skillsRoot, err := s.skillCopyRoot(ctx, protocol.Skill{Scope: p.Scope, ProjectID: p.ProjectID})
 		if err != nil {
-			skillsRoot = filepath.Join(s.cfg.DataDir, "skills")
+			return nil, err
 		}
 		if err := s.skillFolderFree(ctx, workspace.SkillCopyDir(skillsRoot, p.Name), p.ID); err != nil {
 			return nil, err
@@ -756,7 +757,7 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
-		// Also materialize SKILL.md on disk under dataDir/skills for local inspection.
+		// Also materialize SKILL.md on disk for local inspection.
 		_, _ = workspace.SaveSkill(skillsRoot, sk)
 		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, sk.ID, protocol.HintScopes{ProjectID: sk.ProjectID})
 		return sk, nil
@@ -1045,7 +1046,10 @@ func (s *Server) skillCopyRoot(ctx context.Context, sk protocol.Skill) (base, ro
 		base = filepath.Clean(s.cfg.DataDir)
 		return base, filepath.Join(base, "skills"), nil
 	}
-	proj, err := s.store.GetProject(ctx, sk.ProjectID) // Without an ID, it was deleted.
+	if sk.ProjectID == "" {
+		return "", "", protocol.NewRPCError(protocol.ErrCodePrecondition, "a skill with the scope Project needs a project, and this one has none", false)
+	}
+	proj, err := s.store.GetProject(ctx, sk.ProjectID)
 	if err != nil {
 		return "", "", fmt.Errorf("the skill's project: %w", err)
 	}
