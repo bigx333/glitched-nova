@@ -30,6 +30,7 @@ type issuesUI struct {
 	refreshing      *ui.Signal[bool]
 
 	filters issueFilters
+	picking issuePicking
 
 	stateSheet, prioritySheet, labelsSheet *ui.Signal[bool]
 
@@ -42,13 +43,13 @@ func newIssuesUI() *issuesUI {
 	return &issuesUI{
 		open: ui.NewSignal(""), search: ui.NewSignal(""), project: ui.NewSignal(""),
 		more: make(map[string]int), moreRev: ui.NewSignal(0), scroll: ui.NewScrollState(), refreshing: ui.NewSignal(false),
-		filters: newIssueFilters(), stateSheet: ui.NewSignal(false), prioritySheet: ui.NewSignal(false), labelsSheet: ui.NewSignal(false),
+		filters: newIssueFilters(), picking: newIssuePicking(), stateSheet: ui.NewSignal(false), prioritySheet: ui.NewSignal(false), labelsSheet: ui.NewSignal(false),
 		formSheet: ui.NewSignal(false), formFor: ui.NewSignal(""), forms: make(map[string]*issueForm),
 	}
 }
 
 func (is *issuesUI) sheets() []*ui.Signal[bool] {
-	return []*ui.Signal[bool]{is.stateSheet, is.prioritySheet, is.labelsSheet, is.formSheet, is.filters.open}
+	return []*ui.Signal[bool]{is.stateSheet, is.prioritySheet, is.labelsSheet, is.formSheet, is.filters.open, is.picking.sheet}
 }
 
 func (is *issuesUI) closeSheets() {
@@ -69,6 +70,7 @@ func (is *issuesUI) leaveHub() {
 	is.filters.state.Set("")
 	is.filters.label.Set("")
 	is.closeSheets()
+	is.picking.stop()
 	is.refreshing.Set(false)
 	is.talk = is.talk.OnlyDrafts()
 }
@@ -162,6 +164,7 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 		_ = is.moreRev.Get()
 		return newIssuesView(st, is)
 	}, issuesView.equal)
+	picked := is.picking.of(view)
 
 	ui.Box().Key("mobile-issues-wrap").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
@@ -186,8 +189,12 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 						ui.Dynamic(func() { renderIssueGroups(st, s, view.Get()) })
 					})
 				})
+			ui.Show(is.picking.on.Get, func() { renderIssuePickBar(s, view, picked) })
 		})
-		addButton("mobile-issues-fab", "New issue", func() { openIssueForm(st, is, "") })
+		renderIssuePickSheet(st, is, picked)
+		ui.Show(func() bool { return !is.picking.on.Get() }, func() {
+			addButton("mobile-issues-fab", "New issue", func() { openIssueForm(st, is, "") })
+		})
 	})
 }
 
@@ -279,12 +286,24 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 		}})
 		return
 	}
-	for _, g := range v.groups {
+	picking := is.picking.on.Get()
+	for i, g := range v.groups {
 		ui.Column().Key("issues-state-"+g.state.ID).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-			SectionLabel(theme.SectionLabelSpec{Title: g.state.Name, Count: strconv.Itoa(g.total), Dot: state.IssueStateColor(theme.Current(), g.state)})
+			label := theme.SectionLabelSpec{Title: g.state.Name, Count: strconv.Itoa(g.total), Dot: state.IssueStateColor(theme.Current(), g.state)}
+			if i == 0 && !picking {
+				label.Trailing = func() {
+					Button("mobile-issues-select", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Select", AccessLabel: "Select issues"}).
+						Style(style.Margin(-16, -8, -16, 0)). // no higher than the label, so that the list stays where it is
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							is.picking.start("")
+						})
+				}
+			}
+			SectionLabel(label)
 			Group(func() {
 				for _, row := range g.rows {
-					renderIssueRow(row, g.state.Name, func() { is.open.Set(row.id) })
+					renderIssueRow(is, row, g.state.Name, picking)
 				}
 				left := g.total - len(g.rows)
 				if left == 0 {
@@ -304,7 +323,7 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	}
 }
 
-func renderIssueRow(it issueRow, stateName string, open func()) {
+func renderIssueRow(is *issuesUI, it issueRow, stateName string, picking bool) {
 	RowSeparator(ScreenMargin + IconRow + rowGap)
 	row := ui.Row().Key("issue-"+it.id).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
@@ -312,10 +331,26 @@ func renderIssueRow(it issueRow, stateName string, open func()) {
 		Label(it.code + " " + it.title + ", " + stateName + ", " + state.IssuePriorityLabel(it.priority) + " priority").
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			open()
+			if picking {
+				is.picking.toggle(it.id)
+			} else {
+				is.open.Set(it.id)
+			}
 		})
+	if picking {
+		row.Checked(func() bool { return is.picking.has(it.id) })
+	} else {
+		row.OnLongPress(func() {
+			mygo.Haptics.Selection()
+			is.picking.start(it.id)
+		})
+	}
 	PressFill(row, theme.Palette{}).Children(func() {
-		issuePriorityIcon(it.priority)
+		if picking {
+			pickCircle(func() bool { return is.picking.has(it.id) })
+		} else {
+			issuePriorityIcon(it.priority)
+		}
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 			Label(RowTitle, it.title, style.Color{}).Style(style.MaxLines(2))
 			theme.Tabular(Label(Meta, it.meta, style.Color{})).Style(style.SingleLine(true))

@@ -410,35 +410,7 @@ func renderIssuesBulkBar(st *state.AppState, is *issuesPageState, states *ui.Mem
 		subtleActionButton("iss-bulk-archive", "tray.full", "Archive", false, func() { keep(st.ArchiveIssues(selectedIDs.Peek())) })
 
 		subtleActionButton("iss-bulk-delete", "trash", "Delete", true, func() {
-			toDelete := append([]string(nil), selectedIDs.Peek()...)
-			st.Modal = &state.ModalState{
-				Kind:         "confirm",
-				Title:        fmt.Sprintf("Delete %d issue(s)?", len(toDelete)),
-				Body:         "This removes the selected local issue records permanently.",
-				ConfirmLabel: "Delete",
-				Danger:       true,
-				OnConfirm: func() {
-					for _, id := range toDelete {
-						iid := id
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodIssueDelete, protocol.IDParams{ID: iid}, nil)
-						}, func(err error) {
-							if err != nil {
-								st.PushToast(state.ToastError, "Delete failed", err.Error())
-								return
-							}
-							st.Issues = slices.DeleteFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == iid })
-							if is.SelectedIssueID.Peek() == iid {
-								is.SelectedIssueID.Set("")
-							}
-							st.Touch(state.DomainData)
-						})
-					}
-					is.Selected.Clear()
-					st.PushToast(state.ToastInfo, "Deleted issues", fmt.Sprintf("Removed %d issue(s)", len(toDelete)))
-				},
-			}
-			st.Touch(state.DomainModal)
+			st.AskDeleteIssues(selectedIDs.Peek, func() { is.Selected.Clear() })
 		})
 	}, pal)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/redact"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -63,20 +64,20 @@ func renderMCPServers(st *state.AppState, s *Shell, es *exploreUI) {
 
 // mcpServerRow is an MCP server in a Group. Set OnClick on the result.
 func mcpServerRow(srv protocol.MCPServer) ui.Element {
-	return exploreRow("mcp-"+srv.ID, "server.rack", srv.Name, mcpStatus(srv)+" · "+string(srv.Transport)+" · "+strconv.Itoa(len(srv.Tools))+" tools", srv.LastError)
-}
-
-func mcpStatus(srv protocol.MCPServer) string { return nonEmpty(srv.Status, "disconnected") }
-
-func mcpAddress(srv protocol.MCPServer) string {
-	if srv.Command != "" {
-		return strings.TrimSpace(srv.Command + " " + strings.Join(srv.Args, " "))
-	}
-	return srv.URL
+	return exploreRow("mcp-"+srv.ID, "server.rack", srv.Name, state.MCPStatus(srv)+" · "+string(srv.Transport)+" · "+strconv.Itoa(len(srv.Tools))+" tools", srv.LastError)
 }
 
 func renderMCPServer(st *state.AppState, s *Shell, id string) {
+	es := perHub(s, newExploreUI)
+	server := func() protocol.MCPServer {
+		_ = st.Track(state.DomainData)
+		srv, _ := st.MCPServerByID(id)
+		return srv
+	}
 	exploreScroll(st, s, "mobile-mcp-server", func() {
+		ui.Show(func() bool { return server().ID != "" }, func() {
+			enabledSwitch("MCP server enabled", func() bool { return server().Enabled }, es.sending.Has(state.MCPToggling(id)), func() { st.ToggleMCPServer(&es.sending, id) })
+		})
 		ui.Dynamic(func() {
 			_ = st.Track(state.DomainData, state.DomainConnection)
 			srv, ok := st.MCPServerByID(id)
@@ -95,9 +96,9 @@ func renderMCPServer(st *state.AppState, s *Shell, id string) {
 				st.ProbeMCPServer(id)
 			})
 			Group(func() {
-				factRow("Status", mcpStatus(srv))
+				factRow("Status", state.MCPStatus(srv))
 				factRow("Transport", string(srv.Transport))
-				if at := mcpAddress(srv); at != "" {
+				if at := redact.MCPAddress(srv); at != "" {
 					title := "URL"
 					if srv.Command != "" {
 						title = "Command"
@@ -112,7 +113,7 @@ func renderMCPServer(st *state.AppState, s *Shell, id string) {
 					}
 				})
 			}
-			Button("mobile-mcp-delete", ButtonSpec{Variant: ButtonDanger, Icon: "xmark", Label: "Delete MCP server"}).Style(style.Width(style.Fill)).OnClick(func() {
+			Button("mobile-mcp-delete", ButtonSpec{Variant: ButtonDanger, Icon: "xmark", Label: "Delete MCP server", Disabled: es.sending.Has(state.MCPToggling(id))()}).Style(style.Width(style.Fill)).OnClick(func() {
 				st.Confirm(fmt.Sprintf("Delete MCP server %q?", srv.Name), "Its command or address, headers and variables, keys included, are deleted too.", "Delete", func() {
 					st.DeleteMCPServer(id)
 					if s.ActiveThreadID == "" && s.ActiveTab == TabMore && s.Page == (PageRef{explorePage, exploreServer + id}) {
