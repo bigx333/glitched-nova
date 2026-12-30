@@ -483,14 +483,21 @@ func (r *Runner) pushSubmodules(ctx context.Context, dir string) ([]string, erro
 // remote branch and the upstream, or else the ID of the object. It refuses what
 // it can't name so.
 func (r *Runner) plainPush(ctx context.Context, dir, ref string) (string, error) {
+	unclear := fmt.Errorf("%w: %q can't be checked, so nothing was pushed", ErrDataDir, ref)
+	if strings.Count(ref, ":") > 1 {
+		return "", unclear
+	}
 	src, to, hasTo := strings.Cut(strings.TrimPrefix(ref, "+"), ":")
 	if src == "" {
 		return ref, nil // All branches, or one to delete.
 	}
-	if strings.Contains(to, ":") {
-		return "", fmt.Errorf("%w: %q can't be checked, so nothing was pushed", ErrDataDir, ref)
+	plain, err := r.plainRef(ctx, dir, src)
+	if err != nil {
+		return "", errors.Join(unclear, err)
 	}
-	plain := r.plainRef(ctx, dir, src)
+	if plain != "" && !hasTo && (src == "HEAD" || src == "@") {
+		to, hasTo = plain, true // As git has it, whatever the remote's settings say of the branch.
+	}
 	if plain == "" {
 		id, err := r.ResolveRev(ctx, dir, src)
 		if err != nil {
@@ -499,7 +506,7 @@ func (r *Runner) plainPush(ctx context.Context, dir, ref string) (string, error)
 		// git push would prefer a branch that is called like the ID.
 		like, err := r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "refs/"+id, "refs/heads/"+id, "refs/tags/"+id, "refs/remotes/"+id)
 		if err != nil || like != "" {
-			return "", errors.Join(fmt.Errorf("%w: %q can't be checked, so nothing was pushed", ErrDataDir, ref), err)
+			return "", errors.Join(unclear, err)
 		}
 		plain = id
 	}
@@ -513,20 +520,26 @@ func (r *Runner) plainPush(ctx context.Context, dir, ref string) (string, error)
 }
 
 // plainRef returns the full name of the branch or tag src, or "" if it is none.
-func (r *Runner) plainRef(ctx context.Context, dir, src string) string {
+// Like git push, it refuses one that is both.
+func (r *Runner) plainRef(ctx context.Context, dir, src string) (string, error) {
 	if src == "HEAD" || src == "@" {
 		name, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--quiet", "HEAD")
-		return name
+		return name, nil
 	}
+	found := ""
 	for _, name := range []string{"refs/heads/" + src, "refs/tags/" + src, src} {
 		if !strings.HasPrefix(name, "refs/") {
 			continue
 		}
-		if _, err := r.RunText(ctx, dir, PriorityInteractive, nil, "show-ref", "--verify", "--quiet", name); err == nil {
-			return name
+		if _, err := r.RunText(ctx, dir, PriorityInteractive, nil, "show-ref", "--verify", "--quiet", name); err != nil {
+			continue
 		}
+		if found != "" {
+			return "", fmt.Errorf("%s can mean %s or %s", src, found, name)
+		}
+		found = name
 	}
-	return ""
+	return found, nil
 }
 
 // RefusePush refuses to push ref from dir, or what git would push if it is "",
@@ -551,9 +564,13 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 			src = "--all"
 		}
 		for _, spec := range strings.Split(refs, "\n") {
-			from, to, _ := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
+			if ref != "" {
+				break // git leaves the settings out then.
+			}
+			from, _, _ := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
 			all := from == "" || from[0] == '^' || strings.Contains(from, "*")
-			if strings.Contains(to, ":") || !all && r.plainRef(ctx, dir, from) == "" {
+			name, err := r.plainRef(ctx, dir, from)
+			if strings.Count(spec, ":") > 1 || !all && (err != nil || name == "") {
 				return fmt.Errorf("%w: %q in the settings of %s can't be checked, so nothing was pushed", ErrDataDir, spec, remote)
 			}
 		}

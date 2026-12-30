@@ -563,12 +563,32 @@ func TestDataDirIsNotPushedByAnotherName(t *testing.T) {
 	// A submodule's commit that is in this repository.
 	d.git("update-index", "--add", "--cacheinfo", "160000,"+secret+",link")
 	d.git("commit", "-q", "-m", "link")
-	d.wantRefused("push of a link", d.run.Push(ctx, d.top, "", "HEAD:link:refs/heads/out", false))
+	d.git("branch", "link", secret)
+	for _, ref := range []string{"HEAD:link:refs/heads/out", ":link:refs/heads/out", "+:link:refs/heads/out"} {
+		d.wantRefused("push of "+ref, d.run.Push(ctx, d.top, "", ref, false))
+	}
+	d.git("branch", "-D", "link")
+	d.git("tag", "main", secret)
+	d.wantRefused("push of a branch and a tag", d.run.Push(ctx, d.top, "", "main:refs/heads/out", false))
+	d.git("tag", "-d", "main")
 	for _, spec := range []string{secret + ":refs/heads/out", "HEAD:link:refs/heads/out"} {
 		d.git("config", "remote.origin.push", spec)
 		d.wantRefused("push by the setting "+spec, d.run.Push(ctx, d.top, "", "", false))
 	}
 	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine" {
+		t.Errorf("sent %q", got)
+	}
+	// Git leaves the remote's setting out for HEAD, and for all branches.
+	d.git("config", "remote.origin.push", "refs/heads/main:refs/heads/mapped")
+	tip := d.git("rev-parse", "HEAD")
+	if err := d.run.Push(ctx, d.top, "", "HEAD", true); err != nil {
+		t.Error(err)
+	}
+	d.git("config", "remote.origin.push", clean+":refs/heads/out")
+	if err := d.run.Push(ctx, d.top, "", ":", false); err != nil {
+		t.Error(err)
+	}
+	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine\n"+tip+"\trefs/heads/main" || d.git("rev-parse", "--abbrev-ref", "main@{upstream}") != "origin/main" {
 		t.Errorf("sent %q", got)
 	}
 }
