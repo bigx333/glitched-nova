@@ -343,7 +343,8 @@ func issuesScene(issues []protocol.Issue, then func(*mobileGallery)) func(*mobil
 			{ID: "c1", Author: "Release Captain", Body: "I can reproduce it with 300 threads. The list is measured **twice** per frame.", CreatedAt: now.Add(-3 * time.Hour)},
 			{ID: "c2", Author: "local", Body: "Please fix it before the next build.\n\n- Keep the scroll position\n- Check the light theme", CreatedAt: now.Add(-4 * time.Minute)},
 		}}}
-		g.st.Issues, g.st.IssueStates = issues, phoneIssueStates()
+		g.st.SetIssues(issues)
+		g.st.IssueStates = phoneIssueStates()
 		if slices.ContainsFunc(issues, func(iss protocol.Issue) bool { return len(iss.LabelIDs) > 0 }) {
 			g.st.IssueLabels = phoneIssueLabels()
 		}
@@ -430,6 +431,7 @@ func pullScenes() []mobileScene {
 		scene("linked-closed", "", linked(true))
 		scene("linked-lacking", "", func(g *mobileGallery) {
 			g.st.Pulls, g.st.IssueStates, g.st.Issues = nil, nil, nil
+			g.st.IssuesFailed(errors.New("the database is locked"))
 			g.st.Backend.(*phonePullHub).failFor = map[string]error{
 				g.st.Projects[0].ID: errors.New(protocol.RepoFolderMissing),
 				g.st.Projects[1].ID: errors.New("gh is signed out"),
@@ -443,9 +445,13 @@ func pullScenes() []mobileScene {
 			g.st.Pulls[1].LinkedThreadID = "far"
 			g.st.CaptainRosters = map[string][]protocol.Thread{galCaptain: {{ID: "far", Title: "Fix the relay benchmark"}}}
 			g.st.Backend = &crewHub{phonePullHub: g.st.Backend.(*phonePullHub), childrenErr: errNoCrew}
+			g.st.SetIssues(nil)
 			g.sh.openPage(linkedPage, galCaptain)
 		})
-		scene("linked-none", "", func(g *mobileGallery) { g.sh.openPage(linkedPage, galWorking) })
+		scene("linked-none", "", func(g *mobileGallery) {
+			g.st.SetIssues(nil)
+			g.sh.openPage(linkedPage, galWorking)
+		})
 		scene("more", "", func(g *mobileGallery) {
 			g.st.Issues, g.st.IssueStates = phoneIssues(), phoneIssueStates()
 			g.sh.openTab(TabMore)
@@ -1178,6 +1184,10 @@ func mobileGalleryScenes() []mobileScene {
 		})},
 		{name: "issues-empty", setup: issuesScene(nil, nil)},
 		{name: "issues-loading", setup: func(g *mobileGallery) { g.sh.ActiveTab = TabIssues }},
+		{name: "issues-failed", setup: func(g *mobileGallery) {
+			g.sh.ActiveTab = TabIssues
+			g.st.IssuesFailed(protocol.NewRPCError(protocol.ErrCodeNotFound, "unknown RPC method", false))
+		}},
 		{name: "issues-offline", setup: func(g *mobileGallery) {
 			g.sh.ActiveTab = TabIssues
 			g.st.Connection = state.ConnReconnecting

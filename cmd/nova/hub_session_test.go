@@ -745,3 +745,64 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 		})
 	}
 }
+
+// A first read of the issues that fails is told, and one that worked replaces
+// it. The list brings the states along.
+func TestFirstReadOfTheIssuesFails(t *testing.T) {
+	var broken atomic.Bool
+	broken.Store(true)
+	hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+		switch {
+		case method == protocol.MethodIssueStateList:
+			return nil, &protocol.RPCError{Code: protocol.ErrCodeInvalidRequest, Message: "no"}
+		case method == protocol.MethodIssueList && broken.Load():
+			return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, `unknown RPC method "issue.list"`, false)
+		case method == protocol.MethodIssueList:
+			return protocol.IssueListResult{States: []protocol.IssueState{{ID: "todo"}}}, nil
+		}
+		return nil, nil
+	})
+	b, st, ui := hub.dial(t)
+	if err := b.Hydrate(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	ui.run(func() {
+		if st.IssuesListed() || !strings.Contains(st.IssuesProblem(), "too old") {
+			t.Errorf("listed %v, problem %q", st.IssuesListed(), st.IssuesProblem())
+		}
+	})
+	broken.Store(false)
+	if err := b.Hydrate(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	ui.run(func() {
+		if !st.IssuesListed() || st.IssuesProblem() != "" || len(st.IssueStates) != 1 {
+			t.Errorf("listed %v, problem %q, states %v", st.IssuesListed(), st.IssuesProblem(), st.IssueStates)
+		}
+	})
+}
+
+// A busy hub is asked again; until it answers, the reason shows.
+func TestIssuesOfABusyHub(t *testing.T) {
+	release := make(chan struct{})
+	hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+		if method != protocol.MethodIssueList {
+			return nil, nil
+		}
+		switch n {
+		case 1:
+			return nil, &protocol.RPCError{Code: protocol.ErrCodeInvalidRequest, Message: "first"}
+		case 2:
+			return nil, &protocol.RPCError{Code: protocol.ErrCodeInternal, Message: "second"}
+		}
+		<-release
+		return protocol.IssueListResult{Issues: []protocol.Issue{{ID: "i"}}}, nil
+	})
+	b, st, ui := hub.dial(t)
+	b.askAgainAfter = time.Millisecond
+	startSession(t, b, st)
+	b.askFor(protocol.HintEvent{Table: protocol.TableIssues, Op: protocol.HintUpdate})
+	ui.eventually(t, "the failure of a later read", func() bool { return strings.Contains(st.IssuesProblem(), "second") })
+	close(release)
+	ui.eventually(t, "the issues", func() bool { return st.IssuesListed() && st.IssuesProblem() == "" })
+}

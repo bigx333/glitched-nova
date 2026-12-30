@@ -221,11 +221,15 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	st.AttachWindow(&mygo.Window{}) // load in the background, where it stays
 	sh.openPage(linkedPage, "th-1")
 	advanceFrames(tt, 300*time.Millisecond)
-	wantTexts(t, tt, "Loading pull requests…", "The issues aren't here yet. Pull down to load them.")
+	wantTexts(t, tt, "Loading pull requests…", "Loading issues…")
 	wantNoTexts(t, tt, none, noIssue)
 	hub.mu.Lock()
 	hub.gate = nil
 	hub.mu.Unlock()
+	st.IssuesFailed(errors.New("the database is locked"))
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "Couldn't load the issues. Pull down to try again. the database is locked")
 	st.AttachWindow(nil) // from here on, answers apply at once
 	*st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{}
 	st.Touch(state.DomainData)

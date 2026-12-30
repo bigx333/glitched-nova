@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -226,7 +224,7 @@ func (r *rosterSync) fetch(cli *client.Client, t rosterTarget, listed []protocol
 		switch {
 		case err == nil:
 			delete(r.failed, t.id)
-		case !isUnknownMethod(err):
+		case !protocol.UnknownMethod(err):
 			r.failed[t.id] = true
 		case r.backoffGen == bgen:
 			// Not if back-offs were reset mid-call (reconnect or new hub):
@@ -331,12 +329,4 @@ func (r *rosterSync) dueTargets(targets []rosterTarget, now time.Time) (map[stri
 		}
 	})
 	return empty, due
-}
-
-// isUnknownMethod reports the hub's (or a proxied host's) answer for an RPC
-// method it doesn't have.
-func isUnknownMethod(err error) bool {
-	var rpcErr *protocol.RPCError
-	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound &&
-		strings.Contains(rpcErr.Message, "unknown RPC method")
 }

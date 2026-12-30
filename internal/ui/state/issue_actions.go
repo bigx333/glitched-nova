@@ -123,12 +123,40 @@ func (s *AppState) SetIssues(issues []protocol.Issue) {
 	for i := range issues {
 		s.keepIssueEdits(&issues[i])
 	}
-	s.Issues, s.issuesListed = issues, true
+	s.Issues, s.issuesListed, s.issuesProblem = issues, true, ""
 }
 
 // IssuesListed says that the hub has sent its list of issues, which may be
 // empty. The issue states come on their own.
 func (s *AppState) IssuesListed() bool { return s.issuesListed }
+
+// IssuesProblem says why the last read of the issues, or of their states,
+// failed. It is "" while the first one is still to come.
+func (s *AppState) IssuesProblem() string { return s.issuesProblem }
+
+// IssuesAsked notes that the issues are read (again).
+func (s *AppState) IssuesAsked() {
+	if s.issuesProblem != "" {
+		s.issuesProblem = ""
+		s.Touch(DomainData)
+	}
+}
+
+// ShowIssueList shows the hub's answer about its issues. It also has their
+// states and labels, for when reading those failed.
+func (s *AppState) ShowIssueList(res *protocol.IssueListResult) {
+	s.SetIssues(res.Issues)
+	if len(s.IssueStates) == 0 {
+		s.IssueStates, s.IssueLabels = res.States, res.Labels
+	}
+}
+
+// IssuesFailed notes that a read of the issues failed.
+func (s *AppState) IssuesFailed(err error) {
+	if s.issuesProblem = err.Error(); protocol.UnknownMethod(err) {
+		s.issuesProblem = "The Nova on the hub is too old to list issues. Update it, then try again."
+	}
+}
 
 func (s *AppState) keepIssueEdits(iss *protocol.Issue) {
 	if e := s.issueEdits[issueOnHub{s.ActiveHub.ID, iss.ID}]; e != nil {

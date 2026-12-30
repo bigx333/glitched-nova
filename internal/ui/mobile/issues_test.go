@@ -721,3 +721,35 @@ func TestPhoneIssueRelations(t *testing.T) {
 		t.Errorf("Back led to %q", got)
 	}
 }
+
+// A list that failed says so, and can be read again from there.
+func TestPhoneIssuesThatCouldNotBeRead(t *testing.T) {
+	hub, st, _, tt := issuePhone(t)
+	st.Issues = nil
+	st.IssuesFailed(errors.New("the database is locked"))
+	hub.fail = protocol.NewRPCError(protocol.ErrCodeNotFound, `unknown RPC method "issue.list"`, false)
+	st.Touch(state.DomainData)
+	tt.Frame()
+	wantTexts(t, tt, "Couldn't load the issues", "the database is locked")
+	wantNoTexts(t, tt, "Loading issues…", "No issues yet")
+	tapByLabel(t, tt, "Try again")
+	tt.Frame()
+	const old = "The Nova on the hub is too old to list issues. Update it, then try again."
+	wantTexts(t, tt, "Couldn't load the issues", old)
+	if len(st.Toasts) != 0 {
+		t.Errorf("toasts besides the page: %+v", st.Toasts)
+	}
+
+	hub.fail = nil
+	hub.onList = func() { // a live update of the states alone
+		st.IssueStates = slices.Clone(st.IssueStates)
+	}
+	tapByLabel(t, tt, "Try again")
+	tt.Frame()
+	wantTexts(t, tt, phoneIssues()[0].Title)
+
+	hub.onList, hub.fail = nil, errors.New("the database is locked")
+	refreshIssues(st, newIssuesUI())
+	tt.Frame()
+	wantTexts(t, tt, phoneIssues()[0].Title, "Issues not refreshed")
+}

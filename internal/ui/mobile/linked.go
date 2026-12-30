@@ -155,7 +155,10 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 	if waiting := !st.IssuesListed(); waiting && issuesOffline(st) {
 		none = "Linked ones appear once the app reaches the hub again."
 	} else if waiting {
-		none = "The issues aren't here yet. Pull down to load them."
+		none = "Loading issues…"
+		if why := st.IssuesProblem(); why != "" {
+			none = "Couldn't load the issues. Pull down to try again. " + why
+		}
 	}
 	return append(out, part("issues", "Linked issues", len(issues), none, issues)...)
 }

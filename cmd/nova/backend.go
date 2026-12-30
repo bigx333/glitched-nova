@@ -1361,8 +1361,8 @@ type hydrateSnapshot struct {
 	hasCaptains         bool
 	rosterTargets       []rosterTarget
 	captainsEpoch       uint64
-	issues              []protocol.Issue
-	hasIssues           bool
+	issues              *protocol.IssueListResult
+	issuesErr           error
 	issueStates         []protocol.IssueState
 	hasStates           bool
 	issueLabels         []protocol.IssueLabel
@@ -1430,6 +1430,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if !st.ProvidersLoaded {
 			st.ProvidersLoading = true
 		}
+		st.IssuesAsked()
 	})
 
 	var (
@@ -1550,14 +1551,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	fetch(false, protocol.TableIssues, func(c context.Context) error {
 		res, err := cli.IssueList(c, protocol.IssueListParams{})
-		if err != nil {
-			return err
-		}
 		mu.Lock()
-		snap.issues = res.Issues
-		snap.hasIssues = true
-		mu.Unlock()
-		return nil
+		defer mu.Unlock()
+		snap.issues, snap.issuesErr = res, err
+		return err
 	})
 
 	fetch(false, protocol.TableIssueStates, func(c context.Context) error {
@@ -1813,14 +1810,16 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.hasCaptains {
 			st.Captains, st.UnrecordedCaptains = snap.captains, snap.unrecorded
 		}
-		if snap.hasIssues {
-			st.SetIssues(snap.issues)
-		}
 		if snap.hasStates {
 			st.IssueStates = snap.issueStates
 		}
 		if snap.hasLabels {
 			st.IssueLabels = snap.issueLabels
+		}
+		if snap.issues != nil {
+			st.ShowIssueList(snap.issues)
+		} else if snap.issuesErr != nil && ctx.Err() == nil {
+			st.IssuesFailed(snap.issuesErr)
 		}
 		if snap.hasAuto {
 			st.Automations = snap.automations
@@ -2674,8 +2673,8 @@ type uiEventBatcher struct {
 	nextGen             uint64
 	appliedGen          uint64
 	coalesce            map[eventCoalesceKey]int
-	evictedCmdItems     map[string]string            // itemID -> threadID to clear stale partial output on next drain
-	invalidatedCmdItems map[string]struct{}          // itemIDs whose live tail was evicted; ignore append-only chunks until replace
+	evictedCmdItems     map[string]string             // itemID -> threadID to clear stale partial output on next drain
+	invalidatedCmdItems map[string]struct{}           // itemIDs whose live tail was evicted; ignore append-only chunks until replace
 	evictedHints        map[string]protocol.HintEvent // latest evicted hint per table so TableRev/DirtyTables never misses an invalidation
 	notFull             chan struct{}
 	scheduled           bool
@@ -3790,7 +3789,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueList(ctx, protocol.IssueListParams{})
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssues, func() {
-				r.state.SetIssues(res.Issues)
+				r.state.ShowIssueList(res)
+				r.state.Touch(state.DomainData)
+			})
+		} else if err != nil && r.ctx.Err() == nil {
+			r.dispatchCDC(protocol.TableIssues, func() {
+				r.state.IssuesFailed(err)
 				r.state.Touch(state.DomainData)
 			})
 		}
