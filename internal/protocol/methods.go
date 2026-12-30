@@ -736,7 +736,7 @@ type ThreadUpdateParams struct {
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
 
 	// KeepLowerAccess has PermissionMode not replace one that allows less.
-	KeepLowerAccess bool `json:"-"`
+	KeepLowerAccess bool `json:"keepLowerAccess,omitempty"`
 }
 
 type ThreadToggleParams struct {

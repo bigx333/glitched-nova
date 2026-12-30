@@ -76,6 +76,7 @@ type settingPick struct {
 	params protocol.ThreadUpdateParams
 	view   ThreadSettingsView
 	model  string // shown when it was picked
+	then   []func()
 }
 
 func modelOf(t *protocol.Thread) string { return t.ProviderID + "/" + t.ModelID }
@@ -90,17 +91,18 @@ func (f *settingPicks) last(set threadSetting) (string, bool) {
 	return "", false
 }
 
-// waitingAccess is the access picked last for a thread, if the hub has not
-// answered it yet.
-func (s *AppState) waitingAccess(threadID string) (mode protocol.PermissionMode) {
+// afterAccessPick runs send once the hub has answered the last change of the
+// thread's access, if one waits.
+func (s *AppState) afterAccessPick(threadID string, send func()) {
 	if f := s.settingPicks[threadID]; f != nil {
-		for _, w := range f.waiting {
-			if w.params.PermissionMode != nil {
-				mode = *w.params.PermissionMode
+		for i := len(f.waiting) - 1; i >= 0; i-- {
+			if w := &f.waiting[i]; w.params.PermissionMode != nil {
+				w.then = append(w.then, send)
+				return
 			}
 		}
 	}
-	return mode
+	send()
 }
 
 // ChangeThreadSettings shows the settings in p at once, in every copy of the
@@ -173,7 +175,17 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 		_, err := backend.UpdateThread(ctx, pick.params)
 		return err
 	}, func(err error) {
+		pick = f.waiting[0]
+		answered := []settingPick{pick}
+		defer func() {
+			for _, a := range answered {
+				for _, then := range a.then {
+					then()
+				}
+			}
+		}()
 		if epoch != s.HubEpoch() {
+			answered = f.waiting // The rest isn't sent any more.
 			return
 		}
 		f.waiting = f.waiting[1:]
@@ -183,7 +195,6 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 		} else {
 			s.PushToast(ToastError, "The "+settingName(pick.params)+" was not changed", err.Error())
 		}
-		answered := []settingPick{pick}
 		if pick.params.ModelID != nil {
 			answered = append(answered, f.dropSpeeds()...)
 		}

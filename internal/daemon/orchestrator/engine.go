@@ -1005,8 +1005,9 @@ type turnStartEffectPayload struct {
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
-	// ChosenAccess says that the user chose Permission with this message.
-	// Any other turn gets no more than the thread's when it begins.
+	// ChosenAccess says that the user chose Permission with this message. Any
+	// other turn, and one that is tried again, begins with no more than the
+	// thread's.
 	ChosenAccess bool `json:"chosenAccess,omitempty"`
 
 	// Set as the turn starts, see carryAnswers.
@@ -1279,9 +1280,13 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			// The turn that runs is ending: this message gets one of its own.
 			delivery = "interrupt"
 		}
+		enqueue := func() (protocol.MessageSendResult, error) {
+			p.PermissionMode = permMode // It gets no more later on.
+			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+		}
 		switch delivery {
 		case "queue":
-			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+			return enqueue()
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
 			if thread.Subagent != nil {
@@ -1301,7 +1306,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			if e.canSteer(thread.ID, p.AttachmentIDs) {
 				return e.steerLocked(ctx, commandID, thread, p)
 			}
-			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+			return enqueue()
 		}
 	}
 
@@ -1343,16 +1348,22 @@ func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protoco
 }
 
 // capAccess lowers the access of a turn that is about to begin to the thread's
-// by now, unless the user chose it with the message. It says whether it did.
+// by now. It says whether it did.
 func (e *Engine) capAccess(ctx context.Context, p *turnStartEffectPayload) bool {
 	was := protocol.PermissionMode(p.Permission)
-	if p.ChosenAccess {
-		return false
-	}
 	mode := e.cappedAccess(ctx, p.ThreadID, was)
 	p.Permission = string(mode)
 	e.turnModes.CompareAndSwap(p.RunID, was, mode) // Unless the run has ended.
 	return mode != was
+}
+
+// hasMoreAccess reports whether a session runs with more access than its
+// thread has by now. It gets no more messages.
+func (e *Engine) hasMoreAccess(as *activeSession) bool {
+	as.mu.Lock()
+	mode := as.permissionMode
+	as.mu.Unlock()
+	return e.cappedAccess(context.Background(), as.threadID, mode) != mode
 }
 
 // canSteer reports whether a message can be steered into the thread's live
@@ -1371,7 +1382,7 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	live := !as.closed && as.session != nil && !as.managedSubagent
 	providerID := as.providerID
 	as.mu.Unlock()
-	if !live {
+	if !live || e.hasMoreAccess(as) {
 		return false
 	}
 	adapter, err := e.registry.Get(providerID)
@@ -1401,7 +1412,7 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 	}
 	var settingsJSON []byte
 	if p.ProviderID != "" || p.PermissionMode != "" {
-		qm.Settings = &protocol.QueuedSettings{ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, Speed: p.Speed, PermissionMode: cmp.Or(p.PermissionMode, thread.PermissionMode)}
+		qm.Settings = &protocol.QueuedSettings{ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, Speed: p.Speed, PermissionMode: p.PermissionMode}
 		settingsJSON, _ = json.Marshal(qm.Settings)
 	}
 
@@ -3160,7 +3171,7 @@ func (e *Engine) dispatchTurnToSession(
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return
 	}
-	if e.capAccess(ctx, &p) {
+	if (!p.ChosenAccess || alreadyRetried) && e.capAccess(ctx, &p) {
 		// The thread's access was lowered since the turn was stored. From here
 		// on, that is for the next turn.
 		unlockThread()
@@ -5499,8 +5510,9 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		}
 		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
 	}
-	if as == nil {
-		// Session already exited before steer ran; dispatch as a fresh turn.
+	if as == nil || e.hasMoreAccess(as) {
+		// Session already exited before steer ran, or the thread's access was
+		// lowered; dispatch as a fresh turn.
 		return resend()
 	}
 

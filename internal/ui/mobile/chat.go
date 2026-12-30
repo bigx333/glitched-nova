@@ -988,20 +988,19 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 		return
 	}
 
-	provID, modelID, effort, speed, perm, _, _ := activeComposerConfig(st, s, th)
+	// It names no access: the hub goes by what the thread has.
+	provID, modelID, effort, speed, _, _, _ := activeComposerConfig(st, s, th)
 	prompt := "Retry starting this session and report your status."
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
-		perm = "" // The hub goes by what the Captain has.
 		prompt = "Retry starting this Captain session and report your status."
 	}
 	params := protocol.MessageSendParams{
-		ThreadID:       threadID,
-		Text:           prompt,
-		ProviderID:     provID,
-		ModelID:        modelID,
-		Effort:         effort,
-		Speed:          speed,
-		PermissionMode: perm,
+		ThreadID:   threadID,
+		Text:       prompt,
+		ProviderID: provID,
+		ModelID:    modelID,
+		Effort:     effort,
+		Speed:      speed,
 	}
 	runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
 		_, err := st.Backend.SendMessage(ctx, params)

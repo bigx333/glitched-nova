@@ -126,7 +126,6 @@ func TestAccessLoweredAsATurnStarts(t *testing.T) {
 func TestAnotherSessionForATurnStartsWithTheLoweredAccess(t *testing.T) {
 	const full, plan = protocol.PermissionFullAccess, protocol.PermissionPlan
 	for _, chosen := range []bool{false, true} {
-		want := map[bool]protocol.PermissionMode{false: plan, true: full}[chosen]
 		t.Run(fmt.Sprintf("refused at once, chosen %v", chosen), func(t *testing.T) {
 			e := newQueueEnv(t, openTestStore(t), endsSoon)
 			e.start()
@@ -139,8 +138,8 @@ func TestAnotherSessionForATurnStartsWithTheLoweredAccess(t *testing.T) {
 				p.PermissionMode = full
 			}
 			e.send(p)
-			e.waitFor(firstTurn, "next model-1 low  "+string(want))
-			if !slices.Equal(asked, []protocol.PermissionMode{full, want}) {
+			e.waitFor(firstTurn, "next model-1 low  "+string(plan))
+			if !slices.Equal(asked, []protocol.PermissionMode{full, plan}) {
 				t.Errorf("the sessions were started with %q", asked)
 			}
 		})
@@ -161,7 +160,7 @@ func TestAnotherSessionForATurnStartsWithTheLoweredAccess(t *testing.T) {
 				ThreadID: e.thread, RunID: runID, Text: "first", ProviderID: provider.MockDriverID, ModelID: "model-0", RunOrdinal: 1,
 				Permission: string(full), ChosenAccess: chosen,
 			}}, sessionAttempt{fresh: true})
-			if !slices.Equal(asked, []protocol.PermissionMode{want}) {
+			if !slices.Equal(asked, []protocol.PermissionMode{plan}) {
 				t.Errorf("the sessions were started with %q", asked)
 			}
 		})
@@ -175,8 +174,9 @@ func TestQueuedMessageKeepsTheAccessItWasSentUnder(t *testing.T) {
 	e.start()
 	e.access(protocol.PermissionPlan)
 	e.queue(protocol.MessageSendParams{Text: "next", ModelID: "model-0", Effort: protocol.EffortLow})
+	e.queue(protocol.MessageSendParams{Text: "plain"})
 	e.access(protocol.PermissionFullAccess)
-	e.waitFor(firstTurn, "next model-0 low  plan")
+	e.waitFor(firstTurn, "next model-0 low  plan", "plain model-0 low  plan")
 }
 
 func TestRevisedDraftKeepsTheAccessTheUserLowered(t *testing.T) {
@@ -201,5 +201,36 @@ func TestRevisedDraftKeepsTheAccessTheUserLowered(t *testing.T) {
 	stale.PermissionMode = ""
 	if got, err := e.store.ReviseSubagentDraft(t.Context(), stale, "ship"); err != nil || got.PermissionMode != plan {
 		t.Errorf("the draft has %q, %v", got.PermissionMode, err)
+	}
+}
+
+// A session with more access than the thread has by now gets no more messages:
+// it could take one for a turn of its own.
+func TestNoSteerIntoASessionWithMoreAccess(t *testing.T) {
+	const plan = protocol.PermissionPlan
+	send := func(e *queueEnv) error {
+		_, err := e.eng.SendMessage(e.Context(), "", protocol.MessageSendParams{ThreadID: e.thread, Text: "next"})
+		return err
+	}
+	notify := func(e *queueEnv) error {
+		_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "next", nil, "auto", queuedMessageModeNotification)
+		return err
+	}
+	steer := func(e *queueEnv) error { // Lowered after the steer was stored.
+		return e.eng.runProviderTurnSteer(e.Context(), turnSteerEffectPayload{ThreadID: e.thread, SteerID: "s", Text: "next", StopEpoch: e.eng.threadStopEpoch(e.thread)})
+	}
+	for name, deliver := range map[string]func(*queueEnv) error{"message": send, "notification": notify, "steer under way": steer} {
+		t.Run(name, func(t *testing.T) {
+			e := newQueueEnv(t, openTestStore(t), endsSoon)
+			e.start()
+			e.access(plan)
+			if err := deliver(e); err != nil {
+				t.Fatal(err)
+			}
+			e.waitFor(firstTurn, "next model-0 low  plan")
+			if n := len(e.adapter.Sessions()[0].RecordedSteers()); n != 0 {
+				t.Errorf("%d steers", n)
+			}
+		})
 	}
 }

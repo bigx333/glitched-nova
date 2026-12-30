@@ -227,7 +227,7 @@ func attachmentSendTime(atts []protocol.Attachment) time.Duration {
 
 // PostMessage shows a message at once, as sent or as queued, and sends it.
 // params.Delivery, "steer" or "queue", says how it reaches a running turn.
-// Its access is not the caller's to say.
+// It names no access, but waits for a change of it that is under way.
 // If the hub doesn't take it, giveBack keeps it with the thread's unsent
 // messages. One of those is sent again under its own params.CommandID, so that
 // the hub doesn't store it twice.
@@ -292,17 +292,17 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 	}
 
 	// The hub goes by the access the thread has: what is shown here may be old.
-	// Only a change that it has not answered goes along.
-	params.PermissionMode = s.waitingAccess(threadID)
+	params.PermissionMode = ""
 
 	epoch, hub, hubID := s.HubEpoch(), s.PinHub(), s.ActiveHub.ID
 	// The hub answers once the thread's host has the attachments.
 	timeout := s.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
 	var res protocol.MessageSendResult
-	s.RunBackend(timeout, func(ctx context.Context) (err error) {
+	send := func(ctx context.Context) (err error) {
 		res, err = hub.SendMessage(ctx, params)
 		return err
-	}, func(err error) {
+	}
+	answered := func(err error) {
 		s.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
 		s.Touch(DomainData) // for StartingTurn
 		if err != nil && giveBack {
@@ -357,7 +357,8 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 			detail += ". " + protocol.MayHaveArrived
 		}
 		s.PushToast(ToastError, "Failed to send message", detail)
-	})
+	}
+	s.afterAccessPick(threadID, func() { s.RunBackend(timeout, send, answered) })
 }
 
 // RunBackend runs work off the UI thread, then apply on it.

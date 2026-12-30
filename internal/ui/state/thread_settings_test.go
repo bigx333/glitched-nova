@@ -195,37 +195,67 @@ func (b *accessHub) SendMessage(_ context.Context, p protocol.MessageSendParams)
 	return protocol.MessageSendResult{}, nil
 }
 
-// A message names an access only while the hub has not answered the user's
-// change to it. What is shown may be older than another app's change.
-func TestMessageTakesAnUnansweredAccessAlong(t *testing.T) {
+// A message names no access, as what is shown may be older than another app's
+// change. It goes behind the user's own change, however the hub answers that.
+func TestMessageWaitsForAnAccessChange(t *testing.T) {
 	const full, asks, plan = protocol.PermissionFullAccess, protocol.PermissionSupervised, protocol.PermissionPlan
-	for _, answer := range []error{nil, errors.New("refused")} {
-		be := &accessHub{heldBackend{asked: make(chan protocol.ThreadUpdateParams, 3), answer: make(chan error)}, make(chan protocol.MessageSendParams, 1)}
-		st := state.NewAppState(be)
-		applied := make(chan func(), 3)
-		st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
-		st.UpsertThread(protocol.Thread{ID: "t", PermissionMode: full})
-		wantSent := func(when string, want protocol.PermissionMode) {
-			t.Helper()
-			st.PostMessage(protocol.MessageSendParams{ThreadID: "t", Text: "hi", PermissionMode: full}, nil, false, true)
-			if p := <-be.sent; p.PermissionMode != want {
-				t.Errorf("%s (%v): the message says %q, want %q", when, answer, p.PermissionMode, want)
+	for name, answer := range map[string]error{"saved": nil, "refused": errors.New("refused"), "hub left": nil} {
+		t.Run(name, func(t *testing.T) {
+			be := &accessHub{heldBackend{asked: make(chan protocol.ThreadUpdateParams, 3), answer: make(chan error)}, make(chan protocol.MessageSendParams, 1)}
+			st := state.NewAppState(be)
+			applied := make(chan func(), 3)
+			st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
+			st.UpsertThread(protocol.Thread{ID: "t", PermissionMode: full})
+			post := func() {
+				st.PostMessage(protocol.MessageSendParams{ThreadID: "t", Text: "hi", PermissionMode: full}, nil, false, true)
 			}
-		}
-		wantSent("before a change", "")
-		for _, mode := range []protocol.PermissionMode{plan, asks} {
-			st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &mode}, func(func(*protocol.Thread)) {})
-		}
-		wantSent("while both wait", asks)
-		for range 2 {
+			wantSent := func(when string) {
+				t.Helper()
+				select {
+				case p := <-be.sent:
+					if p.PermissionMode != "" {
+						t.Errorf("%s the message says %q", when, p.PermissionMode)
+					}
+				default:
+					t.Fatalf("%s the message was not sent", when)
+				}
+			}
+			post()
+			wantSent("before a change")
+			pick := func(p protocol.ThreadUpdateParams) {
+				p.ID = "t"
+				st.ChangeThreadSettings(p, func(func(*protocol.Thread)) {})
+			}
+			effort := protocol.EffortHigh
+			for _, mode := range []protocol.PermissionMode{plan, asks} {
+				pick(protocol.ThreadUpdateParams{PermissionMode: &mode})
+			}
+			pick(protocol.ThreadUpdateParams{Effort: &effort})
+			post()
+			if name == "hub left" {
+				<-be.asked
+				be.answer <- nil
+				st.ResetForHubSwitch()
+				(<-applied)()
+				wantSent("on another hub")
+				return
+			}
+			for range 2 {
+				if len(be.sent) != 0 {
+					t.Fatal("the message overtook the change")
+				}
+				<-be.asked
+				be.answer <- answer
+				(<-applied)()
+			}
+			wantSent("after the change") // It doesn't wait for the effort.
+			want := map[bool]protocol.PermissionMode{true: asks, false: full}[answer == nil]
+			if th, _ := st.FindThread("t"); th.PermissionMode != want || (answer != nil) != (len(st.Toasts) == 2) {
+				t.Errorf("shown %q with %d toasts", th.PermissionMode, len(st.Toasts))
+			}
 			<-be.asked
-			be.answer <- answer
+			be.answer <- nil
 			(<-applied)()
-		}
-		wantSent("after the answers", "")
-		want := map[bool]protocol.PermissionMode{true: asks, false: full}[answer == nil]
-		if th, _ := st.FindThread("t"); th.PermissionMode != want || (answer != nil) != (len(st.Toasts) == 2) {
-			t.Errorf("shown %q with %d toasts after %v", th.PermissionMode, len(st.Toasts), answer)
-		}
+		})
 	}
 }
