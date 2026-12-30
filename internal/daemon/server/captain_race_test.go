@@ -14,8 +14,7 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// raceFixture has a VM, the second one, that a Captain could go to, and crew too:
-// it had crew before.
+// raceFixture has a VM, the second one, that a Captain could go to, and crew too.
 type raceFixture struct {
 	*vmCaptainFixture
 	hostID string
@@ -35,14 +34,25 @@ func newRaceFixture(t *testing.T) *raceFixture {
 		t.Fatal(err)
 	}
 	f.plain = f.crewFixture.plain(t, f.hostID, project.ID)
-	f.link(t, "Former", true)
 	return f
 }
 
-func (f *raceFixture) link(t *testing.T, title string, archived bool) {
+// link records crew on the VM. As it is still starting, the hub doesn't mind that
+// the VM has no such thread.
+func (f *raceFixture) link(t *testing.T, title string) {
 	t.Helper()
-	if err := f.hub.Store().SaveCrewLink(t.Context(), store.CrewLink{ThreadID: "thr_" + title, HostID: f.hostID, CaptainID: f.captain.ID, Title: title, Archived: archived, ByHub: true}); err != nil {
+	if err := f.hub.Store().SaveCrewLink(t.Context(), store.CrewLink{ThreadID: "thr_" + title, HostID: f.hostID, CaptainID: f.captain.ID, Title: title, Starting: true, ByHub: true}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// crewWait returns once n starts of crew wait to be placed on the VM. None of them
+// may be on record.
+func (f *raceFixture) crewWait(t *testing.T, n int) {
+	t.Helper()
+	eventually(t, 20*time.Second, func() bool { return f.hub.WaitingForPlacement(f.hostID) == n }, "the crew didn't wait to be placed")
+	if links, err := f.hub.Store().CrewLinksOn(t.Context(), f.hostID); err != nil || len(links) != 0 {
+		t.Fatalf("crew were placed without the lock: %+v, %v", links, err)
 	}
 }
 
@@ -109,7 +119,7 @@ func TestCaptainWaitsForCrewBeingPlaced(t *testing.T) {
 			waits(t, way, done)
 			// Other machines aren't held up.
 			f.start(t, crewParams("Elsewhere"))
-			f.link(t, "Painter", false)
+			f.link(t, "Painter")
 			unlock()
 			wantRefusal(t, way, finishes(t, way, done), protocol.ErrCodeForbidden, `the crew thread "Painter" runs there`)
 		})
@@ -134,10 +144,7 @@ func TestCrewStayOffAVMWhereACaptainStarts(t *testing.T) {
 			if _, err := f.crewFixture.agent(t, f.captain.ID).CaptainCrewStart(ctx, crew("Early")); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(300 * time.Millisecond)
-			if links, err := f.hub.Store().CrewLinksOn(ctx, f.hostID); err != nil || len(links) != 1 {
-				t.Fatalf("the crew didn't wait: %+v, %v", links, err)
-			}
+			f.crewWait(t, 1)
 			// As when an agent on the VM makes a Captain there.
 			if err := f.hub.Store().SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: f.hostID, AskedAt: time.Now(), CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: "thr_asked", Title: "Asked", Kind: protocol.ThreadKindCaptain}}}); err != nil {
 				t.Fatal(err)
@@ -190,10 +197,7 @@ func TestCrewOfTwoCaptainsAtOnceOnAnEmptyVM(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(300 * time.Millisecond)
-	if links, err := f.hub.Store().CrewLinksOn(ctx, f.hostID); err != nil || len(links) != 1 {
-		t.Fatalf("they didn't wait for each other: %+v, %v", links, err)
-	}
+	f.crewWait(t, 2)
 	unlock()
 	var started, refused int
 	eventually(t, 20*time.Second, func() bool {
