@@ -2111,6 +2111,7 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func()) *mobi
 		}
 	}
 	tt := ui.NewTester(root, galWidth, galHeight)
+	t.Cleanup(tt.Close)
 	tt.SetInsets(47, 0, 34, 0)
 	tt.SetScale(galScale)
 	tt.SetDark(dark)

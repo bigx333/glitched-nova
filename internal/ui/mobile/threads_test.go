@@ -73,7 +73,7 @@ func threadsPhone(t *testing.T) (*phoneThreadHub, *state.AppState, *threadsUI, *
 	st.Tags = []protocol.Tag{{ID: "tag_1", Name: "phone"}}
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	t.Cleanup(tt.Close)
 	sh.openPage(threadsPage, "")
 	advanceFrames(tt, 300*time.Millisecond)

@@ -33,7 +33,7 @@ func TestInboxRowActionsClearTitleAndTime(t *testing.T) {
 		{ID: "th-short", Title: short, ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionOpen, UpdatedAt: now.Add(-5 * time.Minute)},
 		{ID: "th-long", Title: long, ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionOpen, UpdatedAt: now.Add(-3 * time.Hour)},
 	}
-	tt := newPhoneTester(st, NewShell())
+	tt := newPhoneTester(t, st, NewShell())
 
 	for _, th := range st.Threads {
 		title := findRect(t, tt, th.Title)
@@ -79,7 +79,7 @@ func TestTakeoverKeepsStopOnShortScreen(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
 	messagesLoaded(st, sh, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(375, 640)
 	tt.Frame()
 	tt.Frame()

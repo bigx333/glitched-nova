@@ -1987,6 +1987,9 @@ func (s *Store) GetMessage(ctx context.Context, id string) (protocol.Message, er
 }
 
 // UpdateMessage updates mutable streaming/final fields on an existing message.
+//
+// A message that has ended stays as it is if msg is still streaming: that is
+// an older state of it, written late. The result is ErrNotFound then.
 func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
 	if msg.ID == "" {
 		return protocol.Message{}, fmt.Errorf("%w: message id is required", ErrInvalidInput)
@@ -2008,8 +2011,8 @@ func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protoc
 		{
 			SQL: `UPDATE messages
 			      SET status = ?, text = ?, reasoning = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
-			      WHERE id = ?`,
-			Args: []any{msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID},
+			      WHERE id = ? AND (status = 'streaming' OR ? != 'streaming')`,
+			Args: []any{msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID, msg.Status},
 		},
 	})
 	if err != nil {

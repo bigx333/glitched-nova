@@ -368,6 +368,8 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 	if err != nil {
 		return
 	}
+	stored := as.lockText()
+	defer stored()
 	as.mu.Lock()
 	if as.activeRunID != runID || as.activeMessageID != oldMsgID {
 		// The turn settled meanwhile; the reply has nowhere to go.
@@ -401,7 +403,8 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 		textSnap = secrets.Redact(textSnap, redactVals)
 		reasonSnap = secrets.Redact(reasonSnap, redactVals)
 	}
-	e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
+	_ = e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
+	stored()
 	if trailingReason != "" {
 		e.hub.PublishDelta(protocol.DeltaEvent{
 			Kind:      protocol.DeltaReasoningDelta,
