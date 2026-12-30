@@ -78,6 +78,11 @@ func TestPhoneOpensASentFile(t *testing.T) {
 		t.Fatalf("at %+v; texts=%q", sh.Page, tt.Texts())
 	}
 
+	// There is nothing to save it to, so it can't be edited like a thread's file.
+	if f := sh.openedFiles[sh.Page.ID]; !f.code.ReadOnly || f.edit != nil || f.placed || len(f.files.open) != 0 || tt.HasText("Edit") || !tt.HasText("Code") {
+		t.Errorf("read only %v, placed %v, %d texts open; texts=%q", f.code.ReadOnly, f.placed, len(f.files.open), tt.Texts())
+	}
+
 	// It opens again after the app was closed, and says when the hub lost it.
 	be.texts = map[string]string{}
 	at := parseFileAt(sh.Page.ID)

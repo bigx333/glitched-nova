@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -100,7 +101,7 @@ func typeEdit(t *testing.T, tt *ui.Tester, sh *Shell, text string) {
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type(text)
 	advanceFrames(tt, time.Second)
-	if got := sh.message.page.Peek().text.Peek(); got != text {
+	if got := sh.message.page.Peek().draft.Text.Peek(); got != text {
 		t.Fatalf("typed %q, not %q", got, text)
 	}
 }
@@ -118,12 +119,12 @@ func TestEditingAMessageOnThePhone(t *testing.T) {
 	typeEdit(t, tt, sh, "Third try")
 	sh.message.open.Set(false)
 	advanceFrames(tt, time.Second)
-	if got := edit().text.Peek(); got != "Third try" {
+	if got := edit().draft.Text.Peek(); got != "Third try" {
 		t.Fatalf("the text is %q again", got)
 	}
 	press(t, tt, "Cancel")
 	pg := edit()
-	if got := pg.text.Peek(); got != "Second try" {
+	if got := pg.draft.Text.Peek(); got != "Second try" {
 		t.Fatalf("after Cancel the text is %q", got)
 	}
 	typeEdit(t, tt, sh, "  ")
@@ -158,7 +159,7 @@ func TestDraftOfAnEditOutlivesChanges(t *testing.T) {
 	st.ActiveMessages["th-1"][0].Text = "Elsewhere"
 	st.Touch(state.DomainMessages)
 	advanceFrames(tt, time.Second)
-	if got := edit("Elsewhere").text.Peek(); got != "Mine" {
+	if got := edit("Elsewhere").draft.Text.Peek(); got != "Mine" {
 		t.Fatalf("Edit begins with %q", got)
 	}
 
@@ -170,7 +171,7 @@ func TestDraftOfAnEditOutlivesChanges(t *testing.T) {
 	press(t, tt, "Save & Branch")
 	typeEdit(t, tt, sh, "Mine, and more")
 	dismiss()
-	if got := edit("Mine").text.Peek(); got != "Mine, and more" {
+	if got := edit("Mine").draft.Text.Peek(); got != "Mine, and more" {
 		t.Fatalf("after the save, Edit begins with %q", got)
 	}
 }
@@ -182,7 +183,7 @@ func TestDraftBackToTheOldTextStays(t *testing.T) {
 		t.Helper()
 		holdByLabel(t, tt, shown)
 		press(t, tt, "Edit")
-		return sh.message.page.Peek().text.Peek()
+		return sh.message.page.Peek().draft.Text.Peek()
 	}
 	dismiss := func() {
 		sh.message.open.Set(false)
@@ -192,9 +193,9 @@ func TestDraftBackToTheOldTextStays(t *testing.T) {
 	typeEdit(t, tt, sh, "Mine")
 	dismiss()
 	var answer func()
-	sh.message.page.Peek().save(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
+	chat.SaveDraft(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
 		answer = func() { done(work(context.Background())) }
-	}, "u1")
+	}, "th-1", "u1")
 	st.Notify()
 	advanceFrames(tt, time.Second)
 	if got := edit("Mine"); got != "Mine" {
@@ -222,7 +223,7 @@ func TestOneSaveOfAMessageAtATime(t *testing.T) {
 		t.Helper()
 		holdByLabel(t, tt, shown)
 		press(t, tt, "Edit")
-		return sh.message.page.Peek().text.Peek()
+		return sh.message.page.Peek().draft.Text.Peek()
 	}
 	settle := func() {
 		st.Notify()
@@ -230,14 +231,14 @@ func TestOneSaveOfAMessageAtATime(t *testing.T) {
 	}
 	var answers []func(err error)
 	save := func() {
-		sh.message.page.Peek().save(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		chat.SaveDraft(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
 			answers = append(answers, func(err error) {
 				if err == nil {
 					err = work(context.Background())
 				}
 				done(err)
 			})
-		}, "u1")
+		}, "th-1", "u1")
 		sh.message.open.Set(false)
 		settle()
 	}
@@ -282,7 +283,7 @@ func TestOneSaveOfAMessageAtATime(t *testing.T) {
 	answers[1](errors.New("no"))
 	settle()
 	busy(false)
-	if got := sh.message.page.Peek().text.Peek(); got != "D" {
+	if got := sh.message.page.Peek().draft.Text.Peek(); got != "D" {
 		t.Fatalf("after the refusal, the draft is %q", got)
 	}
 	sh.message.open.Set(false)
@@ -305,7 +306,7 @@ func TestRefusedSaveIsTheDraftAgain(t *testing.T) {
 			advanceFrames(tt, time.Second)
 			holdByLabel(t, tt, shown)
 			press(t, tt, "Edit")
-			return sh.message.page.Peek().text.Peek()
+			return sh.message.page.Peek().draft.Text.Peek()
 		}
 		dismiss := func() {
 			sh.message.open.Set(false)
@@ -315,9 +316,9 @@ func TestRefusedSaveIsTheDraftAgain(t *testing.T) {
 		edit("Second try")
 		typeEdit(t, tt, sh, "B")
 		var refuse func()
-		sh.message.page.Peek().save(st, func(_ time.Duration, _ func(context.Context) error, done func(error)) {
+		chat.SaveDraft(st, func(_ time.Duration, _ func(context.Context) error, done func(error)) {
 			refuse = func() { done(errors.New("no")) }
-		}, "u1")
+		}, "th-1", "u1")
 		dismiss()
 		edit("B")
 		typeEdit(t, tt, sh, "C")
@@ -369,7 +370,7 @@ func TestRefusedEditKeepsItsText(t *testing.T) {
 		holdByLabel(t, tt, shown)
 		press(t, tt, "Edit")
 		pg := sh.message.page.Peek()
-		began = pg.text.Peek()
+		began = pg.draft.Text.Peek()
 		typeEdit(t, tt, sh, edited)
 		press(t, tt, "Save & Branch")
 		return began
@@ -441,9 +442,10 @@ func TestMessageSheetGoesByTheMessageNow(t *testing.T) {
 	_, st, sh, tt = messagePhone(t)
 	holdByLabel(t, tt, "Second try")
 	press(t, tt, "Edit")
+	typeEdit(t, tt, sh, "Third try")
 	st.ResetForHubSwitch()
 	advanceFrames(tt, time.Second)
-	if sh.anySheetOpen() || len(sh.message.edits) != 0 {
+	if sh.anySheetOpen() || st.MessageEdits("th-1").Draft("u1").Edited {
 		t.Fatal("still open on another hub")
 	}
 }

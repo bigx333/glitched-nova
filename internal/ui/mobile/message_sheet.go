@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -16,18 +15,15 @@ import (
 
 // messageSheet shows what can be done with a message, which holding it opens.
 type messageSheet struct {
-	open  *ui.Signal[bool]
-	page  *ui.Signal[*messagePage]
-	edits map[[2]string]*messagePage // by thread and message
+	open *ui.Signal[bool]
+	page *ui.Signal[*messagePage]
 }
 
 type messagePage struct {
 	thread, key string
 	kind        messagePageKind
-	msg         protocol.Message   // as it was when the page opened
-	text        *ui.Signal[string] // while it is edited
-	edited      bool               // The user typed in text, and the hub hasn't taken what is there now.
-	saving      *ui.Signal[bool]   // The hub hasn't answered the last save. Until then there is no other.
+	msg         protocol.Message    // as it was when the page opened
+	draft       *state.MessageDraft // while it is edited
 }
 
 type messagePageKind int
@@ -57,7 +53,6 @@ func phoneActions(threadID string, m protocol.Message) []chat.Action {
 
 func (sh *messageSheet) leaveHub() {
 	sh.open.Set(false)
-	sh.edits = nil
 }
 
 func (s *Shell) openMessage(st *state.AppState, threadID, key string) {
@@ -90,19 +85,7 @@ func (s *Shell) act(st *state.AppState, pg *messagePage, action chat.Action) {
 	}
 	switch action {
 	case chat.Edit:
-		id := [2]string{pg.thread, pg.key}
-		edit := sh.edits[id]
-		if edit == nil {
-			if sh.edits == nil {
-				sh.edits = make(map[[2]string]*messagePage)
-			}
-			edit = &messagePage{thread: pg.thread, key: pg.key, kind: messageEdit, msg: m, text: ui.NewSignal(m.Text), saving: ui.NewSignal(false)}
-			sh.edits[id] = edit
-		}
-		if !edit.edited {
-			edit.text.Set(m.Text)
-		}
-		sh.page.Set(edit)
+		sh.page.Set(&messagePage{thread: pg.thread, key: pg.key, kind: messageEdit, msg: m, draft: chat.BeginEdit(st, pg.thread, m)})
 		return
 	case selectText:
 		sh.page.Set(&messagePage{thread: pg.thread, key: pg.key, kind: messageText, msg: m})
@@ -195,43 +178,25 @@ func messageBody(content func()) {
 	})
 }
 
-func (pg *messagePage) save(st *state.AppState, run state.RunCall, messageID string) {
-	if pg.saving.Peek() {
-		return
-	}
-	pg.saving.Set(true)
-	text := pg.text.Peek()
-	chat.EditMessage(st, run, pg.thread, messageID, text, func(ok bool) {
-		pg.saving.Set(false)
-		switch {
-		case ok && pg.text.Peek() == text:
-			pg.edited = false
-		case !ok && !pg.edited: // Cancel dropped what came after it.
-			pg.text.Set(text)
-			pg.edited = true
-		}
-	})
-}
-
 func renderMessageEdit(st *state.AppState, s *Shell, pg *messagePage) {
 	sh := s.message
 	// The buttons are up here, so that the keyboard leaves room for the text.
 	messageHeader(string(chat.Edit), func() {
 		Button("mobile-message-cancel", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Cancel"}).OnClick(func() {
 			sh.open.Set(false)
-			pg.edited = false // The page stays, as it may be saving.
+			chat.CancelEdit(pg.draft)
 		})
-		type saveState struct{ empty, saving bool }
-		ui.DynamicOn(func() saveState { return saveState{strings.TrimSpace(pg.text.Get()) == "", pg.saving.Get()} }, func(now saveState) {
-			Button("mobile-message-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: chat.SaveEdit, Loading: now.saving, Disabled: now.empty || now.saving}).OnClick(func() {
+		type saveState struct{ can, saving bool }
+		ui.DynamicOn(func() saveState { return saveState{chat.CanSave(pg.draft), pg.draft.Saving.Get()} }, func(now saveState) {
+			Button("mobile-message-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: chat.SaveEdit, Loading: now.saving, Disabled: !now.can}).OnClick(func() {
 				if m, ok := s.messageNow(st, pg, chat.Edit); ok {
 					sh.open.Set(false)
-					pg.save(st, phoneRunCall(st), m.ID)
+					chat.SaveDraft(st, phoneRunCall(st), pg.thread, m.ID)
 				}
 			})
 		})
 	})
 	messageBody(func() {
-		textBox("mobile-message-text", pg.text, "", "Message", 3, 8).AutoFocus().OnChange(func() { pg.edited = true })
+		textBox("mobile-message-text", pg.draft.Text, "", "Message", 3, 8).AutoFocus().OnChange(func() { pg.draft.Edited = true })
 	})
 }
