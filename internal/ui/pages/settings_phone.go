@@ -216,6 +216,30 @@ func setSelect(selected *ui.Signal[string], options []string, width float32) ui.
 	return ui.Select(selected, options).Style(s.Width(width), s.Height(28))
 }
 
+// setKeepChosen keeps the point of a chart that a finger chose: the chart
+// clears it as the finger leaves, before its day can be read.
+func setKeepChosen(chosen *ui.Signal[int]) {
+	if phoneKit() == nil {
+		return
+	}
+	last := chosen.Peek()
+	ui.Effect(func() {
+		if i := chosen.Get(); i >= 0 {
+			last = i
+		} else if last >= 0 {
+			chosen.Set(last)
+		}
+	})
+}
+
+// setForget clears what was typed as its form goes away, by Back too: the
+// phone keeps the state of its pages, and a secret must not wait in it.
+func setForget(typed *ui.Signal[string]) {
+	if phoneKit() != nil {
+		ui.OnCleanup(func() { typed.Set("") })
+	}
+}
+
 // setLine builds a line of a form: a row across the card, and on the phone
 // its parts one under the other.
 func setLine(gap float32) ui.Element {

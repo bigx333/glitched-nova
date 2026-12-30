@@ -442,6 +442,7 @@ func poolStartLogin(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 
 func poolClaudePanels(st *state.AppState, ps *accountPoolState, c *ui.Context, pal *ui.Memo[theme.Palette]) {
 	ui.Show(func() bool { return ps.ClaudePanel.Get() == poolPanelClaudeOAuth }, func() {
+		setForget(ps.ClaudeCode)
 		setInset("pool-claude-oauth").Children(func() {
 			theme.Label(theme.BodyStrong, "Sign in to Claude", style.Color{})
 			theme.Label(theme.Small, "Open the link, approve access, then paste the code the final page shows.", style.Color{}).
@@ -474,6 +475,7 @@ func poolClaudePanels(st *state.AppState, ps *accountPoolState, c *ui.Context, p
 	})
 
 	ui.Show(func() bool { return ps.ClaudePanel.Get() == poolPanelClaudeAPIKey }, func() {
+		setForget(ps.APIKey)
 		setInset("pool-claude-apikey").Children(func() {
 			theme.Label(theme.BodyStrong, "Add an Anthropic API key", style.Color{})
 			theme.Label(theme.Small, "The key is stored by the daemon and never shown again.", style.Color{}).

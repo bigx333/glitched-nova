@@ -2171,6 +2171,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 		settingRowItem("mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, pal, func() {
 			setSelect(curEffSig, effortOpts, 130).
 				Key("set-def-effort").
+				Style(style.Height(style.Auto)).
 				OnChange(func() {
 					st.Preferences.DefaultEffort = protocol.ReasoningEffort(curEffSig.Peek())
 					persistPrefs(st)
@@ -3142,6 +3143,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 							return fmt.Sprintf("%s: %s tokens", labels[i], formatCompactNumber(int64(tokenVals[i])))
 						},
 					})
+					setKeepChosen(ss.SelectedDayIdx)
 					for i, v := range tokenVals {
 						idx := i
 						chart.Rect(xBand.Band(i), yLinear.Span(0, v)).Style(

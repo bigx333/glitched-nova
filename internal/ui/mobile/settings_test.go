@@ -163,6 +163,30 @@ func TestPhoneHidesAPIKey(t *testing.T) {
 	if v := fieldValue(t, tt, "Anthropic API key"); strings.Contains(v, "sk-ant") || tt.HasText("sk-ant-typed") {
 		t.Fatalf("the field shows %q", v)
 	}
+
+	sh.goBack(st)
+	tt.Frame()
+	if got := perHub(sh, pages.NewPages).Settings.Pool.APIKey.Peek(); got != "" {
+		t.Fatal("the key outlived its form")
+	}
+}
+
+// The chart alone forgets the day as the finger leaves it.
+func TestPhoneChartKeepsTheChosenDay(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	fillSettings(st)
+	sh.openPage(settingsPage("usage"), "")
+	tt.Resize(390, 6000)
+	tt.Frame()
+	day := perHub(sh, pages.NewPages).Settings.SelectedDayIdx
+	title, _ := tt.Find("Daily Token Consumption")
+	bar := ui.Point{X: 230, Y: title.Y + 100}
+	tt.FingerDown(bar)
+	tt.FingerUp(bar)
+	tt.Frame()
+	if i := day.Peek(); i < 0 || !tt.HasText(st.Usage.ByDay[i].Label+": ") {
+		t.Fatalf("day %d after the tap; texts %q", i, tt.Texts())
+	}
 }
 
 func fieldValue(t *testing.T, tt *ui.Tester, name string) string {
