@@ -498,9 +498,40 @@ func TestCrewVMLimit(t *testing.T) {
 	f.spawn(t, extra)
 	_, err = agent.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: sleeper.ID, Text: "wake up"})
 	wantRefusal(t, "waking a third VM", err, protocol.ErrCodeRateLimited)
+	late := protocol.ThreadNotifyParams{ThreadID: sleeper.ID, FromThreadID: f.captain.ID, Summary: "wake up later"}
+	_, err = agent.ThreadNotify(t.Context(), late)
+	wantRefusal(t, "a message to a third VM", err, protocol.ErrCodeRateLimited)
+	// One that was kept before the others took the places.
+	if err := f.hub.Store().AddWaitingMessage(t.Context(), store.WaitingMessage{HostID: sleeper.HostID, Agent: &store.AgentMessage{ThreadNotifyParams: late},
+		Params: protocol.MessageSendParams{ThreadID: sleeper.ID, CommandID: "late"}, Shown: protocol.QueuedMessage{ID: "late", ThreadID: sleeper.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Call(t.Context(), protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: sleeper.ID, ItemID: "late"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.waitTold(t, "not delivered", "may run 2", "wake up later")
+	// What Nova has to say to its thread waits until the VM runs again. An older
+	// message of the user that failed doesn't take it there.
+	if err := f.hub.Store().AddWaitingMessage(t.Context(), store.WaitingMessage{HostID: sleeper.HostID, Params: protocol.MessageSendParams{ThreadID: sleeper.ID, CommandID: "mine", Text: "mine"},
+		Shown: protocol.QueuedMessage{ID: "mine", ThreadID: sleeper.ID, Text: "mine"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.hub.Store().FailWaitingMessages(t.Context(), sleeper.HostID, "", "not reached"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.hub.Store().AddWaitingMessage(t.Context(), store.WaitingMessage{HostID: sleeper.HostID, Params: protocol.MessageSendParams{ThreadID: sleeper.ID, CommandID: "notice:x"},
+		Agent: &store.AgentMessage{ThreadNotifyParams: protocol.ThreadNotifyParams{ThreadID: sleeper.ID, FromTitle: "Nova", Summary: "It was not delivered"}, Notice: true}, Shown: protocol.QueuedMessage{ID: "notice:x", ThreadID: sleeper.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.DeliverWaiting(sleeper.HostID)
+	eventually(t, 10*time.Second, func() bool {
+		waiting, err := f.hub.Store().WaitingMessages(t.Context(), sleeper.ID)
+		return err == nil && len(waiting) == 2 && waiting[0].Shown.Error == "not reached" && strings.Contains(waiting[1].Shown.Error, "may run 2")
+	}, "the notice woke a third VM, or is lost")
 	if _, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: sleeper.ID, Text: "wake up"}); err != nil {
 		t.Errorf("the user's own message: %v", err)
 	}
+	eventually(t, 20*time.Second, func() bool { return told(t, f.app, sleeper.ID, "It was not delivered") == 1 }, "the notice never arrived")
 }
 
 func TestCrewMessagesReachTheHubOnce(t *testing.T) {

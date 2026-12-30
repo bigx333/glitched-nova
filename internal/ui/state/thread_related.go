@@ -111,13 +111,14 @@ func captainPullOwners(captain *protocol.Thread, cached []protocol.Thread, fetch
 // and crew on other machines can be in neither the cache nor the rosters.
 type CrewRead struct {
 	Children, Crew       []protocol.Thread
+	WithCrew             bool // whether Crew was asked for
 	ChildrenErr, CrewErr error
 }
 
 // ReadCrew asks the hub for a thread's children and, withCrew, for a Captain's
 // crew. Each has its own deadline, so that a slow one can't starve the other.
 func ReadCrew(ctx context.Context, hub Backend, threadID string, withCrew bool) CrewRead {
-	var r CrewRead
+	r := CrewRead{WithCrew: withCrew}
 	ask := func(method string, out any) error {
 		if err := ctx.Err(); err != nil {
 			return err

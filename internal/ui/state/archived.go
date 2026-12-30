@@ -75,7 +75,7 @@ func (s *AppState) loadArchivedThreads(askAgain bool) {
 // ThreadListed reports whether the lists that the hub keeps sending have the
 // thread. They leave out archived ones.
 func (s *AppState) ThreadListed(id string) bool {
-	th, ok := s.KnownThread(id)
+	th, ok := s.listedThread(id)
 	if !ok {
 		return false
 	}
@@ -90,6 +90,12 @@ func (s *AppState) ThreadListed(id string) bool {
 // NoteArchived keeps what the hub said of a thread that its lists leave out, or
 // forgets the thread if it isn't archived any more.
 func (s *AppState) NoteArchived(th protocol.Thread) {
+	s.noteRead(th)
+	latest := s.read.byID[th.ID]
+	if latest == nil {
+		return // It was deleted.
+	}
+	th = *latest
 	at := slices.IndexFunc(s.Archived.List, func(a protocol.Thread) bool { return a.ID == th.ID })
 	switch {
 	case at >= 0 && th.Archived:
@@ -98,8 +104,6 @@ func (s *AppState) NoteArchived(th protocol.Thread) {
 		s.Archived.List = slices.Delete(slices.Clone(s.Archived.List), at, at+1)
 	case th.Archived:
 		s.Archived.List = append(slices.Clone(s.Archived.List), th)
-	default:
-		return
 	}
 	s.Touch(DomainThreads)
 }

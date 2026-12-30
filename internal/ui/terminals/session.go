@@ -44,7 +44,7 @@ type Target struct {
 	OptionAsAlt bool
 	OpenLink    func(link string) bool
 	OnKey       func(mods ui.Modifiers, key ui.Key) bool // takes a key before the shell
-	ScreenKeys  bool                                     // for Session.HoldCtrl and Press
+	ScreenKeys  bool                                     // for Session.HoldCtrl, Press and Link
 
 	// Dropped hears of a new shell that nobody waits for: Detach came before
 	// it was there. Its ID is "" if it couldn't be made. It may be nil.
@@ -90,8 +90,9 @@ type Session struct {
 	Exit       *ui.Signal[Exit]
 	Err        *ui.Signal[string] // why it couldn't be attached
 	Search     *ui.Signal[terminal.SearchStatus]
-	Ctrl       *ui.Signal[bool] // held for the next key; see HoldCtrl
-	View       ui.Element       // of Term, while it is shown
+	Ctrl       *ui.Signal[bool]   // held for the next key; see HoldCtrl
+	Link       *ui.Signal[string] // the address or path that the selected word is of, or ""
+	View       ui.Element         // of Term, while it is shown
 }
 
 func New() *Session {
@@ -103,6 +104,7 @@ func New() *Session {
 		Exit:       ui.NewSignal(Exit{}),
 		Err:        ui.NewSignal(""),
 		Ctrl:       ui.NewSignal(false),
+		Link:       ui.NewSignal(""),
 		Search:     ui.NewSignalFunc(terminal.SearchStatus{}, func(a, b terminal.SearchStatus) bool { return a == b }),
 	}
 }
@@ -213,6 +215,7 @@ func (s *Session) detach(clearPending bool) {
 	}
 	s.Term.Set(nil)
 	s.Ctrl.Set(false)
+	s.Link.Set("")
 	s.Connecting.Set(false)
 	if t != nil {
 		_ = t.Close()
@@ -440,13 +443,27 @@ func (s *Session) Attach(t Target) {
 			onPaste = func(transfer.Data) bool { s.HoldCtrl(false); return false }
 		}
 
-		term, err := terminal.New(terminal.Options{
-			OnPaste:          onPaste,
-			Conn:             wrappedConn,
-			Dir:              t.Dir,
-			ShellIntegration: true,
-			OptionAsAlt:      t.OptionAsAlt,
-			Font:             terminal.Font{Size: t.FontSize},
+		var term *terminal.Terminal
+		var onSelection func(terminal.SelectionState)
+		if t.ScreenKeys {
+			onSelection = func(sel terminal.SelectionState) {
+				link := ""
+				if sel.Selected && !sel.Selecting {
+					link = selectedLink(term)
+				}
+				if s.Term.Peek() == term {
+					s.Link.Set(link)
+				}
+			}
+		}
+		term, err = terminal.New(terminal.Options{
+			OnSelectionChange: onSelection,
+			OnPaste:           onPaste,
+			Conn:              wrappedConn,
+			Dir:               t.Dir,
+			ShellIntegration:  true,
+			OptionAsAlt:       t.OptionAsAlt,
+			Font:              terminal.Font{Size: t.FontSize},
 			OnExit: func(int) {
 				// The terminal has no program of its own, so the connection
 				// knows how it ended.

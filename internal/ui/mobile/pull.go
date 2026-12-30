@@ -142,7 +142,7 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 				markdown.View(text, o).Key("mobile-pull-body").Style(style.Width(style.Fill))
 			})
 		} else {
-			Label(Body, "No description.", theme.Current().TextMuted)
+			Label(Body, "No description.", theme.Roles.TextMuted)
 		}
 	case "artifacts":
 		files := filesOf()
@@ -209,8 +209,8 @@ func renderPullHead(pr *protocol.PullRequest) {
 		Label(SheetTitle, pr.Title, style.Color{}).Role(ui.RoleHeading).Level(2)
 		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
 			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: pulls.StateTone(theme.Current(), *pr).Solid, Icon: "arrow.triangle.pull", Label: pulls.StateLabel(*pr)})
-			theme.Tabular(Label(MetaStrong, fmt.Sprintf("+%d", pr.Additions), theme.Current().DiffAdd))
-			theme.Tabular(Label(MetaStrong, fmt.Sprintf("−%d", pr.Deletions), theme.Current().DiffDel))
+			theme.Tabular(Label(MetaStrong, fmt.Sprintf("+%d", pr.Additions), theme.Roles.DiffAdd))
+			theme.Tabular(Label(MetaStrong, fmt.Sprintf("−%d", pr.Deletions), theme.Roles.DiffDel))
 			theme.Tabular(Label(Meta, fmt.Sprintf("in %d files", pr.ChangedFiles), style.Color{}))
 		})
 	})
@@ -317,7 +317,7 @@ func pullCardRow(p pullPart, content func()) {
 // end.
 func pullTextRow(title string, trailing func()) {
 	ui.Row().Style(style.Width(style.Fill), style.MinHeight(RowHeight), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).Children(func() {
-		Label(Body, title, theme.Current().Text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(2))
+		Label(Body, title, theme.Roles.Text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(2))
 		trailing()
 	})
 }

@@ -624,7 +624,7 @@ func selectedHomeWorktree(st *state.AppState, cs *composerState) *protocol.Workt
 	if cs.RunOn.Get() != "existing_worktree" || strings.TrimSpace(cs.WorktreePath.Get()) == "" {
 		return nil
 	}
-	wts := st.WorktreesForProject(cs.ProjectID.Get())
+	wts := st.WorktreesOn(cs.ProjectID.Get(), cs.HostID.Get())
 	wp := cs.WorktreePath.Get()
 	for i := range wts {
 		if wts[i].Path == wp {
@@ -1120,7 +1120,7 @@ func renderHomeWorkspaceSelect(st *state.AppState, cs *composerState, keyPrefix 
 			})
 
 			m.Separator()
-			if wts := st.WorktreesForProject(cs.ProjectID.Peek()); len(wts) > 0 {
+			if wts := st.WorktreesOn(cs.ProjectID.Peek(), cs.HostID.Peek()); len(wts) > 0 {
 				m.Item("Existing worktrees").Disabled(true)
 				for _, wtItem := range wts {
 					wt := wtItem

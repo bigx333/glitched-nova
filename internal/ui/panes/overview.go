@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -439,7 +438,7 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 		if th, ok := st.FindThread(threadID); ok && th.CaptainMeta != nil {
 			crewIDs = th.CaptainMeta.CrewIDs
 		}
-		roots, childrenOf := overviewSubagents(threadID, crewIDs, os.crew, slices.Concat(st.Threads, st.Subagents), os.remoteChildren)
+		roots, childrenOf := state.ThreadSubagents(threadID, crewIDs, os.crew, slices.Concat(st.Threads, st.Subagents), os.remoteChildren)
 		count := ""
 		if len(roots) > 0 {
 			count = fmt.Sprintf("%d", len(roots))
@@ -447,100 +446,48 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 		var rows func()
 		if len(roots) > 0 {
 			rows = func() {
-				var walk func(items []protocol.Thread, depth int)
-				walk = func(items []protocol.Thread, depth int) {
-					if depth > 3 {
-						return
-					}
-					for _, child := range items {
-						ch := child
-						row := overviewRow(fmt.Sprintf("ov-sub-%s-%s", key, ch.ID), float32(depth)*theme.Space16)
-						row.OnClick(func() {
-							kind := state.PaneTask
-							if ch.Kind == protocol.ThreadKindSideThread {
-								kind = state.PaneSideThread
-							}
-							title := ch.Title
-							if title == "" {
-								title = "Task " + ch.ID
-							}
-							st.OpenPaneTab(threadID, leafID, state.PaneTab{
-								Kind:       kind,
-								Title:      title,
-								ResourceID: ch.ID,
-								Closable:   true,
-							})
-						})
-						row.Children(func() {
-							icon := "sparkles"
-							if ch.Kind == protocol.ThreadKindSideThread {
-								icon = "bubble.left.and.bubble.right"
-							}
-							if state.CrewWorking(ch) {
-								theme.Activity(theme.IconControl, ch.Status != protocol.ThreadStatusBackground)
-							} else {
-								theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
-							}
-							title := ch.Title
-							if title == "" {
-								title = ch.ID
-							}
-							dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.MinWidth(crewTitleMin), style.SingleLine(true))
-							hostplace.Mark(st, ch)
-							theme.TonalChip(threadStatusTone(ch.Status), state.StatusLabel(ch.Status))
-						})
-						if depth < 3 {
-							if grand := childrenOf(ch.ID); len(grand) > 0 {
-								walk(grand, depth+1)
-							}
+				for _, r := range state.SubagentTree(threadID, childrenOf) {
+					ch := r.Thread
+					row := overviewRow(fmt.Sprintf("ov-sub-%s-%s", key, ch.ID), float32(r.Depth)*theme.Space16)
+					row.OnClick(func() {
+						kind := state.PaneTask
+						if ch.Kind == protocol.ThreadKindSideThread {
+							kind = state.PaneSideThread
 						}
-					}
+						title := ch.Title
+						if title == "" {
+							title = "Task " + ch.ID
+						}
+						st.OpenPaneTab(threadID, leafID, state.PaneTab{
+							Kind:       kind,
+							Title:      title,
+							ResourceID: ch.ID,
+							Closable:   true,
+						})
+					})
+					row.Children(func() {
+						icon := "sparkles"
+						if ch.Kind == protocol.ThreadKindSideThread {
+							icon = "bubble.left.and.bubble.right"
+						}
+						if state.CrewWorking(ch) {
+							theme.Activity(theme.IconControl, ch.Status != protocol.ThreadStatusBackground)
+						} else {
+							theme.Icon(icon, theme.IconControl, style.Palette.TextMuted)
+						}
+						title := ch.Title
+						if title == "" {
+							title = ch.ID
+						}
+						dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.MinWidth(crewTitleMin), style.SingleLine(true))
+						hostplace.Mark(st, ch)
+						theme.TonalChip(threadStatusTone(ch.Status), state.StatusLabel(ch.Status))
+					})
 				}
-				walk(roots, 0)
 			}
 		}
 		overviewSection("ov-subagents-"+key, theme.SectionLabelSpec{Title: "Subagents & tasks", Count: count}, "No nested subagents or side threads spawned.", rows)
 	})
-}
-
-// overviewSubagents returns the direct children listed in a thread's
-// "Subagents & tasks" card plus a lookup for their descendants. It merges the
-// synced cache with fetched thread.children (fetched wins), drops archived
-// threads, and leaves out Captain crew, which the "Captain crew" card shows.
-func overviewSubagents(threadID string, crewIDs []string, crew, cached, fetched []protocol.Thread) ([]protocol.Thread, func(string) []protocol.Thread) {
-	byID := make(map[string]protocol.Thread, len(cached)+len(fetched))
-	for _, t := range cached {
-		byID[t.ID] = t
-	}
-	for _, t := range fetched {
-		byID[t.ID] = t
-	}
-	byParent := make(map[string][]protocol.Thread)
-	for _, t := range byID {
-		if t.Archived || t.ParentThreadID == "" || t.ParentThreadID == t.ID {
-			continue
-		}
-		byParent[t.ParentThreadID] = append(byParent[t.ParentThreadID], t)
-	}
-	for _, kids := range byParent {
-		slices.SortFunc(kids, func(a, b protocol.Thread) int {
-			return strings.Compare(a.ID, b.ID)
-		})
-	}
-	isCrew := make(map[string]bool, len(crewIDs)+len(crew))
-	for _, id := range crewIDs {
-		isCrew[id] = true
-	}
-	for _, t := range crew {
-		isCrew[t.ID] = true
-	}
-	var roots []protocol.Thread
-	for _, t := range byParent[threadID] {
-		if !isCrew[t.ID] && t.CaptainID != threadID {
-			roots = append(roots, t)
-		}
-	}
-	return roots, func(parentID string) []protocol.Thread { return byParent[parentID] }
 }
 
 // mergeCaptainCrew resolves the crew listed on a Captain's Overview from the

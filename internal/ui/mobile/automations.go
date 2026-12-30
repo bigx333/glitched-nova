@@ -173,9 +173,9 @@ func renderAutomationList(st *state.AppState, s *Shell, count int) {
 			automationRow("automation-"+a.ID, a.Name+", "+facts+", "+when, a.Enabled, func() {
 				Label(RowTitle, a.Name, style.Color{}).Style(style.MaxLines(2))
 				Label(Meta, facts, style.Color{})
-				ink := style.Color{}
+				var ink theme.Role
 				if a.LastRunStatus == string(protocol.AutomationRunFailed) {
-					ink = theme.Current().Tone(theme.ToneDanger).Ink
+					ink = theme.ToneInk(theme.ToneDanger)
 				}
 				Label(Meta, when, ink)
 			}).OnClick(func() {
@@ -361,7 +361,7 @@ func renderAutomationFacts(st *state.AppState, now time.Time, a protocol.Automat
 func factRow(title, value string) {
 	RowSeparator(ScreenMargin)
 	ui.Row().Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).Children(func() {
-		Label(Body, title, theme.Current().Text).Style(style.SingleLine(true), style.NoShrink(true))
+		Label(Body, title, theme.Roles.Text).Style(style.SingleLine(true), style.NoShrink(true))
 		theme.Tabular(Label(Meta, value, style.Color{})).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.TextAlign(style.End))
 	})
 }
@@ -413,7 +413,7 @@ func renderAutomationRun(st *state.AppState, s *Shell, now time.Time, id string,
 			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: state.AutomationRunTone(r.Status), Label: status})
 			Label(Meta, about, style.Color{})
 			if r.Error != "" && r.Status == protocol.AutomationRunFailed {
-				Label(Meta, r.Error, theme.Current().Tone(theme.ToneDanger).Ink)
+				Label(Meta, r.Error, theme.ToneInk(theme.ToneDanger))
 			}
 		})
 		if r.Status == protocol.AutomationRunRunning || r.Status == protocol.AutomationRunPending {
