@@ -591,6 +591,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 	poolEnv, poolArgs, _ := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
+	req.PermissionMode = e.cappedAccess(ctx, thread.ID, req.PermissionMode)
 	sess, err := adapter.StartSession(ctx, req, ctrl)
 	if err != nil {
 		return out, err
@@ -600,6 +601,10 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 	// Somebody may have written, or turned this off, meanwhile.
 	if !wanted() {
 		out.calledOff = true
+		return out, nil
+	}
+	if e.cappedAccess(ctx, thread.ID, req.PermissionMode).AllowsLess(req.PermissionMode) {
+		out.calledOff, out.problem = true, "the thread's access was lowered meanwhile"
 		return out, nil
 	}
 	turn := provider.TurnInput{Text: "/compact", Model: model}

@@ -70,7 +70,7 @@ func runOnHubWithTimeout(st *state.AppState, timeout time.Duration, call func(ct
 func (s *Shell) threadMenuEntry(st *state.AppState, threadID string, path ...threadMenuRow) (threadMenuRow, bool) {
 	var rows []threadMenuRow
 	if th, ok := chatThread(st, threadID); ok && !th.Archived {
-		rows = threadEntries(st, s, *th)
+		rows = threadMenuRows(st, s, *th)
 	}
 	for i, was := range path {
 		at := slices.IndexFunc(rows, func(r threadMenuRow) bool { return r.key == was.key && r.title == was.title })
@@ -100,7 +100,7 @@ func (s *Shell) openThreadMenu(st *state.AppState, threadID string) {
 func (s *Shell) followThreadMenu(st *state.AppState, threadID string, keys ...string) {
 	var rows, path []threadMenuRow
 	if th, ok := chatThread(st, threadID); ok && !th.Archived {
-		rows = threadEntries(st, s, *th)
+		rows = threadMenuRows(st, s, *th)
 	}
 	for i, key := range keys {
 		at := slices.IndexFunc(rows, func(r threadMenuRow) bool { return r.key == key })
@@ -178,6 +178,8 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		rows = append(rows, threadMenuRow{key: "issues", title: "Issues", icon: "circle.inset.filled", do: func() { s.openPage(captainIssuesPage, id) }})
 	}
 	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
+	rows = append(rows, threadMenuRow{key: "todos", title: "To-dos", icon: "checklist", do: func() { s.openTodos(st, id) }})
+	rows = append(rows, threadMenuRow{key: "linked", title: "Pull requests & issues", icon: "arrow.triangle.pull", do: func() { s.openPage(linkedPage, id) }})
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {
 		return &threadMenuPage{title: "Rename", rename: &th}
 	}})
@@ -201,7 +203,12 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		} else {
 			rows = append(rows, threadMenuRow{key: "settle", title: "Mark settled", svg: theme.GlitchedSVG("check-circle"), do: func() { settleMobileThread(st, id) }})
 		}
-		rows = append(rows, moveToProjectRow(st, th))
+	}
+	if !captain || len(st.Projects) > 0 || st.UnansweredNames() != "" {
+		rows = append(rows, threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }})
+	}
+	if len(st.Folders) > 0 {
+		rows = append(rows, threadMenuRow{key: "folder", title: "Move to Folder", icon: "folder", more: func() *threadMenuPage { return moveToFolderPage(st, th) }})
 	}
 	if st.CanMakeCaptain(th) {
 		rows = append(rows, threadMenuRow{key: "make-captain", title: "Make Captain", icon: "sparkles", do: func() { st.ConfirmMakeCaptain(run, id) }})
@@ -276,24 +283,27 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 	if names := st.UnansweredNames(); names != "" && len(st.Projects) == 0 {
 		pg.rows = append(pg.rows, threadMenuRow{key: "unanswered", title: names + " didn't answer", subtitle: "Projects there don't show. Try again", icon: "arrow.clockwise", do: func() { st.ReadProjects(run) }})
 	}
+	if th.Kind == protocol.ThreadKindCaptain {
+		return pg // a Captain needs a project, as on the desktop
+	}
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
 		st.MoveThreadToProject(run, th.ID, "", "scratch", "", "", nil)
 	}})
 	return pg
 }
 
-// threadEntries are threadMenuRows and what only "Project & host" leads to: a
-// Captain's menu has no projects, as on the desktop.
-func threadEntries(st *state.AppState, s *Shell, th protocol.Thread) []threadMenuRow {
-	rows := threadMenuRows(st, s, th)
-	if th.Kind == protocol.ThreadKindCaptain {
-		rows = append(rows, moveToProjectRow(st, th))
+func moveToFolderPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
+	pg := &threadMenuPage{title: "Move to Folder"}
+	row := func(id, name string) {
+		pg.rows = append(pg.rows, threadMenuRow{key: "folder-" + id, title: name, icon: "folder", checked: th.FolderID == id, do: func() {
+			st.MoveThreadToFolder(phoneRunCall(st), th.ID, id)
+		}})
 	}
-	return rows
-}
-
-func moveToProjectRow(st *state.AppState, th protocol.Thread) threadMenuRow {
-	return threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }}
+	for _, f := range st.Folders {
+		row(f.ID, f.Name)
+	}
+	row("", "Unfiled")
+	return pg
 }
 
 func renderThreadMenu(st *state.AppState, s *Shell) {

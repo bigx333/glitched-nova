@@ -76,6 +76,7 @@ type settingPick struct {
 	params protocol.ThreadUpdateParams
 	view   ThreadSettingsView
 	model  string // shown when it was picked
+	then   []func()
 }
 
 func modelOf(t *protocol.Thread) string { return t.ProviderID + "/" + t.ModelID }
@@ -88,6 +89,36 @@ func (f *settingPicks) last(set threadSetting) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// AfterAccessPick calls send, for something that can start a turn, once the
+// hub has answered the last change of the thread's access, if one waits. hub is
+// the one that is shown now.
+func (s *AppState) AfterAccessPick(threadID string, send func(hub Backend)) {
+	hub := s.PinHub()
+	if f := s.settingPicks[threadID]; f != nil {
+		for i := len(f.waiting) - 1; i >= 0; i-- {
+			if w := &f.waiting[i]; w.params.PermissionMode != nil {
+				w.then = append(w.then, func() { send(hub) })
+				return
+			}
+		}
+	}
+	send(hub)
+}
+
+// RunAfterAccessPick is RunBackend after AfterAccessPick.
+func (s *AppState) RunAfterAccessPick(threadID string, timeout time.Duration, work func(ctx context.Context, hub Backend) error, apply func(err error)) {
+	s.AfterAccessPick(threadID, func(hub Backend) {
+		s.RunBackend(timeout, func(ctx context.Context) error { return work(ctx, hub) }, apply)
+	})
+}
+
+// WaitForAccessPick is run after AfterAccessPick.
+func (s *AppState) WaitForAccessPick(threadID string, run RunCall) RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		s.AfterAccessPick(threadID, func(Backend) { run(timeout, work, done) })
+	}
 }
 
 // ChangeThreadSettings shows the settings in p at once, in every copy of the
@@ -160,7 +191,17 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 		_, err := backend.UpdateThread(ctx, pick.params)
 		return err
 	}, func(err error) {
+		pick = f.waiting[0]
+		answered := []settingPick{pick}
+		defer func() {
+			for _, a := range answered {
+				for _, then := range a.then {
+					then()
+				}
+			}
+		}()
 		if epoch != s.HubEpoch() {
+			answered = f.waiting // The rest isn't sent any more.
 			return
 		}
 		f.waiting = f.waiting[1:]
@@ -170,7 +211,6 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 		} else {
 			s.PushToast(ToastError, "The "+settingName(pick.params)+" was not changed", err.Error())
 		}
-		answered := []settingPick{pick}
 		if pick.params.ModelID != nil {
 			answered = append(answered, f.dropSpeeds()...)
 		}

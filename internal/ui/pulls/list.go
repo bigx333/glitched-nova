@@ -39,6 +39,7 @@ func list(st *state.AppState, projects []string, now time.Time, refresh bool, do
 	for _, id := range projects { // also those that wait their turn, so that nothing else asks for them
 		st.ProjectPullsSync(id).Loading = true
 	}
+	st.Touch(state.DomainData) // the pages say that they load
 	var next func()
 	next = func() {
 		if len(queue) == 0 {
@@ -72,11 +73,15 @@ func list(st *state.AppState, projects []string, now time.Time, refresh bool, do
 
 // LoadMissing lists the projects that have no list yet, or whose list
 // the hub has told of a change in.
-func LoadMissing(st *state.AppState, now time.Time) {
+func LoadMissing(st *state.AppState, now time.Time) { loadOlder(st, now, 0) }
+
+// loadOlder is LoadMissing that also lists the projects whose list is older
+// than age, if age isn't 0.
+func loadOlder(st *state.AppState, now time.Time, age time.Duration) {
 	var due []string
 	for _, id := range listedProjects(st) {
 		sync := st.ProjectPullsSync(id)
-		if sync.Loading || now.Before(sync.RetryAt) || (!sync.FetchedAt.IsZero() && !sync.Stale) {
+		if sync.Loading || now.Before(sync.RetryAt) || (!sync.FetchedAt.IsZero() && !sync.Stale && (age == 0 || now.Sub(sync.FetchedAt) < age)) {
 			continue
 		}
 		due = append(due, id)
@@ -348,11 +353,20 @@ func Groups(p theme.Palette, list []protocol.PullRequest) []Group {
 
 // KeepListed lists the projects that have no list yet, now and when the hub
 // tells of a change. Without a connection it waits for one.
-func KeepListed(st *state.AppState) {
+func KeepListed(st *state.AppState) { keepListed(st, 0) }
+
+// KeepCurrent is KeepListed for a page that says how pull requests stand: what
+// was merged on GitHub reaches the hub without a hint. The first look
+// lists again what is older than the desktop's Overview lets it get.
+func KeepCurrent(st *state.AppState) { keepListed(st, state.PullsRefreshInterval) }
+
+func keepListed(st *state.AppState, age time.Duration) {
 	c := ui.Current()
 	load := func() {
 		if !st.HubSwitching && st.Connection != state.ConnReconnecting && st.Connection != state.ConnDisconnected {
-			LoadMissing(st, c.Now())
+			first := age
+			age = 0
+			loadOlder(st, c.Now(), first)
 		}
 	}
 	ui.Watch(func() uint64 {

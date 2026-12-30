@@ -517,15 +517,10 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 
 				ui.DynamicOn(func() protocol.ArtifactListParams {
 					st.Track(state.DomainData)
-					if pr := findPR(); pr != nil {
-						if pr.ProjectID != "" {
-							return protocol.ArtifactListParams{ProjectID: pr.ProjectID, PRNumber: pr.Number, PRURL: pr.URL}
-						}
-						return protocol.ArtifactListParams{ThreadID: pr.LinkedThreadID, PRNumber: pr.Number, PRURL: pr.URL}
-					}
-					return protocol.ArtifactListParams{}
+					q, _ := artifacts.OfPull(findPR())
+					return q
 				}, func(q protocol.ArtifactListParams) {
-					if q.PRNumber > 0 && (q.ThreadID != "" || q.ProjectID != "") {
+					if q.PRNumber > 0 {
 						artifacts.Section(st, "pr-artifacts-"+prID, q)
 					}
 				})
