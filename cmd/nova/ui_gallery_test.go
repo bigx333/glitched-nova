@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"image/png"
 	"os"
@@ -228,6 +229,8 @@ func galleryScenes() []galleryScene {
 				KeptThreads: 3, UncopiedThreads: 1, WorkingThreads: 1,
 			}}, func(bool) {})
 		}},
+		{name: "remove-sandbox-confirm", setup: galleryRemoveSandbox("")},
+		{name: "remove-sandbox-confirm-login", setup: galleryRemoveSandbox("ann")},
 		{name: "chat-context-popover", setup: func(g *gallery) {
 			g.st.OpenOrFocusThread(galleryChatThread)
 			g.settle()
@@ -323,6 +326,30 @@ func kitchenSinkScene() galleryScene {
 // $NOVA_UI_GALLERY/<nn>-<scene>-<dark|light>.png. Run it through
 // scripts/ui-gallery.sh, which renders in several processes:
 // NOVA_UI_GALLERY_SHARD=<i>/<n> renders every nth image, starting at the ith.
+// otherLoginBackend has a sandbox of another login.
+type otherLoginBackend struct {
+	galleryBackend
+	madeWith string
+}
+
+func (b otherLoginBackend) Call(ctx context.Context, method string, params, result any) error {
+	if p, ok := result.(*protocol.SandboxDeletePreview); ok {
+		*p = protocol.SandboxDeletePreview{Copy: protocol.SandboxCopyFailed, KeptThreads: 3, OtherLogin: true, MadeWith: b.madeWith}
+		return nil
+	}
+	return b.galleryBackend.Call(ctx, method, params, result)
+}
+
+func galleryRemoveSandbox(madeWith string) func(*gallery) {
+	return func(g *gallery) {
+		g.st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
+		g.st.Backend = otherLoginBackend{madeWith: madeWith}
+		g.st.DeleteSandbox(func(_ time.Duration, work func(context.Context) error, done func(error)) {
+			done(work(context.Background()))
+		}, protocol.SandboxInstance{ID: "sb", HostID: "h"}, "atlas-box", func(error) {})
+	}
+}
+
 func TestUIGallery(t *testing.T) {
 	outDir := os.Getenv(galleryEnv)
 	if outDir == "" {
