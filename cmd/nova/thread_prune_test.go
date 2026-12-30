@@ -61,7 +61,8 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	// Changes made after the shell was mounted are what the save writes.
 	sh.ActiveTab = mobile.TabMachines
 	sh.ActiveThreadID = "th-42"
-	sh.DraftText = "half-written prompt"
+	sh.DraftText, sh.DraftChat = "half-written prompt", "hub-1 th-42"
+	sh.Drafts = map[string]string{"hub-1 th-7": "for another chat"}
 	sh.DraftPermission = protocol.PermissionFullAccess
 	photo := protocol.Attachment{ID: "att-1", Filename: "beach.jpg", MimeType: "image/jpeg", Size: 7}
 	sh.RestoreDraftFiles([]mobile.DraftFile{{Attachment: photo, HubID: "hub-1"}})
@@ -81,7 +82,10 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 			restored.ActiveTab, restored.ActiveThreadID, restored.DraftText, restored.DraftPermission)
 	}
 
-	if files := restored.DraftFiles(); len(files) != 1 || files[0].Attachment != photo || files[0].HubID != "hub-1" {
+	if restored.DraftChat != sh.DraftChat || !reflect.DeepEqual(restored.Drafts, sh.Drafts) {
+		t.Fatalf("restored drafts = %q, %v", restored.DraftChat, restored.Drafts)
+	}
+	if files := restored.DraftFiles(); len(files) != 1 || files[0].Chat != sh.DraftChat || files[0].Attachment != photo || files[0].HubID != "hub-1" {
 		t.Fatalf("restored draft files = %+v", files)
 	}
 
