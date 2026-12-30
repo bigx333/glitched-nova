@@ -202,8 +202,8 @@ func renderTouchComposer(
 		return "steer"
 	}
 
-	ui.Column().Key("mobile-composer-dock").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(6, 12, 4, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
+	ui.Column().Key("mobile-composer-notes").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(6, 12, 0, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
 		Children(func() {
 			// 1-tap prompt suggestion pill directly above the composer card.
 			ui.Dynamic(func() {
@@ -220,11 +220,17 @@ func renderTouchComposer(
 
 			renderMobileUnsent(st, threadID, sendAgain)
 			s.renderMobileQueue(st, threadID)
-			renderDraftOffers(st, s, threadID, chatHeight, func() (hostID, projID string) {
-				_, _, _, _, _, hostID, projID, _, _, _, _ = configOf()
-				return hostID, projID
-			})
+			ui.Box() // for the gap below the last one, if there is one
+		})
 
+	renderDraftOffers(st, s, threadID, chatHeight, func() (hostID, projID string) {
+		_, _, _, _, _, hostID, projID, _, _, _, _ = configOf()
+		return hostID, projID
+	})
+
+	ui.Column().Key("mobile-composer-dock").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 12, 4, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
+		Children(func() {
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs. It steps in around the
 			// send button at its corner.

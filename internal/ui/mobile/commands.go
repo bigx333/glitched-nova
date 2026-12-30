@@ -114,7 +114,8 @@ type draftOffer struct {
 
 // renderDraftOffers shows above the composer the slash commands and skills for
 // a draft that starts with /, and what an @ at its end may mean. It takes its
-// room from the messages, whose height is chatHeight.
+// room from the messages, whose height is chatHeight. When there is less, as
+// with the keyboard, it shrinks, so that the composer stays whole.
 func renderDraftOffers(st *state.AppState, s *Shell, threadID string, chatHeight func() float32, place func() (hostID, projID string)) {
 	folder := func() (host, root string) {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -176,9 +177,8 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, chatHeight
 		return offers
 	}
 
-	// The gap above the list is its own: without a list, there is none.
-	const gap float32 = 8
-	area := ui.Column().Key("mobile-draft-offers-area").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Margin(-gap, 0, 0, 0), mygostyle.NoShrink(true))
+	const gap float32 = 8 // below the list
+	area := ui.Column().Key("mobile-draft-offers-area").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 12), mygostyle.MinHeight(0))
 	rows := func() float32 { return (chatHeight() + area.Size().Get().Height - gap) / HitMin }
 	area.Children(func() {
 		ui.DynamicOn(func() int { return min(int(2*rows()), 3) }, func(halves int) { // 3 or more is enough to scroll
@@ -193,7 +193,7 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, chatHeight
 }
 
 func renderOfferList(list []draftOffer, gap float32, rows func() float32) {
-	pop := ui.ScrollView().Key("mobile-draft-offers").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Margin(gap, 0, 0, 0), mygostyle.NoShrink(true), mygostyle.MaxHeight(func() mygostyle.Length {
+	pop := ui.ScrollView().Key("mobile-draft-offers").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Margin(0, 0, gap, 0), mygostyle.MinHeight(0), mygostyle.MaxHeight(func() mygostyle.Length {
 		// Half a row is cut off to show that there are more.
 		return mygostyle.Px((min(max(float32(math.Floor(float64(rows()-0.5))), 1), 5) + 0.5) * HitMin)
 	}))
