@@ -344,7 +344,7 @@ type AppState struct {
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
 	hostStreamSeq  map[string]uint64 // the same for hosts that are back, see ThreadStreamSeq
-	heldText       map[string][]textPiece // pieces of replies that wait, by message
+	heldText       map[string]*heldText // pieces of replies that wait, by message
 	textGaps       map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.

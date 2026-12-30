@@ -44,16 +44,17 @@ func TestPhoneOldLoadDoesNotOverwriteNewerMessages(t *testing.T) {
 		be.messages[tid] = []protocol.Message{question, answer}
 		st.NoteEventStreamStarted()
 		tt.Frame()
+		tt.Advance(time.Second)
 		during = len(st.ActiveMessages[tid])
 	}
-	ensureThreadMessages(st, sh, tid, true)
+	sh.history(st, tid).Reload()
 	if during != 2 {
 		t.Fatalf("%d messages after the stream started again, want 2", during)
 	}
 	if n := len(st.ActiveMessages[tid]); n != 2 {
 		t.Fatalf("the old load left %d messages, want 2", n)
 	}
-	if !sh.MessagesLoaded[tid] {
+	if !sh.history(st, tid).Loaded() {
 		t.Fatal("the chat does not count as loaded")
 	}
 }
@@ -73,9 +74,9 @@ func TestPhoneLoadFromBeforeTheStreamDoesNotCount(t *testing.T) {
 		st.NoteEventStreamStarted()
 		tt.Frame()
 	}
-	ensureThreadMessages(st, sh, tid, true)
+	sh.history(st, tid).Reload()
 	before := be.listMessagesCalls
-	ensureThreadMessages(st, sh, tid, false)
+	sh.history(st, tid).Ensure()
 	if n := be.listMessagesCalls - before; n != 1 {
 		t.Fatalf("opening the chat loaded it %d times, want 1", n)
 	}
@@ -88,8 +89,8 @@ func TestPhoneLoadFromTheHubBeforeDoesNotCount(t *testing.T) {
 	st := seededAppState(be, &mockMobileHubs{})
 	st.Backend = &slowLoadBackend{mockMobileBackend: be, meanwhile: st.ResetForHubSwitch}
 	sh := NewShell()
-	ensureThreadMessages(st, sh, tid, true)
-	if n := len(st.ActiveMessages[tid]); n != 0 || sh.MessagesLoaded[tid] {
-		t.Fatalf("the hub before left %d messages, loaded %v", n, sh.MessagesLoaded[tid])
+	sh.history(st, tid).Reload()
+	if n := len(st.ActiveMessages[tid]); n != 0 || sh.history(st, tid).Loaded() {
+		t.Fatalf("the hub before left %d messages, loaded %v", n, sh.history(st, tid).Loaded())
 	}
 }

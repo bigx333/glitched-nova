@@ -31,7 +31,7 @@ func navPhone(t *testing.T) (*state.AppState, *Shell, *ui.Tester) {
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	for _, th := range st.Threads {
-		sh.MessagesLoaded[th.ID] = true
+		messagesLoaded(st, sh, th.ID)
 	}
 	return st, sh, newPhoneTester(st, sh)
 }

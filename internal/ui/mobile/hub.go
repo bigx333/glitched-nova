@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -86,7 +87,8 @@ func (s *Shell) leaveHub(st *state.AppState) {
 
 // hubForms is what the shell's own sheets and forms hold for one hub.
 type hubForms struct {
-	kept map[reflect.Type]any // see perHub
+	kept      map[reflect.Type]any     // see perHub
+	histories map[string]*chat.History // of the chats opened
 
 	// Bottom sheets.
 	ModelSheetOpen       bool

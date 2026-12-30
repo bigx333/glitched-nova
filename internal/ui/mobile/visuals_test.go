@@ -98,7 +98,7 @@ func TestMobileShowVisualInlineAndHTMLRenderSheet(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID = tid
-	sh.MessagesLoaded[tid] = true
+	messagesLoaded(st, sh, tid)
 	tt := newPhoneTester(st, sh)
 
 	// 1. html_preview renders quietly with crisp label "Previewed visual", in
@@ -211,7 +211,7 @@ func TestWidgetThatFailedIsRetried(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID = tid
-	sh.MessagesLoaded[tid] = true
+	messagesLoaded(st, sh, tid)
 	tt := newPhoneTester(st, sh)
 	wait := func(text string) {
 		t.Helper()

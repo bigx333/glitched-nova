@@ -23,6 +23,9 @@ func init() {
 		Render: renderPullsPage,
 		ItemTitle: func(st *state.AppState, id string) string {
 			_ = st.Track(state.DomainData)
+			if _, part, ok := strings.Cut(id, "?"); ok {
+				return pullPlaceTitle(part)
+			}
 			if pr := pulls.Find(st, id); pr != nil {
 				return "#" + strconv.Itoa(pr.Number)
 			}
@@ -36,11 +39,14 @@ type pullsUI struct {
 	*pulls.State
 	refreshing *ui.Signal[bool]
 	review     *ui.Signal[bool] // the sheet a review is written in
+	chat       *ui.Signal[bool] // the sheet a thread is started in
 }
 
 func newPullsUI() *pullsUI {
-	return &pullsUI{State: pulls.New(), refreshing: ui.NewSignal(false), review: ui.NewSignal(false)}
+	return &pullsUI{State: pulls.New(), refreshing: ui.NewSignal(false), review: ui.NewSignal(false), chat: ui.NewSignal(false)}
 }
+
+func (ps *pullsUI) sheetOpen() bool { return ps.review.Peek() || ps.chat.Peek() }
 
 func (ps *pullsUI) onlyDrafts() any {
 	next := newPullsUI()
@@ -66,7 +72,9 @@ func (s *Shell) openPullLink(st *state.AppState, dest string) bool {
 func renderPullsPage(st *state.AppState, s *Shell, id string) {
 	ps := perHub(s, newPullsUI)
 	pulls.KeepListed(st)
-	if id != "" {
+	if id, part, ok := strings.Cut(id, "?"); ok {
+		renderPullPlace(st, s, ps, id, part)
+	} else if id != "" {
 		renderPull(st, s, ps, id)
 	} else {
 		renderPullList(st, s, ps)
