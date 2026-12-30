@@ -739,7 +739,7 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 			th, err = s.store.GetThread(ctx, l.ThreadID)
 			ok = err == nil
 		}
-		if starting, is := s.launches.crewThread(l.ThreadID); is {
+		if starting, is := s.launches.crewThread(l.ThreadID); is && (!ok || starting.LastError == "") {
 			th, ok = starting, true
 		}
 		if !ok {
@@ -982,12 +982,65 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	return *res.Thread, nil
 }
 
+// startedBefore reports whether a start of the crew thread before at may have made
+// it, by the link that this left.
+func (s *Server) startedBefore(threadID string, at time.Time) bool {
+	link, err := s.store.LastCrewLink(context.Background(), threadID)
+	return err == nil && link.CreatedAt.Before(at) || err != nil && !errors.Is(err, store.ErrNotFound)
+}
+
+// endStart stops or forgets the start of a crew thread for a call that ends the
+// thread. It reports false if the call has to go on to the thread itself.
+func (s *Server) endStart(ctx context.Context, threadID string) (protocol.Thread, bool) {
+	th, ok := s.launches.crewThread(threadID)
+	if !ok {
+		return th, false
+	}
+	if _, only := s.unstartedCrew(ctx, threadID); !only || s.startedBefore(threadID, th.CreatedAt) {
+		err := s.proxyTypedRPC(ctx, s.resolveThreadHost(ctx, threadID), protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, nil)
+		if !isPeerNotFound(err) {
+			if only {
+				s.launches.dismissCrew(threadID)
+			}
+			return th, false
+		}
+	}
+	return th, s.launches.dismissCrew(threadID)
+}
+
+// hasOwnWork reports whether a crew thread has more than its start gave it. An
+// error means that it can't be told.
+func (s *Server) hasOwnWork(ctx context.Context, threadID string) (bool, error) {
+	var res protocol.MessageListResult
+	err := s.callLocal(ctx, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: threadID}, &res)
+	if isPeerNotFound(err) {
+		return false, nil
+	}
+	prompts, runs := 0, map[string]bool{}
+	for _, m := range res.Messages {
+		if m.Role == protocol.RoleUser {
+			prompts++
+		}
+		if m.RunID != "" {
+			runs[m.RunID] = true
+		}
+	}
+	return prompts > 1 || len(runs) > 1 || len(res.Queue) > 0 || res.HasMore, err
+}
+
 // dropStoppedCrew deletes a crew thread that was created all the same when its
-// start was stopped.
+// start was stopped. One that was used since stays, as crew.
 func (s *Server) dropStoppedCrew(threadID string) {
 	s.goCleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.bgCtx), time.Minute)
 		defer cancel()
+		if used, err := s.hasOwnWork(ctx, threadID); err != nil {
+			log.Printf("crew thread %s: it stays for now, as it isn't known whether it was used since its start was stopped: %v", threadID, err)
+			return // The next collection tries again.
+		} else if used {
+			s.launches.keepStopped(threadID)
+			return
+		}
 		if err := s.callLocal(ctx, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: threadID, DeleteSandbox: true, AllowHistoryLoss: true}, nil); err != nil {
 			log.Printf("crew thread %s: delete it after its start was stopped: %v", threadID, err)
 		}

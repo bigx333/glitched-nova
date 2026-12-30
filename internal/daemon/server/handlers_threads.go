@@ -1917,11 +1917,15 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if s.launches.dismissCrew(p.ID) {
+		if _, ok := s.endStart(ctx, p.ID); ok {
 			return protocol.OKResult{OK: true}, nil
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
-			return s.deleteRemoteThread(ctx, hostID, p)
+			res, err := s.deleteRemoteThread(ctx, hostID, p)
+			if err == nil {
+				s.launches.dismissCrew(p.ID) // The failed start of it, if any.
+			}
+			return res, err
 		}
 		if err := s.confirmSubagentSandboxes(ctx, p); err != nil {
 			return nil, err
@@ -1960,8 +1964,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if th, ok := s.unstartedCrew(ctx, p.ID); ok {
-			s.launches.dismissCrew(p.ID)
+		if th, ok := s.endStart(ctx, p.ID); ok {
 			th.Archived = true
 			return th, nil
 		}
@@ -2203,7 +2206,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := s.unstartedCrew(ctx, p.ThreadID); ok && s.launches.dismissCrew(p.ThreadID) {
+		if _, ok := s.endStart(ctx, p.ThreadID); ok {
 			return protocol.OKResult{OK: true}, nil
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {

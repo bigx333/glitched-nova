@@ -417,12 +417,12 @@ func targetIn(ctx context.Context, id string) (callTarget, bool) {
 }
 
 // unstartedCrew is the crew thread id if its launch answers for it. One that failed
-// may have made the thread all the same, so a call whose target was found on a
-// machine goes there.
+// may have made the thread all the same, so if the hub has it on a machine, a call
+// goes there.
 func (s *Server) unstartedCrew(ctx context.Context, id string) (protocol.Thread, bool) {
 	th, ok := s.launches.crewThread(id)
-	t, _ := targetIn(ctx, id)
-	if th.LastError != "" && t.HostID != protocol.CloudProviderHostPrefix && s.isRemoteHost(t.HostID) {
+	hostID := s.resolveThreadHost(ctx, id)
+	if th.LastError != "" && hostID != protocol.CloudProviderHostPrefix && s.isRemoteHost(hostID) {
 		return protocol.Thread{}, false
 	}
 	return th, ok

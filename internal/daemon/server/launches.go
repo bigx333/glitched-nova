@@ -186,7 +186,9 @@ func (m *launchManager) dismiss(id string) {
 }
 
 func (m *launchManager) dismissLocked(it *launchItem) {
-	if c := it.Params.Crew; c != nil && (it.Launch.Status == protocol.LaunchRunning || it.Launch.Status == protocol.LaunchFailed) {
+	// Only what this start makes is unwanted. An earlier one, or one that failed, may
+	// have left a thread that is in use.
+	if c := it.Params.Crew; c != nil && it.Launch.Status == protocol.LaunchRunning && !m.s.startedBefore(c.ThreadID, it.Launch.StartedAt) {
 		stopped := *c
 		stopped.Stopped = true
 		it.Params.Crew = &stopped
@@ -305,6 +307,20 @@ func (m *launchManager) stoppedCrew(threadID string) bool {
 		}
 	}
 	return false
+}
+
+// keepStopped has a thread stay that its start was stopped for.
+func (m *launchManager) keepStopped(threadID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, it := range m.items {
+		if c := it.Params.Crew; c != nil && c.Stopped && c.ThreadID == threadID {
+			kept := *c
+			kept.Stopped = false
+			it.Params.Crew = &kept
+			m.saveLocked(it)
+		}
+	}
 }
 
 func (m *launchManager) dismissCrewOf(captainID string) {
@@ -448,7 +464,7 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	it.block.end()
 	it.cancel, it.hostID, it.block = nil, "", nil
 	if it.Launch.Status != protocol.LaunchRunning { // dismissed
-		if c := it.Params.Crew; c != nil {
+		if c := it.Params.Crew; c != nil && c.Stopped {
 			if _, err := m.s.store.CrewLink(context.Background(), c.ThreadID); err == nil {
 				m.s.dropStoppedCrew(c.ThreadID)
 			}

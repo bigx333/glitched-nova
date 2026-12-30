@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -8,6 +10,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -24,7 +27,8 @@ type lostStart struct {
 	params  protocol.CrewStartParams
 }
 
-func newLostStart(t *testing.T) *lostStart {
+// newLostStart runs during before the connection breaks, while the hub still waits.
+func newLostStart(t *testing.T, during func(f *lostStart)) *lostStart {
 	t.Helper()
 	ctx := t.Context()
 	f := &lostStart{crewFixture: newCrewFixture(t, 0), machine: startTestServer(t), link: newSilentLink(t)}
@@ -51,6 +55,9 @@ func newLostStart(t *testing.T) *lostStart {
 		for f.prompts(t) == 0 && time.Now().Before(deadline) {
 			time.Sleep(20 * time.Millisecond)
 		}
+		if during != nil {
+			during(f)
+		}
 	}
 	f.link.down.Store(true)
 	f.link.breakAll()
@@ -58,7 +65,9 @@ func newLostStart(t *testing.T) *lostStart {
 	if err != nil || f.id == "" || f.prompts(t) == 0 {
 		t.Fatalf("the machine never made the thread: %+v, %v", res, err)
 	}
-	waitLaunch(t, f.app, f.params.ID, protocol.LaunchFailed)
+	if during == nil {
+		waitLaunch(t, f.app, f.params.ID, protocol.LaunchFailed)
+	}
 	f.link.down.Store(false)
 	if _, err := f.app.HostConnect(ctx, f.host.ID); err != nil {
 		t.Fatal(err)
@@ -118,12 +127,92 @@ func TestALostStartKeepsItsThread(t *testing.T) {
 		},
 	} {
 		t.Run(what, func(t *testing.T) {
-			f := newLostStart(t)
+			f := newLostStart(t, nil)
 			f.work(t)
 			wantOK(t, what, do(t, f))
 			if th := f.checkStays(t); th.Archived != (what == "archive") {
 				t.Errorf("the thread = %+v", th)
 			}
+		})
+	}
+}
+
+// Deleting it deletes the thread there, and nothing is left of the start.
+func TestDeletingALostStart(t *testing.T) {
+	ctx := t.Context()
+	f := newLostStart(t, nil)
+	f.hub.CollectCrew(ctx, f.host.ID)
+	crew, err := f.app.CaptainCrewList(ctx, f.captain.ID)
+	if err != nil || len(crew.Threads) != 1 || crew.Threads[0].LastError != "" {
+		t.Errorf("crew = %+v, %v; want the thread as its machine has it", crew, err)
+	}
+	_, err = f.app.ThreadDelete(ctx, f.id)
+	wantOK(t, "deleting it", err)
+	if _, err := f.machine.Store().GetThread(ctx, f.id); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the thread is still there: %v", err)
+	}
+	if crew, err := f.app.CaptainCrewList(ctx, f.captain.ID); err != nil || len(crew.Threads) != 0 {
+		t.Errorf("crew after that = %+v, %v", crew, err)
+	}
+}
+
+// If the machine has no such thread, the call ends the failed start as before.
+func TestEndingAStartThatNeverArrived(t *testing.T) {
+	ctx := t.Context()
+	f := newLostStart(t, nil)
+	if _, err := f.there.ThreadDelete(ctx, f.id); err != nil {
+		t.Fatal(err)
+	}
+	th, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.id, Value: true})
+	if err != nil || !th.Archived {
+		t.Errorf("archiving it = %+v, %v", th, err)
+	}
+	var launches protocol.LaunchListResult
+	if err := f.app.Call(ctx, protocol.MethodLaunchList, struct{}{}, &launches); err != nil || len(launches.Launches) != 0 {
+		t.Errorf("launches = %+v, %v", launches, err)
+	}
+}
+
+// A second try that is stopped says nothing about the thread of the first.
+func TestStoppingARetryKeepsTheThread(t *testing.T) {
+	ctx := t.Context()
+	f := newLostStart(t, nil)
+	f.work(t)
+	f.link.hold.Lock()
+	err := f.app.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: f.params.ID}, nil)
+	if err == nil {
+		err = f.app.Call(ctx, protocol.MethodLaunchDismiss, protocol.IDParams{ID: f.params.ID}, nil)
+	}
+	f.link.hold.Unlock()
+	wantOK(t, "stopping the retry", err)
+	f.checkStays(t)
+}
+
+// Who stops a start that runs wants no thread, but one that was used since stays.
+func TestStoppingAStartCleansUp(t *testing.T) {
+	for _, used := range []bool{false, true} {
+		t.Run(fmt.Sprint("used ", used), func(t *testing.T) {
+			ctx := t.Context()
+			f := newLostStart(t, func(f *lostStart) {
+				if _, err := f.app.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: f.id}); err != nil {
+					t.Error(err)
+				}
+				if used {
+					f.work(t)
+				}
+			})
+			if used {
+				f.checkStays(t)
+				if link, err := f.hub.Store().CrewLink(ctx, f.id); err != nil || link.CaptainID != f.captain.ID {
+					t.Errorf("it isn't crew any more: %+v, %v", link, err)
+				}
+				return
+			}
+			eventually(t, 20*time.Second, func() bool {
+				f.hub.CollectCrew(ctx, f.host.ID)
+				_, err := f.machine.Store().GetThread(ctx, f.id)
+				return errors.Is(err, store.ErrNotFound)
+			}, "the thread of the stopped start stays")
 		})
 	}
 }
