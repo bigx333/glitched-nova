@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -660,8 +661,19 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 				return nil, nil
 			})
 			b, st, ui := hub.dial(t)
+			removed := false
+			b.SetDispatcher(func(fn func()) {
+				ui.run(func() {
+					fn()
+					if removed && (slices.ContainsFunc(st.Hosts, func(h protocol.Host) bool { return h.ID == "h" }) ||
+						slices.ContainsFunc(st.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == "sb" })) {
+						t.Error("the removed machine shows again")
+					}
+				})
+			})
 			remove = sync.OnceFunc(func() {
 				ui.run(func() {
+					removed = true
 					st.RemoveSandbox("sb")
 					st.MachineDeleted("h", "blue-box")
 				})
