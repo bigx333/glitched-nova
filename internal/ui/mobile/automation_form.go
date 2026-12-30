@@ -130,7 +130,7 @@ func renderAutomationForm(st *state.AppState, s *Shell) {
 			renderIssueChips("Project", as.DraftProjID, func() []issueChoice {
 				out := []issueChoice{{name: "Scratch (no project)"}}
 				for _, pr := range st.Projects {
-					out = append(out, issueChoice{id: pr.ID, name: nonEmpty(pr.Name, pr.RootPath)})
+					out = append(out, issueChoice{id: pr.ID, name: st.ProjectLabel(pr)})
 				}
 				return out
 			}, st)

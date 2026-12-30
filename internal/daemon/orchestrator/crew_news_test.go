@@ -584,6 +584,36 @@ func TestShownNewsWakesNoStoppedStarter(t *testing.T) {
 	}
 }
 
+// The Captain is told of news passed up to it once it has it all, so that it is
+// one turn.
+func TestNewsPassedUpIsToldAtOnce(t *testing.T) {
+	w := newNewsWorld(t)
+	var rows []store.CrewReport
+	for i := range 10 {
+		rows = append(rows, store.CrewReport{ID: fmt.Sprint(i), ThreadID: w.crew.ID, TargetID: w.crew.ID, CreatedAt: time.Now(),
+			Payload: json.RawMessage(fmt.Sprintf(`{"message":{"state":"working","summary":"Step %d."},"captainId":%q}`, i, w.captain.ID))})
+	}
+	if err := w.st.ReceiveCrewReports(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	// Each takes a while, and a card that comes before the last one is noted.
+	if _, err := w.st.WriteTx(t.Context(), []sqlite.Statement{{SQL: `CREATE TABLE early (id TEXT)`},
+		{SQL: `CREATE TRIGGER slow AFTER UPDATE OF target_id ON crew_inbox BEGIN
+			SELECT (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 100000) SELECT count(*) FROM c); END`},
+		{SQL: `CREATE TRIGGER early_card AFTER INSERT ON turn_items WHEN EXISTS (SELECT 1 FROM crew_inbox WHERE target_id = '` + w.crew.ID + `')
+			BEGIN INSERT INTO early VALUES (NEW.id); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	w.eng.passUpNews(t.Context(), w.crew.ID, nil)
+	if turn := w.waitTurns(1)[0]; strings.Count(turn, "Step ") != len(rows) {
+		t.Errorf("the turn has %d of %d", strings.Count(turn, "Step "), len(rows))
+	}
+	if early, err := w.st.ReadQuery(t.Context(), `SELECT id FROM early`); err != nil || len(early.Values) != 0 {
+		t.Errorf("%d cards came before the last of the news, %v", len(early.Values), err)
+	}
+	w.quiet(1)
+}
+
 // A turn for news takes along what came before its agent was ready.
 func TestNewsInterruptsNoTurnThatHasIt(t *testing.T) {
 	w := newNewsWorld(t, gated)
