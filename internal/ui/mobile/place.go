@@ -39,10 +39,10 @@ func placeMark(place state.HostPlace) {
 
 // metaWithPlace draws a row's meta text, which gives way first, and where its
 // thread runs.
-func metaWithPlace[C style.ColorValue](meta string, ink C, place state.HostPlace) {
+func metaWithPlace[C theme.ColorOrRole](meta string, ink C, place state.HostPlace) {
 	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Align(style.Center), style.Gap(8)).Children(func() {
 		if meta != "" {
-			Label(Meta, meta, style.Color{}).Style(style.TextColor(ink), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+			Label(Meta, meta, ink).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 		}
 		placeMark(place)
 	})
