@@ -82,7 +82,7 @@ func TestAgentStartsAThreadWhereItsParentIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own := e.thread(t, protocol.PermissionSupervised)
+	own := e.thread(t, protocol.PermissionFullAccess)
 	createOn(t, peer, protocol.ThreadCreateParams{ID: own.ID, PermissionMode: protocol.PermissionFullAccess})
 	there := createOn(t, peer, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionSupervised})
 	agent := newAgentClient(t, e.srv, own.ID)
@@ -93,7 +93,9 @@ func TestAgentStartsAThreadWhereItsParentIs(t *testing.T) {
 		wantRefusal(t, "a child on another machine", err, protocol.ErrCodeNotFound, own.ID)
 		to.ParentThreadID = there.ID
 		child, err := agent.ThreadCreate(ctx, to)
-		wantOK(t, "a child on the machine of its parent", err)
+		if err != nil {
+			t.Fatalf("a child on the machine of its parent: %v", err)
+		}
 		if th, err := peer.Store().GetThread(ctx, child.ID); err != nil || th.ParentThreadID != there.ID {
 			t.Errorf("the child = %+v, %v", th, err)
 		}
