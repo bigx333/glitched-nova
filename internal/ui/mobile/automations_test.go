@@ -69,7 +69,7 @@ func automationPhone(t *testing.T) (*automationHub, *state.AppState, *Shell, *ui
 	st.Automations = phoneAutomations(now)
 	sh := NewShell()
 	sh.openPage(automationsPage, "")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 1500)
 	advanceFrames(tt, 100*time.Millisecond)
 	return hub, st, sh, tt

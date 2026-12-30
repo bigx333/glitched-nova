@@ -41,7 +41,7 @@ func launchSandboxThread(t *testing.T) (*finishedRunBackend, *state.AppState, *S
 	sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
 	sh.DraftText = "Fix flaky tests"
 	sh.Sync()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 	tapByLabel(t, tt, "Send message")
 	tt.Frame()
@@ -90,7 +90,7 @@ func TestMobileUnavailableSandboxDoesNotRunOnHub(t *testing.T) {
 		sh.DraftHostID = hostID
 		sh.DraftText = "Run this in a sandbox"
 		sh.Sync()
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		tapByLabel(t, tt, "Send message")
 		tt.Frame()
 		if len(be.created) != 0 {
@@ -127,7 +127,7 @@ func TestMobileRestoredLaunchOpensItsThread(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	sh := NewShell()
 	sh.ActiveThreadID, sh.LastThreadID = "pending-old", "pending-gone"
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	if sh.ActiveThreadID != "pending-old" {
 		t.Fatalf("left the placeholder before the hub was asked: %q", sh.ActiveThreadID)
 	}

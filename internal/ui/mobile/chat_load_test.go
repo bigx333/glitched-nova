@@ -37,7 +37,7 @@ func TestPhoneOldLoadDoesNotOverwriteNewerMessages(t *testing.T) {
 	st.Backend = slow
 	sh := NewShell()
 	sh.ActiveThreadID, sh.LastThreadID = tid, tid
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	during := 0
 	slow.meanwhile = func() {
@@ -68,7 +68,7 @@ func TestPhoneLoadFromBeforeTheStreamDoesNotCount(t *testing.T) {
 	slow := &slowLoadBackend{mockMobileBackend: be}
 	st.Backend = slow
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	slow.meanwhile = func() {
 		st.NoteEventStreamStarted()

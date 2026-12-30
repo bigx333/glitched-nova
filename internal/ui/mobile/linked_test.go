@@ -530,6 +530,7 @@ func TestPhoneCrewReadEndsWithItsPlace(t *testing.T) {
 	tt := ui.NewTester(func() {
 		ui.Show(open.Get, func() { crew, again = readLinkedCrew(st, captain) })
 	}, 100, 100)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if n := len(crew.Peek().read.Children); n != 1 {
 		t.Fatalf("%d children at first", n)

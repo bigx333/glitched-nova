@@ -33,7 +33,13 @@ func startBlockThread(t *testing.T, ackSteers bool, secrets map[string]string) *
 		t.Fatal(err)
 	}
 	waitUntil(t, 3*time.Second, func() bool { return eng.hasActiveRun(th.ID) && eng.hasLiveSession(th.ID) }, "run did not start")
-	return &blockThread{t, ctx, st, eng, sessionFor(t, eng, th.ID), th.ID, ackSteers}
+	as := sessionFor(t, eng, th.ID)
+	waitUntil(t, 3*time.Second, func() bool { // An end of the turn before that is taken for one of an earlier turn.
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return !as.turnUnsent
+	}, "the turn was not sent")
+	return &blockThread{t, ctx, st, eng, as, th.ID, ackSteers}
 }
 
 func (b *blockThread) text(msg, block, delta string) {
