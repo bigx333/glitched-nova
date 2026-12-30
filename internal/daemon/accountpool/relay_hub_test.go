@@ -90,7 +90,7 @@ var oldHub RelayHub
 func TestLiveHubKeepsItsPlace(t *testing.T) {
 	t.Parallel()
 	r := newHubRig(t)
-	real, other := hubNamed("build new"), hubNamed("build other")
+	real, other := hubNamed("0.2.0"), hubNamed("0.1.9")
 	drop, _, err := r.dial(real, false)
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +105,7 @@ func TestLiveHubKeepsItsPlace(t *testing.T) {
 			r.holds(real)
 		}
 	}
-	if logs := r.logged(); len(logs) != 3 || !strings.Contains(logs[1], other.Process[:8]) || !strings.Contains(logs[1], "build new") || !strings.Contains(logs[2], "older version") {
+	if logs := r.logged(); len(logs) != 3 || !strings.Contains(logs[1], other.Process[:8]) || !strings.Contains(logs[1], "0.2.0") || !strings.Contains(logs[2], "older version") {
 		t.Errorf("logged %q", logs)
 	}
 	// Its place is free once it goes, also for an old one.
@@ -125,7 +125,7 @@ func TestOldHubGivesWay(t *testing.T) {
 	if _, _, err := r.dial(oldHub, false); err == nil {
 		t.Error("an old hub replaced another")
 	}
-	real := hubNamed("build new")
+	real := hubNamed("0.2.0")
 	if _, took, err := r.dial(real, false); err != nil || took > time.Second {
 		t.Errorf("the new hub: %v after %s", err, took)
 	}
@@ -138,15 +138,15 @@ func TestOldHubGivesWay(t *testing.T) {
 // After sleep or a change of network the old connection still looks open here.
 func TestDeadConnectionDoesNotKeepAHubOut(t *testing.T) {
 	t.Parallel()
-	same := hubNamed("build 1")
+	same := hubNamed("0.1.1")
 	for name, c := range map[string]struct {
 		before, next RelayHub
 		within       time.Duration
 	}{
 		"the same hub":      {same, same, time.Second},
-		"an updated hub":    {same, hubNamed("build 2"), relayProbeTimeout + time.Second},
-		"an old hub":        {same, oldHub, relayProbeTimeout + time.Second},
-		"old hub, restarts": {oldHub, oldHub, relayProbeTimeout + time.Second},
+		"an updated hub":    {same, hubNamed("0.1.2"), relayAliveTimeout + time.Second},
+		"an old hub":        {same, oldHub, relayAliveTimeout + time.Second},
+		"old hub, restarts": {oldHub, oldHub, relayAliveTimeout + time.Second},
 		"old hub, updated":  {oldHub, same, time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -159,31 +159,87 @@ func TestDeadConnectionDoesNotKeepAHubOut(t *testing.T) {
 				t.Errorf("%v after %s", err, took)
 			}
 			r.holds(c.next)
-			if !relayAnswers(t.Context(), r.box.svc.relay.conn) {
+			if !r.box.svc.relay.wire.heard(t.Context()) {
 				t.Error("the new connection doesn't work")
 			}
 		})
 	}
 }
 
-// Two hubs may be admitted while nobody is connected. The second finds the first.
-func TestAdmissionDoesNotOutliveAnotherHub(t *testing.T) {
+// Requests that wait for a stream must not make a live hub look dead.
+func TestBusyHubKeepsItsPlace(t *testing.T) {
 	t.Parallel()
 	r := newHubRig(t)
-	first, second := hubNamed("a"), hubNamed("b")
-	late, err := r.box.svc.AdmitRelay(t.Context(), second)
-	if err != nil {
+	busy := make(chan struct{}, relayMaxConcurrency)
+	r.owner.svc.SetRelayHandler("/busy", func(_ http.ResponseWriter, req *http.Request, _ string) {
+		busy <- struct{}{}
+		<-req.Context().Done()
+	})
+	real := hubNamed("0.1.1")
+	if _, _, err := r.dial(real, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := r.dial(first, false); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+	for range relayMaxConcurrency + 20 {
+		wg.Go(func() {
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, RelayBaseURL+"/busy", nil)
+			if resp, err := r.box.svc.RelayClient(time.Second).Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		})
 	}
-	_, far := tcpPair(t)
+	for range relayMaxConcurrency {
+		select {
+		case <-busy:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the streams aren't all taken")
+		}
+	}
 	var refused *RelayRefusedError
-	if err := r.box.svc.AttachRelay(t.Context(), far, late); !errors.As(err, &refused) {
-		t.Errorf("got %v", err)
+	if _, took, err := r.dial(hubNamed("0.1.2"), false); !errors.As(err, &refused) {
+		t.Errorf("got %v after %s", err, took)
 	}
-	r.holds(first)
+	r.holds(real)
+}
+
+// Of two hubs that dial at once, the second waits for the first and then hears
+// who that is. If the first gives up, the second gets in.
+func TestHubsThatDialAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, givesUp := range []bool{false, true} {
+		r := newHubRig(t)
+		first, second := hubNamed("0.1.1"), hubNamed("0.1.2")
+		adm, err := r.box.svc.AdmitRelay(t.Context(), first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan error, 1)
+		go func() {
+			adm, err := r.box.svc.AdmitRelay(t.Context(), second)
+			if err == nil {
+				adm.Release()
+			}
+			got <- err
+		}()
+		select {
+		case err := <-got:
+			t.Fatalf("the second didn't wait: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		if givesUp {
+			adm.Release()
+		} else {
+			r.attach(adm, false)
+		}
+		err = <-got
+		var refused *RelayRefusedError
+		if givesUp && err != nil || !givesUp && (!errors.As(err, &refused) || refused.Holder.Process != first.Process) {
+			t.Errorf("gives up: %v, the second gets %v", givesUp, err)
+		}
+	}
 }
 
 // A hub that hangs up while it waits must not count as one that may attach.
@@ -202,13 +258,15 @@ func TestAdmissionEndsWithTheDial(t *testing.T) {
 
 func TestHubSaysOnlyWhatFitsALog(t *testing.T) {
 	t.Parallel()
-	hub := hubNamed("0.1.0-dev, build bin-1234, commit abc")
+	hub := hubNamed("0123456789ab")
 	if got := RelayHubFrom(hub.Header()); got != hub {
 		t.Errorf("got %+v", got)
 	}
-	got := RelayHubFrom(http.Header{relayProcessHeader: {hub.Process}, relayVersionHeader: {"a\nb\x1b[31m https://x?token=1" + strings.Repeat("y", 500)}})
-	if len(got.Version) > 120 || strings.ContainsAny(got.Version, "\n\x1b:/?=") {
-		t.Errorf("version %q", got.Version)
+	for _, claim := range []string{"10.0.0.12", "db.internal", "s3cr3t-token", "0123456789abcdef0123", "0.1.0\n", "0.1.0 https://x", strings.Repeat("9", 300)} {
+		got := RelayHubFrom(http.Header{relayProcessHeader: {hub.Process}, relayVersionHeader: {claim}})
+		if got.Version != "" || got.Process != hub.Process {
+			t.Errorf("%q became %+v", claim, got)
+		}
 	}
 	if got := RelayHubFrom(http.Header{relayProcessHeader: {"x"}, relayVersionHeader: {"y"}}); got != oldHub {
 		t.Errorf("without a real process ID: %+v", got)

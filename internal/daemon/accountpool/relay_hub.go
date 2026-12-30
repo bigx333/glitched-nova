@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,10 +18,16 @@ import (
 const (
 	relayProcessHeader = "Nova-Hub-Process"
 	relayVersionHeader = "Nova-Hub-Version"
-	relayProbeTimeout  = 5 * time.Second
+
+	// The sandbox pings a hub that it hasn't heard from for relayQuiet, so within
+	// relayAliveTimeout one that is there is heard, however busy it is.
+	relayQuiet        = 2 * time.Second
+	relayAliveTimeout = 5 * time.Second
 )
 
-var notInVersion = regexp.MustCompile(`[^a-zA-Z0-9 .,+_()-]`)
+// hubVersion is a release number or a commit. Nothing else goes into a log or an
+// error text: the far end can claim anything.
+var hubVersion = regexp.MustCompile(`^(\d{1,4}\.\d{1,4}\.\d{1,4}(-dev)?|[0-9a-f]{12})$`)
 
 // RelayHub names the novad that serves a relay as this machine's hub. It is
 // what that novad says of itself: it tells apart a copy of the hub's data or an
@@ -47,8 +54,11 @@ func (h RelayHub) clean() RelayHub {
 	if err != nil {
 		return RelayHub{Since: h.Since}
 	}
-	version := notInVersion.ReplaceAllString(h.Version, "")
-	return RelayHub{Process: id.String(), Version: version[:min(len(version), 120)], Since: h.Since}
+	h.Process = id.String()
+	if !hubVersion.MatchString(h.Version) {
+		h.Version = ""
+	}
+	return h
 }
 
 // Outdated reports whether the hub is a novad from before hubs said who they are.
@@ -58,7 +68,7 @@ func (h RelayHub) String() string {
 	if h.Outdated() {
 		return "an older version that doesn't say which"
 	}
-	return "version " + cmp.Or(h.Version, "unknown") + ", process " + h.Process[:8]
+	return "version " + cmp.Or(h.Version, "not known") + ", process " + h.Process[:8]
 }
 
 // SinceText is when the hub connected, for a message.
@@ -92,44 +102,70 @@ func RelayRefusal(resp *http.Response) error {
 	return &RelayRefusedError{Holder: body.Holder.clean()}
 }
 
-// RelayAdmission lets a hub attach. The zero value is for an older novad, while
-// no hub is connected.
+// RelayAdmission is the right of a hub to attach. Until it has, or Release, no
+// other hub gets one.
 type RelayAdmission struct {
-	hub  RelayHub
-	over *http.ClientConn // the connection that it may replace
+	Attached func() // runs once the hub is attached
+	Release  func()
+	hub      RelayHub
 }
 
 // AdmitRelay decides whether hub may attach now. A hub that is connected and
-// answers keeps its place, except that an older novad gives way to one that
+// alive keeps its place, except that an older novad gives way to one that
 // says who it is.
 func (s *Service) AdmitRelay(ctx context.Context, hub RelayHub) (RelayAdmission, error) {
-	s.relay.mu.Lock()
-	conn, holder := s.relay.conn, s.relay.hub
-	s.relay.mu.Unlock()
-	if conn != nil && conn.Err() == nil && !hub.replaces(holder) && relayAnswers(ctx, conn) {
-		return RelayAdmission{}, s.relay.refuse(hub, holder)
+	r := s.relay
+	for {
+		wire, holder := r.holder()
+		if wire != nil && !hub.replaces(holder) && wire.heard(ctx) {
+			return RelayAdmission{}, r.refuse(hub, holder)
+		}
+		select {
+		case r.admitted <- struct{}{}:
+		case <-ctx.Done():
+			return RelayAdmission{}, ctx.Err()
+		}
+		release := sync.OnceFunc(func() { <-r.admitted })
+		if now, _ := r.holder(); (now == nil || now == wire) && ctx.Err() == nil {
+			return RelayAdmission{hub: hub, Release: release}, nil
+		}
+		release() // Another hub attached meanwhile. Look at that one.
 	}
-	return RelayAdmission{hub: hub, over: conn}, ctx.Err()
 }
 
-// relayAnswers reports whether the hub at the far end of conn is there. Any
-// answer will do: an older novad doesn't know the path.
-func relayAnswers(ctx context.Context, conn *http.ClientConn) bool {
-	ctx, cancel := context.WithTimeout(ctx, relayProbeTimeout)
+// heard waits until something arrives from the far end, and reports whether it
+// did in time. It sends nothing itself, so nothing can hold it up.
+func (c *closeNotifyConn) heard(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, relayAliveTimeout)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, RelayBaseURL+"/alive", nil)
-	resp, err := conn.RoundTrip(req)
-	if err == nil {
-		_ = resp.Body.Close()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for before := c.read.Load(); c.read.Load() == before; {
+		select {
+		case <-tick.C:
+		case <-c.done:
+			return false
+		case <-ctx.Done():
+			return false
+		}
 	}
-	return err == nil
+	return true
 }
 
 // RelayHub returns the hub that is connected now, if there is one.
 func (s *Service) RelayHub() (RelayHub, bool) {
-	s.relay.mu.Lock()
-	defer s.relay.mu.Unlock()
-	return s.relay.hub, s.relay.conn != nil && s.relay.conn.Err() == nil
+	wire, hub := s.relay.holder()
+	return hub, wire != nil
+}
+
+// holder returns the connection that is alive, or nil, and the last hub.
+func (r *relayParent) holder() (*closeNotifyConn, RelayHub) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.conn == nil || r.conn.Err() != nil {
+		return nil, r.hub
+	}
+	return r.wire, r.hub
 }
 
 // refuse logs that hub can't take holder's place, once.

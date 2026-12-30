@@ -85,9 +85,9 @@ func (s *Server) servePoolRelayOnce(ctx context.Context, hostID string, cli *cli
 
 // asHub is what this novad says of itself to the machines that it is the hub of.
 func (s *Server) asHub() accountpool.RelayHub {
-	version := s.cfg.Version + ", build " + cmp.Or(s.cfg.BuildID, "unknown")
-	if commit := sandbox.HubCommit(); commit != "" {
-		version += ", commit " + commit[:min(len(commit), 12)]
+	version := s.cfg.Version
+	if commit := sandbox.HubCommit(); len(commit) > 12 {
+		version = commit[:12]
 	}
 	return accountpool.RelayHub{Process: s.process, Version: version}
 }
@@ -116,6 +116,7 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		return // It hung up.
 	}
+	defer admission.Release()
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Origin was explicitly validated above.
 	})
@@ -124,6 +125,6 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	defer cancel()
-	go s.greetHub(ctx)
+	admission.Attached = func() { go s.greetHub(ctx) }
 	_ = s.pool.AttachRelay(ctx, accountpool.RelayConn(ctx, ws), admission)
 }

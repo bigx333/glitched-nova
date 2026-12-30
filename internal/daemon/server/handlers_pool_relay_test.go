@@ -387,8 +387,8 @@ func TestSecondHubIsRefusedAndSaysWhy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	box := startPoolServer(t, ctx, server.Config{})
-	connect := func(build string) (*server.Server, func() string) {
-		hub := startPoolServer(t, ctx, server.Config{BuildID: build})
+	connect := func(version string) (*server.Server, func() string) {
+		hub := startPoolServer(t, ctx, server.Config{Version: version})
 		host, err := hub.Hosts().AddHost(ctx, protocol.HostAddParams{
 			ID: box.HostID(), Name: "box", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportDirect,
 			HTTPURL: box.URL(), WSURL: box.WSURL(), Token: box.Tokens().Full,
@@ -411,17 +411,17 @@ func TestSecondHubIsRefusedAndSaysWhy(t *testing.T) {
 			return h.LastError
 		}
 	}
-	first, problem := connect("build-one")
+	first, problem := connect("0.1.1")
 	eventually(t, 5*time.Second, box.AccountPool().RelayAttached, "the first hub isn't connected")
 	if text := problem(); text != "" {
 		t.Errorf("the first hub says %q", text)
 	}
-	_, problem = connect("build-two")
+	_, problem = connect("0.1.2")
 	text := problem()
-	if !strings.Contains(text, "Another Nova is connected as this machine's hub since ") || !strings.Contains(text, "build-one") || strings.Contains(text, box.Tokens().Full) || strings.Contains(text, "://") {
+	if !strings.Contains(text, "Another Nova is connected as this machine's hub since ") || !strings.Contains(text, "0.1.1") || strings.Contains(text, box.Tokens().Full) || strings.Contains(text, "://") {
 		t.Errorf("the second hub says %q", text)
 	}
-	if hub, _ := box.AccountPool().RelayHub(); !strings.Contains(hub.Version, "build-one") {
+	if hub, _ := box.AccountPool().RelayHub(); !hub.Version == "0.1.1" {
 		t.Errorf("the hub is %s", hub)
 	}
 	if err := first.Shutdown(ctx); err != nil {
@@ -429,6 +429,6 @@ func TestSecondHubIsRefusedAndSaysWhy(t *testing.T) {
 	}
 	eventually(t, 30*time.Second, func() bool {
 		hub, ok := box.AccountPool().RelayHub()
-		return ok && strings.Contains(hub.Version, "build-two") && problem() == ""
+		return ok && hub.Version == "0.1.2" && problem() == ""
 	}, "the second hub didn't take over")
 }

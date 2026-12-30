@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -84,6 +85,13 @@ type closeNotifyConn struct {
 	net.Conn
 	once sync.Once
 	done chan struct{}
+	read atomic.Int64 // bytes of HTTP/2, so without the control frames of a WebSocket
+}
+
+func (c *closeNotifyConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.read.Add(int64(n))
+	return n, err
 }
 
 func newCloseNotifyConn(c net.Conn) *closeNotifyConn {
@@ -175,8 +183,10 @@ type relayParent struct {
 	mu       sync.Mutex
 	held     int64 // bytes of the request bodies that wait
 	conn     *http.ClientConn
+	wire     *closeNotifyConn   // under conn
 	hub      RelayHub           // serves conn, or did last
 	refused  map[[2]string]bool // hub and holder of each refusal
+	admitted chan struct{}      // holds the RelayAdmission that is out
 	attached chan struct{}
 	everUsed bool
 	closed   bool
@@ -185,7 +195,7 @@ type relayParent struct {
 }
 
 func newRelayParent(now func() int64) *relayParent {
-	r := &relayParent{wait: relayReattachWait, maxHeld: relayMaxHeldBytes, attached: make(chan struct{}), refused: map[[2]string]bool{}, log: logRelay}
+	r := &relayParent{wait: relayReattachWait, maxHeld: relayMaxHeldBytes, attached: make(chan struct{}), refused: map[[2]string]bool{}, admitted: make(chan struct{}, 1), log: logRelay}
 	client := &http.Client{Transport: r}
 	r.pool = ParentPool{BaseURL: relayBaseURL, client: client}
 	r.avail = NewParentAvailability(r.pool, client, now)
@@ -275,21 +285,16 @@ func (r *relayParent) availability(ctx context.Context) protocol.PoolAvailabilit
 	return r.avail.Get(ctx)
 }
 
-func (r *relayParent) attach(conn *http.ClientConn, adm RelayAdmission) error {
-	hub := adm.hub
+func (r *relayParent) attach(conn *http.ClientConn, wire *closeNotifyConn, hub RelayHub) bool {
 	hub.Since = time.Now()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
-		return errRelayDetached
+		return false
 	}
 	prev, was := r.conn, r.hub
-	if prev != nil && prev.Err() == nil && prev != adm.over && !hub.replaces(was) { // It connected since the admission.
-		r.mu.Unlock()
-		return r.refuse(hub, was)
-	}
 	first := !r.everUsed
-	r.conn, r.hub, r.everUsed = conn, hub, true
+	r.conn, r.wire, r.hub, r.everUsed = conn, wire, hub, true
 	close(r.attached)
 	r.attached = make(chan struct{})
 	r.mu.Unlock()
@@ -302,7 +307,7 @@ func (r *relayParent) attach(conn *http.ClientConn, adm RelayAdmission) error {
 		_ = prev.Close()
 	}
 	r.avail.Expire()
-	return nil
+	return true
 }
 
 func (r *relayParent) detach(conn *http.ClientConn) {
@@ -396,9 +401,11 @@ func (s *Service) AttachRelay(ctx context.Context, conn net.Conn, adm RelayAdmis
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 
 	var once sync.Once
+	pings := relayHTTP2()
+	pings.SendPingTimeout, pings.PingTimeout = relayQuiet, relayPingInterval+relayPingTimeout-relayQuiet
 	tr := &http.Transport{
 		Protocols: relayProtocols(),
-		HTTP2:     relayHTTP2(),
+		HTTP2:     pings,
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			var first net.Conn
 			once.Do(func() { first = c })
@@ -414,10 +421,16 @@ func (s *Service) AttachRelay(ctx context.Context, conn net.Conn, adm RelayAdmis
 		return err
 	}
 	defer cc.Close()
-	if err := s.relay.attach(cc, adm); err != nil {
-		return err
+	if !s.relay.attach(cc, c, adm.hub) {
+		return errRelayDetached
 	}
 	defer s.relay.detach(cc)
+	if adm.Release != nil {
+		adm.Release()
+	}
+	if adm.Attached != nil {
+		adm.Attached()
+	}
 	s.relay.availability(ctx)
 	s.changed()
 
