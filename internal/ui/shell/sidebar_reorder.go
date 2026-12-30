@@ -162,10 +162,9 @@ func attachSidebarReorderTarget(st *state.AppState, row ui.Element, target sideb
 		if filing {
 			moveThreadToFolder(st, drag.ThreadID, target.folderID)
 		}
-		groupIDs := reorderGroupIDs(st, target, time.Now())
-		if st.Sidebar.Mode == state.SidebarModeActivity && !target.isCaptain {
-			groupIDs = st.WithHiddenSiblings(groupIDs, false) // a section has only some of a project or folder
-		}
+		// The others keep their places: a section of the Activity view has only some
+		// of a project or folder, and the order can name threads that aren't known now.
+		groupIDs := st.WithHiddenSiblings(reorderGroupIDs(st, target, time.Now()), target.isCaptain)
 		st.MoveSidebarThread(groupIDs, drag.ThreadID, target.threadID, dropEdge, target.isCaptain, filing, func(err error) {
 			st.PushToast(state.ToastError, "Order not changed", err.Error())
 		})
