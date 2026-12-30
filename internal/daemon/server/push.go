@@ -101,9 +101,9 @@ func (s *Server) phoneInFront(ctx context.Context, phoneID string) bool {
 }
 
 // followForPush has the phones told of what happens here and on the connected
-// machines.
+// machines, once there are any.
 func (s *Server) followForPush(ctx context.Context) {
-	for ctx.Err() == nil {
+	for s.push.WaitActive(ctx) {
 		sub := s.engine.Hub().Subscribe(orchestrator.EventFilter{
 			Kinds:      map[protocol.DeltaKind]bool{protocol.DeltaRuntimeRequest: true, protocol.DeltaRunEnd: true},
 			DeltasOnly: true,

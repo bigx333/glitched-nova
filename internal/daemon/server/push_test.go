@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/push/fakegoogle"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -227,4 +229,29 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	if phones, err := hub.Store().PushPhones(ctx); err != nil || len(phones) > 0 {
 		t.Errorf("after the phone was unpaired: %+v, %v", phones, err)
 	}
+}
+
+// An answer for a machine that sleeps waits on the hub, without an event.
+func TestAWaitingAnswerEndsThePush(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("make"))
+	card := h.askAndSleep()
+	st := h.hub.Store()
+	if err := st.RegisterPushPhone(ctx, store.PushPhone{PushPhone: protocol.PushPhone{ID: "pixel", System: "android"}, Token: "address"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour) // The hub itself sends nothing before.
+	if err := st.AddPush(ctx, store.PushEvent{Key: "request:" + card.Key(), HostID: h.hostID, ThreadID: card.ThreadID, RequestID: card.ID, At: later}, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.NextPush(ctx, later); err != nil {
+		t.Fatal(err)
+	}
+	h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "allow"})
+	if p, _, err := st.NextPush(ctx, later); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("still on its way: %+v, %v", p, err)
+	}
+	h.awaitWake()
+	h.wake()
 }

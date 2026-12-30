@@ -35,11 +35,12 @@ type Service struct {
 	keys  *keyFile
 	fcm   *fcm
 	now   func() time.Time
-	kick  chan struct{}
+	kick  chan struct{} // something is to be sent
+	setUp chan struct{} // a key or a phone was added
 }
 
 func New(st *store.Store, dataDir string, hooks Hooks) *Service {
-	return &Service{store: st, hooks: hooks, keys: newKeyFile(dataDir), fcm: newFCM(), now: time.Now, kick: make(chan struct{}, 1)}
+	return &Service{store: st, hooks: hooks, keys: newKeyFile(dataDir), fcm: newFCM(), now: time.Now, kick: make(chan struct{}, 1), setUp: make(chan struct{}, 1)}
 }
 
 // UseGoogle has the service send to another server, for tests.
@@ -67,6 +68,7 @@ func (s *Service) SetKeys(p protocol.PushSetKeysParams) error {
 	if err != nil {
 		return err
 	}
+	defer signal(s.setUp)
 	return s.keys.set(k)
 }
 
@@ -81,6 +83,7 @@ func (s *Service) Register(ctx context.Context, p protocol.PushRegisterParams, t
 	case p.System != protocol.PushSystemAndroid:
 		return fail("This hub can only send notifications to Android phones.")
 	}
+	defer signal(s.setUp)
 	return s.store.RegisterPushPhone(ctx, store.PushPhone{
 		PushPhone: protocol.PushPhone{ID: p.PhoneID, Name: cmp.Or(short(p.Name, 80), "Phone"), System: p.System},
 		Token:     p.Token, HubRef: p.HubRef,
@@ -97,6 +100,25 @@ func (s *Service) Active(ctx context.Context) bool {
 	return err == nil && len(phones) > 0
 }
 
+// WaitActive returns once there is anyone to send to, or false as ctx ends.
+func (s *Service) WaitActive(ctx context.Context) bool {
+	for !s.Active(ctx) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-s.setUp:
+		}
+	}
+	return true
+}
+
+func signal(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
 // Asked is called for a request on a machine that waits for the user, also if
 // the hub finds it only later. A phone gets each once, and none from before it
 // was registered.
@@ -104,7 +126,7 @@ func (s *Service) Asked(ctx context.Context, hostID string, r protocol.RuntimeRe
 	s.add(ctx, store.PushEvent{Key: requestKey(r), HostID: hostID, ThreadID: r.ThreadID, RequestID: r.ID}, since)
 }
 
-// Answered is called for a request that no longer waits.
+// Answered is called for a request that no longer waits for the user.
 func (s *Service) Answered(ctx context.Context, r protocol.RuntimeRequest) {
 	if err := s.store.DropPush(ctx, requestKey(r)); err != nil {
 		slog.Error("notifications for phones", "err", err)
@@ -129,10 +151,7 @@ func (s *Service) add(ctx context.Context, ev store.PushEvent, since time.Time) 
 		slog.Error("notifications for phones", "err", err)
 		return
 	}
-	select {
-	case s.kick <- struct{}{}:
-	default:
-	}
+	signal(s.kick)
 }
 
 // Run sends what is due until ctx ends.
@@ -202,6 +221,9 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 	}
 	if ctx.Err() != nil {
 		return ctx.Err() // The hub stops, and tries again when it is back.
+	}
+	if now, _ := s.keys.get(); err != nil && now != k {
+		return nil // Google refused the old key. It goes again with the new one.
 	}
 	if err == nil {
 		return errors.Join(s.store.EndPush(ctx, p, true), s.store.SetPushProblem(ctx, p.Phone, ""))

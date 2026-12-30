@@ -207,6 +207,13 @@ func TestChangesWhileItSends(t *testing.T) {
 		f.ask(t, token)
 		f.sent(t, "a new address after a refusal", `"token":"`+token+`"`)
 	}
+	f.google.Refuse(403, "", `{"error":{"details":[{"errorCode":"SENDER_ID_MISMATCH"}]}}`)
+	f.google.OnSend = func() {
+		_ = f.SetKeys(f.google.Keys())
+		f.google.OnSend = func() { f.google.Accept() }
+	}
+	f.ask(t, "new key")
+	f.sent(t, "a new key", "Nova needs your input")
 	f.during = func() { f.front = "phone" }
 	f.ask(t, "seen")
 	f.sent(t, "in front meanwhile")
