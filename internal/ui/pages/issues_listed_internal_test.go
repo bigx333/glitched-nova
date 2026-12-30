@@ -23,8 +23,12 @@ func TestIssuesPageTellsNoneFromNotRead(t *testing.T) {
 		{func() { st.Connection = state.ConnReconnecting }, offline},
 		{func() { st.SetIssues(nil) }, "No known issues"},
 	} {
-		step.do()
-		st.Touch(state.DomainData, state.DomainConnection)
+		was := st.Connection
+		if step.do(); st.Connection != was {
+			st.Touch(state.DomainConnection)
+		} else {
+			st.Touch(state.DomainData)
+		}
 		frames(tt)
 		for _, text := range []string{offline, "Loading issues…", "the database is locked", "No known issues"} {
 			if tt.HasText(text) != (text == step.want) {
