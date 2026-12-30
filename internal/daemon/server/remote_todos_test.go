@@ -27,6 +27,11 @@ func TestTodosOfAThreadOnAnotherMachine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The change below comes over another connection, which doesn't wait for this
+	// one to be subscribed.
+	if _, err := cli.DaemonInfo(ctx); err != nil { // answered once subscribed
+		t.Fatal(err)
+	}
 	// listed waits for the hub to tell of a change and reads the list, as the
 	// app does, until it has want.
 	listed := func(want []protocol.TodoItem) {
