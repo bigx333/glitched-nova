@@ -279,7 +279,10 @@ func TestPhoneLinkToAnIssueByItsCode(t *testing.T) {
 	}
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Loading issues…")
-	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}} // they come on their own
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Loading issues…")
 	st.Issues = []protocol.Issue{{ID: "i-7", Code: "CAP-7", Title: "Keep drafts"}}
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 300*time.Millisecond)

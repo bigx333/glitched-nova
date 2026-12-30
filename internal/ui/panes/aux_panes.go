@@ -528,12 +528,8 @@ func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.Pan
 		if tab.ResourceID != "" {
 			return nil
 		}
-		for i := range st.Issues {
-			for _, lt := range st.Issues[i].LinkedThreadIDs {
-				if lt == threadID {
-					return &st.Issues[i]
-				}
-			}
+		if linked := st.LinkedIssues(threadID); len(linked) > 0 {
+			return &linked[0]
 		}
 		return nil
 	}
