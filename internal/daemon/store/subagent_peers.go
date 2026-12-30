@@ -79,7 +79,7 @@ func (s *Store) SyncPeerSubagent(ctx context.Context, t protocol.Thread, d Subag
 		}
 		wasActive := len(prevRows.Values) > 0 && asBool(prevRows.Values[0][0])
 		stmts := []sqlite.Statement{
-			{SQL: `UPDATE threads SET status=?,active_run_id=?,permission_mode=?,branch=?,updated_at=? WHERE id=?`,
+			{SQL: `UPDATE threads SET status=?,active_run_id=?,permission_mode=?,access_before_plan='',branch=?,updated_at=? WHERE id=?`,
 				Args: []any{string(t.Status), t.ActiveRunID, string(t.PermissionMode), t.Branch, now, t.ID}},
 			{SQL: `UPDATE subagent_states SET placement=?,started_at=?,base_branch=?,stack_on_thread_id=?,rest_state=?,updated_at=? WHERE thread_id=?`,
 				Args: []any{string(a.Placement), nullTime(d.StartedAt), a.BaseBranch, a.StackOnThreadID, string(d.RestState), now, t.ID}},
