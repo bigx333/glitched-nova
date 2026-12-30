@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -50,6 +51,8 @@ var (
 	ErrHostDisabled = errors.New("hosts: host is disabled")
 	// ErrTokenRefused indicates a sandbox that takes neither its saved token nor the new one.
 	ErrTokenRefused = errors.New("hosts: the sandbox refused the hub's tokens; put it to sleep and wake it to repair this")
+	// errMoved indicates a peer whose login would go to a server that may be another machine.
+	errMoved = errors.New("hosts: the machine's address changed, and the hub can't tell whether it is still the same machine; connect to it again if it is")
 	// ErrManagerClosed indicates the Manager has been closed.
 	ErrManagerClosed = errors.New("hosts: manager closed")
 )
@@ -490,6 +493,11 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 		existing.Address = strings.TrimSpace(*params.Address)
 	}
 	if params.HTTPURL != nil {
+		before := existing
+		before.WSURL = ""
+		if _, derived, err := resolveEndpoints(before); err == nil && derived == existing.WSURL {
+			existing.WSURL = "" // It follows the new address.
+		}
 		existing.HTTPURL = strings.TrimSpace(*params.HTTPURL)
 	}
 	if params.WSURL != nil {
@@ -698,7 +706,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	}
 
 	// Step 1: Unauthenticated /healthz + hostId identity verification BEFORE sending any bearer token!
-	health, latencyMs, err := m.verifyRemoteIdentity(probeCtx, host, httpURL, extraHeaders)
+	health, latencyMs, err := m.verifyRemoteIdentity(probeCtx, host, httpURL, extraHeaders, tokenHeader)
 	if err != nil {
 		return protocol.HostTestResult{
 			OK:        false,
@@ -932,7 +940,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 
 	// 3. Verify /healthz identity BEFORE sending bearer tokens!
-	health, latencyMs, herr := m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders)
+	health, latencyMs, herr := m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders, tokenHeader)
 	if herr != nil {
 		return cleanupOnFailure(herr)
 	}
@@ -973,7 +981,17 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			if !connected.Load() {
 				return bootstrapCfg, nil
 			}
-			return m.redialConfig(ctx, hostID, bootstrapCfg)
+			cfg, err := m.redialConfig(ctx, hostID, bootstrapCfg, health.HostID != "")
+			if errors.Is(err, errMoved) && pc.client.State() != client.StateConnected {
+				pc.mu.Lock()
+				news := pc.lastError != err.Error()
+				pc.status, pc.lastError = protocol.HostStatusOffline, err.Error()
+				pc.mu.Unlock()
+				if news {
+					m.emitHostHint(protocol.HintUpdate, hostID)
+				}
+			}
+			return cfg, err
 		},
 		HTTPClient: m.httpClient,
 		OnStateChange: func(st client.State) {
@@ -1110,9 +1128,12 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	return m.enrichHost(saved), nil
 }
 
-// redialConfig is how a peer that connected with cfg connects again by itself:
-// with the address, headers and token that the hub has for the host by now.
-func (m *Manager) redialConfig(ctx context.Context, hostID string, cfg protocol.BootstrapConfig) (protocol.BootstrapConfig, error) {
+// redialConfig is how a peer connects again by itself: with the address, headers
+// and token that the hub has for the host by now. first is how it connected, and
+// known whether that machine said who it is. A new address needs that, and one
+// server for the login and for the question who is there.
+func (m *Manager) redialConfig(ctx context.Context, hostID string, first protocol.BootstrapConfig, known bool) (protocol.BootstrapConfig, error) {
+	cfg := first
 	host, err := m.loadHost(ctx, hostID)
 	if err != nil {
 		return cfg, err
@@ -1122,15 +1143,28 @@ func (m *Manager) redialConfig(ctx context.Context, hostID string, cfg protocol.
 			return cfg, err
 		}
 	}
+	if (cfg.HTTPURL != first.HTTPURL || cfg.WSURL != first.WSURL) && !(known && sameServer(cfg.HTTPURL, cfg.WSURL)) {
+		return cfg, errMoved
+	}
 	if cfg.Token, cfg.ExtraHeaders, cfg.TokenHeader, err = m.lookupSecret(host.ID, host); err != nil {
 		return cfg, err
 	}
-	if _, _, err = m.verifyRemoteIdentity(ctx, host, cfg.HTTPURL, cfg.ExtraHeaders); err != nil || m.cfg.SettleToken == nil {
+	if _, _, err = m.verifyRemoteIdentity(ctx, host, cfg.HTTPURL, cfg.ExtraHeaders, cfg.TokenHeader); err != nil || m.cfg.SettleToken == nil {
 		return cfg, err
 	}
 	settled, err := m.cfg.SettleToken(ctx, host.ID, cfg.HTTPURL, cfg.ExtraHeaders, cfg.TokenHeader)
+	if err == nil && settled == "" { // Maybe because another dial just settled it.
+		settled, _, _, err = m.lookupSecret(host.ID, host)
+	}
 	cfg.Token = cmp.Or(settled, cfg.Token)
 	return cfg, err
+}
+
+// sameServer reports whether a WebSocket URL has the host, port and encryption of an HTTP URL.
+func sameServer(httpURL, wsURL string) bool {
+	h, herr := url.Parse(httpURL)
+	w, werr := url.Parse(wsURL)
+	return herr == nil && werr == nil && strings.EqualFold(h.Host, w.Host) && (h.Scheme == "https") == (w.Scheme == "wss")
 }
 
 // Disconnect cleanly stops the peer client, fan-in stream, and any local SSH tunnel
@@ -1373,6 +1407,9 @@ func (m *Manager) currentURL(host protocol.Host) (string, *peerConn, error) {
 	m.mu.RLock()
 	pc := m.peers[host.ID]
 	m.mu.RUnlock()
+	if pc != nil && pc.client.State() == client.StateConnected {
+		return pc.client.BootstrapConfig().HTTPURL, pc, nil
+	}
 	if host.Transport != protocol.HostTransportSSH {
 		httpURL, _, err := resolveEndpoints(host)
 		return httpURL, pc, err
@@ -1399,7 +1436,7 @@ func (m *Manager) VerifiedEndpoint(ctx context.Context, hostID string) (httpURL 
 	if _, extraHeaders, tokenHeader, err = m.lookupSecret(host.ID, host); err != nil {
 		return "", nil, "", err
 	}
-	_, _, err = m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders)
+	_, _, err = m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders, tokenHeader)
 	return httpURL, extraHeaders, tokenHeader, err
 }
 
@@ -1443,14 +1480,14 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 		return protocol.HealthStatus{}, err
 	}
 
-	_, extraHeaders, _, _ := m.lookupSecret(host.ID, host)
-	var proxyHeaders map[string]string
-	if host.Kind == protocol.HostKindSandbox && len(extraHeaders) > 0 {
-		proxyHeaders = extraHeaders
-	}
-	health, latencyMs, err := probeHealthzWithHeaders(probeCtx, m.httpClient, httpURL, host.TLSRequired, proxyHeaders)
+	_, extraHeaders, tokenHeader, _ := m.lookupSecret(host.ID, host)
+	health, latencyMs, err := probeHealthzWithHeaders(probeCtx, m.httpClient, httpURL, host.TLSRequired, edgeHeaders(host, extraHeaders, tokenHeader))
 	if err != nil {
 		return protocol.HealthStatus{}, err
+	}
+	// Another machine at a new address says nothing about the work on this one.
+	if pinned := m.getPinnedHostID(host.ID); pinned != "" && strings.TrimSpace(health.HostID) != pinned {
+		return protocol.HealthStatus{}, ErrHostIdentityMismatch
 	}
 	if pc != nil {
 		now := time.Now().UTC()
@@ -1848,14 +1885,22 @@ func (m *Manager) stopPeer(pc *peerConn) {
 	pc.wg.Wait()
 }
 
-func (m *Manager) verifyRemoteIdentity(ctx context.Context, host protocol.Host, httpURL string, extraHeaders map[string]string) (protocol.HealthStatus, int64, error) {
-	var proxyHeaders map[string]string
-	// Never transmit daemon bearer tokens on /healthz; sandbox edge proxies may require
-	// non-novad edge routing headers when host.Kind == HostKindSandbox.
-	if host.Kind == protocol.HostKindSandbox && len(extraHeaders) > 0 {
-		proxyHeaders = extraHeaders
+// edgeHeaders are the headers for /healthz, before it is known who answers: what
+// a sandbox's provider needs to pass the request on, and no login for novad.
+func edgeHeaders(host protocol.Host, headers map[string]string, tokenHeader string) map[string]string {
+	if host.Kind != protocol.HostKindSandbox {
+		return nil
 	}
-	health, latencyMs, err := probeHealthzWithHeaders(ctx, m.httpClient, httpURL, host.TLSRequired, proxyHeaders)
+	headers = cloneStringMap(headers)
+	maps.DeleteFunc(headers, func(k, _ string) bool {
+		k = http.CanonicalHeaderKey(strings.TrimSpace(k))
+		return k == "Authorization" || k == "X-Nova-Token" || strings.EqualFold(k, tokenHeader)
+	})
+	return headers
+}
+
+func (m *Manager) verifyRemoteIdentity(ctx context.Context, host protocol.Host, httpURL string, extraHeaders map[string]string, tokenHeader string) (protocol.HealthStatus, int64, error) {
+	health, latencyMs, err := probeHealthzWithHeaders(ctx, m.httpClient, httpURL, host.TLSRequired, edgeHeaders(host, extraHeaders, tokenHeader))
 	if err != nil {
 		return protocol.HealthStatus{}, latencyMs, err
 	}
