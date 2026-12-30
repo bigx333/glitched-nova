@@ -184,6 +184,10 @@ func renderSpeedChoiceButton(
 ) {
 	active := curSpeed == speed
 	electric := speed != protocol.ModelSpeedStandard
+	share := float32(4)
+	if speed == protocol.ModelSpeedUltrafast {
+		share = 5 // "Superfast" doesn't fit in a third of 320 points.
+	}
 	fill, ink, iconInk := p.Hover, p.TextSecondary, p.TextMuted
 	if active {
 		fill, ink = p.Active, p.Text
@@ -213,7 +217,7 @@ func renderSpeedChoiceButton(
 			ui.Text(label).Style(mygostyle.SingleLine(true))
 		})
 	}).
-		Style(mygostyle.Grow(1), mygostyle.MinWidth(0)). // "Superfast" needs more than a third at 320
+		Style(mygostyle.Grow(share), mygostyle.Basis(0), mygostyle.MinWidth(0)).
 		Label(label).
 		Checked(active).
 		OnClick(func() {
