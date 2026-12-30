@@ -89,8 +89,7 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 		}
 	}
 	for _, p := range old {
-		// p is the process that was found, not a later one with the same ID.
-		// Only where Linux has no pidfds, that could change after this check.
+		// Without pidfds, another process could have this ID after the check.
 		if _, ok := isNovadOf(p.Pid, dataDir); ok {
 			_ = p.Signal(syscall.SIGTERM) // If that fails, the lock isn't released.
 		}
@@ -114,9 +113,8 @@ func lockWithin(d time.Duration, dir string) (*lifecycle.InstanceLock, error) {
 	return lifecycle.AcquireLockWithRetry(dir, int(d/lifecycle.DefaultLockRetryInterval), lifecycle.DefaultLockRetryInterval)
 }
 
-// askNovad asks the novad at port for a ticket, from inside the machine
-// and without a proxy: only novad itself can accept or refuse the token then.
-// It returns the status of the answer, or 0 if there is none or no ticket.
+// askNovad asks the novad at port for a ticket, without a proxy. It returns the
+// status of the answer, or 0 if there is none or no ticket.
 func askNovad(ctx context.Context, port, token string) int {
 	ctx, cancel := context.WithTimeout(ctx, askNovadTimeout)
 	defer cancel()
@@ -137,8 +135,7 @@ func askNovad(ctx context.Context, port, token string) int {
 	return resp.StatusCode
 }
 
-// answersAt reports whether only a novad with that address can answer at port of
-// 127.0.0.1. "[::]" often includes that address, but not everywhere.
+// answersAt reports whether listenAddr surely includes port of 127.0.0.1.
 func answersAt(listenAddr, port string) bool {
 	host, itsPort, _ := net.SplitHostPort(listenAddr)
 	return itsPort == port && slices.Contains([]string{"127.0.0.1", "localhost", "0.0.0.0", ""}, host)
@@ -161,6 +158,9 @@ func novadsOf(dataDir string) (found []*os.Process, err error) {
 		if df, ok := isNovadOf(pid, dataDir); ok && (df.newTokenFile == "" || pid == holder) { // now it is surely p
 			found = append(found, p)
 		}
+	}
+	if held, pid, _ := lifecycle.IsLockHeld(dataDir); held && !slices.ContainsFunc(found, func(p *os.Process) bool { return p.Pid == pid }) {
+		return nil, fmt.Errorf("process %d uses %s, and it isn't clear what it is. Stop and start the sandbox if this goes on", pid, dataDir)
 	}
 	return found, err
 }

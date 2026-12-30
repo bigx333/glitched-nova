@@ -174,7 +174,7 @@ func TestTakeOver(t *testing.T) {
 		{name: "not a daemon", as: "401? " + token, args: []string{"status", "--listen", "{addr}", "--data-dir", "{dir}"}, leave: true},
 		{name: "doesn't stop", as: "401! old", fails: "did not stop within 1s, so no new one was started: daemon lock already held (pid {pid})", leave: true},
 		{name: "is starting", as: "503 starts", args: takingOver, fails: "still starting. Try again later, or stop and start the sandbox if that doesn't help: daemon lock already held (pid {pid})", leave: true},
-		{name: "under another program", as: "401 old", args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}"}, fails: "did not stop within 1s", leave: true},
+		{name: "under another program", as: "401 old", args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}"}, fails: "process {pid} uses", leave: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
