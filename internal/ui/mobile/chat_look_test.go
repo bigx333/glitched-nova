@@ -97,7 +97,7 @@ func TestChosenAnswerFollowsTheTheme(t *testing.T) {
 			ID: "r1", ThreadID: lookThread, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "Where to?", CreatedAt: time.Now(),
 			Questions: []protocol.ClarifyQuestion{{ID: "q", Options: []protocol.ClarifyOption{{ID: "n", Label: "North"}, {ID: "s", Label: "South"}}}},
 		}}
-		st.Touch(state.DomainTheme, state.DomainRequests)
+		st.Touch(state.DomainTheme, state.DomainThreads, state.DomainMessages)
 		tt.Frame()
 		tapByLabel(t, tt, "South")
 		tt.Advance(time.Second)
