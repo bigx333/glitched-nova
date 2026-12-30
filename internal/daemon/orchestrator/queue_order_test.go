@@ -1,6 +1,9 @@
 package orchestrator
 
 import (
+	"context"
+	"fmt"
+	"sync"
 	"testing"
 
 	"glitched-nova/internal/daemon/provider"
@@ -46,4 +49,50 @@ func TestQueueKeepsItsOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("4567")
+}
+
+// A steer that is sent again joins the queue without the thread's lock.
+func TestQueuePlacesAreTakenOnce(t *testing.T) {
+	eng, st, th := newRaceEngine(t, provider.NewMockAdapter())
+	defer eng.threadLocks.Lock(th.ID)()
+	const each = 40
+	var places sync.Map
+	var wg sync.WaitGroup
+	for name, put := range map[string]func(ctx context.Context, text string) (*protocol.QueuedMessage, error){
+		"steer": func(ctx context.Context, text string) (*protocol.QueuedMessage, error) {
+			qm, err := st.EnqueueMessage(ctx, protocol.QueuedMessage{ThreadID: th.ID, Text: text})
+			return &qm, err
+		},
+		"message": func(ctx context.Context, text string) (*protocol.QueuedMessage, error) {
+			res, err := eng.enqueueMessageLocked(ctx, "", th, protocol.MessageSendParams{ThreadID: th.ID, Text: text})
+			return res.Queued, err
+		},
+		"notification": func(ctx context.Context, text string) (*protocol.QueuedMessage, error) {
+			res, err := eng.enqueueNotificationLocked(ctx, th, text, nil, queuedMessageModeNotification)
+			return res.Queued, err
+		},
+	} {
+		wg.Go(func() {
+			for i := range each {
+				qm, err := put(t.Context(), fmt.Sprint(name, i))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if other, taken := places.LoadOrStore(qm.Position, qm.Text); taken {
+					t.Errorf("%s and %s both got place %d", other, qm.Text, qm.Position)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	queue, err := st.ListQueuedMessages(t.Context(), th.ID)
+	if err != nil || len(queue) != 3*each {
+		t.Fatalf("%d messages, %v", len(queue), err)
+	}
+	for i, qm := range queue {
+		if said, _ := places.Load(qm.Position); qm.Position != i || said != qm.Text {
+			t.Errorf("%s is at %d, message %d; %v was told that place", qm.Text, qm.Position, i, said)
+		}
+	}
 }
