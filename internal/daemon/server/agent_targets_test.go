@@ -134,6 +134,14 @@ func TestCrewReachesNoCopyOfItsCaptain(t *testing.T) {
 			if err != nil || len(msgs.Messages) != 0 || told(t, e.user, "thr_kirk", "Hi") != 0 {
 				t.Errorf("the copy got %+v, %v", msgs, err)
 			}
+			if method == protocol.MethodThreadNotify { // It left the crew since.
+				if _, err := e.srv.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM crew_captains`}}); err != nil {
+					t.Fatal(err)
+				}
+				if err := carryOut(); !errors.Is(err, store.ErrNotFound) || told(t, e.user, "thr_kirk", "Hi") != 0 {
+					t.Errorf("the call without a crew = %v", err)
+				}
+			}
 			if method != protocol.MethodThreadCreate {
 				return
 			}
@@ -217,6 +225,12 @@ func TestCrewOnAVMReachesCrewElsewhere(t *testing.T) {
 	mate := started.Thread.ID
 	_, err = byPainter.MessageSend(ctx, protocol.MessageSendParams{ThreadID: mate, Text: "Hi", MayAskUser: true})
 	wantOK(t, "a message to crew that it started", err)
+	_, carryOut := agentCall(t, f.vms[1], painter.ID, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: mate, Text: "Mix the green"})
+	createOn(t, f.vms[1], protocol.ThreadCreateParams{ID: mate, PermissionMode: protocol.PermissionFullAccess})
+	wantOK(t, "a message to crew with a copy here by now", carryOut())
+	if msgs, err := f.vms[1].Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: mate}); err != nil || len(msgs.Messages) != 0 {
+		t.Errorf("the copy got %+v, %v", msgs, err)
+	}
 	_, err = newAgentClient(t, f.vms[2], mate).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: painter.ID, State: "final", Summary: "Mixed the red"})
 	wantOK(t, "a report to the one that started it", err)
 	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "Mixed the red") == 1 }, "the painter wasn't told")
