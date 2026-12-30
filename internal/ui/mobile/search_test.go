@@ -1,8 +1,10 @@
 package mobile
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -280,15 +282,35 @@ func TestSearchStartsAnewOnAnotherHub(t *testing.T) {
 	}
 }
 
-// Pull requests are found without a visit to their page first.
+type searchPullsHub struct {
+	*mockMobileBackend
+	asked atomic.Int32
+}
+
+func (h *searchPullsHub) ListPulls(context.Context, protocol.PRListParams) (protocol.PRListResult, error) {
+	h.asked.Add(1)
+	return protocol.PRListResult{Pulls: []protocol.PullRequest{{ID: "p1", ProjectID: "proj-1", Number: 12, Title: "Feed the wombat"}}}, nil
+}
+
+// Pull requests are found without a visit to their page first, once there is a
+// connection.
 func TestSearchListsThePullRequests(t *testing.T) {
 	st, _, tt := navPhone(t)
-	id := st.Projects[0].ID
-	if sync := st.ProjectPullsSync(id); sync.Loading || !sync.FetchedAt.IsZero() || sync.Err != nil {
-		t.Fatalf("already asked: %+v", sync)
-	}
+	hub := &searchPullsHub{mockMobileBackend: &mockMobileBackend{}}
+	st.Backend = hub
+	st.Connection = state.ConnReconnecting
+	st.Touch(state.DomainConnection)
 	search(t, tt, "wombat")
-	if sync := st.ProjectPullsSync(id); !sync.Loading && sync.FetchedAt.IsZero() && sync.Err == nil {
-		t.Fatal("the hub was not asked for them")
+	if hub.asked.Load() != 0 || tt.HasText("#12 Feed the wombat") {
+		t.Fatalf("asked %d times without a connection", hub.asked.Load())
+	}
+	st.Connection = state.ConnConnected
+	st.Touch(state.DomainConnection)
+	for i := 0; i < 200 && !tt.HasText("#12 Feed the wombat"); i++ {
+		time.Sleep(5 * time.Millisecond)
+		tt.Frame()
+	}
+	if !tt.HasText("#12 Feed the wombat") {
+		t.Fatalf("asked %d times, shows %q", hub.asked.Load(), tt.Texts())
 	}
 }

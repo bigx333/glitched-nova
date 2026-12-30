@@ -167,6 +167,9 @@ func renderSearchPage(st *state.AppState, s *Shell, _ string) {
 					{">", "Actions", "Toggle actions"}, {"kind:", "kind:", "Filter by kind"}, {"status:", "status:", "Filter by status"}, {"project:", "project:", "Filter by project"},
 				} {
 					ui.DynamicOn(func() bool {
+						if f.key == ">" {
+							return strings.HasPrefix(strings.TrimSpace(se.query.Get()), ">")
+						}
 						return slices.ContainsFunc(strings.Fields(strings.ToLower(se.query.Get())), func(w string) bool { return strings.HasPrefix(w, f.key) })
 					}, func(on bool) {
 						ChoiceChip("mobile-search-"+f.key, ChoiceChipSpec{Label: f.label, AccessLabel: f.access, Selected: on}).OnClick(func() {
