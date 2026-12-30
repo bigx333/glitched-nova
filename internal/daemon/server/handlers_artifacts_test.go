@@ -26,11 +26,11 @@ func TestArtifactRPCAndHTTP(t *testing.T) {
 	ctx := t.Context()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agent := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Artifact capture"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	agent := newAgentClient(t, srv, th.ID)
 	clip := []byte("\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp42\x00\x00\x00\x0cmdatdata")
 	res, err := agent.ArtifactSave(ctx, protocol.ArtifactSaveParams{ThreadID: th.ID, FileName: "my video.mp4", ContentBase64: base64.StdEncoding.EncodeToString(clip), DurationSeconds: 4.25})
 	if err != nil {

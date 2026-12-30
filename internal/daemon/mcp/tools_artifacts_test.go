@@ -12,11 +12,11 @@ import (
 func TestMCPArtifactTools(t *testing.T) {
 	srv, dataDir := startTestDaemon(t)
 	full := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agent := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 	th, err := full.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "Evidence"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	agent := connectAgentClient(t, srv, th.ID)
 	h := newServerHarness(t, mcp.Config{DataDir: dataDir, ThreadID: th.ID, Client: agent})
 	if err = os.WriteFile(filepath.Join(th.WorktreePath, "report.txt"), []byte("Passed"), 0600); err != nil {
 		t.Fatal(err)
