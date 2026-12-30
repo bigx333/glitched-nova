@@ -428,7 +428,7 @@ func newStdioMCPConn(server protocol.MCPServer) (*stdioMCPConn, error) {
 		pending:  make(map[int64]chan jsonRPCResponse),
 		readDone: make(chan struct{}),
 	}
-	cmd.Stderr = &limitedBuffer{buf: &c.stderr, max: 16 << 10}
+	cmd.Stderr = &limitedBuffer{buf: &c.stderr, max: maxMCPError}
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
@@ -476,7 +476,7 @@ func (c *stdioMCPConn) readLoop(stdout io.Reader) {
 	c.mu.Lock()
 	c.closed = true
 	if waitErr != nil {
-		tail := strings.TrimSpace(c.stderr.String())
+		tail := cutMCPError(c.stderr.Bytes())
 		if tail != "" {
 			c.closeErr = fmt.Errorf("mcp stdio exited (%v): %s", waitErr, tail)
 		} else {
@@ -669,7 +669,7 @@ func (c *httpMCPConn) call(ctx context.Context, method string, params any) (json
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("mcp http %s: status %d: %s", method, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, fmt.Errorf("mcp http %s: status %d: %s", method, resp.StatusCode, cutMCPError(raw))
 	}
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))

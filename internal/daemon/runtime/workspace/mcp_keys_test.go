@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -15,6 +16,7 @@ import (
 // TestHelperMCPServerThatTells is a server that prints its key and ends.
 func TestHelperMCPServerThatTells(t *testing.T) {
 	if key := os.Getenv("NOVA_TEST_MCP_KEY"); key != "" {
+		bufio.NewReader(os.Stdin).ReadString('\n') // the request, or sending it fails first
 		os.Stderr.WriteString("bad key " + key + " from " + strings.Join(os.Args, " "))
 		os.Exit(3)
 	}
@@ -24,14 +26,14 @@ func TestMCPErrorsHaveNoKeys(t *testing.T) {
 	host := NewMCPHost()
 	defer host.CloseAll()
 	host.httpClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		said := "refused " + req.Header.Get("Authorization") + " and " + strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ") + " at " + req.URL.String()
+		said := "refused " + req.Header.Get("Authorization") + " and " + strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ") + " at " + req.URL.String() + ` {"key":"fake\/query-value","other":"` + req.URL.Query()["key"][1] + `"}`
 		return &http.Response{StatusCode: 401, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(said))}, nil
 	})}
 	for name, srv := range map[string]protocol.MCPServer{
 		"stdio": {Transport: protocol.MCPTransportStdio, Command: os.Args[0],
-			Args: []string{"-test.run=^TestHelperMCPServerThatTells$", "--", "--api-key", "fake-argument-one", "--token=fake-argument-two", "--folder", "plain-folder", "postgres://fake-user:fake-password@db/x"},
+			Args: []string{"-test.run=^TestHelperMCPServerThatTells$", "--", "--api-key", "fake-argument-one", "--token=fake-argument-two", "--folder", "plain-folder", "--url=postgres://fake-user:fake-p%2fss%20word@db/x"},
 			Env:  map[string]string{"NOVA_TEST_MCP_KEY": "fake-environment", "MODE": "bad"}},
-		"http": {Transport: protocol.MCPTransportHTTP, URL: "https://mcp.example/rpc?api_key=fake%2Fquery-value&v=2",
+		"http": {Transport: protocol.MCPTransportHTTP, URL: "https://mcp.example/rpc?key=fake%2fquery-value&key=fake-second-value&v=2",
 			Headers: map[string]string{"Authorization": "Bearer fake-header-value"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -54,6 +56,21 @@ func TestMCPErrorsHaveNoKeys(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A server's words are cut, maybe in the middle of a key, and an address that
+// is no valid one is repeated in the error.
+func TestMCPKeysInCutAndBrokenText(t *testing.T) {
+	srv := protocol.MCPServer{Transport: protocol.MCPTransportHTTP, URL: "https://user:fake-password@bad host/%zz?token=fake-token", Env: map[string]string{"K": "fake&environment"}}
+	if _, err := NewMCPHost().Probe(context.Background(), srv); err == nil || strings.Contains(err.Error(), "fake") {
+		t.Errorf("says %v", err)
+	}
+	said := strings.Repeat("x", maxMCPError-10) + srv.Env["K"]
+	for _, text := range []string{cutMCPError([]byte(said)), `{"k":"fake\u0026environment"}`} {
+		if got := withoutKeys(srv, errors.New(text)).Error(); strings.Contains(got, "fake") || !strings.Contains(got, "[K") {
+			t.Errorf("says %q", got[max(0, len(got)-60):])
+		}
 	}
 }
 

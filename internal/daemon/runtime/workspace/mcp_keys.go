@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -18,7 +20,7 @@ func withoutKeys(server protocol.MCPServer, err error) error {
 	if err == nil {
 		return nil
 	}
-	text := secrets.Redact(err.Error(), mcpKeys(server))
+	text := secrets.RedactCut(err.Error(), mcpKeys(server))
 	if text == err.Error() {
 		return err
 	}
@@ -34,27 +36,43 @@ type cleanError struct {
 func (e *cleanError) Error() string { return e.text }
 func (e *cleanError) Unwrap() error { return e.err }
 
-// mcpKeys returns what may be secret in the configuration of server, by name.
+// The parts of an address that may be secret, as it is written: it may be only
+// a part of an argument, or no valid address.
+var (
+	urlUser  = regexp.MustCompile(`://([^/?#\s:]*):?([^/?#\s]*)@`)
+	urlQuery = regexp.MustCompile(`[?&]([^=&#\s]+)=([^&#\s]*)`)
+)
+
+// mcpKeys returns what may be secret in the configuration of server, by name,
+// also as a server may write it in an address or in JSON.
 func mcpKeys(server protocol.MCPServer) map[string]string {
 	keys := make(map[string]string)
 	add := func(name, value string) {
-		keys[name] = value
-		if esc := url.QueryEscape(value); esc != value {
-			keys[name+" escaped"] = esc
+		inJSON, _ := json.Marshal(value)
+		for _, v := range []string{value, url.QueryEscape(value), url.PathEscape(value), strings.Trim(string(inJSON), `"`), strings.ReplaceAll(value, "/", `\/`)} {
+			as := name
+			for n := 2; keys[as] != "" && keys[as] != v; n++ {
+				as = fmt.Sprintf("%s %d", name, n)
+			}
+			keys[as] = v
 		}
 	}
-	addURL := func(raw string) {
-		u, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || u.Host == "" {
-			return
-		}
-		add("URL user", u.User.Username())
-		password, _ := u.User.Password()
-		add("URL password", password)
-		for name, values := range u.Query() {
-			for _, v := range values {
-				add("URL "+name, v)
+	addURL := func(text string) {
+		addPart := func(name, v string) {
+			add(name, v)
+			if plain, err := url.QueryUnescape(v); err == nil {
+				add(name, plain)
 			}
+			if plain, err := url.PathUnescape(v); err == nil {
+				add(name, plain)
+			}
+		}
+		for _, m := range urlUser.FindAllStringSubmatch(text, -1) {
+			addPart("URL user", m[1])
+			addPart("URL password", m[2])
+		}
+		for _, m := range urlQuery.FindAllStringSubmatch(text, -1) {
+			addPart(m[1], m[2])
 		}
 	}
 	for name, v := range server.Env {
@@ -63,7 +81,7 @@ func mcpKeys(server protocol.MCPServer) map[string]string {
 	for name, v := range server.Headers {
 		add(name, v)
 		if _, credentials, ok := strings.Cut(v, " "); ok { // "Bearer …"
-			add(name+" value", strings.TrimSpace(credentials))
+			add(name, strings.TrimSpace(credentials))
 		}
 	}
 	addURL(server.URL)
@@ -78,4 +96,16 @@ func mcpKeys(server protocol.MCPServer) map[string]string {
 		}
 	}
 	return keys
+}
+
+// maxMCPError is how much of a server's own words goes into an error.
+const maxMCPError = 16 << 10
+
+// cutMCPError shortens what a server said, with "..." for the rest, which tells
+// withoutKeys that the cut may have gone through a key.
+func cutMCPError(said []byte) string {
+	if len(said) >= maxMCPError {
+		return string(said[:maxMCPError]) + "..."
+	}
+	return strings.TrimSpace(string(said))
 }
