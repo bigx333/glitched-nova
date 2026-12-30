@@ -183,8 +183,19 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 	archive := threadMenuRows(st, sh, st.Threads[0])
 	archive[len(archive)-1].do()
 	advanceFrames(tt, time.Second)
-	if !slices.Equal(be.archived, []string{"th-1"}) || sh.ActiveThreadID != "" {
+	if !slices.Equal(be.archived, []string{"th-1"}) || sh.ActiveThreadID != "" || !tt.HasText("Archived") {
 		t.Fatalf("archived %q, still on %q", be.archived, sh.ActiveThreadID)
+	}
+}
+
+func TestPhoneSaysArchivedOnlyWhenItIs(t *testing.T) {
+	be, st, _, tt := menuPhone(t)
+	be.archiveErr = errors.New("no network")
+	archiveThread(st, "th-1")
+	archiveThread(st, "nobody")
+	advanceFrames(tt, time.Second)
+	if tt.HasText("Archived") || !tt.HasText("Failed to archive thread") {
+		t.Fatalf("texts=%q", tt.Texts())
 	}
 }
 

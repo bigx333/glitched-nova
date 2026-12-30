@@ -873,6 +873,9 @@ func (s *AppState) HostDisplayName(hostID string) string {
 	}
 	if !s.IsRemoteHost(trimmed) {
 		if s != nil {
+			if !s.hubIsHere() {
+				return s.ActiveHubLabel() // as in HostPlace: the hub may call itself "This Machine"
+			}
 			if h, ok := s.HostByID("local"); ok && strings.TrimSpace(h.Name) != "" {
 				return strings.TrimSpace(h.Name)
 			}

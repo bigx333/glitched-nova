@@ -1050,7 +1050,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 				return st.Track(state.DomainTheme, state.DomainData)
 			}, func(_, _ uint64) { ss.showSavedTheme(st) })
 			isCustomActive := func() bool {
-				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-") || ss.CustomThemeOpen.Get()
+				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-")
 			}
 			customMode := func() string {
 				if ss.CustomThemeMode.Get() == 0 {
