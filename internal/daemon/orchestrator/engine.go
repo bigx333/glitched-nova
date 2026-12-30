@@ -5569,9 +5569,6 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		}
 		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
 	}
-	if _, ok := e.steeredNews.Load(p.SteerID); p.News && !ok {
-		return nil // From before a restart. It is unread, and told anew.
-	}
 	e.finalReports.Delete(p.ThreadID) // What the run says from now on isn't in it.
 	if as == nil {
 		// Session already exited before steer ran; dispatch as a fresh turn.

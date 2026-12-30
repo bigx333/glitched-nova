@@ -102,11 +102,12 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		e.EnableCaptainReactor().schedule(targetID) // What the user has in the queue goes first.
 		return nil
 	}
-	interrupt := false
+	interrupt, size := false, 0
 	var now []newsEntry
 	for _, n := range news {
-		if at, ok := e.newsWaits.Load(targetID + n.from); ok && busy && time.Since(at.(time.Time)) < time.Second {
-			continue // crew_wait returns it. If not, the next tick has it.
+		at, ok := e.newsWaits.Load(targetID + n.from)
+		if busy && (ok && time.Since(at.(time.Time)) < time.Second || size > 0 && size+len(n.text) > maxNewsBytes) {
+			continue // crew_wait returns it, or the next tick has it.
 		}
 		isNew := false
 		for _, id := range n.ids {
@@ -115,7 +116,7 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		}
 		interrupt = interrupt || isNew && n.delivery == "interrupt"
 		if isNew && !n.steered && (n.delivery == "steer" || n.delivery != "queue" && n.urgent()) {
-			now = append(now, n)
+			now, size = append(now, n), size+len(n.text)
 		}
 	}
 	if busy && !interrupt {
@@ -189,13 +190,7 @@ func messageParams(targetID, from string, p CrewReportPayload) AgentNotification
 // unreadNewsLocked returns what target hasn't read, oldest first. A completed run
 // replaces the one before of the same thread, and a report one with the same text.
 func (e *Engine) unreadNewsLocked(ctx context.Context, target protocol.Thread) ([]newsEntry, error) {
-	rows, err := e.store.UnreadCrewReports(ctx, target.ID)
-	if err == nil {
-		err = e.showNewsLocked(ctx, target, rows)
-	}
-	if err != nil {
-		return nil, err
-	}
+	// Before the rows: what the agent has by now leaves both, the rows first.
 	steered := map[string]bool{}
 	onItsWay := func(_, ids any) bool {
 		for _, id := range ids.([]string) {
@@ -206,6 +201,13 @@ func (e *Engine) unreadNewsLocked(ctx context.Context, target protocol.Thread) (
 	e.steeredNews.Range(onItsWay)
 	if ids, ok := e.newsRuns.Load(target.ActiveRunID); ok {
 		onItsWay(nil, ids)
+	}
+	rows, err := e.store.UnreadCrewReports(ctx, target.ID)
+	if err == nil {
+		err = e.showNewsLocked(ctx, target, rows)
+	}
+	if err != nil {
+		return nil, err
 	}
 	var out []newsEntry
 	last := map[string]int{}
@@ -289,9 +291,8 @@ func (e *Engine) startNewsTurnLocked(ctx context.Context, threadID string, inter
 	if _, err = e.startNotificationTurnLocked(ctx, target, runID, text, nil, providerID, modelID, effort, speed, permMode, true); err != nil {
 		e.newsRuns.Delete(runID)
 		log.Printf("orchestrator: tell thread %s its crew news: %v", threadID, err)
-		return false
 	}
-	return true
+	return err == nil
 }
 
 func (e *Engine) waitingNewsLocked(ctx context.Context, target protocol.Thread) []newsEntry {
@@ -318,8 +319,9 @@ func (e *Engine) carryNews(ctx context.Context, thread protocol.Thread, p *turnS
 // newsRead marks the news that went out with a run or steer as read, once the
 // provider has it.
 func (e *Engine) newsRead(ctx context.Context, threadID string, sent *sync.Map, id string) {
-	if ids, ok := sent.LoadAndDelete(id); ok {
+	if ids, ok := sent.Load(id); ok {
 		e.markNewsRead(ctx, threadID, ids.([]string))
+		sent.Delete(id)
 	}
 }
 
@@ -361,9 +363,6 @@ func (e *Engine) CrewNews(ctx context.Context, threadID string, from, read []str
 	}
 	for _, ids := range read {
 		e.markNewsRead(ctx, threadID, strings.Fields(ids))
-	}
-	if len(from) == 0 {
-		return nil, nil
 	}
 	for _, id := range from {
 		e.newsWaits.Store(threadID+id, time.Now())

@@ -1081,12 +1081,14 @@ func (r *CaptainReactor) schedule(key string) {
 	if !r.active || r.stopped || r.pending[key] != nil || r.engine.closed.Load() {
 		return
 	}
-	r.pending[key] = time.AfterFunc(r.coalesceWindow, func() { r.flushCaptain(key) })
+	var timer *time.Timer
+	timer = time.AfterFunc(r.coalesceWindow, func() { r.flushCaptain(key, &timer) })
+	r.pending[key] = timer
 }
 
-func (r *CaptainReactor) flushCaptain(key string) {
+func (r *CaptainReactor) flushCaptain(key string, timer **time.Timer) {
 	r.mu.Lock()
-	if !r.active || r.stopped || r.pending[key] == nil {
+	if !r.active || r.stopped || r.pending[key] != *timer {
 		r.mu.Unlock()
 		return
 	}
