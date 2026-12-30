@@ -314,18 +314,14 @@ func (p *Pages) useMachineAsHub(st *state.AppState, e state.MachineEntry) {
 		return
 	}
 	hubID := e.HubID
-	st.HubSwitching = true
+	ended := st.AskForHubSwitch()
 	ss.HubActionBusy.Set(true)
 	ss.setMachineStatus("", false)
-	st.Touch(state.DomainConnection)
 	runHubOp(st, func(ctx context.Context) error {
 		return st.Hubs.SwitchHub(ctx, hubID)
 	}, func(err error) {
-		if err != nil || st.ActiveHub.ID == hubID { // else another switch began
-			st.HubSwitching = false
-		}
+		ended()
 		ss.HubActionBusy.Set(false)
-		st.Touch(state.DomainConnection)
 		if err != nil {
 			st.PushToast(state.ToastError, "Hub switch failed", err.Error())
 			return
@@ -655,9 +651,9 @@ func (p *Pages) addDirectMachine(st *state.AppState, activate bool) {
 
 	ss.HubActionBusy.Set(true)
 	ss.setMachineStatus("", false)
+	ended := func() bool { return true }
 	if activate {
-		st.HubSwitching = true
-		st.Touch(state.DomainConnection)
+		ended = st.AskForHubSwitch()
 	}
 	var added state.HubProfileView
 	runHubOp(st, func(ctx context.Context) error {
@@ -666,10 +662,7 @@ func (p *Pages) addDirectMachine(st *state.AppState, activate bool) {
 		return err
 	}, func(err error) {
 		ss.HubActionBusy.Set(false)
-		if activate && (err != nil || added.ID == st.ActiveHub.ID) { // else another switch began
-			st.HubSwitching = false
-			st.Touch(state.DomainConnection)
-		}
+		ended()
 		if err != nil {
 			ss.setMachineStatus(err.Error(), true)
 			st.PushToast(state.ToastError, "Add machine failed", err.Error())

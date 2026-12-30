@@ -479,6 +479,9 @@ type AppState struct {
 	threadUsageLoading map[string]bool
 	threadUsageAt      map[string]time.Time
 	rateLimitGen       int
+
+	hubSwitchSeq uint64 // see AskForHubSwitch
+
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync

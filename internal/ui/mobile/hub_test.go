@@ -381,22 +381,34 @@ func shown(tt *ui.Tester) []string {
 	return out
 }
 
-// overtakenHubs begins a switch to "C" before the answer of the one to "B" is in.
-type overtakenHubs struct{ *mockMobileHubs }
+// overtakenHubs has the user ask for "C" before the end of the switch to "B" is
+// told. shown says whether the app shows "C" by then.
+type overtakenHubs struct {
+	*mockMobileHubs
+	shown bool
+	err   error
+}
 
 func (h overtakenHubs) SwitchHub(ctx context.Context, hubID string) error {
-	err := h.mockMobileHubs.SwitchHub(ctx, hubID)
-	h.use(state.HubProfileView{ID: "C"})
-	h.st.HubSwitching = true
-	return err
+	_ = h.mockMobileHubs.SwitchHub(ctx, hubID)
+	h.st.AskForHubSwitch()
+	if h.shown {
+		h.use(state.HubProfileView{ID: "C"})
+		h.st.HubSwitching = true
+	}
+	return h.err
 }
 
 func TestPhoneLateEndOfASwitch(t *testing.T) {
-	hubs := &mockMobileHubs{saved: []state.HubProfileView{{ID: "B"}, {ID: "C"}}}
-	st := seededAppState(&mockMobileBackend{}, hubs)
-	st.Hubs, st.SavedHubs = overtakenHubs{hubs}, hubs.saved
-	switchHub(st, NewShell(), "B")
-	if st.ActiveHub.ID != "C" || !st.HubSwitching {
-		t.Fatalf("the hub is %q, switching %v", st.ActiveHub.ID, st.HubSwitching)
+	for want, how := range map[string]overtakenHubs{"C": {shown: true}, "B": {}, "B, failed": {err: errors.New("late")}} {
+		hubs := &mockMobileHubs{saved: []state.HubProfileView{{ID: "B"}, {ID: "C"}}}
+		st, sh := seededAppState(&mockMobileBackend{}, hubs), NewShell()
+		how.mockMobileHubs = hubs
+		st.Hubs, st.SavedHubs = how, hubs.saved
+		sh.LastThreadID = "opened since"
+		switchHub(st, sh, "B")
+		if st.ActiveHub.ID != want[:1] || !st.HubSwitching || sh.LastThreadID == "" || sh.HubStatusIsErr {
+			t.Errorf("%s: the hub is %q, switching %v, thread %q, error %v", want, st.ActiveHub.ID, st.HubSwitching, sh.LastThreadID, sh.HubStatusIsErr)
+		}
 	}
 }

@@ -1630,22 +1630,18 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 	}
 
 	s.HubConnectBusy = true
-	st.HubSwitching = true
+	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
 	s.HubStatusIsErr = false
 	s.touch()
 	st.Touch(state.DomainConnection)
 
-	var added state.HubProfileView
 	runHub(st, func(ctx context.Context) error {
-		var err error
-		added, err = st.Hubs.AddAndConnectHub(ctx, params)
+		_, err := st.Hubs.AddAndConnectHub(ctx, params)
 		return err
 	}, func(err error) {
 		s.HubConnectBusy = false
-		if err != nil || added.ID == st.ActiveHub.ID { // else another switch began
-			st.HubSwitching = false
-		}
+		ended()
 		if err != nil {
 			s.HubStatusMsg = err.Error()
 			s.HubStatusIsErr = true
@@ -1679,18 +1675,16 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 	if st == nil || st.Hubs == nil || st.HubSwitching || hubID == "" {
 		return
 	}
-	st.HubSwitching = true
+	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
 	s.HubStatusIsErr = false
 	s.touch()
-	st.Touch(state.DomainConnection)
 	runHub(st, func(ctx context.Context) error {
 		return st.Hubs.SwitchHub(ctx, hubID)
 	}, func(err error) {
-		if err == nil && st.ActiveHub.ID != hubID {
-			return // Another switch began since.
+		if !ended() {
+			return
 		}
-		st.HubSwitching = false
 		if err != nil {
 			s.HubStatusMsg = err.Error()
 			s.HubStatusIsErr = true

@@ -302,22 +302,39 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.Notify()
 }
 
+// AskForHubSwitch shows that a switch the user asked for is on its way. Its end
+// goes to the function it returns, which says no if another was asked for since:
+// what is on screen is then of that one.
+func (s *AppState) AskForHubSwitch() (ended func() bool) {
+	s.hubSwitchSeq++
+	mine := s.hubSwitchSeq
+	s.HubSwitching = true
+	s.Touch(DomainConnection)
+	return func() bool {
+		if mine != s.hubSwitchSeq {
+			return false
+		}
+		s.HubSwitching = false
+		s.Touch(DomainConnection)
+		return true
+	}
+}
+
 // RefreshHubs queries s.Hubs.ListHubs and dispatches updates to SavedHubs and to
 // what is known of ActiveHub. Safe to call when s.Hubs is nil.
 func (s *AppState) RefreshHubs() {
 	if s == nil || s.Hubs == nil {
 		return
 	}
-	ctrl := s.Hubs
+	ctrl, epoch := s.Hubs, s.HubEpoch()
 	if s.Window() == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if list, _, err := ctrl.ListHubs(ctx); err == nil {
-			s.applyHubList(list, s.HubEpoch())
+			s.applyHubList(list, epoch)
 		}
 		return
 	}
-	epoch := s.HubEpoch()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

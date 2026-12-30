@@ -217,8 +217,7 @@ func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.S
 	sh.HubStatusMsg = "Pairing with hub…"
 	sh.HubStatusIsErr = false
 	sh.Sync()
-	st.HubSwitching = true
-	st.Touch(state.DomainConnection)
+	ended := st.AskForHubSwitch()
 
 	hubs := st.Hubs
 	dispatch := mobileAutoPairDispatch
@@ -228,9 +227,7 @@ func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.S
 		dispatch(st, func() {
 			defer sh.Sync()
 			sh.HubConnectBusy = false
-			if err != nil || added.ID == st.ActiveHub.ID { // else another switch began
-				st.HubSwitching = false
-			}
+			ended()
 			if err != nil {
 				sh.HubStatusMsg = err.Error()
 				sh.HubStatusIsErr = true
