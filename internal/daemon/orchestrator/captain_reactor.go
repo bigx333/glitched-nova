@@ -295,8 +295,8 @@ func (e *Engine) deliverAgentNotificationLocked(ctx context.Context, targetID, d
 			return AgentNotificationResult{Item: saved}, nil
 
 		case "interrupt":
+			e.interruptAndAwaitSettleLocked(ctx, target.ID)
 			if target.Subagent != nil {
-				e.interruptAndAwaitSettleLocked(ctx, target.ID)
 				e.bumpThreadStopEpoch(target.ID)
 				if target.ActiveRunID != "" {
 					now := e.nowFn()
@@ -304,8 +304,6 @@ func (e *Engine) deliverAgentNotificationLocked(ctx context.Context, targetID, d
 						return AgentNotificationResult{}, err
 					}
 				}
-			} else {
-				e.stopActiveSessionLocked(ctx, target.ID, false)
 			}
 			// Fall through to start a fresh notification turn.
 
