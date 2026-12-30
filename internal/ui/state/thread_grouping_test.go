@@ -23,6 +23,7 @@ func TestSaveThreadGrouping(t *testing.T) {
 		hub := newSlowHub()
 		s, _, answers := slowAutomations(hub)
 		s.ApplyHubPreferences(old, s.PreferencesSeq())
+		asked := s.PreferencesSeq()
 		var f InFlight
 		var got []error
 		s.SaveThreadGrouping(&f, GroupProjects, func(err error) { got = append(got, err) })
@@ -40,6 +41,10 @@ func TestSaveThreadGrouping(t *testing.T) {
 		}
 		if string(s.Sidebar.ThreadGrouping) != c.group || s.Preferences.SidebarGroup != c.group || s.Preferences.SidebarThreadOrder[0] != c.order {
 			t.Errorf("%s: %q, preferences %q %v", name, s.Sidebar.ThreadGrouping, s.Preferences.SidebarGroup, s.Preferences.SidebarThreadOrder)
+		}
+		// Preferences the hub was asked for before the save are from before it.
+		if s.ApplyHubPreferences(old, asked) || string(s.Sidebar.ThreadGrouping) != c.group {
+			t.Errorf("%s: old preferences undo it", name)
 		}
 		// What another device chooses next is not taken for a change made here.
 		s.ApplyHubPreferences(newer, s.PreferencesSeq())

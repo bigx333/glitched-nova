@@ -55,6 +55,8 @@ func (s *AppState) SaveThreadGrouping(f *InFlight, by ThreadGrouping, done func(
 		if err != nil {
 			return err
 		}
+		s.prefsSeq.Add(1)
+		defer s.prefsSeq.Add(1)
 		return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, nil)
 	}, func(err error) {
 		// Preferences that came meanwhile are from after this save, or else the
