@@ -50,7 +50,13 @@ mix() { # name, hub, machine, app
   local d=$W/$1; ip link set lo up; copy "$R/seed-old" "$d"
   up "$d" "$2" "$3" && { "$R/bin/$4/rc" snap "$d/hub/data" >"$d/snap"; same "$R/seed-old/snap" "$d/snap" "hub $2, machine $3, app $4"; "$R/bin/$4/rc" use "$d/hub/data" "$1"; "$R/bin/$4/rc" snap "$d/hub/data" | grep FAIL; }; down
 }
-net() { unshare --map-current-user -rn true 2>/dev/null; if unshare -Urn true 2>/dev/null; then unshare -Urn "$0" "$@"; else sudo -n unshare -n setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups --ambient-caps +net_admin --inh-caps +net_admin env HOME="$HOME" RC_DIR="$R" W="${W:-}" bash "$0" "$@"; fi; }
+fresh() { ip link set lo up; up "$W/fresh" new new; down; }
+control() { # Does the check notice a lost message, thread and column?
+  local d=$W/control; ip link set lo up; copy "$R/seed-old" "$d"; copy "$d" "$d/broken"
+  sqlite3 "$d/broken/hub/data/nova.sqlite" "delete from messages where id in (select id from messages order by created_at limit 1 offset 9); delete from threads where title='Chat 1'; update projects set name='x' where name='Plain'"
+  db "$d" "$d/broken" "with rows taken out"; up "$d/broken" new new && "$R/bin/new/rc" snap "$d/broken/hub/data" >"$d/snap"; down; same "$R/seed-old/snap" "$d/snap" "with rows taken out"
+}
+net() { if unshare -Urn true 2>/dev/null; then unshare -Urn "$0" "$@"; else sudo -n unshare -n setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups --ambient-caps +net_admin --inh-caps +net_admin env HOME="$HOME" RC_DIR="$R" W="${W:-}" bash "$0" "$@"; fi; }
 
 case "$1" in
 prepare)
@@ -66,11 +72,13 @@ check) export W=$R/run-$(date +%H%M%S); mkdir -p "$W"
   net upgrade old >"$W/up-old.txt" 2>&1 & net upgrade pr >"$W/up-pr.txt" 2>&1 & 
   net mix old-machine new old new >"$W/old-machine.txt" 2>&1 & net mix old-hub old new old >"$W/old-hub.txt" 2>&1 &
   net mix old-app new new old >"$W/old-app.txt" 2>&1 & wait
+  net fresh; python3 "$here/schema.py" new="$W/fresh/hub/data/nova.sqlite" after-old="$W/up-old/after1/hub/data/nova.sqlite" after-pr="$W/up-pr/after1/hub/data/nova.sqlite" >"$W/schema.txt"
   for f in "$W"/*.txt; do echo "=== $(basename "$f" .txt)"; cat "$f"; done; echo "daemon errors:"; grep -hiE 'panic|migrat|fatal|SQLITE' "$W"/*/*/novad.log | sort | uniq -c | sort -rn | head ;;
+control) export W=$R/control-$(date +%H%M%S); mkdir -p "$W"; net control ;;
 build) cd "$R/src-new" || exit 1; O=$R/out; mkdir -p "$O"; t() { local n=$1; shift; if "$@" >"$O/$n.log" 2>&1; then echo "ok   $n"; else echo "FAIL $n"; tail -15 "$O/$n.log"; fi; }
   t go-vet go vet ./cmd/... ./internal/... ; t mygo-vet go tool mygo vet . ; t phonetypes go run ./scripts/phonetypes
   for a in amd64 arm64; do t "novad-linux-$a" env CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -o "$O/novad-linux-$a" ./cmd/novad; done
   for a in amd64 arm64; do t "nova-darwin-$a" env CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -o "$O/nova-darwin-$a" ./cmd/nova; done
   t mygo-build go tool mygo build -skip-dmg ; t nova-cli "$(find build -type f -perm -u+x -size +5M | head -1)" version ;;
-one_seed|upgrade|mix) "$@" ;;
+one_seed|upgrade|mix|fresh|control) "$@" ;;
 esac
