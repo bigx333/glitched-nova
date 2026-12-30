@@ -61,8 +61,6 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 	})
 
 	fullCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
-
 	th1, err := fullCli.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		Kind:  protocol.ThreadKindThread,
 		Title: "Visual Host Thread 1",
@@ -70,6 +68,7 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ThreadCreate 1: %v", err)
 	}
+	agentCli := newAgentClient(t, srv, th1.ID)
 	th2, err := fullCli.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		Kind:  protocol.ThreadKindThread,
 		Title: "Visual Host Thread 2",

@@ -274,6 +274,18 @@ func (s *Server) beforeAgentSend(ctx context.Context, targetID, text string) err
 	return nil
 }
 
+// ownThreadOnly are the methods whose thread is the author of what they make, or
+// the one that asks. TestAgentMethodsAreClassified has what the others do.
+var ownThreadOnly = map[string]bool{
+	protocol.MethodRequestCreate:      true,
+	protocol.MethodReplyActionCreate:  true,
+	protocol.MethodVisualPublish:      true,
+	protocol.MethodArtifactSave:       true,
+	protocol.MethodArtifactAttachPR:   true,
+	protocol.MethodPRAutopilotTrigger: true,
+	protocol.MethodDriveSyncMount:     true,
+}
+
 // holdAgentRPC holds a call made with an agent's token to the rights of that
 // agent's thread. It returns the call to carry out, written again from what
 // was checked, so a field given twice can't slip past the check.
@@ -282,6 +294,17 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 		held any
 		err  error
 	)
+	if ownThreadOnly[req.Method] {
+		p, err := decodeParams[struct {
+			ThreadID string `json:"threadId"`
+		}](req.Params)
+		if err != nil {
+			return req, err
+		}
+		if own := agentThreadFromContext(ctx); own == "" || p.ThreadID != own {
+			return req, forbidden("an agent can call %s only for its own thread", req.Method)
+		}
+	}
 	switch req.Method {
 	case protocol.MethodAutomationCreate:
 		held, err = s.holdAutomationCreate(ctx, req)
@@ -321,14 +344,12 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 		}
 		return req, s.beforeAgentSend(ctx, p.ThreadID, p.Summary)
 	case protocol.MethodRequestCreate:
-		// The user takes a card for a question of the thread it is in, whose
-		// agent gets the answer.
 		p, err := decodeParams[protocol.RequestCreateParams](req.Params)
 		if err != nil {
 			return req, err
 		}
-		if own := agentThreadFromContext(ctx); p.ThreadID != own {
-			return req, forbidden("an agent can ask only in its own thread")
+		if own := s.agentSelf(ctx); p.Kind == protocol.RequestKindEnvRequest && (own.ParentThreadID != "" || own.Kind == protocol.ThreadKindSubagent) {
+			return req, forbidden("a child thread can't ask the user for credentials; ask the thread that started it")
 		}
 		held = p
 	case protocol.MethodMemorySave:
@@ -345,12 +366,19 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 		}
 		return req, s.mayDrive(ctx, p.ID, "change it")
 	case protocol.MethodReplyActionCreate:
-		// Its buttons start threads with the rights of the thread they are in.
 		p, err := decodeParams[protocol.ReplyActionCreateParams](req.Params)
 		if err != nil {
 			return req, err
 		}
-		return req, s.mayDrive(ctx, p.ThreadID, "add it there")
+		p.RunID = "" // That of the reply, which the handler finds if none is named.
+		if p.MessageID != "" {
+			msg, err := s.store.GetMessage(ctx, p.MessageID)
+			if err != nil || msg.ThreadID != p.ThreadID || msg.Role != protocol.RoleAssistant {
+				return req, forbidden("an agent can add buttons only to its own replies")
+			}
+			p.RunID = msg.RunID
+		}
+		held = p
 	case protocol.MethodCaptainCrewAdd:
 		return req, s.holdCrewAdd(ctx, req)
 	default:

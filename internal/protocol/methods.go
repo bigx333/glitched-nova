@@ -3,6 +3,8 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -444,6 +446,9 @@ var agentAllowedMethods = map[string]bool{
 	MethodArtifactSave:      true,
 	MethodArtifactAttachPR:  true,
 }
+
+// AgentMethods returns the methods that agents may call, in no order.
+func AgentMethods() []string { return slices.Collect(maps.Keys(agentAllowedMethods)) }
 
 // RequiredScope returns the minimum Scope required to invoke method.
 func RequiredScope(method string) Scope {
