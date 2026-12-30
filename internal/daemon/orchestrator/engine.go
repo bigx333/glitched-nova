@@ -4096,6 +4096,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 		as.awaitRelease(held)
 	}
 
+	e.flushStreamedText(ctx, as) // While a fork still finds the session.
 	e.sessionsMu.Lock()
 	if e.sessions[as.threadID] == as {
 		delete(e.sessions, as.threadID)
@@ -5981,6 +5982,7 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 // stopSession interrupts the turn of as, or with teardown ends as itself.
 func (e *Engine) stopSession(ctx context.Context, as *activeSession, teardown bool) {
 	if teardown {
+		e.flushStreamedText(ctx, as) // While a fork still finds the session.
 		e.sessionsMu.Lock()
 		if e.sessions[as.threadID] == as {
 			delete(e.sessions, as.threadID)

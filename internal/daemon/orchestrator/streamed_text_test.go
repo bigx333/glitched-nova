@@ -84,6 +84,14 @@ func TestForkHasTheWholeReply(t *testing.T) {
 		{"turn ends", "Before steer. More.", func(eng *Engine, as *activeSession) {
 			eng.handleProviderEvent(t.Context(), as, turnEndEvent(nil))
 		}},
+		{"agent exits", "Before steer. More.", func(_ *Engine, as *activeSession) {
+			_ = as.session.Close()
+			<-as.pumpDone
+		}},
+		{"session is torn down", "Before steer. More.", func(eng *Engine, as *activeSession) {
+			eng.stopSession(t.Context(), as, true)
+			<-as.pumpDone
+		}},
 		{"split for a steer", "Before steer. More.", func(eng *Engine, as *activeSession) {
 			eng.handleProviderEvent(t.Context(), as, textEvent("api-msg-2", "Next."))
 		}},
