@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -298,10 +299,13 @@ func (e *moveEnv) addEdge(t *testing.T, proxy *sendProxy) string {
 
 func TestOneMoveAtATime(t *testing.T) {
 	e := newMoveEnv(t)
-	arrived, goOn := make(chan struct{}, 9), make(chan struct{})
+	arrived, goOn := make(chan struct{}), make(chan struct{})
+	var sends atomic.Int32
 	edge := e.addEdge(t, &sendProxy{onSend: func(id uint64) *protocol.Response {
-		arrived <- struct{}{}
-		<-goOn
+		if sends.Add(1) == 1 {
+			close(arrived)
+			<-goOn
+		}
 		res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeForbidden, "not today", false))
 		return &res
 	}})
@@ -311,7 +315,9 @@ func TestOneMoveAtATime(t *testing.T) {
 		first <- e.cli.Call(t.Context(), protocol.MethodThreadMoveHost, move, nil)
 	}()
 	<-arrived
-	_, err := e.hubMove(t, move)
+	soon, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := e.cli.Call(soon, protocol.MethodThreadMoveHost, move, nil)
 	var rpcErr *protocol.RPCError
 	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeConflict || rpcErr.Message != "This thread is already being moved to Edge." {
 		t.Errorf("the second move: %v", err)
@@ -340,9 +346,9 @@ func TestMoveKeepsAThreadThatGotAMessageAtTheEnd(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			archived := false
+			var archived atomic.Bool
 			edge := e.addEdge(t, &sendProxy{onArchive: func() {
-				archived = true
+				archived.Store(true)
 				if name == "a message came" {
 					say(t, e.peer.Store(), away.ID, "one more thing")
 				}
@@ -351,14 +357,14 @@ func TestMoveKeepsAThreadThatGotAMessageAtTheEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			if name == "the hub keeps one" {
-				archived = true // It doesn't even ask.
+				archived.Store(true) // It doesn't even ask.
 				if err := e.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: edge, Params: protocol.MessageSendParams{CommandID: "w", ThreadID: away.ID, Text: "later"}, Shown: protocol.QueuedMessage{ID: "w", ThreadID: away.ID, Text: "later"}}); err != nil {
 					t.Fatal(err)
 				}
 			}
 			res, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: away.ID, TargetHostID: "local", WorktreeMode: "scratch", ArchiveSource: true})
-			if err != nil || !archived || late != (len(res.Warnings) == 1 && strings.Contains(res.Warnings[0], "the old thread stays active")) {
-				t.Errorf("moved: %q, %v; asked to archive: %v", res.Warnings, err, archived)
+			if err != nil || !archived.Load() || late != (len(res.Warnings) == 1 && strings.Contains(res.Warnings[0], "the old thread stays active")) {
+				t.Errorf("moved: %q, %v; asked to archive: %v", res.Warnings, err, archived.Load())
 			}
 			if old, err := e.peer.Store().GetThread(ctx, away.ID); err != nil || old.Archived == late {
 				t.Errorf("the old thread is archived: %v, %v", old.Archived, err)

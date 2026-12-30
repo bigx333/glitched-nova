@@ -90,17 +90,6 @@ func MoveThreadToHost(
 		return protocol.ThreadMoveHostResult{}, params.NoCaptain
 	}
 
-	// One move at a time, or each of them leaves a thread that goes on.
-	target := "another machine"
-	if h, err := mgr.GetHost(ctx, protocol.HostGetParams{ID: params.TargetHostID}); err == nil {
-		target = firstNonEmpty(h.Name, target)
-	}
-	moving := [2]string{srcHostID, srcThread.ID}
-	if to, taken := mgr.moves.LoadOrStore(moving, target); taken {
-		return protocol.ThreadMoveHostResult{}, protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("This thread is already being moved to %s.", to), false)
-	}
-	defer mgr.moves.Delete(moving)
-
 	if params.CaptainMode != "" {
 		srcThread.PermissionMode = params.CaptainMode
 	}
@@ -513,16 +502,21 @@ type LocalRuns interface {
 	StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error
 	HasActiveRun(threadID string) bool
 	CheckThreadModel(ctx context.Context, providerID, modelID string) error
-	ArchiveIfLast(ctx context.Context, threadID, lastMessageID string) (protocol.Thread, error)
+	LockThread(threadID string) (unlock func())
+	ArchiveIfLast(ctx context.Context, threadID, lastMessageID string) error
 }
 
 // archiveSource archives the thread that was moved, or returns a conflict if
 // last isn't its last message any more.
 func archiveSource(ctx context.Context, localStore *store.Store, runs LocalRuns, srcClient *client.Client, threadID, last string) error {
 	if srcClient == nil {
-		_, err := runs.ArchiveIfLast(ctx, threadID, last)
+		if err := runs.ArchiveIfLast(ctx, threadID, last); err != nil {
+			return err
+		}
+		_, err := localStore.SetThreadArchived(ctx, threadID, true) // Its subagents too.
 		return err
 	}
+	defer runs.LockThread(threadID)() // The hub keeps no message for it meanwhile.
 	changed := protocol.NewRPCError(protocol.ErrCodeConflict, "something came after the last message that was copied", false)
 	if localStore != nil { // The hub keeps messages that its machine didn't take yet.
 		if waiting, err := localStore.WaitingMessages(ctx, threadID); err != nil {

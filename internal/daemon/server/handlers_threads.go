@@ -1945,8 +1945,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err != nil {
 				return nil, err
 			}
-			if p.IfLastMessage != nil { // Before it ends the subagents.
-				if err := s.engine.CheckLast(ctx, p.ID, *p.IfLastMessage); err != nil {
+			if p.IfLastMessage != nil { // Before anything else ends.
+				if err := s.engine.ArchiveIfLast(ctx, p.ID, *p.IfLastMessage); err != nil {
 					return nil, err
 				}
 			}
@@ -1954,12 +1954,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 		}
-		var th protocol.Thread
-		if p.Value && p.IfLastMessage != nil {
-			th, err = s.engine.ArchiveIfLast(ctx, p.ID, *p.IfLastMessage)
-		} else {
-			th, err = s.store.SetThreadArchived(ctx, p.ID, p.Value)
-		}
+		th, err := s.store.SetThreadArchived(ctx, p.ID, p.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -2252,6 +2247,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "host manager unavailable", false)
 		}
 		p.ThreadID, p.TargetHostID = strings.TrimSpace(p.ThreadID), strings.TrimSpace(p.TargetHostID)
+		// One move at a time, or each of them makes a thread that goes on.
+		if to, taken := s.moves.LoadOrStore(p.ThreadID, s.hostLabel(ctx, p.TargetHostID)); taken {
+			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("This thread is already being moved to %s.", to), false)
+		}
+		defer s.moves.Delete(p.ThreadID)
 		captain, cerr := s.captain(ctx, p.ThreadID)
 		isCaptain := cerr == nil && captain.Kind == protocol.ThreadKindCaptain
 		done, noCaptain := s.placeCaptain(ctx, p.TargetHostID, "") // Its machine may still say that it is one.

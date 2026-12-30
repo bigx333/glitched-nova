@@ -141,7 +141,10 @@ func (s *Server) keepMessage(ctx context.Context, hostID string, p protocol.Mess
 			qm.Attachments = append(qm.Attachments, att)
 		}
 	}
-	if err := s.store.AddWaitingMessage(ctx, store.WaitingMessage{HostID: hostID, Params: p, Shown: qm}); err != nil {
+	unlock := s.engine.LockThread(p.ThreadID) // A move may be about to archive it.
+	err := s.store.AddWaitingMessage(ctx, store.WaitingMessage{HostID: hostID, Params: p, Shown: qm})
+	unlock()
+	if err != nil {
 		return nil, err
 	}
 	_ = s.retryWaiting(ctx, hostID, p.ThreadID) // It is kept, whatever becomes of this.

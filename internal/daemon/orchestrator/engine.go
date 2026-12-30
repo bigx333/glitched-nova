@@ -6436,19 +6436,16 @@ func (e *Engine) threadBusy(thread protocol.Thread) bool {
 	return thread.Status == protocol.ThreadStatusWorking || e.hasActiveRun(thread.ID) || e.followUpPending(thread.ID)
 }
 
-// ArchiveIfLast archives a thread, unless CheckLast has something against it. No
-// message gets in between.
-func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID string) (protocol.Thread, error) {
-	defer e.threadLocks.Lock(threadID)()
-	if err := e.CheckLast(ctx, threadID, lastMessageID); err != nil {
-		return protocol.Thread{}, err
-	}
-	return e.store.SetThreadArchived(ctx, threadID, true)
+// LockThread keeps messages and turns of a thread from starting until unlock.
+func (e *Engine) LockThread(threadID string) (unlock func()) {
+	return e.threadLocks.Lock(threadID)
 }
 
-// CheckLast returns a conflict if a thread has a newer message than
-// lastMessageID, or one that waits, or a turn that runs.
-func (e *Engine) CheckLast(ctx context.Context, threadID, lastMessageID string) error {
+// ArchiveIfLast archives a thread, but not its subagents. It returns a conflict
+// if the thread has a newer message than lastMessageID, one that waits, or a
+// turn that runs. No message gets in between.
+func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID string) error {
+	defer e.threadLocks.Lock(threadID)()
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
 		return err
@@ -6464,7 +6461,7 @@ func (e *Engine) CheckLast(ctx context.Context, threadID, lastMessageID string) 
 	if last != lastMessageID || len(page.Queue) > 0 || thread.AtWork() || e.threadBusy(thread) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "The thread has new messages or work.", false)
 	}
-	return nil
+	return e.store.ArchiveOnlyThread(ctx, threadID)
 }
 
 // LivePermissionModes are what turns of the thread were started with: begun is
