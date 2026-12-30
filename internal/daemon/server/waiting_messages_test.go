@@ -714,6 +714,9 @@ func TestStoreFailsBeforeTheSend(t *testing.T) {
 	for range 3 {
 		h.hub.MachineOnline(h.hostID)
 		time.Sleep(200 * time.Millisecond)
+		if q := h.waiting(); len(q) != 1 || q[0].Error != "" {
+			t.Fatalf("the machine was reached, waiting %+v", q)
+		}
 	}
 	sql(`DROP TRIGGER no_send`)
 	time.Sleep(300 * time.Millisecond)
