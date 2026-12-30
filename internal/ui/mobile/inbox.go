@@ -548,79 +548,33 @@ func computeMobileSnoozeUntil(now time.Time, preset string) time.Time {
 }
 
 func snoozeMobileThread(st *state.AppState, threadID string, until time.Time, label string) {
-	if st == nil || threadID == "" {
-		return
-	}
 	u := until.UTC()
-	snoozed := protocol.DispositionSnoozed
-	if th, ok := st.FindThread(threadID); ok {
-		th.Disposition = snoozed
-		th.Settled = false
-		th.SnoozedUntil = &u
-	}
-	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
-		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{
-			ID:           threadID,
-			Disposition:  &snoozed,
-			SnoozedUntil: &u,
-		})
-		return err
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Snooze failed", err.Error())
-		}
-	})
 	st.PushToast(state.ToastInfo, "Snoozed", label)
+	setDisposition(st, threadID, "Snooze failed", protocol.DispositionSnoozed, &u)
 }
 
 func settleMobileThread(st *state.AppState, threadID string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	settled := protocol.DispositionSettled
-	if th, ok := st.FindThread(threadID); ok {
-		th.Disposition = settled
-		th.Settled = true
-		th.SnoozedUntil = nil
-	}
-	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
-		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{
-			ID:          threadID,
-			Disposition: &settled,
-			ClearSnooze: true,
-		})
-		return err
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Settle failed", err.Error())
-		}
-	})
 	st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "")
+	setDisposition(st, threadID, "Settle failed", protocol.DispositionSettled, nil)
 }
 
 func reopenMobileThread(st *state.AppState, threadID string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	open := protocol.DispositionOpen
-	if th, ok := st.FindThread(threadID); ok {
-		th.Disposition = open
-		th.Settled = false
-		th.SnoozedUntil = nil
-	}
-	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
-		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{
-			ID:          threadID,
-			Disposition: &open,
-			ClearSnooze: true,
-		})
-		return err
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Move to inbox failed", err.Error())
-		}
-	})
 	st.PushToast(state.ToastInfo, "Back in inbox", "")
+	setDisposition(st, threadID, "Move to inbox failed", protocol.DispositionOpen, nil)
+}
+
+// setDisposition moves a thread to another list, and back if the hub refuses.
+func setDisposition(st *state.AppState, threadID, failed string, to protocol.ThreadDisposition, until *time.Time) {
+	st.TryThreadChange(phoneRunCall(st), threadID, failed, func(th *protocol.Thread) {
+		th.Disposition, th.Settled, th.SnoozedUntil = to, to == protocol.DispositionSettled, until
+	}, func(cur *protocol.Thread, tried, was protocol.Thread) {
+		state.Back(&cur.Disposition, tried.Disposition, was.Disposition)
+		state.Back(&cur.Settled, tried.Settled, was.Settled)
+		state.Back(&cur.SnoozedUntil, tried.SnoozedUntil, was.SnoozedUntil)
+	}, func(ctx context.Context, hub state.Backend) error {
+		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: threadID, Disposition: &to, SnoozedUntil: until, ClearSnooze: until == nil})
+		return err
+	})
 }
 
 func archiveThread(st *state.AppState, threadID string) {

@@ -162,6 +162,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Projects = nil
 	s.Worktrees = nil
 	s.Threads = nil
+	s.Archived = ArchivedThreads{}
 	s.Subagents = nil
 	s.ActiveReplyActions = make(map[string][]protocol.ReplyAction)
 	s.PressingReplyActions = make(map[string]bool)
