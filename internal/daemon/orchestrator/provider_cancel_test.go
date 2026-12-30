@@ -143,6 +143,12 @@ func TestProvidersCancelIsNoStopByTheUser(t *testing.T) {
 					return string(raw)
 				}
 				waitUntil(t, 5*time.Second, func() bool { return strings.Contains(unread(starter.ID), "mate-run") }, "the starter has no news")
+				// A signal after the turn's end would start a turn for it.
+				waitUntil(t, 5*time.Second, func() bool {
+					told := false
+					w.eng.toldNews.Range(func(_, to any) bool { told = told || to == starter.ID; return true })
+					return told
+				}, "the starter's news was not signalled")
 
 				captainHas := func(text string) func() bool {
 					return func() bool {
