@@ -199,7 +199,7 @@ func (s *Server) pushOpenRequests(hostID string) {
 	})
 }
 
-// pushText returns what a notification says. Unless the user wants to see the
+// pushText returns what a notification says. If the user hides the
 // thread's title, it is the same for all threads: it goes through Google and
 // may show on a locked phone.
 func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body string, tell bool, err error) {
@@ -208,13 +208,13 @@ func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body 
 		return "", "", false, err
 	}
 	crew := false
-	if prefs.PushThreadTitles || ev.RunStatus == protocol.RunStatusCompleted {
+	if !prefs.PushHideTitles || ev.RunStatus == protocol.RunStatusCompleted {
 		var th protocol.Thread
 		th, err = s.threadForPush(ctx, ev)
 		if errors.Is(err, store.ErrNotFound) {
 			return "", "", false, nil // deleted
 		}
-		if prefs.PushThreadTitles {
+		if !prefs.PushHideTitles {
 			body = th.Title
 		}
 		_, noLink := s.store.CrewLink(ctx, ev.ThreadID)

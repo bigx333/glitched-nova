@@ -119,7 +119,10 @@ func (f *pushSettings) remove(st *state.AppState, phone protocol.PushPhone) {
 func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	f := newPushSettings()
 	f.tell = ui.Current().Announce
-	f.load(st)
+	ui.Watch(func() uint64 {
+		st.Track(state.DomainConnection)
+		return st.HubEpoch()
+	}, func(uint64, uint64) { f.load(st) })
 	ui.OnCleanup(func() {
 		f.close()
 		f.gone = true
@@ -187,11 +190,11 @@ func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Pale
 				})
 			})
 		})
-		settingRowItem("push-titles", "Show the thread's title", "Notifications sent to phones name the thread. They go through Google, and may show on a locked phone. They never have text from a chat.", "push notifications phone title privacy", q, pal, func() {
+		settingRowItem("push-titles", "Show the thread's title", "Notifications sent to phones name the thread. Its title then goes through the servers of Google or Apple, and may show on a locked phone. Text from a chat is never sent.", "push notifications phone title privacy", q, pal, func() {
 			prefSwitch(st, "set-push-titles", "Show the thread's title", func() bool {
-				return st.Preferences.PushThreadTitles
+				return !st.Preferences.PushHideTitles
 			}, func(v bool) {
-				st.Preferences.PushThreadTitles = v
+				st.Preferences.PushHideTitles = !v
 			})
 		})
 		ui.DynamicOn(f.rev.Get, func(int) {

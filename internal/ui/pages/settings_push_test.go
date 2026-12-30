@@ -141,7 +141,7 @@ func TestPushSettings(t *testing.T) {
 	}
 
 	click("Show the thread's title")
-	if !st.Preferences.PushThreadTitles {
-		t.Error("the title stays off")
+	if !st.Preferences.PushHideTitles {
+		t.Error("the title stays on")
 	}
 }

@@ -70,6 +70,14 @@ func TestTheHubPushesToPhones(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 
+	hide := func(titles string) {
+		t.Helper()
+		if _, err := hub.Store().UpdatePreferences(ctx, []byte(`{"pushHideThreadTitles":`+titles+`}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hide("true")
+
 	// wants waits for one notification, about a thread.
 	wants := func(when, threadID, title string) {
 		t.Helper()
@@ -119,16 +127,12 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	ask(crew)
 	wants("crew that asks", crew.ID, "Nova needs your input")
 
-	if _, err := hub.Store().UpdatePreferences(ctx, []byte(`{"pushThreadTitles":true}`)); err != nil {
-		t.Fatal(err)
-	}
+	hide("false")
 	other := thread("", protocol.ThreadCreateParams{})
 	ask(other)
 	eventually(t, 20*time.Second, func() bool { got := google.Take(); return len(got) == 1 && strings.Contains(got[0], "Secret plan") }, "the title")
 
-	if _, err := hub.Store().UpdatePreferences(ctx, []byte(`{"pushThreadTitles":false}`)); err != nil {
-		t.Fatal(err)
-	}
+	hide("true")
 
 	// In front, the app shows it by itself. A phone that is gone can't say so.
 	call(protocol.MethodPushPresence, protocol.PushPresenceParams{PhoneID: "pixel", InFront: true})
