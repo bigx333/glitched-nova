@@ -179,6 +179,7 @@ const defaultProviderTurnWatchdog = 10 * time.Minute
 // steer only inferred as answered, it reopens the steer's run instead.
 func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 	epoch := e.noteTurnBegins(as.threadID)
+	as.turnBeginsLocked()
 	fu := &followUpTurn{started: true, stopEpoch: epoch}
 	if as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
 		fu.runID = as.lastSettledRunID

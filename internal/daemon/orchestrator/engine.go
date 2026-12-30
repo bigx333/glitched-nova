@@ -407,9 +407,9 @@ type activeSession struct {
 	waiting   *waitingRun
 	stoppedAt time.Time
 	stoppedRunID string
-	// tornDown is set when a stop by the user ends the session with its process.
-	// Whatever run it has then was stopped, also one that began just now.
-	tornDown bool
+	// stop is the user's: from before it is carried out, any end of the turn is
+	// that stop's. See whyTurnEnded.
+	stop userStop
 	// idleSince is when its last run ended, and toolsSince when its first
 	// tool began, see rest.go.
 	idleSince  time.Time
@@ -1839,6 +1839,8 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	e.stopWait(e.session(p.ThreadID))
 	e.finishThreadFollowUp(p.ThreadID)
 
+	// Before all that ends the turn, which may also end by itself meanwhile.
+	unmark := e.session(p.ThreadID).markStop(p.Teardown)
 	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
 
 	now := e.nowFn()
@@ -1865,6 +1867,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		},
 	}, nil)
 	if err != nil {
+		unmark()
 		return err
 	}
 	if stoppedPrepRunID != "" {
@@ -1879,11 +1882,6 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
 	// lane is waiting on a blocking TurnControl hook.
 	e.noteStoppedRun(p.ThreadID, target.ActiveRunID)
-	if as := e.session(p.ThreadID); as != nil && p.Teardown {
-		as.mu.Lock()
-		as.tornDown = true
-		as.mu.Unlock()
-	}
 	e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
 	if target.Subagent != nil && target.ActiveRunID != "" && (p.Teardown || !e.hasActiveRun(target.ID)) {
 		// A cold start may have no session to emit an interrupted event.
@@ -3256,6 +3254,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
 	as.runStopEpoch = e.noteTurnBegins(thread.ID)
+	as.turnBeginsLocked()
 	if p.CwdOverride != "" {
 		as.isolatedWorktree = true
 	}
@@ -4911,17 +4910,54 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 }
 
+// userStop is what the user's stop ends.
+type userStop int
+
+const (
+	stopNothing userStop = iota
+	stopTurn
+	stopSession // With its process, so also any turn that begins meanwhile.
+)
+
+// markStop marks what the user stops. The returned function takes that back, if
+// the stop can't be carried out.
+func (as *activeSession) markStop(teardown bool) (unmark func()) {
+	if as == nil {
+		return func() {}
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	before := as.stop
+	if teardown {
+		as.stop = stopSession
+	} else {
+		as.stop = max(as.stop, stopTurn)
+	}
+	return func() {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		as.stop = before
+	}
+}
+
+// turnBeginsLocked forgets the stop of the turn before.
+func (as *activeSession) turnBeginsLocked() {
+	if as.stop == stopTurn {
+		as.stop = stopNothing
+	}
+}
+
 // whyTurnEnded tells the user's stop from an end by the provider. Providers say
 // "interrupted" also of a turn that they canceled themselves, which has failed
 // like any other, and "aborted" if the user's stop ended their process too.
 func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string, string) {
 	as.mu.Lock()
-	tornDown, ctrl := as.tornDown, as.ctrl
+	stopped, ctrl := as.stop != stopNothing, as.ctrl
 	as.mu.Unlock()
 	switch {
-	case outcome == "aborted" && tornDown:
+	case stopped && (outcome == "aborted" || outcome == "interrupted"):
 		return "interrupted", ""
-	case outcome == "interrupted" && ctrl != nil && !ctrl.StopRequested():
+	case outcome == "interrupted" && ctrl != nil && !ctrl.StopRequested(): // Nor by a message that interrupts.
 		return "error", cmp.Or(errMsg, "The provider canceled the turn.")
 	}
 	return outcome, errMsg
@@ -5283,15 +5319,18 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 
 	// 6. Append synthetic Done entry to RunJournal (flushes immediately).
-	if j := e.store.Journal(); j != nil {
-		donePayload, _ := json.Marshal(map[string]any{"outcome": turnOutcome, "status": runStatus, "error": errMsg})
-		_, _, _ = j.Append(as.threadID, store.JournalEntry{
-			Kind:      store.JournalKindDone,
-			RunID:     runID,
-			Payload:   donePayload,
-			Timestamp: now,
-		})
+	journalDone := func(outcome string) {
+		if j := e.store.Journal(); j != nil {
+			donePayload, _ := json.Marshal(map[string]any{"outcome": outcome, "status": runStatus, "error": errMsg})
+			_, _, _ = j.Append(as.threadID, store.JournalEntry{
+				Kind:      store.JournalKindDone,
+				RunID:     runID,
+				Payload:   donePayload,
+				Timestamp: now,
+			})
+		}
 	}
+	journalDone(turnOutcome)
 
 	// 7. Commit TurnEnd/RunEnd events + decoupled async checkpoint.capture effect
 	// AFTER turn completion so slow git hashing never blocks turn completion!
@@ -5421,6 +5460,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			if outcome == "error" { // The run was stored as completed.
 				now, runStatus, errMsg = e.nowFn(), protocol.RunStatusFailed, said
 				_ = e.store.UpdateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
+				journalDone(outcome)
 				runEndDelta.Timestamp, runEndDelta.RunEnd.Status, runEndDelta.RunEnd.Error = now, runStatus, errMsg
 				runEndRaw, _ = json.Marshal(runEndDelta)
 				defer e.EmitHint(ctx, threadHint.Table, threadHint.Op, threadHint.EntityID, threadHint.Scopes)

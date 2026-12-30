@@ -111,7 +111,8 @@ func cancelingAgent(t *testing.T, driverID, scenario, dir string) provider.Provi
 // of it. Only the user's own stop keeps news from starting the thread (CAP-198).
 func TestProvidersCancelIsNoStopByTheUser(t *testing.T) {
 	for _, driverID := range []string{provider.ClaudeDriverID, "codex"} {
-		for _, end := range []string{"canceled by the provider", "stopped by the user", "torn down by the user", "torn down as its run reopens"} {
+		for _, end := range []string{"canceled by the provider", "stopped by the user", "torn down by the user", "torn down as its run reopens",
+			"canceled after a stop that failed", "stopped as the provider cancels it"} {
 			t.Run(driverID+" "+end, func(t *testing.T) {
 				t.Parallel()
 				ctx, dir := t.Context(), t.TempDir()
@@ -161,9 +162,18 @@ func TestProvidersCancelIsNoStopByTheUser(t *testing.T) {
 					out, _ := w.st.ListRuns(context.Background(), starter.ID)
 					return out
 				}
-				canceled, want := end == "canceled by the provider", protocol.RunStatusInterrupted
+				canceled, want := strings.HasPrefix(end, "canceled"), protocol.RunStatusInterrupted
+				during := func() {} // The stop.
+				w.eng.AddOnThreadStop(func(string) string { during(); return "" })
 				if canceled {
 					want = protocol.RunStatusFailed
+					if end == "canceled after a stop that failed" {
+						stopCtx, giveUp := context.WithCancel(ctx)
+						during = giveUp
+						if err := w.eng.StopThread(stopCtx, "", protocol.ThreadStopParams{ThreadID: starter.ID, Teardown: true}); err == nil {
+							t.Fatal("the stop didn't fail")
+						}
+					}
 					if err := os.WriteFile(filepath.Join(dir, "cancel"), nil, 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -173,7 +183,13 @@ func TestProvidersCancelIsNoStopByTheUser(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					if err := w.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: starter.ID, Teardown: end != "stopped by the user"}); err != nil {
+					if end == "stopped as the provider cancels it" {
+						during = func() {
+							_ = os.WriteFile(filepath.Join(dir, "cancel"), nil, 0o600)
+							waitUntil(t, 10*time.Second, func() bool { return !w.eng.hasActiveRun(starter.ID) }, "the turn never ended")
+						}
+					}
+					if err := w.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: starter.ID, Teardown: strings.HasPrefix(end, "torn down")}); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -236,6 +252,13 @@ func TestProviderCancelsTheTurnForASteer(t *testing.T) {
 		raw, _ := json.Marshal(items)
 		return strings.Contains(string(raw), "canceled the turn")
 	}, "the Captain never heard of the canceled turn")
+	path, err := w.st.Journal().JournalPath(th.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if journal, err := os.ReadFile(path); err != nil || !strings.Contains(string(journal), `"status":"failed"`) {
+		t.Errorf("the journal doesn't say that the run failed: %s, %v", journal, err)
+	}
 	runs, _ := w.st.ListRuns(ctx, th.ID)
 	queue, _ := w.st.ListQueuedMessages(ctx, th.ID)
 	if len(runs) != 1 || runs[0].Status != protocol.RunStatusFailed || len(queue) != 1 {
