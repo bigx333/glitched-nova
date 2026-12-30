@@ -23,6 +23,9 @@ func init() {
 		Render: renderPullsPage,
 		ItemTitle: func(st *state.AppState, id string) string {
 			_ = st.Track(state.DomainData)
+			if _, part, ok := strings.Cut(id, "?"); ok {
+				return pullPlaceTitle(part)
+			}
 			if pr := pulls.Find(st, id); pr != nil {
 				return "#" + strconv.Itoa(pr.Number)
 			}
@@ -37,6 +40,7 @@ type pullsUI struct {
 	hubEpoch   uint64
 	refreshing *ui.Signal[bool]
 	review     *ui.Signal[bool] // the sheet a review is written in
+	chat       *ui.Signal[bool] // the sheet a thread is started in
 }
 
 // pullsFor returns the page's state for the hub in use. What is being written
@@ -44,10 +48,10 @@ type pullsUI struct {
 func (s *Shell) pullsFor(st *state.AppState) *pullsUI {
 	epoch := st.HubEpoch()
 	if s.pulls == nil {
-		s.pulls = &pullsUI{State: pulls.New(), hubEpoch: epoch, refreshing: ui.NewSignal(false), review: ui.NewSignal(false)}
+		s.pulls = &pullsUI{State: pulls.New(), hubEpoch: epoch, refreshing: ui.NewSignal(false), review: ui.NewSignal(false), chat: ui.NewSignal(false)}
 	}
 	if s.pulls.hubEpoch != epoch {
-		s.pulls = &pullsUI{State: s.pulls.OnlyDrafts(), hubEpoch: epoch, refreshing: ui.NewSignal(false), review: ui.NewSignal(false)}
+		s.pulls = &pullsUI{State: s.pulls.OnlyDrafts(), hubEpoch: epoch, refreshing: ui.NewSignal(false), review: ui.NewSignal(false), chat: ui.NewSignal(false)}
 	}
 	return s.pulls
 }
@@ -74,7 +78,9 @@ func renderPullsPage(st *state.AppState, s *Shell, id string) {
 	}, func(uint64) {
 		ps := s.pullsFor(st)
 		pulls.KeepListed(st)
-		if id != "" {
+		if id, part, ok := strings.Cut(id, "?"); ok {
+			renderPullPlace(st, s, ps, id, part)
+		} else if id != "" {
 			renderPull(st, s, ps, id)
 		} else {
 			renderPullList(st, s, ps)

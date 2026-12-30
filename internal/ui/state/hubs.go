@@ -205,6 +205,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.rosterFloor = s.rosterGen.Load()
 	s.hubEpoch.Add(1)
 	s.hubPrefs = nil
+	s.AwaitHubPreferences()
 	s.CustomThemes = nil
 	s.rosterMaxGen = s.rosterFloor
 	s.requestsChangedAt = nil
