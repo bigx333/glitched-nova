@@ -309,7 +309,7 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 				Label("View diff for "+label).Tooltip("Open Diffs").Style(
 				style.Width(style.Fill), style.Height(theme.SizeCompact.Height()), style.Align(style.Center), style.Gap(theme.Space8),
 				style.Cursor(style.CursorPointer), style.Radius(theme.ControlRadius),
-				style.Hover(style.Background(style.Palette.SurfaceHover)), theme.HoverFade,
+				style.Hover(style.Background(style.Palette.SurfaceHover)), theme.RowFade,
 			).OnClick(openDiff).Children(func() {
 				theme.Icon("doc.on.doc", 13, style.Palette.TextMuted)
 				dynLabel(theme.SmallStrong, label, func(p theme.Palette) style.Color { return p.TextSecondary }).Style(style.SingleLine(true))
@@ -421,7 +421,7 @@ func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneSt
 						style.Gap(theme.Space8),
 						style.Radius(theme.RowRadius),
 						style.Hover(style.Background(style.Palette.SurfaceHover)),
-						theme.HoverFade,
+						theme.RowFade,
 					)
 				row.Children(func() {
 					ui.Checkbox(checkedSig, "").Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)).
