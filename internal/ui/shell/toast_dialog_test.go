@@ -118,8 +118,9 @@ func TestToastLeavesTheDialogAlone(t *testing.T) {
 	still("as the toast came", "b")
 	title, _ := tt.Find("Captain not started")
 	for _, p := range []ui.Point{
-		{X: float32(at.Min.X + 60), Y: float32(at.Max.Y - 4)}, // its edge
-		{X: title.X + 5, Y: title.Y + title.H/2},              // its text
+		{X: float32(at.Min.X + 170), Y: float32(at.Max.Y) - 0.5}, // its border
+		{X: float32(at.Min.X + 60), Y: float32(at.Max.Y - 4)},    // its padding
+		{X: title.X + 5, Y: title.Y + title.H/2},                 // its text
 	} {
 		tt.ClickAt(p)
 		tt.Frame()

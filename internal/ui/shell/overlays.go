@@ -98,6 +98,10 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 
 	card := theme.PopoverSurface(ui.Row().Key("toast-"+t.ID), theme.Palette{}).
 		Style(s.Width(s.Fill), s.Padding(10, theme.Space12), s.Align(s.Start), s.Gap(10)).
+		// With a dialog open, a press beside the buttons stays with the toast,
+		// or it would close the dialog. Otherwise it goes on to the page.
+		OnHover(func(bool) {}).
+		PassThrough(func() bool { return !theme.ModalOpen(c) }).
 		KeepFocus()
 
 	if !reduceMotion {
@@ -121,11 +125,6 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 	}
 
 	card.Children(func() {
-		// With a dialog open, a press beside the buttons stays with the toast,
-		// or it would close the dialog. Otherwise it goes on to the page.
-		ui.Show(func() bool { return theme.ModalOpen(c) }, func() {
-			ui.Column().Key("toast-press").Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Top(0), s.Bottom(0)).OnHover(func(bool) {}).KeepFocus()
-		})
 		ui.Row().Style(s.Padding(2, 0, 0, 0), s.NoShrink(true)).Children(func() {
 			theme.Icon(icon, theme.IconRow, fg)
 		})
