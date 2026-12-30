@@ -22,6 +22,7 @@ type driveHub struct {
 	writes []protocol.DriveWriteParams
 	during func() // while a write is answered
 	noSHA  bool
+	noRead bool
 	lost   bool // the next write is done, but not answered
 }
 
@@ -30,6 +31,9 @@ func (h *driveHub) Call(_ context.Context, method string, params, result any) er
 	defer h.mu.Unlock()
 	switch method {
 	case protocol.MethodDriveRead:
+		if h.noRead {
+			return protocol.NewRPCError(protocol.ErrCodeUnavailable, "no answer", false)
+		}
 		text := h.files[params.(protocol.DriveReadParams).Path]
 		fc := protocol.FileContent{Content: text, Kind: "text", SHA256: text}
 		if h.noSHA {
@@ -166,6 +170,44 @@ func TestDriveFileAsksBeforeItReplacesAnother(t *testing.T) {
 		st.Modal = nil
 		clickSave(t, tt) // still not made from their version
 		waitUntil(t, tt, "the question", func() bool { return st.Modal != nil })
+	})
+	// Undone while the copy is written, the text is in no file of the two.
+	for name, noRead := range map[string]bool{"undone": false, "undone, and the other isn't read": true} {
+		t.Run("keep both, and "+name, func(t *testing.T) {
+			hub := &driveHub{}
+			st, tt, buffer := begin(t, hub)
+			typed := make(chan struct{})
+			hub.during = func() { <-typed }
+			hub.noRead = noRead
+			st.Modal.OnAlt()
+			buffer().Undo()
+			st.Toasts = nil
+			close(typed)
+			waitUntil(t, tt, "the copy", func() bool { return len(st.Toasts) > 0 })
+			tt.Frame()
+			if hub.file("plan-2.md") != "mine" || buffer().String() != "one" || !tt.HasText("Modified") {
+				t.Errorf("the copy is %q, and it shows %q: %q", hub.file("plan-2.md"), buffer().String(), tt.Texts())
+			}
+			if !noRead {
+				buffer().Set("theirs")
+				waitUntil(t, tt, "no edits", func() bool { return !tt.HasText("Modified") })
+				buffer().Undo()
+			}
+			st.Modal = nil
+			clickSave(t, tt)
+			waitUntil(t, tt, "the question", func() bool { return st.Modal != nil })
+		})
+	}
+	t.Run("keep both, and typed the same", func(t *testing.T) {
+		hub := &driveHub{}
+		st, tt, buffer := begin(t, hub)
+		typed := make(chan struct{})
+		hub.during = func() { <-typed }
+		st.Modal.OnAlt()
+		buffer().Set("mine, and more")
+		buffer().Undo()
+		close(typed)
+		waitUntil(t, tt, "their version", func() bool { return buffer().String() == "theirs" && !buffer().Modified() })
 	})
 	t.Run("no name is free", func(t *testing.T) {
 		hub := &driveHub{}

@@ -755,8 +755,8 @@ type csvTableRow struct {
 	cells []string
 }
 
-// fileSave is a save whose outcome isn't known: it is on its way, or failed and
-// may have been written nevertheless.
+// fileSave is a save after which it isn't known what is in the file: it is on its
+// way, or failed and may have been written nevertheless.
 type fileSave struct {
 	hub  string // the ID of the hub it went to
 	buf  *editor.Buffer
@@ -1102,9 +1102,12 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 	buf := fs.editorState.Buffer
 	sent := &fileSave{hub: st.ActiveHub.ID, buf: buf, text: buf.Snapshot()}
 	// Each line with its own end, which String() writes as "\n" for all.
-	var text strings.Builder
-	_, _ = sent.text.WriteTo(&text)
-	content := text.String()
+	textOf := func(s editor.Snapshot) string {
+		var text strings.Builder
+		_, _ = s.WriteTo(&text)
+		return text.String()
+	}
+	content := textOf(sent.text)
 	relPath := fs.path
 	// write runs work off the UI thread, one at a time. It returns the digest of
 	// what it wrote.
@@ -1141,16 +1144,20 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 			})
 		}()
 	}
+	// inFile takes note of the text that the file has now.
+	inFile := func(text editor.Snapshot) {
+		buf.MarkSavedAt(text)
+		dirty := fs.unsaved()
+		fs.editorState.Refresh()
+		fs.dirty.Set(dirty)
+		setPaneTabDirty(st, threadID, leafID, tab.ID, dirty)
+	}
 	saved := func(sha string) {
 		if sha != "" || fs.kind == state.PaneDriveFile {
 			fs.sha256 = sha
 		}
 		fs.lastSave.Set(nil)
-		buf.MarkSavedAt(sent.text)
-		dirty := fs.unsaved()
-		fs.editorState.Refresh()
-		fs.dirty.Set(dirty)
-		setPaneTabDirty(st, threadID, leafID, tab.ID, dirty)
+		inFile(sent.text)
 		st.PushToast(state.ToastSuccess, "Saved", filepath.Base(relPath))
 	}
 
@@ -1170,19 +1177,30 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 		}
 		keepBoth := func() {
 			var name string
+			var other protocol.FileContent
+			var unread error
 			write(func(ctx context.Context) (sha string, err error) {
 				for n := 2; n < 12; n++ {
 					name = drive.CopyName(relPath, n)
 					if sha, err = put(ctx, name, "Added "+name, new(string)); !state.IsConflict(err) {
+						if err == nil {
+							unread = hub.Call(ctx, protocol.MethodDriveRead, protocol.DriveReadParams{VolumeID: volID, Path: relPath}, &other)
+						}
 						return sha, err
 					}
 				}
 				return "", errNamesTaken
 			}, func(string) {
 				st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+name)
-				// What was typed since is in no file yet, so it stays.
-				if buf.Version() == sent.text.Version() {
+				switch {
+				case textOf(buf.Snapshot()) == content:
 					m.loadFileContent(c, st, fs, threadID, tab, fs.hostID, fs.threadRoot)
+				// What was typed since is in no file yet, so it stays. It wasn't made
+				// from the other version, so fs.sha256 stays too, and Save asks again.
+				case unread != nil || other.Truncated || isBinaryContent(other):
+					fs.lastSave.Set(sent) // It can't be told what is in the file.
+				default:
+					inFile(editor.NewBuffer(other.Content).Snapshot())
 				}
 			}, nil)
 		}
