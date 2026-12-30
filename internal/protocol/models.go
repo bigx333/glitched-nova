@@ -1888,6 +1888,7 @@ type HostSandboxMeta struct {
 	Size           string            `json:"size,omitempty"`
 	Image          string            `json:"image,omitempty"`
 	SnapshotID     string            `json:"snapshotId,omitempty"`
+	ForkedFrom     string            `json:"forkedFrom,omitempty"` // the host that the hub made it from
 	DesktopURL     string            `json:"desktopUrl,omitempty"`
 	AutoStopIdleMs       int64             `json:"autoStopIdleMs,omitempty"`
 	AutoStopIdleExplicit bool              `json:"autoStopIdleExplicit,omitempty"`
@@ -2048,6 +2049,7 @@ type SandboxInstance struct {
 	Size         string            `json:"size,omitempty"`
 	Image        string            `json:"image,omitempty"`
 	SnapshotID   string            `json:"snapshotId,omitempty"`
+	ForkedFrom   string            `json:"-"` // kept in HostSandboxMeta
 	Platform     string            `json:"platform,omitempty"`
 	Arch         string            `json:"arch,omitempty"`
 	WorkDir      string            `json:"workDir,omitempty"`

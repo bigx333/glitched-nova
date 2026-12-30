@@ -37,7 +37,7 @@ func (s *Server) loadDeletedMachines(ctx context.Context) error {
 	}
 	for _, h := range all {
 		if h.Sandbox != nil && h.Sandbox.SandboxState == sandbox.StateDeleted {
-			if err := s.keepDeletedMachine(ctx, h, false); err != nil {
+			if err := s.keepDeletedMachine(ctx, h, false, false); err != nil {
 				return err
 			}
 		}
@@ -104,8 +104,8 @@ func (s *Server) errIfMachineDeleted(hostID string) error {
 }
 
 // keepDeletedMachine records that the sandbox of h is gone and keeps its chats.
-// For news, see KeepDeletedMachine of the store.
-func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, news bool) error {
+// For news, see KeepDeletedMachine of the store. confirmed is what its provider said.
+func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, news, confirmed bool) error {
 	if _, known := s.deletedMachine(h.ID); known && !news || h.ID == "" || h.Sandbox == nil {
 		return nil
 	}
@@ -116,6 +116,7 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, news b
 		ProviderID: h.Sandbox.ProviderID,
 		SandboxID:  h.Sandbox.SandboxID,
 		DeletedAt:  time.Now().UTC(),
+		Confirmed:  confirmed,
 	}
 	s.deletedMu.Lock() // The record and the map change together.
 	added, err := s.store.KeepDeletedMachine(ctx, m, seen, news)
@@ -147,7 +148,7 @@ func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) bool {
 	if h.Sandbox == nil {
 		return false
 	}
-	if err := s.keepDeletedMachine(ctx, h, true); err != nil {
+	if err := s.keepDeletedMachine(ctx, h, true, true); err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			slog.Error("keep the chats of a deleted sandbox", "err", err)
 		}

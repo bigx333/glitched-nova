@@ -23,7 +23,7 @@ func renderCaptainIssuesPage(st *state.AppState, s *Shell, captainID string) {
 		_ = st.Track(state.DomainData)
 		_ = is.moreRev.Get()
 		all := state.CaptainIssues(captainID)
-		return is.viewOf(st, all, all)
+		return is.viewOf(st, all, all, false)
 	}, issuesView.equal)
 
 	ui.ScrollView().Key("mobile-captain-issues-"+captainID).

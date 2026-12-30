@@ -312,6 +312,9 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
+		if p.Sandbox != nil {
+			p.Sandbox.ForkedFrom = "" // Only sandbox.fork says so.
+		}
 		h, err := s.hosts.AddHost(ctx, p)
 		if err != nil {
 			return nil, err
@@ -1243,6 +1246,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		savedSB.ForkedFrom = cmp.Or(existing.HostID, sandboxHostID(providerID, sandboxID))
 		savedHost := s.syncSandboxHostRecord(ctx, savedSB, ep, false, 0, hasToken)
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 		if savedHost != nil {
@@ -1871,6 +1875,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	if sb.SnapshotID != "" {
 		meta.SnapshotID = sb.SnapshotID
 	}
+	meta.ForkedFrom = cmp.Or(sb.ForkedFrom, meta.ForkedFrom)
 	if sb.DesktopURL != "" {
 		meta.DesktopURL = sb.DesktopURL
 	}
@@ -3118,8 +3123,9 @@ func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protoco
 				continue
 			}
 			th.HostID = h.ID
-			s.rememberRemoteThreadInfo(th, h.ID)
-			out = append(out, th)
+			if s.rememberRemoteThreadInfo(th, h.ID) {
+				out = append(out, th)
+			}
 		}
 	}
 	return append(out, s.keptThreads(ctx)...)
@@ -3165,38 +3171,6 @@ func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 	return s.notAskedYet(ctx, out)
 }
 
-func (s *Server) rememberRemoteThread(threadID, hostID string) {
-	if threadID == "" || !s.isRemoteHost(hostID) {
-		return
-	}
-	s.remoteIndexMu.Lock()
-	s.remoteThreads[threadID] = hostID
-	if meta, ok := s.remoteThreadMeta[threadID]; ok {
-		meta.HostID = hostID
-		s.remoteThreadMeta[threadID] = meta
-	}
-	s.remoteIndexMu.Unlock()
-}
-
-func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) {
-	if th.ID == "" || !s.isRemoteHost(hostID) {
-		return
-	}
-	s.remoteIndexMu.Lock()
-	s.remoteThreads[th.ID] = hostID
-	// Some proxy replies only include the fields changed by the RPC.
-	prev := s.remoteThreadMeta[th.ID]
-	if th.Kind == "" {
-		th.Kind = prev.Kind
-	}
-	if strings.TrimSpace(th.Title) == "" {
-		th.Title = prev.Title
-	}
-	th.HostID = hostID
-	s.remoteThreadMeta[th.ID] = th
-	s.remoteIndexMu.Unlock()
-}
-
 func (s *Server) isRemoteCaptainCached(threadID string) bool {
 	if threadID == "" {
 		return false
@@ -3218,6 +3192,8 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 		delete(s.remoteThreads, threadID)
 		delete(s.remoteThreadMeta, threadID)
 	}
+	delete(s.disputedThreads, threadID)
+	delete(s.threadRoutes, threadID)
 	for id, owner := range s.remoteVisuals {
 		if owner.threadID == threadID && owner.hostID == hostID {
 			delete(s.remoteVisuals, id)
@@ -3245,6 +3221,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 			delete(s.remoteThreads, id)
 		}
 	}
+	maps.DeleteFunc(s.threadRoutes, func(_, way string) bool { return way == hostID })
 	for id, meta := range s.remoteThreadMeta {
 		if meta.HostID == hostID {
 			delete(s.remoteThreadMeta, id)
@@ -3395,25 +3372,26 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	if captain, err := s.store.RemoteCaptain(ctx, threadID); err == nil {
 		return captain.HostID
 	}
-	if cached := s.knownRoute(ctx, s.remoteThreads, threadID); cached != "" {
-		return cached
+	s.remoteIndexMu.RLock()
+	owner := s.remoteThreads[threadID]
+	s.remoteIndexMu.RUnlock()
+	if owner == "" {
+		var err error
+		if owner, err = s.store.RecordedThreadHost(ctx, threadID); err != nil {
+			return ""
+		}
+		if owner != "" {
+			s.rememberRemoteThread(threadID, owner)
+		}
 	}
-	if hostID := s.deletedThreadHost(ctx, threadID); hostID != "" {
+	if owner != "" {
+		return s.unlessPassed(ctx, owner)
+	}
+	if way := s.knownRoute(ctx, s.threadRoutes, threadID); way != "" {
+		return way
+	}
+	if hostID := s.findThread(ctx, threadID); hostID != "" {
 		return hostID
-	}
-	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
-		if err != nil || cli == nil {
-			continue
-		}
-		if th, err := cli.ThreadGet(ctx, threadID); err == nil {
-			if th != nil {
-				s.rememberRemoteThreadInfo(*th, h.ID)
-			} else {
-				s.rememberRemoteThread(threadID, h.ID)
-			}
-			return h.ID
-		}
 	}
 	for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
 		if th.ID == threadID && th.HostID != "" {
