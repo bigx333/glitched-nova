@@ -292,9 +292,14 @@ func TestStoppingAStartArchives(t *testing.T) {
 				return
 			}
 
-			list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{IncludeArchived: true, IncludeSubagent: true})
+			list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{IncludeArchived: true})
 			if err != nil || !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return th.ID == f.id && th.Archived && th.HostID == f.host.ID }) {
 				t.Errorf("it isn't listed as archived: %+v, %v", list, err)
+			}
+			var crewList protocol.ThreadListResult // As the Captain's overview asks for it.
+			err = f.app.Call(ctx, protocol.MethodThreadList, protocol.ThreadListParams{HostID: "local", CaptainID: f.captain.ID, IncludeArchived: true, IncludeSubagent: true}, &crewList)
+			if err != nil || !slices.ContainsFunc(crewList.Threads, func(th protocol.Thread) bool { return th.ID == f.id && th.Archived }) {
+				t.Errorf("the Captain's archived crew = %+v, %v", crewList, err)
 			}
 			// The user brings it back, and it stays so.
 			_, err = f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.id})
@@ -336,12 +341,14 @@ func TestTheVMOfAStoppedStartSleeps(t *testing.T) {
 		h, err := f.hub.Store().GetHost(ctx, painter.HostID)
 		return err == nil && h.Status == protocol.HostStatusStopped
 	}, "the VM doesn't sleep")
-	list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{IncludeArchived: true, IncludeSubagent: true})
+	list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{IncludeArchived: true})
 	if err != nil || !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return th.ID == painter.ID && th.Archived }) {
 		t.Errorf("it isn't listed as archived: %+v, %v", list, err)
 	}
-	_, err = f.app.ThreadDelete(ctx, painter.ID)
-	wantOK(t, "deleting it", err)
+	del := protocol.ThreadDeleteParams{ID: painter.ID}
+	wantRefusal(t, "deleting it with its VM", f.app.Call(ctx, protocol.MethodThreadDelete, del, nil), protocol.ErrCodeConflict, "would also delete the sandbox")
+	del.DeleteSandbox, del.AllowHistoryLoss = true, true
+	wantOK(t, "deleting it as the user confirms", f.app.Call(ctx, protocol.MethodThreadDelete, del, nil))
 	if left, err := f.adapter.List(ctx, nil); err != nil || len(left) != 0 {
 		t.Errorf("VMs left: %+v, %v", left, err)
 	}
