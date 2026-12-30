@@ -100,3 +100,43 @@ func TestToastsLeaveTheReviewFree(t *testing.T) {
 		})
 	}
 }
+
+// In the smallest window too, the box for a review shows all of its title and
+// its switch, side by side or one below the other.
+func TestReviewBoxFitsTheSmallestWindow(t *testing.T) {
+	for _, size := range [][2]float32{{900, 600}, {1440, 900}} {
+		st := seedPagesTestStateWithBackend(newRecordingBackend())
+		pg := newTestPages()
+		tt := ui.NewTester(func() { shell.RootView(st, pg.RouteRenderer()) }, size[0], size[1])
+		t.Cleanup(tt.Close)
+		st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
+		tt.Frame()
+		if err := tt.Click("Diff (2)"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		title, _ := tt.Find("Review & Comment")
+		if title.W == 0 || title.H > 20 {
+			t.Errorf("%v: the title takes %v, want one line", size, title)
+		}
+		for _, name := range []string{"Comment", "Approve", "Request Changes", "Submit Review"} {
+			found := false
+			for _, a := range tt.AccessAll() {
+				if a.Name != name {
+					continue
+				}
+				found = true
+				b := a.Bounds
+				if b.X+b.W > size[0]-8-16 {
+					t.Errorf("%v: %s ends at %v, past the box", size, name, b.X+b.W)
+				}
+				if b.X < title.X+title.W && title.X < b.X+b.W && b.Y < title.Y+title.H && title.Y < b.Y+b.H {
+					t.Errorf("%v: %s at %v is over the title at %v", size, name, b, title)
+				}
+			}
+			if !found {
+				t.Errorf("%v: no %s", size, name)
+			}
+		}
+	}
+}
