@@ -28,6 +28,7 @@ type CrewStartParams struct {
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "scratch"
 	BaseBranch     string          `json:"baseBranch,omitempty"`
+	AttachmentIDs  []string        `json:"attachmentIds,omitempty"` // for the prompt
 
 	// ShareWith is a crew thread of the same Captain. The new one runs on its
 	// machine, and in its folder with WorktreeMode "checkout".

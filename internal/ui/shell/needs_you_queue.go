@@ -18,18 +18,7 @@ const (
 )
 
 func isCaptainThread(st *state.AppState, th protocol.Thread) bool {
-	if th.Kind == protocol.ThreadKindCaptain {
-		return true
-	}
-	if st == nil || th.ID == "" {
-		return false
-	}
-	for _, capThread := range st.Captains {
-		if capThread.ID == th.ID {
-			return true
-		}
-	}
-	return false
+	return st.IsCaptain(th)
 }
 
 // AttentionThreads returns the threads that need the user, in Needs you
@@ -46,23 +35,15 @@ func JumpToNextNeedsYou(st *state.AppState) bool {
 	if st == nil {
 		return false
 	}
-	queue := AttentionThreads(st)
-	if len(queue) == 0 {
+	current := ""
+	if route := st.ActiveRoute(); route.Kind == state.RouteThread {
+		current = route.ID
+	}
+	next := st.NextAttentionThreadID(current)
+	if next == "" {
 		return false
 	}
-
-	target := queue[0]
-	route := st.ActiveRoute()
-	if route.Kind == state.RouteThread && route.ID != "" {
-		for i, th := range queue {
-			if th.ID == route.ID {
-				target = queue[(i+1)%len(queue)]
-				break
-			}
-		}
-	}
-
-	st.OpenOrFocusThread(target.ID)
+	st.OpenOrFocusThread(next)
 	return true
 }
 
@@ -177,15 +158,13 @@ func NeedsYouPill(st *state.AppState) {
 				t := th
 				title := needsYouDisplayTitle(t)
 				isActive := route.Kind == state.RouteThread && route.ID == t.ID
-				subtitle, tip := st.AttentionLabel(t), st.AttentionTooltip(t)
+				tip := st.AttentionTooltip(t)
 				if place, marked := st.ThreadPlace(t); marked {
-					// First, as a long request is cut short.
-					subtitle = place.NamedLabel() + " · " + subtitle
 					tip = place.Description() + "\n" + tip
 				}
 				item := m.Item(title).
 					ID("needs-you-" + t.ID).
-					Subtitle(subtitle).
+					Subtitle(st.AttentionSubtitle(t)).
 					Radio(isActive).
 					Tooltip(tip).
 					OnClick(func() {
