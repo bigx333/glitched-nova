@@ -233,7 +233,13 @@ func (p *pass) run(ctx context.Context) error {
 			return err
 		}
 	}
-	return p.push(ctx)
+	if err := p.pullComments(ctx); err != nil {
+		return err
+	}
+	if err := p.push(ctx); err != nil {
+		return err
+	}
+	return p.pushComments(ctx)
 }
 
 // mayRun checks that everything is still as the user agreed to it.
@@ -342,7 +348,7 @@ func (p *pass) pull(ctx context.Context, there Issue) error {
 		return nil
 	}
 	agreed := p.agreedOf(there)
-	l := store.GitHubIssueLink{IssueID: "iss_" + uuid.NewString(), RepoID: p.sync.RepoID, Number: there.Number, URL: there.URL, Author: "ghost", Agreed: agreed}
+	l := store.GitHubIssueLink{IssueID: "iss_" + uuid.NewString(), RepoID: p.sync.RepoID, Number: there.Number, URL: there.URL, Author: "ghost", Agreed: agreed, CommentsDue: there.Comments > 0}
 	if there.User != nil {
 		l.Author = there.User.Login
 	}
