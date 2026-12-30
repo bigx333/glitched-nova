@@ -1015,6 +1015,8 @@ func (s *Server) hasOwnWork(ctx context.Context, threadID string) (bool, error) 
 	err := s.callLocal(ctx, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: threadID}, &res)
 	if isPeerNotFound(err) {
 		return false, nil
+	} else if err == nil && res.Cached {
+		err = errors.New("its machine didn't answer")
 	}
 	prompts, runs := 0, map[string]bool{}
 	for _, m := range res.Messages {
