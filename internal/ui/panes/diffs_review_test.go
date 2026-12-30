@@ -3,6 +3,7 @@ package panes_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -854,63 +855,76 @@ func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 	}
 }
 
+// A comment that the hub refuses, or doesn't answer, waits with the thread's
+// unsent messages, whether its pane is still open or not, on the hub it is for.
 func TestReviewThatTheHubRefusesWaitsToBeSentAgain(t *testing.T) {
-	bk := &diffReviewMockBackend{sendErr: errors.New("hub is down")}
-	st := state.NewAppState(bk)
-	tid := "thread-refused"
-	mgr := panes.NewManager()
-	defer mgr.Close()
-	diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
-	if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
-		t.Fatal(err)
-	}
-	tt := ui.NewTester(func() {
-		theme.ApplySystemTheme(theme.Overrides{})
-		mgr.RenderPane(st, tid, diffTab, "side", true)
-	}, 1200, 760)
+	refused := protocol.NewRPCError(protocol.ErrCodeNotFound, "no such thread", false)
 	for _, button := range []string{"Queue", "Send"} {
-		st.Toasts = nil
-		mgr.StartDiffComment(tid, diffTab.ID, "internal/app/greeter.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 3, End: 4})
-		tt.Frame()
-		if err := tt.Click("Review comment"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Type("Written with care.")
-		if err := tt.Click(button); err != nil {
-			t.Fatal(err)
-		}
-		if button == "Queue" {
-			if err := tt.Click("Send Review (1)"); err != nil {
-				t.Fatal(err)
+		for _, during := range []string{"", "close", "switch"} {
+			for err, arrived := range map[error]bool{refused: false, context.DeadlineExceeded: true} {
+				t.Run(fmt.Sprintf("%s/%s/%v", button, during, arrived), func(t *testing.T) {
+					release := make(chan struct{})
+					bk := &diffReviewMockBackend{sendErr: err, onSend: func() { <-release }}
+					st := state.NewAppState(bk)
+					st.ActiveHub = state.HubProfileView{ID: "A"}
+					tid := "thread-refused"
+					mgr := panes.NewManager()
+					defer mgr.Close()
+					diffTab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+					if err := mgr.SetDiffPatch(tid, diffTab.ID, sampleTwoFilePatch()); err != nil {
+						t.Fatal(err)
+					}
+					tt := ui.NewTester(func() {
+						theme.ApplySystemTheme(theme.Overrides{})
+						mgr.RenderPane(st, tid, diffTab, "side", true)
+					}, 1200, 760)
+					click := func(label string) {
+						t.Helper()
+						if err := tt.Click(label); err != nil {
+							t.Fatal(err)
+						}
+					}
+					mgr.StartDiffComment(tid, diffTab.ID, "internal/app/greeter.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 3, End: 4})
+					tt.Frame()
+					click("Review comment")
+					tt.Type("Written with care.")
+					click(button)
+					if button == "Queue" {
+						click("Send Review (1)")
+					}
+					switch during {
+					case "close":
+						mgr.ClosePane(tid, diffTab.ID)
+					case "switch":
+						st.SwitchToHub(state.HubProfileView{ID: "B"})
+					}
+					close(release)
+					waitUntil(t, tt, "the refusal", func() bool { return len(st.UnsentMessages[tid]) > 0 })
+					if during == "switch" {
+						if len(st.Unsent(tid))+len(st.Toasts) != 0 {
+							t.Errorf("hub B shows %+v, %+v", st.Unsent(tid), st.Toasts)
+						}
+						st.SwitchToHub(state.HubProfileView{ID: "A"})
+					} else if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastError || strings.Contains(st.Toasts[0].Body, protocol.MayHaveArrived) != arrived {
+						t.Errorf("toasts %+v", st.Toasts)
+					}
+					sent, unsent := bk.snapshotSent(), st.Unsent(tid)
+					if len(unsent) != 1 || !strings.Contains(unsent[0].Text, "Written with care.") || unsent[0].MayHaveArrived != arrived ||
+						unsent[0].CommandID == "" || unsent[0].CommandID != sent[0].CommandID {
+						t.Errorf("sent %+v, unsent %+v", sent, unsent)
+					}
+					tt.Frame()
+					if tt.HasText("Written with care.") {
+						t.Error("the lines show it as sent")
+					}
+				})
 			}
-		}
-		waitUntil(t, tt, "the refusal", func() bool { return len(st.Toasts) > 0 })
-		if !tt.HasText("Send Review (1)") {
-			t.Errorf("%s: the comment is gone; texts=%q", button, tt.Texts())
-		}
-		for _, toast := range st.Toasts {
-			if toast.Kind == state.ToastSuccess {
-				t.Errorf("%s: said to be sent: %+v", button, toast)
-			}
-		}
-		if err := tt.Click("Send Review (1)"); err != nil {
-			t.Fatal(err)
-		}
-		waitUntil(t, tt, "the second refusal", func() bool { return len(st.Toasts) > 1 && tt.HasText("Send Review (1)") })
-		bk.mu.Lock()
-		first, again := bk.sentMessages[len(bk.sentMessages)-2], bk.sentMessages[len(bk.sentMessages)-1]
-		bk.mu.Unlock()
-		if first.CommandID == "" || first.Text != again.Text || first.CommandID != again.CommandID {
-			t.Errorf("%s: sent as %+v, then again as %+v", button, first, again)
-		}
-		if err := tt.Click("Clear"); err != nil {
-			t.Fatal(err)
 		}
 	}
 }
 
-// Comments that may have arrived are sent again as the message they were,
-// apart from newer ones. Cleared and written anew, they are a new message.
+// A review that may have arrived is sent again as the message it was, apart from
+// newer comments. The same words written anew are a new message.
 func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 	bk := &diffReviewMockBackend{sendErr: context.DeadlineExceeded}
 	st := state.NewAppState(bk)
@@ -940,78 +954,29 @@ func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 		click(button)
 	}
 	// sent waits for the answers up to message n, each of which shows a toast.
-	answers := 0
 	sent := func(n int) []protocol.MessageSendParams {
 		t.Helper()
-		waitUntil(t, tt, "the sends", func() bool {
-			bk.mu.Lock()
-			defer bk.mu.Unlock()
-			return len(bk.sentMessages) == n && len(st.Toasts) == n-answers
-		})
-		st.Toasts, answers = nil, n
-		return bk.sentMessages
+		waitUntil(t, tt, "the sends", func() bool { return len(bk.snapshotSent()) == n && len(st.Toasts) == n })
+		return bk.snapshotSent()
 	}
-	comment("First.", "Send")
+	comment("First.", "Queue")
+	comment("With it.", "Queue")
+	click("Send Review (2)")
 	first := sent(1)[0]
 	comment("Second.", "Queue")
-	click("Send Review (2)")
-	both := sent(3)[1:]
-	if both[0].CommandID != first.CommandID || both[0].Text != first.Text {
-		t.Errorf("sent again as %+v, first as %+v", both[0], first)
+	click("Send Review (1)")
+	if second := sent(2)[1]; strings.Contains(second.Text, "First.") || second.CommandID == first.CommandID {
+		t.Errorf("the new comment went out as %+v, the first as %+v", second, first)
 	}
-	if strings.Contains(both[1].Text, "First.") || !strings.Contains(both[1].Text, "Second.") {
-		t.Errorf("the new comment went out as %q", both[1].Text)
+	msg, _ := st.TakeUnsentMessage(tid, first.CommandID)
+	panes.SendToThread(st, st.RunAsync, tid, msg, nil, nil)
+	if again := sent(3)[2]; again.CommandID != first.CommandID || again.Text != first.Text || !strings.Contains(again.Text, "With it.") {
+		t.Errorf("sent again as %+v, first as %+v", again, first)
 	}
-	click("Clear")
-	comment("First.", "Send")
-	if last := sent(4)[3]; last.Text != first.Text || last.CommandID == first.CommandID {
-		t.Errorf("a new comment went out as %+v, the cleared one as %+v", last, first)
-	}
-
-	// Another click while a message is out doesn't send beside it.
-	hold := func(err error) chan struct{} {
-		release := make(chan struct{})
-		bk.mu.Lock()
-		defer bk.mu.Unlock()
-		bk.sendErr, bk.onSend = err, func() { <-release }
-		return release
-	}
-	comment("Third.", "Queue")
-	answered := hold(nil)
-	click("Send Review (2)")
-	waitUntil(t, tt, "the second message to wait its turn", func() bool { return tt.HasText("Send Review (1)") })
-	comment("Fourth.", "Queue")
-	click("Send Review (2)")
-	time.Sleep(100 * time.Millisecond) // for a send that must not come
-	tt.Frame()
-	bk.mu.Lock()
-	out := len(bk.sentMessages)
-	bk.mu.Unlock()
-	if out != 5 || !tt.HasText("Send Review (2)") {
-		t.Errorf("%d messages were sent before the first was answered; texts=%q", out-4, tt.Texts())
-	}
-	close(answered)
-	if last := sent(6); !strings.Contains(last[4].Text, "First.") || !strings.Contains(last[5].Text, "Third.") || !strings.Contains(last[5].Text, "Fourth.") {
-		t.Errorf("sent %+v", last[4:])
-	}
-
-	// The user changes hubs while the first of two messages is out.
-	bk.mu.Lock()
-	bk.sendErr, bk.onSend = context.DeadlineExceeded, nil
-	bk.mu.Unlock()
-	comment("Fifth.", "Send")
-	sent(7)
-	comment("Sixth.", "Queue")
-	switched := hold(context.DeadlineExceeded)
-	click("Send Review (2)")
-	waitUntil(t, tt, "the second message to wait its turn", func() bool { return tt.HasText("Send Review (1)") })
-	st.ResetForHubSwitch()
-	close(switched)
-	waitUntil(t, tt, "the first message back", func() bool { return tt.HasText("Send Review (2)") })
-	bk.mu.Lock()
-	defer bk.mu.Unlock()
-	if len(bk.sentMessages) != 8 {
-		t.Errorf("sent %+v after the hub changed", bk.sentMessages[8:])
+	comment("Second.", "Queue")
+	click("Send Review (1)")
+	if last := sent(4); last[3].Text != last[1].Text || last[3].CommandID == last[1].CommandID {
+		t.Errorf("written anew it went out as %+v, before as %+v", last[3], last[1])
 	}
 }
 
