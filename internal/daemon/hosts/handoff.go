@@ -378,12 +378,9 @@ func MoveThreadToHost(
 		left = leftBehind(srcMessages, more || earlier, shortened)
 		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, conversation, left, params.IncludeDirtyPatch, patchApplied, warnings)
 		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, &targetThread, access, protocol.MessageSendParams{
-			CommandID:  uuid.NewString(),
-			ThreadID:   targetThread.ID,
-			Text:       preamble,
-			ProviderID: providerID,
-			ModelID:    modelID,
-			Effort:     srcThread.Effort,
+			CommandID: uuid.NewString(),
+			ThreadID:  targetThread.ID,
+			Text:      preamble,
 		}); err != nil {
 			return failed(targetThread), err
 		}

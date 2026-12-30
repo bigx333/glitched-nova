@@ -322,6 +322,21 @@ func accessOfConn(ctx context.Context, db *sqlite.DB, mode protocol.PermissionMo
 
 // UpdateThread applies partial updates to a thread's mutable fields.
 func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	return s.updateThread(ctx, p, func(*protocol.Thread) {})
+}
+
+// UpdateThreadForTurn stores p and, unless the thread's settings aren't those of
+// was any more, what a turn runs with where p doesn't say it.
+func (s *Store) UpdateThreadForTurn(ctx context.Context, p protocol.ThreadUpdateParams, was protocol.Thread, providerID, modelID string, effort protocol.ReasoningEffort) (protocol.Thread, error) {
+	return s.updateThread(ctx, p, func(now *protocol.Thread) {
+		if now.ProviderID == was.ProviderID && now.ModelID == was.ModelID && now.Effort == was.Effort {
+			now.ProviderID, now.ModelID, now.Effort = providerID, modelID, effort
+		}
+	})
+}
+
+// updateThread has first change the thread before it applies p, in the same write.
+func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams, first func(*protocol.Thread)) (protocol.Thread, error) {
 	if p.ID == "" {
 		return protocol.Thread{}, fmt.Errorf("%w: thread id is required", ErrInvalidInput)
 	}
@@ -346,6 +361,7 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 			}
 		}
 		oldFolderID := thr.FolderID
+		first(&thr)
 
 		if p.Title != nil {
 			thr.Title = strings.TrimSpace(*p.Title)

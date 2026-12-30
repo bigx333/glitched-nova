@@ -327,9 +327,6 @@ func (s *Scheduler) executeAutomation(ctx context.Context, automationID, trigger
 		if _, serr := s.engine.SendMessage(ctx, "", protocol.MessageSendParams{
 			ThreadID:       thread.ID,
 			Text:           auto.Prompt,
-			ProviderID:     auto.ProviderID,
-			ModelID:        auto.ModelID,
-			Effort:         auto.Effort,
 			PermissionMode: auto.PermissionMode,
 		}); serr != nil {
 			finished := time.Now().UTC()
