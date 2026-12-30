@@ -29,8 +29,14 @@ func projectPhone(t *testing.T) (st *state.AppState, sh *Shell, tt *ui.Tester, i
 }
 
 func TestProjectFitsThePhone(t *testing.T) {
-	_, _, tt, _ := projectPhone(t)
-	if n := wantFits(t, tt, "project"); n < 14 {
+	st, _, tt, _ := projectPhone(t)
+	st.Backend = &phoneSyncHub{mockMobileBackend: &mockMobileBackend{}}
+	tapByLabel(t, tt, "Sync issues with GitHub: "+st.Projects[0].Name)
+	settle(tt)
+	if !tt.HasText("Turn on and publish") {
+		t.Fatalf("no terms: %q", tt.Texts())
+	}
+	if n := wantFits(t, tt, "project"); n < 18 {
 		t.Errorf("only %d controls", n)
 	}
 }

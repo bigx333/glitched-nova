@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states", "projects", "import", "shortcuts"} {
 		st, sh, tt := navPhone(t)
 		fillSettings(st)
+		if slug == "projects" {
+			st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "a-project-with-quite-a-long-name-for-a-phone"})
+		}
 		st.Preferences.BackgroundMode = theme.BgEffectImage
 		fillProjects(st, perHub(sh, pages.NewPages))
 		sh.openPage(settingsPage(slug), "")
@@ -253,4 +257,15 @@ func fieldValue(t *testing.T, tt *ui.Tester, name string) string {
 	}
 	t.Fatalf("no field %q", name)
 	return ""
+}
+
+// phoneSyncHub offers to sync issues with a public repository.
+type phoneSyncHub struct{ *mockMobileBackend }
+
+func (h *phoneSyncHub) Call(ctx context.Context, method string, params, result any) error {
+	if out, ok := result.(*protocol.GitHubSyncOffer); ok {
+		*out = protocol.GitHubSyncOffer{Repo: "acme/glitched-nova", RepoID: 5, Account: "maya", IssuesHere: 12, CommentsHere: 31, IssuesThere: 100, CommentsThere: 64, MoreThere: true}
+		return nil
+	}
+	return h.mockMobileBackend.Call(ctx, method, params, result)
 }

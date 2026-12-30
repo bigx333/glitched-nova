@@ -46,10 +46,13 @@ type projectSettingsState struct {
 	NewEnvSecret *ui.Signal[bool]
 
 	projRev *ui.Signal[int]
+
+	issueSync *issueSyncForm
 }
 
 func newProjectSettingsState() projectSettingsState {
 	return projectSettingsState{
+		issueSync:         newIssueSyncForm(),
 		SelectedProjectID: ui.NewSignal(""),
 		EnvVars:           make(map[string][]protocol.EnvVar),
 		EnvVarsFetched:    make(map[string]bool),
@@ -464,6 +467,9 @@ func renderProjectDetail(st *state.AppState, ss *projectSettingsState, pid strin
 		}
 		renderProjectHeader(st, ss, ps, pal)
 	})
+
+	setGroupTitle("GitHub issues", nil)
+	renderIssueSyncCard(st, ss.issueSync, pid, "Sync issues with GitHub", q, pal)
 
 	renderProjectSetupScripts(st, ss, pid, proj, pal)
 	renderProjectEnvVars(st, ss, pid, pal)

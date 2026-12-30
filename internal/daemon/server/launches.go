@@ -714,6 +714,8 @@ func outlivesConnection(method string) bool {
 		protocol.MethodProjectCreate,
 		protocol.MethodProjectDelete,
 		protocol.MethodProjectSetupUpdate,
+		protocol.MethodProjectGitHubSyncStart,
+		protocol.MethodProjectGitHubSyncStop,
 		protocol.MethodWorktreeEnsure,
 		protocol.MethodWorktreeArchive,
 		protocol.MethodThreadCreate,

@@ -170,6 +170,9 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodProjectEnvDelete:
 		return s.handleProjectRPC(ctx, req)
 
+	case protocol.MethodProjectGitHubSyncOffer, protocol.MethodProjectGitHubSyncStart, protocol.MethodProjectGitHubSyncStop:
+		return s.handleGitHubSyncRPC(ctx, req)
+
 	// --- 3. worktree.* ---
 	case protocol.MethodWorktreeList,
 		protocol.MethodWorktreeEnsure,

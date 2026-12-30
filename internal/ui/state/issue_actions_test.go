@@ -197,6 +197,75 @@ func TestIssueDraftsAreOfOneHub(t *testing.T) {
 	}
 }
 
+// A change that is on its way to a hub is still unanswered after a look at
+// another hub: a second one could overtake it.
+func TestUnansweredChangeOutlivesAHubSwitch(t *testing.T) {
+	hub := &labelHub{answer: time.Now()}
+	st := NewAppState(hub)
+	answers := make(chan func(), 1)
+	st.asyncDispatch = func(f func()) { answers <- f }
+	show := func(id string) {
+		st.ResetForHubSwitch()
+		st.ActiveHub = HubProfileView{ID: id}
+		st.SetIssues([]protocol.Issue{{ID: "i"}}) // Both have it.
+	}
+	labels := func(when string, want ...string) {
+		t.Helper()
+		if got := st.Issues[0].LabelIDs; !slices.Equal(got, want) {
+			t.Errorf("%s the labels are %q, not %q", when, got, want)
+		}
+	}
+	show("A")
+	st.ToggleIssueLabel("i", "a")
+	show("B")
+	labels("on B")
+	if st.IssueChanging("i", IssueLabelsField) {
+		t.Error("B waits for the answer of A")
+	}
+	show("A")
+	labels("back on A", "a")
+	if st.ToggleIssueLabel("i", "b") {
+		t.Fatal("a second change went out before the answer to the first")
+	}
+	(<-answers)()
+	labels("after the answer", "a")
+	if !st.ToggleIssueLabel("i", "b") {
+		t.Fatal("still waiting after the answer")
+	}
+
+	// An answer that comes while another hub is on screen changes nothing there.
+	show("B")
+	(<-answers)()
+	labels("on B after an answer from A")
+	if len(st.issueEdits) != 0 {
+		t.Errorf("kept %v", st.issueEdits)
+	}
+}
+
+// What the hub refuses isn't taken back after a look at another hub: the same
+// text may have been saved since.
+func TestRefusedDescriptionAfterAHubSwitch(t *testing.T) {
+	st := NewAppState(&labelHub{fail: errors.New("no")})
+	answers := make(chan func(), 1)
+	st.asyncDispatch = func(f func()) { answers <- f }
+	show := func(hub, desc string) {
+		st.ResetForHubSwitch()
+		st.ActiveHub = HubProfileView{ID: hub}
+		st.SetIssues([]protocol.Issue{{ID: "i", Description: desc}})
+	}
+	show("A", "old")
+	undone := false
+	st.ChangeIssue("i", func(cur *protocol.Issue) { cur.Description = "new" }, func(cur *protocol.Issue, _, was protocol.Issue) {
+		undone, cur.Description = true, was.Description
+	}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: "i"})
+	show("B", "")
+	show("A", "new")
+	(<-answers)()
+	if undone || st.Issues[0].Description != "new" {
+		t.Errorf("undone %v, the description is %q", undone, st.Issues[0].Description)
+	}
+}
+
 // A tap is for the hub on screen, also when the app has another one before the
 // call is made.
 func TestIssueChangesGoToTheHubOnScreen(t *testing.T) {
