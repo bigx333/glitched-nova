@@ -455,3 +455,63 @@ func TestPhoneNoSwitchWhilePairing(t *testing.T) {
 		t.Fatal("no switch once it is paired")
 	}
 }
+
+// A tap on a saved hub leaves the Add machine sheet open while another hub is
+// being paired in it: how the pairing ends shows there.
+func TestPhoneRefusedSwitchKeepsTheSheet(t *testing.T) {
+	saved := []state.HubProfileView{{ID: "B", Name: "Second", Address: "http://second.ts.net:3773"}}
+	hubs := &mockDiscoverMobileHubs{
+		mockMobileHubs: &mockMobileHubs{saved: saved},
+		discoverRes: state.HubDiscoverResult{Hubs: []state.DiscoveredHubView{
+			{Name: "Second", Address: saved[0].Address, Source: "saved", SavedHubID: "B"},
+		}},
+	}
+	st, sh := seededAppState(&mockMobileBackend{}, hubs.mockMobileHubs), NewShell()
+	st.Hubs, st.SavedHubs = hubs, saved
+	sh.MachinesFetched, sh.HubsFetched, sh.HubPairSheetOpen = true, true, true
+	tt := newPhoneTester(st, sh)
+	advanceFrames(tt, time.Second)
+
+	sh.HubConnectBusy = true
+	press(t, tt, "Second")
+	if !sh.HubPairSheetOpen || len(hubs.switched) != 0 {
+		t.Fatalf("the sheet is open: %v; switched to %v", sh.HubPairSheetOpen, hubs.switched)
+	}
+	sh.HubConnectBusy, sh.HubStatusMsg, sh.HubStatusIsErr = false, "The code has expired.", true
+	sh.touch()
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "The code has expired.")
+	press(t, tt, "Second")
+	if sh.HubPairSheetOpen || !slices.Equal(hubs.switched, []string{"B"}) {
+		t.Errorf("the sheet is open: %v; switched to %v", sh.HubPairSheetOpen, hubs.switched)
+	}
+}
+
+// Without a backend a call fails, as it does on the desktop, and whoever made
+// it hears of that: nothing stays on its way for good.
+func TestPhoneCallWithoutABackendFails(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Backend = nil
+	var got error
+	phoneRunCall(st)(0, func(context.Context) error {
+		t.Error("the call was made")
+		return nil
+	}, func(err error) { got = err })
+	if !errors.Is(got, state.ErrBackendUnavailable) {
+		t.Errorf("the call ended with %v", got)
+	}
+	ch := panes.NewChanges()
+	ch.Push(st, phoneRunCall(st), "th-1")
+	if ch.Busy.Peek() || len(st.Toasts) != 1 || st.Toasts[0].Title != "Push failed" {
+		t.Errorf("pushing: %v, toasts %+v", ch.Busy.Peek(), st.Toasts)
+	}
+	// Without a client, the real backend fails the same way.
+	for _, none := range []state.Backend{nil, state.BaseBackend{}} {
+		st.Backend, st.Toasts = none, nil
+		th, _ := st.FindThread("th-1")
+		deleteMobileThread(st, NewShell(), th, "th-1")
+		if _, there := st.FindThread("th-1"); !there || len(st.Toasts) != 1 || st.Toasts[0].Title != "Delete failed" {
+			t.Fatalf("%T: the thread is there: %v, toasts %+v", none, there, st.Toasts)
+		}
+	}
+}
