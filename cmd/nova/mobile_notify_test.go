@@ -215,7 +215,8 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 // answered elsewhere. The notification goes once the machine is back.
 func TestPhoneRemovesAnAnsweredRequestOnceItsHostIsBack(t *testing.T) {
 	for name, back := range map[string]func(r *cdcRefresher) error{
-		"host list": func(r *cdcRefresher) error { return r.refreshTable(protocol.HintEvent{Table: protocol.TableHosts}) },
+		"host list":          func(r *cdcRefresher) error { return r.refreshTable(protocol.HintEvent{Table: protocol.TableHosts}) },
+		"still pending here": func(r *cdcRefresher) error { return r.refreshTable(protocol.HintEvent{Table: protocol.TableHosts}) },
 		"events again": func(r *cdcRefresher) error {
 			r.enqueue(protocol.HintEvent{Table: protocol.TableThreads, HostIsBack: true})
 			return nil
@@ -260,6 +261,11 @@ func TestPhoneRemovesAnAnsweredRequestOnceItsHostIsBack(t *testing.T) {
 					t.Error("removed what may still be open")
 				}
 			})
+			if name == "still pending here" { // Its thread was deleted elsewhere.
+				ui.run(func() {
+					st.ReconcileRuntimeRequests("th", []protocol.RuntimeRequest{{ID: "1", ThreadID: "th", Status: protocol.RequestStatusPending}}, false)
+				})
+			}
 			online.Store(true)
 			if err := back(r); err != nil {
 				t.Fatal(err)
@@ -287,6 +293,8 @@ func TestRequestText(t *testing.T) {
 		"Allow command execution":     {Kind: permission, Title: "Allow command execution", Command: "cat .env"},
 		"Permission requested":        {Kind: permission, Title: "rm x", Description: `[{"content":"x"}]`, RawInput: true},
 		"Permission requested: Look":  {Kind: permission, Title: "`cat  .env`", Description: "Look", Command: "cat .env"},
+		"Allow execute":               {Kind: permission, Title: "Allow execute", Description: "curl -H 'Auth…", Command: "curl -H 'Authorization: x' example.com"},
+		"Allow run":                   {Kind: permission, Title: "Allow run", Description: "curl -H  'Auth...", Command: "curl -H 'Authorization: x' example.com"},
 		"Send a message to A?":        {Kind: permission, Title: "Send a message to A?", Description: "The message", ToolName: protocol.ToolCrossThreadSend},
 		"Allow Bash: Read the config": {Kind: permission, Title: "Allow Bash", Description: "Read the config", Command: "cat .env"},
 		"Credentials requested":       {Kind: protocol.RequestKindEnvRequest, Title: "Credentials requested", Questions: ask, EnvFields: []protocol.EnvRequestField{{Key: "KEY"}}},

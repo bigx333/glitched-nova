@@ -2062,8 +2062,9 @@ func requestText(req protocol.RuntimeRequest) string {
 	title, what := req.Title, req.Description
 	if req.Kind == protocol.RequestKindPermission {
 		command := strings.Join(strings.Fields(req.Command), " ")
-		private := func(text string) bool {
-			return command != "" && strings.Contains(strings.Join(strings.Fields(text), " "), command)
+		private := func(text string) bool { // It may be cut short.
+			text = strings.TrimRight(strings.Join(strings.Fields(text), " "), ".…")
+			return text != "" && command != "" && (strings.Contains(text, command) || strings.HasPrefix(command, text))
 		}
 		if req.RawInput || private(title) {
 			title = "Permission requested"
@@ -3695,20 +3696,18 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 
 	case protocol.TableRuntimeRequests:
 		tid := h.Scopes.ThreadID
-		asked := r.state.RequestsSeq()
-		res, err := cli.RequestList(ctx, protocol.RequestListParams{ThreadID: tid})
+		asked, gen := r.state.RequestsSeq(), r.state.NextRequestSnapshotGen()
+		params := protocol.RequestListParams{ThreadID: tid}
+		if tid == "" {
+			params.Status = protocol.RequestStatusPending
+		}
+		res, err := cli.RequestList(ctx, params)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableRuntimeRequests+":"+tid, func() {
 				if tid != "" {
 					r.state.ReconcileRuntimeRequests(tid, res.Requests, r.state.RequestsChangedSince(tid, asked))
 				} else {
-					grouped := make(map[string][]protocol.RuntimeRequest)
-					for _, req := range res.Requests {
-						grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
-					}
-					for k, v := range grouped {
-						r.state.ReconcileRuntimeRequests(k, v, r.state.RequestsChangedSince(k, asked))
-					}
+					r.state.ApplyPendingRequestSnapshot(res.Requests, res.FailedHostIDs, asked, gen)
 				}
 				// A list of one thread may be older than its newest request.
 				r.backend.tellOfNewRequests(r.state, cli, false, func(id string) bool { return tid == "" && r.state.RequestsListed(id, res.FailedHostIDs) })
