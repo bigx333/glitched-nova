@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/visuals"
 )
 
 // Whatever one typed, picked or opened on a page is gone on the next hub, where
@@ -20,6 +22,17 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 		t.Run(p.Key, func(t *testing.T) {
 			st, sh, tt := navPhone(t)
 			tt.Resize(390, 6000) // all of it at once
+			if p.InThread {      // it goes, as its thread does
+				sh.openPage(p.Key, "n1")
+				advanceFrames(tt, 300*time.Millisecond)
+				st.ResetForHubSwitch()
+				st.Touch(state.DomainConnection, state.DomainData, state.DomainThreads)
+				tt.Frame()
+				if sh.Page != (PageRef{}) || len(sh.openedFiles) != 0 {
+					t.Errorf("still on %+v with %d files", sh.Page, len(sh.openedFiles))
+				}
+				return
+			}
 			sh.openPage(p.Key, "")
 			advanceFrames(tt, 300*time.Millisecond)
 			before := shown(tt)
@@ -82,6 +95,46 @@ func TestLateAnswersOfAnotherHub(t *testing.T) {
 	}
 }
 
+// An image that is still loading full size isn't loaded on for a hub that the
+// phone has left.
+func TestLightboxStopsLoadingAtAHubSwitch(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+	t.Cleanup(rt.Close)
+	st.VisualRuntime = rt
+	tt := newPhoneTester(st, NewShell())
+	rt.AttachFactory(nil, func(f func()) { f() })
+	begun, ended := make(chan bool, 1), make(chan bool, 1)
+	rt.OpenImages([]visuals.ImageItem{{ID: "1", Title: "1.png", Load: func() visuals.ImageLoader {
+		return func(ctx context.Context) (visuals.LoadedImage, error) {
+			begun <- true
+			<-ctx.Done()
+			ended <- true
+			return visuals.LoadedImage{}, ctx.Err()
+		}
+	}}}, 0)
+	wait := func(what string, c chan bool) {
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			tt.Frame()
+			select {
+			case <-c:
+				return
+			default:
+			}
+			if time.Now().After(end) {
+				t.Fatalf("the image did not %s loading", what)
+			}
+		}
+	}
+	wait("start", begun)
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection)
+	wait("stop", ended)
+	if rt.Lightbox.Open.Peek() || rt.Images.Len() != 0 {
+		t.Errorf("open %v, %d images kept", rt.Lightbox.Open.Peek(), rt.Images.Len())
+	}
+}
+
 // What one wrote in a chat or about an issue is still there back on its hub.
 func TestDraftsOutliveAHubSwitch(t *testing.T) {
 	_, st, sh, tt := issuePhone(t)
@@ -92,6 +145,8 @@ func TestDraftsOutliveAHubSwitch(t *testing.T) {
 	sh.draftTextSig.Set("For the chat")
 	tt.Frame()
 	sh.issues.talk.Drafts("i1").Comment.Set("For the issue")
+	perHub(sh, newPullsUI).Drafts("pr1").Review.Set("For the review")
+	perHub(sh, newPullsUI).Drafts("pr1").Event.Set(1)
 
 	other := vps
 	other.ID = "hub-2"
@@ -110,6 +165,9 @@ func TestDraftsOutliveAHubSwitch(t *testing.T) {
 	}
 	if got := sh.issues.talk.Drafts("i1").Comment.Peek(); got != "For the issue" {
 		t.Errorf("the issue has %q", got)
+	}
+	if d := perHub(sh, newPullsUI).Drafts("pr1"); d.Review.Peek() != "For the review" || d.Event.Peek() != 0 {
+		t.Errorf("the review has %q and says %d", d.Review.Peek(), d.Event.Peek())
 	}
 }
 

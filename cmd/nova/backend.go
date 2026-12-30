@@ -130,9 +130,6 @@ func (b *clientBackend) PinHub(shown state.HubProfileView) state.Backend {
 // markPrefsLoaded records that prefs fetched through cli were applied to the
 // UI state. It is ignored if the active client changed since the fetch.
 func (b *clientBackend) markPrefsLoaded(cli *client.Client) {
-	if b.pinnedTo != nil {
-		b = b.pinnedTo
-	}
 	b.mu.Lock()
 	if b.client == cli {
 		b.prefsClient = cli
@@ -142,7 +139,7 @@ func (b *clientBackend) markPrefsLoaded(cli *client.Client) {
 
 func (b *clientBackend) prefsLoaded(cli *client.Client) bool {
 	if b.pinnedTo != nil {
-		b = b.pinnedTo
+		return b.pinnedTo.prefsLoaded(cli)
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -593,14 +590,14 @@ func (b *clientBackend) HydrateCachedProviders(st *state.AppState, hubKey string
 	return true
 }
 
-func (b *clientBackend) saveProviderCache(providers []protocol.ProviderInfo) {
+func (b *clientBackend) saveProviderCache(hubKey string, providers []protocol.ProviderInfo) {
 	if b == nil || len(providers) == 0 {
 		return
 	}
-	b.mu.RLock()
-	path := b.providerCachePath
-	hubKey := b.activeHubKey
-	b.mu.RUnlock()
+	if b.pinnedTo != nil {
+		b = b.pinnedTo
+	}
+	path := b.ProviderCachePath()
 	if path == "" {
 		return
 	}
@@ -966,7 +963,7 @@ func (b *clientBackend) ListCaptains(ctx context.Context) (protocol.CaptainListR
 }
 
 func (b *clientBackend) ListProviders(ctx context.Context) (protocol.ProviderListResult, error) {
-	cli, err := b.ready()
+	cli, hubKey, err := b.readyWithHubKey()
 	if err != nil {
 		return protocol.ProviderListResult{}, err
 	}
@@ -975,7 +972,7 @@ func (b *clientBackend) ListProviders(ctx context.Context) (protocol.ProviderLis
 		return protocol.ProviderListResult{}, err
 	}
 	if len(res.Providers) > 0 {
-		b.saveProviderCache(res.Providers)
+		b.saveProviderCache(hubKey, res.Providers)
 	}
 	return *res, nil
 }
@@ -1760,7 +1757,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	wg.Wait()
 
 	if snap.hasProviders && len(snap.providers) > 0 {
-		b.saveProviderCache(snap.providers)
+		b.saveProviderCache(b.activeHubKeySnapshot(), snap.providers)
 	}
 	cached := snap
 	cached.hasHosts, cached.hasSandboxes = false, false // Show saves these.
@@ -3800,7 +3797,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.ProviderList(ctx)
 		if got(err) && res != nil {
 			if len(res.Providers) > 0 {
-				r.backend.saveProviderCache(res.Providers)
+				r.backend.saveProviderCache(r.backend.activeHubKeySnapshot(), res.Providers)
 			}
 			r.dispatchCDC(protocol.TableProviders, func() { r.state.SetProviders(res.Providers) })
 		}

@@ -120,11 +120,6 @@ type diffGitTarget struct {
 	ThreadTitle  string
 }
 
-// HasFolder says that a thread works in a folder that is known.
-func HasFolder(st *state.AppState, threadID string) bool {
-	return workspaceRootForThread(st, threadID) != ""
-}
-
 func diffGitTargetFor(st *state.AppState, threadID string) diffGitTarget {
 	t := diffGitTarget{
 		WorktreePath: workspaceRootForThread(st, threadID),

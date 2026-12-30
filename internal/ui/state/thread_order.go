@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -153,12 +154,17 @@ func (s *AppState) SavePreferences(prefs protocol.AppPreferences) { s.SavePrefer
 
 // SavePreferencesThen saves prefs and tells done how it went, on the UI
 // thread. A failure is always said; what was chosen stays, and goes with the
-// next save.
+// next save. The hub shown now gets it, or none if another one is shown before
+// it is sent; done isn't told after such a switch.
 func (s *AppState) SavePreferencesThen(prefs protocol.AppPreferences, done func(error)) {
 	if s == nil || s.Backend == nil {
 		return
 	}
-	if s.Window() == nil {
+	if s.prefsAwaited {
+		s.preferencesSaved(s.newPrefsSave(prefs, done), fmt.Errorf("the hub's settings are not loaded yet: %w", ErrBackendUnavailable))
+		return
+	}
+	if s.Window() == nil && s.asyncDispatch == nil {
 		save := s.newPrefsSave(prefs, done)
 		s.preferencesSaved(save, s.savePreferencesNow(save))
 		return
@@ -240,7 +246,11 @@ func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences, done fu
 			s.prefsSaveMu.Unlock()
 
 			err := s.savePreferencesNow(next)
-			s.Dispatch(func() { s.preferencesSaved(next, err) })
+			dispatch := s.Dispatch
+			if s.asyncDispatch != nil {
+				dispatch = s.asyncDispatch
+			}
+			dispatch(func() { s.preferencesSaved(next, err) })
 		}
 	}()
 }

@@ -219,8 +219,8 @@ type AppState struct {
 	Backend       Backend
 	Sound         *theme.SoundPlayer
 	VisualRuntime *visuals.Runtime
-	unsaved       map[string]func() []string // See TrackUnsaved.
-	leftLaunches  []*PendingLaunch           // not confirmed by a hub that the user left
+	unsaved map[string]func() []string // See TrackUnsaved.
+	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
 
@@ -331,6 +331,7 @@ type AppState struct {
 	Projects  []protocol.Project
 	Worktrees []protocol.Worktree
 	Threads   []protocol.Thread
+	Archived  ArchivedThreads
 	// Subagents holds the synced kind=subagent threads, kept apart from
 	// Threads so the top-level thread list never shows them.
 	Subagents []protocol.Thread
@@ -343,8 +344,8 @@ type AppState struct {
 	// Events of threads on other hosts are not replayed, so messages loaded
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
-	hostStreamSeq  map[string]uint64      // the same for hosts that are back, see ThreadStreamSeq
-	heldText       map[string][]textPiece // pieces of replies that wait, by message
+	hostStreamSeq  map[string]uint64 // the same for hosts that are back, see ThreadStreamSeq
+	heldText       map[string]*heldText // pieces of replies that wait, by message
 	textGaps       map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.
@@ -382,60 +383,61 @@ type AppState struct {
 	// PendingMessageJump holds a pending message ID to scroll to when opening a thread.
 	PendingMessageJump map[string]string
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
-	pendingChatQuotes          map[string][]ChatQuote
-	pendingShellCommands       map[shellCommandKey]string
-	shellWantsFocus            shellCommandKey
+	pendingChatQuotes       map[string][]ChatQuote
+	pendingShellCommands    map[shellCommandKey]string
+	shellWantsFocus shellCommandKey
 	PreviewURLs                map[string]string
 	VisualArtifacts            map[string]protocol.VisualArtifact
 	VisualSidePaneIDs          map[string]string
 	VisualSidePaneExternalURLs map[string]string
 	PendingFileLines           map[string]int
-	Folders                    []protocol.Folder
-	Tags                       []protocol.Tag
-	Captains                   []protocol.Thread
-	UnrecordedCaptains         []string // IDs of Captains that the hub has no record of, nil if it is too old to tell
-	Issues                     []protocol.Issue
-	IssueStates                []protocol.IssueState
-	IssueLabels                []protocol.IssueLabel
-	Pulls                      []protocol.PullRequest
-	Automations                []protocol.Automation
-	AutomationRuns             map[string][]protocol.AutomationRun
-	DriveVolumes               []protocol.DriveVolume
-	MemoryTopics               []protocol.MemoryTopic
-	Skills                     []protocol.Skill
-	SkillRegistryResults       []protocol.SkillRegistryItem
-	SkillRegistryQuery         string
-	SkillSearchLoading         bool
-	SkillInstallBusy           map[string]bool
-	SkillUpdates               []protocol.SkillUpdateInfo
-	SkillUpdateCheckLoading    bool
-	SkillUpdateBusy            map[string]bool
-	MCPServers                 []protocol.MCPServer
-	Providers                  []protocol.ProviderInfo
-	Models                     []protocol.ModelInfo
-	HostProviders              map[string][]protocol.ProviderInfo
-	ProvidersLoaded            bool
-	ProvidersLoading           bool
-	CLIUpdates                 []protocol.CLIUpdateStatus
-	CLIUpdatesLoading          bool
-	ShowCLIUpdatePopup         bool
-	CLIUpdateDismissed         map[string]bool // keyed by hostId|provider|latest
-	CLIUpdateBusy              map[string]bool // keyed by hostId|provider
-	CLIUpdateNeedsIdle         map[string]bool // keyed by hostId|provider
-	CLIUpdateOutput            map[string]string
-	CLIUpdateError             map[string]string
-	Hosts                      []protocol.Host
-	DeletedMachines            []protocol.DeletedMachine
-	SandboxProviders           []protocol.SandboxProviderInfo
-	Sandboxes                  []protocol.SandboxInstance
-	sandboxGitHub              sandboxGitHub
-	CustomThemes               []protocol.CustomTheme
-	Preferences                protocol.AppPreferences
-	prefsSaveMu                sync.Mutex
-	pendingPrefs               *prefsSave
-	prefsSeq                   atomic.Uint64            // saves begun and ended
-	hubPrefs                   *protocol.AppPreferences // what the hub has, as far as known
-	prefsSaving                bool
+	Folders                 []protocol.Folder
+	Tags                    []protocol.Tag
+	Captains                []protocol.Thread
+	UnrecordedCaptains      []string // IDs of Captains that the hub has no record of, nil if it is too old to tell
+	Issues                  []protocol.Issue
+	IssueStates             []protocol.IssueState
+	IssueLabels             []protocol.IssueLabel
+	Pulls                   []protocol.PullRequest
+	Automations             []protocol.Automation
+	AutomationRuns          map[string][]protocol.AutomationRun
+	DriveVolumes            []protocol.DriveVolume
+	MemoryTopics            []protocol.MemoryTopic
+	Skills                  []protocol.Skill
+	SkillRegistryResults    []protocol.SkillRegistryItem
+	SkillRegistryQuery      string
+	SkillSearchLoading      bool
+	SkillInstallBusy        map[string]bool
+	SkillUpdates            []protocol.SkillUpdateInfo
+	SkillUpdateCheckLoading bool
+	SkillUpdateBusy         map[string]bool
+	MCPServers              []protocol.MCPServer
+	Providers               []protocol.ProviderInfo
+	Models                  []protocol.ModelInfo
+	HostProviders           map[string][]protocol.ProviderInfo
+	ProvidersLoaded         bool
+	ProvidersLoading        bool
+	CLIUpdates              []protocol.CLIUpdateStatus
+	CLIUpdatesLoading       bool
+	ShowCLIUpdatePopup      bool
+	CLIUpdateDismissed      map[string]bool // keyed by hostId|provider|latest
+	CLIUpdateBusy           map[string]bool // keyed by hostId|provider
+	CLIUpdateNeedsIdle      map[string]bool // keyed by hostId|provider
+	CLIUpdateOutput         map[string]string
+	CLIUpdateError          map[string]string
+	Hosts                   []protocol.Host
+	DeletedMachines         []protocol.DeletedMachine
+	SandboxProviders        []protocol.SandboxProviderInfo
+	Sandboxes               []protocol.SandboxInstance
+	sandboxGitHub           sandboxGitHub
+	CustomThemes            []protocol.CustomTheme
+	Preferences             protocol.AppPreferences
+	prefsSaveMu             sync.Mutex
+	pendingPrefs            *prefsSave
+	prefsSeq                atomic.Uint64            // saves begun and ended
+	hubPrefs                *protocol.AppPreferences // what the hub has, as far as known
+	prefsSaving             bool
+	prefsAwaited            bool // See AwaitHubPreferences.
 	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
 	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
 	OnOpenWorkspaceFile func(threadID, path string, line int) string
@@ -443,6 +445,10 @@ type AppState struct {
 	// (its browser pages) can go: its id as RemoveThread drops it, or ""
 	// for every thread on a hub switch. Wiring, kept across hub switches.
 	OnThreadGone func(threadID string)
+
+	// EndSignIn ends the last sign-in at a sandbox provider, if it still runs.
+	// It was begun for the hub on screen, and ends with a switch.
+	EndSignIn func()
 	// BeforeCloseShell, when set, ends the shell of a tab that the user closes
 	// and then calls closeTab, or doesn't if they want to keep it.
 	BeforeCloseShell func(threadID, tabID string, closeTab func())
@@ -495,11 +501,11 @@ type AppState struct {
 	// OnMessageAccepted, when set, hears that a hub took a message or the start
 	// of a thread that the user sent from here.
 	OnMessageAccepted func()
-	OnTerminalData    func(protocol.TerminalDataDelta)
-	OnTerminalExit    func(protocol.TerminalExitDelta)
-	OnGitChange       func(protocol.GitChangeDelta)
-	OnFSChange        func(protocol.FSChangeDelta)
-	OnBrowseFolder    func(cb func(path string))
+	OnTerminalData func(protocol.TerminalDataDelta)
+	OnTerminalExit func(protocol.TerminalExitDelta)
+	OnGitChange    func(protocol.GitChangeDelta)
+	OnFSChange     func(protocol.FSChangeDelta)
+	OnBrowseFolder func(cb func(path string))
 }
 
 // NewAppState creates a ready-to-render AppState with sensible Nova defaults.
@@ -1585,7 +1591,7 @@ func (s *AppState) UpsertWorktree(wt protocol.Worktree) {
 }
 
 // FindThread returns a pointer to the cached thread by ID (searching Threads,
-// Captains and Subagents).
+// Captains, Subagents and the archived threads).
 func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 	for i := range s.Threads {
 		if s.Threads[i].ID == id {
@@ -1600,6 +1606,11 @@ func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 	for i := range s.Subagents {
 		if s.Subagents[i].ID == id {
 			return &s.Subagents[i], true
+		}
+	}
+	for i := range s.Archived.List {
+		if s.Archived.List[i].ID == id {
+			return &s.Archived.List[i], true
 		}
 	}
 	return nil, false
@@ -1652,6 +1663,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == id })
 	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
 	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
+	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -2806,6 +2818,12 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 	for i := range s.Subagents {
 		if s.Subagents[i].ID == threadID {
 			fn(&s.Subagents[i])
+			found = true
+		}
+	}
+	for i := range s.Archived.List {
+		if s.Archived.List[i].ID == threadID {
+			fn(&s.Archived.List[i])
 			found = true
 		}
 	}

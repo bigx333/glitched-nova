@@ -46,6 +46,8 @@ func newPullsUI() *pullsUI {
 	return &pullsUI{State: pulls.New(), refreshing: ui.NewSignal(false), review: ui.NewSignal(false), chat: ui.NewSignal(false)}
 }
 
+func (ps *pullsUI) sheetOpen() bool { return ps.review.Peek() || ps.chat.Peek() }
+
 func (ps *pullsUI) onlyDrafts() any {
 	next := newPullsUI()
 	next.State = ps.OnlyDrafts()
