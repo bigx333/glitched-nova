@@ -664,6 +664,9 @@ type RuntimeRequest struct {
 	// that it takes a yes for this one call only, not "always".
 	Reason     string                    `json:"reason,omitempty"`
 	OnceOnly   bool                      `json:"onceOnly,omitempty"`
+	// RawInput says that Title and Description may have the tool's input as
+	// it is, such as a command or a file's content.
+	RawInput   bool                      `json:"rawInput,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`

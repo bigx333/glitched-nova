@@ -1862,7 +1862,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			machines.Show(nil, &protocol.SandboxListResult{Sandboxes: snap.sandboxes})
 		}
 		if snap.hasReqs {
-			defer b.tellOfNewRequests(st, cli, func(threadID string) bool { return st.RequestsListed(threadID, snap.reqsFailedHosts) })
+			defer b.tellOfNewRequests(st, cli, true, func(threadID string) bool { return st.RequestsListed(threadID, snap.reqsFailedHosts) })
 			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
@@ -1982,10 +1982,9 @@ func (b *clientBackend) recordHints() (replay func()) {
 
 // tellOfNewRequests tells of the open requests in the UI state that the user
 // didn't hear of. The hub doesn't repeat them after a break of the link. The
-// first list of a client, which is a snapshot of all, is no news. For one,
-// listed says whether it has the requests of a thread; else it is nil.
-func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, listed func(threadID string) bool) {
-	snapshot := listed != nil
+// first list of a client, which is a snapshot of all, is no news. listed says
+// whether the hub has just listed all requests of a thread.
+func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, snapshot bool, listed func(threadID string) bool) {
 	b.mu.Lock()
 	first := b.requestsClient != cli
 	if first && (!snapshot || b.client != cli) {
@@ -1996,9 +1995,6 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 	phone := b.phone
 	b.mu.Unlock()
 	if phone != nil {
-		if !snapshot {
-			listed = func(string) bool { return false }
-		}
 		defer phone.forgetAnswered(listed)
 	}
 	for tid := range st.ActiveRequests {
@@ -2066,14 +2062,13 @@ func requestText(req protocol.RuntimeRequest) string {
 	title, what := req.Title, req.Description
 	if req.Kind == protocol.RequestKindPermission {
 		command := strings.Join(strings.Fields(req.Command), " ")
-		private := func(text string) bool { // Some agents have only that to say.
-			text = strings.TrimRight(strings.Join(strings.Fields(text), " "), ".…")
-			return text != "" && (strings.HasPrefix(text, "{") || command != "" && (strings.Contains(text, command) || strings.HasPrefix(command, text)))
+		private := func(text string) bool {
+			return command != "" && strings.Contains(strings.Join(strings.Fields(text), " "), command)
 		}
-		if private(title) {
+		if req.RawInput || private(title) {
 			title = "Permission requested"
 		}
-		if private(what) || req.ToolName == protocol.ToolCrossThreadSend {
+		if req.RawInput || private(what) || req.ToolName == protocol.ToolCrossThreadSend {
 			what = ""
 		}
 	} else if what == "" && len(req.Questions) > 0 && req.Kind != protocol.RequestKindEnvRequest {
@@ -3482,6 +3477,26 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 	}
 	r.mu.Unlock()
 	r.wake()
+	if h.HostIsBack {
+		r.askRequests()
+	}
+}
+
+// askRequests has the open requests of all hosts read again.
+func (r *cdcRefresher) askRequests() {
+	r.enqueue(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
+}
+
+// showHosts shows the hosts, and asks for the requests of one that the hub
+// couldn't reach until now. It may have answered some meanwhile.
+func (r *cdcRefresher) showHosts(machines state.MachineAsk, res *protocol.HostListResult) {
+	for _, h := range res.Hosts {
+		if was, ok := r.state.HostByID(h.ID); ok && was.Status != protocol.HostStatusOnline && h.Status == protocol.HostStatusOnline {
+			defer r.askRequests()
+			break
+		}
+	}
+	machines.Show(res, nil)
 }
 
 func (r *cdcRefresher) wake() {
@@ -3695,7 +3710,8 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 						r.state.ReconcileRuntimeRequests(k, v, r.state.RequestsChangedSince(k, asked))
 					}
 				}
-				r.backend.tellOfNewRequests(r.state, cli, nil)
+				// A list of one thread may be older than its newest request.
+				r.backend.tellOfNewRequests(r.state, cli, false, func(id string) bool { return tid == "" && r.state.RequestsListed(id, res.FailedHostIDs) })
 				r.backend.syncTray()
 			})
 		}
@@ -3886,7 +3902,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case protocol.TableHosts:
 		res, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true})
 		if got(err) && res != nil {
-			r.dispatchCDC(protocol.TableHosts, func() { machines.Show(res, nil) })
+			r.dispatchCDC(protocol.TableHosts, func() { r.showHosts(machines, res) })
 		}
 
 	case protocol.TableSandboxes:
@@ -3902,7 +3918,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
-			r.dispatchCDC(protocol.TableHosts, func() { machines.Show(hres, nil) })
+			r.dispatchCDC(protocol.TableHosts, func() { r.showHosts(machines, hres) })
 		}
 	}
 	return errors.Join(errs...)

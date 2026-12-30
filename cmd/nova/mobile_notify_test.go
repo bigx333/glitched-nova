@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,7 +150,7 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 			t.Fatalf("nothing came, want %+v", want)
 		}
 	}
-	list := func() { b.tellOfNewRequests(st, nil, nil) }
+	list := func() { b.tellOfNewRequests(st, nil, false, func(string) bool { return false }) }
 	idA, idB := f.n.link("a"), f.n.link("b")
 
 	set("a", "1", protocol.RequestStatusPending)
@@ -210,6 +211,62 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 	}
 }
 
+// The app starts while the hub can't reach a machine, and the request there is
+// answered elsewhere. The notification goes once the machine is back.
+func TestPhoneRemovesAnAnsweredRequestOnceItsHostIsBack(t *testing.T) {
+	for name, back := range map[string]func(r *cdcRefresher) error{
+		"host list": func(r *cdcRefresher) error { return r.refreshTable(protocol.HintEvent{Table: protocol.TableHosts}) },
+		"events again": func(r *cdcRefresher) error {
+			r.enqueue(protocol.HintEvent{Table: protocol.TableThreads, HostIsBack: true})
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var online atomic.Bool
+			hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
+				status, failed := protocol.HostStatusOnline, []string(nil)
+				if !online.Load() {
+					status, failed = protocol.HostStatusOffline, []string{"box"}
+				}
+				switch method {
+				case protocol.MethodRequestList:
+					return protocol.RequestListResult{FailedHostIDs: failed}, nil
+				case protocol.MethodHostList:
+					return protocol.HostListResult{Hosts: []protocol.Host{{ID: "box", Kind: protocol.HostKindMachine, Status: status}}}, nil
+				}
+				return nil, nil
+			})
+			b, st, ui := hub.dial(t)
+			f := newFakePhone(true, true)
+			f.n.st, f.n.dispatch = st, func(fn func()) { b.dispatchUI(st, fn) }
+			b.setPhoneNotifier(f.n)
+			id := f.n.link("th")
+			ui.run(func() { f.n.open = map[string]string{id: "th/1"} })
+			if err := b.Hydrate(t.Context(), st); err != nil {
+				t.Fatal(err)
+			}
+			r := newCDCRefresher(t.Context(), b, st)
+			defer r.stop()
+			// A list of the thread alone doesn't tell.
+			if err := r.refreshTable(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Scopes: protocol.HintScopes{ThreadID: "th"}}); err != nil {
+				t.Fatal(err)
+			}
+			ui.eventually(t, "the thread's list", func() bool { return st.ActiveRequests["th"] != nil })
+			if len(f.notes) > 0 {
+				t.Fatalf("removed %+v, which may still be open", <-f.notes)
+			}
+			online.Store(true)
+			if err := back(r); err != nil {
+				t.Fatal(err)
+			}
+			ui.eventually(t, "the removal", func() bool { return len(f.notes) == 1 && len(f.n.open) == 0 })
+			if got := <-f.notes; got != (phoneNote{id: id}) {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
 func TestRequestText(t *testing.T) {
 	const permission = protocol.RequestKindPermission
 	ask := []protocol.ClarifyQuestion{{Prompt: "Which version?"}}
@@ -223,9 +280,8 @@ func TestRequestText(t *testing.T) {
 
 		// A permission or a request for secrets says no more than its kind.
 		"Allow command execution":     {Kind: permission, Title: "Allow command execution", Command: "cat .env"},
-		"Permission requested":        {Kind: permission, Title: "`cat  .env`", Description: "cat .env", Command: "cat .env"},
-		"Allow execute":               {Kind: permission, Title: "Allow execute", Description: "curl -H 'Auth…", Command: "curl -H 'Authorization: x' example.com"},
-		"Allow edit":                  {Kind: permission, Title: "Allow edit", Description: `{"content":"x"}`},
+		"Permission requested":        {Kind: permission, Title: "rm x", Description: `[{"content":"x"}]`, RawInput: true},
+		"Permission requested: Look":  {Kind: permission, Title: "`cat  .env`", Description: "Look", Command: "cat .env"},
 		"Send a message to A?":        {Kind: permission, Title: "Send a message to A?", Description: "The message", ToolName: protocol.ToolCrossThreadSend},
 		"Allow Bash: Read the config": {Kind: permission, Title: "Allow Bash", Description: "Read the config", Command: "cat .env"},
 		"Credentials requested":       {Kind: protocol.RequestKindEnvRequest, Title: "Credentials requested", Questions: ask, EnvFields: []protocol.EnvRequestField{{Key: "KEY"}}},
