@@ -442,13 +442,27 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 		}
 		return "Running on " + hostLabel
 	}
+	window := ui.Current().Size()
+	// On a short phone the suggestions would start below the fold.
+	short := func() bool { return threadID == "" && window.Get().Height < 700 }
+	size := func(tall, small float32) func() float32 {
+		return func() float32 {
+			if short() {
+				return small
+			}
+			return tall
+		}
+	}
 	ui.Column().Key("mobile-chat-empty").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(38, 0, 24, 0), mygostyle.Gap(8)).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.PaddingTop(size(38, 0)), mygostyle.PaddingBottom(size(24, 16)), mygostyle.Gap(8)).
 		Children(func() {
-			theme.Wave("mobile-new-wave", s.draftTextSig.Get, nil).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(528), mygostyle.Height(136), mygostyle.NoShrink(true))
+			theme.Wave("mobile-new-wave", s.draftTextSig.Get, nil).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(528), mygostyle.Height(size(136, 64)), mygostyle.NoShrink(true))
 			Label(LargeTitle, "What should we build?", mygostyle.Color{}).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.Balance(true))
 			LabelBind(Body, subtitleFn, mygostyle.Palette.TextMuted).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.MaxLines(2))
 		})
+	if threadID == "" {
+		renderSuggestions(st, s)
+	}
 }
 
 func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
