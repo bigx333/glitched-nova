@@ -1788,7 +1788,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
-			st.Projects = snap.projects
+			st.Projects, st.ProjectsListed = snap.projects, true
 		}
 		if snap.hasWorktrees {
 			st.Worktrees = snap.worktrees
@@ -3613,7 +3613,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: res.Projects, hasProjects: true})
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects = res.Projects
+				r.state.Projects, r.state.ProjectsListed = res.Projects, true
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3631,7 +3631,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: pres.Projects, hasProjects: true})
 			projects := pres.Projects
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects = projects
+				r.state.Projects, r.state.ProjectsListed = projects, true
 				r.state.Touch(state.DomainData)
 			})
 		}

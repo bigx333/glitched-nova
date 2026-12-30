@@ -173,7 +173,7 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 				advanceFrames(tt, 600*time.Millisecond)
 			}
 			sh.endProjectAction(st, session, nil)
-			upsertAndSelectProject(st, sh, &st.Threads[0], protocol.Project{ID: "new", Name: "New one", RootPath: "/srv/new"}, session)
+			upsertAndSelectProject(st, sh, &st.Threads[0], protocol.Project{ID: "new", Name: "New one", RootPath: "/srv/new"}, session, false, state.ProjectSetupOutcome{})
 			advanceFrames(tt, 600*time.Millisecond)
 			if up := updates(be); len(up) != 0 || tt.HasText("New worktree") == closed {
 				t.Errorf("closed %v: asked the hub for %+v; shows %q", closed, up, tt.Texts())
@@ -187,7 +187,7 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 		sh.projectSheetSig.Set(false)
 		advanceFrames(tt, 600*time.Millisecond)
 		sh.endProjectAction(st, session, nil)
-		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"}, session)
+		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"}, session, false, state.ProjectSetupOutcome{})
 		if sh.DraftProjectID != was {
 			t.Errorf("the closed sheet put the next chat in %q", sh.DraftProjectID)
 		}

@@ -10,6 +10,7 @@ package thread
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -3392,111 +3393,13 @@ func replaceTrailingToken(s *string, replacement string) {
 }
 
 func updateThreadWorkspace(st *state.AppState, cs *composerState, threadID, projectID, mode, worktreePath, baseBranch string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	pid := strings.TrimSpace(projectID)
-	md := strings.TrimSpace(mode)
-	wp := strings.TrimSpace(worktreePath)
-	bb := strings.TrimSpace(baseBranch)
-
-	params := protocol.ThreadUpdateParams{
-		ID:           threadID,
-		ProjectID:    &pid,
-		WorktreeMode: &md,
-	}
-	if wp != "" {
-		params.WorktreePath = &wp
-	}
-	if bb != "" {
-		params.BaseBranch = &bb
-	}
-
-	var (
-		updated      protocol.Thread
-		refreshedWTs []protocol.Worktree
-		refreshed    bool
-	)
-	runBackend(st, func(ctx context.Context) error {
-		th, err := st.Backend.UpdateThread(ctx, params)
-		if err != nil {
-			return err
-		}
-		updated = th
-		var wtRes protocol.WorktreeListResult
-		if werr := st.Backend.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &wtRes); werr == nil {
-			refreshedWTs = wtRes.Worktrees
-			refreshed = true
-		}
-		return nil
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Workspace update failed", err.Error())
+	st.MoveThreadToProject(threadRunCall(st), threadID, projectID, mode, worktreePath, baseBranch, func() {
+		if cs == nil {
 			return
 		}
-		if updated.ID == "" {
-			updated.ID = threadID
-		}
-		// Preserve cached fields if a minimal test backend returned only ID.
-		if prev, ok := st.FindThread(threadID); ok {
-			if updated.Title == "" {
-				updated.Title = prev.Title
-			}
-			if updated.Kind == "" {
-				updated.Kind = prev.Kind
-			}
-			if updated.Status == "" {
-				updated.Status = prev.Status
-			}
-			if updated.ProjectID == "" && pid != "" {
-				updated.ProjectID = pid
-			}
-			if updated.WorktreeMode == "" && md != "" {
-				updated.WorktreeMode = md
-			}
-			if updated.WorktreePath == "" && wp != "" {
-				updated.WorktreePath = wp
-			}
-			if updated.Branch == "" && bb != "" {
-				updated.Branch = bb
-			}
-		}
-		st.UpsertThread(updated)
-		if refreshed {
-			st.Worktrees = refreshedWTs
-		}
-		if cs != nil {
-			if cs.BranchCache != nil {
-				clear(cs.BranchCache)
-			}
-			if cs.BranchFailedKeys != nil {
-				clear(cs.BranchFailedKeys)
-			}
-			cs.BranchInFlightKey = ""
-		}
-		summary := "Moved to Scratch workspace"
-		if updated.ProjectID != "" {
-			projName := updated.ProjectID
-			for _, pr := range st.Projects {
-				if pr.ID == updated.ProjectID {
-					projName = pr.Name
-					break
-				}
-			}
-			switch updated.WorktreeMode {
-			case "checkout":
-				summary = "Checkout · " + projName
-			case "existing_worktree", "worktree":
-				if updated.WorktreePath != "" {
-					summary = "Worktree · " + filepath.Base(updated.WorktreePath)
-				} else {
-					summary = "Worktree · " + projName
-				}
-			default:
-				summary = projName
-			}
-		}
-		st.PushToast(state.ToastSuccess, "Workspace updated", summary)
+		clear(cs.BranchCache)
+		clear(cs.BranchFailedKeys)
+		cs.BranchInFlightKey = ""
 	})
 }
 
@@ -3538,6 +3441,18 @@ func moveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
 			IsLocal:   true,
 			Enabled:   true,
 		}}, out...)
+	}
+	return out
+}
+
+// BranchChoices are the branches that a thread on branch can switch to, that one
+// first, given what Git says of its folder.
+func BranchChoices(branch string, fetched protocol.GitBranchesResult) []string {
+	var out []string
+	for _, b := range append([]string{branch, fetched.Current}, fetched.Branches...) {
+		if b = strings.TrimSpace(b); b != "" && !slices.Contains(out, b) {
+			out = append(out, b)
+		}
 	}
 	return out
 }
@@ -3634,26 +3549,6 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 			branch = "main"
 		}
 
-		branchChoices := make([]string, 0, len(fetched.Branches)+2)
-		addBranch := func(b string) {
-			b = strings.TrimSpace(b)
-			if b != "" && !slices.Contains(branchChoices, b) {
-				branchChoices = append(branchChoices, b)
-			}
-		}
-		if hasFetched && (len(fetched.Branches) > 0 || fetched.Current != "") {
-			addBranch(branch)
-			addBranch(fetched.Current)
-			for _, b := range fetched.Branches {
-				addBranch(b)
-			}
-		} else {
-			addBranch(branch)
-			if len(branchChoices) == 0 {
-				addBranch("main")
-			}
-		}
-
 		additions, deletions, files := 0, 0, 0
 		if diffStat != nil {
 			additions = diffStat.Additions
@@ -3669,7 +3564,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 			root:          root,
 			branch:        branch,
 			branchDisplay: truncateLabel(branch, 22),
-			branchChoices: branchChoices,
+			branchChoices: BranchChoices(branch, fetched),
 			additions:     additions,
 			deletions:     deletions,
 			files:         files,
@@ -3864,38 +3759,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 							if th == nil {
 								return
 							}
-							prev := s.branch
-							show := func(branch string) {
-								st.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Branch = branch })
-								if cs != nil {
-									if cur, ok := cs.BranchCache[branchCacheKey(s.hostID, s.root, threadID)]; ok {
-										cur.Current = branch
-										cs.BranchCache[branchCacheKey(s.hostID, s.root, threadID)] = cur
-									}
-									cs.BranchRev.Set(cs.BranchRev.Peek() + 1)
-								}
-								st.Touch(state.DomainThreads)
-							}
-							show(br)
-							wp := th.WorktreePath
-							if wp == "" {
-								wp = s.root
-							}
-							runBackend(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{
-									WorktreePath: wp,
-									ThreadID:     threadID,
-									Branch:       br,
-								}, nil)
-							}, func(err error) {
-								if err == nil {
-									return
-								}
-								if cur, ok := st.FindThread(threadID); ok && cur.Branch == br {
-									show(prev)
-								}
-								st.PushToast(state.ToastError, "Could not switch to "+br, err.Error())
-							})
+							st.SwitchBranch(threadRunCall(st), threadID, cmp.Or(th.WorktreePath, s.root), br)
 						})
 					}
 				}, ui.PopoverMenuButtonOptions{
