@@ -393,11 +393,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 	providers := ui.NewMemoFunc(func() []protocol.SandboxProviderInfo {
 		st.Track(state.DomainData)
 		_ = ss.devicesRev.Get()
-		provs := mergedSandboxProviders(st)
-		if p.phone != nil { // signs in to boat.dev beside its sandboxes
-			provs = slices.DeleteFunc(provs, func(sp protocol.SandboxProviderInfo) bool { return sp.ID == protocol.SandboxProviderBoat })
-		}
-		return provs
+		return mergedSandboxProviders(st)
 	}, func(a, b []protocol.SandboxProviderInfo) bool {
 		if len(a) != len(b) {
 			return false

@@ -212,7 +212,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.QueuedMessages = make(map[string][]protocol.QueuedMessage)
 	s.PromptSuggestions = make(map[string]protocol.PromptSuggestionDelta)
 	s.DismissedPromptSuggestions = make(map[string]string)
-	s.CommandOutputs = make(map[string]string)
+	s.CommandOutputs = make(map[ItemKey]CommandOutput)
 	s.commandOrder = nil
 	s.heldText, s.textGaps = nil, nil
 	s.PreviewURLs = make(map[string]string)
