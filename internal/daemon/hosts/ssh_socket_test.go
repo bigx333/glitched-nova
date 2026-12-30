@@ -335,12 +335,18 @@ func TestRealSSHTellsWhyItGotNoTunnel(t *testing.T) {
 		{"question without an answer", "id.pub", "Host box\n IdentityAgent DIR/agent\n", 3 * time.Second, true, "couldn't sign in in time"},
 		{"question for a jump host", "id.pub", "Host box\n ProxyJump jump\nHost jump\n IdentityAgent DIR/agent\n", 0, true, "couldn't sign in: "},
 		{"machine away", "id.pub", "Host box\n ProxyCommand sleep 30\n", 0, false, "ready: Connection timed out during banner exchange"},
+		{"machine behind a jump host away", "id.pub", "Host box\n HostName 127.0.0.1\n Port SILENT\n ProxyJump jump\n", 0, false, "exited before forward became ready: Warning: Permanently added 'jump'"},
 		// As with several addresses, where each has its own ConnectTimeout.
 		{"machine away for longer", "id.pub", "Host box\n ProxyCommand sleep 30\n", 3 * time.Second, false, "timed out waiting for the local socket"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir, args := realSSH(t, tc.keys, tc.config)
+			silent, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer silent.Close()
+			dir, args := realSSH(t, tc.keys, strings.ReplaceAll(tc.config, "SILENT", strconv.Itoa(silent.Addr().(*net.TCPAddr).Port)))
 			agent, err := net.Listen("unix", filepath.Join(dir, "agent")) // Never answers.
 			if err != nil {
 				t.Fatal(err)
@@ -354,7 +360,8 @@ func TestRealSSHTellsWhyItGotNoTunnel(t *testing.T) {
 					<-t.Context().Done()
 				}
 			}()
-			_, err = realTunnels(t, args, hosts.WithSSHReadyTimeout(tc.limit)).Open(t.Context(), "box", protocol.HostSSHConfig{Target: "box"})
+			m := realTunnels(t, args, hosts.WithSSHReadyTimeout(tc.limit))
+			_, err = m.Open(t.Context(), "box", protocol.HostSSHConfig{Target: "box"})
 			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "debug1") {
 				t.Errorf("Open = %v", err)
 			}
@@ -363,6 +370,13 @@ func TestRealSSHTellsWhyItGotNoTunnel(t *testing.T) {
 				case <-asked:
 				default:
 					t.Error("ssh didn't ask for a key")
+				}
+				// Neither may the background ask again if it was the caller's time that ended.
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				_, _ = m.Open(ctx, "box", protocol.HostSSHConfig{Target: "box"})
+				if _, err := m.Open(hosts.Unasked(t.Context()), "box", protocol.HostSSHConfig{Target: "box"}); err == nil || !strings.Contains(err.Error(), "couldn't sign in in time") {
+					t.Errorf("the background's Open = %v", err)
 				}
 			}
 		})
