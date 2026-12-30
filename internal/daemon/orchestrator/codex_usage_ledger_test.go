@@ -95,7 +95,7 @@ func TestEngineCodexUsageLedgerSumsRunsNotThreadTotals(t *testing.T) {
 
 	// The engine stores a run's usage just after it shows the thread as idle.
 	waitUntil(t, 5*time.Second, func() bool {
-		rows, err := st.ReadQuery(ctx, `SELECT run_id FROM usage_ledger WHERE thread_id = ?`, th.ID)
+		rows, err := st.ReadQuery(ctx, `SELECT DISTINCT run_id FROM usage_ledger WHERE thread_id = ?`, th.ID)
 		return err == nil && len(rows.Values) == 2
 	}, "the ledger doesn't have the usage of both runs")
 	got, err := st.GetThreadUsage(ctx, th.ID)
