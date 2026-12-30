@@ -67,9 +67,9 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "diffs files artifacts todos linked rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files artifacts todos linked rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files artifacts todos linked rename pin copy snooze reopen project host archive"},
+		"idle":    {th, "diffs files setup artifacts todos linked rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup artifacts todos linked rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup artifacts todos linked rename pin copy snooze reopen project host archive"},
 		"captain": {captain, "stop artifacts todos linked rename copy project demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
 			"retry artifacts todos linked rename copy project demote archive delete"},
@@ -326,6 +326,24 @@ func TestThreadMenuFollowsAMoveOnlyFromTheSamePlace(t *testing.T) {
 				t.Fatalf("%s: Open led to %q, toasts %+v", name, sh.ActiveThreadID, st.Toasts)
 			}
 		}
+	}
+}
+
+// A move that the hub gives up leaves the phone on the old thread, with the reason.
+func TestThreadMenuShowsWhyAMoveFailed(t *testing.T) {
+	be, st, sh, tt := menuPhone(t)
+	be.moveHostErr = errors.New("the conversation didn't arrive, so the old thread stays active")
+	sh.openThread(st, "th-1")
+	sh.openThreadMenu(st, "th-1")
+	advanceFrames(tt, time.Second)
+	pressRow(t, tt, "Move to Machine / Sandbox")
+	tapByLabel(t, tt, "boat-worker")
+	advanceFrames(tt, time.Second)
+	if th, ok := st.FindThread("th-1"); sh.ActiveThreadID != "th-1" || !ok || th.Archived {
+		t.Errorf("on %q, the old thread is %+v", sh.ActiveThreadID, th)
+	}
+	if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, "stays active") {
+		t.Errorf("toasts = %+v", st.Toasts)
 	}
 }
 

@@ -40,7 +40,8 @@ type fileAt struct {
 	thread string
 	path   string
 	file   bool
-	line   int // to show in a file, from 1, or 0
+	line   int       // to show in a file, from 1, or 0
+	from   [2]string // the host and folder of unsaved text; others are looked for
 }
 
 func (a fileAt) id() string {
@@ -48,14 +49,20 @@ func (a fileAt) id() string {
 	if a.file {
 		kind = strconv.Itoa(a.line)
 	}
-	return a.thread + ":" + kind + ":" + a.path
+	id := a.thread + ":" + kind + ":" + a.path
+	if a.from[1] != "" {
+		id += "\x00" + a.from[0] + "\x00" + a.from[1]
+	}
+	return id
 }
 
 func parseFileAt(id string) fileAt {
 	thread, rest, _ := strings.Cut(id, ":")
 	kind, p, _ := strings.Cut(rest, ":")
+	p, place, _ := strings.Cut(p, "\x00")
+	host, root, _ := strings.Cut(place, "\x00")
 	line, err := strconv.Atoi(kind)
-	return fileAt{thread: thread, path: p, file: err == nil, line: line}
+	return fileAt{thread: thread, path: p, file: err == nil, line: line, from: [2]string{host, root}}
 }
 
 // openFiles shows the files of a thread.
@@ -114,6 +121,8 @@ type openFile struct {
 	rev     *ui.Signal[int] // counts what was read
 	reads   int
 	from    [2]string // the host and folder it is read from
+	placed  bool      // a file was found there, and is looked for nowhere else
+	crew    string    // the title of the crew thread that has that folder
 
 	entries []protocol.FileEntry
 	rows    *ui.Signal[int]
@@ -126,7 +135,8 @@ type openFile struct {
 	table *panes.Table
 	large bool             // too large for a table
 	raw   *ui.Signal[bool] // shows the text of a file that has a view of its own
-	edit  *fileEdit        // of a file that isn't a thread's and can be edited
+	edit  *fileEdit        // of a file that can be edited
+	files *filesUI         // nil for a file that isn't a thread's
 }
 
 type foundFiles struct {
@@ -136,7 +146,7 @@ type foundFiles struct {
 
 func newOpenFile(at fileAt) *openFile {
 	return &openFile{
-		at:      at,
+		at: at, from: at.from, placed: at.from[1] != "",
 		loading: ui.NewSignal(false), loaded: ui.NewSignal(false), failed: ui.NewSignal(""), rev: ui.NewSignal(0),
 		rows: ui.NewSignal(fileRowsFirst), filter: ui.NewSignal(""),
 		found: ui.NewSignalFunc(foundFiles{}, func(a, b foundFiles) bool {
@@ -157,16 +167,41 @@ func (s *Shell) openFileAt(st *state.AppState, id string) *openFile {
 		}
 	}
 	if kept[id] == nil {
-		kept[id] = newOpenFile(parseFileAt(id))
+		at, files := parseFileAt(id), perHub(s, newFilesUI)
+		// A folder that the page names counts only for unsaved text of this thread.
+		if d := files.open[slot(at.from, at.path)]; !at.file || d == nil || !d.Modified() || d.at.thread != at.thread {
+			at.from = [2]string{}
+		}
+		kept[id] = newOpenFile(at)
+		kept[id].files = files
 	}
 	s.openedFiles = kept
+	perHub(s, newFilesUI).forget(kept)
 	return kept[id]
 }
 
-// follow reads the item from where the files of its thread are now. What came,
-// or still comes, from another place doesn't count.
-func (f *openFile) follow(st *state.AppState) {
+// place is where the item is read from: the files of its thread, wherever they are
+// now, or where a file was found.
+func (f *openFile) place(st *state.AppState) (host, root string) {
+	if f.placed {
+		return f.from[0], f.from[1]
+	}
+	return panes.ThreadFolder(st, f.at.thread)
+}
+
+// leftBehind reports whether a file of the thread is still open where the thread
+// has moved away from.
+func (f *openFile) leftBehind(st *state.AppState) bool {
+	_, _ = st.Track(state.DomainThreads, state.DomainData), f.rev.Get()
 	host, root := panes.ThreadFolder(st, f.at.thread)
+	return f.placed && f.crew == "" && root != "" && f.from != [2]string{host, root}
+}
+
+// follow reads the item from its place. What came, or still comes, from another
+// one doesn't count.
+func (f *openFile) follow(st *state.AppState) {
+	d := f.hold()
+	host, root := f.place(st)
 	if from := [2]string{host, root}; f.from != from {
 		f.from = from
 		f.loaded.Set(false)
@@ -174,13 +209,16 @@ func (f *openFile) follow(st *state.AppState) {
 		f.finds++
 		f.found.Set(foundFiles{})
 	}
+	if d != nil && d.Modified() {
+		f.keep()
+	}
 	f.read(st)
 	f.search(st, strings.TrimSpace(f.filter.Peek()))
 }
 
 func (f *openFile) read(st *state.AppState) {
 	f.reads++ // what was asked before doesn't count any more, also if nothing is asked now
-	host, root := panes.ThreadFolder(st, f.at.thread)
+	host, root := f.place(st)
 	if root == "" || st.BoatHostStatus(host).DeferReads {
 		f.loading.Set(false)
 		return
@@ -192,6 +230,9 @@ func (f *openFile) read(st *state.AppState) {
 	work := func(ctx context.Context) (err error) { return nil }
 	if f.at.file {
 		read := panes.ReadFile(st, f.at.thread, f.at.path)
+		if f.placed {
+			read = panes.ReadFileIn(st, host, root, f.at.path)
+		}
 		work = func(ctx context.Context) (err error) { file, err = read(ctx); return err }
 	} else {
 		list := panes.ListFolder(st, f.at.thread, f.at.path)
@@ -202,17 +243,21 @@ func (f *openFile) read(st *state.AppState) {
 			return
 		}
 		f.loading.Set(false)
+		if f.at.file {
+			if err == nil && !f.placed {
+				f.from, f.crew, f.placed = [2]string{host, file.Root}, file.FromCrew, true
+			}
+			file.FromCrew = f.crew
+			f.took(file, err)
+			return
+		}
 		if err != nil {
 			f.failed.Set(panes.FileErrText(err))
 			return
 		}
 		f.failed.Set("")
-		if f.at.file {
-			f.show(file, f.loaded.Peek())
-		} else {
-			slices.SortFunc(entries, panes.CompareEntries)
-			f.entries = entries
-		}
+		slices.SortFunc(entries, panes.CompareEntries)
+		f.entries = entries
 		f.loaded.Set(true)
 		f.rev.Set(f.rev.Peek() + 1)
 	})
@@ -229,11 +274,7 @@ func (f *openFile) show(file panes.ThreadFile, again bool) {
 		return
 	}
 	y := f.code.ScrollY()
-	buf := editor.NewBuffer(file.Content)
-	if lang := editor.LanguageForText(f.at.path, file.Content); lang != nil {
-		buf.SetLanguage(lang)
-	}
-	f.code.Buffer = buf
+	f.code.Buffer = fileBuffer(f.at.path, file.Content)
 	f.code.Refresh()
 	switch {
 	case again:
@@ -245,6 +286,15 @@ func (f *openFile) show(file panes.ThreadFile, again bool) {
 	if panes.IsTableFile(f.at.path) {
 		f.table, f.large = panes.ReadTable(f.at.path, file.Content)
 	}
+}
+
+// fileBuffer is a buffer with the text of a file, coloured by its language.
+func fileBuffer(name, text string) *editor.Buffer {
+	buf := editor.NewBuffer(text)
+	if lang := editor.LanguageForText(name, text); lang != nil {
+		buf.SetLanguage(lang)
+	}
+	return buf
 }
 
 func renderFilesPage(st *state.AppState, s *Shell, id string) {
@@ -261,18 +311,24 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 	}
 	where := func() source {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
-		host, root := panes.ThreadFolder(st, at.thread)
+		host, root := f.place(st)
 		return source{host, root, st.BoatHostStatus(host).DeferReads, st.EventStreamSeq}
+	}
+	if at.file {
+		f.edit = f.editParts(st, s)
 	}
 	ui.Watch(where, func(_, _ source) { f.follow(st) })
 
 	type shown struct{ what, icon, title, detail string }
 	body := ui.NewMemo(func() shown {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+		if d := f.files.open[f.slot()]; f.placed && f.loaded.Get() && d != nil && d.Modified() {
+			return shown{what: "loaded"} // wherever its thread and machine are
+		}
 		if _, ok := st.KnownThread(at.thread); !ok {
 			return shown{"empty", "folder", "This thread is gone", "It was deleted, or belongs to another hub."}
 		}
-		host, root := panes.ThreadFolder(st, at.thread)
+		host, root := f.place(st)
 		if root == "" {
 			return shown{"empty", "folder", "No files", "This thread has no project folder."}
 		}
@@ -305,11 +361,19 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 					Button("mobile-files-retry", ButtonSpec{Variant: ButtonTonal, Label: "Retry", Icon: "arrow.clockwise"}).OnClick(func() { f.read(st) })
 				}
 			}
-			EmptyState(theme.EmptyStateSpec{Icon: b.icon, Title: b.title, Body: b.detail, Action: again})
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				EmptyState(theme.EmptyStateSpec{Icon: b.icon, Title: b.title, Body: b.detail, Action: again})
+				ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin), style.Gap(12)).Children(func() {
+					ui.DynamicOn(f.files.rev.Get, func(int) { renderUnsaved(s, f) })
+				})
+			})
 		case at.file:
 			renderFileView(st, s, f, scroll)
 		default:
-			renderFolder(st, s, f, scroll)
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				renderFolder(st, s, f, scroll)
+				f.newFile(st, s)
+			})
 		}
 	})
 }
@@ -332,7 +396,7 @@ func fileProblem(st *state.AppState, f *openFile) {
 func filePlace(f *openFile) {
 	ui.DynamicOn(func() int { return f.rev.Get() }, func(int) {
 		where := f.at.path
-		if f.edit != nil {
+		if f.edit != nil && f.edit.place != "" {
 			where = f.edit.place
 		} else if !path.IsAbs(where) {
 			where = path.Join(filepath.Base(f.from[1]), where)
@@ -379,16 +443,19 @@ func renderFolder(st *state.AppState, s *Shell, f *openFile, scroll *ui.ScrollSt
 			}).
 			Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
 			Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 36, ScreenMargin), style.Gap(12)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, ScreenMargin+FloatingButtonSize+16, ScreenMargin), style.Gap(12)).Children(func() {
 					fileProblem(st, f)
 					ui.DynamicOn(func() bool { return query() != "" }, func(searching bool) {
 						if searching {
 							ui.Dynamic(func() { renderFoundFiles(st, f, query()) })
 							return
 						}
+						if f.at.path == "" {
+							ui.DynamicOn(f.files.rev.Get, func(int) { renderUnsaved(s, f) })
+						}
 						ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4)).Children(func() { filePlace(f) })
 						ui.Dynamic(func() {
-							_ = f.rev.Get()
+							_, _ = f.rev.Get(), f.files.rev.Get()
 							renderEntries(st, s, f, f.rows.Get())
 						})
 					})
@@ -404,9 +471,13 @@ func renderEntries(st *state.AppState, s *Shell, f *openFile, most int) {
 	}
 	Group(func() {
 		for _, e := range f.entries[:min(most, len(f.entries))] {
+			value := e.GitStatus
+			if d := f.files.open[slot(f.from, e.Path)]; d != nil && d.Modified() {
+				value = "Not saved"
+			}
 			GroupRow("file-"+e.Path, GroupRowSpec{
 				Leading: func() { IconTile(panes.FileIcon(e.Path, e.IsDir), nil) },
-				Title:   e.Name, Value: e.GitStatus, Chevron: e.IsDir,
+				Title:   e.Name, Value: value, Chevron: e.IsDir,
 			}).OnClick(func() {
 				mygo.Haptics.Selection()
 				if e.IsDir {
@@ -488,7 +559,7 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 	s.bindMarkdownTheme(st)
 	isMermaid := panes.IsMermaidFile(f.at.path)
 	views := []Segment{{Label: "Code"}, {Label: "Preview"}}
-	if f.edit != nil {
+	if !f.code.ReadOnly {
 		views[0].Label = "Edit"
 	}
 	if panes.IsTableFile(f.at.path) {
@@ -526,11 +597,16 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 				}
 			})
 			fileProblem(st, f)
+			ui.DynamicOn(func() bool { return f.leftBehind(st) }, func(left bool) {
+				if left {
+					Notice(theme.ToneWarning, "This thread has moved. This file is still in its old folder.")
+				}
+			})
 			ui.DynamicOn(func() [3]string {
 				_ = f.rev.Get()
 				cut := ""
 				if f.file.Truncated && !f.file.Binary() {
-					cut = "This file is too long to show whole. This is its beginning."
+					cut = "This file is too long to show whole. This is its beginning, and it can't be edited here."
 				}
 				return [3]string{cut, f.file.FromCrew, fmt.Sprint(f.large)}
 			}, func(n [3]string) {
