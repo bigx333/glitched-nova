@@ -86,7 +86,7 @@ func (f *raceFixture) ways() map[string]func(context.Context) error {
 			return err
 		},
 		"create by an agent": func(ctx context.Context) error {
-			_, err := f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.kirk.ProjectID, Title: "Spock", WorktreeMode: "checkout"})
+			_, err := f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.copyOf(t, f.kirk.HostID).CopyID, Title: "Spock", WorktreeMode: "checkout"})
 			return err
 		},
 		// The hub has no record of this agent's thread.

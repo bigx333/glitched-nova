@@ -32,7 +32,7 @@ func TestAProjectOnOtherMachines(t *testing.T) {
 			t.Errorf("on %q it is there already: %v", host, ok)
 		}
 	}
-	for host, want := range map[string]string{"": "/hub/app", "vm-3": "/vm-3/app", "empty": ""} {
+	for host, want := range map[string]string{"": "/hub/app", "vm-3": "/vm-3/app"} {
 		if got, ok := st.ProjectOfThread(&protocol.Thread{ProjectID: "p", HostID: host}); !ok || got.RootPath != want {
 			t.Errorf("a thread on %q works in %q, want %q", host, got.RootPath, want)
 		}

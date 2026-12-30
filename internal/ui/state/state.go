@@ -1652,11 +1652,7 @@ func (s *AppState) ProjectOfThread(th *protocol.Thread) (protocol.Project, bool)
 	if i < 0 || th.ProjectID == "" {
 		return protocol.Project{}, false
 	}
-	pr := s.Projects[i]
-	there, ok := pr.At(strings.TrimSpace(th.HostID))
-	if !ok && th.HostID != "" && !s.SameHost(th.HostID, pr.HostID) {
-		there.RootPath = "" // The folder is another machine's.
-	}
+	there, _ := s.Projects[i].At(strings.TrimSpace(th.HostID))
 	return there, true
 }
 

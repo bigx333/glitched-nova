@@ -63,7 +63,7 @@ func TestACopyIsAPlaceOfTheHubsProject(t *testing.T) {
 	if onVM, err := f.vms[1].Store().GetThread(ctx, made.ID); err != nil || onVM.ProjectID != c.CopyID || made.ProjectID != f.project.ID {
 		t.Errorf("made %+v, there it is %+v, %v", made, onVM, err)
 	}
-	by := must[*protocol.ThreadListResult](t, "threads")(f.app.ThreadList(ctx, protocol.ThreadListParams{ProjectID: f.project.ID}))
+	by := must[*protocol.ThreadListResult](t, "threads")(f.app.ThreadList(ctx, protocol.ThreadListParams{ProjectID: f.project.ID, IncludeSubagent: true}))
 	for _, id := range []string{f.kirk.ID, painter.ID, made.ID} {
 		if !slices.ContainsFunc(by.Threads, func(th protocol.Thread) bool { return th.ID == id }) {
 			t.Errorf("%s isn't among the %d threads of the project", id, len(by.Threads))
