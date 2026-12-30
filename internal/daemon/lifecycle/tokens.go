@@ -120,9 +120,8 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return syncDir(dir)
 }
 
-// syncDir makes a rename in dir survive a power loss. Windows can't do that,
-// and neither can some file systems, which answer EINVAL. There, a power loss
-// right after a write can bring back the file from before.
+// syncDir makes a rename in dir survive a power loss. Windows can't do that, nor
+// some file systems (EINVAL): there, the file from before can come back.
 func syncDir(dir string) error {
 	if runtime.GOOS == "windows" {
 		return nil

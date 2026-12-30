@@ -72,8 +72,7 @@ type Config struct {
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	SecretDelete   func(hostID string) error
-	// SettleToken returns the token that a host has while a new one is pending,
-	// or "" if none is. It is asked after the host's identity was verified.
+	// SettleToken returns a verified host's token while a new one is pending, or "".
 	SettleToken func(ctx context.Context, hostID, httpURL string, headers map[string]string, tokenHeader string) (string, error)
 	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
 	// SandboxFailure returns what the apps show for a sandbox that could not be
@@ -442,8 +441,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 	return m.enrichHost(saved), nil
 }
 
-// errManagedToken refuses to replace a sandbox's token by hand: the hub sets and
-// renews it, and one from outside could be an old one that others know.
+// errManagedToken: a token from outside could be an old one that others know.
 var errManagedToken = errors.New("hosts: the hub manages the access token of this sandbox itself")
 
 func hasManagedToken(h protocol.Host) bool { return h.Sandbox != nil && h.Sandbox.SandboxID != "" }

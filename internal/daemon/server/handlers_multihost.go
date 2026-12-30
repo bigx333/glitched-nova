@@ -1482,9 +1482,8 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
 
-// lockedOut reports whether the novad of a sandbox refuses every token that the
-// hub has for it, so that only a bootstrap helps. An unclear answer is not a
-// reason to restart a novad that runs well.
+// lockedOut reports whether a sandbox's novad refuses every token that the hub
+// has for it. An unclear answer is no reason to restart a novad that runs well.
 func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
 	saved, next, err := s.hostSecrets.pending(hostID)
 	if err != nil {
