@@ -11,7 +11,7 @@ repo=$(git -C "$here" rev-parse --show-toplevel)
 export HOME_REAL=$HOME
 
 daemon() { # version, data dir, port
-  env -i HOME="$2/home" PATH="$here/bin:/usr/bin:/bin" NOVA_SKIP_SHELL_PATH=1 NOVA_DISABLE_KEYCHAIN=1 GIT_CONFIG_GLOBAL="$R/gitconfig" \
+  env -i HOME="$2/home" PATH="$here/bin:/usr/bin:/bin" NOVA_SKIP_SHELL_PATH=1 MYGO_NATIVE_SQLITECORE="$R/libSqlitecore.so" NOVA_DISABLE_KEYCHAIN=1 GIT_CONFIG_GLOBAL="$R/gitconfig" \
     "$R/bin/$1/novad" daemon --data-dir "$2/data" --port "$3" >>"$2/novad.log" 2>&1 &
 }
 up() { # dir, hub version, machine version
@@ -53,6 +53,7 @@ net() { unshare --map-current-user -rn true 2>/dev/null; if unshare -Urn true 2>
 
 case "$1" in
 prepare)
+  cp "$HOME/.cache/mygo/natives/81aad721b6fd3673bca25436d9521b2896e4b01e75fa6d41af1b52cd1485fd33/libSqlitecore.so" "$R/" # the one that the release bundles
   printf '[user]\n name = Made Up\n email = made-up@example.com\n' >"$R/gitconfig"
   i=0; for v in new old pr; do i=$((i+1)); c=("${2:?}" "${3:-be43223c}" "${4:-6fd3ff0f}"); sha=${c[$((i-1))]}
     [ -d "$R/src-$v" ] || git -C "$repo" worktree add -q --detach "$R/src-$v" "$sha"
