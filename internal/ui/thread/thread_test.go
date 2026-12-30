@@ -1257,6 +1257,43 @@ func TestHomeViewConsumesRouteNewQueryAndComposeDraft(t *testing.T) {
 	}
 }
 
+// A new thread from an issue is for the issue's project if the hub has that,
+// whether the New thread page is open already or not.
+func TestHomeViewTakesTheProjectOfItsRoute(t *testing.T) {
+	for _, tc := range []struct{ project, wantHost, wantProject string }{
+		{"near", "", "near"}, {"far", "box", "far"}, {"gone", "", "first"}, {"", "", "first"},
+	} {
+		for _, open := range []bool{false, true} {
+			mb := &mockBackend{}
+			st := state.NewAppState(mb)
+			st.Sound.SetMuted(true)
+			st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+			st.Projects = []protocol.Project{{ID: "first", Name: "First", RootPath: "/first"}, {ID: "near", Name: "Near", RootPath: "/near"}, {ID: "far", Name: "Far", HostID: "box", RootPath: "/far"}}
+			start := func() { st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-42", Project: tc.project}) }
+			if !open {
+				start()
+			}
+			tt := ui.NewTester(func() {
+				theme.ApplySystemTheme(theme.Overrides{})
+				thread.HomeView(st)
+			}, 1100, 760)
+			if open {
+				start()
+				tt.Frame()
+			}
+			if r := st.ActiveRoute(); r.Query != "" || r.Project != "" {
+				t.Errorf("the route keeps %+v", r)
+			}
+			if err := tt.Click("Start"); err != nil {
+				t.Fatalf("%q, open %v: %v; texts %q", tc.project, open, err, tt.Texts())
+			}
+			if len(mb.createdThreads) != 1 || mb.createdThreads[0].ProjectID != tc.wantProject || mb.createdThreads[0].HostID != tc.wantHost {
+				t.Errorf("%q, open %v: created %+v, want %q on %q", tc.project, open, mb.createdThreads, tc.wantProject, tc.wantHost)
+			}
+		}
+	}
+}
+
 func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
 	mb := &mockBackend{
 		forkedThread: protocol.Thread{

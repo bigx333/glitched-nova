@@ -864,7 +864,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 						if cur == nil {
 							return
 						}
-						st.Navigate(state.Route{Kind: state.RouteNew, Query: state.IssuePrompt(cur)})
+						st.Navigate(state.Route{Kind: state.RouteNew, Query: state.IssuePrompt(cur), Project: cur.ProjectID})
 					})
 					theme.Button("iss-det-close", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "xmark", Tooltip: "Close panel"}).OnClick(func() {
 						is.SelectedIssueID.Set("")

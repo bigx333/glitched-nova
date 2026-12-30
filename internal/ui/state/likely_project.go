@@ -6,6 +6,24 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+// LaunchHostOf is the machine on which a new thread for the project can run:
+// hostID, which is chosen now, or else the project's own. It reports false if
+// the hub doesn't have the project, or not in a place to run in.
+func (s *AppState) LaunchHostOf(projectID, hostID string) (string, bool) {
+	has := func(host string) bool {
+		return slices.ContainsFunc(s.ProjectsForHost(host), func(pr protocol.Project) bool { return pr.ID == projectID })
+	}
+	if projectID == "" || has(hostID) {
+		return hostID, projectID != ""
+	}
+	i := slices.IndexFunc(s.Projects, func(pr protocol.Project) bool { return pr.ID == projectID })
+	if i < 0 {
+		return hostID, false
+	}
+	own := s.NormalizeLaunchHostID(s.Projects[i].HostID)
+	return own, has(own)
+}
+
 // LikelyProject is the project something new is probably for: that of what is
 // open beside the dialog, of the last thread, the one used last, or the first
 // that can be used.

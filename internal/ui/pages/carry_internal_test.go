@@ -638,6 +638,22 @@ func TestDeleteLeavesIssuesThatChanged(t *testing.T) {
 	}
 }
 
+func TestIssueStartsThreadForItsProject(t *testing.T) {
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+	st.Issues = []protocol.Issue{{ID: "a", Title: "A", StateID: "todo", ProjectID: "two"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SelectedIssueID.Set("a")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if err := tt.Click("Start Thread"); err != nil {
+		t.Fatal(err)
+	}
+	if r := st.ActiveRoute(); r.Kind != state.RouteNew || r.Project != "two" {
+		t.Errorf("went to %+v", r)
+	}
+}
+
 func TestIssueMenusAreOffWhileSaving(t *testing.T) {
 	bk := &hookBackend{}
 	st, pg, tt := newHookEnv(t, bk)

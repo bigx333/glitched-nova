@@ -26,7 +26,7 @@ var OnAddProjectFolder func(cb func(path string))
 // LaunchPickers) without writing signals during the view body pass.
 func newHomeComposerState(st *state.AppState) *composerState {
 	preHost := consumeHomeHostID(st)
-	hydrated := consumeHomeComposeDraft(st)
+	hydrated, projID := consumeHomeComposeDraft(st)
 	quotes := st.TakeChatQuotes("")
 
 	snap := computeComposerDefaults(composerDefaultsSnapshot{}, st, "")
@@ -34,6 +34,12 @@ func newHomeComposerState(st *state.AppState) *composerState {
 		snap.HostID = st.NormalizeLaunchHostID(preHost)
 	} else if snap.HostID != "" {
 		snap.HostID = st.NormalizeLaunchHostID(snap.HostID)
+	}
+	if host, ok := st.LaunchHostOf(projID, snap.HostID); ok {
+		if host != snap.HostID { // It may have other models.
+			snap = computeComposerDefaults(composerDefaultsSnapshot{HostID: host}, st, "")
+		}
+		snap.HostID, snap.ProjectID = host, projID
 	}
 	hostProjects := st.ProjectsForHost(snap.HostID)
 	if len(hostProjects) > 0 {
@@ -134,8 +140,14 @@ func HomeView(st *state.AppState) ui.Element {
 		} else if hid := cs.HostID.Peek(); hid != "" && st.NormalizeLaunchHostID(hid) != hid {
 			selectHomeHost(st, cs, hid)
 		}
-		if hydrated := consumeHomeComposeDraft(st); hydrated != "" {
+		if hydrated, projID := consumeHomeComposeDraft(st); hydrated != "" {
 			cs.resetDraft(hydrated)
+			if host, ok := st.LaunchHostOf(projID, cs.HostID.Peek()); ok {
+				if host != cs.HostID.Peek() {
+					selectHomeHost(st, cs, host)
+				}
+				cs.pickProject(projID)
+			}
 			ui.Flush()
 			if cs.Editor.Valid() {
 				cs.Editor.Focus()
@@ -273,11 +285,12 @@ func homeTargetLine(st *state.AppState, cs *composerState) string {
 	return "Runs in " + proj.Name + ", " + where + "."
 }
 
-func consumeHomeComposeDraft(st *state.AppState) string {
+// consumeHomeComposeDraft takes what the next new thread is to begin with, and
+// the project it is for, if any.
+func consumeHomeComposeDraft(st *state.AppState) (draft, projectID string) {
 	if st == nil {
-		return ""
+		return "", ""
 	}
-	var draft string
 	if strings.TrimSpace(st.CommandPalette.ComposeDraft) != "" {
 		draft = st.CommandPalette.ComposeDraft
 		st.CommandPalette.ComposeDraft = ""
@@ -285,15 +298,27 @@ func consumeHomeComposeDraft(st *state.AppState) string {
 	if tab := st.ActiveTab(); tab != nil && tab.Route.Kind == state.RouteNew {
 		if strings.TrimSpace(tab.Route.Query) != "" {
 			if draft == "" {
-				draft = tab.Route.Query
+				draft, projectID = tab.Route.Query, tab.Route.Project
 			}
-			tab.Route.Query = ""
+			tab.Route.Query, tab.Route.Project = "", ""
 			if tab.HistoryIdx >= 0 && tab.HistoryIdx < len(tab.History) && tab.History[tab.HistoryIdx].Kind == state.RouteNew {
-				tab.History[tab.HistoryIdx].Query = ""
+				tab.History[tab.HistoryIdx].Query, tab.History[tab.HistoryIdx].Project = "", ""
 			}
 		}
 	}
-	return draft
+	return draft, projectID
+}
+
+// pickProject chooses a project of the chosen machine.
+func (cs *composerState) pickProject(id string) {
+	cs.ProjectID.Set(id)
+	cs.SkipProjectSetup.Set(false)
+	cs.UserPickedBranch = false
+	cs.WorktreePath.Set("")
+	cs.ShowCustomWorktreeInput.Set(false)
+	if r := cs.RunOn.Peek(); r == "scratch" || r == "" || r == "existing_worktree" {
+		cs.RunOn.Set("worktree")
+	}
 }
 
 func worktreeShortName(wt protocol.Worktree) string {
@@ -885,14 +910,7 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 						projSub = strings.TrimSpace(proj.RepoIdentity)
 					}
 					m.Item(proj.Name).Subtitle(projSub).Radio(curProjID == proj.ID).OnClick(func() {
-						cs.ProjectID.Set(proj.ID)
-						cs.SkipProjectSetup.Set(false)
-						cs.UserPickedBranch = false
-						cs.WorktreePath.Set("")
-						cs.ShowCustomWorktreeInput.Set(false)
-						if r := cs.RunOn.Peek(); r == "scratch" || r == "" || r == "existing_worktree" {
-							cs.RunOn.Set("worktree")
-						}
+						cs.pickProject(proj.ID)
 					})
 				}
 				if !cs.RequireProject.Peek() || len(sn.hostProjects) > 0 {
