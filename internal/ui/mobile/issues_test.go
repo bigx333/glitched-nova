@@ -331,11 +331,18 @@ func TestPhoneIssuesOfAnotherHub(t *testing.T) {
 	is.open.Set("i1")
 	is.project.Set("p1")
 	advanceFrames(tt, 100*time.Millisecond)
+	sh.OpenMachines() // where one changes the hub
+	tt.Frame()
 	is.formSheet.Set(true)
 	st.ResetForHubSwitch()
 	st.Touch(state.DomainData)
 	tt.Frame()
 	if is.open.Peek() != "" || is.project.Peek() != "" || is.formSheet.Peek() || len(is.talk.Comments) != 0 {
 		t.Errorf("open %q, project %q, form %v, comments %v", is.open.Peek(), is.project.Peek(), is.formSheet.Peek(), is.talk.Comments)
+	}
+	for _, v := range sh.trail {
+		if v.issue != "" {
+			t.Errorf("back leads to issue %q of the last hub", v.issue)
+		}
 	}
 }

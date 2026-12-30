@@ -8,21 +8,16 @@ import (
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/daemon/gittest"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 // bareIdentity is a repository where git knows nobody, and a home that is
 // empty.
 func bareIdentity(t *testing.T) (r *Runner, dir, home string) {
 	t.Helper()
-	home, dir = t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"} {
-		t.Setenv(k, "")
-		os.Unsetenv(k)
-	}
+	home, dir = gittest.NoIdentity(t), t.TempDir()
 	r = NewRunner()
 	gitIn(t, dir, "init", "-b", "main")
 	return r, dir, home
@@ -65,6 +60,41 @@ func TestCommitIsByTheUserWhereGitKnowsNobody(t *testing.T) {
 	}
 	if got := gitIn(t, dir, "log", "-1", "--format=%an|%ae"); got != "Ada x|work@example.com" {
 		t.Errorf("the repository's own address lost: %s", got)
+	}
+}
+
+// The hub's identity in a sandbox goes before the name in Settings and after
+// the repository's, and names no key to sign with (CAP-147).
+func TestCommitInASandbox(t *testing.T) {
+	r, dir, home := bareIdentity(t)
+	ctx := Asked(context.Background())
+	setup := sandboxgithub.Setup{DataDir: filepath.Join(home, "it's data"), Novad: "/bin/false", Machine: os.DevNull}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "")
+	t.Setenv("GIT_CONFIG_SYSTEM", "")
+	if err := setup.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup.WriteGitConfig(sandboxgithub.Reply{Access: protocol.SandboxGitHubAccess{State: protocol.GitHubAccessReady}, Name: "Hub", Email: "hub@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range setup.Env(os.Getenv) {
+		t.Setenv(k, v)
+	}
+	by := Person{Name: "Ada", Email: "ada@example.com"}
+	for _, c := range []struct{ own, want string }{{"", "Hub|hub@example.com"}, {"work@example.com", "Hub|work@example.com"}} {
+		if c.own != "" {
+			gitIn(t, dir, "config", "user.email", c.own)
+		}
+		change(t, dir, "for "+c.want)
+		if _, err := r.CommitWith(ctx, dir, "x", CommitOptions{By: by, Sign: true}); err == nil || !strings.Contains(err.Error(), "no key to sign with") {
+			t.Errorf("signing without a key: %v", err)
+		}
+		if _, err := r.CommitWith(ctx, dir, "x", CommitOptions{By: by}); err != nil {
+			t.Fatal(err)
+		}
+		if got := gitIn(t, dir, "log", "-1", "--format=%an|%ae"); got != c.want {
+			t.Errorf("the commit is by %s, want %s", got, c.want)
+		}
 	}
 }
 

@@ -33,6 +33,9 @@ jobs:
       - name: MyGo vet
         run: go tool mygo vet .
 
+      - name: Type-check the phone app for Android and iOS
+        run: go run ./scripts/phonetypes
+
       - name: Run unit and integration tests with race detector
         run: CGO_ENABLED=0 go test -race -count=1 ./...
 

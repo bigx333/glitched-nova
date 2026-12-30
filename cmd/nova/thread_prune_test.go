@@ -59,7 +59,7 @@ func TestThreadRoutePrunesClosedPaneTabs(t *testing.T) {
 func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	sh := mobile.NewShell()
 	// Changes made after the shell was mounted are what the save writes.
-	sh.ActiveTab = mobile.TabMachines
+	sh.OpenMachines()
 	sh.ActiveThreadID = "th-42"
 	sh.DraftText, sh.DraftChat = "half-written prompt", "hub-1 th-42"
 	sh.Drafts = map[string]string{"hub-1 th-7": "for another chat"}
@@ -76,7 +76,7 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	if got := restoredState.UnsentMessages["th-42"]; len(got) != 1 || !reflect.DeepEqual(got[0], unsent) {
 		t.Fatalf("restored unsent messages = %+v", got)
 	}
-	if restored.ActiveTab != mobile.TabMachines || restored.ActiveThreadID != "th-42" ||
+	if restored.ActiveTab != mobile.TabMore || restored.Page != sh.Page || sh.Page.Key == "" || restored.ActiveThreadID != "th-42" ||
 		restored.DraftText != "half-written prompt" || restored.DraftPermission != protocol.PermissionFullAccess {
 		t.Fatalf("restored shell = tab %d thread %q draft %q permission %q",
 			restored.ActiveTab, restored.ActiveThreadID, restored.DraftText, restored.DraftPermission)

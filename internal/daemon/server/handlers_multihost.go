@@ -1478,7 +1478,9 @@ func (s *Server) waitForSandboxRunning(
 		switch state {
 		case sandbox.StateRunning:
 			return true, nil
-		case "failed", sandbox.StateError, sandbox.StateDeleted, "destroyed":
+		case sandbox.StateDeleted, "destroyed":
+			return false, fmt.Errorf("sandbox %s entered %s state: %w", cur.ID, state, sandbox.ErrSandboxNotFound)
+		case "failed", sandbox.StateError:
 			if msg := strings.TrimSpace(cur.LastError); msg != "" {
 				return false, fmt.Errorf("sandbox %s entered %s state: %s", cur.ID, state, msg)
 			}
@@ -1528,7 +1530,7 @@ func (s *Server) waitForSandboxRunning(
 		case <-waitCtx.Done():
 			var err error
 			if lastErr != nil {
-				err = fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q, last error: %v): %w", cur.ID, cur.State, lastErr, waitCtx.Err())
+				err = fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q, last error: %w): %w", cur.ID, cur.State, lastErr, waitCtx.Err())
 			} else {
 				err = fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q): %w", cur.ID, cur.State, waitCtx.Err())
 			}
@@ -1539,9 +1541,11 @@ func (s *Server) waitForSandboxRunning(
 
 		polled, err := s.sandboxes.Get(waitCtx, providerID, cur.ID)
 		if err != nil {
-			if errors.Is(err, sandbox.ErrSandboxNotFound) {
-				cur.State = sandbox.StateDeleted
-				nfErr := fmt.Errorf("sandbox %s not found while starting: %w", cur.ID, err)
+			if _, temporary := whyNotReached(err); !temporary {
+				if isSandboxNotFound(err) {
+					cur.State = sandbox.StateDeleted
+				}
+				nfErr := fmt.Errorf("sandbox %s failed while starting: %w", cur.ID, err)
 				sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", nfErr.Error(), "error")
 				return cur, nfErr
 			}
@@ -1874,7 +1878,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		}
 		creds, cerr := s.sandboxes.ResolvedCreds(ctx, inst.ProviderID)
 		if cerr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr)
+			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %w", inst.ID, cerr)
 		}
 		var remoteTok string
 		if s.hostSecrets != nil {

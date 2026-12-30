@@ -154,6 +154,21 @@ func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) erro
 	return s.noCaptainOn(ctx, hostID, captainID)
 }
 
+// SetWaitingPauses sets the pauses between the tries to deliver what waits for
+// a machine. It must come before the first message.
+func (s *Server) SetWaitingPauses(pauses ...time.Duration) {
+	s.waiting.pauses = append([]time.Duration{}, pauses...)
+}
+
+// MachineOnline is what a new connection to a machine does.
+func (s *Server) MachineOnline(hostID string) { _ = s.retryWaiting(s.bgCtx, hostID, "") }
+
+// WithoutURLSecrets is for the log, WhyNotReached for the user.
+var (
+	WithoutURLSecrets = withoutURLSecrets
+	WhyNotReached     = whyNotReached
+)
+
 // CallHubAs passes an agent's call on to the hub without the checks here.
 func (s *Server) CallHubAs(ctx context.Context, captain protocol.Thread, method string, params any) error {
 	raw, _ := json.Marshal(params)
