@@ -44,7 +44,7 @@ func (s *Server) messageOrKeep(ctx context.Context, hostID, commandID string, p 
 	}
 	link, _ := s.store.CrewLink(ctx, from)
 	sender, _ := s.captain(ctx, from)
-	p.CommandID, p.ThreadID, p.MayAskUser = commandID, strings.TrimSpace(p.ThreadID), false
+	p.CommandID, p.MayAskUser = commandID, false
 	return s.sendOrKeepForAgent(ctx, store.WaitingMessage{HostID: hostID, Params: p, Agent: &store.AgentMessage{Message: true, ThreadNotifyParams: protocol.ThreadNotifyParams{
 		ThreadID: p.ThreadID, FromThreadID: from, FromTitle: cmp.Or(sender.Title, link.Title), Summary: p.Text, Delivery: strings.ToLower(strings.TrimSpace(p.Delivery))}}})
 }

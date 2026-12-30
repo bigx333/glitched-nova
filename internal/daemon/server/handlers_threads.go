@@ -2524,6 +2524,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		if err != nil {
 			return nil, err
 		}
+		p.ThreadID = strings.TrimSpace(p.ThreadID) // Before any lookup, as each finds it by the exact ID.
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if th, ok := s.launches.crewThread(p.ThreadID); ok {
 			if th.LastError != "" {

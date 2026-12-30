@@ -6,7 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -28,8 +32,8 @@ func TestAgentSendWaitsForASleepingMachine(t *testing.T) {
 		}
 		return res.Queued
 	}
-	red := send(protocol.MessageSendParams{Text: "Use more red", Delivery: "interrupt"})
-	if again := send(protocol.MessageSendParams{Text: "Use more red", Delivery: "interrupt"}); again.ID != red.ID {
+	red := send(protocol.MessageSendParams{Text: "Use more red", Delivery: "interrupt", ModelID: "mock-fast"})
+	if again := send(protocol.MessageSendParams{Text: "Use more red", Delivery: "interrupt", ModelID: "mock-fast"}); again.ID != red.ID {
 		t.Errorf("kept again as %+v", again)
 	}
 	if q := send(protocol.MessageSendParams{Text: "Like this", AttachmentIDs: []string{att.ID}}); len(q.Attachments) != 1 || !strings.HasPrefix(q.Text, "From Kirk: ") {
@@ -49,11 +53,87 @@ func TestAgentSendWaitsForASleepingMachine(t *testing.T) {
 	// The second may wait there until the first one's turn ends.
 	waitUntil(t, "both in the chat", func() bool { return len(h.userMessages(t, h.thread)) >= 2 })
 	msgs := h.userMessages(t, h.thread)
-	if len(msgs) != 2 || msgs[0].Text != "Use more red" || msgs[1].Text != "Like this" || len(msgs[1].Attachments) != 1 {
+	if len(msgs) != 2 || msgs[0].Text != "Use more red" || msgs[1].Text != "Like this" || len(msgs[1].Attachments) != 1 || msgs[0].ModelID != "mock-fast" {
 		t.Errorf("the chat has %+v", msgs)
 	}
 	if n := told(t, h.cli, h.thread, "Use more red"); n != 1 {
 		t.Errorf("told %d times", n)
+	}
+}
+
+// The delivery mode counts when the message arrives, for the turn that runs then.
+func TestKeptSendKeepsItsDeliveryMode(t *testing.T) {
+	t.Parallel()
+	for _, delivery := range []string{"interrupt", "steer", "queue"} {
+		t.Run(delivery, func(t *testing.T) {
+			t.Parallel()
+			runs := provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true}
+			h := newSleepyHub(t, protocol.SandboxProviderBoat, runs, runs)
+			_, kirk := h.sender()
+			ctx := t.Context()
+			run := func() string {
+				th, err := h.peer.Store().GetThread(ctx, h.thread)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return th.ActiveRunID
+			}
+			h.send(protocol.MessageSendParams{Text: "start"})
+			waitUntil(t, "the turn", func() bool { return run() != "" && len(h.arrived()) == 1 })
+			first := run()
+			h.sleep()
+			if res, err := kirk.MessageSend(ctx, protocol.MessageSendParams{ThreadID: h.thread, Text: "Use more red", Delivery: delivery}); err != nil || res.Queued == nil {
+				t.Fatalf("answer %+v, %v", res, err)
+			}
+			h.awaitWake()
+			h.box.finish <- nil
+			waitUntil(t, "the message", func() bool {
+				queue, err := h.peer.Store().ListQueuedMessages(ctx, h.thread)
+				if err != nil || len(h.waiting()) != 0 {
+					return false
+				}
+				steers, now := h.agent.Sessions()[0].RecordedSteers(), run()
+				switch delivery {
+				case "interrupt":
+					return now != "" && now != first && len(queue) == 0
+				case "steer":
+					return now == first && len(steers) == 1 && strings.Contains(steers[0].Text, "Use more red")
+				}
+				return now == first && len(queue) == 1 && len(steers) == 0
+			})
+		})
+	}
+}
+
+// More access than the hub has on record for a thread isn't asked for later,
+// however its ID is written.
+func TestAgentSendAsksForTooMuchAccess(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	if err := f.hub.Store().SetRemoteCaptainMode(ctx, f.kirk.ID, protocol.PermissionAutoEdit); err != nil {
+		t.Fatal(err)
+	}
+	th, err := f.hub.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Spock", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spock := newAgentClient(t, f.hub, th.ID)
+	if _, err := f.app.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(f.kirk.HostID, "sbx_boat_")}); err != nil {
+		t.Fatal(err)
+	}
+	// The hub has to know Kirk's access without its machine, which sleeps.
+	if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: f.kirk.ID, HostID: f.kirk.HostID, CaptainID: th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET kind = 'captain' WHERE id = ?`, Args: []any{th.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{f.kirk.ID, f.kirk.ID + " "} {
+		_, err := spock.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Take all", PermissionMode: protocol.PermissionFullAccess})
+		wantRefusal(t, "too much access", err, protocol.ErrCodeForbidden, "exceeds ceiling")
+	}
+	if list, err := f.hub.Store().WaitingMessages(ctx, f.kirk.ID); err != nil || len(list) != 0 {
+		t.Errorf("waiting %+v, %v", list, err)
 	}
 }
 
