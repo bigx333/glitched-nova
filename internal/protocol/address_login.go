@@ -1,45 +1,54 @@
 package protocol
 
-import "regexp"
-
-var (
-	// The second form is a password with a "/" in it, which isn't a port.
-	webLogin    = regexp.MustCompile(`(?i)^((?:remote:)?https?://)(?:[^/?#]*@|[^/?#:@]*:\d*[^\d/?#@].*@)`)
-	otherSecret = regexp.MustCompile(`(?i)^((?:remote:)?[a-z][a-z0-9+.-]*://[^/?#:@]*):(?:[^/?#]*@|\d*[^\d/?#@].*@)`)
+import (
+	"encoding/json"
+	"regexp"
+	"strings"
 )
+
+// addressLogin matches an address up to its host. Its last form is a password
+// with a "/" in it, which must not look like a port and a path.
+var addressLogin = regexp.MustCompile(`^((?:remote:\s*)?([A-Za-z][A-Za-z0-9+.-]*)://)([^/?#:@\[]*)(?:[^/?#]*|:\d*[^\d/?#@].*?)@`)
 
 // WithoutLogin returns the address of a repository without the user name and
 // password or token in it. The user of an ssh address stays: git needs it, and
 // it is no secret.
 func WithoutLogin(address string) string {
-	return otherSecret.ReplaceAllString(webLogin.ReplaceAllString(address, "$1"), "$1@")
+	m := addressLogin.FindStringSubmatch(address)
+	if m == nil {
+		return address
+	}
+	if strings.Contains(strings.ToLower(m[2]), "ssh") {
+		m[1] += m[3] + "@"
+	}
+	return m[1] + address[len(m[0]):]
 }
 
-// DropLogins takes the logins out of the addresses in the result of a project.*
-// call, such as one of a machine with an older novad.
-func DropLogins(result any) {
-	switch r := result.(type) {
-	case *Project:
-		r.RepoIdentity = WithoutLogin(r.RepoIdentity)
-		for i := range r.Repos {
-			r.Repos[i].RemoteURL = WithoutLogin(r.Repos[i].RemoteURL)
-		}
-	case *ProjectListResult:
-		for i := range r.Projects {
-			DropLogins(&r.Projects[i])
-		}
-	case *CheckoutInfo:
-		r.RemoteURL, r.RepoIdentity = WithoutLogin(r.RemoteURL), WithoutLogin(r.RepoIdentity)
-	case *ProjectFindCheckoutsResult:
-		for i := range r.Checkouts {
-			DropLogins(&r.Checkouts[i])
-		}
-	case *ProjectCloneResult:
-		DropLogins(&r.Checkout)
-		if r.Project != nil {
-			DropLogins(r.Project)
-		}
-	case *ProjectInspectDirResult:
-		r.RemoteURL = WithoutLogin(r.RemoteURL)
+// What is decoded may come from an older novad, or be saved by one, with a login.
+func decodeWithoutLogin(raw []byte, into any, address ...*string) error {
+	err := json.Unmarshal(raw, into)
+	for _, a := range address {
+		*a = WithoutLogin(*a)
 	}
+	return err
+}
+
+func (p *Project) UnmarshalJSON(raw []byte) error {
+	type plain Project
+	return decodeWithoutLogin(raw, (*plain)(p), &p.RepoIdentity)
+}
+
+func (r *ProjectRepo) UnmarshalJSON(raw []byte) error {
+	type plain ProjectRepo
+	return decodeWithoutLogin(raw, (*plain)(r), &r.RemoteURL)
+}
+
+func (c *CheckoutInfo) UnmarshalJSON(raw []byte) error {
+	type plain CheckoutInfo
+	return decodeWithoutLogin(raw, (*plain)(c), &c.RemoteURL, &c.RepoIdentity)
+}
+
+func (r *ProjectInspectDirResult) UnmarshalJSON(raw []byte) error {
+	type plain ProjectInspectDirResult
+	return decodeWithoutLogin(raw, (*plain)(r), &r.RemoteURL)
 }

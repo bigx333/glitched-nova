@@ -138,7 +138,7 @@ func MoveThreadToHost(
 	// 4. Read where the source worktree is.
 	var warnings []string
 	source := readSourceCheckout(ctx, localGit, srcClient, srcThread)
-	repoIdentity = firstNonEmpty(source.RepoIdentity, repoIdentity)
+	repoIdentity = protocol.WithoutLogin(firstNonEmpty(source.RepoIdentity, repoIdentity))
 	sourceBranch := source.Branch
 
 	// 5. Resolve destination project & worktree mode.
@@ -808,7 +808,7 @@ func loadSourceMessages(ctx context.Context, localStore *store.Store, srcClient 
 }
 
 func matchProjectByRepoIdentity(ctx context.Context, localStore *store.Store, targetClient *client.Client, repoIdentity string) string {
-	repoIdentity = protocol.WithoutLogin(strings.TrimSpace(repoIdentity))
+	repoIdentity = strings.TrimSpace(repoIdentity)
 	if repoIdentity == "" {
 		return ""
 	}
@@ -818,7 +818,7 @@ func matchProjectByRepoIdentity(ctx context.Context, localStore *store.Store, ta
 			return ""
 		}
 		for _, p := range res.Projects {
-			if protocol.WithoutLogin(strings.TrimSpace(p.RepoIdentity)) == repoIdentity {
+			if strings.TrimSpace(p.RepoIdentity) == repoIdentity {
 				return p.ID
 			}
 		}

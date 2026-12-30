@@ -55,7 +55,7 @@ func (s *Store) CreateProject(ctx context.Context, p protocol.ProjectCreateParam
 	if err != nil {
 		return protocol.Project{}, err
 	}
-	protocol.DropLogins(&proj)
+	proj.RepoIdentity = protocol.WithoutLogin(proj.RepoIdentity)
 	return proj, nil
 }
 
@@ -323,7 +323,7 @@ func scanProject(r []any) protocol.Project {
 	if len(r) > 14 {
 		p.HostID = asString(r[14])
 	}
-	protocol.DropLogins(&p)
+	p.RepoIdentity = protocol.WithoutLogin(p.RepoIdentity)
 	return p
 }
 

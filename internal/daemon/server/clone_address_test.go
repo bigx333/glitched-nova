@@ -94,19 +94,19 @@ func TestOnlyACloneGetsTheLoginOfAnAddress(t *testing.T) {
 			if err := agent.Call(t.Context(), "project.cloneAddress", protocol.IDParams{ID: proj.ID}, nil); err == nil {
 				t.Error("an agent may ask for the address with the login")
 			}
-			there := must[store.ProjectCopy](t, "copy")(firstCopy(t, f, made.Thread.HostID))
+			there := firstCopy(t, f, made.Thread.HostID)
 			wantNoLogin(t, "the sandbox", newConnectedClient(t, f.peer, f.peer.Tokens().Full, protocol.ScopeFull), there.CopyID, protocol.MethodProjectList)
 		})
 	}
 }
 
-func firstCopy(t *testing.T, f *launchFixture, hostID string) (store.ProjectCopy, error) {
+func firstCopy(t *testing.T, f *launchFixture, hostID string) store.ProjectCopy {
 	t.Helper()
 	copies, err := f.hub.Store().ProjectCopiesOn(t.Context(), hostID)
-	if err == nil && len(copies) != 1 {
-		t.Fatalf("the copies on %s are %+v", hostID, copies)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("the copies on %s are %+v, %v", hostID, copies, err)
 	}
-	return copies[0], err
+	return copies[0]
 }
 
 // A project that only a sandbox has: its login goes with the request for a
