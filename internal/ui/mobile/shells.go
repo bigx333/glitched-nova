@@ -67,7 +67,7 @@ type shellsUI struct {
 type phoneShell struct {
 	*terminals.Session
 	place terminals.Place
-	on    string    // the machine for a new shell if not place's: for "" the hub takes the thread's
+	on    string    // the machine of the shell it was started beside: for "" the hub takes the thread's
 	found bool      // place is what the hub says
 	tried time.Time // when it was last attached or looked for
 	fails int       // in a row
@@ -191,6 +191,16 @@ func (s *Shell) startShell(st *state.AppState, u *shellsUI, p terminals.Place) *
 	}
 	s.openPage(shellsPage, item)
 	return sh
+}
+
+// startBeside makes a new shell at sh's place, on the machine where sh is even
+// if its thread is on another.
+func (s *Shell) startBeside(st *state.AppState, u *shellsUI, sh *phoneShell) *phoneShell {
+	next := s.startShell(st, u, sh.place)
+	if next != nil {
+		next.on = cmp.Or(sh.machine(), sh.on)
+	}
+	return next
 }
 
 // item returns the page's item for a listed shell.
@@ -447,7 +457,7 @@ func (sh *phoneShell) attach(c *ui.Context, st *state.AppState, s *Shell, u *she
 	}
 	if hub != nil {
 		at := place
-		at.HostID = cmp.Or(sh.on, place.HostID)
+		at.HostID = cmp.Or(sh.machine(), sh.on, place.HostID)
 		t.Open = func(ctx context.Context, _, id string) (io.ReadWriteCloser, string, error) {
 			if id == "" {
 				var cancel context.CancelFunc
@@ -643,7 +653,7 @@ func renderShellBar(st *state.AppState, s *Shell, u *shellsUI, item string, sh *
 		})
 		navIconButton("mobile-shell-add", "New shell", func() {
 			theme.Icon("plus", IconNav, style.Palette.Text)
-		}).OnClick(func() { s.startShell(st, u, sh.place) })
+		}).OnClick(func() { s.startBeside(st, u, sh) })
 		navIconButton("mobile-shell-close", "End shell", func() {
 			theme.Icon("xmark", IconNav, style.Palette.Text)
 		}).OnClick(func() { s.endShell(st, u, item, sh.ID.Peek(), sh.machine()) })
