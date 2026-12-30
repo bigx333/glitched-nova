@@ -74,7 +74,7 @@ type LaunchProject struct {
 	Name          string `json:"name"`
 	CloneURL      string `json:"cloneUrl,omitempty"`
 	RepoIdentity  string `json:"repoIdentity,omitempty"`
-	DefaultBranch string `json:"defaultBranch,omitempty"` // only for a crew start
+	DefaultBranch string `json:"defaultBranch,omitempty"`
 }
 
 // LaunchCrew makes a launch one of a crew thread on another machine.

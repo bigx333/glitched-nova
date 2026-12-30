@@ -136,14 +136,23 @@ func TestCaptainOnAVMRunsCrewElsewhere(t *testing.T) {
 
 // Crew without a base branch start like chats: from the project's default.
 func TestCrewStartFromTheProjectsDefaultBranch(t *testing.T) {
-	crew := newCrewFixture(t, 4)
+	crew := newCrewFixture(t, 5)
 	crew.onRemote(t, "branch", "develop")
 	develop := "develop"
 	if _, err := crew.app.ProjectUpdate(t.Context(), protocol.ProjectUpdateParams{ID: crew.project.ID, DefaultBranch: &develop}); err != nil {
 		t.Fatal(err)
 	}
 	f := putCaptainOnVM(t, crew)
-	for where, th := range map[string]protocol.Thread{"the hub": crew.spawn(t, crewParams("Painter")), "a VM": f.start(t, crewParams("Builder"))} {
+	home := crewParams("Homebody")
+	home.HostID = "local"
+	mate := crewParams("Mate") // of crew on the hub, whose Captain is on a VM
+	if _, err := crew.agent(t, f.start(t, home).ID).CaptainCrewStart(t.Context(), mate); err != nil {
+		t.Fatal(err)
+	}
+	for where, th := range map[string]protocol.Thread{
+		"the hub": crew.spawn(t, crewParams("Painter")), "a VM": f.start(t, crewParams("Builder")),
+		"a VM, started by crew on the hub,": *waitLaunch(t, f.app, mate.ID, protocol.LaunchDone).Thread,
+	} {
 		p, err := f.app.ProjectGet(t.Context(), th.ProjectID)
 		if err != nil || p.DefaultBranch != develop {
 			t.Errorf("crew of a Captain on %s works on %+v, %v", where, p, err)

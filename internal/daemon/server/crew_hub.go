@@ -243,7 +243,6 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 				return nil, true, err
 			}
 			call.Project = launchProject(project)
-			call.Project.DefaultBranch = project.DefaultBranch
 		}
 		inheritModel(&start, own)
 		start.Effort = cmp.Or(start.Effort, own.Effort)

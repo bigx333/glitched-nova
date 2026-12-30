@@ -88,7 +88,7 @@ func (s *Server) askHubForIssues(ctx context.Context, path string, body []byte) 
 }
 
 func launchProject(p protocol.Project) *protocol.LaunchProject {
-	return &protocol.LaunchProject{Name: p.Name, CloneURL: protocol.ProjectCloneURL(p), RepoIdentity: p.RepoIdentity}
+	return &protocol.LaunchProject{Name: p.Name, CloneURL: protocol.ProjectCloneURL(p), RepoIdentity: p.RepoIdentity, DefaultBranch: p.DefaultBranch}
 }
 
 // exportIssues returns a page of the issues that are only on this machine. It
@@ -155,7 +155,7 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 		}
 		if p, err := s.store.GetProject(ctx, iss.ProjectID); err == nil {
 			if there := launchProject(p); len(there.RepoIdentity)+len(there.CloneURL) <= 2*store.MaxIssueName {
-				there.Name = "" // The hub goes by the repo.
+				there.Name, there.DefaultBranch = "", "" // The hub goes by the repo.
 				out.Projects[p.ID] = *there
 			}
 		}
