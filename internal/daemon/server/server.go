@@ -189,6 +189,7 @@ type Server struct {
 	pulls         *git.PullsClient
 	issueSync     *githubissues.Syncer
 	push          *push.Service
+	pushFollows   sync.Once
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
 	search        *workspace.SearchService
@@ -1009,7 +1010,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
 	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
 	s.serveWG.Go(func() { s.push.Run(bgCtx) })
-	s.serveWG.Go(func() { s.followForPush(bgCtx) })
+	s.followForPush()
 	if s.cfg.SandboxGitHub != nil {
 		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
 	}

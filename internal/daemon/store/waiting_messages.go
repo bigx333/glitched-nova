@@ -80,6 +80,9 @@ func (s *Store) AddWaitingMessage(ctx context.Context, m WaitingMessage) error {
 	if m.Agent == nil {
 		stmts = append(stmts, retryWaiting(m.HostID, m.Params.ThreadID))
 	}
+	if m.Answer != nil {
+		stmts = append(stmts, dropPush(m.Answer.ThreadID, m.Answer.ID)) // The user is done with the card.
+	}
 	_, err = s.WriteTx(ctx, stmts)
 	return err
 }

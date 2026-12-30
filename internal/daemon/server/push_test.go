@@ -73,6 +73,8 @@ func TestTheHubPushesToPhones(t *testing.T) {
 			t.Fatalf("%s: %q", when, got)
 		}
 	}
+	hub.Engine().Hub().PublishDelta(protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: "first", RunEnd: &protocol.RunEndDelta{RunID: "r", Status: protocol.RunStatusFailed}})
+	wants("a run that fails right after", "first", "Run failed")
 	thread := func(hostID string, p protocol.ThreadCreateParams) *protocol.Thread {
 		t.Helper()
 		p.HostID, p.Title, p.WorktreeMode, p.ProviderID, p.ModelID = hostID, "Secret plan", "scratch", "mock", "mock-sonnet"

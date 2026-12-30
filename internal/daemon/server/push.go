@@ -58,6 +58,7 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 	if err != nil {
 		return nil, err
 	}
+	s.followForPush() // before the answer, so that a phone misses nothing after it
 	status, err := s.push.Status(ctx)
 	if known, ok := errors.AsType[*push.Error](err); ok {
 		return nil, refuse(protocol.ErrCodePrecondition, "%s", known.Message)
@@ -100,24 +101,37 @@ func (s *Server) phoneInFront(ctx context.Context, phoneID string) bool {
 	return false
 }
 
-// followForPush has the phones told of what happens here and on the connected
-// machines, once there are any.
-func (s *Server) followForPush(ctx context.Context) {
-	for s.push.WaitActive(ctx) {
-		sub := s.engine.Hub().Subscribe(orchestrator.EventFilter{
-			Kinds:      map[protocol.DeltaKind]bool{protocol.DeltaRuntimeRequest: true, protocol.DeltaRunEnd: true},
-			DeltasOnly: true,
-		})
+// followForPush has the phones told of what happens from now on here and on the
+// connected machines, if there is a key and a phone.
+func (s *Server) followForPush() {
+	if !s.push.Active(s.bgCtx) {
+		return
+	}
+	s.pushFollows.Do(func() {
+		sub := s.subscribeForPush()
+		s.goCleanup(func() { s.pushLoop(s.bgCtx, sub) })
+	})
+}
+
+func (s *Server) subscribeForPush() *orchestrator.EventSubscription {
+	return s.engine.Hub().Subscribe(orchestrator.EventFilter{
+		Kinds:      map[protocol.DeltaKind]bool{protocol.DeltaRuntimeRequest: true, protocol.DeltaRunEnd: true},
+		DeltasOnly: true,
+	})
+}
+
+func (s *Server) pushLoop(ctx context.Context, sub *orchestrator.EventSubscription) {
+	for {
 		s.pushOpenRequests("")
 		for _, h := range s.onlineRemoteHosts(ctx) {
 			s.pushOpenRequests(h.ID)
 		}
 		s.pushEvents(ctx, sub.Events())
 		sub.Close()
-		select {
-		case <-ctx.Done():
-		case <-time.After(250 * time.Millisecond):
+		if ctx.Err() != nil {
+			return
 		}
+		sub = s.subscribeForPush() // It was too far behind.
 	}
 }
 

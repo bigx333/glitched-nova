@@ -110,9 +110,14 @@ func (s *Store) AddPush(ctx context.Context, ev PushEvent, since time.Time) erro
 		ev.Key, ev.HostID, ev.ThreadID, ev.RequestID, string(ev.RunStatus), at, at, timeToInt64(since))
 }
 
-// DropPush ends what is on its way for an event, as it is settled.
-func (s *Store) DropPush(ctx context.Context, eventKey string) error {
-	return s.pushWrite(ctx, `UPDATE push_outbox SET done_at = ? WHERE event_key = ? AND done_at IS NULL`, timeToInt64(nowUTC()), eventKey)
+// DropPush ends what is on its way for a request, as it is settled.
+func (s *Store) DropPush(ctx context.Context, threadID, requestID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{dropPush(threadID, requestID)})
+	return err
+}
+
+func dropPush(threadID, requestID string) sqlite.Statement {
+	return sqlite.Statement{SQL: `UPDATE push_outbox SET done_at = ? WHERE thread_id = ? AND request_id = ? AND done_at IS NULL`, Args: []any{timeToInt64(nowUTC()), threadID, requestID}}
 }
 
 // NextPush returns the oldest notification that is due by now, or

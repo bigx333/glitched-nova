@@ -117,7 +117,6 @@ func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p pro
 	}, p); err != nil {
 		return res, err
 	}
-	s.push.Answered(ctx, card)
 	_ = s.retryWaiting(ctx, hostID, p.ThreadID) // It is kept, whatever becomes of this.
 	return protocol.RequestResolveResult{RuntimeRequest: answeredCard(card, stored.Resolution), Answered: true}, nil
 }
