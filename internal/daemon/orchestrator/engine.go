@@ -930,14 +930,10 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	// Wait for session pumps and effect workers with context bound.
+	// Wait for effect workers and all session pumps with context bound: one
+	// whose session has ended leaves e.sessions before it stores the run's end.
 	done := make(chan struct{})
 	go func() {
-		for _, s := range active {
-			if s.pumpDone != nil {
-				<-s.pumpDone
-			}
-		}
 		e.workersWG.Wait()
 		close(done)
 	}()
@@ -3946,7 +3942,7 @@ func (e *Engine) ensureSessionAttempt(
 	e.sessions[thread.ID] = as
 	e.sessionsMu.Unlock()
 
-	go e.pumpSessionEvents(as)
+	e.workersWG.Go(func() { e.pumpSessionEvents(as) })
 	return as, nil
 }
 
