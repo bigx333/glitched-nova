@@ -308,6 +308,12 @@ func composerScenes() []mobileScene {
 				}
 			}})
 		}
+		out = append(out, mobileScene{name: fmt.Sprintf("composer-working-project-%.0f", w), setup: func(g *mobileGallery) {
+			g.tt.Resize(w, 640)
+			openChat(galWorking)(g)
+			g.sh.projectSheetSig.Set(true)
+			g.settle()
+		}})
 	}
 	return append(out, attachmentScenes()...)
 }
