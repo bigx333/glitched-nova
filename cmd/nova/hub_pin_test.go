@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -84,6 +85,39 @@ func TestPinnedBackendUsesItsHubsCache(t *testing.T) {
 	}
 	if res, ok := backend.loadCachedMessagesForHub(key, page); ok && len(res.Messages) > 0 {
 		t.Fatalf("still cached: %+v", res.Messages)
+	}
+}
+
+// The settings list the providers when a hub can't probe them. The list is kept
+// for the hub that was asked, also when another one is active by then.
+func TestPinnedBackendKeepsProvidersForItsHub(t *testing.T) {
+	var backend *clientBackend
+	switched := false
+	hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
+		if method != protocol.MethodProviderList {
+			return nil, nil
+		}
+		if switched {
+			backend.SetActiveHubKey("B")
+		}
+		return protocol.ProviderListResult{Providers: []protocol.ProviderInfo{{ID: "claude"}}}, nil
+	})
+	var st *state.AppState
+	backend, st, _ = hub.dial(t)
+	st.ActiveHub = state.HubProfileView{ID: "A"}
+	for _, switched = range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), client.ClientModelsCacheFileName)
+		backend.SetProviderCachePath(path)
+		backend.SetActiveHubKey("A")
+		if _, err := st.PinHub().ListProviders(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if kept, ok := client.LoadProviderCache(path, "A"); !ok || len(kept) != 1 {
+			t.Errorf("switched %t: A has %+v", switched, kept)
+		}
+		if kept, ok := client.LoadProviderCache(path, "B"); ok {
+			t.Errorf("switched %t: B has the providers of A: %+v", switched, kept)
+		}
 	}
 }
 
