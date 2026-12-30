@@ -54,7 +54,7 @@ func setupPhone(t *testing.T) (*setupHub, *state.AppState, *Shell, *ui.Tester) {
 	st.Backend = hub
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
-	return hub, st, sh, newPhoneTester(st, sh)
+	return hub, st, sh, newPhoneTester(t, st, sh)
 }
 
 func toastTitles(st *state.AppState) []string {

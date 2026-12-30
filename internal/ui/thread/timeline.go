@@ -1887,7 +1887,7 @@ func renderAgentMessage(
 							var tab state.PaneTab
 							switch part.Type {
 							case "diff_ref":
-								st.OpenPaneTab(threadID, "", state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Path: part.Path, Closable: true})
+								st.OpenDiffs(threadID, part.Path)
 								return
 							case "drive_ref":
 								tab = state.PaneTab{Kind: state.PaneDriveFile, Title: filepath.Base(lbl), ResourceID: part.VolumeID, Path: part.Path, Closable: true}
@@ -2571,12 +2571,7 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 		return p.TextSecondary
 	}
 	card.OnClick(func() {
-		st.OpenPaneTab(threadID, "", state.PaneTab{
-			Kind:     state.PaneDiffs,
-			Title:    "Diffs",
-			Path:     primary,
-			Closable: true,
-		})
+		st.OpenDiffs(threadID, primary)
 	})
 	card.Children(func() {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2)).Children(func() {

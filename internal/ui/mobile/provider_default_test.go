@@ -48,7 +48,7 @@ func TestPhoneStartsCodexWithoutModelList(t *testing.T) {
 			be, st, sh := newEmptyCodexPhone()
 			sh.ActiveTab, sh.ComposingNew = TabChat, true
 			sh.DraftProviderID, sh.DraftModelID, sh.DraftProjectID = tc.draftProvider, tc.draftModel, "proj-1"
-			tt := newPhoneTester(st, sh)
+			tt := newPhoneTester(t, st, sh)
 			if tc.pick {
 				tapByLabel(t, tt, "Model Opus 5.6 · Medium")
 				advanceFrames(tt, time.Second)
@@ -88,7 +88,7 @@ func TestPhoneThreadKeepsProviderAndModelTogether(t *testing.T) {
 			th.ProviderID, th.ModelID = "codex", tc.model
 			sh.ActiveTab = TabChat
 			sh.openThread(st, "th-1")
-			tt := newPhoneTester(st, sh)
+			tt := newPhoneTester(t, st, sh)
 			sendOnPhone(t, tt, sh)
 
 			be.mu.Lock()
@@ -116,7 +116,7 @@ func TestPhoneCaptainOnCodexWithoutModelList(t *testing.T) {
 				st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID = "codex", tc.prefModel
 			}
 			sh.ActiveTab = TabAgents
-			tt := newPhoneTester(st, sh)
+			tt := newPhoneTester(t, st, sh)
 			tapByLabel(t, tt, "New Captain")
 			advanceFrames(tt, 600*time.Millisecond)
 			if tc.pick {

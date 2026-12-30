@@ -14,7 +14,7 @@ func TestMobileNewCaptainLeadsToSandboxSetup(t *testing.T) {
 	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderDocker, Name: "Docker"}}
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tapByLabel(t, tt, "New Captain")
 	advanceFrames(tt, 600*time.Millisecond)
 	if b, ok := tt.AccessByRole(ui.RoleButton, "Launch Captain"); !ok || !b.Disabled {
