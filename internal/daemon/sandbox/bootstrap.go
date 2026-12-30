@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -1229,13 +1230,22 @@ var errTokenRefused = errors.New("novad did not accept its new token")
 // probeRemoteToken asks for a ticket, which proves that a novad accepts the
 // token. That can be the one from before, if its token stays the same.
 func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) error {
+	// novad takes a token in either header, so another one there would answer for
+	// this one. If the provider's proxy needs it, a refusal says nothing.
+	held := false
+	ep.Headers = maps.Clone(ep.Headers)
+	maps.DeleteFunc(ep.Headers, func(k, _ string) bool {
+		isToken := strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "X-Nova-Token")
+		held = held || isToken
+		return isToken
+	})
 	direct := *client
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	status, body, err := askNovad(ctx, &direct, ep, http.MethodPost, "/api/ws-ticket", remoteToken)
 	if err != nil {
 		return err
 	}
-	if status == http.StatusUnauthorized {
+	if status == http.StatusUnauthorized && !held {
 		return fmt.Errorf("%w (status %d)", errTokenRefused, status)
 	}
 	var reply struct {

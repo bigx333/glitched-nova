@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -426,6 +427,10 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		return protocol.Host{}, errors.New("hosts: cannot register host with reserved local ID")
 	}
 
+	isNew, err := m.mayAdd(ctx, h.ID)
+	if err != nil {
+		return protocol.Host{}, err
+	}
 	saved, err := m.saveHost(ctx, h)
 	if err != nil {
 		return protocol.Host{}, err
@@ -439,12 +444,33 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 
 	if tok := strings.TrimSpace(params.Token); tok != "" || len(params.ExtraHeaders) > 0 || h.TokenHeader != "" {
 		if err := m.saveSecret(saved.ID, tok, params.ExtraHeaders, h.TokenHeader); err != nil {
+			if isNew {
+				_ = m.deleteHost(ctx, saved.ID)
+			}
 			return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
 		}
 	}
 
 	m.emitHostHint(protocol.HintInsert, saved.ID)
 	return m.enrichHost(saved), nil
+}
+
+// errManagedToken refuses to replace a sandbox's token by hand: the hub sets and
+// renews it, and one from outside could be an old one that others know.
+var errManagedToken = errors.New("hosts: the hub manages the access token of this sandbox itself")
+
+func hasManagedToken(h protocol.Host) bool { return h.Sandbox != nil && h.Sandbox.SandboxID != "" }
+
+// mayAdd reports whether id is new, and refuses the ID of a sandbox.
+func (m *Manager) mayAdd(ctx context.Context, id string) (isNew bool, err error) {
+	existing, err := m.loadHost(ctx, id)
+	if errors.Is(err, ErrHostNotFound) {
+		return true, nil
+	}
+	if err == nil && hasManagedToken(existing) {
+		err = errManagedToken
+	}
+	return false, err
 }
 
 // UpdateHost applies partial updates to an existing persisted remote host.
@@ -458,6 +484,9 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 		return protocol.Host{}, err
 	}
 
+	if params.Token != nil && hasManagedToken(existing) {
+		return protocol.Host{}, errManagedToken
+	}
 	if params.Name != nil {
 		name := strings.TrimSpace(*params.Name)
 		if name == "" {
@@ -932,8 +961,24 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
 
+	var connected atomic.Bool
 	cli, err := client.New(client.Options{
-		StaticConfig: &bootstrapCfg,
+		// A sandbox's token can change while the peer is disconnected.
+		Bootstrap: func(ctx context.Context) (protocol.BootstrapConfig, error) {
+			cfg := bootstrapCfg
+			if !connected.Load() || host.Sandbox == nil || m.cfg.SettleToken == nil {
+				return cfg, nil
+			}
+			if _, _, err := m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders); err != nil {
+				return cfg, err
+			}
+			settled, err := m.cfg.SettleToken(ctx, host.ID, httpURL, extraHeaders, tokenHeader)
+			if err == nil && settled == "" {
+				settled, _, _, err = m.lookupSecret(host.ID, host)
+			}
+			cfg.Token = cmp.Or(settled, cfg.Token)
+			return cfg, err
+		},
 		HTTPClient:   m.httpClient,
 		TokenHeader:  tokenHeader,
 		ExtraHeaders: extraHeaders,
@@ -978,6 +1023,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		_ = cli.Close()
 		return cleanupOnFailure(fmt.Errorf("hosts: connect %s: %w", host.ID, err))
 	}
+
+	connected.Store(true)
 
 	// 5. Subscribe to peer's realtime event stream synchronously before returning
 	// so callers immediately observe events from Peer B without startup races.
@@ -1647,6 +1694,10 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 		LastSeenAt:      &now,
 	}
 
+	isNew, err := m.mayAdd(ctx, h.ID)
+	if err != nil {
+		return protocol.Host{}, "", err
+	}
 	saved, err := m.saveHost(ctx, h)
 	if err != nil {
 		return protocol.Host{}, "", err
@@ -1655,6 +1706,9 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 		m.pinHostID(saved.ID, firstNonEmpty(redeemRes.HostID, health.HostID))
 	}
 	if err := m.saveSecret(saved.ID, redeemRes.Token, nil, ""); err != nil {
+		if isNew {
+			_ = m.deleteHost(ctx, saved.ID)
+		}
 		return protocol.Host{}, "", fmt.Errorf("hosts: save paired token: %w", err)
 	}
 
@@ -1883,6 +1937,11 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 }
 
 func (m *Manager) saveSecret(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
+	if m.cfg.SecretSave != nil {
+		if err := m.cfg.SecretSave(hostID, strings.TrimSpace(token), cloneStringMap(extraHeaders), strings.TrimSpace(tokenHeader)); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	m.secrets[hostID] = storedSecret{
 		token:        strings.TrimSpace(token),
@@ -1890,9 +1949,6 @@ func (m *Manager) saveSecret(hostID, token string, extraHeaders map[string]strin
 		tokenHeader:  strings.TrimSpace(tokenHeader),
 	}
 	m.mu.Unlock()
-	if m.cfg.SecretSave != nil {
-		return m.cfg.SecretSave(hostID, strings.TrimSpace(token), cloneStringMap(extraHeaders), strings.TrimSpace(tokenHeader))
-	}
 	return nil
 }
 

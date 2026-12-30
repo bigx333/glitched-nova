@@ -792,7 +792,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", cerr.Error())
 				return handleCreateFailure(inst, cerr, fmt.Sprintf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr))
 			}
-			remoteTok, terr := lifecycle.GenerateToken()
+			remoteTok, terr := s.hostSecrets.bootstrapToken(inst.HostID)
 			if terr != nil {
 				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", terr.Error())
 				return handleCreateFailure(inst, terr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, terr))
@@ -801,9 +801,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if berr != nil {
 				return handleCreateFailure(inst, berr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, berr))
 			}
+			if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+				return handleCreateFailure(inst, serr, fmt.Sprintf("sandbox %s started, but failed to save its address: %v", inst.ID, serr))
+			}
 			ep = &bootEP
 			hasToken = true
-			_ = s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
 		}
 		if ep == nil {
 			if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultNovadPort); eperr == nil {
@@ -1186,10 +1188,10 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				deleteFailedFork()
 				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to resolve credentials: %v", inst.ID, cerr), true)
 			}
-			remoteTok, terr := lifecycle.GenerateToken()
+			remoteTok, terr := s.hostSecrets.bootstrapToken(inst.HostID)
 			if terr != nil {
 				deleteFailedFork()
-				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to generate host token: %v", inst.ID, terr), true)
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to save its token: %v", inst.ID, terr), true)
 			}
 			bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 			if berr != nil {
@@ -1203,9 +1205,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if bootEP.WSURL != "" {
 				inst.WSURL = bootEP.WSURL
 			}
-			if serr := s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+			if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
 				deleteFailedFork()
-				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to persist host token: %v", inst.ID, serr), true)
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to save its address: %v", inst.ID, serr), true)
 			}
 			hasToken = true
 		} else {
@@ -1226,8 +1228,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					if ep != nil && ep.TokenHeader != "" {
 						th = ep.TokenHeader
 					}
-					_ = s.hostSecrets.Save(inst.HostID, tok, eh, th)
-					hasToken = true
+					hasToken = s.hostSecrets.Save(inst.HostID, tok, eh, th) == nil
 				}
 			}
 		}

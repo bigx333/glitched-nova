@@ -459,6 +459,115 @@ func TestStartAndWakeKeepANovadThatRuns(t *testing.T) {
 	}
 }
 
+// The launch comes after the hub connected with the old token. The connection
+// then finds the new one by itself.
+func TestOpenConnectionFollowsALateLaunch(t *testing.T) {
+	const next = "made-up-next-token"
+	h := newTokenHub(t)
+	h.save(savedToken{Token: h.old, Next: next})
+	if err := h.reconnect(); err != nil {
+		t.Fatal(err)
+	}
+	h.box.setToken(next)
+	waitUntil(t, "the connection to come back", func() bool {
+		host, err := h.hub.Store().GetHost(t.Context(), h.hostID)
+		return err == nil && h.saved() == savedToken{Token: next, Renewed: true} && host.HasToken && h.connected()
+	})
+}
+
+// connected asks the sandbox something, without a new connection or a wake.
+func (h *tokenHub) connected() bool {
+	list, err := h.cli.HostList(h.t.Context(), protocol.HostListParams{IncludeDisabled: true})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, host := range list.Hosts {
+		if host.ID == h.hostID {
+			return host.Status == protocol.HostStatusOnline
+		}
+	}
+	return false
+}
+
+// Another login that novad takes must not answer for the new token.
+func TestExtraLoginDoesNotConfirmANewSandboxToken(t *testing.T) {
+	h := newTokenHub(t)
+	raw := fmt.Sprintf(`{%q: {"token": %q, "next": "made-up-next", "extraHeaders": {"X-Nova-Token": %q}}}`, h.hostID, h.old, h.old)
+	if err := os.WriteFile(h.path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if h.reconnect() == nil {
+		t.Error("an unclear answer did not fail the connect")
+	}
+	if h.saved() != (savedToken{Token: h.old, Next: "made-up-next"}) {
+		t.Error("the saved tokens changed")
+	}
+}
+
+func TestTokenOfASandboxCannotBeSetByHand(t *testing.T) {
+	h := newTokenHub(t)
+	before, token := h.saved(), "made-up-token"
+	if _, err := h.cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: h.hostID, Token: &token}); err == nil {
+		t.Error("host.update replaced the token of a sandbox")
+	}
+	if _, err := h.cli.HostAdd(t.Context(), protocol.HostAddParams{ID: h.hostID, Name: "other", HTTPURL: "http://127.0.0.1:1", Token: token}); err == nil {
+		t.Error("host.add replaced a sandbox")
+	}
+	if h.saved() != before {
+		t.Error("the saved token changed")
+	}
+	name := "renamed"
+	if _, err := h.cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: h.hostID, Name: &name}); err != nil {
+		t.Errorf("rename a sandbox: %v", err)
+	}
+	machine, err := h.cli.HostAdd(t.Context(), protocol.HostAddParams{Name: "machine", HTTPURL: "http://127.0.0.1:1", Token: "made-up-first"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: machine.ID, Token: &token}); err != nil || h.all()[machine.ID].Token != token {
+		t.Errorf("change the token of a machine: %v", err)
+	}
+}
+
+// A new sandbox's token is on disk before novad gets it, or novad doesn't start.
+func TestNewSandboxTokenIsSavedBeforeTheLaunch(t *testing.T) {
+	for _, way := range []string{"create", "fork"} {
+		t.Run(way, func(t *testing.T) {
+			h := newTokenHub(t)
+			add := func() (*protocol.SandboxCreateResult, error) {
+				if way == "fork" {
+					return h.cli.SandboxFork(t.Context(), protocol.SandboxForkParams{SandboxID: h.id, Name: "new"})
+				}
+				return h.cli.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "new"})
+			}
+			h.box.stop()
+			var atLaunch map[string]savedToken
+			h.box.onLaunch(func(run func()) { atLaunch = h.all(); run() })
+			res, err := add()
+			if err != nil {
+				t.Fatal(err)
+			}
+			given := h.box.launches()[1]
+			if given == h.old || atLaunch[res.Host.ID] != (savedToken{Next: given}) {
+				t.Error("the token was not saved before the launch, or is not new")
+			}
+			if h.all()[res.Host.ID] != (savedToken{Token: given, Renewed: true}) {
+				t.Error("the token was not confirmed")
+			}
+
+			if err := os.WriteFile(h.path, []byte("{broken"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := add(); err == nil {
+				t.Error("no error, although the hub can't save the token")
+			}
+			if n := len(h.box.launches()); n != 2 {
+				t.Errorf("%d launches of novad, want 2", n)
+			}
+		})
+	}
+}
+
 // A change of one host must not lose the tokens of the others.
 func TestUnreadableTokensAreNotOverwritten(t *testing.T) {
 	h := newTokenHub(t)
@@ -475,6 +584,9 @@ func TestUnreadableTokensAreNotOverwritten(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(h.path); err != nil || string(raw) != "{broken" {
 		t.Errorf("the saved tokens were overwritten: %v", err)
+	}
+	if hosts, err := h.hub.Store().ListHosts(t.Context(), true); err != nil || len(hosts) != 1 {
+		t.Errorf("a machine whose token wasn't saved was kept: %d machines, %v", len(hosts), err)
 	}
 	h.save(savedToken{Token: h.old})
 	if err := add(); err != nil || len(h.all()) != 2 || h.saved().Token != h.old {
