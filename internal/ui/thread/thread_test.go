@@ -5576,7 +5576,7 @@ func TestAssistantCopyButtonHiddenWhileEmptyStreaming(t *testing.T) {
 }
 
 func TestUserMessageRendersMarkdownAndCopiesRawText(t *testing.T) {
-	st := state.NewAppState(nil)
+	st := state.NewAppState(&mockBackend{})
 	st.Sound.SetMuted(true)
 	tid := "thr-user-md"
 	now := time.Now()
