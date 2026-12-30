@@ -1541,16 +1541,13 @@ func (s *Server) waitForSandboxRunning(
 
 		polled, err := s.sandboxes.Get(waitCtx, providerID, cur.ID)
 		if err != nil {
-			if errors.Is(err, sandbox.ErrSandboxNotFound) {
-				cur.State = sandbox.StateDeleted
-				nfErr := fmt.Errorf("sandbox %s not found while starting: %w", cur.ID, err)
+			if _, temporary := whyNotReached(err); !temporary {
+				if isSandboxNotFound(err) {
+					cur.State = sandbox.StateDeleted
+				}
+				nfErr := fmt.Errorf("sandbox %s failed while starting: %w", cur.ID, err)
 				sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", nfErr.Error(), "error")
 				return cur, nfErr
-			}
-			if _, temporary := whyNotReached(err); !temporary {
-				err = fmt.Errorf("check on sandbox %s while starting: %w", cur.ID, err)
-				sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", err.Error(), "error")
-				return cur, err
 			}
 			lastErr = err
 			continue

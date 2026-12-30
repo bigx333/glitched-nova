@@ -656,6 +656,48 @@ func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
 	}
 }
 
+// The machine comes online during each try, but the wake fails all the same.
+func TestWakesThatFailWhileTheMachineConnects(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses(time.Millisecond, time.Millisecond)
+	h.sleep()
+	h.send(protocol.MessageSendParams{Text: "hello"})
+	for range 4 { // one more than usual
+		h.awaitWake()
+		h.hub.MachineOnline(h.hostID)
+		h.box.finish <- wakeErr
+	}
+	waitUntil(t, "the hub to give up", func() bool { return h.waiting()[0].Error != "" })
+	h.checkAsleep()
+	h.hub.MachineOnline(h.hostID)
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("hello")
+}
+
+// The hub stopped during the last send that was left.
+func TestRestartAfterTheLastSend(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.sleep()
+	id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+	h.awaitWake()
+	for range 6 {
+		if _, err := h.hub.Store().CountWaitingSend(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.stopHub()
+	h.start()
+	waitUntil(t, "the hub to give up", func() bool { return h.waiting()[0].Error == "The machine did not answer." })
+	h.checkAsleep()
+	h.retry(id)
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("hello")
+}
+
 // The connection ends before the machine's answer to a message. The user can
 // cancel it from then on, and otherwise it goes out again when the machine is
 // back, which knows that it has it.

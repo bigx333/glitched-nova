@@ -159,6 +159,9 @@ func (s *Server) SetWaitingPauses(pauses ...time.Duration) {
 	s.waiting.pauses = append([]time.Duration{}, pauses...)
 }
 
+// MachineOnline is what a new connection to a machine does.
+func (s *Server) MachineOnline(hostID string) { _ = s.retryWaiting(s.bgCtx, hostID, "") }
+
 // WithoutURLSecrets is for the log, WhyNotReached for the user.
 var (
 	WithoutURLSecrets = withoutURLSecrets

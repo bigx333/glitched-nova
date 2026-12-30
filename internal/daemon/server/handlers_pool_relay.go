@@ -32,10 +32,7 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 	logged := false
 	for ctx.Err() == nil {
 		started := time.Now()
-		err := s.servePoolRelayOnce(ctx, host.ID, cli, func() {
-			_ = s.retryWaiting(s.bgCtx, host.ID, "") // The machine is online.
-			ready()
-		})
+		err := s.servePoolRelayOnce(ctx, host.ID, cli, ready)
 		if ctx.Err() != nil {
 			return
 		}
@@ -65,6 +62,7 @@ func (s *Server) servePoolRelayOnce(ctx context.Context, hostID string, cli *cli
 	s.issueTakeovers.Store(hostID, &issueTakeover{}) // before it can ask for issues
 	return s.pool.ServeRelay(ctx, accountpool.RelayConn(ctx, ws), hostID, func() {
 		go s.greetIssuesOf(ctx, hostID)
+		_ = s.retryWaiting(s.bgCtx, hostID, "") // The machine is online.
 		attached()
 	})
 }

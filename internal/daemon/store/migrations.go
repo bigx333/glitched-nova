@@ -1255,6 +1255,10 @@ var schemaMigrations = []Migration{
 		Statements: []string{
 			`ALTER TABLE waiting_messages ADD COLUMN sends INTEGER NOT NULL DEFAULT 0`,
 			`ALTER TABLE waiting_messages ADD COLUMN send_failed INTEGER NOT NULL DEFAULT 0`,
+			// These were Go errors, which can hold IDs and tokens.
+			`UPDATE waiting_messages SET error = CASE WHEN host_id IN (SELECT host_id FROM deleted_machines) THEN 'The machine was deleted or removed from Nova. This message was not sent.'
+				ELSE 'The machine could not be reached. The message is sent when the machine is online again.' END
+				WHERE error <> ''`,
 		},
 	},
 }

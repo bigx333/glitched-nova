@@ -2295,7 +2295,7 @@ func TestWaitingMessagesFailAndWaitAgain(t *testing.T) {
 	}
 	count := func() {
 		t.Helper()
-		if err := s.CountWaitingSend(ctx, "a1"); err != nil {
+		if _, err := s.CountWaitingSend(ctx, "a1"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2320,4 +2320,37 @@ func TestWaitingMessagesFailAndWaitAgain(t *testing.T) {
 	do(s.FailWaitingMessages(ctx, "h", "a", "send"))
 	add("a1", "a")
 	check("sent again", "a1::0 a2::0 b1::0")
+}
+
+// Failures from before the upgrade were shown as Go errors.
+func TestOldWaitingErrorsAreReplaced(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	raw := `Get "https://x.example/healthz?_token=s3cret": EOF`
+	for _, m := range [][3]string{{"asleep", "h", raw}, {"deleted", "gone", raw}, {"waits", "h", ""}} {
+		if err := s.AddWaitingMessage(ctx, WaitingMessage{HostID: m[1], Params: protocol.MessageSendParams{ThreadID: m[0], CommandID: m[0]}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET error = ? WHERE id = ?`, Args: []any{m[2], m[0]}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SaveDeletedMachine(ctx, protocol.DeletedMachine{HostID: "gone", Name: "sbx-1", DeletedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"asleep": "could not be reached", "deleted": "was deleted", "waits": ""} {
+		m, err := s.WaitingMessage(ctx, id)
+		if err != nil || m == nil || !strings.Contains(m.Shown.Error, want) || strings.Contains(m.Shown.Error, "s3cret") || (want == "") != (m.Shown.Error == "") {
+			t.Errorf("%s: %+v %v", id, m, err)
+		}
+	}
+	if threads, err := s.RetryWaitingMessages(ctx, "h", ""); err != nil || len(threads) != 2 {
+		t.Errorf("once online, %q wait %v", threads, err)
+	}
 }

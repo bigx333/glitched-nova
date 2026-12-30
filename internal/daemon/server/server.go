@@ -506,7 +506,7 @@ func New(cfg Config) (*Server, error) {
 		cfg:                      cfg,
 		ownsStore:                ownsStore,
 		store:                    st,
-		waiting:                  waitingDelivery{sending: map[string]string{}, news: map[string]chan struct{}{}, pauses: waitingPauses},
+		waiting:                  waitingDelivery{sending: map[string]string{}, news: map[string]chan struct{}{}, wakes: map[string]int{}, pauses: waitingPauses},
 		registry:                 reg,
 		pty:                      ptyMgr,
 		git:                      gitRunner,

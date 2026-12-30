@@ -15,13 +15,11 @@ type WaitingMessage struct {
 	HostID string
 	Params protocol.MessageSendParams // CommandID is the ID of the message, too.
 	Shown  protocol.QueuedMessage     // Error says why it could not be delivered.
-	// Sends counts how often it was sent since the user last asked for it.
-	Sends int
+	Sends  int                        // since the user last asked for it
 }
 
-// retryWaiting has the messages for a machine wait again that failed because
-// it could not be reached. If a send failed, that holds back all of its thread
-// until the user asks for that thread, which also begins the count again.
+// retryWaiting has the messages for a machine wait again. If a send failed, all
+// of its thread stay until the user asks for threadID, which resets the count.
 func retryWaiting(hostID, threadID string) sqlite.Statement {
 	return sqlite.Statement{
 		SQL: `UPDATE waiting_messages SET error = '', send_failed = 0, sends = CASE thread_id WHEN ?1 THEN 0 ELSE sends END
@@ -30,8 +28,7 @@ func retryWaiting(hostID, threadID string) sqlite.Statement {
 	}
 }
 
-// AddWaitingMessage keeps m, unless it is kept already, and does what
-// RetryWaitingMessages does for its thread.
+// AddWaitingMessage keeps m, unless it is kept already, and retries its thread.
 func (s *Store) AddWaitingMessage(ctx context.Context, m WaitingMessage) error {
 	params, err := json.Marshal(m.Params)
 	if err != nil {
@@ -110,9 +107,8 @@ func (s *Store) waitingIDs(ctx context.Context, query string, args ...any) ([]st
 	return out, nil
 }
 
-// FailWaitingMessages notes why the messages for a machine could not be
-// delivered. With a threadID, that is those of a thread whose send failed.
-// It returns the threads.
+// FailWaitingMessages notes why the messages for a machine, or those of the
+// thread whose send failed, could not be delivered. It returns the threads.
 func (s *Store) FailWaitingMessages(ctx context.Context, hostID, threadID, reason string) ([]string, error) {
 	return s.updateWaiting(ctx, hostID, true, sqlite.Statement{
 		SQL: `UPDATE waiting_messages SET error = ?1, send_failed = ?2 <> ''
@@ -121,8 +117,7 @@ func (s *Store) FailWaitingMessages(ctx context.Context, hostID, threadID, reaso
 	})
 }
 
-// RetryWaitingMessages has the messages for a machine wait again, but those of
-// a thread whose send failed only if it is threadID. It returns the threads.
+// RetryWaitingMessages is retryWaiting, and returns the threads.
 func (s *Store) RetryWaitingMessages(ctx context.Context, hostID, threadID string) ([]string, error) {
 	return s.updateWaiting(ctx, hostID, false, retryWaiting(hostID, threadID))
 }
@@ -135,10 +130,12 @@ func (s *Store) updateWaiting(ctx context.Context, hostID string, failed bool, s
 	return s.waitingIDs(ctx, `SELECT DISTINCT thread_id FROM waiting_messages WHERE host_id = ? AND (error <> '') = ?`, hostID, failed)
 }
 
-// CountWaitingSend notes that a message is about to be sent.
-func (s *Store) CountWaitingSend(ctx context.Context, id string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET sends = sends + 1 WHERE id = ?`, Args: []any{id}}})
-	return err
+// CountWaitingSend notes that a message is about to be sent, and returns it.
+func (s *Store) CountWaitingSend(ctx context.Context, id string) (*WaitingMessage, error) {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET sends = sends + 1 WHERE id = ?`, Args: []any{id}}}); err != nil {
+		return nil, err
+	}
+	return s.WaitingMessage(ctx, id)
 }
 
 func (s *Store) DeleteWaitingMessage(ctx context.Context, id string) error {
