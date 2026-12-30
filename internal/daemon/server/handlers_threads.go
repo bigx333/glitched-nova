@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1374,8 +1375,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err != nil {
 				return nil, err
 			}
-			remote.HostID = targetHost
-			s.rememberRemoteThreadInfo(remote, targetHost)
+			s.takeRemoteThread(&remote, targetHost)
 			if len(firstMessage) > 0 {
 				if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: remote.ID, AttachmentIDs: firstMessage}, nil); err != nil {
 					// Trying again makes the thread anew, so don't leave this one.
@@ -3050,11 +3050,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			if err != nil {
 				return nil, err
 			}
-			remote.HostID = targetHost
 			if remote.Kind == "" {
 				remote.Kind = protocol.ThreadKindCaptain
 			}
-			s.rememberRemoteThreadInfo(remote, targetHost)
+			s.takeRemoteThread(&remote, targetHost)
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}
@@ -3385,12 +3384,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 			return protocol.OKResult{OK: true}, nil
 		}
-		hostID := s.resolveThreadHost(ctx, p.FromCaptainID)
-		if hostID == "" {
-			hostID = s.resolveThreadHost(ctx, p.ToCaptainID)
-		}
-		if hostID == "" {
-			hostID = s.resolveThreadHost(ctx, p.ThreadID)
+		hostID := cmp.Or(s.resolveThreadHost(ctx, p.FromCaptainID), s.resolveThreadHost(ctx, p.ToCaptainID), s.resolveThreadHost(ctx, p.ThreadID))
+		if err := s.refuseDisputed(ctx, req, false); err != nil {
+			return nil, err
 		}
 		if hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodCaptainCrewMove, p)

@@ -150,7 +150,10 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 	if hostID == "" || threadID == "" || s.store == nil || s.hosts == nil || !s.isRemoteHost(hostID) {
 		return
 	}
-	if s.hosts.ConnectedPeerClient(hostID) == nil {
+	s.remoteIndexMu.RLock()
+	owner := s.remoteThreads[threadID]
+	s.remoteIndexMu.RUnlock()
+	if s.hosts.ConnectedPeerClient(hostID) == nil || owner != "" && owner != hostID {
 		return
 	}
 

@@ -207,6 +207,7 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 			hostID := group[has[0]].ID
 			if !s.rememberRemoteThreadInfo(*found[has[0]], hostID) {
 				hostID, _ = s.threadOnRecord(ctx, threadID) // Since just now.
+				return s.unlessPassed(ctx, hostID)
 			}
 			return hostID
 		case len(has) > 1:
@@ -216,6 +217,9 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 			}
 			return s.dispute(ctx, threadID, on)
 		case way != "":
+			if owner, err := s.threadOnRecord(ctx, threadID); err != nil || owner != "" {
+				return s.unlessPassed(ctx, owner)
+			}
 			s.remoteIndexMu.Lock()
 			s.threadRoutes[threadID] = way
 			s.remoteIndexMu.Unlock()
@@ -246,6 +250,16 @@ func (s *Server) disputed(threadID string) []string {
 	return s.disputedThreads[threadID]
 }
 
+// unlessPassed returns the machine on record, or "" if that one was asked before,
+// so that two hubs with each other on record don't go in circles.
+func (s *Server) unlessPassed(ctx context.Context, owner string) string {
+	r := client.RouteOf(ctx)
+	if slices.Contains(r.Passed, owner) && (r.Search || slices.Contains(r.Passed[:len(r.Passed)-1], s.hostID)) {
+		return ""
+	}
+	return owner
+}
+
 // refuseDisputed is the answer to a request about a thread that several machines
 // say they have. With again, it asks whether they still do.
 func (s *Server) refuseDisputed(ctx context.Context, req protocol.Request, again bool) error {
@@ -255,11 +269,11 @@ func (s *Server) refuseDisputed(ctx context.Context, req protocol.Request, again
 	if none {
 		return nil
 	}
-	var ref struct{ ID, ThreadID, CaptainID, ParentThreadID string }
+	var ref struct{ ID, ThreadID, CaptainID, ParentThreadID, FromCaptainID, ToCaptainID string }
 	if json.Unmarshal(req.Params, &ref) != nil {
 		return nil
 	}
-	for _, id := range []string{ref.ID, ref.ThreadID, ref.CaptainID, ref.ParentThreadID} {
+	for _, id := range []string{ref.ID, ref.ThreadID, ref.CaptainID, ref.ParentThreadID, ref.FromCaptainID, ref.ToCaptainID} {
 		id = strings.TrimSpace(id)
 		if again && len(s.disputed(id)) > 0 {
 			s.findThread(ctx, id)
