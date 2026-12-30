@@ -184,7 +184,11 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 			callCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			l := s.askedForThreads(h.ID, p)
-			if err := s.proxyTypedRPC(callCtx, h.ID, protocol.MethodThreadList, p, &l.ThreadListResult); err != nil {
+			cli, err := s.hosts.NoWakePeerClient(callCtx, h.ID)
+			if err == nil && cli != nil {
+				err = cli.Call(callCtx, protocol.MethodThreadList, p, &l.ThreadListResult)
+			}
+			if err != nil {
 				if !client.IsTransportOrUnavailableError(err) {
 					return
 				}

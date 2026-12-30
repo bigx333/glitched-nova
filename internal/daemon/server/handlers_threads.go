@@ -1198,6 +1198,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		s.hydrateThreadsAttention(ctx, res.Threads)
 		if strings.TrimSpace(p.HostID) == "" {
+			s.onlyCrew(ctx, p.CaptainID, &res)
 			seen := make(map[string]struct{}, len(res.Threads))
 			for _, th := range res.Threads {
 				if th.ID != "" {
@@ -1205,6 +1206,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 			}
 			for _, remote := range s.threadsElsewhere(ctx, p) {
+				s.onlyCrew(ctx, p.CaptainID, &remote.ThreadListResult)
 				for i := range remote.Threads {
 					if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
 						remote.Total--
@@ -1224,6 +1226,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				if _, exists := seen[th.ID]; exists {
 					continue
+				}
+				if p.CaptainID != "" && th.Kind != protocol.ThreadKindCaptain {
+					th.CaptainID = s.crewCaptainOf(ctx, th, s.remoteID(th.HostID))
 				}
 				if !matchesThreadListParams(th, p) {
 					continue
@@ -2998,6 +3003,16 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 }
 
 // --- 9. captain.* ---
+
+// onlyCrew drops what the hub knows not to be in the Captain's crew, whatever its
+// machine says. Without a Captain it keeps all.
+func (s *Server) onlyCrew(ctx context.Context, captainID string, l *protocol.ThreadListResult) {
+	listed := len(l.Threads)
+	l.Threads = slices.DeleteFunc(l.Threads, func(th protocol.Thread) bool {
+		return captainID != "" && s.crewCaptainOf(ctx, th, s.remoteID(th.HostID)) != captainID
+	})
+	l.Total -= listed - len(l.Threads)
+}
 
 func matchesThreadListParams(th protocol.Thread, p protocol.ThreadListParams) bool {
 	if !p.IncludeArchived && th.Archived {

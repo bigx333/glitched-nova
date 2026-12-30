@@ -50,10 +50,8 @@ func (s *AppState) LoadArchivedCrew(captainID, members string, fresh bool) {
 	if members == "" || members == a.asked || a.loading || s.Backend == nil || s.ReadsDeferred(captainID) {
 		return
 	}
-	params := protocol.ThreadListParams{HostID: "local", CaptainID: captainID, IncludeArchived: true, IncludeSubagent: true}
-	if th, _ := s.FindThread(captainID); th != nil && th.HostID != "" {
-		params.HostID = th.HostID
-	}
+	// Of all machines, as crew needn't be on their Captain's. This wakes none.
+	params := protocol.ThreadListParams{CaptainID: captainID, IncludeArchived: true, IncludeSubagent: true}
 	a.loading, a.asked = true, members
 	hub, run := s.OnHub(s.RunAsync)
 	var res protocol.ThreadListResult

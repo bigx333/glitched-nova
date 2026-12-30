@@ -24,6 +24,12 @@ func renderArchivedBanner(st *state.AppState, threadID string) {
 						Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: chat.Unarchive, Loading: busy, Disabled: busy,
 					}).OnClick(func() { st.BringBack(threadID) })
 				})
+				theme.Button("archived-banner-delete-"+threadID, theme.ButtonSpec{
+					Variant: theme.ButtonDanger, Size: theme.SizeCompact, Label: chat.Delete,
+				}).OnClick(func() {
+					th, _ := st.KnownThread(threadID)
+					chat.ConfirmDelete(st, th, func() { deleteThread(st, th, threadID) })
+				})
 			})
 	})
 }

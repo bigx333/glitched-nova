@@ -1664,7 +1664,7 @@ func retryFailedThread(st *state.AppState, cs *composerState, th *protocol.Threa
 	postThreadMessage(st, cs, threadID, prompt, nil, false, false, "")
 }
 
-func deleteFailedThread(st *state.AppState, th *protocol.Thread, threadID string) {
+func deleteThread(st *state.AppState, th *protocol.Thread, threadID string) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -1764,7 +1764,7 @@ func renderThreadErrorBanner(
 					}
 					theme.Button("chat-err-delete-"+threadID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "trash", Label: deleteLabel}).
 						OnClick(func() {
-							deleteFailedThread(st, th, threadID)
+							deleteThread(st, th, threadID)
 						})
 				})
 			})

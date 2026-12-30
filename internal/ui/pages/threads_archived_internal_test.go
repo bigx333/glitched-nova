@@ -240,3 +240,26 @@ func TestArchivedThreadsThatCannotLoadSaySo(t *testing.T) {
 		t.Fatalf("texts %q", tt.Texts())
 	}
 }
+
+// Archived crew are in the Done list of their Captain. Opening one from there
+// doesn't put it among the user's own archived threads.
+func TestArchivedCrewIsNotAmongTheUsersThreads(t *testing.T) {
+	joined := protocol.Thread{ID: "joined", Code: "JOINED-1", CaptainID: "cap", Archived: true}
+	hub := &archiveHub{threads: []protocol.Thread{joined}}
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	st.Backend = hub
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	pg.Threads.ViewTab.Set("archived")
+	frames(tt)
+	crew := protocol.Thread{ID: "crew", Code: "CREW-1", Kind: protocol.ThreadKindSubagent, CaptainID: "cap", Archived: true}
+	st.NoteArchived(crew)
+	frames(tt)
+	for _, th := range []protocol.Thread{joined, crew} {
+		if _, ok := st.FindThread(th.ID); !ok || tt.HasText(th.Code) {
+			t.Errorf("%s: known %v, among the user's threads %v", th.Code, ok, tt.HasText(th.Code))
+		}
+	}
+	if n := threads.Count(st).Archived; n != 0 || !tt.HasText("No threads yet") {
+		t.Errorf("%d archived threads; shown: %q", n, tt.Texts())
+	}
+}

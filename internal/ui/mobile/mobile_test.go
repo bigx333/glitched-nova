@@ -118,7 +118,7 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		p, _ := params.(protocol.ThreadListParams)
 		var res protocol.ThreadListResult
 		for _, t := range m.archivedCrew {
-			if t.CaptainID == p.CaptainID && p.IncludeArchived && p.IncludeSubagent && t.HostID == p.HostID {
+			if t.CaptainID == p.CaptainID && p.IncludeArchived && p.IncludeSubagent && p.HostID == "" {
 				res.Threads = append(res.Threads, t)
 			}
 		}
