@@ -363,7 +363,7 @@ func TestMobilePlanMode(t *testing.T) {
 				t.Errorf("chat %q: /plan gives %q, draft %q, sent %+v", id, now(), sh.DraftText, be.sent)
 			}
 		}
-		tt := newPhoneTester(st, sh) // For the sheet, which needs time to open.
+		tt := newPhoneTester(t, st, sh) // For the sheet, which needs time to open.
 		tt.Resize(600, 844)          // The chips under the draft all fit.
 		tt.Frame()
 		tapNow := func(label string) {
@@ -460,7 +460,7 @@ func TestMobilePlanInACaptain(t *testing.T) {
 			t.Errorf("from %q: it has %q, the draft %q, sent %+v", c.now, th.PermissionMode, sh.DraftPermission, be.sent)
 		}
 	}
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.AccessSheetOpen = true
 	sh.touch()
 	advanceFrames(tt, 600*time.Millisecond)
