@@ -87,7 +87,7 @@ func (g orderedGroup) rows(st *state.AppState) []orderedRow {
 // them a step, for those who can't drag.
 func renderOrderSheet(st *state.AppState, s *Shell) {
 	o := perHub(s, newOrderUI)
-	Sheet(o.open, SheetSpec{Detents: []float32{0.6, 0.9}, Title: "Change order", Subtitle: "Hold a row to drag it"}, func() {
+	Sheet(s, o.open, SheetSpec{Detents: []float32{0.6, 0.9}, Title: "Change order", Subtitle: "Hold a row to drag it"}, func() {
 		rows := ui.NewMemoFunc(func() []orderedRow {
 			_ = st.Track(state.DomainThreads, state.DomainData, state.DomainSidebar)
 			return o.group.Get().rows(st)

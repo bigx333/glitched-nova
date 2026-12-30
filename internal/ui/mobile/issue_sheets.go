@@ -67,7 +67,7 @@ func (f issueFilters) button() {
 
 func renderIssueFilterSheet(st *state.AppState, s *Shell) {
 	f := s.issues.filters
-	Sheet(f.open, SheetSpec{Detents: []float32{0.62}, Title: "Filter issues"}, func() {
+	Sheet(s, f.open, SheetSpec{Detents: []float32{0.62}, Title: "Filter issues"}, func() {
 		ui.ScrollView().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(16), style.Padding(0, 0, 16, 0)).Children(func() {
 				renderIssueChips("Priority", f.priority, func() []issueChoiceOf[int] {
@@ -107,8 +107,8 @@ func renderIssueFilterSheet(st *state.AppState, s *Shell) {
 }
 
 // issueSheet is a sheet with a list of rows to change the issue ref with.
-func issueSheet(st *state.AppState, ref *ui.Signal[string], open *ui.Signal[bool], title string, field state.IssueField, rows func(iss *protocol.Issue)) {
-	Sheet(open, SheetSpec{Detents: []float32{0.6}, Title: title}, func() {
+func issueSheet(st *state.AppState, s *Shell, ref *ui.Signal[string], open *ui.Signal[bool], title string, field state.IssueField, rows func(iss *protocol.Issue)) {
+	Sheet(s, open, SheetSpec{Detents: []float32{0.6}, Title: title}, func() {
 		ui.ScrollView().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 			sheetInset().Children(func() {
 				ui.Dynamic(func() {
@@ -139,9 +139,9 @@ func renderIssueSheets(st *state.AppState, s *Shell) {
 			}
 		}
 	}
-	issueSheet(st, is.open, is.stateSheet, "State", state.IssueStateField, states(is.stateSheet))
-	issueSheet(st, is.board.move, is.board.moveSheet, "Move to", state.IssueStateField, states(is.board.moveSheet))
-	issueSheet(st, is.open, is.prioritySheet, "Priority", state.IssuePriorityField, func(iss *protocol.Issue) {
+	issueSheet(st, s, is.open, is.stateSheet, "State", state.IssueStateField, states(is.stateSheet))
+	issueSheet(st, s, is.board.move, is.board.moveSheet, "Move to", state.IssueStateField, states(is.board.moveSheet))
+	issueSheet(st, s, is.open, is.prioritySheet, "Priority", state.IssuePriorityField, func(iss *protocol.Issue) {
 		id, cur := iss.ID, iss.Priority
 		for _, pr := range state.IssuePriorities {
 			GroupRow("issue-priority-"+strconv.Itoa(int(pr)), GroupRowSpec{
@@ -154,7 +154,7 @@ func renderIssueSheets(st *state.AppState, s *Shell) {
 			})
 		}
 	})
-	issueSheet(st, is.open, is.labelsSheet, "Labels", state.IssueLabelsField, func(iss *protocol.Issue) {
+	issueSheet(st, s, is.open, is.labelsSheet, "Labels", state.IssueLabelsField, func(iss *protocol.Issue) {
 		id, has := iss.ID, iss.LabelIDs
 		for _, lb := range st.IssueLabels {
 			on := slices.Contains(has, lb.ID)
@@ -168,7 +168,7 @@ func renderIssueSheets(st *state.AppState, s *Shell) {
 		}
 	})
 	renderIssueFilterSheet(st, s)
-	renderIssueRelateSheet(st, is)
+	renderIssueRelateSheet(st, s, is)
 }
 
 func issueLabelColor(lb protocol.IssueLabel) style.Color {

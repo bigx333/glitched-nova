@@ -72,7 +72,7 @@ func renderModelSetting(st *state.AppState, s *Shell, current func() (provID, mo
 	}, func(name string) {
 		Button("set-def-model", ButtonSpec{Compact: true, Label: name, AccessLabel: "Default model: " + name}).OnClick(func() { open.Set(true) })
 	})
-	Sheet(open, SheetSpec{Detents: []float32{0.7, 0.92}, Title: "Default model", Label: "Default model"}, func() {
+	Sheet(s, open, SheetSpec{Detents: []float32{0.7, 0.92}, Title: "Default model", Label: "Default model"}, func() {
 		renderModelList(st, current, func(provID, modelID string) {
 			choose(provID, modelID)
 			open.Set(false)

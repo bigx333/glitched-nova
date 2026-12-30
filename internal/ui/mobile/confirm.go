@@ -12,7 +12,7 @@ import (
 // renderConfirmSheet asks the question in st.Modal, which the desktop shows in
 // its GlobalModal. The sheet is as high as the question, up to 90% of the
 // screen; a longer one scrolls above the buttons.
-func renderConfirmSheet(st *state.AppState) {
+func renderConfirmSheet(st *state.AppState, s *Shell) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
 	open := ui.NewSignal(false)
@@ -23,7 +23,7 @@ func renderConfirmSheet(st *state.AppState) {
 	ready := ui.NewSignal(true)
 	var yes time.Time // when the last question got its yes
 
-	Sheet(open, SheetSpec{
+	Sheet(s, open, SheetSpec{
 		DetentsFunc: func() []float32 {
 			h := max(window.Get().Height, 1)
 			return []float32{min(max((sheetGrabberHeight+height.Get()+safe.Get().Bottom)/h, 0.1), 0.9)}

@@ -407,7 +407,7 @@ func renderDriveRow(st *state.AppState, s *Shell, ds *driveUI, r driveRow) {
 
 func renderNewVolumeSheet(st *state.AppState, s *Shell, ds *driveUI) {
 	ui.OnCleanup(func() { ds.newSheet.Set(false) })
-	Sheet(ds.newSheet, SheetSpec{Detents: []float32{0.6}, Label: "New volume"}, func() {
+	Sheet(s, ds.newSheet, SheetSpec{Detents: []float32{0.6}, Label: "New volume"}, func() {
 		// The button is up here, so that the keyboard doesn't cover it.
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			Label(SheetTitle, "New volume", style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)

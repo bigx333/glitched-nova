@@ -93,7 +93,7 @@ func (s *Shell) leftChat(st *state.AppState, of contextTarget) bool {
 // in, and lets the agent compact it.
 func renderContextSheet(st *state.AppState, s *Shell) {
 	closeWhenLeft(st, s, s.contextSheet, s.contextOf)
-	Sheet(s.contextSheet, SheetSpec{Detents: []float32{0.78}, Title: "Context"}, func() {
+	Sheet(s, s.contextSheet, SheetSpec{Detents: []float32{0.78}, Title: "Context"}, func() {
 		ui.DynamicOn(s.contextOf.Get, func(of contextTarget) {
 			var content ui.Element // The sheet is narrower than a wide window.
 			width := func() float32 { return content.Size().Get().Width }

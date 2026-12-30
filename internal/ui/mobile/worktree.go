@@ -197,7 +197,7 @@ func renderWorkSheet(st *state.AppState, s *Shell) {
 			s.workSheet.Set(false)
 		}
 	})
-	Sheet(s.workSheet, SheetSpec{Detents: []float32{0.78}, Title: "Worktree and branch"}, func() {
+	Sheet(s, s.workSheet, SheetSpec{Detents: []float32{0.78}, Title: "Worktree and branch"}, func() {
 		workSheetBody(s.workSearch, func() int {
 			w := shown()
 			if w.proj == nil {

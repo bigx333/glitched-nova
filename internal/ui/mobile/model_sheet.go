@@ -18,7 +18,7 @@ import (
 // --- Model & Effort Bottom Sheet ---
 
 func renderModelSheet(st *state.AppState, s *Shell) {
-	Sheet(s.modelSheetSig, SheetSpec{
+	Sheet(s, s.modelSheetSig, SheetSpec{
 		Detents: []float32{0.62, 0.9},
 		Title:   "Model & effort",
 		Label:   "Model and effort",
@@ -265,7 +265,7 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 	}
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
-	Sheet(s.accessSheetSig, SheetSpec{
+	Sheet(s, s.accessSheetSig, SheetSpec{
 		DetentsFunc: func() []float32 {
 			const row = 76 // with a description of two lines
 			height := sheetGrabberHeight + 48 + 3*row + sheetScrollBottom

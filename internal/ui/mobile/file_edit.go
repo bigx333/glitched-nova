@@ -266,7 +266,7 @@ func (f *openFile) newFile(st *state.AppState, s *Shell) {
 		u.newPath.Set(path.Join(f.at.path, "untitled.md"))
 		u.sheet.Set(true)
 	})
-	nameSheet("mobile-file", u.sheet, u.newPath, func(string) bool { return u.sending.Has(making)() }, func(name string) {
+	nameSheet(s, "mobile-file", u.sheet, u.newPath, func(string) bool { return u.sending.Has(making)() }, func(name string) {
 		host, root := panes.ThreadFolder(st, f.at.thread)
 		open := func(line int) {
 			if u.sheet.Peek() {
