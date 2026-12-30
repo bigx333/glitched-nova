@@ -359,8 +359,8 @@ func (by agentCaller) mayAdd(t callTarget, captainID string) error {
 }
 
 // resolveAgentEnd returns the check of an agent's call that stops or archives a
-// thread or adds it to a crew, and the context to carry the call out with: in it the thread stays
-// where it was found, whatever becomes known of it meanwhile.
+// thread or adds it to a crew, and the context to carry the call out with: in it
+// the thread stays where it was found, whatever becomes known of it meanwhile.
 func (s *Server) resolveAgentEnd(ctx context.Context, req protocol.Request) (context.Context, func() error) {
 	p, err := decodeParams[struct{ ID, ThreadID, ParentThreadID, CaptainID string }](req.Params)
 	var id, advice string

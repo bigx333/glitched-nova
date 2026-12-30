@@ -365,30 +365,18 @@ func (s *Server) askForCrew(ctx context.Context, l store.CrewLink, wake bool) (r
 	if err != nil || l.Active() {
 		return false, err
 	}
-	ask := s.correctCrew
-	if wake {
-		ask = func(ctx context.Context, hostID string, req peerCrewRequest) error {
-			return s.callCrewHost(ctx, hostID, methodCrewPeer, req, nil)
-		}
-	}
-	err = ask(ctx, l.HostID, joinCrewRequest(l.ThreadID, s.crewCaptain(ctx, captain, l.ParentThreadID), l.From()))
+	err = s.correctCrew(ctx, l.HostID, joinCrewRequest(l.ThreadID, s.crewCaptain(ctx, captain, l.ParentThreadID), l.From()), wake)
 	after := context.WithoutCancel(ctx) // The machine may use up the time.
 	if err == nil {
 		return false, s.store.AgreeCrewLink(after, l)
 	}
 	code := mapRPCError(err).Code
-	if errors.Is(err, hosts.ErrNotSent) {
-		code = protocol.ErrCodeUnavailable
-	}
-	switch code {
-	case protocol.ErrCodeInvalidRequest:
-		if l.From() != nil {
-			err = refuse(code, "%s runs an older Nova that can't tell whether the thread is free. Update it first.", s.machineName(ctx, l.HostID))
-		}
-	case protocol.ErrCodeNotFound, protocol.ErrCodeConflict, protocol.ErrCodeForbidden:
-	default:
+	if errors.Is(err, hosts.ErrNotSent) || !slices.Contains([]protocol.ErrorCode{protocol.ErrCodeInvalidRequest, protocol.ErrCodeNotFound, protocol.ErrCodeConflict, protocol.ErrCodeForbidden}, code) {
 		log.Printf("crew thread %s: join on %s: %v", l.ThreadID, l.HostID, err)
 		return false, refuse(protocol.ErrCodeUnavailable, "The machine didn't answer. The thread joins the crew when it does.")
+	}
+	if code == protocol.ErrCodeInvalidRequest && l.From() != nil {
+		err = refuse(code, "%s runs an older Nova that can't tell whether the thread is free. Update it first.", s.machineName(ctx, l.HostID))
 	}
 	return true, cmp.Or(s.store.DropCrewLink(after, l), err)
 }
@@ -407,13 +395,13 @@ func (s *Server) leaveCrewElsewhere(ctx context.Context, link store.CrewLink) er
 }
 
 func (s *Server) tellCrewToLeave(ctx context.Context, hostID string, l store.CrewLink) {
-	_ = s.correctCrew(ctx, hostID, peerCrewRequest{Leave: &peerCrewMember{ThreadID: l.ThreadID, Captain: store.CrewCaptain{CaptainID: l.CaptainID}}})
+	_ = s.correctCrew(ctx, hostID, peerCrewRequest{Leave: &peerCrewMember{ThreadID: l.ThreadID, Captain: store.CrewCaptain{CaptainID: l.CaptainID}}}, false)
 }
 
-// correctCrew tells a machine whose crew a thread there is. It wakes no machine:
-// one that sleeps by now is told after a later collection.
-func (s *Server) correctCrew(ctx context.Context, hostID string, req peerCrewRequest) error {
-	if !s.isRemoteHost(hostID) {
+// correctCrew tells a machine whose crew a thread there is. Without wake, one
+// that sleeps by now is told after a later collection.
+func (s *Server) correctCrew(ctx context.Context, hostID string, req peerCrewRequest, wake bool) error {
+	if wake || !s.isRemoteHost(hostID) {
 		return s.callCrewHost(ctx, hostID, methodCrewPeer, req, nil)
 	}
 	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
@@ -671,7 +659,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 			// It has left, or it can be crew of a Captain of another hub.
 		case known && l.CaptainID != t.CaptainID:
 			if captain, err := s.captain(ctx, l.CaptainID); err == nil {
-				err = s.correctCrew(ctx, hostID, joinCrewRequest(t.ThreadID, s.crewCaptain(ctx, captain, l.ParentThreadID), []string{t.CaptainID}))
+				err = s.correctCrew(ctx, hostID, joinCrewRequest(t.ThreadID, s.crewCaptain(ctx, captain, l.ParentThreadID), []string{t.CaptainID}), false)
 				if err != nil && mapRPCError(err).Code == protocol.ErrCodeInvalidRequest {
 					if _, told := s.oldCrewHosts.LoadOrStore(hostID, true); !told {
 						log.Printf("crew on %s: its Nova is too old to correct whose crew a thread there is. Update it.", hostID)
