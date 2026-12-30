@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -323,6 +323,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 		})
 		activeSel := ui.NewSelector(activeIDMemo)
 		jump := func(it tocItem) {
+			st.ClearPendingMessageJump(threadID)
 			ts.FollowEnd.Set(false)
 			if list := ts.ListEl.Peek(); list != nil {
 				list.ScrollTo(it.EntryIdx, s.Start)
@@ -621,16 +622,8 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 	if ts.OlderLoading.Peek() || !st.HasEarlierMessages(threadID) {
 		return
 	}
-	st.LoadOlderMessages(threadID, ts.OlderLoading.Set, func(page *protocol.MessageListResult, err error) {
-		switch {
-		case errors.Is(err, state.ErrOlderMessagesOffline):
-			st.PushToast(state.ToastInfo, "Offline", err.Error())
-		case errors.Is(err, state.ErrOlderMessagesAsleep):
-			st.ClearPendingMessageJump(threadID)
-			st.PushToast(state.ToastInfo, "No earlier messages for now", err.Error())
-		case err != nil:
-			st.ClearPendingMessageJump(threadID) // or it would be asked for again and again
-			st.PushToast(state.ToastError, "Earlier messages couldn't be loaded", err.Error())
-		}
+	message := st.PendingMessageJumpFor(threadID)
+	st.LoadOlderMessages(threadID, ts.OlderLoading.Set, func(_ *protocol.MessageListResult, err error) {
+		chat.OlderFailed(st, threadID, message, err)
 	})
 }

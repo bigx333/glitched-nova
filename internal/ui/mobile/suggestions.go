@@ -32,17 +32,16 @@ func renderSuggestions(st *state.AppState, s *Shell) {
 			if strings.TrimSpace(s.DraftText) == "" { // They fill the composer.
 				starters = thread.HomeStarters(st, proj)
 			}
-		case st.IsRemoteHost(p.HostID) && !st.IsCloudProviderHost(p.HostID):
-			// The hub leaves out the projects of a machine that didn't answer, and
-			// doesn't say so. Nobody knows what this one lacks. And without a project
-			// it has nothing to continue the last thread in.
-		default:
-			if st.ProjectsListed {
-				renderSetup(st, s, p.HostID)
-			}
+		case st.ProjectsKnown(p.HostID):
+			renderSetup(st, s, p.HostID)
+			return
+		case !st.IsRemoteHost(p.HostID) || st.IsCloudProviderHost(p.HostID):
 			return
 		}
 		ui.Column().Key("mobile-suggestions").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(20)).Children(func() {
+			if step, ok := thread.UnansweredStep(st, p.HostID, phoneRunCall(st)); ok && len(projects) == 0 {
+				Group(func() { renderStep(step) })
+			}
 			if len(starters) > 0 {
 				Group(func() {
 					for _, item := range starters {
@@ -94,16 +93,20 @@ func renderSetup(st *state.AppState, s *Shell, hostID string) {
 	}
 	groupSection("mobile-setup", "Get started", strconv.Itoa(done)+" of "+strconv.Itoa(len(steps)), func() {
 		for _, step := range steps {
-			spec := GroupRowSpec{Title: step.Title, Subtitle: step.Hint, Chevron: !step.Done}
-			icon := step.Icon
-			if step.Done {
-				icon, spec.Value = "checkmark", "Done"
-			}
-			spec.Leading = func() { IconTile(icon, nil) }
-			GroupRow("setup-"+step.Key, spec).OnClick(func() {
-				mygo.Haptics.Selection()
-				step.Do()
-			})
+			renderStep(step)
 		}
+	})
+}
+
+func renderStep(step thread.HomeSetupStep) {
+	spec := GroupRowSpec{Title: step.Title, Subtitle: step.Hint, Chevron: !step.Done}
+	icon := step.Icon
+	if step.Done {
+		icon, spec.Value = "checkmark", "Done"
+	}
+	spec.Leading = func() { IconTile(icon, nil) }
+	GroupRow("setup-"+step.Key, spec).OnClick(func() {
+		mygo.Haptics.Selection()
+		step.Do()
 	})
 }

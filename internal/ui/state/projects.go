@@ -1,0 +1,106 @@
+package state
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+const projectListTimeout = 20 * time.Second
+
+// StartProjectRead begins a read of the projects, of which the last begun wins.
+// It is safe on any thread.
+func (s *AppState) StartProjectRead() (read uint64) { return s.projectReads.Add(1) }
+
+// ShowProjects shows what a read got, unless a later one shows already.
+func (s *AppState) ShowProjects(read uint64, res protocol.ProjectListResult) {
+	if read < s.projectsRead {
+		return
+	}
+	s.projectsRead = read
+	s.Projects, s.projectsAnswered, s.ProjectsListed = res.Projects, res.Answered, true
+}
+
+// ProjectsKnown reports whether a machine that shows no project has none. An
+// older hub doesn't say so of other machines.
+func (s *AppState) ProjectsKnown(hostID string) bool {
+	if !s.IsRemoteHost(hostID) || s.IsCloudProviderHost(hostID) {
+		return s.ProjectsListed
+	}
+	return !s.hostDisabled(hostID) && slices.Contains(s.projectsAnswered, strings.TrimSpace(hostID))
+}
+
+// ProjectsUnanswered reports whether a machine didn't tell the hub its projects.
+func (s *AppState) ProjectsUnanswered(hostID string) bool {
+	return s.projectsAnswered != nil && !s.hostDisabled(hostID) && !s.ProjectsKnown(hostID)
+}
+
+// hostDisabled reports whether the user turned a machine off, which the hub then
+// doesn't ask.
+func (s *AppState) hostDisabled(hostID string) bool {
+	h, ok := s.HostByID(hostID)
+	return ok && !h.IsLocal && !h.Enabled
+}
+
+// NoProjects says that a machine didn't tell its projects, or else otherwise.
+func (s *AppState) NoProjects(hostID, otherwise string) string {
+	if s.ProjectsUnanswered(hostID) {
+		return s.HostDisplayName(hostID) + " didn't answer, so its projects don't show."
+	}
+	return otherwise
+}
+
+// UnansweredNames names the machines that didn't tell the hub their projects, or
+// is "".
+func (s *AppState) UnansweredNames() string {
+	const most = 3
+	var names []string
+	for _, h := range s.Hosts {
+		if s.ProjectsUnanswered(h.ID) {
+			names = append(names, s.HostDisplayName(h.ID))
+		}
+	}
+	switch n := len(names); {
+	case n == 0:
+		return ""
+	case n == 1:
+		return names[0]
+	case n > most:
+		return strings.Join(names[:most], ", ") + " and more"
+	default:
+		return strings.Join(names[:n-1], ", ") + " and " + names[n-1]
+	}
+}
+
+// ReadProjects reads the projects of all machines again, for the user.
+func (s *AppState) ReadProjects(run RunCall) {
+	if s.readingProjects != 0 {
+		return
+	}
+	read := s.StartProjectRead()
+	s.readingProjects = read
+	epoch := s.HubEpoch()
+	hub := s.PinHub()
+	var res protocol.ProjectListResult
+	run(projectListTimeout, func(ctx context.Context) (err error) {
+		res, err = hub.ListProjects(ctx, protocol.ProjectListParams{})
+		return err
+	}, func(err error) {
+		if s.HubEpoch() != epoch {
+			return
+		}
+		s.readingProjects = 0
+		if err != nil {
+			s.PushToast(ToastError, "Couldn't read the projects", err.Error())
+			return
+		}
+		s.ShowProjects(read, res)
+		s.Touch(DomainData)
+		if names := s.UnansweredNames(); names != "" {
+			s.PushToast(ToastWarning, "No answer", names+" didn't answer.")
+		}
+	})
+}
