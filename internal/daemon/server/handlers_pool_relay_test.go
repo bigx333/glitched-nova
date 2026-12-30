@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,7 +72,7 @@ func TestSandboxUsesHubAccountPool(t *testing.T) {
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
 	hub := startPoolServer(t, ctx, server.Config{
 		DataDir:         hubDir,
-		Sandboxes:       sandbox.NewRegistry(secrets, newMockSandboxAdapter(protocol.SandboxProviderBoat, box)),
+		Sandboxes:       sandbox.NewRegistry(secrets, newMockSandboxAdapter(t, protocol.SandboxProviderBoat, box)),
 		NovadBinaryPath: stubNovadBinary(t),
 		AccountPool:     accountpool.ServiceOptions{Client: upstream.Client()},
 	})
@@ -164,7 +165,7 @@ func TestRestartedHubServesSandboxesThatWork(t *testing.T) {
 				box := startPoolServer(t, ctx, server.Config{Registry: provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true}))})
 				hubDir := t.TempDir()
 				secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
-				adapter := newMockSandboxAdapter(id, box)
+				adapter := newMockSandboxAdapter(t, id, box)
 				startHub := func() (*server.Server, *client.Client) {
 					hub := startPoolServer(t, ctx, server.Config{
 						DataDir: hubDir, Sandboxes: sandbox.NewRegistry(secrets, adapter), NovadBinaryPath: stubNovadBinary(t),
@@ -263,8 +264,9 @@ func TestRestartedHubServesSandboxesThatWork(t *testing.T) {
 // slowBoat reaches its sandboxes through proxies that can hold WebSockets.
 type slowBoat struct {
 	*gatedBoat
-	proxies map[string]string // address of a sandbox's daemon to that of its proxy
-	omitted *atomic.Value     // ID of a sandbox that isn't listed
+	proxies *sync.Map // address of a sandbox to that of the proxy before it
+	before  func(sandboxID string, next http.Handler) http.Handler
+	omitted *atomic.Value // ID of a sandbox that isn't listed
 }
 
 func (a slowBoat) List(ctx context.Context, creds map[string]string) ([]protocol.SandboxInstance, error) {
@@ -274,10 +276,23 @@ func (a slowBoat) List(ctx context.Context, creds map[string]string) ([]protocol
 
 func (a slowBoat) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
 	ep, err := a.gatedBoat.Endpoint(ctx, creds, id, port)
-	for own, proxy := range a.proxies {
-		ep.HTTPURL, ep.WSURL = strings.Replace(ep.HTTPURL, own, proxy, 1), strings.Replace(ep.WSURL, own, proxy, 1)
+	if err != nil {
+		return ep, err
 	}
-	return ep, err
+	target, err := url.Parse(ep.HTTPURL)
+	if err != nil {
+		return ep, err
+	}
+	proxy, ok := a.proxies.Load(target.Host)
+	if !ok {
+		srv := httptest.NewServer(a.before(id, httputil.NewSingleHostReverseProxy(target)))
+		if proxy, ok = a.proxies.LoadOrStore(target.Host, srv); ok {
+			srv.Close()
+		}
+	}
+	own, via := target.Host, strings.TrimPrefix(proxy.(*httptest.Server).URL, "http://")
+	ep.HTTPURL, ep.WSURL = strings.Replace(ep.HTTPURL, own, via, 1), strings.Replace(ep.WSURL, own, via, 1)
+	return ep, nil
 }
 
 // Sandboxes that don't answer must not keep a restarted hub from the next one,
@@ -289,7 +304,22 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	defer cancel()
 	var hold atomic.Bool
 	held, letGo := make(chan string, 16), make(chan struct{})
-	adapter := slowBoat{&gatedBoat{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)}, map[string]string{}, new(atomic.Value)}
+	adapter := slowBoat{&gatedBoat{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil)}, new(sync.Map), func(id string, next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hold.Load() && r.Header.Get("Upgrade") != "" {
+				held <- id
+				select {
+				case <-letGo:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}, new(atomic.Value)}
+	t.Cleanup(func() {
+		adapter.proxies.Range(func(_, srv any) bool { srv.(*httptest.Server).Close(); return true })
+	})
 	hubDir := t.TempDir()
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
 	seedMockBoatOAuth(t, secrets, "boat_side_by_side")
@@ -302,27 +332,11 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	var first string
 	for range 2 {
 		box := startPoolServer(t, ctx, server.Config{Registry: provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true}))})
-		target, _ := url.Parse(box.URL())
-		forward := httputil.NewSingleHostReverseProxy(target)
-		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if hold.Load() && r.Header.Get("Upgrade") != "" {
-				held <- box.HostID()
-				select {
-				case <-letGo:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			forward.ServeHTTP(w, r)
-		}))
-		t.Cleanup(proxy.Close)
-		adapter.proxies[target.Host] = strings.TrimPrefix(proxy.URL, "http://")
-		adapter.targetServer = box
+		adapter.targetServers = []*server.Server{box}
 		created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "box"})
 		if err != nil || created.Host == nil {
 			t.Fatalf("SandboxCreate: %+v, %v", created, err)
 		}
-		adapter.sandboxTargets[created.Sandbox.ID] = box
 		first = cmp.Or(first, created.Sandbox.ID)
 		hostIDs = append(hostIDs, created.Host.ID)
 		th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: created.Host.ID, WorktreeMode: "scratch", Title: "work", ProviderID: "mock", ModelID: "mock-model"})

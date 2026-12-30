@@ -57,7 +57,7 @@ func TestPhoneBringsALostPieceOfAReply(t *testing.T) {
 	st := seededAppState(be, &mockMobileHubs{})
 	sh := NewShell()
 	sh.openThread(st, tid)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	tt.Frame()
 	arrives := func(offset int, text string) {
@@ -86,7 +86,7 @@ func TestPhoneStopsAskingForALostPiece(t *testing.T) {
 	st := seededAppState(be, &mockMobileHubs{})
 	sh := NewShell()
 	sh.openThread(st, tid)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	tt.Frame()
 	reads, offset := be.listMessagesCalls, 10
@@ -107,7 +107,7 @@ func TestPhoneClosedChatAsksNoOtherHub(t *testing.T) {
 	st := seededAppState(be, &mockMobileHubs{})
 	sh := NewShell()
 	sh.openThread(st, tid)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	tt.Frame()
 	st.NoteEventStreamStarted()

@@ -48,8 +48,8 @@ func (a *gatedBoat) Create(ctx context.Context, creds map[string]string, params 
 
 func (a *gatedBoat) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
 	ep, err := a.mockSandboxAdapter.Endpoint(ctx, creds, id, port)
-	if a.via != "" {
-		own := a.targetServer.Addr()
+	if a.via != "" && err == nil {
+		own := strings.TrimPrefix(ep.HTTPURL, "http://")
 		ep.HTTPURL, ep.WSURL = strings.Replace(ep.HTTPURL, own, a.via, 1), strings.Replace(ep.WSURL, own, a.via, 1)
 	}
 	return ep, err
@@ -108,7 +108,7 @@ func TestBoatMessageWake(t *testing.T) {
 	defer cancel()
 	peer := startTestServer(t)
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -336,7 +336,7 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	defer cancel()
 	peer := startTestServer(t)
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -643,7 +643,7 @@ func TestBoatStaysAwakeForBackgroundWork(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -733,7 +733,7 @@ func TestBoatThatWorksOutlivesTheHub(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}

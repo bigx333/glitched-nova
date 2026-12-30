@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,36 +89,8 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 					})
 				})
 
-			// Scrollable threads list with pull-to-refresh.
-			list := ui.ScrollView().Key("mobile-inbox-scroll").
-				TrackScroll(s.InboxScroll).
-				PullToRefresh(s.Refreshing, func() {
-					refreshAll(st, s)
-				}).
-				Style(style.Grow(1), style.Basis(0), style.Width(style.Fill))
-
-			list.Children(func() {
-				ui.Column().
-					Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 96, ScreenMargin), style.Gap(GroupGap)).
-					Children(func() {
-						ui.Dynamic(func() {
-							_ = s.track()
-							_ = s.searchQuerySig.Get()
-							_ = st.Track(state.DomainThreads, state.DomainData, state.DomainSidebar)
-							p := theme.Current()
-							now := c.Now()
-							bucket := activeMobileBucket(s)
-							items := filterBucketThreads(st, s.SearchQuery, bucket, now)
-							if len(items) == 0 {
-								renderInboxEmpty(st, s, bucket)
-								return
-							}
-
-							for _, g := range inboxGroups(st, bucket, items) {
-								threadGroupSection(s, g, func(th protocol.Thread) { renderThreadSwipeRow(st, s, p, th, bucket) })
-							}
-						})
-					})
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+				renderInboxList(st, s)
 			})
 		})
 
@@ -134,6 +107,98 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 				s.startNewThread(st)
 			})
 	})
+}
+
+// inboxItem is a row of the Inbox: a group's heading, a thread, or what an empty
+// list says.
+type inboxItem struct {
+	key    string
+	bucket string
+	id     string // of the thread
+	// Of a heading.
+	group, title, count string
+	first, last         bool // thread of its group, or first heading
+}
+
+// inboxView is the open list of the Inbox.
+type inboxView struct {
+	items   []inboxItem
+	threads map[string]protocol.Thread
+}
+
+func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
+	bucket := activeMobileBucket(s)
+	shown := filterBucketThreads(st, s.SearchQuery, bucket, now)
+	if len(shown) == 0 {
+		return inboxView{items: []inboxItem{{key: "empty-" + bucket, bucket: bucket}}}
+	}
+	v := inboxView{threads: make(map[string]protocol.Thread, len(shown))}
+	for i, g := range inboxGroups(st, bucket, shown) {
+		v.items = append(v.items, inboxItem{key: "group-" + g.Key, bucket: bucket, group: g.Key, title: g.Title, count: fmt.Sprint(len(g.Threads)), first: i == 0})
+		if g.Key != needsYouGroup && s.groupFolded(g.Key) {
+			continue
+		}
+		for i, th := range g.Threads {
+			v.threads[th.ID] = th
+			v.items = append(v.items, inboxItem{key: "thread-" + th.ID, bucket: bucket, id: th.ID, first: i == 0, last: i == len(g.Threads)-1})
+		}
+	}
+	return v
+}
+
+// renderInboxList draws the open list. Only the rows in view are made, and each
+// follows its thread by itself.
+func renderInboxList(st *state.AppState, s *Shell) {
+	c := ui.Current()
+	view := ui.NewMemoFunc(func() inboxView {
+		_ = s.track()
+		_ = s.searchQuerySig.Get()
+		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainSidebar)
+		return newInboxView(st, s, c.Now())
+	}, func(_, _ inboxView) bool { return false }) // A row shows more than its thread.
+	items := ui.NewMemoFunc(func() []inboxItem { return view.Get().items }, slices.Equal)
+
+	// By list too, or a switch would scroll to the group that both have.
+	ui.List(items.Get, func(it inboxItem) string { return it.bucket + " " + it.key }, func(it inboxItem, row ui.ListRow) {
+		// Else a screen reader stops at it too, and reads what a row covers.
+		row.Element().Role(ui.RoleNone)
+		switch {
+		case it.id != "":
+			cardRow(ui.Column(), it.first, it.last).Children(func() {
+				ui.Dynamic(func() {
+					if th, ok := view.Get().threads[it.id]; ok {
+						renderThreadSwipeRow(st, s, theme.Current(), th, it.bucket, it.first)
+					}
+				})
+			})
+		case it.group != "":
+			gap := GroupGap
+			if it.first {
+				gap = 12
+			}
+			ui.Column().Style(style.Width(style.Fill), style.Padding(gap, 0, 0, 0)).Children(func() {
+				if it.group == needsYouGroup {
+					SectionLabel(theme.SectionLabelSpec{Title: it.title, Count: it.count})
+					return
+				}
+				ui.Dynamic(func() { foldHeading(s, "inbox-sec-"+it.group+"-head", it.group, it.title, it.count) })
+			})
+		default:
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 0, 0, 0)).Children(func() {
+				ui.Dynamic(func() {
+					_ = s.track()
+					_ = s.searchQuerySig.Get()
+					renderInboxEmpty(st, s, it.bucket)
+				})
+			})
+		}
+	}).EstimatedRowHeight(RowHeightTwoLine).
+		// At the top, what comes first shows. Further down, the rows in view stay.
+		KeepOffset(func() bool { return s.InboxScroll.Y() <= 0 }).
+		Key("mobile-inbox-scroll").
+		TrackScroll(s.InboxScroll).
+		PullToRefresh(s.Refreshing, func() { refreshAll(st, s) }).
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 96, ScreenMargin))
 }
 
 type activityBucketCounts struct {
@@ -224,15 +289,18 @@ type swipePanel struct {
 // icons so it renders the same on every platform.
 var archiveSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v8a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3V9"/><path d="M10 13h4"/></svg>`))
 
-// renderThreadSwipeRow draws a thread row in a Group, over the actions a
+// renderThreadSwipeRow draws a thread row of a group's card, over the actions a
 // finger swipes it aside to reveal: Settle (or Back to inbox) to the right,
 // Snooze and Archive (or Archive) to the left.
-func renderThreadSwipeRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, bucket string) {
+func renderThreadSwipeRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, bucket string, first bool) {
 	threadID := th.ID
 	title := threadDisplayTitle(th)
+	if !first {
+		// The hairline starts at the title, past the status column.
+		theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin+IconRow+rowGap))
+	}
 	if st.IsCaptain(th) {
 		// A Captain is not settled, snoozed or archived from here.
-		RowSeparator(ScreenMargin + IconRow + rowGap)
 		renderThreadRow(st, s, p, th, title, true, nil)
 		return
 	}
@@ -269,16 +337,14 @@ func renderThreadSwipeRow(st *state.AppState, s *Shell, p theme.Palette, th prot
 	var actions []rowAction
 	switch {
 	case isSnoozedOrSettled:
-		actions = []rowAction{{"reopen-btn-" + threadID, "undo", "Back to inbox " + title, reopen}}
+		actions = []rowAction{{"reopen-btn-" + threadID, "undo", "Back to inbox " + title, reopen, false}}
 	case bucket == bucketInbox:
 		actions = []rowAction{
-			{"snooze-btn-" + threadID, "clock", "Snooze " + title, snooze},
-			{"settle-btn-" + threadID, "check-circle", "Settle " + title, settle},
+			{"snooze-btn-" + threadID, "clock", "Snooze " + title, snooze, false},
+			{"settle-btn-" + threadID, "check-circle", "Settle " + title, settle, false},
 		}
 	}
 
-	// The hairline starts at the title, past the status column.
-	RowSeparator(ScreenMargin + IconRow + rowGap)
 	offset := s.swipeOffsetSig(threadID)
 	box := ui.Box().Key("swipe-"+threadID).Style(style.Columns(style.Repeat(1, style.Fr(1))), style.Overflow(style.Clip), style.Width(style.Fill))
 	box.Children(func() {
@@ -343,6 +409,7 @@ func renderThreadSwipeRow(st *state.AppState, s *Shell, p theme.Palette, th prot
 type rowAction struct {
 	key, icon, label string
 	onTap            func()
+	busy             bool // it is being done
 }
 
 // renderThreadRow draws a thread row: the status column, the title on up to
@@ -350,15 +417,24 @@ type rowAction struct {
 // reason. actions, when set, sits at the trailing end of the last line, below
 // the title and the time, so no hit area covers them. Next to actions or a diff
 // the meta text has a line of its own, else a narrow phone shows little of it.
+// A tap opens the thread, and holding the row its menu.
 func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction) {
+	threadRow(st, p, th, title, needsYou, actions, nil).OnClick(func() {
+		mygo.Haptics.Selection()
+		s.openThread(st, th.ID)
+	}).OnLongPress(func() { s.openThreadMenu(st, th.ID) })
+}
+
+// threadRow is renderThreadRow without what a tap does. lead, if set, takes the
+// place of the status.
+func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction, lead func()) ui.Element {
 	c := ui.Current()
-	threadID := th.ID
 	meta, metaCol := threadMetaLine(st, th, c.Now()), p.TextMuted
 	if needsYou {
 		meta, metaCol = st.AttentionLabel(th), p.WarningInk
 	} else if th.Status == protocol.ThreadStatusBackground {
 		meta, metaCol = state.BackgroundLabel, p.InfoInk
-	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(threadID) == nil && !state.Snoozed(th, c.Now()) {
+	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(th.ID) == nil && !state.Snoozed(th, c.Now()) {
 		// A snoozed thread says until when.
 		meta, metaCol = errorLine(st, th), p.DangerInk
 	}
@@ -375,14 +451,18 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	if th.Pinned {
 		label += ", Pinned"
 	}
-	row := ui.Column().Key("row-"+threadID).
+	row := ui.Column().Key("row-"+th.ID).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(12, ScreenMargin, 12, ScreenMargin), style.Gap(2), style.Justify(style.Center)).
 		Role(ui.RoleButton).
 		Label(label)
 	PressFill(row, p).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(rowGap), style.Align(style.Start)).Children(func() {
 			// The glyph centers on the title's first line.
-			StatusGlyph(threadStatus(st, th)).Style(style.Margin(1, 0, 0, 0))
+			if lead != nil {
+				lead()
+			} else {
+				StatusGlyph(threadStatus(st, th)).Style(style.Margin(1, 0, 0, 0))
+			}
 			Label(RowTitle, title, titleCol).Style(style.MaxLines(2), style.Grow(1), style.Basis(0), style.MinWidth(0))
 			if ago := shortAgo(c.Now(), threadActivityTime(th)); ago != "" {
 				theme.Tabular(theme.Label(theme.Readout, ago, p.TextMuted)).Style(style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
@@ -417,14 +497,11 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 			metaWithPlace(meta, metaCol, place)
 			diffMark(add, del)
 			for _, a := range actions {
-				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)
+				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label, Loading: a.busy, Disabled: a.busy}).OnClick(a.onTap)
 			}
 		})
 	})
-	row.OnClick(func() {
-		mygo.Haptics.Selection()
-		s.openThread(st, threadID)
-	}).OnLongPress(func() { s.openThreadMenu(st, threadID) })
+	return row
 }
 
 func renderSnoozeSheet(st *state.AppState, s *Shell) {

@@ -97,6 +97,8 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 		return
 	}
 
+	stored := as.lockText()
+	defer stored()
 	as.mu.Lock()
 	if as.activeRunID != runID || as.activeMessageID != oldMsgID {
 		// The turn settled meanwhile; nothing will stream into the new message.
@@ -126,7 +128,8 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 		textSnap = secrets.Redact(textSnap, redactVals)
 		reasonSnap = secrets.Redact(reasonSnap, redactVals)
 	}
-	e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
+	_ = e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
+	stored()
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaTextDelta,
 		ThreadID:  as.threadID,
