@@ -396,6 +396,9 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	}
 	place := st.HostPlace(th.HostID)
 	label += ", " + place.Description()
+	if th.Pinned {
+		label += ", Pinned"
+	}
 	row := ui.Column().Key("row-"+threadID).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(12, ScreenMargin, 12, ScreenMargin), style.Gap(2), style.Justify(style.Center)).
 		Role(ui.RoleButton).
@@ -422,6 +425,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 		}
 		metaLine := ui.Row().Style(metaAttrs...)
 		metaLine.Children(func() {
+			pinMark(th.Pinned)
 			metaWithPlace(meta, metaCol, place)
 			for _, a := range actions {
 				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)
@@ -431,7 +435,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	row.OnClick(func() {
 		mygo.Haptics.Selection()
 		s.openThread(st, threadID)
-	})
+	}).OnLongPress(func() { s.openThreadMenu(st, threadID) })
 }
 
 func renderSnoozeSheet(st *state.AppState, s *Shell) {
@@ -451,6 +455,11 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 					if found, ok := st.FindThread(tid); ok {
 						th = found
 					}
+				}
+				// The thread may be gone or a Captain by the time of the tap.
+				menuHasSnooze := func() bool {
+					_, ok := s.threadMenuEntry(st, tid, threadMenuRow{key: "snooze", title: "Snooze"})
+					return ok
 				}
 				now := c.Now()
 				presets := []struct {
@@ -475,7 +484,9 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 							GroupRow(preset.key, GroupRowSpec{Leading: func() { theme.Icon(preset.icon, 18, p.AccentInk) }, Title: preset.title, Value: when, AccessLabel: preset.title + ", " + when}).
 								OnClick(func() {
 									mygo.Haptics.Selection()
-									snoozeMobileThread(st, tid, preset.at, preset.title+" · "+when)
+									if menuHasSnooze() {
+										snoozeMobileThread(st, tid, preset.at, preset.title+" · "+when)
+									}
 									s.SnoozeSheetOpen = false
 									s.snoozeSheetSig.Set(false)
 									s.touch()
@@ -490,7 +501,9 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 								Subtitle: "Return this thread to your inbox now",
 							}).OnClick(func() {
 								mygo.Haptics.Selection()
-								reopenMobileThread(st, tid)
+								if menuHasSnooze() {
+									reopenMobileThread(st, tid)
+								}
 								s.SnoozeSheetOpen = false
 								s.snoozeSheetSig.Set(false)
 								s.touch()
@@ -503,7 +516,9 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 							Subtitle: "Mark done and move out of your inbox",
 						}).OnClick(func() {
 							mygo.Haptics.Success()
-							settleMobileThread(st, tid)
+							if menuHasSnooze() {
+								settleMobileThread(st, tid)
+							}
 							s.SnoozeSheetOpen = false
 							s.snoozeSheetSig.Set(false)
 							s.touch()
@@ -543,8 +558,8 @@ func snoozeMobileThread(st *state.AppState, threadID string, until time.Time, la
 		th.Settled = false
 		th.SnoozedUntil = &u
 	}
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{
 			ID:           threadID,
 			Disposition:  &snoozed,
 			SnoozedUntil: &u,
@@ -568,8 +583,8 @@ func settleMobileThread(st *state.AppState, threadID string) {
 		th.Settled = true
 		th.SnoozedUntil = nil
 	}
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{
 			ID:          threadID,
 			Disposition: &settled,
 			ClearSnooze: true,
@@ -593,8 +608,8 @@ func reopenMobileThread(st *state.AppState, threadID string) {
 		th.Settled = false
 		th.SnoozedUntil = nil
 	}
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{
 			ID:          threadID,
 			Disposition: &open,
 			ClearSnooze: true,
@@ -609,22 +624,7 @@ func reopenMobileThread(st *state.AppState, threadID string) {
 }
 
 func archiveThread(st *state.AppState, threadID string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	if th, ok := st.FindThread(threadID); ok {
-		th.Archived = true
-	}
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ArchiveThread(ctx, threadID, true)
-	}, func(err error) {
-		if err != nil {
-			if th, ok := st.FindThread(threadID); ok {
-				th.Archived = false
-			}
-			st.PushToast(state.ToastError, "Archive failed", err.Error())
-		}
-	})
+	st.ArchiveThread(phoneRunCall(st), threadID)
 }
 
 func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time.Time) (string, bool) {

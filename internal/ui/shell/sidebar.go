@@ -1,9 +1,7 @@
 package shell
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,51 +17,18 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
-// tryThreadChange shows a change of a thread at once and has the hub make
-// it. When the hub refuses, undo takes back what still stands as tried, and
-// the reason shows under failed.
-func tryThreadChange(st *state.AppState, threadID, failed string, change func(*protocol.Thread), undo func(cur *protocol.Thread, tried, was protocol.Thread), call func(ctx context.Context) error) {
-	cur, ok := st.FindThread(threadID)
-	if !ok {
-		return
+func shellRunCall(st *state.AppState) state.RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runShellBackendResultWithTimeout(st, timeout, work, done)
 	}
-	was := *cur
-	st.UpdateThreadCopies(threadID, change)
-	tried := was
-	change(&tried)
-	st.Touch(state.DomainThreads)
-	runShellBackendResult(st, call, func(err error) {
-		if err == nil {
-			return
-		}
-		st.UpdateThreadCopies(threadID, func(th *protocol.Thread) { undo(th, tried, was) })
-		st.Touch(state.DomainThreads)
-		st.PushToast(state.ToastError, failed, err.Error())
-	})
 }
 
 func archiveThread(st *state.AppState, threadID string) {
-	tryThreadChange(st, threadID, "Failed to archive thread", func(th *protocol.Thread) { th.Archived = true }, func(cur *protocol.Thread, tried, was protocol.Thread) {
-		state.Back(&cur.Archived, tried.Archived, was.Archived)
-	}, func(ctx context.Context) error {
-		return st.Backend.ArchiveThread(ctx, threadID, true)
-	})
+	st.ArchiveThread(shellRunCall(st), threadID)
 }
 
-// demoteCaptain makes a Captain a thread once the hub has.
 func demoteCaptain(st *state.AppState, captainID string) {
-	runShellBackendResult(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to demote Captain", err.Error())
-			return
-		}
-		st.UpdateThreadCopies(captainID, func(th *protocol.Thread) { th.Kind, th.CaptainMeta = protocol.ThreadKindThread, nil })
-		st.Captains = slices.DeleteFunc(st.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
-		st.Touch(state.DomainThreads)
-		st.PushToast(state.ToastInfo, "Captain demoted", "Converted back to a standard thread")
-	})
+	st.DemoteCaptain(shellRunCall(st), captainID)
 }
 
 // rememberDisposition returns a function that puts a thread back into the
@@ -127,188 +92,6 @@ func runShellBackendResultWithTimeout(st *state.AppState, timeout time.Duration,
 			})
 		}
 	}()
-}
-
-func moveThreadToProject(st *state.AppState, threadID, projectID, mode, baseBranch string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	pid := strings.TrimSpace(projectID)
-	md := strings.TrimSpace(mode)
-	bb := strings.TrimSpace(baseBranch)
-
-	params := protocol.ThreadUpdateParams{
-		ID:           threadID,
-		ProjectID:    &pid,
-		WorktreeMode: &md,
-	}
-	if bb != "" {
-		params.BaseBranch = &bb
-	}
-
-	var (
-		updated      protocol.Thread
-		refreshedWTs []protocol.Worktree
-		refreshed    bool
-	)
-	runShellBackendResult(st, func(ctx context.Context) error {
-		th, err := st.Backend.UpdateThread(ctx, params)
-		if err != nil {
-			return err
-		}
-		updated = th
-		var wtRes protocol.WorktreeListResult
-		if werr := st.Backend.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &wtRes); werr == nil {
-			refreshedWTs = wtRes.Worktrees
-			refreshed = true
-		}
-		return nil
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to move thread", err.Error())
-			return
-		}
-		if updated.ID == "" {
-			updated.ID = threadID
-		}
-		if prev, ok := st.FindThread(threadID); ok {
-			if updated.Title == "" {
-				updated.Title = prev.Title
-			}
-			if updated.Kind == "" {
-				updated.Kind = prev.Kind
-			}
-			if updated.Status == "" {
-				updated.Status = prev.Status
-			}
-			if updated.ProjectID == "" && pid != "" {
-				updated.ProjectID = pid
-			}
-			if updated.WorktreeMode == "" && md != "" {
-				updated.WorktreeMode = md
-			}
-		}
-		st.UpsertThread(updated)
-		if refreshed {
-			st.Worktrees = refreshedWTs
-			st.Touch(state.DomainData)
-		}
-		dest := "Scratch"
-		if updated.ProjectID != "" {
-			if name := sidebarProjectName(st, updated.ProjectID); name != "" {
-				dest = name
-			} else {
-				dest = updated.ProjectID
-			}
-		}
-		st.PushToast(state.ToastSuccess, "Thread moved", dest)
-	})
-}
-
-func sidebarMoveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
-	if st == nil {
-		return nil
-	}
-	curRemote := st.IsRemoteHost(currentHostID)
-	out := make([]protocol.Host, 0, len(st.Hosts)+1)
-	hasLocal := false
-	for _, h := range st.Hosts {
-		if h.IsLocal || h.Kind == protocol.HostKindLocal || h.ID == "local" {
-			hasLocal = true
-			if curRemote {
-				out = append(out, h)
-			}
-			continue
-		}
-		if _, gone := st.DeletedMachine(h.ID); gone || h.ID == "" || h.ID == currentHostID {
-			continue
-		}
-		if h.Kind == protocol.HostKindSandbox {
-			if h.Status != protocol.HostStatusError {
-				out = append(out, h)
-			}
-			continue
-		}
-		if h.Status == protocol.HostStatusOnline || h.Status == protocol.HostStatusConnecting {
-			out = append(out, h)
-		}
-	}
-	if curRemote && !hasLocal {
-		out = append([]protocol.Host{{
-			ID:        "local",
-			Name:      "Local Mac",
-			Kind:      protocol.HostKindLocal,
-			Transport: protocol.HostTransportLocal,
-			Status:    protocol.HostStatusOnline,
-			IsLocal:   true,
-			Enabled:   true,
-		}}, out...)
-	}
-	return out
-}
-
-// sidebarMoveTargetLabel names h in the menu that moves a thread. A remote hub
-// calls its own machine local, so it goes by the app's name for the hub.
-func sidebarMoveTargetLabel(st *state.AppState, h protocol.Host) (name, subtitle string) {
-	if place := st.HostPlace(h.ID); place.Hub {
-		return place.Label, place.Title
-	}
-	return cmp.Or(h.Name, st.HostDisplayName(h.ID)), sidebarHostSubtitle(h)
-}
-
-func sidebarHostSubtitle(h protocol.Host) string {
-	if h.IsLocal || h.Kind == protocol.HostKindLocal {
-		return "This computer"
-	}
-	parts := make([]string, 0, 2)
-	if h.Sandbox != nil && h.Sandbox.ProviderID != "" {
-		parts = append(parts, state.SandboxProviderShortName(h.Sandbox.ProviderID))
-	}
-	if h.Status != "" {
-		parts = append(parts, string(h.Status))
-	}
-	return strings.Join(parts, " · ")
-}
-
-func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
-	if st == nil || threadID == "" || targetHostID == "" {
-		return
-	}
-	params := protocol.ThreadMoveHostParams{
-		ThreadID:          threadID,
-		TargetHostID:      targetHostID,
-		IncludeDirtyPatch: true,
-		ArchiveSource:     true,
-	}
-	var res protocol.ThreadMoveHostResult
-	runShellBackendResult(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodThreadMoveHost, params, &res)
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to move thread", err.Error())
-			return
-		}
-		if src, ok := st.FindThread(threadID); ok {
-			src.Archived = true
-			st.Touch(state.DomainThreads)
-		}
-		if res.TargetThread.ID != "" {
-			if res.TargetThread.HostID == "" && st.IsRemoteHost(targetHostID) {
-				res.TargetThread.HostID = targetHostID
-			}
-			st.UpsertThread(res.TargetThread)
-			st.OpenOrFocusThread(res.TargetThread.ID)
-		}
-		dest := st.HostDisplayName(targetHostID)
-		if place := st.HostPlace(targetHostID); place.Hub {
-			dest = place.Label
-		}
-		body := "Moved to " + dest
-		if len(res.Warnings) > 0 {
-			body += " · Warning: " + strings.Join(res.Warnings, "; ")
-		}
-		st.PushToast(state.ToastSuccess, "Thread moved", body)
-	})
 }
 
 func persistShellLayoutPrefs(st *state.AppState) {
@@ -1162,140 +945,11 @@ func renderCreateCaptainRow(st *state.AppState) {
 }
 
 func deleteCaptainThread(st *state.AppState, captainID, title string) {
-	if st == nil || captainID == "" {
-		return
-	}
-	if state.IsPendingLaunchID(captainID) {
-		st.DismissPendingLaunch(captainID)
-		return
-	}
-	st.PushToast(state.ToastInfo, "Deleting Captain", title)
-	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
-		runShellBackendResultWithTimeout(st, timeout, work, done)
-	}
-	st.DeleteThread(run, captainID, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to delete Captain", err.Error())
-			return
-		}
-		dropDeletedCaptain(st, captainID, title)
-	})
-}
-
-// dropDeletedCaptain takes a Captain that the hub has deleted out of the
-// window, with its crew and its sandbox when nothing else is on that.
-func dropDeletedCaptain(st *state.AppState, captainID, title string) {
-	hostID := ""
-	if th, ok := st.FindThread(captainID); ok {
-		hostID = strings.TrimSpace(th.HostID)
-	}
-	isSandboxHost := false
-	if _, gone := st.DeletedMachine(hostID); hostID != "" && !gone {
-		if h, ok := st.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
-			isSandboxHost = true
-		} else {
-			for _, sb := range st.Sandboxes {
-				if sb.HostID == hostID {
-					isSandboxHost = true
-					break
-				}
-			}
-		}
-	}
-
-	if isSandboxHost {
-		var childIDs []string
-		for _, th := range st.Threads {
-			if th.ID != "" && th.ID != captainID && th.HostID == hostID && (th.CaptainID == captainID || th.ParentThreadID == captainID) {
-				childIDs = append(childIDs, th.ID)
-			}
-		}
-		for _, cid := range childIDs {
-			st.RemoveThread(cid)
-		}
-	}
-	st.RemoveThread(captainID)
-
-	prunedSandbox := false
-	if isSandboxHost && hostID != "" {
-		hasRemaining := false
-		for _, th := range st.Threads {
-			if !th.Archived && th.HostID == hostID {
-				hasRemaining = true
-				break
-			}
-		}
-		if !hasRemaining {
-			for _, cp := range st.Captains {
-				if !cp.Archived && cp.HostID == hostID {
-					hasRemaining = true
-					break
-				}
-			}
-		}
-		if !hasRemaining {
-			name := st.HostDisplayName(hostID)
-			st.MachineDeleted(hostID, name)
-			for _, sb := range slices.Clone(st.Sandboxes) {
-				if sb.HostID == hostID {
-					st.RemoveSandbox(sb.ID)
-				}
-			}
-			prunedSandbox = true
-		}
-	}
-
-	toastTitle := "Captain deleted"
-	if prunedSandbox {
-		toastTitle = "Captain and linked sandbox deleted"
-	}
-	st.PushToast(state.ToastInfo, toastTitle, title)
+	st.DeleteCaptain(shellRunCall(st), captainID, title, nil)
 }
 
 func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
-	if st == nil || capThread.ID == "" {
-		return
-	}
-	captainID := capThread.ID
-	if pl := st.PendingLaunch(captainID); pl != nil && pl.RetryFn != nil {
-		pl.RetryFn()
-		return
-	}
-	delete(st.ThreadErrors, captainID)
-	st.SetThreadStatus(captainID, protocol.ThreadStatusWorking)
-	st.PushToast(state.ToastInfo, "Retrying Captain", capThread.Title)
-
-	onDone := func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-			st.SetThreadStatus(captainID, protocol.ThreadStatusError)
-			st.PushToast(state.ToastError, "Retry failed", err.Error())
-		}
-	}
-	timeout := st.MessageTimeout(captainID, 15*time.Second)
-	if msgID := st.LastUserMessageID(captainID); msgID != "" {
-		runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
-				ThreadID:  captainID,
-				MessageID: msgID,
-			}, nil)
-		}, onDone)
-		return
-	}
-	// It names no access or model: the hub goes by what the Captain has.
-	params := protocol.MessageSendParams{
-		ThreadID:   captainID,
-		Text:       "Retry starting this Captain session and report your status.",
-		ProviderID: capThread.ProviderID,
-		Effort:     capThread.Effort,
-		Speed:      capThread.Speed,
-	}
-	runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
-		_, err := st.Backend.SendMessage(ctx, params)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
-		}
-		return err
-	}, onDone)
+	st.RetryCaptain(shellRunCall(st), capThread)
 }
 
 // renderCaptainRow renders a Captain row. groupIDs are the visible
@@ -1635,13 +1289,13 @@ func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
 	if prevFolderID == targetFolderID {
 		return
 	}
-	tryThreadChange(st, threadID, "Failed to move thread to folder", func(th *protocol.Thread) { th.FolderID = targetFolderID }, func(cur *protocol.Thread, tried, was protocol.Thread) {
+	st.TryThreadChange(shellRunCall(st), threadID, "Failed to move thread to folder", func(th *protocol.Thread) { th.FolderID = targetFolderID }, func(cur *protocol.Thread, tried, was protocol.Thread) {
 		state.Back(&cur.FolderID, tried.FolderID, was.FolderID)
-	}, func(ctx context.Context) error {
+	}, func(ctx context.Context, hub state.Backend) error {
 		if targetFolderID != "" {
-			return st.Backend.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: targetFolderID, ThreadID: threadID}, nil)
+			return hub.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: targetFolderID, ThreadID: threadID}, nil)
 		}
-		return st.Backend.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: prevFolderID, ThreadID: threadID}, nil)
+		return hub.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: prevFolderID, ThreadID: threadID}, nil)
 	})
 }
 
@@ -2432,12 +2086,12 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				sub.Item("New worktree").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "worktree").
 					OnClick(func() {
-						moveThreadToProject(st, threadID, proj.ID, "worktree", proj.DefaultBranch)
+						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "worktree", proj.DefaultBranch)
 					})
 				sub.Item("Current checkout").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "checkout").
 					OnClick(func() {
-						moveThreadToProject(st, threadID, proj.ID, "checkout", proj.DefaultBranch)
+						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "checkout", proj.DefaultBranch)
 					})
 			})
 		}
@@ -2446,24 +2100,21 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				m.Separator()
 			}
 			m.Item("Scratch (no project)").Radio(th.ProjectID == "").OnClick(func() {
-				moveThreadToProject(st, threadID, "", "scratch", "")
+				st.MoveThreadToProject(shellRunCall(st), threadID, "", "scratch", "")
 			})
 		} else if len(st.Projects) == 0 {
 			m.Item("No projects").Disabled(true)
 		}
 	})
 	makeCaptainItem(m, st, threadID)
-	targets := sidebarMoveTargetHosts(st, th.HostID)
-	if th.Kind == protocol.ThreadKindCaptain {
-		targets = slices.DeleteFunc(targets, func(h protocol.Host) bool { return !st.CaptainCanMoveTo(h.ID) })
-	}
+	targets := st.MoveTargetHosts(th)
 	if len(targets) > 0 {
 		m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
 			for _, target := range targets {
 				dst := target
-				name, subtitle := sidebarMoveTargetLabel(st, dst)
+				name, subtitle := st.MoveTargetLabel(dst)
 				sub.Item(name).Subtitle(subtitle).OnClick(func() {
-					moveThreadToHost(st, threadID, dst.ID)
+					st.MoveThreadToHost(shellRunCall(st), threadID, dst.ID, st.OpenOrFocusThread, nil)
 				})
 			}
 		})
@@ -2488,12 +2139,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 	}
 	m.Item(pinLabel).OnClick(func() {
 		if cur, ok := st.FindThread(threadID); ok {
-			pinned := !cur.Pinned
-			tryThreadChange(st, threadID, "Failed to pin or unpin thread", func(th *protocol.Thread) { th.Pinned = pinned }, func(cur *protocol.Thread, tried, was protocol.Thread) {
-				state.Back(&cur.Pinned, tried.Pinned, was.Pinned)
-			}, func(ctx context.Context) error {
-				return st.Backend.PinThread(ctx, threadID, pinned)
-			})
+			st.PinThread(shellRunCall(st), threadID, !cur.Pinned)
 		}
 	})
 	m.Separator()
