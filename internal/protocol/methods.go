@@ -714,8 +714,9 @@ type ThreadCreateParams struct {
 	Pull *PullHead `json:"pull,omitempty"`
 }
 
-// PullHead names a pull request and the branch it comes from.
+// PullHead names a pull request of Repo and the branch it comes from.
 type PullHead struct {
+	Repo   string `json:"repo"`
 	Number int    `json:"number"`
 	Branch string `json:"branch"`
 }

@@ -1467,6 +1467,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", wtDetail, "running", "")
 				name, isNew := worktreeName(ctx, p)
+				for _, r := range proj.Repos {
+					if p.Pull != nil && r.LocalPath != "" && strings.EqualFold(r.RepoFullName, p.Pull.Repo) {
+						proj.RootPath = r.LocalPath
+					}
+				}
 				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
 					RepoPath:   proj.RootPath,
 					ProjectID:  proj.ID,
@@ -1768,23 +1773,22 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					if s.worktrees == nil {
 						return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
 					}
-					own := ""
-					if !projectChanged && !modeChanged {
-						own = existing.WorktreePath
-					} else if all, lerr := s.store.ListWorktrees(ctx, protocol.WorktreeListParams{ProjectID: proj.ID, IncludeArchived: true}); lerr != nil {
+					all, lerr := s.store.ListWorktrees(ctx, protocol.WorktreeListParams{ProjectID: proj.ID, IncludeArchived: true})
+					if lerr != nil {
 						return nil, lerr
-					} else if i := slices.IndexFunc(all, func(w protocol.Worktree) bool { return w.ThreadID == existing.ID }); i >= 0 {
-						own = all[i].Path
 					}
-					if own != "" {
-						titleForWT = filepath.Base(own)
+					own := slices.IndexFunc(all, func(w protocol.Worktree) bool {
+						return w.ThreadID == existing.ID && (projectChanged || modeChanged) || w.Path == existing.WorktreePath && !projectChanged && !modeChanged
+					})
+					if own >= 0 {
+						titleForWT, proj.RootPath = filepath.Base(all[own].Path), all[own].RepoPath
 					}
 					wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
 						RepoPath:   proj.RootPath,
 						ProjectID:  proj.ID,
 						ThreadID:   existing.ID,
 						Name:       titleForWT,
-						New:        own == "",
+						New:        own < 0,
 						Branch:     explicitBranch,
 						BaseBranch: firstString(baseBranch, proj.DefaultBranch),
 					})

@@ -1821,7 +1821,7 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 					Title:         fmt.Sprintf("PR #%d: %s", cur.Number, cur.Title),
 					BaseBranch:    cur.BaseBranch,
 					InitialPrompt: prompt,
-					Pull:          &protocol.PullHead{Number: cur.Number, Branch: cur.HeadBranch},
+					Pull:          &protocol.PullHead{Repo: cur.RepoFullName, Number: cur.Number, Branch: cur.HeadBranch},
 				}, thread.ProjectGit{})
 				var created protocol.Thread
 				hub, epoch := st.PinHub(), st.HubEpoch()

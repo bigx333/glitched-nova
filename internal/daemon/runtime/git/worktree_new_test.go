@@ -47,6 +47,11 @@ func TestNewWorktreesAreNotShared(t *testing.T) {
 		f.want(f.repo, wt.Name, "data/worktrees/repo/"+wt.Name)
 	}
 
+	long := strings.Repeat("x", 90)
+	f.ensureNew(EnsureWorktreeParams{Name: long})
+	second := f.ensureNew(EnsureWorktreeParams{Name: long})
+	f.want(f.repo, second.Name, "data/worktrees/repo/"+second.Name)
+
 	old := f.ensureNew(EnsureWorktreeParams{Name: "Old"})
 	f.git(old.Path, "commit", "-q", "--allow-empty", "-m", "of the old thread")
 	f.git(f.repo, "worktree", "remove", old.Path)
@@ -105,8 +110,24 @@ func TestWorktreeOfAPullRequest(t *testing.T) {
 		t.Error("the user's commit is gone from the branch")
 	}
 
-	p := pull(9, "feature")
-	p.RepoPath, p.New = f.repo, true
+	// Of a fork's clone, the pull requests are those of the upstream.
+	f.git(f.repo, "remote", "rename", "origin", "upstream")
+	f.git(f.repo, "remote", "add", "origin", "https://github.com/ada/nova.git")
+	p := pull(1, "feature")
+	p.RepoPath, p.New, p.Pull.Repo = f.repo, true, "Ada/other"
 	_, err := f.m.Ensure(context.Background(), p)
+	f.refused(err, "no remote for Ada/other")
+	f.git(f.repo, "config", "remote.upstream.url", "https://github.com/org/nova.git")
+	for repo, want := range map[string]string{"org/nova": "upstream", "ada/Nova": "origin"} {
+		if got, err := f.r.remoteOf(context.Background(), f.repo, repo); err != nil || got != want {
+			t.Errorf("%s is at %q (%v)", repo, got, err)
+		}
+	}
+	f.git(f.repo, "remote", "remove", "origin")
+	f.git(f.repo, "config", "remote.upstream.url", origin)
+
+	p = pull(9, "feature")
+	p.RepoPath, p.New = f.repo, true
+	_, err = f.m.Ensure(context.Background(), p)
 	f.refused(err, "pull request #9")
 }

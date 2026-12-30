@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"os/exec"
+	"strings"
 	"sync"
 	"testing"
 
@@ -54,6 +55,50 @@ func TestThreadsOfOneTitleHaveTheirOwnWorktrees(t *testing.T) {
 		if back, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, WorktreeMode: &worktree}); err != nil || back.WorktreePath != th.WorktreePath || back.Branch != th.Branch {
 			t.Errorf("back in %+v (%v), want %s", back, err, th.WorktreePath)
 		}
+	}
+}
+
+// The pull request of a project's second repository is fetched there, and its
+// thread returns to that repository's worktree (CAP-141).
+func TestPullOfTheSecondRepository(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	origin, second := initTempGitRepo(t), initTempGitRepo(t)
+	head := git(origin, "rev-parse", "HEAD")
+	git(origin, "update-ref", "refs/pull/7/head", head)
+	git(origin, "update-ref", "refs/heads/feature", head)
+	git(second, "remote", "add", "origin", origin)
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Two", Code: "TWO", RootPath: initTempGitRepo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store().UpsertProjectRepo(ctx, protocol.ProjectRepo{ProjectID: proj.ID, Name: "second", RepoFullName: "org/second", LocalPath: second}); err != nil {
+		t.Fatal(err)
+	}
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "PR #7", Pull: &protocol.PullHead{Repo: "Org/second", Number: 7, Branch: "feature"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.Branch != "feature" || git(th.WorktreePath, "rev-parse", "HEAD") != head {
+		t.Errorf("the thread is on %s in %s", th.Branch, th.WorktreePath)
+	}
+	for _, mode := range []string{"checkout", "worktree"} {
+		if th, err = cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, WorktreeMode: &mode}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if th.Branch != "feature" || git(th.WorktreePath, "rev-parse", "HEAD") != head {
+		t.Errorf("the thread returned to %s", th.WorktreePath)
 	}
 }
 

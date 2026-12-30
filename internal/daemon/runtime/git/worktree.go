@@ -187,16 +187,33 @@ func (m *WorktreeManager) hasBranch(ctx context.Context, repo, branch string) bo
 	return err == nil
 }
 
+// remoteOf names the remote of dir for the GitHub repository repo. The only
+// remote counts too: the repository may have been renamed.
+func (r *Runner) remoteOf(ctx context.Context, dir, repo string) (string, error) {
+	out, err := r.RunText(ctx, dir, PriorityInteractive, nil, "remote")
+	if err != nil {
+		return "", err
+	}
+	names := strings.Fields(out)
+	for _, name := range names {
+		if url, err := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", name); len(names) == 1 || (err == nil && strings.EqualFold(parseRepoFullName(url), repo)) {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("%s has no remote for %s", dir, repo)
+}
+
 // fetchPull gets the head of a pull request. It returns the pull request's own
 // branch if a new worktree can have it. Otherwise, with the branch in a fork,
 // checked out elsewhere or with other commits here, branch is empty and a new
 // one starts at start.
 func (m *WorktreeManager) fetchPull(ctx context.Context, repo string, pull protocol.PullHead) (branch, start string, err error) {
-	run := func(args ...string) (string, error) {
-		return m.runner.RunText(ctx, repo, PriorityInteractive, nil, args...)
+	from, err := m.runner.remoteOf(ctx, repo, pull.Repo)
+	if err != nil {
+		return "", "", err
 	}
-	fetch := func(from, to string) error {
-		_, err := run("fetch", "--no-tags", "--no-write-fetch-head", "origin", "+"+from+":"+to)
+	fetch := func(ref, to string) error {
+		_, err := m.runner.RunText(ctx, repo, PriorityInteractive, nil, "fetch", "--no-tags", "--no-write-fetch-head", from, "+"+ref+":"+to)
 		return err
 	}
 	start = fmt.Sprintf("refs/nova/pull/%d", pull.Number)
@@ -206,23 +223,20 @@ func (m *WorktreeManager) fetchPull(ctx context.Context, repo string, pull proto
 	if branch, err = validateGitRef("branch", pull.Branch); err != nil {
 		return "", "", err
 	}
-	local, remote := "refs/heads/"+branch, "refs/remotes/origin/"+branch
+	local, remote := "refs/heads/"+branch, "refs/remotes/"+from+"/"+branch
 	if fetch(local, remote) != nil {
 		return "", start, nil
 	}
-	want, err := m.runner.ResolveRev(ctx, repo, start)
-	if err != nil {
-		return "", "", err
-	}
+	want, _ := m.runner.ResolveRev(ctx, repo, start)
 	if got, err := m.runner.ResolveRev(ctx, repo, remote); err != nil || got != want {
 		return "", start, nil // A fork's branch can have the name of one here.
 	}
 	if m.hasBranch(ctx, repo, branch) {
-		at, err := run("for-each-ref", "--format=%(worktreepath)", local)
-		if err != nil || strings.TrimSpace(at) != "" {
-			return "", remote, nil
+		at, err := m.runner.RunText(ctx, repo, PriorityInteractive, nil, "for-each-ref", "--format=%(worktreepath)", local)
+		if err == nil && strings.TrimSpace(at) == "" {
+			_, err = m.runner.RunText(ctx, repo, PriorityInteractive, nil, "fetch", "--no-tags", "--no-write-fetch-head", ".", remote+":"+local)
 		}
-		if _, err := run("fetch", "--no-tags", "--no-write-fetch-head", ".", remote+":"+local); err != nil {
+		if err != nil || strings.TrimSpace(at) != "" {
 			return "", remote, nil
 		}
 	}
@@ -260,14 +274,17 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 	}
 	start := ""
 	if params.Pull != nil {
+		// Pull requests of one branch can have different titles.
+		defer m.lockName(ident.CommonGitDir + "\x00pull\x00" + params.Pull.Branch)()
 		if params.Branch, start, err = m.fetchPull(ctx, ident.Path, *params.Pull); err != nil {
 			return protocol.Worktree{}, err
 		}
 	}
 	name, existing, err := m.findPlace(ident, known, repoSlug, slug)
 	if err == nil && params.New && (existing != "" || name != slug || (params.Branch == "" && m.hasBranch(ctx, ident.Path, m.newBranch(ctx, ident.Path, slug)))) {
-		// The lock is on the name, so the new one must be nobody else's.
-		name, existing, err = m.findPlace(ident, known, repoSlug, slug+"-"+uuid.NewString()[:8])
+		// The lock is on the name, so the new one must be nobody else's. It is
+		// short enough for sanitizePathToken to leave it whole.
+		name, existing, err = m.findPlace(ident, known, repoSlug, slug[:min(len(slug), 70)]+"-"+uuid.NewString()[:8])
 	}
 	if err != nil {
 		return protocol.Worktree{}, err
