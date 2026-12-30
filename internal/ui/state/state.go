@@ -2017,7 +2017,14 @@ func (s *AppState) ThreadErrorTooltip(th protocol.Thread) string {
 // CompactErrorSummary collapses whitespace and truncates errMsg to at most
 // maxRunes runes for single-line sidebar and mobile row subtitles.
 func CompactErrorSummary(errMsg string, maxRunes int) string {
-	fields := strings.Fields(cleanThreadErrorText(errMsg))
+	errMsg = cleanThreadErrorText(errMsg)
+	// An agent that quit gave its reason after the exit status.
+	if _, quit, ok := strings.Cut(errMsg, "the agent quit with "); ok {
+		if _, why, _ := strings.Cut(quit, ": "); why != "" {
+			errMsg = why
+		}
+	}
+	fields := strings.Fields(errMsg)
 	if len(fields) == 0 {
 		return ""
 	}

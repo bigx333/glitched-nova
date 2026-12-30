@@ -109,9 +109,9 @@ func TestStartFailureTellsTheCaptainWhy(t *testing.T) {
 		quit, want string
 		starts     int
 	}{
-		"passing":   {`echo "database is locked" >&2; exit 1`, "exit status 1: database is locked", 2},
-		"no reason": {`exit 1`, "exit status 1: it gave no reason", 2},
-		"login":     {`echo "Not logged in" >&2; exit 1`, "exit status 1: Not logged in", 1},
+		"passing": {`echo "database is locked" >&2; exit 1`, "exit status 1: database is locked", 2},
+		"by RPC":  {`read -r line; echo '{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"refused me@example.com with sk-abcdefghijkl"}}'; cat`, "refused [hidden] with [hidden]", 1},
+		"login":   {`echo "Not logged in" >&2; exit 1`, "exit status 1: Not logged in", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCodex(t, "9", tc.quit)
@@ -144,6 +144,56 @@ func TestStopEndsTheRetryOfAStart(t *testing.T) {
 	time.Sleep(startRetryDelay + 300*time.Millisecond)
 	if n := f.starts(); n != 1 {
 		t.Errorf("%d starts after the stop", n)
+	}
+}
+
+func TestStopEndsAStartThatHangs(t *testing.T) {
+	f := newFakeCodex(t, "9", `exec sleep 60`)
+	f.send()
+	waitUntil(t, 5*time.Second, func() bool { return f.starts() == 1 }, "Codex was not started")
+	if err := f.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: f.thread.ID}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		release, idle := f.eng.HoldStarts("codex")
+		if idle {
+			release()
+		}
+		return idle
+	}, "the stopped start still keeps an update waiting")
+	if run := f.ended(); run.Status != protocol.RunStatusInterrupted || f.starts() != 1 {
+		t.Errorf("run = %s %q after %d starts", run.Status, run.Error, f.starts())
+	}
+}
+
+// Codex quits when the resumed conversation gets its turn: the event of its end
+// and the failed turn/start both ask for another try, and only one gets it.
+func TestQuitOfAResumedTurnIsTriedOnceMore(t *testing.T) {
+	f := newFakeCodex(t, "0", ":")
+	f.send()
+	f.ended()
+	ctx := context.Background()
+	f.eng.sessionsMu.Lock()
+	as := f.eng.sessions[f.thread.ID]
+	f.eng.sessionsMu.Unlock()
+	f.eng.evictAndCloseSession(as)
+	bin := filepath.Join(f.dir, "codex")
+	raw, _ := os.ReadFile(bin)
+	broken := strings.Replace(string(raw), "*'\"method\":\"turn/start\"'*)", "*'\"method\":\"turn/start\"'*)\n    if [ \"$(wc -l < \""+f.dir+"/starts\")\" = 2 ]; then echo broke >&2; exit 1; fi", 1)
+	broken = strings.Replace(broken, `thread/start"'*)`, `thread/start"'*|*'"method":"thread/resume"'*)`, 1)
+	if broken == string(raw) || os.WriteFile(bin, []byte(broken), 0o755) != nil {
+		t.Fatal("the fake was not changed")
+	}
+	if _, err := f.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: f.thread.ID, Text: "Go on"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 15*time.Second, func() bool {
+		runs, _ := f.st.ListRuns(ctx, f.thread.ID)
+		return len(runs) == 2 && runs[1].Status == protocol.RunStatusCompleted
+	}, "the second run did not complete")
+	time.Sleep(300 * time.Millisecond)
+	if n := f.starts(); n != 3 {
+		t.Errorf("%d starts, want 3: the first turn, the one that broke, and one more", n)
 	}
 }
 

@@ -390,12 +390,7 @@ func (s *Server) handleProviderUpdateCLI(ctx context.Context, req protocol.Reque
 	defer release()
 
 	// Refuse immediately if this provider has an active turn unless whenIdle was requested.
-	// No session may start from here on: it would run a half-replaced program.
-	for s.engine != nil {
-		if resume, idle := s.engine.HoldStarts(providerID); idle {
-			defer resume()
-			break
-		}
+	if s.engine != nil && s.engine.ActiveRunCountForProvider(providerID) > 0 {
 		if !p.WhenIdle {
 			curStatus := s.inspectSingleCLIStatus(ctx, providerID, false)
 			return protocol.ProviderUpdateCLIResult{
@@ -465,9 +460,24 @@ func (s *Server) handleProviderUpdateCLI(ctx context.Context, req protocol.Reque
 		}, nil
 	}
 
-	// Execute the detected updater command.
-	runner := s.cliUpdateRunner()
-	output, runErr := runner(ctx, install.Command, cliProviderEnv(providerID))
+	// Execute the detected updater command. No session may start meanwhile: it
+	// would run a half-replaced program.
+	resume := func() {}
+	for idle := s.engine == nil; !idle; {
+		if resume, idle = s.engine.HoldStarts(providerID); idle {
+			break
+		}
+		if !p.WhenIdle {
+			return protocol.ProviderUpdateCLIResult{Status: protoSt, Busy: true, Error: cliupdate.Name(providerID) + " has just started a turn on this host. Try again when it is done."}, nil
+		}
+		if err := s.waitProviderIdle(ctx, providerID); err != nil {
+			return nil, err
+		}
+	}
+	output, runErr := func() (string, error) {
+		defer resume()
+		return s.cliUpdateRunner()(ctx, install.Command, cliProviderEnv(providerID))
+	}()
 
 	// Re-probe to pick up the newly installed CLI version.
 	afterInfo, _ := s.registry.ProbeOne(ctx, providerID)

@@ -1169,8 +1169,13 @@ func (s *codexSession) call(ctx context.Context, method string, params any) (jso
 		s.rpcMu.Lock()
 		delete(s.pendingRPC, id)
 		s.rpcMu.Unlock()
-		return nil, ctx.Err()
+		return nil, explainQuit(ctx.Err(), method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	case <-s.done:
+		select {
+		case resp := <-ch: // It answered before it quit.
+			return resp.Result, explainQuit(resp.Err, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
+		default:
+		}
 		return nil, explainQuit(ErrSessionClosed, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 }
@@ -1909,7 +1914,7 @@ func (s *codexSession) settleOnExit(waitErr error) {
 		return
 	}
 
-	stderrText := hideSecrets(s.stderrBuf.String())
+	stderrText := HideSecrets(s.stderrBuf.String())
 	switch {
 	case s.ctrl.Context().Err() != nil:
 		s.emit(AgentEvent{

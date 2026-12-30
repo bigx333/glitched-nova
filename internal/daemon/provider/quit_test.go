@@ -32,12 +32,13 @@ func TestCodexSaysWhyItQuitAtStart(t *testing.T) {
 	}{
 		"with stderr":        {`echo "Error: database is locked" >&2; exit 1`, []string{"codex initialize: ", "exit status 1", "database is locked"}, "", true, true},
 		"after the request":  {`read -r line; echo "Error: database is locked" >&2; exit 1`, []string{"codex initialize: ", "exit status 1", "database is locked"}, "", true, true},
-		"without output":     {`exit 3`, []string{"exit status 3", "gave no reason"}, "", true, true},
-		"without an error":   {`exit 0`, []string{"exit status 0", "gave no reason"}, "", true, true},
+		"without output":     {`exit 3`, []string{"exit status 3", "no reason given"}, "", true, true},
+		"without an error":   {`exit 0`, []string{"exit status 0", "no reason given"}, "", true, true},
 		"killed":             {`kill -9 $$`, []string{"signal: killed"}, "", true, true},
 		"wrong flag":         {`echo "error: unexpected argument '--nope' found" >&2; exit 2`, []string{"exit status 2", "'--nope'"}, "", true, false},
 		"no login":           {`echo "Not logged in as dev@nova.local. Run codex login" >&2; exit 1`, []string{"Not logged in", "codex login"}, "dev@nova.local", true, false},
 		"unreadable config":  {`echo "Error loading config.toml: Permission denied (os error 13)" >&2; exit 1`, []string{"config.toml", "Permission denied"}, "", true, false},
+		"refused":            {`read -r line; echo '{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no"}}'; exit 1`, []string{"codex initialize: ", "no"}, "", true, false},
 		"disk full":          {`echo "No space left on device (os error 28)" >&2; exit 1`, []string{"No space left"}, "", true, false},
 		"after it had begun": {answerFirst + `echo "state db broke" >&2; exit 1`, []string{"codex thread/start: ", "exit status 1", "state db broke"}, "", false, false},
 		"child has stderr":   {`sleep 3 >/dev/null & echo "gone" >&2; exit 1`, []string{"exit status 1", "gone"}, "", true, true},
@@ -48,7 +49,7 @@ func TestCodexSaysWhyItQuitAtStart(t *testing.T) {
 			defer cancel()
 			a := NewCodexAdapter(CodexConfig{BinaryPath: fakeAgent(t, tc.script), Env: map[string]string{"CODEX_HOME": t.TempDir()}})
 			_, err := a.StartSession(ctx, SessionRequest{ThreadID: "t", Cwd: t.TempDir()}, NewTurnControl(ctx))
-			if !errors.Is(err, ErrSessionClosed) {
+			if name != "refused" && !errors.Is(err, ErrSessionClosed) {
 				t.Fatalf("err = %v, want ErrSessionClosed", err)
 			}
 			for _, want := range tc.want {
@@ -133,6 +134,7 @@ func TestLastWords(t *testing.T) {
 		{`{"access_token": "abc def", "x": 1}`, `{"access_token": [hidden], "x": 1}`},
 		{"OPENAI_API_KEY=abc123 was refused", ""},
 		{"refresh token: expired", "refresh token: expired"},
+		{"API key: correcthorse", "API key: [hidden]"},
 		{"password: correcthorse", "password: [hidden]"},
 		{"GET https://me:pw@host/x failed", "GET https://[hidden]@host/x failed"},
 		{"for me.too@example.co.uk now", "for [hidden] now"},
@@ -141,7 +143,7 @@ func TestLastWords(t *testing.T) {
 		{strings.Repeat("word ", 40), strings.TrimSpace(strings.Repeat("word ", 32)) + "…"},
 		{strings.Repeat("x", 400), "…"},
 	} {
-		if got := lastWords(tc.said); got != tc.want {
+		if got := lastWords(HideSecrets(tc.said)); got != tc.want {
 			t.Errorf("lastWords(%q) = %q, want %q", tc.said, got, tc.want)
 		}
 	}

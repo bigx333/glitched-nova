@@ -3282,6 +3282,10 @@ func (e *Engine) dispatchTurnToSession(
 			next := e.nextAttempt(as, err.Error())
 			next.runID = p.RunID
 			as.mu.Lock()
+			if as.activeRunID != p.RunID {
+				as.mu.Unlock()
+				return // tryResumeFallback was told first, and has the run.
+			}
 			as.activeRunID = ""
 			as.activeMessageID = ""
 			as.activeTurnID = ""
@@ -3781,7 +3785,7 @@ func (e *Engine) ensureSessionAttempt(
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	forRun := cmp.Or(attempt.runID, attempt.startsRun)
-	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, req, forRun)
+	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, req, forRun, attempt.runID == "")
 	var early *provider.StartError
 	for err != nil && req.ProviderSessionID != "" && !errors.As(err, &early) && e.mayStart(ctx, thread.ID, forRun) {
 		attempt = e.attemptAfter(thread.ID, adapter.DriverID(), req.ProviderSessionID, attempt.resume != "", err.Error())
@@ -3790,7 +3794,7 @@ func (e *Engine) ensureSessionAttempt(
 		if resumeID == "" {
 			req.Rights = provider.SessionRights{}
 		}
-		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, req, forRun)
+		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, req, forRun, false)
 	}
 	if err != nil {
 		return nil, err
@@ -4106,8 +4110,8 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 // redactAgentEvent hides credentials in ev. The pieces of streamed text and
 // output are joined first, where they are handled.
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
-	if len(vals) == 0 {
-		return ev
+	if ev.Error != nil || ev.TurnCompleted != nil && ev.TurnCompleted.Error != "" {
+		ev.Raw = nil // The error below says it, without the logins that agents tell.
 	}
 	if len(ev.Raw) > 0 {
 		ev.Raw = secrets.RedactJSON(ev.Raw, vals)
@@ -4135,13 +4139,13 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	if ev.Error != nil {
 		cp := *ev.Error
 		// Only the end of stderr is kept, and it is part of the message.
-		cp.Message = secrets.RedactCut(secrets.RedactTail(cp.Message, vals), vals)
-		cp.Stderr = secrets.RedactTail(cp.Stderr, vals)
+		cp.Message = provider.HideSecrets(secrets.RedactCut(secrets.RedactTail(cp.Message, vals), vals))
+		cp.Stderr = provider.HideSecrets(secrets.RedactTail(cp.Stderr, vals))
 		ev.Error = &cp
 	}
 	if ev.TurnCompleted != nil {
 		cp := *ev.TurnCompleted
-		cp.Error = secrets.RedactCut(secrets.RedactTail(cp.Error, vals), vals)
+		cp.Error = provider.HideSecrets(secrets.RedactCut(secrets.RedactTail(cp.Error, vals), vals))
 		ev.TurnCompleted = &cp
 	}
 	if ev.PromptSuggestion != nil {
@@ -4275,7 +4279,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 {
+	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
 
@@ -4827,9 +4831,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 && errMsg != "" {
-		errMsg = secrets.Redact(errMsg, redactVals)
-	}
+	errMsg = provider.HideSecrets(secrets.Redact(errMsg, redactVals))
 
 	as.mu.Lock()
 	runID := as.activeRunID
@@ -6094,7 +6096,7 @@ func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, r
 
 func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, assistantMsgID, errMsg string) {
 	now := e.nowFn()
-	errMsg = secrets.Redact(errMsg, e.redactValues(thread.ID))
+	errMsg = provider.HideSecrets(secrets.Redact(errMsg, e.redactValues(thread.ID)))
 
 	if thread.Subagent != nil {
 		unlock := e.threadLocks.Lock(thread.ID)

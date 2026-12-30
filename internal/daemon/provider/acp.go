@@ -1262,8 +1262,13 @@ func (s *acpSession) call(ctx context.Context, method string, params any) (json.
 		s.rpcMu.Lock()
 		delete(s.pendingRPC, id)
 		s.rpcMu.Unlock()
-		return nil, ctx.Err()
+		return nil, explainQuit(ctx.Err(), method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	case <-s.done:
+		select {
+		case resp := <-ch: // It answered before it quit.
+			return resp.Result, explainQuit(resp.Err, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
+		default:
+		}
 		return nil, explainQuit(ErrSessionClosed, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 }
@@ -1282,7 +1287,7 @@ func (s *acpSession) notify(method string, params any) error {
 func (s *acpSession) handshake(ctx context.Context) error {
 	initRaw, err := s.call(ctx, "initialize", acpInitializeParams())
 	if err != nil {
-		if stderr := lastWords(s.stderrBuf.String()); stderr != "" && !errors.Is(err, ErrSessionClosed) {
+		if stderr := lastWords(HideSecrets(s.stderrBuf.String())); stderr != "" && !errors.Is(err, ErrSessionClosed) {
 			return fmt.Errorf("acp initialize: %w (%s)", err, stderr)
 		}
 		return fmt.Errorf("acp initialize: %w", err)
@@ -1364,7 +1369,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			if errors.As(newErr, &rpcErr) && rpcErr.isAuthError() {
 				return fmt.Errorf("%w: %s", ErrNotAuthenticated, s.adapter.loginHint())
 			}
-			if stderr := lastWords(s.stderrBuf.String()); stderr != "" && !errors.Is(newErr, ErrSessionClosed) {
+			if stderr := lastWords(HideSecrets(s.stderrBuf.String())); stderr != "" && !errors.Is(newErr, ErrSessionClosed) {
 				return fmt.Errorf("acp session/new: %w (%s)", newErr, stderr)
 			}
 			return fmt.Errorf("acp session/new: %w", newErr)
@@ -2170,7 +2175,7 @@ func (s *acpSession) settleOnExit(waitErr error) {
 		return
 	}
 
-	stderrText := hideSecrets(s.stderrBuf.String())
+	stderrText := HideSecrets(s.stderrBuf.String())
 	switch {
 	case s.ctrl.Context().Err() != nil:
 		s.emit(AgentEvent{

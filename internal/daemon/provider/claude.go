@@ -1930,7 +1930,7 @@ func (s *claudeSession) settleOnExit(waitErr error) {
 		return
 	}
 
-	stderrText := hideSecrets(s.stderrBuf.String())
+	stderrText := HideSecrets(s.stderrBuf.String())
 	switch {
 	case s.ctrl.Context().Err() != nil:
 		s.emit(AgentEvent{

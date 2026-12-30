@@ -11,20 +11,31 @@ import (
 
 const (
 	startRetryDelay = time.Second            // Before an agent that quit as it started gets its second try.
+	startTimeout    = 3 * time.Minute        // For an agent to start; loading a long conversation takes a while.
 	startStopPoll   = 100 * time.Millisecond // How often a start that waits looks for a stop.
 )
 
-// startSession starts an agent for runID, and once more if it quit before it
-// had begun, for a reason that may pass, and nobody stopped the run meanwhile.
-func (e *Engine) startSession(ctx, parent context.Context, adapter provider.ProviderAdapter, req provider.SessionRequest, runID string) (provider.Session, *provider.TurnControl, error) {
+// startSession starts an agent for runID, and ends one that still starts when
+// the run is stopped. With again set, an agent that quit before it had begun,
+// for a reason that may pass, is started once more.
+func (e *Engine) startSession(ctx, parent context.Context, adapter provider.ProviderAdapter, req provider.SessionRequest, runID string, again bool) (provider.Session, *provider.TurnControl, error) {
 	try := func() (provider.Session, *provider.TurnControl, error) {
 		started, err := e.beginStart(ctx, adapter.DriverID(), req.ThreadID, runID)
 		if err != nil {
 			return nil, nil, err
 		}
 		defer started()
+		if !e.mayStart(ctx, req.ThreadID, runID) {
+			return nil, nil, errRunRefused
+		}
+		startCtx, cancel := context.WithTimeout(ctx, startTimeout)
+		defer cancel()
+		go func() {
+			e.waitToStart(startCtx, req.ThreadID, runID, nil)
+			cancel()
+		}()
 		ctrl := provider.NewTurnControl(parent)
-		sess, err := adapter.StartSession(ctx, req, ctrl)
+		sess, err := adapter.StartSession(startCtx, req, ctrl)
 		if err != nil {
 			ctrl.Cancel()
 			return nil, nil, err
@@ -33,7 +44,7 @@ func (e *Engine) startSession(ctx, parent context.Context, adapter provider.Prov
 	}
 	sess, ctrl, err := try()
 	var early *provider.StartError
-	if !errors.As(err, &early) || !early.Temporary || !e.waitToStart(ctx, req.ThreadID, runID, time.After(startRetryDelay)) {
+	if !again || !errors.As(err, &early) || !early.Temporary || !e.waitToStart(ctx, req.ThreadID, runID, time.After(startRetryDelay)) {
 		return sess, ctrl, err
 	}
 	return try()

@@ -56,9 +56,13 @@ func reap(cmd *exec.Cmd, ctrl *TurnControl, stderrDone <-chan struct{}) error {
 }
 
 // explainQuit gives err the reason, if it says that the agent's process has
-// ended. first is set for the first request to the agent.
+// ended. first is set for the first request to the agent, whose every failure
+// is a StartError.
 func explainQuit(err error, first bool, cmd *exec.Cmd, ctrl *TurnControl, done <-chan struct{}, stderr *tailBuffer) error {
 	if !errors.Is(err, ErrSessionClosed) && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, fs.ErrClosed) {
+		if first && err != nil {
+			return &StartError{Err: err}
+		}
 		return err
 	}
 	if ctrl.Context().Err() != nil {
@@ -70,13 +74,14 @@ func explainQuit(err error, first bool, cmd *exec.Cmd, ctrl *TurnControl, done <
 		how, code = "quit with "+cmd.ProcessState.String(), cmd.ProcessState.ExitCode()
 	case <-time.After(quitWait):
 	}
-	said := lastWords(stderr.String())
-	quit := quitError("the agent " + how + ": " + cmp.Or(said, "it gave no reason"))
+	all := HideSecrets(stderr.String())
+	said := lastWords(all)
+	quit := quitError("the agent " + how + ": " + cmp.Or(said, "no reason given"))
 	if !first {
 		return quit
 	}
 	// Command-line parsers exit with 2 for a wrong argument.
-	return &StartError{Err: quit, Temporary: code != 2 && !lastingFailure.MatchString(said)}
+	return &StartError{Err: quit, Temporary: code != 2 && !lastingFailure.MatchString(all)}
 }
 
 // launchError is why the agent's program, which was there just before, couldn't
@@ -109,7 +114,7 @@ var (
 		{regexp.MustCompile(`://[^/\s@]+@`), "://[hidden]@"},
 		{regexp.MustCompile(`[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}`), "[hidden]"},
 		{regexp.MustCompile(`(?i)\b(bearer|basic) +[^\s"']+`), "$1 [hidden]"},
-		{regexp.MustCompile(`(?i)((?:password|passwd|secret|cookie|authorization)[\w-]*["']?\s*[:=]\s*)("[^"]*"?|'[^']*'?|[^\s,;&]+)`), "$1[hidden]"},
+		{regexp.MustCompile(`(?i)((?:password|passwd|secret|cookie|authorization|api[ _-]?key)[\w-]*["']?\s*[:=]\s*)("[^"]*"?|'[^']*'?|[^\s,;&]+)`), "$1[hidden]"},
 		{regexp.MustCompile(`(?i)((?:token|key|credentials?)[\w-]*(?:["']?\s*=\s*|["']\s*:\s*))("[^"]*"?|'[^']*'?|[^\s,;&]+)`), "$1[hidden]"},
 		{regexp.MustCompile(`(?i)((?:token|key|credentials?)[\w-]*:\s*)["']?[^\s,;&]*\d[^\s,;&]*`), "$1[hidden]"},
 		{regexp.MustCompile(`\b(sk|pk|rk|gh[a-z]|github_pat|glpat|xox[a-z]|AKIA|AIza|eyJ)[-_A-Za-z0-9][-_A-Za-z0-9.]{7,}`), "[hidden]"},
@@ -118,9 +123,9 @@ var (
 	uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 )
 
-// hideSecrets takes what looks like a login or an e-mail address out of what
+// HideSecrets takes what looks like a login or an e-mail address out of what
 // an agent printed. secrets.Redact hides the values that Nova knows.
-func hideSecrets(s string) string {
+func HideSecrets(s string) string {
 	s = privateKey.ReplaceAllString(ansiCodes.ReplaceAllString(s, ""), "[hidden]")
 	for _, form := range secretForms {
 		s = form.find.ReplaceAllString(s, form.with)
@@ -133,11 +138,11 @@ func hideSecrets(s string) string {
 	})
 }
 
-// lastWords returns the last lines of stderr that say something, without
-// secrets. Lines are cut between words, never inside a secret.
+// lastWords returns the last lines of stderr, which HideSecrets has cleaned, that
+// say something. Lines are cut between words, never inside a secret.
 func lastWords(stderr string) string {
 	var lines []string
-	for line := range strings.Lines(hideSecrets(stderr)) {
+	for line := range strings.Lines(stderr) {
 		line = strings.TrimSpace(line)
 		if noiseLine.MatchString(line) {
 			continue
