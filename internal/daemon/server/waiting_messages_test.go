@@ -485,6 +485,19 @@ func TestLogsHaveNoURLSecrets(t *testing.T) {
 	if want := `Get "https://x.example/healthz": EOF, wss://y.example/ws`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
+	for text, want := range map[string]string{
+		"'https://x.example/a.git#s3cret/': no":             "'https://x.example/a.git': no",
+		"HTTPS://s3cret@x.example/a@2 b@c":                  "HTTPS://x.example/a@2 b@c",
+		"ssh://git:s3cret@x.example:22/a?k=s3cret.":         "ssh://x.example:22/a.",
+		"'https://me:it's3cret@x.example/a?k='s3cret'x'":    "'https://x.example/a'",
+		"https://x.example/it's?k=s3cret\nnext":             "https://x.example/it's\nnext",
+		`"https://x.example","https://me:s3cret@y.example"`: `"https://x.example","https://y.example"`,
+		"git@x.example:a/b.git is there?":                   "git@x.example:a/b.git is there?",
+	} {
+		if got := server.WithoutURLSecrets(text); got != want {
+			t.Errorf("%s became\n%s, want\n%s", text, got, want)
+		}
+	}
 }
 
 func TestCancelAMessageThatWaits(t *testing.T) {

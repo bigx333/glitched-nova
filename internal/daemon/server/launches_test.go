@@ -502,6 +502,26 @@ func TestCloneShowsNoQuery(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "s3cret") {
 		t.Errorf("the clone on the hub says %v", err)
 	}
+
+	// Git shows the whole address of a redirect that it can't use.
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/login" {
+			http.Redirect(w, r, strings.Replace(srv.URL, "://", "://ann:s3cret-login@", 1)+"/login?token=s3cret-query#s3cret-part", http.StatusFound)
+		}
+	}))
+	defer srv.Close()
+	_, err = cli.ProjectClone(t.Context(), protocol.ProjectCloneParams{RemoteURL: srv.URL + "/acme/app.git", TargetDir: filepath.Join(t.TempDir(), "app"), LaunchID: "redirect"})
+	if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), srv.URL+"/login") {
+		t.Errorf("the redirected clone says %v", err)
+	}
+	failed := func() bool {
+		return slices.ContainsFunc(progress(), func(p protocol.SetupProgressDelta) bool { return p.LaunchID == "redirect" && p.Phase == "error" })
+	}
+	eventually(t, 5*time.Second, failed, "the redirected clone showed no error")
+	if said := fmt.Sprintf("%+v", progress()); strings.Contains(said, "s3cret") || !strings.Contains(said, srv.URL+"/login") {
+		t.Errorf("the redirected clone shows %s", said)
+	}
 }
 
 func (f *launchFixture) onRemote(t *testing.T, kind, name string) {

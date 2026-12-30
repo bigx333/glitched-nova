@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -118,13 +117,12 @@ func mapRPCError(err error) *protocol.RPCError {
 	return protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)
 }
 
-var urlQuery = regexp.MustCompile(`(\w://[^\s"'<>?#]*)[?#][^\s"'<>]*`)
-
 // scrubbedRPCError maps err like mapRPCError and redacts secrets from its
-// message. The addresses in it end before their query, which can hold a token.
+// message. Any other address in it, such as of a redirect, loses its login and
+// query too.
 func scrubbedRPCError(err error, secrets ...string) *protocol.RPCError {
 	out := *mapRPCError(err)
-	out.Message = urlQuery.ReplaceAllString(git.ScrubSecrets(out.Message, secrets...), "$1")
+	out.Message = withoutURLSecrets(git.ScrubSecrets(out.Message, secrets...))
 	return &out
 }
 

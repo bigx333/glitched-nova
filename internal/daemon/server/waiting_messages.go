@@ -326,11 +326,18 @@ func whyHostFailed(hostID string, err error) string {
 	return reason
 }
 
-var urlSecrets = regexp.MustCompile(`\b((?:https?|wss?)://)(?:[^\s"'<>/?#]*@)?([^\s"'<>?#]*)(?:[?#][^\s"'<>]*)?`)
+// A login or query may have quotes in it, so only what closes the text around an
+// address stays.
+var (
+	urlLogin = regexp.MustCompile(`(\w://)[^\s/?#]*@`)
+	urlQuery = regexp.MustCompile(`(\w://[^\s?#]*)[?#]\S*?(["'<>()\[\],.:;]*(?:\s|$))`)
+)
 
-// withoutURLSecrets takes logins and queries, which can hold tokens, out of the
-// URLs in text.
-func withoutURLSecrets(text string) string { return urlSecrets.ReplaceAllString(text, "$1$2") }
+// withoutURLSecrets takes logins, queries and fragments, which can hold tokens,
+// out of the URLs in text.
+func withoutURLSecrets(text string) string {
+	return urlQuery.ReplaceAllString(urlLogin.ReplaceAllString(text, "$1"), "$1$2")
+}
 
 func (s *Server) wakeForWaiting(ctx context.Context, hostID string) error {
 	ctx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)

@@ -773,7 +773,7 @@ func cloneFailure(err error) *protocol.RPCError {
 		for _, prefix := range []string{"remote: ", "fatal: ", "error: ", "ERROR: ", "ssh: "} {
 			reason = strings.TrimPrefix(reason, prefix)
 		}
-		reason = strings.TrimRight(withoutURLSecrets(reason), ".")
+		reason = strings.TrimRight(reason, ".:")
 		break
 	}
 	rpcErr.Message = "Git could not clone the repository: " + reason + "."
