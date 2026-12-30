@@ -177,7 +177,8 @@ func (s *Shell) uploadNext(st *state.AppState) {
 	i := slices.IndexFunc(files, func(f DraftFile) bool {
 		return f.waiting() && f.Path != "" && cmp.Or(f.HubID, st.ActiveHub.ID) == st.ActiveHub.ID
 	})
-	if i < 0 || s.cancelUpload != nil || st.HubSwitching { // A switch goes on with it at its end.
+	// The watch of the state comes back here once the hub can be reached.
+	if i < 0 || s.cancelUpload != nil || st.HubSwitching || st.Connection != state.ConnConnected {
 		return
 	}
 	f := files[i]

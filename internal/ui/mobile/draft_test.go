@@ -98,7 +98,12 @@ func TestPhoneKeepsDraftsPerHub(t *testing.T) {
 	if len(be.uploads) != 1 {
 		t.Errorf("before the switch is done: uploaded %+v", be.uploads)
 	}
-	st.HubSwitching = false
+	st.HubSwitching, st.Connection = false, state.ConnReconnecting
+	sh.uploadNext(st) // As at the end of an earlier upload.
+	if len(be.uploads) != 1 {
+		t.Errorf("before the hub can be reached: uploaded %+v", be.uploads)
+	}
+	st.Connection = state.ConnConnected
 	st.Touch(state.DomainConnection)
 	tt.Frame()
 	if len(be.uploads) != 2 {
