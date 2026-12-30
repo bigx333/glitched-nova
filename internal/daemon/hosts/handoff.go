@@ -808,7 +808,7 @@ func loadSourceMessages(ctx context.Context, localStore *store.Store, srcClient 
 }
 
 func matchProjectByRepoIdentity(ctx context.Context, localStore *store.Store, targetClient *client.Client, repoIdentity string) string {
-	repoIdentity = strings.TrimSpace(repoIdentity)
+	repoIdentity = protocol.WithoutLogin(strings.TrimSpace(repoIdentity))
 	if repoIdentity == "" {
 		return ""
 	}
@@ -818,7 +818,7 @@ func matchProjectByRepoIdentity(ctx context.Context, localStore *store.Store, ta
 			return ""
 		}
 		for _, p := range res.Projects {
-			if strings.TrimSpace(p.RepoIdentity) == repoIdentity {
+			if protocol.WithoutLogin(strings.TrimSpace(p.RepoIdentity)) == repoIdentity {
 				return p.ID
 			}
 		}

@@ -175,7 +175,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if repoURL := strings.TrimSpace(p.RepoURL); repoURL != "" && proj.RepoIdentity == "" {
 			_ = s.store.TouchProject(ctx, proj.ID, repoURL)
-			proj.RepoIdentity = repoURL
+			proj.RepoIdentity = protocol.WithoutLogin(repoURL)
 		}
 		s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintInsert, proj.ID, protocol.HintScopes{ProjectID: proj.ID})
 		return proj, nil
@@ -243,7 +243,9 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
 			p.HostID = ""
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectFindCheckout, p)
+			var remote protocol.ProjectFindCheckoutsResult
+			err := s.proxyTypedRPC(ctx, hostID, protocol.MethodProjectFindCheckout, p, &remote)
+			return remote, err
 		}
 		homePath, _ := os.UserHomeDir()
 		if len(p.SearchRoots) == 0 {
@@ -286,7 +288,8 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			if launchID != "" {
 				s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", git.RedactURL(remoteURL)), "running", "")
 			}
-			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectClone, p)
+			var res protocol.ProjectCloneResult
+			perr := s.proxyTypedRPC(ctx, hostID, protocol.MethodProjectClone, p, &res)
 			if perr != nil {
 				if len(urlSecrets) > 0 {
 					perr = scrubbedRPCError(perr, urlSecrets...)
@@ -475,7 +478,9 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
 			p.HostID = ""
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectInspectDir, p)
+			var remote protocol.ProjectInspectDirResult
+			err := s.proxyTypedRPC(ctx, hostID, protocol.MethodProjectInspectDir, p, &remote)
+			return remote, err
 		}
 		homePath, _ := os.UserHomeDir()
 		dir := expandHomePath(p.Path, homePath)

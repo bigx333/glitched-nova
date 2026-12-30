@@ -55,7 +55,25 @@ func (s *Store) CreateProject(ctx context.Context, p protocol.ProjectCreateParam
 	if err != nil {
 		return protocol.Project{}, err
 	}
+	protocol.DropLogins(&proj)
 	return proj, nil
+}
+
+// ProjectCloneAddress returns protocol.ProjectCloneURL as it was saved, so with
+// the login that the user may have given with it. Everything else that reads
+// projects gets addresses without one.
+func (s *Store) ProjectCloneAddress(ctx context.Context, id string) (string, error) {
+	rows, err := s.readQuery(ctx, `SELECT p.repo_identity, r.remote_url, r.repo_full_name FROM projects p
+		LEFT JOIN project_repos r ON r.project_id = p.id WHERE p.id = ? ORDER BY r.position ASC, r.name ASC`, id)
+	if err != nil {
+		return "", err
+	}
+	var proj protocol.Project
+	for _, r := range rows.Values {
+		proj.RepoIdentity = asString(r[0])
+		proj.Repos = append(proj.Repos, protocol.ProjectRepo{RemoteURL: asString(r[1]), RepoFullName: asString(r[2])})
+	}
+	return protocol.ProjectCloneURL(proj), nil
 }
 
 // GetProject fetches a single project by ID along with its repos and setup.
@@ -305,6 +323,7 @@ func scanProject(r []any) protocol.Project {
 	if len(r) > 14 {
 		p.HostID = asString(r[14])
 	}
+	protocol.DropLogins(&p)
 	return p
 }
 
@@ -339,6 +358,7 @@ func (s *Store) UpsertProjectRepo(ctx context.Context, repo protocol.ProjectRepo
 	if err != nil {
 		return protocol.ProjectRepo{}, err
 	}
+	repo.RemoteURL = protocol.WithoutLogin(repo.RemoteURL)
 	return repo, nil
 }
 
@@ -367,7 +387,7 @@ func listProjectReposConn(ctx context.Context, db *sqlite.DB, projectID string) 
 			Name:         asString(r[2]),
 			RepoFullName: asString(r[3]),
 			LocalPath:    asString(r[4]),
-			RemoteURL:    asString(r[5]),
+			RemoteURL:    protocol.WithoutLogin(asString(r[5])),
 			BaseBranch:   asString(r[6]),
 			Mode:         asString(r[7]),
 			Position:     asInt(r[8]),

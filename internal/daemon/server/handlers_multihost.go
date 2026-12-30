@@ -3698,6 +3698,7 @@ func (s *Server) proxyTypedRPC(ctx context.Context, hostID, method string, param
 		if err := json.Unmarshal(raw, out); err != nil {
 			return fmt.Errorf("decode proxied %s response from %s: %w", method, hostID, err)
 		}
+		protocol.DropLogins(out)
 	}
 	return nil
 }
