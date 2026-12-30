@@ -39,7 +39,7 @@ func (s *Shell) history(st *state.AppState, threadID string) *chat.History {
 // bindMarkdownTheme keeps the markdown of the screen being built in the app's
 // colors.
 func (s *Shell) bindMarkdownTheme(st *state.AppState) {
-	s.MarkdownOpts.CodeBlock = mobileCodeBlock
+	s.MarkdownOpts.CodeBlock = func(b *markdown.CodeBlockView) { s.codeBlock(st, b) }
 
 	// Markdown views take their theme as they mount. Rebuild options and
 	// remount views when appearance or custom colors change, using concrete
@@ -156,10 +156,10 @@ func mobileMarkdownTheme(p theme.Palette) *markdown.Theme {
 	return th
 }
 
-// mobileCodeBlock draws a fenced code block: a header strip with the
-// language and a ghost Copy button in a 44-point hit area, over code on the
-// code surface.
-func mobileCodeBlock(b *markdown.CodeBlockView) {
+// codeBlock draws a fenced code block: a header strip with the language and a
+// ghost Copy button in a 44-point hit area, over code on the code surface. A
+// chat's shell commands can be sent to a shell of its thread as well.
+func (s *Shell) codeBlock(st *state.AppState, b *markdown.CodeBlockView) {
 	c := ui.Current()
 	copied := ui.NewSignal(false)
 	stopCopy := func() {}
@@ -183,6 +183,18 @@ func mobileCodeBlock(b *markdown.CodeBlockView) {
 	box.Children(func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, 4, 0, 14)).Children(func() {
 			Label(Caption, lang, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			if thread := ui.Untrack(func() string { return s.currentChatThreadID(st) }); thread != "" && state.IsShellLanguage(b.Language) {
+				ui.DynamicOn(func() bool {
+					_, ok := state.PrepareShellCommand(b.Language, b.Code())
+					return ok && !b.Open() && !state.IsPendingLaunchID(thread)
+				}, func(ready bool) {
+					Button(nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "terminal", AccessLabel: "Send to terminal", Disabled: !ready}).OnClick(func() {
+						if cmd, ok := state.PrepareShellCommand(b.Language, b.Code()); ok {
+							s.sendToShell(c, st, thread, cmd)
+						}
+					})
+				})
+			}
 			ui.Dynamic(func() {
 				isCopied := copied.Get()
 				isOpen := b.Open()
