@@ -1587,7 +1587,7 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	cli := client.StayOnHub(m.httpClient)
 	resp, err := cli.Do(httpReq)
 	if err != nil {
-		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem request: %w", client.PlainRedirectError(err))
+		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem request: %w", client.HubRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -2315,7 +2315,7 @@ func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseU
 	resp, err := cli.Do(req)
 	latencyMs := time.Since(start).Milliseconds()
 	if err != nil {
-		return protocol.HealthStatus{}, latencyMs, client.PlainRedirectError(err)
+		return protocol.HealthStatus{}, latencyMs, client.HubRequestError(err)
 	}
 	defer resp.Body.Close()
 

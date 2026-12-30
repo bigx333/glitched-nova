@@ -18,17 +18,17 @@ func (e *HubRedirectError) Error() string {
 	return fmt.Sprintf("%s redirects to %s, which is another address. Nova doesn't send your login there. If you trust that address, use it as the machine's address.", e.From, e.To)
 }
 
-// StayOnHub returns base with one rule more for redirects: they may lead to
-// another path on the hub, and from http to https on the same host name, which
-// is what a proxy in front of a hub does. Every client that sends a hub's token
-// or a pairing code has to come from here.
+// StayOnHub returns base with one rule more: a redirect may lead to another path
+// on the hub, and from http to https on their usual ports, which is what a proxy
+// in front of a hub does. Every client that sends a hub's token or a pairing
+// code has to come from here.
 func StayOnHub(base *http.Client) *http.Client {
 	if base == nil {
 		base = &http.Client{Timeout: defaultHubTimeout}
 	}
 	cp := *base
 	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if err := checkHubRedirect(via[0].URL, via[len(via)-1].URL, req.URL); err != nil {
+		if err := checkHubRedirect(via[len(via)-1].URL, req.URL); err != nil {
 			return err
 		}
 		if base.CheckRedirect != nil {
@@ -42,18 +42,17 @@ func StayOnHub(base *http.Client) *http.Client {
 	return &cp
 }
 
-// checkHubRedirect judges a redirect from last to to, of a request that was made
-// to first.
-func checkHubRedirect(first, last, to *url.URL) error {
-	secure := strings.EqualFold(to.Scheme, "https")
-	if strings.EqualFold(last.Scheme, "https") && !secure {
+func checkHubRedirect(from, to *url.URL) error {
+	wasSecure, secure := strings.EqualFold(from.Scheme, "https"), strings.EqualFold(to.Scheme, "https")
+	if wasSecure && !secure {
 		return ErrHubTLSDowngrade
 	}
-	upgraded := secure && strings.EqualFold(first.Scheme, "http")
-	if strings.EqualFold(first.Hostname(), to.Hostname()) && (upgraded || portOf(first) == portOf(to)) {
-		return nil
+	if strings.EqualFold(from.Hostname(), to.Hostname()) {
+		if wasSecure == secure && portOf(from) == portOf(to) || !wasSecure && secure && portOf(from) == "80" && portOf(to) == "443" {
+			return nil
+		}
 	}
-	return &HubRedirectError{From: first.Scheme + "://" + first.Host, To: to.Scheme + "://" + to.Host}
+	return &HubRedirectError{From: originOf(from), To: originOf(to)}
 }
 
 func portOf(u *url.URL) string {
@@ -66,11 +65,30 @@ func portOf(u *url.URL) string {
 	return "80"
 }
 
-// PlainRedirectError returns the refused redirect in err by itself, as the text
-// around it has the full address that the hub named. Other errors stay.
-func PlainRedirectError(err error) error {
+func originOf(u *url.URL) string { return u.Scheme + "://" + u.Host }
+
+// HubRequestError is the error of a request to a hub without the paths and
+// queries that net/http puts into it, of the request and of a redirect. They
+// can hold a secret.
+func HubRequestError(err error) error {
 	if refused, ok := errors.AsType[*HubRedirectError](err); ok {
 		return refused
 	}
-	return err
+	if errors.Is(err, ErrHubTLSDowngrade) {
+		return ErrHubTLSDowngrade
+	}
+	failed, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return err
+	}
+	clean := *failed
+	if u, perr := url.Parse(failed.URL); perr == nil && u.Host != "" {
+		clean.URL = originOf(u)
+	} else {
+		clean.URL = "the hub"
+	}
+	if strings.Contains(failed.Err.Error(), "Location header") {
+		clean.Err = errors.New("it redirects to an invalid address")
+	}
+	return &clean
 }

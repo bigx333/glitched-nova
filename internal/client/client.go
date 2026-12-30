@@ -638,7 +638,7 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 	}
 	resp, err := uploader.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, HubRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -723,7 +723,7 @@ func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r
 	}
 	resp, err := c.streamHTTPClient().Do(req)
 	if err != nil {
-		return err
+		return HubRequestError(err)
 	}
 	defer resp.Body.Close()
 	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Content-Security-Policy"} {
@@ -761,7 +761,7 @@ func (c *Client) downloadBlob(ctx context.Context, httpClient *http.Client, path
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", HubRequestError(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
@@ -855,7 +855,7 @@ func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, prot
 		HTTPHeader: headers,
 	})
 	if err != nil {
-		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", cfg.WSURL, PlainRedirectError(err))
+		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", cfg.WSURL, HubRequestError(err))
 	}
 	conn.SetReadLimit(c.opts.ReadLimit)
 	return conn, cfg, nil

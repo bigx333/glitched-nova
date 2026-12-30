@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	novaclient "glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
 )
@@ -1069,7 +1070,7 @@ func waitForNovadHealth(
 	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := novaclient.StayOnHub(&http.Client{Timeout: 5 * time.Second})
 	var lastErr error
 
 	for {

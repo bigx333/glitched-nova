@@ -736,7 +736,7 @@ func ProbeHub(ctx context.Context, httpClient *http.Client, address, expectedHos
 
 	resp, err := StayOnHub(httpClient).Do(req)
 	if err != nil {
-		return protocol.HealthStatus{}, PlainRedirectError(err)
+		return protocol.HealthStatus{}, HubRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -810,7 +810,7 @@ func RedeemPairingCode(ctx context.Context, httpClient *http.Client, address, co
 
 	resp, err := StayOnHub(httpClient).Do(req)
 	if err != nil {
-		return protocol.HostPairRedeemResult{}, health, PlainRedirectError(err)
+		return protocol.HostPairRedeemResult{}, health, HubRequestError(err)
 	}
 	defer resp.Body.Close()
 
