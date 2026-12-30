@@ -26,7 +26,7 @@ func (s *Store) SaveRemoteVisual(ctx context.Context, rec RemoteVisualRecord) er
 		return err
 	}
 	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
-		if _, deleted := s.deletedRemote[rec.ThreadID]; deleted {
+		if s.deletedRemote[[2]string{rec.HostID, rec.ThreadID}] {
 			return ErrNotFound
 		}
 		_, err := w.Execute(ctx, `INSERT OR REPLACE INTO remote_visuals_replica (`+visualArtifactColumns+`, host_id)

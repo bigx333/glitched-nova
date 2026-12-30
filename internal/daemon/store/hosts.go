@@ -651,6 +651,11 @@ func (s *Store) UpsertSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 const hostOfSandbox = `(id = ?2 AND kind = 'sandbox' AND json_valid(sandbox_json)
 	AND json_extract(sandbox_json, '$.sandboxId') = ?1 AND json_extract(sandbox_json, '$.providerId') = ?3)`
 
+// notMarked refuses the same three if that machine is kept as deleted. An old
+// record of a deleted sandbox can be without the host that was marked.
+const notMarked = `NOT EXISTS (SELECT 1 FROM deleted_machines WHERE host_id = ?2 OR (sandbox_id = ?1 AND provider_id = ?3
+	AND EXISTS (SELECT 1 FROM sandbox_instances WHERE id = ?1 AND provider_id = ?3 AND state = 'deleted')))`
+
 // SameMachine reports whether a and b are the same host of the same sandbox.
 func SameMachine(a, b protocol.Host) bool {
 	return a.ID == b.ID && a.Sandbox != nil && b.Sandbox != nil &&
@@ -661,7 +666,7 @@ func SameMachine(a, b protocol.Host) bool {
 // ErrNotFound if it was removed, or deleted by its provider.
 func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
 	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM (SELECT 1 FROM sandbox_instances WHERE id = ?1 AND provider_id = ?3
-		UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox+`) WHERE ?2 NOT IN (SELECT host_id FROM deleted_machines)`,
+		UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox+`) WHERE `+notMarked,
 		strings.TrimSpace(sb.ID), sb.HostID, string(sb.ProviderID)))
 }
 
@@ -681,10 +686,7 @@ func (s *Store) notGone(ctx context.Context, sb protocol.SandboxInstance, since 
 		if s.removedSandboxes[[2]string{string(sb.ProviderID), strings.TrimSpace(sb.ID)}] > since {
 			return ErrNotFound
 		}
-		// An old record can be without the host that was marked as deleted.
-		return hasRow(ctx, `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM deleted_machines m WHERE host_id = ?1 OR (provider_id = ?2 AND sandbox_id = ?3
-			AND EXISTS (SELECT 1 FROM sandbox_instances WHERE id = ?3 AND provider_id = ?2 AND state = 'deleted')))`,
-			sb.HostID, string(sb.ProviderID), strings.TrimSpace(sb.ID))(w)
+		return hasRow(ctx, `SELECT 1 WHERE `+notMarked, strings.TrimSpace(sb.ID), sb.HostID, string(sb.ProviderID))(w)
 	}
 }
 

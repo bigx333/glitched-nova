@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -50,19 +52,20 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	hosts := map[string]string{"back": "host", "deleted": "other"}
 	save := func(thread string) error {
-		return s.SaveRemoteVisual(ctx, RemoteVisualRecord{HostID: "host", VisualRecord: VisualRecord{
+		return s.SaveRemoteVisual(ctx, RemoteVisualRecord{HostID: hosts[thread], VisualRecord: VisualRecord{
 			ID: "vis_" + thread, ThreadID: thread, Kind: protocol.VisualKindHTML, Version: 1, StoragePath: "/x", CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}})
 	}
-	for host, thread := range map[string]string{"host": "back", "other": "deleted"} {
+	for thread, host := range hosts {
 		if err := s.UpsertRemoteThreadReplicaMeta(ctx, host, protocol.Thread{ID: thread}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.DeleteRemoteThreadHistoryCache(ctx, thread); err != nil {
+		if err := s.DeleteRemoteThreadHistoryCache(ctx, host, thread); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.DeleteRemoteThreadHistoryCache(ctx, thread); err != nil { // As a subagent, say.
+		if err := s.DeleteRemoteThreadHistoryCache(ctx, host, thread); err != nil { // As a subagent, say.
 			t.Fatal(err)
 		}
 		if err := save(thread); !errors.Is(err, ErrNotFound) {
@@ -142,7 +145,7 @@ func TestDeletedMachineKeepsItsState(t *testing.T) {
 
 	earlier := m
 	earlier.DeletedAt = now.Add(-time.Minute)
-	if err := s.DeleteKeptChats(ctx, earlier); err != nil {
+	if err := s.DeleteKeptChats(ctx, earlier); !errors.Is(err, ErrNotFound) {
 		t.Errorf("delete the chats of an earlier record: %v", err)
 	}
 	if err := s.ForgetDeletedMachine(ctx, earlier); !errors.Is(err, ErrNotFound) {
@@ -207,7 +210,7 @@ func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
 		t.Errorf("forget a machine with chats: %v", err)
 	}
 	copyOf("fork", "moves", "On the fork")
-	if err := s.DeleteThreadCopyOf(ctx, "h", "moves"); err != nil {
+	if err := s.DeleteRemoteThreadHistoryCache(ctx, "h", "moves"); err != nil {
 		t.Error(err)
 	}
 	check("fork", map[string]string{"forked": "On the fork", "moves": "On the fork"})
@@ -259,6 +262,86 @@ func TestDeleteKeptChatsWhileOneMoves(t *testing.T) {
 	}
 }
 
+// The visuals of a fork can be copied before its chats, so the chat is still on
+// the machine that was deleted.
+func TestForgetLeavesTheVisualsOfAFork(t *testing.T) {
+	ctx := context.Background()
+	for name, forget := range map[string]func(*Store, protocol.DeletedMachine) error{
+		"one chat": func(s *Store, m protocol.DeletedMachine) error {
+			return s.DeleteRemoteThreadHistoryCache(ctx, m.HostID, "th")
+		},
+		"the machine": func(s *Store, m protocol.DeletedMachine) error { return s.DeleteKeptChats(ctx, m) },
+	} {
+		for _, moved := range []bool{false, true} {
+			dir := t.TempDir()
+			s, err := Open(ctx, Options{DataDir: dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			save := func(host, id string) error {
+				path := filepath.Join(dir, id)
+				if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return s.SaveRemoteVisual(ctx, RemoteVisualRecord{HostID: host, VisualRecord: VisualRecord{
+					ID: id, ThreadID: "th", Kind: protocol.VisualKindHTML, Version: 1, StoragePath: path, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+				}})
+			}
+			m := protocol.DeletedMachine{HostID: "h", DeletedAt: time.Now()}
+			_, err = s.KeepDeletedMachine(ctx, m, []protocol.Thread{{ID: "th"}}, false)
+			if err := errors.Join(err, save("h", "old"), save("fork", "live")); err != nil {
+				t.Fatal(err)
+			}
+			if moved {
+				if err := s.UpsertRemoteThreadReplicaMeta(ctx, "fork", protocol.Thread{ID: "th"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := forget(s, m); err != nil {
+				t.Fatal(err)
+			}
+			if err := save("fork", "later"); err != nil {
+				t.Errorf("%s, moved %t: save a visual of the fork: %v", name, moved, err)
+			}
+			if err := save("h", "late"); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s, moved %t: save a visual of the deleted machine: %v", name, moved, err)
+			}
+			left, err := s.ListRemoteVisuals(ctx, "th")
+			if err != nil || len(left) != 2 || left[0].ID != "live" || left[1].ID != "later" {
+				t.Errorf("%s, moved %t: visuals = %+v, %v", name, moved, left, err)
+			}
+			_, live := os.Stat(filepath.Join(dir, "live"))
+			_, old := os.Stat(filepath.Join(dir, "old"))
+			if live != nil || !errors.Is(old, os.ErrNotExist) {
+				t.Errorf("%s, moved %t: the fork's file: %v, the machine's: %v", name, moved, live, old)
+			}
+		}
+	}
+}
+
+// Messages without their chat still belong to the machine.
+func TestMachineWithOnlyMessagesIsNotEmpty(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.UpsertRemoteThreadHistoryCache(ctx, "h", protocol.MessageListParams{ThreadID: "th"}, protocol.MessageListResult{
+		Messages: []protocol.Message{{ID: "msg", ThreadID: "th", Role: protocol.RoleUser, Text: "hi", CreatedAt: time.Now()}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := protocol.DeletedMachine{HostID: "h", DeletedAt: time.Now()}
+	if _, err := s.KeepDeletedMachine(ctx, m, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ForgetEmptyMachine(ctx, m); !errors.Is(err, ErrNotFound) {
+		t.Errorf("forget it: %v", err)
+	}
+}
+
 // Records from old versions can be without their host.
 func TestOldSandboxRecordStaysDeleted(t *testing.T) {
 	ctx := context.Background()
@@ -278,9 +361,14 @@ func TestOldSandboxRecordStaysDeleted(t *testing.T) {
 	if added, err := s.KeepDeletedMachine(ctx, m, nil, true); err != nil || !added {
 		t.Fatalf("added %t, %v", added, err)
 	}
-	sb.HostID = "derived"
-	if _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); !errors.Is(err, ErrNotFound) {
-		t.Errorf("a late list: %v", err)
+	for _, host := range []string{"", "derived"} {
+		sb.HostID = host
+		if _, err := s.UpdateSandbox(ctx, sb); !errors.Is(err, ErrNotFound) {
+			t.Errorf("a late update for host %q: %v", host, err)
+		}
+		if _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); !errors.Is(err, ErrNotFound) {
+			t.Errorf("a late list for host %q: %v", host, err)
+		}
 	}
 	if got, err := s.GetSandbox(ctx, "sb"); err != nil || got.State != "deleted" {
 		t.Errorf("state = %q, %v", got.State, err)

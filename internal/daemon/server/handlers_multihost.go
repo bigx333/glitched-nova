@@ -3126,7 +3126,7 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 	s.remoteIndexMu.Unlock()
 	if s.store != nil {
 		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = s.store.DeleteThreadCopyOf(delCtx, hostID, threadID)
+		_ = s.store.DeleteRemoteThreadHistoryCache(delCtx, hostID, threadID)
 		cancel()
 	}
 }

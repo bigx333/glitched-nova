@@ -1,10 +1,8 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -765,23 +763,14 @@ func (s *Store) SearchRemoteThreadsReplicaForHost(ctx context.Context, hostID, q
 	return out, nil
 }
 
-// DeleteRemoteThreadHistoryCache removes a single remote thread's replicated
-// metadata, messages, turn items, and visuals from the hub store.
-func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID string) error {
-	return s.deleteThreadCopy(ctx, threadID, nil)
+// DeleteRemoteThreadHistoryCache removes a remote thread's replicated metadata,
+// messages, turn items, and visuals from the hub store. It leaves those of the
+// same thread on another host: a fork of a sandbox has the same threads.
+func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, hostID, threadID string) error {
+	return s.deleteThreadCopy(ctx, hostID, threadID, nil)
 }
 
-// DeleteThreadCopyOf is DeleteRemoteThreadHistoryCache, unless the copy is of
-// another host: a fork of a sandbox has the same threads.
-func (s *Store) DeleteThreadCopyOf(ctx context.Context, hostID, threadID string) error {
-	err := s.deleteThreadCopy(ctx, threadID, hasRow(ctx, `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM remote_threads_replica WHERE thread_id = ? AND host_id <> ?)`, threadID, hostID))
-	if errors.Is(err, ErrNotFound) {
-		return nil
-	}
-	return err
-}
-
-func (s *Store) deleteThreadCopy(ctx context.Context, threadID string, check func(*sqlite.DB) error) error {
+func (s *Store) deleteThreadCopy(ctx context.Context, hostID, threadID string, check func(*sqlite.DB) error) error {
 	threadID = strings.TrimSpace(threadID)
 	if threadID == "" {
 		return nil
@@ -795,23 +784,21 @@ func (s *Store) deleteThreadCopy(ctx context.Context, threadID string, check fun
 			return err
 		}
 	}
-	host, err := s.writer.Query(ctx, `SELECT COALESCE(MAX(host_id), '') FROM remote_threads_replica WHERE thread_id = ?`, threadID)
-	if err != nil {
-		return err
-	}
 	if s.deletedRemote == nil {
-		s.deletedRemote = make(map[string]string)
+		s.deletedRemote = make(map[[2]string]bool)
 	}
-	s.deletedRemote[threadID] = cmp.Or(asString(host.Values[0][0]), s.deletedRemote[threadID]) // It may be deleted twice.
-	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ?`, threadID)
+	s.deletedRemote[[2]string{hostID, threadID}] = true
+	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ? AND host_id = ?`, threadID, hostID)
 	if err != nil {
 		return err
 	}
+	const own = ` WHERE thread_id = ?1 AND NOT EXISTS (SELECT 1 FROM remote_threads_replica WHERE thread_id = ?1 AND host_id <> ?2)`
+	args := []any{threadID, hostID}
 	_, err = s.writer.Transaction(ctx, []sqlite.Statement{
-		{SQL: `DELETE FROM remote_messages_replica WHERE thread_id = ?`, Args: []any{threadID}},
-		{SQL: `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`, Args: []any{threadID}},
-		{SQL: `DELETE FROM remote_threads_replica WHERE thread_id = ?`, Args: []any{threadID}},
-		{SQL: `DELETE FROM remote_visuals_replica WHERE thread_id = ?`, Args: []any{threadID}},
+		{SQL: `DELETE FROM remote_messages_replica` + own, Args: args},
+		{SQL: `DELETE FROM remote_turn_items_replica` + own, Args: args},
+		{SQL: `DELETE FROM remote_threads_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
+		{SQL: `DELETE FROM remote_visuals_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
 	})
 	if err != nil {
 		return err
