@@ -34,12 +34,16 @@ type tokenBox struct {
 	proxy *httptest.Server
 	fail  atomic.Value // The proxy answers requests with this login with 502.
 
-	mu     sync.Mutex
-	staged string
-	given  []string // The token of each launch.
-	novad  *server.Server
-	up     bool
-	launch func(run func()) // Replaces the launch of novad, if set.
+	proxyRefuses atomic.Bool            // It answers them with a 401 of its own instead.
+	afterTicket  atomic.Pointer[func()] // Runs once, after an answer about a token.
+
+	mu       sync.Mutex
+	staged   string
+	stagings int
+	given    []string // The token of each launch.
+	novad    *server.Server
+	up       bool
+	launch   func(run func()) // Replaces the launch of novad, if set.
 }
 
 func newTokenBox(t *testing.T) *tokenBox {
@@ -49,11 +53,18 @@ func newTokenBox(t *testing.T) *tokenBox {
 		novad := b.novad
 		b.mu.Unlock()
 		if r.Header.Get("Authorization") == b.fail.Load() {
+			if b.proxyRefuses.Load() {
+				http.Error(w, "Sign in to the provider", http.StatusUnauthorized)
+				return
+			}
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
 		target, _ := url.Parse(novad.URL())
 		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+		if after := b.afterTicket.Load(); after != nil && r.URL.Path == "/api/ws-ticket" && b.afterTicket.CompareAndSwap(after, nil) {
+			(*after)()
+		}
 	}))
 	t.Cleanup(b.proxy.Close)
 	t.Cleanup(b.stop)
@@ -100,6 +111,7 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 	b.mu.Lock()
 	if tok := params.Env[lifecycle.EnvRemoteToken]; tok != "" {
 		b.staged = tok
+		b.stagings++
 	}
 	token, launch := b.staged, b.launch
 	// A novad that runs with this token is kept, as in cmd/novad's takeOver.
@@ -123,6 +135,12 @@ func (b *tokenBox) onLaunch(f func(run func())) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.launch = f
+}
+
+func (b *tokenBox) bootstraps() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.stagings
 }
 
 func (b *tokenBox) launches() []string {
@@ -435,8 +453,9 @@ func TestStartAndWakeHealALockedOutHub(t *testing.T) {
 // says nothing about the token.
 func TestStartAndWakeKeepANovadThatRuns(t *testing.T) {
 	h := newTokenHub(t)
-	for _, fail := range []string{"nothing", "Bearer " + h.old} {
+	for i, fail := range []string{"nothing", "Bearer " + h.old, "Bearer " + h.old} {
 		h.box.fail.Store(fail)
+		h.box.proxyRefuses.Store(i == 2)
 		if err := h.start(); err != nil {
 			t.Errorf("start: %v", err)
 		}
@@ -445,8 +464,32 @@ func TestStartAndWakeKeepANovadThatRuns(t *testing.T) {
 			t.Errorf("connect while the proxy fails for %q: %v", strings.TrimSuffix(fail, h.old), err)
 		}
 	}
-	if n := len(h.box.launches()); n != 1 || h.saved() != (savedToken{Token: h.old}) {
-		t.Errorf("%d launches of novad, want 1, or the saved tokens changed", n)
+	if n := h.box.bootstraps(); n != 1 || h.saved() != (savedToken{Token: h.old}) {
+		t.Errorf("%d bootstraps, want 1, or the saved tokens changed", n)
+	}
+}
+
+func TestStartKeepsANovadWithThePendingToken(t *testing.T) {
+	const next = "made-up-next-token"
+	for name, saved := range map[string]savedToken{"late start between the questions": {Next: next}, "never confirmed": {Next: next}} {
+		t.Run(name, func(t *testing.T) {
+			h := newTokenHub(t)
+			replace := func() { h.box.setToken(next) }
+			if name == "never confirmed" {
+				replace()
+			} else {
+				saved.Token = h.old
+				h.box.afterTicket.Store(&replace)
+			}
+			h.save(saved)
+			if err := h.start(); err != nil {
+				t.Fatal(err)
+			}
+			if n := h.box.bootstraps(); n != 1 {
+				t.Errorf("%d bootstraps, want 1", n)
+			}
+			h.renewed()
+		})
 	}
 }
 

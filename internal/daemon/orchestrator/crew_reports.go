@@ -22,7 +22,7 @@ type CrewReportPayload struct {
 
 // ReportToCaptainElsewhere keeps a report for a Captain on another machine until
 // the hub collects it. An empty id makes the report a new one.
-func (e *Engine) ReportToCaptainElsewhere(ctx context.Context, id, threadID, targetID string, p CrewReportPayload) (string, error) {
+func (e *Engine) ReportToCaptainElsewhere(ctx context.Context, id, threadID, targetID string, p CrewReportPayload, runs ...string) (string, error) {
 	if id == "" {
 		id = "msg:" + uuid.NewString()
 	}
@@ -30,7 +30,7 @@ func (e *Engine) ReportToCaptainElsewhere(ctx context.Context, id, threadID, tar
 	if err != nil {
 		return "", err
 	}
-	err = e.store.SendCrewReport(ctx, store.CrewReport{ID: id, ThreadID: threadID, TargetID: targetID, Payload: raw})
+	err = e.store.SendCrewReport(ctx, store.CrewReport{ID: id, ThreadID: threadID, TargetID: targetID, Payload: raw}, runs...)
 	if from, gerr := e.store.GetThread(ctx, threadID); err == nil && gerr == nil && p.Message != nil {
 		e.noteFinalReport(from, targetID, p.Message.State)
 	}

@@ -31,6 +31,7 @@ import (
 
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func TestBoatAdapter(t *testing.T) {
@@ -3337,9 +3338,7 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(novad), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(novad, []byte("#!/bin/sh\numask > "+dir+"/mask\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, novad, "#!/bin/sh\numask > "+dir+"/mask\n")
 	if strings.Contains(command, "kill") || strings.Contains(command, "/root") {
 		t.Fatalf("not safe to run here: %s", command)
 	}

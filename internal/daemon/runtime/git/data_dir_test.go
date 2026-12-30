@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // dataDirRepo is a checkout with Nova's data folder in nova/data, which git
@@ -837,9 +838,7 @@ func TestDataDirIsNotInNewWorktrees(t *testing.T) {
 	ctx := context.Background()
 	d := newDataDirRepo(t)
 	bin := filepath.Join(t.TempDir(), "rift")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho used >> \"$0.log\"\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, bin, "#!/bin/sh\necho used >> \"$0.log\"\nexit 1\n")
 	m := NewWorktreeManager(d.run, d.data, "")
 	m.SetRiftBinary(bin)
 	m.SetUseRift(true)

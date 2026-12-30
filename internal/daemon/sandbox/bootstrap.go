@@ -1208,7 +1208,8 @@ func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo,
 	if err != nil {
 		return err
 	}
-	if status == http.StatusUnauthorized && !held {
+	// The text is from every novad so far. The provider's proxy can send a 401 too.
+	if status == http.StatusUnauthorized && !held && strings.TrimSpace(string(body)) == "unauthorized" {
 		return errTokenRefused
 	}
 	var reply struct {

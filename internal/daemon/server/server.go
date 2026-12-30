@@ -1116,7 +1116,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		for _, h := range all {
 			if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Sandbox.SandboxState == sandbox.StateRunning {
 				h.Sandbox.CachedThreads = s.knownBoatThreads(h.ID)
-				_, _ = s.store.UpsertHost(ctx, h)
+				_, _ = s.store.UpdateHost(ctx, h)
 			}
 		}
 	}
