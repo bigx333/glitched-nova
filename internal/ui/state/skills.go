@@ -285,6 +285,7 @@ func (s *AppState) updateSkills(names []string, scope, projectID, busyKey string
 		return
 	}
 	s.Touch(DomainData)
+	updates := slices.Clone(s.SkillUpdates) // a check may change them meanwhile
 	var res *protocol.SkillUpdateResult
 	var listRes protocol.SkillListResult
 	s.askHub(func(ctx context.Context, hub Backend) error {
@@ -309,7 +310,7 @@ func (s *AppState) updateSkills(names []string, scope, projectID, busyKey string
 			return
 		}
 		s.takeSkills(listRes.Skills, func(sk protocol.Skill) bool {
-			_, outdated := FindSkillUpdate(s.SkillUpdates, sk)
+			_, outdated := FindSkillUpdate(updates, sk)
 			return sk.ID == busyKey || busyKey == allSkills && outdated
 		})
 		updatedSet := make(map[string]bool, len(names))

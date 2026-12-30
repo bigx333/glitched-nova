@@ -51,10 +51,12 @@ func TestOldSkillListKeepsNewerChanges(t *testing.T) {
 
 type skillLister struct {
 	BaseBackend
-	skills []protocol.Skill
+	skills   []protocol.Skill
+	updating func()
 }
 
-func (*skillLister) SkillUpdate(context.Context, protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error) {
+func (l *skillLister) SkillUpdate(context.Context, protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error) {
+	l.updating()
 	return nil, nil
 }
 
@@ -62,9 +64,12 @@ func (l *skillLister) ListSkills(context.Context, protocol.SkillListParams) (pro
 	return protocol.SkillListResult{Skills: l.skills}, nil
 }
 
-// Updating all skills replaces those that had an update, and no others.
+// Updating all skills replaces those that had an update, and no others, also if
+// a check finds other updates meanwhile.
 func TestUpdateAllLeavesOtherSkills(t *testing.T) {
-	s := NewAppState(&skillLister{skills: []protocol.Skill{{ID: "a", Name: "a", Content: "new"}, {ID: "b", Name: "b", Content: "old"}}})
+	hub := &skillLister{skills: []protocol.Skill{{ID: "a", Name: "a", Content: "new"}, {ID: "b", Name: "b", Content: "old"}}}
+	s := NewAppState(hub)
+	hub.updating = func() { s.SkillUpdates[0] = protocol.SkillUpdateInfo{Name: "b", UpdateAvailable: true} }
 	s.Skills = []protocol.Skill{{ID: "a", Name: "a", Content: "old"}, {ID: "b", Name: "b", Content: "installed again meanwhile"}}
 	s.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "a", UpdateAvailable: true}}
 	s.UpdateAllSkills()
