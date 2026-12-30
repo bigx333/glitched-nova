@@ -225,15 +225,15 @@ func (s *Server) threadFolder(ctx context.Context, th protocol.Thread) string {
 	return ""
 }
 
-// recordBranch notes the branch now checked out in dir on a thread, unless the
-// thread has moved to another checkout since.
-func (s *Server) recordBranch(ctx context.Context, threadID, dir, branch string) {
+// recordBranch notes the branch in status on a thread, unless the thread has
+// moved to another checkout since.
+func (s *Server) recordBranch(ctx context.Context, threadID string, status protocol.GitStatus) {
 	th, err := s.store.GetThread(ctx, threadID)
 	if err != nil {
 		return
 	}
-	if cur := s.threadFolder(ctx, th); cur != "" && s.git.SameCheckout(ctx, cur, dir) {
-		_ = s.store.UpdateThreadBranch(ctx, th, branch)
+	if dir := s.threadFolder(ctx, th); dir != "" && s.git.InCheckout(ctx, dir, status.WorktreePath) {
+		_ = s.store.UpdateThreadBranch(ctx, th, status.Branch)
 	}
 }
 
@@ -324,7 +324,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		if p.ThreadID != "" {
-			s.recordBranch(ctx, p.ThreadID, dir, status.Branch)
+			s.recordBranch(ctx, p.ThreadID, status)
 		}
 		s.emitGitChange(p.ThreadID, dir, status, "invocation")
 		return status, nil

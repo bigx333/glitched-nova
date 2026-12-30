@@ -333,18 +333,18 @@ func (r *Runner) Checkout(ctx context.Context, dir, branch string, create bool) 
 	return err
 }
 
-// SameCheckout reports whether two folders are in one checkout, and so share a
-// branch.
-func (r *Runner) SameCheckout(ctx context.Context, a, b string) bool {
-	if a == b {
-		return true
-	}
-	x, err := r.topLevel(ctx, a)
+// InCheckout reports whether dir is in the checkout whose top folder is top.
+func (r *Runner) InCheckout(ctx context.Context, dir, top string) bool {
+	got, err := r.topLevel(ctx, dir)
 	if err != nil {
 		return false
 	}
-	y, err := r.topLevel(ctx, b)
-	return err == nil && x == y
+	x, err := os.Stat(got)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(top)
+	return err == nil && os.SameFile(x, y)
 }
 
 // Log returns up to limit recent commits from HEAD.
