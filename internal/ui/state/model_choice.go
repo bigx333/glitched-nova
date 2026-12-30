@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -79,26 +80,34 @@ func (s *AppState) ModelGroups() []ModelGroup {
 	return out
 }
 
-// FavoritesFirst returns models as a picker lists them. Only a list to choose
-// from is sorted: without a default, a provider's first model is run.
+// FavoritesFirst returns models as a picker lists them: the favorites of each
+// provider before its others. Only a list to choose from is sorted: without a
+// default, a provider's first model is run.
 func (s *AppState) FavoritesFirst(models []protocol.ModelInfo) []protocol.ModelInfo {
-	favorite := func(m protocol.ModelInfo) bool {
+	place := map[string]int{}
+	for i, m := range models {
+		if _, ok := place[m.ProviderID]; !ok {
+			place[m.ProviderID] = i
+		}
+	}
+	rank := func(m protocol.ModelInfo) int {
 		// The settings change s.Models; a provider's own list follows later.
-		i := slices.IndexFunc(s.Models, func(x protocol.ModelInfo) bool { return x.ID == m.ID && x.ProviderID == m.ProviderID })
+		i := slices.IndexFunc(s.Models, func(x protocol.ModelInfo) bool {
+			return x.ID == m.ID && x.ProviderID == m.ProviderID && x.HostID == m.HostID
+		})
 		if i >= 0 {
-			return s.Models[i].Favorite
+			m = s.Models[i]
 		}
-		return m.Favorite
-	}
-	var first, rest []protocol.ModelInfo
-	for _, m := range models {
-		if favorite(m) {
-			first = append(first, m)
-		} else {
-			rest = append(rest, m)
+		if m.Favorite {
+			return 0
 		}
+		return 1
 	}
-	return append(first, rest...)
+	out := slices.Clone(models)
+	slices.SortStableFunc(out, func(a, b protocol.ModelInfo) int {
+		return cmp.Or(cmp.Compare(place[a.ProviderID], place[b.ProviderID]), cmp.Compare(rank(a), rank(b)))
+	})
+	return out
 }
 
 func IsDefaultModel(g ModelGroup, m protocol.ModelInfo) bool {
