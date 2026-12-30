@@ -24,6 +24,7 @@ type phoneIssueHub struct {
 	updates  []protocol.IssueUpdateParams
 	fail     error
 	onList   func() // Runs before the list is answered.
+	onCreate func() // The same for a new issue.
 }
 
 func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result any) error {
@@ -59,6 +60,9 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 		}
 		return copyJSON(*iss, result)
 	case protocol.IssueCreateParams:
+		if h.onCreate != nil {
+			h.onCreate()
+		}
 		iss := protocol.Issue{
 			ID: "new", Code: "CAP-99", Title: p.Title, Description: p.Description,
 			StateID: nonEmpty(p.StateID, "todo"), Priority: p.Priority, ProjectID: p.ProjectID,
@@ -236,7 +240,7 @@ func TestPhoneIssueScreen(t *testing.T) {
 	wantTexts(t, tt, "the hub is read-only")
 
 	// A comment that is refused stays written.
-	draft := sh.issues.talk.Drafts("i1").Comment
+	draft := sh.issues.talk.Drafts(st, "i1").Comment
 	draft.Set("Done now.")
 	tt.Frame()
 	tapByLabel(t, tt, "Send comment")
@@ -285,6 +289,7 @@ func TestPhoneIssueForm(t *testing.T) {
 		return is.forms[is.formFor.Peek()]
 	}
 	f := open("New issue")
+	wantTexts(t, tt, "Priority High")
 	tapByLabel(t, tt, "Create issue") // off: it has no title
 	if len(hub.issues) != 3 {
 		t.Fatal("made an issue without a title")
@@ -311,6 +316,7 @@ func TestPhoneIssueForm(t *testing.T) {
 	is.open.Set("i1")
 	tt.Frame()
 	f = open("Edit issue")
+	wantNoTexts(t, tt, "Priority High") // It has a sheet of its own, which changes it one at a time.
 	f.desc.Set("Better words.")
 	is.formSheet.Set(false)
 	advanceFrames(tt, 600*time.Millisecond)
@@ -356,6 +362,36 @@ func TestPhoneIssuesOfAnotherHub(t *testing.T) {
 		if v.issue != "" {
 			t.Errorf("back leads to issue %q of the last hub", v.issue)
 		}
+	}
+}
+
+// An answer from one hub leaves alone what is written for another one.
+func TestPhoneIssueFormsAreOfOneHub(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	is := sh.issues
+	st.ActiveHub = state.HubProfileView{ID: "A"}
+	open := func(title string) *issueForm {
+		openIssueForm(st, is, "")
+		f := is.forms[is.formFor.Peek()]
+		if f.title.Peek() != "" {
+			t.Errorf("the form for %s has %q", title, f.title.Peek())
+		}
+		f.title.Set(title)
+		return f
+	}
+	open("For A")
+	var onB *issueForm
+	hub.onCreate = func() {
+		st.ResetForHubSwitch()
+		st.ActiveHub = state.HubProfileView{ID: "B"}
+		st.Touch(state.DomainData)
+		tt.Frame()
+		onB = open("For B")
+	}
+	key := is.formFor.Peek()
+	saveIssueForm(st, is, key, is.forms[key])
+	if onB == nil || is.forms[is.formFor.Peek()] != onB || !is.formSheet.Peek() || is.open.Peek() != "" || is.forms[key] != nil {
+		t.Errorf("sheet %v, open %q, forms %v", is.formSheet.Peek(), is.open.Peek(), is.forms)
 	}
 }
 
@@ -405,6 +441,7 @@ func TestPhoneIssuePriorityAndLabels(t *testing.T) {
 	hub, st, sh, tt := issuePhone(t)
 	st.IssueLabels = phoneIssueLabels()
 	st.Issues[0].UpdatedAt = tt.Now().Add(-3 * time.Hour)
+	hub.issues[0].UpdatedAt = st.Issues[0].UpdatedAt
 	sh.issues.open.Set("i1")
 	advanceFrames(tt, 100*time.Millisecond)
 	wantTexts(t, tt, "Updated 3h ago")

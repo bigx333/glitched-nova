@@ -77,7 +77,7 @@ func TestWhatTheHubRefusesGoesBack(t *testing.T) {
 		do func()
 		ok func() bool
 	}{
-		"issue state":     {func() { moveIssueToState(st, "i", "done", "Done") }, func() bool { return st.Issues[0].StateID == "todo" }},
+		"issue state":     {func() { st.MoveIssues([]string{"i"}, "done") }, func() bool { return st.Issues[0].StateID == "todo" }},
 		"automation off":  {func() { toggleAutomation(st, &as, "two", false) }, func() bool { return st.Automations[1].Enabled }},
 		"automation gone": {func() { deleteAutomation(st, &as, "one") }, func() bool { return len(st.Automations) == 2 && st.Automations[0].ID == "one" }},
 		"issue priority":  {func() { st.SetIssuePriority("i", protocol.IssuePriorityHigh) }, func() bool { return st.Issues[0].Priority == protocol.IssuePriorityLow }},
@@ -447,6 +447,33 @@ func (b *deadlineBackend) Call(ctx context.Context, method string, _, result any
 
 // The menus of an issue are off while the hub has yet to answer to their last
 // choice: a second one would do nothing.
+// Archive leaves the issue selected that it skips, as its last change is
+// unanswered.
+func TestSkippedIssuesStaySelected(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "no", Name: "Canceled", Category: protocol.IssueCategoryCanceled}}
+	st.Issues = []protocol.Issue{{ID: "i", Title: "One", StateID: "no"}, {ID: "j", Title: "Two", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SetViewMode(0)
+	pg.Issues.Selected.Add("i")
+	pg.Issues.Selected.Add("j")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	bk.call = func(string, any, any) error {
+		bk.call = func(string, any, any) error { return nil }
+		tt.Frame()
+		if err := tt.Click("Archive"); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	st.MoveIssue("i", "todo")
+	if !pg.Issues.Selected.PeekHas("i") || pg.Issues.Selected.PeekHas("j") || st.FindIssue("j").StateID != "no" {
+		t.Errorf("i selected %v, j %v; issues %+v", pg.Issues.Selected.PeekHas("i"), pg.Issues.Selected.PeekHas("j"), st.Issues)
+	}
+}
+
 func TestIssueMenusAreOffWhileSaving(t *testing.T) {
 	bk := &hookBackend{}
 	st, pg, tt := newHookEnv(t, bk)

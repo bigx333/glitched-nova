@@ -195,7 +195,7 @@ func CreateIssue(ctx context.Context, call func(context.Context, string, any, an
 // ShowIssue puts what the hub answered in the list: a new issue first, one
 // that is there already in its place.
 func (s *AppState) ShowIssue(iss protocol.Issue) {
-	s.keepIssueChanges(&iss)
+	s.keepIssueEdits(&iss)
 	if cur := s.FindIssue(iss.ID); cur != nil {
 		*cur = iss
 	} else {
@@ -210,11 +210,14 @@ type IssueDrafts struct {
 	Desc, Comment *ui.Signal[string]
 }
 
+// issueOnHub names an issue. Two hubs can have the same one.
+type issueOnHub struct{ hub, id string }
+
 // IssueTalk has the comments of the issues that were opened, and what is being
 // written about them.
 type IssueTalk struct {
 	Comments map[string][]protocol.IssueComment // by issue
-	drafts   map[string]*IssueDrafts
+	drafts   map[issueOnHub]*IssueDrafts
 	loading  map[string]bool
 	again    map[string]bool   // changed while they were read
 	problem  map[string]string // why they couldn't be read
@@ -228,7 +231,7 @@ func (t *IssueTalk) ensure() {
 		t.problem, t.posting, t.rev = make(map[string]string), make(map[string]bool), ui.NewSignal(uint64(0))
 	}
 	if t.drafts == nil {
-		t.drafts = make(map[string]*IssueDrafts)
+		t.drafts = make(map[issueOnHub]*IssueDrafts)
 	}
 }
 
@@ -237,13 +240,14 @@ func (t *IssueTalk) touch() { t.rev.Set(t.rev.Peek() + 1) }
 // OnlyDrafts returns the talk without the comments, for another hub.
 func (t *IssueTalk) OnlyDrafts() IssueTalk { return IssueTalk{drafts: t.drafts} }
 
-// Drafts returns what is being written about the issue id.
-func (t *IssueTalk) Drafts(id string) *IssueDrafts {
+// Drafts returns what is being written about the issue id of the hub on screen.
+func (t *IssueTalk) Drafts(s *AppState, id string) *IssueDrafts {
 	t.ensure()
-	d := t.drafts[id]
+	key := issueOnHub{s.ActiveHub.ID, id}
+	d := t.drafts[key]
 	if d == nil {
 		d = &IssueDrafts{Editing: ui.NewSignal(false), Desc: ui.NewSignal(""), Comment: ui.NewSignal("")}
-		t.drafts[id] = d
+		t.drafts[key] = d
 	}
 	return d
 }
@@ -251,12 +255,12 @@ func (t *IssueTalk) Drafts(id string) *IssueDrafts {
 // Unsaved names the issues whose description or comment is half written.
 func (t *IssueTalk) Unsaved(s *AppState) []string {
 	var out []string
-	for id, d := range t.drafts {
+	for key, d := range t.drafts {
 		if !d.Editing.Peek() && strings.TrimSpace(d.Comment.Peek()) == "" {
 			continue
 		}
 		name := "an issue"
-		if iss := s.FindIssue(id); iss != nil {
+		if iss := s.FindIssue(key.id); iss != nil && key.hub == s.ActiveHub.ID {
 			name = iss.Code + " " + iss.Title
 		}
 		out = append(out, name)
@@ -319,7 +323,7 @@ func (t *IssueTalk) Posting(id string) bool {
 // Post sends the comment written about the issue id. The draft goes once the
 // hub has it, and stays if it is refused.
 func (t *IssueTalk) Post(s *AppState, id string) {
-	draft := t.Drafts(id).Comment
+	draft := t.Drafts(s, id).Comment
 	body := strings.TrimSpace(draft.Peek())
 	if body == "" || t.posting[id] || s.Backend == nil {
 		return

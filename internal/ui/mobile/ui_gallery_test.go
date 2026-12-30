@@ -748,7 +748,7 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 640)
 			g.tt.SetInsets(47, 0, 300, 0)
 			openGalIssue(g)
-			g.sh.issues.talk.Drafts("i0").Comment.Set("It also happens on a narrow phone, with the keyboard open.")
+			g.sh.issues.talk.Drafts(g.st, "i0").Comment.Set("It also happens on a narrow phone, with the keyboard open.")
 		})},
 		{name: "issue-refused", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
 			openGalIssue(g)
@@ -785,7 +785,7 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.SetInsets(47, 0, 300, 0)
 			openGalIssue(g)
 			openIssueForm(g.st, g.sh.issues, "i0")
-			g.sh.issues.forms["i0"].problem.Set("The hub refused the change.")
+			g.sh.issues.forms[g.sh.issues.formFor.Peek()].problem.Set("The hub refused the change.")
 		})},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},

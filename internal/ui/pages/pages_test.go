@@ -1890,7 +1890,7 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add comment -> calls issue.addComment and appends daemon ID
-	pg.Issues.Drafts("iss-1").Comment.Set("New daemon comment")
+	pg.Issues.Drafts(st, "iss-1").Comment.Set("New daemon comment")
 	tt.Frame()
 	if err := tt.Click("Comment"); err != nil {
 		t.Fatalf("click Comment: %v", err)
@@ -4988,9 +4988,9 @@ func TestDraftsStayWithTheirPullAndIssue(t *testing.T) {
 
 	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
 	tt.Frame()
-	pg.Issues.Drafts("iss-1").Comment.Set("for one")
-	pg.Issues.Drafts("iss-1").Desc.Set("half written")
-	pg.Issues.Drafts("iss-1").Editing.Set(true)
+	pg.Issues.Drafts(st, "iss-1").Comment.Set("for one")
+	pg.Issues.Drafts(st, "iss-1").Desc.Set("half written")
+	pg.Issues.Drafts(st, "iss-1").Editing.Set(true)
 	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-2"})
 	tt.Frame()
 	if err := tt.Click("Comment"); err != nil {
@@ -5001,7 +5001,7 @@ func TestDraftsStayWithTheirPullAndIssue(t *testing.T) {
 	}
 	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
 	tt.Frame()
-	if d := pg.Issues.Drafts("iss-1"); d.Comment.Peek() != "for one" || d.Desc.Peek() != "half written" || !d.Editing.Peek() {
+	if d := pg.Issues.Drafts(st, "iss-1"); d.Comment.Peek() != "for one" || d.Desc.Peek() != "half written" || !d.Editing.Peek() {
 		t.Error("the drafts of iss-1 are gone")
 	}
 }

@@ -35,8 +35,8 @@ type issuesUI struct {
 	stateSheet, prioritySheet, labelsSheet *ui.Signal[bool]
 
 	formSheet *ui.Signal[bool]
-	formFor   *ui.Signal[string]    // the issue it edits, or "" for a new one
-	forms     map[string]*issueForm // by issue; what is half written stays
+	formFor   *ui.Signal[string]    // the one of forms that it shows
+	forms     map[string]*issueForm // by hub and issue; what is half written stays
 }
 
 func newIssuesUI() *issuesUI {
@@ -81,10 +81,6 @@ func (s *Shell) watchIssuesHub(st *state.AppState) {
 		is.closeSheets()
 		is.refreshing.Set(false)
 		is.talk = is.talk.OnlyDrafts()
-		if f := is.forms[""]; f != nil {
-			f.project.Set("")
-			f.state.Set("")
-		}
 	})
 }
 
@@ -606,7 +602,7 @@ func renderIssueComments(s *Shell, id string) {
 }
 
 func renderCommentBox(st *state.AppState, is *issuesUI, id string) {
-	commentBar("mobile-issue-comment", is.talk.Drafts(id).Comment, func() bool { return is.talk.Posting(id) }, func() { is.talk.Post(st, id) })
+	commentBar("mobile-issue-comment", is.talk.Drafts(st, id).Comment, func() bool { return is.talk.Posting(id) }, func() { is.talk.Post(st, id) })
 }
 
 // commentBar is the row under a screen in which a comment is written.
@@ -654,7 +650,7 @@ func textBox(key string, value *ui.Signal[string], placeholder, label string, mi
 type issueForm struct {
 	was            protocol.Issue // what is edited, as it was when the form opened
 	title, desc    *ui.Signal[string]
-	project, state *ui.Signal[string] // of a new issue
+	project, state *ui.Signal[string] // of a new issue, as is the priority
 	priority       *ui.Signal[protocol.IssuePriority]
 	busy           *ui.Signal[bool]
 	problem        *ui.Signal[string] // why it was not saved
@@ -675,7 +671,8 @@ func (f *issueForm) written() bool {
 // openIssueForm opens the form of the issue id, or of a new one. It has what
 // was written before and not saved.
 func openIssueForm(st *state.AppState, is *issuesUI, id string) {
-	if f := is.forms[id]; f == nil || !f.written() && !f.busy.Peek() {
+	key := st.ActiveHub.ID + " " + id
+	if f := is.forms[key]; f == nil || !f.written() && !f.busy.Peek() {
 		was := protocol.Issue{ProjectID: is.project.Peek(), Priority: protocol.IssuePriorityMedium}
 		if id != "" {
 			cur := st.FindIssue(id)
@@ -684,25 +681,25 @@ func openIssueForm(st *state.AppState, is *issuesUI, id string) {
 			}
 			was = *cur
 		}
-		is.forms[id] = newIssueForm(was)
+		is.forms[key] = newIssueForm(was)
 	}
-	is.formFor.Set(id)
+	is.formFor.Set(key)
 	is.formSheet.Set(true)
 }
 
 func renderIssueFormSheet(st *state.AppState, s *Shell) {
 	is := s.issues
 	Sheet(is.formSheet, SheetSpec{Detents: []float32{0.92}, Label: "Issue form"}, func() {
-		ui.DynamicOn(is.formFor.Get, func(id string) {
-			if f := is.forms[id]; f != nil {
-				renderIssueForm(st, is, id, f)
+		ui.DynamicOn(is.formFor.Get, func(key string) {
+			if f := is.forms[key]; f != nil {
+				renderIssueForm(st, is, key, f)
 			}
 		})
 	})
 }
 
-func renderIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
-	title, action := "New issue", "Create"
+func renderIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm) {
+	id, title, action := f.was.ID, "New issue", "Create"
 	if id != "" {
 		title, action = "Edit "+f.was.Code, "Save"
 	}
@@ -711,7 +708,7 @@ func renderIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) 
 		Label(SheetTitle, title, style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
 		Button("mobile-issue-form-discard", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Discard"}).OnClick(func() {
 			if !f.busy.Peek() {
-				delete(is.forms, id)
+				delete(is.forms, key)
 			}
 			is.formSheet.Set(false)
 		})
@@ -721,7 +718,7 @@ func renderIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) 
 			Button("mobile-issue-form-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: action, AccessLabel: action + " issue", Loading: busy, Disabled: off}).OnClick(func() {
 				if !off {
 					mygo.Haptics.Light()
-					saveIssueForm(st, is, id, f)
+					saveIssueForm(st, is, key, f)
 				}
 			})
 		})
@@ -742,7 +739,7 @@ func renderIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) 
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainData)
 					cur := st.FindIssue(id)
-					if cur != nil && (cur.Description != f.was.Description && f.desc.Get() != f.was.Description || cur.Title != f.was.Title && f.title.Get() != f.was.Title || cur.Priority != f.was.Priority && f.priority.Get() != f.was.Priority) {
+					if cur != nil && (cur.Description != f.was.Description && f.desc.Get() != f.was.Description || cur.Title != f.was.Title && f.title.Get() != f.was.Title) {
 						Notice(theme.ToneWarning, "This issue changed while you were editing. Saving replaces what is newer.")
 					}
 				})
@@ -764,14 +761,14 @@ func renderIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) 
 					}
 					return out
 				}, st)
+				renderIssueChips("Priority", f.priority, func() []issueChoiceOf[protocol.IssuePriority] {
+					var out []issueChoiceOf[protocol.IssuePriority]
+					for _, pr := range state.IssuePriorities {
+						out = append(out, issueChoiceOf[protocol.IssuePriority]{id: pr, name: state.IssuePriorityLabel(pr)})
+					}
+					return out
+				}, st)
 			}
-			renderIssueChips("Priority", f.priority, func() []issueChoiceOf[protocol.IssuePriority] {
-				var out []issueChoiceOf[protocol.IssuePriority]
-				for _, pr := range state.IssuePriorities {
-					out = append(out, issueChoiceOf[protocol.IssuePriority]{id: pr, name: state.IssuePriorityLabel(pr)})
-				}
-				return out
-			}, st)
 		})
 	})
 }
@@ -807,15 +804,14 @@ func renderIssueChips[T comparable](title string, value *ui.Signal[T], choices f
 
 // saveIssueForm sends the form. It stays open with the reason if the hub
 // refuses.
-func saveIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
-	title := strings.TrimSpace(f.title.Peek())
-	desc, priority := f.desc.Peek(), f.priority.Peek()
+func saveIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm) {
+	id, title := f.was.ID, strings.TrimSpace(f.title.Peek())
+	desc := f.desc.Peek()
 	if title == "" || f.busy.Peek() || st.Backend == nil {
 		return
 	}
 	done := func(iss protocol.Issue) {
-		delete(is.forms, id)
-		if is.formFor.Peek() == id {
+		if is.formFor.Peek() == key {
 			is.formSheet.Set(false)
 		}
 		if iss.ID != "" {
@@ -824,7 +820,7 @@ func saveIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
 	}
 	call, epoch := st.PinHub().Call, st.HubEpoch()
 	var got protocol.Issue
-	made := protocol.IssueCreateParams{Title: title, Description: desc, Priority: priority, ProjectID: f.project.Peek(), StateID: f.state.Peek()}
+	made := protocol.IssueCreateParams{Title: title, Description: desc, Priority: f.priority.Peek(), ProjectID: f.project.Peek(), StateID: f.state.Peek()}
 	work := func(ctx context.Context) (err error) {
 		got, err = state.CreateIssue(ctx, call, made)
 		return err
@@ -837,10 +833,8 @@ func saveIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
 		if desc != f.was.Description {
 			p.Description = &desc
 		}
-		if priority != f.was.Priority {
-			p.Priority = &priority
-		}
-		if p.Title == nil && p.Description == nil && p.Priority == nil {
+		if p.Title == nil && p.Description == nil {
+			delete(is.forms, key)
 			done(protocol.Issue{})
 			return
 		}
@@ -854,8 +848,8 @@ func saveIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
 			f.problem.Set(err.Error())
 			return
 		}
+		delete(is.forms, key) // It is of the hub that has saved it.
 		if epoch != st.HubEpoch() {
-			delete(is.forms, id)
 			return
 		}
 		done(got)
