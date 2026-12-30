@@ -6,6 +6,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"glitched-nova/internal/protocol"
 )
 
 // noEnterpriseEnv keeps GitHub Enterprise tokens out of github.com lookups.
@@ -55,6 +57,9 @@ func isPlaceholderHTTPUser(u string) bool {
 // token@host forms while preserving ssh://git@host and git@host:path URLs. A
 // query or fragment can hold a token too, so both are cut off.
 func RedactURL(rawURL string) string {
+	if helper, address := protocol.CutRemoteHelper(rawURL); helper != "" {
+		return helper + RedactURL(address)
+	}
 	if scheme, after, ok := strings.Cut(rawURL, "://"); ok {
 		if i := strings.IndexAny(after, "?#"); i >= 0 {
 			if _, err := url.Parse(strings.TrimSpace(rawURL)); err != nil && strings.Contains(after[i:], "@") {
@@ -128,6 +133,7 @@ func cutUserinfo(rawURL string) (scheme, user, pass, rest string, ok bool) {
 // URLSecrets returns what is secret in rawURL so callers can scrub it from
 // errors: its credentials, its query and its fragment.
 func URLSecrets(rawURL string) []string {
+	_, rawURL = protocol.CutRemoteHelper(rawURL)
 	out := userinfoSecrets(rawURL)
 	_, after, ok := strings.Cut(strings.TrimSpace(rawURL), "://")
 	i := strings.IndexAny(after, "?#")
