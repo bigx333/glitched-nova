@@ -11,12 +11,17 @@ import (
 // it before asking the hub for them. Safe from any goroutine.
 func (s *AppState) PreferencesSeq() uint64 { return s.prefsSeq.Load() }
 
+// AwaitHubPreferences has every save refused until ApplyHubPreferences: until
+// then Preferences are the defaults, or those of the hub shown before.
+func (s *AppState) AwaitHubPreferences() { s.prefsAwaited = true }
+
 // ApplyHubPreferences takes over the hub's preferences, but keeps every field
 // that was changed here since the hub was last known: what is typed and not
 // saved yet, or on its way. asked is PreferencesSeq from before the hub was
 // asked. It reports false when a save began or ended since then: the answer
 // may be from before it, so ask again.
 func (s *AppState) ApplyHubPreferences(prefs protocol.AppPreferences, asked uint64) bool {
+	s.prefsAwaited = false
 	if s.hubPrefs == nil {
 		s.hubPrefs = clonePreferences(prefs)
 		s.ApplyPreferences(prefs)
