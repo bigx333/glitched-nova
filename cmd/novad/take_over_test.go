@@ -489,6 +489,57 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 	}
 }
 
+// A novad that hangs may be busy with the user's work, whatever its token is.
+func TestTakeOverLeavesAFrozenNovadAlone(t *testing.T) {
+	exe, _ := needsProc(t)
+	origAsk := askNovadTimeout
+	askNovadTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { askNovadTimeout = origAsk })
+	dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
+	active, staged := filepath.Join(dir, "remote-token"), filepath.Join(dir, "novad-starts", "1")
+	if err := lifecycle.WriteRemoteToken(active, "its-token"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "daemon", "--data-dir", dir, "--listen", addr, "--remote-token-file", active)
+	cmd.Env = append(os.Environ(), envTestNovad+"=real")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	for deadline := time.Now().Add(30 * time.Second); ticketStatus(t, addr, "its-token") != http.StatusOK; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("it doesn't listen")
+		}
+	}
+	take := func(token string) (bool, error) {
+		t.Helper()
+		if err := lifecycle.WriteRemoteToken(staged, token); err != nil {
+			t.Fatal(err)
+		}
+		kept, lock, err := takeOver(t.Context(), dir, addr, staged, active)
+		_ = lock.Unlock()
+		return kept, err
+	}
+	if err := cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{"its-token", "another"} {
+		if kept, err := take(token); kept || err == nil || !strings.Contains(err.Error(), "running but doesn't answer") {
+			t.Errorf("%s: kept %v, error %v", token, kept, err)
+		}
+	}
+	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	askNovadTimeout = origAsk
+	if kept, err := take("its-token"); !kept || err != nil {
+		t.Errorf("once it goes on: kept %v, error %v", kept, err)
+	}
+	if status := ticketStatus(t, addr, "its-token"); status != http.StatusOK {
+		t.Errorf("its token gets status %d", status)
+	}
+}
+
 // The hub mustn't take a start for good that ends before novad listens.
 func TestStartThatFailsAfterTheOldNovadStoppedIsReported(t *testing.T) {
 	exe, _ := needsProc(t)
