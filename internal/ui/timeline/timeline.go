@@ -14,6 +14,9 @@ import (
 	"glitched-nova/internal/visual"
 )
 
+// SummaryTitle names a KindSummaryCard, which shows its text once opened.
+const SummaryTitle = "Context compacted"
+
 // Kind says what an Entry shows.
 type Kind uint8
 
@@ -289,29 +292,29 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 			appendItemsEntries(m.ID, attached)
 		}
 
-		switch {
-		case IsError(m):
+		switch MessageKind(m) {
+		case KindErrorRow:
 			entries = append(entries, Entry{
 				Key:        "err-" + m.ID,
 				Kind:       KindErrorRow,
 				MessageIdx: i,
 				Detail:     ErrorDetail(m),
 			})
-		case isCompactionMessage(m):
+		case KindSummaryCard:
 			entries = append(entries, Entry{
 				Key:        "summary-" + m.ID,
 				Kind:       KindSummaryCard,
 				MessageIdx: i,
-				Title:      "Context compacted",
+				Title:      SummaryTitle,
 				Detail:     m.Text,
 			})
-		case state.IsCaptainBootstrapMessage(m):
+		case KindCaptainBootstrap:
 			entries = append(entries, Entry{
 				Key:        "bootstrap-" + m.ID,
 				Kind:       KindCaptainBootstrap,
 				MessageIdx: i,
 			})
-		case m.Role == protocol.RoleUser:
+		case KindUserMessage:
 			entries = append(entries, Entry{
 				Key:        "user-" + m.ID,
 				Kind:       KindUserMessage,
@@ -397,6 +400,21 @@ func compareTime(a, b time.Time) int {
 		return -1
 	}
 	return a.Compare(b)
+}
+
+// MessageKind returns the kind of row that shows m.
+func MessageKind(m protocol.Message) Kind {
+	switch {
+	case IsError(m):
+		return KindErrorRow
+	case isCompactionMessage(m):
+		return KindSummaryCard
+	case state.IsCaptainBootstrapMessage(m):
+		return KindCaptainBootstrap
+	case m.Role == protocol.RoleUser:
+		return KindUserMessage
+	}
+	return KindAgentMessage
 }
 
 func isCompactionMessage(m protocol.Message) bool {

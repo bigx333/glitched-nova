@@ -239,7 +239,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 							theme.Spinner(IconTab, theme.Current().TextMuted)
 							Label(Body, "Loading messages…", mygostyle.Color{})
 						})
-					}, func() { renderChatEmpty(st, s, threadID) })
+					}, func() { renderNoMessages(st, s, threadID) })
 				})
 			})
 	})

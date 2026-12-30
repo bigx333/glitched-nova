@@ -104,6 +104,7 @@ type Shell struct {
 	messageLoads            uint64
 	MessagesRetryAfter      map[string]time.Time
 	MessagesFailures        map[string]int
+	messagesError           map[string]string // why the last load of a chat failed
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's
@@ -366,6 +367,9 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.MessagesRetryAfter == nil {
 		s.MessagesRetryAfter = make(map[string]time.Time)
+	}
+	if s.messagesError == nil {
+		s.messagesError = make(map[string]string)
 	}
 	if s.MessagesFailures == nil {
 		s.MessagesFailures = make(map[string]int)

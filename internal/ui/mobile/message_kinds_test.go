@@ -81,7 +81,7 @@ func messageKinds() []messageKind {
 		{"agent error", addMessage(protocol.Message{Role: agent, Text: "It broke", Status: "error"}), []string{"It broke"}},
 		{"compaction", addMessage(protocol.Message{Role: system, Text: "A long summary"}), []string{"Context compacted"}},
 		{"compaction by the agent", addMessage(protocol.Message{Role: agent, Text: "A long summary", Parts: []protocol.ContentPart{{Type: "compact"}}}), []string{"Context compacted"}},
-		{"crew report", addItem(crewReport("completed", "Crew completed: Build")), []string{"Crew completed: Build", "Completed", "What the crew says"}},
+		{"failed crew report", addItem(crewReport("failed", "Crew failed: Build")), []string{"Crew failed: Build", "Failed", "What the crew says"}},
 		{"crew needs you", addItem(crewReport("needs_you", "Agent update: Build")), []string{"Agent update: Build", "Needs you", "What the crew says"}},
 		{"message to an agent", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "message_agent", Title: "message_agent"}), []string{"1 tool action"}},
 		{"visual error", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "html_render", Phase: protocol.TurnPhaseFailed, Error: "The page is too big"}), []string{"The page is too big"}},
@@ -118,8 +118,11 @@ func kindsState(now time.Time, kinds ...messageKind) *state.AppState {
 
 func desktopKinds(t *testing.T, h float32, kinds ...messageKind) *ui.Tester {
 	t.Helper()
-	st := kindsState(time.Now(), kinds...)
+	var st *state.AppState
 	tt := ui.NewTester(func() {
+		if st == nil {
+			st = kindsState(ui.Current().Now(), kinds...)
+		}
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, kindsThread)
 	}, 920, h)
@@ -130,10 +133,16 @@ func desktopKinds(t *testing.T, h float32, kinds ...messageKind) *ui.Tester {
 
 func phoneKinds(t *testing.T, h float32, kinds ...messageKind) *ui.Tester {
 	t.Helper()
-	st, sh := kindsState(time.Now(), kinds...), NewShell()
-	sh.MessagesLoaded[kindsThread], sh.MachinesFetched, sh.HubsFetched = true, true, true
-	sh.openThread(st, kindsThread)
-	tt := ui.NewTester(func() { RootView(st, sh) }, 390, h)
+	var st *state.AppState
+	sh := NewShell()
+	tt := ui.NewTester(func() {
+		if st == nil {
+			st = kindsState(ui.Current().Now(), kinds...)
+			sh.MessagesLoaded[kindsThread], sh.MachinesFetched, sh.HubsFetched = true, true, true
+			sh.openThread(st, kindsThread)
+		}
+		RootView(st, sh)
+	}, 390, h)
 	tt.SetInsets(47, 0, 34, 0)
 	tt.Frame()
 	tt.Frame()
