@@ -138,10 +138,13 @@ func TestCallersLeaveAStuckWriteWithoutCuttingIt(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("%s returned %v", what, err)
 		}
+		if !errors.Is(err, ErrNotSent) {
+			t.Errorf("%s doesn't say that it never went out", what)
+		}
 	}
 	_ = within(t, "ending a stream", stream.Cancel)
 	cancel()
-	if err := within(t, "the stuck call", func() error { return <-stuck }); !errors.Is(err, context.Canceled) {
+	if err := within(t, "the stuck call", func() error { return <-stuck }); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNotSent) {
 		t.Errorf("the stuck call returned %v", err)
 	}
 
@@ -168,7 +171,7 @@ func TestConnectionWithStuckWritesIsReplaced(t *testing.T) {
 
 	line.block()
 	err := within(t, "a call without a limit", func() error { return c.Call(t.Context(), "test.slow", nil, nil) })
-	if !errors.Is(err, ErrConnectionLost) {
+	if !errors.Is(err, ErrConnectionLost) || errors.Is(err, ErrNotSent) {
 		t.Errorf("the call returned %v", err)
 	}
 	line.open()

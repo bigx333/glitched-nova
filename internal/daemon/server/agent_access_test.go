@@ -371,7 +371,8 @@ func TestProjectCloneTakesNoOptions(t *testing.T) {
 // Lowering a thread's mode doesn't change the turn it is running.
 func TestAgentCannotSteerATurnWithMoreRights(t *testing.T) {
 	ctx := t.Context()
-	srv := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}))
+	adapter := provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	srv := startTestServer(t, adapter)
 	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	thread := func(mode protocol.PermissionMode) *protocol.Thread {
 		th, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: mode, WorktreeMode: "scratch"})
@@ -384,10 +385,42 @@ func TestAgentCannotSteerATurnWithMoreRights(t *testing.T) {
 	if _, err := user.MessageSend(ctx, protocol.MessageSendParams{ThreadID: free.ID, Text: "go"}); err != nil {
 		t.Fatal(err)
 	}
+	waitUntil(t, "the turn to run", func() bool {
+		all := adapter.Sessions()
+		return len(all) == 1 && len(all[0].SentTurns()) == 1
+	})
 	lower := protocol.PermissionMode("ask") // Another name of Supervised.
 	if _, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: free.ID, PermissionMode: &lower}); err != nil {
 		t.Fatal(err)
 	}
 	_, err := newAgentClient(t, srv, asks.ID).MessageSend(ctx, protocol.MessageSendParams{ThreadID: free.ID, Text: "run it"})
 	wantForbidden(t, "message.send into a turn with more rights", err)
+}
+
+// A thread without an access of its own runs with the default, so that is what
+// its agent has too.
+func TestAnAgentOnTheDefaultAccess(t *testing.T) {
+	ctx := t.Context()
+	e := newAgentAccessEnv(t)
+	for _, mode := range []protocol.PermissionMode{protocol.PermissionFullAccess, protocol.PermissionPlan} {
+		e.defaultMode(t, mode)
+		own := e.thread(t, "")
+		agent := newAgentClient(t, e.srv, own.ID)
+		child, err := agent.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Child", ProjectID: e.project.ID, ParentThreadID: own.ID, WorktreeMode: "checkout"})
+		if err != nil || child.PermissionMode != mode {
+			t.Errorf("default %q: child %+v, %v", mode, child, err)
+		}
+		_, err = agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: own.ID, Text: "go on"})
+		wantOK(t, "message", err)
+		if got, err := e.user.ThreadGet(ctx, own.ID); err != nil || got.PermissionMode != "" {
+			t.Errorf("default %q: a message gave the thread %q, %v", mode, got.PermissionMode, err)
+		}
+		edit := protocol.PermissionAutoEdit
+		_, err = agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: own.ID, PermissionMode: &edit})
+		if mode == protocol.PermissionPlan {
+			wantForbidden(t, "more than the default", err)
+		} else {
+			wantOK(t, "less than the default", err)
+		}
+	}
 }

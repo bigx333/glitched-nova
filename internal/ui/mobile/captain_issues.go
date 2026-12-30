@@ -22,7 +22,8 @@ func renderCaptainIssuesPage(st *state.AppState, s *Shell, captainID string) {
 	view := ui.NewMemoFunc(func() issuesView {
 		_ = st.Track(state.DomainData)
 		_ = is.moreRev.Get()
-		return is.viewOf(st, state.CaptainIssues(captainID), false)
+		all := state.CaptainIssues(captainID)
+		return is.viewOf(st, all, all, false)
 	}, issuesView.equal)
 
 	ui.ScrollView().Key("mobile-captain-issues-"+captainID).
@@ -38,7 +39,7 @@ func renderCaptainIssuesPage(st *state.AppState, s *Shell, captainID string) {
 					v := view.Get()
 					switch {
 					case v.waiting:
-						renderIssuesWaiting(st)
+						renderIssuesWaiting(st, is, v.why)
 					case !v.any:
 						EmptyState(panes.NoCaptainIssues)
 					}

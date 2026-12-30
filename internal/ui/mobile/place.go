@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -16,11 +18,22 @@ const placeLabelWidth float32 = 180
 // placeMark shows where a thread runs: the icon of the host's kind and its
 // label. There are no tooltips here, so the label names sandboxes too.
 func placeMark(place state.HostPlace) {
+	label, ink := place.NamedLabel(), theme.ToneNeutral
+	if (place.Kind == state.HostPlaceCloud || place.Kind == state.HostPlaceDocker) && place.Status != "" && place.Tone != theme.ToneSuccess {
+		// Its icon says the kind, so the state takes the word's place.
+		label, ink = strings.TrimSuffix(place.Status+" · "+place.Name, " · "), place.Tone
+	}
 	ui.Row().Label(place.Description()).
 		Style(style.Align(style.Center), style.Gap(4), style.Shrink(1), style.MinWidth(12)).
 		Children(func() {
 			theme.Icon(place.Icon, 12, style.Palette.TextMuted)
-			Label(Meta, place.NamedLabel(), style.Palette.TextMuted).Style(style.SingleLine(true), style.MaxWidth(placeLabelWidth), style.Shrink(1), style.MinWidth(0))
+			Label(Meta, label, style.Color{}).Style(style.TextColor(func() style.Color {
+				if p := theme.Current(); ink != theme.ToneNeutral {
+					return p.Tone(ink).Ink
+				} else {
+					return p.TextMuted
+				}
+			}), style.SingleLine(true), style.MaxWidth(placeLabelWidth), style.Shrink(1), style.MinWidth(0))
 		})
 }
 

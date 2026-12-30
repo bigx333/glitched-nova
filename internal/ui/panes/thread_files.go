@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +25,15 @@ import (
 // has it. The folder is "" for a thread without one.
 func ThreadFolder(st *state.AppState, threadID string) (hostID, root string) {
 	return resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID)
+}
+
+// Below returns the path of a file from the folder that it is in, as both are
+// spelled. A ".." may lead elsewhere than it seems, so it is in none.
+func Below(folder, file string) (string, bool) {
+	if folder == "" || slices.Contains(strings.Split(file, "/"), "..") {
+		return "", false
+	}
+	return strings.CutPrefix(path.Clean(file), strings.TrimSuffix(path.Clean(folder), "/")+"/")
 }
 
 // ListFolder returns a function that reads what is in the folder dir of a

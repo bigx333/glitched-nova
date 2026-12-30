@@ -280,6 +280,9 @@ func (m *mockSandboxAdapter) Exec(_ context.Context, _ map[string]string, id str
 	if params.Env[lifecycle.EnvRemoteToken] != "" {
 		return protocol.SandboxExecResult{Stdout: "nova-token-staged\n"}, nil // as the command that writes it
 	}
+	if strings.Contains(params.Command, ".result") {
+		return protocol.SandboxExecResult{Stdout: "replaced"}, nil // as the new novad
+	}
 	return protocol.SandboxExecResult{
 		ExitCode: 0,
 		Stdout:   "exec:" + params.Command,

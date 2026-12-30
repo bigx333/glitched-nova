@@ -1363,8 +1363,8 @@ type hydrateSnapshot struct {
 	hasCaptains         bool
 	rosterTargets       []rosterTarget
 	captainsEpoch       uint64
-	issues              []protocol.Issue
-	hasIssues           bool
+	issues              *protocol.IssueListResult
+	issuesErr           error
 	issueStates         []protocol.IssueState
 	hasStates           bool
 	issueLabels         []protocol.IssueLabel
@@ -1432,6 +1432,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if !st.ProvidersLoaded {
 			st.ProvidersLoading = true
 		}
+		st.IssuesAsked()
 	})
 
 	var (
@@ -1553,14 +1554,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	fetch(false, protocol.TableIssues, func(c context.Context) error {
 		res, err := cli.IssueList(c, protocol.IssueListParams{})
-		if err != nil {
-			return err
-		}
 		mu.Lock()
-		snap.issues = res.Issues
-		snap.hasIssues = true
-		mu.Unlock()
-		return nil
+		defer mu.Unlock()
+		snap.issues, snap.issuesErr = res, err
+		return err
 	})
 
 	fetch(false, protocol.TableIssueStates, func(c context.Context) error {
@@ -1816,14 +1813,16 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.hasCaptains {
 			st.Captains, st.UnrecordedCaptains = snap.captains, snap.unrecorded
 		}
-		if snap.hasIssues {
-			st.SetIssues(snap.issues)
-		}
 		if snap.hasStates {
-			st.IssueStates = snap.issueStates
+			st.SetIssueStates(snap.issueStates)
 		}
 		if snap.hasLabels {
-			st.IssueLabels = snap.issueLabels
+			st.SetIssueLabels(snap.issueLabels)
+		}
+		if snap.issues != nil {
+			st.ShowIssueList(snap.issues)
+		} else if snap.issuesErr != nil && ctx.Err() == nil {
+			st.IssuesFailed(snap.issuesErr)
 		}
 		if snap.hasAuto {
 			st.Automations = snap.automations
@@ -3808,7 +3807,13 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueList(ctx, protocol.IssueListParams{})
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssues, func() {
-				r.state.SetIssues(res.Issues)
+				r.state.ShowIssueList(res)
+				r.state.Touch(state.DomainData)
+			})
+		} else if err != nil && r.ctx.Err() == nil {
+			// A key of its own: a list that still waits for the UI stays.
+			r.dispatchCDC(protocol.TableIssues+":failed", func() {
+				r.state.IssuesFailed(err)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3817,7 +3822,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueStateList(ctx)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssueStates, func() {
-				r.state.IssueStates = res.States
+				r.state.SetIssueStates(res.States)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3826,7 +3831,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueLabelList(ctx)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssueLabels, func() {
-				r.state.IssueLabels = res.Labels
+				r.state.SetIssueLabels(res.Labels)
 				r.state.Touch(state.DomainData)
 			})
 		}
