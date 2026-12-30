@@ -3435,6 +3435,35 @@ func TestBootstrapStopsWithoutAClearAnswerAboutTheInstalledVersion(t *testing.T)
 	}
 }
 
+// The old novad takes the token too, also if it is about to be stopped for one
+// of another version.
+func TestBootstrapAsksForHealthOnlyOnceTheNewNovadHasDecided(t *testing.T) {
+	mock := &mockBootstrapAdapter{}
+	var early atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mock.mu.Lock()
+		defer mock.mu.Unlock()
+		last := mock.execCalls[len(mock.execCalls)-1]
+		if last.Detached || !strings.Contains(last.Command, "while [ -e "+remoteNovadData+"/remote-token.new/") {
+			early.Store(true)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"ticket":"t"}`))
+	}))
+	defer srv.Close()
+	mock.endpoint = EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: srv.URL}
+	bin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inst := protocol.SandboxInstance{ID: "bx_early", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	if _, err := BootstrapNovad(t.Context(), mock, nil, inst, bin, "tok", DefaultNovadPort); err != nil {
+		t.Fatal(err)
+	}
+	if early.Load() {
+		t.Errorf("asked before the decision: %+v", mock.execCalls)
+	}
+}
+
 type unclearProbeAdapter struct {
 	*mockBootstrapAdapter
 	res protocol.SandboxExecResult

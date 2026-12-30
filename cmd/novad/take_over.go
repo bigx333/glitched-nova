@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -41,10 +40,9 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 		return 0, fmt.Errorf("wait for another start of novad: %w", err)
 	}
 	defer lock.Unlock()
-
 	old, err := novadsOf(dataDir)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("look for a running novad: %w", err)
 	}
 	for _, pid := range old {
 		if runsThisVersion(pid) {
@@ -54,9 +52,7 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 		}
 	}
 	for _, pid := range old {
-		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-			return 0, fmt.Errorf("stop the old novad (pid %d): %w", pid, err)
-		}
+		_ = syscall.Kill(pid, syscall.SIGTERM) // If that fails, it doesn't stop in time.
 	}
 	deadline := time.Now().Add(oldNovadStopTimeout)
 	for _, pid := range old {
@@ -126,7 +122,7 @@ func isNovadOf(pid int, dataDir string) bool {
 }
 
 func runsThisVersion(pid int) bool {
-	mine, err1 := os.Stat("/proc/self/exe")
-	other, err2 := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
-	return err1 == nil && err2 == nil && os.SameFile(mine, other)
+	mine, _ := os.Stat("/proc/self/exe")
+	other, _ := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
+	return os.SameFile(mine, other)
 }

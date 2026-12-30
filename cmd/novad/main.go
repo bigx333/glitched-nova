@@ -223,11 +223,9 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	}
 
 	if df.newTokenFile != "" {
-		if kept, err := takeOver(context.Background(), df.dataDir, df.listen, df.newTokenFile, df.remoteTokenFile); err != nil {
+		kept, err := takeOver(context.Background(), df.dataDir, df.listen, df.newTokenFile, df.remoteTokenFile)
+		if err != nil || kept != 0 {
 			return err
-		} else if kept != 0 {
-			fmt.Fprintf(stdout, "novad (pid %d) already runs with this version and token, and goes on\n", kept)
-			return nil
 		}
 		if log, ok := stdout.(*os.File); ok {
 			_ = log.Truncate(0) // The log is that of one run.

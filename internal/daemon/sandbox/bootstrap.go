@@ -234,8 +234,7 @@ func bootstrapNovad(
 		err = fmt.Errorf("no clear answer (exit %d): %s", probeRes.ExitCode, strings.TrimSpace(probeRes.Stderr))
 	}
 	if err != nil {
-		// An install would replace the novad that runs, which may be of this version.
-		err = fmt.Errorf("check the novad inside sandbox: %w", err)
+		err = fmt.Errorf("check the novad inside sandbox: %w", err) // An install could replace a good one.
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
 		return EndpointInfo{}, err
 	}
@@ -330,6 +329,13 @@ func bootstrapNovad(
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
 		return EndpointInfo{}, err
 	}
+
+	// Until the new novad has decided, which removes that file, the old one may
+	// answer below although it is about to be stopped.
+	_, _ = adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+		Command:        fmt.Sprintf(`i=0; while [ -e %s ] && [ $i -lt 200 ]; do i=$((i+1)); sleep 0.2; done`, staged),
+		TimeoutSeconds: 60,
+	})
 
 	// 6. Resolve sandbox endpoint (loopback port, provider HTTPS/WSS proxy, or SSH tunnel).
 	ep, err := adapter.Endpoint(ctx, creds, inst.ID, port)
