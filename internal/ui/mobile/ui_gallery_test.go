@@ -222,6 +222,24 @@ func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*
 	}
 }
 
+// usageScene opens the Agents tab with the usage of n accounts, and their
+// details if open.
+func usageScene(width float32, n int, open bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		list := usageOnAll()[:n]
+		g.st.Backend = &usageHub{mockMobileBackend: g.be, list: list}
+		g.st.Hosts = append(g.st.Hosts, usageHosts...)
+		g.st.RateLimits = nil
+		g.st.SetRateLimits(list)
+		g.sh.ActiveTab = TabAgents
+		g.tt.Resize(width, galHeight)
+		g.settle()
+		if open {
+			g.tap("Usage limits")
+		}
+	}
+}
+
 // issuesScene opens the Issues tab with issues.
 func issuesScene(issues []protocol.Issue, then func(*mobileGallery)) func(*mobileGallery) {
 	return func(g *mobileGallery) {
@@ -606,6 +624,13 @@ func mobileGalleryScenes() []mobileScene {
 			g.st.ShowCLIUpdatePopup = true
 			g.sh.CLIUpdateSheetOpen = true
 		}},
+
+		{name: "usage", setup: usageScene(galWidth, 2, false)},
+		{name: "usage-many", setup: usageScene(galWidth, 8, false)},
+		{name: "usage-many-320", setup: usageScene(320, 8, false)},
+		{name: "usage-none", setup: usageScene(galWidth, 0, true)},
+		{name: "usage-sheet", setup: usageScene(galWidth, 2, true)},
+		{name: "usage-sheet-many-320", setup: usageScene(320, 8, true)},
 
 		// The phone primitives of style.go in their states.
 		{name: "kitchen-sink-controls", view: kitchenSink(sinkControls), setup: func(g *mobileGallery) {
