@@ -254,6 +254,15 @@ func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID str
 	ui.ScrollView().Key("mobile-preview-scroll").TrackScroll(s.screenScroll(st)).PullToRefresh(u.loading, load).
 		Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin), style.Gap(GroupGap)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.End)).Children(func() {
+				ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+					Field("mobile-preview-typed", u.typed, FieldSpec{Label: "Port", Mono: true}).
+						Placeholder("3000").Keyboard(ui.KeyboardNumber).OnSubmit(typed)
+				})
+				ui.DynamicOn(func() bool { return preview.TypedPort(u.typed.Get()) == 0 }, func(none bool) {
+					Button("mobile-preview-open", ButtonSpec{Label: "Open", Disabled: none}).OnClick(typed)
+				})
+			})
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainConnection, state.DomainData, state.DomainThreads)
 				hostID := newShellPlaces(st, threadID)[0].HostID
@@ -280,17 +289,8 @@ func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID str
 					phoneLoading("Looking for servers…")
 				default:
 					EmptyState(theme.EmptyStateSpec{Icon: "globe", Title: "No listening dev servers detected",
-						Body: "Start one on " + machineName(st, hostID) + ", or enter its port."})
+						Body: "Start one on " + machineName(st, hostID) + ", or enter its port above."})
 				}
-			})
-			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.End)).Children(func() {
-				ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-					Field("mobile-preview-typed", u.typed, FieldSpec{Label: "Port", Mono: true}).
-						Placeholder("3000").Keyboard(ui.KeyboardNumber).OnSubmit(typed)
-				})
-				ui.DynamicOn(func() bool { return preview.TypedPort(u.typed.Get()) == 0 }, func(none bool) {
-					Button("mobile-preview-open", ButtonSpec{Label: "Open", Disabled: none}).OnClick(typed)
-				})
 			})
 		})
 	})
