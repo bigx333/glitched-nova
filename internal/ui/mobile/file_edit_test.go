@@ -323,6 +323,67 @@ func TestTwoFilesOfOnePath(t *testing.T) {
 	}
 }
 
+// The place in the ID of a page counts only for unsaved text of its thread.
+func TestPageNamesNoFolderOfItsOwn(t *testing.T) {
+	const name = "docs/plan.md"
+	hub, st, sh, tt := filesPhone(t)
+	hub.crew = map[string]string{name: "elsewhere"}
+	place := [2]string{st.Threads[0].HostID, crewFolder}
+	show := func(at fileAt) *openFile {
+		sh.openPage(filesPage, at.id())
+		advanceFrames(tt, 200*time.Millisecond)
+		return sh.openedFiles[sh.Page.ID]
+	}
+	draft := func(thread, text string) {
+		d := &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(name, "elsewhere")}, at: fileAt{thread: thread, path: name, file: true}, from: place}
+		d.Buffer.Set(text)
+		perHub(sh, newFilesUI).open[d.slot()] = d
+	}
+	file := fileAt{thread: "th-1", path: name, file: true, from: place}
+	for i, prepare := range []func(){func() {}, func() { draft("th-1", "elsewhere") }, func() { draft("th-2", "of another thread") }} {
+		prepare()
+		file.line = i
+		if f := show(file); f.from[1] == crewFolder || f.code.Buffer.String() != hub.files[name] {
+			t.Errorf("%d: reads %q in %q", i, f.code.Buffer.String(), f.from)
+		}
+	}
+	if f := show(fileAt{thread: "th-1", path: "docs", from: place}); f.placed || f.from[1] == crewFolder {
+		t.Errorf("lists %q", f.from)
+	}
+	draft("th-1", "unsaved")
+	file.line = 9
+	if f := show(file); f.from != place || f.code.Buffer.String() != "unsaved" {
+		t.Errorf("shows %q in %q", f.code.Buffer.String(), f.from)
+	}
+}
+
+// Unsaved text is in reach also if no file of its thread is.
+func TestUnsavedFilesAreAlwaysListed(t *testing.T) {
+	for what, breaks := range map[string]func(*filesHub, *state.AppState){
+		"Machine is sleeping": func(_ *filesHub, st *state.AppState) {
+			st.Threads[0].HostID, st.Sandboxes[0].State = "host-boat-1", "stopped"
+		},
+		"Could not load the files": func(hub *filesHub, _ *state.AppState) { hub.err = state.ErrBackendUnavailable },
+		"No files": func(_ *filesHub, st *state.AppState) {
+			st.Threads[0].WorktreePath, st.Threads[0].ProjectID = "", ""
+		},
+		"This thread is gone": func(_ *filesHub, st *state.AppState) { st.Threads = st.Threads[1:] },
+	} {
+		hub, st, sh, tt := filesPhone(t)
+		typeIn(tt, openThreadFile(tt, sh, "docs/plan.md"), "kept")
+		breaks(hub, st)
+		st.Touch(state.DomainThreads, state.DomainData)
+		sh.openFiles("th-1")
+		advanceFrames(tt, 200*time.Millisecond)
+		wantTexts(t, tt, what, "Not saved")
+		press(t, tt, "plan.md")
+		if f := sh.openedFiles[sh.Page.ID]; !f.at.file || f.code.Buffer.String() != "kept" || f.code.ReadOnly {
+			t.Errorf("%s: opens %+v with %q", what, f.at, f.code.Buffer.String())
+		}
+		wantTexts(t, tt, "Save", "Discard")
+	}
+}
+
 // addCrew gives the thread a crew thread with a folder of its own.
 func addCrew(st *state.AppState) {
 	st.Threads = append(st.Threads, protocol.Thread{ID: "crew-1", ParentThreadID: "th-1", Title: "Crew", HostID: st.Threads[0].HostID, WorktreePath: crewFolder})

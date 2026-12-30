@@ -167,8 +167,13 @@ func (s *Shell) openFileAt(st *state.AppState, id string) *openFile {
 		}
 	}
 	if kept[id] == nil {
-		kept[id] = newOpenFile(parseFileAt(id))
-		kept[id].files = perHub(s, newFilesUI)
+		at, files := parseFileAt(id), perHub(s, newFilesUI)
+		// A folder that the page names counts only for unsaved text of this thread.
+		if d := files.open[slot(at.from, at.path)]; !at.file || d == nil || !d.Modified() || d.at.thread != at.thread {
+			at.from = [2]string{}
+		}
+		kept[id] = newOpenFile(at)
+		kept[id].files = files
 	}
 	s.openedFiles = kept
 	perHub(s, newFilesUI).forget(kept)
@@ -317,6 +322,9 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 	type shown struct{ what, icon, title, detail string }
 	body := ui.NewMemo(func() shown {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+		if d := f.files.open[f.slot()]; f.placed && f.loaded.Get() && d != nil && d.Modified() {
+			return shown{what: "loaded"} // wherever its thread and machine are
+		}
 		if _, ok := st.KnownThread(at.thread); !ok {
 			return shown{"empty", "folder", "This thread is gone", "It was deleted, or belongs to another hub."}
 		}
@@ -353,7 +361,12 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 					Button("mobile-files-retry", ButtonSpec{Variant: ButtonTonal, Label: "Retry", Icon: "arrow.clockwise"}).OnClick(func() { f.read(st) })
 				}
 			}
-			EmptyState(theme.EmptyStateSpec{Icon: b.icon, Title: b.title, Body: b.detail, Action: again})
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				EmptyState(theme.EmptyStateSpec{Icon: b.icon, Title: b.title, Body: b.detail, Action: again})
+				ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin), style.Gap(12)).Children(func() {
+					ui.DynamicOn(f.files.rev.Get, func(int) { renderUnsaved(s, f) })
+				})
+			})
 		case at.file:
 			renderFileView(st, s, f, scroll)
 		default:

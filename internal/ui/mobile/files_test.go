@@ -553,6 +553,17 @@ func fileScenes() []mobileScene {
 			delete(h.files, "docs/plan.md")
 			g.tap("Reload file")
 		})
+		scene("unsaved-asleep", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			for i := range g.st.Threads {
+				if g.st.Threads[i].ID == galWorking {
+					g.st.Threads[i].HostID = "host-boat-1"
+				}
+			}
+			g.st.Sandboxes = []protocol.SandboxInstance{{ID: "sb-1", HostID: "host-boat-1", ProviderID: protocol.SandboxProviderBoat, State: "stopped"}}
+			g.st.Touch(state.DomainThreads, state.DomainData)
+			g.sh.openFiles(galWorking)
+		})
 		scene("moved", func(g *mobileGallery, h *filesHub) {
 			edited(g, h, "docs/plan.md")
 			g.settle()
