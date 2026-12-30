@@ -11,7 +11,7 @@ import (
 )
 
 // keyArgument matches the name of an argument whose value is a secret.
-var keyArgument = regexp.MustCompile(`(?i)key|token|secret|password`)
+var keyArgument = regexp.MustCompile(`(?i)key|token|secret|password|authorization`)
 
 // The parts of an address that may be secret, as it is written: it may be only
 // a part of an argument, or no valid address.
@@ -83,7 +83,7 @@ func MCPKeys(server protocol.MCPServer) map[string]string {
 			addURL(arg)
 		}
 		header, isHeader := strings.CutPrefix(arg, "--header=")
-		if isHeader || i > 0 && (server.Args[i-1] == "--header" || server.Args[i-1] == "-H") {
+		if isHeader || i > 0 && server.Args[i-1] == "--header" {
 			name, v, _ := strings.Cut(header, ":")
 			addHeader(strings.TrimSpace(name), strings.TrimSpace(v))
 			continue

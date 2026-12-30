@@ -10,8 +10,8 @@ import (
 func TestMCPAddressHasNoKeys(t *testing.T) {
 	for want, srv := range map[string]protocol.MCPServer{
 		"npx -y @x/docs --folder plain-folder": {Command: "npx", Args: []string{"-y", "@x/docs", "--folder", "plain-folder"}},
-		"npx --api-key [api-key] --token=[token] [API_KEY]": {Command: "npx", Env: map[string]string{"API_KEY": "fake-environment"},
-			Args: []string{"--api-key", "fake-argument", "--token=fake-token", "fake-environment"}},
+		"npx --api-key [api-key] --token=[token] --authorization [authorization] [API_KEY]": {Command: "npx", Env: map[string]string{"API_KEY": "fake-environment"},
+			Args: []string{"--api-key", "fake-argument", "--token=fake-token", "--authorization", "fake-authorization", "fake-environment"}},
 		"npx mcp-remote https://x.example/mcp --header Authorization:[Authorization]": {Command: "npx", Args: []string{"mcp-remote", "https://x.example/mcp", "--header", "Authorization:Bearer fake-credentials"}},
 		"npx --header=X-Api-Key: [X-Api-Key]":                                         {Command: "npx", Args: []string{"--header=X-Api-Key: fake-header"}},
 		"https://[URL user]:[URL password]@x.example/mcp?key=[key]":                   {URL: "https://fake-user:fake%20password@x.example/mcp?key=fake-query"},
