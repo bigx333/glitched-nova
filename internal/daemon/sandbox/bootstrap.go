@@ -1105,18 +1105,20 @@ func waitForNovadHealth(
 			lastErr = mergeProbeErr(deadlineCtx, lastErr, err)
 		} else {
 			res, err := adapter.Exec(deadlineCtx, creds, sandboxID, protocol.SandboxExecParams{
-				// The token is in no program's arguments, and only the outcome is printed: a ticket is a login too.
-				Command:        fmt.Sprintf(`printf 'header = "Authorization: Bearer %%s"\n' "$%s" | curl -q -fs --noproxy '*' -m 4 -K - -X POST http://127.0.0.1:%d/api/ws-ticket | grep -q '"ticket":"[^"]' && echo ticket`, lifecycle.EnvRemoteToken, port),
+				// Another start can have replaced novad and its token meanwhile. The
+				// file says which one it uses, so the token isn't sent to the port.
+				Command: fmt.Sprintf(`[ "$(cat %s/remote-token)" = "$%s" ] || { echo "novad has another token" >&2; exit 1; }; `+
+					`curl -fsS http://127.0.0.1:%[3]d/healthz 2>/dev/null || wget -qO- http://127.0.0.1:%[3]d/healthz`, remoteNovadData, lifecycle.EnvRemoteToken, port),
 				Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
 				TimeoutSeconds: 5,
 			})
-			if err == nil && res.ExitCode == 0 && strings.TrimSpace(res.Stdout) == "ticket" {
+			if err == nil && res.ExitCode == 0 && healthBodyReady([]byte(res.Stdout)) {
 				return nil
 			}
 			if err != nil {
 				lastErr = mergeProbeErr(deadlineCtx, lastErr, err)
 			} else {
-				lastErr = fmt.Errorf("in-sandbox /api/ws-ticket gave no ticket: exit=%d stderr=%s", res.ExitCode, strings.TrimSpace(res.Stderr))
+				lastErr = fmt.Errorf("in-sandbox /healthz exit=%d stderr=%s", res.ExitCode, strings.TrimSpace(res.Stderr))
 			}
 		}
 

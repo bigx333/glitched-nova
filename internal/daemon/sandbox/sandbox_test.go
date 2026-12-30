@@ -877,7 +877,7 @@ func (m *mockBootstrapAdapter) Exec(_ context.Context, _ map[string]string, _ st
 		if versionMatch {
 			return protocol.SandboxExecResult{ExitCode: 0}, nil
 		}
-		return protocol.SandboxExecResult{ExitCode: 1}, nil // not installed yet
+		return protocol.SandboxExecResult{ExitCode: 1, Stderr: string(out)}, nil // not installed yet
 	}
 	if params.Env[lifecycle.EnvRemoteToken] != "" {
 		return protocol.SandboxExecResult{Stdout: tokenStaged + "\n"}, nil
@@ -3501,10 +3501,10 @@ func TestBootstrapReportsWhyNoNovadStarted(t *testing.T) {
 	}
 }
 
-// Without an address for HTTP, the check runs on the machine: another start can
-// have replaced the novad, and its token, in the meantime. Providers can keep
-// what a command prints, and a ticket is a login, as the token is.
-func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
+// Without an HTTP address, a command in the sandbox checks novad. Another start
+// can have replaced it, and its token, in the meantime. The token stays out of
+// arguments and output, and off the port, which another program could have.
+func TestHealthInsideTheSandboxComparesTheToken(t *testing.T) {
 	curl, err := exec.LookPath("curl")
 	if err != nil {
 		t.Skip(err)
@@ -3512,45 +3512,46 @@ func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
 	origInterval, origTimeout := BootstrapPollInterval, BootstrapHealthTimeout
 	BootstrapPollInterval, BootstrapHealthTimeout = 10*time.Millisecond, time.Second
 	t.Cleanup(func() { BootstrapPollInterval, BootstrapHealthTimeout = origInterval, origTimeout })
-	const ticket = `{"expiresAt":"2026-12-30T00:00:00Z","ticket":"made-up-ticket"}` + "\n"
-	var answer atomic.Value
+	var ready atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/ws-ticket" || r.Header.Get("Authorization") != "Bearer active-token" {
-			w.WriteHeader(http.StatusUnauthorized)
+		if r.Method != http.MethodGet || r.URL.Path != "/healthz" || r.Header.Get("Authorization") != "" {
+			t.Errorf("asked %s %s with %v", r.Method, r.URL, r.Header)
 		}
-		_, _ = w.Write([]byte(answer.Load().(string)))
+		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: ready.Load()})
 	}))
 	defer srv.Close()
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
 	home := t.TempDir()
 	testscript.Write(t, filepath.Join(home, "curl"), "#!/bin/sh\necho \"$@\" >>"+home+"/args\nexec "+curl+" \"$@\"\n")
-	// The settings of a user, which would show both.
-	if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte("include\ntrace-ascii = \"-\"\nproxy = \"http://127.0.0.1:1\"\n"), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(home, ".glitched-nova"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ token, answer, prints string }{
-		{"active-token", ticket, "ticket\n"},
-		{"replaced-token", ticket, ""},
-		{"active-token", `{"ticket":""}`, ""}, // of another service
-		{"active-token", `{"ok":true}`, ""},
-		{"active-token", "", ""},
+	for _, tc := range []struct {
+		active string // the token in the file, or "" without one
+		ready  bool
+		fails  string
+	}{
+		{"hub-token", true, ""},
+		{"hub-token", false, "in-sandbox /healthz exit=0"},
+		{"another-token", true, "novad has another token"},
+		{"", true, "novad has another token"},
 	} {
-		token := tc.token
-		answer.Store(tc.answer)
-		shell := &localShellAdapter{home: home}
-		err := waitForNovadHealth(t.Context(), shell, nil, "bx", EndpointInfo{Transport: EndpointSSHTunnel}, port, token)
-		if (err == nil) != (tc.prints != "") {
-			t.Errorf("%s, %s: %v", token, tc.answer, err)
+		ready.Store(tc.ready)
+		file := filepath.Join(home, ".glitched-nova", "remote-token")
+		_ = os.Remove(file)
+		if tc.active != "" {
+			if err := lifecycle.WriteRemoteToken(file, tc.active); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if len(shell.printed) == 0 || slices.ContainsFunc(shell.printed, func(out string) bool { return out != tc.prints && out != "" }) {
-			t.Errorf("%s, %s: the commands print %q, want only %q", token, tc.answer, shell.printed, tc.prints)
+		shell := &localShellAdapter{home: home}
+		err := waitForNovadHealth(t.Context(), shell, nil, "bx", EndpointInfo{Transport: EndpointSSHTunnel}, port, "hub-token")
+		if (err == nil) != (tc.fails == "") || err != nil && !strings.Contains(err.Error(), tc.fails) {
+			t.Errorf("%+v: %v", tc, err)
 		}
 		args, _ := os.ReadFile(filepath.Join(home, "args"))
-		if !strings.HasPrefix(string(args), "-q ") {
-			t.Errorf("curl got %q", args)
-		}
-		if all := fmt.Sprint(err, shell.commands, string(args)); strings.Contains(all, token) || strings.Contains(all, "made-up-ticket") {
-			t.Errorf("a login is in %s", all)
+		if all := fmt.Sprint(err, shell.commands, shell.printed, string(args)); strings.Contains(all, "hub-token") || strings.Contains(all, "another-token") {
+			t.Errorf("%+v: a login is in %s", tc, all)
 		}
 	}
 }
@@ -3571,7 +3572,7 @@ func (a *localShellAdapter) Exec(ctx context.Context, _ map[string]string, _ str
 	out, err := cmd.CombinedOutput()
 	a.printed = append(a.printed, string(out))
 	if err != nil {
-		return protocol.SandboxExecResult{ExitCode: 1}, nil
+		return protocol.SandboxExecResult{ExitCode: 1, Stderr: string(out)}, nil
 	}
 	return protocol.SandboxExecResult{Stdout: string(out)}, nil
 }
