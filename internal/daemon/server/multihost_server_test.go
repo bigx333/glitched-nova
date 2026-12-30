@@ -41,6 +41,7 @@ type mockSandboxAdapter struct {
 	startCalls       atomic.Int32
 	stopCalls        atomic.Int32
 	failStop         atomic.Bool
+	failGet          atomic.Bool
 	failDelete       atomic.Bool
 	deleteCalls      atomic.Int32
 	execCalls        atomic.Int32
@@ -205,6 +206,9 @@ func (m *mockSandboxAdapter) List(_ context.Context, _ map[string]string) ([]pro
 }
 
 func (m *mockSandboxAdapter) Get(_ context.Context, _ map[string]string, id string) (protocol.SandboxInstance, error) {
+	if m.failGet.Load() {
+		return protocol.SandboxInstance{}, errors.New("provider unreachable")
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sb, ok := m.sandboxes[id]

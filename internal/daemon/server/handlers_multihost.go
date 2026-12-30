@@ -1675,6 +1675,17 @@ func (s *Server) resolveSandboxTarget(
 			false,
 		)
 	}
+	if providerID == protocol.SandboxProviderDocker {
+		// Docker takes a container's name or a short ID too, but the hub's records,
+		// host IDs and locks go by the full ID.
+		inst, err := s.sandboxes.Get(ctx, providerID, sandboxID)
+		if err != nil && !isSandboxNotFound(err) {
+			return "", "", protocol.SandboxInstance{}, err
+		}
+		if err == nil && inst.ID != "" && inst.ID != sandboxID {
+			return s.resolveSandboxTarget(ctx, providerID, inst.ID, hostID)
+		}
+	}
 	// Not the caller's host ID, which could be another machine's.
 	return providerID, sandboxID, protocol.SandboxInstance{
 		ID:         sandboxID,
