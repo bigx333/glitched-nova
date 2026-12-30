@@ -171,6 +171,28 @@ func TestDeletingALostStart(t *testing.T) {
 	}
 }
 
+// The same after it has left the crew, when the hub has no link to it any more.
+func TestDeletingALostStartThatLeftTheCrew(t *testing.T) {
+	ctx := t.Context()
+	f := newLostStart(t, nil)
+	f.hub.CollectCrew(ctx, f.host.ID)
+	_, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: f.id})
+	wantOK(t, "taking it out of the crew", err)
+	eventually(t, 20*time.Second, func() bool {
+		f.hub.CollectCrew(ctx, f.host.ID)
+		_, err := f.hub.Store().LastCrewLink(ctx, f.id)
+		return errors.Is(err, store.ErrNotFound)
+	}, "the link stays")
+	_, err = f.app.ThreadDelete(ctx, f.id)
+	wantOK(t, "deleting it", err)
+	if _, err := f.machine.Store().GetThread(ctx, f.id); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the thread is still there: %v", err)
+	}
+	if l := launchByID(t, f.app, f.params.ID); l != nil {
+		t.Errorf("its start is still there: %+v", l)
+	}
+}
+
 // If the machine has no such thread, the call ends the failed start as before.
 func TestEndingAStartThatNeverArrived(t *testing.T) {
 	ctx := t.Context()
@@ -501,9 +523,10 @@ func TestCrewOnTheHubWhoseFirstMessageFails(t *testing.T) {
 		t.Errorf("the thread = %+v, %v", th, err)
 	}
 
-	if crew, err := f.agent.CaptainCrewList(ctx, f.kirk.ID); err != nil || len(crew.Threads) != 0 {
-		t.Errorf("the archived thread is still in the crew: %+v, %v", crew, err)
-	}
+	eventually(t, 20*time.Second, func() bool { // Once the hub's record says that it is archived.
+		crew, err := f.agent.CaptainCrewList(ctx, f.kirk.ID)
+		return err == nil && len(crew.Threads) == 0
+	}, "the archived thread is still in the crew")
 	// Its access is what the user gives it, not what the start asked for.
 	other, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Other", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionSupervised})
 	if err != nil {

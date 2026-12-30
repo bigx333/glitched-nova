@@ -994,7 +994,7 @@ func (s *Server) mayBeMade(th protocol.Thread) bool {
 // thread. Without ended, the call has to go on to the thread itself, on hostID.
 func (s *Server) endStart(ctx context.Context, threadID string) (th protocol.Thread, hostID string, ended bool) {
 	th, starts := s.launches.crewThread(threadID)
-	if starts && !s.mayBeMade(th) && s.launches.dismissCrew(threadID, false) {
+	if _, only := s.unstartedCrew(ctx, threadID); only && !s.mayBeMade(th) && s.launches.dismissCrew(threadID, false) {
 		return th, "", true
 	}
 	hostID = s.resolveThreadHost(ctx, threadID)
