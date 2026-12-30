@@ -25,8 +25,12 @@ var oneLiners = []struct{ in, want string }{
 	{"while read -r l; do\n  echo \"<$l>\"\ndone < <(echo a\necho b)", "while read -r l; do echo \"<$l>\"; done < <(echo a; echo b)"},
 	{"f() {\n  echo \"$1\"\n}\n\nf a", "f() { echo \"$1\"; }; f a"},
 	{"f ()\n{\n  echo $1 &\n}\nf a\nwait", "f () { echo $1 & }; f a && wait"},
-	{"(\n  cd /\n  pwd\n)\necho a", "( cd /; pwd ) && echo a"},
+	{"(\n  cd /\n  pwd\n)\necho a", "( cd /; pwd ); echo a"},
 	{"x=(a # one\n  b\n  'c d')\necho \"${#x[@]} ${x[2]}\"", "x=(a b 'c d') && echo \"${#x[@]} ${x[2]}\""},
+	{"(set -e\nfalse\necho a)\necho b", "(set -e; false; echo a); echo b"},
+	{"set -u\ncd /\npwd", "set -u; cd /; pwd"},
+	{"echo a |\\\ncat\necho b\\\n>&2 \\\n\n", "echo a |cat && echo b>&2"},
+	{"command -v cd\necho a", "command -v cd && echo a"},
 	{"x=()\nx+=(a)\necho $x", "x=() && x+=(a) && echo $x"},
 	{"echo \"$(\n  echo a\n  echo ')'\n)\"\necho b", "echo \"$( echo a; echo ')' )\" && echo b"},
 	{"echo $((1<<3)) $(( (1+2)*3 ))\necho b", "echo $((1<<3)) $(( (1+2)*3 )) && echo b"},
@@ -83,6 +87,10 @@ func TestOneLineSendsNothingUnsure(t *testing.T) {
 		"[[ a == a\n&& b == b ]]",
 		"case a in\n  a) echo a ;;\nesac",
 		"echo a\n| cat",
+		"cat <\\\n<EOF\necho no\nEOF",
+		"false\ntrue |\\\n| echo no",
+		"echo \"$\\\n(echo a\necho b)\"",
+		"builtin alias a='echo b'\na",
 		"!\necho a",
 		"echo a\n)",
 		"echo a\nfi",
@@ -95,6 +103,14 @@ func TestOneLineSendsNothingUnsure(t *testing.T) {
 	} {
 		if got, ok := FormatForPlainTerminal(in); ok || got != "" {
 			t.Errorf("%q is sent as %q", in, got)
+		}
+	}
+}
+
+func TestOneLineEndsWithoutABackslash(t *testing.T) {
+	for in, want := range map[string]string{"echo a \\\n\n": "echo a ", "echo a\\\\": "echo a\\\\", "echo a\\ ": "echo a\\ "} {
+		if got, ok := FormatForPlainTerminal(in); !ok || got != want {
+			t.Errorf("%q is sent as %q, %v", in, got, ok)
 		}
 	}
 }

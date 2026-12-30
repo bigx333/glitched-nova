@@ -24,7 +24,7 @@ func (s *AppState) CommandToSend(lang, raw string) (string, bool) {
 }
 
 // FormatForPlainTerminal returns cmd as one line that does the same. A single
-// line stays as it is. It returns false if there is nothing to send, or if it
+// line stays as it is, but for a backslash that ends it. It returns false if there is nothing to send, or if it
 // isn't certain that one line would do the same, as with a here-document or a
 // line break in quotes.
 //
@@ -33,6 +33,9 @@ func (s *AppState) CommandToSend(lang, raw string) (string, bool) {
 // is ";", as the line break was.
 func FormatForPlainTerminal(cmd string) (string, bool) {
 	src := SanitizeShellCommand(cmd)
+	if n := len(src) - len(strings.TrimRight(src, "\\")); n%2 == 1 {
+		src = src[:len(src)-1] // it went on with a line that is empty or missing
+	}
 	if !strings.Contains(src, "\n") {
 		return src, src != ""
 	}
@@ -61,7 +64,7 @@ func FormatForPlainTerminal(cmd string) (string, bool) {
 			switch prev := j.done[i-1]; {
 			case prev.ended:
 				line.WriteByte(' ')
-			case prev.compound || st.compound || readsStatus(st.text):
+			case prev.compound || st.compound || j.sets || readsStatus(st.text):
 				line.WriteString("; ")
 			default:
 				line.WriteString(" && ")
@@ -145,6 +148,7 @@ type lineJoiner struct {
 	gap      string          // the blanks before the next token
 	newline  bool            // a line break is before the next token
 	compound bool
+	sets     bool // "set" is in it: after "set -e", "&&" would hide a failure
 	perLine  bool // the statement changes how the next line is read
 	last     lastToken
 	cmdPos   bool // a command can start here, so a keyword is one
@@ -279,6 +283,10 @@ func (j *lineJoiner) endWord() {
 		j.last, j.cmdPos = lastOpen, true
 	case "time":
 		j.cmdPos = true
+	case "set":
+		j.sets = true
+	case "builtin", "command":
+		j.cmdPos = true // for "builtin alias"
 	case "alias", "shopt", "setopt", "unsetopt", "emulate":
 		j.perLine = true
 	case "case", "select", "function", "coproc", "repeat", "foreach", "switch", "begin", "end", "endif", "endsw",
@@ -314,9 +322,7 @@ func (j *lineJoiner) stepInside() {
 	case c == '\n':
 		j.unsure = true
 	case c == '\\' && j.has("\\\n"):
-		if f.kind != frameQuote {
-			j.unsure = true
-		}
+		j.unsure = f.kind != frameQuote || j.splitsToken()
 		j.pos += 2
 	case c == '\\':
 		j.take(2)
@@ -369,6 +375,14 @@ func (j *lineJoiner) stepInside() {
 	}
 }
 
+// splitsToken reports whether the backslash and line break here may be in the
+// middle of an operator, as "<" and "<", or "$" and "(".
+func (j *lineJoiner) splitsToken() bool {
+	const signs = "<>|&;$(){}[]=!#`'\"\\*?+@"
+	return j.pos > 0 && j.pos+2 < len(j.src) &&
+		strings.IndexByte(signs, j.src[j.pos-1]) >= 0 && strings.IndexByte(signs, j.src[j.pos+2]) >= 0
+}
+
 func (j *lineJoiner) stepCommand() {
 	f := j.top()
 	switch c := j.src[j.pos]; c {
@@ -403,6 +417,7 @@ func (j *lineJoiner) stepCommand() {
 			j.take(2)
 			return
 		}
+		j.unsure = j.splitsToken()
 		j.pos += 2
 		for j.pos < len(j.src) && (j.src[j.pos] == ' ' || j.src[j.pos] == '\t') {
 			j.pos++
@@ -448,6 +463,7 @@ func (j *lineJoiner) stepCommand() {
 		}
 		j.begin(true)
 		j.take(1)
+		j.compound = j.compound || !f.inWord
 		j.pop()
 	case ';':
 		if j.has(";;") || j.has(";&") || j.has(";|") {
