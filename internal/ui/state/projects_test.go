@@ -59,7 +59,7 @@ func TestWhichMachinesHaveNoProjects(t *testing.T) {
 		t.Errorf("names %q", got)
 	}
 	s.Hosts[2].Enabled = false
-	if got := s.UnansweredNames(); got != "Cellar" {
+	if got := s.UnansweredNames(); got != "Cellar" || s.ProjectsUnanswered("c") {
 		t.Errorf("without the disabled one: %q", got)
 	}
 	s.ResetForHubSwitch()

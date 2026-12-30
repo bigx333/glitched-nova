@@ -3268,6 +3268,10 @@ type cdcRefresher struct {
 
 	// attempts counts per table how often a busy hub was asked again.
 	attempts map[string]int
+
+	// online has the other machines that were online in the last list of hosts, for
+	// showHosts. The app's state may know of one sooner, as from connecting it.
+	online map[string]bool
 }
 
 // hintRecord collects the hints that arrive during a hydration.
@@ -3513,13 +3517,18 @@ func (r *cdcRefresher) askAll() {
 // showHosts shows the hosts, and asks one again that the hub couldn't reach until
 // now. It may have answered some requests meanwhile.
 func (r *cdcRefresher) showHosts(machines state.MachineAsk, res *protocol.HostListResult) {
+	online, back := make(map[string]bool), false
 	for _, h := range res.Hosts {
-		if was, ok := r.state.HostByID(h.ID); !h.IsLocal && h.Status == protocol.HostStatusOnline && (!ok || was.Status != protocol.HostStatusOnline) {
-			defer r.askAll()
-			break
+		if !h.IsLocal && h.Status == protocol.HostStatusOnline {
+			online[h.ID] = true
+			back = back || !r.online[h.ID]
 		}
 	}
+	r.online = online
 	machines.Show(res, nil)
+	if back {
+		r.askAll()
+	}
 }
 
 func (r *cdcRefresher) wake() {

@@ -34,7 +34,11 @@ func (s *AppState) ProjectsKnown(hostID string) bool {
 }
 
 // ProjectsUnanswered reports whether a machine didn't tell the hub its projects.
+// A disabled one isn't asked.
 func (s *AppState) ProjectsUnanswered(hostID string) bool {
+	if h, ok := s.HostByID(hostID); ok && !h.Enabled {
+		return false
+	}
 	return s.projectsAnswered != nil && !s.ProjectsKnown(hostID)
 }
 
@@ -52,7 +56,7 @@ func (s *AppState) UnansweredNames() string {
 	const most = 3
 	var names []string
 	for _, h := range s.Hosts {
-		if h.Enabled && s.ProjectsUnanswered(h.ID) {
+		if s.ProjectsUnanswered(h.ID) {
 			names = append(names, s.HostDisplayName(h.ID))
 		}
 	}

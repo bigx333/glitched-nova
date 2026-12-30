@@ -103,8 +103,8 @@ func TestHomeSetupChecklist(t *testing.T) {
 // Nobody knows what a machine lacks that didn't answer the hub.
 func TestHomeOfAMachineThatDidNotAnswer(t *testing.T) {
 	st, _ := homeTestState()
-	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
-		protocol.Host{ID: "studio", Name: "Studio", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
+		protocol.Host{ID: "studio", Name: "Studio", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
 	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"studio"}})
 	tt := homeTester(st)
 	click := func(name string) {
