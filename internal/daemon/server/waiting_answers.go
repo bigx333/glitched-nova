@@ -21,8 +21,8 @@ import (
 // opens again.
 
 var (
-	errAnsweredBefore  = errors.New("the card was closed before")
-	errCredentialsGone = errors.New("the hub no longer has the credentials")
+	errAnsweredBefore  = errors.New("This request was already closed. Your answer was not used.")
+	errCredentialsGone = errors.New("The hub no longer has the credentials. Discard this and enter them again.")
 )
 
 // sendAnswer sends an answer to a card on hostID, which has to be awake.

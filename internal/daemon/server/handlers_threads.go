@@ -1239,7 +1239,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, p, &remote); err != nil {
 				if shouldFallbackToRemoteHistoryCache(err) {
 					if rep, ok, rerr := s.store.GetRemoteThreadReplica(ctx, p.ID); rerr == nil && ok {
-						return rep, nil
+						reps := []protocol.Thread{rep}
+						s.noteAnswers(ctx, reps)
+						return reps[0], nil
 					}
 				}
 				return nil, err
@@ -2356,9 +2358,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(p.ThreadID) == "" {
+		if p.ThreadID = strings.TrimSpace(p.ThreadID); p.ThreadID == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
 		}
+		p.Delivery = strings.ToLower(strings.TrimSpace(p.Delivery))
 		// Before its route: crew on the hub may have their Captain on a VM.
 		if res, ok, err := s.notifyElsewhere(ctx, p); ok {
 			return res, err
@@ -2370,13 +2373,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					return nil, err
 				}
 				defer awake()
+				own := agentThreadFromContext(ctx)
+				if own == "" { // Nobody to check again later, or to tell.
+					return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
+				}
+				p.FromThreadID = own
 			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
+			return s.notifyOrKeep(ctx, hostID, req.CommandID, p)
 		}
 		if own := agentThreadFromContext(ctx); own != "" {
 			p.FromThreadID = own
 		}
 		res, err := s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{
+			CommandID:      req.CommandID,
 			TargetThreadID: p.ThreadID,
 			FromThreadID:   p.FromThreadID,
 			FromTitle:      p.FromTitle,
@@ -2435,6 +2444,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 	case protocol.MessageListResult:
 		p, _ := decodeParams[protocol.MessageListParams](req.Params)
 		r.Queue = s.withWaiting(ctx, p.ThreadID, r.Queue)
+		r.Requests = s.withAnswers(ctx, r.Requests, "")
 		return r, err
 	case protocol.MessageQueueListResult:
 		p, _ := decodeParams[protocol.IDParams](req.Params)
@@ -2526,7 +2536,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if !isAgent {
-				return s.sendOrKeep(ctx, hostID, req.CommandID, p)
+				return s.sendOrKeep(ctx, hostID, req.CommandID, p, nil)
 			}
 			awake, err := s.wakeCrewVM(ctx, hostID)
 			if err != nil {
@@ -2572,7 +2582,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			p.Delivery = "steer"
-			return s.sendOrKeep(ctx, hostID, req.CommandID, p)
+			return s.sendOrKeep(ctx, hostID, req.CommandID, p, nil)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 
@@ -2678,8 +2688,13 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 			if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 				var remote protocol.RequestListResult
 				if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestList, p, &remote); err != nil {
-					return nil, err
+					cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: p.ThreadID, Limit: 1})
+					if _, gone := s.deletedMachine(hostID); gone || cerr != nil || !ok || !shouldFallbackToRemoteHistoryCache(err) && !s.hasWaiting(ctx, p.ThreadID) {
+						return nil, err
+					}
+					remote.Requests = cached.Requests
 				}
+				remote.Requests = s.withAnswers(ctx, remote.Requests, p.Status)
 				for _, r := range remote.Requests {
 					s.rememberRemoteRequest(r.ID, hostID)
 				}
@@ -2705,7 +2720,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 				for _, r := range remote.Requests {
 					s.rememberRemoteRequest(r.ID, h.ID)
 				}
-				reqs = append(reqs, remote.Requests...)
+				reqs = append(reqs, s.withAnswers(ctx, remote.Requests, p.Status)...)
 			}
 		}
 		return protocol.RequestListResult{Requests: reqs, FailedHostIDs: failed}, nil
@@ -2746,11 +2761,8 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		}
 		p.HostID = "" // that machine's own name for itself is another
 		if hostID != "" {
-			if there.Status != protocol.RequestStatusPending {
-				// An older novad there doesn't say that it was closed.
-				return protocol.RequestResolveResult{RuntimeRequest: there, AlreadyAnswered: true}, nil
-			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestResolve, p)
+			p.ThreadID = cmp.Or(p.ThreadID, there.ThreadID)
+			return s.sendOrKeep(ctx, hostID, cmp.Or(req.CommandID, uuid.NewString()), protocol.MessageSendParams{ThreadID: p.ThreadID}, &p)
 		}
 		resolved, answered, err := s.engine.AnswerRequest(ctx, req.CommandID, p)
 		if err != nil {
@@ -2780,7 +2792,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 
-		return protocol.RequestResolveResult{RuntimeRequest: resolved}, nil
+		return protocol.RequestResolveResult{RuntimeRequest: resolved, Answered: true}, nil
 
 	case protocol.MethodRequestDismiss:
 		p, err := decodeParams[protocol.IDParams](req.Params)

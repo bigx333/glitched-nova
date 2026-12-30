@@ -3222,6 +3222,7 @@ func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protoco
 			}
 		}
 	}
+	s.noteAnswers(ctx, out)
 	return append(out, s.keptThreads(ctx)...)
 }
 
@@ -3599,9 +3600,9 @@ func (s *Server) resolveRequestHost(ctx context.Context, requestID string) strin
 	return ""
 }
 
-// answerHost returns the machine that an answer goes to and the request there,
-// or "" for this machine. It refuses an answer whose thread, machine and
-// request don't belong together.
+// answerHost returns the machine that an answer goes to, or "" for this one, and
+// the request there if the answer doesn't name its thread. It refuses an answer
+// whose thread and machine don't belong together.
 func (s *Server) answerHost(ctx context.Context, p protocol.RequestResolveParams) (string, protocol.RuntimeRequest, error) {
 	var there protocol.RuntimeRequest
 	if p.ThreadID == "" {
@@ -3611,17 +3612,7 @@ func (s *Server) answerHost(ctx context.Context, p protocol.RequestResolveParams
 	if p.HostID != "" && (s.isRemoteHost(p.HostID) != (hostID != "") || hostID != "" && p.HostID != hostID) {
 		return "", there, refuse(protocol.ErrCodeConflict, "The thread that asks isn't on the machine this answer is for. Nothing was answered.")
 	}
-	if hostID == "" {
-		return "", there, nil // the engine compares the thread
-	}
-	// An older novad there looks at the ID only.
-	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
-		return "", there, err
-	}
-	if there.ThreadID != p.ThreadID {
-		return "", there, refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
-	}
-	return hostID, there, nil
+	return hostID, there, nil // sendAnswer or the engine compares the thread
 }
 
 // onlyHostWithRequest finds a request and its machine by the ID alone, which is

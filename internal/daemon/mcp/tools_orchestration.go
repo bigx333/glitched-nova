@@ -722,6 +722,7 @@ type messageAgentResponse struct {
 	Upward             bool                        `json:"upward"`
 	State              string                      `json:"state"`
 	NotificationItemID string                      `json:"notificationItemId,omitempty"`
+	Note               string                      `json:"note,omitempty"`
 	Result             *protocol.MessageSendResult `json:"result,omitempty"`
 }
 
@@ -894,6 +895,7 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 	var (
 		sendRes            *protocol.MessageSendResult
 		notificationItemID string
+		note               string
 	)
 	if err != nil {
 		var rpcErr *protocol.RPCError
@@ -930,6 +932,9 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 		resCopy := notifyRes.Result
 		sendRes = &resCopy
 		notificationItemID = notifyRes.Item.ID
+		if q := sendRes.Queued; q != nil && q.Mode == protocol.QueuedMessageModeWaiting {
+			note = notifyRes.Item.Title
+		}
 	}
 
 	return messageAgentResponse{
@@ -940,6 +945,7 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 		Upward:             upward,
 		State:              state,
 		NotificationItemID: notificationItemID,
+		Note:               note,
 		Result:             sendRes,
 	}, nil
 }
