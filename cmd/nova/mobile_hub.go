@@ -577,7 +577,7 @@ func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
 	}
 
 	if wasActive {
-		m.stopActiveConnectionLocked()
+		m.stopActiveConnectionLocked(nil)
 		views, _ := m.snapshotRemoteViewsLocked("")
 		if m.state != nil {
 			m.dispatchUI(func() {
@@ -800,7 +800,7 @@ func (m *MobileHubManager) Close() {
 		return
 	}
 	m.opMu.Lock()
-	m.stopActiveConnectionLocked()
+	m.stopActiveConnectionLocked(nil)
 	if m.backend != nil {
 		m.backend.CloseClientCache()
 	}
@@ -820,7 +820,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 		})
 	}
 
-	m.stopActiveConnectionLocked()
+	m.stopActiveConnectionLocked(&pushLink{hub: target.ID})
 
 	m.connMu.Lock()
 	parentCtx := m.parentCtx
@@ -987,7 +987,9 @@ func (m *MobileHubManager) dialForPush(hubID string) (call pushCall, done func()
 	}, func() { _ = cli.Close() }, nil
 }
 
-func (m *MobileHubManager) stopActiveConnectionLocked() {
+// stopActiveConnectionLocked ends the connection to the hub in use. next is of the
+// one that is in use from then on, or nil for none.
+func (m *MobileHubManager) stopActiveConnectionLocked(next *pushLink) {
 	m.connMu.Lock()
 	prevCancel := m.connCancel
 	prevDone := m.streamDone
@@ -998,7 +1000,7 @@ func (m *MobileHubManager) stopActiveConnectionLocked() {
 	if prevCancel != nil {
 		prevCancel()
 	}
-	m.push.change(func(w *pushWant) { w.link = nil })
+	m.push.change(func(w *pushWant) { w.link = next })
 	m.connMu.Unlock()
 
 	if m.backend != nil {

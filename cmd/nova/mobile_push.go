@@ -31,7 +31,8 @@ const (
 // pushCall calls a hub.
 type pushCall func(ctx context.Context, method string, params, result any) error
 
-// pushLink is one connection to the hub in use.
+// pushLink is one connection to the hub in use. There is one also before the
+// app has connected, so that nothing calls that hub by another way.
 type pushLink struct {
 	hub  string
 	call pushCall // nil while the app isn't connected
@@ -119,6 +120,9 @@ func newPhonePush(id string, hubs map[string]pushHub) *phonePush {
 func (p *phonePush) serve(n *phoneNotifier, m *MobileHubManager, b *clientBackend) {
 	n.push, m.push = p, p
 	p.allowed, p.dial = n.allowed, m.dialForPush
+	if hub, err := m.store.Active(); err == nil {
+		p.want.link = &pushLink{hub: hub.ID}
+	}
 	p.problem = func(why string) {
 		n.dispatch(func() {
 			if n.st.PhonePushProblem != why {
@@ -258,8 +262,8 @@ func (p *phonePush) settle(ctx context.Context) {
 			p.problem("")
 		case here:
 			p.problem(phone.Error())
-		case errors.Is(err, client.ErrNotConnected): // The next connection asks.
-			err = nil
+		case errors.Is(err, client.ErrNotConnected):
+			return // The next connection asks, for all hubs.
 		default:
 			time.AfterFunc(p.pause, func() { p.change(func(*pushWant) {}) })
 		}
@@ -278,9 +282,6 @@ func (p *phonePush) within(ctx context.Context, fn func(context.Context) error) 
 
 // callSaved calls a saved hub.
 func (p *phonePush) callSaved(ctx context.Context, hub string, link *pushLink, fn func(ctx context.Context, call pushCall) error) error {
-	if link.down(hub) {
-		return client.ErrNotConnected
-	}
 	return p.within(ctx, func(ctx context.Context) error {
 		if link != nil && link.hub == hub {
 			return fn(ctx, link.call)
@@ -298,6 +299,9 @@ func (p *phonePush) callSaved(ctx context.Context, hub string, link *pushLink, f
 // next change, also after the app was started again.
 func (p *phonePush) leaveAll(ctx context.Context, link *pushLink) {
 	for hub := range maps.Clone(p.hubs) {
+		if link.down(hub) {
+			continue
+		}
 		if err := p.callSaved(ctx, hub, link, func(ctx context.Context, call pushCall) error { return p.leave(ctx, hub, call) }); err != nil && !errors.Is(err, client.ErrHubNotFound) {
 			log.Printf("nova mobile: a hub still sends notifications: %v", err)
 			continue

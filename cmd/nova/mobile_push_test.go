@@ -458,12 +458,24 @@ func TestPushWaitsForTheHubInUse(t *testing.T) {
 	proxy.down.Store(true)
 	id := proxy.ln.Addr().String()
 	app := newPhoneApp(t, func(*http.Request) {}, map[string]*server.Server{id: hub}, id)
-	app.push = newPhonePush("phone-1", nil)
+	push := newPhonePush("phone-1", nil)
+	push.serve(&phoneNotifier{}, app.MobileHubManager, app.backend)
+	if !push.want.link.down(id) {
+		t.Errorf("before the start the link is %+v", push.want.link)
+	}
+	app.push = push
 	if err := app.start(t); err == nil {
 		t.Fatal("connected to a hub that is down")
 	}
 	if link := app.push.want.link; !link.down(id) {
 		t.Errorf("after a failed start the link is %+v", link)
+	}
+	// So from the start of an attempt on, as this one ends before it connects.
+	if _, err := app.store.Save(client.HubProfile{ID: "no token", Kind: client.HubKindRemote, Address: "http://127.0.0.1:1"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SwitchHub(t.Context(), "no token"); err == nil || !app.push.want.link.down("no token") {
+		t.Errorf("without a token: %v, and the link is %+v", err, app.push.want.link)
 	}
 
 	p := newTestPush(nil, new("one"))
@@ -476,8 +488,8 @@ func TestPushWaitsForTheHubInUse(t *testing.T) {
 	p.firebase = &protocol.PushFirebase{ProjectID: "p"}
 	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{hub: "a"}, on: true, may: true, token: 1} })
 	p.step(t, func(w *pushWant) { w.on = false })
-	delete(p.hubs, "a")
 	calls := 0
+	p.hubs = map[string]pushHub{"b": {Project: "p", Address: "?", Sends: true}} // with an old address
 	lost := func(context.Context, string, any, any) error { calls++; return client.ErrNotConnected }
 	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"b", lost}, on: true, may: true, token: 1} })
 	select {
