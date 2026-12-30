@@ -171,89 +171,90 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	}, nil)
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 
-	filled := func() bool { return len(keys()) > 0 }
-	ui.Show(filled, func() { renderHistoryNotice(st, s, threadID) })
-	area := ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill))
-	area.Children(func() {
-		ui.Show(filled, func() {
-			ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
-				list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
-					row := ui.Untrack(rows.Get).byKey[k]
-					if row.call.title != "" {
-						call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
-						ui.Dynamic(func() { renderToolCall(theme.Current(), k, call.Get()) })
+	ui.Show(func() bool { return len(keys()) > 0 }, func() { renderHistoryNotice(st, s, threadID) })
+	area := ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
+		Children(func() { renderChatRows(st, s, threadID, rows, keys) })
+	return func() float32 { return area.Size().Get().Height }
+}
+
+func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo[chatRows], keys func() []string) {
+	ui.Show(func() bool { return len(keys()) > 0 }, func() {
+		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
+			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
+				row := ui.Untrack(rows.Get).byKey[k]
+				if row.call.title != "" {
+					call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
+					ui.Dynamic(func() { renderToolCall(theme.Current(), k, call.Get()) })
+					return
+				}
+				// The gap above a row is its own: the calls of a group have none.
+				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin, 0, 0, 0)).Children(func() {
+					switch k {
+					case rowReplyActions:
+						renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
+							return st.UnattachedReplyActionsFor(threadID)
+						})
+						return
+					case rowSetup:
+						ui.Dynamic(func() {
+							_ = st.Track(state.DomainThreads, state.DomainData)
+							if pl := st.PendingLaunch(threadID); pl != nil {
+								renderMobileSetupProgressCard(st, s, theme.Current(), pl)
+							}
+						})
+						return
+					case rowThinking:
+						renderThinkingRow()
+						return
+					case rowBackground:
+						renderBackgroundRow(func() { st.StopThread(phoneRunCall(st), threadID) })
 						return
 					}
-					// The gap above a row is its own: the calls of a group have none.
-					ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin, 0, 0, 0)).Children(func() {
-						switch k {
-						case rowReplyActions:
-							renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
-								return st.UnattachedReplyActionsFor(threadID)
-							})
-							return
-						case rowSetup:
-							ui.Dynamic(func() {
-								_ = st.Track(state.DomainThreads, state.DomainData)
-								if pl := st.PendingLaunch(threadID); pl != nil {
-									renderMobileSetupProgressCard(st, s, theme.Current(), pl)
-								}
-							})
-							return
-						case rowThinking:
-							renderThinkingRow()
-							return
-						case rowBackground:
-							renderBackgroundRow(func() { st.StopThread(phoneRunCall(st), threadID) })
-							return
-						}
-						if row.msgKey != "" {
-							renderMessageItem(st, s, threadID, row.msgKey)
-							return
-						}
-						entry := func() timeline.Entry { return rows.Get().byKey[k].entry }
-						if row.entry.Kind == timeline.KindActivityCluster {
-							renderActivityCluster(s, k, func() []protocol.TurnItem { return entry().Items })
-							return
-						}
-						same := ui.NewMemoFunc(entry, func(a, b timeline.Entry) bool { return reflect.DeepEqual(a, b) })
-						ui.Dynamic(func() {
-							_ = st.Track(state.DomainData)
-							_ = s.track()
-							renderWorkRow(st, s, theme.Current(), threadID, same.Get())
-						})
-					})
-				}).
-					FollowEnd()
-				s.chatHold = list.HoldPlace
-				if s.returned || ui.Untrack(s.ChatScroll.Y) > 0 {
-					list.HoldPlace() // back where it was left, not at its end
-				}
-				list.Key("mobile-chat-scroll-"+threadID).
-					TrackScroll(s.ChatScroll).
-					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
-				renderEarlierMessages(st, threadID, list.Visible)
-			})
-		}, func() {
-			ui.ScrollView().Key("mobile-chat-empty-"+threadID).
-				Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
-				Children(func() {
-					ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin)).Children(func() {
-						ui.Show(func() bool {
-							_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
-							_ = st.TrackThreadMessages(threadID)
-							return s.history(st, threadID).Loading()
-						}, func() {
-							ui.Column().Key("mobile-chat-loading").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {
-								theme.Spinner(IconTab, theme.Current().TextMuted)
-								Label(Body, "Loading messages…", mygostyle.Color{})
-							})
-						}, func() { renderNoMessages(st, s, threadID) })
+					if row.msgKey != "" {
+						renderMessageItem(st, s, threadID, row.msgKey)
+						return
+					}
+					entry := func() timeline.Entry { return rows.Get().byKey[k].entry }
+					if row.entry.Kind == timeline.KindActivityCluster {
+						renderActivityCluster(s, k, func() []protocol.TurnItem { return entry().Items })
+						return
+					}
+					same := ui.NewMemoFunc(entry, func(a, b timeline.Entry) bool { return reflect.DeepEqual(a, b) })
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainData)
+						_ = s.track()
+						renderWorkRow(st, s, theme.Current(), threadID, same.Get())
 					})
 				})
+			}).
+				FollowEnd()
+			s.chatHold = list.HoldPlace
+			if s.returned || ui.Untrack(s.ChatScroll.Y) > 0 {
+				list.HoldPlace() // back where it was left, not at its end
+			}
+			list.Key("mobile-chat-scroll-"+threadID).
+				TrackScroll(s.ChatScroll).
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
+			renderEarlierMessages(st, threadID, list.Visible)
 		})
+	}, func() {
+		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
+			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
+			Children(func() {
+				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin)).Children(func() {
+					ui.Show(func() bool {
+						_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+						_ = st.TrackThreadMessages(threadID)
+						return s.history(st, threadID).Loading()
+					}, func() {
+						ui.Column().Key("mobile-chat-loading").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {
+							theme.Spinner(IconTab, theme.Current().TextMuted)
+							Label(Body, "Loading messages…", mygostyle.Color{})
+						})
+					}, func() { renderNoMessages(st, s, threadID) })
+				})
+			})
 	})
-	return func() float32 { return area.Size().Get().Height }
 }
 
 // earlierFrom is how many rows from the start of a chat its earlier messages
