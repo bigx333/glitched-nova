@@ -167,7 +167,7 @@ func TestPhonePullShowsItsArtifacts(t *testing.T) {
 	be.pulls[1].LinkedThreadID = "th-1"
 	st.Pulls = be.pulls
 	sh.openPage(pullsPage, be.pulls[1].ID)
-	advanceFrames(tt, 500*time.Millisecond)
+	shows(t, tt, "light.png")
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 500*time.Millisecond)
 	wantTexts(t, tt, "Artifacts", "light.png")
@@ -345,12 +345,13 @@ func TestPhonePullAsksForArtifactsOfItsProjectOnceKnown(t *testing.T) {
 	pr.LinkedThreadID, pr.ProjectID = "th-1", ""
 	st.Pulls = []protocol.PullRequest{pr}
 	sh.openPage(pullsPage, pr.ID)
-	advanceFrames(tt, 300*time.Millisecond)
+	// The hub answers in its own time, which frames don't wait for.
+	shows(t, tt, "light.png")
 	pr.ProjectID = "proj-1"
 	st.Pulls = []protocol.PullRequest{pr}
 	st.Touch(state.DomainData)
-	advanceFrames(tt, 300*time.Millisecond)
-	wantTexts(t, tt, "light.png")
+	advanceFrames(tt, 300*time.Millisecond) // The files of before are gone.
+	shows(t, tt, "light.png")
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	if n := len(hub.asked); n != 2 || hub.asked[0].ThreadID != "th-1" || hub.asked[1].ProjectID != "proj-1" {
