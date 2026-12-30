@@ -1,0 +1,31 @@
+package protocol
+
+import "testing"
+
+func TestRepoName(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://example.com/acme/app.git":                         "app",
+		" https://example.com/acme/app.git/ ":                      "app",
+		"https://ann:fakelogin@example.com/acme/app.git":           "app",
+		"https://example.com/acme/app.git?private_token=fakelogin": "app",
+		"https://example.com/acme/app?path=x/fakelogin#a:b":        "app",
+		"HTTPS://ann:fake#login?@example.com/acme/app#fakelogin":   "app",
+		"http::http://fakelogin@example.com/app.git?key=fakelogin": "app",
+		"https://ann:fakelogin@example.com":                        "",
+		"https://example.com?key=a@fakelogin":                      "",
+		"ssh://git@example.com:22/acme/app.git":                    "app",
+		"file:///srv/a?b#c.git":                                    "a?b#c",
+		"git@example.com:acme/app.git":                             "app",
+		"git@example.com:app.git":                                  "app",
+		"acme/app?token=fakelogin":                                 "app",
+		"acme/app":                                                 "app",
+		"/srv/c#.git":                                              "c#",
+		"../app":                                                   "app",
+		"..":                                                       "",
+		"":                                                         "",
+	} {
+		if got := RepoName(address); got != want {
+			t.Errorf("RepoName(%q) = %q, want %q", address, got, want)
+		}
+	}
+}
