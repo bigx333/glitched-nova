@@ -1,0 +1,268 @@
+package githubissues
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/githubissues/fakegithub"
+	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/store"
+)
+
+func testClient(gh *fakegithub.Server) *Client {
+	return NewClient(gh, WithAPI(gh.URL), WithClock(gh.Now))
+}
+
+func problemOf(t *testing.T, err error) *Error {
+	t.Helper()
+	var e *Error
+	if !errors.As(err, &e) {
+		t.Fatalf("%v (%T) isn't an *Error", err, err)
+	}
+	for _, secret := range []string{fakegithub.Token, "http://", "127.0.0.1", "SECRET"} {
+		if strings.Contains(e.Message, secret) {
+			t.Errorf("%q shows %q", e.Message, secret)
+		}
+	}
+	return e
+}
+
+// readAll follows a cursor to the end of what there is now.
+func readAll(t *testing.T, c *Client, at store.GitHubCursor) ([]int, store.GitHubCursor) {
+	t.Helper()
+	var got []int
+	for {
+		list, next, more, err := c.Issues(t.Context(), "o/r", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, i := range list {
+			got = append(got, i.Number)
+		}
+		if at = next; !more {
+			return got, at
+		}
+	}
+}
+
+func TestPollingIsFreeWhenNothingChanges(t *testing.T) {
+	t.Parallel()
+	gh := fakegithub.New(t)
+	c := testClient(gh)
+	gh.Add("eve", "one", "")
+	_, at := readAll(t, c, store.GitHubCursor{})
+	_, at = readAll(t, c, at) // reads the last minute again
+	_, tag, changed, err := c.Repo(t.Context(), "o/r", "")
+	if err != nil || !changed {
+		t.Fatal(changed, err)
+	}
+	gh.Took()
+	for range 3 {
+		var got []int
+		if got, at = readAll(t, c, at); len(got) != 0 {
+			t.Fatalf("got %v again", got)
+		}
+		if _, _, changed, err := c.Repo(t.Context(), "o/r", tag); err != nil || changed {
+			t.Fatal(changed, err)
+		}
+	}
+	if asked, same := gh.Took(); len(asked) != 0 || same != 6 {
+		t.Fatalf("these counted against the limit: %v, free: %d", asked, same)
+	}
+	gh.Change(1, func(i *fakegithub.Issue) { i.Title = "two" })
+	if got, _ := readAll(t, c, at); !slices.Contains(got, 1) {
+		t.Fatalf("missed a change: %v", got)
+	}
+}
+
+func TestNoIssueIsMissedOverPages(t *testing.T) {
+	t.Parallel()
+	gh := fakegithub.New(t)
+	c := testClient(gh)
+	for i := range 250 {
+		gh.Add("eve", fmt.Sprint(i), "")
+	}
+	// 120 of them at the same second, as after an import.
+	gh.Do(func() {
+		for _, i := range gh.Issues[60:180] {
+			i.UpdatedAt = gh.Issues[60].UpdatedAt
+		}
+	})
+	seen := map[int]bool{}
+	at, first := store.GitHubCursor{}, true
+	for {
+		list, next, more, err := c.Issues(t.Context(), "o/r", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, i := range list {
+			seen[i.Number] = true
+		}
+		if first { // One that was read moves to the end, the others move up.
+			gh.Change(1, func(i *fakegithub.Issue) { i.Title = "changed" })
+			first = false
+		}
+		if at = next; !more {
+			break
+		}
+	}
+	for n := 1; n <= 250; n++ {
+		if !seen[n] {
+			t.Errorf("missed #%d", n)
+		}
+	}
+}
+
+func TestRepoThatWasRenamed(t *testing.T) {
+	t.Parallel()
+	gh := fakegithub.New(t)
+	c := testClient(gh)
+	gh.Do(func() { gh.OldNames, gh.Name = []string{"o/r"}, "o/new" })
+	r, _, _, err := c.Repo(t.Context(), "o/r", "")
+	if err != nil || r.ID != 77 || r.Name != "o/new" || !r.Can.Push {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	// A write must not turn into something else on the way.
+	title := "x"
+	_, err = c.CreateIssue(t.Context(), "o/r", Edit{Title: &title})
+	if e := problemOf(t, err); e.Problem != Moved || e.Unsure {
+		t.Fatalf("%+v", e)
+	}
+}
+
+func TestProblemsInPlainWords(t *testing.T) {
+	t.Parallel()
+	title := "x"
+	for name, tc := range map[string]struct {
+		status int
+		header map[string]string
+		body   string
+		want   Problem
+		unsure bool
+	}{
+		"signed out":     {401, nil, `{"message":"SECRET"}`, NoLogin, false},
+		"forbidden":      {403, nil, `{"message":"SECRET"}`, NoAccess, false},
+		"not found":      {404, nil, `{"message":"Not Found"}`, NoAccess, false},
+		"issues off":     {410, nil, `{"message":"Issues are disabled for this repo"}`, IssuesOff, false},
+		"deleted":        {410, nil, `{"message":"This issue was deleted"}`, Gone, false},
+		"refused":        {422, nil, `{"message":"SECRET"}`, Refused, false},
+		"broken":         {502, nil, `<html>SECRET`, Unreachable, true},
+		"used up":        {403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "5000", "X-RateLimit-Reset": "4102444800"}, ``, RateLimited, false},
+		"too fast":       {403, nil, `{"message":"You have exceeded a secondary rate limit"}`, RateLimited, false},
+		"wait":           {429, map[string]string{"Retry-After": "30"}, ``, RateLimited, false},
+		"other location": {301, map[string]string{"Location": "https://evil.example/x"}, ``, Moved, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			gh := fakegithub.New(t)
+			gh.Do(func() {
+				gh.Fail = func(*http.Request) (int, map[string]string, string) { return tc.status, tc.header, tc.body }
+			})
+			_, err := testClient(gh).CreateIssue(t.Context(), "o/r", Edit{Title: &title})
+			e := problemOf(t, err)
+			if e.Problem != tc.want || e.Unsure != tc.unsure || e.Message == "" {
+				t.Fatalf("%+v, want %s", e, tc.want)
+			}
+			if tc.want == RateLimited && !e.RetryAt.After(gh.Now()) {
+				t.Fatalf("no time to go on: %+v", e)
+			}
+		})
+	}
+}
+
+func TestCutOffWriteIsUnsure(t *testing.T) {
+	t.Parallel()
+	gh := fakegithub.New(t)
+	gh.Do(func() { gh.CutOff = func(*http.Request) bool { return true } })
+	title := "x"
+	_, err := testClient(gh).CreateIssue(t.Context(), "o/r", Edit{Title: &title})
+	if e := problemOf(t, err); e.Problem != Unreachable || !e.Unsure {
+		t.Fatalf("%+v", e)
+	}
+	gh.Do(func() {
+		if len(gh.Issues) != 1 {
+			t.Errorf("GitHub has %d issues", len(gh.Issues))
+		}
+	})
+}
+
+func TestStopsBeforeTheLimitIsUsedUp(t *testing.T) {
+	t.Parallel()
+	gh := fakegithub.New(t)
+	c := testClient(gh)
+	gh.Do(func() { gh.Left = 400 }) // below a tenth of 5000
+	if _, _, _, err := c.Repo(t.Context(), "o/r", ""); err != nil {
+		t.Fatalf("the answer itself is good: %v", err)
+	}
+	gh.Took()
+	_, _, _, err := c.Repo(t.Context(), "o/r", "")
+	if e := problemOf(t, err); e.Problem != RateLimited {
+		t.Fatalf("%+v", e)
+	}
+	if asked, _ := gh.Took(); len(asked) != 0 {
+		t.Fatalf("asked nevertheless: %v", asked)
+	}
+	gh.Pass(time.Hour + time.Minute)
+	gh.Do(func() { gh.Left = 5000 })
+	if _, _, _, err := c.Repo(t.Context(), "o/r", ""); err != nil {
+		t.Fatalf("after the reset: %v", err)
+	}
+}
+
+func TestLogin(t *testing.T) {
+	t.Parallel()
+	gh := fakegithub.New(t)
+	c := testClient(gh)
+	gh.Do(func() { gh.Login = &git.GitHubLoginError{Message: "Not signed in.", Fix: "Sign in."} })
+	_, err := c.Account(t.Context())
+	if e := problemOf(t, err); e.Problem != NoLogin || e.Message != "Not signed in. Sign in." {
+		t.Fatalf("%+v", e)
+	}
+	gh.Do(func() { gh.Login = errors.New("exec: SECRET") })
+	_, err = c.Account(t.Context())
+	problemOf(t, err)
+	for _, name := range []string{"me", "other"} { // A new login counts at once.
+		gh.Do(func() { gh.Login, gh.Account = nil, name })
+		if got, err := c.Account(t.Context()); err != nil || got != name {
+			t.Fatalf("%q, %v", got, err)
+		}
+	}
+}
+
+func TestCommentsAndLabels(t *testing.T) {
+	t.Parallel()
+	gh := fakegithub.New(t)
+	c, ctx := testClient(gh), t.Context()
+	gh.Add("eve", "one", "")
+	if err := c.CreateLabel(ctx, "o/r", Label{"bug", "ff0000"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CreateLabel(ctx, "o/r", Label{"Bug", "00ff00"}); err != nil {
+		t.Fatalf("a label that is there: %v", err)
+	}
+	closed, why := "closed", "not_planned"
+	i, err := c.EditIssue(ctx, "o/r", 1, Edit{State: &closed, Reason: &why, Labels: []string{"bug"}})
+	if err != nil || i.State != closed || i.Reason != why || len(i.Labels) != 1 || i.Labels[0].Color != "ff0000" || i.Title != "one" {
+		t.Fatalf("%+v, %v", i, err)
+	}
+	if i, err = c.EditIssue(ctx, "o/r", 1, Edit{Labels: []string{}}); err != nil || len(i.Labels) != 0 {
+		t.Fatalf("labels stay: %+v, %v", i, err)
+	}
+	made, err := c.CreateComment(ctx, "o/r", 1, "hello")
+	if err != nil || made.Issue() != 1 || made.User.Login != "hub" {
+		t.Fatalf("%+v, %v", made, err)
+	}
+	list, more, err := c.IssueComments(ctx, "o/r", 1, 1)
+	if err != nil || more || len(list) != 1 || list[0].Body != "hello" {
+		t.Fatalf("%+v, %v, %v", list, more, err)
+	}
+	all, _, _, err := c.Comments(ctx, "o/r", store.GitHubCursor{})
+	if err != nil || len(all) != 1 || all[0].ID != made.ID {
+		t.Fatalf("%+v, %v", all, err)
+	}
+}
