@@ -177,6 +177,7 @@ func TestPhoneMemoryNewTopic(t *testing.T) {
 	wantTexts(t, tt, "Project · One")
 	wantNoTexts(t, tt, "Forget")
 	press(t, tt, "Project Two")
+	wantTexts(t, tt, "Project · Two")
 	// The list is read again, and doesn't have it yet.
 	st.MemoryTopics = phoneTopics(time.Now(), "one")
 	st.Notify()

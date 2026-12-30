@@ -237,7 +237,7 @@ func renderMemoryTopic(st *state.AppState, s *Shell, ms *memoryUI, id string) {
 	s.ensureMarkdownLinks(st)
 	s.bindMarkdownTheme(st)
 	preview := ui.NewSignal(false)
-	ms.SelectedID.Set(id)
+	ui.Watch(func() string { return id }, func(id, _ string) { ms.SelectedID.Set(id) })
 	// "Keep both" goes on with a topic of its own.
 	ui.Watch(ms.SelectedID.Get, func(now, _ string) {
 		if now != "" && now != id {
@@ -322,13 +322,13 @@ func renderMemoryFacts(st *state.AppState, s *Shell, ms *memoryUI, d *memory.Dra
 	}
 	c := ui.Current()
 	ofProject := t.Scope != protocol.MemoryScopeUser
-	if d.IsNew && ofProject { // Until it is saved it can go to another project.
+	if d.IsNew && ofProject { // Until it is saved it can go to another project, which touches the data.
 		ui.Column().Style(style.Width(style.Fill), style.Gap(LabelGap)).Children(func() {
 			Label(Meta, "Project", style.Color{}).Style(style.Padding(0, 4))
 			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
 				for _, pr := range st.Projects {
 					name := nonEmpty(pr.Name, pr.RootPath)
-					ChoiceChip("memory-project-"+pr.ID, ChoiceChipSpec{Label: name, Selected: pr.ID == d.Project.Get(), AccessLabel: "Project " + name}).OnClick(func() {
+					ChoiceChip("memory-project-"+pr.ID, ChoiceChipSpec{Label: name, Selected: pr.ID == d.Project.Peek(), AccessLabel: "Project " + name}).OnClick(func() {
 						mygo.Haptics.Selection()
 						d.SetProject(st, pr.ID)
 					})
