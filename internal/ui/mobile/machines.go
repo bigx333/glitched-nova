@@ -803,11 +803,10 @@ func renderDiscoveredHubsSection(st *state.AppState, s *Shell, prefix string, in
 					selectHub := func() {
 						mygo.Haptics.Selection()
 						if sameSavedAddr && !h.PairingMode {
-							if inSheet {
+							if switchHub(st, s, h.SavedHubID) && inSheet {
 								s.HubPairSheetOpen = false
 								s.hubPairSheetSig.Set(false)
 							}
-							switchHub(st, s, h.SavedHubID)
 							return
 						}
 						s.HubURL = h.Address
