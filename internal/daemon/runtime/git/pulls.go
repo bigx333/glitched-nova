@@ -117,7 +117,7 @@ func (c *PullsClient) runGHInput(ctx context.Context, repoPath string, extraEnv 
 		ctx = context.Background()
 	}
 	if repoPath != "" {
-		if _, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) {
+		if fi, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) || err == nil && !fi.IsDir() {
 			return nil, ErrRepoFolderMissing
 		}
 	}

@@ -151,10 +151,10 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 				pullTextRow(nonEmpty(rev.Author, "reviewer"), func() {
 					Label(Meta, pullWord(rev.State), style.Color{}).Style(style.SingleLine(true), style.NoShrink(true))
 				})
-				if text := strings.TrimSpace(rev.Body); text != "" {
+				if strings.TrimSpace(rev.Body) != "" {
 					ui.Box().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 12, ScreenMargin)).Children(func() {
 						s.markdownView(func(o *markdown.Options) {
-							markdown.View(text, o).Key("pull-review-md-" + rev.ID).Style(style.Width(style.Fill))
+							markdown.View(rev.Body, o).Key("pull-review-md-" + rev.ID).Style(style.Width(style.Fill))
 						})
 					})
 				}
