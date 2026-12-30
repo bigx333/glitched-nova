@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -75,7 +76,11 @@ func TestPhoneShellPastesWithoutCtrl(t *testing.T) {
 	sh.View.Focus()
 	p.tt.SetClipboard("c")
 	tapByLabel(t, p.tt, "Ctrl")
-	p.tt.Key(ui.Ctrl|ui.Shift, ui.KeyV)
+	paste := ui.Ctrl | ui.Shift
+	if runtime.GOOS == "darwin" {
+		paste = ui.Super
+	}
+	p.tt.Key(paste, ui.KeyV)
 	p.sent("c")
 	if sh.Ctrl.Peek() {
 		t.Error("Ctrl is held after a paste")

@@ -109,7 +109,7 @@ func renderSetupRun(st *state.AppState, setup *panes.Setup, run state.RunCall, t
 		status, busy, elsewhere := setup.Status(), setup.Running.Get(), panes.SetupElsewhere(st, threadID)
 		ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Padding(0, 4)).Children(func() {
-				Label(Body, "Last run", theme.Current().TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+				Label(Body, "Last run", theme.Roles.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
 				Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: panes.SetupStatusTone(status), Label: status})
 			})
 			Button("mobile-setup-run", ButtonSpec{Variant: ButtonPrimary, Icon: "play", Label: "Run Setup again", Loading: busy,

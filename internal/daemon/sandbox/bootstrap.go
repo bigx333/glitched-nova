@@ -33,12 +33,15 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+// DataDirName is the folder of novad's data in the home folder of a sandbox.
+const DataDirName = ".glitched-nova"
+
 const (
 	remoteNovadDir       = "$HOME/.local/bin"
 	remoteNovadPath      = "$HOME/.local/bin/novad"
 	remoteSqlitecorePath = "$HOME/.local/bin/libSqlitecore.so"
 	remoteNovadVersion   = "$HOME/.local/bin/.novad-version"
-	remoteNovadData      = "$HOME/.glitched-nova"
+	remoteNovadData      = "$HOME/" + DataDirName
 	remoteUploadTarGz    = "/tmp/novad-bootstrap.tar.gz"
 	base64ChunkLength    = 48 * 1024 // stays safely below POSIX ARG_MAX
 
