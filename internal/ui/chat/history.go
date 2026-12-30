@@ -49,6 +49,7 @@ type History struct {
 
 	ownCopy  bool  // the app's own copy was read
 	hubCopy  bool  // the hub's copy was read
+	copyErr  error // or why it couldn't be
 	current  *load // the one under way, or nil
 	loaded   bool
 	failures int
@@ -291,7 +292,7 @@ func (h *History) start(l *load) {
 		case age == state.PageObsolete: // An error, too, says nothing about what is here now.
 			h.stale() // what is here now needs a load of its own
 		case l.copy:
-			h.hubCopy = true
+			h.hubCopy, h.copyErr = true, err
 			if err == nil {
 				h.apply(read, res)
 			}
@@ -356,6 +357,20 @@ func (h *History) apply(read state.MessageRead, res protocol.MessageListResult) 
 
 // Loaded reports whether the messages here are what the hub has.
 func (h *History) Loaded() bool { return h.loaded }
+
+// Settled reports whether the messages here are all that is to come for now:
+// what the hub has, or a copy while the hub or the thread's machine is away.
+func (h *History) Settled() bool {
+	switch {
+	case h.loaded:
+		return true
+	case h.current != nil:
+		return false
+	case h.st.Connection != state.ConnConnected:
+		return h.ownCopy || len(h.st.ActiveMessages[h.threadID]) > 0
+	}
+	return h.hubCopy && h.st.ThreadBoatStatus(h.threadID).DeferReads
+}
 
 // Loading reports whether messages of a chat that shows none are still to
 // come. It is false once loading them has failed.

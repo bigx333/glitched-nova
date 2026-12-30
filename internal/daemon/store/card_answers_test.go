@@ -55,7 +55,7 @@ func TestCardAnswersFromBeforeUpgradeStayQuiet(t *testing.T) {
 	if threads, err := s.ThreadsOwedAnswers(ctx); err != nil || len(threads) != 0 {
 		t.Errorf("old answers would start turns in %v (%v)", threads, err)
 	}
-	if left, err := s.UndeliveredAnswers(ctx, th.ID, ""); err != nil || len(left) != 0 {
+	if left, err := s.ClaimAnswers(ctx, th.ID, "run"); err != nil || len(left) != 0 {
 		t.Errorf("the next turn would bring %d old answers (%v)", len(left), err)
 	}
 	if all, err := s.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: th.ID}); err != nil || len(all) != 6 {
@@ -102,6 +102,52 @@ func TestAnswerIsNotLeftForACallThatEnded(t *testing.T) {
 			if got, err := s.RequestAnswerState(ctx, req.ID); err != nil || got != want {
 				t.Errorf("dismissed %v, call ended %v: %q, %v, want %q", dismiss, ended, got, err, want)
 			}
+		}
+	}
+}
+
+// The provider can confirm an answer just as the next turn takes it along. Then
+// it has one of the two, and the turn brings only what it took.
+func TestClaimedAnswerIsNotConfirmedToo(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	th, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Cards"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 200 {
+		req, err := s.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{ThreadID: th.ID, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusResolved, Title: "Card"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{AnswerSentProjection(req.ID, "old"), HoldAnswers(th.ID)}); err != nil {
+			t.Fatal(err)
+		}
+		confirmed := make(chan bool, 1)
+		go func() {
+			ok, _ := s.SettleSentAnswers(ctx, "old", AnswerDelivered)
+			confirmed <- ok
+		}()
+		claimed, err := s.ClaimAnswers(ctx, th.ID, "new")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wasConfirmed := <-confirmed; wasConfirmed == (len(claimed) == 1) {
+			t.Fatalf("round %d: claimed %d answers, confirmed: %v", i, len(claimed), wasConfirmed)
+		}
+		want := AnswerSent
+		if len(claimed) == 0 {
+			want = AnswerDelivered
+		}
+		if got, err := s.RequestAnswerState(ctx, req.ID); err != nil || got != want {
+			t.Fatalf("round %d: the answer is %q, %v, want %q", i, got, err, want)
+		}
+		if _, err := s.SettleSentAnswers(ctx, "new", AnswerDelivered); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
