@@ -261,6 +261,7 @@ func composerScenes() []mobileScene {
 			{"text", galChat, "Also run the tests", false},
 			{"working", galWorking, "", false},
 			{"working-text", galWorking, "Also run the tests", false},
+			{"working-long-text", galWorking, "Also run the tests, and tell me which of them are slow. Then look at why the build takes so long.", false},
 			{"working-held", galWorking, "Also run the tests", true},
 		} {
 			out = append(out, mobileScene{name: fmt.Sprintf("composer-%s-%.0f", sc.name, w), setup: func(g *mobileGallery) {

@@ -59,9 +59,8 @@ func TestPhoneSendsWhileTheAgentWorks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			be, st, sh, tt := busyPhone(t, tc.canSteer, tc.setting)
-			tapByLabel(t, tt, "Send message")
-			if len(be.sent) != 0 {
-				t.Fatal("there is nothing to send yet")
+			if n := len(sendButtons(tt)); n != 0 {
+				t.Fatalf("%d Send buttons with nothing to send", n)
 			}
 			compose := func(text string) {
 				t.Helper()
@@ -97,11 +96,14 @@ func TestPhoneSendsWhileTheAgentWorks(t *testing.T) {
 			if n := len(sendButtons(tt)); n != 1 {
 				t.Fatalf("%d Send buttons", n)
 			}
-			hint := map[string]string{"queue": "Hold to queue the message instead", "auto": "Hold to steer the agent instead"}[tc.other]
+			if _, ok := tt.Find("Stop run"); ok {
+				t.Fatal("Stop is beside Send")
+			}
+			hint := map[string]string{"queue": "Hold to queue the message instead, or to stop the run", "auto": "Hold to steer the agent instead, or to stop the run", "": "Hold to stop the run"}[tc.other]
 			if b, _ := tt.AccessNamed("Send message"); b.Description != hint {
 				t.Fatalf("Send is described as %q, want %q", b.Description, hint)
 			}
-			buttons := []string{"Stop run", "Send message"}
+			buttons := []string{"Attach photos or files", "Send message"}
 			right := float32(0)
 			for _, name := range buttons {
 				r := findRect(t, tt, name)
@@ -141,9 +143,10 @@ func TestPhoneSendsWhileTheAgentWorks(t *testing.T) {
 				if len(be.sent) != 1 {
 					t.Fatal("a finger that slid off Send sent the message")
 				}
-				holdByLabel(t, tt, "Send message")
+				tapByLabel(t, tt, "Send message")
 				sent(2, "and the linter", tc.send)
 			}
+			advanceFrames(tt, time.Second)
 			tapByLabel(t, tt, "Stop run")
 			if len(be.stopped) != 1 {
 				t.Fatalf("Stop reached the hub %d times", len(be.stopped))
@@ -171,7 +174,7 @@ func holdByLabel(t *testing.T, tt *ui.Tester, label string) {
 }
 
 // The agent starts and stops while the user types: the text box, the chips,
-// also scrolled to their end, and Send stay where they are.
+// also scrolled to their end, Attach and the round button stay where they are.
 func TestPhoneComposerStaysPutAsTheAgentStartsAndStops(t *testing.T) {
 	const accessChip = "Access Ask for approval"
 	_, st, sh, tt := busyPhone(t, true, "")
@@ -185,14 +188,15 @@ func TestPhoneComposerStaysPutAsTheAgentStartsAndStops(t *testing.T) {
 			sh.DraftText = draft
 			sh.Sync()
 		})
-		if _, ok := tt.Find("Stop run"); ok != working {
-			t.Fatalf("working %v, Stop shows %v", working, ok)
+		action, other := "Send message", "Stop run"
+		if working && draft == "" {
+			action, other = other, action
 		}
-		if n := len(sendButtons(tt)); n != 1 || sh.DraftText != draft {
-			t.Fatalf("working %v: %d Send buttons, draft %q", working, n, sh.DraftText)
+		if _, ok := tt.Find(other); ok || sh.DraftText != draft {
+			t.Fatalf("working %v, draft %q: %s shows %v", working, sh.DraftText, other, ok)
 		}
-		out := map[string]ui.Rect{}
-		for _, l := range []string{"Message", "Send message", accessChip} {
+		out := map[string]ui.Rect{"action": findRect(t, tt, action)}
+		for _, l := range []string{"Message", "Attach photos or files", accessChip} {
 			out[l] = findRect(t, tt, l)
 		}
 		return out
@@ -206,8 +210,8 @@ func TestPhoneComposerStaysPutAsTheAgentStartsAndStops(t *testing.T) {
 	}
 	tt.FingerUp(ui.Point{X: -400, Y: chip.Y + 20})
 	advanceFrames(tt, 2*time.Second)
-	if end, stop := findRect(t, tt, accessChip), findRect(t, tt, "Stop run"); end.X >= chip.X || end.X+end.W > stop.X+1 {
-		t.Fatalf("the last chip went from %+v to %+v, want it clear of Stop at %+v", chip, end, stop)
+	if end, attach := findRect(t, tt, accessChip), findRect(t, tt, "Attach photos or files"); end.X >= chip.X || end.X+end.W > attach.X+1 {
+		t.Fatalf("the last chip went from %+v to %+v, want it clear of Attach at %+v", chip, end, attach)
 	}
 	want := set(false, "")
 	for _, draft := range []string{"", "also run"} {
@@ -227,9 +231,78 @@ func TestPhoneDoubleTapOnSendDoesNotStop(t *testing.T) {
 	tt.Frame()
 	r := findRect(t, tt, "Send message")
 	tapRect(tt, r)
+	if stop := findRect(t, tt, "Stop run"); stop != r {
+		t.Fatalf("Stop is at %+v, Send was at %+v", stop, r)
+	}
 	tapRect(tt, r)
+	// Another one comes down at once, and lifts when Stop works.
+	at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tt.FingerDown(at)
+	advanceFrames(tt, 2*time.Second)
+	tt.FingerUp(at)
+	tt.Frame()
 	if len(be.sent) != 1 || len(be.stopped) != 0 {
 		t.Fatalf("sent %d, stopped %d", len(be.sent), len(be.stopped))
+	}
+	tapRect(tt, r)
+	if len(be.stopped) != 1 {
+		t.Fatalf("a tap on Stop stopped %d", len(be.stopped))
+	}
+}
+
+// The button changes while a finger is on it: the tap does nothing.
+func TestPhoneButtonThatChangesUnderTheFinger(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string // drafts
+		workingBefore       bool
+	}{
+		{"Send to Stop", "also run the tests", "", true},
+		{"Stop to Send", "", "also run the tests", true},
+		{"nothing to Stop", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			be, st, sh, tt := busyPhone(t, true, "")
+			set := func(draft string, working bool) {
+				changeChat(st, tt, func() {
+					st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
+					if working {
+						st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run-1"
+					}
+					sh.DraftText = draft
+					sh.Sync()
+				})
+			}
+			set(tc.before, tc.workingBefore)
+			advanceFrames(tt, time.Second)
+			r := findRect(t, tt, map[bool]string{true: "Stop run", false: "Send message"}[tc.workingBefore && tc.before == ""])
+			at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+			tt.FingerDown(at)
+			tt.Frame()
+			set(tc.after, true)
+			tt.FingerUp(at)
+			tt.Frame()
+			if len(be.sent) != 0 || len(be.stopped) != 0 {
+				t.Fatalf("sent %d, stopped %d", len(be.sent), len(be.stopped))
+			}
+		})
+	}
+}
+
+// With something typed, Stop is in the sheet that holding Send opens.
+func TestPhoneStopsWithADraft(t *testing.T) {
+	for _, canSteer := range []bool{true, false} {
+		be, _, sh, tt := busyPhone(t, canSteer, "")
+		sh.DraftText = "also run the tests"
+		sh.Sync()
+		tt.Frame()
+		holdByLabel(t, tt, "Send message")
+		if r := findRect(t, tt, "Stop run"); r.H < HitMin || r.X < 0 || r.X+r.W > 320 || r.Y+r.H > 640-34 {
+			t.Errorf("Stop at %+v is small or clipped", r)
+		}
+		tapByLabel(t, tt, "Stop run")
+		if len(be.stopped) != 1 || len(be.sent) != 0 || sh.DraftText != "also run the tests" {
+			t.Errorf("steer %v: stopped %d, sent %d, draft %q", canSteer, len(be.stopped), len(be.sent), sh.DraftText)
+		}
 	}
 }
 
