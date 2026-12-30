@@ -1574,6 +1574,10 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			openMobileNewCaptainSheet(g.st, g.sh)
 		}},
+		{name: "captain-form-390", setup: captainScene(390, false)},
+		{name: "captain-form-320", setup: captainScene(320, false)},
+		{name: "captain-work-390", setup: captainScene(390, true)},
+		{name: "captain-work-320", setup: captainScene(320, true)},
 		{name: "new-captain-no-sandbox", setup: func(g *mobileGallery) {
 			g.sh.ActiveTab = TabAgents
 			g.settle()
