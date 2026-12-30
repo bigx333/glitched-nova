@@ -164,6 +164,14 @@ func inboxSearch(q string) func(*mobileGallery) {
 }
 
 // openChat pushes a thread's chat screen and scrolls it to the latest message.
+func archivedScene(width float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		g.st.UpdateThreadCopies(galChat, func(th *protocol.Thread) { th.Archived = true })
+		openChat(galChat)(g)
+	}
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -1197,6 +1205,8 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},
 		{name: "chat", setup: openChat(galChat)},
+		{name: "chat-archived", setup: archivedScene(galWidth)},
+		{name: "chat-archived-small", setup: archivedScene(320)},
 		{name: "chat-top", setup: chatAt("Tables in long chats")},
 		{name: "chat-code", setup: chatAt("Code")},
 		{name: "chat-table", setup: chatAt("Results")},
@@ -1473,6 +1483,27 @@ func mobileGalleryScenes() []mobileScene {
 			perHub(g.sh, newAutomationsUI).models.Set(true)
 		})},
 		{name: "issues", setup: issuesScene(galIssues(4), nil)},
+		{name: "issues-board", setup: issuesScene(galLabeled(12), func(g *mobileGallery) { g.sh.ShowIssuesBoard(true) })},
+		{name: "issues-board-320", setup: issuesScene(galLabeled(12), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.st.Issues[1].Assignee = "Release Captain with a long name"
+			g.sh.ShowIssuesBoard(true)
+		})},
+		{name: "issues-board-picking-320", setup: issuesScene(galLabeled(12), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.ShowIssuesBoard(true)
+			g.sh.issues.picking.start("i1")
+		})},
+		{name: "issues-board-empty-column", setup: issuesScene(galLabeled(1), func(g *mobileGallery) {
+			g.st.Connection = state.ConnReconnecting
+			g.sh.issues.board.column.Set("done")
+			g.sh.ShowIssuesBoard(true)
+		})},
+		{name: "issues-board-move", setup: issuesScene(galLabeled(12), func(g *mobileGallery) {
+			g.sh.ShowIssuesBoard(true)
+			g.settle()
+			g.tap("Move " + g.st.Issues[1].Code)
+		})},
 		{name: "issues-long", setup: issuesScene(galIssues(40), func(g *mobileGallery) {
 			g.sh.issues.project.Set("proj-nova")
 		})},

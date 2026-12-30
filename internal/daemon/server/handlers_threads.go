@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1120,6 +1121,9 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 
 // --- 4. thread.* ---
 
+// moveLimit ends a move that a machine keeps waiting. The apps wait 5 minutes.
+const moveLimit = 10 * time.Minute
+
 func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any, error) {
 	if out, kept, err := s.handleKeptThreadRPC(ctx, req); kept {
 		return out, err
@@ -1967,11 +1971,24 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err != nil {
 				return nil, err
 			}
+			if p.IfLastMessage != nil { // Before anything else ends.
+				if err := s.engine.ArchiveIfLast(ctx, p.ID, *p.IfLastMessage, false); err != nil {
+					return nil, err
+				}
+			}
 			if err := s.cleanupSubagents(ctx, target, nil); err != nil {
-				return nil, err
+				if p.IfLastMessage == nil {
+					return nil, err
+				}
+				slog.Warn("subagents of an archived thread go on", "thread", p.ID, "err", err)
 			}
 		}
-		th, err := s.store.SetThreadArchived(ctx, p.ID, p.Value)
+		var th protocol.Thread
+		if p.Value && p.IfLastMessage != nil {
+			th, err = s.store.GetThread(ctx, p.ID) // Somebody may have brought it back since.
+		} else {
+			th, err = s.store.SetThreadArchived(ctx, p.ID, p.Value)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -2264,6 +2281,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "host manager unavailable", false)
 		}
 		p.ThreadID, p.TargetHostID = strings.TrimSpace(p.ThreadID), strings.TrimSpace(p.TargetHostID)
+		// One move at a time, or each of them makes a thread that goes on.
+		if to, taken := s.moves.LoadOrStore(p.ThreadID, s.hostLabel(ctx, p.TargetHostID)); taken {
+			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("This thread is already being moved to %s.", to), false)
+		}
+		defer s.moves.Delete(p.ThreadID)
+		ctx, cancel := context.WithTimeout(ctx, moveLimit)
+		defer cancel()
 		captain, cerr := s.captain(ctx, p.ThreadID)
 		isCaptain := cerr == nil && captain.Kind == protocol.ThreadKindCaptain
 		done, noCaptain := s.placeCaptain(ctx, p.TargetHostID, "") // Its machine may still say that it is one.
