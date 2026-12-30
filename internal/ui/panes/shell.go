@@ -1,6 +1,8 @@
 package panes
 
 import (
+	"context"
+	"io"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -79,12 +81,22 @@ func (m *Manager) attachShell(c *ui.Context, st *state.AppState, sh *shellPaneSt
 	if st.IsRemoteHost(hostID) || st.IsRemoteHub() {
 		dir = ""
 	}
+	place := terminals.Place{ThreadID: threadID, Root: workspaceRoot} // for no HostID the hub takes the thread's
+	if st.IsRemoteHost(hostID) {
+		place.HostID = hostID
+	}
+	var open terminals.Opener
+	if opener := m.TerminalOpener; opener != nil {
+		open = func(ctx context.Context, _, id string) (io.ReadWriteCloser, string, error) {
+			return opener(ctx, id, place)
+		}
+	}
 	fontSize := st.Preferences.CodeFontSize
 	if fontSize <= 0 {
 		fontSize = 13
 	}
 	sh.Attach(terminals.Target{
-		Open: m.TerminalOpener, Root: workspaceRoot, HostID: hostID, SessionID: sessionID,
+		Open: open, Root: workspaceRoot, HostID: hostID, SessionID: sessionID,
 		Dir: dir, FontSize: fontSize, OptionAsAlt: st.Preferences.OptionAsMeta,
 		OpenLink: func(link string) bool {
 			path, line, ok := parseFileLineLink(link, workspaceRoot)
