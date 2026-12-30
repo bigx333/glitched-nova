@@ -46,6 +46,8 @@ func TestAgentSendWaitsForASleepingMachine(t *testing.T) {
 	h.awaitWake()
 	h.box.finish <- nil
 	waitUntil(t, "the messages to arrive", func() bool { return len(h.waiting()) == 0 })
+	// The second may wait there until the first one's turn ends.
+	waitUntil(t, "both in the chat", func() bool { return len(h.userMessages(t, h.thread)) >= 2 })
 	msgs := h.userMessages(t, h.thread)
 	if len(msgs) != 2 || msgs[0].Text != "Use more red" || msgs[1].Text != "Like this" || len(msgs[1].Attachments) != 1 {
 		t.Errorf("the chat has %+v", msgs)
@@ -66,9 +68,7 @@ func TestAgentHearsOfASendThatFails(t *testing.T) {
 	h.awaitWake()
 	h.box.finish <- &sandbox.APIError{Provider: h.provider, StatusCode: http.StatusPaymentRequired, Message: "no"}
 	waitUntil(t, "the sender to be told", func() bool { return told(t, h.cli, from, "not delivered", "out of credits", "Use more red") == 1 })
-	if q := h.waiting(); len(q) != 0 {
-		t.Errorf("waiting: %+v", q)
-	}
+	waitUntil(t, "the queue to be empty", func() bool { return len(h.waiting()) == 0 })
 }
 
 // Neither a message to a thread that may do more, nor more access than the
@@ -90,6 +90,7 @@ func TestAgentSendIsNoWayAroundTheCheck(t *testing.T) {
 	h.awaitWake()
 	h.box.finish <- nil
 	waitUntil(t, "the sender to be told", func() bool { return told(t, h.cli, from, "not delivered", "Take all") == 1 })
+	waitUntil(t, "the queue to be empty", func() bool { return len(h.waiting()) == 0 })
 	if msgs := h.userMessages(t, h.thread); len(msgs) != 0 {
 		t.Errorf("the chat has %+v", msgs)
 	}
