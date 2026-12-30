@@ -43,7 +43,6 @@ func main() {
 		appMu       sync.Mutex
 		appState    *state.AppState
 		appShell    *mobile.Shell
-		appCtx      context.Context
 		pendingURLs []string
 	)
 
@@ -51,7 +50,6 @@ func main() {
 		appMu.Lock()
 		st := appState
 		sh := appShell
-		ctx := appCtx
 		if st == nil || sh == nil {
 			pendingURLs = append(pendingURLs, rawURL)
 			appMu.Unlock()
@@ -60,7 +58,7 @@ func main() {
 		appMu.Unlock()
 
 		st.Dispatch(func() {
-			applyMobileDeepLinkWithContext(ctx, rawURL, st, sh)
+			applyMobileDeepLink(rawURL, st, sh)
 		})
 	}
 
@@ -196,7 +194,6 @@ func main() {
 		appMu.Lock()
 		appState = st
 		appShell = sh
-		appCtx = bgCtx
 		queued := pendingURLs
 		pendingURLs = nil
 		appMu.Unlock()

@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -175,6 +176,8 @@ type Shell struct {
 	HubTokenRevealed    bool
 	HubConnectBusy      bool
 	HubStatusMsg        string
+	hubOffers           int    // links that filled in the form
+	hubOfferMsg         string // what HubStatusMsg says for the last of them
 	HubStatusIsErr      bool
 	HubDiscoverFetched  bool
 	HubDiscoverBusy     bool
@@ -1613,14 +1616,29 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 			tone := theme.ToneSuccess
 			if s.HubStatusIsErr {
 				tone = theme.ToneDanger
+			} else if s.HubStatusMsg == s.hubOfferMsg {
+				tone = theme.ToneWarning
 			}
 			Notice(tone, s.HubStatusMsg)
 		})
 
-		ui.DynamicOn(func() bool {
+		// A tap meant for what a link covered, as another app or a website could
+		// time it, isn't one on Connect.
+		c, ready := ui.Current(), ui.NewSignal(true)
+		wait := func() {}
+		ui.OnCleanup(func() { wait() })
+		ui.Watch(func() int { _ = s.track(); return s.hubOffers }, func(n, _ int) {
+			if n > 0 {
+				wait()
+				ready.Set(false)
+				wait = c.After(stopGuard, func() { ready.Set(true) })
+			}
+		})
+		ui.DynamicOn(func() [2]bool {
 			_ = s.track()
-			return s.HubConnectBusy
-		}, func(busy bool) {
+			return [2]bool{s.HubConnectBusy, ready.Get()}
+		}, func(is [2]bool) {
+			busy := is[0]
 			btnLabel := "Connect"
 			if busy {
 				btnLabel = "Connecting…"
@@ -1629,7 +1647,7 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 				Variant:  ButtonPrimary,
 				Label:    btnLabel,
 				Loading:  busy,
-				Disabled: busy,
+				Disabled: busy || !is[1],
 			}).
 				Style(style.Width(style.Fill), style.Margin(4, 0, 0, 0)).
 				OnClick(func() {
@@ -1637,6 +1655,38 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 				})
 		})
 	})
+}
+
+// OfferHub fills in the form to pair with a hub, for a link that names it. The
+// user decides, and taps Connect.
+func (s *Shell) OfferHub(st *state.AppState, name, address, code string) {
+	if s.HubConnectBusy {
+		if st != nil {
+			st.PushToast(state.ToastInfo, "Still connecting to a hub", "Open the pairing link again when that is done.")
+		}
+		return
+	}
+	if address != "" {
+		s.HubURL = address
+		s.HubName = name
+		// What was typed for another hub isn't for this one.
+		s.HubPairingCode, s.HubToken, s.HubTokenHeader = "", "", ""
+		s.HubConnectMode = 0
+		at := address
+		if u, err := url.Parse(address); err == nil && u.Host != "" {
+			at = u.Host
+		}
+		s.hubOfferMsg = "A link filled this in. Tap Connect only if you know the hub at " + at + "."
+		s.HubStatusMsg = s.hubOfferMsg
+		s.HubStatusIsErr = false
+	}
+	if code != "" {
+		s.HubPairingCode = code
+		s.HubConnectMode = 0
+	}
+	s.hubOffers++
+	s.HubPairSheetOpen = true
+	s.Sync()
 }
 
 func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {

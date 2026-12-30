@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -82,6 +83,74 @@ func (s *stubMobileHubController) calls() []state.HubConnectParams {
 	return out
 }
 
+// wantOnlyFilledIn follows a pairing link, and checks that it did no more than
+// fill in the form.
+func wantOnlyFilledIn(t *testing.T, ctrl *stubMobileHubController, st *state.AppState, sh *mobile.Shell, link, address, code string) {
+	t.Helper()
+	was, conn := st.ActiveHub.ID, st.Connection
+	if !applyMobileDeepLink(link, st, sh) {
+		t.Fatalf("%s isn't followed", link)
+	}
+	if n := len(ctrl.calls()); n != 0 || sh.HubConnectBusy || st.ActiveHub.ID != was || st.Connection != conn {
+		t.Fatalf("%s paired by itself: %d calls, busy %v, hub %q", link, n, sh.HubConnectBusy, st.ActiveHub.ID)
+	}
+	if !sh.HubPairSheetOpen || sh.HubURL != address || sh.HubPairingCode != code || sh.HubConnectMode != 0 {
+		t.Fatalf("%s filled in %q and %q, open %v", link, sh.HubURL, sh.HubPairingCode, sh.HubPairSheetOpen)
+	}
+}
+
+// Any app or website can open a link, so none pairs or changes the hub before
+// the user taps Connect: not for an address on the phone, not without a hub, and
+// not by a tap that was meant for something else.
+func TestAPairingLinkWaitsForTheUser(t *testing.T) {
+	for _, address := range []string{"http://127.0.0.1:9", "http://localhost:9", "http://[::1]:9", "http://10.0.2.2:9", "http://192.168.1.4:9", "https://hub.example.com"} {
+		for _, hub := range []state.HubProfileView{{}, {ID: "mine", Kind: "remote", Active: true}} {
+			for _, flag := range []string{"", "&connect=1", "&auto=1", "&auto=true&connect=yes"} {
+				ctrl := &stubMobileHubController{}
+				st := state.NewAppState(nil)
+				st.ActiveHub, st.Connection, st.Hubs, ctrl.st = hub, state.ConnDisconnected, ctrl, st
+				sh := mobile.NewShell()
+				sh.HubConnectMode, sh.HubToken, sh.HubTokenHeader = 1, "of-another-hub", "X-Mine"
+				wantOnlyFilledIn(t, ctrl, st, sh, "nova://pair?url="+url.QueryEscape(address)+"&code=NOVA-1234-5678&name=Home"+flag, address, "NOVA-1234-5678")
+				if sh.HubToken != "" || sh.HubTokenHeader != "" {
+					t.Errorf("%s keeps the token typed for another hub", address)
+				}
+			}
+		}
+	}
+
+	ctrl := &stubMobileHubController{}
+	st := state.NewAppState(nil)
+	st.ActiveHub, st.Connection, st.Hubs, ctrl.st = state.HubProfileView{}, state.ConnDisconnected, ctrl, st
+	sh := mobile.NewShell()
+	tt := ui.NewTester(func() { mobile.RootView(st, sh) }, 390, 844)
+	frames := func(d time.Duration) {
+		for ; d > 0; d -= 16 * time.Millisecond {
+			tt.Advance(16 * time.Millisecond)
+		}
+	}
+	frames(time.Second)
+	wantOnlyFilledIn(t, ctrl, st, sh, "nova://pair?url=http%3A%2F%2F127.0.0.1%3A9&code=NOVA-1234-5678&connect=1", "http://127.0.0.1:9", "NOVA-1234-5678")
+	st.Notify()
+	frames(200 * time.Millisecond)
+	if !tt.HasText("A link filled this in. Tap Connect only if you know the hub at 127.0.0.1:9.") {
+		t.Errorf("the form doesn't say where it comes from: %q", tt.Texts())
+	}
+	_ = tt.Click("Connect")
+	frames(100 * time.Millisecond)
+	if n := len(ctrl.calls()); n != 0 {
+		t.Fatalf("a tap as the form comes up connects")
+	}
+	frames(time.Second)
+	if err := tt.Click("Connect"); err != nil {
+		t.Fatal(err)
+	}
+	frames(100 * time.Millisecond)
+	if calls := ctrl.calls(); len(calls) != 1 || calls[0].Address != "http://127.0.0.1:9" || calls[0].PairingCode != "NOVA-1234-5678" {
+		t.Fatalf("Connect made the calls %+v", calls)
+	}
+}
+
 func TestApplyMobileDeepLinkPairAutoConnectSuccess(t *testing.T) {
 	origDispatch := mobileAutoPairDispatch
 	done := make(chan struct{})
@@ -113,10 +182,10 @@ func TestApplyMobileDeepLinkPairAutoConnectSuccess(t *testing.T) {
 	sh.HubPairSheetOpen = true
 
 	rawURL := "nova://pair?url=http%3A%2F%2F127.0.0.1%3A28480&code=NOVA-1234-5678&name=Mac%20Hub&connect=1"
-	if ok := applyMobileDeepLink(rawURL, st, sh); !ok {
-		t.Fatalf("applyMobileDeepLink(%q) = false, want true", rawURL)
-	}
+	wantOnlyFilledIn(t, ctrl, st, sh, rawURL, "http://127.0.0.1:28480", "NOVA-1234-5678")
 
+	// The environment, which no link sets, still pairs by itself.
+	triggerMobileAutoPair(context.Background(), st, sh, state.HubConnectParams{Name: sh.HubName, Address: sh.HubURL, PairingCode: sh.HubPairingCode, Activate: true})
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
@@ -177,10 +246,9 @@ func TestApplyMobileDeepLinkPairAutoConnectAliasAndError(t *testing.T) {
 
 	sh := mobile.NewShell()
 	rawURL := "glitched-nova://pair?hub=http%3A%2F%2Flocalhost%3A28480&code=NOVA-AAAA-BBBB&auto=1"
-	if ok := applyMobileDeepLink(rawURL, st, sh); !ok {
-		t.Fatalf("applyMobileDeepLink(%q) = false, want true", rawURL)
-	}
+	wantOnlyFilledIn(t, ctrl, st, sh, rawURL, "http://localhost:28480", "NOVA-AAAA-BBBB")
 
+	triggerMobileAutoPair(context.Background(), st, sh, state.HubConnectParams{Name: sh.HubName, Address: sh.HubURL, PairingCode: sh.HubPairingCode, Activate: true})
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):

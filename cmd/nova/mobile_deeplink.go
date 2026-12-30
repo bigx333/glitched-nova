@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -15,15 +14,6 @@ import (
 // auto-pairing completes. Tests may wrap it to synchronize without sleeping.
 var mobileAutoPairDispatch = func(st *state.AppState, fn func()) {
 	st.Dispatch(fn)
-}
-
-func isTruthyDeepLinkFlag(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
 }
 
 func parseAllowedHubURL(raw string) (*url.URL, bool) {
@@ -40,35 +30,15 @@ func parseAllowedHubURL(raw string) (*url.URL, bool) {
 	return u, true
 }
 
-func isLoopbackHubURL(raw string) bool {
-	u, ok := parseAllowedHubURL(raw)
-	if !ok {
-		return false
-	}
-	host := strings.TrimSpace(u.Hostname())
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	return ip.Equal(net.IPv4(127, 0, 0, 1)) || ip.Equal(net.IPv6loopback) || ip.Equal(net.IPv4(10, 0, 2, 2))
-}
-
 // applyMobileDeepLink handles nova:// and glitched-nova:// URLs on mobile.
-// Supported pairing format:
+// Any app and any website can open one, so a link only opens a page. That of a
+// hub to pair with,
 //
-//	nova://pair?url=<HUB_URL>&code=<NOVA-XXXX-XXXX>&name=<NAME>&connect=1
+//	nova://pair?url=<HUB_URL>&code=<NOVA-XXXX-XXXX>&name=<NAME>
 //
-// Accepts hub= as an alias for url= and auto=1 / connect=true to trigger
-// automatic pairing in the background without manual typing. Any other link
-// only opens a page.
+// fills in the pairing form, whose Connect is the user's to tap, whatever the
+// address and whatever else the link says. hub= is an alias of url=.
 func applyMobileDeepLink(rawURL string, st *state.AppState, sh *mobile.Shell) bool {
-	return applyMobileDeepLinkWithContext(context.Background(), rawURL, st, sh)
-}
-
-func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *state.AppState, sh *mobile.Shell) bool {
 	if sh == nil {
 		return false
 	}
@@ -135,10 +105,6 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		if hubURL == "" {
 			hubURL = strings.TrimSpace(q.Get("hub"))
 		}
-		code := strings.TrimSpace(q.Get("code"))
-		name := strings.TrimSpace(q.Get("name"))
-		autoConnect := isTruthyDeepLinkFlag(q.Get("connect")) || isTruthyDeepLinkFlag(q.Get("auto"))
-
 		if hubURL != "" {
 			if _, ok := parseAllowedHubURL(hubURL); !ok {
 				sh.HubStatusMsg = "Unsupported hub URL scheme (expected http or https)."
@@ -147,45 +113,17 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 				sh.Sync()
 				return true
 			}
-			sh.HubURL = hubURL
 		}
-		if code != "" {
-			sh.HubPairingCode = code
-			sh.HubConnectMode = 0
-		}
-		if name != "" {
-			sh.HubName = name
-		}
-
-		alreadyConnected := st != nil && (st.Connection == state.ConnConnected || st.IsRemoteHub())
-		if autoConnect && hubURL != "" && code != "" {
-			if isLoopbackHubURL(hubURL) && !alreadyConnected && st != nil && st.Hubs != nil {
-				triggerMobileAutoPair(ctx, st, sh, state.HubConnectParams{
-					Name:        name,
-					Address:     hubURL,
-					PairingCode: code,
-					Activate:    true,
-				})
-				return true
-			}
-			sh.HubPairSheetOpen = true
-			sh.HubStatusMsg = "Review hub address and tap Connect to pair."
-			sh.HubStatusIsErr = false
-			sh.Sync()
-			return true
-		}
-
-		if alreadyConnected {
-			sh.HubPairSheetOpen = true
-		}
-		sh.Sync()
+		sh.OfferHub(st, strings.TrimSpace(q.Get("name")), hubURL, strings.TrimSpace(q.Get("code")))
 		return true
 	default:
 		return sh.OpenLink(st, rawURL)
 	}
 }
 
-// triggerMobileAutoPair starts a background AddAndConnectHub call on the mobile
+// triggerMobileAutoPair pairs with the hub of the app's environment, which only
+// whoever starts the app sets, and never with that of a link. It starts a
+// background AddAndConnectHub call on the mobile
 // shell, updating busy/status state, closing the pairing sheet on success, and
 // pushing a toast on completion. Must be called on the UI thread.
 func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.Shell, params state.HubConnectParams) bool {
