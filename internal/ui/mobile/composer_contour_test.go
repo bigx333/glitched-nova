@@ -36,7 +36,10 @@ func TestComposerContourClearsControls(t *testing.T) {
 			tt.Frame()
 			tt.Frame()
 
-			const action = "Send message"
+			action := "Send message"
+			if tc.running {
+				action = "Stop run"
+			}
 			hit := findRect(t, tt, action)
 			if hit.W != HitMin || hit.H != HitMin {
 				t.Fatalf("%s hit area is %vx%v", action, hit.W, hit.H)
@@ -66,8 +69,8 @@ func TestComposerContourClearsControls(t *testing.T) {
 				t.Errorf("input %+v reaches the notch around %+v", input, hit)
 			}
 
-			if stop, ok := tt.Find("Stop run"); ok != tc.running || ok && (stop.W != HitMin || stop.H != HitMin || stop.X < card.X || stop.X+stop.W > cx-reach || stop.Y < input.Y+input.H || stop.Y+stop.H > card.Y+card.H) {
-				t.Errorf("Stop is at %+v (%v), want it in the card beside Send at %+v", stop, ok, hit)
+			if attach := findRect(t, tt, "Attach photos or files"); attach.W < HitMin || attach.H < HitMin || attach.X < card.X+card.W/2 || attach.X+attach.W > cx-reach || attach.Y < input.Y+input.H || attach.Y+attach.H > card.Y+card.H {
+				t.Errorf("Attach is at %+v, want it in the card beside %s at %+v", attach, action, hit)
 			}
 
 			// The focus ring runs through the gap, just outside the edge.
