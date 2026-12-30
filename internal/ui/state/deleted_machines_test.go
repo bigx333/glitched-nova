@@ -184,27 +184,3 @@ func TestSandboxThatIsGoneIsOnlyRemovedFromNova(t *testing.T) {
 		t.Errorf("deleted %+v, removed %+v", be.sandboxes, be.removed)
 	}
 }
-
-func TestLoadMachinesLeavesOutWhatWentMeanwhile(t *testing.T) {
-	st := NewAppState(nil)
-	hosts := protocol.HostListResult{Hosts: []protocol.Host{{ID: "local"}, {ID: "h"}}}
-	sandboxes := protocol.SandboxListResult{Sandboxes: []protocol.SandboxInstance{{ID: "sb", HostID: "h"}, {ID: "stays"}}}
-	st.LoadMachines()(&hosts, &sandboxes)
-
-	older := st.LoadMachines()
-	st.ApplyHint(protocol.HintEvent{Table: protocol.TableHosts, Op: protocol.HintDelete, EntityID: "h"})
-	st.ApplyHint(protocol.HintEvent{Table: protocol.TableSandboxes, Op: protocol.HintDelete, EntityID: "sb"})
-	older(&hosts, &sandboxes)
-	if len(st.Hosts) != 1 || st.Hosts[0].ID != "local" || len(st.Sandboxes) != 1 || st.Sandboxes[0].ID != "stays" {
-		t.Errorf("after an older answer: hosts %+v, sandboxes %+v", st.Hosts, st.Sandboxes)
-	}
-
-	st.LoadMachines()(nil, nil)
-	if len(st.Hosts) != 1 || len(st.Sandboxes) != 1 {
-		t.Error("a failed load cleared the lists")
-	}
-	st.LoadMachines()(&hosts, &sandboxes) // One with the same ID can come back.
-	if len(st.Hosts) != 2 || len(st.Sandboxes) != 2 {
-		t.Errorf("after a newer answer: hosts %+v, sandboxes %+v", st.Hosts, st.Sandboxes)
-	}
-}

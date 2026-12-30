@@ -239,6 +239,9 @@ type AppState struct {
 	rosterGen atomic.Uint64
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
+	// See MachineAsk. The last two are the newest answers that show.
+	machineAsks, machineChanges atomic.Uint64
+	hostsShown, sandboxesShown  uint64
 	// The place last gone to, not by Back or a tab, and how many before it.
 	visited string
 	visits  uint64
@@ -423,7 +426,6 @@ type AppState struct {
 	DeletedMachines         []protocol.DeletedMachine
 	SandboxProviders        []protocol.SandboxProviderInfo
 	Sandboxes               []protocol.SandboxInstance
-	removals                []string // IDs of the hosts and sandboxes removed since the start, in order
 	sandboxGitHub           sandboxGitHub
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
@@ -488,6 +490,10 @@ type AppState struct {
 	LastEventSeq   int64
 	OnHint         func(protocol.HintEvent)
 	OnNotification func(protocol.NotificationItem)
+
+	// OnMessageAccepted, when set, hears that a hub took a message or the start
+	// of a thread that the user sent from here.
+	OnMessageAccepted func()
 	OnTerminalData func(protocol.TerminalDataDelta)
 	OnTerminalExit func(protocol.TerminalExitDelta)
 	OnGitChange    func(protocol.GitChangeDelta)
@@ -995,8 +1001,8 @@ func (s *AppState) RemoveHost(id string) {
 	if s == nil || id == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	s.Hosts = slices.DeleteFunc(s.Hosts, func(h protocol.Host) bool { return h.ID == id })
-	s.removals = append(s.removals, id)
 	s.Touch(DomainData)
 }
 
@@ -1005,6 +1011,7 @@ func (s *AppState) UpsertSandbox(sb protocol.SandboxInstance) {
 	if s == nil || sb.ID == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	if idx := slices.IndexFunc(s.Sandboxes, func(c protocol.SandboxInstance) bool { return c.ID == sb.ID }); idx >= 0 {
 		s.Sandboxes[idx] = sb
 		s.Touch(DomainData)
@@ -1019,8 +1026,8 @@ func (s *AppState) RemoveSandbox(id string) {
 	if s == nil || id == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	s.Sandboxes = slices.DeleteFunc(s.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == id })
-	s.removals = append(s.removals, id)
 	s.Touch(DomainData)
 }
 
@@ -3660,7 +3667,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				applyRunEnd(&s.Subagents[i])
 			}
 		}
-		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" {
+		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
 			s.Sound.Play(s.Preferences.CompletionSound)
 		}
 

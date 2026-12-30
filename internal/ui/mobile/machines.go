@@ -55,33 +55,17 @@ func renderMachinesTab(st *state.AppState, s *Shell) {
 }
 
 func fetchMobileMachines(st *state.AppState, s *Shell) {
-	var (
-		hosts     *protocol.HostListResult
-		sandboxes *protocol.SandboxListResult
-		hostsRes  protocol.HostListResult
-		sbProvRes protocol.SandboxProvidersResult
-		sbListRes protocol.SandboxListResult
-		gotProv   bool
-	)
-	show := st.LoadMachines()
+	var sbProvRes protocol.SandboxProvidersResult
 	runBackend(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil && len(hostsRes.Hosts) > 0 {
-			hosts = &hostsRes
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
-			gotProv = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{}, &sbListRes); err == nil {
-			sandboxes = &sbListRes
-		}
-		return nil
-	}, func(_ error) {
-		s.MachinesLoading = false
-		s.MachinesFetched = true
-		show(hosts, sandboxes)
-		if gotProv && len(sbProvRes.Providers) > 0 {
+		return st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes)
+	}, func(err error) {
+		if err == nil && len(sbProvRes.Providers) > 0 {
 			st.SandboxProviders = sbProvRes.Providers
 		}
+		st.LoadMachines(false, func() {
+			s.MachinesLoading = false
+			s.MachinesFetched = true
+		})
 	})
 }
 
@@ -662,7 +646,7 @@ func prefRow(key, title, desc string, control func()) {
 func renderMobilePreferencesSection(st *state.AppState, s *Shell) {
 	groupSection("mach-sec-prefs", "Preferences", "", func() {
 		prefRow("pref-notifs", "Notifications", "Alert when an agent finishes or needs approval", func() {
-			umobile.Switch(s.sysNotifsSig, "Notifications").Key("sw-notifs")
+			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		})
 		prefRow("pref-awake", "Keep hub awake", "Prevent host idle sleep while runs are active", func() {
 			umobile.Switch(s.keepAwakeSig, "Keep hub awake").Key("sw-awake")

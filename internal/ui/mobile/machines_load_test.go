@@ -48,7 +48,10 @@ func TestMachinesPageShowsNoDeletedSandboxes(t *testing.T) {
 		if len(st.Sandboxes) != 1 {
 			t.Errorf("%s: the sandbox doesn't show", name)
 		}
-		be.meanwhile = func() { st.RemoveSandbox("sb") }
+		be.meanwhile = func() { // The answer has it still.
+			be.sandboxes, be.meanwhile = nil, func() {}
+			st.RemoveSandbox("sb")
+		}
 		load(st)
 		if len(st.Sandboxes) != 0 {
 			t.Errorf("%s: an older list brought back %+v", name, st.Sandboxes)

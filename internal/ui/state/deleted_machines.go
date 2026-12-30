@@ -26,25 +26,6 @@ func (s *AppState) SetHosts(res protocol.HostListResult) {
 	s.Hosts, s.DeletedMachines = res.Hosts, res.Deleted
 }
 
-// LoadMachines notes that a view asks for the machines now. The function that it
-// returns shows the answers, nil for one that is missing, without what was
-// removed in the meantime. Call both on the UI thread.
-func (s *AppState) LoadMachines() func(hosts *protocol.HostListResult, sandboxes *protocol.SandboxListResult) {
-	before := len(s.removals)
-	return func(hosts *protocol.HostListResult, sandboxes *protocol.SandboxListResult) {
-		removed := s.removals[before:]
-		if hosts != nil {
-			s.SetHosts(protocol.HostListResult{
-				Hosts:   slices.DeleteFunc(slices.Clone(hosts.Hosts), func(h protocol.Host) bool { return slices.Contains(removed, h.ID) }),
-				Deleted: hosts.Deleted,
-			})
-		}
-		if sandboxes != nil {
-			s.Sandboxes = slices.DeleteFunc(slices.Clone(sandboxes.Sandboxes), func(sb protocol.SandboxInstance) bool { return slices.Contains(removed, sb.ID) })
-		}
-	}
-}
-
 // DeletedMachine returns the deleted machine that had hostID.
 func (s *AppState) DeletedMachine(hostID string) (protocol.DeletedMachine, bool) {
 	hostID = strings.TrimSpace(hostID)

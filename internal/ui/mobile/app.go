@@ -63,6 +63,11 @@ type Shell struct {
 	CLIUpdateSheetOpen  bool
 	VisualSheetOpen     bool
 
+	// NotificationsOn is whether this phone shows notifications.
+	// OnNotifications hears of the user's change of its switch.
+	NotificationsOn bool
+	OnNotifications func(on bool)
+
 	// Fullscreen HTML visual modal sheet state.
 	VisualSheetTitle    string
 	VisualSheetURL      string
@@ -578,9 +583,8 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.projectInitGitSig == nil {
 		s.projectInitGitSig = ui.NewSignal(s.ProjectInitGit)
 	}
-	sysNotifs, keepAwake, compactExpire, cliUpdates := false, false, true, true
+	keepAwake, compactExpire, cliUpdates := false, true, true
 	if st != nil {
-		sysNotifs = st.Preferences.SystemNotifications
 		keepAwake = st.Preferences.KeepAwake
 		if st.Preferences.CompactBeforeExpire != nil {
 			compactExpire = *st.Preferences.CompactBeforeExpire
@@ -590,7 +594,7 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 		}
 	}
 	if s.sysNotifsSig == nil {
-		s.sysNotifsSig = ui.NewSignal(sysNotifs)
+		s.sysNotifsSig = ui.NewSignal(s.NotificationsOn)
 	}
 	if s.keepAwakeSig == nil {
 		s.keepAwakeSig = ui.NewSignal(keepAwake)
@@ -691,7 +695,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 			s.CLIUpdateSheetOpen = wantCLI
 		}
 		syncSig(s.cliUpdateSheetSig, s.CLIUpdateSheetOpen)
-		syncSig(s.sysNotifsSig, st.Preferences.SystemNotifications)
+		syncSig(s.sysNotifsSig, s.NotificationsOn)
 		syncSig(s.keepAwakeSig, st.Preferences.KeepAwake)
 		compactExpire := true
 		if st.Preferences.CompactBeforeExpire != nil {
@@ -802,10 +806,11 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	})
 
 	ui.Watch(s.sysNotifsSig.Get, func(v, _ bool) {
-		if st.Preferences.SystemNotifications != v {
-			st.Preferences.SystemNotifications = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
+		if s.NotificationsOn != v {
+			s.NotificationsOn = v
+			if s.OnNotifications != nil {
+				s.OnNotifications(v)
+			}
 		}
 	})
 	ui.Watch(s.keepAwakeSig.Get, func(v, _ bool) {
@@ -2152,6 +2157,9 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 	}
 }
 
+// OnScreenThreadID returns the thread whose chat is on the screen, or "".
+func (s *Shell) OnScreenThreadID(st *state.AppState) string { return s.currentChatThreadID(st) }
+
 func (s *Shell) openThread(st *state.AppState, threadID string) {
 	if threadID == s.ActiveThreadID && s.ChatScroll != nil {
 		// Shown already, as when its notification is tapped: a chat opens at
@@ -2221,15 +2229,10 @@ func refreshAll(st *state.AppState, s *Shell) {
 		projectsRes protocol.ProjectListResult
 		captainsRes protocol.CaptainListResult
 		provRes     protocol.ProviderListResult
-		hostsRes    protocol.HostListResult
 		sbProvRes   protocol.SandboxProvidersResult
-		sbListRes   protocol.SandboxListResult
-		hosts       *protocol.HostListResult
-		sandboxes   *protocol.SandboxListResult
 
 		gotThreads, gotProjects, gotCaptains, gotProv, gotSBProv bool
 	)
-	show := st.LoadMachines()
 	cachePath := ""
 	if s != nil {
 		cachePath = s.ProviderCachePath()
@@ -2251,14 +2254,8 @@ func refreshAll(st *state.AppState, s *Shell) {
 				_ = client.SaveProviderCache(cachePath, hubKey, r.Providers)
 			}
 		}
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil {
-			hosts = &hostsRes
-		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
 			gotSBProv = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: true}, &sbListRes); err == nil {
-			sandboxes = &sbListRes
 		}
 		return nil
 	}, func(_ error) {
@@ -2275,19 +2272,20 @@ func refreshAll(st *state.AppState, s *Shell) {
 		if gotProv {
 			st.SetProviders(provRes.Providers)
 		}
-		show(hosts, sandboxes)
 		if gotSBProv {
 			st.SandboxProviders = sbProvRes.Providers
 		}
-		if s != nil {
-			if s.Refreshing != nil {
-				s.Refreshing.Set(false)
-			}
-			s.MachinesFetched = true
-			s.MachinesLoading = false
-			s.touch()
-		}
 		st.Touch(state.DomainThreads, state.DomainData)
+		st.LoadMachines(true, func() {
+			if s != nil {
+				if s.Refreshing != nil {
+					s.Refreshing.Set(false)
+				}
+				s.MachinesFetched = true
+				s.MachinesLoading = false
+				s.touch()
+			}
+		})
 	})
 	if st.Hubs != nil {
 		st.RefreshHubs()
