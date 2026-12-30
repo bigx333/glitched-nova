@@ -17,6 +17,18 @@ import (
 // Both apps say the same about what the agent does, under its reply too.
 func TestBothAppsSayWhatTheAgentDoes(t *testing.T) {
 	reply := addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5", Status: "streaming"})
+	card := func(tool string, phase protocol.TurnItemPhase) func(*state.AppState, time.Time) {
+		return func(st *state.AppState, at time.Time) {
+			addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "mcp__nova__" + tool, Phase: phase, RunID: "run-1"})(st, at)
+			st.ReconcileRuntimeRequests(kindsThread, []protocol.RuntimeRequest{{ID: "r", ThreadID: kindsThread, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, ToolName: tool, Title: "Which one?"}}, false)
+		}
+	}
+	inRun := protocol.Thread{Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1"}
+	rosterOnly := func(st *state.AppState, _ time.Time) {
+		i := slices.IndexFunc(st.Threads, func(th protocol.Thread) bool { return th.ID == kindsThread })
+		st.CaptainRosters = map[string][]protocol.Thread{"cap-1": {st.Threads[i]}}
+		st.Threads = slices.Delete(st.Threads, i, i+1)
+	}
 	signs := []string{state.WorkingTitle, state.WaitingForTitle, state.BackgroundTitle}
 	for _, tc := range []struct {
 		name string
@@ -32,6 +44,12 @@ func TestBothAppsSayWhatTheAgentDoes(t *testing.T) {
 		{"asking in its run", protocol.Thread{Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1"}, addRequest, state.WaitingForTitle},
 		{"asking after its run", protocol.Thread{Status: protocol.ThreadStatusIdle}, addRequest, state.WaitingForTitle},
 		{"flagged by PR Autopilot while it works", protocol.Thread{Status: protocol.ThreadStatusWorking, NeedsAttention: true}, nil, state.WorkingTitle},
+		{"works on with a card open", inRun, card("clarify_questions", protocol.TurnPhaseDone), state.WorkingTitle},
+		{"waits in the call of a card", inRun, card("clarify_questions", protocol.TurnPhaseRunning), state.WaitingForTitle},
+		{"done with a card open", protocol.Thread{Status: protocol.ThreadStatusIdle}, card("clarify_questions", protocol.TurnPhaseDone), state.WaitingForTitle},
+		{"works on after it waited for credentials", inRun, card("request_credentials", protocol.TurnPhaseDone), state.WorkingTitle},
+		{"waits for credentials", inRun, card("request_credentials", protocol.TurnPhaseRunning), state.WaitingForTitle},
+		{"crew known only from a Captain's roster", inRun, rosterOnly, state.WorkingTitle},
 		{"in the background", protocol.Thread{Status: protocol.ThreadStatusBackground}, nil, state.BackgroundTitle},
 	} {
 		kinds := []messageKind{{name: "thread", add: withThread(func(th *protocol.Thread) {

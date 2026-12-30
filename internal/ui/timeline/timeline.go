@@ -382,9 +382,7 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		return entries
 	}
 	switch {
-	case th.Status == protocol.ThreadStatusWaiting, st != nil && len(st.PendingRequestsFor(threadID)) > 0:
-		// Its run may still be active, but it goes on only once the user
-		// answered. NeedsAttention alone doesn't stop an agent.
+	case st.WaitsForUser(th): // NeedsAttention alone doesn't stop an agent
 		entries = append(entries, Entry{Key: "needs-you-" + threadID, Kind: KindNeedsYouMarker, MessageIdx: -1})
 	case th.Status == protocol.ThreadStatusWorking, th.ActiveRunID != "":
 		entries = append(entries, Entry{

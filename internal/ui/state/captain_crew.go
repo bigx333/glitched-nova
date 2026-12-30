@@ -12,6 +12,24 @@ const (
 	WaitingForTitle = "Waiting for you"
 )
 
+// WaitsForUser reports whether the agent of th goes on only once the user has
+// answered. The cards of clarify_questions and request_credentials can stay
+// open while it works on: they stop its run only as long as their call runs.
+func (s *AppState) WaitsForUser(th *protocol.Thread) bool {
+	pending := s.PendingRequestsFor(th.ID)
+	if th.ActiveRunID == "" || len(pending) == 0 {
+		return th.Status == protocol.ThreadStatusWaiting || len(pending) > 0
+	}
+	return slices.ContainsFunc(pending, func(r protocol.RuntimeRequest) bool {
+		if r.ToolName != "clarify_questions" && r.ToolName != "request_credentials" {
+			return true
+		}
+		return slices.ContainsFunc(s.ActiveTurnItems[th.ID], func(it protocol.TurnItem) bool {
+			return hasSuffixASCIIFold(it.ToolName, r.ToolName) && (it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning)
+		})
+	})
+}
+
 // What a thread says whose agent waits for its own work in the background.
 const (
 	BackgroundLabel = "In background"
