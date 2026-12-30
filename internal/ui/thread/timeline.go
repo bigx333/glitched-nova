@@ -1324,10 +1324,9 @@ func renderCaptainBootstrapMessage(st *state.AppState, ts *chatViewState, thread
 					theme.CardSurface(ui.Column().Key("cap-boot-body-"+key), theme.Palette{}).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12)).
 						Children(func() {
-							theme.Small.Apply(ui.Text(bodyFn)).Style(
-								mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }),
-								mygostyle.LineHeight(1.5),
-							)
+							chatMarkdown(ts, false, func(o *markdown.Options) {
+								markdown.View(func() string { return ts.UserMarkdown.Text(key, bodyFn()) }, o).Key("cap-boot-md-" + key)
+							})
 						})
 				})
 			})
@@ -2740,7 +2739,9 @@ func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail
 						mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
 					).
 					Children(func() {
-						theme.Body.Apply(ui.Text(detail)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }))
+						chatMarkdown(ts, false, func(o *markdown.Options) {
+							markdown.View(detail, o).Key(key + "-md")
+						})
 					})
 			})
 		})
