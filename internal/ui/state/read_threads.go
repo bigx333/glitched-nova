@@ -36,11 +36,21 @@ func (s *AppState) noteRead(threads ...protocol.Thread) []string {
 	return ids
 }
 
+// readOne returns the record of a thread, or nil. It takes over what the lists
+// say that isn't older, as they may leave the thread out again.
+func (s *AppState) readOne(id string) *protocol.Thread {
+	th := s.read.byID[id]
+	if listed, ok := s.listedThread(id); ok && th != nil && !th.UpdatedAt.After(listed.UpdatedAt) {
+		*th = *listed
+	}
+	return th
+}
+
 // readOf returns the records of ids.
 func (s *AppState) readOf(ids []string) []protocol.Thread {
 	var out []protocol.Thread
 	for _, id := range ids {
-		if t := s.read.byID[id]; t != nil {
+		if t := s.readOne(id); t != nil {
 			out = append(out, *t)
 		}
 	}
@@ -86,8 +96,5 @@ func (s *AppState) ReadsDeferred(threadID string) bool {
 
 // archivedOf returns the threads of ids that are still archived.
 func (s *AppState) archivedOf(ids []string) []protocol.Thread {
-	return slices.DeleteFunc(s.readOf(ids), func(t protocol.Thread) bool {
-		listed, ok := s.FindThread(t.ID)
-		return !t.Archived || ok && !listed.Archived && !t.UpdatedAt.After(listed.UpdatedAt)
-	})
+	return slices.DeleteFunc(s.readOf(ids), func(t protocol.Thread) bool { return !t.Archived })
 }

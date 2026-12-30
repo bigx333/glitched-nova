@@ -52,6 +52,52 @@ func TestArchivedCrewWithoutThoseThatLeftMeanwhile(t *testing.T) {
 	}
 }
 
+// A late answer about a deleted thread brings it back nowhere, and an older one
+// changes nothing.
+func TestLateAnswerAboutAnArchivedThread(t *testing.T) {
+	st, now := NewAppState(nil), time.Now()
+	st.NoteArchived(protocol.Thread{ID: "one", Title: "new", Archived: true, UpdatedAt: now})
+	st.NoteArchived(protocol.Thread{ID: "one", Title: "old", UpdatedAt: now.Add(-time.Minute)})
+	if len(st.Archived.List) != 1 || st.Archived.List[0].Title != "new" {
+		t.Errorf("after an older answer: %+v", st.Archived.List)
+	}
+	st.RemoveThread("one")
+	st.NoteArchived(protocol.Thread{ID: "one", Archived: true, UpdatedAt: now})
+	if _, ok := st.KnownThread("one"); ok || len(st.Archived.List) != 0 {
+		t.Errorf("the deleted thread is back: %+v", st.Archived.List)
+	}
+}
+
+// Pages, menus and chats show the latest of what a page read and the lists say.
+func TestLatestOfReadAndListedThread(t *testing.T) {
+	st, now := NewAppState(nil), time.Now()
+	thread := func(title string, archived bool, at time.Duration) protocol.Thread {
+		return protocol.Thread{ID: "one", Title: title, Archived: archived, UpdatedAt: now.Add(at)}
+	}
+	check := func(want string) {
+		t.Helper()
+		children, _ := st.CrewReadOf("parent")
+		th, _ := st.KnownThread("one")
+		if len(children) != 1 || children[0].Title != want || th == nil || th.Title != want {
+			t.Errorf("want %q: the page has %+v, the chat %+v", want, children, th)
+		}
+	}
+	st.NoteCrewRead("parent", CrewRead{Children: []protocol.Thread{thread("read", true, 0)}})
+	check("read")
+	if st.ThreadListed("one") {
+		t.Error("no list has it")
+	}
+	st.UpsertThread(thread("listed", false, time.Minute))
+	check("listed")
+	st.Threads = nil // It is one of too many.
+	check("listed")
+	st.UpsertThread(thread("behind", false, -time.Minute))
+	check("listed")
+	if !st.ThreadListed("one") {
+		t.Error("a list has it")
+	}
+}
+
 type crewBackend struct {
 	Backend
 	list   []protocol.Thread

@@ -32,8 +32,16 @@ func (s *AppState) OnHub(run RunCall) (Backend, RunCall) {
 }
 
 // KnownThread is FindThread that finds threads known only from a Captain's
-// roster, or from what a page asked the hub for, as well.
+// roster, or from what a page asked the hub for, as well. The latest counts.
 func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
+	if th := s.readOne(id); th != nil {
+		return th, true
+	}
+	return s.listedThread(id)
+}
+
+// listedThread finds a thread in the lists and the rosters.
+func (s *AppState) listedThread(id string) (*protocol.Thread, bool) {
 	if th, ok := s.FindThread(id); ok {
 		return th, true
 	}
@@ -44,8 +52,7 @@ func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
 			}
 		}
 	}
-	th := s.read.byID[id]
-	return th, th != nil
+	return nil, false
 }
 
 // TryThreadChange shows a change of a thread at once and has the hub make
