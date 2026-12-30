@@ -171,7 +171,13 @@ func renderLinkedPage(st *state.AppState, s *Shell, threadID string) {
 	})
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
-			ui.Dynamic(func() { pullListNotices(st, lists.Get()) })
+			ui.Dynamic(func() {
+				ls := lists.Get()
+				if issuesOffline(st) || ls.Problem != "" || ls.Missing != "" {
+					ui.Box().Style(style.Height(4)) // with the gap, their distance to the bar
+				}
+				pullListNotices(st, ls)
+			})
 		})
 		ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 			ui.List(items.Get, func(it linkedItem) string { return strconv.Itoa(int(it.kind)) + it.key }, func(it linkedItem, _ ui.ListRow) {
