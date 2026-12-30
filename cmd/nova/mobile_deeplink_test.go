@@ -313,3 +313,44 @@ func TestApplyMobileDeepLinkAlreadyConnectedRequiresConfirmation(t *testing.T) {
 		t.Fatalf("expected non-error confirmation message, got isErr=%v msg=%q", sh.HubStatusIsErr, sh.HubStatusMsg)
 	}
 }
+
+// A link from outside opens a page and does nothing else: no call to the hub
+// and no other hub.
+func TestMobileDeepLinksOpenPages(t *testing.T) {
+	for _, tc := range []struct{ link, page, item string }{
+		{"nova://pulls", "pulls", ""},
+		{"nova://drive/one/notes/a.md", "drive", "one/notes"},
+		{"nova://automation/a-1", "automations", "a-1"},
+		{"glitched-nova://memory", "memory", ""},
+		{"nova://skills", "explore", ""},
+		{"nova://settings/git?connect=1&url=http://127.0.0.1:1&code=X", "settings/git", ""},
+	} {
+		ctrl := &stubMobileHubController{}
+		st := state.NewAppState(nil)
+		st.ActiveHub = state.HubProfileView{ID: "hub-1"}
+		st.Hubs, ctrl.st = ctrl, st
+		sh := mobile.NewShell()
+		if !applyMobileDeepLink(tc.link, st, sh) || sh.Page != (mobile.PageRef{Key: tc.page, ID: tc.item}) {
+			t.Errorf("%s led to %+v", tc.link, sh.Page)
+		}
+		if st.ActiveHub.ID != "hub-1" || sh.HubConnectBusy || sh.HubPairSheetOpen || sh.HubURL != "" || st.Modal != nil {
+			t.Errorf("%s did more than open a page", tc.link)
+		}
+	}
+
+	st := state.NewAppState(nil)
+	st.ActiveHub = state.HubProfileView{ID: "hub-1"}
+	sh := mobile.NewShell()
+	if !applyMobileDeepLink("nova://issue/i-1", st, sh) || sh.ActiveTab != mobile.TabIssues {
+		t.Errorf("the issue's link led to tab %d", sh.ActiveTab)
+	}
+	if !applyMobileDeepLink("nova://issue/i-1?hub=hub-2", st, sh) || sh.ActiveTab != mobile.TabMore || len(st.Toasts) != 1 || st.Toasts[0].Title != "This page is on another hub" {
+		t.Errorf("another hub's issue led to tab %d, toasts %+v", sh.ActiveTab, st.Toasts)
+	}
+	for _, link := range []string{"nova://run/anything", "nova://delete/th-1?hub=hub-2", "https://example.com/issue/1", "javascript:nova://issues"} {
+		sh := mobile.NewShell()
+		if applyMobileDeepLink(link, st, sh) || sh.Page != (mobile.PageRef{}) {
+			t.Errorf("%s was followed to %+v", link, sh.Page)
+		}
+	}
+}

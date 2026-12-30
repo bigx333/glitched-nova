@@ -61,7 +61,8 @@ func isLoopbackHubURL(raw string) bool {
 //	nova://pair?url=<HUB_URL>&code=<NOVA-XXXX-XXXX>&name=<NAME>&connect=1
 //
 // Accepts hub= as an alias for url= and auto=1 / connect=true to trigger
-// automatic pairing in the background without manual typing.
+// automatic pairing in the background without manual typing. Any other link
+// only opens a page.
 func applyMobileDeepLink(rawURL string, st *state.AppState, sh *mobile.Shell) bool {
 	return applyMobileDeepLinkWithContext(context.Background(), rawURL, st, sh)
 }
@@ -85,6 +86,20 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		id = strings.TrimSpace(pathParts[0])
 	}
 
+	onOtherHub := func() bool {
+		hub := u.Query().Get("hub")
+		if hub == "" || st == nil || hub == st.ActiveHub.ID {
+			return false
+		}
+		what := "page"
+		if host == "thread" || host == "t" {
+			what = "thread"
+		}
+		sh.OpenMachines()
+		st.PushToast(state.ToastInfo, "This "+what+" is on another hub", "Switch to that hub to open it.")
+		return true
+	}
+
 	switch host {
 	case "", "new", "home":
 		sh.ActiveThreadID = ""
@@ -100,9 +115,7 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 			return true
 		}
 		// A notification's link names its hub, as another may be in use now.
-		if hub := u.Query().Get("hub"); hub != "" && st != nil && hub != st.ActiveHub.ID {
-			sh.OpenMachines()
-			st.PushToast(state.ToastInfo, "This thread is on another hub", "Switch to that hub to open it.")
+		if onOtherHub() {
 			return true
 		}
 		sh.ActiveThreadID = id
@@ -183,7 +196,10 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		sh.Sync()
 		return true
 	default:
-		return false
+		if _, ok := state.ParseNovaEntityRoute(rawURL); ok && onOtherHub() {
+			return true
+		}
+		return sh.OpenLink(st, rawURL)
 	}
 }
 

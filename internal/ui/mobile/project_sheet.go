@@ -146,27 +146,11 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 		sheetInset().Children(func() {
 			SectionLabel(theme.SectionLabelSpec{Title: "Target host"})
 		})
-		edgeScroll(ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Key("mobile-host-pills"), ScreenMargin, 8, func() {
-			ui.Dynamic(func() {
-				_ = st.Track(state.DomainThreads, state.DomainData)
-				_ = s.track()
-				curP := theme.Current()
-				curHostID, _, th := configOf()
-				renderHostChoicePill(st, curP, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
-				if th == nil {
-					for _, sp := range st.ConfiguredSandboxProviders() {
-						cloudID := state.CloudProviderHostID(sp.ID)
-						renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
-					}
-				}
-				for _, h := range st.Hosts {
-					if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-						continue
-					}
-					renderHostChoicePill(st, curP, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
-				}
-			})
-		})
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainThreads)
+			_ = s.track()
+			return s.currentChatThreadID(st) != ""
+		}, func() { renderThreadHostRow(st, s) }, func() { renderHostChoices(st, s, configOf) })
 
 		sheetInset().Style(mygostyle.Margin(12, 0, 4, 0)).Children(func() {
 			ui.DynamicOn(func() int {
@@ -221,6 +205,88 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 	})
 }
 
+// renderHostChoices lets the user choose where a new thread runs.
+func renderHostChoices(st *state.AppState, s *Shell, configOf func() (hostID, projID string, th *protocol.Thread)) {
+	edgeScroll(ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Key("mobile-host-pills"), ScreenMargin, 8, func() {
+		ui.Dynamic(func() {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			curP := theme.Current()
+			curHostID, _, _ := configOf()
+			renderHostChoicePill(st, curP, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
+			for _, sp := range st.ConfiguredSandboxProviders() {
+				cloudID := state.CloudProviderHostID(sp.ID)
+				renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
+			}
+			for _, h := range st.Hosts {
+				if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
+					continue
+				}
+				renderHostChoicePill(st, curP, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
+			}
+		})
+	})
+}
+
+// renderThreadHostRow shows where the thread on the screen runs. It moves from
+// its menu, as from there.
+func renderThreadHostRow(st *state.AppState, s *Shell) {
+	type host struct {
+		thread, name string
+		place        state.HostPlace
+		moves        bool
+	}
+	ui.DynamicOn(func() host {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = s.track()
+		th, ok := chatThread(st, s.currentChatThreadID(st))
+		if !ok {
+			return host{}
+		}
+		moves := slices.ContainsFunc(threadMenuRows(st, s, *th), func(r threadMenuRow) bool { return r.key == "host" })
+		return host{th.ID, st.HostDisplayName(th.HostID), st.HostPlace(th.HostID), moves}
+	}, func(h host) {
+		sheetInset().Children(func() {
+			Group(func() {
+				spec := GroupRowSpec{Leading: func() { IconTile(h.place.Icon, nil) }, Title: h.name, Static: !h.moves, Chevron: h.moves}
+				if h.moves {
+					spec.Subtitle = "Move to Machine / Sandbox"
+				}
+				row := GroupRow("thread-host", spec)
+				if h.moves {
+					row.OnClick(func() {
+						mygo.Haptics.Selection()
+						s.moveFromSheet(st, h.thread, "host")
+					})
+				}
+			})
+		})
+	})
+}
+
+func (s *Shell) closeProjectSheet() {
+	s.ProjectSheetOpen = false
+	s.projectSheetSig.Set(false)
+	s.touch()
+}
+
+// moveFromSheet closes the sheet and does what the entry of the thread's menu
+// does that path leads to, or shows its choices.
+func (s *Shell) moveFromSheet(st *state.AppState, threadID string, path ...string) {
+	s.closeProjectSheet()
+	s.followThreadMenu(st, threadID, path...)
+}
+
+// pickProject puts the thread th in a project, or the next new one if th is
+// nil. As in its menu, a thread first asks for the folder to work in.
+func (s *Shell) pickProject(st *state.AppState, th *protocol.Thread, proj protocol.Project) {
+	if th == nil || th.Kind == protocol.ThreadKindCaptain { // whose menu has no projects
+		selectProjectFromSheet(st, s, th, proj)
+		return
+	}
+	s.moveFromSheet(st, th.ID, "project", "project-"+proj.ID)
+}
+
 func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, curHostID string) {
 	ui.ScrollView().Key("mobile-proj-list").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 		sheetInset().Style(mygostyle.Padding(8, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
@@ -230,19 +296,23 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 				_, _, _, _, _, _, curProjID := activeComposerConfig(st, s, th)
 				projects := st.ProjectsForHost(curHostID)
 				Group(func() {
-					GroupRow("proj-scratch", GroupRowSpec{
-						Leading:  func() { IconTile("sparkles", nil) },
-						Title:    "Scratch workspace",
-						Subtitle: "Run without attaching a project directory",
-						Checked:  curProjID == "",
-					}).OnClick(func() {
-						mygo.Haptics.Selection()
-						s.DraftProjectID = ""
-						s.ProjectSheetOpen = false
-						s.projectSheetSig.Set(false)
-						s.touch()
-						st.Touch(state.DomainThreads, state.DomainData)
-					})
+					if th == nil || th.Kind != protocol.ThreadKindCaptain { // which the hub keeps in a project
+						GroupRow("proj-scratch", GroupRowSpec{
+							Leading:  func() { IconTile("sparkles", nil) },
+							Title:    "Scratch workspace",
+							Subtitle: "Run without attaching a project directory",
+							Checked:  curProjID == "",
+						}).OnClick(func() {
+							mygo.Haptics.Selection()
+							if th != nil {
+								s.moveFromSheet(st, th.ID, "project", "scratch")
+								return
+							}
+							s.DraftProjectID = ""
+							s.closeProjectSheet()
+							st.Touch(state.DomainThreads, state.DomainData)
+						})
+					}
 					for _, proj := range projects {
 						pr := proj
 						GroupRow("proj-"+pr.ID, GroupRowSpec{
@@ -252,7 +322,7 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 							Checked:  pr.ID == curProjID,
 						}).OnClick(func() {
 							mygo.Haptics.Selection()
-							selectProjectFromSheet(st, s, th, pr)
+							s.pickProject(st, th, pr)
 						})
 					}
 				})
@@ -391,7 +461,7 @@ func renderProjectGitHubTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 							renderSheetActionRow("gh-repo-"+name, actionText+" "+name, s.ProjectActionBusy, func() {
 								mygo.Haptics.Selection()
 								if isAdded {
-									selectProjectFromSheet(st, s, th, dupProj)
+									s.pickProject(st, th, dupProj)
 									return
 								}
 								if isCloud {

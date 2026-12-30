@@ -95,7 +95,7 @@ func drivePhone(t *testing.T) (*phoneDriveHub, *state.AppState, *Shell, *ui.Test
 }
 
 func TestPhoneDriveIsBrowsed(t *testing.T) {
-	_, _, sh, tt := drivePhone(t)
+	_, st, sh, tt := drivePhone(t)
 	wantTexts(t, tt, "Drive", "User 2", "User Drive", "4 files · 39.1 KB · v3 · 3m")
 	wantNoTexts(t, tt, "Project Drive")
 	press(t, tt, "User Drive, 4 files · 39.1 KB · v3 · 3m")
@@ -113,10 +113,10 @@ func TestPhoneDriveIsBrowsed(t *testing.T) {
 	wantTexts(t, tt, "Project Drive")
 
 	perHub(sh, newDriveUI).history.Set(true)
-	if !sh.openDriveLink("nova://drive/one/notes/2026/december.md") || sh.Page.ID != "one/notes/2026" || perHub(sh, newDriveUI).history.Peek() {
+	if !sh.OpenLink(st, "nova://drive/one/notes/2026/december.md") || sh.Page.ID != "one/notes/2026" || perHub(sh, newDriveUI).history.Peek() {
 		t.Errorf("the link led to %+v", sh.Page)
 	}
-	if sh.openDriveLink("nova://skills") {
+	if sh.OpenLink(st, "nova://skills"); sh.Page.Key == drivePage {
 		t.Error("a link to the skills led to Drive")
 	}
 }
