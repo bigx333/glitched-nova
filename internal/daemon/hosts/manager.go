@@ -41,7 +41,7 @@ var (
 	// than the pinned host identity; credentials are withheld to prevent token leakage.
 	ErrHostIdentityMismatch = errors.New("hosts: remote host identity mismatch")
 	// ErrTLSDowngrade indicates an https/wss-pinned host attempted to connect over plaintext http/ws.
-	ErrTLSDowngrade = errors.New("hosts: refusing TLS downgrade to plaintext HTTP/WS")
+	ErrTLSDowngrade = client.ErrHubTLSDowngrade
 	// ErrLocalHost indicates an operation requires a remote host rather than the local daemon.
 	ErrLocalHost = errors.New("hosts: target is the local host")
 	// ErrHostDisabled indicates a remote host is disabled and cannot be connected.
@@ -1487,30 +1487,15 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 	return m.ProxyCommand(ctx, hostID, method, "", params)
 }
 
-// ProxyCommand is ProxyRPC for a request with a command ID.
+// ProxyCommand is ProxyRPC for a request with a command ID. Its error is
+// ErrNotSent if the request never got as far as the connection.
 func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID string, params any) (json.RawMessage, error) {
-	passive := IsPassiveRemoteMethod(method)
-	if !passive && m.cfg.EnterHost != nil {
-		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
-			return nil, err
-		}
-	}
-	wakePolicy := wakeAllSandboxes
-	if passive {
-		wakePolicy = wakeNonBoatSandboxes
-	}
-	cli, release, err := m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
-	if err != nil {
-		return nil, err
-	}
+	cli, params, release, err := m.prepareCall(ctx, hostID, method, params)
 	if release != nil {
 		defer release()
 	}
-	if cli == nil {
-		return nil, ErrLocalHost
-	}
-	if m.cfg.OnProxyActivity != nil {
-		m.cfg.OnProxyActivity(hostID, method)
+	if err != nil {
+		return nil, client.NotSent(err)
 	}
 	var raw json.RawMessage
 	if err := cli.CallWithCommandID(ctx, method, commandID, params, &raw); err != nil {
@@ -1520,6 +1505,35 @@ func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID st
 		m.cfg.OnProxyActivity(hostID, method)
 	}
 	return raw, nil
+}
+
+// prepareCall does all that comes before a call: it connects to the machine and
+// then makes the parameters. The caller calls release, if any, when it is done.
+func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params any) (cli *client.Client, _ any, release func(), err error) {
+	passive := IsPassiveRemoteMethod(method)
+	if !passive && m.cfg.EnterHost != nil {
+		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	wakePolicy := wakeAllSandboxes
+	if passive {
+		wakePolicy = wakeNonBoatSandboxes
+	}
+	cli, release, err = m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
+	if err != nil {
+		return nil, nil, release, err
+	}
+	if cli == nil {
+		return nil, nil, release, ErrLocalHost
+	}
+	if m.cfg.OnProxyActivity != nil {
+		m.cfg.OnProxyActivity(hostID, method)
+	}
+	if at, ok := params.(AtSend); ok {
+		params, err = at.Params(ctx)
+	}
+	return cli, params, release, err
 }
 
 // ProxyStream forwards a streaming NDJSON RPC (e.g. terminal.attach, subscribe.thread,
@@ -1588,10 +1602,10 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	cli := clientWithRedirectGuard(m.httpClient, tlsRequired)
+	cli := client.StayOnHub(m.httpClient)
 	resp, err := cli.Do(httpReq)
 	if err != nil {
-		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem request: %w", err)
+		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem request: %w", client.HubRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -1617,16 +1631,7 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	hostID := firstNonEmpty(redeemRes.HostID, health.HostID, "host_"+uuid.NewString())
 	displayName := firstNonEmpty(strings.TrimSpace(name), strings.TrimSpace(redeemRes.Name), hostID)
 
-	if redeemRes.HTTPURL != "" {
-		resolvedHTTP, resolvedWS, rerr := resolveAddressEndpoints(redeemRes.HTTPURL, tlsRequired)
-		if rerr == nil {
-			httpURL = resolvedHTTP
-			wsURL = firstNonEmpty(strings.TrimSpace(redeemRes.WSURL), resolvedWS)
-		}
-	} else if strings.TrimSpace(redeemRes.WSURL) != "" {
-		wsURL = strings.TrimSpace(redeemRes.WSURL)
-	}
-
+	// The token goes to the address that was paired, whatever the reply names.
 	now := time.Now().UTC()
 	h := protocol.Host{
 		ID:              hostID,
@@ -2368,12 +2373,12 @@ func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseU
 		}
 	}
 
-	cli := clientWithRedirectGuard(httpClient, tlsRequired)
+	cli := client.StayOnHub(httpClient)
 	start := time.Now()
 	resp, err := cli.Do(req)
 	latencyMs := time.Since(start).Milliseconds()
 	if err != nil {
-		return protocol.HealthStatus{}, latencyMs, err
+		return protocol.HealthStatus{}, latencyMs, client.HubRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -2387,30 +2392,6 @@ func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseU
 		return protocol.HealthStatus{}, latencyMs, fmt.Errorf("decode /healthz: %w", err)
 	}
 	return status, latencyMs, nil
-}
-
-func clientWithRedirectGuard(base *http.Client, tlsRequired bool) *http.Client {
-	if base == nil {
-		base = &http.Client{Timeout: 15 * time.Second}
-	}
-	cp := *base
-	origCheck := base.CheckRedirect
-	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if tlsRequired && !strings.EqualFold(req.URL.Scheme, "https") {
-			return ErrTLSDowngrade
-		}
-		if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-			return ErrTLSDowngrade
-		}
-		if origCheck != nil {
-			return origCheck(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
-	}
-	return &cp
 }
 
 func cloneStringMap(in map[string]string) map[string]string {

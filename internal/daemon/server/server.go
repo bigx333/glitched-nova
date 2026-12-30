@@ -186,6 +186,7 @@ type Server struct {
 	ports         *workspace.PortScanner
 	skills        *workspace.SkillStore
 	skillRegistry *skills.Registry
+	skillsMu      sync.Mutex // Held while a saved skill's row and copy change.
 	drive         *workspace.VersionedDrive
 	memory        *workspace.MemoryStore
 	mcp           *workspace.MCPHost
@@ -1250,7 +1251,7 @@ func (s *Server) Sandboxes() *sandbox.Registry { return s.sandboxes }
 func (s *Server) HostID() string { return s.hostID }
 
 func (s *Server) capabilities() []string {
-	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox"}
+	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox", protocol.CapabilityKeepLowerAccess}
 	if s.cfg.SandboxGitHub != nil {
 		caps = append(caps, protocol.CapabilitySandboxGitHub)
 	}

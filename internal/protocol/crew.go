@@ -81,6 +81,7 @@ type LaunchCrew struct {
 	ThreadID       string `json:"threadId"` // the ID the thread will have
 	CaptainID      string `json:"captainId"`
 	ParentThreadID string `json:"parentThreadId,omitempty"`
+	AskedBy        string `json:"askedBy,omitempty"` // the thread on the hub whose agent starts it, which gives no more than it has
 	ShareWith      string `json:"shareWith,omitempty"`
 	OwnProject     bool   `json:"ownProject,omitempty"` // the project was named, so not simply that of ShareWith
 	// Project is set when the Captain's machine isn't the hub, which may not

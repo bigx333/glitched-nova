@@ -1,6 +1,7 @@
 package state
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -158,6 +159,31 @@ func boatStatus(vm string, h *protocol.Host) BoatStatus {
 
 func (s *AppState) ThreadBoatStatus(threadID string) BoatStatus {
 	return s.BoatHostStatus(s.threadHostID(threadID))
+}
+
+// MachineAsleep reports whether a sandbox, of any provider, is known to be
+// asleep or not to answer. The hub wakes a sleeping one that isn't Boat's for
+// every call that needs it, also for a mere read: don't start one for what the
+// user didn't ask for.
+func (s *AppState) MachineAsleep(hostID string) bool {
+	if s.BoatHostStatus(hostID).DeferReads {
+		return true
+	}
+	stopped := func(vm string) bool {
+		vm = strings.ToLower(strings.TrimSpace(vm))
+		return vm == "stopped" || vm == "stopping"
+	}
+	// The sandboxes come apart from the hosts and can be newer.
+	if hostID != "" && slices.ContainsFunc(s.Sandboxes, func(sb protocol.SandboxInstance) bool {
+		return (sb.HostID == hostID || sb.ID == hostID) && stopped(sb.State)
+	}) {
+		return true
+	}
+	h, ok := s.HostByID(hostID)
+	if !ok || h.Kind != protocol.HostKindSandbox && h.Transport != protocol.HostTransportSandbox {
+		return false
+	}
+	return h.Status == protocol.HostStatusStopped || h.Sandbox != nil && stopped(h.Sandbox.SandboxState)
 }
 
 // SandboxStatus returns the live lifecycle badge for any managed sandbox host

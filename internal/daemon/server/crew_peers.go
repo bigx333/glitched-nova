@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/store"
@@ -219,6 +220,12 @@ func (s *Server) callCrewHost(ctx context.Context, hostID, method string, params
 	if s.isRemoteHost(hostID) {
 		return s.proxyTypedRPC(ctx, hostID, method, params, out)
 	}
+	if at, ok := params.(hosts.AtSend); ok {
+		var err error
+		if params, err = at.Params(ctx); err != nil {
+			return err
+		}
+	}
 	return s.callLocal(withRPCScope(ctx, protocol.ScopeFull), method, params, out)
 }
 
@@ -237,6 +244,8 @@ func (s *Server) withoutAddress(ctx context.Context, hostID string, err error) e
 	text := s.machineName(ctx, hostID) + " can't be reached from the hub."
 	if errors.Is(err, hosts.ErrTLSDowngrade) {
 		text += " It redirects to an unencrypted connection, which the hub refuses."
+	} else if _, ok := errors.AsType[*client.HubRedirectError](err); ok {
+		text += " It redirects to another address, which the hub refuses."
 	}
 	if strings.Contains(err.Error(), protocol.MayHaveArrived) {
 		text += " " + protocol.MayHaveArrived

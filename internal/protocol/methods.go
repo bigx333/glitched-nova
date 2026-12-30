@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 )
@@ -760,6 +761,10 @@ type ThreadUpdateParams struct {
 	Todos          *[]TodoItem      `json:"todos,omitempty"`
 	TodoChange     *TodoChange      `json:"todoChange,omitempty"` // Older daemons ignore it and answer without TodoChangeDone.
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
+
+	// KeepLowerAccess has PermissionMode not replace one that allows less. A
+	// machine without CapabilityKeepLowerAccess ignores it.
+	KeepLowerAccess bool `json:"keepLowerAccess,omitempty"`
 }
 
 type ThreadToggleParams struct {
@@ -841,11 +846,11 @@ type ThreadMoveHostParams struct {
 	ModelID           string `json:"modelId,omitempty"`
 
 	// What the hub has on record for a Captain, never the caller's to say: the ID
-	// for it on the other machine, its mode, and the only machine to read it from.
-	// Other machines may say that they have it too.
-	CaptainID    string         `json:"-"`
-	CaptainMode  PermissionMode `json:"-"`
-	SourceHostID string         `json:"-"`
+	// for it on the other machine, how to read its access, and the only machine to
+	// read it from. Other machines may say that they have it too.
+	CaptainID     string                                        `json:"-"`
+	CaptainAccess func(context.Context) (PermissionMode, error) `json:"-"`
+	SourceHostID  string                                        `json:"-"`
 	// NoCaptain refuses the move if the thread turns out to be a Captain.
 	NoCaptain error `json:"-"`
 }
@@ -946,7 +951,9 @@ type MessageSendParams struct {
 	ModelID        string          `json:"modelId,omitempty"`
 	Effort         ReasoningEffort `json:"effort,omitempty"`
 	Speed          ModelSpeed      `json:"speed,omitempty"`
-	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
+	// PermissionMode can lower the thread's access, but not raise it: older apps
+	// send what they show, which may be old. thread.update raises it.
+	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
 	// MayAskUser says that the agent will wait for the user's answer on a card
 	// if it may not send this by itself. The refusal's details are a
 	// SendNeedsUser then.
@@ -1354,7 +1361,11 @@ type GitDiffParams struct {
 }
 
 type GitDiffResult struct {
-	Scope    DiffScope  `json:"scope"`
+	Scope DiffScope `json:"scope"`
+	// Top is the physical path of the repository, from which Files are named, and
+	// Folder is where the folder asked for is in it. Older hubs send neither.
+	Top      string     `json:"top,omitempty"`
+	Folder   string     `json:"folder,omitempty"`
 	FromSHA  string     `json:"fromSha,omitempty"`
 	ToSHA    string     `json:"toSha,omitempty"`
 	Files    []DiffFile `json:"files"`
@@ -1890,6 +1901,13 @@ type SkillSaveParams struct {
 	Globs       []string `json:"globs,omitempty"`
 	AlwaysApply bool     `json:"alwaysApply,omitempty"`
 	Content     string   `json:"content"`
+}
+
+// SkillDeleteResult says where on the hub's machine the skill's folder went. It
+// is empty if the skill had none.
+type SkillDeleteResult struct {
+	OK      bool   `json:"ok"`
+	MovedTo string `json:"movedTo,omitempty"`
 }
 
 type SkillToggleParams struct {

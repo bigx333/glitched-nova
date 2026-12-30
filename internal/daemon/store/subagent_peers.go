@@ -99,9 +99,10 @@ func (s *Store) SyncPeerSubagent(ctx context.Context, t protocol.Thread, d Subag
 	return deactivated, err
 }
 
-func (s *Store) SetPeerActive(ctx context.Context, id string, active bool) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_peers SET active=? WHERE thread_id=?`, Args: []any{boolToInt(active), id}}})
-	return err
+// SetPeerActive reports whether that changed anything.
+func (s *Store) SetPeerActive(ctx context.Context, id string, active bool) (bool, error) {
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_peers SET active=?1 WHERE thread_id=?2 AND active<>?1`, Args: []any{boolToInt(active), id}}})
+	return err == nil && res[0].Changes > 0, err
 }
 
 const peerSubagentsOnHost = `SELECT p.thread_id FROM subagent_peers p

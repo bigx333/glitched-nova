@@ -181,6 +181,10 @@ type Engine struct {
 	// workLimit is backgroundWorkLimit, except in tests.
 	workLimit  time.Duration
 	beforeHold func() // Tests only.
+	// beforeTurnSent runs between the begin of a turn and its message to the agent. Tests only.
+	beforeTurnSent func(as *activeSession)
+	// afterTurnEndSeen runs once the pump has seen which turn a result ends. Tests only.
+	afterTurnEndSeen func()
 	// carriedRuns has, by thread, the runs that ended because another one
 	// began, until that one is reported.
 	carriedRuns map[string][]string
@@ -386,6 +390,9 @@ type activeSession struct {
 	lastSettledRunID    string
 	followUp            *followUpTurn
 	reopenBaseUsage     *protocol.TokenUsage
+	// turnUnsent is set while the agent hasn't been given the active turn yet.
+	// A result that comes then is of an earlier one.
+	turnUnsent bool
 	// inferredSteerRunID is the run in which steers (inferredSteerIDs) were
 	// taken as answered only because output came from a later provider
 	// message. Run-less output within followUpWindow of lastSettledAt may
@@ -422,6 +429,16 @@ type activeSession struct {
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
 	closed   bool
+}
+
+// turnRef is what a session works on: a run, or the follow-up that it awaits.
+type turnRef struct {
+	runID, turnID string
+	followUp      *followUpTurn
+}
+
+func (as *activeSession) turnLocked() turnRef {
+	return turnRef{as.activeRunID, as.activeTurnID, as.followUp}
 }
 
 type resumeRetryState struct {
@@ -1055,7 +1072,6 @@ type turnStartEffectPayload struct {
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
-	FromQueue     bool     `json:"fromQueue,omitempty"`
 
 	// Set as the turn starts, see carryAnswers.
 	carried    string // Answers to cards that go along with Text.
@@ -1248,18 +1264,10 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	if p.ProviderID != "" || p.ModelID != "" || p.Effort != "" || p.Speed != "" {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
-	permMode := p.PermissionMode
-	if p.FromQueue != "" && allowsLess(thread.PermissionMode, permMode) {
-		permMode = thread.PermissionMode // It was lowered while the message waited.
-	}
-	if permMode == "" {
-		permMode = thread.PermissionMode
-	}
-	if permMode == "" {
-		permMode = prefs.DefaultPermissions
-	}
-	if permMode == "" {
-		permMode = protocol.PermissionSupervised
+	permMode := cmp.Or(thread.PermissionMode, prefs.DefaultPermissions, protocol.PermissionSupervised)
+	lowers := p.PermissionMode != "" && p.PermissionMode.AllowsLess(permMode) // It can't raise the thread's.
+	if lowers {
+		permMode = p.PermissionMode
 	}
 
 	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
@@ -1268,14 +1276,16 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		thread.SnoozedUntil != nil
 
 	// Persist provider/model/speed changes and auto-reopen snoozed/settled threads.
-	if p.FromQueue == "" && (providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || permMode != thread.PermissionMode || reopenDisposition) {
+	if p.FromQueue == "" && (providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || lowers || reopenDisposition) {
 		upd := protocol.ThreadUpdateParams{
-			ID:             thread.ID,
-			ProviderID:     &providerID,
-			ModelID:        &modelID,
-			Effort:         &effort,
-			Speed:          &speed,
-			PermissionMode: &permMode,
+			ID:         thread.ID,
+			ProviderID: &providerID,
+			ModelID:    &modelID,
+			Effort:     &effort,
+			Speed:      &speed,
+		}
+		if lowers { // A thread without an access of its own goes on following the default.
+			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
 		if reopenDisposition {
 			open := protocol.DispositionOpen
@@ -1284,6 +1294,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		}
 		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
 			thread = updated
+			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}
 		if reopenDisposition {
 			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
@@ -1321,9 +1332,13 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			// The turn that runs is ending: this message gets one of its own.
 			delivery = "interrupt"
 		}
+		enqueue := func() (protocol.MessageSendResult, error) {
+			p.PermissionMode = permMode // It gets no more later on.
+			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+		}
 		switch delivery {
 		case "queue":
-			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+			return enqueue()
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
 			if thread.Subagent != nil {
@@ -1343,7 +1358,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			if e.canSteer(thread.ID, p.AttachmentIDs) {
 				return e.steerLocked(ctx, commandID, thread, p)
 			}
-			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+			return enqueue()
 		}
 	}
 
@@ -1361,34 +1376,37 @@ func (e *Engine) turnHasSettingsOf(thread protocol.Thread, p protocol.MessageSen
 	begun, _ := e.LivePermissionModes(thread) // Of a turn that may still be starting.
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return !allowsLess(access, begun) && (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
-		!allowsLess(access, as.permissionMode) &&
+	return !access.AllowsLess(begun) && (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
+		!access.AllowsLess(as.permissionMode) &&
 		(p.PermissionMode == "" || as.permissionMode == access) &&
 		(p.ProviderID == "" || as.providerID == p.ProviderID && as.modelID == p.ModelID && as.effort == p.Effort && as.speed == p.Speed)
 }
 
-// cappedAccess is mode, or the thread's access if that allows less by now.
+// cappedAccess is mode, or the thread's access if that allows less by now. One
+// that Nova doesn't know counts as Plan.
 func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protocol.PermissionMode) protocol.PermissionMode {
 	th, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
-		return mode
+		return mode.OrPlan()
 	}
 	now := th.PermissionMode
 	if now == "" {
 		prefs, _ := e.store.GetPreferences(ctx)
 		now = cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised)
 	}
-	if allowsLess(now, mode) {
-		return now
+	if mode == "" || now.AllowsLess(mode) {
+		mode = now
 	}
-	return mode
+	return mode.OrPlan()
 }
 
-// allowsLess reports whether mode allows less than other. An unknown mode
-// allows least.
-func allowsLess(mode, other protocol.PermissionMode) bool {
-	order := []protocol.PermissionMode{protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess}
-	return slices.Index(order, mode) < slices.Index(order, other)
+// hasMoreAccess reports whether a session runs with more access than its
+// thread has by now. It gets no more messages.
+func (e *Engine) hasMoreAccess(as *activeSession) bool {
+	as.mu.Lock()
+	mode := as.permissionMode
+	as.mu.Unlock()
+	return e.cappedAccess(context.Background(), as.threadID, mode).AllowsLess(mode)
 }
 
 // canSteer reports whether a message can be steered into the thread's live
@@ -1407,7 +1425,7 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	live := !as.closed && as.session != nil && !as.managedSubagent
 	providerID := as.providerID
 	as.mu.Unlock()
-	if !live {
+	if !live || e.hasMoreAccess(as) {
 		return false
 	}
 	adapter, err := e.registry.Get(providerID)
@@ -1670,10 +1688,12 @@ func (e *Engine) startTurnLocked(
 		StartedAt:  now,
 	}
 
+	// The access isn't among them: it was stored if it was chosen, and the user
+	// may have changed it since.
 	if p.FromQueue == "" { // The settings of a queued message are for its turn only.
 		projections = append(projections, sqlite.Statement{
-			SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ? WHERE id = ?`,
-			Args: []any{providerID, modelID, string(effort), string(speed), string(permMode), thread.ID},
+			SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ?, speed = ? WHERE id = ?`,
+			Args: []any{providerID, modelID, string(effort), string(speed), thread.ID},
 		})
 	}
 
@@ -1692,7 +1712,6 @@ func (e *Engine) startTurnLocked(
 		Speed:         string(speed),
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
-		FromQueue:     p.FromQueue != "",
 	})
 
 	effects := []store.EffectInput{
@@ -1833,9 +1852,6 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		return err
 	}
 	e.withdrawAsksOf(ctx, p.ThreadID, "")
-	if err := e.store.HoldOwedAnswers(ctx, p.ThreadID); err != nil {
-		return err
-	}
 	// After it, as a thread that waits no more may hear from its subagents.
 	e.cancelSubagentWake(p.ThreadID)
 
@@ -1854,7 +1870,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now)},
+		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)},
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
@@ -3195,7 +3211,7 @@ func (e *Engine) dispatchTurnToSession(
 		fu.finish("settled", "", false)
 	}
 	if superseded {
-		e.settleTurn(ctx, as, "settled", "", nil, false)
+		e.settleTurn(ctx, as, nil, "settled", "", nil, false, nil)
 		e.finishFollowUp(as, false)
 	}
 
@@ -3203,6 +3219,17 @@ func (e *Engine) dispatchTurnToSession(
 		if _, err := e.MountForThread(ctx, thread); err != nil {
 			log.Printf("orchestrator: mount Drive for thread %s: %v", thread.ID, err)
 		}
+	}
+
+	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
+
+	// Links come from this message only, never from agent notifications or a handoff's older ones.
+	turnText := p.Text
+	if !p.Notification {
+		turnText = e.appendLinkedThreadContext(ctx, thread.ID, p.Text)
+	}
+	if p.carried != "" {
+		turnText = p.carried + "\n\n---\n\n" + turnText
 	}
 
 	// Serialize final Stop check with activeRunID/BeginTurn registration under
@@ -3219,15 +3246,15 @@ func (e *Engine) dispatchTurnToSession(
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return
 	}
-	mode := protocol.PermissionMode(p.Permission)
-	if p.FromQueue {
-		mode = e.cappedAccess(ctx, thread.ID, mode)
-	}
-	if string(mode) != p.Permission {
-		// The thread's access was lowered since the turn was stored. From here
-		// on, that is for the next turn.
-		p.Permission = string(mode)
-		e.turnModes.Store(p.RunID, mode)
+	// The turn takes its access here. If the user lowers it later, that is as if
+	// the turn were already running.
+	as.mu.Lock()
+	has := as.permissionMode
+	as.mu.Unlock()
+	mode := e.cappedAccess(ctx, thread.ID, has)
+	p.Permission = string(mode)
+	e.turnModes.Store(p.RunID, mode)
+	if mode.AllowsLess(has) {
 		unlockThread()
 		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), mode, sessionAttempt{runID: p.RunID})
 		if err != nil {
@@ -3250,6 +3277,7 @@ func (e *Engine) dispatchTurnToSession(
 	}
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
+	as.turnUnsent = true
 	as.runStopEpoch = e.noteTurnBegins(thread.ID)
 	as.turnBeginsLocked()
 	if p.CwdOverride != "" {
@@ -3313,16 +3341,6 @@ func (e *Engine) dispatchTurnToSession(
 	e.ClearPromptSuggestion(thread.ID)
 	_ = e.store.UpdateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
-	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
-
-	// Links come from this message only, never from agent notifications or a handoff's older ones.
-	turnText := p.Text
-	if !p.Notification {
-		turnText = e.appendLinkedThreadContext(ctx, thread.ID, p.Text)
-	}
-	if p.carried != "" {
-		turnText = p.carried + "\n\n---\n\n" + turnText
-	}
 	if shouldBuildHandoff {
 		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
 			if strings.TrimSpace(turnText) != "" {
@@ -3333,6 +3351,12 @@ func (e *Engine) dispatchTurnToSession(
 		}
 	}
 
+	if e.beforeTurnSent != nil {
+		e.beforeTurnSent(as)
+	}
+	as.mu.Lock()
+	as.turnUnsent = false
+	as.mu.Unlock()
 	if as.ctrl != nil && as.ctrl.StopRequested() {
 		e.settleTurnTerminal(ctx, as, "interrupted", "", nil)
 		return
@@ -3418,9 +3442,13 @@ func (e *Engine) attemptAfter(threadID, providerID, id string, second bool, said
 }
 
 // keepReplacement gives up the conversation that as took the place of, now
-// that as has had output, and gives the run its own.
-func (e *Engine) keepReplacement(ctx context.Context, as *activeSession) {
+// that as has had output, and gives the run its own. For ended, see settleTurn.
+func (e *Engine) keepReplacement(ctx context.Context, as *activeSession, ended *turnRef) {
 	as.mu.Lock()
+	if ended != nil && *ended != as.turnLocked() {
+		as.mu.Unlock()
+		return
+	}
 	replaced, sid, runID := as.replaces, as.providerSessionID, as.activeRunID
 	as.replaces = ""
 	as.mu.Unlock()
@@ -3473,13 +3501,15 @@ func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeR
 }
 
 // tryResumeFallback runs the turn again when the session that was to resume
-// the conversation failed before any output, with said for the reason.
-func (e *Engine) tryResumeFallback(as *activeSession, said string) bool {
+// the conversation failed before any output, with said for the reason. For
+// ended, see settleTurn.
+func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said string) bool {
 	if as == nil || e.closed.Load() {
 		return false
 	}
 	as.mu.Lock()
 	if as.activeRunID == "" ||
+		ended != nil && *ended != as.turnLocked() ||
 		as.resumedFrom == "" ||
 		as.resumeConfirmed ||
 		as.resumeRetry == nil ||
@@ -3733,6 +3763,7 @@ func (e *Engine) ensureSessionAttempt(
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 
+	perm = e.cappedAccess(ctx, thread.ID, perm)
 	// Another message may start its turn while a run tries again.
 	retryID, unlockRetry := attempt.runID, func() {}
 	if retryID != "" {
@@ -3857,7 +3888,7 @@ func (e *Engine) ensureSessionAttempt(
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	forRun := cmp.Or(attempt.runID, attempt.startsRun)
-	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, req, forRun, attempt.runID == "")
+	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, &req, forRun, attempt.runID == "")
 	var early *provider.StartError
 	for err != nil && req.ProviderSessionID != "" && !errors.As(err, &early) && e.mayStart(ctx, thread.ID, forRun) {
 		attempt = e.attemptAfter(thread.ID, adapter.DriverID(), req.ProviderSessionID, attempt.resume != "", err.Error())
@@ -3866,7 +3897,7 @@ func (e *Engine) ensureSessionAttempt(
 		if resumeID == "" {
 			req.Rights = provider.SessionRights{}
 		}
-		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, req, forRun, false)
+		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, &req, forRun, false)
 	}
 	if err != nil {
 		return nil, err
@@ -3884,7 +3915,7 @@ func (e *Engine) ensureSessionAttempt(
 		modelID:           modelID,
 		effort:            effort,
 		speed:             speed,
-		permissionMode:    perm,
+		permissionMode:    req.PermissionMode,
 		cwd:               cwd,
 		isolatedWorktree:  isolated,
 		managedSubagent:   thread.Subagent != nil,
@@ -4066,7 +4097,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	stopEpoch := as.runStopEpoch
 	as.mu.Unlock()
 
-	if stillActive && e.tryResumeFallback(as, "") {
+	if stillActive && e.tryResumeFallback(as, nil, "") {
 		return
 	}
 
@@ -4461,7 +4492,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TextDelta.Delta != "" {
 			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
-		e.keepReplacement(ctx, as)
+		e.keepReplacement(ctx, as, nil)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -4528,7 +4559,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ReasoningDelta.Delta != "" {
 			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
-		e.keepReplacement(ctx, as)
+		e.keepReplacement(ctx, as, nil)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -4610,7 +4641,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if !known {
 			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
-		e.keepReplacement(ctx, as)
+		e.keepReplacement(ctx, as, nil)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -4857,7 +4888,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			if strings.TrimSpace(said) == "" {
 				said = ev.Error.Message
 			}
-			if e.tryResumeFallback(as, said) {
+			if e.tryResumeFallback(as, nil, said) {
 				return
 			}
 			e.settleTurnTerminal(ctx, as, "error", ev.Error.Message, nil)
@@ -4867,13 +4898,22 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TurnCompleted == nil {
 			return
 		}
+		as.mu.Lock()
+		late, ended := as.turnUnsent, as.turnLocked()
+		as.mu.Unlock()
+		if late {
+			return // Of an earlier turn, whose run has ended without it.
+		}
+		if e.afterTurnEndSeen != nil {
+			e.afterTurnEndSeen()
+		}
 		// A turn that ends properly with an error, such as a used-up plan, is
 		// no reason to give up its conversation.
 		outcome, errMsg := e.whyTurnEnded(as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error)
 		errored := outcome == "error"
 		if errored &&
 			(provider.SaysSessionGone(errMsg) || strings.Contains(strings.ToLower(errMsg), "failed to resume session")) &&
-			e.tryResumeFallback(as, errMsg) {
+			e.tryResumeFallback(as, &ended, errMsg) {
 			return
 		}
 		// The provider answers queued steers in a turn of its own after this
@@ -4885,6 +4925,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		queued := ev.TurnCompleted.QueuedSteerIDs
 		if len(queued) > 0 && !errored {
 			as.mu.Lock()
+			if as.turnLocked() != ended {
+				as.mu.Unlock()
+				return
+			}
 			for _, id := range queued {
 				if !slices.Contains(as.pendingSteerIDs, id) {
 					as.pendingSteerIDs = append(as.pendingSteerIDs, id)
@@ -4894,10 +4938,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
 			as.mu.Unlock()
 		}
-		e.settleTurnTerminal(ctx, as, outcome, errMsg, ev.TurnCompleted.Usage)
-		if len(queued) > 0 && errored {
-			e.awaitFollowUpRun(as, queued)
+		if !errored {
+			queued = nil
 		}
+		e.settleTurn(ctx, as, &ended, outcome, errMsg, ev.TurnCompleted.Usage, true, queued)
 
 	case provider.EventPromptSuggestion:
 		e.handleProviderPromptSuggestion(ctx, as, ev)
@@ -4966,26 +5010,35 @@ func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string
 // UsageLedger, enqueues decoupled async checkpoint.capture, and drains the
 // next queued message.
 func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage) {
-	e.settleTurn(ctx, as, outcome, errMsg, finalUsage, true)
+	e.settleTurn(ctx, as, nil, outcome, errMsg, finalUsage, true, nil)
 }
 
 // settleTurn is settleTurnTerminal; drain is false when the caller is about
-// to start a turn itself, so the queue must not race it.
-func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage, drain bool) {
+// to start a turn itself, so the queue must not race it. ended, if set, is the
+// turn whose result this is: if as has gone on to another one, that isn't over.
+// queued are the steers that the provider answers after a turn that failed.
+func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnRef, outcome, errMsg string, finalUsage *protocol.TokenUsage, drain bool, queued []string) {
 	now := e.nowFn()
 	if outcome == "settled" || outcome == "completed" || outcome == "" {
-		e.keepReplacement(ctx, as)
+		e.keepReplacement(ctx, as, ended)
 	}
 
 	redactVals := e.redactValues(as.threadID)
 	errMsg = provider.HideSecrets(secrets.Redact(errMsg, redactVals))
 
 	as.mu.Lock()
+	if ended != nil && *ended != as.turnLocked() {
+		as.mu.Unlock()
+		return
+	}
 	runID := as.activeRunID
 	if runID == "" {
 		// A follow-up turn that ended without output finishes the run still
 		// waiting for one.
 		fu := takeFollowUpLocked(as)
+		if fu != nil {
+			defer e.awaitFollowUpRunLocked(as, queued)()
+		}
 		if fu == nil || fu.finish == nil {
 			as.mu.Unlock()
 			// A follow-up turn with no run to finish (a provider-started turn,
@@ -5076,6 +5129,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		fu = &followUpTurn{runID: runID, steerID: ids[0], extraSteers: append([]string(nil), ids[1:]...)}
 		as.followUp = fu
 	}
+	defer e.awaitFollowUpRunLocked(as, queued)()
 	if as.stoppedRunID == runID { // Nor does work count that it reported since.
 		as.stoppedAt, as.wakeBy = time.Now(), time.Time{}
 	}
@@ -5692,6 +5746,9 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		}
 	}
 
+	if e.hasMoreAccess(as) { // The access was lowered since the steer was stored.
+		return resend()
+	}
 	as.mu.Lock()
 	sess := as.session
 	ctrl := as.ctrl
@@ -5765,16 +5822,23 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	return nil
 }
 
-// awaitFollowUpRun waits for the follow-up turn that answers steers queued
-// behind an errored turn. That run already ended as failed, so the reply
-// streams into a new run (see openFollowUpTurn).
-func (e *Engine) awaitFollowUpRun(as *activeSession, steerIDs []string) {
-	as.mu.Lock()
-	defer as.mu.Unlock()
-	if as.followUp != nil || as.activeRunID != "" || as.closed {
-		return
+// awaitFollowUpRunLocked waits for the follow-up turn that answers steers
+// queued behind an errored turn, if there are any. That run ends as failed, so
+// the reply streams into a new run (see openFollowUpTurn). The wait's time runs
+// from the call of the returned function, unless something took it before.
+func (e *Engine) awaitFollowUpRunLocked(as *activeSession, steerIDs []string) (arm func()) {
+	if len(steerIDs) == 0 || as.closed {
+		return func() {}
 	}
-	e.armFollowUpLocked(as, &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...)})
+	fu := &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...)}
+	as.followUp = fu
+	return func() {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		if as.followUp == fu {
+			e.armFollowUpLocked(as, fu)
+		}
+	}
 }
 
 // createFollowUpRun inserts the run a follow-up turn after an errored run

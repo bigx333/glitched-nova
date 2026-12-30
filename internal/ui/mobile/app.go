@@ -1440,6 +1440,12 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 		if activeAgents > 0 {
 			return fmt.Sprintf("%d", activeAgents)
 		}
+	case TabIssues:
+		if n := st.OpenIssuesCount(); n > 99 {
+			return "99+"
+		} else if n > 0 {
+			return fmt.Sprintf("%d", n)
+		}
 	}
 	return ""
 }

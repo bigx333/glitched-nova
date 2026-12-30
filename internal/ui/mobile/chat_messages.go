@@ -507,7 +507,7 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 		OnLongPress(func() { s.openMessage(st, threadID, key) }).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.End)).
 		Children(func() {
-			renderSentAttachments(st, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
+			renderSentAttachments(st, s, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
 			ui.Show(func() bool {
 				m := msgFn()
 				return strings.TrimSpace(m.Text) != "" || len(m.Attachments) == 0
@@ -838,19 +838,19 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 		chat.RetryMessage(st, phoneRunCall(st), threadID, msgID)
 		return
 	}
-	provID, modelID, effort, speed, perm, _, _ := activeComposerConfig(st, s, th)
+	// It names no access: the hub goes by what the thread has.
+	provID, modelID, effort, speed, _, _, _ := activeComposerConfig(st, s, th)
 	prompt := "Retry starting this session and report your status."
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
 		prompt = "Retry starting this Captain session and report your status."
 	}
 	params := protocol.MessageSendParams{
-		ThreadID:       threadID,
-		Text:           prompt,
-		ProviderID:     provID,
-		ModelID:        modelID,
-		Effort:         effort,
-		Speed:          speed,
-		PermissionMode: perm,
+		ThreadID:   threadID,
+		Text:       prompt,
+		ProviderID: provID,
+		ModelID:    modelID,
+		Effort:     effort,
+		Speed:      speed,
 	}
 	st.PostMessage(params, nil, false, false)
 }

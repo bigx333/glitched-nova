@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/url"
 	"slices"
@@ -24,7 +25,7 @@ type issuesUI struct {
 	talk state.IssueTalk
 
 	search, project *ui.Signal[string]
-	more            map[string]int // rows shown beyond the first ones, by state
+	more            map[string]int // rows shown beyond the first ones, by issueGroup.more
 	moreRev         *ui.Signal[int]
 	scroll          *ui.ScrollState
 	refreshing      *ui.Signal[bool]
@@ -70,6 +71,7 @@ func (is *issuesUI) leaveHub() {
 	is.project.Set("")
 	is.filters.state.Set("")
 	is.filters.label.Set("")
+	clear(is.more)
 	is.closeSheets()
 	is.picking.stop()
 	is.refreshing.Set(false)
@@ -89,18 +91,20 @@ type issueRow struct {
 
 type issueGroup struct {
 	state protocol.IssueState
+	more  string // its key in issuesUI.more
 	total int
 	rows  []issueRow
 }
 
 type issuesView struct {
 	waiting bool // The hub has not sent its issues yet.
+	why     state.IssuesMissing
 	any     bool // There are issues, also if none pass the filters.
 	groups  []issueGroup
 }
 
 func (v issuesView) equal(o issuesView) bool {
-	return v.waiting == o.waiting && v.any == o.any && slices.EqualFunc(v.groups, o.groups, func(a, b issueGroup) bool {
+	return v.waiting == o.waiting && v.why == o.why && v.any == o.any && slices.EqualFunc(v.groups, o.groups, func(a, b issueGroup) bool {
 		return a.state == b.state && a.total == b.total && slices.Equal(a.rows, b.rows)
 	})
 }
@@ -110,16 +114,24 @@ func closedIssueState(st protocol.IssueState) bool {
 }
 
 func newIssuesView(st *state.AppState, is *issuesUI) issuesView {
-	states := st.OrderedIssueStates()
 	all := state.IssueFilter{Priority: state.AnyIssuePriority}
-	v := issuesView{waiting: states == nil, any: len(all.Of(st.Issues)) > 0}
-	all.Query, all.ProjectID = is.search.Get(), is.project.Get()
-	all.StateID, all.LabelID, all.Priority = is.filters.state.Get(), is.filters.label.Get(), is.filters.priority.Get()
-	issues := all.Of(st.Issues)
+	shown := all
+	shown.Query, shown.ProjectID = is.search.Get(), is.project.Get()
+	shown.StateID, shown.LabelID, shown.Priority = is.filters.state.Get(), is.filters.label.Get(), is.filters.priority.Get()
+	return is.viewOf(st, all, shown)
+}
+
+// viewOf has the issues that pass shown, by state, of a list that has all.
+func (is *issuesUI) viewOf(st *state.AppState, all, shown state.IssueFilter) issuesView {
+	states, issues := st.OrderedIssueStates(), shown.Of(st.Issues)
+	v := issuesView{any: len(all.Of(st.Issues)) > 0}
+	if v.waiting = states == nil || !v.any && !st.IssuesListed(); v.waiting {
+		v.why = st.WhyNoIssues()
+	}
 	for _, ws := range states {
-		g := issueGroup{state: ws}
-		show := is.more[ws.ID]
-		if !closedIssueState(ws) || strings.TrimSpace(all.Query) != "" || all.StateID != "" {
+		g := issueGroup{state: ws, more: shown.CaptainID + "/" + ws.ID}
+		show := is.more[g.more]
+		if !closedIssueState(ws) || strings.TrimSpace(shown.Query) != "" || shown.StateID != "" {
 			show += issueRowsFirst
 		}
 		for _, iss := range issues {
@@ -128,7 +140,7 @@ func newIssuesView(st *state.AppState, is *issuesUI) issuesView {
 			}
 			g.total++
 			if len(g.rows) < show {
-				g.rows = append(g.rows, newIssueRow(st, iss, all.ProjectID == ""))
+				g.rows = append(g.rows, newIssueRow(st, iss, shown.ProjectID == ""))
 			}
 		}
 		if g.total > 0 {
@@ -262,20 +274,26 @@ func renderIssueProjects(st *state.AppState, is *issuesUI) {
 	})
 }
 
-// renderIssuesWaiting says that the hub has not sent its issues yet.
-func renderIssuesWaiting(st *state.AppState) {
-	if issuesOffline(st) {
-		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."})
+// renderIssuesWaiting says why the hub's issues aren't there.
+func renderIssuesWaiting(st *state.AppState, is *issuesUI, why state.IssuesMissing) {
+	if why.Loading {
+		loadingState(why.Title)
 		return
 	}
-	loadingState("Loading issues…")
+	spec := theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: why.Title, Body: why.Body}
+	if why.Failed {
+		spec.Action = func() {
+			Button("mobile-issues-again", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Try again"}).OnClick(func() { refreshIssues(st, is) })
+		}
+	}
+	EmptyState(spec)
 }
 
 func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	is := s.issues
 	switch {
 	case v.waiting:
-		renderIssuesWaiting(st)
+		renderIssuesWaiting(st, is, v.why)
 		return
 	case !v.any:
 		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No issues yet", Body: "Create one to track work, or ask an agent to.", Action: func() {
@@ -294,42 +312,48 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	}
 	picking := is.picking.on.Get()
 	for i, g := range v.groups {
-		ui.Column().Key("issues-state-"+g.state.ID).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-			label := theme.SectionLabelSpec{Title: g.state.Name, Count: strconv.Itoa(g.total), Dot: state.IssueStateColor(theme.Current(), g.state)}
-			if i == 0 && !picking {
-				label.Trailing = func() {
-					Button("mobile-issues-select", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Select", AccessLabel: "Select issues"}).
-						Style(style.Margin(-16, -8, -16, 0)). // no higher than the label, so that the list stays where it is
-						OnClick(func() {
-							mygo.Haptics.Selection()
-							is.picking.start("")
-						})
-				}
+		var trailing func()
+		if i == 0 && !picking {
+			trailing = func() {
+				Button("mobile-issues-select", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Select", AccessLabel: "Select issues"}).
+					Style(style.Margin(-16, -8, -16, 0)). // no higher than the label, so that the list stays where it is
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						is.picking.start("")
+					})
 			}
-			SectionLabel(label)
-			Group(func() {
-				for _, row := range g.rows {
-					renderIssueRow(is, row, g.state.Name, picking)
-				}
-				left := g.total - len(g.rows)
-				if left == 0 {
-					return
-				}
-				title, count := "Show more", strconv.Itoa(left)+" left"
-				if len(g.rows) == 0 {
-					title, count = "Show "+strings.ToLower(g.state.Name), strconv.Itoa(left)
-				}
-				GroupRow("issues-more-"+g.state.ID, GroupRowSpec{Title: title, Value: count, AccessLabel: title + ", " + count}).OnClick(func() {
-					mygo.Haptics.Selection()
-					is.more[g.state.ID] += issueRowsMore
-					is.moreRev.Set(is.moreRev.Peek() + 1)
-				})
-			})
-		})
+		}
+		renderIssueGroup(is, g, &is.picking, picking, trailing)
 	}
 }
 
-func renderIssueRow(is *issuesUI, it issueRow, stateName string, picking bool) {
+// renderIssueGroup has the issues of one state. Without pick, they can't be
+// selected.
+func renderIssueGroup(is *issuesUI, g issueGroup, pick *issuePicking, picking bool, trailing func()) {
+	ui.Column().Key("issues-state-"+g.state.ID).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+		SectionLabel(theme.SectionLabelSpec{Title: g.state.Name, Count: strconv.Itoa(g.total), Dot: state.IssueStateColor(theme.Current(), g.state), Trailing: trailing})
+		Group(func() {
+			for _, row := range g.rows {
+				renderIssueRow(is, row, g.state.Name, pick, picking)
+			}
+			left := g.total - len(g.rows)
+			if left == 0 {
+				return
+			}
+			title, count := "Show more", strconv.Itoa(left)+" left"
+			if len(g.rows) == 0 {
+				title, count = "Show "+strings.ToLower(g.state.Name), strconv.Itoa(left)
+			}
+			GroupRow("issues-more-"+g.state.ID, GroupRowSpec{Title: title, Value: count, AccessLabel: title + ", " + count}).OnClick(func() {
+				mygo.Haptics.Selection()
+				is.more[g.more] += issueRowsMore
+				is.moreRev.Set(is.moreRev.Peek() + 1)
+			})
+		})
+	})
+}
+
+func renderIssueRow(is *issuesUI, it issueRow, stateName string, pick *issuePicking, picking bool) {
 	RowSeparator(ScreenMargin + IconRow + rowGap)
 	row := ui.Row().Key("issue-"+it.id).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
@@ -338,22 +362,22 @@ func renderIssueRow(is *issuesUI, it issueRow, stateName string, picking bool) {
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			if picking {
-				is.picking.toggle(it.id)
+				pick.toggle(it.id)
 			} else {
 				is.open.Set(it.id)
 			}
 		})
 	if picking {
-		row.Checked(func() bool { return is.picking.has(it.id) })
-	} else {
+		row.Checked(func() bool { return pick.has(it.id) })
+	} else if pick != nil {
 		row.OnLongPress(func() {
 			mygo.Haptics.Selection()
-			is.picking.start(it.id)
+			pick.start(it.id)
 		})
 	}
 	PressFill(row, theme.Palette{}).Children(func() {
 		if picking {
-			pickCircle(func() bool { return is.picking.has(it.id) })
+			pickCircle(func() bool { return pick.has(it.id) })
 		} else {
 			issuePriorityIcon(it.priority)
 		}
@@ -373,54 +397,73 @@ func issuePriorityIcon(pr protocol.IssuePriority) {
 
 // refreshIssues reads the issues anew, as the list is pulled down.
 func refreshIssues(st *state.AppState, is *issuesUI) {
+	readIssues(st, func() { is.refreshing.Set(false) })
+}
+
+// readIssues reads the issues of the hub on screen, and calls done unless
+// there is another one by then.
+func readIssues(st *state.AppState, done func()) { readIssuesTries(st, 2, done) }
+
+func readIssuesTries(st *state.AppState, tries int, done func()) {
 	if st.Backend == nil {
-		is.refreshing.Set(false)
+		done()
 		return
 	}
 	var res protocol.IssueListResult
 	// A live update that comes meanwhile, or is still to come, is newer.
-	type lists struct {
-		issues *protocol.Issue
-		states *protocol.IssueState
-		labels *protocol.IssueLabel
+	// The issues, their states and their labels each come on their own.
+	type age struct {
+		rev     state.TableRev
+		applied uint64
 	}
-	applied := func() lists {
-		return lists{firstOf(st.Issues), firstOf(st.IssueStates), firstOf(st.IssueLabels)}
+	at := func() (issues, states, labels age) {
+		applied := st.IssuesApplied()
+		return age{st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations), applied.Issues},
+			age{st.TableRev(protocol.TableIssueStates), applied.States},
+			age{st.TableRev(protocol.TableIssueLabels), applied.Labels}
 	}
-	rev := func() state.TableRev {
-		return st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations, protocol.TableIssueStates, protocol.TableIssueLabels)
-	}
-	asked, had := rev(), applied()
+	issues, states, labels := at()
 	call, epoch := st.PinHub().Call, st.HubEpoch()
+	st.IssuesAsked()
 	runBackend(st, func(ctx context.Context) error {
 		return call(ctx, protocol.MethodIssueList, protocol.IssueListParams{}, &res)
 	}, func(err error) {
 		if epoch != st.HubEpoch() {
 			return
 		}
-		is.refreshing.Set(false)
+		issuesNow, statesNow, labelsNow := at()
+		if err == nil && issuesNow != issues && !st.IssuesListed() {
+			// Something newer came, such as an issue just filed, but no list.
+			if tries > 1 {
+				readIssuesTries(st, tries-1, done)
+				return
+			}
+			err = errors.New("They changed while they were read.")
+		}
+		done()
 		if err != nil {
-			st.PushToast(state.ToastError, "Issues not refreshed", err.Error())
+			st.IssuesFailed(err)
+			if st.IssuesListed() { // else the page says it
+				st.PushToast(state.ToastError, "Issues not refreshed", st.IssuesProblem())
+			}
+			st.Touch(state.DomainData)
 			return
 		}
-		if rev() != asked || applied() != had {
-			return
+		if issuesNow == issues {
+			st.SetIssues(res.Issues)
 		}
-		st.SetIssues(res.Issues)
+		// Every hub has states: an answer without any is from one that doesn't
+		// send them along.
 		if len(res.States) > 0 {
-			st.IssueStates, st.IssueLabels = res.States, res.Labels
+			if statesNow == states || len(st.IssueStates) == 0 {
+				st.SetIssueStates(res.States)
+			}
+			if labelsNow == labels {
+				st.SetIssueLabels(res.Labels)
+			}
 		}
 		st.Touch(state.DomainData)
 	})
-}
-
-// firstOf points at the first item, which tells one read of a list from
-// another.
-func firstOf[T any](items []T) *T {
-	if len(items) == 0 {
-		return nil
-	}
-	return &items[0]
 }
 
 // renderIssueScreen shows one issue over the tabs.
@@ -510,9 +553,9 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		renderCommentBox(st, is, id)
 	}, func() {
 		ui.Dynamic(func() { // A link can come before the issues.
-			_ = st.Track(state.DomainData, state.DomainConnection)
-			if st.OrderedIssueStates() == nil {
-				renderIssuesWaiting(st)
+			_ = st.Track(state.DomainData)
+			if !st.IssuesListed() {
+				renderIssuesWaiting(st, is, st.WhyNoIssues())
 				return
 			}
 			EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "This issue is gone", Body: "It was deleted or archived."})
