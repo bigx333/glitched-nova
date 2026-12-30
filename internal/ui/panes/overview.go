@@ -24,14 +24,10 @@ type overviewPaneState struct {
 	loadedChildren bool
 	loading        bool
 	// showClosedPRs expands merged/closed rows in the Linked pull requests card.
-	showClosedPRs  *ui.Signal[bool]
-	remoteChildren []protocol.Thread
+	showClosedPRs *ui.Signal[bool]
 	// syncedSeq is the st.ThreadsSeq the side fetches below were taken at;
 	// a newer seq means some thread changed and children/crew are refetched.
-	syncedSeq uint64
-	// crew is the Captain roster from captain.crew.list. It includes
-	// kind=subagent crew, which the desktop thread list never carries.
-	crew         []protocol.Thread
+	syncedSeq    uint64
 	crewLoaded   bool
 	crewErr      string
 	crewRev      *ui.Signal[uint64]
@@ -90,7 +86,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 		isCaptain := th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
 		if !os.loading && st.Backend != nil && (!os.loadedChildren || os.syncedSeq != st.ThreadsSeq || (isCaptain && !os.crewLoaded && os.crewErr == "")) {
 			os.loading = true
-			backend := st.Backend
+			backend, epoch := st.Backend, st.HubEpoch()
 			seq := st.ThreadsSeq
 			// The shared roster (kept fresh by the backend's roster sync) makes
 			// the pane's own crew fetch redundant.
@@ -100,11 +96,13 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 				read := state.ReadCrew(context.Background(), backend, threadID, fetchCrew)
 				m.postUICtx(c, st, func() {
 					os.loading = false
+					if st.HubEpoch() != epoch {
+						st.Touch(state.DomainThreads) // Ask the hub that is shown now.
+						return
+					}
+					st.NoteCrewRead(threadID, read)
 					os.loadedChildren = true
 					os.syncedSeq = seq
-					if read.ChildrenErr == nil {
-						os.remoteChildren = read.Children
-					}
 					switch {
 					case isCaptain && !fetchCrew:
 						os.crewLoaded = true
@@ -113,7 +111,6 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 						if read.CrewErr != nil {
 							os.crewErr = read.CrewErr.Error()
 						} else {
-							os.crew = read.Crew
 							os.crewErr = ""
 							os.crewLoaded = true
 						}
@@ -438,7 +435,8 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 		if th, ok := st.FindThread(threadID); ok && th.CaptainMeta != nil {
 			crewIDs = th.CaptainMeta.CrewIDs
 		}
-		roots, childrenOf := state.ThreadSubagents(threadID, crewIDs, os.crew, slices.Concat(st.Threads, st.Subagents), os.remoteChildren)
+		children, crew := st.CrewReadOf(threadID)
+		roots, childrenOf := state.ThreadSubagents(threadID, crewIDs, crew, slices.Concat(st.Threads, st.Subagents), children)
 		count := ""
 		if len(roots) > 0 {
 			count = fmt.Sprintf("%d", len(roots))
@@ -509,9 +507,10 @@ func renderOverviewLinkedPRs(st *state.AppState, threadID, leafID string, os *ov
 		_ = os.crewRev.Get()
 		_ = os.pullsUIRrev.Get()
 		th, _ := st.FindThread(threadID)
+		children, crew := st.CrewReadOf(threadID)
 		showClosed := os.showClosedPRs.Get()
 
-		linked := st.LinkedPulls(threadID, os.remoteChildren, os.crew)
+		linked := st.LinkedPulls(threadID, children, crew)
 		// LinkedPulls sorts open/draft first, so this splits the list.
 		nOpen := slices.IndexFunc(linked, func(lp state.LinkedPull) bool { return !state.OpenPull(lp.PR.State) })
 		if nOpen < 0 {

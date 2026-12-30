@@ -249,6 +249,7 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 		// An older fetch only updates Captains the newest one still lists.
 		if gen >= s.rosterApplied[id] && s.rosterListed[id] {
 			next[id] = r
+			s.noteListed(r)
 			s.rosterApplied[id] = gen
 			for _, t := range r {
 				if s.requestsChangedAt[t.ID] > reqsToken {
