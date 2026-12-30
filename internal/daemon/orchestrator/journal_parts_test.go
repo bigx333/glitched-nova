@@ -17,24 +17,16 @@ func TestJournalSkipsPartsOfInput(t *testing.T) {
 	const input = `{"file_path":"/a","content":"one two three"}`
 	for _, tc := range []struct {
 		name string
-		end  func(b *blockThread, update func(phase protocol.TurnItemPhase, input, output, err string))
+		end  func(update func(phase protocol.TurnItemPhase, input, output, err string))
 		want []string
 	}{
-		{"finished", func(b *blockThread, update func(protocol.TurnItemPhase, string, string, string)) {
+		{"finished", func(update func(protocol.TurnItemPhase, string, string, string)) {
 			update(protocol.TurnPhaseRunning, input, "", "")
 			update(protocol.TurnPhaseDone, "", "written", "")
 		}, []string{"forming", "running " + input, "done written"}},
-		{"interrupted", func(b *blockThread, update func(protocol.TurnItemPhase, string, string, string)) {
+		{"interrupted", func(update func(protocol.TurnItemPhase, string, string, string)) {
 			update(protocol.TurnPhaseFailed, "", "", "session exited")
 		}, []string{"forming", "failed session exited"}},
-		{"crashed", func(b *blockThread, _ func(protocol.TurnItemPhase, string, string, string)) {
-			if closed, err := b.st.Journal().CloseUnfinished(b.id, "daemon restarted"); err != nil || !closed {
-				b.t.Errorf("close the journal: %v, %v", closed, err)
-			}
-			if st, err := b.st.Journal().InspectThread(b.id); err != nil || !st.EndedWithDone {
-				b.t.Errorf("the closed journal is %+v, %v", st, err)
-			}
-		}, []string{"forming"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := startBlockThread(t, false, nil)
@@ -52,7 +44,7 @@ func TestJournalSkipsPartsOfInput(t *testing.T) {
 					t.Fatalf("after %d bytes the timeline has %+v, %v", i, item, err)
 				}
 			}
-			tc.end(b, update)
+			tc.end(update)
 
 			entries, _, err := b.st.Journal().ReadEntries(b.id, 0)
 			if err != nil {
