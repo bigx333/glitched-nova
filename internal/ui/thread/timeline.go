@@ -812,7 +812,8 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 }
 
 // chatMarkdown makes a Markdown view with ts's options, the user bubble's
-// when user is set, anew whenever new custom colors remake the options.
+// when user is set, which offer no code to the terminal, anew whenever
+// new custom colors remake the options.
 func chatMarkdown(ts *chatViewState, user bool, view func(*markdown.Options)) {
 	if ts == nil {
 		view(nil)
@@ -1324,7 +1325,7 @@ func renderCaptainBootstrapMessage(st *state.AppState, ts *chatViewState, thread
 					theme.CardSurface(ui.Column().Key("cap-boot-body-"+key), theme.Palette{}).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12)).
 						Children(func() {
-							chatMarkdown(ts, false, func(o *markdown.Options) {
+							chatMarkdown(ts, true, func(o *markdown.Options) {
 								markdown.View(func() string { return ts.UserMarkdown.Text(key, bodyFn()) }, o).Key("cap-boot-md-" + key)
 							})
 						})
@@ -2739,7 +2740,7 @@ func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail
 						mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
 					).
 					Children(func() {
-						chatMarkdown(ts, false, func(o *markdown.Options) {
+						chatMarkdown(ts, true, func(o *markdown.Options) {
 							markdown.View(detail, o).Key(key + "-md")
 						})
 					})
