@@ -933,7 +933,8 @@ func (h *loginHub) threadHints(id string) func(want ...string) {
 
 // reportDeleted is the news from a machine that a thread was deleted there.
 func (h *loginHub) reportDeleted(hostID, id string) {
-	h.hub.PublishRemoteHint(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: id, Scopes: protocol.HintScopes{HostID: hostID, ThreadID: id}})
+	h.hub.PublishRemoteHint(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: id,
+		Scopes: protocol.HintScopes{HostID: hostID, ThreadID: id}, Timestamp: time.Now()}) // Two that are the same count as one.
 }
 
 // The hub has a row of its own for a subagent on another machine. It goes when
@@ -988,6 +989,9 @@ func TestLateListBringsNoDeletedThreadBack(t *testing.T) {
 	h := newLoginHub(t)
 	th := h.thread("Chat", 1)
 	if _, err := h.hub.Store().UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindMachine}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, th); err != nil {
 		t.Fatal(err)
 	}
 	h.hub.RememberThread(th, "fork")
