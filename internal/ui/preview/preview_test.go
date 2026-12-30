@@ -36,6 +36,33 @@ func TestMachineLeftBeforeThePortIsCarriedOver(t *testing.T) {
 	}
 }
 
+// Of two requests for a port only the last one is shown, whichever is done
+// first: the address of a page can be good for one use only.
+func TestMachineShowsOnlyWhatWasAskedForLast(t *testing.T) {
+	for _, lastFirst := range []bool{false, true} {
+		ui := make(chan func(), 2)
+		m := &preview.Machine{Post: func(fn func()) { ui <- fn }}
+		addresses, stopped := 0, 0
+		open := func(context.Context, string, int) (preview.Server, error) {
+			return preview.Server{URL: func(p url.URL) string { addresses++; return p.Path }, Stop: func() { stopped++ }}, nil
+		}
+		var shown []string
+		show := func(page string) func() {
+			m.Show(open, 3000, "http://localhost:3000"+page, func(address string, _ error) { shown = append(shown, address) })
+			return <-ui
+		}
+		done := []func(){show("/first"), show("/last")}
+		if lastFirst {
+			done[0], done[1] = done[1], done[0]
+		}
+		done[0]()
+		done[1]()
+		if len(shown) != 1 || shown[0] != "/last" || addresses != 1 || stopped != 1 {
+			t.Errorf("last one first: %t: shown %q, %d addresses, stopped %d", lastFirst, shown, addresses, stopped)
+		}
+	}
+}
+
 func TestLoopbackPort(t *testing.T) {
 	for raw, want := range map[string]int{
 		"http://localhost:3000/a": 3000, "http://app.localhost": 80, "https://127.0.0.1/": 443, "http://[::]:8080": 8080,

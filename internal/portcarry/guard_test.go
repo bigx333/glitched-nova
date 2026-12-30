@@ -113,13 +113,15 @@ func TestGuardLetsOnlyItsWebViewIn(t *testing.T) {
 	get(t, own, used)
 	<-asked
 	for name, code := range map[string]func() (int, string, http.Header){
-		"another app":              func() (int, string, http.Header) { return get(t, other, root) },
-		"a wrong cookie":           func() (int, string, http.Header) { return get(t, other, root, "Cookie", g.name+"=x") },
-		"a used address":           func() (int, string, http.Header) { return get(t, other, used) },
-		"an address replaced":      func() (int, string, http.Header) { return get(t, other, first) },
-		"an address made up":       func() (int, string, http.Header) { return get(t, other, root+enterPath[1:]) },
-		"another name of the host": func() (int, string, http.Header) { return get(t, other, root, "Host", "evil.example", "Cookie", g.name+"="+g.pass) },
-		"a service worker":         func() (int, string, http.Header) { return get(t, own, root, "Service-Worker", "script") },
+		"another app":         func() (int, string, http.Header) { return get(t, other, root) },
+		"a wrong cookie":      func() (int, string, http.Header) { return get(t, other, root, "Cookie", g.name+"=x") },
+		"a used address":      func() (int, string, http.Header) { return get(t, other, used) },
+		"an address replaced": func() (int, string, http.Header) { return get(t, other, first) },
+		"an address made up":  func() (int, string, http.Header) { return get(t, other, root+enterPath[1:]) },
+		"another name of the host": func() (int, string, http.Header) {
+			return get(t, other, root, "Host", "evil.example", "Cookie", g.name+"="+g.pass)
+		},
+		"a service worker": func() (int, string, http.Header) { return get(t, own, root, "Service-Worker", "script") },
 	} {
 		if got, body, _ := code(); got != http.StatusForbidden {
 			t.Errorf("%s gets %d %q", name, got, body)
@@ -160,6 +162,39 @@ func TestGuardLeadsOnlyToItsServer(t *testing.T) {
 		_, _, header := get(t, c, g.Address(page))
 		if to, err := url.Parse(header.Get("Location")); err != nil || to.Scheme != "http" || to.Host != g.host {
 			t.Errorf("%+v leads to %q", page, header.Get("Location"))
+		}
+	}
+}
+
+func TestGuardLeavesNoConnectionToTheServer(t *testing.T) {
+	open := make(chan net.Conn, 10)
+	ts := httptest.NewUnstartedServer(http.NotFoundHandler())
+	ended := make(chan net.Conn, 10)
+	ts.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateIdle:
+			open <- c
+		case http.StateClosed:
+			ended <- c
+		}
+	}
+	ts.Start()
+	defer ts.Close()
+	g, err := Guard(t.Context(), 1, func(context.Context) (net.Conn, error) { return net.Dial("tcp", ts.Listener.Addr().String()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	enter(t, g, webView(), url.URL{Path: "/"})
+	kept := <-open
+	g.Close()
+	for {
+		select {
+		case c := <-ended:
+			if c == kept {
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a connection to the server stays")
 		}
 	}
 }

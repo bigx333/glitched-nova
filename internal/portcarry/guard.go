@@ -24,11 +24,17 @@ import (
 // same address here, so before the first page, the web view has to delete what
 // another machine's page has stored at it.
 //
-// Cookies don't belong to a port: the owner of the web view has to clear them
-// when it goes on to another machine.
+// Cookies don't belong to a port. So the pages may not ask for anything at
+// another port here, where an app could wait for the cookie. The owner of the
+// web view has to keep it from going there, and has to clear the cookies when
+// it goes on to another machine.
+//
+// The server is one without TLS: the phone doesn't know the certificate
+// authority that a developer has made for theirs.
 type Guarded struct {
 	ln     net.Listener
 	srv    *http.Server
+	server *http.Transport
 	cancel context.CancelFunc
 	host   string // as a request has to name it
 	name   string // of the cookie
@@ -58,20 +64,21 @@ func Guard(ctx context.Context, port int, dial func(context.Context) (net.Conn, 
 	run, cancel := context.WithCancel(context.Background())
 	g := &Guarded{ln: ln, cancel: cancel, name: cookiePrefix + rand.Text(), pass: rand.Text(),
 		host: net.JoinHostPort("127.0.0.1", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))}
+	g.server = &http.Transport{
+		// A connection outlives the request that it was made for.
+		DialContext:        func(context.Context, string, string) (net.Conn, error) { return dial(run) },
+		DisableCompression: true,
+		IdleConnTimeout:    time.Minute,
+	}
 	quiet := log.New(io.Discard, "", 0)
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.Out.URL.Scheme, r.Out.URL.Host = "http", g.host
 			withoutPass(r.Out.Header)
 		},
-		Transport: &http.Transport{
-			// A connection outlives the request that it was made for.
-			DialContext:        func(context.Context, string, string) (net.Conn, error) { return dial(run) },
-			DisableCompression: true,
-			IdleConnTimeout:    time.Minute,
-		},
+		Transport:      g.server,
 		FlushInterval:  -1,
-		ModifyResponse: private,
+		ModifyResponse: g.private,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			http.Error(w, "The server doesn't answer.", http.StatusBadGateway)
 		},
@@ -107,6 +114,7 @@ func (g *Guarded) newTicket(after bool) string {
 func (g *Guarded) Close() {
 	g.cancel()
 	_ = g.srv.Close()
+	g.server.CloseIdleConnections()
 }
 
 func (g *Guarded) handler(server http.Handler) http.Handler {
@@ -174,9 +182,12 @@ func withoutPass(h http.Header) {
 }
 
 // private keeps the web view from storing the answer, which it would show for
-// another machine's page of that name, and the server from setting the
-// guards' cookies.
-func private(r *http.Response) error {
+// another machine's page of that name, the server from setting the guards'
+// cookies, and its pages from sending them to another port here. What else
+// they may do is up to the server.
+func (g *Guarded) private(r *http.Response) error {
+	from := "'self' ws://" + g.host + " https: wss:"
+	r.Header.Add("Content-Security-Policy", "default-src "+from+" data: blob: 'unsafe-inline' 'unsafe-eval'; form-action "+from)
 	r.Header.Set("Cache-Control", "no-store")
 	r.Header.Del("Expires")
 	set := r.Header["Set-Cookie"]

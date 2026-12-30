@@ -27,17 +27,20 @@ type Machine struct {
 	HostID  string
 	Post    func(fn func()) // runs fn on the UI thread
 	servers map[int]Server  // by the port there
+	asked   int             // how often a server was to be shown; the last one counts
 	closed  bool
 }
 
 // Show tells shown the address of the server at port, once it is carried over,
-// or why it can't be. customURL gives its scheme and page. After Close, shown
-// isn't called any more.
+// or why it can't be. customURL gives its scheme and page. After another Show,
+// or Close, shown isn't called any more.
 func (m *Machine) Show(open Open, port int, customURL string, shown func(address string, err error)) {
 	page := url.URL{Scheme: "http", Path: "/"}
 	if u, err := url.Parse(strings.TrimSpace(customURL)); err == nil && IsWeb(customURL) {
 		page.Scheme, page.Path, page.RawQuery, page.Fragment = u.Scheme, u.Path, u.RawQuery, u.Fragment
 	}
+	m.asked++
+	ask := m.asked
 	if s, ok := m.servers[port]; ok {
 		shown(s.URL(page), nil)
 		return
@@ -47,21 +50,21 @@ func (m *Machine) Show(open Open, port int, customURL string, shown func(address
 		defer cancel()
 		s, err := open(ctx, m.HostID, port)
 		m.Post(func() {
-			if err != nil {
-				if !m.closed {
-					shown("", err)
+			if err == nil {
+				if m.closed || m.Has(port) {
+					s.Stop()
+				} else {
+					if m.servers == nil {
+						m.servers = make(map[int]Server)
+					}
+					m.servers[port] = s
 				}
-				return
 			}
-			if _, twice := m.servers[port]; m.closed || twice {
-				s.Stop()
-			} else {
-				if m.servers == nil {
-					m.servers = make(map[int]Server)
-				}
-				m.servers[port] = s
-			}
-			if !m.closed {
+			switch {
+			case m.closed || ask != m.asked:
+			case err != nil:
+				shown("", err)
+			default:
 				shown(m.servers[port].URL(page), nil)
 			}
 		})
