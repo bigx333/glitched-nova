@@ -8,9 +8,9 @@ import (
 var (
 	gitHubAddress = regexp.MustCompile(`(?i)^(?:[a-z0-9+.:-]*://(?:[^/?#]*@)?(?:www\.|ssh\.)?github\.com(?::\d+)?/|(?:[^/?#]*@)?(?:www\.)?github\.com[:/])/*([^/?#]+/[^/?#]+)`)
 	// With a scheme, a login, a path on a host, or a query.
-	otherAddress = regexp.MustCompile(`://|.@.*[:/]|:.*@|^[\w-]+(?:\.[\w-]+)+(?::.|/[^/]+/.)|/.*[?#]`)
+	otherAddress = regexp.MustCompile(`://|[\w.-]@.*[:/]|:.*@|^[\w-]+(?:\.[\w-]+)+(?:[:?#].|/[^/]+/.)|/.*[?#]`)
 	// In a longer text, only an address that can hold a login or token matters.
-	secretAddress = regexp.MustCompile(`://\S*(?:[@?#]|:\d*[^\d\s/"])|\S:\S*@|\S@\S*[:/]|\S\?\S*=|\S/\S*[?#]\S`)
+	secretAddress = regexp.MustCompile(`://\S*(?:[@?#]|:\d*[^\d\s/"])|\S:\S*@|[\w.-]@\S*[:/]|\S\?\S*=|\S/\S*[?#]\S`)
 )
 
 // GitHubSearchText returns what to ask GitHub's search for when a person typed

@@ -23,6 +23,9 @@ func TestGitHubSearchText(t *testing.T) {
 		"github.com:acme/app.git":                                                "acme/app",
 		"https://github.com:443/acme/app":                                        "acme/app",
 		"in:readme \"https://localhost:3000\" https://localhost:80/x":            "in:readme \"https://localhost:3000\" https://localhost:80/x",
+		"in:readme \"@babel/core\"":                                              "in:readme \"@babel/core\"",
+		"\"@babel/core\"":                                                        "\"@babel/core\"",
+		"c#-parser":                                                              "c#-parser",
 		"next.js/examples":                                                       "next.js/examples",
 		"http::http://ann:fakelogin@github.com/acme/app":                         "acme/app",
 		"https://fakelogin@www.github.com/acme/app/pull/5#x":                     "acme/app",
@@ -34,7 +37,7 @@ func TestGitHubSearchText(t *testing.T) {
 		}
 	}
 	for _, query := range []string{
-		"https://ann:fakelogin", "https://ann:fake/lo#gin@github.com/acme/app", "gitlab.com/acme/app", "gitlab.com:acme/app.git", "see https://ann:fakelogin@example.com", "see https://ann:12fakelogin", "git clone ann@example.com:team/app.git", "see github.com?token=fakelogin", "see https://fakelogin@example.com/app", "see example.com/app?token=fakelogin", "see example.com/app#fakelogin",
+		"https://ann:fakelogin", "https://ann:fake/lo#gin@github.com/acme/app", "gitlab.com/acme/app", "gitlab.com:acme/app.git", "see https://ann:fakelogin@example.com", "see https://ann:12fakelogin", "git clone ann@example.com:team/app.git", "see github.com?token=fakelogin", "github.com?token=fakelogin", "github.com#fakelogin", "see https://fakelogin@example.com/app", "see example.com/app?token=fakelogin", "see example.com/app#fakelogin",
 		"https://github.com:443/fakelogin", "git.example.com:app.git", "git.example.com:/srv/app.git",
 		"ann:fakelogin@example.com", "https://ann:fakelogin@example.com/acme/app.git", "https://example.com/acme/app?token=fakelogin",
 		"https://github.com", "https://github.com/acme?token=fakelogin", "https://github.com.example.com/acme/app",
