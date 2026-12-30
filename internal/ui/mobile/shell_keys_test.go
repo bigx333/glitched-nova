@@ -155,4 +155,10 @@ func TestPhoneFindsTextInAShell(t *testing.T) {
 	if got := p.typed("term_a"); got != "" {
 		t.Errorf("the shell got %q", got)
 	}
+	p.tt.Type("ls")
+	p.sent("ls")
+	tapByLabel(t, p.tt, "Find")
+	tapByLabel(t, p.tt, "Find") // closes it too
+	p.tt.Type("!")
+	p.sent("ls!")
 }

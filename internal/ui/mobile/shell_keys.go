@@ -39,6 +39,15 @@ func renderShellKeys(sh *phoneShell) {
 	})
 }
 
+// endFind closes the bar to find text, and gives the keyboard back to the shell.
+func (sh *phoneShell) endFind() {
+	sh.finding.Set(false)
+	sh.query.Set("")
+	if sh.Term.Peek() != nil {
+		sh.View.Focus()
+	}
+}
+
 // renderShellFind shows the bar to find text in the shell's output.
 func renderShellFind(sh *phoneShell) {
 	var input *ui.TextInputElement
@@ -85,7 +94,7 @@ func renderShellFind(sh *phoneShell) {
 		}).OnClick(func() { step(false) })
 		navIconButton("mobile-shell-find-close", "Close find", func() {
 			theme.Icon("xmark", IconNav, style.Palette.Text)
-		}).OnClick(func() { sh.finding.Set(false); sh.query.Set("") })
+		}).OnClick(sh.endFind)
 	})
 	theme.Divider()
 	ui.Current().Post(func() { input.Focus() })

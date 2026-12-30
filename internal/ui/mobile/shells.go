@@ -617,7 +617,13 @@ func renderShellBar(st *state.AppState, s *Shell, u *shellsUI, item string, sh *
 		})
 		navIconButton("mobile-shell-find-open", "Find", func() {
 			theme.Icon("magnifyingglass", IconNav, style.Palette.Text)
-		}).OnClick(func() { sh.finding.Set(!sh.finding.Peek()) })
+		}).OnClick(func() {
+			if sh.finding.Peek() {
+				sh.endFind()
+				return
+			}
+			sh.finding.Set(true)
+		})
 		navIconButton("mobile-shell-add", "New shell", func() {
 			theme.Icon("plus", IconNav, style.Palette.Text)
 		}).OnClick(func() { s.startShell(st, u, sh.place) })
