@@ -148,6 +148,13 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 	if res, ok, err := s.viaHub(ctx, req); ok {
 		return res, err
 	}
+	if req.Method == protocol.MethodMessageSend {
+		var p protocol.MessageSendParams
+		_ = protocol.UnmarshalParams(req.Params, &p)
+		if t, ok := targetIn(ctx, p.ThreadID); ok && !t.Found { // Only the hub may know it.
+			return nil, fmt.Errorf("%w: thread %s", store.ErrNotFound, t.ID)
+		}
+	}
 	switch req.Method {
 	// --- 1. daemon.* ---
 	case protocol.MethodDaemonInfo:

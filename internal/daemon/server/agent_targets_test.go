@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -62,6 +63,84 @@ func TestAgentStartsNothingUnderACopy(t *testing.T) {
 			}
 			if children, err := e.srv.Store().ListThreadChildren(ctx, up.ID); err != nil || len(children) != 0 {
 				t.Errorf("the copy has the children %+v, %v", children, err)
+			}
+		})
+	}
+}
+
+// A new thread is only made on the machine where its parent was found. Another one
+// can have a copy of that parent, with other access.
+func TestAgentStartsAThreadWhereItsParentIs(t *testing.T) {
+	ctx := t.Context()
+	e, peer := newAgentAccessEnv(t), startTestServer(t)
+	hosts, err := connectTo(t, e.srv, peer).HostList(ctx, protocol.HostListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostID := hosts.Hosts[slices.IndexFunc(hosts.Hosts, func(h protocol.Host) bool { return h.Name == "peer" })].ID
+	project, err := peer.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "there", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := e.thread(t, protocol.PermissionSupervised)
+	createOn(t, peer, protocol.ThreadCreateParams{ID: own.ID, PermissionMode: protocol.PermissionFullAccess})
+	there := createOn(t, peer, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionSupervised})
+	agent := newAgentClient(t, e.srv, own.ID)
+	for _, to := range []protocol.ThreadCreateParams{{HostID: hostID}, {ProjectID: project.ID}} {
+		to.Title, to.ProviderID, to.ModelID, to.PermissionMode = "New", provider.MockDriverID, "mock-fast", protocol.PermissionSupervised
+		to.ParentThreadID = own.ID
+		_, err := agent.ThreadCreate(ctx, to)
+		wantRefusal(t, "a child on another machine", err, protocol.ErrCodeNotFound, own.ID)
+		to.ParentThreadID = there.ID
+		child, err := agent.ThreadCreate(ctx, to)
+		wantOK(t, "a child on the machine of its parent", err)
+		if th, err := peer.Store().GetThread(ctx, child.ID); err != nil || th.ParentThreadID != there.ID {
+			t.Errorf("the child = %+v, %v", th, err)
+		}
+	}
+	if children, err := peer.Store().ListThreadChildren(ctx, own.ID); err != nil || len(children) != 0 {
+		t.Errorf("the copy has the children %+v, %v", children, err)
+	}
+}
+
+// What crew sends to its Captain elsewhere doesn't go to a copy of that Captain
+// that is here by now.
+func TestCrewReachesNoCopyOfItsCaptain(t *testing.T) {
+	ctx := t.Context()
+	for method, params := range map[string]any{
+		protocol.MethodMessageSend:  protocol.MessageSendParams{ThreadID: "thr_kirk", Text: "Hi"},
+		protocol.MethodThreadNotify: protocol.ThreadNotifyParams{ThreadID: "thr_kirk", Summary: "Hi"},
+		protocol.MethodThreadCreate: protocol.ThreadCreateParams{CaptainID: "thr_kirk", Title: "New", ProviderID: provider.MockDriverID, ModelID: "mock-fast"},
+	} {
+		t.Run(method, func(t *testing.T) {
+			e := newAgentAccessEnv(t)
+			own := e.thread(t, protocol.PermissionSupervised)
+			if err := e.srv.Store().JoinCrew(ctx, own.ID, store.CrewCaptain{CaptainID: "thr_kirk", Title: "Kirk"}); err != nil {
+				t.Fatal(err)
+			}
+			if p, ok := params.(protocol.ThreadCreateParams); ok {
+				p.ParentThreadID = own.ID
+				params = p
+			}
+			check, carryOut := agentCall(t, e.srv, own.ID, method, params)
+			wantOK(t, "the check", check())
+			createOn(t, e.srv, protocol.ThreadCreateParams{ID: "thr_kirk", PermissionMode: protocol.PermissionFullAccess})
+			if err := carryOut(); (method == protocol.MethodMessageSend) != errors.Is(err, store.ErrNotFound) || method != protocol.MethodMessageSend && err != nil {
+				t.Errorf("the call = %v", err)
+			}
+			msgs, err := e.srv.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: "thr_kirk"})
+			if err != nil || len(msgs.Messages) != 0 || told(t, e.user, "thr_kirk", "Hi") != 0 {
+				t.Errorf("the copy got %+v, %v", msgs, err)
+			}
+			if method != protocol.MethodThreadCreate {
+				return
+			}
+			children, err := e.srv.Store().ListThreadChildren(ctx, own.ID)
+			if err != nil || len(children) != 1 {
+				t.Fatalf("the children = %+v, %v", children, err)
+			}
+			if c, err := e.srv.Store().CrewCaptain(ctx, children[0].ID); err != nil || c.CaptainID != "thr_kirk" || c.Title != "Kirk" {
+				t.Errorf("the Captain of the new thread = %+v, %v", c, err)
 			}
 		})
 	}

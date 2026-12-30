@@ -447,6 +447,17 @@ func targetIn(ctx context.Context, id string) (callTarget, bool) {
 	return found[i], true
 }
 
+// linkOn refuses to link a new thread on hostID to one of ids that wasn't found on
+// that machine: it could only have a copy, which nobody checked.
+func linkOn(ctx context.Context, hostID string, ids ...string) error {
+	for _, id := range ids {
+		if t, _ := targetIn(ctx, id); t.ID != "" && (!t.Found || t.HostID != hostID && (hostID != "" || !t.Here)) {
+			return fmt.Errorf("%w: thread %s isn't on the machine of the new one", store.ErrNotFound, t.ID)
+		}
+	}
+	return nil
+}
+
 // askToSend has the user asked about a message that the agent may not send by
 // itself, for held, if the agent will wait for the answer.
 func (s *Server) askToSend(ctx context.Context, p protocol.MessageSendParams, held error) error {
@@ -772,10 +783,11 @@ func (s *Server) resolveSubagent(ctx context.Context, parentID, ref string) (par
 }
 
 // subagentMode is the most that a subagent may do. Elsewhere the default is one
-// that only its machine knows.
+// that only its machine knows, except for what still goes there with that of here.
 func (s *Server) subagentMode(ctx context.Context, t protocol.Thread) protocol.PermissionMode {
 	mode := s.drivenPermissionMode(ctx, t)
-	if s.isRemoteHost(t.HostID) && isUnsetMode(t.PermissionMode) && mode != protocol.PermissionPlan {
+	known := t.Subagent != nil && (t.Subagent.Placement == protocol.SubagentPlacementShared || t.Subagent.Status == protocol.SubagentStatusDraft)
+	if s.isRemoteHost(t.HostID) && isUnsetMode(t.PermissionMode) && (!known || mode != protocol.PermissionPlan) {
 		return protocol.PermissionFullAccess
 	}
 	return mode

@@ -1373,6 +1373,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				return th, s.engine.RecordCommand(ctx, req.CommandID, req.Method, th.ID)
 			}
+			if err := linkOn(ctx, targetHost, p.ParentThreadID, p.CaptainID); err != nil {
+				return nil, err
+			}
 			rp := p
 			rp.HostID = ""
 			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", req.Method, p.AttachmentIDs); err != nil {
@@ -1423,10 +1426,16 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			return remote, nil
 		}
-		for _, id := range []string{p.ParentThreadID, p.CaptainID} {
-			if t, _ := targetIn(ctx, id); isAgent && t.HostID != "" && !t.Here { // One that is here by now wasn't checked.
-				return nil, fmt.Errorf("%w: thread %s isn't on this machine", store.ErrNotFound, id)
+		if err := linkOn(ctx, "", p.ParentThreadID); err != nil {
+			return nil, err
+		}
+		var elsewhere store.CrewCaptain
+		if err := linkOn(ctx, "", p.CaptainID); err != nil {
+			// The agent's own can be, and is linked by its record alone.
+			if elsewhere, _ = s.store.CrewCaptain(ctx, agentThreadFromContext(ctx)); elsewhere.CaptainID != strings.TrimSpace(p.CaptainID) {
+				return nil, err
 			}
+			p.CaptainID, elsewhere.ParentThreadID = "", ""
 		}
 		if err := s.refuseCrewHere(ctx, p.CaptainID); err != nil {
 			return nil, err
@@ -1594,6 +1603,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if p.CaptainID != "" && th.Kind != protocol.ThreadKindCaptain {
 			_ = s.store.AddCaptainCrew(ctx, p.CaptainID, th.ID)
+		} else if elsewhere.CaptainID != "" {
+			if err := s.store.JoinCrew(ctx, th.ID, elsewhere); err != nil {
+				return nil, err
+			}
 		}
 
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, th.ID, protocol.HintScopes{
@@ -2368,6 +2381,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		// Before its route: crew on the hub may have their Captain on a VM.
 		if res, ok, err := s.notifyElsewhere(ctx, p); ok {
 			return res, err
+		} else if t, ok := targetIn(ctx, p.ThreadID); ok && !t.Found {
+			return nil, fmt.Errorf("%w: thread %s", store.ErrNotFound, t.ID)
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
