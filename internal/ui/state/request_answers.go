@@ -1,6 +1,7 @@
 package state
 
 import (
+	"errors"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -83,6 +84,31 @@ const (
 	AnswerLostTitle = "Your answer was not delivered"
 	AnswerLostBody  = "The agent is still waiting. Answer again."
 )
+
+// AnswerParams addresses an answer to the thread that asks, on its machine.
+func (s *AppState) AnswerParams(threadID, reqID string, res protocol.RuntimeRequestResolution) protocol.RequestResolveParams {
+	return protocol.RequestResolveParams{ID: reqID, ThreadID: threadID, HostID: s.threadHostID(threadID), Resolution: res}
+}
+
+// CrewSecretNote says on a crew thread's card in its Captain's chat where a
+// secret goes.
+const CrewSecretNote = "The value goes to this crew thread only."
+
+// ErrAlreadyAnswered is what Backend.ResolveRequest returns for an answer to a
+// request that was closed before.
+var ErrAlreadyAnswered = errors.New("the request was already closed")
+
+// AnswerDone ends an answer that AnswerRequest has shown: a lost one brings the
+// card back, and one that came too late is said not to count.
+func (s *AppState) AnswerDone(err error, takeBack func()) {
+	switch {
+	case errors.Is(err, ErrAlreadyAnswered):
+		s.PushToast(ToastInfo, "This request was already closed", "It was answered somewhere else, or the agent withdrew it. Your answer was not used.")
+	case err != nil:
+		takeBack()
+		s.TellAnswerLost()
+	}
+}
 
 // TellAnswerLost shows that an answer didn't reach the hub.
 func (s *AppState) TellAnswerLost() { s.PushToast(ToastError, AnswerLostTitle, AnswerLostBody) }

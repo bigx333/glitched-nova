@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,11 +12,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -381,6 +384,59 @@ func TestRetryMeetsTheAutomaticOne(t *testing.T) {
 	}
 }
 
+// A Retry or a new message during the last try is not lost when that fails.
+func TestRetryDuringTheLastTry(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses()
+	h.sleep()
+	id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+	h.awaitWake()
+	h.retry(id)
+	h.box.finish <- wakeErr
+	h.awaitWake()
+	h.send(protocol.MessageSendParams{Text: "and this", Delivery: "queue"})
+	h.box.finish <- sandbox.ErrMissingCredentials
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("hello", "and this")
+}
+
+// An account problem shows at once, not after the wait for the machine to start.
+func TestProviderRefusesWhileTheMachineStarts(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderDocker)
+	h.sleep()
+	h.box.getErr = &sandbox.APIError{Provider: h.provider, StatusCode: http.StatusUnauthorized, Message: "no"}
+	h.send(protocol.MessageSendParams{Text: "hello"})
+	h.awaitWake()
+	h.box.finish <- nil
+	waitUntil(t, "the reason", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, "not signed in") })
+}
+
+func TestWhyAMachineIsNotReached(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err       error
+		want      string
+		temporary bool
+	}{
+		{wakeErr, "could not be reached", true},
+		{protocol.NewRPCError(protocol.ErrCodeUnavailable, "bx_123", true), "could not be reached", true},
+		{&sandbox.APIError{StatusCode: http.StatusBadGateway, Message: "bx_123"}, "could not be reached", true},
+		{&sandbox.APIError{StatusCode: http.StatusForbidden, Message: "bx_123"}, "not signed in", false},
+		{hosts.ErrHostIdentityMismatch, "refused to connect", false},
+		{hosts.ErrTLSDowngrade, "refused to connect", false},
+		{protocol.NewRPCError(protocol.ErrCodeConflict, "bx_123", false), "refused to connect", false},
+		{protocol.NewRPCError(protocol.ErrCodeNotFound, "bx_123", false), "no longer exists", false},
+	} {
+		got, temporary := server.WhyNotReached(fmt.Errorf("hosts: wake sandbox bx_123: %w", tc.err))
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "bx_123") || temporary != tc.temporary {
+			t.Errorf("%v: %q, temporary %v", tc.err, got, temporary)
+		}
+	}
+}
+
 func TestCancelBetweenTwoTries(t *testing.T) {
 	t.Parallel()
 	h := newSleepyHub(t, protocol.SandboxProviderBoat)
@@ -497,9 +553,37 @@ func TestMessagesKeepTheirOrder(t *testing.T) {
 }
 
 // silentLink passes connections on to a machine, whose answers it can hold back.
+// It can also break: then all connections end.
 type silentLink struct {
 	net.Listener
-	hold sync.RWMutex
+	hold    sync.RWMutex
+	down    atomic.Bool // takes no new connections
+	noFiles atomic.Bool // breaks when the hub sends a file
+	files   atomic.Int32
+	conns   sync.Map
+}
+
+func (l *silentLink) breakAll() {
+	l.conns.Range(func(c, _ any) bool { _ = c.(net.Conn).Close(); return true })
+}
+
+// Write looks at what the hub sends.
+func (l *silentLink) Write(p []byte) (int, error) {
+	if l.noFiles.Load() && bytes.Contains(p, []byte("POST /api/attachments")) {
+		l.files.Add(1)
+		l.breakAll()
+	}
+	return len(p), nil
+}
+
+func newSilentLink(t *testing.T) *silentLink {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return &silentLink{Listener: ln}
 }
 
 func (l *silentLink) serve(addr string) {
@@ -509,11 +593,12 @@ func (l *silentLink) serve(addr string) {
 			return
 		}
 		out, err := net.Dial("tcp", addr)
-		if err != nil {
+		if err != nil || l.down.Load() {
 			_ = in.Close()
 			continue
 		}
-		go func() { _, _ = io.Copy(out, in); _ = out.Close() }()
+		l.conns.Store(in, nil)
+		go func() { _, _ = io.Copy(io.MultiWriter(l, out), in); _ = out.Close() }()
 		go func() {
 			defer in.Close()
 			buf := make([]byte, 32<<10)
@@ -534,12 +619,7 @@ func (l *silentLink) serve(addr string) {
 // before the app gives up, and the message still arrives once.
 func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	link := &silentLink{Listener: ln}
+	link := newSilentLink(t)
 	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
 	h.send(protocol.MessageSendParams{Text: "one"})
 	h.awaitArrived("one")
@@ -562,6 +642,76 @@ func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
 	if got := h.userMessages(t, h.thread); len(got) != 2 {
 		t.Errorf("the chat has %+v", got)
 	}
+}
+
+// The connection ends before the machine's answer to a message. The user can
+// cancel it from then on, and otherwise it goes out again when the machine is
+// back, which knows that it has it.
+func TestConnectionEndsWhileSending(t *testing.T) {
+	t.Parallel()
+	for _, cancelled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancelled=%v", cancelled), func(t *testing.T) {
+			t.Parallel()
+			link := newSilentLink(t)
+			h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
+			h.hub.SetWaitingPauses(time.Hour)
+			h.send(protocol.MessageSendParams{Text: "one"})
+			h.awaitArrived("one")
+
+			link.hold.Lock()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			if _, err := h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: h.thread, Text: "two", CommandID: "c2"}); err != nil {
+				t.Error(err)
+			}
+			link.down.Store(true)
+			link.breakAll()
+			link.hold.Unlock()
+			if cancelled {
+				waitUntil(t, "the message to be cancelled", func() bool {
+					return h.cli.Call(t.Context(), protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: "c2"}, nil) == nil
+				})
+			}
+			link.down.Store(false)
+			h.awaitArrived("one", "two")
+			if got := h.userMessages(t, h.thread); len(got) != 2 {
+				t.Errorf("the chat has %+v", got)
+			}
+		})
+	}
+}
+
+// A message that breaks each connection doesn't hold up another thread's, and
+// the hub stops trying it, though the machine comes back each time.
+func TestMessageThatBreaksTheConnection(t *testing.T) {
+	t.Parallel()
+	link := newSilentLink(t)
+	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
+	h.hub.SetWaitingPauses(time.Millisecond, time.Millisecond)
+	other := h.createThread(t, "").ID
+	att := upload(t, h.cli, h.thread, "shot.png", "image/png", testPNG(t, 9))
+	h.sleep()
+	link.noFiles.Store(true)
+	id := h.send(protocol.MessageSendParams{Text: "with a file", AttachmentIDs: []string{att.ID}}).Queued.ID
+	h.awaitWake()
+	h.send(protocol.MessageSendParams{Text: "after it", Delivery: "queue"})
+	if _, err := h.cli.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: other, Text: "elsewhere"}); err != nil {
+		t.Fatal(err)
+	}
+	h.box.finish <- nil
+	waitUntil(t, "the other thread's message", func() bool { return len(h.arrived()) > 0 })
+	// It also tries again once another message got there.
+	waitUntil(t, "the hub to give up", func() bool {
+		q := h.waiting()
+		return link.files.Load() == 6 && len(q) == 2 && q[0].Error == "The machine did not answer." && q[1].Error == q[0].Error
+	})
+	time.Sleep(2500 * time.Millisecond) // The hub connects again after 1 second.
+	if n := link.files.Load(); n != 6 || !strings.Contains(strings.Join(h.arrived(), "|"), "elsewhere") || len(h.arrived()) != 1 {
+		t.Fatalf("%d tries, the agent got %q", n, h.arrived())
+	}
+	link.noFiles.Store(false)
+	h.retry(id)
+	h.awaitArrived("elsewhere", "with a file", "after it")
 }
 
 func TestMessageWaitingForADeletedMachine(t *testing.T) {

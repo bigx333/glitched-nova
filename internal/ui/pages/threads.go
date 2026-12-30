@@ -104,6 +104,9 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 
 	filtered := ui.NewMemoFunc(func() []protocol.Thread {
 		st.Track(state.DomainThreads, state.DomainData)
+		if ts.ViewTab.Get() == threadsTabNeedsYou {
+			return filterThreads(st.AttentionThreads(), ts)
+		}
 		return filterThreads(st.Threads, ts)
 	}, nil)
 
@@ -215,7 +218,9 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 		// Saved views as quiet text tabs.
 		counts := ui.NewMemo(func() threadTabCounts {
 			st.Track(state.DomainThreads)
-			return countThreadsByTab(st.Threads)
+			c := countThreadsByTab(st.Threads)
+			c.needsYou = len(st.AttentionThreads())
+			return c
 		})
 		pageTabRow("threads-tabs", pal, func() {
 			for _, t := range []struct {
@@ -357,9 +362,6 @@ func countThreadsByTab(threads []protocol.Thread) threadTabCounts {
 		if !th.Settled {
 			c.active++
 		}
-		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
-			c.needsYou++
-		}
 		if th.Pinned {
 			c.pinned++
 		}
@@ -386,10 +388,7 @@ func filterThreads(threads []protocol.Thread, ts *threadsPageState) []protocol.T
 			if th.Archived || th.Settled {
 				continue
 			}
-		case threadsTabNeedsYou:
-			if th.Archived || (!th.NeedsAttention && th.Status != protocol.ThreadStatusWaiting) {
-				continue
-			}
+		case threadsTabNeedsYou: // already just those
 		case threadsTabPinned:
 			if th.Archived || !th.Pinned {
 				continue

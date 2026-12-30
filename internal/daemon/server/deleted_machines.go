@@ -116,7 +116,7 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host) error 
 	s.deletedMu.Lock()
 	s.deletedMachines[h.ID] = m
 	s.deletedMu.Unlock()
-	if err := s.markWaiting(ctx, h.ID, "", fmt.Sprintf("The machine %q was deleted. This message was not sent.", m.Name)); err != nil {
+	if err := s.markWaiting(ctx, h.ID, "", "The machine was deleted. This message was not sent.", true); err != nil {
 		slog.Error("messages waiting for a deleted sandbox", "host", h.ID, "err", err)
 	}
 	s.releaseSubagentsOf(ctx, h.ID)

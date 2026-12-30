@@ -50,8 +50,9 @@ func TestPhoneCaptainAccess(t *testing.T) {
 		}) {
 			t.Errorf("no reason shown: %+v", st.Toasts)
 		}
-		if sh.startNewThread(st); sh.DraftPermission != protocol.PermissionSupervised {
-			t.Errorf("a new chat starts with %s", sh.DraftPermission)
+		sh.startNewThread(st)
+		if _, _, _, _, perm, _, _ := activeComposerConfig(st, sh, nil); perm != protocol.PermissionSupervised {
+			t.Errorf("a new chat starts with %s", perm)
 		}
 	}
 }

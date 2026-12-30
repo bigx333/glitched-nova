@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -31,9 +30,14 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 	}
 	backoff := poolRelayMinBackoff
 	logged := false
+	first := true // connection over cli
 	for ctx.Err() == nil {
 		started := time.Now()
-		err := s.servePoolRelayOnce(ctx, host.ID, cli, ready)
+		err := s.servePoolRelayOnce(ctx, host.ID, cli, func() {
+			s.machineOnline(host.ID, cli, first)
+			first = false
+			ready()
+		})
 		if ctx.Err() != nil {
 			return
 		}
@@ -42,7 +46,7 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 		}
 		if err != nil && !logged {
 			logged = true
-			fmt.Fprintf(os.Stderr, "novad: account pool relay to %s failed: %v\n", host.ID, err)
+			fmt.Fprintf(os.Stderr, "novad: account pool relay to %s failed: %s\n", host.ID, withoutURLSecrets(err.Error()))
 		}
 		select {
 		case <-ctx.Done():
@@ -63,11 +67,6 @@ func (s *Server) servePoolRelayOnce(ctx context.Context, hostID string, cli *cli
 	s.issueTakeovers.Store(hostID, &issueTakeover{}) // before it can ask for issues
 	return s.pool.ServeRelay(ctx, accountpool.RelayConn(ctx, ws), hostID, func() {
 		go s.greetIssuesOf(ctx, hostID)
-		s.goCleanup(func() { // The machine is online: also try what failed before.
-			if err := s.markWaiting(s.bgCtx, hostID, "", ""); err != nil {
-				slog.Error("messages waiting for a machine", "host", hostID, "err", err)
-			}
-		})
 		attached()
 	})
 }
