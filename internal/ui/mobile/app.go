@@ -123,12 +123,6 @@ type Shell struct {
 	markdownColors theme.Overrides
 	markdownRev    *ui.Signal[int]
 
-	// The numbers of the project sheet's last requests: an answer to an earlier
-	// one doesn't count, also when it was asked of another hub.
-	ProjectGHRequestSeq        int
-	ProjectBrowseRequestSeq    int
-	ProjectCheckoutsRequestSeq int
-	ProjectInspectRequestSeq   int
 
 	// Interactive takeover card drafts & collapsible timeline items (never persisted).
 	ClarifySelected map[string]map[string]bool
@@ -2344,9 +2338,9 @@ func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle
 	st.CLIUpdateError[key] = ""
 
 	var res *protocol.ProviderUpdateCLIResult
-	runBackend(st, func(ctx context.Context) error {
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		res, err = st.Backend.UpdateProviderCLI(ctx, protocol.ProviderUpdateCLIParams{
+		res, err = hub.UpdateProviderCLI(ctx, protocol.ProviderUpdateCLIParams{
 			HostID:   u.HostID,
 			Provider: u.Provider,
 			WhenIdle: whenIdle,

@@ -44,7 +44,7 @@ func newIssuesUI() *issuesUI {
 }
 
 // leaveHub closes what is open of the last hub. What is written about its
-// issues stays, by their IDs, and so do the words of a new one.
+// issues stays, by their IDs.
 func (is *issuesUI) leaveHub() {
 	is.open.Set("")
 	is.project.Set("")
@@ -52,10 +52,7 @@ func (is *issuesUI) leaveHub() {
 	is.formSheet.Set(false)
 	is.refreshing.Set(false)
 	is.talk = is.talk.OnlyDrafts()
-	if f := is.forms[""]; f != nil {
-		f.project.Set("")
-		f.state.Set("")
-	}
+	delete(is.forms, "")
 }
 
 const (
@@ -835,7 +832,9 @@ func saveIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
 			return
 		}
 		if epoch != st.HubEpoch() {
-			delete(is.forms, id)
+			if is.forms[id] == f {
+				delete(is.forms, id)
+			}
 			return
 		}
 		done(got)

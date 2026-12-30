@@ -433,16 +433,12 @@ func toggleSandboxState(st *state.AppState, s *Shell, sb protocol.SandboxInstanc
 	}
 	s.SandboxBusy[sb.ID] = true
 	s.touch()
-	epoch := st.HubEpoch()
 	action := state.SandboxAction{Sandbox: sb, Start: start}
-	runBackendWithTimeout(st, action.Timeout(), func(ctx context.Context) error {
-		return action.Run(ctx, st.Backend)
+	runOnHubWithTimeout(st, action.Timeout(), func(ctx context.Context, hub state.Backend) error {
+		return action.RunCall(ctx, hub.Call)
 	}, func(err error) {
 		s.SandboxBusy[sb.ID] = false
 		s.touch()
-		if st.HubEpoch() != epoch {
-			return
-		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Sandbox action failed", err.Error())
 			return
