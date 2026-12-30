@@ -146,33 +146,6 @@ func (b *clientBackend) prefsLoaded(cli *client.Client) bool {
 	return cli != nil && b.prefsClient == cli
 }
 
-// retryHydratePrefs retries SettingsGet in the background if initial Hydrate
-// missed it so UpdateSettings does not remain gated for the rest of the session.
-func (b *clientBackend) retryHydratePrefs(st *state.AppState, cli *client.Client) {
-	backoff := time.Second
-	for range 5 {
-		time.Sleep(backoff)
-		if b.Client() != cli || b.prefsLoaded(cli) {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		asked := st.PreferencesSeq()
-		res, err := cli.SettingsGet(ctx)
-		cancel()
-		if err == nil && res != nil {
-			b.dispatchUI(st, func() {
-				if b.Client() != cli {
-					return
-				}
-				st.ApplyHubPreferences(*res, asked)
-				b.markPrefsLoaded(cli)
-			})
-			return
-		}
-		backoff = min(backoff*2, 16*time.Second)
-	}
-}
-
 // Client returns the currently attached RPC client (may be nil).
 func (b *clientBackend) Client() *client.Client {
 	b.mu.RLock()
@@ -1207,7 +1180,8 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 	}
 	raw, err := json.Marshal(struct {
 		protocol.AppPreferences
-		WorktreeFolder *string `json:"worktreeFolder,omitempty"` // left out: SetWorktreeFolder
+		WorktreeFolder     *string   `json:"worktreeFolder,omitempty"`     // left out: SetWorktreeFolder
+		SidebarThreadOrder *[]string `json:"sidebarThreadOrder,omitempty"` // left out: MoveSidebarThread
 	}{AppPreferences: prefs})
 	if err != nil {
 		return protocol.AppPreferences{}, fmt.Errorf("marshal preferences: %w", err)
@@ -1668,7 +1642,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, "", func(c context.Context) error {
+	fetch(false, protocol.TablePreferences, func(c context.Context) error {
 		res, err := cli.SettingsGet(c)
 		if err != nil {
 			return err
@@ -1850,11 +1824,13 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.hasThemes {
 			st.CustomThemes = snap.customThemes
 		}
-		if snap.prefs != nil {
-			st.ApplyHubPreferences(*snap.prefs, prefsAsked)
+		if snap.prefs != nil && b.prefsLoaded(cli) && !st.HubPreferencesAwaited() {
+			b.RefreshPreferences() // The refresher read them already, maybe after this did.
+		} else if snap.prefs != nil {
+			if !st.ApplyHubPreferences(*snap.prefs, prefsAsked) {
+				b.RefreshPreferences() // Saved meanwhile: this may be from before.
+			}
 			b.markPrefsLoaded(cli)
-		} else {
-			go b.retryHydratePrefs(st, cli)
 		}
 		if snap.daemonInfo != nil {
 			info := *snap.daemonInfo
@@ -3307,6 +3283,13 @@ func (b *clientBackend) refreshThreads() {
 	if r != nil {
 		r.enqueue(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate})
 	}
+}
+
+// RefreshPreferences reads the hub's preferences again, as a hint from the hub
+// does. The refresher reads and applies them one at a time, so an older answer
+// never follows a newer one.
+func (b *clientBackend) RefreshPreferences() {
+	b.askFor(protocol.HintEvent{Table: protocol.TablePreferences, Op: protocol.HintUpdate})
 }
 
 func (r *cdcRefresher) stop() {

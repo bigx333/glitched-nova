@@ -183,6 +183,30 @@ func subagentsScene(width float32, open bool) func(*mobileGallery) {
 	})
 }
 
+// orderScene has the sheet that orders the settled threads, with a finger that
+// drags one if asked to.
+func orderScene(width float32, drag string) func(*mobileGallery) {
+	return groupsScene(width, state.GroupFlat, func(g *mobileGallery) {
+		for _, th := range g.st.Threads {
+			if at, ok := groupToOrder(g.st, th); ok && at.bucket == bucketSettled {
+				o := perHub(g.sh, newOrderUI)
+				o.group.Set(at)
+				o.open.Set(true)
+				g.settle()
+				if drag != "" {
+					r, _ := g.tt.Find(at.rows(g.st)[0].title)
+					p := ui.Point{X: r.X + 20, Y: r.Y + r.H/2}
+					g.tt.FingerDown(p)
+					advanceFrames(g.tt, 700*time.Millisecond)
+					g.tt.FingerMove(ui.Point{X: p.X, Y: p.Y + 60})
+					g.tt.FingerMove(ui.Point{X: p.X, Y: p.Y + 80})
+				}
+				return
+			}
+		}
+	})
+}
+
 func inboxSearch(q string) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.SearchQuery = q }
 }
@@ -1245,6 +1269,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "inbox-subagents", setup: subagentsScene(320, false)},
 		{name: "inbox-subagents-open", setup: subagentsScene(320, true)},
 		{name: "inbox-subagents-wide", setup: subagentsScene(430, true)},
+		{name: "inbox-order", setup: orderScene(320, "")},
+		{name: "inbox-order-wide", setup: orderScene(430, "")},
+		{name: "inbox-order-drag", setup: orderScene(320, "drag")},
 		{name: "inbox-groups-flat", setup: groupsScene(320, state.GroupFlat, nil)},
 		{name: "inbox-groups-projects", setup: groupsScene(320, state.GroupProjects, nil)},
 		{name: "inbox-groups-projects-wide", setup: groupsScene(galWidth, state.GroupProjects, nil)},

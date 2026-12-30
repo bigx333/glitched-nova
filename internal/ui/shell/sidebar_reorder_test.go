@@ -2,6 +2,7 @@ package shell_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sort"
 	"sync"
@@ -29,8 +30,19 @@ func (b *reorderBackend) UpdateSettings(_ context.Context, p protocol.AppPrefere
 	return p, nil
 }
 
-// Call takes every change, as moving a thread to a folder.
-func (b *reorderBackend) Call(context.Context, string, any, any) error { return nil }
+// Call takes every change, as moving a thread to a folder, and notes an order.
+func (b *reorderBackend) Call(_ context.Context, method string, params, _ any) error {
+	if method == protocol.MethodSettingsUpdate {
+		var p protocol.AppPreferences
+		if err := json.Unmarshal(params.(protocol.SettingsUpdateParams).Patch, &p); err != nil {
+			return err
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.saved = append(b.saved, p.SidebarThreadOrder)
+	}
+	return nil
+}
 
 // lastSaved returns the last persisted sidebar order and how many saves ran.
 func (b *reorderBackend) lastSaved() ([]string, int) {
@@ -273,4 +285,20 @@ func TestSidebarDragCancelledWithEscapeKeepsOrder(t *testing.T) {
 	tt.Frame()
 	assertShown(t, tt, "Alpha task", "Bravo task", "Charlie task", "Delta task")
 	assertNoSave(t, be)
+}
+
+// A section of the Activity view has only some threads of a project. The others
+// keep their places in it.
+func TestSidebarDragInActivityKeepsTheRestOfTheProject(t *testing.T) {
+	st, _, tt := newReorderTester(t, state.SidebarModeActivity, state.GroupProjects)
+	for i := range st.Threads {
+		st.Threads[i].ProjectID = "proj-1"
+	}
+	st.Threads = append([]protocol.Thread{{ID: "busy", Title: "Busy task", ProjectID: "proj-1", Status: protocol.ThreadStatusWorking, ActiveRunID: "run"}}, st.Threads...)
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	dragRow(t, tt, "Bravo task", "Alpha task", state.DropBefore)
+	if got := st.Preferences.SidebarThreadOrder; len(got) < 3 || !slices.Equal(got[:3], []string{"busy", "b", "a"}) {
+		t.Fatalf("order = %v, want busy, b, a first", got)
+	}
 }
