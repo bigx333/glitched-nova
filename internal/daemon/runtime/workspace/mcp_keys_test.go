@@ -31,7 +31,7 @@ func TestMCPErrorsHaveNoKeys(t *testing.T) {
 	})}
 	for name, srv := range map[string]protocol.MCPServer{
 		"stdio": {Transport: protocol.MCPTransportStdio, Command: os.Args[0],
-			Args: []string{"-test.run=^TestHelperMCPServerThatTells$", "--", "--api-key", "fake-argument-one", "--token=fake-argument-two", "--folder", "plain-folder", "--url=postgres://fake-user:fake-p%2fss%20word@db/x"},
+			Args: []string{"-test.run=^TestHelperMCPServerThatTells$", "--", "--api-key", "fake-argument-one", "--token=fake-argument-two", "--folder", "plain-folder", "--filter=type=message&format=long-format", "--url=postgres://fake-user:fake-p%2fss%20word@db/x"},
 			Env:  map[string]string{"NOVA_TEST_MCP_KEY": "fake-environment", "MODE": "bad"}},
 		"http": {Transport: protocol.MCPTransportHTTP, URL: "https://mcp.example/rpc?key=fake%2fquery-value&key=fake-second-value&v=2",
 			Headers: map[string]string{"Authorization": "Bearer fake-header-value"}},
@@ -49,7 +49,7 @@ func TestMCPErrorsHaveNoKeys(t *testing.T) {
 				}
 			}
 			// What isn't a key stays readable.
-			want := map[string][]string{"stdio": {"bad key [NOVA_TEST_MCP_KEY]", "plain-folder", "[api-key]"}, "http": {"status 401", "mcp.example/rpc", "[Authorization]"}}[name]
+			want := map[string][]string{"stdio": {"bad key [NOVA_TEST_MCP_KEY]", "plain-folder", "format=long-format", "[api-key]"}, "http": {"status 401", "mcp.example/rpc", "[Authorization]"}}[name]
 			for _, w := range want {
 				if !strings.Contains(err.Error(), w) {
 					t.Errorf("%q lacks %q", err, w)
@@ -62,12 +62,12 @@ func TestMCPErrorsHaveNoKeys(t *testing.T) {
 // A server's words are cut, maybe in the middle of a key, and an address that
 // is no valid one is repeated in the error.
 func TestMCPKeysInCutAndBrokenText(t *testing.T) {
-	srv := protocol.MCPServer{Transport: protocol.MCPTransportHTTP, URL: "https://user:fake-password@bad host/%zz?token=fake-token", Env: map[string]string{"K": "fake&environment"}}
+	srv := protocol.MCPServer{Transport: protocol.MCPTransportHTTP, URL: "https://user:fake-password@bad host/%zz?token=fake-token", Env: map[string]string{"K": "fake&environment", "Q": `fake"quote/slash`}}
 	if _, err := NewMCPHost().Probe(context.Background(), srv); err == nil || strings.Contains(err.Error(), "fake") {
 		t.Errorf("says %v", err)
 	}
 	said := strings.Repeat("x", maxMCPError-10) + srv.Env["K"]
-	for _, text := range []string{cutMCPError([]byte(said)), `{"k":"fake\u0026environment"}`} {
+	for _, text := range []string{cutMCPError([]byte(said)), `{"k":"fake\u0026environment"}`, `{"k":"fake\"quote\/slash"} [K`} {
 		if got := withoutKeys(srv, errors.New(text)).Error(); strings.Contains(got, "fake") || !strings.Contains(got, "[K") {
 			t.Errorf("says %q", got[max(0, len(got)-60):])
 		}

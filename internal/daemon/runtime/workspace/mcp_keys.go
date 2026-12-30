@@ -48,8 +48,11 @@ var (
 func mcpKeys(server protocol.MCPServer) map[string]string {
 	keys := make(map[string]string)
 	add := func(name, value string) {
-		inJSON, _ := json.Marshal(value)
-		for _, v := range []string{value, url.QueryEscape(value), url.PathEscape(value), strings.Trim(string(inJSON), `"`), strings.ReplaceAll(value, "/", `\/`)} {
+		html, _ := json.Marshal(value) // "&" as \u0026
+		inHTML := string(html[1 : len(html)-1])
+		inJSON := strings.NewReplacer(`\u0026`, "&", `\u003c`, "<", `\u003e`, ">").Replace(inHTML)
+		slashes := strings.NewReplacer("/", `\/`)
+		for _, v := range []string{value, url.QueryEscape(value), url.PathEscape(value), url.User(value).String(), inHTML, inJSON, slashes.Replace(inHTML), slashes.Replace(inJSON)} {
 			as := name
 			for n := 2; keys[as] != "" && keys[as] != v; n++ {
 				as = fmt.Sprintf("%s %d", name, n)
@@ -86,7 +89,9 @@ func mcpKeys(server protocol.MCPServer) map[string]string {
 	}
 	addURL(server.URL)
 	for i, arg := range server.Args {
-		addURL(arg)
+		if strings.Contains(arg, "://") {
+			addURL(arg)
+		}
 		name, v, ok := strings.Cut(arg, "=")
 		if !ok && strings.HasPrefix(arg, "-") && i+1 < len(server.Args) {
 			v = server.Args[i+1]
