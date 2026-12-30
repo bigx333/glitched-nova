@@ -23,6 +23,17 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 			st, sh, tt := navPhone(t)
 			fillSettings(st)
 			tt.Resize(390, 6000) // all of it at once
+			if p.InThread {      // it goes, as its thread does
+				sh.openPage(p.Key, "n1")
+				advanceFrames(tt, 300*time.Millisecond)
+				st.ResetForHubSwitch()
+				st.Touch(state.DomainConnection, state.DomainData, state.DomainThreads)
+				tt.Frame()
+				if sh.Page != (PageRef{}) || len(sh.openedFiles) != 0 {
+					t.Errorf("still on %+v with %d files", sh.Page, len(sh.openedFiles))
+				}
+				return
+			}
 			sh.openPage(p.Key, "")
 			advanceFrames(tt, 300*time.Millisecond)
 			before := shown(tt)

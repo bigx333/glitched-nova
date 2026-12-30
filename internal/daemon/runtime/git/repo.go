@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -391,7 +392,7 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 		if strings.TrimSpace(branch) == "" && !strings.ContainsAny(branch, "\r\n\x00") {
 			// A new branch has no upstream yet, so git wouldn't know which to
 			// push. Without a branch checked out git says what to do.
-			if name, err := r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--short", "HEAD"); err == nil {
+			if name, err := r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "HEAD"); err == nil {
 				branch = strings.TrimSpace(name)
 			}
 		}
@@ -410,8 +411,26 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 // PushRef pushes ref, or what git would push if it is "", without anything of
 // the data folder. Every push of Nova goes through it.
 func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote, ref string, flags ...string) error {
-	if err := r.RefusePush(ctx, dir, remote, ref); err != nil {
+	_, rel, err := r.dataDirOfRepo(ctx, dir)
+	if err != nil {
 		return err
+	}
+	upstream := ""
+	var env map[string]string
+	if rel != "" { // git has nothing left to choose: it gets the commit that was checked.
+		commit, branch, local, err := r.oneCommit(ctx, dir, ref)
+		if err != nil {
+			return err
+		}
+		if err := r.RefusePush(ctx, dir, remote, commit); err != nil {
+			return err
+		}
+		if slices.Contains(flags, "-u") {
+			upstream = local
+		}
+		flags = append(slices.DeleteFunc(slices.Clone(flags), func(f string) bool { return f == "-u" }), "--no-follow-tags")
+		ref = commit + ":refs/heads/" + branch
+		env = storedHistory // With a graft, git would send its parents too.
 	}
 	args, err := r.pushSubmodules(ctx, dir)
 	if err != nil {
@@ -422,8 +441,20 @@ func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote,
 	if ref != "" {
 		args = append(args, ref)
 	}
-	_, _, err = r.Run(ctx, dir, prio, nil, args...)
-	return err
+	if _, _, err = r.Run(ctx, dir, prio, env, args...); err != nil || upstream == "" {
+		return err
+	}
+	// As git push -u does, which needs the name of a branch.
+	settings := map[string]string{"remote": remote, "merge": "refs/heads/" + upstream}
+	if auto, _ := r.RunText(ctx, dir, prio, nil, "config", "--get", "branch.autoSetupRebase"); auto == "always" || auto == "remote" {
+		settings["rebase"] = "true"
+	}
+	for key, value := range settings {
+		if _, err := r.RunText(ctx, dir, prio, nil, "config", "branch."+upstream+"."+key, value); err != nil {
+			return fmt.Errorf("the branch was pushed, but not set to follow the one of %s: %w", remote, err)
+		}
+	}
+	return nil
 }
 
 // ResolveRev resolves a git revision string to its full object SHA.

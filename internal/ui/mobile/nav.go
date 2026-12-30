@@ -61,9 +61,9 @@ func (s *Shell) followPlace(st *state.AppState) {
 	}
 	s.at, s.placed, s.scroll, s.returned = now, true, nil, false
 	switch {
-	case first:
 	case now.root():
 		s.trail = nil
+	case first:
 	case was.thread != now.thread && st.LaunchedThread(was.thread) == now.thread:
 		// The launch became this chat.
 	default:

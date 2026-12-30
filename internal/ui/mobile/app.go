@@ -30,11 +30,11 @@ import (
 
 // Top-level bottom navigation tab indices.
 const (
-	TabInbox    = 0
-	TabChat     = 1
-	TabAgents   = 2
-	TabIssues   = 3
-	TabMore     = 4
+	TabInbox  = 0
+	TabChat   = 1
+	TabAgents = 2
+	TabIssues = 3
+	TabMore   = 4
 )
 
 // Shell holds persistent, mygo-vet-safe UI state for the mobile navigation
@@ -835,7 +835,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	// Global bottom sheets always mount cleanly at root level.
 	renderHubPairSheet(st, s) // stays open while it pairs another hub
 	if st.VisualRuntime != nil {
-		st.VisualRuntime.RenderLightbox() // leaveHub closes it, and it lets go of what it holds
+		st.VisualRuntime.RenderLightbox() // a switch closes it, and it lets go of what it holds
 	}
 	hub(func() {
 		renderModelSheet(st, s)
@@ -1935,6 +1935,10 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 		return
 	}
 	s.markdownBoundState = st
+	st.OnOpenWorkspaceFile = func(threadID, path string, line int) string {
+		s.openFile(threadID, path, line)
+		return ""
+	}
 	s.MarkdownOpts.WrapCode = true
 	s.MarkdownOpts.InlineLink = s.inlineReplyActions(st)
 	s.MarkdownOpts.CodeLink = func(code string) (string, bool) {
@@ -1943,6 +1947,9 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 		}
 		if id, ok := st.ResolveKnownThreadRef(code); ok {
 			return "thread:" + id, true
+		}
+		if state.LooksLikeFilePath(code) && s.filesThread(st) != "" {
+			return "file:" + code, true
 		}
 		return "", false
 	}
@@ -1956,7 +1963,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) {
+		if s.openPullLink(st, dest) || s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {
@@ -2053,7 +2060,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 	}
 	hubKey := mobileHubCacheKey(st)
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
-		if r, err := hub.ListThreads(ctx, protocol.ThreadListParams{IncludeSubagent: true}); err == nil {
+		if r, err := hub.ListThreads(ctx, protocol.ThreadListParams{Limit: 500}); err == nil {
 			threadsRes, gotThreads = r, true
 		}
 		if r, err := hub.ListProjects(ctx, protocol.ProjectListParams{}); err == nil {
@@ -2075,6 +2082,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 	}, func(_ error) {
 		if gotThreads {
 			st.Threads = threadsRes.Threads
+			st.ThreadsSeq++
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
