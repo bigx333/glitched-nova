@@ -20,15 +20,27 @@ func TestReadsDeferredForAThreadThatOnlyAPageRead(t *testing.T) {
 
 // An answer from before a thread was deleted or brought back must not list it.
 func TestArchivedCrewWithoutThoseThatLeftMeanwhile(t *testing.T) {
+	t.Run("archived again", func(t *testing.T) {
+		if got := archivedCrewAfter(func(st *AppState) {
+			st.NoteArchived(protocol.Thread{ID: "gone"})
+			st.NoteArchived(protocol.Thread{ID: "gone", Archived: true})
+		}); len(got) != 2 {
+			t.Errorf("archived crew %v", got)
+		}
+	})
 	for name, change := range map[string]func(*AppState){
 		"deleted":      func(st *AppState) { st.RemoveThread("gone") },
 		"brought back": func(st *AppState) { st.NoteArchived(protocol.Thread{ID: "gone"}) },
 	} {
-		t.Run(name, func(t *testing.T) { archivedCrewWithout(t, change) })
+		t.Run(name, func(t *testing.T) {
+			if got := archivedCrewAfter(change); len(got) != 1 || got[0].ID != "kept" {
+				t.Errorf("archived crew %v", got)
+			}
+		})
 	}
 }
 
-func archivedCrewWithout(t *testing.T, change func(*AppState)) {
+func archivedCrewAfter(change func(*AppState)) []protocol.Thread {
 	be := &crewBackend{list: []protocol.Thread{{ID: "gone", Archived: true}, {ID: "kept", Archived: true}}}
 	st := NewAppState(be)
 	be.during = func() { // The answer is on its way as the thread changes.
@@ -36,9 +48,7 @@ func archivedCrewWithout(t *testing.T, change func(*AppState)) {
 		change(st)
 	}
 	st.LoadArchivedCrew("cap", "crew:a", true)
-	if got := st.ArchivedCrewOf("cap").List; len(got) != 1 || got[0].ID != "kept" {
-		t.Errorf("archived crew %v", got)
-	}
+	return st.ArchivedCrewOf("cap").List
 }
 
 type crewBackend struct {

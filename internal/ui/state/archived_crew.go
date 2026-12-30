@@ -78,10 +78,12 @@ func (s *AppState) readCopies(id string) iter.Seq[*protocol.Thread] {
 	}
 }
 
-// leftArchivedCrew keeps the thread out of answers that are on their way.
-func (s *AppState) leftArchivedCrew(id string) {
+// leftArchivedCrew keeps the thread out of answers that are on their way, or no
+// longer if it is archived again.
+func (s *AppState) leftArchivedCrew(id string, left bool) {
 	for _, crew := range s.archivedCrew {
-		if crew.loading {
+		crew.left = slices.DeleteFunc(crew.left, func(l string) bool { return l == id })
+		if left && crew.loading {
 			crew.left = append(crew.left, id)
 		}
 	}
@@ -94,7 +96,7 @@ func (s *AppState) removeReadCopies(id string) {
 	for _, crew := range s.archivedCrew {
 		crew.List = without(crew.List)
 	}
-	s.leftArchivedCrew(id)
+	s.leftArchivedCrew(id, true)
 	for of, read := range s.crewReads {
 		read.Children, read.Crew = without(read.Children), without(read.Crew)
 		s.crewReads[of] = read
