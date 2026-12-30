@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"slices"
 
 	"glitched-nova/internal/protocol"
@@ -231,3 +232,28 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 
 // NextRosterGen returns a new roster fetch generation. Safe from any goroutine.
 func (s *AppState) NextRosterGen() uint64 { return s.rosterGen.Add(1) }
+
+// CaptainCrewStats counts a Captain's crew, how many of them are working and
+// which of them need the user, using the same resolution as the Overview
+// "Captain crew" card.
+func (s *AppState) CaptainCrewStats(captain protocol.Thread) (crewCount, workingCrew int, needYou []protocol.Thread) {
+	crew, unresolved := s.CaptainCrew(captain)
+	for _, th := range crew {
+		if CrewWorking(th) {
+			workingCrew++
+		}
+		if s.NeedsYou(th) {
+			needYou = append(needYou, th)
+		}
+	}
+	return len(crew) + unresolved, workingCrew, needYou
+}
+
+// CrewSummary is the crew line of a Captain's row: "3 crew", or
+// "3 crew · 1 working" while any crew member is working.
+func CrewSummary(crewCount, workingCrew int) string {
+	if workingCrew > 0 {
+		return fmt.Sprintf("%d crew · %d working", crewCount, workingCrew)
+	}
+	return fmt.Sprintf("%d crew", crewCount)
+}

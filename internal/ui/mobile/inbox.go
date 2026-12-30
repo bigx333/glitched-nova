@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/threads"
 )
 
 const (
@@ -419,15 +420,21 @@ type rowAction struct {
 // the meta text has a line of its own, else a narrow phone shows little of it.
 // A tap opens the thread, and holding the row its menu.
 func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction) {
-	threadRow(st, p, th, title, needsYou, actions, nil).OnClick(func() {
+	threadRow(st, p, th, title, needsYou, actions, rowParts{}).OnClick(func() {
 		mygo.Haptics.Selection()
 		s.openThread(st, th.ID)
 	}).OnLongPress(func() { s.openThreadMenu(st, th.ID) })
 }
 
-// threadRow is renderThreadRow without what a tap does. lead, if set, takes the
-// place of the status.
-func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction, lead func()) ui.Element {
+// rowParts is what some lists add to a thread's row.
+type rowParts struct {
+	lead    func() // takes the place of the status
+	details string // a line under the title
+	tags    []protocol.Tag
+}
+
+// threadRow is renderThreadRow without what a tap does.
+func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction, parts rowParts) ui.Element {
 	c := ui.Current()
 	meta, metaCol := threadMetaLine(st, th, c.Now()), p.TextMuted
 	if needsYou {
@@ -451,6 +458,12 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 	if th.Pinned {
 		label += ", Pinned"
 	}
+	if parts.details != "" {
+		label += ", " + parts.details
+	}
+	if len(parts.tags) > 0 {
+		label += ", tagged " + strings.Join(threads.TagNames(parts.tags), ", ")
+	}
 	row := ui.Column().Key("row-"+th.ID).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(12, ScreenMargin, 12, ScreenMargin), style.Gap(2), style.Justify(style.Center)).
 		Role(ui.RoleButton).
@@ -458,8 +471,8 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 	PressFill(row, p).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(rowGap), style.Align(style.Start)).Children(func() {
 			// The glyph centers on the title's first line.
-			if lead != nil {
-				lead()
+			if parts.lead != nil {
+				parts.lead()
 			} else {
 				StatusGlyph(threadStatus(st, th)).Style(style.Margin(1, 0, 0, 0))
 			}
@@ -468,6 +481,7 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 				theme.Tabular(theme.Label(theme.Readout, ago, p.TextMuted)).Style(style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
 			}
 		})
+		renderRowDetails(parts)
 		metaAttrs := []style.Attr{
 			style.MinHeight(18),
 			style.Padding(0, 0, 0, IconRow+rowGap),
@@ -727,6 +741,7 @@ func filterBucketThreads(st *state.AppState, query, bucket string, now time.Time
 func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
 	if strings.Contains(strings.ToLower(th.Title), q) ||
 		strings.Contains(strings.ToLower(th.Code), q) ||
+		strings.Contains(strings.ToLower(th.Branch), q) ||
 		strings.Contains(strings.ToLower(st.HostDisplayName(th.HostID)), q) ||
 		strings.Contains(strings.ToLower(st.HostPlace(th.HostID).NamedLabel()), q) {
 		return true

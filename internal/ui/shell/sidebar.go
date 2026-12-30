@@ -641,22 +641,6 @@ func renderTopNavPages(st *state.AppState) {
 	})
 }
 
-// captainCrewStats counts a Captain's crew, how many of them are working and
-// which of them need the user, using the same resolution as the Overview
-// "Captain crew" card.
-func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount, workingCrew int, needYou []protocol.Thread) {
-	crew, unresolved := st.CaptainCrew(capThread)
-	for _, th := range crew {
-		if state.CrewWorking(th) {
-			workingCrew++
-		}
-		if st.NeedsYou(th) {
-			needYou = append(needYou, th)
-		}
-	}
-	return len(crew) + unresolved, workingCrew, needYou
-}
-
 // crewNeedsYouLabel is the Captain row subtitle while crew, not the Captain
 // itself, wait on the user.
 func crewNeedsYouLabel(n int) string {
@@ -677,15 +661,6 @@ func crewNeedsYouTooltip(st *state.AppState, needYou []protocol.Thread) string {
 		lines = append(lines, title+": "+st.AttentionLabel(th))
 	}
 	return strings.Join(lines, "\n")
-}
-
-// captainCrewSubtitle is the Captain row's crew line: "3 crew", or
-// "3 crew · 1 working" while any crew member is working.
-func captainCrewSubtitle(crewCount, workingCrew int) string {
-	if workingCrew > 0 {
-		return fmt.Sprintf("%d crew · %d working", crewCount, workingCrew)
-	}
-	return fmt.Sprintf("%d crew", crewCount)
 }
 
 // sidebarGroupHeader builds a collapsible group heading in the SectionLabel
@@ -963,7 +938,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	p := theme.Current()
 	activeRoute := st.ActiveRoute()
 	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == capThread.ID
-	crewCount, workingCrew, crewNeedYou := captainCrewStats(st, capThread)
+	crewCount, workingCrew, crewNeedYou := st.CaptainCrewStats(capThread)
 
 	title := capThread.Title
 	if title == "" {
@@ -1126,7 +1101,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 						// Crew-only needs-you ranks below the Captain's own error.
 						theme.Label(theme.Small, attentionLabel, p.WarningInk).Style(style.SingleLine(true))
 					case crewCount > 0:
-						theme.Label(theme.Small, captainCrewSubtitle(crewCount, workingCrew), p.TextMuted).Style(style.SingleLine(true))
+						theme.Label(theme.Small, state.CrewSummary(crewCount, workingCrew), p.TextMuted).Style(style.SingleLine(true))
 					case capThread.Status == protocol.ThreadStatusWorking:
 						theme.Label(theme.Small, "Active", p.AccentInk).Style(style.SingleLine(true))
 					case capThread.Status == protocol.ThreadStatusBackground:
