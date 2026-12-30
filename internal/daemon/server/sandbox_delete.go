@@ -40,6 +40,10 @@ func (s *Server) sandboxHost(ctx context.Context, providerID protocol.SandboxPro
 	return h
 }
 
+// errOtherOnRecord is why the chats of a fork, say, aren't kept: the hub keeps one
+// chat per thread, that of the machine on record.
+var errOtherOnRecord = errors.New("another machine has the same chats, and the hub keeps only those")
+
 // copySandboxChats brings the hub's copy of the chats on h up to date and says
 // how far that worked. It never wakes the sandbox. The threads in leaving are
 // about to be deleted and don't count. With onlyAdd it never drops what the hub
@@ -70,6 +74,12 @@ func (s *Server) copySandboxChats(ctx context.Context, h protocol.Host, leaving 
 	}
 	if s.sandboxIsAsleep(h) {
 		p.Copy = protocol.SandboxCopyAsleep
+		for _, th := range h.Sandbox.CachedThreads {
+			if !skip[th.ID] && !s.rememberRemoteThreadInfo(th, h.ID) {
+				p.UncopiedThreads++
+				fail(errOtherOnRecord)
+			}
+		}
 	} else if cli, err := s.hosts.NoWakePeerClient(ctx, h.ID); err != nil {
 		fail(err)
 	} else {
@@ -162,7 +172,12 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 		if th.ID == "" || skip[th.ID] {
 			continue
 		}
-		todo = append(todo, th)
+		if s.rememberRemoteThreadInfo(th, hostID) {
+			todo = append(todo, th)
+		} else {
+			p.UncopiedThreads++
+			fail(errOtherOnRecord)
+		}
 		if th.AtWork() && isChat(th) {
 			p.WorkingThreads++
 		}
@@ -329,7 +344,7 @@ func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host,
 			return err
 		}
 	}
-	return s.dropSandboxKeepingChats(ctx, h)
+	return s.dropSandboxKeepingChats(ctx, h, false)
 }
 
 // isOfOtherLogin reports whether only another login of the provider may use the
@@ -391,19 +406,19 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 			return err
 		}
 	}
-	return s.dropSandboxKeepingChats(ctx, h)
+	return s.dropSandboxKeepingChats(ctx, h, true)
 }
 
 // dropSandboxKeepingChats removes the records of a sandbox, but not the hub's
 // copy of its chats. Without chats there is nothing to remember it by, so it can
 // come back once its owner signs in, who can then delete it.
-func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) error {
+func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host, confirmed bool) error {
 	hostID, sandboxID := h.ID, h.Sandbox.SandboxID
 	if cur, err := s.store.GetHost(ctx, hostID); err == nil && !store.SameMachine(cur, h) {
 		hostID = "" // Another machine has that ID by now.
 	}
 	if hostID != "" {
-		if err := s.keepDeletedMachine(ctx, h, false); err != nil {
+		if err := s.keepDeletedMachine(ctx, h, false, confirmed); err != nil {
 			return err // The host stays, so that the next look at it tries again.
 		}
 	}

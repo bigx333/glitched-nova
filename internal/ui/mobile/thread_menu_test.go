@@ -27,7 +27,13 @@ func menuPhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *ui.T
 
 func press(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
-	if err := tt.Click(label); err != nil {
+	err := tt.Click(label)
+	if err != nil { // below the edge of a small screen
+		tt.Scroll(ui.Point{X: 160, Y: 500}, 0, 2000)
+		advanceFrames(tt, time.Second)
+		err = tt.Click(label)
+	}
+	if err != nil {
 		t.Fatalf("%v; texts=%q", err, tt.Texts())
 	}
 	advanceFrames(tt, time.Second)
@@ -67,12 +73,12 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "diffs files setup artifacts todos linked rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup artifacts todos linked rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup artifacts todos linked rename pin copy snooze reopen project host archive"},
-		"captain": {captain, "stop issues artifacts todos linked rename copy project demote archive delete"},
+		"idle":    {th, "diffs files setup artifacts shells todos linked rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup artifacts shells todos linked rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup artifacts shells todos linked rename pin copy snooze reopen project host archive"},
+		"captain": {captain, "stop issues artifacts shells todos linked rename copy project demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
-			"retry issues artifacts todos linked rename copy project demote archive delete"},
+			"retry issues artifacts shells todos linked rename copy project demote archive delete"},
 	} {
 		st.UpsertThread(c.th)
 		if got := menuKeys(threadMenuRows(st, NewShell(), c.th)); got != c.want {

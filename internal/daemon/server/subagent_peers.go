@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -253,10 +254,10 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 			_, _ = s.store.SetPeerActive(bg, t.ID, false)
 			s.engine.ReleaseSubagentAncestors(bg, t.ParentThreadID, t.ActiveRunID)
 		}
-		return r, err
+		return peerSubagentResponse{}, err
 	}
 	if r.Thread.ID != t.ID || r.Thread.ParentThreadID != t.ParentThreadID || r.Thread.Subagent == nil || r.Thread.Subagent.Path != t.Subagent.Path {
-		return r, errors.New("peer returned an unrelated subagent")
+		return peerSubagentResponse{}, errors.New("peer returned an unrelated subagent")
 	}
 	r.Thread.HostID = t.HostID
 	s.rememberRemoteThreadInfo(r.Thread, t.HostID)
@@ -600,28 +601,44 @@ func (s *Server) stopSubagentTree(ctx context.Context, p protocol.SubagentStopPa
 		if t.Subagent.Status != protocol.SubagentStatusWorking {
 			continue
 		}
-		if s.isRemoteHost(t.HostID) {
-			// A direct peer edge needs an immediate snapshot to release any
-			// locally deferred ancestors. Deeper edges belong to the peer.
-			if _, err := s.store.PeerProject(ctx, t.ID); err == nil {
-				if _, err := s.routePeerSubagent(ctx, t, peerSubagentRequest{Stop: &p}); err != nil {
-					return result, err
-				}
-			} else if errors.Is(err, store.ErrNotFound) {
-				stop := protocol.SubagentStopParams{ParentThreadID: t.ParentThreadID, Ref: t.ID, Teardown: p.Teardown}
-				if _, err := s.hosts.ProxyRPC(ctx, t.HostID, protocol.MethodSubagentStop, stop); err != nil {
-					return result, err
-				}
-			} else {
-				return result, err
-			}
-		} else if err := s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: t.ID, Teardown: p.Teardown}); err != nil {
-			return result, err
+		stopped, err := s.stopSubagent(ctx, t, p)
+		if stopped {
+			result.Stopped = append(result.Stopped, t.ID)
 		}
-		result.Stopped = append(result.Stopped, t.ID)
+		if err != nil {
+			// Wrapped, a peer's error would reach the caller without this text.
+			failed := *mapRPCError(err)
+			failed.Message = fmt.Sprintf("thread %s: %s", t.ID, failed.Message)
+			if len(result.Stopped) > 0 {
+				failed.Message += fmt.Sprintf(" (already stopped: %s)", strings.Join(result.Stopped, ", "))
+			}
+			return result, &failed
+		}
 	}
 	result.Count = len(result.Stopped)
 	return result, nil
+}
+
+// stopSubagent reports whether t is stopped. It can be despite an error: then
+// its machine stopped it, and noting that here failed.
+func (s *Server) stopSubagent(ctx context.Context, t protocol.Thread, p protocol.SubagentStopParams) (bool, error) {
+	if !s.isRemoteHost(t.HostID) {
+		err := s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: t.ID, Teardown: p.Teardown})
+		return err == nil, err
+	}
+	// A direct peer edge needs an immediate snapshot to release any
+	// locally deferred ancestors. Deeper edges belong to the peer.
+	_, err := s.store.PeerProject(ctx, t.ID)
+	if err == nil {
+		r, err := s.routePeerSubagent(ctx, t, peerSubagentRequest{Stop: &p})
+		var there protocol.SubagentStopResult
+		confirmed := json.Unmarshal(r.Result, &there) == nil && slices.Contains(there.Stopped, t.ID)
+		return err == nil || confirmed, err
+	} else if errors.Is(err, store.ErrNotFound) {
+		stop := protocol.SubagentStopParams{ParentThreadID: t.ParentThreadID, Ref: t.ID, Teardown: p.Teardown}
+		_, err = s.hosts.ProxyRPC(ctx, t.HostID, protocol.MethodSubagentStop, stop)
+	}
+	return err == nil, err
 }
 
 func findSubagent(tree []protocol.Thread, parentPath, ref string) (protocol.Thread, bool) {

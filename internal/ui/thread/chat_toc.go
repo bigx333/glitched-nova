@@ -1,9 +1,7 @@
 package thread
 
 import (
-	"fmt"
 	"slices"
-	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -18,8 +16,7 @@ import (
 // hover popover listing message previews, modelled on bb's
 // ThreadTableOfContents.
 const (
-	tocMinUserMessages = 3
-	tocMaxRailTicks    = 20
+	tocMaxRailTicks = 20
 	// tocMinPaneWidth hides the rail when the chat pane can't fit it beside
 	// the reading column without crowding it.
 	tocMinPaneWidth float32 = 600
@@ -30,16 +27,8 @@ const (
 	tocTickWidth       float32 = 12
 	tocActiveTickWidth float32 = 20
 
-	tocPanelWidth      float32 = 292
-	tocPanelListMax    float32 = 256
-	tocPreviewMaxRunes         = 280
-)
-
-type tocRole uint8
-
-const (
-	tocRoleUser tocRole = iota
-	tocRoleAgent
+	tocPanelWidth   float32 = 292
+	tocPanelListMax float32 = 256
 )
 
 // Popover tab selection stored in chatViewState.TocTab; empty follows the
@@ -50,142 +39,19 @@ const (
 	tocTabAgent = "agent"
 )
 
-type tocItem struct {
-	EntryIdx  int
-	MessageID string
-	Role      tocRole
-	Label     string
-}
-
-// tocItemsFromEntries lists the user and agent messages of the timeline in
-// order, skipping tools, diffs, reasoning and agent messages without text.
-func tocItemsFromEntries(entries []timelineEntry, msgs []protocol.Message) []tocItem {
-	var items []tocItem
-	for i, e := range entries {
-		if e.Kind != entryUserMessage && e.Kind != entryAgentMessage {
-			continue
-		}
-		if e.MessageIdx < 0 || e.MessageIdx >= len(msgs) {
-			continue
-		}
-		m := msgs[e.MessageIdx]
-		label := tocPreviewLabel(m)
-		role := tocRoleUser
-		if e.Kind == entryAgentMessage {
-			role = tocRoleAgent
-			if label == "" {
-				continue
-			}
-		}
-		if label == "" {
-			label = "Message"
-		}
-		items = append(items, tocItem{EntryIdx: i, MessageID: m.ID, Role: role, Label: label})
-	}
-	return items
-}
-
-// tocPreviewLabel is the message text with whitespace collapsed, or an
-// attachment summary for attachment-only messages; empty when it has neither.
-func tocPreviewLabel(m protocol.Message) string {
-	text := linkedMessagePreview(m.Text)
-	if strings.TrimSpace(text) == "" {
-		for _, part := range m.Parts {
-			if part.Type == "text" && strings.TrimSpace(part.Text) != "" {
-				text = part.Text
-				break
-			}
-		}
-	}
-	if label := strings.Join(strings.Fields(text), " "); label != "" {
-		if r := []rune(label); len(r) > tocPreviewMaxRunes {
-			label = string(r[:tocPreviewMaxRunes]) + "…"
-		}
-		return label
-	}
-	images, files := 0, 0
-	count := func(mime string) {
-		if strings.HasPrefix(mime, "image/") {
-			images++
-		} else {
-			files++
-		}
-	}
-	if len(m.Attachments) > 0 {
-		for _, a := range m.Attachments {
-			count(a.MimeType)
-		}
-	} else {
-		for _, part := range m.Parts {
-			if part.Type == "attachment" {
-				count(part.MimeType)
-			}
-		}
-	}
-	return tocAttachmentLabel(images, files)
-}
-
-func tocAttachmentLabel(images, files int) string {
-	switch total := images + files; {
-	case total == 0:
-		return ""
-	case total == 1 && images == 1:
-		return "Image attachment"
-	case total == 1:
-		return "File attachment"
-	default:
-		return fmt.Sprintf("%d attachments", total)
-	}
-}
-
-func tocUserCount(items []tocItem) int {
-	n := 0
-	for _, it := range items {
-		if it.Role == tocRoleUser {
-			n++
-		}
-	}
-	return n
-}
-
 // tocRailVisible reports whether the rail shows: at least three user
 // messages, and a chat pane wide enough (0 means not laid out yet).
-func tocRailVisible(items []tocItem, paneWidth float32) bool {
-	if tocUserCount(items) < tocMinUserMessages {
+func tocRailVisible(items []ContentsItem, paneWidth float32) bool {
+	if !HasContents(items) {
 		return false
 	}
 	return paneWidth == 0 || paneWidth >= tocMinPaneWidth
 }
 
-// tocActiveIndex picks the item that marks the scroll position among items:
-// the last message in view at the end of the timeline, else the first in
-// view, else the last one above the viewport. It returns -1 when none fits.
-func tocActiveIndex(items []tocItem, visFirst, visLast int, atEnd bool) int {
-	firstIn, lastIn, above := -1, -1, -1
-	for i, it := range items {
-		switch {
-		case it.EntryIdx < visFirst:
-			above = i
-		case it.EntryIdx <= visLast:
-			if firstIn < 0 {
-				firstIn = i
-			}
-			lastIn = i
-		}
-	}
-	if atEnd && lastIn >= 0 {
-		return lastIn
-	}
-	if firstIn >= 0 {
-		return firstIn
-	}
-	return above
-}
-
 // selectTocRailItems caps the rail at tocMaxRailTicks evenly sampled items,
 // always keeping the first, the last and the active one (index into items,
 // or -1), as bb's selectTocRailItems does.
-func selectTocRailItems(items []tocItem, active int) []tocItem {
+func selectTocRailItems(items []ContentsItem, active int) []ContentsItem {
 	if len(items) <= tocMaxRailTicks {
 		return items
 	}
@@ -214,7 +80,7 @@ func selectTocRailItems(items []tocItem, active int) []tocItem {
 			delete(picked, drop)
 		}
 	}
-	out := make([]tocItem, 0, len(picked))
+	out := make([]ContentsItem, 0, len(picked))
 	for i := range items {
 		if picked[i] {
 			out = append(out, items[i])
@@ -223,44 +89,34 @@ func selectTocRailItems(items []tocItem, active int) []tocItem {
 	return out
 }
 
-func tocItemsByRole(items []tocItem, role tocRole) []tocItem {
-	var out []tocItem
-	for _, it := range items {
-		if it.Role == role {
-			out = append(out, it)
-		}
-	}
-	return out
-}
-
 // tocPanelTab resolves which popover tab shows: the chosen one, else the
 // active item's, else "Your messages". The agent tab needs agent messages.
-func tocPanelTab(chosen string, items []tocItem, active int) tocRole {
+func tocPanelTab(chosen string, items []ContentsItem, active int) ContentsRole {
 	hasAgent := false
 	for _, it := range items {
-		if it.Role == tocRoleAgent {
+		if it.Role == ContentsAgent {
 			hasAgent = true
 			break
 		}
 	}
 	if !hasAgent {
-		return tocRoleUser
+		return ContentsUser
 	}
 	switch chosen {
 	case tocTabUser:
-		return tocRoleUser
+		return ContentsUser
 	case tocTabAgent:
-		return tocRoleAgent
+		return ContentsAgent
 	}
 	if active >= 0 && active < len(items) {
 		return items[active].Role
 	}
-	return tocRoleUser
+	return ContentsUser
 }
 
-func tocTickName(it tocItem) string {
+func tocTickName(it ContentsItem) string {
 	who := "You"
-	if it.Role == tocRoleAgent {
+	if it.Role == ContentsAgent {
 		who = "Agent"
 	}
 	label := it.Label
@@ -272,11 +128,11 @@ func tocTickName(it tocItem) string {
 
 // renderChatTOC renders the right-edge message rail and its hover popover.
 func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entriesFn func() []timelineEntry, paneWidthFn func() float32) {
-	itemsMemo := ui.NewMemoFunc(func() []tocItem {
+	itemsMemo := ui.NewMemoFunc(func() []ContentsItem {
 		if st != nil {
 			st.TrackThreadMessages(threadID)
 		}
-		return tocItemsFromEntries(entriesFn(), st.ActiveMessages[threadID])
+		return ChatContents(entriesFn(), st.ActiveMessages[threadID])
 	}, slices.Equal)
 	itemsFn := itemsMemo.Get
 	visibleMemo := ui.NewMemo(func() bool {
@@ -310,7 +166,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 				visFirst, visLast = list.Visible()
 				atEnd = list.AtEnd()
 			}
-			return tocActiveIndex(items, visFirst, visLast, atEnd)
+			return ActiveContents(items, visFirst, visLast, atEnd)
 		})
 		activeFn := activeMemo.Get
 		activeIDMemo := ui.NewMemo(func() string {
@@ -322,7 +178,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 			return ""
 		})
 		activeSel := ui.NewSelector(activeIDMemo)
-		jump := func(it tocItem) {
+		jump := func(it ContentsItem) {
 			st.ClearPendingMessageJump(threadID)
 			ts.FollowEnd.Set(false)
 			if list := ts.ListEl.Peek(); list != nil {
@@ -365,11 +221,11 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 						updateTocHover()
 					})
 
-				railItemsMemo := ui.NewMemoFunc(func() []tocItem {
+				railItemsMemo := ui.NewMemoFunc(func() []ContentsItem {
 					return selectTocRailItems(itemsFn(), activeFn())
 				}, slices.Equal)
 				stack.Children(func() {
-					ui.For(railItemsMemo.Get, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
+					ui.For(railItemsMemo.Get, func(it ContentsItem) string { return it.MessageID }, func(it ContentsItem) {
 						isActiveFn := func() bool { return activeSel.Is(it.MessageID) }
 						slotHover := ui.NewSignal(false)
 						name := tocTickName(it)
@@ -428,48 +284,34 @@ func renderTOCPanel(
 	st *state.AppState,
 	ts *chatViewState,
 	threadID string,
-	itemsFn func() []tocItem,
+	itemsFn func() []ContentsItem,
 	activeFn func() int,
 	pFn func() theme.Palette,
-	jump func(tocItem),
+	jump func(ContentsItem),
 ) {
-	panelTabMemo := ui.NewMemo(func() tocRole {
+	panelTabMemo := ui.NewMemo(func() ContentsRole {
 		return tocPanelTab(ts.TocTab.Get(), itemsFn(), activeFn())
 	})
 	panelTabFn := panelTabMemo.Get
-	shownMemo := ui.NewMemoFunc(func() []tocItem {
-		return tocItemsByRole(itemsFn(), panelTabFn())
+	shownMemo := ui.NewMemoFunc(func() []ContentsItem {
+		return ContentsByRole(itemsFn(), panelTabFn())
 	}, slices.Equal)
 	shownFn := shownMemo.Get
 	activeRowIDMemo := ui.NewMemo(func() string {
 		items := itemsFn()
 		active := activeFn()
 		tab := panelTabFn()
-		shown := shownFn()
-		if active < 0 || active >= len(items) {
-			return ""
-		}
-		if items[active].Role == tab {
-			return items[active].MessageID
-		}
-		// Highlight the nearest message of the shown role at or above the scroll position.
-		activeID := ""
-		for _, it := range shown {
-			if it.EntryIdx <= items[active].EntryIdx {
-				activeID = it.MessageID
-			}
-		}
-		return activeID
+		return NearestContents(items, active, tab)
 	})
 	activeRowSel := ui.NewSelector(activeRowIDMemo)
 	hasAgentMemo := ui.NewMemo(func() bool {
 		items := itemsFn()
 		for _, it := range items {
-			if it.Role == tocRoleAgent {
+			if it.Role == ContentsAgent {
 				return true
 			}
 		}
-		return panelTabFn() == tocRoleAgent
+		return panelTabFn() == ContentsAgent
 	})
 	hasAgentFn := hasAgentMemo.Get
 
@@ -484,7 +326,7 @@ func renderTOCPanel(
 			s.Radius(theme.ControlRadius),
 			s.Background(func() s.Color { return pFn().Hover }),
 		).Children(func() {
-			tabButton := func(key, label string, role tocRole, value string) {
+			tabButton := func(key, label string, role ContentsRole, value string) {
 				onFn := func() bool { return panelTabFn() == role }
 				hovered := ui.NewSignal(false)
 				b := ui.ButtonBase().Key("chat-toc-tab-"+key+"-"+threadID).
@@ -529,9 +371,9 @@ func renderTOCPanel(
 				})
 			}
 			ui.Show(hasAgentFn, func() {
-				tabButton("agent", "Agent messages", tocRoleAgent, tocTabAgent)
+				tabButton("agent", "Agent messages", ContentsAgent, tocTabAgent)
 			})
-			tabButton("user", "Your messages", tocRoleUser, tocTabUser)
+			tabButton("user", "Your messages", ContentsUser, tocTabUser)
 		})
 
 		ui.ScrollView().Key("chat-toc-list-"+threadID).
@@ -563,7 +405,7 @@ func renderTOCPanel(
 						})
 					})
 
-					ui.For(shownFn, func(it tocItem) string { return it.MessageID }, func(it tocItem) {
+					ui.For(shownFn, func(it ContentsItem) string { return it.MessageID }, func(it ContentsItem) {
 						onFn := func() bool { return activeRowSel.Is(it.MessageID) }
 						row := ui.ButtonBase().Key("chat-toc-item-"+threadID+"-"+it.MessageID).
 							Style(

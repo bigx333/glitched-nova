@@ -269,8 +269,9 @@ func TestWaitingMessagesKeepSteerAndQueue(t *testing.T) {
 	}
 	h.box.finish <- nil
 	waitUntil(t, "the messages", func() bool { return len(h.waiting()) == 0 })
-	steers := h.agent.Sessions()[0].RecordedSteers()
-	if len(steers) != 1 || !strings.Contains(steers[0].Text, "in red") {
+	// The machine has it by then, and passes it on to the agent on its own.
+	waitUntil(t, "the steer", func() bool { return len(h.agent.Sessions()[0].RecordedSteers()) > 0 })
+	if steers := h.agent.Sessions()[0].RecordedSteers(); len(steers) != 1 || !strings.Contains(steers[0].Text, "in red") {
 		t.Errorf("steered %+v", steers)
 	}
 	if q := h.list().Queue; len(q) != 1 || q[0].Text != "later" {

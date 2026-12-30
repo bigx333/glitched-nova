@@ -30,3 +30,6 @@ func ShortConversationWaits(t interface{ Cleanup(func()) }) {
 	conversationAnswer, conversationPause = 2*time.Second, 10*time.Millisecond
 	t.Cleanup(func() { conversationAnswer, conversationPause = answer, pause })
 }
+
+// AccessThereForTest exposes accessThere to hosts_test.
+var AccessThereForTest = accessThere

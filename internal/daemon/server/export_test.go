@@ -145,6 +145,13 @@ func (s *Server) RememberRemoteThread(threadID, hostID string) {
 	s.rememberRemoteThread(threadID, hostID)
 }
 
+// RememberRoute caches a host that knows the way to a thread.
+func (s *Server) RememberRoute(threadID, hostID string) {
+	s.remoteIndexMu.Lock()
+	defer s.remoteIndexMu.Unlock()
+	s.threadRoutes[threadID] = hostID
+}
+
 // PublishRemoteHint relays a hint of another machine to the clients.
 func (s *Server) PublishRemoteHint(h protocol.HintEvent) {
 	s.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h})
@@ -245,7 +252,7 @@ func (s *Server) NoteSandboxGone(ctx context.Context, h protocol.Host) { s.noteS
 
 // DropSandbox removes a sandbox after its provider deleted it.
 func (s *Server) DropSandbox(ctx context.Context, h protocol.Host) error {
-	return s.dropSandboxKeepingChats(ctx, h)
+	return s.dropSandboxKeepingChats(ctx, h, true)
 }
 
 // DeletedName is the name of the deleted machine that calls to hostID are

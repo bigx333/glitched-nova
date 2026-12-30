@@ -210,6 +210,9 @@ func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
 	if err := s.ForgetEmptyMachine(ctx, m); !errors.Is(err, ErrNotFound) {
 		t.Errorf("forget a machine with chats: %v", err)
 	}
+	if err := s.moveRecord(ctx, "moves", "fork"); err != nil {
+		t.Fatal(err)
+	}
 	copyOf("fork", "moves", "On the fork")
 	page := protocol.MessageListParams{ThreadID: "moves"}
 	if err := s.UpsertRemoteThreadHistoryCache(ctx, "fork", page, protocol.MessageListResult{
@@ -242,6 +245,14 @@ func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
 	}
 }
 
+// moveRecord has the fork of a machine take over a thread, whether or not the
+// machine's own is still there. A mere claim doesn't.
+func (s *Store) moveRecord(ctx context.Context, threadID, hostID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `INSERT INTO remote_threads_replica (thread_id, host_id, updated_at) VALUES (?, ?, 0)
+		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id`, Args: []any{threadID, hostID}}})
+	return err
+}
+
 // A copy can move to a fork after the chats to delete were listed.
 func TestDeleteKeptChatsWhileOneMoves(t *testing.T) {
 	ctx := context.Background()
@@ -262,7 +273,11 @@ func TestDeleteKeptChatsWhileOneMoves(t *testing.T) {
 		fork := m.HostID + "-fork"
 		var moved error
 		var wg sync.WaitGroup
-		wg.Go(func() { moved = s.UpsertRemoteThreadReplicaMeta(ctx, fork, seen[9]) })
+		wg.Go(func() {
+			if moved = s.moveRecord(ctx, seen[9].ID, fork); moved == nil {
+				moved = s.UpsertRemoteThreadReplicaMeta(ctx, fork, seen[9])
+			}
+		})
 		err := s.DeleteKeptChats(ctx, m)
 		wg.Wait()
 		if err != nil {
