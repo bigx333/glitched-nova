@@ -38,9 +38,6 @@ var searchOmits = map[string]string{
 	"act-open-diffs":     "It is about the thread on the screen, whose menu has Changes.",
 
 	"set-general-external-editor": "The editor opens on the computer that runs the desktop app.",
-	"set-projects-repos":          "not built yet",
-	"set-projects-setup-scripts":  "not built yet",
-	"set-projects-env-vars":       "not built yet",
 }
 
 // searchUI is what the page keeps while the phone is on one hub.
