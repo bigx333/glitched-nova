@@ -41,7 +41,7 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 		}
 		if err != nil && !logged {
 			logged = true
-			fmt.Fprintf(os.Stderr, "novad: account pool relay to %s failed: %v\n", host.ID, err)
+			fmt.Fprintf(os.Stderr, "novad: account pool relay to %s failed: %s\n", host.ID, withoutURLSecrets(err.Error()))
 		}
 		select {
 		case <-ctx.Done():
@@ -62,6 +62,7 @@ func (s *Server) servePoolRelayOnce(ctx context.Context, hostID string, cli *cli
 	s.issueTakeovers.Store(hostID, &issueTakeover{}) // before it can ask for issues
 	return s.pool.ServeRelay(ctx, accountpool.RelayConn(ctx, ws), hostID, func() {
 		go s.greetIssuesOf(ctx, hostID)
+		_ = s.retryWaiting(s.bgCtx, hostID, "") // The machine is online.
 		attached()
 	})
 }

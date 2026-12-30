@@ -456,7 +456,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(composerScenes(), threadMenuScenes()...), []mobileScene{
+	return append(append(append(composerScenes(), threadMenuScenes()...), fileScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {

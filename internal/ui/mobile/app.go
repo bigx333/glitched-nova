@@ -30,11 +30,11 @@ import (
 
 // Top-level bottom navigation tab indices.
 const (
-	TabInbox    = 0
-	TabChat     = 1
-	TabAgents   = 2
-	TabIssues   = 3
-	TabMore     = 4
+	TabInbox  = 0
+	TabChat   = 1
+	TabAgents = 2
+	TabIssues = 3
+	TabMore   = 4
 )
 
 // Shell holds persistent, mygo-vet-safe UI state for the mobile navigation
@@ -204,20 +204,21 @@ type Shell struct {
 	InboxScroll          *ui.ScrollState
 	Refreshing           *ui.Signal[bool]
 
-	issues     *issuesUI
-	threadMenu *threadMenu
-	clipboard  func(text string)
+	issues      *issuesUI
+	openedFiles map[string]*openFile // the Files page's, by PageRef.ID
+	threadMenu  *threadMenu
+	clipboard   func(text string)
 
 	// Where the user is and came from, see nav.go.
 	Page       PageRef // open on the More tab
 	pageSig    *ui.Signal[PageRef]
 	MoreScroll *ui.ScrollState
 	at         place
-	placed     bool             // at is known
+	placed     bool            // at is known
 	scroll     *ui.ScrollState // of at, see screenScroll
 	returned   bool            // back led to at, and scroll is where it was left
-	trail      []visited        // the places before at, the last one last
-	replaced   *draftPicks      // by openThread, until followPlace notes them
+	trail      []visited       // the places before at, the last one last
+	replaced   *draftPicks     // by openThread, until followPlace notes them
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
@@ -2150,6 +2151,10 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 		return
 	}
 	s.markdownBoundState = st
+	st.OnOpenWorkspaceFile = func(threadID, path string, line int) string {
+		s.openFile(st, threadID, path, line)
+		return ""
+	}
 	s.MarkdownOpts.WrapCode = true
 	s.MarkdownOpts.InlineLink = s.inlineReplyActions(st)
 	s.MarkdownOpts.CodeLink = func(code string) (string, bool) {
@@ -2158,6 +2163,9 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 		}
 		if id, ok := st.ResolveKnownThreadRef(code); ok {
 			return "thread:" + id, true
+		}
+		if state.LooksLikeFilePath(code) && s.filesThread(st) != "" {
+			return "file:" + code, true
 		}
 		return "", false
 	}
@@ -2169,6 +2177,9 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			}
 			mygo.Haptics.Selection()
 			s.openThread(st, targetID)
+			return
+		}
+		if s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {

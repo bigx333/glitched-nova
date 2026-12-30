@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,11 +12,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -178,7 +182,7 @@ func (h *sleepyHub) failWake(text string) protocol.QueuedMessage {
 	h.t.Helper()
 	h.send(protocol.MessageSendParams{Text: text})
 	h.awaitWake()
-	h.box.finish <- errors.New("out of credits")
+	h.box.finish <- &sandbox.APIError{Provider: h.provider, StatusCode: http.StatusPaymentRequired, Message: "no"}
 	waitUntil(h.t, "the reason", func() bool { q := h.waiting(); return len(q) > 0 && q[0].Error != "" })
 	q := h.waiting()
 	if len(q) != 1 || q[0].Text != text || !strings.Contains(q[0].Error, "out of credits") {
@@ -288,12 +292,188 @@ func TestMessageForAMachineThatDoesNotWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.awaitWake()
-	h.box.finish <- errors.New("still out of credits")
-	waitUntil(t, "the new reason", func() bool { return strings.Contains(h.waiting()[0].Error, "still") })
+	h.box.finish <- sandbox.ErrMissingCredentials
+	waitUntil(t, "the new reason", func() bool { return strings.Contains(h.waiting()[0].Error, "not signed in") })
 	h.send(protocol.MessageSendParams{Text: "are you there?", Delivery: "queue"})
 	h.awaitWake()
 	h.box.finish <- nil
 	h.awaitArrived("hello", "are you there?")
+}
+
+// wakeErr is a failure that may pass, as the hub gets it.
+var wakeErr = errors.New(`sandbox bx_123 started, but failed to set up novad: Get "https://x.example/healthz?_token=s3cret": context deadline exceeded`)
+
+func (h *sleepyHub) retry(id string) {
+	h.t.Helper()
+	if err := h.cli.Call(h.t.Context(), protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: id}, nil); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// What could not be delivered goes out when the machine is online, whoever
+// woke it, without a retry by the user.
+func TestFailedMessagesGoOutOnceTheMachineIsOnline(t *testing.T) {
+	t.Parallel()
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+		t.Run(string(id), func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, id)
+			h.hub.SetWaitingPauses()
+			h.sleep()
+			h.send(protocol.MessageSendParams{Text: "one"})
+			h.awaitWake()
+			h.send(protocol.MessageSendParams{Text: "two", Delivery: "queue"})
+			for { // The second message can be worth another try.
+				h.box.finish <- wakeErr
+				waitUntil(t, "the failure", func() bool { q := h.waiting(); return len(h.box.starting) > 0 || len(q) == 2 && q[1].Error != "" })
+				if len(h.box.starting) == 0 {
+					break
+				}
+				h.awaitWake()
+			}
+			q := h.waiting()
+			if want := "The machine could not be reached. The message is sent when the machine is online again."; q[0].Error != want || q[1].Error != want {
+				t.Fatalf("waiting: %+v", q)
+			}
+			h.box.finish <- nil
+			if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
+				t.Fatal(err)
+			}
+			h.awaitArrived("one", "two")
+			if got := h.userMessages(t, h.thread); len(got) != 2 {
+				t.Errorf("the chat has %+v", got)
+			}
+		})
+	}
+}
+
+func TestTheHubTriesAgainToWakeAMachine(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses(time.Millisecond, 20*time.Millisecond)
+	h.sleep()
+	h.send(protocol.MessageSendParams{Text: "hello"})
+	for range 2 {
+		h.awaitWake()
+		if q := h.waiting(); len(q) != 1 || q[0].Error != "" {
+			t.Fatalf("while the hub still tries: %+v", q)
+		}
+		h.box.finish <- wakeErr
+	}
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("hello")
+}
+
+// The user's Retry ends the pause before the next try, and doesn't add one.
+func TestRetryMeetsTheAutomaticOne(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses(time.Hour)
+	h.sleep()
+	id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+	h.awaitWake()
+	h.box.finish <- wakeErr
+	h.retry(id)
+	h.awaitWake()
+	h.retry(id) // while it tries
+	h.box.finish <- nil
+	h.awaitArrived("hello")
+	h.checkAsleep()
+	if got := h.userMessages(t, h.thread); len(got) != 1 || len(h.arrived()) != 1 {
+		t.Errorf("the chat has %+v, the agent got %q", got, h.arrived())
+	}
+}
+
+// A Retry or a new message during the last try is not lost when that fails.
+func TestRetryDuringTheLastTry(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses()
+	h.sleep()
+	id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+	h.awaitWake()
+	h.retry(id)
+	h.box.finish <- wakeErr
+	h.awaitWake()
+	h.send(protocol.MessageSendParams{Text: "and this", Delivery: "queue"})
+	h.box.finish <- sandbox.ErrMissingCredentials
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("hello", "and this")
+}
+
+// What won't pass shows at once, not after the wait for the machine to start.
+func TestProviderRefusesWhileTheMachineStarts(t *testing.T) {
+	t.Parallel()
+	for want, look := range map[string]func() (protocol.SandboxInstance, error){
+		"not signed in": func() (protocol.SandboxInstance, error) {
+			return protocol.SandboxInstance{}, &sandbox.APIError{StatusCode: http.StatusUnauthorized, Message: "no"}
+		},
+		"no longer exists": func() (protocol.SandboxInstance, error) {
+			return protocol.SandboxInstance{ID: "sbx-1", State: "destroyed"}, nil
+		},
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, protocol.SandboxProviderDocker)
+			h.sleep()
+			h.box.look = look
+			h.send(protocol.MessageSendParams{Text: "hello"})
+			h.awaitWake()
+			h.box.finish <- nil
+			waitUntil(t, "the reason", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, want) })
+		})
+	}
+}
+
+func TestWhyAMachineIsNotReached(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err       error
+		want      string
+		temporary bool
+	}{
+		{wakeErr, "could not be reached", true},
+		{protocol.NewRPCError(protocol.ErrCodeUnavailable, "bx_123", true), "could not be reached", true},
+		{&sandbox.APIError{StatusCode: http.StatusBadGateway, Message: "bx_123"}, "could not be reached", true},
+		{&sandbox.APIError{StatusCode: http.StatusForbidden, Message: "bx_123"}, "not signed in", false},
+		{hosts.ErrHostIdentityMismatch, "refused to connect", false},
+		{hosts.ErrTLSDowngrade, "refused to connect", false},
+		{protocol.NewRPCError(protocol.ErrCodeConflict, "bx_123", false), "refused to connect", false},
+		{protocol.NewRPCError(protocol.ErrCodeNotFound, "bx_123", false), "no longer exists", false},
+	} {
+		got, temporary := server.WhyNotReached(fmt.Errorf("hosts: wake sandbox bx_123: %w", tc.err))
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "bx_123") || temporary != tc.temporary {
+			t.Errorf("%v: %q, temporary %v", tc.err, got, temporary)
+		}
+	}
+}
+
+func TestCancelBetweenTwoTries(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses(100 * time.Millisecond)
+	h.sleep()
+	id := h.send(protocol.MessageSendParams{Text: "never mind"}).Queued.ID
+	h.awaitWake()
+	h.box.finish <- wakeErr
+	if err := h.cli.Call(t.Context(), protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: id}, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.checkAsleep()
+	h.send(protocol.MessageSendParams{Text: "this one"})
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("this one")
+}
+
+func TestLogsHaveNoURLSecrets(t *testing.T) {
+	t.Parallel()
+	got := server.WithoutURLSecrets(`Get "https://me:pw@x.example/healthz?_token=s3cret&a=b": EOF, wss://y.example/ws?k=s3cret#s3cret`)
+	if want := `Get "https://x.example/healthz": EOF, wss://y.example/ws`; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
 }
 
 func TestCancelAMessageThatWaits(t *testing.T) {
@@ -386,9 +566,37 @@ func TestMessagesKeepTheirOrder(t *testing.T) {
 }
 
 // silentLink passes connections on to a machine, whose answers it can hold back.
+// It can also break: then all connections end.
 type silentLink struct {
 	net.Listener
-	hold sync.RWMutex
+	hold    sync.RWMutex
+	down    atomic.Bool // takes no new connections
+	noFiles atomic.Bool // breaks when the hub sends a file
+	files   atomic.Int32
+	conns   sync.Map
+}
+
+func (l *silentLink) breakAll() {
+	l.conns.Range(func(c, _ any) bool { _ = c.(net.Conn).Close(); return true })
+}
+
+// Write looks at what the hub sends.
+func (l *silentLink) Write(p []byte) (int, error) {
+	if l.noFiles.Load() && bytes.Contains(p, []byte("POST /api/attachments")) {
+		l.files.Add(1)
+		l.breakAll()
+	}
+	return len(p), nil
+}
+
+func newSilentLink(t *testing.T) *silentLink {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return &silentLink{Listener: ln}
 }
 
 func (l *silentLink) serve(addr string) {
@@ -398,11 +606,12 @@ func (l *silentLink) serve(addr string) {
 			return
 		}
 		out, err := net.Dial("tcp", addr)
-		if err != nil {
+		if err != nil || l.down.Load() {
 			_ = in.Close()
 			continue
 		}
-		go func() { _, _ = io.Copy(out, in); _ = out.Close() }()
+		l.conns.Store(in, nil)
+		go func() { _, _ = io.Copy(io.MultiWriter(l, out), in); _ = out.Close() }()
 		go func() {
 			defer in.Close()
 			buf := make([]byte, 32<<10)
@@ -423,12 +632,7 @@ func (l *silentLink) serve(addr string) {
 // before the app gives up, and the message still arrives once.
 func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	link := &silentLink{Listener: ln}
+	link := newSilentLink(t)
 	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
 	h.send(protocol.MessageSendParams{Text: "one"})
 	h.awaitArrived("one")
@@ -451,6 +655,175 @@ func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
 	if got := h.userMessages(t, h.thread); len(got) != 2 {
 		t.Errorf("the chat has %+v", got)
 	}
+}
+
+// The machine comes online again and again, but the check before a send fails.
+// After the first round, each connection gets one try.
+func TestWakesThatFailWhileTheMachineConnects(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses(time.Millisecond, time.Millisecond)
+	h.sleep()
+	id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+	fail := func(tries int, online bool) {
+		t.Helper()
+		for range tries {
+			h.awaitWake()
+			if online {
+				h.hub.MachineOnline(h.hostID)
+			}
+			h.box.finish <- wakeErr
+		}
+		waitUntil(t, "the hub to give up", func() bool { return h.waiting()[0].Error != "" })
+		h.checkAsleep()
+	}
+	fail(4, true) // one more than usual, for the connection during the last
+	for range 4 {
+		h.hub.MachineOnline(h.hostID)
+		fail(1, false)
+	}
+	h.retry(id)
+	fail(3, false)
+	h.hub.MachineOnline(h.hostID)
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("hello")
+}
+
+// The hub can't write that it sends the message. It doesn't try on and on, and
+// the message waits.
+func TestStoreFailsBeforeTheSend(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses() // The first wake is the last.
+	h.sleep()
+	sql := func(query string) {
+		t.Helper()
+		if _, err := h.hub.Store().WriteTx(t.Context(), []sqlite.Statement{{SQL: query}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sql(`CREATE TRIGGER no_send BEFORE UPDATE ON waiting_messages WHEN NEW.sends > OLD.sends BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+	h.awaitWake()
+	h.box.finish <- nil
+	waitUntil(t, "the machine to wake", func() bool {
+		host, err := h.cli.HostGet(t.Context(), protocol.HostGetParams{ID: h.hostID})
+		return err == nil && host.Status == protocol.HostStatusOnline
+	})
+	for range 3 {
+		h.hub.MachineOnline(h.hostID)
+		time.Sleep(200 * time.Millisecond)
+		if q := h.waiting(); len(q) != 1 || q[0].Error != "" {
+			t.Fatalf("the machine was reached, waiting %+v", q)
+		}
+	}
+	sql(`DROP TRIGGER no_send`)
+	time.Sleep(300 * time.Millisecond)
+	if q := h.waiting(); len(h.arrived()) != 0 || len(q) != 1 || q[0].Error != "" {
+		t.Fatalf("still trying: the agent got %q, waiting %+v", h.arrived(), q)
+	}
+	h.retry(id)
+	h.awaitArrived("hello")
+}
+
+// The hub stopped during the last send that was left.
+func TestRestartAfterTheLastSend(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.sleep()
+	id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+	h.awaitWake()
+	for range 6 {
+		if _, err := h.hub.Store().CountWaitingSend(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.stopHub()
+	h.start()
+	waitUntil(t, "the hub to give up", func() bool { return h.waiting()[0].Error == "The machine did not answer." })
+	h.checkAsleep()
+	h.retry(id)
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("hello")
+}
+
+// The connection ends before the machine's answer to a message. The user can
+// cancel it from then on, and otherwise it goes out again when the machine is
+// back, which knows that it has it.
+func TestConnectionEndsWhileSending(t *testing.T) {
+	t.Parallel()
+	for _, cancelled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancelled=%v", cancelled), func(t *testing.T) {
+			t.Parallel()
+			link := newSilentLink(t)
+			h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
+			h.hub.SetWaitingPauses(time.Hour)
+			h.send(protocol.MessageSendParams{Text: "one"})
+			h.awaitArrived("one")
+
+			link.hold.Lock()
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			if _, err := h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: h.thread, Text: "two", CommandID: "c2"}); err != nil {
+				t.Error(err)
+			}
+			link.down.Store(true)
+			link.breakAll()
+			link.hold.Unlock()
+			if cancelled {
+				waitUntil(t, "the message to be cancelled", func() bool {
+					return h.cli.Call(t.Context(), protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: "c2"}, nil) == nil
+				})
+			}
+			link.down.Store(false)
+			h.awaitArrived("one", "two")
+			if got := h.userMessages(t, h.thread); len(got) != 2 {
+				t.Errorf("the chat has %+v", got)
+			}
+		})
+	}
+}
+
+// A message that breaks each connection doesn't hold up another thread's, and
+// the hub stops trying it, though the machine comes back each time, also after a
+// restart of the hub.
+func TestMessageThatBreaksTheConnection(t *testing.T) {
+	t.Parallel()
+	link := newSilentLink(t)
+	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
+	h.hub.SetWaitingPauses(time.Millisecond, time.Millisecond)
+	other := h.createThread(t, "").ID
+	att := upload(t, h.cli, h.thread, "shot.png", "image/png", testPNG(t, 9))
+	h.sleep()
+	link.noFiles.Store(true)
+	id := h.send(protocol.MessageSendParams{Text: "with a file", AttachmentIDs: []string{att.ID}}).Queued.ID
+	h.awaitWake()
+	h.send(protocol.MessageSendParams{Text: "after it", Delivery: "queue"})
+	if _, err := h.cli.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: other, Text: "elsewhere"}); err != nil {
+		t.Fatal(err)
+	}
+	h.box.finish <- nil
+	waitUntil(t, "the other thread's message", func() bool { return len(h.arrived()) > 0 })
+	waitUntil(t, "the hub to give up", func() bool {
+		q := h.waiting()
+		return len(q) == 2 && q[0].Error == "The machine did not answer." && q[1].Error == q[0].Error
+	})
+	files := link.files.Load()
+	time.Sleep(2500 * time.Millisecond) // The hub connects again after 1 second.
+	h.stopHub()
+	h.start()
+	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := link.files.Load(); n != files || !strings.Contains(strings.Join(h.arrived(), "|"), "elsewhere") || len(h.arrived()) != 1 {
+		t.Fatalf("%d uploads, then %d, the agent got %q", files, n, h.arrived())
+	}
+	link.noFiles.Store(false)
+	h.retry(id)
+	h.awaitArrived("elsewhere", "with a file", "after it")
 }
 
 func TestMessageWaitingForADeletedMachine(t *testing.T) {

@@ -22,9 +22,10 @@ type downloader interface {
 	DownloadArtifact(context.Context, string, string) ([]byte, error)
 }
 
-// open shows a screenshot in the lightbox, plays a recording in the system's
-// player and shows any other file in its folder.
-func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact, loading *ui.Signal[bool]) {
+// Open shows a screenshot in the lightbox, plays a recording in the system's
+// player and shows any other file in its folder. A phone, which has no folders
+// to show, offers the apps that take the file.
+func Open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact, loading *ui.Signal[bool]) {
 	c := ui.Current()
 	d, ok := st.Backend.(downloader)
 	if !ok {
@@ -66,6 +67,9 @@ func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact,
 					err = mygo.Shell.OpenPath(path)
 				} else {
 					err = mygo.Shell.RevealItem(path)
+					if errors.Is(err, errors.ErrUnsupported) {
+						err = mygo.Share(mygo.ShareOptions{Files: []string{path}})
+					}
 				}
 			}
 			if err != nil {

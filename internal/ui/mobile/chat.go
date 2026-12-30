@@ -216,17 +216,7 @@ func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *p
 // chatThread returns the thread with id for its chat, from the cache or else
 // from the crew rosters, which hold crew that never reach the cache.
 func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
-	if th, ok := st.FindThread(id); ok {
-		return th, true
-	}
-	for _, roster := range st.CaptainRosters {
-		for i := range roster {
-			if roster[i].ID == id {
-				return &roster[i], true
-			}
-		}
-	}
-	return nil, false
+	return st.KnownThread(id)
 }
 
 // bindMarkdownTheme keeps the markdown of the screen being built in the app's

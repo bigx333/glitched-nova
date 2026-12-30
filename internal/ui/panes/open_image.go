@@ -120,8 +120,6 @@ func imageLoadError(err error) error {
 		return errors.New(imageTooLarge)
 	case errors.Is(err, protocol.ErrAttachmentUnavailable):
 		return errors.New("The hub no longer has this file.")
-	case errors.Is(err, state.ErrBackendUnavailable):
-		return errors.New("Nova isn’t connected to the hub.")
 	}
 	return errors.New(fileErrText(err))
 }

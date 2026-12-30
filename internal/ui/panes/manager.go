@@ -563,7 +563,7 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 	if st == nil || threadID == "" {
 		return ""
 	}
-	if th, ok := st.FindThread(threadID); ok && th != nil {
+	if th, ok := st.KnownThread(threadID); ok && th != nil {
 		if hid := strings.TrimSpace(th.HostID); hid != "" {
 			return hid
 		}
@@ -578,7 +578,7 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 
 // workspaceRootForThread resolves the active worktree or project root path for threadID.
 func workspaceRootForThread(st *state.AppState, threadID string) string {
-	if th, ok := st.FindThread(threadID); ok && th != nil {
+	if th, ok := st.KnownThread(threadID); ok && th != nil {
 		if strings.TrimSpace(th.WorktreePath) != "" {
 			return th.WorktreePath
 		}
@@ -597,7 +597,7 @@ func workspaceRootForThread(st *state.AppState, threadID string) string {
 
 // projectForThread returns the Project associated with threadID, if any.
 func projectForThread(st *state.AppState, threadID string) *protocol.Project {
-	if th, ok := st.FindThread(threadID); ok && th != nil && th.ProjectID != "" {
+	if th, ok := st.KnownThread(threadID); ok && th != nil && th.ProjectID != "" {
 		for i := range st.Projects {
 			if st.Projects[i].ID == th.ProjectID {
 				return &st.Projects[i]

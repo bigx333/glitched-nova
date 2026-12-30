@@ -170,6 +170,12 @@ func (s *Shell) forgetHub() {
 	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool {
 		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != ""
 	})
+	s.openedFiles = nil
+	if s.Page.ID != "" {
+		s.Page = PageRef{}
+		s.pageSig.Set(s.Page)
+		s.touch()
+	}
 }
 
 // openTab shows a tab itself, without what was open on it.
