@@ -292,7 +292,7 @@ func renderPullChatSheet(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 				// After a failure the text is still there, and a message says why.
 				ps.chat.Set(false)
 				ps.StartThread(st, id, func(threadID string) {
-					if s.Page == (PageRef{pullsPage, id}) && s.ActiveTab == TabMore && s.ActiveThreadID == "" {
+					if s.Page == (PageRef{pullsPage, id}) && s.ActiveTab == TabMore && s.ActiveThreadID == "" && !s.anySheetOpen() {
 						s.openThread(st, threadID)
 					}
 				})
