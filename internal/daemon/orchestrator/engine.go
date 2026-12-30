@@ -116,6 +116,18 @@ func (kl *KeyedLock) Lock(key string) func() {
 	}
 }
 
+// Waiting returns how many calls of Lock wait for key. The count is valid while
+// the caller holds the key after acquiring it uncontended, as the placement
+// tests do.
+func (kl *KeyedLock) Waiting(key string) int {
+	kl.mu.Lock()
+	defer kl.mu.Unlock()
+	if km, ok := kl.locks[key]; ok {
+		return km.refs - 1
+	}
+	return 0
+}
+
 // TryLock is Lock, but reports false instead of waiting when key is locked.
 func (kl *KeyedLock) TryLock(key string) (unlock func(), ok bool) {
 	kl.mu.Lock()

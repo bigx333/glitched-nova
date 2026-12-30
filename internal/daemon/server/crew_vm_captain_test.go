@@ -177,6 +177,45 @@ func TestCrewStayOffTheirCaptainsVM(t *testing.T) {
 	}
 }
 
+// Archived crew don't keep others off their VM, neither another Captain's crew nor
+// a Captain.
+func TestArchivedCrewLeaveTheirVMToOthers(t *testing.T) {
+	f := newRaceFixture(t)
+	ctx := t.Context()
+	theirs := crewParams("Theirs")
+	theirs.HostID, theirs.WorktreeMode = f.hostID, "scratch"
+	gemini := f.crewFixture.agent(t, f.crewFixture.newCaptain(t, "Gemini").ID)
+	archive := func(id string) {
+		t.Helper()
+		if _, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: id, Value: true}); err != nil {
+			t.Fatal(err)
+		}
+		f.hub.CollectCrew(ctx, f.hostID)
+		if l, err := f.hub.Store().CrewLink(ctx, id); err != nil || !l.Archived {
+			t.Fatalf("the hub's record of archived crew = %+v, %v", l, err)
+		}
+	}
+
+	if _, err := f.app.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: f.plain.ID}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := gemini.CaptainCrewStart(ctx, theirs)
+	wantRefusal(t, "crew beside another Captain's", err, protocol.ErrCodeForbidden, "Crew of another Captain")
+	archive(f.plain.ID)
+	crew, err := gemini.CaptainCrewStart(ctx, theirs)
+	if err != nil {
+		t.Fatalf("crew beside archived crew: %v", err)
+	}
+	waitLaunch(t, f.app, theirs.ID, protocol.LaunchDone)
+
+	create := f.ways()["create"]
+	wantRefusal(t, "a Captain beside crew", create(ctx), protocol.ErrCodeForbidden, `the crew thread "Theirs" runs there`)
+	archive(crew.Thread.ID)
+	if err := create(ctx); err != nil {
+		t.Errorf("a Captain beside archived crew: %v", err)
+	}
+}
+
 // A VM is only trusted about itself.
 func TestVMReachesOnlyItsOwnCrew(t *testing.T) {
 	f := newVMCaptainFixture(t, 2)
