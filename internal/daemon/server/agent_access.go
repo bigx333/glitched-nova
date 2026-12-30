@@ -200,6 +200,7 @@ type agentCaller struct {
 // of it, with the access it has there, and is empty if that wasn't asked.
 type callTarget struct {
 	ID, HostID, ParentID, CaptainID string
+	Crew                            string // the Captain, if only its crew lets the caller reach it
 	Found, Gone, Here               bool
 	Mode                            protocol.PermissionMode // the most it may do
 	Thread                          protocol.Thread
@@ -385,6 +386,10 @@ func (s *Server) resolveTargets(ctx context.Context, req protocol.Request) (cont
 		if t.ID != "" && t.HostID == "" && (t.ID == crew.CaptainID || t.ID == crew.ParentThreadID) && t.CaptainID != crew.CaptainID {
 			t = callTarget{ID: t.ID, Mode: protocol.PermissionFullAccess} // Elsewhere. One here outside the crew is a copy.
 		}
+		alone := t // As if it were in no crew. A Captain is no member of its own.
+		if alone.CaptainID = ""; t.CaptainID != t.ID && call.rule(by, alone, call.advice) != nil {
+			t.Crew = t.CaptainID
+		}
 		found = append(found, t)
 	}
 	return context.WithValue(ctx, callTargetsKey{}, found), func() error {
@@ -416,6 +421,18 @@ func targetIn(ctx context.Context, id string) (callTarget, bool) {
 	return found[i], true
 }
 
+// unstartedCrew is the crew thread id if its launch answers for it. One that failed
+// may have made the thread all the same, so a call whose target was found on a
+// machine goes there.
+func (s *Server) unstartedCrew(ctx context.Context, id string) (protocol.Thread, bool) {
+	th, ok := s.launches.crewThread(id)
+	t, _ := targetIn(ctx, id)
+	if th.LastError != "" && t.HostID != protocol.CloudProviderHostPrefix && s.isRemoteHost(t.HostID) {
+		return protocol.Thread{}, false
+	}
+	return th, ok
+}
+
 // linkOn refuses to link a new thread on hostID to one of ids that wasn't found on
 // that machine: it could only have a copy, which nobody checked.
 func linkOn(ctx context.Context, hostID string, ids ...string) error {
@@ -431,7 +448,7 @@ func linkOn(ctx context.Context, hostID string, ids ...string) error {
 // itself, for held, if the agent will wait for the answer.
 func (s *Server) askToSend(ctx context.Context, p protocol.MessageSendParams, held error) error {
 	own := s.agentSelf(ctx)
-	if !p.MayAskUser || own.ID == "" || errors.Is(held, store.ErrNotFound) { // Only the hub can know such a thread.
+	if t, _ := targetIn(ctx, p.ThreadID); !p.MayAskUser || own.ID == "" || !t.Here || t.HostID != "" { // One here by now is a copy.
 		return held
 	}
 	card, err := s.engine.AskToSend(ctx, own.ID, p, func(ctx context.Context, t protocol.Thread) (int, protocol.PermissionMode, bool) {
