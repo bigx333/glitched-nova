@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/daemon/accountpool"
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
