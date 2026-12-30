@@ -34,8 +34,7 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 	var view *editor.DiffState
 	file := func() (protocol.DiffFile, bool) {
 		_ = ch.Rev.Get()
-		th, _ := chatThread(st, threadID)
-		return ch.File(th.WorktreePath, name)
+		return ch.File(threadFolder(st, threadID), name)
 	}
 	// shown reports whether to show the file, and not why it can't be.
 	shown := func() bool {

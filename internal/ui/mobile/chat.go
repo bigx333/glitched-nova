@@ -15,6 +15,15 @@ func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
 	return st.KnownThread(id)
 }
 
+// threadFolder returns where the thread with id works, once the app knows.
+func threadFolder(st *state.AppState, id string) string {
+	_ = st.Track(state.DomainThreads)
+	if th, ok := chatThread(st, id); ok && th != nil {
+		return th.WorktreePath
+	}
+	return ""
+}
+
 func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
 	c := ui.Current()
 	s.ensureMarkdownLinks(st)

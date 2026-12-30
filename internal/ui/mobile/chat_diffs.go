@@ -24,7 +24,6 @@ func renderDiffCard(st *state.AppState, s *Shell, threadID string, e timeline.En
 		more = len(files) - diffCardFiles + 1
 		files = files[:diffCardFiles-1]
 	}
-	th, _ := chatThread(st, threadID)
 	row := func(first, last bool, label, name, folder, open string) {
 		cardRow(ui.Column(), first, last).Children(func() {
 			if !first {
@@ -48,13 +47,18 @@ func renderDiffCard(st *state.AppState, s *Shell, threadID string, e timeline.En
 		})
 	}
 	ui.Column().Key("m-diffs-" + e.Key).Style(style.Width(style.Fill)).Children(func() {
-		for i, file := range files {
-			shown := strings.TrimPrefix(file, th.WorktreePath+"/")
-			folder, name := path.Split(shown)
-			row(i == 0, more == 0 && i == len(files)-1, "Open diff for "+shown, name, folder, file)
-		}
-		if more > 0 {
-			row(false, true, "Open all changes", fmt.Sprintf("%d more files", more), "", "")
-		}
+		ui.DynamicOn(func() string { return threadFolder(st, threadID) }, func(top string) {
+			for i, file := range files {
+				shown := file
+				if top != "" {
+					shown = strings.TrimPrefix(file, top+"/")
+				}
+				folder, name := path.Split(shown)
+				row(i == 0, more == 0 && i == len(files)-1, "Open diff for "+shown, name, folder, file)
+			}
+			if more > 0 {
+				row(false, true, "Open all changes", fmt.Sprintf("%d more files", more), "", "")
+			}
+		})
 	})
 }

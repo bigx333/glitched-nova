@@ -220,3 +220,21 @@ func TestPhoneCardOfChangedFiles(t *testing.T) {
 		t.Errorf("the rest led to %+v", sh.Page)
 	}
 }
+
+// The chat of a thread may show before the app has the thread itself.
+func TestPhoneCardOfAThreadNotYetKnown(t *testing.T) {
+	_, st, sh, tt := diffsPhone(t)
+	st.ActiveTurnItems["th-late"] = []protocol.TurnItem{{ID: "e1", ThreadID: "th-late", RunID: "r1", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone, TouchedPaths: []string{"/srv/work/docs/a.md"}, CreatedAt: time.Unix(1, 0)}}
+	messagesLoaded(st, sh, "th-late")
+	sh.openThread(st, "th-late")
+	advanceFrames(tt, time.Second)
+	wantTexts(t, tt, "a.md", "/srv/work/docs/")
+	press(t, tt, "Open diff for /srv/work/docs/a.md")
+	back(tt)
+
+	st.UpsertThread(protocol.Thread{ID: "th-late", Title: "Late", WorktreePath: "/srv/work"})
+	st.Notify()
+	advanceFrames(tt, time.Second)
+	wantTexts(t, tt, "docs/")
+	wantNoTexts(t, tt, "/srv/work")
+}

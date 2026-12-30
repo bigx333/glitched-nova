@@ -511,9 +511,9 @@ func diffsScenes() []mobileScene {
 				items[len(items)-1].ID = fmt.Sprint("edit-", i)
 				addMessage(protocol.Message{ID: fmt.Sprint("m-", i), Role: agent, Text: "These are done.", RunID: fmt.Sprint("r", i)})(g.st, g.tt.Now())
 			}
+			g.st.UpsertThread(protocol.Thread{ID: kindsThread, Title: "Changed files", ProjectID: "proj-1", WorktreePath: "/srv/work", UpdatedAt: g.tt.Now()})
 			messagesLoaded(g.st, g.sh, kindsThread)
 			openChat(kindsThread)(g)
-			g.st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.WorktreePath = "/srv/work" })
 		}})
 		if w != galWidth {
 			continue
