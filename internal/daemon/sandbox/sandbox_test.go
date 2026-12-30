@@ -3513,12 +3513,12 @@ func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
 	BootstrapPollInterval, BootstrapHealthTimeout = 10*time.Millisecond, time.Second
 	t.Cleanup(func() { BootstrapPollInterval, BootstrapHealthTimeout = origInterval, origTimeout })
 	const ticket = `{"expiresAt":"2026-12-30T00:00:00Z","ticket":"made-up-ticket"}` + "\n"
-	var answer string
+	var answer atomic.Value
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/ws-ticket" || r.Header.Get("Authorization") != "Bearer active-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 		}
-		_, _ = w.Write([]byte(answer))
+		_, _ = w.Write([]byte(answer.Load().(string)))
 	}))
 	defer srv.Close()
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
@@ -3536,14 +3536,14 @@ func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
 		{"active-token", "", ""},
 	} {
 		token := tc.token
-		answer = tc.answer
+		answer.Store(tc.answer)
 		shell := &localShellAdapter{home: home}
 		err := waitForNovadHealth(t.Context(), shell, nil, "bx", EndpointInfo{Transport: EndpointSSHTunnel}, port, token)
 		if (err == nil) != (tc.prints != "") {
-			t.Errorf("%s, %s: %v", token, answer, err)
+			t.Errorf("%s, %s: %v", token, tc.answer, err)
 		}
 		if len(shell.printed) == 0 || slices.ContainsFunc(shell.printed, func(out string) bool { return out != tc.prints && out != "" }) {
-			t.Errorf("%s, %s: the commands print %q, want only %q", token, answer, shell.printed, tc.prints)
+			t.Errorf("%s, %s: the commands print %q, want only %q", token, tc.answer, shell.printed, tc.prints)
 		}
 		args, _ := os.ReadFile(filepath.Join(home, "args"))
 		if !strings.HasPrefix(string(args), "-q ") {

@@ -1105,8 +1105,8 @@ func waitForNovadHealth(
 			lastErr = mergeProbeErr(deadlineCtx, lastErr, err)
 		} else {
 			res, err := adapter.Exec(deadlineCtx, creds, sandboxID, protocol.SandboxExecParams{
-				// The token is in no program's arguments, and the ticket isn't printed: it is a login too.
-				Command:        fmt.Sprintf(`printf 'header = "Authorization: Bearer %%s"\n' "$%s" | curl -q -fsS --noproxy '*' -m 4 -K - -X POST http://127.0.0.1:%d/api/ws-ticket | grep -q '"ticket":"[^"]' && echo ticket`, lifecycle.EnvRemoteToken, port),
+				// The token is in no program's arguments, and only the outcome is printed: a ticket is a login too.
+				Command:        fmt.Sprintf(`printf 'header = "Authorization: Bearer %%s"\n' "$%s" | curl -q -fs --noproxy '*' -m 4 -K - -X POST http://127.0.0.1:%d/api/ws-ticket | grep -q '"ticket":"[^"]' && echo ticket`, lifecycle.EnvRemoteToken, port),
 				Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
 				TimeoutSeconds: 5,
 			})
