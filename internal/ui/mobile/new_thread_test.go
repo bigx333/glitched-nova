@@ -114,6 +114,7 @@ func TestPhoneAndDesktopStartTheSameThread(t *testing.T) {
 					theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
 					thread.HomeView(st)
 				}, 1280, 840)
+				t.Cleanup(tt.Close)
 				tt.Frame()
 				if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 					t.Fatal(err)
@@ -136,7 +137,7 @@ func TestPhoneAndDesktopStartTheSameThread(t *testing.T) {
 				sh.startNewThread(st)
 				sh.DraftHostID = tc.host
 				selectProjectFromSheet(st, sh, nil, protocol.Project{ID: tc.project})
-				sendOnPhone(t, newPhoneTester(st, sh), sh)
+				sendOnPhone(t, newPhoneTester(t, st, sh), sh)
 			})
 			if !reflect.DeepEqual(desktop, tc.want) {
 				t.Errorf("the desktop starts\n%+v, want\n%+v", desktop, tc.want)
@@ -161,7 +162,7 @@ func TestPhoneNewChatStartsWithTheDefaults(t *testing.T) {
 			sh := NewShell()
 			sh.openThread(st, st.Threads[0].ID)
 			show(sh)
-			tt := newPhoneTester(st, sh)
+			tt := newPhoneTester(t, st, sh)
 			mode := protocol.PermissionAutoEdit
 			changeThreadSettings(st, sh, nil, protocol.ThreadUpdateParams{PermissionMode: &mode})
 			sendOnPhone(t, tt, sh)
@@ -192,7 +193,7 @@ func TestPhoneShowsWhereANewThreadWorks(t *testing.T) {
 			sh := NewShell()
 			sh.startNewThread(st)
 			sh.DraftProjectID = tc.project
-			tt := newPhoneTester(st, sh)
+			tt := newPhoneTester(t, st, sh)
 			tt.Frame()
 			i := slices.IndexFunc(tt.AccessAll(), func(a ui.AccessInfo) bool { return strings.HasPrefix(a.Name, "Project and host ") })
 			if i < 0 || !strings.HasSuffix(tt.AccessAll()[i].Name, tc.place) {
@@ -216,7 +217,7 @@ func TestPhoneKeepsAMessageUntilTheProjectIsChecked(t *testing.T) {
 	sh := NewShell()
 	sh.startNewThread(st)
 	sh.DraftProjectID = "proj-1"
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.gitAsked, sh.gitFolder = sh.gitFolder, projectFolder{}
 	sendOnPhone(t, tt, sh)
 	if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || !tt.HasText("Checking the project… · Ask for approval") {
