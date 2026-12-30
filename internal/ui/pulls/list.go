@@ -100,18 +100,12 @@ func Refresh(st *state.AppState, now time.Time) {
 	})
 }
 
-// folderMissing reports whether a project's list failed because its folder is
-// gone. Asking again doesn't help then, so it is told apart from a failure.
-func folderMissing(err error) bool {
-	return err != nil && strings.Contains(err.Error(), protocol.ProjectFolderMissing)
-}
-
 // listProblem says which projects' lists failed and why. A project that
-// isn't on GitHub, or whose folder is gone, has none, which is no failure.
+// isn't on GitHub has none, which is no failure.
 func listProblem(st *state.AppState, failed map[string]error) string {
 	var out []string
 	for _, pr := range st.Projects {
-		if err := failed[pr.ID]; err != nil && !strings.Contains(err.Error(), "no GitHub repository") && !folderMissing(err) {
+		if err := failed[pr.ID]; err != nil && !strings.Contains(err.Error(), "no GitHub repository") {
 			out = append(out, pr.Name+": "+err.Error())
 		}
 	}
@@ -130,15 +124,16 @@ type ListState struct {
 func ListStateOf(st *state.AppState) ListState {
 	var ls ListState
 	failed := make(map[string]error)
+	noFolder := make(map[string]bool)
 	var missing []string
 	for _, id := range listedProjects(st) {
 		sync := st.ProjectPullsSync(id)
 		ls.Loading = ls.Loading || (sync.Loading && sync.FetchedAt.IsZero())
 		ls.Asking = ls.Asking || sync.Loading
-		failed[id] = sync.Err
+		failed[id], noFolder[id] = sync.Err, sync.NoFolder
 	}
 	for _, pr := range st.Projects {
-		if folderMissing(failed[pr.ID]) {
+		if noFolder[pr.ID] {
 			missing = append(missing, pr.Name)
 		}
 	}
@@ -226,60 +221,39 @@ func StateLabel(pr protocol.PullRequest) string {
 	return "Open"
 }
 
-// checkState says how a CI check stands: passed, failed, still to come or,
-// for one that was skipped or called off, neither.
-func checkState(chk protocol.PullCheck) theme.Tone {
-	switch strings.ToLower(chk.Conclusion) {
-	case "success":
-		return theme.ToneSuccess
-	case "failure", "timed_out", "action_required", "startup_failure":
-		return theme.ToneDanger
-	case "", "pending":
-		return theme.ToneWarning
-	}
-	return theme.ToneNeutral
-}
-
-// SummarizeChecks counts the checks that are fine and those that failed.
-func SummarizeChecks(checks []protocol.PullCheck) (passed, failed int) {
-	for _, chk := range checks {
-		switch checkState(chk) {
-		case theme.ToneSuccess, theme.ToneNeutral:
-			passed++
-		case theme.ToneDanger:
-			failed++
-		}
-	}
-	return passed, failed
-}
-
 // ChecksBadge sums up a pull request's checks: failed ones first, then whether
-// some still run. The label is "" without checks.
+// some still run. Skipped ones don't count, unless there are no others. The
+// label is "" without checks.
 func ChecksBadge(checks []protocol.PullCheck) (label string, tone theme.Tone, icon string) {
-	passed, failed := SummarizeChecks(checks)
+	n := make(map[protocol.CheckOutcome]int)
+	for _, chk := range checks {
+		n[chk.Outcome()]++
+	}
+	passed, pending := n[protocol.CheckPassed], n[protocol.CheckPending]
 	switch {
 	case len(checks) == 0:
 		return "", theme.ToneNeutral, ""
-	case failed > 0:
-		return fmt.Sprintf("%d failed", failed), theme.ToneDanger, ""
-	case passed < len(checks):
-		return fmt.Sprintf("%d/%d", passed, len(checks)), theme.ToneWarning, "clock"
+	case n[protocol.CheckFailed] > 0:
+		return fmt.Sprintf("%d failed", n[protocol.CheckFailed]), theme.ToneDanger, ""
+	case pending > 0:
+		return fmt.Sprintf("%d/%d", passed, passed+pending), theme.ToneWarning, "clock"
+	case passed > 0:
+		return fmt.Sprintf("%d/%d", passed, passed), theme.ToneSuccess, "checkmark"
 	}
-	return fmt.Sprintf("%d/%d", passed, len(checks)), theme.ToneSuccess, "checkmark"
+	return fmt.Sprintf("%d skipped", len(checks)), theme.ToneNeutral, "minus"
 }
 
 // CheckTone returns the tone and icon of a CI check.
 func CheckTone(chk protocol.PullCheck) (theme.Tone, string) {
-	tone := checkState(chk)
-	switch tone {
-	case theme.ToneSuccess:
-		return tone, "checkmark"
-	case theme.ToneDanger:
-		return tone, "xmark"
-	case theme.ToneWarning:
-		return tone, "clock"
+	switch chk.Outcome() {
+	case protocol.CheckPassed:
+		return theme.ToneSuccess, "checkmark"
+	case protocol.CheckFailed:
+		return theme.ToneDanger, "xmark"
+	case protocol.CheckNeutral:
+		return theme.ToneNeutral, "minus"
 	}
-	return tone, "minus"
+	return theme.ToneWarning, "clock"
 }
 
 // Conflicts says whether a pull request can be merged as far as its content

@@ -871,7 +871,7 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 			}
 		}
 		if _, err := os.Stat(p.RepoPath); p.RepoPath != "" && errors.Is(err, os.ErrNotExist) {
-			return nil, protocol.NewRPCError(protocol.ErrCodePrecondition, protocol.ProjectFolderMissing+": "+p.RepoPath, false)
+			return protocol.PRListResult{Pulls: []protocol.PullRequest{}, MissingFolder: true}, nil
 		}
 		pulls, err := s.pulls.List(ctx, p)
 		if err != nil {

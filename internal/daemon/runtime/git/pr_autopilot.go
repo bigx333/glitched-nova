@@ -129,12 +129,11 @@ func (c *PullsClient) Observe(ctx context.Context, repo string, number int) (PRO
 		obs.ChecksTruncated = contexts.PageInfo.HasNextPage
 		for _, raw := range contexts.Nodes {
 			check := convertGHCheck(raw)
-			switch check.Conclusion {
-			case "success", "skipped", "neutral":
-			case "failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale":
+			switch check.Outcome() {
+			case protocol.CheckFailed:
 				obs.Failed++
 				obs.FailedChecks = append(obs.FailedChecks, check.Name)
-			default:
+			case protocol.CheckPending:
 				obs.Pending++
 			}
 		}

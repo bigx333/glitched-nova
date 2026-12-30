@@ -97,6 +97,21 @@ func (s *Shell) markdownView(view func(*markdown.Options)) {
 	ui.DynamicOn(s.markdownRev.Get, func(int) { view(&s.MarkdownOpts) })
 }
 
+// pullMarkdown is markdownView for what others wrote on GitHub: only web links
+// and those to pull requests work, not what a chat makes of the rest.
+func (s *Shell) pullMarkdown(view func(*markdown.Options)) {
+	s.markdownView(func(chat *markdown.Options) {
+		o := *chat
+		o.InlineLink, o.CodeLink = nil, nil
+		o.OnLink = func(dest string) {
+			if state.IsWebLink(dest) {
+				chat.OnLink(dest)
+			}
+		}
+		view(&o)
+	})
+}
+
 // mobileMarkdownTheme is chat prose on the phone: the Prose step, headings on
 // the phone scale, quiet inline code, code one step below the screen, and
 // tables and quotes drawn with hairlines.

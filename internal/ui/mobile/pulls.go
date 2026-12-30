@@ -1,7 +1,6 @@
 package mobile
 
 import (
-	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -173,14 +172,13 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 				}, func(i int) { ps.Filter.Set(filters[i]) })
 			})
 			ui.Dynamic(func() {
-				if len(items.Get()) == 0 {
-					return // The empty state says it.
-				}
-				if issuesOffline(st) {
+				// The empty state says the rest.
+				if some := len(items.Get()) > 0; some && issuesOffline(st) {
 					Notice(theme.ToneWarning, "Not connected to the hub. This list may be out of date.")
-				} else if why := lists.Get().Problem; why != "" {
+				} else if why := lists.Get().Problem; some && why != "" {
 					Notice(theme.ToneDanger, "Some lists couldn't be loaded. "+why)
-				} else if missing := lists.Get().Missing; missing != "" {
+				}
+				if missing := lists.Get().Missing; missing != "" {
 					Label(Meta, missing, style.Color{}).Style(style.Padding(0, 4))
 				}
 			})
@@ -231,7 +229,7 @@ func renderPullsEmpty(st *state.AppState, ps *pullsUI, ls pulls.ListState, refre
 			})
 		}})
 	default:
-		EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "No pull requests", Body: cmp.Or(ls.Missing, "They come from the gh CLI on the hub's machine, for each project there."), Action: again})
+		EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "No pull requests", Body: "They come from the gh CLI on the hub's machine, for each project there.", Action: again})
 	}
 }
 

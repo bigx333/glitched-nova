@@ -167,6 +167,11 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 		}
 	})
 
+	ui.DynamicOn(func() string { return listState.Get().Missing }, func(missing string) {
+		if missing != "" {
+			theme.Small.Apply(ui.Text(missing)).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.Padding(theme.Space8, theme.Space16))
+		}
+	})
 	ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
 		type emptyKey struct {
 			hasAny bool
@@ -201,8 +206,6 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 				spec.Title, spec.Body, spec.Hints = "Loading pull requests…", "The gh CLI is asked about each project.", nil
 			case k.list.Problem != "":
 				spec.Title, spec.Body, spec.Hints = "Couldn't load all pull requests", k.list.Problem, nil
-			case k.list.Missing != "" && !hasAny:
-				spec.Body = k.list.Missing
 			}
 			theme.EmptyStateWith(spec)
 		})

@@ -1529,10 +1529,6 @@ type PortsProbeResult struct {
 
 // --- pr.* ---
 
-// ProjectFolderMissing begins the hub's answer to pr.list for a project whose
-// folder is gone.
-const ProjectFolderMissing = "the project's folder is missing"
-
 type PRListParams struct {
 	ProjectID string    `json:"projectId,omitempty"`
 	RepoPath  string    `json:"repoPath,omitempty"`
@@ -1543,6 +1539,8 @@ type PRListParams struct {
 
 type PRListResult struct {
 	Pulls []PullRequest `json:"pulls"`
+	// MissingFolder says that the project's folder is gone, so there are none.
+	MissingFolder bool `json:"missingFolder,omitempty"`
 }
 
 type PRGetParams struct {

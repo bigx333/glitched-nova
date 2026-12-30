@@ -132,10 +132,11 @@ func initFallbacks() {
 			"stop":                          parse(`<rect x="4" y="4" width="8" height="8" rx="1.5"/>`),
 		}
 		for name, svg := range map[string]string{
-			"circle": `<circle cx="8" cy="8" r="5.5"/>`,
-			"hand":   `<path d="M5 8.5V4a1 1 0 0 1 2 0v3.5M7 7V2.8a1 1 0 0 1 2 0V7M9 7.2V3.6a1 1 0 0 1 2 0V8M11 7a1 1 0 0 1 2 0v3a4 4 0 0 1-4 4H8.3a4 4 0 0 1-3.2-1.6L2.7 9.2a1 1 0 0 1 1.5-1.3L5 8.7"/>`,
-			"return": `<path d="M13 4v3a2 2 0 0 1-2 2H3"/><polyline points="6 6 3 9 6 12"/>`,
-			"safari": `<circle cx="8" cy="8" r="5.5"/><polygon points="10.5 5.5 9 9 5.5 10.5 7 7"/>`,
+			"circle":        `<circle cx="8" cy="8" r="5.5"/>`,
+			"hand":          `<path d="M5 8.5V4a1 1 0 0 1 2 0v3.5M7 7V2.8a1 1 0 0 1 2 0V7M9 7.2V3.6a1 1 0 0 1 2 0V8M11 7a1 1 0 0 1 2 0v3a4 4 0 0 1-4 4H8.3a4 4 0 0 1-3.2-1.6L2.7 9.2a1 1 0 0 1 1.5-1.3L5 8.7"/>`,
+			"return":        `<path d="M13 4v3a2 2 0 0 1-2 2H3"/><polyline points="6 6 3 9 6 12"/>`,
+			"sailboat.fill": `<path d="M2 11h12l-1.6 2.5H3.6z" fill="currentColor"/><path d="M8.6 2.5v7H13zM7.2 4.5v5H4z" fill="currentColor"/>`,
+			"safari":        `<circle cx="8" cy="8" r="5.5"/><polygon points="10.5 5.5 9 9 5.5 10.5 7 7"/>`,
 		} {
 			fallbackMap[name] = parse(svg)
 		}

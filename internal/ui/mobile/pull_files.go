@@ -82,7 +82,7 @@ func renderPullGuide(st *state.AppState, s *Shell, id string) {
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainData)
 				if pr := pulls.Find(st, id); pr != nil {
-					s.markdownView(func(o *markdown.Options) {
+					s.pullMarkdown(func(o *markdown.Options) {
 						markdown.View(pulls.Guide(pr), o).Key("mobile-pull-guide-md").Style(style.Width(style.Fill))
 					})
 					return

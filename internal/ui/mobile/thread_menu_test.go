@@ -175,6 +175,17 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 	}
 }
 
+func TestPhoneSaysArchivedOnlyWhenItIs(t *testing.T) {
+	be, st, _, tt := menuPhone(t)
+	be.archiveErr = errors.New("no network")
+	archiveThread(st, "th-1")
+	archiveThread(st, "nobody")
+	advanceFrames(tt, time.Second)
+	if tt.HasText("Archived") || !tt.HasText("Failed to archive thread") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+}
+
 // Delete asks first.
 func TestThreadMenuDeletesACaptain(t *testing.T) {
 	_, st, sh, tt := menuPhone(t)

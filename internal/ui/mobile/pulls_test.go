@@ -377,7 +377,8 @@ func TestPhonePullGuideAndChat(t *testing.T) {
 // A project whose folder is gone is named, but it is no error.
 func TestPhonePullsOfAMissingFolder(t *testing.T) {
 	hub, st, sh, tt := pullsPhone(t)
-	hub.fail = errors.New(protocol.ProjectFolderMissing + ": /srv/shop")
+	// As a hub before PRListResult.MissingFolder says it.
+	hub.fail = protocol.NewRPCError(protocol.ErrCodeNotFound, "git config --list --show-scope -z (exit -1): chdir /srv/shop: no such file or directory", false)
 	pulls.Refresh(st, time.Now())
 	advanceFrames(tt, 300*time.Millisecond)
 	want := "Not listed, as the project's folder is missing: " + st.Projects[0].Name
@@ -387,8 +388,9 @@ func TestPhonePullsOfAMissingFolder(t *testing.T) {
 	if tt.HasText("Some pull requests were not refreshed") || !strings.Contains(strings.Join(tt.Texts(), "\n"), want) {
 		t.Fatalf("texts=%q", tt.Texts())
 	}
-	st.Pulls = nil
-	st.Touch(state.DomainData)
+	if len(st.Pulls) > 0 {
+		t.Fatalf("%d of its pull requests stay", len(st.Pulls))
+	}
 	sh.pulls.Filter.Set(pulls.FilterAll)
 	advanceFrames(tt, 300*time.Millisecond)
 	if !tt.HasText("No pull requests") || !strings.Contains(strings.Join(tt.Texts(), "\n"), want) {
@@ -399,14 +401,19 @@ func TestPhonePullsOfAMissingFolder(t *testing.T) {
 // A review is written in Markdown, as a comment is.
 func TestPhoneReviewIsMarkdown(t *testing.T) {
 	hub, st, sh, tt := pullsPhone(t)
-	hub.pulls[0].Reviews[0].Body = "Please cover the **light** theme."
+	hub.pulls[0].Reviews[0].Body = "Please cover the **light** theme, see [the site](https://example.com) and [Merge it](action:a1)."
 	hub.pulls[0].Mergeable = "CONFLICTING"
+	sh.LastThreadID = "th-1"
+	st.ActiveReplyActions["th-1"] = []protocol.ReplyAction{{ID: "a1", ThreadID: "th-1", Label: "Merge the other one", Prompt: "Merge", State: "ready"}}
 	st.Pulls = append([]protocol.PullRequest(nil), hub.pulls...)
 	st.Touch(state.DomainData)
 	sh.openPage(pullsPage, "acme/capy-swarm#41")
 	advanceFrames(tt, 300*time.Millisecond)
 	showInPull(t, tt, sh, "With main")
 	showInPull(t, tt, sh, "octocat")
+	if tt.HasText("Merge the other one") || !strings.Contains(strings.Join(tt.Texts(), "\n"), "Merge it") {
+		t.Fatalf("a review has a chat's action; texts=%q", tt.Texts())
+	}
 	if texts := strings.Join(tt.Texts(), "\n"); strings.Contains(texts, "**light**") || !strings.Contains(texts, "light") {
 		t.Fatalf("texts=%q", tt.Texts())
 	}

@@ -67,9 +67,10 @@ func TestChecks(t *testing.T) {
 		icon   string
 	}{
 		{nil, "", theme.ToneNeutral, ""},
-		{list("SUCCESS", "skipped", "neutral", "cancelled"), "4/4", theme.ToneSuccess, "checkmark"},
-		{list("success", ""), "1/2", theme.ToneWarning, "clock"},
-		{list("success", "", "startup_failure", "TIMED_OUT"), "2 failed", theme.ToneDanger, ""},
+		{list("success", "skipped", "neutral", "success"), "2/2", theme.ToneSuccess, "checkmark"},
+		{list("skipped", "neutral"), "2 skipped", theme.ToneNeutral, "minus"},
+		{list("success", "", "skipped", "pending"), "1/3", theme.ToneWarning, "clock"},
+		{list("success", "", "startup_failure", "stale", "cancelled"), "3 failed", theme.ToneDanger, ""},
 	} {
 		if label, tone, icon := ChecksBadge(c.checks); label != c.label || tone != c.tone || icon != c.icon {
 			t.Errorf("%v: %q %v %q", c.checks, label, tone, icon)
