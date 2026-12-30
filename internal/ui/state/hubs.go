@@ -134,10 +134,13 @@ func (s *AppState) SetActiveHub(hub HubProfileView) {
 	s.ActiveHub = hub
 }
 
-// beginHubEpoch makes the reads under way obsolete, and forgets what they were
-// compared with.
+// beginHubEpoch makes the calls under way obsolete, and forgets what reads were
+// compared with and the edits that saves would have ended.
 func (s *AppState) beginHubEpoch() {
 	s.hubEpoch.Add(1)
+	for _, e := range s.messageEdits { // Views on screen keep theirs.
+		e.drop()
+	}
 	s.messageSourcesMu.Lock()
 	s.messageSources = nil
 	s.messageSourcesMu.Unlock()
