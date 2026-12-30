@@ -1662,7 +1662,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 						"destination": "session",
 					},
 				}
-			} else if decision == "always" {
+			} else if decision == "always" && !pending.Request.OnceOnly {
 				toolKey := strings.TrimSpace(pending.ToolName)
 				rule := strings.TrimSpace(asString(resolution["rulePattern"]))
 				s.stateMu.Lock()
@@ -2823,6 +2823,9 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		Title                 string            `json:"title"`
 		PermissionSuggestions []any             `json:"permission_suggestions"`
 		Questions             []json.RawMessage `json:"questions"`
+		DecisionReason        string            `json:"decision_reason"`
+		// Set for a check that also asks in bypassPermissions mode.
+		SuppressAlwaysAllow bool `json:"suppress_always_allow_rule"`
 	}
 	_ = json.Unmarshal(rawReq, &cr)
 
@@ -2843,7 +2846,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 	}
 
 	// Honor in-session "Always allow" standing allowlist for regular tools.
-	if (cr.Subtype == "can_use_tool" || cr.Subtype == "") &&
+	if (cr.Subtype == "can_use_tool" || cr.Subtype == "") && !cr.SuppressAlwaysAllow &&
 		cr.ToolName != "" &&
 		!strings.EqualFold(cr.ToolName, "AskUserQuestion") &&
 		!strings.EqualFold(cr.ToolName, "ExitPlanMode") {
@@ -2913,6 +2916,8 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		Title:       title,
 		Description: desc,
 		ToolName:    cr.ToolName,
+		Reason:      strings.TrimSpace(cr.DecisionReason),
+		OnceOnly:    cr.SuppressAlwaysAllow,
 		CreatedAt:   time.Now().UTC(),
 	}
 
