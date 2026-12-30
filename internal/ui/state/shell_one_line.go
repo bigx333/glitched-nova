@@ -39,7 +39,7 @@ func joinSimpleCommands(s string) (string, bool) {
 		text := strings.TrimRight(line, "\\")
 		ends := len(line) - len(text) // backslashes
 		text += strings.Repeat("\\", ends-ends%2)
-		if !plainShellText(text) || ends%2 == 1 && !strings.HasSuffix(raw, "\\") {
+		if !plainShellText(text) || ends%2 == 1 && !strings.HasSuffix(raw, "\\") || strings.HasSuffix(text, `\ `) {
 			return "", false
 		}
 		if !goesOn {
@@ -89,7 +89,7 @@ func plainShellText(s string) bool {
 		case quote != 0:
 		case c == '\'' || c == '"':
 			quote = c
-		case strings.IndexByte("();{}!", c) >= 0, c == '#' && prev == ' ', c == '&' && prev != '>', (c == '|' || c == '<') && strings.HasPrefix(rest, string(c)):
+		case strings.IndexByte("();{}!#", c) >= 0, c == '&' && prev != '>', (c == '|' || c == '<') && strings.HasPrefix(rest, string(c)):
 			return false
 		}
 	}

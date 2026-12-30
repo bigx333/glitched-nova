@@ -15,7 +15,7 @@ func TestSimpleCommandsAreJoined(t *testing.T) {
 		"docker run \\\n-it \\\n  x\necho \"$HOME\"":    "docker run -it x && echo \"$HOME\"",
 		"# foo \\\necho kept":                           "echo kept",
 		"echo 'a # b' \"c # d\"\necho '100%' 日本":        "echo 'a # b' \"c # d\" && echo '100%' 日本",
-		"echo a#b > f\ncat < f":                         "echo a#b > f && cat < f",
+		"echo a > f\ncat < f":                           "echo a > f && cat < f",
 	} {
 		if got := FormatForPlainTerminal(in); got != want {
 			t.Errorf("%q\n got %q\nwant %q", in, got, want)
@@ -26,6 +26,8 @@ func TestSimpleCommandsAreJoined(t *testing.T) {
 // These aren't joined, so the shell has to read them from the line.
 var notJoined = []string{
 	"\\\n\necho a",
+	"printf '<%s>' foo\\ \\\n  bar",
+	"echo a |# b\n  tr a-z A-Z\necho c",
 	"cat <<'EOF'\nx; echo RAN; y\nEOF", // dash runs a part of it in eval $'…'
 	"echo a # one\necho b",
 	"echo a \\\n  b\\\nc \\\n  # d\necho e",
