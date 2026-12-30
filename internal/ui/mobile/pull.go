@@ -80,18 +80,23 @@ func renderPull(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 			renderPullCommentBox(st, ps, id)
 		})
 		renderPullReviewSheet(st, ps, id)
+		renderPullChatSheet(st, s, ps, id)
 	}, func() {
 		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainData)
-				if pulls.ListStateOf(st).Asking {
-					phoneLoading("Loading pull requests…")
-					return
-				}
-				EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "This pull request isn't here", Body: "The lists of this hub's projects don't have it."})
+				renderPullMissing(st)
 			})
 		})
 	})
+}
+
+func renderPullMissing(st *state.AppState) {
+	if pulls.ListStateOf(st).Asking {
+		phoneLoading("Loading pull requests…")
+		return
+	}
+	EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "This pull request isn't here", Body: "The lists of this hub's projects don't have it."})
 }
 
 func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.PullRequest, p pullPart) {
@@ -110,6 +115,7 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 	case "facts":
 		ui.Column().Style(style.Width(style.Fill), style.Padding(16, 0, 0, 0), style.Gap(GroupGap)).Children(func() {
 			renderPullFacts(st, s, pr)
+			renderPullPlaces(s, ps, pr)
 			renderPullAutopilot(st, pr)
 		})
 	case "body":

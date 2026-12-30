@@ -140,6 +140,11 @@ func TestPhoneShowsUsageOfEachAccount(t *testing.T) {
 	st.Connection = state.ConnReconnecting
 	st.Touch(state.DomainConnection)
 	tt.Frame()
+	tt.Advance(time.Second)
+	if _, open := tt.AccessByRole(ui.RoleHeading, "Usage limits"); open {
+		t.Error("the details of the last hub still show")
+	}
+	tapUsage(t, tt)
 	wantUsage(t, tt, "between hubs", "Usage limits appear when")
 	be.list = []protocol.ProviderRateLimits{usageOf("codex", "local", 77, 8)}
 	st.HubSwitching, st.Connection = false, state.ConnConnected

@@ -227,7 +227,7 @@ func galleryScenes() []galleryScene {
 			g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{{
 				Name: "atlas-box", Copy: protocol.SandboxCopyFailed, CopyError: "connection refused",
 				KeptThreads: 3, UncopiedThreads: 1, WorkingThreads: 1,
-			}}, func(bool) {})
+			}}, func(protocol.ThreadDeleteParams) {})
 		}},
 		{name: "remove-sandbox-confirm", setup: galleryRemoveSandbox("")},
 		{name: "remove-sandbox-confirm-login", setup: galleryRemoveSandbox("ann")},

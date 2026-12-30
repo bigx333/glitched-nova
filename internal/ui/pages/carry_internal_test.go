@@ -77,12 +77,12 @@ func TestWhatTheHubRefusesGoesBack(t *testing.T) {
 		do func()
 		ok func() bool
 	}{
-		"issue state":     {func() { moveIssueToState(st, "i", "done", "Done") }, func() bool { return st.Issues[0].StateID == "todo" }},
-		"automation off":  {func() { toggleAutomation(st, &as, "two", false) }, func() bool { return st.Automations[1].Enabled }},
-		"automation gone": {func() { deleteAutomation(st, &as, "one") }, func() bool { return len(st.Automations) == 2 && st.Automations[0].ID == "one" }},
-		"issue priority":  {func() { setIssuePriority(st, "i", protocol.IssuePriorityHigh) }, func() bool { return st.Issues[0].Priority == protocol.IssuePriorityLow }},
-		"issue label off": {func() { toggleIssueLabel(st, "i", "a") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
-		"issue label on":  {func() { toggleIssueLabel(st, "i", "b") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
+		"issue state":     {func() { st.MoveIssues([]string{"i"}, "done") }, func() bool { return st.Issues[0].StateID == "todo" }},
+		"automation off":  {func() { as.Toggle(st, "two", false) }, func() bool { return st.Automations[1].Enabled }},
+		"automation gone": {func() { as.Delete(st, "one") }, func() bool { return len(st.Automations) == 2 && st.Automations[0].ID == "one" }},
+		"issue priority":  {func() { st.SetIssuePriority("i", protocol.IssuePriorityHigh) }, func() bool { return st.Issues[0].Priority == protocol.IssuePriorityLow }},
+		"issue label off": {func() { st.ToggleIssueLabel("i", "a") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
+		"issue label on":  {func() { st.ToggleIssueLabel("i", "b") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
 		"skill":           {func() { toggleSkill(st, "sk") }, func() bool { return st.Skills[0].Enabled }},
 		"viewed file":     {func() { ps.ToggleViewed(st, "pr", "a.go") }, func() bool { return !ps.DiffFiles["pr"][0].Viewed }},
 		"order of states": {func() { swapIssueStates(st, 0, 1) }, func() bool { return st.IssueStates[0].ID == "x" }},
@@ -95,34 +95,6 @@ func TestWhatTheHubRefusesGoesBack(t *testing.T) {
 		if lastToast(st).Body != errNo.Error() {
 			t.Errorf("%s: nothing says that it failed: %+v", name, st.Toasts)
 		}
-	}
-}
-
-// Threads that the hub refuses to change stay as they were, and are counted
-// (23).
-func TestThreadsTheHubRefusesStay(t *testing.T) {
-	st := state.NewAppState(&hookBackend{})
-	st.Threads = []protocol.Thread{{ID: "a"}, {ID: "b"}}
-	said := 0
-	threadChange{
-		change: func(th *protocol.Thread) { th.Archived = true },
-		undo: func(cur *protocol.Thread, tried, was protocol.Thread) {
-			back(&cur.Archived, tried.Archived, was.Archived)
-		},
-		call: func(_ context.Context, id string) error {
-			if id == "b" {
-				return errNo
-			}
-			return nil
-		},
-		done:   func(n int) { said = n },
-		failed: "Not archived",
-	}.run(st, []string{"a", "b"})
-	if !st.Threads[0].Archived || st.Threads[1].Archived || said != 1 {
-		t.Fatalf("threads %+v, said %d", st.Threads, said)
-	}
-	if got := lastToast(st).Title; got != "Not archived: 1 of 2 threads" {
-		t.Fatalf("toast %q", got)
 	}
 }
 
@@ -150,7 +122,7 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 	st = state.NewAppState(&hookBackend{call: func(method string, _, result any) error {
 		if method == protocol.MethodAutomationCreate {
 			if creates++; creates < 3 {
-				saveAutomationDraft(st, &as) // the second press
+				as.Save(st, nil) // the second press
 			}
 			*result.(*protocol.Automation) = protocol.Automation{ID: "new"}
 		}
@@ -159,18 +131,18 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 	as = newAutomationsPageState()
 	as.EditingID.Set("new")
 	as.DraftName.Set("Nightly")
-	saveAutomationDraft(st, &as)
+	as.Save(st, nil)
 	if creates != 1 || len(st.Automations) != 1 {
 		t.Fatalf("created %d times, %d in the list", creates, len(st.Automations))
 	}
 	// It can be sent once it has come back.
 	as.EditingID.Set("new")
 	as.DraftName.Set("Weekly")
-	saveAutomationDraft(st, &as)
+	as.Save(st, nil)
 	if creates != 2 {
 		t.Fatalf("created %d times", creates)
 	}
-	if st.Automations = withNewest(st.Automations, protocol.Automation{ID: "new"}, func(a protocol.Automation) string { return a.ID }); len(st.Automations) != 1 {
+	if st.Automations = state.WithNewest(st.Automations, protocol.Automation{ID: "new"}, func(a protocol.Automation) string { return a.ID }); len(st.Automations) != 1 {
 		t.Fatalf("what the hub told of first is in the list twice (129): %+v", st.Automations)
 	}
 }
@@ -414,6 +386,162 @@ func TestFiltersGoWithWhatTheyFilterBy(t *testing.T) {
 	}
 }
 
+// What one wrote about a pull request stays for the way back to its hub, but
+// an approval isn't selected on another hub's.
+func TestReviewVerdictStaysOnItsHub(t *testing.T) {
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	st.Navigate(state.Route{Kind: state.RoutePulls})
+	frames(tt)
+	pg.Pulls.Drafts("pr").Review.Set("Looks fine")
+	pg.Pulls.Drafts("pr").Event.Set(1)
+	st.ResetForHubSwitch()
+	st.Navigate(state.Route{Kind: state.RoutePulls})
+	frames(tt)
+	if d := pg.Pulls.Drafts("pr"); d.Review.Peek() != "Looks fine" || d.Event.Peek() != 0 {
+		t.Fatalf("the review has %q and says %d", d.Review.Peek(), d.Event.Peek())
+	}
+}
+
+// What was typed in the settings for one hub can't be saved on the next, also
+// when the page stays open during the switch.
+func TestSettingsDraftsGoWithTheHub(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		t.Run(fmt.Sprintf("open=%t", open), func(t *testing.T) {
+			st, pg := state.NewAppState(&hookBackend{}), NewPages()
+			shown := ui.NewSignal(true)
+			tt := ui.NewTester(func() {
+				ui.Show(shown.Get, func() { pg.RenderSettings(st, "appearance") })
+			}, 1000, 1400)
+			frames(tt)
+			old := pg.Settings
+			old.CustomThemeOpen.Set(true)
+			old.CustomThemeName.Set("Half a theme")
+			old.CaptainPromptDraft.Set("Half a prompt")
+			st.Sidebar.SettingsSearch = "theme"
+			frames(tt)
+			if pg.Settings != old || !tt.HasText("Custom Theme") {
+				t.Fatalf("the form is not open: %q", tt.Texts())
+			}
+			shown.Set(open)
+			frames(tt)
+
+			st.ResetForHubSwitch()
+			frames(tt)
+			shown.Set(true)
+			frames(tt)
+			if st.Sidebar.SettingsSearch != "" {
+				t.Fatal("the search of the last hub filters the settings of the next")
+			}
+			ss := pg.Settings
+			if name := ss.CustomThemeName.Peek(); name == "Half a theme" || ss.CustomThemeOpen.Peek() || ss.CaptainPromptDraft.Peek() != "" {
+				t.Fatalf("the next hub has the drafts of the last one: theme %q", name)
+			}
+			ss.CustomThemeOpen.Set(true)
+			frames(tt)
+			if !tt.HasText("Custom Theme") {
+				t.Fatal("the page shows the settings of the last hub")
+			}
+			if n := len(tt.Untracked()) + len(tt.StaticEffects()) + len(tt.OwnedWrites()); n != 0 {
+				t.Fatalf("reactive warnings: %v %v %v", tt.Untracked(), tt.StaticEffects(), tt.OwnedWrites())
+			}
+		})
+	}
+}
+
+// switchingBackend is of a hub that the user leaves while it answers. Only calls
+// bound to it when they were made count: others can reach the next hub.
+type switchingBackend struct {
+	state.BaseBackend
+	st             *state.AppState
+	pinned         bool
+	bound, unbound *[]string
+}
+
+func (b switchingBackend) PinHub(state.HubProfileView) state.Backend {
+	b.pinned = true
+	return b
+}
+
+func (b switchingBackend) note(method string) {
+	to := b.unbound
+	if b.pinned {
+		to = b.bound
+	}
+	if *to = append(*to, method); len(*b.bound)+len(*b.unbound) == 1 {
+		b.st.ResetForHubSwitch()
+	}
+}
+
+func (b switchingBackend) Call(_ context.Context, method string, _, result any) error {
+	b.note(method)
+	switch r := result.(type) {
+	case *protocol.PoolStatus:
+		r.Accounts = []protocol.PoolAccountSummary{{ID: "old"}}
+	case *protocol.ProviderListResult:
+		r.Providers = []protocol.ProviderInfo{{ID: "old"}}
+	case *protocol.SandboxProvidersResult:
+		r.Providers = []protocol.SandboxProviderInfo{{ID: "old"}}
+	}
+	return nil
+}
+
+func (b switchingBackend) GetUsageSummary(context.Context, protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
+	b.note("usage")
+	return protocol.UsageSummary{}, nil
+}
+
+// What the settings ask of a hub never goes to the next one, and an answer that
+// comes after the switch changes nothing there.
+func TestSettingsCallsStayWithTheirHub(t *testing.T) {
+	for name, ask := range map[string]func(*state.AppState, *settingsPageState){
+		"key": func(st *state.AppState, ss *settingsPageState) {
+			ss.Pool.APIKey.Set("secret")
+			poolSaveAPIKey(st, &ss.Pool)
+		},
+		"pool":      func(st *state.AppState, _ *settingsPageState) { refreshPoolStatus(st, nil) },
+		"providers": func(st *state.AppState, _ *settingsPageState) { refreshProvidersAndModels(st, nil) },
+		"usage":     func(st *state.AppState, ss *settingsPageState) { fetchUsageSummary(st, ss, true) },
+		"machines":  func(st *state.AppState, ss *settingsPageState) { fetchMachinesAndSandboxes(st, ss, true) },
+		"import":    func(st *state.AppState, ss *settingsPageState) { scanImportCandidates(st, ss, true) },
+		"rift":      func(st *state.AppState, ss *settingsPageState) { recheckRiftCLI(st, ss) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var bound, unbound []string
+			st := state.NewAppState(nil)
+			st.Backend = switchingBackend{st: st, bound: &bound, unbound: &unbound}
+			ask(st, newSettingsPageState())
+			if len(bound) != 1 || len(unbound) != 0 {
+				t.Errorf("calls bound to the hub: %v, others: %v", bound, unbound)
+			}
+			if st.PoolStatus != nil || st.Usage != nil || len(st.Providers)+len(st.SandboxProviders)+len(st.Toasts) != 0 {
+				t.Errorf("the next hub shows what came late: pool %v, usage %v, providers %v %v, toasts %v",
+					st.PoolStatus, st.Usage, st.Providers, st.SandboxProviders, st.Toasts)
+			}
+		})
+	}
+}
+
+// A Boat sign-in ends with a switch of the hub, though no page is open.
+func TestBoatSignInEndsWithTheHub(t *testing.T) {
+	st := state.NewAppState(&hookBackend{call: func(_ string, _, result any) error {
+		if r, ok := result.(*protocol.SandboxOAuthStatusResult); ok {
+			r.FlowID, r.AuthURL, r.UserCode = 1, "https://boat.dev/sign-in", "012345"
+		}
+		return nil
+	}})
+	ss := newSettingsPageState()
+	ss.boatOAuthEpoch = st.HubEpoch()
+	ss.startBoatSignIn(st, &sandboxCredDraft{BaseURL: ui.NewSignal(""), Org: ui.NewSignal("")}, true)
+	if ss.BoatChallenge.Peek() == nil {
+		t.Fatalf("no sign-in: %q", ss.BoatOAuthStatusErr.Peek())
+	}
+	ss.boatOAuthLocalListener = &boatLocalOAuthListener{}
+	st.ResetForHubSwitch()
+	if ss.boatOAuthLocalListener != nil || ss.BoatChallenge.Peek() != nil {
+		t.Fatal("the sign-in goes on")
+	}
+}
+
 // A diff that can't be refreshed says so, and stays (172).
 func TestDiffThatCannotBeRefreshedSaysSo(t *testing.T) {
 	st := state.NewAppState(&hookBackend{})
@@ -443,4 +571,71 @@ func (b *deadlineBackend) Call(ctx context.Context, method string, _, result any
 		res.Candidates = []protocol.ImportCandidate{{ID: "c", Title: "Old session"}}
 	}
 	return nil
+}
+
+// The menus of an issue are off while the hub has yet to answer to their last
+// choice: a second one would do nothing.
+// Archive leaves the issue selected that it skips, as its last change is
+// unanswered.
+func TestSkippedIssuesStaySelected(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "no", Name: "Canceled", Category: protocol.IssueCategoryCanceled}}
+	st.Issues = []protocol.Issue{{ID: "i", Title: "One", StateID: "no"}, {ID: "j", Title: "Two", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SetViewMode(0)
+	pg.Issues.Selected.Add("i")
+	pg.Issues.Selected.Add("j")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	bk.call = func(string, any, any) error {
+		bk.call = func(string, any, any) error { return nil }
+		tt.Frame()
+		if err := tt.Click("Archive"); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	st.MoveIssue("i", "todo")
+	if !pg.Issues.Selected.PeekHas("i") || pg.Issues.Selected.PeekHas("j") || st.FindIssue("j").StateID != "no" {
+		t.Errorf("i selected %v, j %v; issues %+v", pg.Issues.Selected.PeekHas("i"), pg.Issues.Selected.PeekHas("j"), st.Issues)
+	}
+}
+
+func TestIssueMenusAreOffWhileSaving(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "done", Name: "Done"}}
+	st.IssueLabels = []protocol.IssueLabel{{ID: "a", Name: "Bug"}}
+	st.Issues = []protocol.Issue{{ID: "i", Title: "Fix it", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SelectedIssueID.Set("i")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	off := func(name string) bool {
+		t.Helper()
+		tt.Frame()
+		a, ok := tt.AccessByRole(ui.RoleMenuButton, name)
+		if !ok {
+			t.Fatalf("no menu %q; texts %q", name, tt.Texts())
+		}
+		return a.Disabled
+	}
+	for name, change := range map[string]func(){
+		"State: Done":    func() { st.MoveIssue("i", "done") },
+		"Priority: High": func() { st.SetIssuePriority("i", protocol.IssuePriorityHigh) },
+		"Labels":         func() { st.ToggleIssueLabel("i", "a") },
+	} {
+		asked := false
+		bk.call = func(string, any, any) error {
+			if asked = true; !off(name) {
+				t.Errorf("%s is on while it saves", name)
+			}
+			return nil
+		}
+		change()
+		if !asked || off(name) {
+			t.Errorf("%s: asked %v, and off after the answer", name, asked)
+		}
+	}
 }

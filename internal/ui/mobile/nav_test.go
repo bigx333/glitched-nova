@@ -31,7 +31,7 @@ func navPhone(t *testing.T) (*state.AppState, *Shell, *ui.Tester) {
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	for _, th := range st.Threads {
-		sh.MessagesLoaded[th.ID] = true
+		messagesLoaded(st, sh, th.ID)
 	}
 	return st, sh, newPhoneTester(st, sh)
 }
@@ -425,8 +425,6 @@ func TestMorePageTitlesFit(t *testing.T) {
 // until it is on the phone or here.
 var notOnPhone = map[string]string{
 	"threads":           "not built yet",
-	"automations":       "not built yet",
-	"automation_detail": "not built yet",
 	"explore":           "not built yet",
 
 	"settings/profile":      "not built yet",
@@ -450,6 +448,7 @@ var onPhone = map[string]string{
 	"issue_detail": "the Issues tab",
 	"pull_detail":  "an item of the Pull requests page",
 	"settings":     "More itself",
+	"automation_detail": "an item of the automations page",
 }
 
 func TestDesktopPagesAreOnPhoneOrExplained(t *testing.T) {

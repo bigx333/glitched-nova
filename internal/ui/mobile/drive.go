@@ -47,23 +47,18 @@ func parseDriveAt(id string) driveAt {
 // driveUI is what the Drive page holds.
 type driveUI struct {
 	*drive.State
-	hubEpoch   uint64
 	history    *ui.Signal[bool] // a volume shows its versions, not its files
 	refreshing *ui.Signal[bool]
 	newSheet   *ui.Signal[bool]
 	newName    *ui.Signal[string]
 }
 
-// driveFor returns the page's state for the hub in use.
-func (s *Shell) driveFor(st *state.AppState) *driveUI {
-	if epoch := st.HubEpoch(); s.drive == nil || s.drive.hubEpoch != epoch {
-		s.drive = &driveUI{State: drive.New(), hubEpoch: epoch, history: ui.NewSignal(false), refreshing: ui.NewSignal(false), newSheet: ui.NewSignal(false), newName: ui.NewSignal("")}
-	}
-	return s.drive
+func newDriveUI() *driveUI {
+	return &driveUI{State: drive.New(), history: ui.NewSignal(false), refreshing: ui.NewSignal(false), newSheet: ui.NewSignal(false), newName: ui.NewSignal("")}
 }
 
 // openDriveLink opens the volume and the folder that dest links to.
-func (s *Shell) openDriveLink(st *state.AppState, dest string) bool {
+func (s *Shell) openDriveLink(dest string) bool {
 	route, ok := state.ParseNovaEntityRoute(dest)
 	if !ok || route.Kind != state.RouteDrive || route.Section != "" {
 		return false
@@ -73,23 +68,18 @@ func (s *Shell) openDriveLink(st *state.AppState, dest string) bool {
 	if folder := path.Dir(strings.Trim(route.SubPath, "/")); at.volume != "" && folder != "." {
 		at.folder = folder
 	}
-	s.driveFor(st).history.Set(false)
+	perHub(s, newDriveUI).history.Set(false)
 	s.openPage(drivePage, at.id())
 	return true
 }
 
 func renderDrivePage(st *state.AppState, s *Shell, id string) {
-	ui.DynamicOn(func() uint64 {
-		_ = st.Track(state.DomainConnection, state.DomainData)
-		return st.HubEpoch()
-	}, func(uint64) {
-		ds := s.driveFor(st)
-		if id != "" {
-			renderDriveVolume(st, s, ds, parseDriveAt(id))
-		} else {
-			renderDriveVolumes(st, s, ds)
-		}
-	})
+	ds := perHub(s, newDriveUI)
+	if id != "" {
+		renderDriveVolume(st, s, ds, parseDriveAt(id))
+	} else {
+		renderDriveVolumes(st, s, ds)
+	}
 }
 
 // driveRow is a volume, a folder, a file or a version in a list.
