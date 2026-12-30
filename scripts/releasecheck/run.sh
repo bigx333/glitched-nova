@@ -32,7 +32,8 @@ one_seed() { # version
   for r in alpha alpha-copy alpha-there beta beta-there; do
     GIT_CONFIG_GLOBAL="$R/gitconfig" bash -c "git init -qb main '$d/repos/$r' && cd '$d/repos/$r' && git remote add origin https://github.com/example/${r%%-*}.git && echo made up > a.txt && git add . && git commit -qm First"
   done; mkdir -p "$d/repos/plain"
-  up "$d" "$1" "$1" && "$R/bin/$1/rc" seed "$d/hub/data" "$d/machine/data" "$d/repos" && sleep 2 && "$R/bin/$1/rc" snap "$d/hub/data" >"$d/snap"
+  up "$d" "$1" "$1" && "$R/bin/$1/rc" seed "$d/hub/data" "$d/machine/data" "$d/repos"; down
+  "$R/bin/$1/rc" captain "$d/hub/data" && up "$d" "$1" "$1" && "$R/bin/$1/rc" crew "$d/hub/data" && sleep 2 && "$R/bin/$1/rc" snap "$d/hub/data" >"$d/snap"
   down; grep -h FAIL "$d/snap"; echo "$1: $(grep -c . "$d/snap") things listed"
 }
 upgrade() { # seed

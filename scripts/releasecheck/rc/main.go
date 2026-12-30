@@ -17,6 +17,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -179,9 +180,6 @@ func seed(hub, machine, repos string) {
 	}
 	must(c.MemorySave(ctx, protocol.MemorySaveParams{Scope: "user", File: "made-up.md", Title: "Made up", Body: "A fact."}))
 	must(c.AutomationCreate(ctx, protocol.AutomationCreateParams{Name: "Nightly", Prompt: "Nothing", CronExpr: "0 3 * * *", ProjectID: alpha.ID}))
-	captain := must(c.CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Kirk", ProjectID: alpha.ID, WorktreeMode: "checkout", ProviderID: "claude", ModelID: "claude-sonnet-5-6"}))
-	say(c, captain.ID, "Hello Captain.")
-	crew(c, captain.ID, "seed", h.ID, alpha.ID, there.ID)
 	if failed {
 		os.Exit(1)
 	}
@@ -267,6 +265,35 @@ func snap(dir string) {
 	fmt.Println(strings.Join(out, "\n"))
 }
 
+// captain makes a Captain on the hub itself, whose novad is stopped. The user has
+// one from before they had to run in a sandbox, and the app makes no more.
+func captain(dir string) {
+	st, err := store.Open(ctx, store.Options{DataDir: dir})
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = st.Close() }()
+	project := ""
+	for _, p := range must(st.ListProjects(ctx, protocol.ProjectListParams{})) {
+		if strings.HasSuffix(p.RootPath, "/alpha") {
+			project = p.ID
+		}
+	}
+	must(st.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Kirk", ProjectID: project, WorktreeMode: "checkout", ProviderID: "claude", ModelID: "claude-sonnet-5-6"}))
+}
+
+func firstCrew(dir string) {
+	c := dial(dir)
+	byTitle := map[string]protocol.Thread{}
+	for _, th := range threads(c) {
+		byTitle[th.Title] = th
+	}
+	kirk := byTitle["Kirk"]
+	must(c.HostConnect(ctx, peer(c)))
+	say(c, kirk.ID, "Hello Captain.")
+	crew(c, kirk.ID, "seed", peer(c), kirk.ProjectID, byTitle["Far chat"].ProjectID)
+}
+
 func keys[V any](m map[string]V) func(func(string) bool) {
 	return func(yield func(string) bool) {
 		for k := range m {
@@ -334,6 +361,10 @@ func main() {
 	switch a[0] {
 	case "seed":
 		seed(a[1], a[2], a[3])
+	case "captain":
+		captain(a[1])
+	case "crew":
+		firstCrew(a[1])
 	case "snap":
 		snap(a[1])
 	case "use":
