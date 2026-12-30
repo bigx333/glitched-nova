@@ -107,7 +107,7 @@ func change(st *state.AppState, run state.RunCall, timeout time.Duration, thread
 			st.Touch(state.DomainMessages)
 		}
 		st.ReadMessagesAgain(threadID)
-		st.PushToast(state.ToastError, failed, err.Error())
+		st.PushToast(state.ToastError, failed, errorText(err))
 	})
 }
 
@@ -182,9 +182,9 @@ func RetryMessage(st *state.AppState, run state.RunCall, threadID, messageID str
 		if st.ThreadErrors == nil {
 			st.ThreadErrors = make(map[string]string)
 		}
-		st.ThreadErrors[threadID] = err.Error()
+		st.ThreadErrors[threadID] = errorText(err)
 		st.Touch(state.DomainData)
-		st.PushToast(state.ToastError, "Retry failed", err.Error())
+		st.PushToast(state.ToastError, "Retry failed", errorText(err))
 	})
 }
 
@@ -207,7 +207,7 @@ func ForkThread(st *state.AppState, run state.RunCall, threadID, messageID strin
 			err = errors.New("daemon returned empty forked thread ID")
 		}
 		if err != nil {
-			st.PushToast(state.ToastError, "Fork failed", err.Error())
+			st.PushToast(state.ToastError, "Fork failed", errorText(err))
 			return
 		}
 		st.UpsertThread(forked)
