@@ -17,30 +17,25 @@ import (
 // The desktop's settings fit a phone: nothing is cut at its sides, and what
 // one taps is large enough.
 func TestSharedSettingsFitThePhone(t *testing.T) {
-	for _, slug := range []string{"general", "appearance", "notifications", "projects", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states", "projects", "import", "shortcuts"} {
 		st, sh, tt := navPhone(t)
 		fillSettings(st)
 		if slug == "projects" {
-			st.Backend = &phoneSyncHub{mockMobileBackend: &mockMobileBackend{}}
 			st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "a-project-with-quite-a-long-name-for-a-phone"})
 		}
 		st.Preferences.BackgroundMode = theme.BgEffectImage
+		fillProjects(st, perHub(sh, pages.NewPages))
 		sh.openPage(settingsPage(slug), "")
 		tt.Frame()
 		if slug == "appearance" {
 			tapByLabel(t, tt, "Custom")
 		}
-		if slug == "projects" {
-			tapByLabel(t, tt, "Sync issues with GitHub: "+st.Projects[0].Name)
-			settle(tt)
-			if !tt.HasText("Turn on and publish") {
-				t.Fatalf("no terms: %q", tt.Texts())
-			}
-		}
 		switch ss := perHub(sh, pages.NewPages).Settings; slug {
 		case "instructions":
 			ss.CaptainPromptMode.Set(1)
 			ss.CrewPromptMode.Set(1)
+		case "shortcuts":
+			ss.RebindingAction.Set("tab.new")
 		case "issue-states":
 			ss.EditingStateID.Set(st.IssueStates[1].ID)
 		}
@@ -54,7 +49,7 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 			}
 		}
 		seen := wantFits(t, tt, slug)
-		if few := slug == "usage" || slug == "threads"; seen < 5 && !few || seen == 0 {
+		if few := slug == "usage" || slug == "threads" || slug == "projects" || slug == "import"; seen < 5 && !few || seen == 0 {
 			t.Fatalf("%s: only %d controls found", slug, seen)
 		}
 	}

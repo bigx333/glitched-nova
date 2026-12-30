@@ -28,17 +28,26 @@ func (s *Shell) newThreadParams(st *state.AppState) protocol.ThreadCreateParams 
 }
 
 func (s *Shell) completeNewThread(st *state.AppState, p protocol.ThreadCreateParams) protocol.ThreadCreateParams {
-	var git thread.ProjectGit
-	if folder := folderOf(st, p.HostID, p.ProjectID); folder == s.gitFolder {
-		git = s.projectGit
+	p = thread.NewThreadParams(st, s.pickedWork(st, p), s.gitOf(st, p))
+	if p.WorktreeMode != "worktree" && !st.IsCloudProviderHost(p.HostID) {
+		p.BaseBranch = "" // The hub looks which one the folder has.
 	}
-	return thread.NewThreadParams(st, p, git)
+	return p
+}
+
+// gitOf is what Git said of the project of p, if it has been asked.
+func (s *Shell) gitOf(st *state.AppState, p protocol.ThreadCreateParams) thread.ProjectGit {
+	if folderOf(st, p.HostID, p.ProjectID) == s.gitFolder {
+		return s.projectGit
+	}
+	return thread.ProjectGit{}
 }
 
 // forgetPicks lets a new chat start with the defaults again.
 func (s *Shell) forgetPicks() {
 	s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID = "", "", ""
 	s.DraftEffort, s.DraftSpeed, s.DraftPermission = "", "", ""
+	s.DraftWork = WorkPick{}
 }
 
 // draftPicks are the composer's settings.
@@ -48,16 +57,17 @@ type draftPicks struct {
 	speed               protocol.ModelSpeed
 	permission          protocol.PermissionMode
 	host, project       string
+	work                WorkPick
 }
 
 func (s *Shell) picks() draftPicks {
-	return draftPicks{s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID, s.DraftEffort, s.DraftSpeed, s.DraftPermission, s.DraftHostID, s.DraftProjectID}
+	return draftPicks{s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID, s.DraftEffort, s.DraftSpeed, s.DraftPermission, s.DraftHostID, s.DraftProjectID, s.DraftWork}
 }
 
 func (s *Shell) setPicks(p draftPicks) {
 	s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID = p.of, p.provider, p.model
 	s.DraftEffort, s.DraftSpeed, s.DraftPermission = p.effort, p.speed, p.permission
-	s.DraftHostID, s.DraftProjectID = p.host, p.project
+	s.DraftHostID, s.DraftProjectID, s.DraftWork = p.host, p.project, p.work
 }
 
 // projectFolder is a project's folder on a machine of a hub.
@@ -71,6 +81,9 @@ func folderOf(st *state.AppState, hostID, projectID string) projectFolder {
 		}
 		if st.IsCloudProviderHost(hostID) {
 			hostID = proj.HostID // The sandbox isn't there yet.
+		}
+		if st.SameHost(hostID, "") {
+			hostID = "" // which has several names
 		}
 		if !st.BoatHostStatus(hostID).DeferReads {
 			return projectFolder{st.ActiveHub.ID, hostID, proj.RootPath}
@@ -92,26 +105,36 @@ func (s *Shell) watchNewThread(st *state.AppState) {
 		_ = s.track()
 		p := s.newThreadParams(st)
 		return folderOf(st, p.HostID, p.ProjectID)
-	}, func(folder, _ projectFolder) {
-		if folder.root == "" || st.Backend == nil {
+	}, func(folder, _ projectFolder) { s.askProjectGit(st, folder) })
+}
+
+// askProjectGit asks Git about folder, unless it is being asked already. Only
+// the answer to the last question counts.
+func (s *Shell) askProjectGit(st *state.AppState, folder projectFolder) {
+	if folder.root == "" || folder == s.gitAsked || st.Backend == nil {
+		return
+	}
+	backend := st.PinHub()
+	var git thread.ProjectGit
+	s.gitAsked = folder
+	s.gitQuestion++
+	question := s.gitQuestion
+	s.touch()
+	runBackendWithTimeout(st, 5*time.Second, func(ctx context.Context) error {
+		git = thread.LookUpProjectGit(ctx, backend, folder.host, folder.root)
+		return nil
+	}, func(error) {
+		if question != s.gitQuestion {
 			return
 		}
-		backend := st.PinHub()
-		var git thread.ProjectGit
-		s.gitAsked = folder
-		s.touch()
-		runBackendWithTimeout(st, 5*time.Second, func(ctx context.Context) error {
-			git = thread.LookUpProjectGit(ctx, backend, folder.host, folder.root)
-			return nil
-		}, func(error) {
-			if s.gitAsked == folder {
-				s.gitAsked = projectFolder{}
-			}
-			if p := s.newThreadParams(st); folderOf(st, p.HostID, p.ProjectID) == folder {
-				s.gitFolder, s.projectGit = folder, git
-				s.touch()
-			}
-		})
+		s.gitAsked = projectFolder{}
+		if s.gitFolder == folder && !git.Known && !git.OneFolder {
+			return // What it said before is better than nothing.
+		}
+		if p := s.newThreadParams(st); folderOf(st, p.HostID, p.ProjectID) == folder {
+			s.gitFolder, s.projectGit = folder, git
+			s.touch()
+		}
 	})
 }
 
@@ -128,13 +151,12 @@ func (s *Shell) checkingProject(st *state.AppState) bool {
 func (s *Shell) newThreadNote(st *state.AppState) string {
 	p := s.newThreadParams(st)
 	access, _, _, _ := accessModeVisuals(theme.Current(), p.PermissionMode)
+	place := s.workPlace(st, p)
 	switch {
-	case p.ProjectID == "" || st.IsCloudProviderHost(p.HostID):
+	case p.ProjectID == "" || place == "New sandbox":
 		return access
 	case s.checkingProject(st):
 		return "Checking the project… · " + access
-	case p.WorktreeMode == "worktree":
-		return "New worktree · " + access
 	}
-	return "Current checkout · " + access
+	return place + " · " + access
 }

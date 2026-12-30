@@ -75,6 +75,16 @@ func openSettings(slug string, y float32) func(*mobileGallery) {
 	}
 }
 
+func openProjects(slug string, item bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		id := fillProjects(g.st, perHub(g.sh, pages.NewPages))
+		if !item {
+			id = ""
+		}
+		g.sh.openPage(settingsPage(slug), id)
+	}
+}
+
 func openMachineItem(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		fillMachines(g.st)
@@ -583,12 +593,29 @@ func driveScenes() []mobileScene {
 		scene("volumes", "", nil)
 		scene("files", "one", nil)
 		scene("folder", "one/notes", nil)
+		scene("file", "one//plan.md", nil)
+		scene("file-edited", "one//plan.md", func(g *mobileGallery) {
+			f := perHub(g.sh, newDriveUI).fileAt(parseDriveAt("one//plan.md"))
+			f.raw.Set(true)
+			f.code.Buffer.Set("# Plan\n\nAsk before a **release**, and say what isn't finished by then.\n")
+		})
+		scene("gone", "one//plan.md", func(g *mobileGallery) {
+			perHub(g.sh, newDriveUI).fileAt(parseDriveAt("one//plan.md")).code.Buffer.Set("# Plan\n\nMine.\n")
+			g.st.Backend.(*phoneDriveHub).gone = []string{"plan.md"}
+			g.st.DriveVolumes[0].CurrentVersion++
+			g.st.Notify()
+			g.settle()
+			g.sh.openPage(drivePage, "one")
+		})
+		scene("file-go", "one//notes/tools/main.go", nil)
+		scene("new-file", "one/notes", func(g *mobileGallery) { _ = g.tt.Click("New file") })
 		scene("history", "one", func(g *mobileGallery) { perHub(g.sh, newDriveUI).history.Set(true) })
 		scene("new", "", func(g *mobileGallery) { _ = g.tt.Click("New volume") })
 		if w == galWidth {
 			scene("none", "", func(g *mobileGallery) { perHub(g.sh, newDriveUI).ScopeFilter.Set(protocol.DriveScopeThread) })
 			scene("empty", "two", nil)
 			scene("problem", "bad", nil)
+			scene("file-problem", "one//tool.bin", nil)
 		}
 	}
 	return out
@@ -859,6 +886,14 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-new-project", setup: func(g *mobileGallery) {
 			g.sh.startNewThread(g.st)
 			g.sh.DraftProjectID = g.st.Projects[0].ID
+		}},
+		{name: "work-sheet", setup: workScene(390, 844, "")},
+		{name: "work-sheet-small", setup: workScene(320, 640, "")},
+		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
+		{name: "work-picked-small", setup: func(g *mobileGallery) {
+			workScene(320, 640, "")(g)
+			g.sh.pickWork(g.st, func(w *WorkPick) { w.Branch = "feature/a-long-name-for-a-branch" })
+			g.sh.workSheet.Set(false)
 		}},
 		{name: "chat-tab-new", setup: openTab(TabChat)},
 		{name: "chat-tab-thread", setup: func(g *mobileGallery) {
@@ -1186,10 +1221,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "settings-appearance", setup: openSettings("appearance", 0)},
 		{name: "settings-appearance-end", setup: openSettings("appearance", 5000)},
 		{name: "settings-notifications", setup: openSettings("notifications", 0)},
-		{name: "settings-projects", setup: openSettings("projects", 0)},
 		{name: "settings-projects-github", setup: func(g *mobileGallery) {
 			g.st.Backend = &phoneSyncHub{mockMobileBackend: g.be}
-			openSettings("projects", 0)(g)
+			openProjects("projects", true)(g)
 			g.settle()
 			g.tap("Sync issues with GitHub: " + g.st.Projects[0].Name)
 			g.settle()
@@ -1260,6 +1294,23 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.OpenMachines()
 			g.settle()
 			g.sh.HubPairSheetOpen = true
+		}},
+		{name: "settings-projects", setup: openProjects("projects", false)},
+		{name: "settings-project", setup: openProjects("projects", true)},
+		{name: "settings-project-end", setup: func(g *mobileGallery) {
+			openProjects("projects", true)(g)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 5000)
+		}},
+		{name: "settings-project-add", setup: func(g *mobileGallery) {
+			openProjects("projects", false)(g)
+			g.settle()
+			g.sh.addProject()
+		}},
+		{name: "settings-import", setup: openProjects("import", false)},
+		{name: "settings-shortcuts", setup: func(g *mobileGallery) {
+			perHub(g.sh, pages.NewPages).Settings.RebindingAction.Set("tab.new")
+			openProjects("shortcuts", false)(g)
 		}},
 		{name: "new-sandbox", setup: func(g *mobileGallery) {
 			ss := perHub(g.sh, pages.NewPages).Settings
