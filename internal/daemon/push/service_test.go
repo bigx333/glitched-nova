@@ -112,7 +112,7 @@ func TestEachEventIsSentOnce(t *testing.T) {
 	f := newFixture(t)
 	f.ask(t, "r1")
 	f.ask(t, "r1")
-	f.sent(t, "a question", `{"message":{"android":{"notification":{"tag":"nova://thread/th?hub=hub+1"},"priority":"HIGH","ttl":"3600s"},"data":{"link":"nova://thread/th?hub=hub+1"},"notification":{"title":"Nova needs your input"},"token":"address"}}`)
+	f.sent(t, "a question", `{"message":{"android":{"notification":{"channel_id":"mygo","icon":"mygo_notification","tag":"nova://thread/th?hub=hub+1"},"priority":"HIGH","ttl":"3600s"},"data":{"link":"nova://thread/th?hub=hub+1"},"notification":{"title":"Nova needs your input"},"token":"address"}}`)
 	f.Service = f.restart()
 	f.ask(t, "r1")
 	f.end(t, "run1", protocol.RunStatusCompleted)
@@ -191,6 +191,13 @@ func TestChangesWhileItSends(t *testing.T) {
 	f.during = func() { f.Answered(t.Context(), protocol.RuntimeRequest{ID: "r1", ThreadID: "th"}) }
 	f.ask(t, "r1")
 	f.sent(t, "answered meanwhile")
+	f.google.OnSend = func() { f.Answered(t.Context(), protocol.RuntimeRequest{ID: "r1b", ThreadID: "th"}) }
+	f.ask(t, "r1b")
+	f.sent(t, "answered too late", "Nova needs your input")
+	if told, _, err := f.store.SeePushPhone(t.Context(), "phone", 0); err != nil || len(told) != 1 || told[0].RequestID != "r1b" {
+		t.Errorf("the phone hears that it shows %v, %v", told, err)
+	}
+	f.google.OnSend = nil
 	f.during = func() { f.register(t, "phone", "second") }
 	f.ask(t, "r2")
 	f.sent(t, "a new address", `"token":"second"`)

@@ -203,17 +203,17 @@ func (s *Store) RetryPush(ctx context.Context, p Push, next time.Time) error {
 }
 
 // EndPush is done with a notification: done_at is when it was sent, or 0 if it
-// wasn't. If it was sent, so are the older ones of
-// that thread: the phone shows only the newest, and an older one would replace
-// it.
+// wasn't. One that was sent counts so also if DropPush ended it meanwhile: the
+// phone has it. The older ones of that thread end too: the phone shows only the
+// newest, and an older one would replace it.
 func (s *Store) EndPush(ctx context.Context, p Push, sent bool) error {
 	at := int64(0)
 	if sent {
 		at = timeToInt64(nowUTC())
 	}
-	return s.pushWrite(ctx, `UPDATE push_outbox SET done_at = CASE WHEN id = ? THEN ? ELSE 0 END WHERE done_at IS NULL AND
-		(id = ? OR ? AND phone_id = ? AND thread_id = ? AND id < ?)`+sameAddress,
-		p.ID, at, p.ID, sent, p.Phone.ID, p.ThreadID, p.ID, p.Phone.ID, p.Phone.Token)
+	return s.pushWrite(ctx, `UPDATE push_outbox SET done_at = CASE WHEN id = ? THEN ? ELSE 0 END WHERE
+		(id = ? AND (? OR done_at IS NULL) OR ? AND done_at IS NULL AND phone_id = ? AND thread_id = ? AND id < ?)`+sameAddress,
+		p.ID, at, p.ID, sent, sent, p.Phone.ID, p.ThreadID, p.ID, p.Phone.ID, p.Phone.Token)
 }
 
 // SweepPushes forgets the phones that weren't here since then, and older

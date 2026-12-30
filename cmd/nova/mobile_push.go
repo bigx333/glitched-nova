@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/notice"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -51,9 +52,11 @@ type phonePush struct {
 	allowed   func() bool
 	// dial calls a saved hub that may not be the one in use.
 	dial func(hub string) (call pushCall, done func(), err error)
-	// told hears what the hub in use sent to this phone.
-	told func(hub string, status protocol.PushStatus)
-	// changed is called as the hub in use begins or ends to send.
+	// told hears what a hub sent to this phone until the app came to the front,
+	// as want says, also if that is nothing.
+	told func(want pushWant, status protocol.PushStatus)
+	// changed is called as the app may leave the notifications to the hub in
+	// use, or no longer.
 	changed func()
 	// problem hears why this phone can't take part, or "".
 	problem  func(string)
@@ -68,11 +71,17 @@ type phonePush struct {
 	through map[string]int64 // PushStatus.ToldTo by hub, to be saved
 	covered string           // the hub in use, if it sends
 	away    time.Time        // since when it knows that the app isn't in front
+	heard   pushWant         // the last one that told was called for
+	renews  func()           // stops renew, as there is something to do
 
-	// Only run uses these. Saving may wait for the UI thread, so it isn't done
-	// under the lock.
-	hubs     map[string]pushHub     // those that may send to this phone
+	// Those that may send to this phone. Only run changes them. Saving may wait
+	// for the UI thread, so it isn't done under the lock.
+	hubs map[string]pushHub
+
+	// Only run uses these.
 	firebase *protocol.PushFirebase // the app can have only one until it ends
+	address  string                 // what the hubs send to
+	token    int                    // the pushWant.token that it is of
 	done     pushWant               // what the hub knows
 }
 
@@ -97,6 +106,7 @@ type pushWant struct {
 	on    bool // what the user chose
 	may   bool // and the system allows it
 	front bool
+	visit int // counts how often the app left the front
 	token int // counts changes of the address
 }
 
@@ -126,21 +136,28 @@ func (p *phonePush) serve(n *phoneNotifier, m *MobileHubManager, b *clientBacken
 			}
 		})
 	}
-	p.told = func(hub string, status protocol.PushStatus) {
+	p.told = func(want pushWant, status protocol.PushStatus) {
 		n.dispatch(func() {
-			if n.st.ActiveHub.ID != hub {
-				return // It tells again.
-			}
+			hub := want.link.hub
 			for _, t := range status.Told {
 				request := ""
 				if t.RequestID != "" {
 					request = (protocol.RuntimeRequest{ID: t.RequestID, ThreadID: t.ThreadID}).Key()
 				}
-				n.note(n.link(t.ThreadID), request)
+				// The app's own since then has taken its place.
+				if id := notice.ThreadLink(t.ThreadID, hub); !n.fresh[id] {
+					n.note(id, request)
+				}
 			}
-			p.change(func(*pushWant) { p.through[hub] = status.ToldTo })
-			// Some may have an answer by now.
-			b.askFor(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
+			p.change(func(*pushWant) {
+				p.heard = want
+				if len(status.Told) > 0 {
+					p.through[hub] = status.ToldTo
+				}
+			})
+			if p.sender(hub) { // Some may have an answer by now.
+				b.askFor(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
+			}
 		})
 	}
 }
@@ -151,7 +168,14 @@ func (p *phonePush) change(fn func(w *pushWant)) {
 		return
 	}
 	p.mu.Lock()
+	was := p.want.front
 	fn(&p.want)
+	if was && !p.want.front {
+		p.want.visit++
+	}
+	if p.renews != nil {
+		p.renews()
+	}
 	p.mu.Unlock()
 	select {
 	case p.wake <- struct{}{}:
@@ -167,6 +191,25 @@ func (p *phonePush) covers(hub string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return hub != "" && p.covered == hub
+}
+
+// sender reports whether a hub may have sent something to this phone.
+func (p *phonePush) sender(hub string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.hubs[hub]
+	return ok
+}
+
+// knows reports whether the app knows what a hub has it show: that hub sends
+// nothing, or has told all since the app is in front.
+func (p *phonePush) knows(hub string) bool {
+	if p == nil || !p.sender(hub) {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.want.front && p.heard.link != nil && p.heard.link == p.want.link && p.heard.visit == p.want.visit
 }
 
 // sends reports whether a hub sends what happens now, so that the app needn't
@@ -191,9 +234,10 @@ func (p *phonePush) cover(hub string, front bool) {
 	}
 	if hub != "" && !front && p.away.IsZero() {
 		p.away = time.Now()
+		time.AfterFunc(p.overlap, p.changed)
 	}
 	p.mu.Unlock()
-	if was != hub {
+	if was != "" && hub == "" {
 		p.changed()
 	}
 }
@@ -223,13 +267,17 @@ func (p *phonePush) setHub(hub string, fn func(h *pushHub)) {
 	was := p.hubs[hub]
 	now := was
 	if fn(&now); now != was {
+		p.mu.Lock()
 		p.hubs[hub] = now
+		p.mu.Unlock()
 		p.saveHubs(maps.Clone(p.hubs))
 	}
 }
 
 func (p *phonePush) dropHub(hub string) {
+	p.mu.Lock()
 	delete(p.hubs, hub)
+	p.mu.Unlock()
 	p.saveHubs(maps.Clone(p.hubs))
 }
 
@@ -255,6 +303,9 @@ func (p *phonePush) run(ctx context.Context) {
 			p.leaveForgotten(ctx, hub)
 		}
 		p.settle(ctx, want)
+		if want.on && want.may {
+			p.renew(ctx, want)
+		}
 	}
 }
 
@@ -318,24 +369,32 @@ func (p *phonePush) leaveAll(ctx context.Context, link *pushLink) {
 // join tells the hub in use about this phone.
 func (p *phonePush) join(ctx context.Context, want pushWant) error {
 	hub, call := want.link.hub, want.link.call
+	if want.front {
+		p.mu.Lock()
+		p.away = time.Time{} // The hub may know it before it answers.
+		p.mu.Unlock()
+	}
 	// First what the user sees, so that the hub sends nothing for that.
 	var status protocol.PushStatus
 	err := call(ctx, protocol.MethodPushPresence, protocol.PushPresenceParams{PhoneID: p.id, InFront: want.front, ToldTo: p.hubs[hub].ToldTo}, &status)
 	if err != nil && !worthAskingAgain(err) {
 		p.cover("", false) // It is older, or doesn't let this phone.
+		if want.front {
+			p.told(want, status)
+		}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if len(status.Told) > 0 {
-		p.told(hub, status)
+	if want.front { // Otherwise there may be more to come.
+		p.told(want, status)
 	}
 	if status.Firebase == nil {
 		p.cover("", false)
 		return nil
 	}
-	if _, listed := p.listed(status); listed && want.link == p.done.link && want.token == p.done.token {
+	if _, listed := p.listed(status); listed && want.link == p.done.link && want.token == p.done.token && p.firebase != nil && *p.firebase == *status.Firebase {
 		p.judge(hub, status, want.front)
 		return nil
 	}
@@ -348,48 +407,87 @@ func (p *phonePush) join(ctx context.Context, want pushWant) error {
 	} else if *p.firebase != *status.Firebase {
 		return phoneError{errors.New("another hub's Firebase project is in use until the app is started again")}
 	}
-	if !p.allowed() {
-		return errors.New("the system no longer allows them")
+	if err := p.locate(ctx, want); err != nil {
+		return err
 	}
-	token, err := p.register(ctx)
-	if err != nil {
-		return phoneError{err}
-	}
-	if status, err = p.enroll(ctx, hub, call, token, want.link); err != nil {
+	if status, err = p.enroll(ctx, hub, call, want.link); err != nil {
 		return err
 	}
 	p.judge(hub, status, want.front)
-	// The others have the old address, if it is another now.
-	for other, h := range maps.Clone(p.hubs) {
-		if other == hub || h.Project != p.firebase.ProjectID || h.Address == hashOf(token) {
+	return nil
+}
+
+// locate gets the phone's address.
+func (p *phonePush) locate(ctx context.Context, want pushWant) error {
+	if !p.allowed() {
+		return errors.New("the system no longer allows them")
+	}
+	address, err := p.register(ctx)
+	if err != nil {
+		return phoneError{err}
+	}
+	p.address, p.token = address, want.token
+	return nil
+}
+
+// renew gives the phone's address to the hubs that have an old one. It is called
+// after each change, so a hub that can't be reached gets it later, and stops for
+// the next one, as that matters more.
+func (p *phonePush) renew(ctx context.Context, want pushWant) {
+	if p.firebase == nil {
+		return // The app has no address yet.
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	p.mu.Lock()
+	stop := p.want != want
+	p.renews = cancel
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.renews = nil
+		p.mu.Unlock()
+	}()
+	if stop {
+		return
+	}
+	if p.token != want.token {
+		if err := p.within(ctx, func(ctx context.Context) error { return p.locate(ctx, want) }); err != nil {
+			log.Printf("nova mobile: the phone's address: %v", err)
+			return
+		}
+	}
+	for hub, h := range maps.Clone(p.hubs) {
+		if h.Project != p.firebase.ProjectID || h.Address == hashOf(p.address) || ctx.Err() != nil {
 			continue
 		}
-		if err := p.callSaved(ctx, other, nil, func(ctx context.Context, call pushCall) error {
-			_, err := p.enroll(ctx, other, call, token, want.link)
+		if err := p.callSaved(ctx, hub, want.link, func(ctx context.Context, call pushCall) error {
+			_, err := p.enroll(ctx, hub, call, want.link)
 			return err
 		}); err != nil {
 			log.Printf("nova mobile: a hub has an old address of this phone: %v", err)
 		}
 	}
-	return nil
 }
 
 // enroll gives a hub the phone's address, unless the user has changed their
 // mind, or the hub in use, since link was it.
-func (p *phonePush) enroll(ctx context.Context, hub string, call pushCall, token string, link *pushLink) (status protocol.PushStatus, err error) {
+func (p *phonePush) enroll(ctx context.Context, hub string, call pushCall, link *pushLink) (status protocol.PushStatus, err error) {
+	// It is saved first, as the answer may get lost, but not yet with the address.
+	// If the user turns notifications off from here on, leaveAll finds it, also
+	// after the app was started again.
+	p.setHub(hub, func(h *pushHub) { h.Project, h.Address = p.firebase.ProjectID, "?" })
 	p.mu.Lock()
 	still := p.want.on && p.want.link == link
 	p.mu.Unlock()
 	if !still {
 		return status, errors.New("that is no longer wanted")
 	}
-	// It is saved first, as the answer may get lost, but not yet with the address.
-	p.setHub(hub, func(h *pushHub) { h.Project, h.Address = p.firebase.ProjectID, "?" })
 	err = call(ctx, protocol.MethodPushRegister, protocol.PushRegisterParams{
-		PhoneID: p.id, Name: p.name, System: protocol.PushSystemAndroid, Token: token, HubRef: hub,
+		PhoneID: p.id, Name: p.name, System: protocol.PushSystemAndroid, Token: p.address, HubRef: hub,
 	}, &status)
 	if err == nil {
-		p.setHub(hub, func(h *pushHub) { h.Address = hashOf(token) })
+		p.setHub(hub, func(h *pushHub) { h.Address = hashOf(p.address) })
 	}
 	return status, err
 }
