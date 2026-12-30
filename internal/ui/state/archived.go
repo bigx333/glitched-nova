@@ -113,6 +113,10 @@ func (s *AppState) NoteArchived(th protocol.Thread) {
 	s.Touch(DomainThreads)
 }
 
+// ThreadsRemoved counts the threads that were deleted, for who has to tell
+// whether an answer can still have one of them.
+func (s *AppState) ThreadsRemoved() int { return s.Archived.removed }
+
 // BringingBack reports whether the thread is on its way out of the archive.
 func (s *AppState) BringingBack(id string) bool { return s.Archived.back.Has(id)() }
 

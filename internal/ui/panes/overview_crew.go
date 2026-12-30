@@ -93,8 +93,8 @@ func (a crewView) foot() crewFoot {
 
 func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
 	list := &os.crewList
-	list.Restart()                  // shown again
-	st.ReloadArchivedCrew(threadID) // crew may have come and gone meanwhile
+	list.Restart() // shown again
+	fresh := true  // archived crew may have come and gone meanwhile
 	hovered := ui.NewSignal(false)
 
 	view := ui.NewMemoFunc(func() crewView {
@@ -145,11 +145,9 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 		_ = st.Track(state.DomainData)
 		_ = st.Track(state.DomainConnection)
 		return fetchKey{view.Get().members, st.ReadsDeferred(threadID)}
-	}, func(k, was fetchKey) {
-		if was.deferred {
-			st.ReloadArchivedCrew(threadID)
-		}
-		st.LoadArchivedCrew(threadID, k.members)
+	}, func(k, _ fetchKey) {
+		st.LoadArchivedCrew(threadID, k.members, fresh)
+		fresh = k.deferred || fresh && k.members == ""
 	})
 
 	// Bring the filter chosen into view, by the arrows too.

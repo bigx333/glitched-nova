@@ -92,8 +92,9 @@ func (s *AppState) removeReadCopies(id string) {
 
 // LoadArchivedCrew fetches the Captain's archived crew once for each membership
 // of its crew: members are their IDs, or "" until they are known. It does
-// nothing while ReadsDeferred: call ReloadArchivedCrew after that.
-func (s *AppState) LoadArchivedCrew(captainID, members string) {
+// nothing while ReadsDeferred. With fresh it asks again for the same members, as
+// where they are shown again or the machine is back.
+func (s *AppState) LoadArchivedCrew(captainID, members string, fresh bool) {
 	a := s.archivedCrew[captainID]
 	if a == nil {
 		a = &ArchivedCrew{}
@@ -103,6 +104,9 @@ func (s *AppState) LoadArchivedCrew(captainID, members string) {
 		s.archivedCrew[captainID] = a
 	}
 	a.members = members
+	if fresh {
+		a.asked = ""
+	}
 	if members == "" || members == a.asked || a.loading || s.Backend == nil || s.ReadsDeferred(captainID) {
 		return
 	}
@@ -111,6 +115,7 @@ func (s *AppState) LoadArchivedCrew(captainID, members string) {
 		params.HostID = th.HostID
 	}
 	a.loading, a.asked = true, members
+	removed := s.ThreadsRemoved()
 	hub, run := s.OnHub(s.RunAsync)
 	var res protocol.ThreadListResult
 	run(15*time.Second, func(ctx context.Context) error {
@@ -119,19 +124,19 @@ func (s *AppState) LoadArchivedCrew(captainID, members string) {
 		a.loading, a.Err = false, ""
 		if err != nil {
 			a.Err = err.Error()
+		} else if s.ThreadsRemoved() != removed {
+			a.asked = "" // It may still have the one that is gone.
 		} else {
 			a.List = slices.DeleteFunc(res.Threads, func(t protocol.Thread) bool { return !t.Archived })
 		}
 		s.Touch(DomainThreads)
-		s.LoadArchivedCrew(captainID, a.members) // the crew may have changed meanwhile
+		s.LoadArchivedCrew(captainID, a.members, false) // the crew may have changed meanwhile
 	})
 }
 
-// ReloadArchivedCrew fetches them anew, as where they are shown again or the
-// last fetch failed.
+// ReloadArchivedCrew fetches them anew after the last fetch failed.
 func (s *AppState) ReloadArchivedCrew(captainID string) {
 	if a := s.archivedCrew[captainID]; a != nil {
-		a.asked = ""
-		s.LoadArchivedCrew(captainID, a.members)
+		s.LoadArchivedCrew(captainID, a.members, true)
 	}
 }

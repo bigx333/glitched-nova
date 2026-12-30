@@ -53,6 +53,9 @@ type threadChildren struct {
 	crewErr    string
 }
 
+// stale is a seq that has the page ask again.
+const stale = math.MaxUint64
+
 func (ch *threadChildren) load(st *state.AppState, threadID string) {
 	if ch.loading || st.Backend == nil {
 		return
@@ -62,12 +65,19 @@ func (ch *threadChildren) load(st *state.AppState, threadID string) {
 	_, shared := st.CaptainRosters[threadID]
 	withCrew := ok && st.IsCaptain(*th) && !shared
 	var read state.CrewRead
+	removed := st.ThreadsRemoved()
 	// ReadCrew has a deadline of 15 seconds for each of the two.
 	runOnHubWithTimeout(st, 31*time.Second, func(ctx context.Context, hub state.Backend) error {
 		read = state.ReadCrew(ctx, hub, threadID, withCrew)
 		return nil
 	}, func(error) {
-		ch.loading, ch.err, ch.crewErr = false, "", ""
+		ch.loading = false
+		if st.ThreadsRemoved() != removed {
+			ch.seq = stale // The answer may still have the one that is gone.
+			st.Touch(state.DomainThreads)
+			return
+		}
+		ch.err, ch.crewErr = "", ""
 		if read.ChildrenErr != nil {
 			ch.err = read.ChildrenErr.Error()
 		} else {
@@ -169,9 +179,8 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 		u.lists[threadID], u.children[threadID] = list, ch
 	}
 	list.Restart()
-	const stale = math.MaxUint64
 	ch.seq = stale // They may have changed while the page was away.
-	st.ReloadArchivedCrew(threadID)
+	fresh := true  // and the archived crew
 	view := ui.NewMemoFunc(func() crewPageView {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		return newCrewPageView(st, list, ch, threadID)
@@ -185,18 +194,16 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 	ui.Watch(func() fetchKey {
 		rev := st.Track(state.DomainThreads, state.DomainData)
 		return fetchKey{rev, st.ThreadsSeq, view.Get().members, view.Get().away}
-	}, func(now, was fetchKey) {
+	}, func(now, _ fetchKey) {
 		if now.away {
+			ch.seq, fresh = stale, true // also what a call from before brings
 			return
-		}
-		if was.away {
-			ch.seq = stale // also what a call from before brings
-			st.ReloadArchivedCrew(threadID)
 		}
 		if ch.seq != now.seq || !ch.loaded && ch.err == "" {
 			ch.load(st, threadID)
 		}
-		st.LoadArchivedCrew(threadID, now.members)
+		st.LoadArchivedCrew(threadID, now.members, fresh)
+		fresh = fresh && now.members == ""
 	})
 
 	info := func() crewPageInfo { return view.Get().crewPageInfo }
