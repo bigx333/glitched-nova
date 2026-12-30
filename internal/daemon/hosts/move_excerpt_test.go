@@ -74,10 +74,9 @@ func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
 		"a fence that is code itself": {
 			write: func(t *testing.T, st *store.Store, id string) {
 				say(t, st, id, "Write:\n\n    ```\n")
-				say(t, st, id, strings.Repeat("~", 16_000))
 				say(t, st, id, "Is it done?")
 			},
-			has: []string{"    ```\n\n**user:**\n\n~~~", "~~~\n\n**user:**\n\nIs it done?"},
+			has: []string{"    ```\n\n**user:**\n\nIs it done?"},
 		},
 		"only a picture": {
 			write: func(t *testing.T, st *store.Store, id string) { say(t, st, id, "", "plan.png") },

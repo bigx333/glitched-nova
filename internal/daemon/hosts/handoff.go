@@ -1374,7 +1374,7 @@ func conversationExcerpt(messages []protocol.Message) (excerpt string, earlier, 
 			continue
 		}
 		who := fmt.Sprintf("**%s:**\n\n", m.Role)
-		limit := min(maxHandoffConversationBytes/2, room-len(who)-2)
+		limit := min(maxHandoffConversationBytes/2, room-len(who)-2) - maxFence - 1
 		if len(text) > limit {
 			if limit < 1024 { // Too little to be of use.
 				earlier = true
@@ -1412,7 +1412,7 @@ func movedText(m protocol.Message) string {
 // part of a code block, though the cuts may be in one.
 func shortenMiddle(text string, limit int) string {
 	const cut = "\n\n_(The middle of this message is left out here. All of it is in the old thread.)_\n\n"
-	half := (limit - len(cut) - 32) / 2 // Room for fences.
+	half := (limit - len(cut) - 2*(maxFence+1)) / 2
 	start, rest := text[:half], text[:len(text)-half]
 	end := strings.ToValidUTF8(text[len(rest):], "")
 	if fence := openFence(start); fence != "" {
@@ -1423,6 +1423,10 @@ func shortenMiddle(text string, limit int) string {
 	}
 	return strings.ToValidUTF8(start, "") + cut + end
 }
+
+// maxFence is the longest fence that openFence knows, so that closing one takes
+// little room.
+const maxFence = 16
 
 // openFence returns the fence of the Markdown code block that text ends in.
 func openFence(text string) string {
@@ -1438,7 +1442,7 @@ func openFence(text string) string {
 		}
 		run := line[:len(line)-len(info)]
 		switch {
-		case len(run) < 3 || len(run) > 16: // A longer one would take the room of the text.
+		case len(run) < 3 || len(run) > maxFence:
 		case open == "" && !strings.Contains(info, "`"):
 			open = run
 		case open != "" && info == "" && strings.HasPrefix(run, open):
