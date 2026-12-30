@@ -66,6 +66,7 @@ type recordingBackend struct {
 	worktrees         []protocol.Worktree
 	envVars           map[string][]protocol.EnvVar
 	importCandidates  []protocol.ImportCandidate
+	listThreads       []protocol.Thread
 	usageSummary      *protocol.UsageSummary
 	mcpProbeResponses map[string]protocol.MCPServer
 	skills            []protocol.Skill
@@ -899,8 +900,12 @@ func (b *recordingBackend) GetUsageSummary(_ context.Context, _ protocol.UsageSu
 	return protocol.UsageSummary{}, nil
 }
 
-func (b *recordingBackend) ListThreads(_ context.Context, _ protocol.ThreadListParams) (protocol.ThreadListResult, error) {
-	return protocol.ThreadListResult{}, nil
+func (b *recordingBackend) ListThreads(_ context.Context, p protocol.ThreadListParams) (protocol.ThreadListResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return protocol.ThreadListResult{Threads: slices.DeleteFunc(slices.Clone(b.listThreads), func(t protocol.Thread) bool {
+		return t.Archived && !p.IncludeArchived
+	})}, nil
 }
 
 func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
@@ -2188,11 +2193,21 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	}
 	pg.Settings.ImportSelected.Add("cand-real-1")
 	tt.Frame()
+	bk.mu.Lock()
+	bk.listThreads = append(slices.Clone(st.Threads), protocol.Thread{ID: "th-imp"}, protocol.Thread{ID: "th-archived", Archived: true})
+	bk.mu.Unlock()
 	if err := tt.Click("Import Selected (1)"); err != nil {
 		t.Fatalf("click Import Selected: %v", err)
 	}
 	if !bk.hasCall(protocol.MethodImportRun) {
 		t.Fatalf("expected import.run RPC call")
+	}
+	for i := 0; i < 100 && !st.ThreadListed("th-imp"); i++ {
+		time.Sleep(5 * time.Millisecond)
+		tt.Frame()
+	}
+	if !st.ThreadListed("th-imp") || st.ThreadListed("th-archived") {
+		t.Errorf("the list after an import: imported %v, archived %v", st.ThreadListed("th-imp"), st.ThreadListed("th-archived"))
 	}
 
 	// 5. Stale Settings Skills route redirects to Drive -> Skills, where Disable persists via skill.toggle
@@ -3153,6 +3168,7 @@ func TestExploreSkillsCapitalizedScopeNoClipAndSkillsShIntegration(t *testing.T)
 			Name:        "mygo-maintenance",
 			Description: "Maintain Go MyGo v0.10.0 apps cleanly",
 			Scope:       "project",
+			ProjectID:   "proj-1",
 			SourcePath:  "/Users/developer/very/deeply/nested/workspace/repository/path/.agents/skills/mygo-maintenance/SKILL.md",
 			Enabled:     true,
 			Content:     "# MyGo Maintenance\n\nKeep transient UI values out of state.",

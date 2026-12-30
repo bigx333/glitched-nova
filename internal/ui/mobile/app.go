@@ -861,6 +861,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderSnoozeSheet(st, s)
 		renderNeedsYouSheet(st, s)
 		renderGroupingSheet(st, s)
+		renderOrderSheet(st, s)
 		renderCLIUpdateSheet(st, s)
 		renderMobileVisualSheet(st, s)
 		renderIssueSheets(st, s)
@@ -2152,6 +2153,7 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
 		perHub(s, newGroupsUI).choosing.Peek() ||
+		perHub(s, newOrderUI).open.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newSettingsUI).models.Peek() ||
@@ -2334,15 +2336,14 @@ func refreshAll(st *state.AppState, s *Shell) {
 		return nil
 	}, func(_ error) {
 		if gotThreads {
-			st.Threads = threadsRes.Threads
-			st.ThreadsSeq++
+			st.ShowThreads(threadsRes.Threads)
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
 			st.ShowProjects(projectsRead, projectsRes)
 		}
 		if gotCaptains {
-			st.Captains = captainsRes.Captains
+			st.ShowCaptains(captainsRes.Captains)
 		}
 		if gotProv {
 			st.SetProviders(provRes.Providers)

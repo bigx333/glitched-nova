@@ -42,9 +42,17 @@ func (s *AppState) CanRetry(threadID string) bool {
 	return !ok || !th.AtWork() && th.Status != protocol.ThreadStatusWaiting
 }
 
-// KnownThread is FindThread that finds crew known only from a Captain's roster
-// as well.
+// KnownThread is FindThread that finds threads known only from a Captain's
+// roster, or from what a page asked the hub for, as well. The latest counts.
 func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
+	if th := s.read.byID[id]; th != nil {
+		return th, true
+	}
+	return s.listedThread(id)
+}
+
+// listedThread finds a thread in the lists and the rosters.
+func (s *AppState) listedThread(id string) (*protocol.Thread, bool) {
 	if th, ok := s.FindThread(id); ok {
 		return th, true
 	}
@@ -632,7 +640,7 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 			if th, ok := s.KnownThread(captainID); ok && th.Status == protocol.ThreadStatusWorking && th.ActiveRunID == "" {
 				s.SetThreadStatus(captainID, protocol.ThreadStatusError)
 				s.UpdateThreadCopies(captainID, func(th *protocol.Thread) {
-					th.LastError, th.UpdatedAt = capThread.LastError, capThread.UpdatedAt
+					th.LastError = capThread.LastError
 				})
 				if hadError {
 					s.ThreadErrors[captainID] = was

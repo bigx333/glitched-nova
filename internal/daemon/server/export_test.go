@@ -330,3 +330,6 @@ func (s *Server) ResolveAgentEnd(ctx context.Context, agentThreadID string, req 
 		return err
 	}
 }
+
+// ForgetAnswer is what follows the delivery of the answer commandID.
+func (s *Server) ForgetAnswer(commandID string) { s.forgetAnswer(commandID) }

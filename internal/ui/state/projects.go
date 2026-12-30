@@ -1,7 +1,9 @@
 package state
 
 import (
+	"cmp"
 	"context"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -94,6 +96,92 @@ func (s *AppState) KnownProject(id string) (protocol.Project, bool) {
 		}
 	}
 	return protocol.Project{}, false
+}
+
+// ProjectMachine names the machine of a project where its name alone doesn't say
+// which project it is: another one has the same name, or the hub has none for it.
+func (s *AppState) ProjectMachine(p protocol.Project) string {
+	p, twins := s.projectTwins(p)
+	if len(twins) == 0 && !s.IsRemoteHost(p.HostID) {
+		return ""
+	}
+	return s.HostDisplayName(p.HostID)
+}
+
+// ProjectPlace is ProjectMachine, with the folder if another project has the same
+// name: as much of its end as tells it from the others on that machine. One
+// without a folder has its repository, and part of its ID if that repeats too.
+func (s *AppState) ProjectPlace(p protocol.Project) string {
+	machine := s.ProjectMachine(p)
+	p, twins := s.projectTwins(p)
+	if len(twins) == 0 {
+		return machine
+	}
+	twins = slices.DeleteFunc(twins, func(o protocol.Project) bool { return s.HostDisplayName(o.HostID) != machine })
+	where := folderOrRepo(p)
+	id := p.ID[max(0, len(p.ID)-6):]
+	if where == "" {
+		return machine + " · " + id
+	}
+	if slices.ContainsFunc(twins, func(o protocol.Project) bool { return folderOrRepo(o) == where }) {
+		return machine + " · " + where + " · " + id
+	}
+	parts := strings.Split(where, "/")
+	for n := min(2, len(parts)); n <= len(parts); n++ {
+		where = strings.Join(parts[len(parts)-n:], "/")
+		if !slices.ContainsFunc(twins, func(o protocol.Project) bool { return strings.HasSuffix("/"+folderOrRepo(o), "/"+where) }) {
+			break
+		}
+	}
+	return machine + " · " + where
+}
+
+// folderOrRepo is a project's folder, or the owner/name of its repository.
+func folderOrRepo(p protocol.Project) string {
+	return cmp.Or(strings.Trim(p.RootPath, "/"), repoInAddress(ProjectCloneURL(p)))
+}
+
+// repoInAddress is the end of the path in a repository's address, or "". The rest
+// isn't for showing, as it can have a password in it, and neither is a path that
+// may be a part of one.
+func repoInAddress(address string) string {
+	_, path, _ := strings.Cut(address, ":")
+	if strings.Contains(address, "://") {
+		u, err := url.Parse(address)
+		if err != nil || strings.Contains(u.RawQuery+u.Fragment, "@") {
+			return ""
+		}
+		path = u.Path
+	}
+	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 || slices.Contains(parts, "") || strings.ContainsAny(path, "@?#:") {
+		return ""
+	}
+	return strings.Join(parts[len(parts)-2:], "/")
+}
+
+// ProjectLabel names a project on one line, with its ProjectPlace.
+func (s *AppState) ProjectLabel(p protocol.Project) string {
+	name := cmp.Or(strings.TrimSpace(p.Name), p.RootPath, folderOrRepo(p), p.ID)
+	if place := s.ProjectPlace(p); place != "" {
+		return name + " · " + place
+	}
+	return name
+}
+
+// projectTwins returns p as the list has it, which is not as it is on a machine
+// with a copy, and the others of its name.
+func (s *AppState) projectTwins(p protocol.Project) (protocol.Project, []protocol.Project) {
+	var twins []protocol.Project
+	for _, o := range s.Projects {
+		if o.ID == p.ID {
+			p = o
+		} else if strings.EqualFold(strings.TrimSpace(o.Name), strings.TrimSpace(p.Name)) {
+			twins = append(twins, o)
+		}
+	}
+	return p, twins
 }
 
 // ProjectGone reports whether a project that was chosen for something new is no
