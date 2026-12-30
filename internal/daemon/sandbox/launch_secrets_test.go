@@ -35,11 +35,12 @@ func TestLaunchKeepsSecretsOutOfTheCommand(t *testing.T) {
 		mu.Unlock()
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/commands"):
-			_, _ = w.Write([]byte(`{"ok":true,"type":"command.finished","success":true,"exitCode":0}`))
+			_, _ = w.Write([]byte(`{"ok":true,"type":"command.finished","success":true,"exitCode":0,"stdout":"nova-token-staged"}`))
 		case strings.HasSuffix(r.URL.Path, "/containers/sbx_1/exec"):
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"Id":"exec_1"}`))
 		case strings.HasSuffix(r.URL.Path, "/exec/exec_1/start"):
+			_, _ = w.Write(append([]byte{1, 0, 0, 0, 0, 0, 0, byte(len(tokenStaged))}, tokenStaged...))
 		case strings.HasSuffix(r.URL.Path, "/exec/exec_1/json"):
 			_, _ = w.Write([]byte(`{"ExitCode":0}`))
 		default: // the endpoint, which comes after the launch
@@ -56,14 +57,17 @@ func TestLaunchKeepsSecretsOutOfTheCommand(t *testing.T) {
 			bodies = nil
 			inst := protocol.SandboxInstance{ID: "sbx_1", ProviderID: adapter.ID(), Arch: "amd64"}
 			_, _ = BootstrapNovadWithEnv(context.Background(), adapter, map[string]string{CredAccessToken: "made-up"}, inst, writeFakeNovad(t), remote, DefaultNovadPort, launchEnv)
-			launches := 0
+			launches, writes := 0, 0
 			for _, body := range bodies {
 				got, rest := splitLaunchEnv(t, body)
 				if strings.Contains(rest, "nohup") {
 					launches++
-					if got[lifecycle.EnvRemoteToken] != remote || got["GH_TOKEN"] != github || got["NOVA_MADE_UP"] != "made-up-setting" {
-						t.Errorf("the launch lacks a variable: %v", got)
+					if got[lifecycle.EnvRemoteToken] != "" || got["GH_TOKEN"] != github || got["NOVA_MADE_UP"] != "made-up-setting" {
+						t.Errorf("the launch has the wrong variables: %v", got)
 					}
+				}
+				if got[lifecycle.EnvRemoteToken] == remote {
+					writes++
 				}
 				for _, secret := range secrets {
 					if strings.Contains(rest, secret) {
@@ -71,8 +75,8 @@ func TestLaunchKeepsSecretsOutOfTheCommand(t *testing.T) {
 					}
 				}
 			}
-			if launches != 1 {
-				t.Errorf("%d launches in %q", launches, bodies)
+			if launches != 1 || writes != 1 {
+				t.Errorf("%d launches and %d writes of the token in %q", launches, writes, bodies)
 			}
 		})
 	}

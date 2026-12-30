@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -874,6 +875,9 @@ func (m *mockBootstrapAdapter) Exec(_ context.Context, _ map[string]string, _ st
 		}
 		return protocol.SandboxExecResult{ExitCode: 1}, nil // not installed yet
 	}
+	if params.Env[lifecycle.EnvRemoteToken] != "" {
+		return protocol.SandboxExecResult{Stdout: tokenStaged + "\n"}, nil
+	}
 	return protocol.SandboxExecResult{ExitCode: 0}, nil
 }
 func (m *mockBootstrapAdapter) Endpoint(_ context.Context, _ map[string]string, _ string, _ int) (EndpointInfo, error) {
@@ -1006,7 +1010,7 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 	if got := entries[".novad-version"]; string(got.body) != expectedFP || got.mode != 0o644 {
 		t.Fatalf("uploaded .novad-version entry mismatch: mode=%o body=%q want=%q", got.mode, string(got.body), expectedFP)
 	}
-	// Verify launch command included PATH + IS_SANDBOX=1 export, /run/nova-host-auth sync, --data-dir, --listen, MYGO_NATIVE_SQLITECORE, Detached=true, and NOVA_REMOTE_TOKEN env.
+	// Verify launch command included PATH + IS_SANDBOX=1 export, /run/nova-host-auth sync, --data-dir, --listen, MYGO_NATIVE_SQLITECORE, and Detached=true.
 	foundLaunch := false
 	for _, call := range mock.execCalls {
 		if call.Detached &&
@@ -1014,8 +1018,7 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 			strings.Contains(call.Command, "/run/nova-host-auth") &&
 			strings.Contains(call.Command, "--data-dir") &&
 			strings.Contains(call.Command, "--listen '127.0.0.1:27480'") &&
-			strings.Contains(call.Command, "MYGO_NATIVE_SQLITECORE") &&
-			call.Env[lifecycle.EnvRemoteToken] == "remote_tok_abc" {
+			strings.Contains(call.Command, "MYGO_NATIVE_SQLITECORE") {
 			foundLaunch = true
 		}
 	}
@@ -3044,7 +3047,7 @@ func TestWaitForNovadHealthPreservesPriorErrorOnDeadlineCancel(t *testing.T) {
 		HTTPURL:     srv.URL,
 		QueryParams: map[string]string{"_token": secret},
 	}
-	err := waitForNovadHealth(context.Background(), &mockBootstrapAdapter{}, nil, "bx_hang", ep, DefaultNovadPort)
+	err := waitForNovadHealth(context.Background(), &mockBootstrapAdapter{}, nil, "bx_hang", ep, DefaultNovadPort, "tok")
 	if err == nil {
 		t.Fatalf("expected timeout error")
 	}
@@ -3164,17 +3167,29 @@ func TestBootstrapNovadWithEnvPassesEnvOutOfCommand(t *testing.T) {
 	if launchCall.Env["GIT_CONFIG_COUNT"] != "4" || launchCall.Env["GIT_CONFIG_KEY_1"] != "credential.https://github.com.helper" || launchCall.Env["GIT_CONFIG_VALUE_2"] != "git@github.com:" {
 		t.Errorf("launch Env missing GitHub GIT_CONFIG_*: %+v", launchCall.Env)
 	}
-	if launchCall.Env["NOVA_REMOTE_TOKEN"] != "remote_tok" {
-		t.Errorf("launch Env[NOVA_REMOTE_TOKEN] = %q, want remote_tok", launchCall.Env["NOVA_REMOTE_TOKEN"])
+	written := slices.ContainsFunc(mock.execCalls, func(call protocol.SandboxExecParams) bool {
+		return !call.Detached && call.Env["NOVA_REMOTE_TOKEN"] == "remote_tok"
+	})
+	if _, ok := launchCall.Env["NOVA_REMOTE_TOKEN"]; ok || !written {
+		t.Errorf("the remote token goes to the command that writes it (%v), and not to the launch (%v)", written, ok)
 	}
 }
 
-// A novad that still runs must not pass for the new one.
+// Exit 0 alone isn't enough: Docker's Exec also says that when it can't tell.
 func TestBootstrapStopsWhenTheTokenIsNotWritten(t *testing.T) {
+	for name, res := range map[string]protocol.SandboxExecResult{
+		"failed":      {ExitCode: 1, Stderr: "disk full"},
+		"unconfirmed": {Stderr: "disk full"},
+	} {
+		t.Run(name, func(t *testing.T) { bootstrapWithoutToken(t, res) })
+	}
+}
+
+func bootstrapWithoutToken(t *testing.T, res protocol.SandboxExecResult) {
 	health := newReadyHealthServer(t)
 	mock := &mockBootstrapAdapter{endpoint: EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: health.URL, WSURL: httpToWSURL(health.URL)}}
 	inst := protocol.SandboxInstance{ID: "bx_token", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
-	_, err := BootstrapNovad(context.Background(), &failingTokenAdapter{mock}, nil, inst, writeFakeNovad(t), "remote_tok", DefaultNovadPort)
+	_, err := BootstrapNovad(context.Background(), &failingTokenAdapter{mock, res}, nil, inst, writeFakeNovad(t), "remote_tok", DefaultNovadPort)
 	if err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Errorf("err = %v", err)
 	}
@@ -3185,11 +3200,41 @@ func TestBootstrapStopsWhenTheTokenIsNotWritten(t *testing.T) {
 	}
 }
 
-type failingTokenAdapter struct{ *mockBootstrapAdapter }
+// The old novad answers until it is stopped, and must not pass for the new one.
+func TestBootstrapWaitsForANovadWithTheNewToken(t *testing.T) {
+	origInterval := BootstrapPollInterval
+	BootstrapPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { BootstrapPollInterval = origInterval })
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/healthz":
+			_, _ = w.Write([]byte(`{"ready":true}`))
+		case r.Header.Get("X-Nova-Token") != "remote_tok" || asked.Add(1) < 3:
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	mock := &mockBootstrapAdapter{endpoint: EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: srv.URL, WSURL: httpToWSURL(srv.URL)}}
+	inst := protocol.SandboxInstance{ID: "bx_old_novad", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	if _, err := BootstrapNovad(context.Background(), mock, nil, inst, writeFakeNovad(t), "remote_tok", DefaultNovadPort); err != nil {
+		t.Fatal(err)
+	}
+	if n := asked.Load(); n != 3 {
+		t.Errorf("the bootstrap ended after %d answers to the new token, want 3", n)
+	}
+}
+
+type failingTokenAdapter struct {
+	*mockBootstrapAdapter
+	res protocol.SandboxExecResult
+}
 
 func (a *failingTokenAdapter) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
-	if !params.Detached && params.Env[lifecycle.EnvRemoteToken] != "" {
-		return protocol.SandboxExecResult{ExitCode: 1, Stderr: "disk full"}, nil
+	if params.Env[lifecycle.EnvRemoteToken] != "" {
+		return a.res, nil
 	}
 	return a.mockBootstrapAdapter.Exec(ctx, creds, id, params)
 }
@@ -3278,8 +3323,14 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	if out, err := run(writeToken.Command); err == nil || !strings.Contains(out, lifecycle.EnvRemoteToken) {
 		t.Errorf("without a token: %v, %q", err, out)
 	}
+	if log, _ := os.ReadFile(filepath.Join(dir, ".glitched-nova", "novad.log")); !strings.Contains(string(log), lifecycle.EnvRemoteToken) {
+		t.Errorf("novad.log does not say what is missing: %q", log)
+	}
 	if out, err := run(writeToken.Command, lifecycle.EnvRemoteToken+"="+writeToken.Env[lifecycle.EnvRemoteToken]); err != nil {
 		t.Fatalf("%v: %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".glitched-nova", "remote-token")); err == nil {
+		t.Error("the token's file changed before the launch")
 	}
 	if out, err := run(command); err != nil {
 		t.Fatalf("%v: %s", err, out)

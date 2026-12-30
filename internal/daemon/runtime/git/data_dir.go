@@ -649,7 +649,7 @@ const withoutDataDirFile = "without-data-folder"
 // dataDirNames are files and folders that Nova keeps in its data folder, without
 // names that are common elsewhere, such as "secrets".
 var dataDirNames = []string{
-	"nova.sqlite", "nova.sqlite-wal", "nova.sqlite-shm", "ipc-token", "ipc-token-agent", "remote-token", "host-secrets.json",
+	"nova.sqlite", "nova.sqlite-wal", "nova.sqlite-shm", "ipc-token", "ipc-token-agent", "remote-token", "remote-token.new", "host-secrets.json",
 	"sandbox-secrets.json", "daemon-stderr.log", "novad.sock", "cli-updates.json", "client-cache.sqlite",
 	"client-models-cache.json", "provider-models-cache.json", "provider-rate-limits.json", "worktree-folders.json",
 	"account-pool", "mcp-configs", "worktree-archives", "run-skills", "html-artifacts",
