@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1172,6 +1173,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		savedSB.ForkedFrom = cmp.Or(existing.HostID, sandboxHostID(providerID, sandboxID))
 		savedHost := s.syncSandboxHostRecord(ctx, savedSB, ep, false, 0, hasToken)
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 		if savedHost != nil {
@@ -1800,6 +1802,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	if sb.SnapshotID != "" {
 		meta.SnapshotID = sb.SnapshotID
 	}
+	meta.ForkedFrom = cmp.Or(sb.ForkedFrom, meta.ForkedFrom)
 	if sb.DesktopURL != "" {
 		meta.DesktopURL = sb.DesktopURL
 	}

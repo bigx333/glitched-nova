@@ -19,8 +19,9 @@ import (
 // The first machine that the hub saw a thread on, or made it on, is on record for
 // it. What another one says about the same thread later changes nothing: machines
 // are trusted only with their own threads. A thread that really moves gets a new
-// ID. s.remoteThreads is a copy of the record. s.threadRoutes has the hosts that
-// only know the way to a thread that isn't on record.
+// ID. Only a fork that the hub made takes over, once its original is deleted.
+// s.remoteThreads is a copy of the record. s.threadRoutes has the hosts that only
+// know the way to a thread that isn't on record.
 
 // rememberRemoteThread puts hostID on record for a thread that it says it has. It
 // reports false if another machine is.
@@ -43,7 +44,7 @@ func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) boo
 		}
 		ctx, cancel := context.WithTimeout(s.backgroundContext(), 5*time.Second)
 		defer cancel()
-		if owner, err := s.threadOnRecord(ctx, th.ID); err != nil || owner != "" && owner != hostID {
+		if owner, err := s.crewOnRecord(ctx, th.ID); err != nil || owner != "" && owner != hostID {
 			return false
 		}
 		if owner, err := s.store.RecordThreadHost(ctx, th.ID, hostID); err != nil || owner != hostID {

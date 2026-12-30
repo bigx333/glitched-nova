@@ -37,20 +37,28 @@ func (s *Store) RecordedThreadHost(ctx context.Context, threadID string) (string
 	return asString(rows.Values[0][0]), nil
 }
 
-// RecordThreadHost puts hostID on record for a thread if no machine is yet, and
-// returns the one that is. This and the two below are all that write it, and none
-// changes it.
+// RecordThreadHost puts hostID on record for a thread if no machine is yet, or if
+// that was deleted and the hub had made hostID as a fork of it. It returns the one
+// on record. This and the two below are all that write it.
 func (s *Store) RecordThreadHost(ctx context.Context, threadID, hostID string) (string, error) {
 	if err := s.lockWriter(); err != nil {
 		return "", err
 	}
 	defer s.writeMu.Unlock()
 	owner, err := s.RecordedThreadHost(ctx, threadID)
-	if err != nil || owner != "" || s.replicaClosed(hostID, threadID) {
+	if err != nil || owner == hostID || s.replicaClosed(hostID, threadID) {
 		return cmp.Or(owner, hostID), err
 	}
+	if owner != "" {
+		forks, err := s.writer.Query(ctx, `SELECT 1 FROM hosts JOIN deleted_machines d ON d.host_id = ?1
+			WHERE id = ?2 AND json_valid(sandbox_json) AND json_extract(sandbox_json, '$.forkedFrom') = ?1`, owner, hostID)
+		if err != nil || len(forks.Values) == 0 {
+			return owner, err
+		}
+	}
+	// Without high_seq, a kept chat stays until that of the fork is read in full.
 	_, err = s.writer.Execute(ctx, `INSERT INTO remote_threads_replica (thread_id, host_id, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id`, threadID, hostID, timeToInt64(nowUTC()))
+		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id, high_seq = 0`, threadID, hostID, timeToInt64(nowUTC()))
 	return hostID, err
 }
 

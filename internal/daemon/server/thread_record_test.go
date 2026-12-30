@@ -264,3 +264,54 @@ func TestDeletingAClaimerSaysWhatIsNotKept(t *testing.T) {
 		t.Errorf("the hub's copy: %+v, %v", kept, err)
 	}
 }
+
+// A fork has the threads of its original. They are used on the original, and pass
+// to the fork when that is deleted, but to no other machine that has them.
+func TestThreadsPassToTheForkOfADeletedMachine(t *testing.T) {
+	f := newVMCaptainFixture(t, 3)
+	ctx := t.Context()
+	box := func(name string) string {
+		t.Helper()
+		res, err := f.app.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: name})
+		if err != nil || res.Host == nil {
+			t.Fatalf("SandboxCreate: %+v, %v", res, err)
+		}
+		return res.Host.ID
+	}
+	id := func(hostID string) string { return strings.TrimPrefix(hostID, "sbx_boat_") }
+	real := box("real")
+	forked, err := f.app.SandboxFork(ctx, protocol.SandboxForkParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: id(real), Name: "fork"})
+	if err != nil || forked.Host == nil {
+		t.Fatalf("SandboxFork: %+v, %v", forked, err)
+	}
+	box("claimer") // Listed before both.
+	th, err := f.vms[1].Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Mine", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.listed(t, th.ID, "")
+	for vm, title := range map[int]string{2: "On the fork", 3: "Claimed"} {
+		st := f.vms[vm].Store()
+		if _, err := st.CreateThread(ctx, protocol.ThreadCreateParams{ID: th.ID, Title: title, WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.CreateMessage(ctx, protocol.Message{ThreadID: th.ID, Role: "user", Status: "complete", Text: title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.listed(t, th.ID, ""); !slices.Equal(got, []string{real + " Mine"}) {
+		t.Fatalf("listed %q", got)
+	}
+	if _, err := f.app.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: id(real), Confirm: true, AllowHistoryLoss: true}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{forked.Host.ID + " On the fork"}
+	eventually(t, 15*time.Second, func() bool { return slices.Equal(f.listed(t, th.ID, ""), want) }, "the thread never passed to the fork")
+	msgs, err := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID})
+	if err != nil || len(msgs.Messages) != 1 || msgs.Messages[0].Text != "On the fork" {
+		t.Errorf("messages = %+v, %v", msgs, err)
+	}
+	if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Go on"}); err != nil {
+		t.Errorf("sent to the fork: %v", err)
+	}
+}
