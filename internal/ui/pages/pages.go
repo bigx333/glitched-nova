@@ -62,7 +62,9 @@ type Pages struct {
 	Issues      issuesPageState
 	Pulls       pullsPageState
 	Automations automationsPageState
-	Drive       drivePageState
+	Drive       drivePageState // of driveHub
+	driveHub    string
+	drives      map[string]drivePageState // by hub, with files that are open there
 	Memory      memoryPageState
 	Explore     explorePageState
 	Settings    settingsPageState

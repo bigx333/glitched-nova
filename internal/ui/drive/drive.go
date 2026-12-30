@@ -37,11 +37,20 @@ type State struct {
 	Problems    map[string]string    // Why a file can't be edited, by ReadKey.
 	Open        map[string]*OpenFile // By ReadKey.
 	Trouble     map[string]string    // Why a volume's files or versions couldn't be read.
+	loads       map[string]*load     // The last load of each volume.
+	seen        map[string]int       // The version of each volume that ReadFetched is about.
 	sending     state.InFlight
 
 	TreeRev *ui.Signal[int]
 	ReadRev *ui.Signal[int]
 	SaveRev *ui.Signal[int]
+}
+
+// load is one reading of a volume. It is of the version that the hub had told of
+// as it began, or of a newer one that it found.
+type load struct {
+	version int
+	stream  uint64 // The connection it began on.
 }
 
 func New() *State {
@@ -60,6 +69,8 @@ func New() *State {
 		Problems:      make(map[string]string),
 		Open:          make(map[string]*OpenFile),
 		Trouble:       make(map[string]string),
+		loads:         make(map[string]*load),
+		seen:          make(map[string]int),
 		TreeRev:       ui.NewSignal(0),
 		ReadRev:       ui.NewSignal(0),
 		SaveRev:       ui.NewSignal(0),
@@ -122,6 +133,9 @@ func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) 
 	})
 }
 
+// FetchVolume reads the files and versions of a volume. If the hub tells of a newer
+// version meanwhile, or the connection was made anew under a load that failed,
+// what came is obsolete and it is read again.
 func (ds *State) FetchVolume(st *state.AppState, volID string, refresh bool) {
 	if volID == "" {
 		return
@@ -129,15 +143,33 @@ func (ds *State) FetchVolume(st *state.AppState, volID string, refresh bool) {
 	if !refresh && (ds.TreeFetched[volID] || ds.TreeLoading[volID]) {
 		return
 	}
+	vol, _ := VolumeByID(st, volID)
+	this := &load{vol.CurrentVersion, st.EventStreamSeq}
+	ds.loads[volID] = this
 	ds.TreeLoading[volID] = true
 	var treeRes protocol.DriveTreeResult
 	var verRes protocol.DriveVersionsResult
 	var treeErr, verErr error
 	call(st, func(ctx context.Context, hub state.Backend) error {
-		treeErr = hub.Call(ctx, protocol.MethodDriveTree, protocol.DriveTreeParams{VolumeID: volID}, &treeRes)
+		// In this order the files are never older than the versions say.
 		verErr = hub.Call(ctx, protocol.MethodDriveVersions, protocol.IDParams{ID: volID}, &verRes)
+		treeErr = hub.Call(ctx, protocol.MethodDriveTree, protocol.DriveTreeParams{VolumeID: volID}, &treeRes)
 		return cmp.Or(treeErr, verErr)
-	}, func() { ds.TreeLoading[volID] = false }, func(err error) {
+	}, func() {
+		if ds.loads[volID] == this {
+			ds.TreeLoading[volID] = false
+		}
+	}, func(err error) {
+		if ds.loads[volID] != this {
+			return
+		}
+		for _, v := range verRes.Versions {
+			this.version = max(this.version, v.Version)
+		}
+		if vol, _ := VolumeByID(st, volID); vol.CurrentVersion > this.version || err != nil && st.EventStreamSeq != this.stream {
+			ds.FetchVolume(st, volID, true)
+			return
+		}
 		ds.TreeFetched[volID] = true
 		delete(ds.Trouble, volID)
 		if err != nil {
@@ -165,18 +197,10 @@ func (ds *State) FetchVolume(st *state.AppState, volID string, refresh bool) {
 			// The hub counts up from the first; what to go back to is near the end.
 			slices.SortStableFunc(verRes.Versions, func(a, b protocol.DriveVersion) int { return cmp.Compare(b.Version, a.Version) })
 			ds.Versions[volID] = verRes.Versions
-			if len(verRes.Versions) > 0 {
-				maxVer := 0
-				for _, v := range verRes.Versions {
-					if v.Version > maxVer {
-						maxVer = v.Version
-					}
-				}
-				for i := range st.DriveVolumes {
-					if st.DriveVolumes[i].ID == volID && maxVer > 0 {
-						st.DriveVolumes[i].CurrentVersion = maxVer
-						break
-					}
+			for i := range st.DriveVolumes {
+				if st.DriveVolumes[i].ID == volID {
+					st.DriveVolumes[i].CurrentVersion = this.version
+					break
 				}
 			}
 		}
@@ -379,8 +403,13 @@ func (ds *State) AskRestore(st *state.AppState, volID string, version int) {
 	if !ok {
 		return
 	}
-	restore := func() { ds.Restore(st, &v, version) }
 	unsaved := ds.ModifiedIn(v.ID)
+	lose := make(map[string]string, len(unsaved))
+	for _, relPath := range unsaved {
+		key := ReadKey(v.ID, relPath)
+		lose[key] = ds.Open[key].Buffer.String()
+	}
+	restore := func() { ds.Restore(st, &v, version, lose) }
 	if len(unsaved) == 0 {
 		restore()
 		return
@@ -388,7 +417,9 @@ func (ds *State) AskRestore(st *state.AppState, volID string, version int) {
 	st.Confirm(fmt.Sprintf("Restore v%d?", version), "Your unsaved changes are lost in "+strings.Join(unsaved, ", ")+".", "Restore", restore)
 }
 
-func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVersion int) {
+// Restore restores a version. Of the unsaved edits only lose is dropped, by
+// ReadKey: what was typed since stays, with the version it began from.
+func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVersion int, lose map[string]string) {
 	vid := vol.ID
 	vname := vol.Name
 	var restored protocol.DriveVolume
@@ -417,8 +448,9 @@ func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVe
 				delete(ds.ReadFetched, k)
 			}
 		}
-		for k := range ds.Open {
-			if strings.HasPrefix(k, prefix) {
+		for k, of := range ds.Open {
+			text, ok := lose[k]
+			if strings.HasPrefix(k, prefix) && (!of.Buffer.Modified() || ok && text == of.Buffer.String()) {
 				delete(ds.Open, k)
 			}
 		}
@@ -492,11 +524,12 @@ func (ds *State) Create(st *state.AppState, name string, done func(volID string)
 // a view that shows the volume.
 func (ds *State) Follow(st *state.AppState, active func() string) {
 	ui.Watch(active, func(vid, _ string) { ds.FetchVolume(st, vid, false) })
-	ui.Watch(func() bool {
+	ui.Watch(func() uint64 {
 		st.Track(state.DomainConnection)
-		return st.Connection == state.ConnConnected
-	}, func(connected, was bool) {
-		if vid := active(); connected && !was && ds.Trouble[vid] != "" {
+		return st.EventStreamSeq
+	}, func(_, _ uint64) {
+		// A load that is still on its way finds out itself.
+		if vid := active(); ds.Trouble[vid] != "" && !ds.TreeLoading[vid] && ds.loads[vid].stream != st.EventStreamSeq {
 			ds.FetchVolume(st, vid, true)
 		}
 	})
@@ -508,21 +541,15 @@ func (ds *State) Follow(st *state.AppState, active func() string) {
 		st.Track(state.DomainData)
 		vol, _ := VolumeByID(st, active())
 		return revision{vol.ID, vol.CurrentVersion}
-	}, func(now, prev revision) {
-		if now.id == "" || !ds.TreeFetched[now.id] || now.version == 0 {
+	}, func(now, _ revision) {
+		if l := ds.loads[now.id]; l != nil && !ds.TreeLoading[now.id] && now.version > l.version {
+			ds.FetchVolume(st, now.id, true)
+		}
+		// It may have changed while another page or volume was visible.
+		seen, known := ds.seen[now.id]
+		if ds.seen[now.id] = max(seen, now.version); now.id == "" || !known || now.version <= seen {
 			return
 		}
-		// Hints may have arrived while another page or volume was visible.
-		if now.id != prev.id {
-			if versions, ok := ds.Versions[now.id]; !ok || slices.ContainsFunc(versions, func(v protocol.DriveVersion) bool {
-				return v.Version >= now.version
-			}) {
-				return
-			}
-		} else if now.version <= prev.version {
-			return
-		}
-		ds.FetchVolume(st, now.id, true)
 		for k := range ds.ReadFetched {
 			if strings.HasPrefix(k, now.id+"\x00") {
 				delete(ds.ReadFetched, k)
@@ -546,7 +573,7 @@ type Mount struct {
 // the view that calls it is shown. synced runs after Sync.
 func NewMount(st *state.AppState, threadID func() string, synced func()) *Mount {
 	type target struct {
-		hub                   uint64
+		hub, stream           uint64
 		id, worktree, project string
 	}
 	m := &Mount{Path: ui.NewSignal(""), Busy: ui.NewSignal(false)}
@@ -586,10 +613,14 @@ func NewMount(st *state.AppState, threadID func() string, synced func()) *Mount 
 	ui.Watch(func() target {
 		st.Track(state.DomainNav, state.DomainThreads, state.DomainConnection)
 		if th, ok := st.KnownThread(threadID()); ok && th != nil {
-			return target{st.HubEpoch(), th.ID, th.WorktreePath, th.ProjectID}
+			return target{st.HubEpoch(), st.EventStreamSeq, th.ID, th.WorktreePath, th.ProjectID}
 		}
 		return target{}
-	}, func(t, _ target) {
+	}, func(t, was target) {
+		was.stream = t.stream
+		if t == was && m.Path.Peek() != "" {
+			return // Connected anew, and it is known.
+		}
 		generation++
 		shown = t.id
 		m.Path.Set("")

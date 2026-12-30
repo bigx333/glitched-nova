@@ -92,14 +92,43 @@ func (ds *drivePageState) openNewFile(volID, relPath, body string) {
 	ds.NewFileModal.Set(true)
 }
 
+// driveForHub has p.Drive be that of the hub in use. The last one's is kept, with
+// its unsaved edits, but none of its dialogs stays open.
+func (p *Pages) driveForHub(st *state.AppState) {
+	hub := st.ActiveHub.ID
+	if p.drives == nil {
+		p.drives, p.driveHub = make(map[string]drivePageState), hub
+	}
+	if hub == p.driveHub {
+		return
+	}
+	p.Drive.NewVolModal.Set(false)
+	p.Drive.NewFileModal.Set(false)
+	p.drives[p.driveHub] = p.Drive
+	next, ok := p.drives[hub]
+	if !ok {
+		next = newDrivePageState()
+	}
+	p.Drive, p.driveHub = next, hub
+}
+
 // RenderDrive renders Nova's unified Drive workspace combining Files (versioned
 // local volumes), Memory (agent memory topics), Skills (installed SKILL.md +
 // skills.sh directory), and MCP Servers (custom local servers + starter templates).
 func (p *Pages) RenderDrive(st *state.AppState, route state.Route) ui.Element {
 	p.ensureMarkdownLinks(st)
+	p.driveForHub(st)
 	ds := &p.Drive
 	pal := pagePalette(st)
-	st.TrackUnsaved("drive", func() []string { return append(ds.ModifiedIn(""), p.Memory.Unsaved()...) })
+	st.TrackUnsaved("drive", func() []string {
+		out := append(ds.ModifiedIn(""), p.Memory.Unsaved()...)
+		for hub, other := range p.drives {
+			if hub != p.driveHub {
+				out = append(out, other.ModifiedIn("")...)
+			}
+		}
+		return out
+	})
 
 	syncDriveRoute := func(r state.Route) {
 		normSection := normalizeDriveSection(r.Section)
