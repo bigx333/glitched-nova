@@ -1,8 +1,6 @@
 package mobile
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/egoist/mygo"
@@ -184,34 +182,17 @@ func renderGroupingSheet(st *state.AppState, s *Shell) {
 								gu.choosing.Set(false)
 								return
 							}
-							saveGrouping(st, gu, o.by)
+							st.SaveThreadGrouping(&gu.saving, o.by, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Grouping not changed", err.Error())
+									return
+								}
+								gu.choosing.Set(false)
+							})
 						})
 					}
 				})
 			})
 		})
-	})
-}
-
-// saveGrouping has the hub keep the grouping, and nothing else of the settings,
-// which another device may have changed. The lists follow once it has.
-func saveGrouping(st *state.AppState, gu *groupsUI, by state.ThreadGrouping) {
-	var now protocol.AppPreferences
-	asked := st.PreferencesSeq()
-	gu.saving.RunOnHub(st, "grouping", func(ctx context.Context, hub state.Backend) error {
-		patch, err := json.Marshal(map[string]string{"sidebarGroup": string(by)})
-		if err != nil {
-			return err
-		}
-		return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, &now)
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Grouping not changed", err.Error())
-			return
-		}
-		gu.choosing.Set(false)
-		// If another save got in between, the hub's news of the change brings it.
-		st.ApplyHubPreferences(now, asked)
-		st.Touch(state.DomainTheme, state.DomainSidebar, state.DomainData)
 	})
 }

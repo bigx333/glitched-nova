@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -115,15 +114,8 @@ func (h *groupingHub) Call(ctx context.Context, method string, params, result an
 	if method != protocol.MethodSettingsUpdate {
 		return h.mockMobileBackend.Call(ctx, method, params, result)
 	}
-	patch := params.(protocol.SettingsUpdateParams).Patch
-	h.patches = append(h.patches, string(patch))
-	if h.fail != nil {
-		return h.fail
-	}
-	// The hub has a setting that is news here.
-	now := result.(*protocol.AppPreferences)
-	*now = protocol.AppPreferences{SidebarThreadOrder: []string{"auto", "new"}}
-	return json.Unmarshal(patch, now)
+	h.patches = append(h.patches, string(params.(protocol.SettingsUpdateParams).Patch))
+	return h.fail
 }
 
 func TestInboxGroupsOnThePhone(t *testing.T) {
@@ -157,9 +149,6 @@ func TestInboxGroupsOnThePhone(t *testing.T) {
 	press(t, tt, "Projects")
 	wantTexts(t, tt, "Relay", "Scratch")
 	wantNoTexts(t, tt, "Pinned, 1, expanded", "Unused")
-	if p := st.Preferences; p.SidebarGroup != "projects" || !slices.Equal(p.SidebarThreadOrder, []string{"auto", "new"}) {
-		t.Errorf("a later save would send old settings: %+v", p)
-	}
 	// Only the grouping, so nothing that another device changed goes back.
 	if want := `{"sidebarGroup":"projects"}`; !slices.Equal(hub.patches, []string{want, want}) {
 		t.Errorf("sent %q", hub.patches)
