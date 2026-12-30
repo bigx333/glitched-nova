@@ -623,7 +623,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		case other:
 			if captain, err := s.captain(ctx, l.CaptainID); err == nil {
 				err = s.correctCrew(ctx, hostID, joinCrewRequest(t.ThreadID, s.crewCaptain(ctx, captain, l.ParentThreadID), []string{t.CaptainID}))
-				if mapRPCError(err).Code == protocol.ErrCodeInvalidRequest {
+				if err != nil && mapRPCError(err).Code == protocol.ErrCodeInvalidRequest {
 					if _, told := s.oldCrewHosts.LoadOrStore(hostID, true); !told {
 						log.Printf("crew on %s: its Nova is too old to correct whose crew a thread there is. Update it.", hostID)
 					}
