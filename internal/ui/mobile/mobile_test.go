@@ -31,6 +31,7 @@ type refusal struct {
 }
 
 type mockMobileBackend struct {
+	afterPlan protocol.PermissionMode // what a thread gets back
 	state.BaseBackend
 
 	mu                sync.Mutex
@@ -327,6 +328,9 @@ func (m *mockMobileBackend) UpdateThread(_ context.Context, p protocol.ThreadUpd
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.updated = append(m.updated, p)
+	if p.LeavePlan {
+		return protocol.Thread{ID: p.ID, PermissionMode: m.afterPlan}, nil
+	}
 	return protocol.Thread{ID: p.ID}, nil
 }
 

@@ -88,13 +88,14 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 // togglePlan begins or ends the plan mode of a chat, or of the new one if
 // threadID is "".
 func (s *Shell) togglePlan(st *state.AppState, threadID string) {
-	draft := protocol.Thread{PermissionMode: s.newThreadParams(st).PermissionMode}
-	if s.DraftSettingsOf == "" { // Else they are of the thread that was open.
-		draft.AccessBeforePlan = s.draftBeforePlan
+	if s.DraftSettingsOf != "" { // They are of the thread that was open.
+		s.draftBeforePlan = ""
 	}
-	if next, ok := thread.TogglePlan(st, threadID, draft); ok {
+	before := s.draftBeforePlan
+	if p, ok := thread.TogglePlan(st, threadID, s.newThreadParams(st).PermissionMode, &before); ok {
 		th, _ := chatThread(st, threadID)
-		changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{PermissionMode: &next})
+		changeThreadSettings(st, s, th, p)
+		s.draftBeforePlan = before
 	}
 }
 

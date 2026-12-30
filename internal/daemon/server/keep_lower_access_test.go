@@ -51,3 +51,36 @@ func TestAMessageWithAnUnknownAccessIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// The machine of a thread knows what it had before plan mode, and follows its
+// own default. An agent can't use that to get more.
+func TestLeavingPlanOnAnotherMachine(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	const none, plan, ask, full = protocol.PermissionMode(""), protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	vm := f.vms[0].Store()
+	for st, mode := range map[*store.Store]protocol.PermissionMode{f.hub.Store(): full, vm: ask} {
+		if _, err := st.UpdatePreferences(ctx, []byte(`{"defaultPermissions":"`+string(mode)+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, had := range []protocol.PermissionMode{none, full} {
+		if _, err := vm.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &had}); err != nil {
+			t.Fatal(err)
+		}
+		mode, older := plan, ask
+		if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &mode}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = newAgentClient(t, f.vms[0], painter.ID).ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &older, LeavePlan: true})
+		if th, err := vm.GetThread(ctx, painter.ID); err != nil || th.PermissionMode != plan {
+			t.Errorf("its agent took it from plan mode to %q, %v", th.PermissionMode, err)
+		}
+		th, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &older, LeavePlan: true})
+		if err != nil || th.PermissionMode != had {
+			t.Errorf("it had %q and got %+v, %v", had, th, err)
+		}
+	}
+}

@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -309,32 +308,6 @@ func (m PermissionMode) AllowsLess(other PermissionMode) bool {
 	return slices.Index(order, m.OrPlan()) < slices.Index(order, other.OrPlan())
 }
 
-// byDefault stands in Thread.AccessBeforePlan for a thread that followed the
-// default, as empty means that nothing is known.
-const byDefault PermissionMode = "default"
-
-// SetAccess changes the access of t. Plan mode remembers the one before it.
-func (t *Thread) SetAccess(mode PermissionMode) {
-	if mode != PermissionPlan {
-		t.AccessBeforePlan = ""
-	} else if t.PermissionMode != PermissionPlan {
-		t.AccessBeforePlan = cmp.Or(t.PermissionMode, byDefault)
-	}
-	t.PermissionMode = mode
-}
-
-// AccessAfterPlan is what t gets back when its plan mode ends: what it had
-// before, or Supervised if that isn't known or is Plan by now.
-func (t *Thread) AccessAfterPlan(defaultNow PermissionMode) PermissionMode {
-	if t.AccessBeforePlan != byDefault {
-		return cmp.Or(t.AccessBeforePlan, PermissionSupervised)
-	}
-	if defaultNow == PermissionPlan {
-		return PermissionSupervised
-	}
-	return ""
-}
-
 // Valid reports whether m is empty (inherit the default) or a known mode.
 func (m PermissionMode) Valid() bool {
 	switch m {
@@ -460,8 +433,6 @@ type Thread struct {
 	Effort          ReasoningEffort   `json:"effort,omitempty"`
 	Speed           ModelSpeed        `json:"speed,omitempty"`
 	PermissionMode  PermissionMode    `json:"permissionMode,omitempty"`
-	// AccessBeforePlan is what SetAccess found when it began plan mode.
-	AccessBeforePlan PermissionMode `json:"accessBeforePlan,omitempty"`
 	// LivePermissionMode is what the running turn was started with. Only thread.get gives it.
 	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
 	WorktreePath    string          `json:"worktreePath,omitempty"`

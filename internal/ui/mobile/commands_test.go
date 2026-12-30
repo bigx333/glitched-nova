@@ -346,8 +346,8 @@ func TestMobilePlanMode(t *testing.T) {
 		had, chip := full, "Access Full access"
 		if id != "" { // It gets its own access back, not the default.
 			th, _ := st.FindThread(id)
-			th.PermissionMode = protocol.PermissionSupervised
-			had, chip = th.PermissionMode, "Access Ask for approval"
+			had, chip = protocol.PermissionAutoEdit, "Access Approve for me"
+			th.PermissionMode, be.afterPlan = had, had
 		}
 		now := func() protocol.PermissionMode {
 			if id == "" {

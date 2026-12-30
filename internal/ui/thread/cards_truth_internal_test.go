@@ -280,40 +280,104 @@ func TestNoResumeIsPromisedForAFarLimit(t *testing.T) {
 	}
 }
 
-// Plan mode gives back what a chat had, not a default that allows more.
-func TestPlanModeGivesBackTheAccessBefore(t *testing.T) {
+// planHub is a hub with one thread, which gets back once it leaves plan mode.
+type planHub struct {
+	state.BaseBackend
+	back   protocol.PermissionMode
+	refuse bool
+	asked  []protocol.ThreadUpdateParams
+}
+
+func (h *planHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	h.asked = append(h.asked, p)
+	if h.refuse {
+		return protocol.Thread{}, errRefused
+	}
+	th := protocol.Thread{ID: p.ID, PermissionMode: *p.PermissionMode}
+	if p.LeavePlan {
+		th.PermissionMode = h.back
+	}
+	return th, nil
+}
+
+// The app only asks to leave plan mode, and shows what the thread's machine
+// says. What it tried before without success plays no part.
+func TestLeavingPlanShowsWhatTheMachineSays(t *testing.T) {
+	const plan, ask, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	for name, c := range map[string]struct{ back, thread, shown protocol.PermissionMode }{
+		"its own":     {protocol.PermissionAutoEdit, protocol.PermissionAutoEdit, protocol.PermissionAutoEdit},
+		"approval":    {ask, ask, ask},
+		"the default": {"", "", full},
+	} {
+		hub := &planHub{back: c.back, refuse: true}
+		st := state.NewAppState(hub)
+		st.Preferences.DefaultPermissions = full
+		st.Threads = []protocol.Thread{{ID: "t", PermissionMode: plan}}
+		cs := newComposerStateFor(st, "t")
+		more := full
+		cs.changeSettings(st, "t", protocol.ThreadUpdateParams{PermissionMode: &more})
+		if got := cs.PermissionMode.Peek(); got != plan || st.Threads[0].PermissionMode != plan {
+			t.Errorf("%s: after a refusal it has %q, shown %q", name, st.Threads[0].PermissionMode, got)
+		}
+		hub.refuse, hub.asked = false, nil
+		runBuiltinSlashCommand("/plan", st, cs, composerOptions{ThreadID: "t"})
+		if len(hub.asked) != 1 || !hub.asked[0].LeavePlan || *hub.asked[0].PermissionMode != ask {
+			t.Errorf("%s: the hub was asked %+v", name, hub.asked)
+		}
+		if got := cs.PermissionMode.Peek(); got != c.shown || st.Threads[0].PermissionMode != c.thread {
+			t.Errorf("%s: it has %q, shown %q", name, st.Threads[0].PermissionMode, got)
+		}
+	}
+}
+
+// A new chat has no machine yet: it gets back what was picked for it, not a
+// default that allows more.
+func TestPlanModeOfANewChatGivesBackThePick(t *testing.T) {
 	const plan, ask, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
 	for name, c := range map[string]struct {
-		id             string
-		had, byDefault protocol.PermissionMode
-		thread, shown  protocol.PermissionMode // after plan mode
+		picks                 []protocol.PermissionMode
+		byDefault, afterwards protocol.PermissionMode
 	}{
-		"a thread of its own":          {id: "t", had: ask, byDefault: full, thread: ask, shown: ask},
-		"a thread with the default":    {id: "t", byDefault: full, shown: full},
-		"a new chat with its own":      {had: ask, byDefault: full, shown: ask},
-		"a new chat with the default":  {byDefault: full, shown: full},
-		"a new chat in plan already":   {byDefault: plan, shown: ask},
-		"an older thread in plan mode": {id: "t", had: plan, byDefault: full, thread: ask, shown: ask},
+		"its own":                 {picks: []protocol.PermissionMode{ask}, byDefault: full, afterwards: ask},
+		"the default":             {byDefault: full, afterwards: full},
+		"in plan already":         {byDefault: plan, afterwards: ask},
+		"picked after plan began": {picks: []protocol.PermissionMode{full, plan, ask}, byDefault: full, afterwards: ask},
 	} {
-		st := state.NewAppState(&pickyHub{refuse: func(int) bool { return false }})
+		st := state.NewAppState(nil)
 		st.Preferences.DefaultPermissions = c.byDefault
-		st.Threads = []protocol.Thread{{ID: "t", PermissionMode: c.had}}
-		cs := newComposerStateFor(st, c.id)
-		if c.id == "" && c.had != "" {
-			cs.UserPickedPerm = true
-			cs.changeSettings(st, "", protocol.ThreadUpdateParams{PermissionMode: &c.had})
+		cs := newComposerStateFor(st, "")
+		plans := func() { runBuiltinSlashCommand("/plan", st, cs, composerOptions{IsHome: true}) }
+		for _, mode := range c.picks {
+			if cs.UserPickedPerm = true; mode == plan {
+				plans()
+			} else {
+				cs.changeSettings(st, "", protocol.ThreadUpdateParams{PermissionMode: &mode})
+			}
 		}
-		opts := composerOptions{ThreadID: c.id, IsHome: c.id == ""}
 		if cs.PermissionMode.Peek() != plan {
-			runBuiltinSlashCommand("/plan", st, cs, opts)
+			plans()
 			if got := cs.PermissionMode.Peek(); got != plan {
 				t.Fatalf("%s: /plan gives %q", name, got)
 			}
 		}
-		runBuiltinSlashCommand("/plan", st, cs, opts)
-		if got := cs.PermissionMode.Peek(); got != c.shown || c.id != "" && st.Threads[0].PermissionMode != c.thread {
-			t.Errorf("%s: after plan mode the composer has %q, the thread %q", name, got, st.Threads[0].PermissionMode)
+		plans()
+		if got := cs.PermissionMode.Peek(); got != c.afterwards {
+			t.Errorf("%s: after plan mode it has %q", name, got)
 		}
+	}
+}
+
+// /plan stays in the draft while the thread isn't known.
+func TestPlanWaitsForTheThread(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "t"}}
+	for text, want := range map[string]bool{"/plan": true, " /PLAN now": true, "/planner": false, "plan": false, "": false} {
+		if PlanWaits(st, "later", text) != want || PlanWaits(st, "t", text) || PlanWaits(st, "", text) {
+			t.Errorf("%q", text)
+		}
+	}
+	if !hasToast(st, "This chat is still loading") {
+		t.Errorf("toasts %+v", st.Toasts)
 	}
 }
 

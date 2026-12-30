@@ -373,11 +373,14 @@ func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p p
 func (s *Shell) editDraftSettings(edit func(*protocol.Thread)) {
 	t := protocol.Thread{
 		ProviderID: s.DraftProviderID, ModelID: s.DraftModelID, Effort: s.DraftEffort,
-		Speed: s.DraftSpeed, PermissionMode: s.DraftPermission, AccessBeforePlan: s.draftBeforePlan, ProjectID: s.DraftProjectID,
+		Speed: s.DraftSpeed, PermissionMode: s.DraftPermission, ProjectID: s.DraftProjectID,
 	}
 	edit(&t)
 	s.DraftProviderID, s.DraftModelID, s.DraftEffort = t.ProviderID, t.ModelID, t.Effort
-	s.DraftSpeed, s.DraftPermission, s.draftBeforePlan, s.DraftProjectID = t.Speed, t.PermissionMode, t.AccessBeforePlan, t.ProjectID
+	s.DraftSpeed, s.DraftPermission, s.DraftProjectID = t.Speed, t.PermissionMode, t.ProjectID
+	if s.DraftPermission != protocol.PermissionPlan {
+		s.draftBeforePlan = ""
+	}
 	s.touch()
 }
 

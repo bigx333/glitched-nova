@@ -26,13 +26,7 @@ var threadSettings = []threadSetting{
 	newThreadSetting("model", func(t *protocol.Thread) *string { return &t.ModelID }, func(p protocol.ThreadUpdateParams) *string { return p.ModelID }),
 	newThreadSetting("effort", func(t *protocol.Thread) *protocol.ReasoningEffort { return &t.Effort }, func(p protocol.ThreadUpdateParams) *protocol.ReasoningEffort { return p.Effort }),
 	newThreadSetting("speed", func(t *protocol.Thread) *protocol.ModelSpeed { return &t.Speed }, func(p protocol.ThreadUpdateParams) *protocol.ModelSpeed { return p.Speed }),
-	accessSetting(),
-}
-
-func accessSetting() threadSetting {
-	set := newThreadSetting("access", func(t *protocol.Thread) *protocol.PermissionMode { return &t.PermissionMode }, func(p protocol.ThreadUpdateParams) *protocol.PermissionMode { return p.PermissionMode })
-	set.set = func(t *protocol.Thread, v string) { t.SetAccess(protocol.PermissionMode(v)) } // As the hub does.
-	return set
+	newThreadSetting("access", func(t *protocol.Thread) *protocol.PermissionMode { return &t.PermissionMode }, func(p protocol.ThreadUpdateParams) *protocol.PermissionMode { return p.PermissionMode }),
 }
 
 func newThreadSetting[T ~string](name string, of func(*protocol.Thread) *T, in func(protocol.ThreadUpdateParams) *T) threadSetting {
@@ -193,8 +187,9 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 
 func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 	pick, backend, epoch := f.waiting[0], s.Backend, s.HubEpoch()
-	s.runAsync(s.MessageTimeout(threadID, threadSettingsTimeout), func(ctx context.Context) error {
-		_, err := backend.UpdateThread(ctx, pick.params)
+	var answer protocol.Thread
+	s.runAsync(s.MessageTimeout(threadID, threadSettingsTimeout), func(ctx context.Context) (err error) {
+		answer, err = backend.UpdateThread(ctx, pick.params)
 		return err
 	}, func(err error) {
 		pick = f.waiting[0]
@@ -212,6 +207,14 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 		}
 		f.waiting = f.waiting[1:]
 		if err == nil {
+			if pick.params.LeavePlan && answer.ID != "" { // Its machine chose the access.
+				pick.params.PermissionMode = &answer.PermissionMode
+				for i, set := range threadSettings {
+					if v, ok := set.picked(pick.params); ok {
+						f.known[knownSetting{i, v}] = true
+					}
+				}
+			}
 			ApplyThreadSettings(&f.thread, pick.params)
 			ApplyThreadSettings(&f.view, pick.params)
 		} else {

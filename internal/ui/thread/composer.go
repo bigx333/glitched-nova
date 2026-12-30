@@ -75,7 +75,7 @@ type composerState struct {
 	Initialized            bool
 	UserPickedModel        bool
 	UserPickedPerm         bool
-	beforePlan             protocol.PermissionMode // of a new chat, while UserPickedPerm
+	beforePlan             protocol.PermissionMode // of a new chat in plan mode
 	UserPickedSpeed        bool
 	threadSeen             threadRunsWith // what the thread ran with when last looked at
 	SkipPersistDefaultPerm bool
@@ -1184,22 +1184,16 @@ func (cs *composerState) changeSettings(st *state.AppState, threadID string, p p
 	})
 }
 
-func (cs *composerState) settings() protocol.Thread {
+// editSettings edits the composer's settings as those of a thread.
+func (cs *composerState) editSettings(edit func(*protocol.Thread)) {
 	t := protocol.Thread{
 		ProviderID: cs.ProviderID.Peek(), ModelID: cs.ModelID.Peek(), Effort: cs.Effort.Peek(),
 		Speed: cs.Speed.Peek(), PermissionMode: cs.PermissionMode.Peek(),
 	}
-	if cs.UserPickedPerm {
-		t.AccessBeforePlan = cs.beforePlan
-	}
-	return t
-}
-
-// editSettings edits the composer's settings as those of a thread.
-func (cs *composerState) editSettings(edit func(*protocol.Thread)) {
-	t := cs.settings()
 	edit(&t)
-	cs.beforePlan = t.AccessBeforePlan
+	if t.PermissionMode != protocol.PermissionPlan {
+		cs.beforePlan = ""
+	}
 	// The speed goes last: a model without it clears it.
 	cs.ProviderID.Set(t.ProviderID)
 	cs.ModelID.Set(t.ModelID)
@@ -1348,6 +1342,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 {
+			return false
+		}
+		if PlanWaits(st, opts.ThreadID, trimmed) {
 			return false
 		}
 		// Built-in commands send nothing, so attachments cannot block them.
@@ -3100,7 +3097,7 @@ func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOption
 						}
 						return
 					}
-					if runBuiltinSlashCommand(sc.Command, st, cs, opts) {
+					if !PlanWaits(st, opts.ThreadID, sc.Command) && runBuiltinSlashCommand(sc.Command, st, cs, opts) {
 						cs.resetDraft("")
 					}
 				})
@@ -3166,9 +3163,9 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		}
 		return false
 	case "/plan":
-		if next, ok := TogglePlan(st, opts.ThreadID, cs.settings()); ok {
+		if p, ok := TogglePlan(st, opts.ThreadID, cs.PermissionMode.Peek(), &cs.beforePlan); ok {
 			cs.UserPickedPerm = true
-			cs.changeSettings(st, opts.ThreadID, protocol.ThreadUpdateParams{PermissionMode: &next})
+			cs.changeSettings(st, opts.ThreadID, p)
 		}
 		return true
 	case "/fork":

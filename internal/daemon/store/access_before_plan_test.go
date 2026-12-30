@@ -6,27 +6,34 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// The hub remembers what a thread had before plan mode, for every app, until
-// something else is chosen.
-func TestPlanModeRemembersTheAccessBefore(t *testing.T) {
+// Plan mode ends with what the thread had before it, which only its machine
+// knows, whatever an app shows at that moment.
+func TestLeavingPlanGivesBackTheAccessBefore(t *testing.T) {
 	const none, plan, ask, full = protocol.PermissionMode(""), protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	type modes = []protocol.PermissionMode
 	for name, c := range map[string]struct {
 		created  protocol.PermissionMode
-		changes  []protocol.PermissionMode
+		changes  modes
 		guarded  bool
 		defaults protocol.PermissionMode // now
 		back     protocol.PermissionMode
 	}{
-		"asked for approval":   {created: ask, changes: []protocol.PermissionMode{plan}, defaults: full, back: ask},
-		"had full access":      {created: full, changes: []protocol.PermissionMode{plan}, defaults: ask, back: full},
-		"twice to plan":        {created: full, changes: []protocol.PermissionMode{plan, plan}, back: full},
-		"lowered by a turn":    {created: full, changes: []protocol.PermissionMode{plan}, guarded: true, back: full},
-		"followed the default": {created: none, changes: []protocol.PermissionMode{plan}, defaults: full, back: none},
-		"which is plan now":    {created: none, changes: []protocol.PermissionMode{plan}, defaults: plan, back: ask},
-		"was always in plan":   {created: plan, defaults: full, back: ask},
-		"another in between":   {created: full, changes: []protocol.PermissionMode{plan, ask, plan}, back: ask},
+		"asked for approval":         {created: ask, changes: modes{plan}, defaults: full, back: ask},
+		"had full access":            {created: full, changes: modes{plan}, defaults: ask, back: full},
+		"twice to plan":              {created: full, changes: modes{plan, plan}, back: full},
+		"lowered by a turn":          {created: full, changes: modes{plan}, guarded: true, back: full},
+		"followed the default":       {created: none, changes: modes{plan}, defaults: full, back: none},
+		"which is plan now":          {created: none, changes: modes{plan}, defaults: plan, back: ask},
+		"in plan by default":         {created: none, defaults: plan, back: ask},
+		"was always in plan":         {created: plan, defaults: full, back: ask},
+		"another app in between":     {created: full, changes: modes{plan, ask, plan}, back: ask},
+		"another app ended it":       {created: full, changes: modes{plan, ask}, back: ask},
+		"another app gave it access": {created: ask, changes: modes{plan, full}, back: full},
 	} {
 		st := openTestStore(t)
+		if _, err := st.UpdatePreferences(t.Context(), []byte(`{"defaultPermissions":"`+string(c.defaults)+`"}`)); err != nil {
+			t.Fatal(err)
+		}
 		th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "T", PermissionMode: c.created})
 		if err != nil {
 			t.Fatal(err)
@@ -36,15 +43,11 @@ func TestPlanModeRemembersTheAccessBefore(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if th, err = st.GetThread(t.Context(), th.ID); err != nil || th.PermissionMode != plan {
-			t.Fatalf("%s: it has %q, %v", name, th.PermissionMode, err)
-		}
-		back := th.AccessAfterPlan(c.defaults)
-		if back != c.back {
-			t.Errorf("%s: it gets %q back, want %q", name, back, c.back)
-		}
-		if th, err = st.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &back}); err != nil || th.PermissionMode != back || th.AccessBeforePlan != "" {
-			t.Errorf("%s: after plan mode it has %q and remembers %q, %v", name, th.PermissionMode, th.AccessBeforePlan, err)
+		older := ask  // what an older machine would take
+		for range 2 { // The second time, plan mode is over.
+			if th, err = st.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &older, LeavePlan: true}); err != nil || th.PermissionMode != c.back {
+				t.Errorf("%s: it has %q, %v, want %q", name, th.PermissionMode, err, c.back)
+			}
 		}
 	}
 }

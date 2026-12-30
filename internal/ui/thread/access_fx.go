@@ -3,6 +3,7 @@ package thread
 import (
 	"cmp"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -110,41 +111,55 @@ func CaptainAccessMenu(m *ui.Menu, st *state.AppState, captainID string) {
 	})
 }
 
-// TogglePlan is what /plan does in a chat, or in a new one if threadID is "",
-// with the settings in draft: it says which access to change to, if any, and
-// tells the user.
-func TogglePlan(st *state.AppState, threadID string, draft protocol.Thread) (next protocol.PermissionMode, ok bool) {
-	byDefault := protocol.PermissionMode("")
-	if st != nil {
-		byDefault = st.Preferences.DefaultPermissions
+// PlanWaits tells the user that /plan can't be done yet, if that is what text
+// says: a chat opened by a link shows before its thread is known.
+func PlanWaits(st *state.AppState, threadID, text string) bool {
+	if fields := strings.Fields(text); st == nil || threadID == "" || len(fields) == 0 || !strings.EqualFold(fields[0], "/plan") {
+		return false
 	}
+	if _, known := st.KnownThread(threadID); known {
+		return false
+	}
+	st.PushToast(state.ToastInfo, "This chat is still loading", "Its access was not changed. Try again in a moment.")
+	return true
+}
+
+// TogglePlan is what /plan does in a chat with the access now, or in a new one
+// if threadID is "": it says what to change, if anything, and tells the user. A
+// thread's machine knows what it had before plan mode, a new chat has it in
+// before.
+func TogglePlan(st *state.AppState, threadID string, now protocol.PermissionMode, before *protocol.PermissionMode) (p protocol.ThreadUpdateParams, ok bool) {
+	plan, ask := protocol.PermissionPlan, protocol.PermissionSupervised
 	if st != nil && threadID != "" {
-		th, found := st.KnownThread(threadID)
-		if !found {
-			st.PushToast(state.ToastInfo, "This chat is still loading", "Its access was not changed. Try again in a moment.")
-			return "", false
+		if PlanWaits(st, threadID, "/plan") {
+			return p, false
 		}
-		if th.Kind == protocol.ThreadKindCaptain {
+		th, _ := st.KnownThread(threadID)
+		if now = cmp.Or(th.PermissionMode, st.Preferences.DefaultPermissions); th.Kind == protocol.ThreadKindCaptain {
 			// A Captain has no access picker to come back with, so plan mode can
 			// only be ended there, not begun.
-			if access := st.CaptainAccess(th); access != protocol.PermissionPlan {
+			if access := st.CaptainAccess(th); access != plan {
 				st.PushToast(state.ToastInfo, "No plan mode here", captainAccessNote(access))
-				return "", false
+				return p, false
 			}
-			return protocol.PermissionSupervised, true
+			return protocol.ThreadUpdateParams{PermissionMode: &ask}, true
 		}
-		draft = *th
+		if now == plan {
+			return protocol.ThreadUpdateParams{PermissionMode: &ask, LeavePlan: true}, true
+		}
+		return protocol.ThreadUpdateParams{PermissionMode: &plan}, true
 	}
-	next = protocol.PermissionPlan
-	title, body := "Plan mode enabled", "Agent will operate read-only until switched back."
-	if cmp.Or(draft.PermissionMode, byDefault) == protocol.PermissionPlan {
-		next = draft.AccessAfterPlan(byDefault)
-		title, body = "Plan mode disabled", fmt.Sprintf("Switched thread permissions back to %s.", cmp.Or(next, byDefault, protocol.PermissionSupervised))
+	next, title, body := plan, "Plan mode enabled", "Agent will operate read-only until switched back."
+	if now == plan {
+		next, *before = cmp.Or(*before, ask), ""
+		title, body = "Plan mode disabled", fmt.Sprintf("Switched thread permissions back to %s.", next)
+	} else {
+		*before = now
 	}
-	if st != nil && threadID == "" { // The hub can still refuse it for a thread.
+	if st != nil {
 		st.PushToast(state.ToastInfo, title, body)
 	}
-	return next, true
+	return protocol.ThreadUpdateParams{PermissionMode: &next}, true
 }
 
 func accessModeColor(mode protocol.PermissionMode, p theme.Palette) style.Color {
