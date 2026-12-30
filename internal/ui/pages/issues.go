@@ -410,35 +410,7 @@ func renderIssuesBulkBar(st *state.AppState, is *issuesPageState, states *ui.Mem
 		subtleActionButton("iss-bulk-archive", "tray.full", "Archive", false, func() { keep(st.ArchiveIssues(selectedIDs.Peek())) })
 
 		subtleActionButton("iss-bulk-delete", "trash", "Delete", true, func() {
-			toDelete := append([]string(nil), selectedIDs.Peek()...)
-			st.Modal = &state.ModalState{
-				Kind:         "confirm",
-				Title:        fmt.Sprintf("Delete %d issue(s)?", len(toDelete)),
-				Body:         "This removes the selected local issue records permanently.",
-				ConfirmLabel: "Delete",
-				Danger:       true,
-				OnConfirm: func() {
-					for _, id := range toDelete {
-						iid := id
-						runRPC(st, func(ctx context.Context) error {
-							return st.Backend.Call(ctx, protocol.MethodIssueDelete, protocol.IDParams{ID: iid}, nil)
-						}, func(err error) {
-							if err != nil {
-								st.PushToast(state.ToastError, "Delete failed", err.Error())
-								return
-							}
-							st.Issues = slices.DeleteFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == iid })
-							if is.SelectedIssueID.Peek() == iid {
-								is.SelectedIssueID.Set("")
-							}
-							st.Touch(state.DomainData)
-						})
-					}
-					is.Selected.Clear()
-					st.PushToast(state.ToastInfo, "Deleted issues", fmt.Sprintf("Removed %d issue(s)", len(toDelete)))
-				},
-			}
-			st.Touch(state.DomainModal)
+			st.AskDeleteIssues(selectedIDs.Peek, func() { is.Selected.Clear() })
 		})
 	}, pal)
 }
@@ -992,6 +964,13 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								return "Unassigned"
 							})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 						})
+						ui.DynamicOn(func() protocol.IssueGitHub {
+							st.Track(state.DomainData)
+							if cur := findIssue(); cur != nil && cur.GitHub != nil {
+								return *cur.GitHub
+							}
+							return protocol.IssueGitHub{}
+						}, func(g protocol.IssueGitHub) { renderIssueGitHub(g, pal) })
 						propRow("Updated", func() {
 							theme.Tabular(theme.Body.Apply(ui.Text(func() string {
 								st.Track(state.DomainData)
@@ -1238,6 +1217,31 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 					})
 				})
 		})
+}
+
+// renderIssueGitHub shows the issue's number on GitHub, and why it doesn't sync.
+func renderIssueGitHub(g protocol.IssueGitHub, pal *ui.Memo[theme.Palette]) {
+	if g == (protocol.IssueGitHub{}) {
+		return
+	}
+	c := ui.Current()
+	propRow("GitHub", func() {
+		if g.Number == 0 {
+			theme.Body.Apply(ui.Text("Not there yet")).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+		} else {
+			theme.Button("iss-github", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "arrow.up.right.square", Label: g.Label(), Tooltip: "Open on GitHub"}).
+				Style(style.Margin(0, 0, 0, -theme.Space8)).
+				Disabled(!state.IsWebLink(g.URL)).
+				OnClick(func() { c.OpenURL(g.URL) })
+		}
+		if g.Author != "" {
+			theme.Small.Apply(ui.Text("by "+g.Author)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+		}
+	})
+	if g.Problem != "" {
+		theme.Small.Apply(ui.Text(g.Problem)).Key("iss-github-problem").
+			Style(style.TextColor(func() style.Color { return pal.Get().DangerInk }), style.Width(style.Fill), style.Padding(0, 0, theme.Space8, 0))
+	}
 }
 
 func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Memo[[]protocol.IssueState], pal *ui.Memo[theme.Palette]) {

@@ -1,36 +1,19 @@
 package pages
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/redact"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
-
-type starterMCPTemplate struct {
-	Name        string
-	Description string
-	Transport   protocol.MCPTransport
-	Command     string
-	Args        []string
-	URL         string
-}
-
-var starterMCPTemplates = []starterMCPTemplate{
-	{Name: "Filesystem", Description: "Safe sandboxed read/write access to local project directories.", Transport: protocol.MCPTransportStdio, Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-filesystem", "."}},
-	{Name: "GitHub", Description: "Issues, pull requests, and repository search via local token.", Transport: protocol.MCPTransportStdio, Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-github"}},
-	{Name: "Playwright", Description: "Headless browser inspection, screenshots, and UI verification.", Transport: protocol.MCPTransportStdio, Command: "npx", Args: []string{"-y", "@playwright/mcp@latest"}},
-	{Name: "PostgreSQL", Description: "Read-only schema inspection and local SQL queries.", Transport: protocol.MCPTransportStdio, Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-postgres"}},
-}
 
 type explorePageState struct {
 	ActiveTab       int // Legacy compat: 0=Skills, 1=MCP Servers (delegates to Drive)
@@ -61,6 +44,13 @@ type explorePageState struct {
 	sending state.InFlight
 }
 
+func (es *explorePageState) mcpDraft() state.MCPDraft {
+	return state.MCPDraft{
+		Name: es.MCPDraftName.Peek(), Transport: es.MCPDraftTransport.Peek(),
+		Command: es.MCPDraftCommand.Peek(), Args: es.MCPDraftArgs.Peek(), URL: es.MCPDraftURL.Peek(),
+	}
+}
+
 func newExplorePageState() explorePageState {
 	return explorePageState{
 		SkillsSubTab:      ui.NewSignal(0),
@@ -80,23 +70,6 @@ func newExplorePageState() explorePageState {
 	}
 }
 
-// formatScopeLabel returns the capitalized display label for a skill scope.
-func formatScopeLabel(scope string) string {
-	switch strings.ToLower(strings.TrimSpace(scope)) {
-	case "global":
-		return "Global"
-	case "drive":
-		return "Drive"
-	case "catalog":
-		return "Catalog"
-	case "project", "":
-		return "Project"
-	default:
-		s := strings.TrimSpace(scope)
-		return strings.ToUpper(s[:1]) + s[1:]
-	}
-}
-
 // RenderExplore delegates legacy RouteExplore navigation to the unified Drive
 // page (Skills tab, or MCP Servers when Explore.ActiveTab == 1 for backward
 // compatibility). Themes live exclusively in Settings -> Appearance.
@@ -106,24 +79,6 @@ func (p *Pages) RenderExplore(st *state.AppState) ui.Element {
 		sec = "mcp"
 	}
 	return p.RenderDrive(st, state.Route{Kind: state.RouteDrive, Section: sec})
-}
-
-func skillByID(st *state.AppState, id string) (protocol.Skill, bool) {
-	for _, sk := range st.Skills {
-		if sk.ID == id {
-			return sk, true
-		}
-	}
-	return protocol.Skill{}, false
-}
-
-func mcpServerByID(st *state.AppState, id string) (protocol.MCPServer, bool) {
-	for _, srv := range st.MCPServers {
-		if srv.ID == id {
-			return srv, true
-		}
-	}
-	return protocol.MCPServer{}, false
 }
 
 func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState, pal *ui.Memo[theme.Palette]) {
@@ -138,7 +93,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 
 	outdatedNames := ui.NewMemoFunc(func() []string {
 		st.Track(state.DomainData)
-		return outdatedSkillNames(st.SkillUpdates)
+		return state.OutdatedSkills(st.SkillUpdates)
 	}, slices.Equal)
 
 	// Skills sub-toolbar: Installed / skills.sh Directory + Auto-update + Check updates + Update all
@@ -171,62 +126,61 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 					es.SkillsSubTab.Set(1)
 					if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
 						es.RegistryAutoLoaded = true
-						searchSkillsRegistry(st, es.RegistryQuery.Peek())
+						st.SearchSkills(es.RegistryQuery.Peek())
 					}
 				},
 			}, pal)
 		})
 
 		toolbarGroup(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Padding(0, theme.Space4)).Children(func() {
-					theme.Small.Apply(ui.Text("Auto-update skills")).
-						Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.SingleLine(true))
-					ui.Switch(es.autoUpdateSkills, "").
-						Key("exp-skills-autoupdate").
-						Label("Toggle Auto-update skills").
-						OnChange(func() {
-							st.Preferences.AutoUpdateSkills = es.autoUpdateSkills.Peek()
-							st.Touch(state.DomainData)
-							persistPrefs(st)
-						})
-				})
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Padding(0, theme.Space4)).Children(func() {
+				theme.Small.Apply(ui.Text("Auto-update skills")).
+					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.SingleLine(true))
+				ui.Switch(es.autoUpdateSkills, "").
+					Key("exp-skills-autoupdate").
+					Label("Toggle Auto-update skills").
+					OnChange(func() {
+						st.Preferences.AutoUpdateSkills = es.autoUpdateSkills.Peek()
+						st.Touch(state.DomainData)
+						persistPrefs(st)
+					})
+			})
 
-				ui.DynamicOn(func() bool {
+			ui.DynamicOn(func() bool {
+				st.Track(state.DomainData)
+				return st.SkillUpdateCheckLoading
+			}, func(loading bool) {
+				checkLbl := "Check updates"
+				if loading {
+					checkLbl = "Checking…"
+				}
+				checkBtn := ghostActionButton("exp-skills-check-updates", "arrow.clockwise", checkLbl, func() {
+					st.CheckSkillUpdates()
+				})
+				if loading {
+					checkBtn.Disabled(true)
+				}
+			})
+
+			ui.Show(func() bool { return len(outdatedNames.Get()) > 0 }, func() {
+				ui.DynamicOn(func() string {
 					st.Track(state.DomainData)
-					return st.SkillUpdateCheckLoading
-				}, func(loading bool) {
-					checkLbl := "Check updates"
-					if loading {
-						checkLbl = "Checking…"
+					names := outdatedNames.Get()
+					return fmt.Sprintf("%d:%t:%t", len(names), st.SkillsUpdating(), st.SkillsBusy())
+				}, func(_ string) {
+					names := outdatedNames.Peek()
+					updAllLbl := fmt.Sprintf("Update all (%d)", len(names))
+					if st.SkillsUpdating() {
+						updAllLbl = "Updating…"
 					}
-					checkBtn := ghostActionButton("exp-skills-check-updates", "arrow.clockwise", checkLbl, func() {
-						checkSkillUpdates(st)
-					})
-					if loading {
-						checkBtn.Disabled(true)
+					updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
+						st.UpdateAllSkills()
+					}).Label("Update all")
+					if st.SkillsBusy() {
+						updAllBtn.Disabled(true)
 					}
 				})
-
-				ui.Show(func() bool { return len(outdatedNames.Get()) > 0 }, func() {
-					ui.DynamicOn(func() string {
-						st.Track(state.DomainData)
-						names := outdatedNames.Get()
-						busy := st.SkillUpdateBusy["__all__"]
-						return fmt.Sprintf("%d:%t", len(names), busy)
-					}, func(_ string) {
-						names := outdatedNames.Peek()
-						updAllLbl := fmt.Sprintf("Update all (%d)", len(names))
-						if st.SkillUpdateBusy["__all__"] {
-							updAllLbl = "Updating…"
-						}
-						updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
-							updateInstalledSkills(st, outdatedNames.Peek(), "", "", "__all__")
-						}).Label("Update all")
-						if st.SkillUpdateBusy["__all__"] {
-							updAllBtn.Disabled(true)
-						}
-					})
-				})
+			})
 		})
 	})
 	hairlineH()
@@ -242,7 +196,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 			q := es.Search.Get()
 			out := make([]protocol.Skill, 0, len(st.Skills))
 			for _, sk := range st.Skills {
-				if matchesQuery(q, sk.Name, sk.Description, sk.Scope, formatScopeLabel(sk.Scope), sk.SourcePath) {
+				if state.MatchesSkill(q, sk) {
 					out = append(out, sk)
 				}
 			}
@@ -268,7 +222,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 			if sel == "" {
 				return list[0].ID
 			}
-			if _, ok := skillByID(st, sel); !ok {
+			if _, ok := st.SkillByID(sel); !ok {
 				return list[0].ID
 			}
 			return ""
@@ -288,7 +242,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 						es.SkillsSubTab.Set(1)
 						if !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
 							es.RegistryAutoLoaded = true
-							searchSkillsRegistry(st, es.RegistryQuery.Peek())
+							st.SearchSkills(es.RegistryQuery.Peek())
 						}
 					})
 				},
@@ -305,7 +259,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 							skID := sk.ID
 							curSkill := func() protocol.Skill {
 								st.Track(state.DomainData)
-								if s, ok := skillByID(st, skID); ok {
+								if s, ok := st.SkillByID(skID); ok {
 									return s
 								}
 								return sk
@@ -350,7 +304,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										theme.BodyStrong.Apply(ui.Text(func() string { return curSkill().Name })).
 											Style(style.TextColor(style.Palette.Text), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 										ui.Show(func() bool {
-											_, hasUpdate := findSkillUpdate(st.SkillUpdates, curSkill())
+											_, hasUpdate := state.FindSkillUpdate(st.SkillUpdates, curSkill())
 											return hasUpdate
 										}, func() {
 											theme.TonalChip(theme.ToneWarning, "Update available")
@@ -358,7 +312,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										ui.Show(func() bool { return !curSkill().Enabled }, func() {
 											theme.NeutralChip("Disabled")
 										})
-										theme.Small.Apply(ui.Text(func() string { return formatScopeLabel(curSkill().Scope) })).
+										theme.Small.Apply(ui.Text(func() string { return state.SkillScopeLabel(curSkill().Scope) })).
 											Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.SingleLine(true))
 									})
 									theme.Small.Apply(ui.Text(func() string {
@@ -379,12 +333,12 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 				ui.DynamicOn(func() string {
 					st.Track(state.DomainData)
 					sel := es.SelectedSkillID.Get()
-					if _, ok := skillByID(st, sel); ok {
+					if _, ok := st.SkillByID(sel); ok {
 						return sel
 					}
 					return ""
 				}, func(selID string) {
-					active, ok := skillByID(st, selID)
+					active, ok := st.SkillByID(selID)
 					if !ok {
 						theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "sparkles", Title: "Select a skill", Body: "Inspect SKILL.md frontmatter, scope, and prompt instructions."})
 						return
@@ -392,7 +346,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 					skID := active.ID
 					curActive := func() protocol.Skill {
 						st.Track(state.DomainData)
-						if s, found := skillByID(st, skID); found {
+						if s, found := st.SkillByID(skID); found {
 							return s
 						}
 						return active
@@ -411,32 +365,25 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 							ui.Row().Key("exp-sk-detail-actions").Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Wrap(true)).Children(func() {
 								ui.DynamicOn(func() string {
 									a := curActive()
-									updInfo, hasUpd := findSkillUpdate(st.SkillUpdates, a)
+									updInfo, hasUpd := state.FindSkillUpdate(st.SkillUpdates, a)
 									if !hasUpd {
 										return ""
 									}
 									updName := nonEmpty(updInfo.Name, a.Name)
-									return fmt.Sprintf("%s:%t", updName, st.SkillUpdateBusy[skillUpdateKey(updInfo, a)])
+									return fmt.Sprintf("%s:%t", updName, st.SkillBusy(a.ID))
 								}, func(sig string) {
 									if sig == "" {
 										return
 									}
 									a := curActive()
-									updInfo, hasUpd := findSkillUpdate(st.SkillUpdates, a)
-									if !hasUpd {
-										return
-									}
-									activeScope := nonEmpty(a.Scope, "project")
-									updName := nonEmpty(updInfo.Name, a.Name)
 									updLbl := "Update"
-									busyKey := skillUpdateKey(updInfo, a)
-									if st.SkillUpdateBusy[busyKey] {
+									if st.SkillBusy(a.ID) {
 										updLbl = "Updating…"
 									}
 									updBtn := subtleActionButton("exp-sk-update-one", "arrow.down.circle", updLbl, false, func() {
-										updateInstalledSkills(st, []string{updName}, nonEmpty(updInfo.Scope, activeScope), a.ProjectID, busyKey)
+										st.UpdateSkill(a)
 									}).Label("Update " + a.Name)
-									if st.SkillUpdateBusy[busyKey] {
+									if st.SkillBusy(a.ID) {
 										updBtn.Disabled(true)
 									}
 								})
@@ -446,49 +393,11 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 									activeScope := nonEmpty(a.Scope, "project")
 									for _, sc := range []string{"project", "global", "drive"} {
 										s := sc
-										m.Item(formatScopeLabel(s)).Radio(strings.EqualFold(activeScope, s)).OnClick(func() {
-											for idx := range st.Skills {
-												if st.Skills[idx].ID == skID {
-													st.Skills[idx].Scope = s
-													break
-												}
-											}
-											st.Touch(state.DomainData)
-											cur := curActive()
-											params := protocol.SkillSaveParams{
-												ID:          cur.ID,
-												Name:        cur.Name,
-												Description: cur.Description,
-												Scope:       s,
-												ProjectID:   cur.ProjectID,
-												Globs:       cur.Globs,
-												AlwaysApply: cur.AlwaysApply,
-												Content:     cur.Content,
-											}
-											var saved protocol.Skill
-											runRPC(st, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodSkillSave, params, &saved)
-											}, func(err error) {
-												if err != nil {
-													st.PushToast(state.ToastError, "Update skill scope failed", err.Error())
-													return
-												}
-												for idx := range st.Skills {
-													if st.Skills[idx].ID == skID {
-														if saved.ID != "" {
-															st.Skills[idx] = saved
-														} else {
-															st.Skills[idx].Scope = s
-														}
-														break
-													}
-												}
-												st.Touch(state.DomainData)
-												st.PushToast(state.ToastSuccess, "Skill scope updated", formatScopeLabel(s))
-											})
+										m.Item(state.SkillScopeLabel(s)).Radio(strings.EqualFold(activeScope, s)).OnClick(func() {
+											st.SetSkillScope(skID, s)
 										})
 									}
-								}, func() string { return formatScopeLabel(nonEmpty(curActive().Scope, "project")) }, pal)
+								}, func() string { return state.SkillScopeLabel(nonEmpty(curActive().Scope, "project")) }, pal)
 
 								ui.DynamicOn(func() bool { return curActive().Enabled }, func(enabled bool) {
 									toggleLbl := "Disable"
@@ -496,8 +405,8 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										toggleLbl = "Enable"
 									}
 									primaryActionButton("exp-sk-toggle", "checkmark", toggleLbl, func() {
-										toggleSkill(st, skID)
-									})
+										st.ToggleSkill(skID)
+									}).Disabled(func() bool { st.Track(state.DomainData); return st.SkillBusy(skID) })
 								})
 							})
 						})
@@ -507,7 +416,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 							ui.Column().Style(style.Width(style.Fill)).Children(func() {
 								propRow("Scope", func() {
 									theme.Body.Apply(ui.Text(func() string {
-										return formatScopeLabel(nonEmpty(curActive().Scope, "project"))
+										return state.SkillScopeLabel(nonEmpty(curActive().Scope, "project"))
 									})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 								})
 								propRow("Status", func() {
@@ -517,7 +426,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										theme.NeutralChip("Disabled")
 									})
 									ui.Show(func() bool {
-										_, hasUpd := findSkillUpdate(st.SkillUpdates, curActive())
+										_, hasUpd := state.FindSkillUpdate(st.SkillUpdates, curActive())
 										return hasUpd
 									}, func() {
 										theme.TonalChip(theme.ToneWarning, "Update available")
@@ -569,7 +478,7 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 	}, func(sub, _ int) {
 		if sub == 1 && !es.RegistryAutoLoaded && !st.SkillSearchLoading && len(st.SkillRegistryResults) == 0 {
 			es.RegistryAutoLoaded = true
-			searchSkillsRegistry(st, es.RegistryQuery.Peek())
+			st.SearchSkills(es.RegistryQuery.Peek())
 		}
 	})
 
@@ -588,11 +497,11 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 					renderThreadFilterMenu("exp-reg-scope", "Scope", es.RegistryScope, func(m *ui.Menu) {
 						for _, sc := range []string{"global", "project", "drive"} {
 							s := sc
-							m.Item(formatScopeLabel(s)).Radio(es.RegistryScope.Peek() == s).OnClick(func() {
+							m.Item(state.SkillScopeLabel(s)).Radio(es.RegistryScope.Peek() == s).OnClick(func() {
 								es.RegistryScope.Set(s)
 							})
 						}
-					}, func() string { return formatScopeLabel(es.RegistryScope.Get()) }, pal)
+					}, func() string { return state.SkillScopeLabel(es.RegistryScope.Get()) }, pal)
 				})
 
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
@@ -600,10 +509,10 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 						Placeholder("Search skills.sh or paste owner/repo or https://skills.sh/...").
 						OnSubmit(func() {
 							q := es.RegistryQuery.Peek()
-							if looksLikeDirectSkillRef(q) {
-								installDirectSkill(st, q, es.RegistryScope.Peek())
+							if state.IsSkillRef(q) {
+								st.InstallSkillFrom(q, es.RegistryScope.Peek())
 							} else {
-								searchSkillsRegistry(st, q)
+								st.SearchSkills(q)
 							}
 						}).
 						Ref(&es.RegistryEl).
@@ -620,7 +529,7 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 							searchLbl = "Searching…"
 						}
 						searchBtn := primaryActionButton("exp-reg-search-btn", "magnifyingglass", searchLbl, func() {
-							searchSkillsRegistry(st, es.RegistryQuery.Peek())
+							st.SearchSkills(es.RegistryQuery.Peek())
 						}).Label("Search")
 						if loading {
 							searchBtn.Disabled(true)
@@ -636,7 +545,7 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 							directLbl = "Installing…"
 						}
 						directBtn := subtleActionButton("exp-reg-direct-btn", "arrow.down.circle", directLbl, false, func() {
-							installDirectSkill(st, es.RegistryQuery.Peek(), es.RegistryScope.Peek())
+							st.InstallSkillFrom(es.RegistryQuery.Peek(), es.RegistryScope.Peek())
 						}).Label("Direct install")
 						if directBusy {
 							directBtn.Disabled(true)
@@ -669,7 +578,7 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 							return nonEmpty(it.ID, nonEmpty(it.SkillID, it.Source+"/"+it.Name))
 						}, func(it protocol.SkillRegistryItem) {
 							itemKey := nonEmpty(it.ID, nonEmpty(it.SkillID, it.Source+"-"+it.Name))
-							busyKey := nonEmpty(it.Source+"/"+nonEmpty(it.SkillID, it.Name), itemKey)
+							busyKey := state.SkillInstallKey(it)
 
 							theme.Card().
 								Key("exp-reg-card-"+itemKey).
@@ -678,7 +587,7 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 									ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
 										rowTitle(nonEmpty(it.Name, it.SkillID)).Style(style.Grow(1), style.MinWidth(0))
 										if it.Installs > 0 {
-											theme.Tabular(theme.Small.Apply(ui.Text(formatCompactNumber(int64(it.Installs))+" installs"))).
+											theme.Tabular(theme.Small.Apply(ui.Text(FormatCompactNumber(int64(it.Installs))+" installs"))).
 												Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 										}
 									})
@@ -693,37 +602,17 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 									ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.SizeCompact.Height()), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Margin(theme.Space4, 0, 0, 0)).Children(func() {
 										ui.DynamicOn(func() string {
 											st.Track(state.DomainData)
-											installed := it.Installed || isRegistrySkillInstalled(st.Skills, it)
+											installed, scope := st.Registry(it)
 											busy := st.SkillInstallBusy[busyKey]
-											scope := it.InstalledScope
-											for _, res := range st.SkillRegistryResults {
-												if res.ID == it.ID && res.SkillID == it.SkillID {
-													installed = installed || res.Installed
-													if res.InstalledScope != "" {
-														scope = res.InstalledScope
-													}
-													break
-												}
-											}
 											return fmt.Sprintf("%t:%t:%s", installed, busy, scope)
 										}, func(_ string) {
-											installed := it.Installed || isRegistrySkillInstalled(st.Skills, it)
-											scope := it.InstalledScope
-											for _, res := range st.SkillRegistryResults {
-												if res.ID == it.ID && res.SkillID == it.SkillID {
-													installed = installed || res.Installed
-													if res.InstalledScope != "" {
-														scope = res.InstalledScope
-													}
-													break
-												}
-											}
+											installed, scope := st.Registry(it)
 											busy := st.SkillInstallBusy[busyKey]
 											if installed {
 												ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 													theme.TonalChip(theme.ToneSuccess, "Installed")
 													if scope != "" {
-														theme.NeutralChip(formatScopeLabel(scope))
+														theme.NeutralChip(state.SkillScopeLabel(scope))
 													}
 												})
 											} else {
@@ -732,7 +621,7 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 													instLbl = "Installing…"
 												}
 												btn := theme.Button("exp-reg-install-"+itemKey, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "arrow.down.circle", Label: instLbl}).OnClick(func() {
-													installRegistrySkill(st, it, es.RegistryScope.Peek(), busyKey)
+													st.InstallSkill(it, es.RegistryScope.Peek(), busyKey)
 												}).Label("Install " + nonEmpty(it.Name, it.SkillID))
 												if busy {
 													btn.Disabled(true)
@@ -748,360 +637,13 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 		})
 }
 
-func looksLikeDirectSkillRef(raw string) bool {
-	q := strings.TrimSpace(raw)
-	if q == "" || strings.ContainsAny(q, " \t\n\r") {
-		return false
-	}
-	lower := strings.ToLower(q)
-	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "skills.sh/") {
-		return true
-	}
-	parts := strings.Split(q, "/")
-	return len(parts) >= 2 && parts[0] != "" && parts[1] != ""
-}
-
-func activeProjectIDForScope(st *state.AppState, scope string) string {
-	if strings.EqualFold(strings.TrimSpace(scope), "project") && st != nil && len(st.Projects) > 0 {
-		return st.Projects[0].ID
-	}
-	return ""
-}
-
-func searchSkillsRegistry(st *state.AppState, query string) {
-	if st == nil || st.Backend == nil {
-		return
-	}
-	q := strings.TrimSpace(query)
-	if st.SkillSearchLoading && st.SkillRegistryQuery == q {
-		return
-	}
-	st.SkillSearchLoading = true
-	st.SkillRegistryQuery = q
-	st.Touch(state.DomainData)
-	var res *protocol.SkillSearchResult
-	runRPC(st, func(ctx context.Context) error {
-		var err error
-		res, err = st.Backend.SkillSearch(ctx, protocol.SkillSearchParams{
-			Query: q,
-			Limit: 24,
-		})
-		return err
-	}, func(err error) {
-		if st.SkillRegistryQuery != q {
-			return // Other words are looked for by now.
-		}
-		st.SkillSearchLoading = false
-		if err != nil {
-			st.Touch(state.DomainData)
-			st.PushToast(state.ToastError, "skills.sh search failed", err.Error())
-			return
-		}
-		if res != nil {
-			st.SkillRegistryResults = res.Skills
-		} else {
-			st.SkillRegistryResults = nil
-		}
-		st.Touch(state.DomainData)
-	})
-}
-
-func installRegistrySkill(st *state.AppState, item protocol.SkillRegistryItem, scope, busyKey string) {
-	if st == nil || st.Backend == nil {
-		return
-	}
-	if st.SkillInstallBusy == nil {
-		st.SkillInstallBusy = make(map[string]bool)
-	}
-	if st.SkillInstallBusy[busyKey] {
-		return
-	}
-	sc := nonEmpty(scope, "global")
-	st.SkillInstallBusy[busyKey] = true
-	st.Touch(state.DomainData)
-	params := protocol.SkillInstallParams{
-		Source:    item.Source,
-		SkillID:   nonEmpty(item.SkillID, item.Name),
-		SourceURL: item.URL,
-		Scope:     sc,
-		ProjectID: activeProjectIDForScope(st, sc),
-	}
-	var instRes *protocol.SkillInstallResult
-	var listRes protocol.SkillListResult
-	var listOK bool
-	runRPC(st, func(ctx context.Context) error {
-		var err error
-		instRes, err = st.Backend.SkillInstall(ctx, params)
-		if err != nil {
-			return err
-		}
-		if lr, lerr := st.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
-			listRes = lr
-			listOK = true
-		}
-		return nil
-	}, func(err error) {
-		delete(st.SkillInstallBusy, busyKey)
-		if err != nil {
-			st.Touch(state.DomainData)
-			st.PushToast(state.ToastError, "Install skill failed", err.Error())
-			return
-		}
-		if listOK && len(listRes.Skills) > 0 {
-			st.Skills = listRes.Skills
-		} else if instRes != nil && instRes.Skill.ID != "" {
-			upsertInstalledSkill(st, instRes.Skill)
-		}
-		for i := range st.SkillRegistryResults {
-			if st.SkillRegistryResults[i].ID == item.ID && st.SkillRegistryResults[i].SkillID == item.SkillID {
-				st.SkillRegistryResults[i].Installed = true
-				st.SkillRegistryResults[i].InstalledScope = sc
-			}
-		}
-		st.Touch(state.DomainData)
-		st.PushToast(state.ToastSuccess, "Skill installed", fmt.Sprintf("%s (%s)", nonEmpty(item.Name, item.SkillID), formatScopeLabel(sc)))
-	})
-}
-
-func installDirectSkill(st *state.AppState, rawInput, scope string) {
-	if st == nil || st.Backend == nil {
-		return
-	}
-	raw := strings.TrimSpace(rawInput)
-	if !looksLikeDirectSkillRef(raw) {
-		st.PushToast(state.ToastWarning, "Enter a repo or URL", "Paste owner/repo or a https://skills.sh/... URL to install directly.")
-		return
-	}
-	if st.SkillInstallBusy == nil {
-		st.SkillInstallBusy = make(map[string]bool)
-	}
-	if st.SkillInstallBusy["__direct__"] {
-		return
-	}
-	sc := nonEmpty(scope, "global")
-	params := protocol.SkillInstallParams{
-		Scope:     sc,
-		ProjectID: activeProjectIDForScope(st, sc),
-	}
-	lower := strings.ToLower(raw)
-	switch {
-	case strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://"):
-		params.SourceURL = raw
-	case strings.HasPrefix(lower, "skills.sh/"):
-		params.SourceURL = "https://" + raw
-	default:
-		params.Source = raw
-	}
-	st.SkillInstallBusy["__direct__"] = true
-	st.Touch(state.DomainData)
-	var instRes *protocol.SkillInstallResult
-	var listRes protocol.SkillListResult
-	var listOK bool
-	runRPC(st, func(ctx context.Context) error {
-		var err error
-		instRes, err = st.Backend.SkillInstall(ctx, params)
-		if err != nil {
-			return err
-		}
-		if lr, lerr := st.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
-			listRes = lr
-			listOK = true
-		}
-		return nil
-	}, func(err error) {
-		delete(st.SkillInstallBusy, "__direct__")
-		if err != nil {
-			st.Touch(state.DomainData)
-			st.PushToast(state.ToastError, "Install skill failed", err.Error())
-			return
-		}
-		if listOK && len(listRes.Skills) > 0 {
-			st.Skills = listRes.Skills
-		} else if instRes != nil && instRes.Skill.ID != "" {
-			upsertInstalledSkill(st, instRes.Skill)
-		}
-		st.Touch(state.DomainData)
-		installedName := raw
-		if instRes != nil && instRes.Skill.Name != "" {
-			installedName = instRes.Skill.Name
-		}
-		st.PushToast(state.ToastSuccess, "Skill installed", fmt.Sprintf("%s (%s)", installedName, formatScopeLabel(sc)))
-	})
-}
-
-func checkSkillUpdates(st *state.AppState) {
-	if st == nil || st.Backend == nil || st.SkillUpdateCheckLoading {
-		return
-	}
-	st.SkillUpdateCheckLoading = true
-	st.Touch(state.DomainData)
-	var res *protocol.SkillCheckUpdatesResult
-	runRPC(st, func(ctx context.Context) error {
-		var err error
-		res, err = st.Backend.SkillCheckUpdates(ctx, protocol.SkillCheckUpdatesParams{})
-		return err
-	}, func(err error) {
-		st.SkillUpdateCheckLoading = false
-		if err != nil {
-			st.Touch(state.DomainData)
-			st.PushToast(state.ToastError, "Check skill updates failed", err.Error())
-			return
-		}
-		if res != nil {
-			st.SkillUpdates = res.Updates
-		} else {
-			st.SkillUpdates = nil
-		}
-		st.Touch(state.DomainData)
-		outdated := outdatedSkillNames(st.SkillUpdates)
-		if len(outdated) == 0 {
-			st.PushToast(state.ToastSuccess, "Skills up to date", "All installed skills are current.")
-		} else {
-			st.PushToast(state.ToastInfo, "Skill updates available", fmt.Sprintf("%d skill(s) can be updated", len(outdated)))
-		}
-	})
-}
-
-// skillUpdateKey names the update of one skill among those under way.
-func skillUpdateKey(u protocol.SkillUpdateInfo, sk protocol.Skill) string {
-	return nonEmpty(u.Scope, sk.Scope) + ":" + nonEmpty(u.Name, sk.Name)
-}
-
-// updateInstalledSkills updates the named skills, under busyKey while it
-// takes.
-func updateInstalledSkills(st *state.AppState, names []string, scope, projectID, busyKey string) {
-	if st == nil || st.Backend == nil || len(names) == 0 {
-		return
-	}
-	if st.SkillUpdateBusy == nil {
-		st.SkillUpdateBusy = make(map[string]bool)
-	}
-	if st.SkillUpdateBusy[busyKey] {
-		return
-	}
-	st.SkillUpdateBusy[busyKey] = true
-	st.Touch(state.DomainData)
-	var res *protocol.SkillUpdateResult
-	var listRes protocol.SkillListResult
-	var listOK bool
-	runRPC(st, func(ctx context.Context) error {
-		var err error
-		res, err = st.Backend.SkillUpdate(ctx, protocol.SkillUpdateParams{
-			Names:     names,
-			Scope:     scope,
-			ProjectID: projectID,
-		})
-		if err != nil {
-			return err
-		}
-		if lr, lerr := st.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
-			listRes = lr
-			listOK = true
-		}
-		return nil
-	}, func(err error) {
-		delete(st.SkillUpdateBusy, busyKey)
-		if err != nil {
-			st.Touch(state.DomainData)
-			st.PushToast(state.ToastError, "Skill update failed", err.Error())
-			return
-		}
-		if listOK && len(listRes.Skills) > 0 {
-			st.Skills = listRes.Skills
-		}
-		updatedSet := make(map[string]bool, len(names))
-		done := names // The daemon may say nothing at all.
-		if res != nil && len(res.Updated)+len(res.UpToDate)+len(res.Errors) > 0 {
-			done = slices.Concat(res.Updated, res.UpToDate)
-		}
-		for _, n := range done {
-			updatedSet[strings.ToLower(strings.TrimSpace(n))] = true
-		}
-		for i := range st.SkillUpdates {
-			if !sameSkillScope(st.SkillUpdates[i].Scope, scope) {
-				continue
-			}
-			if updatedSet[strings.ToLower(strings.TrimSpace(st.SkillUpdates[i].Name))] ||
-				updatedSet[strings.ToLower(strings.TrimSpace(st.SkillUpdates[i].SkillID))] {
-				st.SkillUpdates[i].UpdateAvailable = false
-			}
-		}
-		st.Touch(state.DomainData)
-		if res != nil && len(res.Errors) > 0 {
-			st.PushToast(state.ToastWarning, "Skill update completed with errors", strings.Join(res.Errors, "; "))
-			return
-		}
-		count := len(updatedSet)
-		st.PushToast(state.ToastSuccess, "Skills updated", fmt.Sprintf("Updated %d skill(s)", count))
-	})
-}
-
-func upsertInstalledSkill(st *state.AppState, sk protocol.Skill) {
-	for i := range st.Skills {
-		if st.Skills[i].ID == sk.ID {
-			st.Skills[i] = sk
-			return
-		}
-	}
-	st.Skills = append(st.Skills, sk)
-}
-
-func isRegistrySkillInstalled(skills []protocol.Skill, item protocol.SkillRegistryItem) bool {
-	for _, sk := range skills {
-		if (item.SkillID != "" && (strings.EqualFold(sk.ID, item.SkillID) || strings.EqualFold(sk.Name, item.SkillID))) ||
-			(item.Name != "" && strings.EqualFold(sk.Name, item.Name)) {
-			return true
-		}
-	}
-	return false
-}
-
-// sameSkillScope compares two scopes. One that isn't known fits any.
-func sameSkillScope(a, b string) bool {
-	return a == "" || b == "" || strings.EqualFold(a, b)
-}
-
-func findSkillUpdate(updates []protocol.SkillUpdateInfo, sk protocol.Skill) (protocol.SkillUpdateInfo, bool) {
-	for _, u := range updates {
-		if !u.UpdateAvailable || !sameSkillScope(u.Scope, sk.Scope) {
-			continue
-		}
-		if (u.Name != "" && strings.EqualFold(u.Name, sk.Name)) ||
-			(u.SkillID != "" && (strings.EqualFold(u.SkillID, sk.ID) || strings.EqualFold(u.SkillID, sk.Name))) {
-			return u, true
-		}
-	}
-	return protocol.SkillUpdateInfo{}, false
-}
-
-func outdatedSkillNames(updates []protocol.SkillUpdateInfo) []string {
-	var out []string
-	seen := make(map[string]bool)
-	for _, u := range updates {
-		if !u.UpdateAvailable {
-			continue
-		}
-		name := nonEmpty(u.Name, u.SkillID)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		out = append(out, name)
-	}
-	return out
-}
-
 func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[theme.Palette]) {
 	filteredMCP := ui.NewMemoFunc(func() []protocol.MCPServer {
 		st.Track(state.DomainData)
 		q := es.Search.Get()
 		out := make([]protocol.MCPServer, 0, len(st.MCPServers))
 		for _, srv := range st.MCPServers {
-			toolNames := make([]string, 0, len(srv.Tools))
-			for _, t := range srv.Tools {
-				toolNames = append(toolNames, t.Name)
-			}
-			if matchesQuery(q, srv.Name, srv.Command, strings.Join(srv.Args, " "), srv.URL, string(srv.Transport), strings.Join(toolNames, " ")) {
+			if state.MatchesMCPServer(q, srv) {
 				out = append(out, srv)
 			}
 		}
@@ -1118,16 +660,16 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 		return true
 	})
 
-	filteredTemplates := ui.NewMemoFunc(func() []starterMCPTemplate {
+	filteredTemplates := ui.NewMemoFunc(func() []state.MCPTemplate {
 		q := es.Search.Get()
-		out := make([]starterMCPTemplate, 0, len(starterMCPTemplates))
-		for _, tmpl := range starterMCPTemplates {
-			if matchesQuery(q, tmpl.Name, tmpl.Description, tmpl.Command, strings.Join(tmpl.Args, " ")) {
+		out := make([]state.MCPTemplate, 0, len(state.MCPTemplates))
+		for _, tmpl := range state.MCPTemplates {
+			if tmpl.Matches(q) {
 				out = append(out, tmpl)
 			}
 		}
 		return out
-	}, func(a, b []starterMCPTemplate) bool {
+	}, func(a, b []state.MCPTemplate) bool {
 		if len(a) != len(b) {
 			return false
 		}
@@ -1175,49 +717,17 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 				primaryActionButton("mcp-add-btn", "plus", "Add MCP Server", func() {
-					name := strings.TrimSpace(es.MCPDraftName.Peek())
-					if name == "" {
-						return
-					}
-					transports := []protocol.MCPTransport{protocol.MCPTransportStdio, protocol.MCPTransportHTTP, protocol.MCPTransportSSE}
-					tIdx := es.MCPDraftTransport.Peek()
-					if tIdx < 0 || tIdx >= len(transports) {
-						tIdx = 0
-					}
-					req := protocol.MCPServer{Name: name, Scope: "global", Transport: transports[tIdx], Enabled: true, Status: "disconnected"}
-					// Only what the transport needs: the other fields may still
-					// hold what was typed before it was changed.
-					if req.Transport == protocol.MCPTransportStdio {
-						args, err := splitArguments(es.MCPDraftArgs.Peek())
-						if err != nil {
-							st.PushToast(state.ToastWarning, "Check the arguments", err.Error())
+					sent := es.mcpDraft()
+					st.AddMCPServer(&es.sending, sent, func(err error) {
+						if err != nil || es.mcpDraft() != sent { // the next one is being typed
 							return
 						}
-						req.Command, req.Args = strings.TrimSpace(es.MCPDraftCommand.Peek()), args
-					} else {
-						req.URL = strings.TrimSpace(es.MCPDraftURL.Peek())
-					}
-					var saved protocol.MCPServer
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved)
-					}, func(err error) {
-						if err != nil {
-							st.PushToast(state.ToastError, "Save MCP server failed", err.Error())
-							return
-						}
-						if saved.ID == "" {
-							st.PushToast(state.ToastError, "Save MCP server failed", "daemon returned empty MCP server ID")
-							return
-						}
-						upsertMCPServerCache(st, saved)
 						es.MCPDraftName.Set("")
 						es.MCPDraftCommand.Set("")
 						es.MCPDraftArgs.Set("")
 						es.MCPDraftURL.Set("")
-						st.Touch(state.DomainData)
-						st.PushToast(state.ToastSuccess, "MCP server saved", saved.Name)
 					})
-				})
+				}).Disabled(func() bool { return es.sending.Has(state.MCPAdding(es.MCPDraftName.Get()))() })
 			})
 		})
 
@@ -1252,7 +762,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 							sid := srv.ID
 							curSrv := func() protocol.MCPServer {
 								st.Track(state.DomainData)
-								if s, ok := mcpServerByID(st, sid); ok {
+								if s, ok := st.MCPServerByID(sid); ok {
 									return s
 								}
 								return srv
@@ -1264,7 +774,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 										ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space8)).Children(func() {
 											theme.BodyStrong.Apply(ui.Text(func() string { return curSrv().Name })).
 												Style(style.TextColor(style.Palette.Text), style.SingleLine(true))
-											ui.DynamicOn(func() string { return nonEmpty(curSrv().Status, "disconnected") }, func(status string) {
+											ui.DynamicOn(func() string { return state.MCPStatus(curSrv()) }, func(status string) {
 												mcpStatusMark(status, pal)
 											})
 											ui.DynamicOn(func() string { return string(curSrv().Transport) }, func(tr string) {
@@ -1278,25 +788,24 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 											s := curSrv()
 											return s.URL != "" || s.Command != ""
 										}, func() {
-											theme.Mono.Apply(ui.Text(func() string {
-												s := curSrv()
-												if s.Command != "" {
-													return strings.TrimSpace(s.Command + " " + strings.Join(s.Args, " "))
-												}
-												return s.URL
-											})).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+											theme.Mono.Apply(ui.Text(func() string { return redact.MCPAddress(curSrv()) })).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 										})
 									})
 
 									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
 										ghostActionButton("exp-mcp-probe-"+sid, "bolt", "Probe", func() {
-											probeMCPServer(st, sid)
+											st.ProbeMCPServer(sid)
+										})
+										ui.DynamicOn(func() bool { return curSrv().Enabled }, func(on bool) {
+											ghostActionButton("exp-mcp-toggle-"+sid, "checkmark", map[bool]string{true: "Disable", false: "Enable"}[on], func() {
+												st.ToggleMCPServer(&es.sending, sid)
+											}).Disabled(es.sending.Has(state.MCPToggling(sid)))
 										})
 										subtleActionButton("exp-mcp-del-"+sid, "trash", "Delete", true, func() {
 											st.Confirm(fmt.Sprintf("Delete MCP server %q?", curSrv().Name), "Its command or address, headers and variables, keys included, are deleted too.", "Delete", func() {
-												deleteMCPServer(st, sid)
+												st.DeleteMCPServer(sid)
 											})
-										})
+										}).Disabled(es.sending.Has(state.MCPToggling(sid)))
 									})
 								})
 
@@ -1329,8 +838,8 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 		ui.Column().Key("exp-mcp-templates-sec").Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
 			theme.SectionLabel(theme.SectionLabelSpec{Title: "Starter local MCP templates"}).Style(style.Padding(0))
 			ui.Row().Key("exp-mcp-templates").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space12), style.Align(style.Stretch)).Children(func() {
-				ui.For(filteredTemplates.Get, func(t starterMCPTemplate) string { return t.Name }, func(t starterMCPTemplate) {
-					idx := slices.IndexFunc(starterMCPTemplates, func(it starterMCPTemplate) bool { return it.Name == t.Name })
+				ui.For(filteredTemplates.Get, func(t state.MCPTemplate) string { return t.Name }, func(t state.MCPTemplate) {
+					idx := slices.IndexFunc(state.MCPTemplates, func(it state.MCPTemplate) bool { return it.Name == t.Name })
 					theme.Card().
 						Key(fmt.Sprintf("exp-mcpt-%d", idx)).
 						Style(style.Width(260), style.Padding(theme.Space12), style.Gap(theme.Space6)).
@@ -1347,54 +856,8 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 							theme.Button(fmt.Sprintf("exp-mcpt-add-%d", idx), theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "plus", Label: "Add & Probe"}).
 								Style(style.AlignSelf(style.Start), style.Margin(theme.Space4, 0, 0, 0)).
 								OnClick(func() {
-									req := protocol.MCPServer{
-										Name:      t.Name,
-										Scope:     "global",
-										Transport: t.Transport,
-										Command:   t.Command,
-										Args:      t.Args,
-										URL:       t.URL,
-										Enabled:   true,
-									}
-									var saved protocol.MCPServer
-									var probed protocol.MCPServer
-									var probeErr error
-									es.sending.Run(st, "template-"+t.Name, func(ctx context.Context) error {
-										if err := st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
-											return err
-										}
-										if saved.ID == "" {
-											return fmt.Errorf("daemon returned empty MCP server ID")
-										}
-										probeErr = st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: saved.ID}, &probed)
-										return nil
-									}, func(err error) {
-										if err != nil {
-											st.PushToast(state.ToastError, "Add MCP server failed", err.Error())
-											return
-										}
-										result := saved
-										if probeErr != nil {
-											result.Status = "error"
-											result.LastError = probeErr.Error()
-										} else if probed.ID != "" || probed.Status != "" || probed.LastError != "" || len(probed.Tools) > 0 {
-											if probed.ID == "" {
-												probed.ID = saved.ID
-											}
-											if probed.Name == "" {
-												probed.Name = saved.Name
-											}
-											result = probed
-										}
-										upsertMCPServerCache(st, result)
-										st.Touch(state.DomainData)
-										if result.Status == "error" || result.LastError != "" {
-											st.PushToast(state.ToastError, "MCP probe failed", nonEmpty(result.LastError, result.Name))
-										} else {
-											st.PushToast(state.ToastSuccess, "MCP server ready", fmt.Sprintf("%s (%d tools)", result.Name, len(result.Tools)))
-										}
-									})
-								}).Disabled(es.sending.Has("template-" + t.Name))
+									st.AddMCPTemplate(&es.sending, t)
+								}).Disabled(es.sending.Has(state.MCPAdding(t.Name)))
 						})
 				})
 			})
@@ -1406,72 +869,6 @@ func applyThemePreset(st *state.AppState, preset theme.Preset) {
 	st.ApplyThemePreset(preset)
 	st.SavePreferences(st.Preferences)
 	st.PushToast(state.ToastSuccess, "Theme applied", preset.Name)
-}
-
-func upsertMCPServerCache(st *state.AppState, srv protocol.MCPServer) {
-	for i := range st.MCPServers {
-		if st.MCPServers[i].ID == srv.ID {
-			st.MCPServers[i] = srv
-			return
-		}
-	}
-	st.MCPServers = append(st.MCPServers, srv)
-}
-
-func probeMCPServer(st *state.AppState, sid string) {
-	srvName := sid
-	for i := range st.MCPServers {
-		if st.MCPServers[i].ID == sid {
-			st.MCPServers[i].Status = "connecting"
-			st.MCPServers[i].LastError = ""
-			if st.MCPServers[i].Name != "" {
-				srvName = st.MCPServers[i].Name
-			}
-			break
-		}
-	}
-	st.Touch(state.DomainData)
-	var probed protocol.MCPServer
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: sid}, &probed)
-	}, func(err error) {
-		if err != nil {
-			for i := range st.MCPServers {
-				if st.MCPServers[i].ID == sid {
-					st.MCPServers[i].Status = "error"
-					st.MCPServers[i].LastError = err.Error()
-					break
-				}
-			}
-			st.Touch(state.DomainData)
-			st.PushToast(state.ToastError, "MCP probe failed", srvName+": "+err.Error())
-			return
-		}
-		for i := range st.MCPServers {
-			if st.MCPServers[i].ID == sid {
-				if probed.Status != "" {
-					st.MCPServers[i].Status = probed.Status
-				} else if probed.LastError != "" {
-					st.MCPServers[i].Status = "error"
-				} else {
-					st.MCPServers[i].Status = "disconnected"
-				}
-				st.MCPServers[i].LastError = probed.LastError
-				st.MCPServers[i].Tools = probed.Tools
-				if probed.Instructions != "" {
-					st.MCPServers[i].Instructions = probed.Instructions
-				}
-				srvName = nonEmpty(st.MCPServers[i].Name, srvName)
-				break
-			}
-		}
-		st.Touch(state.DomainData)
-		if probed.Status == "error" || probed.LastError != "" {
-			st.PushToast(state.ToastError, "MCP probe error", srvName+": "+nonEmpty(probed.LastError, "server error"))
-			return
-		}
-		st.PushToast(state.ToastSuccess, "MCP probed", fmt.Sprintf("%s: %s (%d tools)", srvName, nonEmpty(probed.Status, "disconnected"), len(probed.Tools)))
-	})
 }
 
 // mcpStatusMark shows an MCP server status: a tonal chip on error, a dot and
@@ -1493,104 +890,4 @@ func mcpStatusMark(status string, pal *ui.Memo[theme.Palette]) {
 		})
 		theme.Small.Apply(ui.Text(status)).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 	})
-}
-
-// deleteMCPServer removes a server, and brings it back if the hub refuses.
-func deleteMCPServer(st *state.AppState, id string) {
-	idx := slices.IndexFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == id })
-	if idx < 0 {
-		return
-	}
-	removed := st.MCPServers[idx]
-	st.MCPServers = slices.Delete(slices.Clone(st.MCPServers), idx, idx+1)
-	st.Touch(state.DomainData)
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: id}, nil)
-	}, func(err error) {
-		if err == nil {
-			return
-		}
-		if !slices.ContainsFunc(st.MCPServers, func(x protocol.MCPServer) bool { return x.ID == id }) {
-			st.MCPServers = slices.Insert(slices.Clone(st.MCPServers), min(idx, len(st.MCPServers)), removed)
-			st.Touch(state.DomainData)
-		}
-		st.PushToast(state.ToastError, "Delete failed", err.Error())
-	})
-}
-
-// toggleSkill switches a skill on or off, and back if the hub refuses.
-func toggleSkill(st *state.AppState, id string) {
-	find := func() *protocol.Skill {
-		if i := slices.IndexFunc(st.Skills, func(x protocol.Skill) bool { return x.ID == id }); i >= 0 {
-			return &st.Skills[i]
-		}
-		return nil
-	}
-	sk := find()
-	if sk == nil {
-		return
-	}
-	next := !sk.Enabled
-	sk.Enabled = next
-	st.Touch(state.DomainData)
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodSkillToggle, protocol.SkillToggleParams{ID: id, Enabled: next}, nil)
-	}, func(err error) {
-		if err == nil {
-			return
-		}
-		if sk := find(); sk != nil {
-			back(&sk.Enabled, next, !next)
-			st.Touch(state.DomainData)
-		}
-		st.PushToast(state.ToastError, "Skill not changed", err.Error())
-	})
-}
-
-// splitArguments splits a line into arguments as a shell does: quotes and
-// backslashes keep a space in one.
-func splitArguments(line string) ([]string, error) {
-	var out []string
-	var cur strings.Builder
-	var quote rune
-	inWord, escaped := false, false
-	for _, r := range line {
-		switch {
-		case escaped:
-			if quote == '"' && r != '"' && r != '\\' {
-				cur.WriteRune('\\')
-			}
-			cur.WriteRune(r)
-			escaped = false
-		case r == '\\' && quote != '\'':
-			inWord, escaped = true, true
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else {
-				cur.WriteRune(r)
-			}
-		case r == '"' || r == '\'':
-			inWord, quote = true, r
-		case unicode.IsSpace(r):
-			if inWord {
-				out = append(out, cur.String())
-				cur.Reset()
-				inWord = false
-			}
-		default:
-			inWord = true
-			cur.WriteRune(r)
-		}
-	}
-	if quote != 0 {
-		return nil, fmt.Errorf("a quote (%c) is not closed", quote)
-	}
-	if escaped {
-		cur.WriteRune('\\')
-	}
-	if inWord {
-		out = append(out, cur.String())
-	}
-	return out, nil
 }

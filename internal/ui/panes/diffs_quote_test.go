@@ -113,10 +113,10 @@ func TestDiffsPaneFileRangeUsesPatchLines(t *testing.T) {
 	fp := parseQuotePatch(t)
 	diffSt := &editor.DiffState{}
 	diffSt.SetPatch(*fp)
-	ds := &diffsPaneState{
+	ds := &diffsPaneState{DiffReview: &DiffReview{
 		fileDiffs:   map[string]*editor.DiffState{"a.go": diffSt},
 		filePatches: map[string]*editor.FilePatch{"a.go": fp},
-	}
+	}}
 
 	// The spans index the same view lines as the buffers SetPatch builds.
 	for _, side := range []struct {

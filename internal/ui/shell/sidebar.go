@@ -190,6 +190,7 @@ func SettingsCatalog() []SettingsSectionDef {
 			Group: "Personal", Slug: "projects", Title: "Projects & setup", Icon: "folder",
 			Rows: []SettingsRowEntry{
 				{Group: "Personal", Section: "projects", RowID: "repos", Title: "Linked local repositories", Keywords: "git repo checkout path"},
+				{Group: "Personal", Section: "projects", RowID: "github-issues", Title: "Sync issues with GitHub", Keywords: "github issues sync two-way"},
 				{Group: "Personal", Section: "projects", RowID: "setup-scripts", Title: "Setup scripts & hooks", Keywords: "install run script"},
 				{Group: "Personal", Section: "projects", RowID: "env-vars", Title: "Environment variables", Keywords: "env secret keychain"},
 			},

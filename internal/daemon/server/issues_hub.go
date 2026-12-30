@@ -185,6 +185,14 @@ func (s *Server) issueCaptains(ctx context.Context, hostID string) ([]string, er
 
 // answerIssues does what a sandbox asks for, with the issues it may see.
 func (s *Server) answerIssues(ctx context.Context, hostID string, call hubIssueCall) (any, error) {
+	res, err := s.answerIssueCall(ctx, hostID, call)
+	if err != nil {
+		return nil, err
+	}
+	return s.warnOfStrangers(ctx, protocol.Request{Method: call.Method, Params: call.Params}, res), nil
+}
+
+func (s *Server) answerIssueCall(ctx context.Context, hostID string, call hubIssueCall) (any, error) {
 	select {
 	case <-s.takeOverIssues(hostID):
 	case <-time.After(issueTakeoverWait): // The rest of the issues work without it.

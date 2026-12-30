@@ -156,14 +156,14 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 		return
 	}
 	var created protocol.PullComment
-	m.sending.RunOnHub(st, key, func(ctx context.Context, hub state.Backend) error {
+	m.send(st, key, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
 			RepoPath: repoPath,
 			Number:   num,
 			Body:     body,
 			Path:     path,
 		}, &created)
-	}, func(err error) {
+	}, sent, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Comment failed", err.Error())
 			return
@@ -180,7 +180,6 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 		}
 		m.Comments[prID] = append(m.Comments[prID], created)
 		m.CommentsRev.Set(m.CommentsRev.Peek() + 1)
-		sent()
 		where := fmt.Sprintf("#%d", num)
 		if path != "" {
 			where = path + " on " + where
@@ -212,14 +211,14 @@ func (m *State) SubmitReview(st *state.AppState, prID, path string) {
 		return
 	}
 	var rev protocol.PullReview
-	m.sending.RunOnHub(st, "review-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.send(st, "review-"+prID, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRReview, protocol.PRReviewParams{
 			RepoPath: repoPath,
 			Number:   num,
 			Event:    ev,
 			Body:     body,
 		}, &rev)
-	}, func(err error) {
+	}, func() { clearSent(drafts.Review, body) }, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Review failed", err.Error())
 			return
@@ -228,7 +227,6 @@ func (m *State) SubmitReview(st *state.AppState, prID, path string) {
 			pr.Reviews = append(pr.Reviews, rev)
 			st.Touch(state.DomainData)
 		}
-		clearSent(drafts.Review, body)
 		drafts.Event.Set(0)
 		st.PushToast(state.ToastSuccess, "Review submitted", fmt.Sprintf("%s on #%d", ev, num))
 	})
@@ -241,7 +239,8 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 	if cur == nil {
 		return
 	}
-	written := strings.TrimSpace(m.Drafts(prID).Chat.Peek())
+	draft := m.Drafts(prID).Chat
+	written := strings.TrimSpace(draft.Peek())
 	prompt := written
 	if prompt == "" {
 		prompt = fmt.Sprintf("Review PR #%d: %s", cur.Number, cur.Title)
@@ -254,10 +253,14 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 		Pull:          &protocol.PullHead{Repo: cur.RepoFullName, Number: cur.Number, Branch: cur.HeadBranch, Fork: cur.Fork},
 	}, thread.ProjectGit{})
 	var created protocol.Thread
-	m.sending.RunOnHub(st, "thread-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.send(st, "thread-"+prID, func(ctx context.Context, hub state.Backend) error {
 		var err error
 		created, err = hub.CreateThread(ctx, params)
 		return err
+	}, func() {
+		if created.ID != "" {
+			clearSent(draft, written)
+		}
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Failed to start thread", err.Error())
@@ -273,7 +276,6 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 			pr.LinkedThreadID = created.ID
 			st.Touch(state.DomainData)
 		}
-		clearSent(m.Drafts(prID).Chat, written)
 		open(created.ID)
 	})
 }
@@ -306,7 +308,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 	var created protocol.PullRequest
 	var refreshed protocol.PRListResult
 	var refreshedOK bool
-	m.sending.RunOnHub(st, "create", func(ctx context.Context, hub state.Backend) error {
+	m.send(st, "create", func(ctx context.Context, hub state.Backend) error {
 		if err := hub.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
 			return err
 		}
@@ -315,6 +317,9 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 			refreshedOK = true
 		}
 		return nil
+	}, func() {
+		clearSent(m.NewTitle, title)
+		clearSent(m.NewBody, strings.TrimSpace(params.Body))
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Create PR failed", err.Error())
@@ -328,8 +333,6 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 				st.Pulls = append([]protocol.PullRequest{created}, st.Pulls...)
 			}
 		}
-		m.NewTitle.Set("")
-		m.NewBody.Set("")
 		done(created.ID)
 		st.Touch(state.DomainData)
 		st.PushToast(state.ToastSuccess, "Pull request created", cmp.Or(strings.TrimSpace(created.ID), title))
