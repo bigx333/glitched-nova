@@ -33,9 +33,12 @@ func listedProjects(st *state.AppState) []string {
 // list lists the pull requests of projects, a few at a time, and calls
 // done with those that failed.
 func list(st *state.AppState, projects []string, now time.Time, refresh bool, done func(failed map[string]error)) {
-	started := time.Now()
+	started, hub := time.Now(), st.PinHub() // the projects are of this hub
 	failed := make(map[string]error)
 	left, queue := len(projects), projects
+	for _, id := range projects { // also those that wait their turn, so that nothing else asks for them
+		st.ProjectPullsSync(id).Loading = true
+	}
 	var next func()
 	next = func() {
 		if len(queue) == 0 {
@@ -47,7 +50,7 @@ func list(st *state.AppState, projects []string, now time.Time, refresh bool, do
 		var res protocol.PRListResult
 		st.RunAsync(30*time.Second, func(ctx context.Context) error {
 			var err error
-			res, err = st.Backend.ListPulls(ctx, protocol.PRListParams{ProjectID: id, Refresh: refresh})
+			res, err = hub.ListPulls(ctx, protocol.PRListParams{ProjectID: id, Refresh: refresh})
 			return err
 		}, func(err error) {
 			if !finish(now.Add(time.Since(started)), res, err) {
@@ -344,13 +347,16 @@ func Groups(p theme.Palette, list []protocol.PullRequest) []Group {
 }
 
 // KeepListed lists the projects that have no list yet, now and when the hub
-// tells of a change.
+// tells of a change. Without a connection it waits for one.
 func KeepListed(st *state.AppState) {
 	c := ui.Current()
+	load := func() {
+		if !st.HubSwitching && st.Connection != state.ConnReconnecting && st.Connection != state.ConnDisconnected {
+			LoadMissing(st, c.Now())
+		}
+	}
 	ui.Watch(func() uint64 {
-		return st.Track(state.DomainData)
-	}, func(_, _ uint64) {
-		LoadMissing(st, c.Now())
-	})
-	c.Post(func() { LoadMissing(st, c.Now()) })
+		return st.Track(state.DomainData, state.DomainConnection)
+	}, func(_, _ uint64) { load() })
+	c.Post(load)
 }

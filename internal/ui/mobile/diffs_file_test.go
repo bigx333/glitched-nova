@@ -23,6 +23,12 @@ func (noMessages) SendMessage(context.Context, protocol.MessageSendParams) (prot
 	return protocol.MessageSendResult{}, errors.New("no")
 }
 
+type refusesMessages struct{ *diffsHub }
+
+func (refusesMessages) SendMessage(context.Context, protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	return protocol.MessageSendResult{}, protocol.NewRPCError(protocol.ErrCodeNotFound, "no such thread", false)
+}
+
 // openDiffsFile opens the first file, whose changes are one of a line that went
 // and three that came.
 func openDiffsFile(st *state.AppState, sh *Shell, tt *ui.Tester) string {
@@ -78,21 +84,36 @@ func TestPhoneReview(t *testing.T) {
 	back(tt)
 	wantTexts(t, tt, "2 queued comments", "2 queued inline comments")
 
-	// What the hub doesn't take is queued again.
+	// What the hub doesn't take waits in the thread, whole.
 	st.Backend = noMessages{hub}
 	press(t, tt, "Send Review (2)")
-	wantTexts(t, tt, "2 queued inline comments")
-	st.Backend = hub
-	press(t, tt, "Send Review (2)")
-	if len(hub.sent) != 1 || hub.sent[0].ThreadID != "th-1" || !strings.Contains(hub.sent[0].Text, "Review feedback (2 inline comments)") || !strings.Contains(hub.sent[0].Text, name+":210") {
+	wantNoTexts(t, tt, "queued inline comment")
+	wantTexts(t, tt, "It waits above the thread's message box.")
+	openDiffsFile(st, sh, tt)
+	wantNoTexts(t, tt, "Name it", "Sent · L210")
+	st.Backend, st.Toasts = hub, nil
+	unsent := st.Unsent("th-1")
+	if len(unsent) != 1 || !unsent[0].MayHaveArrived {
+		t.Fatalf("unsent %+v", unsent)
+	}
+	sh.openThread(st, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Not sent, or no answer came (1)")
+	st.Backend = refusesMessages{hub}
+	press(t, tt, "Send again: "+unsent[0].Text)
+	wantTexts(t, tt, "Not sent, or no answer came (1)")
+	if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, protocol.MayHaveArrived) {
+		t.Errorf("refused after no answer: toasts %+v", st.Toasts)
+	}
+	st.Backend, st.Toasts = hub, nil
+	press(t, tt, "Send again: "+unsent[0].Text)
+	if len(st.Unsent("th-1")) != 0 || len(hub.sent) != 1 || hub.sent[0].CommandID != unsent[0].CommandID || hub.sent[0].ThreadID != "th-1" || !strings.Contains(hub.sent[0].Text, "Review feedback (2 inline comments)") || !strings.Contains(hub.sent[0].Text, name+":210") {
 		t.Fatalf("sent %+v", hub.sent)
 	}
-	wantNoTexts(t, tt, "queued inline comment")
 	openDiffsFile(st, sh, tt)
-	wantTexts(t, tt, "Name it", "Sent · L210")
-
 	write("By itself")
 	press(t, tt, "Send comment")
+	wantTexts(t, tt, "By itself", "Sent · L210")
 	if len(hub.sent) != 2 || !strings.Contains(hub.sent[1].Text, "By itself") {
 		t.Fatalf("sent %+v", hub.sent)
 	}
@@ -206,10 +227,6 @@ func TestPhoneReviewOffline(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "1 queued inline comment", "Later")
 
-	// Nor does a message go whose turn comes only then.
-	perHub(sh, newDiffsUI).review("th-1").SendAll(st, diffsSender(st, "th-1"))
-	advanceFrames(tt, 300*time.Millisecond)
-	wantTexts(t, tt, "1 queued inline comment", "Later")
 	if len(hub.sent) != 0 {
 		t.Errorf("sent %+v", hub.sent)
 	}
