@@ -83,10 +83,14 @@ func New() *State {
 	}
 }
 
-// OnlyDrafts returns the state without what is known, for another hub.
+// OnlyDrafts returns the state without what is known, for another hub. A review
+// keeps its text, but nobody approves there what they approved here.
 func (m *State) OnlyDrafts() *State {
 	next := New()
 	next.drafts = m.drafts
+	for _, d := range next.drafts {
+		d.Event.Set(0)
+	}
 	return next
 }
 

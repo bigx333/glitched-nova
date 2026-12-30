@@ -340,7 +340,7 @@ func pullScenes() []mobileScene {
 			return func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, y); g.settle(); g.sh.scroll.ScrollTo(0, y) }
 		}
 		scene("list", "", nil)
-		scene("list-all", "", func(g *mobileGallery) { g.sh.pulls.Filter.Set(pulls.FilterAll) })
+		scene("list-all", "", func(g *mobileGallery) { perHub(g.sh, newPullsUI).Filter.Set(pulls.FilterAll) })
 		scene("one", first, nil)
 		scene("one-checks", first, scroll(700))
 		scene("one-end", first, scroll(math.MaxFloat32))
@@ -358,16 +358,16 @@ func pullScenes() []mobileScene {
 		})
 		scene("guide", pullPlace(first, pullGuide), nil)
 		scene("chat-keyboard", first, func(g *mobileGallery) {
-			g.sh.pulls.chat.Set(true)
+			perHub(g.sh, newPullsUI).chat.Set(true)
 			g.tt.SetInsets(47, 0, 336, 0)
 		})
-		scene("review", first, func(g *mobileGallery) { g.sh.pulls.review.Set(true) })
+		scene("review", first, func(g *mobileGallery) { perHub(g.sh, newPullsUI).review.Set(true) })
 		scene("review-keyboard", first, func(g *mobileGallery) {
-			g.sh.pulls.review.Set(true)
+			perHub(g.sh, newPullsUI).review.Set(true)
 			g.tt.SetInsets(47, 0, 336, 0)
 		})
 		scene("comment-keyboard", first, func(g *mobileGallery) {
-			g.sh.pulls.Drafts(first).Comment.Set("One more thing")
+			perHub(g.sh, newPullsUI).Drafts(first).Comment.Set("One more thing")
 			g.tt.SetInsets(47, 0, 336, 0)
 		})
 		scene("merge", first, func(g *mobileGallery) {
@@ -803,15 +803,15 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "automations-offline", setup: automationsScene("", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })},
 		{name: "automation-one", setup: automationsScene("a1", nil)},
 		{name: "automation-runs", setup: automationsScene("a1", func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, 9999) })},
-		{name: "automation-new", setup: automationsScene("", func(g *mobileGallery) { g.sh.automations.openForm(g.st, "new") })},
+		{name: "automation-new", setup: automationsScene("", func(g *mobileGallery) { perHub(g.sh, newAutomationsUI).openForm(g.st, "new") })},
 		{name: "automation-form-keyboard", setup: automationsScene("a1", func(g *mobileGallery) {
 			g.tt.SetInsets(47, 0, 336, 0)
-			g.sh.automations.openForm(g.st, "a1")
-			g.sh.automations.problem.Set("The hub refused the schedule.")
+			perHub(g.sh, newAutomationsUI).openForm(g.st, "a1")
+			perHub(g.sh, newAutomationsUI).problem.Set("The hub refused the schedule.")
 		})},
 		{name: "automation-models", setup: automationsScene("a1", func(g *mobileGallery) {
-			g.sh.automations.openForm(g.st, "a1")
-			g.sh.automations.models.Set(true)
+			perHub(g.sh, newAutomationsUI).openForm(g.st, "a1")
+			perHub(g.sh, newAutomationsUI).models.Set(true)
 		})},
 		{name: "issues", setup: issuesScene(galIssues(4), nil)},
 		{name: "issues-long", setup: issuesScene(galIssues(40), func(g *mobileGallery) {

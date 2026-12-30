@@ -24,14 +24,18 @@ func TestCompactAsksTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The chat gets the note, and then the thread says how full the context is.
+	deadline := time.After(3 * time.Second)
 	for noted, told := false, false; !told; {
 		select {
-		case ev := <-sub.Events():
+		case ev, ok := <-sub.Events():
+			if !ok {
+				t.Fatal("the subscription ended before the thread was announced")
+			}
 			if h := ev.Hint; h != nil {
 				noted = noted || h.Table == protocol.TableMessages && h.Op == protocol.HintInsert
 				told = noted && h.Table == protocol.TableThreads && h.EntityID == th.ID
 			}
-		case <-time.After(3 * time.Second):
+		case <-deadline:
 			t.Fatal("the thread's new context usage isn't announced")
 		}
 	}

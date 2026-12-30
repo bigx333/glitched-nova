@@ -105,32 +105,36 @@ func TestMobileContextSheetIsOfItsChat(t *testing.T) {
 			st.Touch(state.DomainThreads)
 		},
 	} {
-		be := &mockMobileBackend{}
-		st := seededAppState(be, &mockMobileHubs{})
-		st.UpsertThread(protocol.Thread{ID: "th-2", Title: "Other"})
-		st.UpdateThreadCopies("th-1", func(th *protocol.Thread) {
-			th.ContextUsage = &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25}
-		})
-		sh := NewShell()
-		messagesLoaded(st, sh, "th-1", "th-2")
-		tt := newPhoneTester(st, sh)
-		sh.openThread(st, "th-1")
-		tt.Frame()
-		tt.Frame()
-		tapByLabel(t, tt, "Context 50K / 200K (25%)")
-		advanceFrames(tt, 600*time.Millisecond)
-		at := findRect(t, tt, "Compact")
-		leave(st, sh)
-		tapRect(tt, at) // before the sheet has gone
-		advanceFrames(tt, 600*time.Millisecond)
-		if sh.anySheetOpen() {
-			t.Errorf("%s: the sheet is still open", name)
+		for _, tapped := range []bool{false, true} {
+			be := &mockMobileBackend{}
+			st := seededAppState(be, &mockMobileHubs{})
+			st.UpsertThread(protocol.Thread{ID: "th-2", Title: "Other"})
+			st.UpdateThreadCopies("th-1", func(th *protocol.Thread) {
+				th.ContextUsage = &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25}
+			})
+			sh := NewShell()
+			messagesLoaded(st, sh, "th-1", "th-2")
+			tt := newPhoneTester(st, sh)
+			sh.openThread(st, "th-1")
+			tt.Frame()
+			tt.Frame()
+			tapByLabel(t, tt, "Context 50K / 200K (25%)")
+			advanceFrames(tt, 600*time.Millisecond)
+			at := findRect(t, tt, "Compact")
+			leave(st, sh)
+			if tapped { // before the sheet has gone
+				tapRect(tt, at)
+			}
+			advanceFrames(tt, 600*time.Millisecond)
+			if sh.anySheetOpen() {
+				t.Errorf("%s, tapped %v: the sheet is still open", name, tapped)
+			}
+			be.mu.Lock()
+			if slices.ContainsFunc(be.rpcCalls, func(c rpcCallRecord) bool { return c.Method == protocol.MethodThreadCompact }) {
+				t.Errorf("%s: a thread is compacted", name)
+			}
+			be.mu.Unlock()
 		}
-		be.mu.Lock()
-		if slices.ContainsFunc(be.rpcCalls, func(c rpcCallRecord) bool { return c.Method == protocol.MethodThreadCompact }) {
-			t.Errorf("%s: a thread is compacted", name)
-		}
-		be.mu.Unlock()
 	}
 }
 

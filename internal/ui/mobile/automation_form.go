@@ -46,18 +46,7 @@ func (as *automationsUI) show(fill func()) {
 }
 
 func renderAutomationSheet(st *state.AppState, s *Shell) {
-	as := s.automations
-	ui.Watch(func() uint64 {
-		_ = st.TrackAll()
-		return st.HubEpoch()
-	}, func(epoch, before uint64) {
-		if epoch == before {
-			return
-		}
-		as.form.Set(false)
-		as.busy.Set(false)
-		as.Reset()
-	})
+	as := perHub(s, newAutomationsUI)
 	Sheet(as.form, SheetSpec{Detents: []float32{0.92}, Label: "Automation form"}, func() {
 		ui.DynamicOn(as.models.Get, func(models bool) {
 			if models {
@@ -70,7 +59,7 @@ func renderAutomationSheet(st *state.AppState, s *Shell) {
 }
 
 func (s *Shell) saveAutomation(st *state.AppState) {
-	as := s.automations
+	as := perHub(s, newAutomationsUI)
 	if as.busy.Peek() {
 		return
 	}
@@ -93,7 +82,7 @@ func (s *Shell) saveAutomation(st *state.AppState) {
 }
 
 func renderAutomationForm(st *state.AppState, s *Shell) {
-	as := s.automations
+	as := perHub(s, newAutomationsUI)
 	// The buttons are up here, so that the keyboard leaves room for the text.
 	ui.DynamicOn(func() bool { return as.EditingID.Get() == "new" }, func(isNew bool) {
 		title, action := "Edit automation", "Save"

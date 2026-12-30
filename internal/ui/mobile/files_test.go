@@ -333,7 +333,9 @@ func TestFilesOfCrewAndAnotherHub(t *testing.T) {
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "crew-1", "README.md")
 
-	sh.forgetHub()
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection)
+	tt.Frame()
 	advanceFrames(tt, 200*time.Millisecond)
 	if sh.Page != (PageRef{}) || len(sh.trail) != 0 {
 		t.Fatalf("still shows %+v, with %v behind", sh.Page, sh.trail)
