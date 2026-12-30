@@ -543,7 +543,7 @@ func New(cfg Config) (*Server, error) {
 		cfg:                      cfg,
 		ownsStore:                ownsStore,
 		store:                    st,
-		waiting:                  waitingDelivery{sending: map[string]string{}, news: map[string]chan struct{}{}, wakes: map[string]int{}, pauses: waitingPauses},
+		waiting:                  waitingDelivery{sending: map[string]string{}, news: map[string]chan struct{}{}, wakes: map[string]int{}, answers: map[string]protocol.RequestResolveParams{}, pauses: waitingPauses},
 		registry:                 reg,
 		pty:                      ptyMgr,
 		git:                      gitRunner,
@@ -995,6 +995,9 @@ func (s *Server) Start(ctx context.Context) error {
 		slog.Error("load deleted sandboxes", "err", err)
 	}
 
+	if err := s.dropLostAnswers(ctx); err != nil {
+		slog.Error("answers waiting for a machine", "err", err)
+	}
 	if waiting, err := s.store.WaitingMessageHosts(ctx); err != nil {
 		slog.Error("messages waiting for a machine", "err", err)
 	} else {

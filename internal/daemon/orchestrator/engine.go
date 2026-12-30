@@ -800,7 +800,11 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 				clarifyThreads[r.ThreadID] = true
 				continue
 			}
-			_ = e.store.DismissRuntimeRequest(ctx, r.ID)
+			state := store.AnswerLost
+			if r.ToolName == protocol.ToolCrossThreadSend {
+				state = store.AnswerNone
+			}
+			_ = e.store.DismissRuntimeRequestAs(ctx, r.ID, state)
 		}
 		for tid := range clarifyThreads {
 			_ = e.store.UpdateThreadRuntimeState(ctx, tid, protocol.ThreadStatusWaiting, "", true)
@@ -2013,6 +2017,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if strings.TrimSpace(p.ID) == "" {
 		return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: request id is required", store.ErrInvalidInput)
 	}
+	if commandID != "" {
+		defer e.commandLocks.Lock(commandID)() // An answer on another thread may have the same one.
+	}
 	existing, unlock, err := e.lockRequest(ctx, p.ID)
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
@@ -2021,10 +2028,16 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if p.ThreadID != "" && p.ThreadID != existing.ThreadID {
 		return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: request %s is not of thread %s", store.ErrNotFound, p.ID, p.ThreadID)
 	}
-	if existing.Status != protocol.RequestStatusPending {
-		return existing, false, nil
+	command, late := "request.resolve "+existing.ID, false
+	if rec, err := e.receiptOf(ctx, commandID, existing.ThreadID, command); err != nil || rec != nil {
+		return existing, rec != nil, err // This very answer, sent again.
 	}
-	if err := checkRequiredEnv(existing, p.Resolution); err != nil {
+	if existing.Status != protocol.RequestStatusPending {
+		if late, err = e.store.TakesLateAnswer(ctx, existing.ID); err != nil || !late {
+			return existing, false, err
+		}
+	}
+	if err := checkEnv(existing, p.Resolution); err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
 	if p.Resolution, err = e.checkSendAnswer(existing, p.Resolution); err != nil {
@@ -2040,18 +2053,15 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	resCopy := p.Resolution
 
 	// If env_request provides env values, validate names & optional git-ignored
-	// envFile BEFORE marking resolved, persist into the private 0600 Vault, and
-	// strip raw values before writing SQLite/events/effects.
+	// envFile BEFORE marking resolved, and persist into the private 0600 Vault.
 	if existing.Kind == protocol.RequestKindEnvRequest {
+		resCopy = CredentialsAnswer(existing, p.Resolution)
 		if len(p.Resolution.EnvValues) > 0 {
-			savedKeys := make([]string, 0, len(p.Resolution.EnvValues))
 			for k := range p.Resolution.EnvValues {
 				if !secrets.ValidEnvName(k) {
-					return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: invalid environment variable name %q", store.ErrInvalidInput, k)
+					return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: invalid environment variable name", store.ErrInvalidInput)
 				}
-				savedKeys = append(savedKeys, k)
 			}
-			sort.Strings(savedKeys)
 
 			var dotenvCwd string
 			if existing.EnvFile != "" {
@@ -2085,7 +2095,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 					}
 				}
 			} else {
-				for _, k := range savedKeys {
+				for k := range p.Resolution.EnvValues {
 					_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
 						Scope:   scope,
 						ScopeID: scopeID,
@@ -2104,11 +2114,10 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				resCopy.EnvFilePath = writtenPath
 			}
 
-			resCopy.SavedKeys = savedKeys
 			if e.vault != nil {
 				resCopy.EnvScriptPath = e.vault.EnvScriptPath(existing.ThreadID)
-				secretFiles := make(map[string]string, len(savedKeys))
-				for _, k := range savedKeys {
+				secretFiles := make(map[string]string, len(resCopy.SavedKeys))
+				for _, k := range resCopy.SavedKeys {
 					if fp := e.vault.FilePath(existing.ThreadID, k); fp != "" {
 						secretFiles[k] = fp
 					}
@@ -2118,23 +2127,14 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				}
 			}
 		}
-
-		// CRITICAL REDACTION: never store or broadcast raw secret values in
-		// runtime_requests, WebSocket deltas, durable effects, or LLM results.
-		if resCopy.Note != "" {
-			if len(p.Resolution.EnvValues) > 0 {
-				resCopy.Note = secrets.Redact(resCopy.Note, p.Resolution.EnvValues)
-			}
-			if rv := e.redactValues(existing.ThreadID); len(rv) > 0 {
-				resCopy.Note = secrets.Redact(resCopy.Note, rv)
-			}
-		}
-		resCopy.EnvValues = nil
 	}
 
 	answerState, err := e.answerStateFor(ctx, thread, existing)
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
+	}
+	if late {
+		answerState = store.AnswerOwed // The turn that asked is gone.
 	}
 	now := e.nowFn()
 	resJSON, _ := json.Marshal(resCopy)
@@ -2178,9 +2178,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		Resolution: resCopy,
 	})
 
-	_, err = e.commitAndPublish(ctx, store.CommitRequest{
+	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
-		CommandType: "request.resolve",
+		CommandType: command,
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
 			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
@@ -2225,6 +2225,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		e.hub.PublishHint(threadHint)
 		e.hub.PublishDelta(delta)
 	})
+	if err == nil && commit.Duplicate { // It changed nothing, so nobody may hear of the answer.
+		err = fmt.Errorf("%w: command ID was used for another call", store.ErrInvalidInput)
+	}
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
@@ -2260,10 +2263,14 @@ func (e *Engine) lockRequest(ctx context.Context, id string) (protocol.RuntimeRe
 	return req, unlock, nil
 }
 
-// checkRequiredEnv refuses an answer without a value for a required field. The
-// request then goes on waiting, instead of telling the agent that it was saved.
-func checkRequiredEnv(req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) error {
+// checkEnv refuses an answer without a value for a required field. The request
+// then goes on waiting, instead of telling the agent that it was saved. Only an
+// answer to a credentials card may have values: that of another card is stored.
+func checkEnv(req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) error {
 	if req.Kind != protocol.RequestKindEnvRequest {
+		if len(res.EnvValues) > 0 {
+			return fmt.Errorf("%w: only a credentials request takes values", store.ErrInvalidInput)
+		}
 		return nil
 	}
 	switch strings.ToLower(strings.TrimSpace(res.Decision)) {
@@ -5273,7 +5280,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
 		if err == nil && current.Status == protocol.RequestStatusPending {
-			_ = e.store.DismissRuntimeRequest(ctx, rq.ID)
+			_ = e.closeUnanswered(ctx, rq.ID)
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
 			e.hub.PublishDelta(protocol.DeltaEvent{

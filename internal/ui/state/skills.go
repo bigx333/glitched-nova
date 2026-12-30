@@ -528,6 +528,12 @@ func (s *AppState) removeSkill(sk protocol.Skill, gone func()) {
 	})
 }
 
+// OffersSkillScope reports whether a skill can go to a scope. One without a
+// project can't be a project's.
+func OffersSkillScope(sk protocol.Skill, scope string) bool {
+	return sk.ProjectID != "" || !strings.EqualFold(scope, "project")
+}
+
 // SetSkillScope moves a skill to another scope, and back if the hub refuses.
 func (s *AppState) SetSkillScope(id, scope string) {
 	cur, ok := s.SkillByID(id)

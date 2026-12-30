@@ -445,6 +445,11 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	if err := s.store.DeleteWaitingMessagesOf(ctx, hostID, id); err != nil {
 		return err
 	}
+	for _, m := range waiting {
+		if m.HostID == hostID {
+			s.forgetAnswer(m.Params.CommandID)
+		}
+	}
 	if link, err := s.store.CrewLink(ctx, id); err == nil && link.HostID == hostID {
 		_ = s.store.DeleteCrewLink(ctx, id)
 	}
