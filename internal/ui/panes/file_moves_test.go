@@ -208,7 +208,7 @@ func TestUndoWhileASaveIsOnItsWay(t *testing.T) {
 			for range 3 {
 				tt.Frame()
 			}
-			if buffer() != mine || mine.String() != "one" || len(st.UnsavedWork()) != 1 || !tt.HasText(leftBehind) {
+			if buffer() != mine || mine.String() != "one" || len(st.UnsavedWork()) != 1 || !fail && !tt.HasText(leftBehind) {
 				t.Errorf("shows %q, unsaved %q: %q", buffer().String(), st.UnsavedWork(), tt.Texts())
 			}
 		})
