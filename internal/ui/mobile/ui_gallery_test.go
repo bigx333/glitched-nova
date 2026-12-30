@@ -17,6 +17,7 @@ import (
 	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
@@ -801,6 +802,40 @@ func threadMenuScenes() []mobileScene {
 	return out
 }
 
+// messageScenes are what holding a message opens, on a small phone too.
+func messageScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, 390} {
+		scene := func(name, message string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("message-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.tt.Resize(w, 640)
+				openChat(galChat)(g)
+				msgs := g.st.ActiveMessages[galChat]
+				i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return string(m.Role) == message })
+				if message == string(protocol.RoleUser) {
+					msgs[i].ActiveVersion, msgs[i].VersionCount = 2, 3
+				}
+				g.sh.openMessage(g.st, galChat, msgs[i].ID)
+				if then != nil {
+					g.settle()
+					then(g)
+				}
+			}})
+		}
+		tap := func(label string) func(*mobileGallery) { return func(g *mobileGallery) { g.tap(label) } }
+		scene("user", string(protocol.RoleUser), nil)
+		scene("agent", string(protocol.RoleAssistant), nil)
+		scene("text", string(protocol.RoleAssistant), tap("Select text"))
+		scene("edit", string(protocol.RoleUser), tap("Edit"))
+		scene("edit-keyboard", string(protocol.RoleUser), func(g *mobileGallery) {
+			g.tap("Edit")
+			g.tt.SetInsets(47, 0, 336, 0)
+			g.settle()
+		})
+	}
+	return out
+}
+
 // attachmentScenes show picked files in the composer, on a phone whose
 // keyboard is open, and in a sent message.
 func attachmentScenes() []mobileScene {
@@ -871,8 +906,24 @@ func attachmentScenes() []mobileScene {
 	return out
 }
 
+// gallerySetup shows the setup of a chat's project.
+func gallerySetup(setup protocol.ProjectSetup, then func(*mobileGallery)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		hub := &setupHub{mockMobileBackend: g.be}
+		if setup.ProjectID != "" {
+			hub.setup = &setup
+		}
+		g.st.Backend = hub
+		g.sh.openPage(setupPage, galChat)
+		g.settle()
+		if then != nil {
+			then(g)
+		}
+	}
+}
+
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), append(memoryScenes(), driveScenes()...)...), []mobileScene{
+	return append(append(append(append(append(append(composerScenes(), append(threadMenuScenes(), messageScenes()...)...), pullScenes()...), diffsScenes()...), fileScenes()...), append(memoryScenes(), driveScenes()...)...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -880,6 +931,15 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.HubName = "Nova VPS"
 			g.settle()
 			g.tap("Connect")
+		}},
+		{name: "onboarding-link-320", fixture: galOnboarding, setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.OfferHub(g.st, "Nova VPS", galHubAddr, "NOVA-1234-5678")
+			g.settle()
+		}},
+		{name: "machines-link", setup: func(g *mobileGallery) {
+			g.sh.OfferHub(g.st, "Nova VPS", galHubAddr, "NOVA-1234-5678")
+			g.settle()
 		}},
 		{name: "onboarding-token", fixture: galOnboarding, setup: func(g *mobileGallery) {
 			g.sh.HubConnectMode = 1
@@ -923,6 +983,41 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "toast", setup: func(g *mobileGallery) {
 			g.st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "Per-token rate limiting moved to Settled.")
 		}},
+		{name: "fault-toast", setup: func(g *mobileGallery) { galLongToast(g) }},
+		{name: "fault-toast-whole", setup: func(g *mobileGallery) { galLongToast(g); g.settle(); g.tap("Clone failed") }},
+		{name: "fault-disconnected", setup: func(g *mobileGallery) {
+			g.st.Connection, g.st.ConnectionError = state.ConnDisconnected, "dial tcp 100.64.0.7:3773: connect: connection refused"
+		}},
+		{name: "fault-options", setup: func(g *mobileGallery) { galLongOptions(g) }},
+		{name: "fault-github", setup: func(g *mobileGallery) { galGitHubProblem(g) }},
+		{name: "fault-models", setup: func(g *mobileGallery) {
+			g.st.ThreadErrors[galFailed] = "claude not found in PATH"
+			openChat(galFailed)(g)
+		}},
+		{name: "fault-cli", setup: func(g *mobileGallery) {
+			g.st.ApplyCLIUpdates(galCLIUpdates(), false)
+			g.settle()
+			g.st.ShowCLIUpdatePopup, g.sh.CLIUpdateSheetOpen = true, true
+		}},
+		{name: "fault-toast-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); galLongToast(g) }},
+		{name: "fault-toast-whole-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); galLongToast(g); g.settle(); g.tap("Clone failed") }},
+		{name: "fault-disconnected-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.st.Connection, g.st.ConnectionError = state.ConnDisconnected, "dial tcp 100.64.0.7:3773: connect: connection refused"
+		}},
+		{name: "fault-options-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); galLongOptions(g) }},
+		{name: "fault-github-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); galGitHubProblem(g) }},
+		{name: "fault-models-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.st.ThreadErrors[galFailed] = "claude not found in PATH"
+			openChat(galFailed)(g)
+		}},
+		{name: "fault-cli-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.st.ApplyCLIUpdates(galCLIUpdates(), false)
+			g.settle()
+			g.st.ShowCLIUpdatePopup, g.sh.CLIUpdateSheetOpen = true, true
+		}},
 
 		// Chat.
 		{name: "chat-new", setup: func(g *mobileGallery) { g.sh.startNewThread(g.st) }},
@@ -930,9 +1025,20 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.startNewThread(g.st)
 			g.sh.DraftProjectID = g.st.Projects[0].ID
 		}},
+		{name: "chat-new-small", setup: newChatScene(320, 640)},
+		{name: "chat-new-large", setup: newChatScene(430, 932)},
+		{name: "chat-new-setup-small", setup: func(g *mobileGallery) {
+			newChatScene(320, 640)(g)
+			g.st.Projects, g.st.ProjectsListed = nil, true
+			g.st.Touch(state.DomainData)
+		}},
 		{name: "work-sheet", setup: workScene(390, 844, "")},
 		{name: "work-sheet-small", setup: workScene(320, 640, "")},
 		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
+		{name: "thread-work", setup: threadWorkScene(390, 844, true)},
+		{name: "thread-work-large", setup: threadWorkScene(430, 932, true)},
+		{name: "thread-work-small", setup: threadWorkScene(320, 640, true)},
+		{name: "thread-work-chat-small", setup: threadWorkScene(320, 640, false)},
 		{name: "work-picked-small", setup: func(g *mobileGallery) {
 			workScene(320, 640, "")(g)
 			g.sh.pickWork(g.st, func(w *WorkPick) { w.Branch = "feature/a-long-name-for-a-branch" })
@@ -991,6 +1097,19 @@ func mobileGalleryScenes() []mobileScene {
 			openChat(galWorking)(g)
 			g.settle()
 			g.tap("6 tool actions · 1 failed · 1 running")
+		}},
+		{name: "chat-tool-call", setup: func(g *mobileGallery) {
+			openChat(galWorking)(g)
+			g.settle()
+			g.tap("6 tool actions · 1 failed · 1 running")
+			g.settle()
+			items := g.st.ActiveTurnItems[galWorking]
+			i := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == "gt-3" })
+			items[i].DurationMs, items[i].InputSummary = 12400, "go test -count=1 -run TestPulls ./internal/ui/pages/"
+			items[i].TouchedPaths = []string{"internal/ui/pages/pulls_test.go"}
+			items[i].OutputPreview = "--- FAIL: TestPullsQueueOrder (0.02s)\n    pulls_test.go:88: queue is [41 40], want [40 41]\nFAIL\tglitched-nova/internal/ui/pages\t3.412s"
+			g.sh.openToolCall(galWorking, "gt-3")
+			g.st.Touch(state.DomainData)
 		}},
 		{name: "chat-error", setup: openChat(galFailed)},
 		{name: "chat-setup-progress", setup: pendingLaunch(false)},
@@ -1106,6 +1225,29 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "project-sheet-github", setup: projectSheet(1)},
 		{name: "project-sheet-browse", setup: projectSheet(2)},
 		{name: "project-sheet-clone", setup: projectSheet(3)},
+		{name: "setup-suggested", setup: func(g *mobileGallery) {
+			projectSheet(2)(g)
+			g.settle()
+			g.sh.remotePathSig.Set("/srv/repos/nova-web")
+			g.sh.ProjectInspectResult = &protocol.ProjectInspectDirResult{Path: "/srv/repos/nova-web", Exists: true, IsDir: true, IsGitRepo: true, Branch: "main",
+				DetectedStack: []string{"Node", "TypeScript"}, SuggestedInstallScript: "pnpm install --frozen-lockfile", SuggestedRunScript: "pnpm dev", SuggestedSetupNote: "Found pnpm-lock.yaml"}
+			g.sh.touch()
+			g.settle()
+			g.sh.ProjectBrowseScroll.ScrollTo(0, 420)
+		}},
+		{name: "setup", setup: gallerySetup(protocol.ProjectSetup{ProjectID: "proj-nova", InstallScript: "go mod download && npm ci", RunScript: "go run ./cmd/server",
+			LastStatus: "failed", LastLog: "=== install ===\nnpm error code EUSAGE\nnpm error `npm ci` can only install packages when your package.json and package-lock.json are in sync.\nerror: exit status 1"}, nil)},
+		{name: "setup-running-320", setup: gallerySetup(protocol.ProjectSetup{ProjectID: "proj-nova", InstallScript: "go mod download", LastStatus: "succeeded"}, func(g *mobileGallery) {
+			perHub(g.sh, newSetupUI).of(galChat).Running.Set(true)
+			g.tt.Resize(320, 640)
+		})},
+		{name: "setup-elsewhere", setup: gallerySetup(protocol.ProjectSetup{ProjectID: "proj-nova", InstallScript: "go mod download"}, func(g *mobileGallery) {
+			th, _ := g.st.FindThread(galChat)
+			i := projectIndex(g.st, "proj-nova")
+			th.HostID, g.st.Projects[i].HostID = "vm-1", ""
+			g.st.Touch(state.DomainThreads)
+		})},
+		{name: "setup-none", setup: gallerySetup(protocol.ProjectSetup{}, nil)},
 
 		// Agents.
 		{name: "agents", setup: openTab(TabAgents)},
@@ -1374,6 +1516,21 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "machine-peer", setup: openMachineItem(machineItem + "host:peer")},
 		{name: "machine-sandbox", setup: openMachineItem(sandboxItem + "sbx")},
 		{name: "machine-add", setup: openMachineItem(addMachineItem)},
+		{name: "machine-boat", setup: openMachineItem(boatItem)},
+		{name: "machine-boat-advanced", setup: func(g *mobileGallery) {
+			openMachineItem(boatItem)(g)
+			g.settle()
+			g.tap("Advanced")
+		}},
+		{name: "machine-boat-email", setup: func(g *mobileGallery) {
+			g.st.SandboxProviders = nil
+			g.sh.openPage(machinesPage, boatItem)
+		}},
+		{name: "machine-boat-code", setup: func(g *mobileGallery) {
+			g.st.SandboxProviders = nil
+			g.sh.openPage(machinesPage, boatItem)
+			perHub(g.sh, pages.NewPages).Settings.BoatChallenge.Set(boatauth.NewChallenge(protocol.SandboxOAuthStatusResult{UserCode: "482910", VerificationURI: "https://boat.dev/claim"}))
+		}},
 		{name: "machine-add-tailscale", setup: func(g *mobileGallery) {
 			foundPeers(perHub(g.sh, pages.NewPages))
 			openMachineItem(addMachineItem)(g)
@@ -1768,4 +1925,24 @@ func seedGalContext(g *mobileGallery) {
 	th, _ := g.st.FindThread(galChat)
 	g.st.SetRateLimits([]protocol.ProviderRateLimits{{HostID: th.HostID, ProviderID: th.ProviderID,
 		Windows: []protocol.RateLimitWindow{{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)", WindowDurationMins: 300, UsedPercent: &full, ResetsAt: &reset, Status: protocol.RateLimitStatusRejected}}}})
+}
+
+func galLongToast(g *mobileGallery) {
+	g.st.PushToast(state.ToastError, "Clone failed", "fatal: unable to access 'https://github.com/octocat/hello-world.git/': Could not resolve host github.com. Check the network of the machine that clones the repository, and then try again.")
+}
+
+func galGitHubProblem(g *mobileGallery) {
+	g.st.UpsertHost(protocol.Host{ID: "sbx", Name: "build", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusOnline,
+		Capabilities: []string{"git"},
+		Sandbox:      &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "build", SandboxState: "running"}})
+	g.be.githubAccess = protocol.SandboxGitHubAccess{State: protocol.GitHubAccessSignedOut, Message: "gh isn't signed in on laptop.", Fix: `Run "gh auth login" in a terminal there.`}
+	g.st.UpsertThread(protocol.Thread{ID: galChat, Title: "Build", HostID: "sbx", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()})
+	openChat(galChat)(g)
+}
+
+func galLongOptions(g *mobileGallery) {
+	q := &g.st.ActiveRequests[galClarify][0].Questions[0]
+	q.Options[0].Description = "Covers the list of a project in the order that it shows. It takes about 90 MB more, and each write of a thread updates it too, so a busy hub writes a little slower."
+	q.Options[1].Description = "Smaller, but the list still has to be sorted."
+	openChat(galClarify)(g)
 }

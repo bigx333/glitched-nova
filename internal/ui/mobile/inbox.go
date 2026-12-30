@@ -358,6 +358,9 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 		meta, metaCol = st.AttentionLabel(th), p.WarningInk
 	} else if th.Status == protocol.ThreadStatusBackground {
 		meta, metaCol = state.BackgroundLabel, p.InfoInk
+	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(threadID) == nil && !state.Snoozed(th, c.Now()) {
+		// A snoozed thread says until when.
+		meta, metaCol = errorLine(st, th), p.DangerInk
 	}
 	titleCol := p.TextSecondary
 	if needsYou || th.UnreadCount > 0 {

@@ -1,5 +1,6 @@
 // Package chat is what the chats of the desktop and the phone do alike: it
-// loads messages and says why they are missing. It draws nothing.
+// loads messages, says why they are missing, and does what a message offers. It
+// draws nothing.
 package chat
 
 import (
