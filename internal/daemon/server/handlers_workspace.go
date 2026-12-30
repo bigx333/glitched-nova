@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -205,16 +207,49 @@ func (s *Server) findWorktreePath(ctx context.Context, explicitPath, threadID st
 		if err != nil {
 			return "", err
 		}
-		if th.WorktreePath != "" {
-			return th.WorktreePath, nil
-		}
-		if th.ProjectID != "" {
-			if proj, perr := s.store.GetProject(ctx, th.ProjectID); perr == nil && proj.RootPath != "" {
-				return proj.RootPath, nil
-			}
+		if dir := s.threadFolder(ctx, th); dir != "" {
+			return dir, nil
 		}
 	}
 	return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "worktreePath or threadId with worktree is required", false)
+}
+
+// threadFolder is the folder that a thread works in, or "" without one.
+func (s *Server) threadFolder(ctx context.Context, th protocol.Thread) string {
+	if th.WorktreePath != "" {
+		return th.WorktreePath
+	}
+	if th.ProjectID != "" {
+		if proj, err := s.store.GetProject(ctx, th.ProjectID); err == nil {
+			return proj.RootPath
+		}
+	}
+	return ""
+}
+
+// recordBranch notes the branch now checked out in dir on a thread, unless the
+// thread has moved to another folder since.
+func (s *Server) recordBranch(ctx context.Context, threadID, dir, branch string) {
+	th, err := s.store.GetThread(ctx, threadID)
+	if err != nil {
+		return
+	}
+	if cur := s.threadFolder(ctx, th); cur != "" && sameFolder(cur, dir) {
+		_ = s.store.UpdateThreadBranch(ctx, th, branch)
+	}
+}
+
+// sameFolder reports whether two paths lead to one folder.
+func sameFolder(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
 }
 
 // clientRevs checks the two revisions of a diff that a client asks for.
@@ -304,9 +339,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		if p.ThreadID != "" {
-			if th, terr := s.store.GetThread(ctx, p.ThreadID); terr == nil {
-				_ = s.store.UpdateThreadWorktree(ctx, th.ID, th.WorktreePath, th.WorktreeMode, status.Branch)
-			}
+			s.recordBranch(ctx, p.ThreadID, dir, status.Branch)
 		}
 		s.emitGitChange(p.ThreadID, dir, status, "invocation")
 		return status, nil

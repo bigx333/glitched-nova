@@ -534,6 +534,23 @@ func (s *Store) UpdateThreadWorktree(ctx context.Context, threadID, worktreePath
 	return nil
 }
 
+// UpdateThreadBranch records the branch of the folder that th works in. It returns
+// ErrNotFound if the thread has moved to another folder since th was read.
+func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, branch string) error {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE threads SET branch = ?, updated_at = ?
+		      WHERE id = ? AND worktree_path = ? AND COALESCE(project_id, '') = ?`,
+		Args: []any{branch, timeToInt64(nowUTC()), th.ID, th.WorktreePath, th.ProjectID},
+	}})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // UpdateThreadDiffStat stores the latest diff summary on a thread.
 func (s *Store) UpdateThreadDiffStat(ctx context.Context, threadID string, stat *protocol.DiffStat) error {
 	raw, err := marshalOptionalJSON(stat)
