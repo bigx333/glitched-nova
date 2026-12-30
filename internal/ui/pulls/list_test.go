@@ -32,7 +32,6 @@ func TestWaitingProjectsAreNotAskedForTwice(t *testing.T) {
 	defer close(hub.answer)
 	st := state.NewAppState(hub)
 	st.AttachWindow(&mygo.Window{}) // calls run in the background
-	defer st.AttachWindow(nil)
 	for i := range 7 {
 		st.Projects = append(st.Projects, protocol.Project{ID: fmt.Sprint("p", i), RootPath: "/r"})
 	}
