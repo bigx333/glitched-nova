@@ -24,11 +24,13 @@ func init() {
 }
 
 // linkedItem is a row of the page: the heading of a part, a pull request, an
-// issue, the row that shows the merged ones, or why there is nothing.
+// issue, the row that shows the merged ones, why there is nothing, or what the
+// lists may lack.
 type linkedItem struct {
 	key, title, value string
 	kind              linkedKind
 	pull              pullItem
+	tone              theme.Tone // of a notice
 	first, last       bool
 }
 
@@ -40,6 +42,7 @@ const (
 	linkedIssue
 	linkedClosed
 	linkedNone
+	linkedNotice
 )
 
 // linkedCrew is what the hub says about a Captain's crew.
@@ -124,8 +127,9 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 		rows[0].first, rows[len(rows)-1].last = true, true
 		return append(out, rows...)
 	}
+	ls := pulls.ListStateOf(st)
 	none := "No pull requests linked to this thread."
-	switch ls := pulls.ListStateOf(st); {
+	switch {
 	case issuesOffline(st):
 		none = "Linked ones appear once the app reaches the hub again."
 	case ls.Asking || crew.asking:
@@ -133,7 +137,11 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 	case ls.Problem != "" || ls.Missing != "":
 		none = "None in the lists that could be loaded."
 	}
-	out := part("pulls", "Linked pull requests", open, none, rows)
+	var out []linkedItem
+	for i, n := range pullListNotices(st, ls) {
+		out = append(out, linkedItem{key: strconv.Itoa(i), kind: linkedNotice, title: n.text, tone: n.tone, first: i == 0})
+	}
+	out = append(out, part("pulls", "Linked pull requests", open, none, rows)...)
 
 	if !crew.asking && (crew.read.ChildrenErr != nil || crew.read.CrewErr != nil) {
 		out = append(out, linkedItem{key: "crew", kind: linkedNone, title: "Couldn't load the whole crew, so some pull requests may be missing."})
@@ -144,7 +152,7 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 		issues = append(issues, linkedItem{key: iss.ID, kind: linkedIssue, title: iss.Title, value: strings.Trim(iss.Code+" · "+state.IssueStateName(st.IssueStates, iss.StateID), " ·")})
 	}
 	none = "No issues linked to this thread."
-	if waiting := st.OrderedIssueStates() == nil; waiting && issuesOffline(st) {
+	if waiting := !st.IssuesListed(); waiting && issuesOffline(st) {
 		none = "Linked ones appear once the app reaches the hub again."
 	} else if waiting {
 		none = "The issues aren't here yet. Pull down to load them."
@@ -160,36 +168,23 @@ func renderLinkedPage(st *state.AppState, s *Shell, threadID string) {
 	showClosed, refreshing, readingIssues := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
 	crew, readCrew := readLinkedCrew(st, threadID)
 	items := ui.NewMemoFunc(func() []linkedItem { return linkedItems(st, c, threadID, showClosed.Get(), crew.Get()) }, slices.Equal)
-	lists := ui.NewMemo(func() pulls.ListState {
+	asking := func() bool {
 		_ = st.Track(state.DomainData)
-		return pulls.ListStateOf(st)
-	})
-	ui.Watch(func() bool { return lists.Get().Asking || readingIssues.Get() || crew.Get().asking }, func(on, _ bool) {
+		return pulls.ListStateOf(st).Asking
+	}
+	ui.Watch(func() bool { return asking() || readingIssues.Get() || crew.Get().asking }, func(on, _ bool) {
 		if !on {
 			refreshing.Set(false)
 		}
 	})
-	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
-			ui.Dynamic(func() {
-				ls := lists.Get()
-				if issuesOffline(st) || ls.Problem != "" || ls.Missing != "" {
-					ui.Box().Style(style.Height(4)) // with the gap, their distance to the bar
-				}
-				pullListNotices(st, ls)
-			})
-		})
-		ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
-			ui.List(items.Get, func(it linkedItem) string { return strconv.Itoa(int(it.kind)) + it.key }, func(it linkedItem, _ ui.ListRow) {
-				renderLinkedItem(s, it, showClosed)
-			}).Key("mobile-linked-scroll").TrackScroll(s.screenScroll(st)).
-				PullToRefresh(refreshing, func() {
-					readCrew()
-					refreshLinked(st, c.Now(), refreshing, readingIssues)
-				}).
-				Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin))
-		})
-	})
+	ui.List(items.Get, func(it linkedItem) string { return strconv.Itoa(int(it.kind)) + it.key }, func(it linkedItem, _ ui.ListRow) {
+		renderLinkedItem(s, it, showClosed)
+	}).Key("mobile-linked-scroll").TrackScroll(s.screenScroll(st)).
+		PullToRefresh(refreshing, func() {
+			readCrew()
+			refreshLinked(st, c.Now(), refreshing, readingIssues)
+		}).
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin))
 }
 
 // refreshLinked reads both parts of the page again.
@@ -224,6 +219,12 @@ func renderLinkedItem(s *Shell, it linkedItem, showClosed *ui.Signal[bool]) {
 		row(GroupRowSpec{Leading: func() { IconTile("circle.inset.filled", nil) }, Title: it.title, Subtitle: it.value, Chevron: true}, func() { s.openIssue(it.key) })
 	case linkedClosed:
 		row(GroupRowSpec{Title: it.title}, func() { showClosed.Set(!showClosed.Peek()) })
+	case linkedNotice:
+		top := float32(8)
+		if it.first {
+			top = 12
+		}
+		ui.Box().Style(style.Width(style.Fill), style.Padding(top, 0, 0, 0)).Children(func() { Notice(it.tone, it.title) })
 	case linkedNone:
 		Label(Meta, it.title, style.Color{}).Style(style.Width(style.Fill), style.Padding(0, 4))
 	}

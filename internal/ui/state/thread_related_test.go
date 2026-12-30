@@ -43,3 +43,16 @@ func TestLinkedPullsOfAThreadAndItsCrew(t *testing.T) {
 		t.Errorf("%d open pull requests, want 5", got)
 	}
 }
+
+func TestIssuesListedKnowsAnEmptyListFromNone(t *testing.T) {
+	st := NewAppState(nil)
+	if st.IssueStates = []protocol.IssueState{{ID: "todo"}}; st.IssuesListed() {
+		t.Error("a list of states counts as one of issues")
+	}
+	if st.SetIssues(nil); !st.IssuesListed() {
+		t.Error("an empty list doesn't count")
+	}
+	if st.SwitchToHub(HubProfileView{ID: "other", Name: "Other"}); st.IssuesListed() {
+		t.Error("the list of the last hub counts on this one")
+	}
+}

@@ -112,7 +112,8 @@ func closedIssueState(st protocol.IssueState) bool {
 func newIssuesView(st *state.AppState, is *issuesUI) issuesView {
 	states := st.OrderedIssueStates()
 	all := state.IssueFilter{Priority: state.AnyIssuePriority}
-	v := issuesView{waiting: states == nil, any: len(all.Of(st.Issues)) > 0}
+	v := issuesView{any: len(all.Of(st.Issues)) > 0}
+	v.waiting = states == nil || !v.any && !st.IssuesListed()
 	all.Query, all.ProjectID = is.search.Get(), is.project.Get()
 	all.StateID, all.LabelID, all.Priority = is.filters.state.Get(), is.filters.label.Get(), is.filters.priority.Get()
 	issues := all.Of(st.Issues)

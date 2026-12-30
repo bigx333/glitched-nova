@@ -123,8 +123,12 @@ func (s *AppState) SetIssues(issues []protocol.Issue) {
 	for i := range issues {
 		s.keepIssueEdits(&issues[i])
 	}
-	s.Issues = issues
+	s.Issues, s.issuesListed = issues, true
 }
+
+// IssuesListed says that the hub has sent its list of issues, which may be
+// empty. The issue states come on their own.
+func (s *AppState) IssuesListed() bool { return s.issuesListed }
 
 func (s *AppState) keepIssueEdits(iss *protocol.Issue) {
 	if e := s.issueEdits[issueOnHub{s.ActiveHub.ID, iss.ID}]; e != nil {
