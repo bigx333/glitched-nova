@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -83,17 +85,24 @@ func TestPhoneJumpToLatest(t *testing.T) {
 	}
 }
 
-// A diff under a reply shows the changes as they are now, also after a visit to
-// Diffs.
-func TestPhoneDiffOfAReplyIsFresh(t *testing.T) {
+// chatWithADiff opens a chat with README.md's diff under a reply.
+func chatWithADiff(t *testing.T) (*diffsHub, *state.AppState, *Shell, *ui.Tester) {
+	t.Helper()
 	hub, st, sh, tt := diffsPhone(t)
-	all := phoneDiffFiles()
-	hub.files = all[:1]
 	st.ActiveMessages["th-1"] = []protocol.Message{{ID: "m1", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", Text: "Done.", CreatedAt: time.Unix(1, 0),
 		Parts: []protocol.ContentPart{{Type: "diff_ref", Path: "README.md"}}}}
 	messagesLoaded(st, sh, "th-1")
 	sh.openThread(st, "th-1")
 	advanceFrames(tt, 300*time.Millisecond)
+	return hub, st, sh, tt
+}
+
+// A diff under a reply shows the changes as they are now, also after a visit to
+// Diffs.
+func TestPhoneDiffOfAReplyIsFresh(t *testing.T) {
+	hub, _, _, tt := chatWithADiff(t)
+	all := phoneDiffFiles()
+	hub.files = all[:1]
 	press(t, tt, "Thread menu")
 	press(t, tt, "Diffs")
 	wantNoTexts(t, tt, "README.md")
@@ -103,4 +112,70 @@ func TestPhoneDiffOfAReplyIsFresh(t *testing.T) {
 	tapByLabel(t, tt, "README.md")
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "+1", "@@ -1,1 +1,2 @@")
+}
+
+// Changes asked for before the tap on a diff aren't taken for those of now.
+func TestPhoneDiffOfAReplyWhileLoading(t *testing.T) {
+	hub, st, sh, tt := chatWithADiff(t)
+	all := phoneDiffFiles()
+	hub.files = all[:1]
+	var answers []func()
+	later := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		err := work(context.Background())
+		answers = append(answers, func() { done(err); st.Notify() })
+	}
+	perHub(sh, newDiffsUI).of("th-1").Load(st, later, "th-1")
+	hub.files = all[:2]
+	tapByLabel(t, tt, "README.md")
+	for i := 0; i < len(answers); i++ {
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, "Loading the changes…")
+		answers[i]()
+	}
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "+1", "@@ -1,1 +1,2 @@")
+}
+
+// A diff that can't be read says why, and shows what was seen last.
+func TestPhoneDiffOfAReplyFails(t *testing.T) {
+	const patch, gone = "@@ -1,1 +1,2 @@", "This file isn't changed any more"
+	connect := func(st *state.AppState, tt *ui.Tester, to state.ConnectionStatus) {
+		st.Connection = to
+		st.Notify()
+		advanceFrames(tt, 300*time.Millisecond)
+	}
+	t.Run("offline", func(t *testing.T) {
+		_, st, _, tt := chatWithADiff(t)
+		connect(st, tt, state.ConnDisconnected)
+		tapByLabel(t, tt, "README.md")
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, "Not connected to the hub")
+		wantNoTexts(t, tt, gone, "Loading the changes…")
+		connect(st, tt, state.ConnConnected)
+		wantTexts(t, tt, patch)
+	})
+	t.Run("error", func(t *testing.T) {
+		hub, _, _, tt := chatWithADiff(t)
+		hub.fail[protocol.MethodGitDiff] = errors.New("no such folder")
+		tapByLabel(t, tt, "README.md")
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, "Couldn't load the changes", "no such folder")
+		wantNoTexts(t, tt, gone)
+		delete(hub.fail, protocol.MethodGitDiff)
+		press(t, tt, "Refresh")
+		wantTexts(t, tt, patch)
+	})
+	t.Run("seen before", func(t *testing.T) {
+		hub, st, _, tt := chatWithADiff(t)
+		tapByLabel(t, tt, "README.md")
+		advanceFrames(tt, 300*time.Millisecond)
+		back(tt)
+		advanceFrames(tt, 300*time.Millisecond)
+		hub.fail[protocol.MethodGitDiff] = errors.New("no such folder")
+		tapByLabel(t, tt, "README.md")
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, patch, "The changes were not refreshed. no such folder")
+		connect(st, tt, state.ConnDisconnected)
+		wantTexts(t, tt, patch, "Not connected to the hub. These are the changes as last seen.")
+	})
 }

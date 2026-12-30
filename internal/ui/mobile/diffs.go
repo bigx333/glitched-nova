@@ -100,7 +100,7 @@ func diffsWait(st *state.AppState, threadID string) bool {
 // its agent may have changed more since the page was open.
 func (s *Shell) openDiffs(st *state.AppState, threadID, file string) {
 	if ui.Untrack(func() bool { return !diffsWait(st, threadID) }) {
-		perHub(s, newDiffsUI).of(threadID).Loaded.Set(false)
+		perHub(s, newDiffsUI).of(threadID).Outdate()
 	}
 	if file != "" {
 		threadID += "?" + file
@@ -128,7 +128,7 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 		}
 	})
 	if one {
-		renderDiffsFile(st, s, d, ch, threadID, file)
+		renderDiffsFile(st, s, d, ch, threadID, file, asleep, load)
 		return
 	}
 	review := d.review(threadID)
@@ -224,23 +224,28 @@ func renderDiffsHead(st *state.AppState, ch *panes.Changes, d *diffsUI, threadID
 				Button("mobile-diffs-dismiss", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Dismiss", AccessLabel: "Dismiss error"}).Style(style.NoShrink(true)).OnClick(func() { ch.ActionErr.Set("") })
 			})
 		})
-		ui.DynamicOn(func() string {
-			_ = ch.Rev.Get()
-			switch why := ch.Err.Get(); {
-			case len(ch.Files) == 0: // The empty state says it.
-			case issuesOffline(st):
-				return "Not connected to the hub. These are the changes as last seen."
-			case asleep():
-				return "The thread's machine: " + st.ThreadBoatStatus(threadID).Label + ". These are the changes as last seen."
-			case why != "":
-				return "The changes were not refreshed. " + why
-			}
-			return ""
-		}, func(why string) {
-			if why != "" {
-				Notice(theme.ToneWarning, why)
-			}
-		})
+		renderDiffsOld(st, ch, threadID, asleep)
+	})
+}
+
+// renderDiffsOld says why the changes shown may not be those of now.
+func renderDiffsOld(st *state.AppState, ch *panes.Changes, threadID string, asleep func() bool) {
+	ui.DynamicOn(func() string {
+		_ = ch.Rev.Get()
+		switch why := ch.Err.Get(); {
+		case len(ch.Files) == 0: // The empty state says it.
+		case issuesOffline(st):
+			return "Not connected to the hub. These are the changes as last seen."
+		case asleep():
+			return "The thread's machine: " + st.ThreadBoatStatus(threadID).Label + ". These are the changes as last seen."
+		case why != "":
+			return "The changes were not refreshed. " + why
+		}
+		return ""
+	}, func(why string) {
+		if why != "" {
+			Notice(theme.ToneWarning, why)
+		}
 	})
 }
 
