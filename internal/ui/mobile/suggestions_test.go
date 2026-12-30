@@ -263,4 +263,7 @@ func TestMoveToProjectTellsProjectsOfOneNameApart(t *testing.T) {
 	if got := projectLabelByID(st, "two"); got != "swarm · Attic · b/swarm" {
 		t.Errorf("an issue's project is %q", got)
 	}
+	if got := projectAndBranch(st, protocol.Thread{ProjectID: "two", Branch: "fix"}); got != "swarm · fix" {
+		t.Errorf("the small line of a thread is %q", got)
+	}
 }

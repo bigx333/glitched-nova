@@ -108,29 +108,50 @@ func (s *AppState) ProjectMachine(p protocol.Project) string {
 }
 
 // ProjectPlace is ProjectMachine, with the folder if another project has the same
-// name: as much of its end as tells it from the others on that machine.
+// name: as much of its end as tells it from the others on that machine. One
+// without a folder has its repository, and part of its ID if that repeats too.
 func (s *AppState) ProjectPlace(p protocol.Project) string {
 	machine := s.ProjectMachine(p)
 	p, twins := s.projectTwins(p)
 	if len(twins) == 0 {
 		return machine
 	}
-	parts := strings.Split(strings.Trim(p.RootPath, "/"), "/")
-	tail := ""
+	twins = slices.DeleteFunc(twins, func(o protocol.Project) bool { return s.HostDisplayName(o.HostID) != machine })
+	where := folderOrRepo(p)
+	id := p.ID[max(0, len(p.ID)-6):]
+	if where == "" {
+		return machine + " · " + id
+	}
+	if slices.ContainsFunc(twins, func(o protocol.Project) bool { return folderOrRepo(o) == where }) {
+		return machine + " · " + where + " · " + id
+	}
+	parts := strings.Split(where, "/")
 	for n := min(2, len(parts)); n <= len(parts); n++ {
-		tail = strings.Join(parts[len(parts)-n:], "/")
-		if !slices.ContainsFunc(twins, func(o protocol.Project) bool {
-			return s.SameHost(o.HostID, p.HostID) && strings.HasSuffix("/"+strings.Trim(o.RootPath, "/"), "/"+tail)
-		}) {
+		where = strings.Join(parts[len(parts)-n:], "/")
+		if !slices.ContainsFunc(twins, func(o protocol.Project) bool { return strings.HasSuffix("/"+folderOrRepo(o), "/"+where) }) {
 			break
 		}
 	}
-	return machine + " · " + cmp.Or(tail, ProjectCloneURL(p), p.ID)
+	return machine + " · " + where
+}
+
+// folderOrRepo is a project's folder, or the owner/name of its repository. The
+// address isn't for showing: it can have a password in it.
+func folderOrRepo(p protocol.Project) string {
+	if folder := strings.Trim(p.RootPath, "/"); folder != "" {
+		return folder
+	}
+	parts := strings.Split(NormalizeRepoRef(ProjectCloneURL(p)), "/")
+	repo := strings.Join(parts[max(0, len(parts)-2):], "/")
+	if strings.Contains(repo, "@") {
+		return ""
+	}
+	return repo
 }
 
 // ProjectLabel names a project on one line, with its ProjectPlace.
 func (s *AppState) ProjectLabel(p protocol.Project) string {
-	name := cmp.Or(strings.TrimSpace(p.Name), p.RootPath, p.RepoIdentity)
+	name := cmp.Or(strings.TrimSpace(p.Name), p.RootPath, folderOrRepo(p), p.ID)
 	if place := s.ProjectPlace(p); place != "" {
 		return name + " · " + place
 	}

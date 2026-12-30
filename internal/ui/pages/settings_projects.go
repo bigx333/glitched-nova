@@ -74,6 +74,7 @@ type projectSummary struct {
 	ID            string
 	Name          string
 	Machine       string // where its name alone doesn't tell
+	Place         string // the same, with the folder or repository of one of several
 	RootPath      string
 	RepoIdentity  string
 	DefaultBranch string
@@ -82,7 +83,7 @@ type projectSummary struct {
 }
 
 func summarizeProject(st *state.AppState, p protocol.Project) projectSummary {
-	ps := projectSummary{ID: p.ID, Name: p.Name, Machine: st.ProjectMachine(p), RootPath: p.RootPath, RepoIdentity: p.RepoIdentity, DefaultBranch: p.DefaultBranch}
+	ps := projectSummary{ID: p.ID, Name: p.Name, Machine: st.ProjectMachine(p), Place: st.ProjectPlace(p), RootPath: p.RootPath, RepoIdentity: p.RepoIdentity, DefaultBranch: p.DefaultBranch}
 	if p.Setup != nil {
 		ps.InstallScript, ps.RunScript = p.Setup.InstallScript, p.Setup.RunScript
 	}
@@ -268,6 +269,9 @@ func projectPathLine(ps projectSummary, pal *ui.Memo[theme.Palette]) {
 	if line := nonEmpty(ps.RootPath, ps.RepoIdentity); line != "" {
 		if ps.Machine != "" {
 			line = ps.Machine + " · " + line
+		}
+		if ps.RootPath == "" && ps.Place != ps.Machine {
+			line = ps.Place
 		}
 		theme.Small.Apply(ui.Text(line)).
 			Style(style.Font("monospace"), style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.SingleLine(phoneKit() == nil), style.MinWidth(0))
@@ -494,27 +498,28 @@ func renderProjectDetailNav(st *state.AppState, ss *projectSettingsState, pid st
 					return
 				}
 				labelFor := func(id string) string {
+					st.Track(state.DomainData)
 					i := slices.IndexFunc(st.Projects, func(p protocol.Project) bool { return p.ID == id })
 					if i < 0 {
 						return ""
 					}
 					return st.ProjectLabel(st.Projects[i])
 				}
-				labels := func() []string {
+				ids := func() []string {
 					out := make([]string, len(st.Projects))
 					for i, p := range st.Projects {
-						out[i] = st.ProjectLabel(p)
+						out[i] = p.ID
 					}
 					return out
 				}
-				current := ui.NewSignal(labelFor(pid))
-				ui.Select(current, labels).
+				current := ui.NewSignal(pid)
+				ui.SelectNamed(current, ids, labelFor).
 					Key("proj-switcher").
 					Label("Switch project").
 					Style(style.Width(180), style.Height(28)).
 					OnChange(func() {
-						if i := slices.Index(labels(), current.Peek()); i >= 0 {
-							ss.openProject(st, st.Projects[i].ID)
+						if id := current.Peek(); slices.Contains(ids(), id) {
+							ss.openProject(st, id)
 						}
 					})
 			})

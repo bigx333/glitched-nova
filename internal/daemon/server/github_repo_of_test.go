@@ -267,6 +267,11 @@ func TestSyncRefusesACopyOnAnotherMachine(t *testing.T) {
 	}
 	refused("This project is only on crew-vm. Only a project on ")
 	refused("Add the repository there first.")
+	// It may be the one whose folder can't be read.
+	if _, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "gone", RootPath: filepath.Join(t.TempDir(), "gone")}); err != nil {
+		t.Fatal(err)
+	}
+	refused("This project is on crew-vm. Only a project on ")
 	dir := t.TempDir()
 	if _, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "Swarm", RootPath: dir, RepoURL: "git@github.com:o/r.git"}); err != nil {
 		t.Fatal(err)

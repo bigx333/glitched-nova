@@ -120,6 +120,11 @@ func TestProjectsOfOneNameSayWhereTheyAre(t *testing.T) {
 		{ID: "nova2", Name: "nova ", HostID: "local", RootPath: "/home/me/old/dev/nova"},
 		{ID: "nova3", Name: "nova", HostID: "b", RootPath: "/srv/dev/nova"},
 		{ID: "nova4", Name: "nova", RepoIdentity: "root:abc"},
+		{ID: "proj_app111111", Name: "app", RepoIdentity: "https://me:secret@github.com/o/app.git"},
+		{ID: "proj_app222222", Name: "app", RepoIdentity: "https://me:secret@github.com/o/app.git"},
+		{ID: "app3", Name: "app", RepoIdentity: "https://me:sec/ret@github.com/o/other.git"},
+		{ID: "app4", Name: "app", RootPath: "/home/o/other"},
+		{ID: "app5", Name: "app", HostID: "b", RootPath: "/srv/o/app"},
 		{ID: "there", Name: "there", HostID: "b", RootPath: "/srv/there"},
 	}
 	for i, want := range []string{
@@ -128,6 +133,11 @@ func TestProjectsOfOneNameSayWhereTheyAre(t *testing.T) {
 		"nova · Hub · old/dev/nova",
 		"nova · Studio · dev/nova",
 		"nova · Hub · nova4",
+		"app · Hub · o/app · 111111",
+		"app · Hub · o/app · 222222",
+		"app · Hub · o/other",
+		"app · Hub · home/o/other",
+		"app · Studio · o/app",
 		"there · Studio",
 	} {
 		if got := s.ProjectLabel(s.Projects[i]); got != want {

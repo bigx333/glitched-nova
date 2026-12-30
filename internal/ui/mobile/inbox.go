@@ -808,7 +808,7 @@ func threadMetaLine(st *state.AppState, th protocol.Thread, now time.Time) strin
 }
 
 func projectAndBranch(st *state.AppState, th protocol.Thread) string {
-	return strings.Trim(projectLabelByID(st, th.ProjectID)+" · "+th.Branch, " ·")
+	return strings.Trim(projectNameByID(st, th.ProjectID)+" · "+th.Branch, " ·")
 }
 
 // threadActivityTime is when a thread last changed.
