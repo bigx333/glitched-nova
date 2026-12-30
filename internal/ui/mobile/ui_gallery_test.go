@@ -887,6 +887,14 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.startNewThread(g.st)
 			g.sh.DraftProjectID = g.st.Projects[0].ID
 		}},
+		{name: "work-sheet", setup: workScene(390, 844, "")},
+		{name: "work-sheet-small", setup: workScene(320, 640, "")},
+		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
+		{name: "work-picked-small", setup: func(g *mobileGallery) {
+			workScene(320, 640, "")(g)
+			g.sh.pickWork(g.st, func(w *WorkPick) { w.Branch = "feature/a-long-name-for-a-branch" })
+			g.sh.workSheet.Set(false)
+		}},
 		{name: "chat-tab-new", setup: openTab(TabChat)},
 		{name: "chat-tab-thread", setup: func(g *mobileGallery) {
 			g.sh.LastThreadID = galChat

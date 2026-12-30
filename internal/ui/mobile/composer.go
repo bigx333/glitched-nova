@@ -342,7 +342,7 @@ func renderTouchComposer(
 						ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
 						LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
 						if threadID == "" {
-							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.MaxLines(4))
 						}
 					})
 					ui.Show(func() bool {
@@ -362,6 +362,11 @@ func renderTouchComposer(
 					_ = st.Track(state.DomainThreads)
 					return threadID != "" && st.PendingLaunch(threadID) == nil
 				}, func() { renderContextButton(st, s, threadID) })
+				ui.Show(func() bool {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_ = s.track()
+					return threadID == "" && s.draftProject(st, s.newThreadParams(st)) != nil
+				}, func() { renderWorkButton(st, s) })
 			})
 		})
 }
@@ -863,6 +868,10 @@ func sendMobileMessage(
 		// The chosen sandbox or machine is gone or signed out. Its work must
 		// not run on the hub instead.
 		st.PushToast(state.ToastError, "Host unavailable", "Nothing was sent. Choose where to run this under Project & host.")
+		return
+	}
+	if threadID == "" && s.worktreeGone(st, s.newThreadParams(st)) {
+		st.PushToast(state.ToastWarning, "Not sent", "The worktree you chose is gone. Choose again with the branch button.")
 		return
 	}
 	links, ok := s.draftLinks(st, threadID, hostID)
