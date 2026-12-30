@@ -59,7 +59,10 @@ func TestNeedsYouIsTheSameOnPhoneAndDesktop(t *testing.T) {
 	st := needsYouState()
 	var known []string
 	for _, th := range slices.Concat(st.Captains, st.Threads) {
-		known = append(known, th.Title, st.AttentionSubtitle(th))
+		known = append(known, th.Title)
+		if st.NeedsYou(th) { // the others' would be "Needs you", the list's title
+			known = append(known, st.AttentionSubtitle(th))
+		}
 	}
 	rows := func(tt *ui.Tester) (out []string) {
 		for _, text := range tt.Texts() {
