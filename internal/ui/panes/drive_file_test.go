@@ -1,6 +1,7 @@
 package panes_test
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"sync"
@@ -24,6 +25,8 @@ type driveHub struct {
 	during func() // while a write is answered
 	noSHA  bool
 	noRead bool
+	kind   string // of what is read, "text" if empty
+	cutOff bool
 	lost   bool // the next write is done, but not answered
 }
 
@@ -37,7 +40,7 @@ func (h *driveHub) Call(_ context.Context, method string, params, result any) er
 			return protocol.NewRPCError(protocol.ErrCodeUnavailable, "no answer", false)
 		}
 		text := h.files[params.(protocol.DriveReadParams).Path]
-		fc := protocol.FileContent{Content: text, Kind: "text", SHA256: text}
+		fc := protocol.FileContent{Content: text, Kind: cmp.Or(h.kind, "text"), Truncated: h.cutOff, SHA256: text}
 		if h.noSHA {
 			fc.SHA256 = ""
 		}
@@ -217,6 +220,23 @@ func TestDriveFileAsksBeforeItReplacesAnother(t *testing.T) {
 			t.Errorf("shows %q: %q", buffer().String(), tt.Texts())
 		}
 	})
+	for name, change := range map[string]func(*driveHub){
+		"too large": func(h *driveHub) { h.cutOff = true },
+		"not text":  func(h *driveHub) { h.kind = "binary" },
+	} {
+		t.Run("keep both, and the other is "+name, func(t *testing.T) {
+			hub := &driveHub{}
+			st, tt, buffer := begin(t, hub)
+			change(hub)
+			st.Modal.OnAlt()
+			waitUntil(t, tt, "the reason", func() bool {
+				return tt.HasText("The other version is too large or isn’t text, so your text stays open here.")
+			})
+			if hub.file("plan-2.md") != "mine" || buffer().String() != "mine" || !tt.HasText("Modified") {
+				t.Errorf("shows %q: %q", buffer().String(), tt.Texts())
+			}
+		})
+	}
 	t.Run("keep both, and typed the same", func(t *testing.T) {
 		hub := &driveHub{}
 		st, tt, buffer := begin(t, hub)

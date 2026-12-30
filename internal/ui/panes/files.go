@@ -1197,6 +1197,8 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 					fs.lastSave.Set(sent) // It can't be told what is in the file.
 					if unread != nil {
 						fs.errMsg.Set(OpenFileErrText(unread))
+					} else {
+						fs.errMsg.Set("The other version is too large or isn’t text, so your text stays open here.")
 					}
 				case textOf(buf.Snapshot()) == content:
 					fs.letGo()
