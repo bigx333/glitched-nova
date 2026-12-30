@@ -190,6 +190,11 @@ func TestFormatForPlainTerminal(t *testing.T) {
 			want: "echo one; if [ -f go.mod ]; then echo ok; else echo missing; for x in a b; do echo $x; { echo grouped; ( echo sub",
 		},
 		{
+			name: "time alone",
+			in:   "time\necho a",
+			want: "time; echo a",
+		},
+		{
 			name: "then preceded by semicolon without space",
 			in:   "if true;then\necho yes",
 			want: "if true;then echo yes",

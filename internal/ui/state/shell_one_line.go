@@ -30,7 +30,8 @@ func (s *AppState) CommandToSend(lang, raw string) (string, bool) {
 //
 // Simple commands are joined with "&&", so that the next one doesn't run in the
 // wrong place after a failed "cd". Where "&&" would change more than that, it
-// is ";", as the line break was.
+// is ";", as the line break was. An alias from a file that is read with "source"
+// isn't known yet in the same line: that can't be seen here.
 func FormatForPlainTerminal(cmd string) (string, bool) {
 	src := SanitizeShellCommand(cmd)
 	if n := len(src) - len(strings.TrimRight(src, "\\")); n%2 == 1 {
@@ -148,7 +149,7 @@ type lineJoiner struct {
 	gap      string          // the blanks before the next token
 	newline  bool            // a line break is before the next token
 	compound bool
-	sets     bool // "set" is in it: after "set -e", "&&" would hide a failure
+	sets     bool // "set" or "trap" is in it, and "&&" would hide a failure from those
 	perLine  bool // the statement changes how the next line is read
 	last     lastToken
 	cmdPos   bool // a command can start here, so a keyword is one
@@ -288,7 +289,7 @@ func (j *lineJoiner) endWord() {
 	case "time":
 		j.cmdPos = true
 		j.compound = true // "time && a" is an error
-	case "set":
+	case "set", "trap":
 		j.sets = true
 	case "builtin", "command":
 		j.cmdPos = true // for "builtin set"
