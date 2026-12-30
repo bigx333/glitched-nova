@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,10 +21,25 @@ const (
 	pollEvery = time.Minute
 	// settle is the wait after a change here, so that several go out as one.
 	settle = 5 * time.Second
+	// GitHub asks for a second between writes and allows about 500 new texts an
+	// hour, so a big first export goes slower after a while.
+	writePause     = time.Second
+	slowWritePause = 8 * time.Second
+	quickWrites    = 30
+	// batch is how many writes go out before the repository is looked at again.
+	batch = 10
+	// listedBy is when GitHub surely lists an issue that it made.
+	listedBy = 2 * time.Minute
+
+	maxTitle = 256
+	maxBody  = 65536
 )
 
 // errAgain means that there is more to do right away.
 var errAgain = errors.New("more to sync")
+
+// errStopped means that pass.stop says why the sync ends.
+var errStopped = errors.New("the sync has to stop")
 
 // Syncer keeps issues here and on GitHub the same, for the projects where the
 // user turned that on.
@@ -33,6 +49,10 @@ type Syncer struct {
 	hooks Hooks
 
 	kick    chan struct{}
+	writes  []time.Time     // of the last hour
+	colored map[string]bool // labels that need not be sent, by repository and name
+	turn    sync.Mutex      // held while a sync is turned on or off
+	stops   map[string]int  // how often, by project
 	mu      sync.Mutex
 	project string // that is syncing now
 	cancel  context.CancelFunc
@@ -47,6 +67,8 @@ type Hooks struct {
 	// Changed is called after a change to a project's sync, or to one of its
 	// issues if issueID isn't empty.
 	Changed func(projectID, issueID string)
+	// Off reports that this daemon must not sync, as it isn't the hub.
+	Off func() bool
 	// Sleep waits, for tests to replace.
 	Sleep func(context.Context, time.Duration)
 }
@@ -60,7 +82,7 @@ func NewSyncer(st *store.Store, gh *Client, hooks Hooks) *Syncer {
 			}
 		}
 	}
-	return &Syncer{store: st, gh: gh, hooks: hooks, kick: make(chan struct{}, 1)}
+	return &Syncer{store: st, gh: gh, hooks: hooks, kick: make(chan struct{}, 1), colored: map[string]bool{}, stops: map[string]int{}}
 }
 
 // Kick has changes here go out soon.
@@ -90,9 +112,19 @@ func (y *Syncer) Run(ctx context.Context) {
 // Stop turns the sync of a project off, and returns when nothing more happens. A
 // write that is on its way ends first, so that its answer isn't lost.
 func (y *Syncer) Stop(ctx context.Context, projectID string) error {
-	if err := y.store.StopGitHubSync(ctx, projectID); err != nil {
+	y.turn.Lock()
+	y.stops[projectID]++ // for a Start that is on its way
+	err := y.store.StopGitHubSync(ctx, projectID)
+	y.turn.Unlock()
+	if err != nil {
 		return err
 	}
+	y.drain(projectID)
+	return nil
+}
+
+// drain ends a run over a project and waits for it.
+func (y *Syncer) drain(projectID string) {
 	y.mu.Lock()
 	running, cancel, ended := y.project == projectID, y.cancel, y.ended
 	y.mu.Unlock()
@@ -100,11 +132,13 @@ func (y *Syncer) Stop(ctx context.Context, projectID string) error {
 		cancel()
 		<-ended
 	}
-	return nil
 }
 
 // SyncAll syncs each project once, and reports whether there is more to do.
 func (y *Syncer) SyncAll(ctx context.Context) (more bool) {
+	if y.hooks.Off != nil && y.hooks.Off() {
+		return false
+	}
 	syncs, err := y.store.EnabledGitHubSyncs(ctx)
 	if err != nil {
 		slog.Warn("the GitHub issue syncs could not be read", "err", err)
@@ -122,6 +156,7 @@ func (y *Syncer) SyncAll(ctx context.Context) (more bool) {
 }
 
 func (y *Syncer) syncProject(ctx context.Context, g store.GitHubSync) (more bool) {
+	daemon := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ended := make(chan struct{})
@@ -139,7 +174,7 @@ func (y *Syncer) syncProject(ctx context.Context, g store.GitHubSync) (more bool
 		return false
 	}
 	before := g.Progress
-	p := &pass{Syncer: y, sync: &g, gh: y.gh.As(g.Account)}
+	p := &pass{Syncer: y, sync: &g, gh: y.gh.As(g.Account), daemon: daemon}
 	err := p.run(ctx)
 	if ctx.Err() != nil {
 		return false
@@ -174,15 +209,20 @@ func (y *Syncer) syncProject(ctx context.Context, g store.GitHubSync) (more bool
 // pass is one run over a project.
 type pass struct {
 	*Syncer
-	gh      *Client // only as the account that the user agreed to
+	gh *Client // only as the account that the user agreed to
+	// daemon ends with the daemon. Writes use it, as Stop waits for the answer.
+	daemon  context.Context
 	sync    *store.GitHubSync
 	stop    string // why the user has to agree again
+	writes  int
 	account string
 
 	board
 	issues map[string]protocol.Issue
 	links  map[string]*store.GitHubIssueLink // by issue ID
 	number map[int]*store.GitHubIssueLink
+	// elsewhere are the issues that are in another repository.
+	elsewhere map[string]bool
 }
 
 func (p *pass) run(ctx context.Context) error {
@@ -209,7 +249,13 @@ func (p *pass) run(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	if err := p.pullComments(ctx); err != nil {
+		return err
+	}
+	if err := p.push(ctx); err != nil {
+		return err
+	}
+	return p.pushComments(ctx)
 }
 
 // mayRun checks that everything is still as the user agreed to it.
@@ -226,10 +272,9 @@ func (p *pass) mayRun(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	name, err := p.hooks.RepoOf(ctx, proj)
+	name, err := p.repoOf(ctx, proj)
 	if err != nil {
-		slog.Warn("the GitHub repository of a project can't be told", "project", proj.ID, "err", err)
-		return false, &Error{Problem: Unreachable, Message: "Nova can't tell now which repository the project belongs to. It tries again by itself."}
+		return false, err
 	}
 	if name == "" {
 		p.stop = "Sync stopped because the project has no repository on GitHub any more."
@@ -277,6 +322,9 @@ func (p *pass) load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if p.elsewhere, err = p.store.GitHubIssuesElsewhere(ctx, p.sync.RepoID); err != nil {
+		return err
+	}
 	p.states, p.labels = list.States, list.Labels
 	p.issues, p.links, p.number = map[string]protocol.Issue{}, map[string]*store.GitHubIssueLink{}, map[int]*store.GitHubIssueLink{}
 	for _, i := range list.Issues {
@@ -296,22 +344,26 @@ func (p *pass) pull(ctx context.Context, there Issue) error {
 	if there.IsPull() {
 		return nil
 	}
-	link := p.number[there.Number]
+	link, found := p.number[there.Number], false
 	if link == nil {
 		link = p.unanswered(there)
+		found = link != nil
 	}
 	if link != nil {
 		if _, here := p.issues[link.IssueID]; !here {
 			return nil // It was deleted here.
 		}
 		_, _, err := p.merge(ctx, link, there)
+		if found && err == nil {
+			p.hooks.Changed(p.sync.ProjectID, link.IssueID)
+		}
 		return err
 	}
-	if there.CreatedAt.Before(p.sync.StartedAt) && !(p.sync.Existing && there.State == open) {
+	if p.mayBeOurs(there) || (there.CreatedAt.Before(p.sync.StartedAt) && !(p.sync.Existing && there.State == open)) {
 		return nil
 	}
 	agreed := p.agreedOf(there)
-	l := store.GitHubIssueLink{IssueID: "iss_" + uuid.NewString(), RepoID: p.sync.RepoID, Number: there.Number, URL: there.URL, Author: "ghost", Agreed: agreed}
+	l := store.GitHubIssueLink{IssueID: "iss_" + uuid.NewString(), RepoID: p.sync.RepoID, Number: there.Number, URL: there.URL, Author: "ghost", Agreed: agreed, CommentsDue: there.Comments > 0}
 	if there.User != nil {
 		l.Author = there.User.Login
 	}
@@ -348,6 +400,10 @@ func (p *pass) apply(ctx context.Context, c store.GitHubIssueChange) error {
 	if err != nil {
 		return err
 	}
+	// What goes out was worked out from this, so nobody may have changed it since.
+	if !c.New && (iss.Title != c.Title || iss.Description != c.Description || iss.StateID != c.StateID || !sameLabels(iss.LabelIDs, c.LabelIDs)) {
+		return errAgain
+	}
 	link := c.Link
 	p.issues[iss.ID], p.links[iss.ID], p.number[link.Number] = iss, &link, &link
 	p.hooks.Changed(p.sync.ProjectID, iss.ID)
@@ -367,9 +423,17 @@ func (p *pass) merge(ctx context.Context, link *store.GitHubIssueLink, there Iss
 				*f[0] = *f[2]
 			}
 		}
-		if sameLabels(try.Labels, gh.Labels) {
-			base.Labels = gh.Labels
+		var labels []string
+		for _, n := range slices.Concat(base.Labels, try.Labels, gh.Labels) {
+			is := hasLabel(gh.Labels, n)
+			if is != hasLabel(try.Labels, n) {
+				is = hasLabel(base.Labels, n)
+			}
+			if is && !hasLabel(labels, n) {
+				labels = append(labels, n)
+			}
 		}
+		base.Labels = labels
 		base.Trying = nil
 	}
 	want := base // when all is done

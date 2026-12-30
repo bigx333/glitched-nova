@@ -250,6 +250,7 @@ type Engine struct {
 	onThreadRunEndMu    sync.RWMutex
 	onThreadRunEnd      func(threadID string, status protocol.RunStatus, errMsg string)
 	onThreadRunEndHooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
+	onHint atomic.Pointer[func(protocol.HintEvent)]
 	onThreadStopHooks   []func(threadID string) string
 
 	// Automatic idle compaction before prompt cache expiry.
@@ -288,7 +289,7 @@ type Engine struct {
 	answerSteers       sync.Map // Steers that carry one, until the provider takes them.
 
 	// Crew news, see crew_news.go.
-	toldNews     sync.Map // IDs of unread news that was signalled.
+	toldNews     sync.Map // IDs of unread news that was signalled: whom to, or "" if it has to be again.
 	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
 	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
 	newsWaits    sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).
@@ -660,6 +661,7 @@ func (e *Engine) notifyThreadStop(threadID string) string {
 
 func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
 	e.turnModes.Delete(runID)
+	e.newsRuns.Delete(runID)
 	e.onThreadRunEndMu.RLock()
 	hook := e.onThreadRunEnd
 	var hooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
@@ -940,6 +942,10 @@ func (e *Engine) EmitHint(ctx context.Context, table string, op protocol.HintOp,
 	return e.EmitHintEvent(ctx, protocol.HintEvent{Table: table, Op: op, EntityID: entityID, Scopes: scopes})
 }
 
+// SetOnHint has fn called with each hint of EmitHint, for a part of the hub that
+// follows changes. It must not block.
+func (e *Engine) SetOnHint(fn func(protocol.HintEvent)) { e.onHint.Store(&fn) }
+
 // EmitHintEvent is EmitHint for a hint with more to say.
 func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int64 {
 	now, scopes := e.nowFn(), hint.Scopes
@@ -961,6 +967,9 @@ func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int
 		hint.Seq = res.Events[0].Seq
 	}
 	e.hub.PublishHint(hint)
+	if fn := e.onHint.Load(); fn != nil {
+		(*fn)(hint)
+	}
 	return hint.Seq
 }
 
@@ -4166,7 +4175,7 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions = "", "", "", "", "", nil
 	}
 	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
-	out.OnceOnly = req.OnceOnly
+	out.OnceOnly, out.RawInput = req.OnceOnly, req.RawInput
 	return out
 }
 
@@ -5430,7 +5439,6 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	if runStatus == protocol.RunStatusCompleted {
 		e.newsRead(ctx, as.threadID, &e.newsRuns, runID)
 	}
-	e.newsRuns.Delete(runID)
 
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
@@ -6298,6 +6306,7 @@ func (e *Engine) endRefusedRun(ctx context.Context, thread protocol.Thread, p tu
 // endUnsentRun ends a run whose turn was never sent, since the thread was
 // stopped or given another message before its session had started.
 func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID, assistantMsgID string) {
+	defer e.newsRuns.Delete(runID) // Also if the run has ended already.
 	if assistantMsgID != "" {
 		e.abortAssistantMessage(ctx, assistantMsgID)
 	}

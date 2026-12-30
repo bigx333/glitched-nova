@@ -243,7 +243,7 @@ func TestThreadMenuLeadsBack(t *testing.T) {
 	}
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
-	press(t, tt, "Move to Machine / Sandbox")
+	pressRow(t, tt, "Move to Machine / Sandbox")
 	tapByLabel(t, tt, "boat-worker")
 	advanceFrames(tt, time.Second) // the sheet goes down
 	if sh.ActiveThreadID != "th-2" {
@@ -424,31 +424,17 @@ func TestMorePageTitlesFit(t *testing.T) {
 // lacks, each with the reason. A new one on the desktop fails the test below
 // until it is on the phone or here.
 var notOnPhone = map[string]string{
-	"threads":           "not built yet",
-	"drive":             "not built yet; has Artifacts, MCP and Skills too",
-	"explore":           "not built yet",
-
-	"settings/profile":      "not built yet",
-	"settings/shortcuts":    "not built yet",
-	"settings/models":       "not built yet",
-	"settings/accounts":     "not built yet",
-	"settings/projects":     "not built yet",
-	"settings/import":       "not built yet",
-	"settings/instructions": "not built yet",
-	"settings/threads":      "not built yet",
-	"settings/git":          "not built yet",
-	"settings/issue-states": "not built yet",
-	"settings/usage":        "not built yet",
+	"threads": "not built yet",
 }
 
 // onPhone are the routes of the desktop that are no page of More on the phone.
 var onPhone = map[string]string{
-	"new":          "a new chat",
-	"thread":       "a chat",
-	"issues":       "the Issues tab",
-	"issue_detail": "the Issues tab",
-	"pull_detail":  "an item of the Pull requests page",
-	"settings":     "More itself",
+	"new":               "a new chat",
+	"thread":            "a chat",
+	"issues":            "the Issues tab",
+	"issue_detail":      "the Issues tab",
+	"pull_detail":       "an item of the Pull requests page",
+	"settings":          "More itself",
 	"automation_detail": "an item of the automations page",
 }
 

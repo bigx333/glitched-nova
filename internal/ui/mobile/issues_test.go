@@ -23,8 +23,13 @@ type phoneIssueHub struct {
 	comments map[string][]protocol.IssueComment
 	updates  []protocol.IssueUpdateParams
 	fail     error
-	onList   func() // Runs before the list is answered.
-	onCreate func() // The same for a new issue.
+	keep     string // an issue it doesn't delete
+
+	related   []protocol.IssueRelationAddParams
+	unrelated []string
+	onList    func() // Runs before the list is answered.
+	onCreate  func() // The same for a new issue.
+	onMove    func() // The same for another state.
 }
 
 func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result any) error {
@@ -41,6 +46,10 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 		}
 		return copyJSON(protocol.IssueListResult{Issues: h.issues, States: phoneIssueStates()}, result)
 	case protocol.IssueMoveParams:
+		if do := h.onMove; do != nil {
+			h.onMove = nil
+			do()
+		}
 		find(p.ID).StateID = p.StateID
 		return nil
 	case protocol.IssueUpdateParams:
@@ -65,7 +74,7 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 		}
 		iss := protocol.Issue{
 			ID: "new", Code: "CAP-99", Title: p.Title, Description: p.Description,
-			StateID: nonEmpty(p.StateID, "todo"), Priority: p.Priority, ProjectID: p.ProjectID,
+			StateID: nonEmpty(p.StateID, "todo"), Priority: p.Priority, ProjectID: p.ProjectID, Assignee: p.Assignee,
 		}
 		h.issues = append(h.issues, iss)
 		return copyJSON(iss, result)
@@ -73,6 +82,22 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 		cm := protocol.IssueComment{ID: fmt.Sprint("c", len(h.comments[p.IssueID])+1), IssueID: p.IssueID, Author: p.Author, Body: p.Body, CreatedAt: time.Now()}
 		h.comments[p.IssueID] = append(h.comments[p.IssueID], cm)
 		return copyJSON(cm, result)
+	}
+	if p, ok := params.(protocol.IssueRelationAddParams); ok {
+		h.related = append(h.related, p)
+		return copyJSON(protocol.IssueRelation{ID: "new-rel", IssueID: p.IssueID, TargetIssueID: p.TargetIssueID, Kind: p.Kind}, result)
+	}
+	if method == protocol.MethodIssueRelationDelete {
+		h.unrelated = append(h.unrelated, params.(protocol.IDParams).ID)
+		return nil
+	}
+	if method == protocol.MethodIssueDelete {
+		id := params.(protocol.IDParams).ID
+		if id == h.keep {
+			return errors.New("it is locked")
+		}
+		h.issues = slices.DeleteFunc(h.issues, func(iss protocol.Issue) bool { return iss.ID == id })
+		return nil
 	}
 	if method == protocol.MethodIssueComments {
 		return copyJSON(protocol.IssueCommentsResult{Comments: h.comments[params.(protocol.IDParams).ID]}, result)
@@ -298,6 +323,7 @@ func TestPhoneIssueForm(t *testing.T) {
 	f.desc.Set("Steps:\n1. Open it")
 	tapByLabel(t, tt, "Project Site")
 	f.priority.Set(protocol.IssuePriorityUrgent)
+	f.assignee.Set(" Release Captain ")
 	tt.Frame()
 	hub.fail = errors.New("no room")
 	tapByLabel(t, tt, "Create issue")
@@ -305,7 +331,7 @@ func TestPhoneIssueForm(t *testing.T) {
 	hub.fail = nil
 	tapByLabel(t, tt, "Create issue")
 	advanceFrames(tt, 600*time.Millisecond)
-	if got := st.Issues[0]; got.Title != "Broken on the phone" || got.ProjectID != "p2" || got.Priority != protocol.IssuePriorityUrgent || got.Description != "Steps:\n1. Open it" {
+	if got := st.Issues[0]; got.Title != "Broken on the phone" || got.ProjectID != "p2" || got.Assignee != "Release Captain" || got.Priority != protocol.IssuePriorityUrgent || got.Description != "Steps:\n1. Open it" {
 		t.Errorf("made %+v", got)
 	}
 	if is.open.Peek() != "new" || is.formSheet.Peek() || len(is.forms) != 0 {
@@ -496,5 +522,219 @@ func TestPhoneIssueStartsThread(t *testing.T) {
 		if got := sh.issues.open.Peek(); got != "i1" {
 			t.Fatalf("Back led to issue %q", got)
 		}
+	}
+}
+
+// The new thread is for the issue's project, on a machine that has it.
+func TestPhoneIssueStartsThreadInItsProject(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine})
+	st.Projects = []protocol.Project{{ID: "p2", Name: "Site", RootPath: "/site"}, {ID: "p1", Name: "Nova", RootPath: "/nova"}}
+	for _, host := range []string{"", "box"} {
+		st.Projects[1].HostID = host
+		sh.DraftHostID, sh.DraftProjectID = "", "p2"
+		sh.issues.open.Set("i1")
+		sh.touch()
+		advanceFrames(tt, 100*time.Millisecond)
+		tapByLabel(t, tt, "Start thread")
+		if got := sh.newThreadParams(st); got.HostID != host || got.ProjectID != "p1" {
+			t.Errorf("starts on %q in project %q, want %q and p1", got.HostID, got.ProjectID, host)
+		}
+		sh.goBack(st)
+		advanceFrames(tt, 100*time.Millisecond)
+	}
+}
+
+func TestPhoneIssuesSelected(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	p := sh.issues.picking
+	const second = "CAP-2 Keep the draft of a comment, Todo, None priority"
+	change := func(rows ...string) {
+		t.Helper()
+		for _, r := range rows {
+			tapByLabel(t, tt, r)
+			advanceFrames(tt, 600*time.Millisecond)
+		}
+	}
+	before := findRect(t, tt, phoneIssueRow)
+	change("Select issues")
+	if after := findRect(t, tt, phoneIssueRow); after != before {
+		t.Errorf("the list moves from %v to %v", before, after)
+	}
+	change(phoneIssueRow)
+	wantTexts(t, tt, "1 selected")
+	if sh.issues.open.Peek() != "" {
+		t.Fatal("a tap opened the issue")
+	}
+	if _, ok := tt.Find("New issue"); ok {
+		t.Error("the New issue button covers the selection's bar")
+	}
+	change("Select all shown", "Change selected issues", "Set priority", "Urgent")
+	if a, b, c := hub.issues[0].Priority, hub.issues[1].Priority, hub.issues[2].Priority; a != protocol.IssuePriorityUrgent || b != a || c == a {
+		t.Errorf("priorities %v %v, and %v of an issue that isn't shown", a, b, c)
+	}
+	if p.on.Peek() {
+		t.Error("still selecting")
+	}
+
+	// One that a filter hides stays as it is.
+	st.Issues[1].Priority = protocol.IssuePriorityNone
+	st.Touch(state.DomainData)
+	tt.Frame()
+	change("Select issues", phoneIssueRow[:len(phoneIssueRow)-len("High priority")]+"Urgent priority", second)
+	sh.issues.search.Set("draft")
+	tt.Frame()
+	wantTexts(t, tt, "1 selected")
+	change("Change selected issues", "Set status", "In progress")
+	if hub.issues[1].StateID != "doing" || lastToastBody(st) != "CAP-2 moved to In progress" {
+		t.Errorf("state %q, toast %q", hub.issues[1].StateID, lastToastBody(st))
+	}
+	sh.issues.search.Set("")
+	tt.Frame()
+
+	// One whose last change is unanswered is skipped and stays selected.
+	hub.onMove = func() {
+		tt.Frame()
+		change("Select issues", "Select all shown", "Change selected issues", "Set status", "In progress")
+	}
+	st.MoveIssue("i1", "todo")
+	if hub.issues[0].StateID != "todo" || !p.on.Peek() || !slices.Equal(p.ids.Peek(), []string{"i1"}) {
+		t.Errorf("state %q, selecting %v %q", hub.issues[0].StateID, p.on.Peek(), p.ids.Peek())
+	}
+	change("Stop selecting")
+
+	// Without a Canceled state nothing is archived, and the selection stays.
+	change("Select issues", "Select all shown", "Change selected issues", "Archive")
+	if !p.on.Peek() || !strings.Contains(lastToastBody(st), "no Canceled state") {
+		t.Fatalf("selecting %v, toast %q", p.on.Peek(), lastToastBody(st))
+	}
+	hub.keep = "i1"
+	change("Change selected issues", "Delete")
+	if len(hub.issues) != 3 {
+		t.Fatal("deleted without asking")
+	}
+	change("Delete")
+	if len(hub.issues) != 2 || len(st.Issues) != 2 || st.FindIssue("i1") == nil || p.on.Peek() {
+		t.Errorf("the hub has %d, the app %d, selecting %v", len(hub.issues), len(st.Issues), p.on.Peek())
+	}
+	if got := st.Toasts[len(st.Toasts)-1]; got.Title != "Not deleted: 1 of 2 issues" || got.Body != "it is locked" {
+		t.Errorf("toast %+v", got)
+	}
+
+	// One that a change takes out of the filtered list while the question is
+	// open isn't deleted.
+	st.Issues, hub.issues, hub.keep = phoneIssues(), phoneIssues(), ""
+	sh.issues.filters.state.Set("todo")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	sh.issues.picking.start("i2")
+	tt.Frame()
+	change("Change selected issues", "Delete")
+	st.FindIssue("i2").StateID = "doing"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	change("Delete")
+	if len(hub.issues) != 3 || st.Toasts[len(st.Toasts)-1].Title != "Not deleted: 1 issue" {
+		t.Errorf("the hub has %d, toast %+v", len(hub.issues), st.Toasts[len(st.Toasts)-1])
+	}
+
+	sh.issues.picking.start("i1")
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if p.on.Peek() || len(p.ids.Peek()) != 0 {
+		t.Error("the last hub's issues stay selected")
+	}
+}
+
+func lastToastBody(st *state.AppState) string {
+	if len(st.Toasts) == 0 {
+		return ""
+	}
+	return st.Toasts[len(st.Toasts)-1].Body
+}
+
+// A new issue that is saved late doesn't take the user from the issue that they
+// opened since, and the sheet for a relation keeps to the issue it is for.
+func TestLateNewIssueLeavesTheScreen(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	is := sh.issues
+	openIssueForm(st, is, "")
+	key := is.formFor.Peek()
+	is.forms[key].title.Set("Late")
+	hub.onCreate = func() {
+		is.formSheet.Set(false)
+		is.open.Set("i1")
+		is.relate.from.Set("i1")
+		is.relate.open.Set(true)
+		advanceFrames(tt, 600*time.Millisecond)
+	}
+	saveIssueForm(st, is, key, is.forms[key])
+	advanceFrames(tt, 600*time.Millisecond)
+	if st.FindIssue("new") == nil || is.open.Peek() != "i1" || !is.relate.open.Peek() {
+		t.Fatalf("made %v, on %q, sheet %v", st.FindIssue("new") != nil, is.open.Peek(), is.relate.open.Peek())
+	}
+	tapByLabel(t, tt, "Keep the draft of a comment, CAP-2 · Todo")
+	if len(hub.related) != 1 || hub.related[0].IssueID != "i1" {
+		t.Errorf("related %+v", hub.related)
+	}
+
+	// The sheet goes with its issue.
+	is.relate.open.Set(true)
+	tt.Frame()
+	is.open.Set("i2")
+	tt.Frame()
+	if is.relate.open.Peek() {
+		t.Error("the sheet for i1 is open on i2")
+	}
+}
+
+func TestPhoneIssueRelations(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	st.Issues[0].Relations = []protocol.IssueRelation{
+		{ID: "r1", IssueID: "i1", TargetIssueID: "i3", TargetCode: "CAP-3", TargetTitle: "Old and finished", Kind: protocol.IssueRelationBlockedBy},
+	}
+	tap := func(labels ...string) {
+		t.Helper()
+		for _, l := range labels {
+			tapByLabel(t, tt, l)
+			advanceFrames(tt, 600*time.Millisecond)
+		}
+	}
+	tt.Resize(320, 1400) // The relations are below the comments.
+	sh.issues.open.Set("i1")
+	advanceFrames(tt, 100*time.Millisecond)
+	wantTexts(t, tt, "Relations", "Blocked by · CAP-3")
+	tap("Add relation", "Kind Blocks")
+	if len(issueTargets(st, "i1", "")) != 2 {
+		t.Error("the issue itself is offered, or another is missing")
+	}
+	sh.issues.relate.query.Set("draft")
+	tt.Frame()
+	tap("Keep the draft of a comment, CAP-2 · Todo")
+	want := protocol.IssueRelationAddParams{IssueID: "i1", TargetIssueID: "i2", Kind: protocol.IssueRelationBlocks}
+	if len(hub.related) != 1 || hub.related[0] != want || sh.issues.relate.open.Peek() {
+		t.Fatalf("asked for %+v, sheet %v", hub.related, sh.issues.relate.open.Peek())
+	}
+	wantTexts(t, tt, "Blocks · CAP-2")
+
+	hub.fail = errors.New("the hub is read-only")
+	tap("Remove relation to CAP-3")
+	wantTexts(t, tt, "Blocked by · CAP-3", "the hub is read-only")
+	hub.fail = nil
+	tap("Remove relation to CAP-3")
+	wantNoTexts(t, tt, "Blocked by · CAP-3")
+	if !slices.Equal(hub.unrelated, []string{"r1"}) {
+		t.Errorf("removed %q", hub.unrelated)
+	}
+
+	// A relation leads to the other issue, and Back to this one.
+	tap("Keep the draft of a comment, Blocks · CAP-2")
+	if got := sh.issues.open.Peek(); got != "i2" {
+		t.Fatalf("opened %q", got)
+	}
+	tap("Back")
+	if got := sh.issues.open.Peek(); got != "i1" {
+		t.Errorf("Back led to %q", got)
 	}
 }

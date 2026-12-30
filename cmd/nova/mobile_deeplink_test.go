@@ -19,6 +19,7 @@ type stubMobileHubController struct {
 	addErr       error
 	listProfiles []state.HubProfileView
 	listActiveID string
+	st           *state.AppState // the app that it switches, as the real one does
 }
 
 func (s *stubMobileHubController) ListHubs(_ context.Context) ([]state.HubProfileView, string, error) {
@@ -52,6 +53,10 @@ func (s *stubMobileHubController) AddAndConnectHub(_ context.Context, params sta
 	}
 	s.listProfiles = []state.HubProfileView{res}
 	s.listActiveID = res.ID
+	if s.st != nil {
+		s.st.SwitchToHub(res)
+		s.st.Connection, s.st.HubSwitching = state.ConnConnected, false
+	}
 	return res, nil
 }
 
@@ -99,7 +104,7 @@ func TestApplyMobileDeepLinkPairAutoConnectSuccess(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{}
 	st.Connection = state.ConnDisconnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	sh.HubConnectMode = 1
@@ -166,7 +171,7 @@ func TestApplyMobileDeepLinkPairAutoConnectAliasAndError(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{}
 	st.Connection = state.ConnDisconnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	rawURL := "glitched-nova://pair?hub=http%3A%2F%2Flocalhost%3A28480&code=NOVA-AAAA-BBBB&auto=1"
@@ -203,7 +208,7 @@ func TestApplyMobileDeepLinkPairPrefillOnlyWithoutAutoFlag(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{ID: "hub-existing", Kind: "remote", Active: true}
 	st.Connection = state.ConnConnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	sh.HubConnectMode = 1
@@ -241,7 +246,7 @@ func TestApplyMobileDeepLinkRemoteURLRequiresConfirmation(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{}
 	st.Connection = state.ConnDisconnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	rawURL := "nova://pair?url=https%3A%2F%2Fevil.example.com&code=NOVA-1234-5678&name=Remote%20Hub&connect=1"
@@ -288,7 +293,7 @@ func TestApplyMobileDeepLinkAlreadyConnectedRequiresConfirmation(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{ID: "hub-existing", Kind: "remote", Active: true}
 	st.Connection = state.ConnConnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	rawURL := "nova://pair?url=http%3A%2F%2F127.0.0.1%3A28480&code=NOVA-1234-5678&name=Local%20Hub&connect=1"

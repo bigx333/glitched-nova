@@ -2698,12 +2698,12 @@ func (s *Store) CreateRuntimeRequestAs(ctx context.Context, req protocol.Runtime
 			SQL: `INSERT INTO runtime_requests (
 				id, thread_id, run_id, tool_call_id, kind, status, title, description,
 				tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json,
-				created_at, resolved_at, answer_state, reason, once_only
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				created_at, resolved_at, answer_state, reason, once_only, raw_input
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
 				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath, req.EnvFile,
-				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly),
+				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput),
 			},
 		},
 		{
@@ -2862,6 +2862,7 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		ResolvedAt:  asTimePtr(r[16]),
 		Reason:      asString(r[17]),
 		OnceOnly:    asBool(r[18]),
+		RawInput:    asBool(r[19]),
 	}
 	if q := asString(r[12]); q != "" {
 		_ = unmarshalJSONString(q, &req.Questions)
