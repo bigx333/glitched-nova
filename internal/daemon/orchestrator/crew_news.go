@@ -150,7 +150,10 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		}
 		return err
 	} else if busy {
-		e.stopActiveSessionLocked(ctx, targetID, false)
+		if err = e.interruptAndAwaitSettleLocked(ctx, target); err != nil {
+			e.tellAgain(targetID)
+			return err
+		}
 	}
 	e.startNewsTurnLocked(ctx, targetID, busy)
 	return nil

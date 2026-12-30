@@ -376,6 +376,7 @@ func TestCrewStartFails(t *testing.T) {
 
 	p := crewParams("Painter")
 	p.BaseBranch = "only-here"
+	f.onRemote(t, "tag", "only-here") // Not a branch.
 	res, err := agent.CaptainCrewStart(t.Context(), p)
 	if err != nil {
 		t.Fatal(err)

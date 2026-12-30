@@ -183,6 +183,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	rows = append(rows, threadMenuRow{key: "crew", title: crewPageTitle(st, id), icon: "person.2", do: func() { s.openPage(crewPage, id) }})
 	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
 	rows = append(rows, threadMenuRow{key: "shells", title: "Shells", icon: "terminal", do: func() { s.openPage(shellsPage, threadShells+id) }})
+	rows = append(rows, threadMenuRow{key: "preview", title: "Preview", icon: "globe", do: func() { s.openPage(previewPage, id) }})
 	rows = append(rows, threadMenuRow{key: "todos", title: "To-dos", icon: "checklist", do: func() { s.openTodos(st, id) }})
 	rows = append(rows, threadMenuRow{key: "linked", title: "Pull requests & issues", icon: "arrow.triangle.pull", do: func() { s.openPage(linkedPage, id) }})
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {

@@ -203,7 +203,7 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 // only cloned the repo may have its URL as the identity.
 func sameRepo(p protocol.Project, there protocol.LaunchProject) bool {
 	url := protocol.ProjectCloneURL(p)
-	return (p.RepoIdentity != "" && strings.EqualFold(p.RepoIdentity, there.RepoIdentity)) || (url != "" && strings.EqualFold(url, there.CloneURL))
+	return (p.RepoIdentity != "" && strings.EqualFold(p.RepoIdentity, protocol.WithoutLogin(there.RepoIdentity))) || (url != "" && strings.EqualFold(url, protocol.WithoutLogin(there.CloneURL)))
 }
 
 func (s *Server) projectOf(ctx context.Context, there protocol.LaunchProject) (string, error) {

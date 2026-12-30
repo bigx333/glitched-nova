@@ -645,7 +645,7 @@ func TestRestoredThreadIsReadAgain(t *testing.T) {
 	}
 	st.RemoveThread(tid)
 	hist.Ensure()
-	st.UpsertThread(th)
+	st.ShowThreads([]protocol.Thread{th})
 	hist.Ensure()
 	wantShown(t, st, "a", "b")
 }
@@ -679,7 +679,7 @@ func TestRemovedWhileLoading(t *testing.T) {
 				t.Errorf("asked %d times, loaded visuals %d times, loading %v, notice %+v", h.asked+h.copies, visuals, hist.Loading(), hist.Notice())
 			}
 			setBox(st, "running", protocol.HostStatusOnline, "")
-			st.UpsertThread(protocol.Thread{ID: tid, HostID: "box", Status: protocol.ThreadStatusIdle})
+			st.ShowThreads([]protocol.Thread{{ID: tid, HostID: "box", Status: protocol.ThreadStatusIdle}})
 			h.answers, h.during = []answer{{res: page(false, "a", "b")}}, nil
 			hist.Ensure()
 			wantShown(t, st, "a", "b")

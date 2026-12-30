@@ -2324,6 +2324,7 @@ func (s *Server) reconcileCachedCaptainsForHost(hostID string, active []protocol
 			if _, ok := activeIDs[id]; !ok {
 				delete(s.remoteThreadMeta, id)
 				delete(s.remoteThreads, id)
+				delete(s.listedThreads, id)
 			}
 		}
 	}
@@ -3253,6 +3254,7 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 	if owner := s.remoteThreads[threadID]; owner == "" || owner == hostID {
 		delete(s.remoteThreads, threadID)
 		delete(s.remoteThreadMeta, threadID)
+		delete(s.listedThreads, threadID)
 	}
 	delete(s.disputedThreads, threadID)
 	delete(s.threadRoutes, threadID)
@@ -3284,6 +3286,8 @@ func (s *Server) forgetRemoteHost(hostID string) {
 		}
 	}
 	maps.DeleteFunc(s.threadRoutes, func(_, way string) bool { return way == hostID })
+	maps.DeleteFunc(s.listedThreads, func(_ string, l listedThread) bool { return l.hostID == hostID })
+	maps.DeleteFunc(s.wholeLists, func(p protocol.ThreadListParams, _ uint64) bool { return p.HostID == hostID })
 	for id, meta := range s.remoteThreadMeta {
 		if meta.HostID == hostID {
 			delete(s.remoteThreadMeta, id)
@@ -3752,6 +3756,9 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 		cp.Seq = 0
 		ev.Hint = &cp
 		s.noteRemoteVisualHint(cp)
+		if cp.HostIsBack {
+			s.endRemoteHistoryBackoff(cp.Scopes.HostID)
+		}
 		if cp.Table == protocol.TableThreads && cp.Op == protocol.HintDelete {
 			deletedThreadID = strings.TrimSpace(cp.EntityID)
 			deletedHostID = strings.TrimSpace(cp.Scopes.HostID)

@@ -307,6 +307,9 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, w
 			s.PushToast(ToastError, "Failed to move thread", err.Error())
 			return
 		}
+		if s.ThreadDeleted(threadID) {
+			return
+		}
 		if updated.ID == "" {
 			updated.ID = threadID
 		}

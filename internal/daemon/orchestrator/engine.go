@@ -1321,17 +1321,8 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		case "queue":
 			return enqueue()
 		case "interrupt":
-			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
-			if thread.Subagent != nil {
-				e.bumpThreadStopEpoch(thread.ID)
-				if thread.ActiveRunID != "" {
-					// A cold-starting subagent run has no active session turn to settle;
-					// mark it interrupted before committing its replacement run.
-					now := e.nowFn()
-					if err := e.store.UpdateRunStatus(ctx, thread.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
-						return protocol.MessageSendResult{}, err
-					}
-				}
+			if err := e.interruptAndAwaitSettleLocked(ctx, thread); err != nil {
+				return protocol.MessageSendResult{}, err
 			}
 			// Fall through to start a fresh turn.
 		default: // "steer" or "auto"
@@ -6024,6 +6015,8 @@ func (e *Engine) stopLateSession(ctx context.Context, p turnInterruptEffectPaylo
 	}
 }
 
+// stopActiveSessionLocked doesn't wait for the turn's end. To start another turn,
+// use interruptAndAwaitSettleLocked.
 func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
@@ -6076,11 +6069,27 @@ const interruptSettleTimeout = 15 * time.Second
 // result) settle the new run instead, leaving the old run stuck "running" and
 // the new one failed. If the provider never ends the turn, the session is torn
 // down so the next turn starts on a fresh one.
-func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, threadID string) {
-	e.sessionsMu.Lock()
-	as := e.sessions[threadID]
-	e.sessionsMu.Unlock()
+//
+// Whoever stops a turn to start another uses this, for any thread: after
+// stopActiveSessionLocked alone, no turn may be started.
+func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, thread protocol.Thread) error {
+	e.stopAndAwaitSettleLocked(ctx, thread.ID)
+	if thread.Subagent == nil {
+		return nil
+	}
+	e.bumpThreadStopEpoch(thread.ID)
+	if thread.ActiveRunID == "" {
+		return nil
+	}
+	// A cold-starting subagent run has no active session turn to settle;
+	// mark it interrupted before committing its replacement run.
+	now := e.nowFn()
+	return e.store.UpdateRunStatus(ctx, thread.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now)
+}
 
+// stopAndAwaitSettleLocked is only for interruptAndAwaitSettleLocked.
+func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) {
+	as := e.session(threadID)
 	e.stopActiveSessionLocked(ctx, threadID, false)
 	if as == nil {
 		return

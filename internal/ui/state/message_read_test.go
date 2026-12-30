@@ -114,7 +114,7 @@ func TestReadOfARemovedThreadBringsNothingBack(t *testing.T) {
 			t.Errorf("read %d is %v and shows %d messages", i, age, len(s.ActiveMessages["t"]))
 		}
 	}
-	s.UpsertThread(th)
+	s.ShowThreads([]protocol.Thread{th})
 	if a, b := read.Age(readPage(90, "a")), s.StartMessageRead("t").Apply(readPage(1, "a")); a != PageObsolete || b != PageCurrent {
 		t.Errorf("once the thread is back, the page from before is %v and a new one %v", a, b)
 	}
