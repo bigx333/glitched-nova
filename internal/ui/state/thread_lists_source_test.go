@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,7 +19,6 @@ import (
 var mayChangeThreadLists = []string{
 	"ShowThreads", "ShowSubagents", "ShowCaptains", "ApplyCaptainRosters",
 	"UpsertThread", "ForgetThread",
-	"SetThreadStatus",
 	"FailPendingLaunch", "CompletePendingLaunch", // of a thread the hub doesn't have yet
 	"DemoteCaptain", // from one list to the other
 	"SwitchToHub",   // with the records
@@ -35,7 +35,8 @@ var otherThreadLists = []string{
 }
 
 // threadListChanges returns where a file assigns to a list of threads, or to one
-// of its elements, as "function: X.Field".
+// of its elements, as "function: X.Field", or edits a thread that it looked up
+// in them, as "function: *x".
 func threadListChanges(file *ast.File, name string) []string {
 	var found []string
 	for _, decl := range file.Decls {
@@ -69,11 +70,38 @@ func threadListChanges(file *ast.File, name string) []string {
 				}
 			}
 		}
-		ast.Inspect(decl, func(n ast.Node) bool {
+		looked := map[string]bool{} // names of threads that were looked up
+		var visit func(n ast.Node) bool
+		visit = func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.FuncLit:
+				// Its parameters hide what has the same name outside.
+				outer := looked
+				looked = maps.Clone(looked)
+				for _, f := range n.Type.Params.List {
+					for _, p := range f.Names {
+						delete(looked, p.Name)
+					}
+				}
+				ast.Inspect(n.Body, visit)
+				looked = outer
+				return false
 			case *ast.AssignStmt:
 				for _, e := range n.Lhs {
 					check(e)
+					if sel, ok := e.(*ast.SelectorExpr); ok {
+						if x, ok := sel.X.(*ast.Ident); ok && looked[x.Name] {
+							found = append(found, where+": *"+x.Name)
+						}
+					}
+				}
+				if x, ok := n.Lhs[0].(*ast.Ident); ok {
+					looked[x.Name] = false
+					if call, ok := n.Rhs[0].(*ast.CallExpr); ok {
+						if f, ok := call.Fun.(*ast.SelectorExpr); ok {
+							looked[x.Name] = slices.Contains([]string{"FindThread", "KnownThread", "listedThread"}, f.Sel.Name)
+						}
+					}
 				}
 			case *ast.RangeStmt:
 				check(n.Key)
@@ -84,7 +112,8 @@ func threadListChanges(file *ast.File, name string) []string {
 				}
 			}
 			return true
-		})
+		}
+		ast.Inspect(decl, visit)
 	}
 	return found
 }
@@ -128,13 +157,20 @@ func f(st *state.AppState, r *refresher) {
 	n := len(st.Threads)
 	_ = st.Captains
 	st.ShowThreads(nil)
+	if th, ok := st.FindThread("t"); ok {
+		th.Title = "x"
+		st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.Title = "x" })
+		func() { th.Title = "x" }()
+		copied := *th
+		copied.Title = "x"
+	}
 }
 func ShowThreads() { st.Threads = nil }`
 	file, err := parser.ParseFile(token.NewFileSet(), "x.go", src, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"f: st.Threads", "f: r.state.Captains", "f: st.Subagents", "f: st.Threads", "f: st.CaptainRosters", "f: st.Threads", "ShowThreads: st.Threads"}
+	want := []string{"f: st.Threads", "f: r.state.Captains", "f: st.Subagents", "f: st.Threads", "f: st.CaptainRosters", "f: st.Threads", "f: *th", "f: *th", "ShowThreads: st.Threads"}
 	if got := threadListChanges(file, "cmd/nova/x.go"); !slices.Equal(got, want) {
 		t.Errorf("found %q\nwant  %q", got, want)
 	}

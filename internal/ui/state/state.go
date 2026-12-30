@@ -2020,37 +2020,17 @@ func (s *AppState) FailPendingLaunch(pendingID string, errMsg string) {
 }
 
 // SetThreadStatus updates Status (and clears LastError when leaving the error
-// state) across both Threads and Captains caches for threadID.
+// state) in every copy of the thread.
 func (s *AppState) SetThreadStatus(threadID string, status protocol.ThreadStatus) {
 	if s == nil || threadID == "" {
 		return
 	}
-	now := time.Now()
-	clearErr := status != protocol.ThreadStatusError
-	for i := range s.Threads {
-		if s.Threads[i].ID == threadID {
-			s.Threads[i].Status = status
-			if clearErr {
-				s.Threads[i].LastError = ""
-			}
-			s.Threads[i].UpdatedAt = now
-		}
-	}
-	for i := range s.Captains {
-		if s.Captains[i].ID == threadID {
-			s.Captains[i].Status = status
-			if clearErr {
-				s.Captains[i].LastError = ""
-			}
-			s.Captains[i].UpdatedAt = now
-		}
-	}
-	if th := s.read.byID[threadID]; th != nil {
-		th.Status = status // It keeps the hub's UpdatedAt, or no answer would count.
-		if clearErr {
+	s.updateThreadCopies(threadID, func(th *protocol.Thread) {
+		th.Status = status
+		if status != protocol.ThreadStatusError {
 			th.LastError = ""
 		}
-	}
+	})
 	s.Touch(DomainThreads)
 }
 
@@ -2894,6 +2874,8 @@ func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)
 	return found
 }
 
+// updateThreadCopies edits every copy of a thread. fn leaves UpdatedAt alone:
+// only the hub dates a thread, or its next answers might count as older.
 func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
 	if threadID == "" {
 		return false
@@ -3768,7 +3750,6 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		if th, ok := s.KnownThread(tid); ok && endedRunID != "" && th.ActiveRunID != "" && th.ActiveRunID != endedRunID {
 			return
 		}
-		now := time.Now()
 		nextStatus := protocol.ThreadStatusIdle
 		var runErr string
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusFailed {
@@ -3811,7 +3792,6 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			} else {
 				th.LastError = ""
 			}
-			th.UpdatedAt = now
 		}
 		s.updateThreadCopies(tid, applyRunEnd)
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
@@ -3819,9 +3799,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 
 	case protocol.DeltaTurnStart:
-		if th, ok := s.FindThread(tid); ok {
-			th.Status = protocol.ThreadStatusWorking
-		}
+		s.updateThreadCopies(tid, func(th *protocol.Thread) { th.Status = protocol.ThreadStatusWorking })
 		if d.TurnStart != nil && d.TurnStart.MessageID != "" {
 			s.completeStreamingAssistantMessages(tid, d.RunID)
 			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID, d.Timestamp)
@@ -3850,9 +3828,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			s.turnEndedMessages[tid][msg.ID] = true
 		}
-		if th, ok := s.FindThread(tid); ok && th.Status == protocol.ThreadStatusWorking {
-			th.Status = protocol.ThreadStatusIdle
-		}
+		s.updateThreadCopies(tid, func(th *protocol.Thread) {
+			if th.Status == protocol.ThreadStatusWorking {
+				th.Status = protocol.ThreadStatusIdle
+			}
+		})
 
 	case protocol.DeltaTextDelta:
 		if d.Text == nil {

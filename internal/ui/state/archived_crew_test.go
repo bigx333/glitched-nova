@@ -113,7 +113,11 @@ func TestEveryAppliedAnswerReachesTheRecord(t *testing.T) {
 			if st.read.byID["other"] != nil {
 				t.Error("a record of a thread that no page read")
 			}
+			st.ApplyCaptainRosters([]protocol.Thread{{ID: "cap"}}, map[string][]protocol.Thread{"cap": list(thread("newer", time.Minute))}, st.NextRosterGen(), st.RequestsSeq())
 			st.ForgetThread("one")
+			if _, ok := st.KnownThread("one"); ok || len(st.CaptainRosters["cap"]) != 1 {
+				t.Errorf("a roster still has it: %+v", st.CaptainRosters)
+			}
 			apply(st, thread("late", time.Hour))
 			if children, _ := st.CrewReadOf("parent"); len(children) != 0 {
 				t.Errorf("a deleted thread is back: %+v", children)
@@ -138,6 +142,50 @@ func TestLoadOfArchivedThreadsReachesTheRecord(t *testing.T) {
 	st.LoadArchivedThreads()
 	if th, _ := st.KnownThread("one"); th.Title != "loaded" || th.Archived {
 		t.Errorf("the record has %+v", th)
+	}
+}
+
+// One list may have an older copy than another when a page reads the thread first.
+func TestFirstReadStartsFromTheNewestCopy(t *testing.T) {
+	st, now := NewAppState(nil), time.Now()
+	at := func(title string, d time.Duration) []protocol.Thread {
+		return []protocol.Thread{{ID: "one", Title: title, UpdatedAt: now.Add(d)}}
+	}
+	st.ShowThreads(at("oldest", 0))
+	st.ShowCaptains(at("newest", 2*time.Minute))
+	st.NoteCrewRead("parent", CrewRead{Children: at("read", time.Minute)})
+	st.ShowThreads(nil)
+	st.ShowCaptains(nil)
+	if th, _ := st.KnownThread("one"); th.Title != "newest" {
+		t.Errorf("the record has %+v", th)
+	}
+}
+
+// Turns and runs show in the record. The app's clock, which may be ahead, dates
+// none of it, so what the hub says next counts.
+func TestTurnsReachTheRecordAndDateNothing(t *testing.T) {
+	at := time.Now().Add(-time.Hour)
+	st := NewAppState(nil)
+	st.ShowThreads([]protocol.Thread{{ID: "one", UpdatedAt: at}})
+	st.NoteCrewRead("parent", CrewRead{Children: []protocol.Thread{{ID: "one", UpdatedAt: at}}})
+	for _, step := range []struct {
+		d    protocol.DeltaEvent
+		want protocol.ThreadStatus
+	}{
+		{protocol.DeltaEvent{Kind: protocol.DeltaTurnStart}, protocol.ThreadStatusWorking},
+		{protocol.DeltaEvent{Kind: protocol.DeltaTurnEnd}, protocol.ThreadStatusIdle},
+		{protocol.DeltaEvent{Kind: protocol.DeltaRunStart}, protocol.ThreadStatusWorking},
+		{protocol.DeltaEvent{Kind: protocol.DeltaRunEnd}, protocol.ThreadStatusIdle},
+	} {
+		step.d.ThreadID = "one"
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &step.d})
+		known, _ := st.KnownThread("one")
+		listed, _ := st.FindThread("one")
+		for _, th := range []*protocol.Thread{known, listed} {
+			if th.Status != step.want || !th.UpdatedAt.Equal(at) {
+				t.Errorf("after %s: %s at %v", step.d.Kind, th.Status, th.UpdatedAt)
+			}
+		}
 	}
 }
 

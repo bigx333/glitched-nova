@@ -32,15 +32,13 @@ func (s *AppState) noteRead(threads ...protocol.Thread) []string {
 		if s.read.deleted[t.ID] {
 			continue
 		}
-		was := s.read.byID[t.ID]
-		if was == nil {
-			was, _ = s.listedThread(t.ID) // A list may have got a newer one meanwhile.
-		}
-		if was == nil || !was.UpdatedAt.After(t.UpdatedAt) {
-			was = &t
-		}
-		cp := *was
-		s.read.byID[t.ID] = &cp
+		// A list may have got a newer one meanwhile.
+		s.updateThreadCopies(t.ID, func(have *protocol.Thread) {
+			if have.UpdatedAt.After(t.UpdatedAt) {
+				t = *have
+			}
+		})
+		s.read.byID[t.ID] = &t
 	}
 	return ids
 }
@@ -87,6 +85,9 @@ func (s *AppState) ForgetThread(id string) {
 	s.Captains = slices.DeleteFunc(s.Captains, isIt)
 	s.Subagents = slices.DeleteFunc(s.Subagents, isIt)
 	s.Archived.List = slices.DeleteFunc(s.Archived.List, isIt)
+	for captain, roster := range s.CaptainRosters {
+		s.CaptainRosters[captain] = slices.DeleteFunc(roster, isIt)
+	}
 	s.Archived.removed++
 	s.forgetRead(id)
 }
@@ -100,6 +101,15 @@ func (s *AppState) readOf(ids []string) []protocol.Thread {
 		}
 	}
 	return out
+}
+
+// AsRead returns threads that a page read by their records, as they are by now.
+func (s *AppState) AsRead(threads []protocol.Thread) []protocol.Thread {
+	ids := make([]string, len(threads))
+	for i := range threads {
+		ids[i] = threads[i].ID
+	}
+	return s.readOf(ids)
 }
 
 func (s *AppState) forgetRead(id string) {
