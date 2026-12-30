@@ -375,11 +375,15 @@ func (ds *State) Changing(volID, relPath string) func() bool {
 // Write saves content, unless the file is Changing. base is the digest of the version it was made
 // from, or "" for a new file; the hub refuses to replace another one, and
 // onConflict runs. A nil base replaces whatever is there. What is open of the file
-// keeps its Base, as it can have begun from another version.
-func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message string, base *string, onSuccess, onConflict func()) {
+// keeps its Base, as it can have begun from another version. The files at the keys in
+// also are Changing with it.
+func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message string, base *string, onSuccess, onConflict func(), also ...string) {
 	var entry protocol.DriveEntry
 	k := ReadKey(volID, cleanPath)
 	before, _ := VolumeByID(st, volID)
+	for i, key := range also {
+		also[i] = "file-" + key
+	}
 	ds.sending.RunOnHub(st, "file-"+k, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
 			VolumeID: volID,
@@ -427,7 +431,7 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 		ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
 		ds.SaveRev.Set(ds.SaveRev.Peek() + 1)
 		ds.FetchVolume(st, volID, true)
-	})
+	}, also...)
 }
 
 func (ds *State) ActiveVolume(st *state.AppState) string {
@@ -810,7 +814,7 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 			}
 			ds.FetchFile(st, volID, relPath, true)
 			st.PushToast(state.ToastSuccess, "Drive saved", "Your text is in "+mine)
-		}, taken)
+		}, taken, key)
 	}
 	of.draft = true // until it is known what was saved
 	ds.Write(st, volID, relPath, text, "Updated "+relPath, base, saved, func() {
