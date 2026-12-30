@@ -1824,7 +1824,7 @@ func TestAddProjectModalStateAndFindExistingProject(t *testing.T) {
 	// FindExistingProject matches cleaned path, RepoIdentity, and Repos[] within host scope.
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true},
-		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine},
+		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine, Enabled: true},
 	}
 	st.UpsertProject(protocol.Project{
 		ID:           "p-local",
