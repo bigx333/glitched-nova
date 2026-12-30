@@ -165,13 +165,6 @@ func (s *Shell) leaveThread(st *state.AppState, id string, captain bool) {
 	s.touch()
 }
 
-// forgetHub drops the chats, issues and page details of the hub one has left.
-func (s *Shell) forgetHub() {
-	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool {
-		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != ""
-	})
-}
-
 // openTab shows a tab itself, without what was open on it.
 func (s *Shell) openTab(tab int) {
 	s.ActiveTab, s.Page = tab, PageRef{}
