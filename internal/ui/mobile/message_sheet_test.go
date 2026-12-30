@@ -300,6 +300,9 @@ func TestRefusedSaveIsTheDraftAgain(t *testing.T) {
 		be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
 		edit := func(shown string) string {
 			t.Helper()
+			st.Toasts = nil // The notice may cover the message.
+			st.Touch(state.DomainToasts)
+			advanceFrames(tt, time.Second)
 			holdByLabel(t, tt, shown)
 			press(t, tt, "Edit")
 			return sh.message.page.Peek().text.Peek()
