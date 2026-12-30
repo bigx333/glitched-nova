@@ -901,6 +901,13 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 	is := &p.Issues
 	ensureIssuesMaps(is)
 	findIssue := func() *protocol.Issue { return st.FindIssue(id) }
+	// A menu is off until the hub has answered to its last choice.
+	changing := func(field state.IssueField) func() bool {
+		return func() bool {
+			st.Track(state.DomainData)
+			return st.IssueChanging(id, field)
+		}
+	}
 	iss := findIssue()
 	if iss == nil {
 		return
@@ -969,7 +976,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 										moveIssueToState(st, id, sid, sname)
 									})
 								}
-							}, pal)
+							}, pal).Disabled(changing(state.IssueStateField))
 						})
 
 						propRow("Priority", func() {
@@ -991,7 +998,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 										st.SetIssuePriority(id, pv)
 									})
 								}
-							}, pal)
+							}, pal).Disabled(changing(state.IssuePriorityField))
 						})
 
 						propRow("Labels", func() {
@@ -1011,7 +1018,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 												st.ToggleIssueLabel(id, lid)
 											})
 										}
-									}, func() string { return "" }, pal)
+									}, func() string { return "" }, pal).Disabled(changing(state.IssueLabelsField))
 								}
 							})
 						})

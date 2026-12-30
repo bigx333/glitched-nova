@@ -437,14 +437,14 @@ func TestPhoneIssueStartsThread(t *testing.T) {
 	sh.startNewThread(st)
 	tt.Frame()
 	want := sh.newThreadParams(st)
-	sh.DraftText = "Also run the tests"
+	sh.DraftText = "Also run the tests of CAP-1: Show the issues on the phone"
 	sh.touch()
 	tt.Frame()
 	sh.goBack(st)
 	sh.openTab(TabIssues)
 	sh.issues.open.Set("i1")
 	advanceFrames(tt, 100*time.Millisecond)
-	const text = "CAP-1: Show the issues on the phone\n\nAlso run the tests"
+	const text = "CAP-1: Show the issues on the phone\n\nAlso run the tests of CAP-1: Show the issues on the phone"
 	for range 2 { // The second time it is there already.
 		tapByLabel(t, tt, "Start thread")
 		advanceFrames(tt, 100*time.Millisecond)

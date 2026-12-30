@@ -107,14 +107,14 @@ func renderIssueFilterSheet(st *state.AppState, s *Shell) {
 }
 
 // issueSheet is a sheet with a list of rows to change the open issue with.
-func issueSheet(st *state.AppState, is *issuesUI, open *ui.Signal[bool], title string, busy func(id string) bool, rows func(iss *protocol.Issue)) {
+func issueSheet(st *state.AppState, is *issuesUI, open *ui.Signal[bool], title string, field state.IssueField, rows func(iss *protocol.Issue)) {
 	Sheet(open, SheetSpec{Detents: []float32{0.6}, Title: title}, func() {
 		ui.ScrollView().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 			sheetInset().Children(func() {
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainData)
 					if iss := st.FindIssue(is.open.Get()); iss != nil {
-						Group(func() { rows(iss) }).Disabled(busy(iss.ID))
+						Group(func() { rows(iss) }).Disabled(st.IssueChanging(iss.ID, field))
 					}
 				})
 			})
@@ -124,7 +124,7 @@ func issueSheet(st *state.AppState, is *issuesUI, open *ui.Signal[bool], title s
 
 func renderIssueSheets(st *state.AppState, s *Shell) {
 	is := s.issues
-	issueSheet(st, is, is.stateSheet, "State", st.IssueMoving, func(iss *protocol.Issue) {
+	issueSheet(st, is, is.stateSheet, "State", state.IssueStateField, func(iss *protocol.Issue) {
 		id, cur := iss.ID, iss.StateID
 		for _, ws := range st.OrderedIssueStates() {
 			GroupRow("issue-to-"+ws.ID, GroupRowSpec{
@@ -137,7 +137,7 @@ func renderIssueSheets(st *state.AppState, s *Shell) {
 			})
 		}
 	})
-	issueSheet(st, is, is.prioritySheet, "Priority", func(string) bool { return false }, func(iss *protocol.Issue) {
+	issueSheet(st, is, is.prioritySheet, "Priority", state.IssuePriorityField, func(iss *protocol.Issue) {
 		id, cur := iss.ID, iss.Priority
 		for _, pr := range state.IssuePriorities {
 			GroupRow("issue-priority-"+strconv.Itoa(int(pr)), GroupRowSpec{
@@ -146,13 +146,11 @@ func renderIssueSheets(st *state.AppState, s *Shell) {
 			}).OnClick(func() {
 				mygo.Haptics.Selection()
 				is.prioritySheet.Set(false)
-				if pr != cur {
-					st.SetIssuePriority(id, pr)
-				}
+				st.SetIssuePriority(id, pr)
 			})
 		}
 	})
-	issueSheet(st, is, is.labelsSheet, "Labels", st.IssueLabeling, func(iss *protocol.Issue) {
+	issueSheet(st, is, is.labelsSheet, "Labels", state.IssueLabelsField, func(iss *protocol.Issue) {
 		id, has := iss.ID, iss.LabelIDs
 		for _, lb := range st.IssueLabels {
 			on := slices.Contains(has, lb.ID)
@@ -189,7 +187,7 @@ func issueLabelNames(st *state.AppState, iss *protocol.Issue) string {
 func (s *Shell) startIssueThread(st *state.AppState, iss *protocol.Issue) {
 	s.startNewThread(st)
 	s.syncDraft(st)
-	if prompt := state.IssuePrompt(iss); !strings.Contains(s.DraftText, prompt) {
+	if prompt := state.IssuePrompt(iss); s.DraftText != prompt && !strings.HasPrefix(s.DraftText, prompt+"\n") {
 		s.DraftText = joinDrafts(prompt, s.DraftText)
 	}
 	s.touch()

@@ -370,7 +370,7 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 		return st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations, protocol.TableIssueStates, protocol.TableIssueLabels)
 	}
 	asked, had := rev(), applied()
-	call, epoch := state.PinCall(st.Backend), st.HubEpoch()
+	call, epoch := st.PinHub().Call, st.HubEpoch()
 	runBackend(st, func(ctx context.Context) error {
 		return call(ctx, protocol.MethodIssueList, protocol.IssueListParams{}, &res)
 	}, func(err error) {
@@ -385,7 +385,7 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 		if rev() != asked || applied() != had {
 			return
 		}
-		st.Issues = res.Issues
+		st.SetIssues(res.Issues)
 		if len(res.States) > 0 {
 			st.IssueStates, st.IssueLabels = res.States, res.Labels
 		}
@@ -822,7 +822,7 @@ func saveIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
 			st.ShowIssue(iss)
 		}
 	}
-	call, epoch := state.PinCall(st.Backend), st.HubEpoch()
+	call, epoch := st.PinHub().Call, st.HubEpoch()
 	var got protocol.Issue
 	made := protocol.IssueCreateParams{Title: title, Description: desc, Priority: priority, ProjectID: f.project.Peek(), StateID: f.state.Peek()}
 	work := func(ctx context.Context) (err error) {

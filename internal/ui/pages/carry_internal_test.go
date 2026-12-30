@@ -444,3 +444,43 @@ func (b *deadlineBackend) Call(ctx context.Context, method string, _, result any
 	}
 	return nil
 }
+
+// The menus of an issue are off while the hub has yet to answer to their last
+// choice: a second one would do nothing.
+func TestIssueMenusAreOffWhileSaving(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "done", Name: "Done"}}
+	st.IssueLabels = []protocol.IssueLabel{{ID: "a", Name: "Bug"}}
+	st.Issues = []protocol.Issue{{ID: "i", Title: "Fix it", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SelectedIssueID.Set("i")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	off := func(name string) bool {
+		t.Helper()
+		tt.Frame()
+		a, ok := tt.AccessByRole(ui.RoleMenuButton, name)
+		if !ok {
+			t.Fatalf("no menu %q; texts %q", name, tt.Texts())
+		}
+		return a.Disabled
+	}
+	for name, change := range map[string]func(){
+		"State: Done":    func() { st.MoveIssue("i", "done") },
+		"Priority: High": func() { st.SetIssuePriority("i", protocol.IssuePriorityHigh) },
+		"Labels":         func() { st.ToggleIssueLabel("i", "a") },
+	} {
+		asked := false
+		bk.call = func(string, any, any) error {
+			if asked = true; !off(name) {
+				t.Errorf("%s is on while it saves", name)
+			}
+			return nil
+		}
+		change()
+		if !asked || off(name) {
+			t.Errorf("%s: asked %v, and off after the answer", name, asked)
+		}
+	}
+}

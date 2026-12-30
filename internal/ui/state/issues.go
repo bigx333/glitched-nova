@@ -146,10 +146,6 @@ func MatchesQuery(query string, fields ...string) bool {
 // When the hub refuses, a toast says why and undo takes back what still
 // stands as tried.
 func (s *AppState) ChangeIssue(id string, change func(*protocol.Issue), undo func(cur *protocol.Issue, tried, was protocol.Issue), method string, params any) {
-	s.changeIssue(id, change, undo, method, params, func() {})
-}
-
-func (s *AppState) changeIssue(id string, change func(*protocol.Issue), undo func(cur *protocol.Issue, tried, was protocol.Issue), method string, params any, answered func()) {
 	cur := s.FindIssue(id)
 	if cur == nil {
 		return
@@ -158,55 +154,31 @@ func (s *AppState) changeIssue(id string, change func(*protocol.Issue), undo fun
 	change(cur)
 	tried := *cur
 	s.Touch(DomainData)
+	s.askIssueChange(was.Code, method, params, func(_ protocol.Issue, err error) {
+		if cur := s.FindIssue(id); err != nil && cur != nil {
+			undo(cur, tried, was)
+		}
+	})
+}
+
+// askIssueChange has the hub on screen change an issue. done gets the issue as
+// the hub has it then, unless another hub is on screen by that time.
+func (s *AppState) askIssueChange(code, method string, params any, done func(got protocol.Issue, err error)) {
 	if s.Backend == nil {
 		return
 	}
-	call, epoch := PinCall(s.Backend), s.HubEpoch()
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return call(ctx, method, params, nil)
+	hub, run := s.OnHub(s.runAsync)
+	var got protocol.Issue
+	run(issueTimeout, func(ctx context.Context) error {
+		return hub.Call(ctx, method, params, &got)
 	}, func(err error) {
-		if epoch != s.HubEpoch() {
-			return
-		}
-		answered()
-		if err == nil {
-			return
-		}
-		if cur := s.FindIssue(id); cur != nil {
-			undo(cur, tried, was)
-			s.Touch(DomainData)
-		}
-		s.PushToast(ToastError, cmp.Or(was.Code, "Issue")+" was not changed", err.Error())
-	})
-}
-
-// MoveIssue gives an issue another state. It does nothing, and returns false,
-// if the issue has it, or while the hub has not answered to the last move: the
-// state to go back to is not known then.
-func (s *AppState) MoveIssue(id, stateID string) bool {
-	iss := s.FindIssue(id)
-	if iss == nil || iss.StateID == stateID || s.issueMoves[id] {
-		return false
-	}
-	if s.Backend != nil {
-		if s.issueMoves == nil {
-			s.issueMoves = make(map[string]bool)
-		}
-		s.issueMoves[id] = true
-	}
-	s.changeIssue(id, func(cur *protocol.Issue) {
-		cur.StateID, cur.UpdatedAt = stateID, time.Now()
-	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
-		Back(&cur.StateID, tried.StateID, was.StateID)
-	}, protocol.MethodIssueMove, protocol.IssueMoveParams{ID: id, StateID: stateID}, func() {
-		delete(s.issueMoves, id)
+		done(got, err)
 		s.Touch(DomainData)
+		if err != nil {
+			s.PushToast(ToastError, cmp.Or(code, "Issue")+" was not changed", err.Error())
+		}
 	})
-	return true
 }
-
-// IssueMoving reports whether the hub has yet to answer to a MoveIssue.
-func (s *AppState) IssueMoving(id string) bool { return s.issueMoves[id] }
 
 // CreateIssue has the hub make an issue. Show it with ShowIssue.
 func CreateIssue(ctx context.Context, call func(context.Context, string, any, any) error, p protocol.IssueCreateParams) (protocol.Issue, error) {
@@ -223,6 +195,7 @@ func CreateIssue(ctx context.Context, call func(context.Context, string, any, an
 // ShowIssue puts what the hub answered in the list: a new issue first, one
 // that is there already in its place.
 func (s *AppState) ShowIssue(iss protocol.Issue) {
+	s.keepIssueChanges(&iss)
 	if cur := s.FindIssue(iss.ID); cur != nil {
 		*cur = iss
 	} else {
@@ -313,7 +286,7 @@ func (t *IssueTalk) Fetch(s *AppState, id string, changed bool) {
 	}
 	t.loading[id] = true
 	var res protocol.IssueCommentsResult
-	call, epoch, loading := PinCall(s.Backend), s.HubEpoch(), t.loading
+	call, epoch, loading := s.PinHub().Call, s.HubEpoch(), t.loading
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
 		return call(ctx, protocol.MethodIssueComments, protocol.IDParams{ID: id}, &res)
 	}, func(err error) {
@@ -355,7 +328,7 @@ func (t *IssueTalk) Post(s *AppState, id string) {
 	posting[id] = true
 	t.touch()
 	var made protocol.IssueComment
-	call, epoch := PinCall(s.Backend), s.HubEpoch()
+	call, epoch := s.PinHub().Call, s.HubEpoch()
 	p := protocol.IssueAddCommentParams{IssueID: id, Author: cmp.Or(s.Preferences.UserName, "local"), Body: body}
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
 		if err := call(ctx, protocol.MethodIssueAddComment, p, &made); err != nil {
