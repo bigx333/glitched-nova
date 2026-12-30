@@ -121,8 +121,13 @@ func shareNativeLibraries(t *testing.T, home string) {
 	if err := os.MkdirAll(inHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// MyGo makes no folder through a link that leads nowhere.
+	shared := filepath.Join(cache, "mygo")
+	if err := os.MkdirAll(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	// Destroying the VM removes the link and not what it points to.
-	if err := os.Symlink(filepath.Join(cache, "mygo"), filepath.Join(inHome, "mygo")); err != nil {
+	if err := os.Symlink(shared, filepath.Join(inHome, "mygo")); err != nil {
 		t.Fatal(err)
 	}
 }

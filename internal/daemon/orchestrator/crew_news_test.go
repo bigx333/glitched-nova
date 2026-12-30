@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -669,5 +670,30 @@ func TestNewsOfAnArchivedStarterGoesToTheCaptain(t *testing.T) {
 	waitUntil(t, 5*time.Second, func() bool { return strings.Contains(cards(captain.ID), "run1") }, "the Captain never got what the starter's agent didn't take")
 	if w.unread() != 0 {
 		t.Errorf("the starter still has %d unread", w.unread())
+	}
+}
+
+// News that is still being told as the daemon stops may start the reactor once
+// more. The daemon waits for that news, but not forever.
+func TestReactorStopsThoughNewsStartsIt(t *testing.T) {
+	w := newNewsWorld(t)
+	r := w.eng.CaptainReactor()
+	unlock := sync.OnceFunc(w.eng.threadLocks.Lock(w.captain.ID)) // Holds up the telling.
+	defer unlock()
+	w.end("run1", protocol.RunStatusCompleted, "")
+	is := func(cond func() bool) func() bool {
+		return func() bool { r.mu.Lock(); defer r.mu.Unlock(); return cond() }
+	}
+	waitUntil(t, 5*time.Second, is(func() bool { return r.inflight == 1 }), "the news is not being told")
+	stopped := make(chan struct{})
+	go func() { r.Stop(); close(stopped) }()
+	waitUntil(t, 5*time.Second, is(func() bool { return r.stopped }), "the reactor doesn't stop")
+	w.eng.EnableCaptainReactor()
+	unlock()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Error("the reactor never stopped")
+		r.cond.Broadcast() // For the shutdown of the test.
 	}
 }
