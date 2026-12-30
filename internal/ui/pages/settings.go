@@ -144,6 +144,7 @@ type settingsPageState struct {
 	boatOAuthEpoch         uint64
 	boatOAuthPinnedCall    func(context.Context, string, any, any) error
 	SandboxStreamBusy       *ui.Signal[string]
+	branchTyped             *string // a branch prefix that isn't saved
 	ShowNewSandbox          *ui.Signal[bool]
 	ShowStoppedSandboxes    *ui.Signal[bool]
 	NewSandboxProviderIdx   *ui.Signal[int]
@@ -2776,13 +2777,23 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 }
 
 func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	branchSig := prefStringSignal(st, func() string { return st.Preferences.BranchPref })
+	ss := p.Settings
+	branchSig := prefStringSignal(st, func() string {
+		if ss.branchTyped != nil {
+			return *ss.branchTyped
+		}
+		return st.Preferences.BranchPref
+	})
 
 	setGroupTitle("Commit & branch defaults", nil)
 	setCard("set-git-card", func() {
 		settingRowItem("git-branch-pref", "Branch prefix", "Begins the branches of new worktrees that nobody has named, in place of glitched-nova/.", "git branch prefix", q, pal, func() {
 			setField(branchSig).
 				Placeholder("glitched-nova/").
+				OnChange(func() {
+					typed := branchSig.Peek()
+					ss.branchTyped = &typed
+				}).
 				Key("set-git-branch-pref").
 				Style(style.Width(160))
 		})
@@ -2802,7 +2813,7 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 				st.PushToast(state.ToastWarning, "Branch prefix not saved", err.Error())
 				return
 			}
-			st.Preferences.BranchPref = prefix
+			st.Preferences.BranchPref, ss.branchTyped = prefix, nil
 			savePrefsSaying(st, state.ToastSuccess, "Saved", "Git & PR settings updated")
 		})
 	})

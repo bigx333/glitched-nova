@@ -299,3 +299,18 @@ func TestPhoneOldThreadListDoesNotUndoAPick(t *testing.T) {
 		})
 	}
 }
+
+func TestPhonePickerListsFavoritesFirst(t *testing.T) {
+	_, st, sh, tt := settingsPhone(t)
+	sh.ModelSheetOpen = true
+	sh.modelSheetSig.Set(true)
+	sh.touch()
+	advanceFrames(tt, 600*time.Millisecond)
+	st.Models[2].Favorite = true
+	st.Touch(state.DomainData)
+	tt.Frame()
+	c, a := findRect(t, tt, "Model C"), findRect(t, tt, "Model A")
+	if c.Y >= a.Y {
+		t.Errorf("C is at %v, A at %v", c.Y, a.Y)
+	}
+}

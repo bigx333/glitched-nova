@@ -425,11 +425,9 @@ func TestMorePageTitlesFit(t *testing.T) {
 // until it is on the phone or here.
 var notOnPhone = map[string]string{
 	"threads": "not built yet",
-	"drive":   "not built yet; its Skills and MCP Servers are under Explore",
 
-	"settings/shortcuts":    "not built yet",
-	"settings/projects":     "not built yet",
-	"settings/import":       "not built yet",
+	"settings/shortcuts": "not built yet",
+	"settings/import":    "not built yet",
 }
 
 // onPhone are the routes of the desktop that are no page of More on the phone.

@@ -572,7 +572,7 @@ func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
 		views, _ := m.snapshotRemoteViewsLocked("")
 		if m.state != nil {
 			m.dispatchUI(func() {
-				m.state.ResetForHubSwitch()
+				m.state.SwitchToHub(state.HubProfileView{})
 				m.applyMobileHubViewsOnUI(views, "")
 				m.state.Connection = state.ConnDisconnected
 				m.state.ConnectionError = ""
@@ -834,7 +834,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 		m.dispatchUI(func() {
 			prevActiveID := m.state.ActiveHub.ID
 			if resetState {
-				m.state.ResetForHubSwitch()
+				m.state.SwitchToHub(mobileHubProfileToView(target, true))
 			}
 			m.applyMobileHubViewsOnUI(views, activeID)
 			if hasCachedProviders && (resetState || !m.state.ProvidersLoaded || prevActiveID != activeID) {
@@ -1012,7 +1012,7 @@ func (m *MobileHubManager) applyMobileHubViewsOnUI(views []state.HubProfileView,
 		cloned[i].Active = false
 	}
 	m.state.SavedHubs = cloned
-	m.state.ActiveHub = state.HubProfileView{}
+	m.state.SetActiveHub(state.HubProfileView{})
 }
 
 func (m *MobileHubManager) findSavedRemoteLocked(_ string, httpBase string) *client.HubProfile {

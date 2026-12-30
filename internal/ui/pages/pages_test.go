@@ -1971,8 +1971,8 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add relation -> calls issue.relationAdd
-	pg.Issues.NewRelationTargetID.Set("iss-2")
-	pg.Issues.NewRelationKind.Set(protocol.IssueRelationRelated)
+	pg.Issues.Drafts(st, "iss-1").Target.Set("iss-2")
+	pg.Issues.Drafts(st, "iss-1").Kind.Set(protocol.IssueRelationRelated)
 	tt.Frame()
 	if err := tt.Click("Add Relation"); err != nil {
 		t.Fatalf("click Add Relation: %v", err)
@@ -2572,6 +2572,7 @@ type mockPageHubController struct {
 	switched     []string
 	removed      []string
 	peerJoinCall int
+	st           *state.AppState // the app that it switches, as the real one does
 }
 
 func (m *mockPageHubController) ListHubs(context.Context) ([]state.HubProfileView, string, error) {
@@ -2588,7 +2589,10 @@ func (m *mockPageHubController) SwitchHub(_ context.Context, hubID string) error
 	m.switched = append(m.switched, hubID)
 	m.activeID = hubID
 	for i := range m.hubs {
-		m.hubs[i].Active = m.hubs[i].ID == hubID
+		if m.hubs[i].Active = m.hubs[i].ID == hubID; m.hubs[i].Active {
+			m.st.SetActiveHub(m.hubs[i])
+			m.st.HubSwitching = false
+		}
 	}
 	return nil
 }
@@ -2618,6 +2622,8 @@ func (m *mockPageHubController) AddAndConnectHub(_ context.Context, params state
 		for i := range m.hubs {
 			m.hubs[i].Active = m.hubs[i].ID == prof.ID
 		}
+		m.st.SetActiveHub(prof)
+		m.st.HubSwitching = false
 	}
 	return prof, nil
 }
@@ -2672,7 +2678,7 @@ func newHubSettingsTester(t *testing.T) (*recordingBackend, *state.AppState, *mo
 	localHub := state.DefaultLocalHubProfile()
 	localHub.HostID = "host-macbook-peer"
 	hubCtrl := &mockPageHubController{activeID: "local", hubs: []state.HubProfileView{localHub}}
-	st.Hubs = hubCtrl
+	st.Hubs, hubCtrl.st = hubCtrl, st
 
 	pg := pages.NewPages()
 	pg.Settings.DevicesFetched = true

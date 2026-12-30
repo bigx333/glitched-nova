@@ -299,6 +299,14 @@ func TestCmdEnterSlashCommands(t *testing.T) {
 		}
 		assertOn(t, st, "cur")
 	})
+	t.Run("a prompt sends with what is behind it", func(t *testing.T) {
+		_, _, tt, sent := advanceComposerFixture(t)
+		typeDraft(t, tt, "/review the tests")
+		tt.Key(ui.Cmd, ui.KeyEnter)
+		if want := "Please review the current git diff for bugs, edge cases, and regressions.\n\nthe tests"; len(*sent) != 1 || (*sent)[0] != want {
+			t.Fatalf("/review: sent %q", *sent)
+		}
+	})
 	t.Run("skill sends and moves", func(t *testing.T) {
 		st, _, tt, sent := advanceComposerFixture(t)
 		st.Skills = []protocol.Skill{{Name: "review-pr", Enabled: true, Content: "Review it."}}
