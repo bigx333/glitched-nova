@@ -103,24 +103,46 @@ func TestAnswerReachesTheThreadThatAsks(t *testing.T) {
 
 // Hubs that also know each other's machines find one request more than once.
 func TestAnswerByIDAloneAmongConnectedHubs(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
-	defer cancel()
-	hubs := connectedHubs(t, ctx, 3, [][2]int{{0, 1}, {0, 2}, {1, 2}}, (*server.Server).WSURL)
-	there := newConnectedClient(t, hubs[2], hubs[2].Tokens().Full, protocol.ScopeFull)
-	th, err := there.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "There", ProviderID: "mock"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var req protocol.RuntimeRequest
-	if err := there.Call(ctx, protocol.MethodRequestCreate, protocol.RequestCreateParams{ThreadID: th.ID, Kind: protocol.RequestKindClarify, Title: "Which?"}, &req); err != nil {
-		t.Fatal(err)
-	}
-	app := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
-	for i, late := range []bool{false, true} {
-		res, err := app.RequestResolve(ctx, protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "later"}})
-		if err != nil || res.ThreadID != th.ID || res.AlreadyAnswered != late {
-			t.Errorf("answer %d = %+v, %v", i+1, res, err)
-		}
+	for name, follows := range map[string][][2]int{
+		"one way":   {{0, 1}, {0, 2}, {1, 2}},
+		"both ways": {{0, 1}, {1, 0}, {0, 2}, {1, 2}},
+		"all ways":  {{0, 1}, {1, 0}, {0, 2}, {2, 0}, {1, 2}, {2, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+			defer cancel()
+			hubs := connectedHubs(t, ctx, 3, follows, (*server.Server).WSURL)
+			there := newConnectedClient(t, hubs[2], hubs[2].Tokens().Full, protocol.ScopeFull)
+			th, err := there.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "There", ProviderID: "mock"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Either hub may be the one that has to find it over the other.
+			for _, at := range []int{0, 1} {
+				app := newConnectedClient(t, hubs[at], hubs[at].Tokens().Full, protocol.ScopeFull)
+				ask := func() (req protocol.RuntimeRequest) {
+					if err := there.Call(ctx, protocol.MethodRequestCreate, protocol.RequestCreateParams{ThreadID: th.ID, Kind: protocol.RequestKindClarify, Title: "Which?"}, &req); err != nil {
+						t.Fatal(err)
+					}
+					return req
+				}
+				req := ask()
+				soon, stop := context.WithTimeout(ctx, 5*time.Second)
+				defer stop()
+				for i, late := range []bool{false, true} {
+					res, err := app.RequestResolve(soon, protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "later"}})
+					if err != nil || res.ThreadID != th.ID || res.AlreadyAnswered != late {
+						t.Errorf("hub %d, answer %d = %+v, %v", at, i+1, res, err)
+					}
+				}
+				if res, err := app.RequestResolve(soon, protocol.RequestResolveParams{ID: ask().ID, ThreadID: th.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "later"}}); err != nil || res.AlreadyAnswered {
+					t.Errorf("hub %d, answer to the thread = %+v, %v", at, res, err)
+				}
+				if res, err := app.RequestDismiss(soon, ask().ID); err != nil || res.Status != protocol.RequestStatusDismissed {
+					t.Errorf("hub %d, dismissal = %+v, %v", at, res, err)
+				}
+			}
+		})
 	}
 }
 

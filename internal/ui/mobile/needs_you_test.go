@@ -184,6 +184,14 @@ func TestInboxHasTheCaptainsThatNeedYou(t *testing.T) {
 	if _, ok := tt.Find("Settle Release Captain"); ok {
 		t.Fatal("a Captain can be settled from the Inbox")
 	}
+	// Of a crew thread without a Captain, maybe only a list of crew is loaded.
+	st.CaptainRosters = map[string][]protocol.Thread{"cap-gone": {st.Threads[2]}}
+	st.Threads = slices.Delete(st.Threads, 2, 3)
+	st.Notify()
+	tt.Frame()
+	if !tt.HasText("Crew without Captain") {
+		t.Fatalf("the Inbox lost the crew thread; texts=%q", tt.Texts())
+	}
 	answerAll(st)
 	st.Notify()
 	tt.Frame()

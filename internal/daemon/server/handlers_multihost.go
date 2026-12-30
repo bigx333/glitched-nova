@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/sandbox"
@@ -3407,6 +3408,8 @@ func (s *Server) onlyHostWithRequest(ctx context.Context, requestID string) (str
 		found("", req)
 	}
 	unasked := false
+	// A hub that the answer passed must not send it back there.
+	ctx = client.WithRoute(ctx, client.Route{Passed: client.RouteOf(ctx).Passed, Search: true})
 	if s.hosts != nil {
 		all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
 		unasked = err != nil
