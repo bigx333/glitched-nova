@@ -138,13 +138,14 @@ func TestCaptainOnAVMRunsCrewElsewhere(t *testing.T) {
 func TestCrewStartFromTheProjectsDefaultBranch(t *testing.T) {
 	crew := newCrewFixture(t, 5)
 	crew.onRemote(t, "branch", "develop")
+	vmGit(t, crew.repo, "branch", "develop")
 	develop := "develop"
 	if _, err := crew.app.ProjectUpdate(t.Context(), protocol.ProjectUpdateParams{ID: crew.project.ID, DefaultBranch: &develop}); err != nil {
 		t.Fatal(err)
 	}
 	f := putCaptainOnVM(t, crew)
 	home := crewParams("Homebody")
-	home.HostID, home.WorktreeMode = "local", "checkout"
+	home.HostID = "local"
 	mate := crewParams("Mate") // of crew on the hub, whose Captain is on a VM
 	if _, err := crew.agent(t, f.start(t, home).ID).CaptainCrewStart(t.Context(), mate); err != nil {
 		t.Fatal(err)
