@@ -102,9 +102,9 @@ func (s *Changes) AgentPath(st *state.AppState, threadID, name string) (string, 
 // AgentFile returns the changed file that an agent calls name. Without such a
 // file, its Path is that of AgentPath.
 func (s *Changes) AgentFile(st *state.AppState, threadID, name string) (protocol.DiffFile, bool) {
-	name, inside := s.AgentPath(st, threadID, name)
-	if f, ok := s.File(name); ok || !inside {
-		return f, ok && inside
+	name, _ = s.AgentPath(st, threadID, name)
+	if f, ok := s.File(name); ok {
+		return f, true
 	}
 	return s.find(name, func(f protocol.DiffFile) bool { return f.Status == "renamed" && f.OldPath == name })
 }
