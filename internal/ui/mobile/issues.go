@@ -314,18 +314,18 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 					})
 			}
 		}
-		renderIssueGroup(is, g, &is.picking, trailing)
+		renderIssueGroup(is, g, &is.picking, picking, trailing)
 	}
 }
 
 // renderIssueGroup has the issues of one state. Without pick, they can't be
 // selected.
-func renderIssueGroup(is *issuesUI, g issueGroup, pick *issuePicking, trailing func()) {
+func renderIssueGroup(is *issuesUI, g issueGroup, pick *issuePicking, picking bool, trailing func()) {
 	ui.Column().Key("issues-state-"+g.state.ID).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 		SectionLabel(theme.SectionLabelSpec{Title: g.state.Name, Count: strconv.Itoa(g.total), Dot: state.IssueStateColor(theme.Current(), g.state), Trailing: trailing})
 		Group(func() {
 			for _, row := range g.rows {
-				renderIssueRow(is, row, g.state.Name, pick)
+				renderIssueRow(is, row, g.state.Name, pick, picking)
 			}
 			left := g.total - len(g.rows)
 			if left == 0 {
@@ -344,8 +344,7 @@ func renderIssueGroup(is *issuesUI, g issueGroup, pick *issuePicking, trailing f
 	})
 }
 
-func renderIssueRow(is *issuesUI, it issueRow, stateName string, pick *issuePicking) {
-	picking := pick != nil && pick.on.Get()
+func renderIssueRow(is *issuesUI, it issueRow, stateName string, pick *issuePicking, picking bool) {
 	RowSeparator(ScreenMargin + IconRow + rowGap)
 	row := ui.Row().Key("issue-"+it.id).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).

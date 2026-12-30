@@ -43,7 +43,7 @@ func renderCaptainIssuesPage(st *state.AppState, s *Shell, captainID string) {
 						EmptyState(panes.NoCaptainIssues)
 					}
 					for _, g := range v.groups {
-						renderIssueGroup(is, g, nil, nil)
+						renderIssueGroup(is, g, nil, false, nil)
 					}
 				})
 			})
