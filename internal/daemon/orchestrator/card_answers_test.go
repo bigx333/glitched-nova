@@ -1096,7 +1096,7 @@ func TestCardAnswer_SameCommandOnTwoThreads(t *testing.T) {
 func TestCardAnswer_ValuesOnlyForCredentials(t *testing.T) {
 	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
 	r.start()
-	for _, kind := range []protocol.RequestKind{protocol.RequestKindPermission, protocol.RequestKindClarify} {
+	for _, kind := range []protocol.RuntimeRequestKind{protocol.RequestKindPermission, protocol.RequestKindClarify} {
 		card := r.card(kind, false)
 		_, answered, err := r.eng.AnswerRequest(context.Background(), "", protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{
 			Decision: "allow", EnvValues: map[string]string{"API_KEY": "s3cret-value"},
