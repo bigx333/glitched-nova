@@ -162,6 +162,36 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 			t.Fatalf("asked the hub for %+v; shows %q", up, tt.Texts())
 		}
 	})
+	t.Run("a new one", func(t *testing.T) {
+		for _, closed := range []bool{false, true} {
+			be := &mockMobileBackend{}
+			st := seededAppState(be, &mockMobileHubs{})
+			sh, tt := openProjectSheet(t, st, "th-1")
+			session := sh.startProjectAction()
+			if closed {
+				sh.projectSheetSig.Set(false)
+				advanceFrames(tt, 600*time.Millisecond)
+			}
+			sh.endProjectAction(st, session, nil)
+			upsertAndSelectProject(st, sh, &st.Threads[0], protocol.Project{ID: "new", Name: "New one", RootPath: "/srv/new"}, session, false, state.ProjectSetupOutcome{})
+			advanceFrames(tt, 600*time.Millisecond)
+			if up := updates(be); len(up) != 0 || tt.HasText("New worktree") == closed {
+				t.Errorf("closed %v: asked the hub for %+v; shows %q", closed, up, tt.Texts())
+			}
+		}
+	})
+	t.Run("a new one for the next chat", func(t *testing.T) {
+		st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+		sh, tt := openProjectSheet(t, st, "")
+		was, session := sh.DraftProjectID, sh.startProjectAction()
+		sh.projectSheetSig.Set(false)
+		advanceFrames(tt, 600*time.Millisecond)
+		sh.endProjectAction(st, session, nil)
+		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"}, session, false, state.ProjectSetupOutcome{})
+		if sh.DraftProjectID != was {
+			t.Errorf("the closed sheet put the next chat in %q", sh.DraftProjectID)
+		}
+	})
 	t.Run("host", func(t *testing.T) {
 		st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 		st.Hosts = append(st.Hosts, protocol.Host{ID: "gpu", Name: "GPU box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true})

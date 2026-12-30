@@ -268,3 +268,37 @@ func TestCloneOfADismissedSheetChoosesNothing(t *testing.T) {
 		t.Fatalf("project %q, toasts %q", sh.DraftProjectID, toastTitles(st))
 	}
 }
+
+// A project that a chat adds gets its scripts, and the chat is asked for the
+// folder to work in there.
+func TestProjectAddedFromAChatIsSetUpAndAsksForTheFolder(t *testing.T) {
+	for name, add := range map[string]func(*state.AppState, *Shell){
+		"clone": func(st *state.AppState, sh *Shell) {
+			sh.cloneURLSig.Set("https://github.com/acme/app.git")
+			cloneRemoteRepo(st, sh, &st.Threads[0], "")
+		},
+		"folder": func(st *state.AppState, sh *Shell) {
+			sh.remotePathSig.Set("/srv/app")
+			attachRemotePath(st, sh, &st.Threads[0], "")
+		},
+	} {
+		hub, st, _, _ := setupPhone(t)
+		hub.cloneFunc = func(protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error) {
+			return protocol.ProjectCloneResult{Path: "/srv/app", Project: &protocol.Project{ID: "new", Name: "app", RootPath: "/srv/app"}}, nil
+		}
+		sh, tt := openProjectSheet(t, st, "th-1")
+		add(st, sh)
+		advanceFrames(tt, 600*time.Millisecond)
+		if len(hub.saved) != 1 || hub.saved[0].InstallScript != "npm ci" || hub.saved[0].RunScript != "npm run dev" {
+			t.Errorf("%s: saved %+v", name, hub.saved)
+		}
+		if len(hub.updated) != 0 {
+			t.Errorf("%s: moved before the folder was chosen: %+v", name, hub.updated)
+		}
+		tapByLabel(t, tt, "New worktree")
+		advanceFrames(tt, 600*time.Millisecond)
+		if up := hub.updated; len(up) != 1 || up[0].ID != "th-1" || up[0].ProjectID == nil || *up[0].ProjectID != hub.saved[0].ProjectID || up[0].WorktreeMode == nil || *up[0].WorktreeMode != "worktree" {
+			t.Errorf("%s: asked the hub for %+v", name, up)
+		}
+	}
+}

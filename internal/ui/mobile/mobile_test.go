@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1043,11 +1044,17 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 	tapByLabel(t, tt, "Attach project")
 	advanceFrames(tt, 500*time.Millisecond)
 
-	if sh.DraftProjectID != "proj-remote-1" {
-		t.Fatalf("expected DraftProjectID=proj-remote-1, got %q", sh.DraftProjectID)
-	}
 	if sh.ProjectSheetOpen {
 		t.Fatalf("expected ProjectSheetOpen=false after attaching path")
+	}
+	// The thread moves once its folder there is chosen.
+	tapByLabel(t, tt, "New worktree")
+	advanceFrames(tt, 500*time.Millisecond)
+	be.mu.Lock()
+	updated := slices.Clone(be.updated)
+	be.mu.Unlock()
+	if len(updated) != 1 || updated[0].ID != "th-1" || updated[0].ProjectID == nil || *updated[0].ProjectID != "proj-remote-1" {
+		t.Fatalf("expected th-1 to move to proj-remote-1, got %+v", updated)
 	}
 }
 

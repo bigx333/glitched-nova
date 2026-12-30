@@ -1279,7 +1279,7 @@ func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, c
 	if setup.Configured || setup.Err != nil {
 		st.ToastProjectAdded(created.Name, cloned, setup)
 	}
-	selectProjectFromSheet(st, s, th, created)
+	s.pickProject(st, th, created)
 }
 
 func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
