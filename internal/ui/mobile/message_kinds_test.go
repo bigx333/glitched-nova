@@ -376,11 +376,24 @@ func TestPhoneWakesCrewFromTheRoster(t *testing.T) {
 // chat says so, with messages and without.
 func TestPhoneSaysThatMessagesAreSaved(t *testing.T) {
 	saved := []protocol.Message{{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}}
-	for title, msgs := range map[string][]protocol.Message{"Showing saved messages": saved, "The messages couldn't be loaded": nil} {
+	for _, c := range []struct {
+		title   string
+		msgs    []protocol.Message
+		working bool // which gives a chat without messages a row
+	}{
+		{"Showing saved messages", saved, false},
+		{"Showing saved messages", saved, true},
+		{"The messages couldn't be loaded", nil, false},
+		{"The messages couldn't be loaded", nil, true},
+	} {
+		title, msgs := c.title, c.msgs
 		be := &brokenHistoryBackend{mockMobileBackend: &mockMobileBackend{messages: map[string][]protocol.Message{"th-1": msgs}}, copied: true}
 		st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
 		st.Backend = be
 		st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
+		if c.working {
+			st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run"
+		}
 		sh := NewShell()
 		sh.openThread(st, "th-1")
 		tt := newPhoneTester(st, sh)
@@ -411,6 +424,20 @@ func TestPhoneCalmNoticeForASleepingMachine(t *testing.T) {
 		if !tt.HasText(want) {
 			t.Errorf("the chat lacks %q; texts=%q", want, tt.Texts())
 		}
+	}
+}
+
+// With only a row for what runs, it has nothing saved to show.
+func TestPhoneSleepingMachineWithoutMessages(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Threads[0].HostID, st.Threads[0].Status, st.Threads[0].ActiveRunID = "host-boat-1", protocol.ThreadStatusWorking, "run"
+	st.Hosts[1].Status, st.Sandboxes[0].State = protocol.HostStatusStopped, "stopped"
+	sh := NewShell()
+	sh.openThread(st, "th-1")
+	tt := newPhoneTester(st, sh)
+	defer tt.Close()
+	if !tt.HasText("Sleeping") || !tt.HasText("Wake machine") || tt.HasText("Asleep, showing saved messages") {
+		t.Errorf("texts=%q", tt.Texts())
 	}
 }
 

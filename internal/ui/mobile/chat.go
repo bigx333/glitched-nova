@@ -675,6 +675,7 @@ type historyProblem struct {
 	failed string           // why the last load failed
 	away   string           // the machine that couldn't be reached, so that these are saved messages
 	busy   bool             // messages load
+	saved  bool             // the chat has something of its history, not just what runs
 }
 
 func (s *Shell) historyProblem(st *state.AppState, threadID string) historyProblem {
@@ -682,10 +683,11 @@ func (s *Shell) historyProblem(st *state.AppState, threadID string) historyProbl
 	if _, ok := chatThread(st, threadID); !ok || state.IsPendingLaunchID(threadID) {
 		return historyProblem{}
 	}
+	saved := len(st.MessagesFor(threadID)) > 0 || len(st.ActiveTurnItems[threadID]) > 0
 	if boat := st.ThreadBoatStatus(threadID); boat.DeferReads {
-		return historyProblem{boat: boat}
+		return historyProblem{boat: boat, saved: saved}
 	}
-	p := historyProblem{failed: s.messagesError[threadID], busy: s.MessagesLoading[threadID] != 0}
+	p := historyProblem{failed: s.messagesError[threadID], busy: s.MessagesLoading[threadID] != 0, saved: saved}
 	if p.failed == "" && s.messagesCopy[threadID] {
 		p.away = "The machine"
 		if th, ok := chatThread(st, threadID); ok {
@@ -693,6 +695,13 @@ func (s *Shell) historyProblem(st *state.AppState, threadID string) historyProbl
 		}
 	}
 	return p
+}
+
+func (p historyProblem) why() string {
+	if p.failed == "" && p.away != "" {
+		return p.away + " can't be reached right now."
+	}
+	return p.failed
 }
 
 // action is the button that may solve p, or nil.
@@ -733,11 +742,7 @@ func renderNoMessages(st *state.AppState, s *Shell, threadID string) {
 		case p.boat.DeferReads:
 			EmptyState(theme.EmptyStateSpec{Icon: p.boat.Icon(), Title: p.boat.Label, Body: p.boat.Detail, Action: p.action(st, s, threadID, false)})
 		case p.failed != "" || p.away != "":
-			why := p.failed
-			if why == "" {
-				why = p.away + " can't be reached right now."
-			}
-			EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "The messages couldn't be loaded", Body: why, Action: p.action(st, s, threadID, false)})
+			EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "The messages couldn't be loaded", Body: p.why(), Action: p.action(st, s, threadID, false)})
 		default:
 			renderChatEmpty(st, s, threadID)
 		}
@@ -755,15 +760,18 @@ func renderHistoryNotice(st *state.AppState, s *Shell, threadID string) {
 		}
 		return p
 	}, func(p historyProblem) {
-		icon, title, detail, tone := "exclamationmark.triangle", "Newer messages couldn't be loaded", p.failed, theme.ToneWarning
+		icon, title, detail, tone := "exclamationmark.triangle", "Newer messages couldn't be loaded", p.why(), theme.ToneWarning
+		if !p.saved {
+			title = "The messages couldn't be loaded"
+		}
 		switch {
-		case p.boat.DeferReads && p.boat.IsSleeping() && p.boat.CanWake:
+		case p.boat.DeferReads && p.boat.IsSleeping() && p.boat.CanWake && p.saved:
 			icon, title, detail, tone = p.boat.Icon(), "Asleep, showing saved messages", "", theme.ToneNeutral
 		case p.boat.DeferReads:
 			icon, title, detail, tone = p.boat.Icon(), p.boat.Label, p.boat.Detail, p.boat.Tone
-		case p.failed != "":
+		case p.failed != "", p.away != "" && !p.saved:
 		case p.away != "":
-			icon, title, detail, tone = "cloud", "Showing saved messages", p.away+" can't be reached right now.", theme.ToneNeutral
+			icon, title, tone = "cloud", "Showing saved messages", theme.ToneNeutral
 		default:
 			return
 		}
