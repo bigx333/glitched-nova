@@ -133,9 +133,15 @@ type wave struct {
 
 // lightNeedsGPU keeps the wave and the light of the glows still in windows drawn
 // on the CPU. There a frame can take longer than the time to the next one, so
-// that light that always moves would leave no time for anything else. Tests turn
-// it off to see it move.
+// that light that always moves would leave no time for anything else.
 var lightNeedsGPU = true
+
+// MoveLightOnCPUForTest lets that light move in a Tester, which has no GPU,
+// until restore.
+func MoveLightOnCPUForTest() (restore func()) {
+	lightNeedsGPU = false
+	return func() { lightNeedsGPU = true }
+}
 
 // lightRests reports whether light that only decorates stands still.
 func lightRests(pt *ui.Painter) bool {

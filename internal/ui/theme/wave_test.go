@@ -64,12 +64,6 @@ func TestEditPulseFollowsTyping(t *testing.T) {
 	}
 }
 
-// moveOnCPU lets light move in a Tester, which draws without a GPU.
-func moveOnCPU(t *testing.T) {
-	lightNeedsGPU = false
-	t.Cleanup(func() { lightNeedsGPU = true })
-}
-
 // Without a GPU the wave is drawn once, and then neither time, the pointer nor
 // typing draws it again: each frame would hold up the window.
 func TestWaveStandsStillWithoutGPU(t *testing.T) {
@@ -105,7 +99,7 @@ func TestGlowStandsStillWithoutGPU(t *testing.T) {
 	tt := ui.NewTester(func() {
 		ApplyTheme(true, s.Color{})
 		card := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
-		card.Children(func() { WorkingGlow(true, 8, DefaultDarkAccent, draft.Get) })
+		WorkingGlow(card, true, 8, DefaultDarkAccent, draft.Get)
 	}, 320, 110)
 	t.Cleanup(tt.Close)
 	tt.Advance(time.Second)
@@ -124,7 +118,7 @@ func TestGlowStandsStillWithoutGPU(t *testing.T) {
 }
 
 func TestWaveReducedMotion(t *testing.T) {
-	moveOnCPU(t)
+	t.Cleanup(MoveLightOnCPUForTest())
 	seq := ui.NewSignal("")
 	tt := ui.NewTesterWith(func() {
 		ApplyTheme(true, s.Color{})
@@ -141,7 +135,7 @@ func TestWaveReducedMotion(t *testing.T) {
 }
 
 func TestWaveContinuesPastIdle(t *testing.T) {
-	moveOnCPU(t)
+	t.Cleanup(MoveLightOnCPUForTest())
 	tt := ui.NewTester(func() {
 		ApplyTheme(true, s.Color{})
 		Wave("wave", nil, nil).Style(s.Width(s.Fill), s.Height(s.Fill))
@@ -160,7 +154,7 @@ func TestWaveContinuesPastIdle(t *testing.T) {
 // Behind another app the ribbon asks for no frames, and goes on from where it
 // stood (225).
 func TestWaveRestsBehindAnotherApp(t *testing.T) {
-	moveOnCPU(t)
+	t.Cleanup(MoveLightOnCPUForTest())
 	tt := ui.NewTester(func() {
 		ApplyTheme(true, s.Color{})
 		Wave("wave", nil, nil).Style(s.Width(s.Fill), s.Height(s.Fill))

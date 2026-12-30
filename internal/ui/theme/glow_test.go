@@ -10,7 +10,7 @@ import (
 )
 
 func TestWorkingGlowFollowsDraftEdits(t *testing.T) {
-	moveOnCPU(t)
+	t.Cleanup(MoveLightOnCPUForTest())
 	draft := ui.NewSignal("restored")
 	tt := ui.NewTester(func() {
 		card := ui.Box().Style(s.Width(200), s.Height(80))
@@ -43,7 +43,7 @@ func TestWorkingGlowFollowsDraftEdits(t *testing.T) {
 // TestWorkingGlowTurnsWithoutRebuildingView guards #87: the running glow must
 // animate by repainting, not by rebuilding the whole window every frame.
 func TestWorkingGlowTurnsWithoutRebuildingView(t *testing.T) {
-	moveOnCPU(t)
+	t.Cleanup(MoveLightOnCPUForTest())
 	was := gpuAccelerated.Load()
 	gpuAccelerated.Store(true)
 	t.Cleanup(func() { gpuAccelerated.Store(was) })
@@ -72,7 +72,7 @@ func TestWorkingGlowTurnsWithoutRebuildingView(t *testing.T) {
 // A constant working flag has nothing to follow: the glow must make no
 // Watch or animation for it, and still show while true.
 func TestWorkingGlowWithPlainBoolMakesNoStaticWatch(t *testing.T) {
-	moveOnCPU(t)
+	t.Cleanup(MoveLightOnCPUForTest())
 	was := gpuAccelerated.Load()
 	gpuAccelerated.Store(true)
 	t.Cleanup(func() { gpuAccelerated.Store(was) })
