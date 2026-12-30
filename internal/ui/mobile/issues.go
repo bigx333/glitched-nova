@@ -415,6 +415,12 @@ func readIssues(st *state.AppState, done func()) {
 		if epoch != st.HubEpoch() {
 			return
 		}
+		issuesNow, statesNow, labelsNow := at()
+		if err == nil && issuesNow != issues && !st.IssuesListed() {
+			// Something newer came, such as an issue just filed, but no list.
+			readIssues(st, done)
+			return
+		}
 		done()
 		if err != nil {
 			st.IssuesFailed(err)
@@ -424,8 +430,7 @@ func readIssues(st *state.AppState, done func()) {
 			st.Touch(state.DomainData)
 			return
 		}
-		issuesNow, statesNow, labelsNow := at()
-		if issuesNow == issues || !st.IssuesListed() {
+		if issuesNow == issues {
 			st.SetIssues(res.Issues)
 		}
 		// Every hub has states: an answer without any is from one that doesn't
