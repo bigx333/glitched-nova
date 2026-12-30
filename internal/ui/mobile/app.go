@@ -47,6 +47,8 @@ type Shell struct {
 	hubForms // what is dropped when the hub changes
 	// hubDrafts has what perHub keeps for the hubs that aren't in use, by ID.
 	hubDrafts map[string]map[reflect.Type]any
+	// previewCookies is of all hubs, as the web view's cookies are.
+	previewCookies previewCookies
 
 	// Primary navigation state.
 	ActiveTab      int

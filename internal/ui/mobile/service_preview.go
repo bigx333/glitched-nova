@@ -1,0 +1,381 @@
+package mobile
+
+import (
+	"context"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/preview"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// previewPage is the desktop's Preview pane for the servers of a thread. Its
+// items are a thread, and a port of its machine: "thread?3000".
+const previewPage = "preview"
+
+func init() {
+	registerPage(phonePage{Key: previewPage, Title: "Preview", InThread: true, Render: renderPreviewPage,
+		ItemTitle: func(_ *state.AppState, id string) string {
+			if _, port := previewItem(id); port > 0 {
+				return "Port " + strconv.Itoa(port)
+			}
+			return "Preview"
+		}})
+}
+
+func previewItem(id string) (threadID string, port int) {
+	threadID, p, _ := strings.Cut(id, "?")
+	port, _ = strconv.Atoi(p)
+	return threadID, port
+}
+
+// PortGuard is a backend that can carry the port of a web server over to the
+// phone for one web view alone. Every app of a phone can reach a port that is
+// open on it, so the phone shows nothing over one without a guard.
+type PortGuard interface {
+	GuardPort(ctx context.Context, hostID string, port int) (address func(page url.URL) string, stop func(), err error)
+}
+
+// previewUI is what the phone keeps of previews while it is on one hub.
+type previewUI struct {
+	thread  string // that ports is about
+	ports   *ui.Signal[[]protocol.ListeningPort]
+	loading *ui.Signal[bool]
+	problem *ui.Signal[string]
+	asked   int // the newest request for ports
+	typed   *ui.Signal[string]
+
+	at      string // the machine of servers, apart from all others
+	servers *preview.Machine
+	page    *ui.Signal[previewed]
+	view    *mygo.WebView // of page
+}
+
+// previewed is what there is to show for an item, which is another one for a
+// moment as the screen changes.
+type previewed struct{ item, address, failed string }
+
+func newPreviewUI() *previewUI {
+	return &previewUI{ports: ui.NewSignalFunc[[]protocol.ListeningPort](nil, nil), loading: ui.NewSignal(false), problem: ui.NewSignal(""),
+		typed: ui.NewSignal(""), page: ui.NewSignal(previewed{})}
+}
+
+// onlyDrafts ends what is carried over from the last hub.
+func (u *previewUI) onlyDrafts() any {
+	u.hide()
+	u.servers.Close()
+	return newPreviewUI()
+}
+
+// hide takes the page off the screen. Its server stays carried over, so that it
+// is there again with what it has stored.
+func (u *previewUI) hide() {
+	if u.view != nil && !u.view.IsDestroyed() {
+		u.view.Destroy()
+	}
+	u.view = nil
+	u.page.Set(previewed{})
+}
+
+func (u *previewUI) load(st *state.AppState, threadID string) {
+	if u.thread != threadID {
+		u.thread = threadID
+		u.ports.Set(nil)
+	}
+	u.asked++
+	ask := u.asked
+	u.loading.Set(true)
+	var ports []protocol.ListeningPort
+	_, folder := panes.ThreadFolder(st, threadID)
+	runOnHub(st, func(ctx context.Context, hub state.Backend) (err error) {
+		ports, err = preview.Ports(ctx, hub, threadID, folder)
+		return err
+	}, func(err error) {
+		if ask != u.asked {
+			return
+		}
+		u.loading.Set(false)
+		u.problem.Set("")
+		if err != nil {
+			u.problem.Set(err.Error())
+			return
+		}
+		u.ports.Set(ports)
+	})
+}
+
+// previewCookies says whose servers the web view has cookies of. All web views
+// share them, and they belong to no port, so they are cleared before the page of
+// another machine is shown. The guard has the page delete the rest.
+type previewCookies struct {
+	mu    sync.Mutex
+	of    string       // the machine; "" for one of an earlier run of the app
+	next  atomic.Int64 // counts the machines that were turned to
+	clear func() error // nil for the real one
+}
+
+// errPreviewLeft is why a port isn't opened that is no longer asked for.
+type errPreviewLeft struct{}
+
+func (errPreviewLeft) Error() string { return "the preview was left" }
+
+// ready clears the cookies unless they are the machine's. turn is what next was
+// for it.
+func (p *previewCookies) ready(machine string, turn int64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.next.Load() != turn {
+		return errPreviewLeft{} // They are another machine's by now.
+	}
+	if p.of == machine {
+		return nil
+	}
+	p.of = ""
+	clearAll := p.clear
+	if clearAll == nil {
+		clearAll = func() error { return mygo.DefaultSession().ClearData(mygo.SiteDataCookies) }
+	}
+	if err := clearAll(); err != nil {
+		return err
+	}
+	p.of = machine
+	return nil
+}
+
+// show carries a port of the thread's machine over and shows its page.
+func (u *previewUI) show(c *ui.Context, st *state.AppState, s *Shell, threadID string, port int) {
+	u.hide()
+	item := threadID + "?" + strconv.Itoa(port)
+	hostID := newShellPlaces(st, threadID)[0].HostID
+	if at := st.ActiveHub.ID + " " + hostID; u.servers == nil || u.at != at {
+		u.servers.Close()
+		u.at, u.servers = at, &preview.Machine{HostID: hostID, Post: post(c, st)}
+		s.previewCookies.next.Add(1)
+	}
+	guard, ok := st.PinHub().(PortGuard)
+	if !ok {
+		u.page.Set(previewed{item: item, failed: "Nova isn't connected to that machine."})
+		return
+	}
+	at, turn := u.at, s.previewCookies.next.Load()
+	open := func(ctx context.Context, hostID string, port int) (preview.Server, error) {
+		if err := s.previewCookies.ready(at, turn); err != nil {
+			return preview.Server{}, err
+		}
+		address, stop, err := guard.GuardPort(ctx, hostID, port)
+		return preview.Server{URL: address, Stop: stop}, err
+	}
+	u.servers.Show(open, port, "", func(address string, err error) {
+		now := previewed{item: item, address: address}
+		if err != nil {
+			now.failed = err.Error()
+		}
+		if s.Page == (PageRef{previewPage, item}) { // or it is shown once the user is back
+			u.page.Set(now)
+		}
+	})
+}
+
+// open makes the web view for the page, or says why it can't be. A link to anywhere else leaves it for the
+// phone's browser: the cookie that opens the port may go to no other.
+func (u *previewUI) open(c *ui.Context, st *state.AppState, address string) (*mygo.WebView, error) {
+	if st.Window() == nil {
+		return nil, nil // in a test
+	}
+	view, err := st.Window().NewWebView(mygo.WebViewOptions{URL: address, Page: mygo.PageOptions{Untrusted: true}})
+	if err != nil {
+		return nil, err
+	}
+	view.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
+		stays, leaves := previewLink(address, e.URL)
+		if stays {
+			return
+		}
+		e.PreventDefault()
+		if leaves && e.UserInitiated {
+			c.OpenURL(e.URL)
+		}
+	})
+	u.view = view
+	return view, nil
+}
+
+// previewLink says whether a link of the page at address stays on its server,
+// and if not, whether the phone's browser can open it: a server of the machine
+// itself isn't on the phone.
+func previewLink(address, link string) (stays, leaves bool) {
+	from, err := url.Parse(address)
+	to, err2 := url.Parse(link)
+	if err != nil || err2 != nil {
+		return false, false
+	}
+	return to.Scheme == from.Scheme && to.Host == from.Host, preview.IsWeb(link) && preview.LoopbackPort(link) == 0
+}
+
+func renderPreviewPage(st *state.AppState, s *Shell, id string) {
+	u := perHub(s, newPreviewUI)
+	if threadID, port := previewItem(id); port > 0 {
+		renderPreview(st, s, u, id, threadID, port)
+	} else {
+		renderPreviewPorts(st, s, u, threadID)
+	}
+}
+
+// renderPreviewPorts lists the ports of a thread's machine.
+func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID string) {
+	c := ui.Current()
+	load := func() { u.load(st, threadID) }
+	ui.Watch(func() bool { return issuesOffline(st) }, func(offline, _ bool) {
+		if !offline {
+			c.Post(load)
+		}
+	})
+	open := func(port int) {
+		mygo.Haptics.Selection()
+		s.openPage(previewPage, threadID+"?"+strconv.Itoa(port))
+	}
+	typed := func() {
+		if port := preview.TypedPort(u.typed.Peek()); port > 0 {
+			u.typed.Set("")
+			open(port)
+		}
+	}
+	ui.ScrollView().Key("mobile-preview-scroll").TrackScroll(s.screenScroll(st)).PullToRefresh(u.loading, load).
+		Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin), style.Gap(GroupGap)).Children(func() {
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainConnection, state.DomainData, state.DomainThreads)
+				hostID := newShellPlaces(st, threadID)[0].HostID
+				ports := slices.Clone(u.ports.Get())
+				if u.thread != threadID {
+					ports = nil
+				}
+				switch {
+				case issuesOffline(st):
+					Notice(theme.ToneWarning, "Not connected to the hub.")
+				case st.HostDisabled(hostID):
+					Notice(theme.ToneWarning, machineName(st, hostID)+" is disabled, so its servers can't be shown.")
+				case u.problem.Get() != "":
+					Notice(theme.ToneDanger, "The ports couldn't be listed. "+u.problem.Get())
+				case len(ports) > 0:
+					groupSection("mobile-preview-ports", "Ports on "+machineName(st, hostID), strconv.Itoa(len(ports)), func() {
+						for _, p := range ports {
+							GroupRow("mobile-preview-port-"+strconv.Itoa(p.Port), GroupRowSpec{
+								Leading: func() { IconTile("globe", nil) }, Title: preview.PortLabel(p), Subtitle: p.Cwd, Chevron: true,
+							}).OnClick(func() { open(p.Port) })
+						}
+					})
+				case u.loading.Get():
+					phoneLoading("Looking for servers…")
+				default:
+					EmptyState(theme.EmptyStateSpec{Icon: "globe", Title: "No listening dev servers detected",
+						Body: "Start one on " + machineName(st, hostID) + ", or enter its port."})
+				}
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.End)).Children(func() {
+				ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+					Field("mobile-preview-typed", u.typed, FieldSpec{Label: "Port", Mono: true}).
+						Placeholder("3000").Keyboard(ui.KeyboardNumber).OnSubmit(typed)
+				})
+				ui.DynamicOn(func() bool { return preview.TypedPort(u.typed.Get()) == 0 }, func(none bool) {
+					Button("mobile-preview-open", ButtonSpec{Label: "Open", Disabled: none}).OnClick(typed)
+				})
+			})
+		})
+	})
+}
+
+// renderPreview shows the page of the server at a port.
+func renderPreview(st *state.AppState, s *Shell, u *previewUI, item, threadID string, port int) {
+	c := ui.Current()
+	mounted := true
+	page := ui.NewMemo(func() previewed {
+		if now := u.page.Get(); now.item == item {
+			return now
+		}
+		return previewed{}
+	})
+	again := func() {
+		c.Post(func() {
+			if mounted && !issuesOffline(st) {
+				u.show(c, st, s, threadID, port)
+			}
+		})
+	}
+	// Its server is on another machine once the thread moves there.
+	type at struct {
+		hostID  string
+		offline bool
+	}
+	ui.Watch(func() at {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return at{newShellPlaces(st, threadID)[0].HostID, issuesOffline(st)}
+	}, func(now, was at) {
+		if now.hostID != was.hostID || page.Peek().address == "" {
+			again()
+		}
+	})
+	ui.OnCleanup(func() {
+		mounted = false
+		if u.page.Peek().item == item {
+			u.hide()
+		}
+	})
+	where := func() string {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return machineName(st, newShellPlaces(st, threadID)[0].HostID)
+	}
+	ui.Column().Key("mobile-preview").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Align(style.Center), style.NoShrink(true), style.Padding(0, navPad, 0, ScreenMargin)).Children(func() {
+			LabelBind(Meta, func() string { return ":" + strconv.Itoa(port) + " on " + where() }, style.Color{}).
+				Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+			navIconButton("mobile-preview-reload", "Reload", func() {
+				theme.Icon("arrow.clockwise", IconNav, style.Palette.Text)
+			}).OnClick(func() {
+				mygo.Haptics.Selection()
+				if u.view != nil && !u.view.IsDestroyed() {
+					u.view.Page().Reload()
+				} else if page.Peek().failed != "" {
+					again()
+				}
+			})
+		})
+		theme.Divider()
+		ui.DynamicOn(page.Get, func(now previewed) {
+			if now.address != "" && now.failed == "" {
+				view, err := u.open(c, st, now.address)
+				if err == nil {
+					if view != nil {
+						ui.WebView(view).Key("mobile-preview-view").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill))
+					}
+					return
+				}
+				now.failed = err.Error()
+			}
+			ui.Dynamic(func() {
+				title, body := "Port "+strconv.Itoa(port)+" is on "+where(), "Connecting to it…"
+				var action func()
+				if now.failed != "" {
+					title, body = "Can't show port "+strconv.Itoa(port)+" on "+where(), now.failed
+					action = func() {
+						Button("mobile-preview-again", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Try Again"}).OnClick(again)
+					}
+				} else if issuesOffline(st) {
+					body = "Not connected to the hub."
+				}
+				EmptyState(theme.EmptyStateSpec{Icon: "globe", Title: title, Body: body, Action: action})
+			})
+		})
+	})
+}
