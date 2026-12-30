@@ -65,7 +65,7 @@ type Manager struct {
 	shells    map[string]*shellPaneState
 	browsers  map[string]*browserTab
 	previews  map[string]*servicePreviewState
-	setups    map[string]*setupPaneState
+	setups    map[string]*Setup
 	auxPanes  map[string]*auxPaneState
 
 	// Ordered browser tabs registry for multi-tab navigation & AgentBrowser.
@@ -110,7 +110,7 @@ func NewManager() *Manager {
 		shells:    make(map[string]*shellPaneState),
 		browsers:  make(map[string]*browserTab),
 		previews:  make(map[string]*servicePreviewState),
-		setups:    make(map[string]*setupPaneState),
+		setups:    make(map[string]*Setup),
 		auxPanes:  make(map[string]*auxPaneState),
 		uiCtxs:    make(map[*ui.Context]int),
 	}

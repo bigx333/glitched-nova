@@ -67,9 +67,9 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "diffs files artifacts rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files artifacts rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files artifacts rename pin copy snooze reopen project host archive"},
+		"idle":    {th, "diffs files setup artifacts rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup artifacts rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup artifacts rename pin copy snooze reopen project host archive"},
 		"captain": {captain, "stop artifacts rename copy demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
 			"retry artifacts rename copy demote archive delete"},
@@ -174,7 +174,7 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 		t.Fatalf("copied %q", got)
 	}
 	press(t, tt, "Thread menu")
-	press(t, tt, "Move to Project")
+	pressRow(t, tt, "Move to Project")
 	press(t, tt, "capy-swarm")
 	press(t, tt, "Current checkout")
 	if len(be.updated) != 1 || *be.updated[0].ProjectID != "proj-1" || *be.updated[0].WorktreeMode != "checkout" {

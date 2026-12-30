@@ -541,6 +541,9 @@ type ProjectCloneParams struct {
 	// goes away meanwhile does not leave a clone without one. The hub fills in
 	// the host and path, and the name, URL and branch when they are empty.
 	CreateProject *ProjectCreateParams `json:"createProject,omitempty"`
+	// SetUp also gives that project the setup scripts that project.inspectDir
+	// suggests for the clone. Its Setup in the result says that it has them.
+	SetUp bool `json:"setUp,omitempty"`
 }
 
 type ProjectCloneResult struct {
