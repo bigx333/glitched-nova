@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/ownership"
@@ -43,6 +45,9 @@ var lostWithSandbox = map[string]string{
 	"subagents": "CAP-12",
 
 	"commits": "CAP-12", "uncommitted changes": "CAP-12",
+
+	// They wait on the sandbox because the hub can't be reached.
+	"waiting issue changes": "CAP-101",
 }
 
 // openedChat is a second way to read messages, so it isn't in the ownership
@@ -498,6 +503,33 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 		return slices.ContainsFunc(r.Queue, func(q protocol.QueuedMessage) bool { return q.Text == "Then clean up" })
 	})
 	must[*protocol.MessageSendResult](t, "steer")(h.cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "In red", Delivery: "steer"}))
+
+	// An issue from while the hub was away. The hub is here, and the sandbox only
+	// looks for more when there is a new one, so this one is put there.
+	sql := func(ctx context.Context, query string) (sqlite.Rows, error) {
+		db, err := sqlite.Open(ctx, filepath.Join(h.vm.dataDir(), "nova.sqlite"), sqlite.OpenOptions{})
+		if err != nil {
+			return sqlite.Rows{}, err
+		}
+		defer db.Close()
+		return db.Query(ctx, query)
+	}
+	must[sqlite.Rows](t, "keep an issue")(sql(ctx, `INSERT INTO issue_outbox (id, thread_id, call_json) VALUES ('8c3f0f2e-52a5-4c39-9d0c-0d6a3f1f7b11', '', '{"method":"issue.create","params":{"title":"Late idea"},"changeId":"8c3f0f2e-52a5-4c39-9d0c-0d6a3f1f7b11"}') RETURNING id`))
+	checks["waiting issue changes"] = func(ctx context.Context, at place) error {
+		if at.cli == vm {
+			rows, err := sql(ctx, `SELECT 1 FROM issue_outbox WHERE call_json LIKE '%Late idea%'`)
+			if err == nil && len(rows.Values) == 0 {
+				err = errMissing
+			}
+			return err
+		}
+		return has(func(ctx context.Context, at place) (*protocol.IssueListResult, error) {
+			return at.cli.IssueList(ctx, protocol.IssueListParams{})
+		}, func(r *protocol.IssueListResult) bool {
+			return slices.ContainsFunc(r.Issues, func(iss protocol.Issue) bool { return iss.Title == "Late idea" })
+		})(ctx, at)
+	}
+
 	// The hub keeps a message only while it can't deliver it, so this one is
 	// put there. The sandbox never has it.
 	if err := h.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{

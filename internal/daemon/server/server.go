@@ -279,6 +279,7 @@ type Server struct {
 	subagentPeerLocks *orchestrator.KeyedLock
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
+	issueChanges      issueSender
 	waiting           waitingDelivery
 	lastSends         sync.Map // thread ID to the end of the last send that came in
 
@@ -560,6 +561,7 @@ func New(cfg Config) (*Server, error) {
 		newbornCaptains:          make(map[string]newbornCaptainWatch),
 		replyActionLocks:         orchestrator.NewKeyedLock(),
 		subagentPeerLocks:        orchestrator.NewKeyedLock(),
+		issueChanges:             issueSender{kept: make(chan struct{}, 1)},
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
 		accessLocks:              orchestrator.NewKeyedLock(),
@@ -649,6 +651,9 @@ func New(cfg Config) (*Server, error) {
 	s.wireGitHubAccess()
 	if s.registry != nil {
 		s.registry.RateLimits().SetPooledAccounts(s.pool.ServedAccountKey)
+	}
+	if sbReg != nil {
+		sbReg.Logins = st
 	}
 	if sbReg != nil && sbReg.BoatOAuth() != nil {
 		sbReg.BoatOAuth().SetOnChange(func() {

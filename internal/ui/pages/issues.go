@@ -718,8 +718,6 @@ func priorityCell(pr protocol.IssuePriority) {
 	})
 }
 
-// priorityGlyph returns the icon and its color for a priority. Urgent and
-// High carry a tone; the rest stay neutral.
 // renderIssuesBoard builds the Kanban board: one track per state with a
 // section label head, cards inside, and drag and drop between tracks.
 func renderIssuesBoard(st *state.AppState, is *issuesPageState, states *ui.Memo[[]protocol.IssueState], filtered *ui.Memo[[]protocol.Issue], pal *ui.Memo[theme.Palette]) {

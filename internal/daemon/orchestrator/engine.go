@@ -6703,7 +6703,7 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	b.WriteString("- **Linked Threads:** A user message that starts with `[Title](thread:<id>)` links another Glitched Nova thread; read it with `thread_get` and `include_messages: true`.\n")
 	switch {
 	case isCaptain:
-		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. `crew_spawn` makes a new VM for each crew thread by default, so don't create one for it. Let threads share a VM with `share_with`, or name a connected machine with `host_id`.")
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. `crew_spawn` makes a new VM for each crew thread by default, so don't create one for it. Let threads share a VM with `share_with`, or name a machine connected to the hub with `host_id`; `host_list` shows those as `crewMachines`. Use one marked `notMadeForCrew` only when the task calls for that VM.")
 	case canSpawnSubagents:
 		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_draft` or `subagent_create` to delegate work across machines or cloud/Docker sandboxes).")
 	case isCrew:

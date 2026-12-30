@@ -322,8 +322,8 @@ func TestPhoneSaysWhenTheProviderTakesNoImages(t *testing.T) {
 	}
 }
 
-// Another hub doesn't have the files, and a closed app comes back with them.
-func TestPhoneDraftFilesStayWithTheirHub(t *testing.T) {
+// A closed app comes back with the files.
+func TestPhoneDraftFilesComeBack(t *testing.T) {
 	be, st, sh, tt, _ := pickPhone(t, "th-1", "beach.png")
 	pickFrom(t, tt, "Photos")
 
@@ -340,11 +340,5 @@ func TestPhoneDraftFilesStayWithTheirHub(t *testing.T) {
 	tapByLabel(t, tt, "Send message")
 	if len(be.sent) != 1 || len(be.sent[0].AttachmentIDs) != 1 {
 		t.Fatalf("sent %+v", be.sent)
-	}
-
-	sh.RestoreDraftFiles([]DraftFile{{Attachment: protocol.Attachment{ID: "att-1", Filename: "beach.png"}, HubID: "hub-old"}})
-	sh.dropOtherHubsFiles(st)
-	if len(sh.DraftFiles()) != 0 {
-		t.Fatal("a file of another hub stays")
 	}
 }

@@ -3,10 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +31,8 @@ type hubIssueCall struct {
 	CaptainID string `json:"captainId,omitempty"`
 	// Project is the one in Params, whose ID means nothing to the hub.
 	Project *protocol.LaunchProject `json:"project,omitempty"`
+	// ChangeID is that of a change, see issue_changes.go.
+	ChangeID string `json:"changeId,omitempty"`
 }
 
 // --- On the sandbox ---
@@ -53,11 +55,24 @@ func (s *Server) issuesOnHub(ctx context.Context, req protocol.Request) (any, er
 			call.Project = launchProject(p)
 		}
 	}
+	switch req.Method {
+	case protocol.MethodIssueCreate, protocol.MethodIssueUpdate, protocol.MethodIssueAddComment:
+		return s.changeOnHub(ctx, call)
+	}
 	body, err := json.Marshal(call)
 	if err != nil {
 		return nil, err
 	}
-	status, raw, err := s.askHub(ctx, 0, hubIssuesPath, body)
+	res, err := s.askHubForIssues(ctx, hubIssuesPath, body)
+	if errors.Is(err, errHubSilent) {
+		return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub, which keeps the issues, didn't answer, so they can't be read now. Try again when it is back. New issues, updates and comments are saved on this VM until then.", true)
+	}
+	return res, err
+}
+
+// askHubForIssues returns errHubSilent when the hub gave no answer.
+func (s *Server) askHubForIssues(ctx context.Context, path string, body []byte) (json.RawMessage, error) {
+	status, raw, err := s.askHub(ctx, 0, path, body)
 	var reply hubReply
 	switch {
 	case err == nil && status == http.StatusForbidden:
@@ -65,7 +80,7 @@ func (s *Server) issuesOnHub(ctx context.Context, req protocol.Request) (any, er
 	case err == nil && status == http.StatusNotFound:
 		return nil, refuse(protocol.ErrCodeUnsupported, "The Nova hub keeps the issues, but it runs an older version that can't share them with a VM. Update it first.")
 	case err != nil || status != http.StatusOK || json.Unmarshal(raw, &reply) != nil:
-		return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub, which keeps the issues, didn't answer. Nothing was saved on this VM. If you were changing something, look whether it arrived before you try again.", true)
+		return nil, errHubSilent
 	case reply.Error != nil:
 		return nil, reply.Error
 	}
@@ -241,6 +256,9 @@ func (s *Server) answerIssues(ctx context.Context, hostID string, call hubIssueC
 			return nil, forbidden("%q isn't a Captain that the hub knows on this VM", p.CaptainID)
 		}
 		p.ProjectID, p.FromHostID = s.issueProject(ctx, p.ProjectID, call.Project), hostID
+		if call.ChangeID != "" {
+			p.ID = issueIDPrefix + call.ChangeID
+		}
 		return s.createIssue(ctx, p)
 	case protocol.MethodIssueUpdate:
 		p, err := decodeParams[protocol.IssueUpdateParams](call.Params)
@@ -307,9 +325,7 @@ func (s *Server) issueProject(ctx context.Context, id string, there *protocol.La
 		if there == nil {
 			return p.ID == id && id != ""
 		}
-		// A machine that only cloned the repo may have its URL as the identity.
-		url := protocol.ProjectCloneURL(p)
-		return (p.RepoIdentity != "" && strings.EqualFold(p.RepoIdentity, there.RepoIdentity)) || (url != "" && strings.EqualFold(url, there.CloneURL))
+		return sameRepo(p, *there)
 	})
 	if i < 0 {
 		return ""

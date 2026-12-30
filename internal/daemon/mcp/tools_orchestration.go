@@ -1309,7 +1309,7 @@ func (s *Server) handleSubagentCreate(ctx context.Context, raw json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
-	return s.handleCrewSpawn(ctx, patched)
+	return s.spawnCrew(ctx, patched, true)
 }
 
 type subagentStopResponse struct {

@@ -54,6 +54,7 @@ type CrewCompletionSummary struct {
 type AgentNotificationParams struct {
 	// Set only by the engine. Read and consume the durable batch under the target lock.
 	subagentWake   bool
+	unlessStopped  bool                    // Refuse a target that was stopped.
 	TargetThreadID string                  `json:"targetThreadId"`
 	FromThreadID   string                  `json:"fromThreadId,omitempty"`
 	FromTitle      string                  `json:"fromTitle,omitempty"`
@@ -125,6 +126,11 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 	if target.Archived || target.ArchivedAt != nil {
 		return AgentNotificationResult{}, fmt.Errorf("%w: target thread %s is archived", store.ErrInvalidInput, target.ID)
 	}
+	if params.unlessStopped && target.ActiveRunID == "" {
+		if runs, err := e.store.ListRuns(ctx, target.ID); err == nil && len(runs) > 0 && runs[len(runs)-1].Status == protocol.RunStatusInterrupted {
+			return AgentNotificationResult{}, fmt.Errorf("%w: target thread %s was stopped", store.ErrInvalidInput, target.ID)
+		}
+	}
 
 	var projections []sqlite.Statement
 	if target.Subagent != nil && target.Subagent.Status == protocol.SubagentStatusDraft {
@@ -156,7 +162,7 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			}
 			items = append(items, summary)
 		}
-		params = buildCrewBatchNotificationParams(target.ID, false, items)
+		params = buildCrewBatchNotificationParams(target, false, items)
 		projections = store.SubagentWakeProjections(target.ID, reports, e.nowFn())
 	}
 	now := e.nowFn()
@@ -903,6 +909,9 @@ func (r *CaptainReactor) SetCoalesceWindow(d time.Duration) {
 }
 
 func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
+	if r != nil && r.engine != nil && status != protocol.RunStatusCompleted {
+		go r.engine.passUpQueued(threadID)
+	}
 	// Only react to completed or failed runs — NEVER wake on aborted/interrupted.
 	if status != protocol.RunStatusCompleted && status != protocol.RunStatusFailed {
 		return
@@ -941,7 +950,14 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		parent        protocol.Thread
 		isCaptainWake bool
 	)
-	if !elsewhere {
+	starter, err := r.store.GetThread(ctx, crew.ParentThreadID)
+	switch {
+	case crew.Kind != protocol.ThreadKindSubagent: // The user's fork of a crew thread has a parent too.
+		captain.ParentThreadID = ""
+	case err == nil && crew.CaptainID != "" && starter.CaptainID == crew.CaptainID:
+		parent, isCaptainWake, elsewhere = starter, true, false
+	}
+	if !elsewhere && parent.ID == "" {
 		var ok bool
 		if parent, isCaptainWake, ok = r.resolveCaptainThread(ctx, crew); !ok {
 			return
@@ -977,7 +993,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		if dedupKey != "" {
 			id = "run:" + dedupKey
 		}
-		if _, err := r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, captain.CaptainID, CrewReportPayload{Run: &summary}); err != nil {
+		if _, err := r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, firstNonEmpty(captain.ParentThreadID, captain.CaptainID), CrewReportPayload{Run: &summary}); err != nil {
 			log.Printf("crew thread %s: report to its Captain: %v", crew.ID, err)
 		}
 		return
@@ -1158,21 +1174,20 @@ func (r *CaptainReactor) flushCaptain(parentID string, batch *captainPendingBatc
 	}
 	// Re-verify the parent thread still exists and was not archived during coalescing.
 	parent, err := r.store.GetThread(ctx, parentID)
-	if err != nil || parent.Archived || parent.ArchivedAt != nil {
+	if err != nil {
 		return
 	}
 
 	isCaptain := isCaptainWake || parent.Kind == protocol.ThreadKindCaptain
-	params := buildCrewBatchNotificationParams(parentID, isCaptain, items)
-	_, _ = r.engine.DeliverAgentNotification(ctx, params)
+	_ = r.engine.deliverCrewRuns(ctx, parent, isCaptain, items)
 }
 
-func buildCrewBatchNotificationParams(targetID string, isCaptain bool, items []CrewCompletionSummary) AgentNotificationParams {
+func buildCrewBatchNotificationParams(target protocol.Thread, isCaptain bool, items []CrewCompletionSummary) AgentNotificationParams {
 	nounUpper, nounLower := "Subagent", "subagent"
 	wakePrompt := formatSubagentWakePrompt(items)
 	if isCaptain {
 		nounUpper, nounLower = "Crew", "crew"
-		wakePrompt = formatCrewWakePrompt(items)
+		wakePrompt = formatCrewWakePrompt(items, startedCrew(target))
 	}
 
 	if len(items) == 1 {
@@ -1194,7 +1209,7 @@ func buildCrewBatchNotificationParams(targetID string, isCaptain bool, items []C
 			preview = fmt.Sprintf("%s thread %s (%s) finished with status %s.", nounUpper, it.Title, it.CrewThreadID, it.Status)
 		}
 		return AgentNotificationParams{
-			TargetThreadID: targetID,
+			TargetThreadID: target.ID,
 			FromThreadID:   it.CrewThreadID,
 			FromTitle:      it.Title,
 			State:          state,
@@ -1244,7 +1259,7 @@ func buildCrewBatchNotificationParams(targetID string, isCaptain bool, items []C
 
 	preview := truncateRunes(strings.Join(previewLines, "\n"), maxToolPreviewBytes)
 	return AgentNotificationParams{
-		TargetThreadID: targetID,
+		TargetThreadID: target.ID,
 		FromThreadID:   items[0].CrewThreadID,
 		FromTitle:      fmt.Sprintf("%d %s threads", len(items), nounLower),
 		State:          state,
@@ -1259,15 +1274,18 @@ func buildCrewBatchNotificationParams(targetID string, isCaptain bool, items []C
 	}
 }
 
-func formatCrewWakePrompt(items []CrewCompletionSummary) string {
+func formatCrewWakePrompt(items []CrewCompletionSummary, starter bool) string {
 	var b strings.Builder
-	b.WriteString("[Crew completion notification]\n")
+	b.WriteString(crewNotice)
 	if len(items) == 1 {
 		b.WriteString("A crew thread finished its run:\n")
 	} else {
 		fmt.Fprintf(&b, "%d crew threads finished their runs:\n", len(items))
 	}
 	writeCompletionItemDetails(&b, "Crew", items)
+	if starter {
+		return b.String() + startersNote
+	}
 	b.WriteString("\nVerify claims against PR checks, overview/comments, or crew_read before reporting; update affected issues and NOTES.md, then decide next steps.")
 	return b.String()
 }
