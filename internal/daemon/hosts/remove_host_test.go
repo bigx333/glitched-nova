@@ -86,7 +86,7 @@ func TestConnectToASandboxThatIsDeletedMeanwhile(t *testing.T) {
 		Store: db,
 		// Connect calls this after reading the host and before saving it.
 		SecretLookup: func(string) (string, map[string]string, string, error) {
-			_ = db.DeleteSandboxOf(ctx, protocol.Host{ID: peer.HostID(), Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "sb"}})
+			_ = db.DeleteSandbox(ctx, protocol.Host{ID: peer.HostID(), Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "sb"}})
 			return peer.Tokens().Full, nil, "", nil
 		},
 	})
@@ -106,5 +106,32 @@ func TestConnectToASandboxThatIsDeletedMeanwhile(t *testing.T) {
 	}
 	if mgr.ConnectedPeerClient(host.ID) != nil {
 		t.Error("the hub stays connected to a deleted sandbox")
+	}
+}
+
+func TestForgetHostLeavesTheNextMachineWithThatID(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	deleted := 0
+	mgr, err := hosts.NewManager(hosts.Config{Store: db, SecretDelete: func(string) error { deleted++; return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	if _, err := db.UpsertHost(ctx, protocol.Host{ID: "h", Name: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.ForgetHost(ctx, "h") || deleted != 0 {
+		t.Errorf("took the secrets of another machine %d times", deleted)
+	}
+	if err := db.DeleteHost(ctx, "h"); err != nil {
+		t.Fatal(err)
+	}
+	if !mgr.ForgetHost(ctx, "h") || deleted != 1 {
+		t.Errorf("secrets deleted %d times, want once", deleted)
 	}
 }

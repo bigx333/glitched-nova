@@ -102,7 +102,7 @@ func TestLateSavesDontBringASandboxBack(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	if err := s.DeleteSandbox(ctx, "sb"); err != nil {
+	if err := s.DeleteSandbox(ctx, host); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.GetHost(ctx, "h"); !errors.Is(err, ErrNotFound) {
@@ -137,7 +137,7 @@ func TestLateSavesDontBringASandboxBack(t *testing.T) {
 	if _, err := s.UpsertHost(ctx, twin); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteSandboxOf(ctx, host); !errors.Is(err, ErrNotFound) {
+	if err := s.DeleteSandbox(ctx, host); !errors.Is(err, ErrNotFound) {
 		t.Errorf("deleting one that only has a host: %v", err)
 	}
 	if err := saves["UpdateSandbox"](); !errors.Is(err, ErrNotFound) {
@@ -160,10 +160,60 @@ func TestLateSavesDontBringASandboxBack(t *testing.T) {
 	if _, err := s.UpsertSandbox(ctx, other); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteSandboxOf(ctx, host); err != nil {
+	if err := s.DeleteSandbox(ctx, host); !errors.Is(err, ErrNotFound) {
 		t.Error(err)
 	}
 	if _, err := s.GetHost(ctx, "h3"); err != nil {
 		t.Errorf("the host on the record: %v", err)
+	}
+	if _, err := s.GetSandbox(ctx, "sb2"); err != nil {
+		t.Errorf("the record: %v", err)
+	}
+}
+
+// Two providers can use the same sandbox ID.
+func TestDeleteSandboxLeavesTheOneOfAnotherProvider(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	machine := func(id string, provider protocol.SandboxProviderID) protocol.Host {
+		h, err := s.UpsertHost(ctx, protocol.Host{ID: id, Name: id, Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: provider, SandboxID: "same"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	boat, docker := machine("boat", protocol.SandboxProviderBoat), machine("docker", protocol.SandboxProviderDocker)
+	sb := protocol.SandboxInstance{ID: "same", ProviderID: protocol.SandboxProviderBoat, HostID: "boat", Name: "blue-box"}
+	if _, err := s.UpsertSandbox(ctx, sb); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSandboxLogin(ctx, "same", "id-ann", "ann"); err != nil {
+		t.Fatal(err)
+	}
+	before := s.SandboxRemovals()
+	if err := s.DeleteSandbox(ctx, docker); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
+	}
+	if _, err := s.GetHost(ctx, "docker"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the Docker host stays: %v", err)
+	}
+	if _, err := s.GetHost(ctx, "boat"); err != nil {
+		t.Errorf("the Boat host: %v", err)
+	}
+	if account, _, err := s.SandboxLogin(ctx, "same"); account != "id-ann" || err != nil {
+		t.Errorf("the login of the Boat sandbox = %q, %v", account, err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, before); err != nil {
+		t.Errorf("the Boat sandbox counts as removed: %v", err)
+	}
+	if err := s.DeleteSandbox(ctx, boat); err != nil {
+		t.Error(err)
+	}
+	if account, _, err := s.SandboxLogin(ctx, "same"); account != "" || err != nil {
+		t.Errorf("the login stays after the last machine: %q, %v", account, err)
 	}
 }

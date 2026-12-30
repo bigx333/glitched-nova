@@ -629,7 +629,7 @@ func TestDeletedSandboxStaysGone(t *testing.T) {
 					// These hold the host's lock. A delete that has copied the chats
 					// removes the records without it.
 					h.adapter.vanish(h.sbID)
-					if err := h.hub.Store().DeleteSandbox(h.ctx, h.sbID); err != nil {
+					if err := h.hub.Store().DeleteSandbox(h.ctx, protocol.Host{ID: h.hostID, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID}}); err != nil {
 						t.Error(err)
 					}
 				} else if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
@@ -668,7 +668,7 @@ func TestFailedSandboxStaysGoneAfterAnOlderList(t *testing.T) {
 		_, err = h.hub.Store().GetSandbox(h.ctx, made.ID)
 		return err
 	}
-	cleanUp := func() { _ = h.hub.Store().DeleteSandbox(h.ctx, made.ID) }
+	cleanUp := func() { _ = h.hub.Store().DeleteSandbox(h.ctx, protocol.Host{ID: "sbx_boat_" + made.ID, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: made.ID}}) }
 	h.boat.listed.Store(&cleanUp)
 	if err := refresh(); err == nil {
 		t.Error("the sandbox is back")
@@ -731,5 +731,65 @@ func TestSandboxWithOnlyAHostStopsAndStarts(t *testing.T) {
 	}
 	if got := h.state(); got != sandbox.StateRunning {
 		t.Errorf("state = %q after the wake", got)
+	}
+}
+
+// The user can register another sandbox under the host ID of one whose chats
+// are kept. Forgetting those chats has nothing to do with it.
+func TestForgettingChatsLeavesTheNextMachineAlone(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	h.thread("Chat", 2)
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	next := protocol.Host{ID: h.hostID, Name: "next", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "next"}}
+	store := h.hub.Store()
+	if _, err := store.UpsertHost(h.ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertSandbox(h.ctx, protocol.SandboxInstance{ID: "next", ProviderID: protocol.SandboxProviderBoat, HostID: h.hostID, Name: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetSandboxLogin(h.ctx, "next", "id-bob", "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetHost(h.ctx, h.hostID); err != nil {
+		t.Errorf("the next machine: %v", err)
+	}
+	if _, err := store.GetSandbox(h.ctx, "next"); err != nil {
+		t.Errorf("its sandbox: %v", err)
+	}
+	if account, _, err := store.SandboxLogin(h.ctx, "next"); account != "id-bob" || err != nil {
+		t.Errorf("its login = %q, %v", account, err)
+	}
+	if list, err := h.cli.HostList(h.ctx, protocol.HostListParams{}); err != nil || len(list.Deleted) != 0 {
+		t.Errorf("still kept: %+v, %v", list.Deleted, err)
+	}
+}
+
+// With two hosts of one sandbox, the host that is asked for is the one that goes.
+func TestDeleteTakesTheHostThatWasNamed(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	first := h.hostID
+	h.hostID = "second"
+	twin := protocol.Host{ID: h.hostID, Name: "second", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID}}
+	if _, err := h.hub.Store().UpsertHost(h.ctx, twin); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.hub.Store().GetHost(h.ctx, "second"); err == nil {
+		t.Error("the host that was named is still there")
+	}
+	if _, err := h.hub.Store().GetHost(h.ctx, first); err != nil {
+		t.Errorf("the other host: %v", err)
 	}
 }

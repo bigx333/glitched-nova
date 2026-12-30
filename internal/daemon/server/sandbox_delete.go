@@ -385,18 +385,21 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 // come back once its owner signs in, who can then delete it.
 func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) error {
 	hostID, sandboxID := h.ID, h.Sandbox.SandboxID
+	if cur, err := s.store.GetHost(ctx, hostID); err == nil && !store.SameMachine(cur, h) {
+		hostID = "" // Another machine has that ID by now.
+	}
 	if hostID != "" {
 		if err := s.keepDeletedMachine(ctx, h); err != nil {
 			return err // The host stays, so that the next look at it tries again.
 		}
 	}
-	if err := s.store.DeleteSandboxOf(ctx, h); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.store.DeleteSandbox(ctx, h); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	if hostID != "" {
-		_ = s.hosts.RemoveHost(ctx, hostID) // Its connection, and the record if the sandbox had none.
-		_ = s.hostSecrets.Delete(hostID)
+	if hostID != "" && s.hosts.ForgetHost(ctx, hostID) {
 		s.forgetRemoteHost(hostID)
+	} else {
+		hostID = ""
 	}
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
 	if hostID != "" {
@@ -411,6 +414,9 @@ func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) e
 func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause error) {
 	save := s.store.UpdateSandbox
 	sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID)
+	if err == nil && sb.ProviderID != h.Sandbox.ProviderID {
+		return // The record is of another machine.
+	}
 	if err != nil {
 		// Its setup failed before it was stored, or another call deleted it.
 		save = func(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {

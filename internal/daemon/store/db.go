@@ -96,7 +96,7 @@ type Store struct {
 	closedReplicas map[[2]string]bool
 	// removedSandboxes has the value of sandboxRemovals after each sandbox was
 	// removed, guarded by writeMu; see AddSandbox.
-	removedSandboxes map[string]uint64
+	removedSandboxes map[[2]string]uint64
 	sandboxRemovals  atomic.Uint64
 	artifactMu       sync.Mutex
 	writer           *sqlite.DB
@@ -169,6 +169,8 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 		dbPath:      dbPath,
 		busyTimeout: busyTimeout,
 		writer:      writer,
+
+		removedSandboxes: make(map[[2]string]uint64),
 	}
 
 	if err := s.migrate(ctx); err != nil {

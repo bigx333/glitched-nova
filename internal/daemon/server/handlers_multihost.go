@@ -1589,13 +1589,13 @@ func (s *Server) resolveSandboxTarget(
 	sandboxID = strings.TrimSpace(sandboxID)
 	hostID = strings.TrimSpace(hostID)
 
-	if sandboxID != "" {
-		if sb, err := s.store.GetSandbox(ctx, sandboxID); err == nil {
-			if providerID == "" {
-				providerID = sb.ProviderID
-			}
-			return providerID, sb.ID, sb, nil
-		}
+	// Machines of two providers, or two hosts, can have the same sandbox ID.
+	record := func(hostID string) (protocol.SandboxInstance, bool) {
+		sb, err := s.store.GetSandbox(ctx, sandboxID)
+		return sb, err == nil && (providerID == "" || providerID == sb.ProviderID) && (hostID == "" || hostID == sb.HostID)
+	}
+	if sb, ok := record(hostID); ok {
+		return sb.ProviderID, sb.ID, sb, nil
 	}
 	if hostID != "" {
 		h, err := s.store.GetHost(ctx, hostID)
@@ -1610,7 +1610,7 @@ func (s *Server) resolveSandboxTarget(
 		}
 		if ofHost {
 			providerID, sandboxID = h.Sandbox.ProviderID, h.Sandbox.SandboxID
-			if sb, serr := s.store.GetSandbox(ctx, sandboxID); serr == nil {
+			if sb, ok := record(hostID); ok {
 				return providerID, sb.ID, sb, nil
 			}
 			return providerID, sandboxID, protocol.SandboxInstance{
@@ -1627,6 +1627,9 @@ func (s *Server) resolveSandboxTarget(
 				}
 			}
 		}
+	}
+	if sb, ok := record(""); ok {
+		return sb.ProviderID, sb.ID, sb, nil
 	}
 	if providerID == "" || sandboxID == "" {
 		return "", "", protocol.SandboxInstance{}, protocol.NewRPCError(

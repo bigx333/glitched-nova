@@ -417,6 +417,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		return protocol.Host{}, errors.New("hosts: cannot register host with reserved local ID")
 	}
 
+	defer m.lockHost(h.ID)() // ForgetHost may be at work on the last one with this ID.
 	saved, err := m.saveHost(ctx, h)
 	if err != nil {
 		return protocol.Host{}, err
@@ -530,7 +531,21 @@ func (m *Manager) RemoveHost(ctx context.Context, id string) error {
 	// between would save the host again.
 	unlock := m.lockHost(id)
 	defer unlock()
+	return m.removeHostLocked(ctx, id)
+}
 
+// ForgetHost drops the connection and the secrets of a host whose record is gone.
+// It returns false and leaves them if another machine has that ID by now.
+func (m *Manager) ForgetHost(ctx context.Context, id string) bool {
+	defer m.lockHost(id)()
+	if _, err := m.loadHost(ctx, id); !errors.Is(err, ErrHostNotFound) {
+		return false
+	}
+	_ = m.removeHostLocked(ctx, id) // There is no record to remove.
+	return true
+}
+
+func (m *Manager) removeHostLocked(ctx context.Context, id string) error {
 	m.disconnectLocked(ctx, id)
 	_ = m.deleteSecret(id)
 
