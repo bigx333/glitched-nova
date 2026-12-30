@@ -1124,29 +1124,6 @@ type PullCheck struct {
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 }
 
-// CheckOutcome is what a CI check says about a pull request.
-type CheckOutcome string
-
-const (
-	CheckPassed  CheckOutcome = "passed"
-	CheckFailed  CheckOutcome = "failed"
-	CheckPending CheckOutcome = "pending"
-	CheckNeutral CheckOutcome = "neutral" // Neither good nor bad, as a skipped one.
-)
-
-// Outcome sums up the check's conclusion.
-func (c PullCheck) Outcome() CheckOutcome {
-	switch c.Conclusion {
-	case "success":
-		return CheckPassed
-	case "skipped", "neutral":
-		return CheckNeutral
-	case "failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale":
-		return CheckFailed
-	}
-	return CheckPending
-}
-
 // PullComment represents an issue comment or inline review comment on a PR.
 type PullComment struct {
 	ID        string    `json:"id"`

@@ -165,11 +165,6 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 		}
 	})
 
-	ui.DynamicOn(func() string { return listState.Get().Missing }, func(missing string) {
-		if missing != "" {
-			theme.Small.Apply(ui.Text(missing)).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.Padding(theme.Space8, theme.Space16))
-		}
-	})
 	ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
 		type emptyKey struct {
 			hasAny bool
@@ -298,15 +293,15 @@ func renderPullRow(st *state.AppState, ps *pullsPageState, item protocol.PullReq
 					if len(item.Checks) == 0 {
 						return
 					}
-					label, tone, icon := pulls.ChecksBadge(item.Checks)
-					if tone == theme.ToneDanger {
-						theme.TonalChip(tone, label)
+					passed, failed := pulls.SummarizeChecks(item.Checks)
+					if failed > 0 {
+						theme.TonalChip(theme.ToneDanger, fmt.Sprintf("%d failed", failed))
 						return
 					}
-					ui.DynamicOn(func() s.Color { return pal.Get().Tone(tone).Solid }, func(c s.Color) {
-						theme.Icon(icon, 12, c)
+					ui.DynamicOn(func() s.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c s.Color) {
+						theme.Icon("checkmark", 12, c)
 					})
-					theme.Tabular(theme.Readout.Apply(ui.Text(label))).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
+					theme.Tabular(theme.Readout.Apply(ui.Textf("%d/%d", passed, len(item.Checks)))).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
 				})
 			}
 			if !narrow || item.Additions > 0 || item.Deletions > 0 {
@@ -478,9 +473,9 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								}
 							})
 						}
-						if conflicts := pulls.Conflicts(pr); conflicts != "" {
-							propRow("Conflicts", func() {
-								theme.Body.Apply(ui.Text(conflicts)).Style(s.TextColor(cp.TextSecondary))
+						if pr.Mergeable != "" {
+							propRow("Mergeable", func() {
+								theme.Body.Apply(ui.Text(pr.Mergeable)).Style(s.TextColor(cp.TextSecondary))
 							})
 						}
 						propRow("Changes", func() {

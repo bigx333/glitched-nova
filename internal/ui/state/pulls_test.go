@@ -3,7 +3,6 @@ package state
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -115,31 +114,5 @@ func TestAutopilotThatCouldNotBeReadIsNotOff(t *testing.T) {
 	st.LoadPRAutopilot("t", ap)
 	if ap.Loaded {
 		t.Fatal("a failed read counts as loaded")
-	}
-}
-
-// A project whose folder is gone has no pull requests, whichever way its hub
-// says it.
-func TestPullsOfAMissingFolder(t *testing.T) {
-	old := func(msg string) error { return protocol.NewRPCError(protocol.ErrCodeNotFound, msg, false) }
-	for name, c := range map[string]struct {
-		res  protocol.PRListResult
-		err  error
-		gone bool
-	}{
-		"now":         {protocol.PRListResult{MissingFolder: true}, nil, true},
-		"an old hub":  {protocol.PRListResult{}, old("git config --list --show-scope -z (exit -1): chdir /srv/shop: no such file or directory"), true},
-		"no project":  {protocol.PRListResult{}, old("project not found"), false},
-		"git is gone": {protocol.PRListResult{}, old("git config --list --show-scope -z (exit -1): fork/exec /usr/bin/git: no such file or directory"), false},
-	} {
-		s := NewAppState(nil)
-		s.Pulls = []protocol.PullRequest{{ID: "a#1", ProjectID: "pa"}, {ID: "b#1", ProjectID: "pb"}}
-		finish := s.StartPullsSync("pa")
-		s.AddCreatedPull(protocol.PullRequest{ID: "b#2", ProjectID: "pb"}) // Meanwhile, in another project.
-		finish(time.Now(), c.res, c.err)
-		p := s.ProjectPullsSync("pa")
-		if p.NoFolder != c.gone || (p.Err == nil) != c.gone || (len(s.Pulls) == 2) != c.gone {
-			t.Errorf("%s: %+v, %d pull requests", name, *p, len(s.Pulls))
-		}
 	}
 }

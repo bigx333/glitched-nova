@@ -50,14 +50,6 @@ func TestPRListUnknownProjectFailsWithoutRunningGH(t *testing.T) {
 		t.Fatal("gh ran without the project's repository path")
 	}
 
-	gone := filepath.Join(t.TempDir(), "gone")
-	if res, err := cli.PRList(ctx, protocol.PRListParams{RepoPath: gone}); err != nil || !res.MissingFolder || res.Pulls == nil || len(res.Pulls) > 0 {
-		t.Fatalf("pr.list for a missing folder: %+v, %v", res, err)
-	}
-	if _, statErr := os.Stat(ran); statErr == nil {
-		t.Fatal("gh ran for a missing folder")
-	}
-
 	cloudProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{
 		Name:    "Cloud Only",
 		RepoURL: "https://github.com/acme/cloud-only",

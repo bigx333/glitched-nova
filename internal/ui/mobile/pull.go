@@ -121,8 +121,8 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 	case "body":
 		section("Description", 0)
 		if text := strings.TrimSpace(pr.Body); text != "" {
-			s.pullMarkdown(func(o *markdown.Options) {
-				markdown.View(text, o).Key("mobile-pull-body").Style(style.Width(style.Fill), style.Padding(0, 4))
+			s.markdownView(func(o *markdown.Options) {
+				markdown.View(text, o).Key("mobile-pull-body").Style(style.Width(style.Fill))
 			})
 		} else {
 			Label(Body, "No description.", theme.Current().TextMuted).Style(style.Padding(0, 4))
@@ -145,14 +145,9 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 		if p.i < len(pr.Reviews) {
 			rev := pr.Reviews[p.i]
 			pullCardRow(p, func() {
-				pullTextRow(nonEmpty(rev.Author, "reviewer"), "", func() {
+				pullTextRow(nonEmpty(rev.Author, "reviewer"), strings.TrimSpace(rev.Body), func() {
 					Label(Meta, pullWord(rev.State), style.Color{}).Style(style.SingleLine(true), style.NoShrink(true))
 				})
-				if text := strings.TrimSpace(rev.Body); text != "" {
-					s.pullMarkdown(func(o *markdown.Options) {
-						markdown.View(text, o).Key("pull-review-md-"+strconv.Itoa(p.i)).Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 12, ScreenMargin))
-					})
-				}
 			})
 		}
 	case "comments":
@@ -216,7 +211,7 @@ func renderPullFacts(st *state.AppState, s *Shell, pr *protocol.PullRequest) {
 			fact("Reviewers", "@"+strings.Join(pr.Reviewers, ", @"), true)
 		}
 		fact("Review", pullWord(pr.ReviewDecision), false)
-		fact("Conflicts", pulls.Conflicts(pr), true)
+		fact("Mergeable", pullWord(pr.Mergeable), false)
 		fact("Labels", strings.Join(pr.Labels, ", "), true)
 		if id := pr.LinkedThreadID; id != "" {
 			title := "Open its thread"
@@ -320,7 +315,7 @@ func renderPullComment(s *Shell, cm protocol.PullComment) {
 				if where := strings.TrimPrefix(pulls.CommentPlace(cm), " on "); where != "" {
 					Label(Mono, where, style.Color{}).Style(style.MaxLines(2))
 				}
-				s.pullMarkdown(func(o *markdown.Options) {
+				s.markdownView(func(o *markdown.Options) {
 					markdown.View(cm.Body, o).Key("pull-comment-md-" + cm.ID).Style(style.Width(style.Fill))
 				})
 			})
@@ -362,8 +357,8 @@ func renderPullActions(st *state.AppState, ps *pullsUI, pr *protocol.PullRequest
 			button("review", "Write a review", "square.and.pencil", ButtonSecondary, reviewing, func() { ps.review.Set(true) })
 			button("merge", "Squash & Merge", "checkmark", ButtonPrimary, busy, func() {
 				body := name + "\n\nIts commits become one on " + pr.BaseBranch + "."
-				if badge, tone, _ := pulls.ChecksBadge(pr.Checks); tone == theme.ToneDanger {
-					body += " " + strings.Replace(badge, " ", " of its checks ", 1) + "."
+				if _, failed := pulls.SummarizeChecks(pr.Checks); failed > 0 {
+					body += fmt.Sprintf(" %d of its checks failed.", failed)
 				}
 				askPull(st, "Squash and merge?", body, "Merge", false, func() { ps.Merge(st, id) })
 			})

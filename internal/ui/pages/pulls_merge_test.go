@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -70,22 +69,6 @@ func TestPullsRefreshReplacesOnlyRefreshedRepo(t *testing.T) {
 	}
 	if got, ok := byID("org/nova#100"); !ok || got.LinkedThreadID != "th-new" || got.ProjectID != "proj-1" {
 		t.Errorf("new PR not added with hub link and project tag: %+v ok=%v", got, ok)
-	}
-}
-
-// A project whose folder is gone is named beside the others' pull requests.
-func TestPullsNameAMissingFolder(t *testing.T) {
-	st := seedPagesTestStateWithBackend(newRecordingBackend())
-	st.StartPullsSync(st.Projects[0].ID)(time.Now(), protocol.PRListResult{MissingFolder: true}, nil)
-	st.Pulls = []protocol.PullRequest{{ID: "o/b#1", RepoFullName: "o/b", Number: 1, Title: "Still here", State: protocol.PullStateOpen}}
-	pg := newTestPages()
-	routes := pg.RouteRenderer()
-	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
-	st.Navigate(state.Route{Kind: state.RoutePulls})
-	pg.Pulls.SelectedPullID.Set("")
-	tt.Frame()
-	if want := "Not listed, as the project's folder is missing: " + st.Projects[0].Name; !tt.HasText(want) || !tt.HasText("Still here") {
-		t.Fatalf("texts=%q", tt.Texts())
 	}
 }
 

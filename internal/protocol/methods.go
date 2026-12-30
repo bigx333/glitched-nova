@@ -1542,8 +1542,6 @@ type PRListParams struct {
 
 type PRListResult struct {
 	Pulls []PullRequest `json:"pulls"`
-	// MissingFolder says that the project's folder is gone, so there are none.
-	MissingFolder bool `json:"missingFolder,omitempty"`
 }
 
 type PRGetParams struct {

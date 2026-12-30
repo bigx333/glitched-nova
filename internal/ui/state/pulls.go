@@ -3,7 +3,6 @@ package state
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -23,7 +22,6 @@ type ProjectPullsSync struct {
 	Stopped   bool      // a permanent RPC error: no fetch until a hub switch
 	Stale     bool      // the hub told of a change since the last fetch
 	Err       error     // why the last fetch failed, or nil
-	NoFolder  bool      // the last list says that the project's folder is gone
 }
 
 // ProjectPullsSync returns projectID's poll state, creating it on first use.
@@ -63,14 +61,6 @@ func IsPermanentPullsError(err error) bool {
 		errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeUnavailable && !rpcErr.Retryable
 }
 
-// saysNoFolder reports whether err is what hubs before PRListResult.MissingFolder
-// answer for a project whose folder is gone.
-func saysNoFolder(err error) bool {
-	var rpcErr *protocol.RPCError
-	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound && strings.HasPrefix(rpcErr.Message, "git config --list ") &&
-		strings.Contains(rpcErr.Message, ": chdir ") && strings.HasSuffix(rpcErr.Message, ": no such file or directory")
-}
-
 // StartPullsSync begins a pr.list of projectID. finish takes the answer, with
 // the UI clock's time as it lands, and reports false for one that came after
 // a hub switch: it belongs to the old hub.
@@ -82,10 +72,7 @@ func (s *AppState) StartPullsSync(projectID string) (finish func(now time.Time, 
 		if gen != s.PullsGen() {
 			return false
 		}
-		if saysNoFolder(err) {
-			res, err = protocol.PRListResult{MissingFolder: true}, nil
-		}
-		ps.Loading, ps.Err, ps.NoFolder = false, err, res.MissingFolder
+		ps.Loading, ps.Err = false, err
 		switch {
 		case IsPermanentPullsError(err):
 			ps.Failures = 0
@@ -94,7 +81,7 @@ func (s *AppState) StartPullsSync(projectID string) (finish func(now time.Time, 
 		case err != nil:
 			ps.Failures++
 			ps.RetryAt = now.Add(PullsRetryDelay(ps.Failures))
-		case created != s.PullsCreated() && !res.MissingFolder:
+		case created != s.PullsCreated():
 			// A PR created meanwhile may be missing from this list: merge
 			// to keep it, and leave FetchedAt at the last full list so the
 			// next due poll replaces.
