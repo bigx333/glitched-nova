@@ -132,6 +132,16 @@ func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.Tur
 		return chat.ToolOutput(st, item(), pg.loaded.Get())
 	}
 	failed := func() string { return item().Error }
+	// Before the output, whose end may be far down.
+	ui.Show(func() bool { return !pg.loaded.Get() }, func() {
+		ui.DynamicOn(pg.loading.Get, func(loading bool) {
+			Button("mobile-tool-load", ButtonSpec{Variant: ButtonSecondary, Label: chat.LoadFullOutput, Loading: loading, Disabled: loading}).OnClick(func() {
+				if !loading {
+					chat.LoadToolOutput(st, phoneRunCall(st), pg.thread, pg.item, pg.loading, pg.loaded)
+				}
+			})
+		})
+	})
 	codeWell(func() {
 		ui.Show(func() bool { return output() != "" || failed() == "" }, func() {
 			LabelBind(Mono, func() string { return nonEmpty(output(), chat.NoOutputYet) }, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary })).Selectable()
@@ -143,15 +153,6 @@ func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.Tur
 				}
 				return "Error: " + failed()
 			}, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().DangerInk })).Selectable()
-		})
-	})
-	ui.Show(func() bool { return !pg.loaded.Get() }, func() {
-		ui.DynamicOn(pg.loading.Get, func(loading bool) {
-			Button("mobile-tool-load", ButtonSpec{Variant: ButtonSecondary, Label: chat.LoadFullOutput, Loading: loading, Disabled: loading}).OnClick(func() {
-				if !loading {
-					chat.LoadToolOutput(st, phoneRunCall(st), pg.thread, pg.item, pg.loading, pg.loaded)
-				}
-			})
 		})
 	})
 }
