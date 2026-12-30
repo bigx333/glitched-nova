@@ -455,14 +455,9 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 
 // threadGone is what to tell the clients when a host deleted a thread. They know
 // a thread by its ID alone, so while another machine has it, such as a fork of
-// the sandbox, it only changed its place. The hub's own row of a subagent can
-// still name the host that deleted it.
+// the sandbox, it only changed its place.
 func (s *Server) threadGone(ctx context.Context, h protocol.HintEvent) protocol.HintEvent {
-	owner, known := s.knownThreadHost(ctx, h.EntityID)
-	if owner == h.Scopes.HostID {
-		owner, known = s.copiedThreadHost(ctx, h.EntityID)
-	}
-	if known && owner != h.Scopes.HostID {
+	if owner, known := s.threadHostBesides(ctx, h.EntityID, h.Scopes.HostID); known {
 		h.Op, h.Scopes.HostID = protocol.HintUpdate, owner
 	}
 	return h

@@ -969,6 +969,33 @@ func TestDeletedSubagentStaysOnTheFork(t *testing.T) {
 	}
 }
 
+// A list that was on its way when a machine deleted a thread can name that machine
+// again. The copy of the fork is still found.
+func TestLateListDoesNotHideTheFork(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	if _, err := h.hub.Store().UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindMachine}); err != nil {
+		t.Fatal(err)
+	}
+	th := protocol.Thread{ID: "both", Title: "Chat"}
+	h.hub.RememberThread(th, h.hostID)
+	copyOn := func(host string) {
+		t.Helper()
+		if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, host, th); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event := protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: th.ID, Scopes: protocol.HintScopes{HostID: h.hostID}}
+	copyOn("fork")
+	if got := h.hub.ThreadGone(h.ctx, event); got.Op != protocol.HintUpdate || got.Scopes.HostID != "fork" {
+		t.Errorf("with a copy of the fork: %+v", got)
+	}
+	copyOn(h.hostID)
+	if got := h.hub.ThreadGone(h.ctx, event); got.Op != protocol.HintDelete || got.Scopes.HostID != h.hostID {
+		t.Errorf("with only its own copy: %+v", got)
+	}
+}
+
 // Forgetting a machine must not take the file that a fork is just saving. A copy
 // from before paths had the machine in them is still read, and replaced.
 func TestVisualCopiesHaveAFilePerMachine(t *testing.T) {

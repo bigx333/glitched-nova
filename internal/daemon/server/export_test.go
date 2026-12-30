@@ -150,6 +150,10 @@ func (s *Server) PublishRemoteHint(h protocol.HintEvent) {
 	s.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h})
 }
 
+func (s *Server) ThreadGone(ctx context.Context, h protocol.HintEvent) protocol.HintEvent {
+	return s.threadGone(ctx, h)
+}
+
 func (s *Server) SaveVisualCopy(ctx context.Context, hostID string, a protocol.VisualArtifact, data []byte) error {
 	return s.saveVisualCopy(ctx, hostID, a, data, a.ContentType)
 }
