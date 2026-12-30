@@ -139,6 +139,7 @@ func TestEditingAMessageOnThePhone(t *testing.T) {
 // there to send again.
 func TestRefusedEditKeepsItsText(t *testing.T) {
 	be, st, sh, tt := messagePhone(t)
+	be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
 	save := func(edited string) (began string) {
 		t.Helper()
 		st.Toasts = nil
