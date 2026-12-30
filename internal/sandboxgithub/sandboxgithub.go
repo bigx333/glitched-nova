@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -106,7 +107,14 @@ func (s Setup) Prepare(getenv func(string) string) error {
 	if err := s.writeSystemConfig(getenv); err != nil {
 		return err
 	}
-	if _, err := os.Stat(s.gitConfig()); err != nil {
+	old, err := os.ReadFile(s.gitConfig())
+	if rest, user, ok := strings.Cut(string(old), "[user]\n"); ok {
+		// An older novad wrote the identity here. The hub may be away for long.
+		if err := cmp.Or(writeFile(s.identity(), "[user]\n"+user, 0o644), writeFile(s.gitConfig(), rest, 0o644)); err != nil {
+			return err
+		}
+	}
+	if err != nil {
 		// Until the hub says more, explain what is missing.
 		if err := s.WriteGitConfig(Reply{Access: protocol.SandboxGitHubAccess{State: protocol.GitHubAccessDisconnected}}); err != nil {
 			return err
@@ -126,7 +134,7 @@ func (s Setup) writeSystemConfig(getenv func(string) string) error {
 		machine = ""
 	}
 	want := "# Written by Nova.\n[include]\n\tpath = " + gitQuote(s.identity()) + "\n"
-	if off := getenv("GIT_CONFIG_NOSYSTEM"); off == "" || off == "0" || off == "false" {
+	if slices.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(getenv("GIT_CONFIG_NOSYSTEM"))) {
 		want += "\tpath = " + gitQuote(cmp.Or(machine, "/etc/gitconfig")) + "\n"
 	}
 	if old, err := os.ReadFile(s.systemConfig()); err == nil && strings.HasPrefix(string(old), want) {

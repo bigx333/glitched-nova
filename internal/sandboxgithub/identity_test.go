@@ -90,7 +90,7 @@ func TestOwnIdentityGoesBeforeTheHubs(t *testing.T) {
 func TestIdentityOfAnOlderNovad(t *testing.T) {
 	t.Parallel()
 	f := newFakeNovad(t, signedOut)
-	older := "[user]\n\tname = Older\n\temail = older@example.com\n"
+	older := "[url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n[user]\n\tname = Older\n\temail = older@example.com\n"
 	if err := os.WriteFile(f.gitConfig(), []byte(older), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +104,15 @@ func TestIdentityOfAnOlderNovad(t *testing.T) {
 	}
 	if got := email(); got != "older@example.com" {
 		t.Errorf("before the hub answers: %q", got)
+	}
+	repo := t.TempDir()
+	runGit(t, env, repo, "", "init", "-q")
+	runGit(t, env, repo, "", "config", "user.email", "work@example.com")
+	if got := runGit(t, env, repo, "", "config", "user.email"); got != "work@example.com" {
+		t.Errorf("before the hub answers, the repository's address loses to %q", got)
+	}
+	if got := runGit(t, env, "", "", "ls-remote", "--get-url", "git@github.com:o/r.git"); got != "https://github.com/o/r.git" {
+		t.Errorf("before the hub answers, the address is %q", got)
 	}
 	f.set(t, ready)
 	if got := email(); got != ready.Email {
