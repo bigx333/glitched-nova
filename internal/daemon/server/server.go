@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +52,19 @@ const (
 	DefaultReadLimit int64 = 68 << 20
 	// WSFragmentBytes splits outbound WebSocket messages > 1 MiB across frames.
 	WSFragmentBytes = 1 << 20
+	// wsPriorityResponseBytes is the payload threshold below which outbound
+	// WebSocket frames (control, events, errors, small RPCs) jump ahead of
+	// queued bulk responses to prevent head-of-line blocking.
+	wsPriorityResponseBytes = 64 << 10
+	// wsWriteChunkBytes splits large outbound WebSocket writes into chunks so
+	// each chunk proves forward progress on the connection.
+	wsWriteChunkBytes = 64 << 10
+	// wsWriteStallTimeout closes a server-side WebSocket connection if no write
+	// chunk makes forward progress for this long.
+	wsWriteStallTimeout = time.Minute
+	// wsMaxConsecutiveHighWrites bounds how many small/priority responses can
+	// overtake a waiting bulk response before one bulk response is dispatched.
+	wsMaxConsecutiveHighWrites = 16
 	// WSTicketTTL is the lifetime of a single-use short-lived WebSocket ticket.
 	WSTicketTTL = 60 * time.Second
 	// MaxAttachmentUploadBytes caps HTTP attachment uploads at 64 MiB. It is
@@ -211,7 +225,8 @@ type Server struct {
 	remoteThreadMeta   map[string]protocol.Thread
 	threadRoutes       map[string]string
 	disputedThreads    map[string][]string // the machines that have one, see findThread
-	threadRecordMu     sync.Mutex          // no thread is put on record and disputed at once
+	threadRecordMu          sync.Mutex    // no thread is put on record and disputed at once
+	threadsElsewhereTimeout time.Duration // optional test override; defaults to defaultThreadsElsewhereTimeout
 	remoteProjects     map[string]string
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
@@ -220,8 +235,10 @@ type Server struct {
 	remoteVisuals        map[string]remoteVisualOwner
 	remoteSubagentOwners map[string]string
 
-	remoteHistorySyncMu sync.Mutex
-	remoteHistorySync   map[remoteHistorySyncKey]*remoteHistorySyncState
+	remoteHistorySyncMu      sync.Mutex
+	remoteHistorySync        map[remoteHistorySyncKey]*remoteHistorySyncState
+	remoteHistoryHosts       map[string]*remoteHistoryHostState
+	remoteHistoryPageTimeout time.Duration // optional test override; defaults to defaultRemoteHistoryPageTimeout
 
 	prBodyMu    sync.Mutex
 	prBodyLocks map[string]*sync.Mutex
@@ -572,6 +589,7 @@ func New(cfg Config) (*Server, error) {
 		visualCopies:             make(map[visualCopyJob]bool),
 		remoteSubagentOwners:     make(map[string]string),
 		remoteHistorySync:        make(map[remoteHistorySyncKey]*remoteHistorySyncState),
+		remoteHistoryHosts:       make(map[string]*remoteHistoryHostState),
 		prBodyLocks:              make(map[string]*sync.Mutex),
 		tickets:                  make(map[string]wsTicket),
 		conns:                    make(map[*wsConn]struct{}),
@@ -2041,6 +2059,12 @@ type activeStream struct {
 	window *outputWindow
 }
 
+type wsQueuedWrite struct {
+	ctx     context.Context
+	payload []byte
+	done    chan error // buffered 1
+}
+
 type wsConn struct {
 	server       *Server
 	conn         *websocket.Conn
@@ -2051,7 +2075,13 @@ type wsConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	writeMu sync.Mutex
+	writeMu      sync.Mutex
+	writeHigh    []*wsQueuedWrite
+	writeBulk    []*wsQueuedWrite
+	writeRunning bool
+	writeClosed  bool
+	writeStall   time.Duration
+	writeFn      func(ctx context.Context, payload []byte) error // test hook
 
 	streamsMu sync.Mutex
 	streams   map[uint64]*activeStream
@@ -2078,6 +2108,11 @@ func (c *wsConn) closeNow() {
 
 func (c *wsConn) cleanup() {
 	c.cancel()
+	// Prevent detached RPCs from admitting new writer goroutines into c.wg
+	// once cleanup begins waiting.
+	c.writeMu.Lock()
+	c.writeClosed = true
+	c.writeMu.Unlock()
 	c.streamsMu.Lock()
 	for id, st := range c.streams {
 		if !st.detached {
@@ -2236,15 +2271,21 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	}
 	looked()
 	if err != nil {
-		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
+		if reqCtx.Err() != nil || c.ctx.Err() != nil {
+			return
+		}
+		_ = c.sendResponseContext(reqCtx, protocol.NewErrorResponse(req.ID, mapRPCError(err)))
+		return
+	}
+	if reqCtx.Err() != nil || c.ctx.Err() != nil {
 		return
 	}
 	frame, err := protocol.NewOKResponse(req.ID, res)
 	if err != nil {
-		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)))
+		_ = c.sendResponseContext(reqCtx, protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)))
 		return
 	}
-	_ = c.sendResponse(frame)
+	_ = c.sendResponseContext(reqCtx, frame)
 }
 
 // onSubscribedContextKey holds the function that an event stream calls once
@@ -2311,50 +2352,212 @@ func (c *wsConn) startStream(req protocol.Request) {
 					}
 				}
 			}
-			return c.sendResponse(frame)
+			return c.sendResponseContext(streamCtx, frame)
 		})
 
 		if err != nil && !errors.Is(err, context.Canceled) {
-			_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
+			_ = c.sendResponseContext(streamCtx, protocol.NewErrorResponse(req.ID, mapRPCError(err)))
 			return
 		}
 		if streamCtx.Err() == nil {
-			_ = c.sendResponse(protocol.NewStreamDone(req.ID))
+			_ = c.sendResponseContext(streamCtx, protocol.NewStreamDone(req.ID))
 		}
 	}()
 }
 
-// sendResponse writes a single NDJSON Response frame, fragmenting payloads
-// larger than WSFragmentBytes (1 MiB) across WebSocket continuation frames.
+// sendResponse writes a single NDJSON Response frame bound to the connection lifetime.
 func (c *wsConn) sendResponse(resp protocol.Response) error {
+	return c.sendResponseContext(nil, resp)
+}
+
+// sendResponseContext enqueues a single NDJSON Response frame on the connection's
+// prioritized writer. Small frames (control, events, errors, small RPC replies)
+// jump ahead of queued bulk responses, and frames whose reqCtx is canceled before
+// hitting the wire are dropped without consuming socket bandwidth.
+func (c *wsConn) sendResponseContext(reqCtx context.Context, resp protocol.Response) error {
+	if c.ctx.Err() != nil {
+		return c.ctx.Err()
+	}
+	if reqCtx != nil && reqCtx.Err() != nil {
+		return reqCtx.Err()
+	}
+
 	payload, err := json.Marshal(resp)
 	if err != nil {
 		return err
 	}
 	payload = append(payload, '\n')
 
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-
 	if c.ctx.Err() != nil {
 		return c.ctx.Err()
 	}
+	if reqCtx != nil && reqCtx.Err() != nil {
+		return reqCtx.Err()
+	}
 
-	if len(payload) <= WSFragmentBytes {
+	item := &wsQueuedWrite{
+		ctx:     reqCtx,
+		payload: payload,
+		done:    make(chan error, 1),
+	}
+	high := len(payload) <= wsPriorityResponseBytes
+
+	c.writeMu.Lock()
+	if c.writeClosed || c.ctx.Err() != nil {
+		c.writeMu.Unlock()
+		if err := c.ctx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	if reqCtx != nil && reqCtx.Err() != nil {
+		c.writeMu.Unlock()
+		return reqCtx.Err()
+	}
+	if high {
+		c.writeHigh = append(c.writeHigh, item)
+	} else {
+		c.writeBulk = append(c.writeBulk, item)
+	}
+	if !c.writeRunning {
+		c.writeRunning = true
+		c.wg.Add(1)
+		go c.runWriter()
+	}
+	c.writeMu.Unlock()
+
+	var reqDone <-chan struct{}
+	if reqCtx != nil {
+		reqDone = reqCtx.Done()
+	}
+	select {
+	case err := <-item.done:
+		return err
+	case <-reqDone:
+		c.dropQueuedWrite(item, high)
+		return reqCtx.Err()
+	case <-c.ctx.Done():
+		c.dropQueuedWrite(item, high)
+		return c.ctx.Err()
+	}
+}
+
+func (c *wsConn) dropQueuedWrite(item *wsQueuedWrite, high bool) bool {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	q := &c.writeBulk
+	if high {
+		q = &c.writeHigh
+	}
+	idx := slices.Index(*q, item)
+	if idx < 0 {
+		return false
+	}
+	*q = slices.Delete(*q, idx, idx+1)
+	return true
+}
+
+func (c *wsConn) runWriter() {
+	defer c.wg.Done()
+	highStreak := 0
+	for {
+		c.writeMu.Lock()
+		if c.ctx.Err() != nil {
+			err := c.ctx.Err()
+			for _, cand := range c.writeHigh {
+				cand.done <- err
+			}
+			for _, cand := range c.writeBulk {
+				cand.done <- err
+			}
+			c.writeHigh = nil
+			c.writeBulk = nil
+			c.writeRunning = false
+			c.writeMu.Unlock()
+			return
+		}
+		popLive := func(q *[]*wsQueuedWrite) *wsQueuedWrite {
+			for len(*q) > 0 {
+				cand := (*q)[0]
+				(*q)[0] = nil
+				*q = (*q)[1:]
+				if cand.ctx == nil || cand.ctx.Err() == nil {
+					return cand
+				}
+				cand.done <- cand.ctx.Err()
+			}
+			*q = nil
+			return nil
+		}
+
+		var item *wsQueuedWrite
+		if highStreak >= wsMaxConsecutiveHighWrites && len(c.writeBulk) > 0 {
+			item = popLive(&c.writeBulk)
+			highStreak = 0
+		}
+		if item == nil {
+			if item = popLive(&c.writeHigh); item != nil {
+				if len(c.writeBulk) > 0 {
+					highStreak++
+				} else {
+					highStreak = 0
+				}
+			} else {
+				item = popLive(&c.writeBulk)
+				highStreak = 0
+			}
+		}
+		if item == nil {
+			c.writeHigh = nil
+			c.writeBulk = nil
+			c.writeRunning = false
+			c.writeMu.Unlock()
+			return
+		}
+		c.writeMu.Unlock()
+
+		var err error
+		switch {
+		case c.ctx.Err() != nil:
+			err = c.ctx.Err()
+		case item.ctx != nil && item.ctx.Err() != nil:
+			err = item.ctx.Err()
+		case c.writeFn != nil:
+			err = c.writeFn(c.ctx, item.payload)
+		default:
+			err = c.writePayload(item.payload)
+		}
+		item.done <- err
+	}
+}
+
+// writePayload writes a single complete NDJSON WebSocket message, fragmenting
+// large payloads into chunks and closing the connection if no chunk makes
+// forward progress within the stall timeout.
+func (c *wsConn) writePayload(payload []byte) error {
+	stall := c.writeStall
+	if stall <= 0 {
+		stall = wsWriteStallTimeout
+	}
+	stalled := time.AfterFunc(stall, c.cancel)
+	defer stalled.Stop()
+
+	chunkSize := min(WSFragmentBytes, wsWriteChunkBytes)
+	if len(payload) <= chunkSize {
 		return c.conn.Write(c.ctx, websocket.MessageText, payload)
 	}
 
-	// Fragment large payloads (> 1 MiB) cleanly across continuation frames.
 	w, err := c.conn.Writer(c.ctx, websocket.MessageText)
 	if err != nil {
 		return err
 	}
-	for off := 0; off < len(payload); off += WSFragmentBytes {
-		end := min(off+WSFragmentBytes, len(payload))
+	for off := 0; off < len(payload); off += chunkSize {
+		end := min(off+chunkSize, len(payload))
 		if _, err := w.Write(payload[off:end]); err != nil {
 			_ = w.Close()
 			return err
 		}
+		stalled.Reset(stall)
 	}
 	return w.Close()
 }

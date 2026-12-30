@@ -117,20 +117,51 @@ type hostThreads struct {
 	protocol.ThreadListResult
 }
 
+const defaultThreadsElsewhereTimeout = 5 * time.Second
+
 // threadsElsewhere asks the connected machines for the threads that they run.
+// Each remote host is queried concurrently with a bounded timeout so a single
+// slow or wedged peer cannot stall captain.list or thread.list.
 func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListParams) []hostThreads {
 	p.HostID = hosts.LocalHostIDAlias
+	remotes := s.onlineRemoteHosts(ctx)
+	if len(remotes) == 0 {
+		return nil
+	}
+	timeout := s.threadsElsewhereTimeout
+	if timeout <= 0 {
+		timeout = defaultThreadsElsewhereTimeout
+	}
+
+	results := make([]hostThreads, len(remotes))
+	ok := make([]bool, len(remotes))
+	var wg sync.WaitGroup
+	for i, h := range remotes {
+		wg.Go(func() {
+			callCtx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			l := hostThreads{hostID: h.ID}
+			if s.proxyTypedRPC(callCtx, h.ID, protocol.MethodThreadList, p, &l.ThreadListResult) != nil {
+				return
+			}
+			for j := range l.Threads {
+				th := &l.Threads[j]
+				th.HostID, th.Kind = h.ID, cmp.Or(th.Kind, p.Kind)
+			}
+			results[i] = l
+			ok[i] = true
+		})
+	}
+	wg.Wait()
+
 	var lists []hostThreads
 	on := map[string][]string{}
-	for _, h := range s.onlineRemoteHosts(ctx) {
-		l := hostThreads{hostID: h.ID}
-		if s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, p, &l.ThreadListResult) != nil {
+	for i, l := range results {
+		if !ok[i] {
 			continue
 		}
-		for i := range l.Threads {
-			th := &l.Threads[i]
-			th.HostID, th.Kind = h.ID, cmp.Or(th.Kind, p.Kind)
-			on[th.ID] = append(on[th.ID], h.ID)
+		for _, th := range l.Threads {
+			on[th.ID] = append(on[th.ID], l.hostID)
 		}
 		lists = append(lists, l)
 	}

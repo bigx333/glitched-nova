@@ -130,6 +130,7 @@ func OpenClientCache(ctx context.Context, path string) (*ClientCache, error) {
 			requests_json TEXT NOT NULL DEFAULT '[]',
 			queue_json TEXT NOT NULL DEFAULT '[]',
 			reply_actions_json TEXT NOT NULL DEFAULT '[]',
+			active_run_id TEXT NOT NULL DEFAULT '',
 			updated_at INTEGER NOT NULL,
 			PRIMARY KEY (hub_key, thread_id)
 		)`,
@@ -158,6 +159,10 @@ func OpenClientCache(ctx context.Context, path string) (*ClientCache, error) {
 			_ = db.Close()
 			return nil, fmt.Errorf("client: init sqlite cache schema: %w", err)
 		}
+	}
+	if err := ensureClientThreadMetaActiveRunID(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("client: migrate sqlite cache schema: %w", err)
 	}
 	_ = os.Chmod(path, 0o600)
 	return &ClientCache{path: path, db: db}, nil
@@ -336,27 +341,34 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 	}
 
 	key := normalizeProviderCacheHubKey(hubKey)
-	metaRows, err := db.Query(ctx, `SELECT high_seq, remote_has_more, requests_json, queue_json, reply_actions_json
+	metaRows, err := db.Query(ctx, `SELECT high_seq, remote_has_more, requests_json, queue_json, reply_actions_json, COALESCE(active_run_id, '')
 		FROM client_thread_meta WHERE hub_key = ? AND thread_id = ?`, key, threadID)
-	if err != nil || len(metaRows.Values) == 0 || len(metaRows.Values[0]) < 5 {
+	if err != nil || len(metaRows.Values) == 0 || len(metaRows.Values[0]) < 6 {
 		return protocol.MessageListResult{}, false
 	}
 	mr := metaRows.Values[0]
 	highSeq := clientCacheInt64(mr[0])
 	remoteHasMore := clientCacheInt64(mr[1]) != 0
+	activeRunID := strings.TrimSpace(clientCacheString(mr[5]))
 
 	var (
 		beforeCreated int64
+		beforeTime    time.Time
 		hasBefore     bool
 	)
 	if p.BeforeID != "" {
-		bRows, berr := db.Query(ctx, `SELECT created_at FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`,
+		bRows, berr := db.Query(ctx, `SELECT created_at, payload_json FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?`,
 			key, threadID, p.BeforeID)
 		if berr != nil {
 			return protocol.MessageListResult{}, false
 		}
 		if len(bRows.Values) > 0 {
 			beforeCreated = clientCacheInt64(bRows.Values[0][0])
+			beforeTime = time.UnixMilli(beforeCreated).UTC()
+			var bm protocol.Message
+			if json.Unmarshal([]byte(clientCacheString(bRows.Values[0][1])), &bm) == nil && !bm.CreatedAt.IsZero() {
+				beforeTime = bm.CreatedAt
+			}
 			hasBefore = true
 		} else {
 			return protocol.MessageListResult{Messages: []protocol.Message{}, HighSeq: highSeq, Cached: true, OwnCopy: true}, true
@@ -395,13 +407,18 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 	if err != nil {
 		return protocol.MessageListResult{}, false
 	}
-	turnItems := make([]protocol.TurnItem, 0, len(itemRows.Values))
+	allTurnItems := make([]protocol.TurnItem, 0, len(itemRows.Values))
 	for _, ir := range itemRows.Values {
 		var item protocol.TurnItem
 		if jerr := json.Unmarshal([]byte(clientCacheString(ir[0])), &item); jerr == nil {
-			turnItems = append(turnItems, item)
+			allTurnItems = append(allTurnItems, item)
 		}
 	}
+	var resActiveRunID string
+	if !hasBefore {
+		resActiveRunID = activeRunID
+	}
+	turnItems := filterClientTurnItemsForPage(messages, allTurnItems, hasBefore, beforeTime, hasMore, resActiveRunID)
 
 	var (
 		requests     []protocol.RuntimeRequest
@@ -418,6 +435,7 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 		Requests:     requests,
 		Queue:        queue,
 		ReplyActions: replyActions,
+		ActiveRunID:  resActiveRunID,
 		HasMore:      hasMore,
 		HighSeq:      highSeq,
 		Cached:       true,
@@ -556,16 +574,17 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 	if p.BeforeID == "" {
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `INSERT INTO client_thread_meta
-				(hub_key, thread_id, remote_has_more, high_seq, requests_json, queue_json, reply_actions_json, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				(hub_key, thread_id, remote_has_more, high_seq, requests_json, queue_json, reply_actions_json, active_run_id, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(hub_key, thread_id) DO UPDATE SET
 					remote_has_more = CASE WHEN excluded.remote_has_more = 0 OR ? THEN excluded.remote_has_more ELSE client_thread_meta.remote_has_more END,
 					high_seq = excluded.high_seq,
 					requests_json = excluded.requests_json,
 					queue_json = excluded.queue_json,
 					reply_actions_json = excluded.reply_actions_json,
+					active_run_id = excluded.active_run_id,
 					updated_at = excluded.updated_at`,
-			Args: []any{key, threadID, hasMoreInt, res.HighSeq, string(reqsJSON), string(queueJSON), string(actionsJSON), now, pastGap},
+			Args: []any{key, threadID, hasMoreInt, res.HighSeq, string(reqsJSON), string(queueJSON), string(actionsJSON), strings.TrimSpace(res.ActiveRunID), now, pastGap},
 		})
 	} else {
 		// Older-page load: NEVER advance the latest-page high_seq, because newer
@@ -641,16 +660,61 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		Args: []any{key, threadID, key, threadID, maxClientCachedMessages},
 	})
 
-	// Every page has all turn items. Only the latest page, whose age is known,
-	// may replace them.
+	// Turn items are page-scoped: merge items from every page (protecting newer
+	// cached item versions and messages) and replace only items covered by a
+	// latest-page refresh without dropping tools on retained older messages.
 	if p.BeforeID == "" {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `DELETE FROM client_turn_items WHERE hub_key = ? AND thread_id = ?`,
-			Args: []any{key, threadID},
-		})
+		if !res.HasMore || pastGap {
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `DELETE FROM client_turn_items WHERE hub_key = ? AND thread_id = ?`,
+				Args: []any{key, threadID},
+			})
+		} else if len(res.Messages) > 0 {
+			oldest := oldestClientMessageTime(res.Messages)
+			deleteIDs, err := clientTurnItemIDsToReplace(ctx, db, key, threadID, res.Messages, oldest)
+			if err != nil {
+				return err
+			}
+			for _, id := range deleteIDs {
+				stmts = append(stmts, sqlite.Statement{
+					SQL:  `DELETE FROM client_turn_items WHERE hub_key = ? AND thread_id = ? AND id = ?`,
+					Args: []any{key, threadID, id},
+				})
+			}
+		}
+	}
+
+	if len(res.TurnItems) > 0 {
+		var (
+			allMsgsStale    bool
+			existingItemMod map[string]time.Time
+		)
+		if p.BeforeID != "" {
+			allMsgsStale, err = allClientMessagesStale(ctx, db, key, threadID, res.Messages)
+			if err != nil {
+				return err
+			}
+			existingItemMod, err = existingClientTurnItemUpdatedAt(ctx, db, key, threadID)
+			if err != nil {
+				return err
+			}
+		}
 		for _, item := range res.TurnItems {
 			if strings.TrimSpace(item.ID) == "" {
 				continue
+			}
+			if p.BeforeID != "" {
+				prevMod, exists := existingItemMod[item.ID]
+				itemMod := clientTurnItemUpdatedAt(item)
+				if allMsgsStale {
+					// Reject unseen or older/undated items from a stale older page,
+					// while still letting a demonstrably newer item update win.
+					if !exists || !itemMod.After(prevMod) {
+						continue
+					}
+				} else if exists && prevMod.After(itemMod) {
+					continue
+				}
 			}
 			payload, ierr := json.Marshal(item)
 			if ierr != nil {
@@ -669,6 +733,209 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 
 	_, err = db.Transaction(ctx, stmts)
 	return err
+}
+
+func clientTurnItemUpdatedAt(it protocol.TurnItem) time.Time {
+	if !it.UpdatedAt.IsZero() {
+		return it.UpdatedAt
+	}
+	return it.CreatedAt
+}
+
+func ensureClientThreadMetaActiveRunID(ctx context.Context, db *sqlite.DB) error {
+	rows, err := db.Query(ctx, `PRAGMA table_info(client_thread_meta)`)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows.Values {
+		if len(r) > 1 && clientCacheString(r[1]) == "active_run_id" {
+			return nil
+		}
+	}
+	_, err = db.Execute(ctx, `ALTER TABLE client_thread_meta ADD COLUMN active_run_id TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
+func clientTurnItemIDsToReplace(ctx context.Context, db *sqlite.DB, key, threadID string, pageMsgs []protocol.Message, oldest time.Time) ([]string, error) {
+	itemRows, err := db.Query(ctx, `SELECT id, created_at,
+		COALESCE(json_extract(payload_json, '$.createdAt'), ''),
+		COALESCE(json_extract(payload_json, '$.messageId'), ''),
+		COALESCE(json_extract(payload_json, '$.runId'), ''),
+		COALESCE(json_extract(payload_json, '$.phase'), '')
+		FROM client_turn_items WHERE hub_key = ? AND thread_id = ?`, key, threadID)
+	if err != nil || len(itemRows.Values) == 0 {
+		return nil, err
+	}
+	oldestMs := oldest.UTC().UnixMilli()
+	retRows, err := db.Query(ctx, `SELECT id, created_at,
+		COALESCE(json_extract(payload_json, '$.createdAt'), ''),
+		COALESCE(json_extract(payload_json, '$.runId'), '')
+		FROM client_messages
+		WHERE hub_key = ? AND thread_id = ? AND created_at <= ?`, key, threadID, oldestMs)
+	if err != nil {
+		return nil, err
+	}
+	retainedMsgs := make(map[string]bool, len(retRows.Values))
+	retainedRuns := make(map[string]bool, len(retRows.Values))
+	for _, r := range retRows.Values {
+		created := time.UnixMilli(clientCacheInt64(r[1])).UTC()
+		if raw := clientCacheString(r[2]); raw != "" {
+			if parsed, perr := time.Parse(time.RFC3339Nano, raw); perr == nil && !parsed.IsZero() {
+				created = parsed
+			}
+		}
+		if !created.After(oldest) {
+			retainedMsgs[clientCacheString(r[0])] = true
+			if runID := clientCacheString(r[3]); runID != "" {
+				retainedRuns[runID] = true
+			}
+		}
+	}
+	pageMsgIDs := make(map[string]bool, len(pageMsgs))
+	pageRunIDs := make(map[string]bool, len(pageMsgs))
+	for _, m := range pageMsgs {
+		if m.ID != "" {
+			pageMsgIDs[m.ID] = true
+		}
+		if m.RunID != "" {
+			pageRunIDs[m.RunID] = true
+		}
+	}
+	var drop []string
+	for _, r := range itemRows.Values {
+		id := clientCacheString(r[0])
+		created := time.UnixMilli(clientCacheInt64(r[1])).UTC()
+		if raw := clientCacheString(r[2]); raw != "" {
+			if parsed, perr := time.Parse(time.RFC3339Nano, raw); perr == nil && !parsed.IsZero() {
+				created = parsed
+			}
+		}
+		msgID := clientCacheString(r[3])
+		runID := clientCacheString(r[4])
+		phase := protocol.TurnItemPhase(clientCacheString(r[5]))
+		switch {
+		case msgID != "":
+			if pageMsgIDs[msgID] || !retainedMsgs[msgID] {
+				drop = append(drop, id)
+			}
+		case phase == protocol.TurnPhaseForming || phase == protocol.TurnPhaseRunning:
+			drop = append(drop, id)
+		case runID != "":
+			if pageRunIDs[runID] || (!retainedRuns[runID] && created.After(oldest)) {
+				drop = append(drop, id)
+			}
+		default:
+			if created.After(oldest) {
+				drop = append(drop, id)
+			}
+		}
+	}
+	return drop, nil
+}
+
+func allClientMessagesStale(ctx context.Context, db *sqlite.DB, key, threadID string, msgs []protocol.Message) (bool, error) {
+	if len(msgs) == 0 {
+		return false, nil
+	}
+	var minCreated, maxCreated int64
+	for i, m := range msgs {
+		ts := m.CreatedAt.UTC().UnixMilli()
+		if i == 0 || ts < minCreated {
+			minCreated = ts
+		}
+		if i == 0 || ts > maxCreated {
+			maxCreated = ts
+		}
+	}
+	rows, err := db.Query(ctx, `SELECT id, updated_at FROM client_messages
+		WHERE hub_key = ? AND thread_id = ? AND created_at >= ? AND created_at <= ?`,
+		key, threadID, minCreated, maxCreated)
+	if err != nil {
+		return false, err
+	}
+	existing := make(map[string]int64, len(rows.Values))
+	for _, r := range rows.Values {
+		existing[clientCacheString(r[0])] = clientCacheInt64(r[1])
+	}
+	nonEmpty, stale := 0, 0
+	for _, m := range msgs {
+		if strings.TrimSpace(m.ID) == "" {
+			continue
+		}
+		nonEmpty++
+		if prev, ok := existing[m.ID]; ok && prev > clientMessageUpdatedAt(m) {
+			stale++
+		}
+	}
+	return nonEmpty > 0 && stale == nonEmpty, nil
+}
+
+func existingClientTurnItemUpdatedAt(ctx context.Context, db *sqlite.DB, key, threadID string) (map[string]time.Time, error) {
+	rows, err := db.Query(ctx, `SELECT id, COALESCE(json_extract(payload_json, '$.updatedAt'), ''), created_at
+		FROM client_turn_items WHERE hub_key = ? AND thread_id = ?`, key, threadID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(rows.Values))
+	for _, r := range rows.Values {
+		ts := time.UnixMilli(clientCacheInt64(r[2])).UTC()
+		if raw := clientCacheString(r[1]); raw != "" {
+			if parsed, perr := time.Parse(time.RFC3339Nano, raw); perr == nil && !parsed.IsZero() {
+				ts = parsed
+			}
+		}
+		out[clientCacheString(r[0])] = ts
+	}
+	return out, nil
+}
+
+func filterClientTurnItemsForPage(messages []protocol.Message, items []protocol.TurnItem, hasBefore bool, beforeTime time.Time, hasMore bool, activeRunID string) []protocol.TurnItem {
+	if len(messages) == 0 {
+		if hasBefore {
+			return []protocol.TurnItem{}
+		}
+		return items
+	}
+	msgIDs := make(map[string]bool, len(messages))
+	runIDs := make(map[string]bool, len(messages))
+	var oldest time.Time
+	for i, m := range messages {
+		if m.ID != "" {
+			msgIDs[m.ID] = true
+		}
+		if m.RunID != "" {
+			runIDs[m.RunID] = true
+		}
+		if i == 0 || m.CreatedAt.Before(oldest) {
+			oldest = m.CreatedAt
+		}
+	}
+	out := make([]protocol.TurnItem, 0, len(items))
+	for _, it := range items {
+		switch {
+		case !hasBefore && (it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning || (activeRunID != "" && it.RunID == activeRunID)):
+			out = append(out, it)
+		case it.MessageID != "":
+			if msgIDs[it.MessageID] {
+				out = append(out, it)
+			}
+		case it.RunID != "" && runIDs[it.RunID]:
+			out = append(out, it)
+		case it.CreatedAt.IsZero():
+			if !hasBefore {
+				out = append(out, it)
+			}
+		case !hasBefore:
+			if !hasMore || !it.CreatedAt.Before(oldest) {
+				out = append(out, it)
+			}
+		default:
+			if it.CreatedAt.Before(beforeTime) && (!hasMore || !it.CreatedAt.Before(oldest)) {
+				out = append(out, it)
+			}
+		}
+	}
+	return out
 }
 
 // DeleteThreadHistory removes a single thread's cached rows for hubKey.

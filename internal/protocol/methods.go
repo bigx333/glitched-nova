@@ -938,6 +938,7 @@ type MessageListResult struct {
 	// ReplyActions holds every reply action of the thread, including ones
 	// whose reply is outside this page or not yet flushed.
 	ReplyActions []ReplyAction `json:"replyActions,omitempty"`
+	ActiveRunID  string        `json:"activeRunId,omitempty"`
 	HasMore      bool          `json:"hasMore"`
 	HighSeq      int64         `json:"highSeq"`
 	Cached       bool          `json:"cached,omitempty"`
