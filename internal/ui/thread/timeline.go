@@ -2850,7 +2850,6 @@ func threadSendParams(st *state.AppState, cs *composerState, threadID, busyDeliv
 		Delivery: cmp.Or(busyDelivery, busyDeliveryFor(st, cs, threadID)),
 	}
 	if cs != nil {
-		params.PermissionMode = cs.PermissionMode.Peek()
 		params.ProviderID = cs.ProviderID.Peek()
 		params.ModelID = cs.ModelID.Peek()
 		params.Effort = cs.Effort.Peek()
@@ -2890,8 +2889,8 @@ func InterruptPendingSteer(st *state.AppState, threadID, msgID string) {
 	}
 	setSteerPending(st, threadID, msgID, false)
 	var res protocol.MessageInterruptSteerResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
+	st.RunAfterAccessPick(threadID, 20*time.Second, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
 			ThreadID:  threadID,
 			MessageID: msgID,
 		}, &res)

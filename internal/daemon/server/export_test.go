@@ -289,3 +289,15 @@ func (s *Server) LockLifecycle(sandboxID string) (unlock func()) {
 func (s *Server) WaitingForLifecycle(sandboxID string) int {
 	return s.sandboxLifecycleLocks.Waiting(sandboxID)
 }
+
+// CreateCrewElsewhere is one try of a crew launch on a machine that is there.
+func (s *Server) CreateCrewElsewhere(ctx context.Context, p protocol.LaunchStartParams) error {
+	_, err := s.createCrewElsewhere(ctx, p)
+	return err
+}
+
+// WaitingForCollection returns how many wait until the crew on a machine have
+// been collected.
+func (s *Server) WaitingForCollection(hostID string) int {
+	return s.subagentPeerLocks.Waiting("crew:" + hostID)
+}

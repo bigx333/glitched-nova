@@ -6,6 +6,10 @@ import "time"
 // for the GitHub login whenever git or gh needs it.
 const CapabilitySandboxGitHub = "sandbox-github"
 
+// CapabilityKeepLowerAccess is advertised by a daemon that knows
+// ThreadUpdateParams.KeepLowerAccess.
+const CapabilityKeepLowerAccess = "keep-lower-access"
+
 // GitHubAccessState says whether managed sandboxes can use the hub's GitHub
 // login, or why not.
 type GitHubAccessState string

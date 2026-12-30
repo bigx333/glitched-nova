@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -56,21 +57,16 @@ func lowerPermissionMode(a, b protocol.PermissionMode) protocol.PermissionMode {
 // defaultPermissionMode is what a thread or automation without a mode of its
 // own runs with today.
 func (s *Server) defaultPermissionMode(ctx context.Context) protocol.PermissionMode {
-	if prefs, err := s.store.GetPreferences(ctx); err == nil && !isUnsetMode(prefs.DefaultPermissions) {
-		return prefs.DefaultPermissions
-	}
-	return protocol.PermissionSupervised
+	return s.effectivePermissionMode(ctx, protocol.Thread{})
 }
 
 // effectivePermissionMode is what a turn of a local thread runs with.
 func (s *Server) effectivePermissionMode(ctx context.Context, t protocol.Thread) protocol.PermissionMode {
-	if t.Subagent != nil && t.Subagent.Placement == protocol.SubagentPlacementShared {
-		return protocol.PermissionPlan
+	mode, err := hosts.AccessOf(ctx, t, s.store.GetPreferences)
+	if err != nil {
+		return protocol.PermissionSupervised
 	}
-	if isUnsetMode(t.PermissionMode) {
-		return s.defaultPermissionMode(ctx)
-	}
-	return t.PermissionMode
+	return mode
 }
 
 // drivenPermissionMode is the most that a message to a local thread can use: a
@@ -110,6 +106,32 @@ func (s *Server) agentCeiling(ctx context.Context) protocol.PermissionMode {
 		return s.effectivePermissionMode(ctx, own)
 	}
 	return protocol.PermissionSupervised
+}
+
+// accessToSend is asked, or the default if that is blank, for a thread on
+// another machine. An agent gives no more than it has by now, and the hub has
+// that on record too if the thread is the Captain captainID.
+func (s *Server) accessToSend(ctx context.Context, asked protocol.PermissionMode, captainID string) (protocol.PermissionMode, error) {
+	mode, err := hosts.AccessOf(ctx, protocol.Thread{PermissionMode: asked}, s.store.GetPreferences)
+	id := agentThreadFromContext(ctx)
+	if err != nil || rpcScopeFromContext(ctx) != protocol.ScopeAgent || id == "" {
+		return mode, err // Without a thread of its own, an agent was held to Supervised.
+	}
+	own, err := s.store.GetThread(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	most, err := hosts.AccessOf(ctx, own, s.store.GetPreferences)
+	if err != nil {
+		return "", err
+	}
+	if most.AllowsLess(mode) {
+		mode = most
+		if captainID != "" {
+			err = s.store.SetRemoteCaptainMode(ctx, captainID, mode)
+		}
+	}
+	return mode, err
 }
 
 func sameCrew(a, b protocol.Thread) bool {
@@ -427,6 +449,7 @@ func (s *Server) holdThreadCreate(ctx context.Context, req protocol.Request) (an
 			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: upID}, &up)
 		} else {
 			up, err = s.store.GetThread(ctx, upID)
+			up.PermissionMode = s.effectivePermissionMode(ctx, up)
 		}
 		if err != nil {
 			return nil, forbidden("parent thread %q not found", upID)

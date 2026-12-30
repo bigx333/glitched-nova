@@ -15,7 +15,7 @@ import (
 
 // IsOpen says that pr can still be merged or closed.
 func IsOpen(pr *protocol.PullRequest) bool {
-	return pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft
+	return state.OpenPull(pr.State)
 }
 
 // Busy, Commenting, Reviewing, StartingThread and Creating say that such a
