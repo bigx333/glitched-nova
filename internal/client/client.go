@@ -855,7 +855,7 @@ func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, prot
 		HTTPHeader: headers,
 	})
 	if err != nil {
-		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", cfg.WSURL, HubRequestError(err))
+		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err))
 	}
 	conn.SetReadLimit(c.opts.ReadLimit)
 	return conn, cfg, nil

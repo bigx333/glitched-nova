@@ -47,12 +47,20 @@ func checkHubRedirect(from, to *url.URL) error {
 	if wasSecure && !secure {
 		return ErrHubTLSDowngrade
 	}
-	if strings.EqualFold(from.Hostname(), to.Hostname()) {
+	if sameHostName(from.Hostname(), to.Hostname()) {
 		if wasSecure == secure && portOf(from) == portOf(to) || !wasSecure && secure && portOf(from) == "80" && portOf(to) == "443" {
 			return nil
 		}
 	}
 	return &HubRedirectError{From: originOf(from), To: originOf(to)}
+}
+
+// sameHostName ignores case, except in the zone of an IPv6 address, which names
+// a network interface.
+func sameHostName(a, b string) bool {
+	a, zoneA, _ := strings.Cut(a, "%")
+	b, zoneB, _ := strings.Cut(b, "%")
+	return strings.EqualFold(a, b) && zoneA == zoneB
 }
 
 func portOf(u *url.URL) string {
@@ -66,6 +74,14 @@ func portOf(u *url.URL) string {
 }
 
 func originOf(u *url.URL) string { return u.Scheme + "://" + u.Host }
+
+// shortHubURL is raw without its path and query, for a message.
+func shortHubURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		return originOf(u)
+	}
+	return "the hub"
+}
 
 // HubRequestError is the error of a request to a hub without the paths and
 // queries that net/http puts into it, of the request and of a redirect. They
@@ -82,11 +98,7 @@ func HubRequestError(err error) error {
 		return err
 	}
 	clean := *failed
-	if u, perr := url.Parse(failed.URL); perr == nil && u.Host != "" {
-		clean.URL = originOf(u)
-	} else {
-		clean.URL = "the hub"
-	}
+	clean.URL = shortHubURL(failed.URL)
 	if strings.Contains(failed.Err.Error(), "Location header") {
 		clean.Err = errors.New("it redirects to an invalid address")
 	}

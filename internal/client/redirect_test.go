@@ -31,6 +31,8 @@ func TestHubRedirects(t *testing.T) {
 		{"http://hub/healthz", "http://evil/healthz", "other"},
 		{"http://hub/healthz", "https://evil/healthz", "other"},
 		{"https://example.com/healthz", "https://hub.example.com/healthz", "other"},
+		{"http://[fe80::1%25eth0]:5000/", "http://[FE80::1%25eth0]:5000/x", ""},
+		{"http://[fe80::1%25eth0]:5000/", "http://[fe80::1%25ETH0]:5000/x", "other"},
 		{"https://hub/healthz", "http://hub/healthz", "plain"},
 		{"https://hub/healthz", "http://evil/healthz", "plain"},
 	} {
@@ -144,7 +146,7 @@ func TestHubErrorsKeepAddressesShort(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer hub.Close()
-	cli, err := New(Options{HTTPClient: hub.Client(), StaticConfig: &protocol.BootstrapConfig{HTTPURL: hub.URL + "?_token=secret", WSURL: "wss://unused/ws", Token: "t"}})
+	cli, err := New(Options{HTTPClient: hub.Client(), StaticConfig: &protocol.BootstrapConfig{HTTPURL: hub.URL + "?_token=secret", WSURL: "wss" + strings.TrimPrefix(hub.URL, "https") + "/ws?_token=secret", Token: "t"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +156,9 @@ func TestHubErrorsKeepAddressesShort(t *testing.T) {
 		_, _, err := cli.DownloadAttachment(t.Context(), "a")
 		if err == nil || strings.Contains(err.Error(), "secret") {
 			t.Errorf("to %s: %v", loc, err)
+		}
+		if _, _, err := cli.dialOnce(t.Context()); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("socket to %s: %v", loc, err)
 		}
 	}
 	hub.Close()
