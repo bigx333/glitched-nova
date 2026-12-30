@@ -130,3 +130,13 @@ func TestPhoneContentsFollowTheChat(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, fmt.Sprint("Question ", 3), "One more", "Image attachment")
 }
+
+// The sheet works with the chat's list, so it goes with it.
+func TestPhoneContentsCloseWithTheList(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 5, false)
+	openChatContents(t, tt)
+	changeChat(st, tt, func() { st.ActiveMessages[toolsThread], st.ActiveTurnItems[toolsThread] = nil, nil })
+	if sh.contents.open.Peek() || sh.chatView != nil {
+		t.Errorf("open %t, list kept %t", sh.contents.open.Peek(), sh.chatView != nil)
+	}
+}
