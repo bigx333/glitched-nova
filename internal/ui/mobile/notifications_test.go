@@ -8,7 +8,7 @@ func TestNotificationSwitchIsThePhonesOwn(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.Preferences.SystemNotifications = true
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	var heard []bool
 	sh.OnNotifications = func(on bool) { heard = append(heard, on) }

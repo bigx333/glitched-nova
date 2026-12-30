@@ -85,7 +85,7 @@ func TestNeedsYouIsTheSameOnPhoneAndDesktop(t *testing.T) {
 	}
 
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.ActiveTab = TabMore
 	phone := newPhoneTester(st, sh)
 	tapByLabel(t, phone, "4 Needs you")
 	advanceFrames(phone, 600*time.Millisecond)
@@ -111,7 +111,7 @@ func TestNeedsYouOpensThreadsWithTheirCard(t *testing.T) {
 	st := needsYouState()
 	sh := NewShell()
 	tt := newPhoneTester(st, sh)
-	for tab := TabInbox; tab <= TabMachines; tab++ {
+	for tab := TabInbox; tab <= TabMore; tab++ {
 		sh.ActiveTab = tab
 		sh.Sync()
 		st.Notify()

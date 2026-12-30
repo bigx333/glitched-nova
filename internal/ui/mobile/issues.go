@@ -56,6 +56,7 @@ func (s *Shell) watchIssuesHub(st *state.AppState) {
 		}
 		is.hubEpoch = epoch
 		is.open.Set("")
+		s.forgetHub()
 		is.project.Set("")
 		is.stateSheet.Set(false)
 		is.formSheet.Set(false)
@@ -382,18 +383,6 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		_ = st.Track(state.DomainData)
 		return st.FindIssue(id)
 	}
-	goBack := func() {
-		mygo.Haptics.Selection()
-		is.open.Set("")
-		s.ActiveTab = TabIssues
-		s.activeTabSig.Set(TabIssues)
-		s.touch()
-	}
-	ui.Shortcut(0, ui.KeyEscape, func() {
-		if !s.anySheetOpen() {
-			goBack()
-		}
-	})
 	// The comments are read as the issue opens, and as they change.
 	ui.Watch(func() state.TableRev {
 		_ = st.Track(state.DomainData, state.DomainConnection)
@@ -406,9 +395,7 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		}
 		return "Issue"
 	}, func() {
-		navIconButton("mobile-issue-back", "Back", func() {
-			theme.Icon("chevron.left", IconNav, style.Palette.Text)
-		}).OnClick(goBack)
+		backButton(st, s, "mobile-issue-back")
 	}, func() {
 		ui.Show(func() bool { return issue() != nil }, func() {
 			navIconButton("mobile-issue-edit", "Edit issue", func() {
@@ -420,7 +407,7 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		})
 	})
 
-	scroll := ui.NewScrollState()
+	scroll := s.screenScroll(st)
 	c := ui.Current()
 	ui.Watch(func() bool { return is.talk.Posting(id) }, func(on, was bool) {
 		if was && !on {

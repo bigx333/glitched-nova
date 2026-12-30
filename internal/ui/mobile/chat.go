@@ -647,21 +647,7 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 							mygo.Haptics.Medium()
 							st.DismissPendingLaunch(pendingID)
 							if s != nil {
-								if s.ActiveThreadID == pendingID {
-									s.ActiveThreadID = ""
-								}
-								if s.LastThreadID == pendingID {
-									s.LastThreadID = ""
-								}
-								s.ComposingNew = false
-								if isCaptain {
-									s.ActiveTab = TabAgents
-									s.activeTabSig.Set(TabAgents)
-								} else {
-									s.ActiveTab = TabInbox
-									s.activeTabSig.Set(TabInbox)
-								}
-								s.touch()
+								s.leaveThread(st, pendingID, isCaptain)
 							}
 							st.Touch(state.DomainThreads, state.DomainData)
 						})
@@ -1223,6 +1209,14 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 	})
 }
 
+// listTab is the tab that lists a thread or a Captain.
+func listTab(captain bool) int {
+	if captain {
+		return TabAgents
+	}
+	return TabInbox
+}
+
 func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threadID string) {
 	if st == nil || threadID == "" {
 		return
@@ -1235,20 +1229,7 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	gone := func() {
 		st.RemoveThread(threadID)
 		if s != nil {
-			if s.LastThreadID == threadID {
-				s.LastThreadID = ""
-			}
-			if s.ActiveThreadID == threadID {
-				s.ActiveThreadID = ""
-				s.ComposingNew = false
-				tab := TabInbox
-				if isCaptain {
-					tab = TabAgents
-				}
-				s.ActiveTab = tab
-				s.activeTabSig.Set(tab)
-			}
-			s.touch()
+			s.leaveThread(st, threadID, isCaptain)
 		}
 		st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
 	}
@@ -3011,7 +2992,7 @@ func sendMobileMessage(
 			InitialPrompt:  text,
 			AttachmentIDs:  attachmentIDs(atts),
 		})
-		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
+		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
 		return
 	}
 	th, ok := chatThread(st, threadID)

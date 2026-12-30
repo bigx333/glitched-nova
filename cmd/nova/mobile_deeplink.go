@@ -101,11 +101,8 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		}
 		// A notification's link names its hub, as another may be in use now.
 		if hub := u.Query().Get("hub"); hub != "" && st != nil && hub != st.ActiveHub.ID {
-			sh.ActiveThreadID = ""
-			sh.ComposingNew = false
-			sh.ActiveTab = mobile.TabMachines
+			sh.OpenMachines()
 			st.PushToast(state.ToastInfo, "This thread is on another hub", "Switch to that hub to open it.")
-			sh.Sync()
 			return true
 		}
 		sh.ActiveThreadID = id
@@ -132,10 +129,7 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		sh.Sync()
 		return true
 	case "machines", "hosts", "hubs":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabMachines
-		sh.Sync()
+		sh.OpenMachines()
 		return true
 	case "pair":
 		q := u.Query()

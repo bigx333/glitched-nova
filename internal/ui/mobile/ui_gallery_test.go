@@ -63,6 +63,8 @@ func openTab(tab int) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.ActiveTab = tab }
 }
 
+func openMachines(g *mobileGallery) { g.sh.OpenMachines() }
+
 // needsYouScene adds a Captain with a question to the waiting threads, and
 // opens the Needs you list.
 func needsYouScene(open bool) func(*mobileGallery) {
@@ -489,7 +491,7 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "needs-you-list", setup: needsYouScene(true)},
 		{name: "needs-you-bar", setup: needsYouScene(false)},
-		{name: "needs-you-bar-machines", setup: openTab(TabMachines)},
+		{name: "needs-you-bar-machines", setup: openMachines},
 		{name: "needs-you-list-empty", fixture: galEmpty, setup: func(g *mobileGallery) { g.sh.NeedsYouSheetOpen = true }},
 		{name: "needs-you-chat", setup: openChat(galClarify)},
 		{name: "toast", setup: func(g *mobileGallery) {
@@ -687,23 +689,24 @@ func mobileGalleryScenes() []mobileScene {
 			openIssueForm(g.st, g.sh.issues, "i0")
 			g.sh.issues.forms["i0"].problem.Set("The hub refused the change.")
 		})},
-		{name: "machines", setup: openTab(TabMachines)},
+		{name: "more", setup: openTab(TabMore)},
+		{name: "machines", setup: openMachines},
 		{name: "machines-appearance", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.scrollTo(g.sh.MachinesScroll, "Appearance")
 		}},
 		{name: "machines-preferences", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.scrollTo(g.sh.MachinesScroll, "Preferences")
 		}},
-		{name: "machines-empty", fixture: galEmpty, setup: openTab(TabMachines)},
+		{name: "machines-empty", fixture: galEmpty, setup: openMachines},
 		{name: "hub-pair-sheet", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.settle()
 			g.sh.HubPairSheetOpen = true
 		}},
 		{name: "new-sandbox-sheet", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.settle()
 			g.sh.NewSandboxName = "review-runner"
 			g.sh.NewSandboxRepoURL = "https://github.com/acme/glitched-nova"
