@@ -312,7 +312,31 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 		if err := s.mayReport(ctx, p.ThreadID); err != nil {
 			return req, err
 		}
-		return req, s.beforeAgentSend(ctx, p.ThreadID, p.Summary)
+		if err := s.beforeAgentSend(ctx, p.ThreadID, p.Summary); err != nil {
+			return req, err
+		}
+		// Here and not by the recipient: another machine sees only this one.
+		own := s.agentSelf(ctx)
+		p.FromThreadID, p.FromTitle = own.ID, firstString(own.Title, own.Code, own.ID)
+		held = p
+	case protocol.MethodRequestCreate:
+		// The user takes a card for a question of the thread it is in, whose
+		// agent gets the answer.
+		p, err := decodeParams[protocol.RequestCreateParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		if own := agentThreadFromContext(ctx); p.ThreadID != own {
+			return req, forbidden("an agent can ask only in its own thread")
+		}
+		held = p
+	case protocol.MethodMemorySave:
+		p, err := decodeParams[protocol.MemorySaveParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		p.SourceThreadID = agentThreadFromContext(ctx)
+		held = p
 	case protocol.MethodThreadUpdate:
 		p, err := decodeParams[protocol.ThreadUpdateParams](req.Params)
 		if err != nil {
