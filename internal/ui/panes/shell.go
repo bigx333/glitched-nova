@@ -381,7 +381,7 @@ func (m *Manager) EndShell(st *state.AppState, threadID, tabID string, after fun
 		after()
 		return
 	}
-	terminals.AskAndEnd(st, sh.ID.Peek(), sh.HostID(), func(fn func()) { m.postUI(st, fn) }, after)
+	terminals.AskAndEnd(st, sh.ID.Peek(), sh.HostID(), false, func(fn func()) { m.postUI(st, fn) }, after, nil)
 }
 
 // EndThreadShells ends the shells of a thread that is deleted.
@@ -398,7 +398,7 @@ func (m *Manager) EndThreadShells(st *state.AppState, threadID string) {
 	}
 	m.mu.Unlock()
 	for _, id := range ids {
-		terminals.End(st, id, func(fn func()) { m.postUI(st, fn) })
+		terminals.End(st, id, func(fn func()) { m.postUI(st, fn) }, nil)
 	}
 }
 
