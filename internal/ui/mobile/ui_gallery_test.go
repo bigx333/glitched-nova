@@ -17,6 +17,7 @@ import (
 	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -279,6 +280,50 @@ func issuesScene(issues []protocol.Issue, then func(*mobileGallery)) func(*mobil
 	}
 }
 
+// pullScenes are the Pull requests page and one pull request.
+func pullScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name, open string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("pulls-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				now := g.tt.Now()
+				hub := &phonePullHub{mockMobileBackend: g.be, pulls: phonePulls(now, "acme/glitched-nova"), comments: phonePullComments(now)}
+				hub.pulls[0].LinkedThreadID = galChat
+				g.st.Backend, g.st.Pulls = hub, hub.pulls
+				for i := range g.st.Projects {
+					g.st.Projects[i].Repos = []protocol.ProjectRepo{{RepoFullName: "acme/glitched-nova", LocalPath: "/srv/nova"}}
+				}
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(pullsPage, open)
+				g.settle()
+				if then != nil {
+					then(g)
+				}
+			}})
+		}
+		const first = "acme/glitched-nova#41"
+		scroll := func(y float32) func(*mobileGallery) {
+			return func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, y); g.settle(); g.sh.scroll.ScrollTo(0, y) }
+		}
+		scene("list", "", nil)
+		scene("list-all", "", func(g *mobileGallery) { g.sh.pulls.Filter.Set(pulls.FilterAll) })
+		scene("one", first, nil)
+		scene("one-checks", first, scroll(700))
+		scene("one-end", first, scroll(math.MaxFloat32))
+		if w != galWidth {
+			continue
+		}
+		scene("offline", "", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })
+		scene("empty", "", func(g *mobileGallery) { g.st.Pulls = nil })
+		scene("problem", "", func(g *mobileGallery) {
+			g.st.Pulls = nil
+			g.st.Backend.(*phonePullHub).fail = errors.New("gh: could not connect to api.github.com")
+			pulls.Refresh(g.st, g.tt.Now())
+		})
+	}
+	return out
+}
+
 func openGalIssue(g *mobileGallery) {
 	g.sh.issues.open.Set("i0")
 	g.settle()
@@ -464,7 +509,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(composerScenes(), threadMenuScenes()...), []mobileScene{
+	return append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {

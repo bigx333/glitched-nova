@@ -424,8 +424,6 @@ func TestMorePageTitlesFit(t *testing.T) {
 // lacks, each with the reason. A new one on the desktop fails the test below
 // until it is on the phone or here.
 var notOnPhone = map[string]string{
-	"pulls":             "not built yet",
-	"pull_detail":       "not built yet",
 	"threads":           "not built yet",
 	"automations":       "not built yet",
 	"automation_detail": "not built yet",
@@ -452,6 +450,7 @@ var onPhone = map[string]string{
 	"thread":       "a chat",
 	"issues":       "the Issues tab",
 	"issue_detail": "the Issues tab",
+	"pull_detail":  "an item of the Pull requests page",
 	"settings":     "More itself",
 }
 
