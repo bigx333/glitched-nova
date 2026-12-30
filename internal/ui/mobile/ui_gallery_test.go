@@ -677,6 +677,7 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "inbox-groups-settled", setup: groupsScene(320, state.GroupFlat, inboxBucket(bucketSettled))},
 		{name: "inbox-groups-sheet", setup: groupsScene(320, state.GroupFlat, func(g *mobileGallery) { g.tap("Group threads by") })},
 		{name: "inbox-groups-agents", setup: groupsScene(320, state.GroupFlat, openTab(TabAgents))},
+		{name: "inbox-groups-agents-projects", setup: groupsScene(320, state.GroupProjects, openTab(TabAgents))},
 		{name: "inbox-working", setup: inboxBucket(bucketWorking)},
 		{name: "inbox-snoozed", setup: inboxBucket(bucketSnoozed)},
 		{name: "inbox-settled", setup: inboxBucket(bucketSettled)},

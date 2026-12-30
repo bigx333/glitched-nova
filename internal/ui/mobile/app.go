@@ -1935,7 +1935,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
-		perHub(s, newGroupingSheet).open.Peek() ||
+		perHub(s, newGroupsUI).choosing.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen()
 }

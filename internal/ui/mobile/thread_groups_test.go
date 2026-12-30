@@ -1,6 +1,9 @@
 package mobile
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,15 +74,49 @@ func TestAgentsAreInTheSidebarsOrder(t *testing.T) {
 		}
 		return strings.Join(out, " ")
 	}
-	runs, captains, _ := collectAgentsView(st)
-	if got := ids(runs) + " | " + ids(captains); got != "pin asks b a | c3 c1 c2" {
-		t.Fatalf("got %s", got)
+	got := func() string {
+		var out []string
+		runs, captains, _ := collectAgentsView(st)
+		for _, g := range runs {
+			out = append(out, ids(g.Threads))
+		}
+		return strings.Join(out, " ") + " | " + ids(captains)
+	}
+	if g := got(); g != "pin asks b a | c3 c1 c2" {
+		t.Errorf("flat: %s", g)
+	}
+	st.Sidebar.ThreadGrouping = state.GroupProjects
+	st.Threads[0].ProjectID, st.Threads[1].ProjectID = "p2", "p1"
+	sh := NewShell()
+	sh.ActiveTab = TabAgents
+	tt := newPhoneTester(st, sh)
+	tt.Resize(320, 1700)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "Active runs · Nova", "Active runs · Relay", "Active runs · Scratch")
+	if g := got(); g != "b a asks pin | c3 c1 c2" {
+		t.Errorf("projects: %s", g)
 	}
 }
 
+// groupingHub takes the settings it is sent, or refuses them.
+type groupingHub struct {
+	*mockMobileBackend
+	fail    error
+	patches []string
+}
+
+func (h *groupingHub) Call(ctx context.Context, method string, params, result any) error {
+	if method != protocol.MethodSettingsUpdate {
+		return h.mockMobileBackend.Call(ctx, method, params, result)
+	}
+	h.patches = append(h.patches, string(params.(protocol.SettingsUpdateParams).Patch))
+	return h.fail
+}
+
 func TestInboxGroupsOnThePhone(t *testing.T) {
-	hub := &mockMobileBackend{}
-	st := seededAppState(hub, &mockMobileHubs{})
+	hub := &groupingHub{mockMobileBackend: &mockMobileBackend{}, fail: errors.New("no hub")}
+	st := seededAppState(hub.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = hub
 	from := groupedPhone(groupedThreads())
 	st.Threads, st.Projects, st.Folders, st.Captains = from.Threads, from.Projects, from.Folders, nil
 	sh := NewShell()
@@ -100,13 +137,16 @@ func TestInboxGroupsOnThePhone(t *testing.T) {
 		t.Error("the sheet is not known to be open")
 	}
 	press(t, tt, "Projects")
+	if !tt.Checked("Flat") || tt.Checked("Projects") || !hasToast(st, "Grouping not changed") {
+		t.Error("a refused choice looks chosen")
+	}
+	hub.fail = nil
+	press(t, tt, "Projects")
 	wantTexts(t, tt, "Relay", "Scratch")
 	wantNoTexts(t, tt, "Pinned, 1, expanded", "Unused")
-	hub.mu.Lock()
-	saved := len(hub.prefsUpdated) == 1 && hub.prefsUpdated[0].SidebarGroup == "projects"
-	hub.mu.Unlock()
-	if !saved {
-		t.Error("the hub did not get the choice")
+	// Only the grouping, so nothing that another device changed goes back.
+	if want := `{"sidebarGroup":"projects"}`; !slices.Equal(hub.patches, []string{want, want}) {
+		t.Errorf("sent %q", hub.patches)
 	}
 
 	press(t, tt, "Relay, 2, expanded")

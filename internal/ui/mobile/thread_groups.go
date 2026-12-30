@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/egoist/mygo"
@@ -68,7 +70,7 @@ func inboxGroups(st *state.AppState, bucket string, items []protocol.Thread) []s
 }
 
 // threadGroupSection draws a group under a heading that folds it.
-func threadGroupSection(st *state.AppState, g state.ThreadGroup, row func(protocol.Thread)) {
+func threadGroupSection(s *Shell, g state.ThreadGroup, row func(protocol.Thread)) {
 	key, count := "inbox-sec-"+g.Key, fmt.Sprint(len(g.Threads))
 	rows := func() {
 		for _, th := range g.Threads {
@@ -80,7 +82,8 @@ func threadGroupSection(st *state.AppState, g state.ThreadGroup, row func(protoc
 		return
 	}
 	faint := func() style.Color { return theme.Current().TextFaint }
-	folded := st.Sidebar.CollapsedGroups[g.Key]
+	all := perHub(s, newGroupsUI).folded
+	folded := all[g.Key]
 	says, chevron := "expanded", "chevron.down"
 	if folded {
 		says, chevron = "collapsed", "chevron.right"
@@ -92,11 +95,8 @@ func threadGroupSection(st *state.AppState, g state.ThreadGroup, row func(protoc
 			Role(ui.RoleButton).Label(fmt.Sprintf("%s, %s, %s", g.Title, count, says)).
 			OnClick(func() {
 				mygo.Haptics.Selection()
-				if st.Sidebar.CollapsedGroups == nil {
-					st.Sidebar.CollapsedGroups = make(map[string]bool)
-				}
-				st.Sidebar.CollapsedGroups[g.Key] = !folded
-				st.Touch(state.DomainSidebar)
+				all[g.Key] = !folded
+				s.touch()
 			}).
 			Children(func() {
 				Label(Caption, g.Title, style.Color{}).Style(style.SingleLine(true), style.MinWidth(0))
@@ -142,16 +142,23 @@ func diffWords(add, del int) string {
 	return fmt.Sprintf(", %d added, %d deleted", add, del)
 }
 
-// groupingSheet is whether the choice of the groups is open.
-type groupingSheet struct{ open *ui.Signal[bool] }
+// groupsUI is what the lists hold about their groups.
+type groupsUI struct {
+	choosing *ui.Signal[bool] // the sheet with the groupings is open
+	saving   state.InFlight
+	folded   map[string]bool // by ThreadGroup.Key
+}
 
-func newGroupingSheet() *groupingSheet { return &groupingSheet{ui.NewSignal(false)} }
+func newGroupsUI() *groupsUI {
+	return &groupsUI{choosing: ui.NewSignal(false), folded: map[string]bool{}}
+}
 
 // renderGroupingSheet chooses how threads are grouped, here and in the
 // desktop's sidebar.
 func renderGroupingSheet(st *state.AppState, s *Shell) {
-	open := perHub(s, newGroupingSheet).open
-	Sheet(open, SheetSpec{Detents: []float32{0.4}, Title: "Group threads by"}, func() {
+	gu := perHub(s, newGroupsUI)
+	saving := gu.saving.Has("grouping")
+	Sheet(gu.choosing, SheetSpec{Detents: []float32{0.4}, Title: "Group threads by"}, func() {
 		sheetInset().Children(func() {
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainSidebar)
@@ -160,19 +167,38 @@ func renderGroupingSheet(st *state.AppState, s *Shell) {
 						by    state.ThreadGrouping
 						title string
 					}{{state.GroupFlat, "Flat"}, {state.GroupProjects, "Projects"}, {state.GroupFolders, "Folders"}} {
-						GroupRow("mobile-group-by-"+string(o.by), GroupRowSpec{Title: o.title, Checked: st.Sidebar.ThreadGrouping == o.by}).OnClick(func() {
+						on := st.Sidebar.ThreadGrouping == o.by
+						GroupRow("mobile-group-by-"+string(o.by), GroupRowSpec{Title: o.title, Checked: on}).Checked(on).Disabled(saving).OnClick(func() {
 							mygo.Haptics.Selection()
-							open.Set(false)
-							if st.Sidebar.ThreadGrouping == o.by {
+							if on {
+								gu.choosing.Set(false)
 								return
 							}
-							st.Sidebar.ThreadGrouping, st.Preferences.SidebarGroup = o.by, string(o.by)
-							st.Touch(state.DomainSidebar)
-							st.SavePreferences(st.Preferences)
+							saveGrouping(st, gu, o.by)
 						})
 					}
 				})
 			})
 		})
+	})
+}
+
+// saveGrouping has the hub keep the grouping, and nothing else of the settings,
+// which another device may have changed. The lists follow once it has.
+func saveGrouping(st *state.AppState, gu *groupsUI, by state.ThreadGrouping) {
+	gu.saving.RunOnHub(st, "grouping", func(ctx context.Context, hub state.Backend) error {
+		patch, err := json.Marshal(map[string]string{"sidebarGroup": string(by)})
+		if err != nil {
+			return err
+		}
+		return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, nil)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Grouping not changed", err.Error())
+			return
+		}
+		gu.choosing.Set(false)
+		st.Sidebar.ThreadGrouping = by // the hub's settings, with it, are on their way
+		st.Touch(state.DomainSidebar)
 	})
 }

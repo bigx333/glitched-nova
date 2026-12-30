@@ -73,7 +73,7 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 							theme.Icon("slider.horizontal.3", IconNav, style.Palette.Text)
 						}).OnClick(func() {
 							mygo.Haptics.Selection()
-							perHub(s, newGroupingSheet).open.Set(true)
+							perHub(s, newGroupsUI).choosing.Set(true)
 						})
 					})
 
@@ -114,7 +114,7 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 							}
 
 							for _, g := range inboxGroups(st, bucket, items) {
-								threadGroupSection(st, g, func(th protocol.Thread) { renderThreadSwipeRow(st, s, p, th, bucket) })
+								threadGroupSection(s, g, func(th protocol.Thread) { renderThreadSwipeRow(st, s, p, th, bucket) })
 							}
 						})
 					})

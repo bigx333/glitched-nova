@@ -72,13 +72,18 @@ func (a agentsView) empty() bool {
 func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
 	var v agentsView
 	runs, captains, crew := collectAgentsView(st)
-	for _, th := range runs {
-		it := threadItem(st, th)
-		if work := projectAndBranch(st, th); work != "" {
-			it.meta = launchStepOr(st, th.ID, work)
+	for _, g := range runs {
+		for _, th := range g.Threads {
+			it := threadItem(st, th)
+			if work := projectAndBranch(st, th); work != "" {
+				it.meta = launchStepOr(st, th.ID, work)
+			}
+			it.add, it.del = diffOf(th)
+			if st.Sidebar.ThreadGrouping != state.GroupFlat {
+				it.group = runGroup{g.Key, g.Title}
+			}
+			v.runs = append(v.runs, it)
 		}
-		it.add, it.del = diffOf(th)
-		v.runs = append(v.runs, it)
 	}
 	for _, th := range captains {
 		v.captains = append(v.captains, captainItem(st, th))
@@ -101,7 +106,7 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 	list := &s.crewList
 	list.Restart()
 	view := ui.NewMemoFunc(func() agentsView {
-		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainSidebar)
 		return newAgentsView(st, list)
 	}, agentsView.equal)
 
@@ -139,8 +144,29 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 		})
 	}
 
-	runs := func() []agentItem { return view.Get().runs }
-	section("agents-sec-active", "Active runs", func() int { return len(runs()) }, func() { rows("run", runs) })
+	runGroups := func() (out []runGroup) {
+		for _, it := range view.Get().runs {
+			if len(out) == 0 || out[len(out)-1] != it.group {
+				out = append(out, it.group)
+			}
+		}
+		return out
+	}
+	ui.For(runGroups, func(g runGroup) runGroup { return g }, func(g runGroup) {
+		runs := func() (out []agentItem) {
+			for _, it := range view.Get().runs {
+				if it.group == g {
+					out = append(out, it)
+				}
+			}
+			return out
+		}
+		title := "Active runs"
+		if g.title != "" {
+			title += " · " + g.title
+		}
+		section("agents-sec-active"+g.key, title, func() int { return len(runs()) }, func() { rows("run", runs) })
+	})
 	captains := func() []agentItem { return view.Get().captains }
 	section("agents-sec-captains", "Captains", func() int { return len(captains()) }, func() { rows("captain", captains) })
 	section("agents-sec-crew", "Crew & subagents", func() int { return view.Get().head.counts[state.CrewAll] }, func() {
@@ -188,6 +214,9 @@ func renderCrewPaging(list *state.CrewList, f agentsCrewFoot) {
 	})
 }
 
+// runGroup is a group of active runs, "" when they are not grouped.
+type runGroup struct{ key, title string }
+
 // agentItem is all that a row of the Agents tab shows.
 type agentItem struct {
 	id    string
@@ -197,7 +226,8 @@ type agentItem struct {
 	metaTone   theme.Tone
 	place      state.HostPlace // where the thread runs, after the meta text
 	pinned     bool
-	add, del   int // lines, see diffMark
+	add, del   int      // lines, see diffMark
+	group      runGroup // of an active run
 	status     Status
 	statusText string // "" shows the glyph alone
 
@@ -754,7 +784,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 // collectAgentsView sorts the threads of the Agents tab, each into one list:
 // Captains, their crew and other subagents, and what else is running. Crew are
 // in no order.
-func collectAgentsView(st *state.AppState) (runs, captains, crew []protocol.Thread) {
+func collectAgentsView(st *state.AppState) (runs []state.ThreadGroup, captains, crew []protocol.Thread) {
 	if st == nil {
 		return nil, nil, nil
 	}
@@ -782,9 +812,7 @@ func collectAgentsView(st *state.AppState) (runs, captains, crew []protocol.Thre
 		}
 	}
 	order := st.Preferences.SidebarThreadOrder
-	for _, g := range state.FlatThreadGroups(state.ApplySidebarThreadOrder(activeRuns, order)) {
-		runs = append(runs, g.Threads...)
-	}
+	runs = st.GroupThreads(state.ApplySidebarThreadOrder(activeRuns, order))
 	return runs, state.ApplySidebarThreadOrder(captains, order), crew
 }
 
