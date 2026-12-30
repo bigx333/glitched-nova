@@ -54,18 +54,13 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 	}, 1200, 760)
 	shows := func(desc, text, not string) {
 		t.Helper()
-		defer func() {
-			if t.Failed() {
-				t.Logf("%s: texts=%q toasts=%+v asked=%+v", desc, tt.Texts(), st.Toasts, bk.snapshotDiffs())
-			}
-		}()
 		waitUntil(t, tt, desc, func() bool { return tt.HasText(text) })
 		if tt.HasText(not) {
 			t.Fatalf("%s: shows %q; texts=%q", desc, not, tt.Texts())
 		}
 	}
 	const gone = "This file isn't changed any more"
-	shows("the file", "new in web/b.go", "new in web/a.go")
+	shows("the file", "web/b.go", "web/a.go")
 
 	click := func(label string) {
 		t.Helper()
@@ -74,7 +69,7 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 		}
 	}
 	click("a.go")
-	shows("another file", "new in web/a.go", "new in web/b.go")
+	shows("another file", "web/a.go", "web/b.go")
 	click("Uncommitted")
 	tt.Frame()
 	click("PR Preview")
@@ -84,7 +79,7 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 	})
 	panes.OpenDiffFromChat(st, tid, "web/b.go") // the same file again
 	st.Notify()
-	shows("the file again", "new in web/b.go", "new in web/a.go")
+	shows("the file again", "web/b.go", "web/a.go")
 	if asked := bk.snapshotDiffs(); asked[len(asked)-1].Scope != protocol.DiffScopeUncommitted {
 		t.Fatalf("asked for %+v", asked[len(asked)-1])
 	}
@@ -97,12 +92,19 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 	bk.mu.Unlock()
 	panes.OpenDiffFromChat(st, tid, "web/b.go")
 	st.Notify()
-	shows("a file that is gone", gone, "new in web/a.go")
+	shows("a file that is gone", gone, "web/a.go")
 	click("a.go")
-	shows("the user's choice", "new in web/a.go", gone)
+	shows("the user's choice", "web/a.go", gone)
 
 	panes.OpenDiffFromChat(st, tid, "/srv/other/a.go")
-	if n := len(st.Toasts); n != 1 {
-		t.Fatalf("%d notices for a file outside the thread's folder", n)
-	}
+	st.Notify()
+	shows("a file outside the repository", "This file isn’t among this thread’s changes.", gone)
+
+	// The thread's folder is one of the repository.
+	bk.mu.Lock()
+	bk.diffFolder, bk.diffFiles = "web", []protocol.DiffFile{file("b.go"), b}
+	bk.mu.Unlock()
+	panes.OpenDiffFromChat(st, tid, "/srv/work/b.go")
+	st.Notify()
+	shows("a file below the top", "web/b.go", gone)
 }
