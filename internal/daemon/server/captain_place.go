@@ -1,10 +1,14 @@
 package server
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/protocol"
@@ -31,6 +35,7 @@ type placements struct {
 	locks    *orchestrator.KeyedLock // by host ID
 	mu       sync.Mutex
 	arrivals map[string][]*arrival // by host ID
+	onVMs    sync.Map              // the done of each Captain that a VM makes on its own, by captainAsk.key
 }
 
 // arrival is a thread that its machine or the hub's record may not have yet.
@@ -71,7 +76,65 @@ func (pl *placements) arriving(hostID string, crew bool) bool {
 	return slices.ContainsFunc(pl.arrivals[hostID], func(a *arrival) bool { return a.crew == crew && time.Since(a.since) < captainMakeLimit })
 }
 
-// placeCaptain is mayStartCaptain for a Captain that starts now.
+// placeCaptain is mayStartCaptain for a Captain that starts now. An agent on a
+// managed sandbox makes one there without the hub, so that is asked first.
 func (s *Server) placeCaptain(ctx context.Context, hostID, except string) (done func(), err error) {
+	if rpcScopeFromContext(ctx) == protocol.ScopeAgent && !s.isRemoteHost(hostID) && s.onManagedSandbox() {
+		return s.askToPlaceCaptain(ctx)
+	}
 	return s.placements.place(hostID, false, func() error { return s.mayStartCaptain(ctx, hostID, except) })
+}
+
+// captainAsk is a sandbox's question whether an agent may make a Captain on it,
+// and later its word that this is over.
+type captainAsk struct {
+	ID   string `json:"id"`
+	Done bool   `json:"done,omitempty"`
+}
+
+func (a captainAsk) key(hostID string) string { return hostID + " " + a.ID }
+
+// askToPlaceCaptain asks the hub whether a Captain may start on this sandbox. The
+// hub keeps crew off it until done. One of an older version can't be asked.
+func (s *Server) askToPlaceCaptain(ctx context.Context) (done func(), err error) {
+	ask := captainAsk{ID: uuid.NewString()}
+	_, err = s.callHubAt(ctx, hubCaptainPath, ask)
+	var rpcErr *protocol.RPCError
+	code := protocol.ErrorCode("")
+	if errors.As(err, &rpcErr) {
+		code = rpcErr.Code
+	}
+	if errors.Is(err, errNotManaged) || code == protocol.ErrCodeUnsupported {
+		return func() {}, nil
+	}
+	done = func() {
+		ask.Done = true
+		_, _ = s.callHubAt(context.WithoutCancel(ctx), hubCaptainPath, ask)
+	}
+	if code == protocol.ErrCodeUnavailable {
+		return done, captainNeedsHub() // It may have heard the question all the same.
+	}
+	return done, err
+}
+
+// answerCaptainAsk is the hub's side of askToPlaceCaptain. It goes by the
+// machine alone, as which agent there asks is only that machine's word.
+func (s *Server) answerCaptainAsk(ctx context.Context, hostID string, ask captainAsk) (any, error) {
+	if ask.Done {
+		if done, ok := s.placements.onVMs.LoadAndDelete(ask.key(hostID)); ok {
+			done.(func())()
+		}
+		return nil, nil
+	}
+	done, err := s.placeCaptain(ctx, hostID, "")
+	if err == nil {
+		err = s.enterSandbox(ctx, hostID, "hub.captain.create")
+	}
+	if err = cmp.Or(err, ctx.Err()); err != nil { // Or nobody waits for the answer any more.
+		done()
+		return nil, err
+	}
+	s.placements.onVMs.Store(ask.key(hostID), done)
+	time.AfterFunc(captainMakeLimit, func() { _, _ = s.answerCaptainAsk(context.Background(), hostID, captainAsk{ID: ask.ID, Done: true}) })
+	return nil, nil
 }

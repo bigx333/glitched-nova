@@ -30,6 +30,7 @@ const (
 	hubHelloPath     = hubRPCPrefix + "hello"
 	hubCallPath      = hubRPCPrefix + "call"
 	hubFilesCallPath = hubRPCPrefix + "call-with-files" // an older hub would drop the files
+	hubCaptainPath   = hubRPCPrefix + "place-captain"
 	hubCallWait      = 5 * time.Second
 	hubCallLimit     = 16 << 20
 	crewDeliverRetry = 10 * time.Second
@@ -75,6 +76,10 @@ var errNotManaged = errors.New("the hub doesn't manage this machine")
 
 func hubAway() error {
 	return protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub can't be reached, so crew on other machines can't be started or reached. Nothing was queued. Try again when it is back.", true)
+}
+
+func captainNeedsHub() error {
+	return protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub can't be reached, so no Captain can be created. Try again when it is back.", true)
 }
 
 // onManagedSandbox reports whether a hub made this machine. Then crew never run
@@ -148,7 +153,7 @@ func (s *Server) askForCaptain(ctx context.Context, p protocol.CaptainCreatePara
 	case errors.Is(err, errNotManaged) || (errors.As(err, &rpcErr) && (rpcErr.Message == notOnRecordAnswer || rpcErr.Code == protocol.ErrCodeUnsupported)):
 		return "", unknown, nil
 	case errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeUnavailable:
-		return "", "", protocol.NewRPCError(protocol.ErrCodeUnavailable, "The Nova hub can't be reached, so no Captain can be created. Try again when it is back.", true)
+		return "", "", captainNeedsHub()
 	case err != nil:
 		return "", "", err
 	}
@@ -279,13 +284,16 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 }
 
 func (s *Server) callHub(ctx context.Context, call hubCall) (json.RawMessage, error) {
+	if len(call.Files) > 0 {
+		return s.callHubAt(ctx, hubFilesCallPath, call)
+	}
+	return s.callHubAt(ctx, hubCallPath, call)
+}
+
+func (s *Server) callHubAt(ctx context.Context, path string, call any) (json.RawMessage, error) {
 	body, err := json.Marshal(call)
 	if err != nil {
 		return nil, err
-	}
-	path := hubCallPath
-	if len(call.Files) > 0 {
-		path = hubFilesCallPath
 	}
 	status, raw, err := s.askHub(ctx, hubCallWait, path, body)
 	if err != nil {
@@ -318,6 +326,8 @@ func (s *Server) serveHubRPC(w http.ResponseWriter, r *http.Request, hostID stri
 	case r.URL.Path == hubHelloPath:
 	case r.URL.Path == hubCallPath || r.URL.Path == hubFilesCallPath:
 		answerHubCall(w, r, func(ctx context.Context, call hubCall) (any, error) { return s.answerSandbox(ctx, hostID, call) })
+	case r.URL.Path == hubCaptainPath:
+		answerHubCall(w, r, func(ctx context.Context, ask captainAsk) (any, error) { return s.answerCaptainAsk(ctx, hostID, ask) })
 	case r.URL.Path == hubIssueChangePath:
 		answerHubCall(w, r, func(ctx context.Context, call hubIssueCall) (any, error) { return s.answerIssueChange(ctx, hostID, call) })
 	case r.URL.Path == hubIssuesPath:
@@ -388,6 +398,12 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 // answerSandbox does what an agent on one of the hub's sandboxes asks for, if
 // that is about crew of its own Captain.
 func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall) (any, error) {
+	if call.Method == protocol.MethodCaptainCreate {
+		// An older novad makes one that isn't on record without another question.
+		if err := s.mayStartCaptain(ctx, hostID, ""); err != nil {
+			return nil, err
+		}
+	}
 	captainID, err := s.captainOfCaller(ctx, hostID, call)
 	if errors.Is(err, errNotOnRecord) && call.Method == protocol.MethodCaptainCrewList {
 		return protocol.ThreadListResult{}, nil // Its older crew are on its own machine.

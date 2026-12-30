@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -19,6 +20,18 @@ type raceFixture struct {
 	*vmCaptainFixture
 	hostID string
 	plain  *protocol.Thread // on that VM
+
+	plainAgent *client.Client
+}
+
+func makeCaptainThere(ctx context.Context, agent *client.Client, projectID string) error {
+	_, err := agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: projectID, Title: "Spock", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"})
+	return err
+}
+
+func makeCaptainThreadThere(ctx context.Context, agent *client.Client, projectID string) error {
+	_, err := agent.ThreadCreate(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, ProjectID: projectID, Title: "Spock", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"})
+	return err
 }
 
 func newRaceFixture(t *testing.T) *raceFixture {
@@ -34,6 +47,7 @@ func newRaceFixture(t *testing.T) *raceFixture {
 		t.Fatal(err)
 	}
 	f.plain = f.crewFixture.plain(t, f.hostID, project.ID)
+	f.plainAgent = newAgentClient(t, f.vms[1], f.plain.ID)
 	return f
 }
 
@@ -75,6 +89,13 @@ func (f *raceFixture) ways() map[string]func(context.Context) error {
 			_, err := f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.kirk.ProjectID, Title: "Spock", WorktreeMode: "checkout"})
 			return err
 		},
+		// The hub has no record of this agent's thread.
+		"create by a plain thread": func(ctx context.Context) error {
+			return makeCaptainThere(ctx, f.plainAgent, f.plain.ProjectID)
+		},
+		"thread.create by a plain thread": func(ctx context.Context) error {
+			return makeCaptainThreadThere(ctx, f.plainAgent, f.plain.ProjectID)
+		},
 	}
 }
 
@@ -107,7 +128,7 @@ func finishes(t *testing.T, what string, done <-chan error) error {
 
 // Crew that are being placed on a VM keep a Captain off it.
 func TestCaptainWaitsForCrewBeingPlaced(t *testing.T) {
-	for _, way := range []string{"create", "promote", "move", "create by an agent"} {
+	for _, way := range []string{"create", "promote", "move", "create by an agent", "create by a plain thread", "thread.create by a plain thread"} {
 		t.Run(way, func(t *testing.T) {
 			f := newRaceFixture(t)
 			if way == "create by an agent" {
@@ -129,7 +150,7 @@ func TestCaptainWaitsForCrewBeingPlaced(t *testing.T) {
 // A Captain that its VM is still making keeps crew off it, also crew that were
 // let through before.
 func TestCrewStayOffAVMWhereACaptainStarts(t *testing.T) {
-	for _, way := range []string{"create", "promote", "move"} {
+	for _, way := range []string{"create", "promote", "move", "create by a plain thread", "thread.create by a plain thread"} {
 		t.Run(way, func(t *testing.T) {
 			f := newRaceFixture(t)
 			ctx := t.Context()
@@ -250,4 +271,59 @@ func TestCaptainStaysOffAVMWhereAThreadJoinsACrew(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = finishes(t, "the VM's write", wrote)
+}
+
+// Agents on a VM where crew run make no Captain there, whatever the hub knows of
+// them.
+func TestAgentsMakeNoCaptainBesideCrew(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	vm := f.vms[1].Store()
+	there, err := vm.GetThread(ctx, painter.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := func(kind protocol.ThreadKind) *client.Client {
+		t.Helper()
+		th, err := vm.CreateThread(ctx, protocol.ThreadCreateParams{Kind: kind, Title: "Guest", ProjectID: there.ProjectID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return newAgentClient(t, f.vms[1], th.ID)
+	}
+	const why = `the crew thread "Painter" runs there`
+	guest := thread(protocol.ThreadKindThread)
+	for who, agent := range map[string]*client.Client{"crew": newAgentClient(t, f.vms[1], painter.ID), "a plain thread": guest} {
+		wantRefusal(t, "captain.create by "+who, makeCaptainThere(ctx, agent, there.ProjectID), protocol.ErrCodeForbidden, why)
+		wantRefusal(t, "thread.create by "+who, makeCaptainThreadThere(ctx, agent, there.ProjectID), protocol.ErrCodeForbidden, why)
+	}
+	if res, err := vm.ListCaptains(ctx); err != nil || len(res) != 0 {
+		t.Errorf("Captains beside crew: %+v, %v", res, err)
+	}
+	if f.hub.CaptainStartsOn(painter.HostID) {
+		t.Error("a refused Captain still keeps crew off the VM")
+	}
+
+	// An older VM only asks for a Captain, and makes one that isn't on record.
+	unknown, err := vm.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Unknown", ProjectID: there.ProjectID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "an older VM's question", f.vms[1].AskForCaptain(ctx, unknown), protocol.ErrCodeForbidden, why)
+
+	// An older hub can't be asked, and VMs go on as before.
+	f.hub.ForgetCaptainPath()
+	if err := makeCaptainThere(ctx, guest, there.ProjectID); err != nil {
+		t.Errorf("captain.create with an older hub: %v", err)
+	}
+	if err := makeCaptainThreadThere(ctx, guest, there.ProjectID); err != nil {
+		t.Errorf("thread.create with an older hub: %v", err)
+	}
+	// One that is away can be asked later.
+	if err := f.hub.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "captain.create without the hub", makeCaptainThere(ctx, guest, there.ProjectID), protocol.ErrCodeUnavailable, "hub can't be reached")
+	wantRefusal(t, "thread.create without the hub", makeCaptainThreadThere(ctx, guest, there.ProjectID), protocol.ErrCodeUnavailable, "hub can't be reached")
 }

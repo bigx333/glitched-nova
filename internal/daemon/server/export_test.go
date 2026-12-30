@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"time"
 
 	"glitched-nova/internal/daemon/store"
@@ -167,4 +168,27 @@ func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, th
 	_, err := s.callHub(ctx, hubCall{Method: protocol.MethodMessageSend, Params: raw, ThreadID: captain.ID, Mode: protocol.PermissionFullAccess,
 		Captain: &store.CaptainCard{Thread: captain}, Files: files})
 	return err
+}
+
+// AskForCaptain asks the hub for a Captain on record, as an older novad did for an
+// agent whose thread is own.
+func (s *Server) AskForCaptain(ctx context.Context, own protocol.Thread) error {
+	raw, err := json.Marshal(protocol.CaptainCreateParams{Title: "Spock"})
+	if err != nil {
+		return err
+	}
+	_, err = s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCreate, Params: raw, ThreadID: own.ID, Mode: protocol.PermissionSupervised, Captain: &store.CaptainCard{Thread: own}})
+	return err
+}
+
+// ForgetCaptainPath makes this an older hub, which its sandboxes can't ask whether
+// an agent may make a Captain.
+func (s *Server) ForgetCaptainPath() {
+	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, r *http.Request, hostID string) {
+		if r.URL.Path == hubCaptainPath {
+			http.NotFound(w, r)
+			return
+		}
+		s.serveHubRPC(w, r, hostID)
+	})
 }
