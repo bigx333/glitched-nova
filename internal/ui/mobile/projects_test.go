@@ -108,3 +108,21 @@ func TestAddProjectFromTheSettings(t *testing.T) {
 		}
 	}
 }
+
+// A project that is made on a machine that was disabled meanwhile isn't chosen
+// for a chat that will run on another.
+func TestLateProjectOfADisabledMachine(t *testing.T) {
+	_, st, sh, tt := newChatPhone(t)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Kind: protocol.HostKindMachine})
+	sh.DraftProjectID, sh.ProjectSheetOpen = "", true
+	sh.projectSheetSig.Set(true)
+	tt.Frame()
+	session := sh.startProjectAction()
+	if !sh.endProjectAction(st, session, nil) {
+		t.Fatal("it failed")
+	}
+	upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "late", HostID: "attic"}, session, true, state.ProjectSetupOutcome{})
+	if sh.DraftProjectID != "" || !sh.ProjectSheetOpen || !st.ProjectGone("late") {
+		t.Errorf("the new chat is in %q, sheet %v", sh.DraftProjectID, sh.ProjectSheetOpen)
+	}
+}

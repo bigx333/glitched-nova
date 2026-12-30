@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,52 @@ type replicaMessage struct {
 
 const replicaGap = `json_extract(payload_json, '$.afterGap') = 1`
 
+// RecordedThreadHost returns the machine on record for a thread, or "". A machine
+// that the hub no longer knows, not even as a deleted one, has none.
+func (s *Store) RecordedThreadHost(ctx context.Context, threadID string) (string, error) {
+	rows, err := s.readQuery(ctx, `SELECT host_id FROM remote_threads_replica WHERE thread_id = ?1
+		AND (EXISTS (SELECT 1 FROM hosts WHERE id = host_id) OR EXISTS (SELECT 1 FROM deleted_machines d WHERE d.host_id = remote_threads_replica.host_id))`, strings.TrimSpace(threadID))
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return asString(rows.Values[0][0]), nil
+}
+
+// RecordThreadHost puts hostID on record for a thread if no machine is yet, and
+// returns the one that is. This and the two below are all that write it, and only
+// PassToFork changes it.
+func (s *Store) RecordThreadHost(ctx context.Context, threadID, hostID string) (string, error) {
+	if err := s.lockWriter(); err != nil {
+		return "", err
+	}
+	defer s.writeMu.Unlock()
+	owner, err := s.RecordedThreadHost(ctx, threadID)
+	if err != nil || owner != "" || s.replicaClosed(hostID, threadID) {
+		return cmp.Or(owner, hostID), err
+	}
+	_, err = s.writer.Execute(ctx, `INSERT INTO remote_threads_replica (thread_id, host_id, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id`, threadID, hostID, timeToInt64(nowUTC()))
+	return hostID, err
+}
+
+// PassToFork puts hostID on record for a thread that it has now, if the provider
+// deleted the machine on record, and the hub had made hostID as a fork of it.
+func (s *Store) PassToFork(ctx context.Context, threadID, hostID string) (bool, error) {
+	if err := s.lockWriter(); err != nil {
+		return false, err
+	}
+	defer s.writeMu.Unlock()
+	if s.replicaClosed(hostID, threadID) {
+		return false, nil // The fork, or its thread, was deleted since.
+	}
+	// Without high_seq, a kept chat stays until that of the fork is read in full.
+	res, err := s.writer.Execute(ctx, `UPDATE remote_threads_replica SET host_id = ?2, high_seq = 0 WHERE thread_id = ?1
+		AND NOT EXISTS (SELECT 1 FROM deleted_machines WHERE host_id = ?2)
+		AND host_id = (SELECT d.host_id FROM hosts h JOIN deleted_machines d ON d.confirmed AND d.host_id =
+			json_extract(CASE WHEN json_valid(h.sandbox_json) THEN h.sandbox_json END, '$.forkedFrom') WHERE h.id = ?2)`, threadID, hostID)
+	return err == nil && res.Changes > 0, err
+}
+
 // UpsertRemoteThreadReplicaMeta persists a remote/sandbox thread's metadata
 // into the hub's normalized replica table without touching its replicated
 // messages or history sync cursor.
@@ -44,6 +91,9 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 	defer s.writeMu.Unlock()
 	if s.replicaClosed(hostID, threadID) {
 		return nil
+	}
+	if owner, err := s.RecordedThreadHost(ctx, threadID); err != nil || owner != "" && owner != hostID {
+		return err
 	}
 	_, err = s.writer.Execute(ctx, stmt.SQL, stmt.Args...)
 	return err
@@ -163,6 +213,9 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 	defer s.writeMu.Unlock()
 	if s.replicaClosed(hostID, threadID) {
 		return nil
+	}
+	if owner, err := s.RecordedThreadHost(ctx, threadID); err != nil || owner != "" && owner != hostID {
+		return err
 	}
 
 	if res.Unchanged {
@@ -810,8 +863,9 @@ func (s *Store) deleteThreadCopy(ctx context.Context, hostID, threadID string, c
 
 // ClearRemoteThreadHistoryMessages clears only the replicated messages/turn items
 // and resets the history sync cursor for threadID (preserving thread metadata),
-// used after remote compaction or rollback.
-func (s *Store) ClearRemoteThreadHistoryMessages(ctx context.Context, threadID string) error {
+// used after a compaction or rollback on hostID, unless another machine has the
+// thread by now.
+func (s *Store) ClearRemoteThreadHistoryMessages(ctx context.Context, hostID, threadID string) error {
 	threadID = strings.TrimSpace(threadID)
 	if threadID == "" {
 		return nil
@@ -820,6 +874,9 @@ func (s *Store) ClearRemoteThreadHistoryMessages(ctx context.Context, threadID s
 		return err
 	}
 	defer s.writeMu.Unlock()
+	if owner, err := s.RecordedThreadHost(ctx, threadID); err != nil || owner != "" && owner != hostID {
+		return err
+	}
 	_, err := s.writer.Transaction(ctx, []sqlite.Statement{
 		{SQL: `DELETE FROM remote_messages_replica WHERE thread_id = ?`, Args: []any{threadID}},
 		{SQL: `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`, Args: []any{threadID}},

@@ -82,9 +82,9 @@ func galProviders() []protocol.ProviderInfo {
 func galHosts() []protocol.Host {
 	return []protocol.Host{
 		{ID: "local", Name: "Nova VPS", Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, IsLocal: true, Platform: "linux", Arch: "amd64", ActiveRuns: 3, LatencyMs: 18},
-		{ID: "host-gal-gpu", Name: "gpu-node", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64", ActiveRuns: 1, LatencyMs: 42},
-		{ID: "host-gal-mac", Name: "Studio Mac", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOffline, Platform: "darwin", Arch: "arm64", Address: "studio.tailnet"},
-		{ID: "host-gal-boat", Name: "boat-worker", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
+		{ID: "host-gal-gpu", Name: "gpu-node", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64", ActiveRuns: 1, LatencyMs: 42},
+		{ID: "host-gal-mac", Name: "Studio Mac", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOffline, Platform: "darwin", Arch: "arm64", Address: "studio.tailnet"},
+		{ID: "host-gal-boat", Name: "boat-worker", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
 	}
 }
 
@@ -395,8 +395,8 @@ func galConnect(st *state.AppState, hubs *mockMobileHubs) {
 // seedGalPlaces replaces the threads with one crew thread per kind of host.
 func seedGalPlaces(st *state.AppState) {
 	st.Hosts = append(galHosts(),
-		protocol.Host{ID: "host-gal-long", Name: "build-box-frankfurt-02.tailnet.example", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
-		protocol.Host{ID: "host-gal-docker", Name: "nova-e2e", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker}},
+		protocol.Host{ID: "host-gal-long", Name: "build-box-frankfurt-02.tailnet.example", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline},
+		protocol.Host{ID: "host-gal-docker", Name: "nova-e2e", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusOnline, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker}},
 	)
 	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "host-gal-deleted", Name: "blue-box", ProviderID: protocol.SandboxProviderBoat}}
 	st.Threads = nil

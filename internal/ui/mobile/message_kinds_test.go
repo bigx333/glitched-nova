@@ -29,7 +29,7 @@ type messageKind struct {
 
 // phoneLacks are the kinds that only the desktop shows so far. Take one out
 // once the phone shows it.
-var phoneLacks = []string{"changed files"}
+var phoneLacks []string
 
 func addMessage(m protocol.Message) func(*state.AppState, time.Time) {
 	return func(st *state.AppState, at time.Time) {

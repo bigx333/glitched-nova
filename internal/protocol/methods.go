@@ -770,6 +770,9 @@ type ThreadUpdateParams struct {
 type ThreadToggleParams struct {
 	ID    string `json:"id"`
 	Value bool   `json:"value"`
+	// IfLastMessage has thread.archive refuse with a conflict if the thread has
+	// a newer message than this one, or work to do. Older daemons ignore it.
+	IfLastMessage *string `json:"ifLastMessage,omitempty"`
 }
 
 type ThreadMarkReadParams struct {
@@ -848,6 +851,7 @@ type ThreadMoveHostParams struct {
 	CaptainID     string                                        `json:"-"`
 	CaptainAccess func(context.Context) (PermissionMode, error) `json:"-"`
 	SourceHostID  string                                        `json:"-"`
+	SourceRunsIt  bool                                          `json:"-"` // or it only knows the way to the thread
 	// NoCaptain refuses the move if the thread turns out to be a Captain.
 	NoCaptain error `json:"-"`
 }
@@ -1358,7 +1362,11 @@ type GitDiffParams struct {
 }
 
 type GitDiffResult struct {
-	Scope    DiffScope  `json:"scope"`
+	Scope DiffScope `json:"scope"`
+	// Top is the physical path of the repository, from which Files are named, and
+	// Folder is where the folder asked for is in it. Older hubs send neither.
+	Top      string     `json:"top,omitempty"`
+	Folder   string     `json:"folder,omitempty"`
 	FromSHA  string     `json:"fromSha,omitempty"`
 	ToSHA    string     `json:"toSha,omitempty"`
 	Files    []DiffFile `json:"files"`

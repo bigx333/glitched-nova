@@ -3685,6 +3685,9 @@ func TestSettingsPromptSuggestionsToggleAndSearch(t *testing.T) {
 	if !tt.HasText("Suggest next prompt") {
 		t.Fatalf("expected 'Suggest next prompt' setting row in General; texts=%q", tt.Texts())
 	}
+	if !strings.Contains(strings.Join(tt.Texts(), " "), "Press Tab to fill, Esc to dismiss.") {
+		t.Error("the desktop's setting doesn't name the keys")
+	}
 	if !st.Preferences.PromptSuggestionsEnabled() {
 		t.Fatalf("expected PromptSuggestionsEnabled default true")
 	}

@@ -343,7 +343,11 @@ func renderAutomationFacts(st *state.AppState, now time.Time, a protocol.Automat
 			factRow("Schedule", automationSchedule(a))
 			factRow("Next run", next)
 			factRow("Last run", at(a.LastRunAt, "Never"))
-			factRow("Project", nonEmpty(projectNameByID(st, a.ProjectID), "Scratch (no project)"))
+			project := "Scratch (no project)"
+			if a.ProjectID != "" {
+				project = nonEmpty(projectNameByID(st, a.ProjectID), "Unavailable project")
+			}
+			factRow("Project", project)
 			factRow("Model", nonEmpty(st.ModelControlLabel(st.ModelSelection(a.ProviderID, a.ModelID)), "Default"))
 			factRow("Access", state.AutomationPermissionLabel(a.PermissionMode))
 		})

@@ -123,7 +123,79 @@ func (s *AppState) SetIssues(issues []protocol.Issue) {
 	for i := range issues {
 		s.keepIssueEdits(&issues[i])
 	}
-	s.Issues = issues
+	s.Issues, s.issuesListed, s.issuesProblem = issues, true, ""
+	s.issuesApplied.Issues++
+}
+
+// SetIssueStates shows the hub's list of issue states.
+func (s *AppState) SetIssueStates(states []protocol.IssueState) {
+	s.IssueStates = states
+	s.issuesApplied.States++
+}
+
+// SetIssueLabels shows the hub's list of issue labels.
+func (s *AppState) SetIssueLabels(labels []protocol.IssueLabel) {
+	s.IssueLabels = labels
+	s.issuesApplied.Labels++
+}
+
+// IssuesApplied counts the hub's answers shown so far, empty ones too. A read
+// that began at a lower count is older than what is shown.
+type IssuesApplied struct{ Issues, States, Labels uint64 }
+
+func (s *AppState) IssuesApplied() IssuesApplied { return s.issuesApplied }
+
+// IssuesListed says that the hub has sent its list of issues, which may be
+// empty. The issue states come on their own.
+func (s *AppState) IssuesListed() bool { return s.issuesListed }
+
+// IssuesProblem says why the last read of the issues, or of their states,
+// failed. It is "" while the first one is still to come.
+func (s *AppState) IssuesProblem() string { return s.issuesProblem }
+
+// IssuesMissing is what a page says instead of issues that aren't there.
+type IssuesMissing struct {
+	Title, Body string
+	Failed      bool // Body is why, and trying again may help.
+	Loading     bool
+}
+
+// WhyNoIssues says why the hub's issues aren't there. Ask it only while
+// IssuesListed is false or their states are missing.
+func (s *AppState) WhyNoIssues() IssuesMissing {
+	_ = s.Track(DomainData, DomainConnection)
+	switch {
+	case s.Connection != ConnConnected:
+		return IssuesMissing{Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."}
+	case s.issuesProblem != "":
+		return IssuesMissing{Title: "Couldn't load the issues", Body: s.issuesProblem, Failed: true}
+	}
+	return IssuesMissing{Title: "Loading issues…", Loading: true}
+}
+
+// IssuesAsked notes that the issues are read (again).
+func (s *AppState) IssuesAsked() {
+	if s.issuesProblem != "" {
+		s.issuesProblem = ""
+		s.Touch(DomainData)
+	}
+}
+
+// ShowIssueList shows the hub's answer about its issues. It also has their
+// states and labels, for when reading those failed.
+func (s *AppState) ShowIssueList(res *protocol.IssueListResult) {
+	s.SetIssues(res.Issues)
+	if len(s.IssueStates) == 0 {
+		s.SetIssueStates(res.States)
+		s.SetIssueLabels(res.Labels)
+	}
+}
+
+// IssuesFailed notes that a read of the issues failed.
+func (s *AppState) IssuesFailed(err error) {
+	if s.issuesProblem = err.Error(); protocol.UnknownMethod(err) {
+		s.issuesProblem = "The Nova on the hub is too old to list issues. Update it, then try again."
+	}
 }
 
 func (s *AppState) keepIssueEdits(iss *protocol.Issue) {
@@ -291,6 +363,7 @@ func (s *AppState) AskDeleteIssues(selected func() []string, agreed func()) {
 				return problem
 			}, func(err error) {
 				s.Issues = slices.DeleteFunc(slices.Clone(s.Issues), func(iss protocol.Issue) bool { return slices.Contains(gone, iss.ID) })
+				s.issuesApplied.Issues++
 				s.Touch(DomainData)
 				if err != nil {
 					s.PushToast(ToastError, fmt.Sprintf("Not deleted: %d of %s", len(ids)-len(gone), issueCount(len(ids))), err.Error())

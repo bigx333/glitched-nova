@@ -245,6 +245,16 @@ func TestSomethingNewIsForAChosenProject(t *testing.T) {
 	if issue.ProjectID != "" {
 		t.Fatalf("the issue is for %q, not for none", issue.ProjectID)
 	}
+	// Its project may go while one writes, as with its machine disabled.
+	pg.Issues.NewProject.Set("gone")
+	frames(tt)
+	issue.Title = ""
+	if err := tt.Click("Create Issue"); err != nil {
+		t.Fatal(err)
+	}
+	if issue.Title != "" || !tt.HasText("Project: Unavailable project") || lastToast(st).Title != "Choose a project" {
+		t.Fatalf("made %+v; toast %+v; %q", issue, lastToast(st), tt.Texts())
+	}
 	pg.Issues.NewModalOpen.Set(false)
 
 	st.Navigate(state.Route{Kind: state.RoutePulls})
