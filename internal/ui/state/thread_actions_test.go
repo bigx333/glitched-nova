@@ -124,12 +124,29 @@ func TestMoveKeepsTheOldThreadOnAWarning(t *testing.T) {
 	}
 }
 
+// A move that the hub gives up leaves the user on the old thread, with the reason.
+func TestFailedMoveStaysOnTheOldThread(t *testing.T) {
+	s := NewAppState(movingBackend{err: errors.New("the conversation didn't arrive")})
+	s.UpsertThread(protocol.Thread{ID: "t"})
+	s.MoveThreadToHost(runNow, "t", "h", func(id string) { t.Error("opened", id) }, nil)
+	if old, _ := s.FindThread("t"); old.Archived || len(s.Threads) != 1 {
+		t.Errorf("threads = %+v", s.Threads)
+	}
+	if len(s.Toasts) != 1 || s.Toasts[0].Kind != ToastError || !strings.Contains(s.Toasts[0].Body, "didn't arrive") {
+		t.Errorf("toasts = %+v", s.Toasts)
+	}
+}
+
 type movingBackend struct {
 	BaseBackend
 	warnings []string
+	err      error
 }
 
 func (b movingBackend) Call(_ context.Context, _ string, _, result any) error {
+	if b.err != nil {
+		return b.err
+	}
 	*result.(*protocol.ThreadMoveHostResult) = protocol.ThreadMoveHostResult{TargetThread: protocol.Thread{ID: "new"}, Warnings: b.warnings}
 	return nil
 }
