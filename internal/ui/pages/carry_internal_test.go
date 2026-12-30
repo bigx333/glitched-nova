@@ -414,6 +414,22 @@ func TestFiltersGoWithWhatTheyFilterBy(t *testing.T) {
 	}
 }
 
+// What one wrote about a pull request stays for the way back to its hub, but
+// an approval isn't selected on another hub's.
+func TestReviewVerdictStaysOnItsHub(t *testing.T) {
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	st.Navigate(state.Route{Kind: state.RoutePulls})
+	frames(tt)
+	pg.Pulls.Drafts("pr").Review.Set("Looks fine")
+	pg.Pulls.Drafts("pr").Event.Set(1)
+	st.ResetForHubSwitch()
+	st.Navigate(state.Route{Kind: state.RoutePulls})
+	frames(tt)
+	if d := pg.Pulls.Drafts("pr"); d.Review.Peek() != "Looks fine" || d.Event.Peek() != 0 {
+		t.Fatalf("the review has %q and says %d", d.Review.Peek(), d.Event.Peek())
+	}
+}
+
 // A diff that can't be refreshed says so, and stays (172).
 func TestDiffThatCannotBeRefreshedSaysSo(t *testing.T) {
 	st := state.NewAppState(&hookBackend{})
