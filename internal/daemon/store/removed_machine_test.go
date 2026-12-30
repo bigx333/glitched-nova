@@ -356,6 +356,8 @@ func TestForgetLeavesTheMessagesOfTheOther(t *testing.T) {
 		if err := errors.Join(
 			s.UpsertRemoteThreadHistoryCache(ctx, "h", protocol.MessageListParams{ThreadID: "th"}, page("h", at)),
 			s.UpsertRemoteThreadHistoryCache(ctx, "fork", protocol.MessageListParams{ThreadID: "th", BeforeID: "h"}, page("fork", at.Add(-time.Minute))),
+			// Only the latest page has turn items.
+			s.AddToRemoteThreadHistoryCache(ctx, "fork", protocol.MessageListParams{ThreadID: "th"}, page("fork", at.Add(-time.Minute))),
 		); err != nil {
 			t.Fatal(err)
 		}
