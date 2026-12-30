@@ -642,30 +642,35 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var remove func()
+			var gone atomic.Bool
+			// Both lists are on their way when the machine is removed.
+			var both sync.WaitGroup
+			if name == "connecting" {
+				both.Add(2)
+			}
 			hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
-				hosts := protocol.HostListResult{Hosts: []protocol.Host{{ID: "local"}, {ID: "new"}}}
-				sandboxes := protocol.SandboxListResult{Sandboxes: []protocol.SandboxInstance{{ID: "new", HostID: "new"}}}
-				// A change of the hosts asks for the sandboxes only when it asks again.
-				if n == 1 && (method == protocol.MethodHostList || name != "hosts changed") {
-					hosts.Hosts[1].ID = "h"
-					sandboxes.Sandboxes[0] = protocol.SandboxInstance{ID: "sb", HostID: "h"}
+				if method != protocol.MethodHostList && method != protocol.MethodSandboxList {
+					return nil, nil
 				}
-				switch method {
-				case protocol.MethodHostList:
-					remove()
-					return hosts, nil
-				case protocol.MethodSandboxList:
-					remove()
-					return sandboxes, nil
+				host, sandbox := "h", "sb"
+				if gone.Load() {
+					host, sandbox = "new", "new"
 				}
-				return nil, nil
+				if n == 1 && name == "connecting" {
+					both.Done()
+					both.Wait()
+				}
+				remove()
+				if method == protocol.MethodHostList {
+					return protocol.HostListResult{Hosts: []protocol.Host{{ID: "local"}, {ID: host}}}, nil
+				}
+				return protocol.SandboxListResult{Sandboxes: []protocol.SandboxInstance{{ID: sandbox, HostID: host}}}, nil
 			})
 			b, st, ui := hub.dial(t)
-			removed := false
 			b.SetDispatcher(func(fn func()) {
 				ui.run(func() {
 					fn()
-					if removed && (slices.ContainsFunc(st.Hosts, func(h protocol.Host) bool { return h.ID == "h" }) ||
+					if gone.Load() && (slices.ContainsFunc(st.Hosts, func(h protocol.Host) bool { return h.ID == "h" }) ||
 						slices.ContainsFunc(st.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == "sb" })) {
 						t.Error("the removed machine shows again")
 					}
@@ -673,7 +678,7 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 			})
 			remove = sync.OnceFunc(func() {
 				ui.run(func() {
-					removed = true
+					gone.Store(true)
 					st.RemoveSandbox("sb")
 					st.MachineDeleted("h", "blue-box")
 				})
