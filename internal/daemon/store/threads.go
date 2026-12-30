@@ -157,7 +157,9 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 		if _, err := writer.Transaction(ctx, stmts); err != nil {
 			return err
 		}
-		delete(s.deletedThreads, id) // It may have come back from another host.
+		// It may have come back.
+		delete(s.deletedThreads, [2]string{strings.TrimSpace(p.HostID), id})
+		delete(s.deletedThreads, [2]string{"", id})
 		return nil
 	})
 	if err != nil {
@@ -728,52 +730,66 @@ func (s *Store) MarkThreadRead(ctx context.Context, id string, unread bool) (pro
 	return s.GetThread(ctx, id)
 }
 
-// DeleteThread permanently removes a thread and its cascading
-// runs/messages/items, with its events, queued effects, environment variables
-// and journal, which no foreign key ties to it.
+// DeleteThread permanently removes a thread, see deleteThreads.
 func (s *Store) DeleteThread(ctx context.Context, id string) error {
-	var gone []string
+	n, err := s.deleteThreads(ctx, []string{id})
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// deleteThreads removes the threads and their managed subagents in one
+// transaction and returns how many went. With them go their cascading
+// runs/messages/items, and their events, queued effects, environment variables
+// and journals, which no foreign key ties to them.
+func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) {
+	gone := make(map[string]string) // Their hosts.
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, managedThreadIDs, id)
-		if err != nil {
-			return err
-		}
-		if len(rows.Values) == 0 {
-			return ErrNotFound
-		}
 		var stmts []sqlite.Statement
-		for _, row := range rows.Values {
-			tid := asString(row[0])
-			gone = append(gone, tid)
-			stmts = append(stmts,
-				// Clients go by the number of the newest event, so that row stays, empty.
-				sqlite.Statement{SQL: `UPDATE events SET payload_json='{}' WHERE thread_id=? AND seq=(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
-				sqlite.Statement{SQL: `DELETE FROM events WHERE thread_id=? AND seq<(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
-				sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
-				freeCrew(`captain_id = ?`, tid),
-				sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
-			)
+		for _, id := range ids {
+			rows, err := writer.Query(ctx, `SELECT id, host_id FROM threads WHERE id IN (`+managedThreadIDs+`)`, id)
+			if err != nil {
+				return err
+			}
+			for _, row := range rows.Values {
+				tid := asString(row[0])
+				gone[tid] = asString(row[1])
+				stmts = append(stmts,
+					// Clients go by the number of the newest event, so that row stays, empty.
+					sqlite.Statement{SQL: `UPDATE events SET payload_json='{}' WHERE thread_id=? AND seq=(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
+					sqlite.Statement{SQL: `DELETE FROM events WHERE thread_id=? AND seq<(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
+					sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
+					freeCrew(`captain_id = ?`, tid),
+					sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
+				)
+			}
+			stmts = append(stmts, deleteThreadProjection(id))
 		}
-		if _, err = writer.Transaction(ctx, append(stmts, deleteThreadProjection(id))); err != nil {
+		if len(gone) == 0 {
+			return nil
+		}
+		if _, err := writer.Transaction(ctx, stmts); err != nil {
 			return err
 		}
 		if s.deletedThreads == nil {
-			s.deletedThreads = make(map[string]bool)
+			s.deletedThreads = make(map[[2]string]bool)
 		}
-		for _, tid := range gone {
-			s.deletedThreads[tid] = true
+		for tid, hostID := range gone {
+			s.deletedThreads[[2]string{hostID, tid}] = true
+			s.deletedThreads[[2]string{"", tid}] = true // What names no host is about this row too.
 		}
 		return nil
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
-	for _, tid := range gone {
+	for tid := range gone {
 		if err := s.journal.Delete(tid); err != nil {
 			slog.Warn("delete thread journal", "thread", tid, "err", err)
 		}
 	}
-	return nil
+	return int64(len(gone)), nil
 }
 
 // BulkArchiveThreads archives or unarchives multiple threads in one transaction.
@@ -801,24 +817,10 @@ func (s *Store) BulkArchiveThreads(ctx context.Context, ids []string, archived b
 	return total, nil
 }
 
-// BulkDeleteThreads deletes multiple threads in one transaction.
+// BulkDeleteThreads deletes multiple threads in one transaction, see
+// deleteThreads.
 func (s *Store) BulkDeleteThreads(ctx context.Context, ids []string) (int64, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	stmts := make([]sqlite.Statement, 0, len(ids))
-	for _, id := range ids {
-		stmts = append(stmts, freeCrew(`captain_id = ?`, id), deleteThreadProjection(id))
-	}
-	results, err := s.WriteTx(ctx, stmts)
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	for i := 1; i < len(results); i += 2 {
-		total += results[i].Changes
-	}
-	return total, nil
+	return s.deleteThreads(ctx, ids)
 }
 
 // BulkMarkThreadsRead marks multiple threads read or unread in one transaction.

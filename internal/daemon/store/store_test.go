@@ -2359,42 +2359,87 @@ func TestOldWaitingErrorsAreReplaced(t *testing.T) {
 // Work of a thread that was still ending when the thread was deleted leaves
 // nothing in the log. Only the news of that, or of another machine's copy, does.
 func TestCommitRecordsNothingOfADeletedThread(t *testing.T) {
+	remove := map[string]func(*Store, string) error{
+		"one": func(s *Store, id string) error { return s.DeleteThread(context.Background(), id) },
+		"bulk": func(s *Store, id string) error {
+			n, err := s.BulkDeleteThreads(context.Background(), []string{id, id, "thr_unknown"})
+			if err == nil && n != 1 {
+				err = fmt.Errorf("deleted %d threads, want 1", n)
+			}
+			return err
+		},
+	}
+	for name, remove := range remove {
+		for _, host := range []string{"", "sandbox-1"} {
+			t.Run(name+" "+host, func(t *testing.T) {
+				ctx, s := context.Background(), openTestStore(t)
+				const id = "thr_gone"
+				create := func(id string) {
+					t.Helper()
+					if _, err := s.CreateThread(ctx, protocol.ThreadCreateParams{ID: id, Title: id, HostID: host}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				create(id)
+				create("thr_stays")
+				commands := 0
+				check := func(what string, ev EventInput, wantEvent, wantEffect bool) {
+					t.Helper()
+					commands++
+					ev.EventType, ev.Payload = "hint", json.RawMessage(`{"late":true}`)
+					cmd := fmt.Sprintf("cmd-%d", commands)
+					res, err := s.EventSink().Commit(ctx, CommitRequest{CommandID: cmd, Events: []EventInput{ev},
+						Effects: []EffectInput{{ThreadID: ev.ThreadID, Kind: "checkpoint.capture", Payload: json.RawMessage(`{"late":true}`)}}})
+					if err != nil || len(res.Events) != 1 {
+						t.Fatalf("%s: Commit = %+v, %v", what, res, err)
+					}
+					if got := res.Events[0].Seq != 0; got != wantEvent {
+						t.Errorf("%s: event recorded: %v, want %v", what, got, wantEvent)
+					}
+					if got := len(res.EffectIDs) == 1; got != wantEffect {
+						t.Errorf("%s: effect recorded: %v, want %v", what, got, wantEffect)
+					}
+					stored, err := s.EventSink().GetReceipt(ctx, cmd)
+					if err != nil || stored == nil || stored.ResultSeq != res.Receipt.ResultSeq {
+						t.Errorf("%s: receipt %+v, stored %+v, %v", what, res.Receipt, stored, err)
+					}
+				}
+				check("before", EventInput{ThreadID: id}, true, true)
+				if err := remove(s, id); err != nil {
+					t.Fatal(err)
+				}
+				rows, err := s.ReadQuery(ctx, `SELECT (SELECT COUNT(*) FROM events WHERE thread_id=?1 AND payload_json<>'{}') + (SELECT COUNT(*) FROM effect_outbox WHERE thread_id=?1)`, id)
+				if err != nil || asInt64(rows.Values[0][0]) != 0 {
+					t.Errorf("left after the deletion: %+v, %v", rows, err)
+				}
+				check("late", EventInput{ThreadID: id}, false, false)
+				check("late, with its host", EventInput{ThreadID: id, HostID: host}, false, false)
+				check("the deletion", EventInput{ThreadID: id, HostID: host, OfDeletion: true}, true, false)
+				check("another machine's copy", EventInput{ThreadID: id, HostID: "sandbox-2"}, true, false)
+				check("another thread", EventInput{ThreadID: "thr_stays", HostID: host}, true, true)
+				create(id)
+				check("come back", EventInput{ThreadID: id, HostID: host}, true, true)
+			})
+		}
+	}
+}
+
+// The managed subagents that go along are forgotten just so.
+func TestDeletedSubagentsLeaveNoEvents(t *testing.T) {
 	ctx, s := context.Background(), openTestStore(t)
-	const id = "thr_gone"
-	create := func(id string) {
-		t.Helper()
-		if _, err := s.CreateThread(ctx, protocol.ThreadCreateParams{ID: id, Title: id}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	create(id)
-	create("thr_stays")
-	commit := func(threadID string, afterDelete bool) (seq int64, effects int) {
-		t.Helper()
-		res, err := s.EventSink().Commit(ctx, CommitRequest{
-			ThreadID: threadID,
-			Events:   []EventInput{{EventType: "hint", Payload: json.RawMessage(`{"late":true}`), AfterDelete: afterDelete}},
-			Effects:  []EffectInput{{Kind: "checkpoint.capture", Payload: json.RawMessage(`{"late":true}`)}},
-		})
-		if err != nil || len(res.Events) != 1 {
-			t.Fatalf("Commit = %+v, %v", res, err)
-		}
-		return res.Events[0].Seq, len(res.EffectIDs)
-	}
-	if err := s.DeleteThread(ctx, id); err != nil {
+	parent, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Parent"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if seq, effects := commit(id, false); seq != 0 || effects != 0 {
-		t.Errorf("recorded event %d and %d effects of a deleted thread", seq, effects)
+	child, err := s.CreateSubagentDraft(ctx, protocol.ThreadCreateParams{ParentThreadID: parent.ID, Title: "Child"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if seq, effects := commit(id, true); seq == 0 || effects != 0 {
-		t.Errorf("the news of the deletion is event %d, with %d effects", seq, effects)
+	if n, err := s.BulkDeleteThreads(ctx, []string{parent.ID}); err != nil || n != 2 {
+		t.Fatalf("BulkDeleteThreads = %d, %v", n, err)
 	}
-	if seq, effects := commit("thr_stays", false); seq == 0 || effects != 1 {
-		t.Errorf("another thread has event %d and %d effects", seq, effects)
-	}
-	create(id) // As when it comes back from another host.
-	if seq, effects := commit(id, false); seq == 0 || effects != 1 {
-		t.Errorf("the thread that came back has event %d and %d effects", seq, effects)
+	res, err := s.EventSink().Commit(ctx, CommitRequest{ThreadID: child.ID, Events: []EventInput{{EventType: "hint"}}})
+	if err != nil || res.Events[0].Seq != 0 {
+		t.Errorf("Commit = %+v, %v", res, err)
 	}
 }

@@ -955,12 +955,13 @@ func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int
 		ThreadID: scopes.ThreadID,
 		Events: []store.EventInput{
 			{
-				ThreadID:    scopes.ThreadID,
-				RunID:       scopes.RunID,
-				EventType:   string(protocol.RealtimeHint),
-				Payload:     payload,
-				OccurredAt:  now,
-				AfterDelete: scopes.HostID != "" || hint.Table == protocol.TableThreads && hint.Op == protocol.HintDelete,
+				ThreadID:   scopes.ThreadID,
+				RunID:      scopes.RunID,
+				EventType:  string(protocol.RealtimeHint),
+				Payload:    payload,
+				OccurredAt: now,
+				HostID:     scopes.HostID,
+				OfDeletion: hint.Table == protocol.TableThreads && hint.Op == protocol.HintDelete,
 			},
 		},
 	})
