@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
@@ -309,7 +310,7 @@ func TestMoveReadsTheAccessBeforeEveryTry(t *testing.T) {
 				t.Fatal(err)
 			}
 			reads := 0
-			res, err := e.hubMove(t, protocol.ThreadMoveHostParams{
+			res, err := hosts.MoveThreadToHost(t.Context(), e.hub.Store(), git.NewRunner(), e.hub.Hosts(), e.hub.Engine(), protocol.ThreadMoveHostParams{
 				ThreadID: e.thread.ID, TargetHostID: h.ID, TargetProjectID: e.target.ID,
 				CaptainAccess: func(context.Context) (protocol.PermissionMode, error) {
 					if reads++; reads > 2 {
