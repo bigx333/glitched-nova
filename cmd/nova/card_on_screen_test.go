@@ -189,7 +189,7 @@ func TestNoNotificationForTheCardOnThePhone(t *testing.T) {
 		"a visual":       {func() { sh.VisualSheetOpen = true; sh.Sync() }, func() { sh.VisualSheetOpen = false; sh.Sync() }},
 		"the model list": {func() { sh.ModelSheetOpen = true; sh.Sync() }, func() { sh.ModelSheetOpen = false; sh.Sync() }},
 		"a question":     {func() { st.Modal = &state.ModalState{Title: "Sure?"} }, func() { st.Modal = nil }},
-		"another screen": {func() { sh.ActiveThreadID = ""; sh.ActiveTab = mobile.TabMachines; sh.Sync() }, func() { sh.ActiveThreadID = "cap"; sh.Sync() }},
+		"another screen": {func() { sh.ActiveThreadID = ""; sh.ActiveTab = mobile.TabMore; sh.Sync() }, func() { sh.ActiveThreadID = "cap"; sh.Sync() }},
 	})
 	a.send("crew", "first", protocol.RequestStatusResolved)
 	a.frames()

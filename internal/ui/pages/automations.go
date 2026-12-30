@@ -74,7 +74,7 @@ type automationsPageState struct {
 	RunsLoading map[string]bool
 
 	runsAgain string // changed while its runs were read
-	sending   inFlight
+	sending   state.InFlight
 }
 
 func newAutomationsPageState() automationsPageState {
@@ -463,7 +463,7 @@ func renderAutomationRow(st *state.AppState, as *automationsPageState, item prot
 		actions.Children(func() {
 			theme.Button("auto-run-"+item.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Run Now"}).OnClick(func() {
 				triggerAutomationRun(st, as, item)
-			}).Disabled(as.sending.has("run-" + item.ID))
+			}).Disabled(as.sending.Has("run-" + item.ID))
 			toggleLabel := "Pause"
 			if !item.Enabled {
 				toggleLabel = "Enable"
@@ -653,11 +653,11 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 											break
 										}
 									}
-								}).Disabled(func() bool { return as.sending.has("run-" + as.EditingID.Get())() })
+								}).Disabled(func() bool { return as.sending.Has("run-" + as.EditingID.Get())() })
 							})
 							primaryActionButton("auto-ed-save", "checkmark", "Save Automation", func() {
 								saveAutomationDraft(st, as)
-							}).Disabled(as.sending.has("create"))
+							}).Disabled(as.sending.Has("create"))
 						})
 					})
 
@@ -836,7 +836,7 @@ func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
 			PermissionMode: as.DraftPerm.Peek(),
 		}
 		var created protocol.Automation
-		as.sending.run(st, "create", func(ctx context.Context) error {
+		as.sending.Run(st, "create", func(ctx context.Context) error {
 			return st.Backend.Call(ctx, protocol.MethodAutomationCreate, params, &created)
 		}, func(err error) {
 			if err != nil {
@@ -965,7 +965,7 @@ func triggerAutomationRun(st *state.AppState, as *automationsPageState, a protoc
 	var run protocol.AutomationRun
 	var spawnedThread protocol.Thread
 	var hasThread bool
-	as.sending.run(st, "run-"+a.ID, func(ctx context.Context) error {
+	as.sending.Run(st, "run-"+a.ID, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodAutomationTrigger, protocol.IDParams{ID: a.ID}, &run); err != nil {
 			return err
 		}

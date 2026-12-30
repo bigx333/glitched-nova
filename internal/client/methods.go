@@ -388,6 +388,12 @@ func (c *Client) ThreadNotify(ctx context.Context, p protocol.ThreadNotifyParams
 	return &out, nil
 }
 
+func (c *Client) CrewNews(ctx context.Context, p protocol.CrewNewsParams) (protocol.CrewNewsResult, error) {
+	var out protocol.CrewNewsResult
+	err := c.Call(ctx, protocol.MethodCrewNews, p, &out)
+	return out, err
+}
+
 func (c *Client) ThreadPromptSuggestion(ctx context.Context, threadID string) (*protocol.ThreadPromptSuggestionResult, error) {
 	var out protocol.ThreadPromptSuggestionResult
 	if err := c.Call(ctx, protocol.MethodThreadPromptSuggestion, protocol.IDParams{ID: threadID}, &out); err != nil {
