@@ -310,27 +310,26 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 	if err != nil || thread.ActiveRunID != p.RunID {
 		return
 	}
-	left, err := e.store.UndeliveredAnswers(ctx, p.ThreadID, p.RunID)
+	claimed, err := e.store.ClaimAnswers(ctx, p.ThreadID, p.RunID)
 	if err != nil {
-		log.Printf("orchestrator: read card answers of thread %s: %v", p.ThreadID, err)
+		// They stay undelivered, for a later turn.
+		log.Printf("orchestrator: carry card answers of thread %s: %v", p.ThreadID, err)
 	}
 	var texts []string
-	var sent []sqlite.Statement
-	for _, req := range left {
+	var shown []sqlite.Statement
+	for _, req := range claimed {
 		if !dismissed(req) {
 			if _, err := e.answerMessage(ctx, thread, req, p.RunID); err != nil {
 				log.Printf("orchestrator: show answer to card %s: %v", req.ID, err)
 			}
 		}
 		texts = append(texts, cardAnswerText(req))
-		sent = append(sent, store.AnswerSentProjection(req.ID, p.RunID),
-			// A message from an earlier try is this run's now, not history.
-			sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, "ans_" + req.ID}})
+		// A message from an earlier try is this run's now, not history.
+		shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, "ans_" + req.ID}})
 	}
-	if len(sent) > 0 {
-		if _, err := e.store.WriteTx(ctx, sent); err != nil {
-			log.Printf("orchestrator: carry card answers of thread %s: %v", p.ThreadID, err)
-			return // They stay undelivered, for a later turn.
+	if len(shown) > 0 {
+		if _, err := e.store.WriteTx(ctx, shown); err != nil {
+			log.Printf("orchestrator: show card answers of thread %s: %v", p.ThreadID, err)
 		}
 		p.carried = strings.Join(texts, "\n\n")
 	}

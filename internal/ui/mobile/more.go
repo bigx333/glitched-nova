@@ -25,8 +25,9 @@ type phonePage struct {
 	Title string
 	Icon  string // SF Symbol name
 	Order int    // pages with a lower one come first
-	// InThread says that the page is about the thread named by its id. The
-	// menu of the thread opens it, and the More tab doesn't list it.
+	// InThread says that the page is about the thread named by its id, which
+	// may go on after a "?" or a ":". The menu of the thread opens it, and the
+	// More tab doesn't list it.
 	InThread bool
 	// Render builds the screen under the header. id is what openPage was
 	// given: "" for the page itself, or the item of it that is open.
@@ -41,6 +42,17 @@ type phonePage struct {
 
 // PageRef is a page of the More tab, and the item that is open on it.
 type PageRef struct{ Key, ID string }
+
+// thread is the thread that the page is about, or "".
+func (r PageRef) thread() string {
+	if p := findPage(r.Key); p == nil || !p.InThread {
+		return ""
+	}
+	if i := strings.IndexAny(r.ID, "?:"); i >= 0 {
+		return r.ID[:i]
+	}
+	return r.ID
+}
 
 var phonePages []phonePage
 
