@@ -88,8 +88,8 @@ func NewPages() *Pages {
 }
 
 // forHub forgets the filters, choices and lists of the hub one has left. What
-// was being written stays, except in the settings, which would save it on the
-// next hub.
+// was being written stays, except in the settings and a new MCP server, which
+// would be saved on the next hub.
 func (p *Pages) forHub(st *state.AppState) {
 	epoch := st.HubEpoch()
 	if p.hubEpoch == epoch {
