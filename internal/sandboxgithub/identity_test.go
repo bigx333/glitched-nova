@@ -3,6 +3,7 @@ package sandboxgithub
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -41,7 +42,9 @@ func TestOwnIdentityGoesBeforeTheHubs(t *testing.T) {
 		start := func(env []string) []string {
 			t.Helper()
 			get := IO{Environ: lastWins(env)}.getenv
-			if err := f.Prepare(get); err != nil {
+			if err := f.Prepare(func(k string) (string, bool) {
+				return get(k), slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, k+"=") })
+			}); err != nil {
 				t.Fatal(err)
 			}
 			for k, v := range f.Env(get) {
@@ -94,7 +97,7 @@ func TestIdentityOfAnOlderNovad(t *testing.T) {
 	if err := os.WriteFile(f.gitConfig(), []byte(older), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Prepare(func(string) string { return "" }); err != nil {
+	if err := f.Prepare(func(string) (string, bool) { return "", false }); err != nil {
 		t.Fatal(err)
 	}
 	env := f.environ(t, nil)

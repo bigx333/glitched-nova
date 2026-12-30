@@ -69,7 +69,7 @@ func TestCommitInASandbox(t *testing.T) {
 	r, dir, home := bareIdentity(t)
 	ctx := Asked(context.Background())
 	setup := sandboxgithub.Setup{DataDir: filepath.Join(home, "it's data"), Novad: "/bin/false"}
-	if err := setup.Prepare(os.Getenv); err != nil {
+	if err := setup.Prepare(os.LookupEnv); err != nil {
 		t.Fatal(err)
 	}
 	if err := setup.WriteGitConfig(sandboxgithub.Reply{Access: protocol.SandboxGitHubAccess{State: protocol.GitHubAccessReady}, Name: "Hub", Email: "hub@example.com"}); err != nil {

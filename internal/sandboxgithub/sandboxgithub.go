@@ -10,7 +10,6 @@ package sandboxgithub
 
 import (
 	"bytes"
-	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -82,7 +81,7 @@ func IsIdentity(origin string) bool {
 // Install prepares the files and changes the environment of this process, which
 // agents, terminals and novad's own git inherit.
 func (s Setup) Install() error {
-	if err := s.Prepare(os.Getenv); err != nil {
+	if err := s.Prepare(os.LookupEnv); err != nil {
 		return err
 	}
 	for k, v := range s.Env(os.Getenv) {
@@ -93,9 +92,9 @@ func (s Setup) Install() error {
 	return nil
 }
 
-// Prepare writes the wrapper and a first git config. getenv reads the
+// Prepare writes the wrapper and a first git config. lookup reads the
 // environment that Env adds to.
-func (s Setup) Prepare(getenv func(string) string) error {
+func (s Setup) Prepare(lookup func(string) (string, bool)) error {
 	if err := os.MkdirAll(s.binDir(), 0o755); err != nil {
 		return err
 	}
@@ -104,13 +103,16 @@ func (s Setup) Prepare(getenv func(string) string) error {
 	if err := writeFile(s.ghPath(), wrapper, 0o755); err != nil {
 		return err
 	}
-	if err := s.writeSystemConfig(getenv); err != nil {
+	if err := s.writeSystemConfig(lookup); err != nil {
 		return err
 	}
 	old, err := os.ReadFile(s.gitConfig())
 	if rest, user, ok := strings.Cut(string(old), "[user]\n"); ok {
 		// An older novad wrote the identity here. The hub may be away for long.
-		if err := cmp.Or(writeFile(s.identity(), "[user]\n"+user, 0o644), writeFile(s.gitConfig(), rest, 0o644)); err != nil {
+		if err := writeFile(s.identity(), "[user]\n"+user, 0o644); err != nil {
+			return err
+		}
+		if err := writeFile(s.gitConfig(), rest, 0o644); err != nil {
 			return err
 		}
 	}
@@ -125,17 +127,21 @@ func (s Setup) Prepare(getenv func(string) string) error {
 
 // writeSystemConfig writes what git reads in place of the machine's own system
 // config: the hub's identity, and then that config.
-func (s Setup) writeSystemConfig(getenv func(string) string) error {
-	machine := getenv("GIT_CONFIG_SYSTEM")
+func (s Setup) writeSystemConfig(lookup func(string) (string, bool)) error {
+	machine, set := lookup("GIT_CONFIG_SYSTEM")
 	if machine == s.systemConfig() {
 		if _, err := os.Stat(machine); err == nil {
 			return nil // From a novad before this one, which knew the machine's.
 		}
-		machine = ""
+		set = false
+	}
+	if !set {
+		machine = "/etc/gitconfig"
 	}
 	want := "# Written by Nova.\n[include]\n\tpath = " + gitQuote(s.identity()) + "\n"
-	if slices.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(getenv("GIT_CONFIG_NOSYSTEM"))) {
-		want += "\tpath = " + gitQuote(cmp.Or(machine, "/etc/gitconfig")) + "\n"
+	off, _ := lookup("GIT_CONFIG_NOSYSTEM")
+	if machine != "" && slices.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(off)) {
+		want += "\tpath = " + gitQuote(machine) + "\n"
 	}
 	if old, err := os.ReadFile(s.systemConfig()); err == nil && strings.HasPrefix(string(old), want) {
 		return nil // Settings after it are from "git config --system".

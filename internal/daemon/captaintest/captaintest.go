@@ -16,7 +16,7 @@ import (
 func InSandbox(t testing.TB) *sandboxgithub.Setup {
 	t.Helper()
 	setup := &sandboxgithub.Setup{DataDir: t.TempDir(), Novad: "/bin/false"}
-	if err := setup.Prepare(os.Getenv); err != nil {
+	if err := setup.Prepare(os.LookupEnv); err != nil {
 		t.Fatal(err)
 	}
 	return setup
