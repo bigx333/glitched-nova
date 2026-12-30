@@ -49,6 +49,9 @@ func TestAgentCantSendAsAnotherThread(t *testing.T) {
 
 			_, err = agent.RequestCreate(ctx, protocol.RequestCreateParams{ThreadID: worker.ID, Kind: protocol.RequestKindClarify, Title: "May I?"})
 			wantForbidden(t, "a card as the worker", err)
+			nobody := newConnectedClient(t, e.srv, e.srv.Tokens().Agent, protocol.ScopeAgent)
+			_, err = nobody.RequestCreate(ctx, protocol.RequestCreateParams{ThreadID: worker.ID, Kind: protocol.RequestKindClarify, Title: "May I?"})
+			wantForbidden(t, "a card without a proven thread", err)
 			_, err = agent.RequestCreate(ctx, protocol.RequestCreateParams{ThreadID: sender.ID, Kind: protocol.RequestKindClarify, Title: "May I?"})
 			wantOK(t, "a card of its own", err)
 

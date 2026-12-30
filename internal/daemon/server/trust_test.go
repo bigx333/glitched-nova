@@ -110,6 +110,12 @@ func TestCrewReachEachOtherWithoutTheUser(t *testing.T) {
 			sends("a VM's Captain to its crew", f.agent, ofKirk.ID)
 			connectTo(t, f.vms[0], vmOf(ofKirk.ID)) // Then it finds the crew without the hub.
 			sends("a VM's Captain to its crew on a machine it knows", f.agent, ofKirk.ID)
+			if _, err := f.agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: ofKirk.ID, FromThreadID: ofHub.ID, FromTitle: "Painter", Summary: "Who am I?"}); err != nil {
+				t.Errorf("a VM's Captain reports to its crew there: %v", err)
+			}
+			if n := told(t, f.app, ofKirk.ID, "Who am I?", f.kirk.ID, "Kirk"); n != 1 || told(t, f.app, ofKirk.ID, "Who am I?", "Painter") != 0 {
+				t.Error("the crew was told that it comes from another thread")
+			}
 			reports("its crew to it", atWork, f.kirk.ID)
 			p := crewParams("Reviewer")
 			p.ShareWith = ofKirk.ID

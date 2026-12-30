@@ -309,16 +309,17 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 		if err != nil {
 			return req, err
 		}
+		// First, and not by the recipient: another machine and the hub, which may
+		// get a call that is refused here, see only this machine.
+		own := s.agentSelf(ctx)
+		p.FromThreadID, p.FromTitle = own.ID, firstString(own.Title, own.Code, own.ID)
+		if req.Params, err = json.Marshal(p); err != nil {
+			return req, err
+		}
 		if err := s.mayReport(ctx, p.ThreadID); err != nil {
 			return req, err
 		}
-		if err := s.beforeAgentSend(ctx, p.ThreadID, p.Summary); err != nil {
-			return req, err
-		}
-		// Here and not by the recipient: another machine sees only this one.
-		own := s.agentSelf(ctx)
-		p.FromThreadID, p.FromTitle = own.ID, firstString(own.Title, own.Code, own.ID)
-		held = p
+		return req, s.beforeAgentSend(ctx, p.ThreadID, p.Summary)
 	case protocol.MethodRequestCreate:
 		// The user takes a card for a question of the thread it is in, whose
 		// agent gets the answer.
