@@ -3,20 +3,29 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/protocol"
 )
 
-// WaitingMessage is a message that the hub keeps until the machine of its
-// thread has it.
+// WaitingMessage is a message, or an answer to a card, that the hub keeps until
+// the machine of its thread has it.
 type WaitingMessage struct {
 	HostID string
 	Params protocol.MessageSendParams // CommandID is the ID of the message, too.
 	Shown  protocol.QueuedMessage     // Error says why it could not be delivered.
 	Sends  int                        // since the user last asked for it
 	Agent  *AgentMessage              // set if an agent sent it; Params then has only the IDs, unless it is a Message
+	Answer *WaitingAnswer             // set for the user's answer to a card; Params then has only the IDs
+}
+
+// WaitingAnswer is the user's answer to a card. One with credentials is only in
+// the hub's memory: InMemory is set, and of the answer it has the decision.
+type WaitingAnswer struct {
+	protocol.RequestResolveParams
+	InMemory bool `json:"inMemory,omitempty"`
 }
 
 // AgentMessage is what an agent tells a thread. If it can't be delivered, the
@@ -31,8 +40,11 @@ type AgentMessage struct {
 
 type waitingParams struct {
 	protocol.MessageSendParams
-	Agent *AgentMessage `json:"agent,omitempty"`
+	Agent  *AgentMessage  `json:"agent,omitempty"`
+	Answer *WaitingAnswer `json:"answer,omitempty"`
 }
+
+const isWaitingAnswer = `json_extract(params_json, '$.answer') IS NOT NULL`
 
 // stays holds for what waits on after it failed: the user's messages and notices.
 const stays = `COALESCE(json_extract(params_json, '$.agent.notice'), json_extract(params_json, '$.agent') IS NULL)`
@@ -50,7 +62,10 @@ func retryWaiting(hostID, threadID string) sqlite.Statement {
 // AddWaitingMessage keeps m, unless it is kept already. One of the user has
 // those that failed before it wait again.
 func (s *Store) AddWaitingMessage(ctx context.Context, m WaitingMessage) error {
-	params, err := json.Marshal(waitingParams{m.Params, m.Agent})
+	if m.Answer != nil && len(m.Answer.Resolution.EnvValues) > 0 {
+		return errors.New("credentials must not be stored with an answer that waits")
+	}
+	params, err := json.Marshal(waitingParams{m.Params, m.Agent, m.Answer})
 	if err != nil {
 		return err
 	}
@@ -72,6 +87,11 @@ func (s *Store) AddWaitingMessage(ctx context.Context, m WaitingMessage) error {
 // WaitingMessages returns the messages that wait for a thread, oldest first.
 func (s *Store) WaitingMessages(ctx context.Context, threadID string) ([]WaitingMessage, error) {
 	return s.waitingMessages(ctx, `thread_id = ? ORDER BY seq`, threadID)
+}
+
+// WaitingAnswers returns the answers that wait for any thread, oldest first.
+func (s *Store) WaitingAnswers(ctx context.Context) ([]WaitingMessage, error) {
+	return s.waitingMessages(ctx, isWaitingAnswer+` ORDER BY seq`)
 }
 
 // NextWaitingMessage returns the oldest message for a machine that hasn't
@@ -105,7 +125,7 @@ func (s *Store) waitingMessages(ctx context.Context, where string, args ...any) 
 		if err := json.Unmarshal([]byte(asString(r[2])), &p); err != nil {
 			return nil, err
 		}
-		m.Params, m.Agent = p.MessageSendParams, p.Agent
+		m.Params, m.Agent, m.Answer = p.MessageSendParams, p.Agent, p.Answer
 		if err := json.Unmarshal([]byte(asString(r[3])), &m.Shown); err != nil {
 			return nil, err
 		}
@@ -147,12 +167,19 @@ func (s *Store) waitingIDs(ctx context.Context, query string, args ...any) ([]st
 
 // FailWaitingMessages notes why the messages for a machine, or the user's to the
 // thread whose send failed, could not be delivered. It returns the threads.
+// An answer doesn't fail with the messages: their order doesn't matter to it.
 func (s *Store) FailWaitingMessages(ctx context.Context, hostID, threadID, reason string) ([]string, error) {
 	return s.updateWaiting(ctx, hostID, true, sqlite.Statement{
 		SQL: `UPDATE waiting_messages SET error = ?1, send_failed = ?2 <> ''
-			WHERE host_id = ?3 AND send_failed = 0 AND (?2 = '' OR ?2 = thread_id AND ` + stays + `)`,
+			WHERE host_id = ?3 AND send_failed = 0 AND (?2 = '' OR ?2 = thread_id AND ` + stays + ` AND NOT ` + isWaitingAnswer + `)`,
 		Args: []any{reason, threadID, hostID},
 	})
+}
+
+// FailWaitingAnswer notes why sending the answer id failed.
+func (s *Store) FailWaitingAnswer(ctx context.Context, id, reason string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET error = ?, send_failed = 1 WHERE id = ?`, Args: []any{reason, id}}})
+	return err
 }
 
 // RetryWaitingMessages is retryWaiting, and returns the threads.
