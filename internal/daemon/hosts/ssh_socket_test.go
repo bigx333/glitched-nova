@@ -274,7 +274,7 @@ func realSSH(t *testing.T, keys, more string) (dir string, args []string) {
 	}
 	// Each connection has an sshd of its own, so there is no port to wait for.
 	server := write("sshd", fmt.Sprintf("HostKey %[1]s/host\nAuthorizedKeysFile %[1]s/%[2]s\nPidFile none\nStrictModes no\nUsePAM no\n", dir, keys))
-	return dir, []string{"-F", write("config", strings.ReplaceAll(more, "DIR", dir)+fmt.Sprintf("Host box\n ProxyCommand %s -i -f %s\n User %s\n IdentityFile %[4]s/id\n UserKnownHostsFile %[4]s/known\n StrictHostKeyChecking accept-new\n",
+	return dir, []string{"-F", write("config", strings.ReplaceAll(more, "DIR", dir)+fmt.Sprintf("Host box jump\n ProxyCommand %s -i -f %s\n User %s\n IdentityFile %[4]s/id\n UserKnownHostsFile %[4]s/known\n StrictHostKeyChecking accept-new\n",
 		sshd, server, me.Username, dir))}
 }
 
@@ -328,11 +328,15 @@ func TestRealSSHTellsWhyItGotNoTunnel(t *testing.T) {
 	for _, tc := range []struct {
 		name, keys, config string
 		limit              time.Duration
-		login              bool
+		asks               bool // the agent, for a key
+		want               string
 	}{
-		{"refused", "host.pub", "Host box\n IdentitiesOnly yes\n LogLevel QUIET\n", 0, true},
-		{"question without an answer", "id.pub", "Host box\n IdentityAgent DIR/agent\n", 3 * time.Second, true},
-		{"machine away", "id.pub", "Host box\n ProxyCommand sleep 30\n", 0, false},
+		{"refused", "host.pub", "Host box\n IdentitiesOnly yes\n LogLevel QUIET\n", 0, false, "couldn't sign in: "},
+		{"question without an answer", "id.pub", "Host box\n IdentityAgent DIR/agent\n", 3 * time.Second, true, "couldn't sign in in time"},
+		{"question for a jump host", "id.pub", "Host box\n ProxyJump jump\nHost jump\n IdentityAgent DIR/agent\n", 0, true, "couldn't sign in: "},
+		{"machine away", "id.pub", "Host box\n ProxyCommand sleep 30\n", 0, false, "ready: Connection timed out during banner exchange"},
+		// As with several addresses, where each has its own ConnectTimeout.
+		{"machine away for longer", "id.pub", "Host box\n ProxyCommand sleep 30\n", 3 * time.Second, false, "timed out waiting for the local socket"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -342,9 +346,24 @@ func TestRealSSHTellsWhyItGotNoTunnel(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer agent.Close()
+			asked := make(chan struct{})
+			go func() {
+				if conn, err := agent.Accept(); err == nil {
+					defer conn.Close()
+					close(asked)
+					<-t.Context().Done()
+				}
+			}()
 			_, err = realTunnels(t, args, hosts.WithSSHReadyTimeout(tc.limit)).Open(t.Context(), "box", protocol.HostSSHConfig{Target: "box"})
-			if err == nil || strings.Contains(err.Error(), "couldn't sign in") != tc.login {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "debug1") {
 				t.Errorf("Open = %v", err)
+			}
+			if tc.asks {
+				select {
+				case <-asked:
+				default:
+					t.Error("ssh didn't ask for a key")
+				}
 			}
 		})
 	}

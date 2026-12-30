@@ -894,6 +894,12 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		}
 	}
 
+	if host.Transport == protocol.HostTransportSSH && host.SSH != nil {
+		if err := m.sshTunnels.refused(ctx, *host.SSH); err != nil {
+			return protocol.Host{}, err // The try that failed noted it.
+		}
+	}
+
 	// Remove stale peers before publishing progress. Otherwise enrichHost
 	// overlays the dead peer's status on the entire wake (including failures).
 	m.mu.Lock()
@@ -1227,11 +1233,10 @@ func (m *Manager) reopenTunnel(ctx context.Context, pc *peerConn) error {
 	if !host.Enabled || !current { // Nobody would close a new one.
 		return nil
 	}
-	if !pc.requested.Load() {
+	if !pc.requested.Swap(false) {
 		ctx = Unasked(ctx)
 	}
 	_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
-	pc.requested.Store(false) // One that came meanwhile gets this answer.
 	return err
 }
 

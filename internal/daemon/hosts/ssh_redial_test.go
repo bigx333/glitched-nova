@@ -32,6 +32,7 @@ type sshBox struct {
 	tunnels *hosts.SSHTunnelManager
 	peer    *client.Client
 	dir     string // has a file for each ssh process, named by its PID
+	hints   atomic.Int32
 }
 
 // newSSHBox connects to a machine that says who it is, unless it is legacy.
@@ -60,12 +61,13 @@ func newSSHBox(t *testing.T, legacy bool) *sshBox {
 	}
 	b := &sshBox{id: novad.HostID(), dir: t.TempDir()}
 	ssh := filepath.Join(t.TempDir(), "ssh.sh")
-	testscript.Write(t, ssh, fmt.Sprintf("#!/bin/sh\n: > %[1]q/$$\n[ -e %[1]q/fail ] && { cat %[1]q/fail >&2; exit 255; }\nwhile [ -e %[1]q/away ]; do sleep 0.02; done\nexport GO_WANT_SSH_HELPER=1 NOVA_TEST_LOCAL_SOCKET=\"$1\" NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %[2]q -test.run=^TestSSHHelperProcess$\n", b.dir, os.Args[0]))
+	testscript.Write(t, ssh, fmt.Sprintf("#!/bin/sh\n: > %[1]q/$$\nwhile [ -e %[1]q/away ]; do sleep 0.02; done\n[ -e %[1]q/fail ] && { cat %[1]q/fail >&2; exit 255; }\nexport GO_WANT_SSH_HELPER=1 NOVA_TEST_LOCAL_SOCKET=\"$1\" NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %[2]q -test.run=^TestSSHHelperProcess$\n", b.dir, os.Args[0]))
 	b.tunnels = hosts.NewSSHTunnelManager(hosts.WithSSHBinary(ssh), hosts.WithSSHArgsBuilder(func(socket string, cfg protocol.HostSSHConfig) []string {
 		return []string{socket, strconv.Itoa(cfg.RemotePort)}
 	}), hosts.WithSSHReadyTimeout(20*time.Second))
 	t.Cleanup(func() { _ = b.tunnels.Close() })
-	if b.mgr, err = hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", SSHTunnels: b.tunnels}); err != nil {
+	if b.mgr, err = hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", SSHTunnels: b.tunnels,
+		EventSink: func(protocol.RealtimeEvent) { b.hints.Add(1) }}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.mgr.Close() })
@@ -227,8 +229,12 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 		}
 	}} {
 		prepare()
+		hints := b.hints.Load()
 		if _, err := b.mgr.Connect(hosts.Unasked(t.Context()), b.id); err == nil || !strings.Contains(err.Error(), "Permission denied") || started() != before+1 {
 			t.Errorf("the hub's own Connect = %v, after %d new ssh processes", err, started()-before-1)
+		}
+		if n := b.hints.Load(); n != hints {
+			t.Errorf("the hub's own Connect sent %d hints", n-hints)
 		}
 	}
 	if err := os.Remove(filepath.Join(b.dir, "fail")); err != nil {
@@ -245,6 +251,58 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 	before = started()
 	b.kill(t, false)
 	eventually(t, "the connection over a new tunnel", func() bool { return started() > before && peer.State() == client.StateConnected })
+}
+
+// Other settings can bring the login, so the background tries those.
+func TestNewSSHSettingsAreTriedAfterARefusal(t *testing.T) {
+	b := newSSHBox(t, false)
+	if err := os.WriteFile(filepath.Join(b.dir, "fail"), []byte("Permission denied (publickey)."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.kill(t, false)
+	eventually(t, "the refusal", func() bool {
+		h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+		return err == nil && strings.Contains(h.LastError, "Permission denied")
+	})
+	h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(b.dir, "fail")); err != nil {
+		t.Fatal(err)
+	}
+	ssh := *h.SSH
+	ssh.IdentityFile = "/keys/new"
+	if _, err := b.mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: b.id, SSH: &ssh}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the connection", func() bool { return b.peer.State() == client.StateConnected })
+}
+
+// A request that comes while the background's ssh fails gets one of its own.
+func TestRequestDuringARefusalAsksAgain(t *testing.T) {
+	b := newSSHBox(t, false)
+	b.kill(t, true)
+	b.opening(t)
+	if err := os.WriteFile(filepath.Join(b.dir, "fail"), []byte("Permission denied (publickey)."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waits, connected := make(chan struct{}), make(chan error, 1)
+	var once sync.Once
+	go func() {
+		_, err := b.mgr.Connect(inRedialNow{t.Context(), func() { once.Do(func() { close(waits) }) }}, b.id)
+		connected <- err
+	}()
+	<-waits
+	if err := os.Remove(filepath.Join(b.dir, "away")); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-connected; err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		t.Errorf("Connect = %v", err)
+	}
+	if started, _ := b.ssh(t); started != 3 {
+		t.Errorf("%d ssh processes were started, want the first, the background's and the request's", started)
+	}
 }
 
 // inRedialNow is a context that tells when Client.RedialNow waits for it.
