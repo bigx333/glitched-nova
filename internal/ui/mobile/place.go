@@ -35,6 +35,13 @@ func metaWithPlace[C style.ColorValue](meta string, ink C, place state.HostPlace
 	})
 }
 
+// pinMark marks the row of a pinned thread, before its meta text.
+func pinMark(pinned bool) {
+	if pinned {
+		theme.Icon("pin", 12, style.Palette.TextMuted).Style(style.NoShrink(true), style.Margin(0, 4, 0, 0))
+	}
+}
+
 // crewPlaceMark is placeMark for the crew thread with threadID. It shows
 // nothing while Nova does not have that thread.
 func crewPlaceMark(st *state.AppState, threadID string) {

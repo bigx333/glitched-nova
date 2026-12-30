@@ -396,6 +396,9 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	}
 	place := st.HostPlace(th.HostID)
 	label += ", " + place.Description()
+	if th.Pinned {
+		label += ", Pinned"
+	}
 	row := ui.Column().Key("row-"+threadID).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(12, ScreenMargin, 12, ScreenMargin), style.Gap(2), style.Justify(style.Center)).
 		Role(ui.RoleButton).
@@ -422,6 +425,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 		}
 		metaLine := ui.Row().Style(metaAttrs...)
 		metaLine.Children(func() {
+			pinMark(th.Pinned)
 			metaWithPlace(meta, metaCol, place)
 			for _, a := range actions {
 				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)

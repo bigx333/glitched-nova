@@ -345,6 +345,17 @@ func threadMenuScenes() []mobileScene {
 		scene("working", galWorking, open)
 		scene("captain", galCaptain, open)
 		scene("rename", galWorking, tap("Rename…"))
+		for tab, name := range map[int]string{TabInbox: "inbox", TabAgents: "agents"} {
+			scene("pinned-"+name, galWorking, func(g *mobileGallery) {
+				for i := range g.st.Threads {
+					g.st.Threads[i].Pinned = i%2 == 0
+				}
+				g.sh.ActiveThreadID, g.sh.ActiveTab = "", tab
+				g.st.Touch(state.DomainThreads)
+				g.sh.Sync()
+				g.settle()
+			})
+		}
 		scene("rename-keyboard", galWorking, func(g *mobileGallery) {
 			tap("Rename…")(g)
 			g.tt.SetInsets(47, 0, 336, 0)

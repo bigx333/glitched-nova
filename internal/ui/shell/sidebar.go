@@ -2111,7 +2111,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				dst := target
 				name, subtitle := st.MoveTargetLabel(dst)
 				sub.Item(name).Subtitle(subtitle).OnClick(func() {
-					st.MoveThreadToHost(shellRunCall(st), threadID, dst.ID, st.OpenOrFocusThread)
+					st.MoveThreadToHost(shellRunCall(st), threadID, dst.ID, st.OpenOrFocusThread, nil)
 				})
 			}
 		})

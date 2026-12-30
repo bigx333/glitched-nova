@@ -150,7 +150,16 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			for _, h := range targets {
 				name, subtitle := st.MoveTargetLabel(h)
 				pg.rows = append(pg.rows, threadMenuRow{key: "host-" + h.ID, title: name, subtitle: subtitle, icon: "server.rack", do: func() {
-					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) })
+					type screen struct {
+						tab  int
+						chat string
+						busy bool
+					}
+					here := func() screen { return screen{s.ActiveTab, s.currentChatThreadID(st), s.ComposingNew || s.anySheetOpen()} }
+					// The menu is still on its way out.
+					was := here()
+					was.busy = false
+					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, func() bool { return here() == was })
 				}})
 			}
 			return pg

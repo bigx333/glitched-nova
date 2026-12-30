@@ -34,6 +34,7 @@ type mockMobileBackend struct {
 	archived          []string
 	pinned            []string
 	pinErr            error
+	moveHost          func() protocol.ThreadMoveHostResult
 	stopped           []string
 	rpcCalls          []rpcCallRecord
 	prefsUpdated      []protocol.AppPreferences
@@ -109,6 +110,10 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 			Name:       "boat-worker",
 			State:      "running",
 		}, result)
+	case protocol.MethodThreadMoveHost:
+		if m.moveHost != nil {
+			return copyJSON(m.moveHost(), result)
+		}
 	case protocol.MethodSandboxDelete:
 		return copyJSON(protocol.OKResult{OK: true}, result)
 	case protocol.MethodSandboxCreate:

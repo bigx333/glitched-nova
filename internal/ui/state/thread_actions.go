@@ -281,8 +281,10 @@ func moveTargetSubtitle(h protocol.Host) string {
 	return strings.Join(parts, " · ")
 }
 
-// MoveThreadToHost moves a thread to another machine and has open show it there.
-func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, open func(threadID string)) {
+// MoveThreadToHost moves a thread to another machine and has open show it
+// there. Where follow is set and says no, as the user has gone elsewhere, the
+// notice of the move offers to open it instead.
+func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, open func(threadID string), follow func() bool) {
 	if s == nil || threadID == "" || targetHostID == "" {
 		return
 	}
@@ -304,12 +306,17 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 			src.Archived = true
 			s.Touch(DomainThreads)
 		}
+		var offer func()
 		if res.TargetThread.ID != "" {
 			if res.TargetThread.HostID == "" && s.IsRemoteHost(targetHostID) {
 				res.TargetThread.HostID = targetHostID
 			}
 			s.UpsertThread(res.TargetThread)
-			open(res.TargetThread.ID)
+			if follow == nil || follow() {
+				open(res.TargetThread.ID)
+			} else {
+				offer = func() { open(res.TargetThread.ID) }
+			}
 		}
 		dest := s.HostDisplayName(targetHostID)
 		if place := s.HostPlace(targetHostID); place.Hub {
@@ -318,6 +325,10 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 		body := "Moved to " + dest
 		if len(res.Warnings) > 0 {
 			body += " · Warning: " + strings.Join(res.Warnings, "; ")
+		}
+		if offer != nil {
+			s.PushToastAction(ToastSuccess, "Thread moved", body, "Open", offer)
+			return
 		}
 		s.PushToast(ToastSuccess, "Thread moved", body)
 	})

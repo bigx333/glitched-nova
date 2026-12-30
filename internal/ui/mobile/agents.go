@@ -191,6 +191,7 @@ type agentItem struct {
 	// metaTone colors the meta line when it carries a state, as an error.
 	metaTone   theme.Tone
 	place      state.HostPlace // where the thread runs, after the meta text
+	pinned     bool
 	status     Status
 	statusText string // "" shows the glyph alone
 
@@ -227,10 +228,14 @@ func agentRow(key string, it agentItem, first func() bool, onClick func()) ui.El
 	if it.meta != "" {
 		label += ", " + it.meta
 	}
+	place := it.place.Description()
+	if it.pinned {
+		place += ", Pinned"
+	}
 	row := ui.Row().Key(key).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
 		Role(ui.RoleButton).
-		Label(label + ", " + it.place.Description()).
+		Label(label + ", " + place).
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			onClick()
@@ -240,6 +245,7 @@ func agentRow(key string, it agentItem, first func() bool, onClick func()) ui.El
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 			Label(RowTitle, it.title, style.Color{}).Style(style.MaxLines(2))
 			ui.Row().Style(style.Width(style.Fill)).Children(func() {
+				pinMark(it.pinned)
 				metaWithPlace(it.meta, ink(it.metaTone), it.place)
 			})
 		})
@@ -330,7 +336,7 @@ func threadItem(st *state.AppState, th protocol.Thread) agentItem {
 	if th.Kind == protocol.ThreadKindSubagent {
 		parts = append(parts, "Subagent")
 	}
-	it := agentItem{id: th.ID, title: threadDisplayTitle(th), providerID: th.ProviderID, place: st.HostPlace(th.HostID)}
+	it := agentItem{id: th.ID, title: threadDisplayTitle(th), providerID: th.ProviderID, place: st.HostPlace(th.HostID), pinned: th.Pinned}
 	it.meta = launchStepOr(st, th.ID, strings.Join(parts, " · "))
 	it.status, it.statusText = agentStatus(st, th)
 	return it

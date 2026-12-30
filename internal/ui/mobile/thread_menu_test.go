@@ -189,3 +189,58 @@ func TestThreadMenuDeletesACaptain(t *testing.T) {
 		t.Fatal("the Captain is still there")
 	}
 }
+
+// The thread opens on its new machine if the user stayed where they asked for
+// the move, else a notice offers it.
+func TestThreadMenuFollowsAMoveOnlyFromTheSamePlace(t *testing.T) {
+	for _, left := range []bool{false, true} {
+		be, st, sh, tt := menuPhone(t)
+		moved := protocol.Thread{ID: "th-2", Title: "Deploy mobile shell", HostID: "host-boat-1"}
+		be.moveHost = func() protocol.ThreadMoveHostResult {
+			if left {
+				sh.ActiveTab = TabIssues
+			}
+			return protocol.ThreadMoveHostResult{TargetThread: moved}
+		}
+		sh.openThreadMenu(st, "th-1")
+		advanceFrames(tt, time.Second)
+		press(t, tt, "Move to Machine / Sandbox")
+		tapByLabel(t, tt, "boat-worker")
+		if got := sh.ActiveThreadID; (got == "th-2") == left {
+			t.Fatalf("left %v: on %q", left, got)
+		}
+		toast := st.Toasts[len(st.Toasts)-1]
+		if (toast.ActionLabel == "Open") != left {
+			t.Fatalf("left %v: toast %+v", left, toast)
+		}
+		if left {
+			if toast.OnAction(); sh.ActiveThreadID != "th-2" {
+				t.Fatal("Open must open it")
+			}
+		}
+	}
+}
+
+// A pin shows on the row at once, in both lists.
+func TestPinnedThreadShowsItsMark(t *testing.T) {
+	_, st, sh, tt := menuPhone(t)
+	st.UpsertThread(protocol.Thread{ID: "crew-1", Title: "Crew", CaptainID: "cap-1", Status: protocol.ThreadStatusWorking, ActiveRunID: "r", UpdatedAt: time.Now()})
+	marked := func(title string) bool {
+		return slices.ContainsFunc(tt.AccessAll(), func(a ui.AccessInfo) bool {
+			return strings.HasPrefix(a.Name, title+", ") && strings.HasSuffix(a.Name, ", Pinned")
+		})
+	}
+	for tab, th := range map[int][2]string{TabInbox: {"th-1", "Deploy mobile shell"}, TabAgents: {"crew-1", "Crew"}} {
+		sh.ActiveTab = tab
+		sh.Sync()
+		advanceFrames(tt, time.Second)
+		for _, pinned := range []bool{true, false} {
+			st.PinThread(phoneRunCall(st), th[0], pinned)
+			tt.Frame()
+			tt.Frame()
+			if marked(th[1]) != pinned {
+				t.Fatalf("tab %d: want pinned %v", tab, pinned)
+			}
+		}
+	}
+}
