@@ -2,7 +2,6 @@ package hosts
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -68,6 +67,8 @@ type Config struct {
 	EventsMissed   func(hostID string)
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
+	// SecretSaveToken changes the token and keeps the headers saved with it.
+	SecretSaveToken func(hostID, token string) error
 	SecretDelete   func(hostID string) error
 	// SandboxWaker returns what the wake changes in the host's record. The rest
 	// can have changed while it took its time.
@@ -131,6 +132,7 @@ type Manager struct {
 	peers           map[string]*peerConn
 	followed        map[string]bool // hosts whose events arrived before
 	activeRPCs      map[string]int
+	secretsMu       sync.Mutex // may be taken while mu or the store's write lock is held
 	secrets         map[string]storedSecret
 	pinnedHostIDs   map[string]string
 	unpinnedAutoIDs map[string]bool
@@ -451,11 +453,6 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 	if id == "" || m.IsLocalHost(id) {
 		return protocol.Host{}, errors.New("hosts: cannot update local host")
 	}
-	existing, err := m.loadHost(ctx, id)
-	if err != nil {
-		return protocol.Host{}, err
-	}
-
 	change := func(h *protocol.Host) error {
 		if params.Name != nil {
 			name := strings.TrimSpace(*params.Name)
@@ -511,24 +508,13 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 		}
 		return nil
 	}
-	if err := change(&existing); err != nil {
-		return protocol.Host{}, err
-	}
-	if params.Token != nil {
-		if err := m.saveSecret(existing.ID, strings.TrimSpace(*params.Token), existing.ExtraHeaders, existing.TokenHeader); err != nil {
-			return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
+	saved, err := m.tryChangeHost(ctx, id, func(h *protocol.Host) (func() error, error) {
+		if err := change(h); err != nil || params.Token == nil {
+			return nil, err
 		}
-	}
-
-	// Others can have changed the record since it was read.
-	var refused error
-	saved, err := m.changeHost(ctx, id, func(h *protocol.Host) {
-		next := *h
-		if refused = change(&next); refused == nil {
-			*h = next
-		}
+		return m.changeToken(*h, strings.TrimSpace(*params.Token))
 	})
-	if err = cmp.Or(refused, err); err != nil {
+	if err != nil {
 		return protocol.Host{}, err
 	}
 	if !saved.Enabled {
@@ -866,11 +852,16 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			woken(h)
 			h.LastError = ""
 		}
-		if saved, serr := m.changeHost(ctx, host.ID, change); serr == nil {
-			host = saved
-		} else {
-			change(&host)
+		saved, serr := m.changeHost(ctx, host.ID, change)
+		if serr != nil {
+			m.noteFailure(ctx, host, serr)
+			return protocol.Host{}, serr
 		}
+		if !saved.Enabled {
+			m.disconnectLocked(ctx, host.ID)
+			return protocol.Host{}, fmt.Errorf("%w: %s", ErrHostDisabled, host.ID)
+		}
+		host = saved
 	}
 
 	// 2. Resolve transport endpoints (opening SSH tunnel when Transport == ssh).
@@ -1021,8 +1012,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	host.Status = protocol.HostStatusOnline
 	if host.Sandbox != nil {
-		host.Sandbox.CachedThreads = nil
-		host.Sandbox.NeedsBootstrap = false
+		sb := *host.Sandbox
+		sb.CachedThreads, sb.NeedsBootstrap = nil, false
+		host.Sandbox = &sb
 	}
 	host.LastError = ""
 	host.LastSeenAt = &now
@@ -1048,16 +1040,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		h.ActiveRuns, h.ActiveTerminals = host.ActiveRuns, host.ActiveTerminals
 		h.HasToken = h.HasToken || newToken
 		if h.Sandbox != nil {
-			sb := *h.Sandbox
-			sb.CachedThreads, sb.NeedsBootstrap = nil, false
-			h.Sandbox = &sb
+			h.Sandbox.CachedThreads, h.Sandbox.NeedsBootstrap = nil, false
 		}
 	})
-	if errors.Is(err, store.ErrNotFound) { // Its sandbox was deleted meanwhile.
+	if errors.Is(err, ErrHostNotFound) { // Its sandbox was deleted meanwhile.
 		_ = initialStream.Cancel()
 		peerCancel()
 		_ = cli.Close()
-		return cleanupOnFailure(fmt.Errorf("%w: %s", ErrHostNotFound, host.ID))
+		return cleanupOnFailure(err)
 	}
 	if err != nil {
 		saved = host
@@ -1874,9 +1864,9 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 		// Fall through to in-memory cache when external lookup doesn't have an entry.
 	}
 
-	m.mu.RLock()
+	m.secretsMu.Lock()
 	sec, ok := m.secrets[hostID]
-	m.mu.RUnlock()
+	m.secretsMu.Unlock()
 	if ok {
 		if sec.token != "" {
 			token = sec.token
@@ -1892,23 +1882,67 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 }
 
 func (m *Manager) saveSecret(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
-	m.mu.Lock()
+	m.secretsMu.Lock()
 	m.secrets[hostID] = storedSecret{
 		token:        strings.TrimSpace(token),
 		extraHeaders: cloneStringMap(extraHeaders),
 		tokenHeader:  strings.TrimSpace(tokenHeader),
 	}
-	m.mu.Unlock()
+	m.secretsMu.Unlock()
 	if m.cfg.SecretSave != nil {
 		return m.cfg.SecretSave(hostID, strings.TrimSpace(token), cloneStringMap(extraHeaders), strings.TrimSpace(tokenHeader))
 	}
 	return nil
 }
 
+// changeToken saves a new token for h, whose record is about to be written, and
+// returns how to take that back. A sandbox keeps the headers saved with the old
+// one: they are its provider's.
+func (m *Manager) changeToken(h protocol.Host, token string) (undo func() error, err error) {
+	m.secretsMu.Lock()
+	old, had := m.secrets[h.ID]
+	m.secretsMu.Unlock()
+	if m.cfg.SecretLookup != nil {
+		t, eh, th, err := m.cfg.SecretLookup(h.ID)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("hosts: read secret: %w", err)
+		}
+		if err == nil {
+			old, had = storedSecret{token: t, extraHeaders: eh, tokenHeader: th}, true
+		}
+	}
+	save := func(s storedSecret) error { return m.saveSecret(h.ID, s.token, s.extraHeaders, s.tokenHeader) }
+	if h.Sandbox != nil {
+		save = func(s storedSecret) error { return m.saveToken(h.ID, s.token) }
+	}
+	undo = func() error {
+		if !had {
+			return m.deleteSecret(h.ID)
+		}
+		return save(old)
+	}
+	if err := save(storedSecret{token: token, extraHeaders: h.ExtraHeaders, tokenHeader: h.TokenHeader}); err != nil {
+		return nil, errors.Join(fmt.Errorf("hosts: save secret: %w", err), undo())
+	}
+	return undo, nil
+}
+
+func (m *Manager) saveToken(hostID, token string) error {
+	m.secretsMu.Lock()
+	sec := m.secrets[hostID]
+	sec.token = token
+	m.secrets[hostID] = sec
+	m.secretsMu.Unlock()
+	if m.cfg.SecretSaveToken != nil {
+		return m.cfg.SecretSaveToken(hostID, token)
+	}
+	return nil
+}
+
 func (m *Manager) deleteSecret(hostID string) error {
-	m.mu.Lock()
+	m.secretsMu.Lock()
 	delete(m.secrets, hostID)
-	m.mu.Unlock()
+	m.secretsMu.Unlock()
 	if m.cfg.SecretDelete != nil {
 		return m.cfg.SecretDelete(hostID)
 	}
@@ -1918,8 +1952,10 @@ func (m *Manager) deleteSecret(hostID string) error {
 func (m *Manager) enrichHost(h protocol.Host) protocol.Host {
 	m.mu.RLock()
 	pc := m.peers[h.ID]
-	_, hasMemSec := m.secrets[h.ID]
 	m.mu.RUnlock()
+	m.secretsMu.Lock()
+	_, hasMemSec := m.secrets[h.ID]
+	m.secretsMu.Unlock()
 
 	if hasMemSec {
 		h.HasToken = true
@@ -1976,16 +2012,36 @@ func (m *Manager) loadHosts(ctx context.Context, includeDisabled bool) ([]protoc
 // changeHost changes the record of a known host as it is now. One that was
 // removed stays so.
 func (m *Manager) changeHost(ctx context.Context, id string, change func(*protocol.Host)) (protocol.Host, error) {
+	return m.tryChangeHost(ctx, id, func(h *protocol.Host) (func() error, error) {
+		change(h)
+		return nil, nil
+	})
+}
+
+// tryChangeHost is Store.ChangeHost, also for hosts that are only in memory.
+func (m *Manager) tryChangeHost(ctx context.Context, id string, change func(*protocol.Host) (undo func() error, err error)) (protocol.Host, error) {
 	if m.cfg.Store != nil {
-		return m.cfg.Store.ChangeHost(ctx, id, change)
+		h, err := m.cfg.Store.ChangeHost(ctx, id, change)
+		if errors.Is(err, store.ErrNotFound) {
+			err = fmt.Errorf("%w: %s", ErrHostNotFound, id)
+		}
+		return h, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h, ok := m.memHosts[id]
 	if !ok {
-		return protocol.Host{}, store.ErrNotFound
+		return protocol.Host{}, fmt.Errorf("%w: %s", ErrHostNotFound, id)
 	}
-	change(&h)
+	// Others may be reading what the current record points to.
+	h.SSH, h.ExtraHeaders = cloneSSHConfig(h.SSH), cloneStringMap(h.ExtraHeaders)
+	if h.Sandbox != nil {
+		sb := *h.Sandbox
+		h.Sandbox = &sb
+	}
+	if _, err := change(&h); err != nil {
+		return protocol.Host{}, err
+	}
 	h.UpdatedAt = time.Now().UTC()
 	m.memHosts[id] = h
 	return h, nil

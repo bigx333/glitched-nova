@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -125,7 +126,9 @@ func (hs *hostSecretStore) Lookup(hostID string) (string, map[string]string, str
 	return entry.Token, extra, entry.TokenHeader, nil
 }
 
-func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
+// update changes the entry of hostID, unless the saved ones can't be read:
+// writing then would lose the tokens of all other hosts.
+func (hs *hostSecretStore) update(hostID string, change func(*hostSecretEntry)) error {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
 		return nil
@@ -134,21 +137,31 @@ func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]st
 	defer hs.mu.Unlock()
 	data, err := hs.readLocked()
 	if err != nil {
-		data = map[string]hostSecretEntry{}
+		return fmt.Errorf("read the hub's saved tokens: %w", err)
 	}
-	var extra map[string]string
-	if len(extraHeaders) > 0 {
-		extra = make(map[string]string, len(extraHeaders))
-		for k, v := range extraHeaders {
-			extra[k] = v
-		}
-	}
-	data[hostID] = hostSecretEntry{
-		Token:        strings.TrimSpace(token),
-		ExtraHeaders: extra,
-		TokenHeader:  strings.TrimSpace(tokenHeader),
-	}
+	entry := data[hostID]
+	change(&entry)
+	data[hostID] = entry
 	return hs.writeLocked(data)
+}
+
+func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
+	return hs.update(hostID, func(e *hostSecretEntry) {
+		e.Token = strings.TrimSpace(token)
+		e.ExtraHeaders, e.TokenHeader = maps.Clone(extraHeaders), strings.TrimSpace(tokenHeader)
+	})
+}
+
+// saveToken is Save without a change of the headers.
+func (hs *hostSecretStore) saveToken(hostID, token string) error {
+	return hs.update(hostID, func(e *hostSecretEntry) { e.Token = strings.TrimSpace(token) })
+}
+
+// saveEndpoint is Save without a change of the token.
+func (hs *hostSecretStore) saveEndpoint(hostID string, extraHeaders map[string]string, tokenHeader string) error {
+	return hs.update(hostID, func(e *hostSecretEntry) {
+		e.ExtraHeaders, e.TokenHeader = maps.Clone(extraHeaders), strings.TrimSpace(tokenHeader)
+	})
 }
 
 func (hs *hostSecretStore) Delete(hostID string) error {
@@ -1974,11 +1987,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		}
 		ep = resolvedEP
 		if s.hostSecrets != nil && (len(resolvedEP.Headers) > 0 || resolvedEP.TokenHeader != "") {
-			tok := ""
-			if existingTok, _, _, lerr := s.hostSecrets.Lookup(host.ID); lerr == nil {
-				tok = existingTok
-			}
-			_ = s.hostSecrets.Save(host.ID, tok, resolvedEP.Headers, resolvedEP.TokenHeader)
+			_ = s.hostSecrets.saveEndpoint(host.ID, resolvedEP.Headers, resolvedEP.TokenHeader)
 		}
 	}
 
@@ -2017,7 +2026,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		h.Status = protocol.HostStatusConnecting
 		if h.Sandbox != nil {
 			// Who looked at it meanwhile could not know that novad was starting.
-			h.Sandbox.SandboxState, h.Sandbox.NeedsBootstrap = inst.State, host.Sandbox.NeedsBootstrap
+			h.Sandbox.SandboxState, h.Sandbox.NeedsBootstrap = inst.State, h.Sandbox.NeedsBootstrap && !hasEP
 		}
 	}, nil
 }

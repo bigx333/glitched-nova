@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"glitched-nova/internal/client"
@@ -14,11 +15,20 @@ import (
 type wakingAdapter struct {
 	*mockSandboxAdapter
 	during func()
+	silent atomic.Bool // its novad does not answer
 }
 
 func (a *wakingAdapter) Start(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
 	a.during()
 	return a.mockSandboxAdapter.Start(ctx, creds, id)
+}
+
+func (a *wakingAdapter) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
+	ep, err := a.mockSandboxAdapter.Endpoint(ctx, creds, id, port)
+	if a.silent.Load() {
+		ep.HTTPURL, ep.WSURL = "http://127.0.0.1:1", "ws://127.0.0.1:1/ws"
+	}
+	return ep, err
 }
 
 // A wake takes a while. What the user changes meanwhile stays, except for the
@@ -63,6 +73,28 @@ func TestWakeOfARemovedSandboxFails(t *testing.T) {
 	}
 	if h, err := cli.HostGet(t.Context(), protocol.HostGetParams{ID: made.Host.ID}); err == nil {
 		t.Errorf("the wake brought the record back: %+v", h)
+	}
+}
+
+// Only setting novad up makes a setup unnecessary. This wake does not, so the
+// next one has to try again if novad does not answer.
+func TestWakeWithoutSetupStillNeedsOne(t *testing.T) {
+	hub, cli, adapter, made := stoppedSandbox(t)
+	adapter.during = func() {
+		if _, err := hub.Store().ChangeHost(t.Context(), made.Host.ID, func(h *protocol.Host) (func() error, error) {
+			h.Sandbox.NeedsBootstrap = true
+			return nil, nil
+		}); err != nil {
+			t.Error(err)
+		}
+		adapter.silent.Store(true)
+	}
+	if _, err := cli.HostConnect(t.Context(), made.Host.ID); err == nil {
+		t.Fatal("connected to a novad that does not answer")
+	}
+	h, err := cli.HostGet(t.Context(), protocol.HostGetParams{ID: made.Host.ID})
+	if err != nil || !h.Sandbox.NeedsBootstrap || h.Sandbox.SandboxState != sandbox.StateRunning {
+		t.Errorf("after the wake: %+v, %v", h.Sandbox, err)
 	}
 }
 
