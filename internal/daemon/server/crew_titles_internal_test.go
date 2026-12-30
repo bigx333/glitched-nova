@@ -50,3 +50,28 @@ func TestLongCrewTitleChangesTheLinkOnce(t *testing.T) {
 		t.Errorf("%d hints for the new title, then %d for the same one", first, second)
 	}
 }
+
+// The same for a Captain there: what the hub knows of it is written only if it
+// has changed, and then nobody waits for its machine to make it any more.
+func TestLongCaptainTitleIsNotNewEachTime(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	hub, _ := startInternalHub(t)
+	th := protocol.Thread{ID: "captain", Kind: protocol.ThreadKindCaptain, Title: strings.Repeat("x", 1<<20)}
+	if err := hub.store.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: "vm", AskedAt: time.Now(), CaptainCard: store.CaptainCard{Thread: th}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		title   string
+		written bool
+	}{{th.Title, false}, {"new", true}} {
+		th.Title = c.title
+		if id, err := hub.captainOfCaller(ctx, "vm", hubCall{ThreadID: th.ID, Captain: &store.CaptainCard{Thread: th}}); err != nil || id != th.ID {
+			t.Fatal(id, err)
+		}
+		known, err := hub.store.RemoteCaptain(ctx, th.ID)
+		if err != nil || known.AskedAt.IsZero() != c.written || known.Thread.Title != store.ThreadTitle(c.title) {
+			t.Errorf("a title of %d bytes: written %v, now %d bytes, %v", len(c.title), known.AskedAt.IsZero(), len(known.Thread.Title), err)
+		}
+	}
+}

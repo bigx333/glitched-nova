@@ -119,7 +119,7 @@ func scanCrewLinks(rows sqlite.Rows) []CrewLink {
 	out := make([]CrewLink, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		l := CrewLink{ThreadID: asString(r[0]), HostID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]),
-			Title: ThreadTitle(asString(r[4])), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7]), ByHub: asBool(r[9])}
+			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7]), ByHub: asBool(r[9])}
 		if at := asTimePtr(r[8]); at != nil {
 			l.CreatedAt = *at
 		}
@@ -357,12 +357,17 @@ type CaptainCard struct {
 	Rules  string          `json:"rules,omitempty"` // CREW.md of its Drive
 }
 
+func cardJSON(c CaptainCard) ([]byte, error) {
+	c.Thread.Title = ThreadTitle(c.Thread.Title)
+	return json.Marshal(c)
+}
+
 // SaveRemoteCaptain puts a Captain on record. One that is there stays as it is.
 func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 	if c.Thread.ID == "" || c.HostID == "" {
 		return ErrInvalidInput
 	}
-	card, err := json.Marshal(c.CaptainCard)
+	card, err := cardJSON(c.CaptainCard)
 	if err != nil {
 		return err
 	}
@@ -377,7 +382,7 @@ func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 // UpdateRemoteCaptain stores what a Captain's machine says about it. It returns
 // ErrNotFound for one that isn't on record there, or not any more.
 func (s *Store) UpdateRemoteCaptain(ctx context.Context, hostID string, c CaptainCard) error {
-	card, err := json.Marshal(c)
+	card, err := cardJSON(c)
 	if err != nil {
 		return err
 	}
@@ -569,7 +574,7 @@ func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) 
 	threads, reports := []CrewLink{}, []CrewReport{}
 	for _, r := range rows.Values {
 		if !asBool(r[0]) {
-			threads = append(threads, CrewLink{ThreadID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]), Title: ThreadTitle(asString(r[4])), Archived: asBool(r[5])})
+			threads = append(threads, CrewLink{ThreadID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]), Title: asString(r[4]), Archived: asBool(r[5])})
 			continue
 		}
 		rep := CrewReport{ID: asString(r[1]), ThreadID: asString(r[2]), TargetID: asString(r[3]), Payload: json.RawMessage(asString(r[4]))}

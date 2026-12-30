@@ -1,7 +1,6 @@
 package store
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -14,16 +13,18 @@ func TestThreadTitle(t *testing.T) {
 	t.Parallel()
 	full := strings.Repeat("é", MaxThreadTitle)
 	for in, want := range map[string]string{
-		"":                             "",
-		" \n\t ":                       "",
-		"To  the ":                     "To  the ", // It fits.
-		"a\u2028b":                     "a b",
-		"  Fix login \r\n\n  bug\x00 ": "Fix login bug",
-		full:                           full,
-		full + "é":                     full,
-		full[2:] + " bug":              full[2:], // No space at the end.
-		full[4:] + " bug":              full[4:] + " b",
-		strings.Repeat("a", 5<<20):     strings.Repeat("a", MaxThreadTitle),
+		"":                              "",
+		"\r\n":                          "",
+		" To\tthe  bug ":                " To\tthe  bug ", // It fits.
+		"\nFix\r\n\nlogin  \x00\tbug\n": "Fix login   \tbug",
+		"a\u2028b":                      "a b",
+		full:                            full,
+		full + "é":                      full,
+		full[2:] + " bug":               full[2:], // No space at the end.
+		full[2:] + "\nbug":              full[2:],
+		full[4:] + "\nbug":              full[4:] + " b",
+		full + "\n":                     full,
+		strings.Repeat("a", 5<<20):      strings.Repeat("a", MaxThreadTitle),
 	} {
 		if got := ThreadTitle(in); got != want || ThreadTitle(got) != got {
 			t.Errorf("%d bytes became %q, want %q", len(in), got, want)
@@ -76,6 +77,13 @@ func TestTitlesAreCutWhereTheyAreStored(t *testing.T) {
 	if want := cut[:len(cut)-2*len(" (Fork)")] + " (Fork)"; fork.Title != want {
 		t.Errorf("a fork is %q, want %q", fork.Title, want)
 	}
+	// Any other change cuts one from before the limit.
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET title = ? WHERE id = ?`, Args: []any{long, th.ID}}})
+	must(err)
+	branch := "b"
+	_, err = s.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, Branch: &branch})
+	must(err)
+	stored("update without a title", title, th.ID)
 	project, err := s.CreateProject(ctx, protocol.ProjectCreateParams{Name: "P", RootPath: t.TempDir()})
 	must(err)
 	captain, err := s.CreateCaptain(ctx, protocol.CaptainCreateParams{ProjectID: project.ID, Title: long})
@@ -113,57 +121,19 @@ func TestTitlesAreCutWhereTheyAreStored(t *testing.T) {
 	must(s.UpdateCrewCaptain(ctx, CrewCaptain{CaptainID: "far", Title: long}))
 	stored("Captain elsewhere renamed", theirs, th.ID)
 
-	const replica = `SELECT json_extract(thread_json, '$.title') FROM remote_threads_replica WHERE thread_id = 'copy' AND (title = '' OR length(title) <= 200)`
+	const card = `SELECT json_extract(card_json, '$.thread.title') FROM remote_captains`
+	far := CaptainCard{Thread: protocol.Thread{ID: "far", Title: long}}
+	must(s.SaveRemoteCaptain(ctx, RemoteCaptain{HostID: "vm", CaptainCard: far}))
+	stored("Captain on a machine", card)
+	must(s.UpdateRemoteCaptain(ctx, "vm", CaptainCard{Thread: protocol.Thread{ID: "far", Title: short}}))
+	must(s.UpdateRemoteCaptain(ctx, "vm", far))
+	stored("Captain that a machine described", card)
+
+	const replica = `SELECT json_extract(thread_json, '$.title') FROM remote_threads_replica WHERE thread_id = 'copy'`
 	seen := protocol.Thread{ID: "copy", HostID: "vm", Title: long}
 	must(s.UpsertRemoteThreadReplicaMeta(ctx, "vm", seen))
 	stored("copy", replica)
 	must(s.UpdateKeptThread(ctx, protocol.Thread{ID: "copy", HostID: "vm", Title: short}))
 	must(s.UpdateKeptThread(ctx, seen))
 	stored("kept thread", replica)
-}
-
-// A title from before the limit doesn't leave the store whole.
-func TestLongTitleFromBeforeIsReadCut(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s := openTestStore(t)
-	th, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "x"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.JoinCrew(ctx, th.ID, CrewCaptain{CaptainID: "far"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SaveCrewLink(ctx, CrewLink{ThreadID: "crew", HostID: "vm", CaptainID: "captain"}); err != nil {
-		t.Fatal(err)
-	}
-	long := strings.Repeat("x", 1<<20)
-	if _, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET title = ?`, Args: []any{long}},
-		{SQL: `UPDATE crew_links SET title = ?`, Args: []any{long}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	list, err := s.ListThreads(ctx, protocol.ThreadListParams{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	news, _, err := s.CrewNews(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	links, err := s.CrewLinks(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := []int{}
-	for _, l := range append(news, links...) {
-		got = append(got, len(l.Title))
-	}
-	for _, th := range list.Threads {
-		got = append(got, len(th.Title))
-	}
-	if !slices.Equal(got, []int{MaxThreadTitle, MaxThreadTitle, MaxThreadTitle}) {
-		t.Errorf("titles of %v bytes", got)
-	}
 }

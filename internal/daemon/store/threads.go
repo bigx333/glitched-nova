@@ -422,7 +422,7 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 		first(&thr)
 
 		if p.Title != nil {
-			thr.Title = ThreadTitle(strings.TrimSpace(*p.Title))
+			thr.Title = strings.TrimSpace(*p.Title)
 		}
 		if p.TitleCustom != nil {
 			thr.TitleCustom = *p.TitleCustom
@@ -550,7 +550,7 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 				          context_usage_json = ?, todos_json = ?, pane_layout_json = ?, updated_at = ?
 				      WHERE id = ?`,
 				Args: []any{
-					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), nullString(thr.ProjectID),
+					ThreadTitle(thr.Title), boolToInt(thr.TitleCustom), nullString(thr.FolderID), nullString(thr.ProjectID),
 					thr.WorktreePath, thr.WorktreeMode, thr.Branch,
 					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.Speed), string(thr.PermissionMode), beforePlan,
 					boolToInt(thr.Settled), string(thr.Disposition), nullTimeText(thr.SnoozedUntil),
@@ -1222,14 +1222,14 @@ func (s *Store) UpdateCaptain(ctx context.Context, p protocol.CaptainUpdateParam
 		if len(rows.Values) == 0 {
 			return ErrNotFound
 		}
-		title := ThreadTitle(asString(rows.Values[0][0]))
+		title := asString(rows.Values[0][0])
 		if p.Title != nil {
-			title = ThreadTitle(strings.TrimSpace(*p.Title))
+			title = strings.TrimSpace(*p.Title)
 		}
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{
 				SQL:  `UPDATE threads SET title = ?, captain_meta_json = ?, updated_at = ? WHERE id = ?`,
-				Args: []any{title, metaJSON, nowNS, p.ID},
+				Args: []any{ThreadTitle(title), metaJSON, nowNS, p.ID},
 			},
 		})
 		return err
@@ -3522,7 +3522,7 @@ func scanThread(r []any) protocol.Thread {
 		ParentThreadID: asString(r[4]),
 		CaptainID:      asString(r[5]),
 		AutomationID:   asString(r[6]),
-		Title:          ThreadTitle(asString(r[7])), // It may be from before the limit.
+		Title:          asString(r[7]),
 		TitleCustom:    asBool(r[8]),
 		FolderID:       asString(r[10]),
 		Pinned:         asBool(r[11]),

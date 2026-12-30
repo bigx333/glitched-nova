@@ -393,7 +393,7 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 		return "", held
 	}
 	// What its machine says that it may do is never recorded.
-	if call.Captain.Rules != "" || known.Thread.Title != call.Captain.Thread.Title {
+	if call.Captain.Rules != "" || known.Thread.Title != store.ThreadTitle(call.Captain.Thread.Title) {
 		card := *call.Captain
 		card.Rules = cmp.Or(card.Rules, known.Rules)
 		if err := s.store.UpdateRemoteCaptain(ctx, hostID, card); errors.Is(err, store.ErrNotFound) {

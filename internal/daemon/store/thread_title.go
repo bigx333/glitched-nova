@@ -3,7 +3,6 @@ package store
 import (
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // MaxThreadTitle is in runes. The apps let a user type fewer; agents and other
@@ -12,31 +11,25 @@ import (
 const MaxThreadTitle = 200
 
 // ThreadTitle is a title as it is stored: one line, not longer than
-// MaxThreadTitle. One that fits stays as it is. All that writes a thread's title
-// in the store uses it, and what reads threads and crew links.
+// MaxThreadTitle. Apart from line breaks and other control characters, one that
+// fits stays as it is. All that writes a thread's title in the store uses it.
 func ThreadTitle(s string) string { return cutTitle(s, MaxThreadTitle) }
 
 func cutTitle(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n && !strings.ContainsFunc(s, breaksLine) {
-		return s
-	}
 	var b strings.Builder
-	space := false
+	broken := false
 	for _, r := range s {
-		if unicode.IsSpace(r) || breaksLine(r) {
-			space = b.Len() > 0
+		if breaksLine(r) {
+			broken = b.Len() > 0
 			continue
 		}
-		if space {
-			if n < 2 {
-				break
-			}
+		if broken { // One space for all of them, and none at the end.
 			b.WriteByte(' ')
-			space = false
+			broken = false
 			n--
 		}
-		if n < 1 {
-			break
+		if n <= 0 {
+			return strings.TrimRight(b.String(), " \t")
 		}
 		b.WriteRune(r)
 		n--
@@ -44,4 +37,6 @@ func cutTitle(s string, n int) string {
 	return b.String()
 }
 
-func breaksLine(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
+func breaksLine(r rune) bool {
+	return unicode.IsControl(r) && r != '\t' || r == '\u2028' || r == '\u2029'
+}
