@@ -99,6 +99,7 @@ func messageKinds() []messageKind {
 // kindsState is a chat of a question and then what kinds add.
 func kindsState(now time.Time, kinds ...messageKind) *state.AppState {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Backend = state.BaseBackend{} // has no other messages
 	st.UpsertThread(protocol.Thread{ID: kindsThread, Title: "Every kind", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, ProviderID: "claude", ModelID: "claude-sonnet-4-5", UpdatedAt: now})
 	for i, k := range kinds {
 		n := len(st.ActiveMessages[kindsThread])
@@ -152,7 +153,7 @@ func TestPhoneShowsEveryMessageKind(t *testing.T) {
 				tt.Close()
 				for _, want := range k.want {
 					if !slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(s, want) }) {
-						t.Errorf("the %s lacks %q; texts=%q", app.name, want, texts)
+						t.Errorf("the %s lacks %q", app.name, want)
 					}
 				}
 			}
