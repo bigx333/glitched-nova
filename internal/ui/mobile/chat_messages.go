@@ -818,15 +818,9 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 		chat.RetryMessage(st, phoneRunCall(st), threadID, msgID)
 		return
 	}
-	delete(st.ThreadErrors, threadID)
-	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
-	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
-	st.Touch(state.DomainThreads, state.DomainToasts)
-
 	provID, modelID, effort, speed, perm, _, _ := activeComposerConfig(st, s, th)
 	prompt := "Retry starting this session and report your status."
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
-		perm = "" // The hub goes by what the Captain has.
 		prompt = "Retry starting this Captain session and report your status."
 	}
 	params := protocol.MessageSendParams{
@@ -838,17 +832,7 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 		Speed:          speed,
 		PermissionMode: perm,
 	}
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
-		_, err := st.Backend.SendMessage(ctx, params)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
-		}
-		return err
-	}, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-			st.PushToast(state.ToastError, "Retry failed", err.Error())
-		}
-	})
+	st.PostMessage(params, nil, false, false)
 }
 
 // listTab is the tab that lists a thread or a Captain.

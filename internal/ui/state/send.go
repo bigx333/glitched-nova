@@ -231,6 +231,14 @@ func (s *AppState) messageAccepted() {
 	}
 }
 
+// unsavedMessageID begins the ID of a message that the hub hasn't answered yet.
+const unsavedMessageID = "msg-user-"
+
+// IsSavedMessageID reports whether id is one that the hub knows.
+func IsSavedMessageID(id string) bool {
+	return id != "" && !strings.HasPrefix(id, unsavedMessageID)
+}
+
 // PostMessage shows a message at once, as sent or as queued, and sends it.
 // params.Delivery, "steer" or "queue", says how it reaches a running turn.
 // If the hub doesn't take it, giveBack keeps it with the thread's unsent
@@ -271,7 +279,7 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		s.Touch(DomainData)
 	} else {
 		msg := protocol.Message{
-			ID:            fmt.Sprintf("msg-user-%d", now.UnixNano()),
+			ID:            fmt.Sprintf(unsavedMessageID+"%d", now.UnixNano()),
 			ThreadID:      threadID,
 			Role:          protocol.RoleUser,
 			Status:        "complete",

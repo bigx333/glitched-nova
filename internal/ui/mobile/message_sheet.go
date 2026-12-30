@@ -16,9 +16,9 @@ import (
 
 // messageSheet shows what can be done with a message, which holding it opens.
 type messageSheet struct {
-	open *ui.Signal[bool]
-	page *ui.Signal[*messagePage]
-	edit *messagePage // the last one, whose text is kept until Cancel or a save
+	open  *ui.Signal[bool]
+	page  *ui.Signal[*messagePage]
+	edits map[[2]string]*messagePage // by thread and message, kept until Cancel or the hub has the text
 }
 
 type messagePage struct {
@@ -26,6 +26,7 @@ type messagePage struct {
 	kind        messagePageKind
 	msg         protocol.Message   // as it was when the page opened
 	text        *ui.Signal[string] // while it is edited
+	sent        bool               // the text went to the hub, which may refuse it
 }
 
 type messagePageKind int
@@ -55,7 +56,7 @@ func phoneActions(threadID string, m protocol.Message) []chat.Action {
 
 func (sh *messageSheet) leaveHub() {
 	sh.open.Set(false)
-	sh.edit = nil
+	sh.edits = nil
 }
 
 func (s *Shell) openMessage(st *state.AppState, threadID, key string) {
@@ -88,10 +89,14 @@ func (s *Shell) act(st *state.AppState, pg *messagePage, action chat.Action) {
 	}
 	switch action {
 	case chat.Edit:
-		if was := sh.edit; was == nil || was.thread != pg.thread || was.key != pg.key || was.msg.Text != m.Text {
-			sh.edit = &messagePage{thread: pg.thread, key: pg.key, kind: messageEdit, msg: m, text: ui.NewSignal(m.Text)}
+		id := [2]string{pg.thread, pg.key}
+		if was := sh.edits[id]; was == nil || !was.sent && was.msg.Text != m.Text {
+			if sh.edits == nil {
+				sh.edits = make(map[[2]string]*messagePage)
+			}
+			sh.edits[id] = &messagePage{thread: pg.thread, key: pg.key, kind: messageEdit, msg: m, text: ui.NewSignal(m.Text)}
 		}
-		sh.page.Set(sh.edit)
+		sh.page.Set(sh.edits[id])
 		return
 	case selectText:
 		sh.page.Set(&messagePage{thread: pg.thread, key: pg.key, kind: messageText, msg: m})
@@ -186,18 +191,28 @@ func messageBody(content func()) {
 
 func renderMessageEdit(st *state.AppState, s *Shell, pg *messagePage) {
 	sh := s.message
-	done := func() {
-		sh.open.Set(false)
-		sh.edit = nil
+	forget := func() {
+		if id := [2]string{pg.thread, pg.key}; sh.edits[id] == pg {
+			delete(sh.edits, id)
+		}
 	}
 	// The buttons are up here, so that the keyboard leaves room for the text.
 	messageHeader(string(chat.Edit), func() {
-		Button("mobile-message-cancel", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Cancel"}).OnClick(done)
+		Button("mobile-message-cancel", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Cancel"}).OnClick(func() {
+			sh.open.Set(false)
+			forget()
+		})
 		ui.DynamicOn(func() bool { return strings.TrimSpace(pg.text.Get()) == "" }, func(empty bool) {
 			Button("mobile-message-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: chat.SaveEdit, Disabled: empty}).OnClick(func() {
 				if m, ok := s.messageNow(st, pg, chat.Edit); ok {
-					done()
-					chat.EditMessage(st, phoneRunCall(st), pg.thread, m.ID, pg.text.Peek())
+					sh.open.Set(false)
+					text := pg.text.Peek()
+					pg.sent = true
+					chat.EditMessage(st, phoneRunCall(st), pg.thread, m.ID, text, func() {
+						if pg.text.Peek() == text { // else the user is at it again
+							forget()
+						}
+					})
 				}
 			})
 		})
