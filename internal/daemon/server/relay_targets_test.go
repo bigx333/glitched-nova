@@ -115,7 +115,7 @@ func TestACopyOfACaptainIsNoneItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := f.app.HostGet(ctx, f.kirk.HostID)
+	host, err := f.app.HostGet(ctx, protocol.HostGetParams{ID: f.kirk.HostID})
 	if err != nil {
 		t.Fatal(err)
 	}
