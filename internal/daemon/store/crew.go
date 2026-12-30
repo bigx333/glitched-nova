@@ -66,7 +66,7 @@ func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(thread_id) DO UPDATE SET by_hub = by_hub AND host_id = excluded.host_id, host_id = excluded.host_id, captain_id = excluded.captain_id,
 			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = excluded.leaving`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, ThreadTitle(l.Title), boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
 	}})
 	return err
 }
@@ -90,7 +90,7 @@ func (s *Store) PlaceCrewLink(ctx context.Context, l CrewLink) (there CrewLink, 
 		_, err = writer.Transaction(ctx, []sqlite.Statement{{
 			SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, by_hub, created_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
+			Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, ThreadTitle(l.Title), boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
 		}})
 		return err
 	})
@@ -119,7 +119,7 @@ func scanCrewLinks(rows sqlite.Rows) []CrewLink {
 	out := make([]CrewLink, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		l := CrewLink{ThreadID: asString(r[0]), HostID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]),
-			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7]), ByHub: asBool(r[9])}
+			Title: ThreadTitle(asString(r[4])), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7]), ByHub: asBool(r[9])}
 		if at := asTimePtr(r[8]); at != nil {
 			l.CreatedAt = *at
 		}
@@ -205,7 +205,7 @@ func (s *Store) DropCrewLink(ctx context.Context, l CrewLink) error {
 // DescribeCrewLink stores the title of a crew thread and whether it is archived.
 func (s *Store) DescribeCrewLink(ctx context.Context, threadID, title string, archived bool) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `UPDATE crew_links SET title = ?, archived = ? WHERE thread_id = ?`, Args: []any{title, boolToInt(archived), threadID},
+		SQL: `UPDATE crew_links SET title = ?, archived = ? WHERE thread_id = ?`, Args: []any{ThreadTitle(title), boolToInt(archived), threadID},
 	}})
 	return err
 }
@@ -514,7 +514,7 @@ func setCrewCaptain(threadID string, c CrewCaptain) sqlite.Statement {
 		SQL: `INSERT INTO crew_captains (thread_id, captain_id, parent_thread_id, title, alias, rules) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(thread_id) DO UPDATE SET captain_id = excluded.captain_id, parent_thread_id = excluded.parent_thread_id,
 			title = excluded.title, alias = excluded.alias, rules = excluded.rules`,
-		Args: []any{threadID, c.CaptainID, c.ParentThreadID, c.Title, c.Alias, c.Rules},
+		Args: []any{threadID, c.CaptainID, c.ParentThreadID, ThreadTitle(c.Title), c.Alias, c.Rules},
 	}
 }
 
@@ -546,7 +546,7 @@ func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain) er
 func (s *Store) UpdateCrewCaptain(ctx context.Context, c CrewCaptain) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
 		SQL:  `UPDATE crew_captains SET title = ?, alias = ?, rules = ? WHERE captain_id = ?`,
-		Args: []any{c.Title, c.Alias, c.Rules, c.CaptainID},
+		Args: []any{ThreadTitle(c.Title), c.Alias, c.Rules, c.CaptainID},
 	}})
 	return err
 }
@@ -569,7 +569,7 @@ func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) 
 	threads, reports := []CrewLink{}, []CrewReport{}
 	for _, r := range rows.Values {
 		if !asBool(r[0]) {
-			threads = append(threads, CrewLink{ThreadID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]), Title: asString(r[4]), Archived: asBool(r[5])})
+			threads = append(threads, CrewLink{ThreadID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]), Title: ThreadTitle(asString(r[4])), Archived: asBool(r[5])})
 			continue
 		}
 		rep := CrewReport{ID: asString(r[1]), ThreadID: asString(r[2]), TargetID: asString(r[3]), Payload: json.RawMessage(asString(r[4]))}

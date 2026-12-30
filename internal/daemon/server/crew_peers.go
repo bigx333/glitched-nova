@@ -559,6 +559,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 	changed, there := map[string]bool{}, map[string]bool{}
 	for _, t := range res.Threads {
 		there[t.ThreadID] = true
+		t.Title = store.ThreadTitle(t.Title) // As the link has it, or it would change each time.
 		l, known := links[t.ThreadID]
 		switch {
 		case s.launches.stoppedCrew(t.ThreadID):

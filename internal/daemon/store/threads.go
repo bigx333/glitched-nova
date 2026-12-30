@@ -44,7 +44,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 	if kind == "" {
 		kind = protocol.ThreadKindThread
 	}
-	title := strings.TrimSpace(p.Title)
+	title := ThreadTitle(p.Title)
 	if title == "" {
 		title = "New Thread"
 	}
@@ -422,7 +422,7 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 		first(&thr)
 
 		if p.Title != nil {
-			thr.Title = strings.TrimSpace(*p.Title)
+			thr.Title = ThreadTitle(*p.Title)
 		}
 		if p.TitleCustom != nil {
 			thr.TitleCustom = *p.TitleCustom
@@ -1049,9 +1049,10 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 			orig.CaptainID = ""
 		}
 
-		title := strings.TrimSpace(p.Title)
+		title := ThreadTitle(p.Title)
 		if title == "" {
-			title = orig.Title + " (Fork)"
+			const fork = " (Fork)"
+			title = cutTitle(orig.Title, MaxThreadTitle-len(fork)) + fork
 		}
 
 		msgRows, err := writer.Query(ctx, `SELECT id, run_id, role, status, text, reasoning, parts_json, attachments_json, model_id, usage_json, created_at
@@ -1221,9 +1222,9 @@ func (s *Store) UpdateCaptain(ctx context.Context, p protocol.CaptainUpdateParam
 		if len(rows.Values) == 0 {
 			return ErrNotFound
 		}
-		title := asString(rows.Values[0][0])
+		title := ThreadTitle(asString(rows.Values[0][0]))
 		if p.Title != nil {
-			title = strings.TrimSpace(*p.Title)
+			title = ThreadTitle(*p.Title)
 		}
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{
@@ -3521,7 +3522,7 @@ func scanThread(r []any) protocol.Thread {
 		ParentThreadID: asString(r[4]),
 		CaptainID:      asString(r[5]),
 		AutomationID:   asString(r[6]),
-		Title:          asString(r[7]),
+		Title:          ThreadTitle(asString(r[7])), // It may be from before the limit.
 		TitleCustom:    asBool(r[8]),
 		FolderID:       asString(r[10]),
 		Pinned:         asBool(r[11]),
