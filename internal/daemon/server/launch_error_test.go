@@ -95,6 +95,22 @@ func TestAFailedStartOnTheUsersMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkSays(t, "launch that the machine refuses", start("refused").Error, own)
+
+	other := startTestServer(t)
+	if _, err := f.app.HostDisconnect(ctx, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	move := func(from, to string) {
+		t.Helper()
+		sql := `UPDATE hosts SET address = replace(address, ?1, ?2), http_url = replace(http_url, ?1, ?2), ws_url = replace(ws_url, ?1, ?2) WHERE id = ?3`
+		if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: sql, Args: []any{strings.TrimPrefix(from, "http://"), strings.TrimPrefix(to, "http://"), host.ID}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move(machine.URL(), other.URL())
+	checkSays(t, "launch on another machine at its address", start("another").Error, "workshop answers as another machine", other.URL())
+	move(other.URL(), machine.URL())
+
 	address := machine.URL()
 	if err := machine.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)

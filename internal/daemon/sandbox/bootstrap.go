@@ -1253,10 +1253,14 @@ func (e unreached) Error() string {
 }
 func (e unreached) Unwrap() error { return e.error }
 
+// errBadEndpoint stands for the parser's error, which has the whole address, and
+// that can hold a login.
+var errBadEndpoint = errors.New("the provider gave an address that can't be used")
+
 func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method, path, remoteToken string) (int, []byte, error) {
 	u, err := url.Parse(ep.HTTPURL)
 	if err != nil {
-		return 0, nil, fmt.Errorf("invalid endpoint HTTPURL: %w", err)
+		return 0, nil, errBadEndpoint
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + path
 	q := u.Query()
@@ -1269,7 +1273,7 @@ func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method,
 
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, errBadEndpoint
 	}
 	for k, v := range ep.Headers {
 		if strings.TrimSpace(v) != "" {

@@ -283,6 +283,9 @@ func (s *Server) withoutAddress(ctx context.Context, hostID string, err error) e
 		return err // Not about the connection.
 	}
 	log.Printf("call to %s: %s", hostID, withoutURLSecrets(err.Error()))
+	if errors.Is(err, hosts.ErrHostIdentityMismatch) {
+		return refuse(protocol.ErrCodeForbidden, "%s answers as another machine than the one that was added, so the hub refuses to connect. If that is right, remove it and add it again.", s.machineName(ctx, hostID))
+	}
 	text := s.machineName(ctx, hostID) + " can't be reached from the hub"
 	if why := client.WhyUnreached(err); why != "" {
 		text += ": " + why
