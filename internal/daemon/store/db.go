@@ -94,9 +94,9 @@ type Store struct {
 	deletedRemote map[[2]string]bool
 	// closedReplicas holds {host, thread} pairs no longer copied; see CloseReplicas.
 	closedReplicas map[[2]string]bool
-	// removedSandboxes has the value of sandboxRemovals after each sandbox was
-	// removed, guarded by writeMu; see AddSandbox.
-	removedSandboxes map[[2]string]uint64
+	// removedSandboxes has the value of sandboxRemovals after each {provider,
+	// sandbox, host} was removed, guarded by writeMu; see AddSandbox.
+	removedSandboxes map[[3]string]uint64
 	sandboxRemovals  atomic.Uint64
 	artifactMu       sync.Mutex
 	writer           *sqlite.DB
@@ -170,7 +170,7 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 		busyTimeout: busyTimeout,
 		writer:      writer,
 	}
-	s.removedSandboxes = make(map[[2]string]uint64)
+	s.removedSandboxes = make(map[[3]string]uint64)
 
 	if err := s.migrate(ctx); err != nil {
 		return nil, fmt.Errorf("store: migrate: %w", err)

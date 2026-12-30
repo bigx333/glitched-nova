@@ -474,7 +474,7 @@ func TestQuestionAskedWhileTheLinkWasDownIsToldOf(t *testing.T) {
 	})
 	b, st, _ := hub.dial(t)
 	var told []string
-	b.SetNotifyFunc(func(_, subtitle, _, _ string) { told = append(told, subtitle) })
+	b.SetNotifyFunc(func(_, _, body, _ string) { told = append(told, body) })
 	if err := b.Hydrate(t.Context(), st); err != nil {
 		t.Fatal(err)
 	}

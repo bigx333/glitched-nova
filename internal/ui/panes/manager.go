@@ -654,95 +654,69 @@ func (m *Manager) openFileTab(st *state.AppState, threadID, leafID, relPath stri
 const reviewCommentSendTimeout = 15 * time.Second
 
 // sendMessage is SendToThread, unless OnSendReviewComment takes the message.
-func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.UnsentMessage, giveBack, sent, done func()) {
+func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.UnsentMessage, sent, failed func()) {
 	comment := strings.TrimSpace(msg.Text)
 	if m.OnSendReviewComment != nil && (comment != "" || len(msg.Attachments) > 0) {
 		m.OnSendReviewComment(threadID, comment)
 		if sent != nil {
 			sent()
 		}
-		if done != nil {
-			done()
-		}
 		return
 	}
-	SendToThread(st, m.runCall(nil, st), threadID, msg, giveBack, sent, done)
+	SendToThread(st, m.runCall(nil, st), threadID, msg, sent, failed)
 }
 
 // sender returns sendMessage for one thread.
 func (m *Manager) sender(st *state.AppState, threadID string) Sender {
-	return func(msg state.UnsentMessage, giveBack, sent, done func()) {
-		m.sendMessage(st, threadID, msg, giveBack, sent, done)
-	}
+	return func(msg state.UnsentMessage, sent, failed func()) { m.sendMessage(st, threadID, msg, sent, failed) }
 }
 
-// SendToThread sends a diff review or a message to a thread. One
-// sent before has its command ID. giveBack puts the words back where they were
-// written if the hub doesn't take them; without it they wait with the thread's
-// unsent messages. sent, if not nil, says that they arrived in place of the
-// usual notice. done, if not nil, runs once the hub has answered or failed to,
-// unless the user has changed hubs.
-func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg state.UnsentMessage, giveBack, sent, done func()) {
+// SendToThread sends a diff review or a message to a thread. One sent before has
+// its command ID. If the hub doesn't take it, it waits with the thread's unsent
+// messages, and failed runs, if not nil. sent, if not nil, says that it arrived in
+// place of the usual notice.
+func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg state.UnsentMessage, sent, failed func()) {
 	comment := strings.TrimSpace(msg.Text)
 	if comment == "" && len(msg.Attachments) == 0 {
 		return
 	}
-	if st.Backend != nil {
-		backend := st.PinHub()
-		delivery := st.Preferences.MessageDelivery()
-		epoch, hubID := st.HubEpoch(), st.ActiveHub.ID
-		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
-		commandID := cmp.Or(msg.CommandID, uuid.NewString())
-		var res protocol.MessageSendResult
-		run(timeout, func(ctx context.Context) (err error) {
-			res, err = backend.SendMessage(ctx, protocol.MessageSendParams{
-				CommandID:     commandID,
-				ThreadID:      threadID,
-				Text:          comment,
-				AttachmentIDs: msg.AttachmentIDs(),
-				Delivery:      delivery,
-			})
-			return err
-		}, func(err error) {
-			if epoch != st.HubEpoch() {
-				if err != nil && giveBack != nil {
-					giveBack()
-				} else if err != nil {
-					st.SaveUnsentMessage(threadID, state.UnsentMessage{
-						CommandID: commandID, Text: comment, Attachments: msg.Attachments, HubID: hubID,
-						MayHaveArrived: msg.MayHaveArrived || state.SendMayHaveArrived(err),
-					})
-				}
-				return
-			}
-			if done != nil {
-				defer done()
-			}
-			switch {
-			case err != nil:
-				if giveBack == nil || st.ThreadBoatStatus(threadID).Label != "" {
-					st.SaveUnsentMessage(threadID, state.UnsentMessage{
-						CommandID: commandID, Text: comment, Attachments: msg.Attachments, HubID: hubID,
-						MayHaveArrived: msg.MayHaveArrived || state.SendMayHaveArrived(err),
-					})
-				} else {
-					giveBack()
-				}
-				st.PushToast(state.ToastError, "Comment failed", err.Error())
-			case res.Queued != nil:
-				st.PushToast(state.ToastSuccess, "Review comment queued", "Sends when the agent is free and its machine is awake.")
-			case sent != nil:
-				sent()
-			default:
-				st.PushToast(state.ToastSuccess, "Review comment sent", "Posted to thread.")
-			}
+	backend := st.PinHub()
+	delivery := st.Preferences.MessageDelivery()
+	epoch, hubID := st.HubEpoch(), st.ActiveHub.ID
+	timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
+	commandID := cmp.Or(msg.CommandID, uuid.NewString())
+	var res protocol.MessageSendResult
+	run(timeout, func(ctx context.Context) (err error) {
+		res, err = backend.SendMessage(ctx, protocol.MessageSendParams{
+			CommandID:     commandID,
+			ThreadID:      threadID,
+			Text:          comment,
+			AttachmentIDs: msg.AttachmentIDs(),
+			Delivery:      delivery,
 		})
-	} else {
-		st.PushToast(state.ToastInfo, "Review comment queued", comment)
-		if done != nil {
-			done()
+		return err
+	}, func(err error) {
+		var detail string
+		if err != nil {
+			detail = st.KeepUnsent(threadID, state.UnsentMessage{
+				CommandID: commandID, Text: comment, Attachments: msg.Attachments, HubID: hubID, MayHaveArrived: msg.MayHaveArrived,
+			}, err)
+			if failed != nil {
+				failed()
+			}
 		}
-	}
+		switch {
+		case epoch != st.HubEpoch():
+		case err != nil:
+			st.PushToast(state.ToastError, "Comment failed", detail+"\nIt waits above the thread's message box.")
+		case res.Queued != nil:
+			st.PushToast(state.ToastSuccess, "Review comment queued", "Sends when the agent is free and its machine is awake.")
+		case sent != nil:
+			sent()
+		default:
+			st.PushToast(state.ToastSuccess, "Review comment sent", "Posted to thread.")
+		}
+	})
 }
 
 // paneToolbar renders a pane's 40px toolbar on the pane surface.

@@ -3,6 +3,7 @@ package state
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,6 +124,25 @@ func (s *AppState) ActiveHubLabel() string {
 	return "Remote VPS"
 }
 
+// SetActiveHub sets the hub in use, or what is known of it. Another ID begins
+// another epoch in the same step, so that no answer of the last hub counts as
+// one of the next. Use SwitchToHub to drop the last hub's data as well.
+func (s *AppState) SetActiveHub(hub HubProfileView) {
+	if was := s.ActiveHub.ID; was != "" && was != hub.ID { // "" until the hubs are loaded
+		s.beginHubEpoch()
+	}
+	s.ActiveHub = hub
+}
+
+// beginHubEpoch makes the reads under way obsolete, and forgets what they were
+// compared with.
+func (s *AppState) beginHubEpoch() {
+	s.hubEpoch.Add(1)
+	s.messageSourcesMu.Lock()
+	s.messageSources = nil
+	s.messageSourcesMu.Unlock()
+}
+
 // ApplyHubProfiles updates SavedHubs and ActiveHub from a ListHubs result.
 func (s *AppState) ApplyHubProfiles(list []HubProfileView, activeID string) {
 	if s == nil {
@@ -137,7 +157,7 @@ func (s *AppState) ApplyHubProfiles(list []HubProfileView, activeID string) {
 			cloned[i].Active = cloned[i].ID == activeID
 		}
 		if cloned[i].Active && !foundActive {
-			s.ActiveHub = cloned[i]
+			s.SetActiveHub(cloned[i])
 			foundActive = true
 		}
 	}
@@ -145,17 +165,24 @@ func (s *AppState) ApplyHubProfiles(list []HubProfileView, activeID string) {
 	if !foundActive && len(cloned) > 0 {
 		cloned[0].Active = true
 		s.SavedHubs = cloned
-		s.ActiveHub = cloned[0]
+		s.SetActiveHub(cloned[0])
 	} else if !foundActive && s.ActiveHub.ID == "" {
 		s.ActiveHub = DefaultLocalHubProfile()
 	}
 	s.Touch(DomainData, DomainConnection)
 }
 
-// ResetForHubSwitch clears all hub-scoped domain caches and open tabs before
-// re-hydrating from a newly switched hub, resetting the active route to
-// RouteNew so no stale thread IDs from the previous hub remain open.
+// ResetForHubSwitch is SwitchToHub for the hub that is in use already.
 func (s *AppState) ResetForHubSwitch() {
+	if s != nil {
+		s.SwitchToHub(s.ActiveHub)
+	}
+}
+
+// SwitchToHub makes hub the one in use. It clears all hub-scoped domain caches
+// and open tabs before re-hydrating from it, resetting the active route to
+// RouteNew so no stale thread IDs from the previous hub remain open.
+func (s *AppState) SwitchToHub(hub HubProfileView) {
 	if s == nil {
 		return
 	}
@@ -204,7 +231,8 @@ func (s *AppState) ResetForHubSwitch() {
 	s.rosterApplied = nil
 	s.rosterListed = nil
 	s.rosterFloor = s.rosterGen.Load()
-	s.hubEpoch.Add(1)
+	s.beginHubEpoch() // also when it is the same hub
+	s.ActiveHub = hub
 	s.hubPrefs = nil
 	s.AwaitHubPreferences()
 	s.CustomThemes = nil
@@ -283,36 +311,65 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Notify()
 }
 
-// RefreshHubs queries s.Hubs.ListHubs and dispatches updates to SavedHubs and
-// ActiveHub. Safe to call when s.Hubs is nil.
+// AskForHubSwitch shows that a switch the user asked for is on its way. Its end
+// goes to the function it returns, which says no if another was asked for since:
+// what is on screen is then of that one.
+func (s *AppState) AskForHubSwitch() (ended func() bool) {
+	s.hubSwitchSeq++
+	mine := s.hubSwitchSeq
+	s.HubSwitching = true
+	s.Touch(DomainConnection)
+	return func() bool {
+		if mine != s.hubSwitchSeq {
+			return false
+		}
+		s.HubSwitching = false
+		s.Touch(DomainConnection)
+		return true
+	}
+}
+
+// RefreshHubs queries s.Hubs.ListHubs and dispatches updates to SavedHubs and to
+// what is known of ActiveHub. Safe to call when s.Hubs is nil.
 func (s *AppState) RefreshHubs() {
 	if s == nil || s.Hubs == nil {
 		return
 	}
-	ctrl := s.Hubs
+	ctrl, epoch := s.Hubs, s.HubEpoch()
 	if s.Window() == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		list, activeID, err := ctrl.ListHubs(ctx)
-		if err == nil {
-			s.ApplyHubProfiles(list, activeID)
+		if list, _, err := ctrl.ListHubs(ctx); err == nil {
+			s.applyHubList(list, epoch)
 		}
 		return
 	}
-	epoch := s.HubEpoch()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		list, activeID, err := ctrl.ListHubs(ctx)
+		list, _, err := ctrl.ListHubs(ctx)
 		if err != nil {
 			return
 		}
-		s.Dispatch(func() {
-			if epoch == s.HubEpoch() { // PinHub goes by ActiveHub
-				s.ApplyHubProfiles(list, activeID)
-			}
-		})
+		s.Dispatch(func() { s.applyHubList(list, epoch) })
 	}()
+}
+
+// applyHubList takes over a list that was asked for in epoch. It never chooses
+// the hub in use: the hub controller does that when it switches, and until then
+// what is on screen, and so a tap, is of the last hub.
+func (s *AppState) applyHubList(list []HubProfileView, epoch uint64) {
+	if epoch != s.HubEpoch() {
+		return
+	}
+	s.SavedHubs = slices.Clone(list)
+	for i := range s.SavedHubs {
+		hub := &s.SavedHubs[i]
+		if hub.Active = hub.ID != "" && hub.ID == s.ActiveHub.ID; hub.Active {
+			s.ActiveHub = *hub
+		}
+	}
+	s.Touch(DomainData, DomainConnection)
 }
 
 // HubEpoch counts hub switches, so work begun under one hub can tell the

@@ -240,6 +240,9 @@ type AppState struct {
 	rosterGen atomic.Uint64
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
+	// messageSources has the one of each thread that was read (MessageRead).
+	messageSourcesMu sync.Mutex
+	messageSources   map[string]*messageSource
 	// See MachineAsk. The last two are the newest answers that show.
 	machineAsks, machineChanges atomic.Uint64
 	hostsShown, sandboxesShown  uint64
@@ -295,6 +298,7 @@ type AppState struct {
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
 	issueEdits   map[issueOnHub]*issueEdits
+	issueSending InFlight // of relations, by hub and issue
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
@@ -479,6 +483,9 @@ type AppState struct {
 	threadUsageLoading map[string]bool
 	threadUsageAt      map[string]time.Time
 	rateLimitGen       int
+
+	hubSwitchSeq uint64 // see AskForHubSwitch
+
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
@@ -734,9 +741,9 @@ func (s *AppState) HostByID(id string) (*protocol.Host, bool) {
 	return nil, false
 }
 
-// sameHost reports whether two host IDs mean the same machine. The hub's own
+// SameHost reports whether two host IDs mean the same machine. The hub's own
 // has several.
-func (s *AppState) sameHost(a, b string) bool {
+func (s *AppState) SameHost(a, b string) bool {
 	if !s.IsRemoteHost(a) || !s.IsRemoteHost(b) {
 		return s.IsRemoteHost(a) == s.IsRemoteHost(b)
 	}
@@ -1671,6 +1678,7 @@ func (s *AppState) RemoveThread(id string) {
 		delete(s.heldText, m.ID)
 	}
 	delete(s.textGaps, id)
+	s.endMessageReads(id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
@@ -2892,6 +2900,16 @@ func (s *AppState) ThreadHostOnline(threadID string) bool {
 	return ok && h.Status == protocol.HostStatusOnline
 }
 
+// RequestsListed reports whether a hub-wide list of requests, which couldn't ask
+// the failed hosts, has those of threadID. It isn't sure for an unknown thread.
+func (s *AppState) RequestsListed(threadID string, failed []string) bool {
+	th, ok := s.KnownThread(threadID)
+	if !ok {
+		return len(failed) == 0
+	}
+	return !s.hostUnreachable(th.HostID, failed)
+}
+
 // hostUnreachable reports whether hostID is in failed or is a known remote
 // host that is not online.
 func (s *AppState) hostUnreachable(hostID string, failed []string) bool {
@@ -3873,7 +3891,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 		gc := d.GitChange
 		for i := range s.Threads {
-			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.sameHost(s.Threads[i].HostID, d.HostID) {
+			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.SameHost(s.Threads[i].HostID, d.HostID) {
 				if gc.Branch != "" {
 					s.Threads[i].Branch = gc.Branch
 				}

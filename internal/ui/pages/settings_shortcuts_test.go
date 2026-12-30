@@ -29,7 +29,7 @@ func TestSettingsRefusesTypingKeyRebinds(t *testing.T) {
 		{"Alt+K", false, false},
 	} {
 		state.ShortcutKeysMac = tc.mac
-		st := state.NewAppState(nil)
+		st := state.NewAppState(savingHub{}) // without one, "not saved" is an error too
 		pg := NewPages()
 		tt := ui.NewTester(func() {
 			theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))

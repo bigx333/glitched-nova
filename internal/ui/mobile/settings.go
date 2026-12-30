@@ -13,7 +13,7 @@ import (
 
 // The sections of the settings that are the desktop's code, in the phone's look.
 func init() {
-	for _, slug := range []string{"general", "appearance", "notifications"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states", "import", "shortcuts"} {
 		registerPage(phonePage{
 			Key: settingsPage(slug), Title: state.SettingsSectionTitle(slug),
 			Render: func(st *state.AppState, s *Shell, _ string) { renderSharedSettings(st, s, slug) },
@@ -27,13 +27,14 @@ func renderSharedSettings(st *state.AppState, s *Shell, slug string) {
 		Children(func() {
 			// The gap before a group is its title's.
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin)).Children(func() {
-				perHub(s, pages.NewPages).RenderPhoneSettings(st, slug, s.settingsKit())
+				perHub(s, pages.NewPages).RenderPhoneSettings(st, slug, s.settingsKit(st))
 			})
 		})
 }
 
 // settingsKit is how the desktop's settings look on the phone.
-func (s *Shell) settingsKit() *pages.PhoneKit {
+func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
+	s.ensureMarkdownLinks(st)
 	return &pages.PhoneKit{
 		GroupTitle: func(title string, trailing func()) ui.Element {
 			el := SectionLabel(theme.SectionLabelSpec{Title: title, Trailing: trailing})
@@ -45,8 +46,25 @@ func (s *Shell) settingsKit() *pages.PhoneKit {
 		Row:    kitRow,
 		Button: kitButton,
 		Field:  kitField,
+		Area:   func(value *ui.Signal[string]) *ui.TextAreaElement { return textBox("", value, "", "", 5, 14) },
 		Switch: kitSwitch,
 		Choice: kitChoice,
+		Model: func(current func() (string, string), choose func(string, string)) {
+			renderModelSetting(st, s, current, choose)
+		},
+		CodeLink: s.MarkdownOpts.CodeLink,
+		OnLink:   s.MarkdownOpts.OnLink,
+		UseHub:   func(e state.MachineEntry) { s.useHub(st, e) },
+		NewThread: func(hostID string) {
+			s.startNewThread(st)
+			s.DraftHostID = st.NormalizeLaunchHostID(hostID)
+			s.touch()
+		},
+		OpenProject: func(id string) {
+			mygo.Haptics.Selection()
+			s.openPage(projectsPage, id)
+		},
+		AddProject: func() { s.addProject() },
 		Notifications: func() {
 			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		},

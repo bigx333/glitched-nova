@@ -219,7 +219,11 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 		st.MemoryTopics = []protocol.MemoryTopic{{ID: "other", File: "other.md", Title: "Of the next hub"}}
 		st.Notify()
 	}
-	hub.hold = toNext
+	hub.hold = func() {
+		toNext()
+		advanceFrames(tt, 300*time.Millisecond)
+		toNext() // and to yet another before the first one answers
+	}
 	toasts := len(st.Toasts)
 	press(t, tt, "Save")
 	hub.hold = nil
@@ -239,7 +243,10 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 	if perHub(sh, newMemoryUI).Edited(st, "m1") {
 		t.Error("the next hub has an edit of the last one")
 	}
+	st.ResetForHubSwitch()
 	st.ActiveHub.ID = first
+	st.Notify()
+	tt.Frame()
 	if !perHub(sh, newMemoryUI).Edited(st, "m1") || !perHub(sh, newMemoryUI).Edited(st, made) {
 		t.Error("what was typed is gone")
 	}

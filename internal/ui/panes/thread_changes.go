@@ -84,16 +84,16 @@ func (s *Changes) Show(scope protocol.DiffScope, turn int) {
 	s.Bump()
 }
 
-// OnlyDrafts returns fresh Changes that have what the user wrote and nothing
-// more.
+// OnlyDrafts returns fresh Changes that have what the user wrote and what is
+// being done with it, and nothing more. They share it with s, whose late answers
+// then show in both.
 func (s *Changes) OnlyDrafts() *Changes {
 	next := NewChanges()
-	next.CommitMsg.Set(s.CommitMsg.Peek())
-	if title := s.PRTitle.Peek(); title != s.suggested {
-		next.PRTitle.Set(title)
+	next.CommitMsg, next.PRTitle, next.PRBody, next.PRDraft = s.CommitMsg, s.PRTitle, s.PRBody, s.PRDraft
+	next.Busy, next.BusyLabel, next.ActionErr = s.Busy, s.BusyLabel, s.ActionErr
+	if title := s.PRTitle.Peek(); title == s.suggested && !s.Busy.Peek() {
+		s.PRTitle.Set("") // The thread may have another name by then.
 	}
-	next.PRBody.Set(s.PRBody.Peek())
-	next.PRDraft.Set(s.PRDraft.Peek())
 	return next
 }
 
