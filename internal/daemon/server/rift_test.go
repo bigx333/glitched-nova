@@ -21,6 +21,7 @@ import (
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func TestServer_RiftWorktreesSettingAndDaemonInfo(t *testing.T) {
@@ -29,9 +30,7 @@ func TestServer_RiftWorktreesSettingAndDaemonInfo(t *testing.T) {
 	dataDir := t.TempDir()
 
 	fakeRift := filepath.Join(t.TempDir(), "rift")
-	if err := os.WriteFile(fakeRift, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeRift, "#!/bin/sh\nexit 0\n")
 
 	wtMgr := git.NewWorktreeManager(git.NewRunner(), dataDir, "")
 	wtMgr.SetRiftBinary(fakeRift)

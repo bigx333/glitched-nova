@@ -215,3 +215,6 @@ func (s *Server) DisownSandboxes() {
 		http.Error(w, "not a managed sandbox", http.StatusForbidden)
 	})
 }
+
+// NoteSandboxGone records that the provider of a sandbox no longer has it.
+func (s *Server) NoteSandboxGone(ctx context.Context, h protocol.Host) { s.noteSandboxGone(ctx, h) }

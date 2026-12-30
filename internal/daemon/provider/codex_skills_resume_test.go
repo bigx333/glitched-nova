@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"glitched-nova/internal/testscript"
 )
 
 func TestCodexResumeReceivesSkillsFallbackWhenExtraRootsRefused(t *testing.T) {
@@ -29,9 +31,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, bin, script)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	skillRoot := filepath.Join(tmp, "overlay")
