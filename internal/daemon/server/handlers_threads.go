@@ -1362,6 +1362,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = ""
+			if p.Kind == protocol.ThreadKindCaptain && isUnsetMode(p.PermissionMode) {
+				rp.PermissionMode = protocol.PermissionFullAccess
+			} else if rp.PermissionMode, err = hosts.AccessOf(ctx, protocol.Thread{PermissionMode: p.PermissionMode}, s.store.GetPreferences); err != nil {
+				return nil, err
+			}
 			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", req.Method, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
@@ -2251,11 +2256,21 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return res.TargetThread.ID, err
 		}
 		if isCaptain {
-			p.CaptainMode = s.effectivePermissionMode(ctx, captain)
+			mode := s.effectivePermissionMode(ctx, captain)
+			p.CaptainAccess = func(ctx context.Context) (protocol.PermissionMode, error) {
+				now, err := s.captain(ctx, p.ThreadID)
+				if err != nil {
+					return "", err
+				}
+				return hosts.AccessOf(ctx, now, s.store.GetPreferences)
+			}
 			if s.isRemoteHost(captain.HostID) {
 				p.SourceHostID = captain.HostID
 			}
-			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, p.CaptainMode, move)
+			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, mode, move)
+			if made := res.TargetThread.PermissionMode; err == nil && p.CaptainID != "" && made.AllowsLess(mode) {
+				err = s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.CaptainID, made) // The user lowered it meanwhile.
+			}
 		} else {
 			_, err = move("")
 		}

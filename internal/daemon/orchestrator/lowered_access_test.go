@@ -341,18 +341,6 @@ func TestAMessageThatLowersTheDefaultAccessIsKept(t *testing.T) {
 	}
 }
 
-// The other machine has a default of its own.
-func TestADraftForAnotherMachineTakesTheAccessAlong(t *testing.T) {
-	e := newQueueEnv(t, openTestStore(t), endsSoon)
-	e.start()
-	e.access("")
-	e.defaultAccess(protocol.PermissionPlan)
-	got, err := e.eng.DraftSubagent(t.Context(), protocol.SubagentDraftParams{ParentThreadID: e.thread, Title: "There", Prompt: "Go", HostID: "peer"})
-	if err != nil || got.Thread.PermissionMode != protocol.PermissionPlan {
-		t.Errorf("the draft has %q, %v", got.Thread.PermissionMode, err)
-	}
-}
-
 func (e *queueEnv) defaultAccess(mode protocol.PermissionMode) {
 	e.Helper()
 	if _, err := e.st.UpdatePreferences(e.Context(), fmt.Appendf(nil, `{"defaultPermissions":%q}`, mode)); err != nil {

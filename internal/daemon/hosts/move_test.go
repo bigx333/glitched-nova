@@ -31,6 +31,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 // with a clone of the same repository.
 type moveEnv struct {
 	hub, peer    *server.Server
+	agent        *provider.MockAdapter // of the hub
 	cli          *client.Client
 	repoA, repoB string
 	wt           string // the thread's worktree on the hub
@@ -41,8 +42,9 @@ type moveEnv struct {
 func newMoveEnv(t *testing.T) *moveEnv {
 	t.Helper()
 	ctx := t.Context()
+	agent := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"the last words"}, WaitUntilStopped: true, StopDelay: 300 * time.Millisecond})
 	hub, err := server.New(server.Config{DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", Version: "0.2.0-hub",
-		Registry: provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"the last words"}, WaitUntilStopped: true}))})
+		Registry: provider.NewRegistry(agent)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +52,7 @@ func newMoveEnv(t *testing.T) *moveEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
-	e := &moveEnv{hub: hub, peer: startTestDaemon(t, "peer")}
+	e := &moveEnv{hub: hub, agent: agent, peer: startTestDaemon(t, "peer")}
 	if e.cli, err = client.New(client.Options{StaticConfig: &protocol.BootstrapConfig{HTTPURL: hub.URL(), WSURL: hub.WSURL(), Token: hub.Tokens().Full, Scope: protocol.ScopeFull, ProtocolVersion: protocol.ProtocolVersion}}); err != nil {
 		t.Fatal(err)
 	}
@@ -178,20 +180,12 @@ func (e *moveEnv) hubMove(t *testing.T, p protocol.ThreadMoveHostParams) (protoc
 func TestMoveKeepsTheDefaultAccess(t *testing.T) {
 	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
 	e := newMoveEnv(t)
-	defaults := func(hub, peer protocol.PermissionMode) {
-		t.Helper()
-		for srv, mode := range map[*server.Server]protocol.PermissionMode{e.hub: hub, e.peer: peer} {
-			if _, err := srv.Store().UpdatePreferences(t.Context(), []byte(`{"defaultPermissions":"`+string(mode)+`"}`)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	defaults(plan, full)
+	e.defaults(t, plan, full)
 	res, err := e.move(t, false)
 	if err != nil || res.TargetThread.PermissionMode != plan {
 		t.Errorf("moved there: %q, %v", res.TargetThread.PermissionMode, err)
 	}
-	defaults(full, plan)
+	e.defaults(t, full, plan)
 	away, err := e.peer.Store().CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "Away", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 	if err != nil {
 		t.Fatal(err)
@@ -199,5 +193,47 @@ func TestMoveKeepsTheDefaultAccess(t *testing.T) {
 	res, err = e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: away.ID, TargetHostID: "local"})
 	if err != nil || res.TargetThread.PermissionMode != plan {
 		t.Errorf("moved here: %q, %v", res.TargetThread.PermissionMode, err)
+	}
+}
+
+func (e *moveEnv) defaults(t *testing.T, hub, peer protocol.PermissionMode) {
+	t.Helper()
+	for srv, mode := range map[*server.Server]protocol.PermissionMode{e.hub: hub, e.peer: peer} {
+		if _, err := srv.Store().UpdatePreferences(t.Context(), []byte(`{"defaultPermissions":"`+string(mode)+`"}`)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// The user lowers the access while the move waits for the turn to end.
+func TestMoveTakesTheAccessThatWasLoweredMeanwhile(t *testing.T) {
+	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
+	for name, lower := range map[string]func(*testing.T, *moveEnv){
+		"the default": func(t *testing.T, e *moveEnv) { e.defaults(t, plan, full) },
+		"its own": func(t *testing.T, e *moveEnv) {
+			mode := plan
+			if _, err := e.hub.Store().UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: e.thread.ID, PermissionMode: &mode}); err != nil {
+				t.Error(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMoveEnv(t)
+			e.defaults(t, full, full)
+			e.start(t)
+			lowered := make(chan struct{})
+			go func() {
+				defer close(lowered)
+				for e.agent.Sessions()[0].StopCount() == 0 && t.Context().Err() == nil {
+					time.Sleep(5 * time.Millisecond)
+				}
+				lower(t, e)
+			}()
+			res, err := e.move(t, true)
+			<-lowered
+			if err != nil || res.TargetThread.PermissionMode != plan {
+				t.Errorf("moved with %q, %v", res.TargetThread.PermissionMode, err)
+			}
+		})
 	}
 }

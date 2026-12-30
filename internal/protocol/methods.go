@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 )
@@ -834,11 +835,11 @@ type ThreadMoveHostParams struct {
 	ModelID           string `json:"modelId,omitempty"`
 
 	// What the hub has on record for a Captain, never the caller's to say: the ID
-	// for it on the other machine, its mode, and the only machine to read it from.
-	// Other machines may say that they have it too.
-	CaptainID    string         `json:"-"`
-	CaptainMode  PermissionMode `json:"-"`
-	SourceHostID string         `json:"-"`
+	// for it on the other machine, how to read its access, and the only machine to
+	// read it from. Other machines may say that they have it too.
+	CaptainID     string                                        `json:"-"`
+	CaptainAccess func(context.Context) (PermissionMode, error) `json:"-"`
+	SourceHostID  string                                        `json:"-"`
 	// NoCaptain refuses the move if the thread turns out to be a Captain.
 	NoCaptain error `json:"-"`
 }

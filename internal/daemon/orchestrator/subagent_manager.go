@@ -122,9 +122,6 @@ func (e *Engine) DraftSubagent(ctx context.Context, p protocol.SubagentDraftPara
 		}
 		if p.PermissionMode == "" {
 			p.PermissionMode = parent.PermissionMode
-			if p.PermissionMode == "" && draftIsRemote(p.HostID, parent) { // The default there may allow more.
-				p.PermissionMode = e.cappedAccess(ctx, parent.ID, "")
-			}
 		}
 		if p.Effort == "" {
 			p.Effort = parent.Effort

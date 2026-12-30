@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -273,6 +274,9 @@ func (s *Server) startSubagent(ctx context.Context, p protocol.SubagentStartPara
 	}
 	if t.Subagent.Status != protocol.SubagentStatusDraft {
 		return protocol.SubagentResult{}, fmt.Errorf("%w: expected a draft", store.ErrInvalidInput)
+	}
+	if t.PermissionMode, err = hosts.AccessOf(ctx, t, s.store.GetPreferences); err != nil {
+		return protocol.SubagentResult{}, err
 	}
 	if p.Placement == protocol.SubagentPlacementFresh {
 		parent, err := s.engine.SubagentParent(ctx, t.ParentThreadID)

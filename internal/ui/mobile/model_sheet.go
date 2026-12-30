@@ -285,9 +285,6 @@ func renderCaptainAccessButton(st *state.AppState, s *Shell) {
 			return
 		}
 		label, icon, _, _ := accessModeVisuals(ui.Untrack(theme.Current), mode)
-		if mode == protocol.PermissionPlan {
-			label = "Plan"
-		}
 		navIconButton("mobile-captain-access", "Captain access: "+label, func() {
 			ui.Icon(icon).Style(mygostyle.Width(IconNav), mygostyle.Height(IconNav), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }))
 		}).OnClick(func() {
@@ -391,7 +388,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	}
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
 		perm = th.PermissionMode
-	} else if perm == "" || perm == protocol.PermissionPlan {
+	} else if perm == "" || th == nil && perm == protocol.PermissionPlan {
 		perm = protocol.PermissionSupervised
 	}
 	if speed != protocol.ModelSpeedStandard {
@@ -589,6 +586,8 @@ func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label str
 	case protocol.PermissionFullAccess:
 		t := p.Tone(theme.ToneDanger)
 		return "Full access", theme.GlitchedSVG("shield-warning"), t.Ink, t.Soft
+	case protocol.PermissionPlan:
+		return "Plan", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
 	default:
 		return "Ask for approval", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
 	}

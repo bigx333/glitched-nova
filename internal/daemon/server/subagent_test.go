@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -346,5 +347,81 @@ func TestSubagentPeerDeactivationAndColdCacheOwnerFailClosed(t *testing.T) {
 	afterMsgs, err := peer1.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: nestedLocal.Thread.ID})
 	if err != nil || len(afterMsgs.Messages) != len(beforeMsgs.Messages) {
 		t.Fatalf("failed cold-cache lookup still forwarded message: before=%d after=%d err=%v", len(beforeMsgs.Messages), len(afterMsgs.Messages), err)
+	}
+}
+
+// A blank access is the default of the hub, where the draft was made, not that
+// of the machine that it starts on.
+func TestADraftWithoutAnAccessStartsWithTheHubsDefault(t *testing.T) {
+	const plan, asks, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	ctx := t.Context()
+	hub, peer := startTestServer(t), startTestServer(t)
+	user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	host, err := user.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, HTTPURL: peer.URL(), WSURL: peer.WSURL(), Token: peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := initTempGitRepo(t)
+	here, err := user.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "here", RootPath: repo, DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	there, err := peer.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "there", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := func(srv *server.Server, mode protocol.PermissionMode) {
+		t.Helper()
+		if _, err := srv.Store().UpdatePreferences(ctx, []byte(`{"defaultPermissions":"`+string(mode)+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defaults(peer, full)
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: here.ID, Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(p protocol.SubagentDraftParams, now protocol.PermissionMode) (*protocol.SubagentResult, error) {
+		t.Helper()
+		defaults(hub, full)
+		p.ParentThreadID, p.Title, p.Prompt = parent.ID, "Task", "inspect"
+		d, err := user.SubagentDraft(ctx, p)
+		if err != nil || d.Thread.PermissionMode != "" {
+			t.Fatalf("draft: %+v, %v", d, err)
+		}
+		defaults(hub, now)
+		return user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+	}
+	for _, now := range []protocol.PermissionMode{asks, plan} {
+		got, err := start(protocol.SubagentDraftParams{HostID: host.ID, ProjectID: there.ID}, now)
+		if err != nil {
+			t.Fatalf("default %q: %v", now, err)
+		}
+		if th, err := peer.Store().GetThread(ctx, got.Thread.ID); err != nil || th.PermissionMode != now {
+			t.Errorf("default %q: started there with %q, %v", now, th.PermissionMode, err)
+		}
+	}
+	if _, err := start(protocol.SubagentDraftParams{}, plan); err != nil {
+		t.Errorf("here, on Plan: %v", err)
+	}
+
+	// Its parent may do less than the default.
+	defaults(hub, full)
+	d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Late", Prompt: "inspect", HostID: host.ID, ProjectID: there.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := asks
+	if _, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: parent.ID, PermissionMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh}); err == nil {
+		t.Error("it started with more than its parent has")
+	}
+
+	defaults(hub, plan)
+	th, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: host.ID, ProjectID: there.ID, Title: "New", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil || th.PermissionMode != plan {
+		t.Errorf("a new thread there: %+v, %v", th, err)
 	}
 }

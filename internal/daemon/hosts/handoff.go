@@ -1,7 +1,6 @@
 package hosts
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -90,15 +89,6 @@ func MoveThreadToHost(
 
 	if srcThread.Kind == protocol.ThreadKindCaptain && params.NoCaptain != nil {
 		return protocol.ThreadMoveHostResult{}, params.NoCaptain
-	}
-
-	if params.CaptainMode != "" {
-		srcThread.PermissionMode = params.CaptainMode
-	} else if srcThread.PermissionMode == "" {
-		// It follows the default of its machine; the other one may allow more.
-		if srcThread.PermissionMode, err = defaultAccess(ctx, localStore, srcClient); err != nil {
-			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: read the default access where the thread is: %w", err)
-		}
 	}
 
 	// Reject moving an actively running thread unless ForceStop is requested.
@@ -225,17 +215,16 @@ func MoveThreadToHost(
 
 	if targetIsLocal {
 		createParams := protocol.ThreadCreateParams{
-			HostID:         LocalHostIDAlias,
-			Kind:           srcThread.Kind,
-			ProjectID:      targetProjectID,
-			Title:          srcThread.Title,
-			ProviderID:     providerID,
-			ModelID:        modelID,
-			Effort:         srcThread.Effort,
-			PermissionMode: srcThread.PermissionMode,
-			WorktreeMode:   worktreeMode,
-			WorktreePath:   strings.TrimSpace(params.TargetPath),
-			BaseBranch:     baseBranch,
+			HostID:       LocalHostIDAlias,
+			Kind:         srcThread.Kind,
+			ProjectID:    targetProjectID,
+			Title:        srcThread.Title,
+			ProviderID:   providerID,
+			ModelID:      modelID,
+			Effort:       srcThread.Effort,
+			WorktreeMode: worktreeMode,
+			WorktreePath: strings.TrimSpace(params.TargetPath),
+			BaseBranch:   baseBranch,
 		}
 		if createParams.WorktreePath == "" {
 			if targetProjectID != "" {
@@ -267,6 +256,10 @@ func MoveThreadToHost(
 			}
 		}
 
+		// Only now: the user may have lowered it during the work above.
+		if createParams.PermissionMode, err = accessThere(ctx, localStore, srcClient, params); err != nil {
+			return protocol.ThreadMoveHostResult{}, err
+		}
 		created, cerr := localStore.CreateThread(ctx, createParams)
 		if cerr != nil {
 			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: create local target thread: %w", cerr)
@@ -312,18 +305,21 @@ func MoveThreadToHost(
 		}
 	} else {
 		createParams := protocol.ThreadCreateParams{
-			ID:             params.CaptainID,
-			Kind:           srcThread.Kind,
-			ProjectID:      targetProjectID,
-			Title:          srcThread.Title,
-			ProviderID:     providerID,
-			ModelID:        modelID,
-			Effort:         srcThread.Effort,
-			PermissionMode: srcThread.PermissionMode,
-			WorktreeMode:   worktreeMode,
-			WorktreeName:   worktreeName,
-			WorktreePath:   strings.TrimSpace(params.TargetPath),
-			BaseBranch:     baseBranch,
+			ID:           params.CaptainID,
+			Kind:         srcThread.Kind,
+			ProjectID:    targetProjectID,
+			Title:        srcThread.Title,
+			ProviderID:   providerID,
+			ModelID:      modelID,
+			Effort:       srcThread.Effort,
+			WorktreeMode: worktreeMode,
+			WorktreeName: worktreeName,
+			WorktreePath: strings.TrimSpace(params.TargetPath),
+			BaseBranch:   baseBranch,
+		}
+		// Only now: the user may have lowered it during the work above.
+		if createParams.PermissionMode, err = accessThere(ctx, localStore, srcClient, params); err != nil {
+			return protocol.ThreadMoveHostResult{}, err
 		}
 		created, cerr := targetClient.ThreadCreate(ctx, createParams)
 		if cerr != nil {
@@ -352,13 +348,17 @@ func MoveThreadToHost(
 
 		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
 		if strings.TrimSpace(preamble) != "" {
+			access := createParams.PermissionMode
+			if now, aerr := accessThere(ctx, localStore, srcClient, params); aerr == nil && now.AllowsLess(access) {
+				access = now
+			}
 			if _, sendErr := targetClient.MessageSend(ctx, protocol.MessageSendParams{
 				ThreadID:       targetThread.ID,
 				Text:           preamble,
 				ProviderID:     providerID,
 				ModelID:        modelID,
 				Effort:         srcThread.Effort,
-				PermissionMode: srcThread.PermissionMode,
+				PermissionMode: access,
 			}); sendErr != nil {
 				warnings = append(warnings, fmt.Sprintf("handoff context message send warning: %v", sendErr))
 			}
@@ -598,18 +598,34 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 	return protocol.Thread{}, "", nil, fmt.Errorf("handoff: source thread %s not found", threadID)
 }
 
-// defaultAccess is what threads without an access of their own run with, on
-// srcClient's machine or on this one.
-func defaultAccess(ctx context.Context, localStore *store.Store, srcClient *client.Client) (protocol.PermissionMode, error) {
-	if srcClient == nil {
-		prefs, err := localStore.GetPreferences(ctx)
-		return cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised), err
+// accessThere is what the thread that is moved runs with now, on its machine.
+func accessThere(ctx context.Context, localStore *store.Store, srcClient *client.Client, p protocol.ThreadMoveHostParams) (mode protocol.PermissionMode, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("handoff: read the access that the thread has: %w", err)
+		}
+	}()
+	if p.CaptainAccess != nil {
+		return p.CaptainAccess(ctx)
 	}
-	prefs, err := srcClient.SettingsGet(ctx)
+	if srcClient == nil {
+		t, err := localStore.GetThread(ctx, p.ThreadID)
+		if err != nil {
+			return "", err
+		}
+		return AccessOf(ctx, t, localStore.GetPreferences)
+	}
+	t, err := srcClient.ThreadGet(ctx, p.ThreadID)
 	if err != nil {
 		return "", err
 	}
-	return cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised), nil
+	return AccessOf(ctx, *t, func(ctx context.Context) (protocol.AppPreferences, error) {
+		prefs, err := srcClient.SettingsGet(ctx)
+		if err != nil {
+			return protocol.AppPreferences{}, err
+		}
+		return *prefs, nil
+	})
 }
 
 func loadSourceMessages(ctx context.Context, localStore *store.Store, srcClient *client.Client, threadID string) ([]protocol.Message, error) {
