@@ -101,13 +101,16 @@ func TestToastsLeaveTheReviewFree(t *testing.T) {
 	}
 }
 
-// In the smallest window too, the box for a review shows all of its title and
-// its switch, side by side or one below the other.
+// The box for a review shows its whole title and switch: one below the other in
+// the smallest window, side by side in a wide one.
 func TestReviewBoxFitsTheSmallestWindow(t *testing.T) {
-	for _, size := range [][2]float32{{900, 600}, {1440, 900}} {
+	for _, tc := range []struct {
+		w, h  float32
+		below bool
+	}{{900, 600, true}, {1440, 900, false}} {
 		st := seedPagesTestStateWithBackend(newRecordingBackend())
 		pg := newTestPages()
-		tt := ui.NewTester(func() { shell.RootView(st, pg.RouteRenderer()) }, size[0], size[1])
+		tt := ui.NewTester(func() { shell.RootView(st, pg.RouteRenderer()) }, tc.w, tc.h)
 		t.Cleanup(tt.Close)
 		st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
 		tt.Frame()
@@ -115,28 +118,33 @@ func TestReviewBoxFitsTheSmallestWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		tt.Frame()
-		title, _ := tt.Find("Review & Comment")
-		if title.W == 0 || title.H > 20 {
-			t.Errorf("%v: the title takes %v, want one line", size, title)
-		}
-		for _, name := range []string{"Comment", "Approve", "Request Changes", "Submit Review"} {
-			found := false
-			for _, a := range tt.AccessAll() {
-				if a.Name != name {
-					continue
-				}
-				found = true
-				b := a.Bounds
-				if b.X+b.W > size[0]-8-16 {
-					t.Errorf("%v: %s ends at %v, past the box", size, name, b.X+b.W)
-				}
-				if b.X < title.X+title.W && title.X < b.X+b.W && b.Y < title.Y+title.H && title.Y < b.Y+b.H {
-					t.Errorf("%v: %s at %v is over the title at %v", size, name, b, title)
-				}
+		whole := func(name string) ui.Rect {
+			t.Helper()
+			a, ok := tt.AccessNamed(name)
+			if !ok {
+				t.Fatalf("%v: no %s", tc.w, name)
 			}
-			if !found {
-				t.Errorf("%v: no %s", size, name)
+			if a.Bounds != a.UnclippedBounds {
+				t.Errorf("%v: only %v of %s at %v shows", tc.w, a.Bounds, name, a.UnclippedBounds)
+			}
+			return a.UnclippedBounds
+		}
+		title := whole("Review & Comment")
+		if title.H > 20 {
+			t.Errorf("%v: the title takes %v, want one line", tc.w, title)
+		}
+		for _, name := range []string{"Comment", "Approve", "Request Changes"} {
+			b := whole(name)
+			below := b.Y >= title.Y+title.H
+			beside := b.X >= title.X+title.W && b.Y < title.Y+title.H && title.Y < b.Y+b.H
+			if below != tc.below || beside == tc.below {
+				t.Errorf("%v: %s is at %v with the title at %v; want it below: %t", tc.w, name, b, title, tc.below)
+			}
+			// The box has 16 at its side, and the page 8 more.
+			if b.X+b.W > tc.w-24 {
+				t.Errorf("%v: %s ends at %v, past the box's side", tc.w, name, b.X+b.W)
 			}
 		}
+		whole("Submit Review")
 	}
 }
