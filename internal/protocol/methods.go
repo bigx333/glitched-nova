@@ -703,13 +703,23 @@ type ThreadCreateParams struct {
 	Speed          ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "existing_worktree" | "scratch"
-	WorktreeName   string          `json:"worktreeName,omitempty"` // Of a new one. Empty means the title, whose worktree is used again.
+	WorktreeName   string          `json:"worktreeName,omitempty"` // Of a new one. Empty means the title.
 	WorktreePath   string          `json:"worktreePath,omitempty"`
 	BaseBranch     string          `json:"baseBranch,omitempty"`
 	InitialPrompt  string          `json:"initialPrompt,omitempty"`
 	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
 	CaptainMeta    *CaptainMeta    `json:"captainMeta,omitempty"`
 	LaunchID       string          `json:"launchId,omitempty"`
+	// Pull is the pull request that a new worktree is for. The hub fetches it.
+	Pull *PullHead `json:"pull,omitempty"`
+}
+
+// PullHead names a pull request of Repo and the branch it comes from.
+type PullHead struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Branch string `json:"branch"`
+	Fork   bool   `json:"fork,omitempty"` // Branch is in another repository.
 }
 
 type ThreadUpdateParams struct {
@@ -1010,8 +1020,21 @@ type RequestCollectResult struct {
 }
 
 type RequestResolveParams struct {
-	ID         string                   `json:"id"`
+	ID string `json:"id"`
+	// ThreadID is the thread that asks and HostID its machine, as the app knows
+	// them. Machines may use the same ID, so the answer is refused if they don't
+	// fit it. Older apps send neither.
+	ThreadID   string                   `json:"threadId,omitempty"`
+	HostID     string                   `json:"hostId,omitempty"`
 	Resolution RuntimeRequestResolution `json:"resolution"`
+}
+
+// RequestResolveResult is the request as it is now.
+type RequestResolveResult struct {
+	RuntimeRequest
+	// AlreadyAnswered is set when the request was closed before this answer came,
+	// which then does nothing.
+	AlreadyAnswered bool `json:"alreadyAnswered,omitempty"`
 }
 
 // --- folder.* ---
@@ -2043,6 +2066,9 @@ type HostRemoveParams struct {
 	// it while the hub has copies of its chats.
 	Confirm          bool `json:"confirm,omitempty"`
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
+	// KeepChats removes a sandbox that its provider only shows to another login
+	// from Nova alone. Nothing is deleted at the provider.
+	KeepChats bool `json:"keepChats,omitempty"`
 }
 
 type HostTestParams struct {

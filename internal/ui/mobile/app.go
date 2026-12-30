@@ -24,6 +24,7 @@ import (
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/visuals"
 )
 
@@ -62,6 +63,11 @@ type Shell struct {
 	CLIUpdateSheetOpen  bool
 	VisualSheetOpen     bool
 
+	// NotificationsOn is whether this phone shows notifications.
+	// OnNotifications hears of the user's change of its switch.
+	NotificationsOn bool
+	OnNotifications func(on bool)
+
 	// Fullscreen HTML visual modal sheet state.
 	VisualSheetTitle    string
 	VisualSheetURL      string
@@ -86,6 +92,7 @@ type Shell struct {
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs
 	pickFiles               func(photos bool) ([]string, error) // returns copies for the caller to delete
+	DraftSettingsOf         string                              // whose settings follow; without a thread they are a new chat's picks
 	DraftProviderID         string
 	DraftModelID            string
 	DraftEffort             protocol.ReasoningEffort
@@ -94,6 +101,9 @@ type Shell struct {
 	DraftPermission         protocol.PermissionMode
 	DraftHostID             string
 	DraftProjectID          string
+	gitAsked                projectFolder // that Git is being asked about
+	gitFolder               projectFolder // that projectGit is of
+	projectGit              thread.ProjectGit
 	ModelProviderFilter     string
 	MessagesLoaded          map[string]bool
 	CacheMessagesLoaded     map[string]bool
@@ -105,6 +115,8 @@ type Shell struct {
 	messageLoads            uint64
 	MessagesRetryAfter      map[string]time.Time
 	MessagesFailures        map[string]int
+	messagesError           map[string]string // why the last load of a chat failed
+	messagesCopy            map[string]bool   // the last load gave a copy, as its machine can't be reached
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's
@@ -169,11 +181,13 @@ type Shell struct {
 	ProjectInspectRequestSeq   int
 
 	// Interactive takeover card drafts & collapsible timeline items (never persisted).
-	ClarifySelected  map[string]map[string]bool
-	ClarifyOther     map[string]*string
-	ClarifyUseOther  map[string]bool
-	ClarifyStep      map[string]int
-	ClarifyActiveIdx map[string]int
+	ClarifySelected map[string]map[string]bool
+	ClarifyOther    map[string]*string
+	ClarifyUseOther map[string]bool
+	ClarifyStep     map[string]int
+	// TakeoverShown is the request whose card a chat shows (threadID -> request
+	// key), so that the card stays put when others come and go.
+	TakeoverShown map[string]string
 	// TakeoverMinimized collapses a thread's takeover card to a one-line
 	// bar (threadID -> minimized). Cleared once the thread has no pending request.
 	TakeoverMinimized map[string]bool
@@ -182,7 +196,6 @@ type Shell struct {
 	UserMarkdown      state.UserMarkdownCache
 	EnvDrafts         map[string]*string
 	EnvRevealed       map[string]bool
-	EnvScopes         map[string]protocol.EnvVarScope
 
 	// Inbox search, activity bucket, snooze target, scroll, and pull-to-refresh.
 	SearchQuery          string
@@ -303,7 +316,6 @@ type Shell struct {
 func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
-		DraftPermission:         protocol.PermissionSupervised,
 		pickFiles:               pickFiles,
 		MessagesLoaded:          make(map[string]bool),
 		CacheMessagesLoaded:     make(map[string]bool),
@@ -326,12 +338,11 @@ func NewShell() *Shell {
 		ClarifyOther:            make(map[string]*string),
 		ClarifyUseOther:         make(map[string]bool),
 		ClarifyStep:             make(map[string]int),
-		ClarifyActiveIdx:        make(map[string]int),
+		TakeoverShown:           make(map[string]string),
 		TakeoverMinimized:       make(map[string]bool),
 		ExpandedItems:           make(map[string]bool),
 		EnvDrafts:               make(map[string]*string),
 		EnvRevealed:             make(map[string]bool),
-		EnvScopes:               make(map[string]protocol.EnvVarScope),
 		SandboxBusy:             make(map[string]bool),
 		NewSandboxProvider:      protocol.SandboxProviderBoat,
 		NewSandboxSize:          "default",
@@ -369,6 +380,12 @@ func (s *Shell) ensureMaps() {
 	if s.MessagesRetryAfter == nil {
 		s.MessagesRetryAfter = make(map[string]time.Time)
 	}
+	if s.messagesError == nil {
+		s.messagesError = make(map[string]string)
+	}
+	if s.messagesCopy == nil {
+		s.messagesCopy = make(map[string]bool)
+	}
 	if s.MessagesFailures == nil {
 		s.MessagesFailures = make(map[string]int)
 	}
@@ -390,8 +407,8 @@ func (s *Shell) ensureMaps() {
 	if s.ClarifyStep == nil {
 		s.ClarifyStep = make(map[string]int)
 	}
-	if s.ClarifyActiveIdx == nil {
-		s.ClarifyActiveIdx = make(map[string]int)
+	if s.TakeoverShown == nil {
+		s.TakeoverShown = make(map[string]string)
 	}
 	if s.TakeoverMinimized == nil {
 		s.TakeoverMinimized = make(map[string]bool)
@@ -405,14 +422,8 @@ func (s *Shell) ensureMaps() {
 	if s.EnvRevealed == nil {
 		s.EnvRevealed = make(map[string]bool)
 	}
-	if s.EnvScopes == nil {
-		s.EnvScopes = make(map[string]protocol.EnvVarScope)
-	}
 	if s.SandboxBusy == nil {
 		s.SandboxBusy = make(map[string]bool)
-	}
-	if s.DraftPermission == "" {
-		s.DraftPermission = protocol.PermissionSupervised
 	}
 	if s.NewSandboxProvider == "" {
 		s.NewSandboxProvider = protocol.SandboxProviderBoat
@@ -572,9 +583,8 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.projectInitGitSig == nil {
 		s.projectInitGitSig = ui.NewSignal(s.ProjectInitGit)
 	}
-	sysNotifs, keepAwake, compactExpire, cliUpdates := false, false, true, true
+	keepAwake, compactExpire, cliUpdates := false, true, true
 	if st != nil {
-		sysNotifs = st.Preferences.SystemNotifications
 		keepAwake = st.Preferences.KeepAwake
 		if st.Preferences.CompactBeforeExpire != nil {
 			compactExpire = *st.Preferences.CompactBeforeExpire
@@ -584,7 +594,7 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 		}
 	}
 	if s.sysNotifsSig == nil {
-		s.sysNotifsSig = ui.NewSignal(sysNotifs)
+		s.sysNotifsSig = ui.NewSignal(s.NotificationsOn)
 	}
 	if s.keepAwakeSig == nil {
 		s.keepAwakeSig = ui.NewSignal(keepAwake)
@@ -685,7 +695,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 			s.CLIUpdateSheetOpen = wantCLI
 		}
 		syncSig(s.cliUpdateSheetSig, s.CLIUpdateSheetOpen)
-		syncSig(s.sysNotifsSig, st.Preferences.SystemNotifications)
+		syncSig(s.sysNotifsSig, s.NotificationsOn)
 		syncSig(s.keepAwakeSig, st.Preferences.KeepAwake)
 		compactExpire := true
 		if st.Preferences.CompactBeforeExpire != nil {
@@ -724,7 +734,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 		return st.TrackAll() + s.track()
 	}, func(_, _ uint64) {
 		for tid := range s.TakeoverMinimized {
-			if len(st.PendingRequestsFor(tid)) == 0 {
+			if len(st.RequestsShownIn(tid)) == 0 {
 				delete(s.TakeoverMinimized, tid)
 			}
 		}
@@ -796,10 +806,11 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	})
 
 	ui.Watch(s.sysNotifsSig.Get, func(v, _ bool) {
-		if st.Preferences.SystemNotifications != v {
-			st.Preferences.SystemNotifications = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
+		if s.NotificationsOn != v {
+			s.NotificationsOn = v
+			if s.OnNotifications != nil {
+				s.OnNotifications(v)
+			}
 		}
 	})
 	ui.Watch(s.keepAwakeSig.Get, func(v, _ bool) {
@@ -1496,15 +1507,7 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 	}
 	switch idx {
 	case TabInbox:
-		attnCount := 0
-		for _, th := range st.Threads {
-			if th.Archived || th.ArchivedAt != nil {
-				continue
-			}
-			if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
-				attnCount++
-			}
-		}
+		attnCount := len(st.AttentionThreads())
 		if attnCount > 0 {
 			return fmt.Sprintf("%d", attnCount)
 		}
@@ -1523,15 +1526,7 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 }
 
 func tabItems(st *state.AppState) []tabItem {
-	attnCount := 0
-	for _, th := range st.Threads {
-		if th.Archived || th.ArchivedAt != nil {
-			continue
-		}
-		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
-			attnCount++
-		}
-	}
+	attnCount := len(st.AttentionThreads())
 	inboxBadge := ""
 	if attnCount > 0 {
 		inboxBadge = fmt.Sprintf("%d", attnCount)
@@ -1908,6 +1903,8 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.CacheMessagesLoaded = make(map[string]bool)
 		s.HubCacheChecked = make(map[string]bool)
 		s.HubCacheLoading = make(map[string]bool)
+		s.messagesError = make(map[string]string)
+		s.messagesCopy = make(map[string]bool)
 		s.MessagesRetryAfter = make(map[string]time.Time)
 		s.MessagesFailures = make(map[string]int)
 		s.PromptSuggestionLoaded = make(map[string]bool)
@@ -2160,6 +2157,9 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 	}
 }
 
+// OnScreenThreadID returns the thread whose chat is on the screen, or "".
+func (s *Shell) OnScreenThreadID(st *state.AppState) string { return s.currentChatThreadID(st) }
+
 func (s *Shell) openThread(st *state.AppState, threadID string) {
 	if threadID == s.ActiveThreadID && s.ChatScroll != nil {
 		// Shown already, as when its notification is tapped: a chat opens at
@@ -2169,6 +2169,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
+	s.DraftSettingsOf = threadID
 	if th, ok := chatThread(st, threadID); ok {
 		if th.ProviderID != "" {
 			s.DraftProviderID, s.DraftModelID = th.ProviderID, ""
@@ -2201,13 +2202,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 func (s *Shell) startNewThread(st *state.AppState) {
 	s.ActiveThreadID = ""
 	s.ComposingNew = true
-	s.DraftSpeed = protocol.ModelSpeedStandard
-	if s.DraftProviderID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
-		s.DraftProviderID = st.Preferences.DefaultProviderID
-	}
-	if s.DraftModelID == "" && st != nil && s.DraftProviderID == st.Preferences.DefaultProviderID {
-		s.DraftModelID = st.Preferences.DefaultModelID
-	}
+	s.forgetPicks()
 	s.touch()
 }
 

@@ -666,7 +666,7 @@ func prefRow(key, title, desc string, control func()) {
 func renderMobilePreferencesSection(st *state.AppState, s *Shell) {
 	groupSection("mach-sec-prefs", "Preferences", "", func() {
 		prefRow("pref-notifs", "Notifications", "Alert when an agent finishes or needs approval", func() {
-			umobile.Switch(s.sysNotifsSig, "Notifications").Key("sw-notifs")
+			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		})
 		prefRow("pref-awake", "Keep hub awake", "Prevent host idle sleep while runs are active", func() {
 			umobile.Switch(s.keepAwakeSig, "Keep hub awake").Key("sw-awake")

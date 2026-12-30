@@ -268,6 +268,14 @@ type AgentEvent struct {
 	Compacted          *CompactedEvent          `json:"compacted,omitempty"`
 }
 
+// PartOfInput reports whether ev only tells how much of a tool call's input has
+// come so far. The call's next updates replace all of it.
+func (ev *AgentEvent) PartOfInput() bool {
+	tc := ev.ToolCallUpdate
+	return tc != nil && tc.Phase == protocol.TurnPhaseForming && tc.InputJSON != "" &&
+		tc.OutputPreview == "" && tc.Error == "" && len(ev.Raw) == 0
+}
+
 // SessionStartedEvent reports that a provider subprocess initialized a session.
 type SessionStartedEvent struct {
 	ProviderID        string   `json:"providerId"`
@@ -529,6 +537,8 @@ type TurnControl struct {
 	killGrace time.Duration
 
 	routedSteers []RoutedSteer
+
+	Redact func(string) string // Hides the secrets that Nova knows; set before the start, or nil.
 }
 
 // NewTurnControl creates a TurnControl bound to parent (or context.Background() if nil).

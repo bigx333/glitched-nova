@@ -225,6 +225,12 @@ func attachmentSendTime(atts []protocol.Attachment) time.Duration {
 	return time.Duration(size/(64<<10)) * time.Second
 }
 
+func (s *AppState) messageAccepted() {
+	if s.OnMessageAccepted != nil {
+		s.OnMessageAccepted()
+	}
+}
+
 // PostMessage shows a message at once, as sent or as queued, and sends it.
 // params.Delivery, "steer" or "queue", says how it reaches a running turn.
 // It names no access, but waits for a change of it that is under way.
@@ -305,6 +311,9 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 	answered := func(err error) {
 		s.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
 		s.Touch(DomainData) // for StartingTurn
+		if err == nil {
+			s.messageAccepted()
+		}
 		if err != nil && giveBack {
 			s.SaveUnsentMessage(threadID, UnsentMessage{
 				CommandID: params.CommandID, Text: text, Attachments: atts, HubID: hubID, MayHaveArrived: SendMayHaveArrived(err),

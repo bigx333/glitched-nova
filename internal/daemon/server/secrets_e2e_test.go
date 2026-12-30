@@ -182,15 +182,17 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 		t.Fatalf("ProjectCreate: %v", err)
 	}
 	parent, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
-		ProjectID:  proj.ID,
-		Title:      "Parent Secrets Thread",
-		ProviderID: provider.MockDriverID,
-		ModelID:    "mock-sonnet",
+		WorktreeMode: "checkout",
+		ProjectID:    proj.ID,
+		Title:        "Parent Secrets Thread",
+		ProviderID:   provider.MockDriverID,
+		ModelID:      "mock-sonnet",
 	})
 	if err != nil {
 		t.Fatalf("ThreadCreate(parent): %v", err)
 	}
 	child, err := fullClient.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		WorktreeMode:   "checkout",
 		ProjectID:      proj.ID,
 		ParentThreadID: parent.ID,
 		Kind:           protocol.ThreadKindSubagent,
@@ -298,7 +300,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 					},
 				})
 				if res != nil {
-					resolvedReq = *res
+					resolvedReq = res.RuntimeRequest
 				}
 				resolveErrCh <- serr
 				return

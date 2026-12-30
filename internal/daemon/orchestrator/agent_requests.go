@@ -33,9 +33,10 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 	if name == "" {
 		name = uuid.NewString()
 	}
-	// Another process, or this thread's last one, may have used the number.
+	// Another process, this thread's last one or one on another machine may have
+	// used the number. The app has the requests of all machines.
 	req.ID = name
-	if _, err := e.store.GetRuntimeRequest(ctx, name); err == nil {
+	if _, err := e.store.GetRuntimeRequest(ctx, name); err == nil || protocol.CountedRequestID(name) {
 		req.ID = uuid.NewString()
 	}
 

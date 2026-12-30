@@ -19,6 +19,7 @@ import (
 	"glitched-nova/internal/ui/prcontrols"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 type pullFilterTab string
@@ -1498,7 +1499,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 								row := ui.Row().Key(fmt.Sprintf("pr-df-%d", idx)).
 									Style(
 										s.Width(s.Fill), s.Padding(0, theme.Space8), s.Align(s.Center), s.Gap(theme.Space8),
-										s.Height(theme.RowHeight), s.Radius(theme.RowRadius), theme.HoverFade,
+										s.Height(theme.RowHeight), s.Radius(theme.RowRadius), theme.RowFade,
 										s.Dynamic(func() s.Attr {
 											cp := pal.Get()
 											if isSel() {
@@ -1815,19 +1816,18 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 				if prompt == "" {
 					prompt = fmt.Sprintf("Review PR #%d: %s", cur.Number, cur.Title)
 				}
-				projID := cur.ProjectID
-				title := fmt.Sprintf("PR #%d: %s", cur.Number, cur.Title)
-				baseBranch := cur.BaseBranch
+				params := thread.NewThreadParams(st, protocol.ThreadCreateParams{
+					ProjectID:     cur.ProjectID,
+					Title:         fmt.Sprintf("PR #%d: %s", cur.Number, cur.Title),
+					BaseBranch:    cur.BaseBranch,
+					InitialPrompt: prompt,
+					Pull:          &protocol.PullHead{Repo: cur.RepoFullName, Number: cur.Number, Branch: cur.HeadBranch, Fork: cur.Fork},
+				}, thread.ProjectGit{})
 				var created protocol.Thread
 				hub, epoch := st.PinHub(), st.HubEpoch()
 				ps.sending.run(st, "thread-"+prID, func(ctx context.Context) error {
 					var err error
-					created, err = hub.CreateThread(ctx, protocol.ThreadCreateParams{
-						ProjectID:     projID,
-						Title:         title,
-						BaseBranch:    baseBranch,
-						InitialPrompt: prompt,
-					})
+					created, err = hub.CreateThread(ctx, params)
 					return err
 				}, func(err error) {
 					if epoch != st.HubEpoch() {
