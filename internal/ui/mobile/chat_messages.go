@@ -760,9 +760,11 @@ func renderMobileErrorBubble(st *state.AppState, p theme.Palette, threadID, key 
 			})
 			Label(Body, detail, theme.Roles.TextSecondary)
 			if msg.ID != "" {
-				Button("err-retry-"+key, ButtonSpec{Label: "Retry"}).OnClick(func() {
-					mygo.Haptics.Selection()
-					chat.RetryMessage(st, phoneRunCall(st), threadID, msg.ID)
+				ui.DynamicOn(func() bool { return st.CanRetry(threadID) }, func(can bool) {
+					Button("err-retry-"+key, ButtonSpec{Label: "Retry", Disabled: !can}).OnClick(func() {
+						mygo.Haptics.Selection()
+						chat.RetryMessage(st, phoneRunCall(st), threadID, msg.ID)
+					})
 				})
 			}
 		})

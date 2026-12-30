@@ -104,16 +104,46 @@ func TestChatHeaderDot(t *testing.T) {
 	}
 }
 
+// The card retries its own message, and never stops a run or another retry.
 func TestErrorCardRetries(t *testing.T) {
-	_, be, tt := lookChat(t, "light", false)
-	tapByLabel(t, tt, "Retry")
-	tt.Frame()
-	be.mu.Lock()
-	defer be.mu.Unlock()
-	for _, call := range be.rpcCalls {
-		if p, ok := call.Params.(protocol.MessageRetryParams); ok && p.ThreadID == lookThread && p.MessageID == "m2" {
-			return
+	st, be, tt := lookChat(t, "light", false)
+	retries := func() (n int) {
+		_ = tt.Click("Retry") // nothing happens if it is off
+		tt.Frame()
+		be.mu.Lock()
+		defer be.mu.Unlock()
+		for _, call := range be.rpcCalls {
+			if p, ok := call.Params.(protocol.MessageRetryParams); ok && p.ThreadID == lookThread && p.MessageID == "m2" {
+				n++
+			}
 		}
+		return n
 	}
-	t.Errorf("no retry of the message; calls %+v", be.rpcCalls)
+	th, _ := st.FindThread(lookThread)
+	for _, busy := range []func(){
+		func() { th.Status = protocol.ThreadStatusWorking },
+		func() { th.Status = protocol.ThreadStatusWaiting },
+		func() { th.ActiveRunID = "run" },
+	} {
+		was := *th
+		busy()
+		st.Touch(state.DomainThreads)
+		tt.Frame()
+		if n := retries(); n != 0 {
+			t.Errorf("status %s, run %q: retried", th.Status, th.ActiveRunID)
+		}
+		*th = was
+		st.Touch(state.DomainThreads)
+		tt.Frame()
+	}
+	end := st.Retries.Begin(lookThread)
+	tt.Frame()
+	if n := retries(); n != 0 {
+		t.Error("retried while a retry is on its way")
+	}
+	end()
+	tt.Frame()
+	if n := retries(); n != 1 {
+		t.Errorf("%d retries", n)
+	}
 }

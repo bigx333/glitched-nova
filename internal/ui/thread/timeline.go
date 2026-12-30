@@ -2787,6 +2787,7 @@ func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail
 			})
 			ui.Show(func() bool { return msgIDFn() != "" }, func() {
 				theme.Button(key+"-retry", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Retry"}).
+					Disabled(func() bool { return !st.CanRetry(threadID) }).
 					OnClick(func() {
 						if mid := ui.Untrack(msgIDFn); mid != "" {
 							retryMessage(st, threadID, mid)

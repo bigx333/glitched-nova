@@ -189,6 +189,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	if s == nil {
 		return
 	}
+	s.Retries.forget()
 	s.Projects, s.projectsOff = nil, nil
 	s.Worktrees = nil
 	s.Threads = nil

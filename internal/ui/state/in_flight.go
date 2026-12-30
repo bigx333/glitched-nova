@@ -56,10 +56,27 @@ func (f *InFlight) Has(key string) func() bool {
 // Run makes the call named key, unless it is under way already. It has the names in
 // also, too: it isn't made while one of those is under way, nor the other way round.
 func (f *InFlight) Run(st *AppState, key string, call func(ctx context.Context) error, onDone func(err error), also ...string) {
-	f.ensure()
-	names := append([]string{key}, also...)
-	if slices.ContainsFunc(names, func(name string) bool { return f.keys[name] }) || st.Backend == nil {
+	if st.Backend == nil {
 		return
+	}
+	end := f.Begin(append([]string{key}, also...)...)
+	if end == nil {
+		return
+	}
+	st.RunAsync(0, call, func(err error) {
+		end()
+		if onDone != nil {
+			onDone(err)
+		}
+	})
+}
+
+// Begin has calls with these names under way until end, for one that Run doesn't
+// make. It returns nil if one of them is already.
+func (f *InFlight) Begin(names ...string) (end func()) {
+	f.ensure()
+	if slices.ContainsFunc(names, func(name string) bool { return f.keys[name] }) {
+		return nil
 	}
 	keys, rev := f.keys, f.rev // f is another one after a hub switch.
 	set := func(on bool) {
@@ -69,12 +86,7 @@ func (f *InFlight) Run(st *AppState, key string, call func(ctx context.Context) 
 		rev.Set(rev.Peek() + 1)
 	}
 	set(true)
-	st.RunAsync(0, call, func(err error) {
-		set(false)
-		if onDone != nil {
-			onDone(err)
-		}
-	})
+	return func() { set(false) }
 }
 
 // RunOnHub is Run for a change that goes to the hub on screen. What comes back
