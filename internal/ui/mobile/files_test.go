@@ -479,9 +479,14 @@ func TestArtifactsOfAThread(t *testing.T) {
 	shows(t, tt, "coverage.txt")
 
 	press(t, tt, "Delete menu.png")
+	shows(t, tt, `Delete "menu.png"?`)
+	wantTexts(t, tt, "This deletes the copy that Nova saved, and can't be undone. Scan won't add this version again.")
+	press(t, tt, "Cancel")
+	advanceFrames(tt, time.Second)
 	if len(hub.artifacts) != 3 {
-		t.Fatal("deleted without asking")
+		t.Fatal("deleted without a yes")
 	}
+	press(t, tt, "Delete menu.png")
 	press(t, tt, "Delete")
 	for range 100 {
 		if _, ok := tt.Find("menu.png"); !ok {
@@ -499,9 +504,85 @@ func TestArtifactsOfAThread(t *testing.T) {
 	}
 }
 
+// A type is offered while there is a file of it; a tap on the one that is on
+// shows everything again.
+func TestArtifactFilterOnThePhone(t *testing.T) {
+	hub, _, _, tt := filesPhone(t)
+	for i, name := range []string{"a.md", "b.zip", "c.md", "d.md", "e.md", "f.md", "g.md", "h.md"} {
+		hub.artifacts = append(hub.artifacts, protocol.ThreadArtifact{ID: fmt.Sprint("a", i), ThreadID: "th-1", Kind: protocol.ArtifactFile, FileName: name, SizeBytes: 1})
+	}
+	press(t, tt, "Thread menu")
+	press(t, tt, "Artifacts")
+	shows(t, tt, "b.zip")
+	has := func(name string, want bool) {
+		t.Helper()
+		advanceFrames(tt, time.Second)
+		if _, ok := tt.Find(name); ok != want {
+			t.Fatalf("%s shows: %v, want %v; %q", name, ok, want, tt.Texts())
+		}
+	}
+	has("f.md", false)
+	press(t, tt, "Show more (3 left)")
+	has("h.md", true)
+	press(t, tt, "Show less")
+	has("Media", false)
+	press(t, tt, "Binaries artifacts, 1")
+	has("a.md", false)
+	has("b.zip", true)
+	press(t, tt, "Binaries artifacts, 1")
+	has("a.md", true)
+	press(t, tt, "Binaries artifacts, 1")
+	press(t, tt, "Delete b.zip")
+	press(t, tt, "Delete")
+	shows(t, tt, "a.md")
+	has("b.zip", false)
+	has("Binaries", false)
+	has("Markdown", false)
+}
+
+// With every type on a small phone the last one is a swipe away, and the filter
+// stays there when the list changes.
+func TestArtifactFilterScrolls(t *testing.T) {
+	hub, st, _, tt := filesPhone(t)
+	tt.Resize(320, 640)
+	for i, name := range []string{"a.png", "b.md", "c.txt", "d.go", "e.zip", "f"} {
+		hub.artifacts = append(hub.artifacts, protocol.ThreadArtifact{ID: fmt.Sprint("a", i), ThreadID: "th-1", Kind: protocol.ArtifactFile, FileName: name, SizeBytes: 1})
+	}
+	press(t, tt, "Thread menu")
+	press(t, tt, "Artifacts")
+	shows(t, tt, "a.png")
+	at := func(name string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("no %s in %q", name, tt.Texts())
+		}
+		return r
+	}
+	if r := at("Other artifacts, 1"); r.X < 320 {
+		t.Fatalf("all types fit: %+v", r)
+	}
+	first := at("Media artifacts, 1")
+	tt.Scroll(ui.Point{X: 160, Y: first.Y + first.H/2}, 1000, 0)
+	advanceFrames(tt, time.Second)
+	if r := at("Other artifacts, 1"); r.X < 0 || r.X+r.W > 320 {
+		t.Fatalf("Other is out of reach at %+v", r)
+	}
+	press(t, tt, "Other artifacts, 1")
+	hub.artifacts = append(slices.Clone(hub.artifacts), protocol.ThreadArtifact{ID: "g", ThreadID: "th-1", Kind: protocol.ArtifactFile, FileName: "g", SizeBytes: 1})
+	st.ApplyHint(protocol.HintEvent{Table: protocol.TableThreadArtifacts, Scopes: protocol.HintScopes{ThreadID: "th-1"}})
+	shows(t, tt, "Other artifacts, 2")
+	advanceFrames(tt, time.Second)
+	if r := at("Other artifacts, 2"); r.X < 0 || r.X+r.W > 320.5 {
+		t.Fatalf("the filter went back: Other is at %+v", r)
+	}
+	wantNoTexts(t, tt, "a.png")
+	wantTexts(t, tt, "f", "g")
+}
+
 func fileScenes() []mobileScene {
 	var out []mobileScene
-	for _, w := range []float32{320, 390} {
+	for _, w := range []float32{320, 390, 430} {
 		scene := func(name string, setup func(*mobileGallery, *filesHub)) {
 			out = append(out, mobileScene{name: fmt.Sprintf("files-%s-%.0f", name, w), setup: func(g *mobileGallery) {
 				hub := &filesHub{mockMobileBackend: g.be, files: sampleFiles()}
@@ -591,6 +672,26 @@ func fileScenes() []mobileScene {
 			{ID: "a3", Kind: protocol.ArtifactFile, FileName: "coverage.txt", SizeBytes: 812},
 		}
 		scene("artifacts", func(g *mobileGallery, h *filesHub) { h.artifacts = artifacts; g.sh.openPage(artifactsPage, galWorking) })
+		scene("artifacts-types", func(g *mobileGallery, h *filesHub) {
+			h.artifacts = slices.Clone(artifacts)
+			for i, name := range []string{"report.md", "nova-arm64.apk", "timings.json", "notes.md", "core.1234", "fix.patch"} {
+				h.artifacts = append(h.artifacts, protocol.ThreadArtifact{ID: fmt.Sprint("b", i), Kind: protocol.ArtifactFile, FileName: name, SizeBytes: 4096})
+			}
+			g.sh.openPage(artifactsPage, galWorking)
+		})
+		scene("artifacts-chosen", func(g *mobileGallery, h *filesHub) {
+			h.artifacts = append(slices.Clone(artifacts), protocol.ThreadArtifact{ID: "b", Kind: protocol.ArtifactFile, FileName: "report.md", SizeBytes: 4096})
+			g.sh.openPage(artifactsPage, galWorking)
+			g.settle()
+			g.tap("Media artifacts, 2")
+		})
+		scene("artifacts-delete", func(g *mobileGallery, h *filesHub) {
+			h.artifacts = slices.Clone(artifacts)
+			h.artifacts[0].SourcePath = ".nova/artifacts/thread-menu-on-a-small-phone-dark.png"
+			g.sh.openPage(artifactsPage, galWorking)
+			g.settle()
+			g.tap("Delete " + h.artifacts[0].FileName)
+		})
 		scene("artifacts-none", func(g *mobileGallery, h *filesHub) { g.sh.openPage(artifactsPage, galWorking) })
 	}
 	return out

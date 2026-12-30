@@ -62,7 +62,7 @@ type Syncer struct {
 // Hooks connect a Syncer to the daemon.
 type Hooks struct {
 	// RepoOf returns the owner/name of a project's repository on GitHub, or ""
-	// if it has none.
+	// if it has none. The error is a FolderError if the project's folder can't tell.
 	RepoOf func(context.Context, protocol.Project) (string, error)
 	// Changed is called after a change to a project's sync, or to one of its
 	// issues if issueID isn't empty.
@@ -215,6 +215,12 @@ func (y *Syncer) syncProject(ctx context.Context, g store.GitHubSync) (more bool
 		g.Progress.SyncedAt = y.gh.now().UTC()
 	case errors.As(err, &known):
 		g.Progress.Problem, g.Progress.RetryAt = known.Message, known.RetryAt
+		switch known.Problem {
+		case Unreachable:
+			g.Progress.Problem += " Nova tries again by itself."
+		case RateLimited:
+			g.Progress.Problem += " Nova goes on by itself."
+		}
 	default:
 		slog.Warn("syncing issues with GitHub failed", "project", g.ProjectID, "err", err)
 		g.Progress.Problem = "Nova couldn't store what came from GitHub. It tries again by itself."
@@ -294,7 +300,9 @@ func (p *pass) mayRun(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	name, err := p.repoOf(ctx, proj)
+	// Without the folder it goes on with the repository that the user agreed to.
+	// The address that Nova knows may be an older one.
+	name, err := p.repoOf(ctx, proj, func(*FolderError) (string, error) { return p.sync.RepoName, nil })
 	if err != nil {
 		return false, err
 	}
