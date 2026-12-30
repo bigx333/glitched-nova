@@ -140,7 +140,10 @@ func TestMobileMentions(t *testing.T) {
 
 	write("And @other")
 	tap("Mention The other work")
-	tap("Remove The other work") // which a screen reader can do too
+	if !offers("Remove The other work") {
+		t.Error("a screen reader doesn't find how to remove the link")
+	}
+	tap("Remove The other work")
 	if len(sh.shownFiles()) != 0 {
 		t.Fatal("the link can't be removed")
 	}
