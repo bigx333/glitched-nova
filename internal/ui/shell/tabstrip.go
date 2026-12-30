@@ -441,8 +441,8 @@ func renderConnectionBadge(st *state.AppState) {
 
 		case remote && st.Connection == state.ConnConnected:
 			tone = p.Tone(theme.ToneAccent)
-			text = "VPS · " + hubLabel
-			tooltip = "Connected to remote VPS hub " + hubLabel
+			text = "Hub · " + hubLabel
+			tooltip = "Connected to remote hub " + hubLabel
 			if st.ActiveHub.Address != "" {
 				tooltip += " (" + st.ActiveHub.Address + ")"
 			}
@@ -451,13 +451,13 @@ func renderConnectionBadge(st *state.AppState) {
 		case remote && st.Connection == state.ConnReconnecting:
 			tone = p.Tone(theme.ToneWarning)
 			text = "Reconnecting · " + hubLabel
-			tooltip = "Reconnecting to remote VPS hub " + hubLabel + " — click to switch or manage hubs"
+			tooltip = "Reconnecting to remote hub " + hubLabel + " — click to switch or manage hubs"
 			spinning = true
 
 		case remote:
 			tone = p.Tone(theme.ToneDanger)
-			text = "VPS Offline · " + hubLabel
-			tooltip = "Remote VPS hub offline — click to switch back to Local or reconnect"
+			text = "Hub Offline · " + hubLabel
+			tooltip = "Remote hub " + hubLabel + " offline — click to switch back to Local or reconnect"
 
 		case st.Connection == state.ConnConnected:
 			tone = theme.ToneColors{Solid: p.Success, Ink: p.TextMuted}

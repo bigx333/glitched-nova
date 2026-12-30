@@ -1678,7 +1678,7 @@ func kitchenSink(page int) func() {
 				case sinkFields:
 					section("Fields", func() {
 						ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
-							Field("sink-empty", empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("Production VPS")
+							Field("sink-empty", empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("My hub")
 							Field("sink-url", url, FieldSpec{Label: "Hub URL"})
 							Field("sink-focused", focused, FieldSpec{Label: "Focused"})
 							Field("sink-token", token, FieldSpec{Label: "Access token", Trailing: func() {
