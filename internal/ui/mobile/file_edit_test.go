@@ -42,7 +42,9 @@ func TestEditAThreadsFile(t *testing.T) {
 	sh.openFiles("th-1")
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "Not saved")
-	sh.openedFiles = nil // as after more pages than back leads to
+	sh.trail = nil // as after more pages than back leads to
+	sh.openPage(filesPage, fileAt{thread: "th-1", path: "docs"}.id())
+	advanceFrames(tt, 200*time.Millisecond)
 	if f = openThreadFile(tt, sh, "go.mod"); f.code.Buffer.String() != "module capy\ngo 1.27\n" {
 		t.Fatalf("shows %q", f.code.Buffer.String())
 	}
