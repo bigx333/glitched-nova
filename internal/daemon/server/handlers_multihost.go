@@ -3420,6 +3420,9 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	if threadID == "" || s.hosts == nil {
 		return ""
 	}
+	if place, ok := ctx.Value(threadPlaceKey{}).(threadPlace); ok && place.threadID == threadID {
+		return place.hostID
+	}
 	if t, err := s.store.GetThread(ctx, threadID); err == nil {
 		if t.Subagent != nil && t.Subagent.Status != protocol.SubagentStatusDraft && s.isRemoteHost(t.HostID) {
 			return t.HostID

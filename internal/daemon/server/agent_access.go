@@ -209,16 +209,19 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 		return nil
 	}
 	held := forbidden("thread %q may do more than you; ask the user to %s themselves", targetID, advice)
-	mode := protocol.PermissionMode("")
+	mode, hostID := protocol.PermissionMode(""), s.resolveThreadHost(ctx, targetID)
 	switch {
-	case err == nil && !s.isRemoteHost(target.HostID):
+	case err == nil && !s.isRemoteHost(target.HostID) && !s.isRemoteHost(hostID):
 		mode = s.drivenPermissionMode(ctx, target)
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return held
 	default:
-		hostID := s.resolveThreadHost(ctx, targetID)
 		if hostID == "" {
 			if err != nil {
+				if _, ending := ctx.Value(threadPlaceKey{}).(threadPlace); ending {
+					// Nothing was checked, so only the hub may take the call.
+					return heldElsewhere{fmt.Errorf("%w: thread %s", store.ErrNotFound, targetID)}
+				}
 				return nil // The handler reports the missing thread.
 			}
 			// A remote subagent that is still a draft lives here.
@@ -249,15 +252,47 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 	return nil
 }
 
-// mayEnd is mayDrive for stopping or archiving a thread, which its parent may do
-// too, whatever the thread may do itself.
-func (s *Server) mayEnd(ctx context.Context, targetID, advice string) error {
+// threadPlace is where an agent's call finds a thread.
+type threadPlace struct{ threadID, hostID string }
+
+type threadPlaceKey struct{}
+
+// holdAgentEnd holds an agent's call that stops or archives a thread to the rule
+// of mayDrive. A parent may do that too, whatever its child may do itself. The
+// call has to go on with the returned context: in it the thread stays on the
+// machine that was checked, whatever becomes known of it meanwhile.
+func (s *Server) holdAgentEnd(ctx context.Context, req protocol.Request) (context.Context, error) {
+	var id, advice string
+	switch req.Method {
+	case protocol.MethodThreadArchive:
+		p, err := decodeParams[protocol.ThreadToggleParams](req.Params)
+		if err != nil {
+			return ctx, err
+		}
+		id, advice = p.ID, "archive it"
+	case protocol.MethodThreadStop:
+		p, err := decodeParams[protocol.ThreadStopParams](req.Params)
+		if err != nil {
+			return ctx, err
+		}
+		id, advice = p.ThreadID, "stop it"
+	case protocol.MethodSubagentStop:
+		p, err := decodeParams[protocol.SubagentStopParams](req.Params)
+		if err != nil {
+			return ctx, err
+		}
+		id, advice = p.ParentThreadID, "stop its subagents"
+	default:
+		return ctx, nil
+	}
+	id = strings.TrimSpace(id)
+	ctx = context.WithValue(ctx, threadPlaceKey{}, threadPlace{id, s.resolveThreadHost(ctx, id)})
 	if own := s.agentSelf(ctx); own.ID != "" {
-		if t, err := s.store.GetThread(ctx, strings.TrimSpace(targetID)); err == nil && t.ParentThreadID == own.ID {
-			return nil
+		if t, err := s.store.GetThread(ctx, id); err == nil && t.ParentThreadID == own.ID {
+			return ctx, nil
 		}
 	}
-	return s.mayDrive(ctx, targetID, advice)
+	return ctx, s.mayDrive(ctx, id, advice)
 }
 
 // mayReport is mayDrive for messages, which a thread may also send up to the
@@ -407,24 +442,6 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 			p.RunID = msg.RunID
 		}
 		held = p
-	case protocol.MethodThreadArchive:
-		p, err := decodeParams[protocol.ThreadToggleParams](req.Params)
-		if err != nil {
-			return req, err
-		}
-		return req, s.mayEnd(ctx, p.ID, "archive it")
-	case protocol.MethodThreadStop:
-		p, err := decodeParams[protocol.ThreadStopParams](req.Params)
-		if err != nil {
-			return req, err
-		}
-		return req, s.mayEnd(ctx, p.ThreadID, "stop it")
-	case protocol.MethodSubagentStop:
-		p, err := decodeParams[protocol.SubagentStopParams](req.Params)
-		if err != nil {
-			return req, err
-		}
-		return req, s.mayEnd(ctx, p.ParentThreadID, "stop its subagents")
 	case protocol.MethodCaptainCrewAdd:
 		return req, s.holdCrewAdd(ctx, req)
 	default:

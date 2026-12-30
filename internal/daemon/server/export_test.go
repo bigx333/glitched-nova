@@ -320,3 +320,13 @@ func (s *Server) CreateCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 func (s *Server) WaitingForCollection(hostID string) int {
 	return s.subagentPeerLocks.Waiting("crew:" + hostID)
 }
+
+// HoldAgentEnd checks an agent's call as if it had just come in, and returns
+// the function that carries it out.
+func (s *Server) HoldAgentEnd(ctx context.Context, agentThreadID string, req protocol.Request) (func() error, error) {
+	ctx, err := s.holdAgentEnd(withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), agentThreadID), req)
+	return func() error {
+		_, err := s.dispatchRPC(ctx, req)
+		return err
+	}, err
+}

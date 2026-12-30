@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"errors"
 	"testing"
 
 	"glitched-nova/internal/client"
@@ -178,5 +179,47 @@ func TestCrewThatLeavesWhileItStartsIsOutOfReach(t *testing.T) {
 	}
 	if _, err := f.app.ThreadGet(ctx, id); err != nil {
 		t.Errorf("the start is gone: %v", err)
+	}
+}
+
+// The machine of a thread is found while the call is on its way. Nothing was
+// checked there, so the call doesn't reach it.
+func TestAgentStopsNothingThatTurnsUpAfterTheCheck(t *testing.T) {
+	for method, params := range map[string]func(id string) any{
+		protocol.MethodThreadArchive: func(id string) any { return protocol.ThreadToggleParams{ID: id, Value: true} },
+		protocol.MethodThreadStop:    func(id string) any { return protocol.ThreadStopParams{ThreadID: id} },
+		protocol.MethodSubagentStop:  func(id string) any { return protocol.SubagentStopParams{ParentThreadID: id} },
+	} {
+		t.Run(method, func(t *testing.T) {
+			ctx := t.Context()
+			e, peer := newAgentAccessEnv(t), startTestServer(t)
+			own := e.thread(t, protocol.PermissionSupervised)
+			free, err := peer.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Free", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := protocol.MarshalParams(params(free.ID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := protocol.Request{Method: method, Params: raw}
+			carryOut, err := e.srv.HoldAgentEnd(ctx, own.ID, req)
+			if !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("the check of an unknown thread = %v", err)
+			}
+			app := connectTo(t, e.srv, peer)
+			if _, err := app.ThreadGet(ctx, free.ID); err != nil {
+				t.Fatalf("the thread isn't found now: %v", err)
+			}
+			if err := carryOut(); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("the call = %v", err)
+			}
+			if th, err := peer.Store().GetThread(ctx, free.ID); err != nil || th.Archived {
+				t.Errorf("the thread = %+v, %v", th, err)
+			}
+			if _, err := e.srv.HoldAgentEnd(ctx, own.ID, req); err == nil || errors.Is(err, store.ErrNotFound) {
+				t.Errorf("the check of a thread that may do more = %v", err)
+			}
+		})
 	}
 }
