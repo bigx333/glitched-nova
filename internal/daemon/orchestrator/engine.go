@@ -2017,6 +2017,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if strings.TrimSpace(p.ID) == "" {
 		return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: request id is required", store.ErrInvalidInput)
 	}
+	if commandID != "" {
+		defer e.commandLocks.Lock(commandID)() // An answer on another thread may have the same one.
+	}
 	existing, unlock, err := e.lockRequest(ctx, p.ID)
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
@@ -2050,18 +2053,15 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	resCopy := p.Resolution
 
 	// If env_request provides env values, validate names & optional git-ignored
-	// envFile BEFORE marking resolved, persist into the private 0600 Vault, and
-	// strip raw values before writing SQLite/events/effects.
+	// envFile BEFORE marking resolved, and persist into the private 0600 Vault.
 	if existing.Kind == protocol.RequestKindEnvRequest {
+		resCopy = CredentialsAnswer(existing, p.Resolution)
 		if len(p.Resolution.EnvValues) > 0 {
-			savedKeys := make([]string, 0, len(p.Resolution.EnvValues))
 			for k := range p.Resolution.EnvValues {
 				if !secrets.ValidEnvName(k) {
-					return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: invalid environment variable name %q", store.ErrInvalidInput, k)
+					return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: invalid environment variable name", store.ErrInvalidInput)
 				}
-				savedKeys = append(savedKeys, k)
 			}
-			sort.Strings(savedKeys)
 
 			var dotenvCwd string
 			if existing.EnvFile != "" {
@@ -2095,7 +2095,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 					}
 				}
 			} else {
-				for _, k := range savedKeys {
+				for k := range p.Resolution.EnvValues {
 					_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
 						Scope:   scope,
 						ScopeID: scopeID,
@@ -2114,11 +2114,10 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				resCopy.EnvFilePath = writtenPath
 			}
 
-			resCopy.SavedKeys = savedKeys
 			if e.vault != nil {
 				resCopy.EnvScriptPath = e.vault.EnvScriptPath(existing.ThreadID)
-				secretFiles := make(map[string]string, len(savedKeys))
-				for _, k := range savedKeys {
+				secretFiles := make(map[string]string, len(resCopy.SavedKeys))
+				for _, k := range resCopy.SavedKeys {
 					if fp := e.vault.FilePath(existing.ThreadID, k); fp != "" {
 						secretFiles[k] = fp
 					}
@@ -2128,18 +2127,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				}
 			}
 		}
-
-		// CRITICAL REDACTION: never store or broadcast raw secret values in
-		// runtime_requests, WebSocket deltas, durable effects, or LLM results.
-		if resCopy.Note != "" {
-			if len(p.Resolution.EnvValues) > 0 {
-				resCopy.Note = secrets.Redact(resCopy.Note, p.Resolution.EnvValues)
-			}
-			if rv := e.redactValues(existing.ThreadID); len(rv) > 0 {
-				resCopy.Note = secrets.Redact(resCopy.Note, rv)
-			}
-		}
-		resCopy.EnvValues = nil
 	}
 
 	answerState, err := e.answerStateFor(ctx, thread, existing)
@@ -2191,7 +2178,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		Resolution: resCopy,
 	})
 
-	_, err = e.commitAndPublish(ctx, store.CommitRequest{
+	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: command,
 		ThreadID:    resolved.ThreadID,
@@ -2238,6 +2225,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		e.hub.PublishHint(threadHint)
 		e.hub.PublishDelta(delta)
 	})
+	if err == nil && commit.Duplicate { // It changed nothing, so nobody may hear of the answer.
+		err = fmt.Errorf("%w: command ID was used for another call", store.ErrInvalidInput)
+	}
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}

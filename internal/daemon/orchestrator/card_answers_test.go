@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1054,5 +1055,36 @@ func TestCardAnswer_LateAfterASteer(t *testing.T) {
 	_, answered, err := r.eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: sibling.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}})
 	if err != nil || answered {
 		t.Errorf("after the message: answered %v (%v)", answered, err)
+	}
+}
+
+// Answers on two threads have the same command ID. Only one may count, and the
+// agent of the other must not hear of it.
+func TestCardAnswer_SameCommandOnTwoThreads(t *testing.T) {
+	ctx := context.Background()
+	a, b := newCardRig(t, false, heldTurn()), newCardRig(t, false)
+	a.start()
+	other, err := a.st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Other", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.eng, b.st, b.th = a.eng, a.st, other
+	for i := range 40 {
+		cards := []protocol.RuntimeRequest{a.card(protocol.RequestKindPermission, false), b.card(protocol.RequestKindPermission, false)}
+		var counted [2]bool
+		var wg sync.WaitGroup
+		for j, card := range cards {
+			wg.Go(func() {
+				_, ok, err := a.eng.AnswerRequest(ctx, fmt.Sprint("same", i), protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}})
+				counted[j] = ok && err == nil
+			})
+		}
+		wg.Wait()
+		for j, card := range cards {
+			now, err := a.st.GetRuntimeRequest(ctx, card.ID)
+			if err != nil || counted[j] != (now.Status == protocol.RequestStatusResolved) || counted[0] == counted[1] {
+				t.Fatalf("round %d: counted %v, card %d is %s (%v)", i, counted, j, now.Status, err)
+			}
+		}
 	}
 }

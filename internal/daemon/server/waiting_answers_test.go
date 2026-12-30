@@ -297,12 +297,12 @@ func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	noFileHas(t, h.dir, secret) // The events are in the database, too.
 	h.start()
 	h.checkOpen(1)
+	noFileHas(t, h.dir, secret)
 	if q := h.waiting(); len(q) != 0 {
 		t.Fatalf("waiting after a restart: %+v", q)
 	}
 
 	h.restartPeer(true)
-	answer = protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": secret}, Note: "It is " + secret}
 	h.resolve(created.ID, answer)
 	h.awaitWake()
 	h.wake()
@@ -313,6 +313,22 @@ func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	if got := h.saved(h.thread); got != secret {
 		t.Errorf("the machine saved %q", got)
 	}
+	noFileHas(t, h.dir, secret)
+	noFileHas(t, h.peer.Store().DataDir(), secret) // but for its vault
+}
+
+// The hub doesn't know what the card asks for.
+func TestAnswerToAnUnknownCardStaysInMemory(t *testing.T) {
+	t.Parallel()
+	const secret = "made_up_value_2846"
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.sleep()
+	h.resolve("req_unknown", protocol.RuntimeRequestResolution{Decision: "deny", Note: "Not " + secret})
+	h.awaitWake()
+	if q := h.waiting(); len(q) != 1 || q[0].Text != "Your answer" {
+		t.Errorf("waiting: %+v", q)
+	}
+	h.stopHub()
 	noFileHas(t, h.dir, secret)
 }
 
@@ -414,6 +430,9 @@ func (h *sleepyHub) saved(thread string) string {
 func noFileHas(t *testing.T, dir, secret string) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if d != nil && d.IsDir() && path == secrets.Under(dir) {
+			return fs.SkipDir
+		}
 		if err != nil || !d.Type().IsRegular() {
 			return err
 		}

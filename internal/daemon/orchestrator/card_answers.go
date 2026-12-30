@@ -63,6 +63,30 @@ func isDismissDecision(decision string) bool {
 	return false
 }
 
+// CredentialsAnswer is all that is stored, published and told of an answer to a
+// credentials card, besides the paths of what was saved. The client may have put
+// a value into any text, so it has none: the names are those the card asked for.
+func CredentialsAnswer(card protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) protocol.RuntimeRequestResolution {
+	out := protocol.RuntimeRequestResolution{Decision: "submit"}
+	if isDismissDecision(res.Decision) {
+		out.Decision = strings.ToLower(strings.TrimSpace(res.Decision))
+	}
+	switch res.EnvScope {
+	case protocol.EnvScopeThread, protocol.EnvScopeProject, protocol.EnvScopeGlobal:
+		out.EnvScope = res.EnvScope
+	}
+	if strings.TrimSpace(res.Note) != "" {
+		out.Note = "The user also wrote a note. Nova leaves it out, as it may hold a credential."
+	}
+	for _, f := range card.EnvFields {
+		if _, ok := res.EnvValues[f.Key]; ok {
+			out.SavedKeys = append(out.SavedKeys, f.Key)
+		}
+	}
+	slices.Sort(out.SavedKeys)
+	return out
+}
+
 // dismissed reports whether the user closed the card without an answer.
 func dismissed(req protocol.RuntimeRequest) bool {
 	return req.Resolution == nil || req.Status != protocol.RequestStatusResolved ||
@@ -489,9 +513,6 @@ func latePermissionText(title string, req protocol.RuntimeRequest, res protocol.
 		if s = strings.TrimSpace(s); s != "" {
 			lines = append(lines, fmt.Sprintf("- %q", s))
 		}
-	}
-	if note := strings.TrimSpace(res.Note); note != "" {
-		lines = append(lines, "- Note: "+note)
 	}
 	if decision == "denied" {
 		return strings.Join(append(lines, "Go on without it."), "\n")

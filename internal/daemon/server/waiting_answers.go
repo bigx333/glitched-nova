@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -102,13 +103,11 @@ func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p pro
 		}
 	}
 	stored := store.WaitingAnswer{RequestResolveParams: p}
-	if len(p.Resolution.EnvValues) > 0 || card.Kind == protocol.RequestKindEnvRequest {
-		// Any part of what the client sent can hold a credential.
+	if len(p.Resolution.EnvValues) > 0 || card.Kind == protocol.RequestKindEnvRequest || card.Kind == "" {
+		// Any part of what the client sent can hold a credential. The kind isn't
+		// known if the hub has no copy of the card.
 		stored.InMemory = true
-		stored.Resolution = protocol.RuntimeRequestResolution{Decision: "submit"}
-		if slices.Contains([]string{"deny", "later", "dismiss"}, p.Resolution.Decision) {
-			stored.Resolution.Decision = p.Resolution.Decision
-		}
+		stored.Resolution = orchestrator.CredentialsAnswer(protocol.RuntimeRequest{}, protocol.RuntimeRequestResolution{Decision: p.Resolution.Decision})
 	}
 	if err := s.addAnswer(ctx, store.WaitingMessage{
 		HostID: hostID, Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: commandID}, Answer: &stored,
@@ -210,10 +209,9 @@ func (s *Server) remoteCards(ctx context.Context, hostID string, p protocol.Requ
 	if err != nil {
 		return res, err
 	}
+	err = errMachineAsleep
 	if !hosts.NeedsWake(h) && (h.Status == protocol.HostStatusOnline || !s.hasWaiting(ctx, p.ThreadID)) {
 		err = s.askCards(ctx, hostID, p, &res)
-	} else {
-		err = errMachineAsleep
 	}
 	if errors.Is(err, errMachineAsleep) || shouldFallbackToRemoteHistoryCache(err) {
 		copied, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: p.ThreadID, Limit: 1})
@@ -269,9 +267,6 @@ func answerShown(card protocol.RuntimeRequest, answer store.WaitingAnswer) strin
 			}
 			words = append(words, v)
 		}
-	}
-	if res.Note != "" {
-		words = append(words, res.Note)
 	}
 	return strings.TrimSuffix(text+": "+strings.Join(words, ", "), ": ")
 }
