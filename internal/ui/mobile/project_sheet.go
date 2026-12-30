@@ -237,16 +237,23 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 				sheetInset().Children(func() { Notice(theme.ToneWarning, k.disabled+" is disabled, so projects can't be added there.") })
 				return
 			}
-			switch k.mode {
-			case 0:
-				renderProjectListTab(st, s, th, k.curHostID)
-			case 1:
-				renderProjectGitHubTab(st, s, th, k.curHostID)
-			case 2:
-				renderProjectBrowseTab(st, s, th, k.curHostID)
-			case 3:
-				renderProjectCloneURLTab(st, s, th, k.curHostID)
+			// The tab that adds a project takes no input until that is done.
+			adding := func() bool {
+				_ = s.track()
+				return s.ProjectActionBusy && s.projectAddingAt.mode == k.mode
 			}
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Disabled(adding).Children(func() {
+				switch k.mode {
+				case 0:
+					renderProjectListTab(st, s, th, k.curHostID)
+				case 1:
+					renderProjectGitHubTab(st, s, th, k.curHostID)
+				case 2:
+					renderProjectBrowseTab(st, s, th, k.curHostID)
+				case 3:
+					renderProjectCloneURLTab(st, s, th, k.curHostID)
+				}
+			})
 		})
 	})
 }

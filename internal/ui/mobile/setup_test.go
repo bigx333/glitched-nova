@@ -305,6 +305,48 @@ func TestProjectAddedAfterTheUserWentOn(t *testing.T) {
 	}
 }
 
+// While a project is added, the tab that it was asked for on takes no input, which
+// would go away with the form. The other tabs and the machines can be chosen.
+func TestProjectFormWaitsForItsAction(t *testing.T) {
+	const address = "https://github.com/acme/app.git"
+	_, st, _, _ := setupPhone(t)
+	sh, tt := openProjectSheet(t, st, "")
+	sh.ProjectSheetMode = 3
+	sh.cloneURLSig.Set(address)
+	sh.touch()
+	advanceFrames(tt, 600*time.Millisecond)
+	takes := func(name string, want bool) {
+		t.Helper()
+		if f, ok := tt.AccessByRole(ui.RoleTextField, name); !ok || f.Disabled == want {
+			t.Errorf("%s: there %v, takes input %v, want %v", name, ok, !f.Disabled, want)
+		}
+	}
+	field, _ := tt.AccessByRole(ui.RoleTextField, "Git repository URL")
+	tapRect(tt, field.Bounds)
+	tt.Type("y")
+	if got := sh.cloneURLSig.Peek(); got == address {
+		t.Fatal("the field doesn't take what is typed")
+	}
+	sh.cloneURLSig.Set(address)
+	session := sh.startProjectAction(st, "acme/app")
+	advanceFrames(tt, 600*time.Millisecond)
+	takes("Git repository URL", false)
+	takes("Clone destination folder", false)
+	tt.Type("x")
+	if got := sh.cloneURLSig.Peek(); got != address {
+		t.Errorf("the address is %q", got)
+	}
+	tapByLabel(t, tt, "Browse")
+	advanceFrames(tt, 600*time.Millisecond)
+	takes("Remote path", true)
+	tapByLabel(t, tt, "Clone URL")
+	advanceFrames(tt, 600*time.Millisecond)
+	takes("Git repository URL", false)
+	sh.endProjectAction(st, session, errors.New("no such repository"))
+	advanceFrames(tt, 600*time.Millisecond)
+	takes("Git repository URL", true)
+}
+
 // A project that a chat adds gets its scripts, and the chat is asked for the
 // folder to work in there.
 func TestProjectAddedFromAChatIsSetUpAndAsksForTheFolder(t *testing.T) {
