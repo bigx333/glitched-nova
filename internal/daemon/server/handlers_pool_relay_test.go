@@ -302,7 +302,7 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	t.Cleanup(server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	var hold atomic.Bool
+	var hold, gaveUp atomic.Bool
 	held, letGo := make(chan string, 16), make(chan struct{})
 	adapter := slowBoat{&gatedBoat{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil)}, new(sync.Map), func(id string, next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -311,6 +311,7 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 				select {
 				case <-letGo:
 				case <-r.Context().Done():
+					gaveUp.Store(true)
 					return
 				}
 			}
@@ -370,6 +371,9 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	adapter.omitted.Store(first)
 	renewals = adapter.keepAlives.Load()
 	eventually(t, 10*time.Second, func() bool { return adapter.keepAlives.Load() >= renewals+6 }, "no renewals while a sandbox that stalls isn't listed")
+	if gaveUp.Load() {
+		t.Error("the renewals waited until the hub gave up on a sandbox")
+	}
 	close(letGo)
 	for _, id := range hostIDs {
 		eventually(t, 20*time.Second, func() bool { return hub.Hosts().ConnectedPeerClient(id) != nil }, id+" isn't connected")
