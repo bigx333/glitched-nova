@@ -264,7 +264,8 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		if existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID}); gerr == nil {
+		existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID})
+		if gerr == nil {
 			if existing.Kind == protocol.HostKindSandbox {
 				if err := s.errIfCaptainsLinked(ctx, existing, p.KeepChats); err != nil {
 					return nil, err
@@ -292,6 +293,9 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 			return nil, err
 		}
 		s.forgetRemoteHost(p.ID)
+		if existing.Sandbox != nil {
+			s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, existing.Sandbox.SandboxID, protocol.HintScopes{HostID: p.ID})
+		}
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, p.ID, protocol.HintScopes{HostID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 
