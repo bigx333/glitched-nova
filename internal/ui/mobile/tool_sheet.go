@@ -135,7 +135,7 @@ func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.Tur
 	// Before the output, whose end may be far down.
 	ui.Show(func() bool { return !pg.loaded.Get() }, func() {
 		ui.DynamicOn(pg.loading.Get, func(loading bool) {
-			Button("mobile-tool-load", ButtonSpec{Variant: ButtonSecondary, Label: chat.LoadFullOutput, Loading: loading, Disabled: loading}).OnClick(func() {
+			Button("mobile-tool-load", ButtonSpec{Variant: ButtonSecondary, Compact: true, Label: chat.LoadFullOutput, Loading: loading, Disabled: loading}).OnClick(func() {
 				if !loading {
 					chat.LoadToolOutput(st, phoneRunCall(st), pg.thread, pg.item, pg.loading, pg.loaded)
 				}
