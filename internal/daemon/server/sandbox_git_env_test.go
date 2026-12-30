@@ -100,7 +100,7 @@ func startGitEnvHub(t *testing.T, ctx context.Context, sandboxPeer *server.Serve
 	t.Cleanup(restorePoll)
 
 	hubDir := t.TempDir()
-	adapter := &execRecordingAdapter{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, sandboxPeer)}
+	adapter := &execRecordingAdapter{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, sandboxPeer)}
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
 	hub := startGitEnvServer(t, server.Config{
 		DataDir:         hubDir,
@@ -200,7 +200,7 @@ func TestSandboxStartKeepsTheToken(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			dir := t.TempDir()
-			adapter := &execRecordingAdapter{mockSandboxAdapter: newMockSandboxAdapter(provider, startGitEnvServer(t, server.Config{}))}
+			adapter := &execRecordingAdapter{mockSandboxAdapter: newMockSandboxAdapter(t, provider, startGitEnvServer(t, server.Config{}))}
 			secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
 			hub := startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, adapter), NovadBinaryPath: stubNovadBinary(t)})
 			cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
