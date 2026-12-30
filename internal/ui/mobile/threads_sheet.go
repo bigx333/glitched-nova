@@ -59,7 +59,7 @@ func filterPage(st *state.AppState, m *threadsUI) *pickPage {
 			{key: "group", title: "Group by", icon: "folder", value: groups[m.Grouping.Get()], more: group},
 			filter("project", "Project", "folder", "All projects", m.ProjectFilter, func(add func(id, name string)) {
 				for _, pr := range st.Projects {
-					add(pr.ID, nonEmpty(pr.Name, pr.RootPath))
+					add(pr.ID, st.ProjectLabel(pr))
 				}
 			}),
 			filter("provider", "Provider", "sparkles", "All providers", m.Provider, func(add func(id, name string)) {

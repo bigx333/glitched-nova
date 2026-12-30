@@ -343,7 +343,7 @@ func (s *Server) keptThreadRPC(ctx context.Context, req protocol.Request, id, ho
 		if err != nil {
 			return nil, err
 		}
-		p.SinceSeq = s.sinceForWaiting(ctx, p)
+		p.SinceSeq, p.AllTurnItems = s.sinceForWaiting(ctx, p), !p.ItemsByPage
 		return s.keptMessages(ctx, p)
 
 	case protocol.MethodMessageQueueList:
@@ -444,6 +444,11 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	}
 	if err := s.store.DeleteWaitingMessagesOf(ctx, hostID, id); err != nil {
 		return err
+	}
+	for _, m := range waiting {
+		if m.HostID == hostID {
+			s.forgetAnswer(m.Params.CommandID)
+		}
 	}
 	if link, err := s.store.CrewLink(ctx, id); err == nil && link.HostID == hostID {
 		_ = s.store.DeleteCrewLink(ctx, id)

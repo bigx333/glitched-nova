@@ -20,12 +20,12 @@ func (s *Server) handlePortCarry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
 	}
-	scope, subprotocol, ok := s.authenticateWS(r)
+	who, subprotocol, ok := s.authenticateWS(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if scope != protocol.ScopeFull {
+	if who.scope != protocol.ScopeFull {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

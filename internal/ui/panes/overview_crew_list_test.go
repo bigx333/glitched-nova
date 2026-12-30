@@ -253,6 +253,24 @@ func TestArchivedCrewPaneShowsNoOtherThread(t *testing.T) {
 	}
 }
 
+// Crew that is brought back leaves the list when the hub's threads change, also
+// where no list of threads names it.
+func TestArchivedCrewBroughtBackLeavesTheList(t *testing.T) {
+	gone := crewMember("a-1", idle, 5)
+	gone.Archived = true
+	l := openCrewList(t, 720, &archiveBackend{archived: []protocol.Thread{gone}}, crewMember("c-1", idle, 1))
+	l.click("Done 1")
+	l.wantRows("archived", "a-1")
+	asked := l.be.lists.Load()
+	l.be.archived = nil
+	l.st.ShowThreads(l.st.Threads)
+	l.st.Touch(state.DomainThreads)
+	l.settle()
+	if l.tt.HasExactText("a-1") || l.be.lists.Load() != asked+1 {
+		t.Errorf("still listed after %d requests; texts=%q", l.be.lists.Load()-asked, l.tt.Texts())
+	}
+}
+
 func TestCrewListPaging(t *testing.T) {
 	var crew []protocol.Thread
 	for i := range 40 {

@@ -4,7 +4,10 @@ import (
 	"context"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
+
+	"glitched-nova/internal/protocol"
 )
 
 // noEnterpriseEnv keeps GitHub Enterprise tokens out of github.com lookups.
@@ -51,8 +54,21 @@ func isPlaceholderHTTPUser(u string) bool {
 
 // RedactURL returns rawURL with any embedded HTTP/HTTPS credentials replaced.
 // It redacts user:pass@host, token:@host, token:x-oauth-basic@host, and
-// token@host forms while preserving ssh://git@host and git@host:path URLs.
+// token@host forms while preserving ssh://git@host and git@host:path URLs. A
+// query or fragment can hold a token too, so both are cut off.
 func RedactURL(rawURL string) string {
+	helper, rawURL := protocol.CutRemoteHelper(rawURL)
+	if helper != "" {
+		return helper + RedactURL(rawURL)
+	}
+	if scheme, after, ok := strings.Cut(rawURL, "://"); ok {
+		if i := strings.IndexAny(after, "?#"); i >= 0 {
+			if _, err := url.Parse(strings.TrimSpace(rawURL)); err != nil && strings.Contains(after[i:], "@") {
+				return scheme + "://xxxxx" // This may be within a password.
+			}
+			rawURL = scheme + "://" + after[:i]
+		}
+	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		if scheme, user, pass, rest, ok := cutUserinfo(rawURL); ok {
@@ -115,11 +131,42 @@ func cutUserinfo(rawURL string) (scheme, user, pass, rest string, ok bool) {
 	return strings.ToLower(scheme), user, pass, after[at+1:], true
 }
 
-// URLSecrets extracts embedded credentials (decoded and raw percent-encoded
-// forms of passwords and HTTP/HTTPS username-slot tokens, including
-// token:@host and token:x-oauth-basic@host) from rawURL so callers can scrub
-// them from errors.
+// URLSecrets returns what is secret in rawURL so callers can scrub it from
+// errors: its credentials, its query and its fragment.
 func URLSecrets(rawURL string) []string {
+	_, rawURL = protocol.CutRemoteHelper(rawURL)
+	out := userinfoSecrets(rawURL)
+	_, after, ok := strings.Cut(strings.TrimSpace(rawURL), "://")
+	i := strings.IndexAny(after, "?#")
+	if !ok || i < 0 {
+		return out
+	}
+	add := func(v string) {
+		// Less is no token, and would tear up the rest of the text.
+		if len(v) >= 6 && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	if strings.Contains(after[i:], "@") {
+		add(after) // The "?" or "#" may be within a password.
+	}
+	add(after[i+1:])
+	for _, part := range strings.FieldsFunc(after[i:], func(r rune) bool { return strings.ContainsRune("?#&;", r) }) {
+		if _, value, ok := strings.Cut(part, "="); ok {
+			part = value
+		}
+		add(part)
+		if decoded, err := url.QueryUnescape(part); err == nil {
+			add(decoded)
+		}
+	}
+	return out
+}
+
+// userinfoSecrets extracts embedded credentials (decoded and raw percent-encoded
+// forms of passwords and HTTP/HTTPS username-slot tokens, including
+// token:@host and token:x-oauth-basic@host) from rawURL.
+func userinfoSecrets(rawURL string) []string {
 	s := strings.TrimSpace(rawURL)
 	u, err := url.Parse(s)
 	if err != nil {
@@ -178,8 +225,11 @@ func URLSecrets(rawURL string) []string {
 	return out
 }
 
-// ScrubSecrets replaces every non-empty secret in s with "[REDACTED]".
+// ScrubSecrets replaces every non-empty secret in s with "[REDACTED]". The
+// longest go first, since one can be a part of another.
 func ScrubSecrets(s string, secrets ...string) string {
+	secrets = slices.Clone(secrets)
+	slices.SortStableFunc(secrets, func(a, b string) int { return len(b) - len(a) })
 	for _, secret := range secrets {
 		if secret != "" {
 			s = strings.ReplaceAll(s, secret, "[REDACTED]")

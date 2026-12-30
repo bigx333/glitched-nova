@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/terminals"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
 )
@@ -129,6 +130,7 @@ func (f *fakePTYConn) ResizeCount() int {
 }
 
 type ptyOpenRecord struct {
+	place             terminals.Place
 	workspaceRoot     string
 	existingSessionID string
 	sessionID         string
@@ -142,13 +144,14 @@ type fakePTYRecorder struct {
 }
 
 func (r *fakePTYRecorder) opener() panes.TerminalOpener {
-	return func(_ context.Context, workspaceRoot, existingSessionID string) (io.ReadWriteCloser, string, error) {
+	return func(_ context.Context, existingSessionID string, p terminals.Place) (io.ReadWriteCloser, string, error) {
 		conn := newFakePTYConn()
 		r.mu.Lock()
 		idx := len(r.records)
 		sid := fmt.Sprintf("sess-%d", idx+1)
 		r.records = append(r.records, ptyOpenRecord{
-			workspaceRoot:     workspaceRoot,
+			workspaceRoot:     p.Root,
+			place:             p,
 			existingSessionID: existingSessionID,
 			sessionID:         sid,
 			conn:              conn,
@@ -315,13 +318,23 @@ func TestShellStageMultiLineBracketedPasteDoesNotRun(t *testing.T) {
 	})
 	conn := rec.get(0).conn
 
-	want := "\x1b[200~echo line1\necho line2\x1b[201~"
+	want := "\x1b[200~echo line1 && echo line2\x1b[201~"
 	waitUntil(t, tt, "multi-line bracketed paste", func() bool {
 		return conn.Written() == want
 	})
-	if strings.HasSuffix(conn.Written(), "\r") || strings.HasSuffix(conn.Written(), "\n") {
+	if strings.ContainsAny(conn.Written(), "\r\n") {
 		t.Fatalf("multi-line bracketed paste pressed Return: %q", conn.Written())
 	}
+}
+
+func TestShellStageSendsAHereDocumentAsOneLine(t *testing.T) {
+	_, _, rec, tt := newWorkspaceStageTest(t, "thr-stage-heredoc", "/tmp/nova-worktree-heredoc",
+		"```bash\ncat <<EOF\necho 'no'\nEOF\n```\n",
+		func(_ int, conn *fakePTYConn) { conn.Emit("\x1b[?2004h") },
+	)
+	tt.ClickAt(playButtonCenters(tt)[0])
+	want := "\x1b[200~" + `eval "$(printf 'cat <<EOF\necho \047no\047\nEOF')"` + "\x1b[201~"
+	waitUntil(t, tt, "the here-document", func() bool { return rec.count() == 1 && rec.get(0).conn.Written() == want })
 }
 
 func TestShellStageMultiLinePlainFallbackFlattensWithoutNewlines(t *testing.T) {
@@ -543,4 +556,46 @@ func TestFocusShellGivesItTheKeyboard(t *testing.T) {
 	if n := countShellTabs(st, tid); n != 1 {
 		t.Fatalf("%d shells", n)
 	}
+}
+
+// Threads on two machines may have the same folder. A shell, and the one that
+// Restart puts in its place, is its own thread's whichever was shown last.
+func TestShellStartsOnItsThreadsMachine(t *testing.T) {
+	const root = "/work/repo"
+	st := state.NewAppState(nil)
+	want := map[string]terminals.Place{
+		"thr-hub": {ThreadID: "thr-hub", Root: root},
+		"thr-gpu": {HostID: "gpu", ThreadID: "thr-gpu", Root: root},
+	}
+	for id, p := range want {
+		st.UpsertThread(protocol.Thread{ID: id, HostID: p.HostID, WorktreePath: root, Status: protocol.ThreadStatusIdle})
+	}
+	rec := &fakePTYRecorder{}
+	mgr := panes.NewManager()
+	mgr.TerminalOpener = rec.opener()
+	t.Cleanup(mgr.Close)
+	shown := ui.NewSignal("thr-hub")
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(false, style.Color{})
+		ui.DynamicOn(shown.Get, func(tid string) {
+			mgr.RenderPane(st, tid, state.PaneTab{ID: "tab", Kind: state.PaneShell, Title: "Shell"}, "side", true)
+		})
+	}, 960, 640)
+	t.Cleanup(tt.Close)
+	opened := func(n int, tid string) {
+		t.Helper()
+		waitUntil(t, tt, "a shell of "+tid, func() bool { return rec.count() == n && tt.HasText(fmt.Sprintf("sess-%d", n)) })
+		if got := rec.get(n - 1).place; got != want[tid] {
+			t.Errorf("shell %d is at %+v, want %+v", n, got, want[tid])
+		}
+	}
+	opened(1, "thr-hub")
+	shown.Set("thr-gpu")
+	opened(2, "thr-gpu")
+	tt.Click("Restart")
+	opened(3, "thr-gpu")
+	shown.Set("thr-hub")
+	waitUntil(t, tt, "the first shell", func() bool { return tt.HasText("sess-1") })
+	tt.Click("Restart")
+	opened(4, "thr-hub")
 }

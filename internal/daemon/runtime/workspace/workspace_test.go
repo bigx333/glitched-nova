@@ -1112,6 +1112,9 @@ Global guidance.
 	}
 
 	// SaveSkill round-trip.
+	if err := MakeSkillDir(projectRoot, filepath.Join(projectRoot, ".agents", "skills", "saved-skill")); err != nil {
+		t.Fatal(err)
+	}
 	saved, err := SaveSkill(filepath.Join(projectRoot, ".agents", "skills"), protocol.Skill{
 		Name:        "Saved Skill",
 		Description: "Persisted via SaveSkill",

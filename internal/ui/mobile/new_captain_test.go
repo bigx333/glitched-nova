@@ -83,7 +83,7 @@ func TestNewCaptainSettings(t *testing.T) {
 		tap  []string
 		want protocol.CaptainCreateParams
 	}{
-		{"as it opens", nil, protocol.CaptainCreateParams{HostID: "cloud:boat", WorktreeMode: "worktree", Branch: "main", Effort: "medium", Speed: protocol.ModelSpeedStandard}},
+		{"as it opens", nil, protocol.CaptainCreateParams{HostID: "cloud:boat", WorktreeMode: "worktree", Effort: "medium", Speed: protocol.ModelSpeedStandard}},
 		{"effort, speed and branch", []string{"High", "Fast", cloud, "topic, checked out"},
 			protocol.CaptainCreateParams{HostID: "cloud:boat", WorktreeMode: "worktree", Branch: "topic", Effort: "high", Speed: "fast"}},
 		{"a sandbox", []string{"Host box"}, protocol.CaptainCreateParams{HostID: "box", WorktreeMode: "worktree", Branch: "main"}},

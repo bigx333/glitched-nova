@@ -175,7 +175,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if repoURL := strings.TrimSpace(p.RepoURL); repoURL != "" && proj.RepoIdentity == "" {
 			_ = s.store.TouchProject(ctx, proj.ID, repoURL)
-			proj.RepoIdentity = repoURL
+			proj.RepoIdentity = protocol.WithoutLogin(repoURL)
 		}
 		s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintInsert, proj.ID, protocol.HintScopes{ProjectID: proj.ID})
 		return proj, nil
@@ -288,9 +288,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			}
 			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectClone, p)
 			if perr != nil {
-				if len(urlSecrets) > 0 {
-					perr = scrubbedRPCError(perr, urlSecrets...)
-				}
+				perr = scrubbedRPCError(perr, urlSecrets...)
 				if launchID != "" {
 					s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "", "error", perr.Error())
 				}
@@ -319,15 +317,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				expandHomePath(prefs.CloneFolder, homePath),
 				filepath.Join(s.cfg.DataDir, workspace.ClonesDirName),
 			)
-			trimmed := strings.TrimRight(remoteURL, "/")
-			if idx := strings.LastIndexAny(trimmed, "/:"); idx >= 0 {
-				trimmed = trimmed[idx+1:]
-			}
-			repoName := strings.TrimSuffix(trimmed, ".git")
-			if repoName == "" || repoName == "." || repoName == ".." {
-				repoName = "repo"
-			}
-			target = filepath.Join(base, repoName)
+			target = filepath.Join(base, firstNonEmpty(protocol.RepoName(remoteURL), "repo"))
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("create destination parent %s: %v", filepath.Dir(target), err), false)
@@ -355,7 +345,14 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		urlSecrets := git.URLSecrets(remoteURL)
 		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", git.RedactURL(remoteURL)), "running", "")
 		_, targetErr := os.Lstat(target)
-		if _, _, err := s.git.Run(git.Asked(ctx), "", git.PriorityInteractive, nil, args...); err != nil {
+		_, _, err = s.git.Run(git.Asked(ctx), "", git.PriorityInteractive, nil, args...)
+		if err == nil && p.NoTag && p.Branch != "" {
+			// Git takes a tag for --branch too, and then checks out no branch.
+			if _, headErr := s.git.RunText(ctx, target, git.PriorityInteractive, nil, "symbolic-ref", "HEAD"); headErr != nil {
+				err = fmt.Errorf("remote branch %s not found: %w", p.Branch, headErr)
+			}
+		}
+		if err != nil {
 			// A clone that was cut short leaves a folder that would be in the
 			// way of the next one.
 			if os.IsNotExist(targetErr) {
@@ -373,6 +370,14 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		p, err := decodeParams[protocol.ProjectSearchGitHubParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		var search bool
+		if p.Query, search = git.GitHubSearchText(p.Query); !search {
+			p.Query = ""
+			var res protocol.ProjectSearchGitHubResult // How gh is there, but no repository.
+			err := s.callLocal(ctx, req.Method, p, &res)
+			res.Repos = []protocol.GitHubRepo{}
+			return res, err
 		}
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
@@ -1170,13 +1175,14 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = hosts.LocalHostIDAlias
-			remote := hostThreads{hostID: targetHost}
+			remote := s.askedForThreads(targetHost, rp)
 			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadList, rp, &remote.ThreadListResult); err != nil {
 				return nil, err
 			}
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = targetHost
 			}
+			s.dropDeleted(&remote)
 			s.ownThreads(ctx, &remote, nil)
 			s.scheduleRemoteHistoryWarm(targetHost, remote.Threads)
 			return remote.ThreadListResult, nil
@@ -1207,7 +1213,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					seen[remote.Threads[i].ID] = struct{}{}
 					res.Threads = append(res.Threads, remote.Threads[i])
 				}
-				s.scheduleRemoteHistoryWarm(remote.hostID, remote.Threads)
+				if !remote.remembered {
+					s.scheduleRemoteHistoryWarm(remote.hostID, remote.Threads)
+				}
 				res.Total += remote.Total
 			}
 			for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
@@ -1246,7 +1254,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, p, &remote); err != nil {
 				if shouldFallbackToRemoteHistoryCache(err) {
 					if rep, ok, rerr := s.store.GetRemoteThreadReplica(ctx, p.ID); rerr == nil && ok {
-						return rep, nil
+						reps := []protocol.Thread{rep}
+						s.noteAnswers(ctx, reps)
+						return reps[0], nil
 					}
 				}
 				return nil, err
@@ -2459,6 +2469,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 	case protocol.MessageListResult:
 		p, _ := decodeParams[protocol.MessageListParams](req.Params)
 		r.Queue = s.withWaiting(ctx, p.ThreadID, r.Queue)
+		r.Requests = s.withAnswers(ctx, r.Requests, "")
 		return r, err
 	case protocol.MessageQueueListResult:
 		p, _ := decodeParams[protocol.IDParams](req.Params)
@@ -2478,6 +2489,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		if err != nil {
 			return nil, err
 		}
+		p.AllTurnItems = !p.ItemsByPage
 		hostID := s.resolveThreadHost(ctx, p.ThreadID)
 		if hostID == "" {
 			if _, gerr := s.store.GetThread(ctx, p.ThreadID); gerr != nil {
@@ -2551,7 +2563,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if !isAgent {
-				return s.sendOrKeep(ctx, hostID, req.CommandID, p)
+				return s.sendOrKeep(ctx, hostID, req.CommandID, p, nil)
 			}
 			awake, err := s.wakeCrewVM(ctx, hostID)
 			if err != nil {
@@ -2589,7 +2601,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			p.Delivery = "steer"
-			return s.sendOrKeep(ctx, hostID, req.CommandID, p)
+			return s.sendOrKeep(ctx, hostID, req.CommandID, p, nil)
 		}
 		return s.engine.SteerMessage(ctx, req.CommandID, p)
 
@@ -2693,8 +2705,8 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if p.ThreadID != "" {
 			if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-				var remote protocol.RequestListResult
-				if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestList, p, &remote); err != nil {
+				remote, err := s.remoteCards(ctx, hostID, p)
+				if err != nil {
 					return nil, err
 				}
 				for _, r := range remote.Requests {
@@ -2715,7 +2727,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 					continue
 				}
 				var remote protocol.RequestListResult
-				if h.Status != protocol.HostStatusOnline || s.proxyTypedRPC(ctx, h.ID, protocol.MethodRequestList, p, &remote) != nil {
+				if h.Status != protocol.HostStatusOnline || s.askCards(ctx, h.ID, p, &remote) != nil {
 					failed = append(failed, h.ID)
 					continue
 				}
@@ -2763,11 +2775,8 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		}
 		p.HostID = "" // that machine's own name for itself is another
 		if hostID != "" {
-			if there.Status != protocol.RequestStatusPending {
-				// An older novad there doesn't say that it was closed.
-				return protocol.RequestResolveResult{RuntimeRequest: there, AlreadyAnswered: true}, nil
-			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestResolve, p)
+			p.ThreadID = cmp.Or(p.ThreadID, there.ThreadID)
+			return s.sendOrKeep(ctx, hostID, cmp.Or(req.CommandID, uuid.NewString()), protocol.MessageSendParams{ThreadID: p.ThreadID}, &p)
 		}
 		resolved, answered, err := s.engine.AnswerRequest(ctx, req.CommandID, p)
 		if err != nil {
@@ -2797,7 +2806,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 
-		return protocol.RequestResolveResult{RuntimeRequest: resolved}, nil
+		return protocol.RequestResolveResult{RuntimeRequest: resolved, Answered: true}, nil
 
 	case protocol.MethodRequestDismiss:
 		p, err := decodeParams[protocol.IDParams](req.Params)

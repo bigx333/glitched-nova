@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
@@ -159,6 +160,7 @@ type Client struct {
 
 	closeCh        chan struct{}
 	reconnectNowCh chan struct{}
+	redialed       []chan error // who waits for how the next redial goes
 	wg             sync.WaitGroup
 }
 
@@ -332,6 +334,45 @@ func (c *Client) ProbeOrReconnect(ctx context.Context) error {
 			return ErrClientClosed
 		}
 	}
+}
+
+// RedialNow has a client that lost its connection dial without a further pause,
+// and returns how the first dial from now on went, or nil if one that already
+// runs succeeds. After a failure, or the end of ctx, the client goes on dialing.
+func (c *Client) RedialNow(ctx context.Context) error {
+	result := make(chan error, 1)
+	c.connMu.Lock()
+	switch {
+	case c.closed:
+		c.connMu.Unlock()
+		return ErrClientClosed
+	case c.state == StateConnected:
+		c.connMu.Unlock()
+		return nil
+	case c.state != StateReconnecting: // Nobody dials again.
+		c.connMu.Unlock()
+		return ErrNotConnected
+	}
+	c.redialed = append(c.redialed, result)
+	c.connMu.Unlock()
+	c.triggerReconnectNow()
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.closeCh:
+		return ErrClientClosed
+	}
+}
+
+// takeRedialed returns who waits for a redial by now.
+func (c *Client) takeRedialed() []chan error {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	waiting := c.redialed
+	c.redialed = nil
+	return waiting
 }
 
 // Close shuts down the client, stops the retry supervisor, closes any active
@@ -818,19 +859,33 @@ func (c *Client) ensureHTTPBootstrap(ctx context.Context) (protocol.BootstrapCon
 }
 
 func (c *Client) dialOnce(ctx context.Context) (*websocket.Conn, protocol.BootstrapConfig, error) {
-	return c.dialWS(ctx, "")
+	return c.dialWS(ctx, "", nil)
 }
 
 // DialPath opens a separate authenticated WebSocket to another route on the
 // same daemon. The caller owns the returned connection.
 func (c *Client) DialPath(ctx context.Context, path string) (*websocket.Conn, error) {
-	conn, _, err := c.dialWS(ctx, path)
+	return c.DialPathWith(ctx, path, nil)
+}
+
+// DialPathWith is DialPath with more headers. When the daemon refuses, the error
+// is a *DialRefusedError.
+func (c *Client) DialPathWith(ctx context.Context, path string, header http.Header) (*websocket.Conn, error) {
+	conn, _, err := c.dialWS(ctx, path, header)
 	return conn, err
 }
 
+// DialRefusedError is a dial that was answered, but not with a WebSocket.
+type DialRefusedError struct {
+	error
+	Response *http.Response // with the start of its body
+}
+
+func (e *DialRefusedError) Unwrap() error { return e.error }
+
 // dialWS dials the daemon's WebSocket endpoint, or path on the same daemon
 // when path is not empty.
-func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, protocol.BootstrapConfig, error) {
+func (c *Client) dialWS(ctx context.Context, path string, header http.Header) (*websocket.Conn, protocol.BootstrapConfig, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, c.opts.DialTimeout)
 	defer cancel()
 
@@ -853,6 +908,7 @@ func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, prot
 		wsURL = u.String()
 	}
 	headers := http.Header{}
+	maps.Copy(headers, header)
 	c.applyAuthHeaders(headers, cfg)
 	if cfg.Token == "" && cfg.Ticket != "" {
 		u, err := url.Parse(wsURL)
@@ -865,12 +921,16 @@ func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, prot
 		wsURL = u.String()
 	}
 
-	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPClient: c.opts.HTTPClient,
 		HTTPHeader: headers,
 	})
 	if err != nil {
-		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err))
+		err = fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err))
+		if resp != nil {
+			err = &DialRefusedError{err, resp}
+		}
+		return nil, protocol.BootstrapConfig{}, err
 	}
 	conn.SetReadLimit(c.opts.ReadLimit)
 	return conn, cfg, nil
@@ -1063,6 +1123,7 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 		case <-c.reconnectNowCh:
 		default:
 		}
+		waiting := c.takeRedialed()
 
 		dialCtx, cancel := context.WithCancel(context.Background())
 		stopCancel := make(chan struct{})
@@ -1085,12 +1146,21 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 			return nil, false
 		}
 		if err != nil {
+			for _, w := range waiting {
+				w <- err
+			}
 			continue
 		}
 
 		errCh := c.installConn(conn, cfg)
+		if c.isClosed() {
+			return nil, false
+		}
 		if cb := c.opts.OnReconnect; cb != nil {
 			cb()
+		}
+		for _, w := range append(waiting, c.takeRedialed()...) {
+			w <- nil
 		}
 		return errCh, true
 	}

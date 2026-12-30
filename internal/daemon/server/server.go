@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/cliupdate"
@@ -36,6 +38,7 @@ import (
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/push"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/runtime/pty"
 	"glitched-nova/internal/daemon/runtime/workspace"
@@ -51,6 +54,19 @@ const (
 	DefaultReadLimit int64 = 68 << 20
 	// WSFragmentBytes splits outbound WebSocket messages > 1 MiB across frames.
 	WSFragmentBytes = 1 << 20
+	// wsPriorityResponseBytes is the payload threshold below which outbound
+	// WebSocket frames (control, events, errors, small RPCs) jump ahead of
+	// queued bulk responses to prevent head-of-line blocking.
+	wsPriorityResponseBytes = 64 << 10
+	// wsWriteChunkBytes splits large outbound WebSocket writes into chunks so
+	// each chunk proves forward progress on the connection.
+	wsWriteChunkBytes = 64 << 10
+	// wsWriteStallTimeout closes a server-side WebSocket connection if no write
+	// chunk makes forward progress for this long.
+	wsWriteStallTimeout = time.Minute
+	// wsMaxConsecutiveHighWrites bounds how many small/priority responses can
+	// overtake a waiting bulk response before one bulk response is dispatched.
+	wsMaxConsecutiveHighWrites = 16
 	// WSTicketTTL is the lifetime of a single-use short-lived WebSocket ticket.
 	WSTicketTTL = 60 * time.Second
 	// MaxAttachmentUploadBytes caps HTTP attachment uploads at 64 MiB. It is
@@ -89,6 +105,7 @@ type Config struct {
 	Worktrees     *git.WorktreeManager
 	Pulls         *git.PullsClient
 	GitHubIssues  *githubissues.Client
+	PushGoogle    string // another server than Google's for notifications, in tests
 	FS            *workspace.FS
 	WatchHub      *workspace.FsWatchHub
 	Search        *workspace.SearchService
@@ -152,8 +169,14 @@ type Config struct {
 	AccountPool accountpool.ServiceOptions
 }
 
+// signIn is who a client signed in as.
+type signIn struct {
+	scope   protocol.Scope
+	tokenID string // of the remote token, or "" for this daemon's own tokens
+}
+
 type wsTicket struct {
-	scope     protocol.Scope
+	signIn
 	expiresAt time.Time
 }
 
@@ -180,6 +203,8 @@ type Server struct {
 	reverts *git.Reverter
 	pulls         *git.PullsClient
 	issueSync     *githubissues.Syncer
+	push          *push.Service
+	pushFollows   sync.Once
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
 	search        *workspace.SearchService
@@ -195,6 +220,7 @@ type Server struct {
 	sandboxes     *sandbox.Registry
 
 	hostID      string
+	process     string // random at each start: a copy of the data has another
 	lookupsMu   sync.Mutex
 	lookups     map[string]int // that run and don't say which hubs they passed
 	hostSecrets *hostSecretStore
@@ -210,8 +236,13 @@ type Server struct {
 	remoteThreads      map[string]string
 	remoteThreadMeta   map[string]protocol.Thread
 	threadRoutes       map[string]string
+	listedThreads      map[string]listedThread
+	wholeLists         map[protocol.ThreadListParams]uint64 // see listedThread
+	threadAsks         uint64
+	noteListedMu       sync.Mutex // one answer at a time
 	disputedThreads    map[string][]string // the machines that have one, see findThread
-	threadRecordMu     sync.Mutex          // no thread is put on record and disputed at once
+	threadRecordMu          sync.Mutex    // no thread is put on record and disputed at once
+	threadsElsewhereTimeout time.Duration // optional test override; defaults to defaultThreadsElsewhereTimeout
 	remoteProjects     map[string]string
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
@@ -220,8 +251,10 @@ type Server struct {
 	remoteVisuals        map[string]remoteVisualOwner
 	remoteSubagentOwners map[string]string
 
-	remoteHistorySyncMu sync.Mutex
-	remoteHistorySync   map[remoteHistorySyncKey]*remoteHistorySyncState
+	remoteHistorySyncMu      sync.Mutex
+	remoteHistorySync        map[remoteHistorySyncKey]*remoteHistorySyncState
+	remoteHistoryHosts       map[string]*remoteHistoryHostState
+	remoteHistoryPageTimeout time.Duration // optional test override; defaults to defaultRemoteHistoryPageTimeout
 
 	prBodyMu    sync.Mutex
 	prBodyLocks map[string]*sync.Mutex
@@ -526,7 +559,7 @@ func New(cfg Config) (*Server, error) {
 		cfg:                      cfg,
 		ownsStore:                ownsStore,
 		store:                    st,
-		waiting:                  waitingDelivery{sending: map[string]string{}, news: map[string]chan struct{}{}, wakes: map[string]int{}, pauses: waitingPauses},
+		waiting:                  waitingDelivery{sending: map[string]string{}, news: map[string]chan struct{}{}, wakes: map[string]int{}, answers: map[string]protocol.RequestResolveParams{}, pauses: waitingPauses},
 		registry:                 reg,
 		pty:                      ptyMgr,
 		git:                      gitRunner,
@@ -554,6 +587,7 @@ func New(cfg Config) (*Server, error) {
 		importer:                 importer,
 		sandboxes:                sbReg,
 		hostID:                   hostID,
+		process:                  uuid.NewString(),
 		hostSecrets:              hostSec,
 		engine:                   engine,
 		scheduler:                sched,
@@ -561,6 +595,8 @@ func New(cfg Config) (*Server, error) {
 		lookups:                  make(map[string]int),
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
+		listedThreads:            make(map[string]listedThread),
+		wholeLists:               make(map[protocol.ThreadListParams]uint64),
 		threadRoutes:             make(map[string]string),
 		disputedThreads:          make(map[string][]string),
 		remoteProjects:           make(map[string]string),
@@ -572,6 +608,7 @@ func New(cfg Config) (*Server, error) {
 		visualCopies:             make(map[visualCopyJob]bool),
 		remoteSubagentOwners:     make(map[string]string),
 		remoteHistorySync:        make(map[remoteHistorySyncKey]*remoteHistorySyncState),
+		remoteHistoryHosts:       make(map[string]*remoteHistoryHostState),
 		prBodyLocks:              make(map[string]*sync.Mutex),
 		tickets:                  make(map[string]wsTicket),
 		conns:                    make(map[*wsConn]struct{}),
@@ -603,6 +640,10 @@ func New(cfg Config) (*Server, error) {
 		issuesClient = githubissues.NewClient(pullsClient)
 	}
 	s.issueSync = githubissues.NewSyncer(st, issuesClient, githubissues.Hooks{RepoOf: s.gitHubRepoOf, Changed: s.gitHubSyncChanged, Off: s.onManagedSandbox})
+	s.push = push.New(st, cfg.DataDir, push.Hooks{InFront: s.phoneInFront, Text: s.pushText})
+	if cfg.PushGoogle != "" {
+		s.push.UseGoogle(cfg.PushGoogle)
+	}
 	engine.SetOnHint(s.sendIssuesSoon)
 
 
@@ -977,6 +1018,9 @@ func (s *Server) Start(ctx context.Context) error {
 		slog.Error("load deleted sandboxes", "err", err)
 	}
 
+	if err := s.dropLostAnswers(ctx); err != nil {
+		slog.Error("answers waiting for a machine", "err", err)
+	}
 	if waiting, err := s.store.WaitingMessageHosts(ctx); err != nil {
 		slog.Error("messages waiting for a machine", "err", err)
 	} else {
@@ -992,6 +1036,8 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
 	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
+	s.serveWG.Go(func() { s.push.Run(bgCtx) })
+	s.followForPush()
 	if s.cfg.SandboxGitHub != nil {
 		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
 	}
@@ -1534,7 +1580,7 @@ func (s *Server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateBearer(r)
+	who, ok := s.authenticateBearer(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -1547,24 +1593,24 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 	exp := time.Now().UTC().Add(WSTicketTTL)
 	s.ticketsMu.Lock()
 	s.pruneExpiredTicketsLocked(time.Now().UTC())
-	s.tickets[tok] = wsTicket{scope: scope, expiresAt: exp}
+	s.tickets[tok] = wsTicket{signIn: who, expiresAt: exp}
 	s.ticketsMu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ticket":    tok,
-		"scope":     scope,
+		"scope":     who.scope,
 		"expiresAt": exp,
 	})
 }
 
 func (s *Server) handleHTTPShutdown(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateBearer(r)
+	who, ok := s.authenticateBearer(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if scope != protocol.ScopeFull {
+	if who.scope != protocol.ScopeFull {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -1705,7 +1751,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. Authenticate via Authorization: Bearer, single-use ?ticket=, or Sec-WebSocket-Protocol.
-	scope, subprotocol, ok := s.authenticateWS(r)
+	who, subprotocol, ok := s.authenticateWS(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -1724,8 +1770,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(DefaultReadLimit)
 
-	wc := newWSConn(s, conn, scope)
-	if scope == protocol.ScopeAgent {
+	wc := newWSConn(s, conn, who.scope)
+	wc.tokenID = who.tokenID
+	if who.scope == protocol.ScopeAgent {
 		wc.agentThread = lifecycle.VerifyAgentThreadProof(r.Header.Get(lifecycle.AgentThreadHeader), s.Tokens().Full)
 	}
 	if srv, ok := r.Context().Value(tsCompanionCtxKey{}).(*http.Server); ok {
@@ -1756,18 +1803,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	wc.readLoop()
 }
 
-func (s *Server) validateToken(ctx context.Context, headerOrToken string) (protocol.Scope, bool) {
+func (s *Server) validateToken(ctx context.Context, headerOrToken string) (signIn, bool) {
 	headerOrToken = strings.TrimSpace(headerOrToken)
 	if headerOrToken == "" {
-		return "", false
+		return signIn{}, false
 	}
 	// 1. Local rotated ipc-token / ipc-token-agent.
 	if scope, ok := lifecycle.ValidateTokenScope(headerOrToken, s.Tokens()); ok {
-		return scope, true
+		return signIn{scope: scope}, true
 	}
 	// 2. Configured static RemoteToken.
 	if strings.TrimSpace(s.cfg.RemoteToken) != "" && lifecycle.ValidateRemoteToken(headerOrToken, s.cfg.RemoteToken) {
-		return protocol.ScopeFull, true
+		return signIn{scope: protocol.ScopeFull}, true
 	}
 	// 3. Persisted hashed remote tokens in SQLite.
 	if s.store != nil {
@@ -1778,11 +1825,11 @@ func (s *Server) validateToken(ctx context.Context, headerOrToken string) (proto
 				if scope == "" {
 					scope = protocol.ScopeFull
 				}
-				return scope, true
+				return signIn{scope, rec.ID}, true
 			}
 		}
 	}
-	return "", false
+	return signIn{}, false
 }
 
 func extractRawAuthToken(headerOrToken string) string {
@@ -1799,64 +1846,64 @@ func extractRawAuthToken(headerOrToken string) string {
 	return s
 }
 
-func (s *Server) authenticateBearer(r *http.Request) (protocol.Scope, bool) {
+func (s *Server) authenticateBearer(r *http.Request) (signIn, bool) {
 	// Accept BOTH X-Nova-Token and Authorization: Bearer <token> so Nova works
 	// seamlessly behind reverse proxies that reserve Authorization for proxy auth.
 	if xTok := strings.TrimSpace(r.Header.Get("X-Nova-Token")); xTok != "" {
-		if scope, ok := s.validateToken(r.Context(), xTok); ok {
-			return scope, true
+		if who, ok := s.validateToken(r.Context(), xTok); ok {
+			return who, true
 		}
 	}
 	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-		if scope, ok := s.validateToken(r.Context(), auth); ok {
-			return scope, true
+		if who, ok := s.validateToken(r.Context(), auth); ok {
+			return who, true
 		}
 	}
-	return "", false
+	return signIn{}, false
 }
 
-func (s *Server) authenticateWS(r *http.Request) (protocol.Scope, string, bool) {
-	if scope, ok := s.authenticateBearer(r); ok {
-		return scope, "", true
+func (s *Server) authenticateWS(r *http.Request) (signIn, string, bool) {
+	if who, ok := s.authenticateBearer(r); ok {
+		return who, "", true
 	}
 	if ticket := strings.TrimSpace(r.URL.Query().Get("ticket")); ticket != "" {
-		if scope, ok := s.consumeTicket(ticket); ok {
-			return scope, "", true
+		if who, ok := s.consumeTicket(ticket); ok {
+			return who, "", true
 		}
-		return "", "", false
+		return signIn{}, "", false
 	}
 	// Support browser Sec-WebSocket-Protocol ticket/bearer negotiation.
 	for _, raw := range r.Header.Values("Sec-WebSocket-Protocol") {
 		for _, part := range strings.Split(raw, ",") {
 			p := strings.TrimSpace(part)
 			if strings.HasPrefix(p, "nova-ticket.") {
-				if scope, ok := s.consumeTicket(strings.TrimPrefix(p, "nova-ticket.")); ok {
-					return scope, p, true
+				if who, ok := s.consumeTicket(strings.TrimPrefix(p, "nova-ticket.")); ok {
+					return who, p, true
 				}
 			}
 			if strings.HasPrefix(p, "nova-bearer.") {
-				if scope, ok := s.validateToken(r.Context(), strings.TrimPrefix(p, "nova-bearer.")); ok {
-					return scope, p, true
+				if who, ok := s.validateToken(r.Context(), strings.TrimPrefix(p, "nova-bearer.")); ok {
+					return who, p, true
 				}
 			}
 		}
 	}
-	return "", "", false
+	return signIn{}, "", false
 }
 
-func (s *Server) consumeTicket(ticket string) (protocol.Scope, bool) {
+func (s *Server) consumeTicket(ticket string) (signIn, bool) {
 	now := time.Now().UTC()
 	s.ticketsMu.Lock()
 	defer s.ticketsMu.Unlock()
 	t, ok := s.tickets[ticket]
 	if !ok {
-		return "", false
+		return signIn{}, false
 	}
 	delete(s.tickets, ticket) // Single-use: burn immediately.
 	if now.After(t.expiresAt) {
-		return "", false
+		return signIn{}, false
 	}
-	return t.scope, true
+	return t.signIn, true
 }
 
 func (s *Server) pruneExpiredTicketsLocked(now time.Time) {
@@ -2041,17 +2088,31 @@ type activeStream struct {
 	window *outputWindow
 }
 
+type wsQueuedWrite struct {
+	ctx     context.Context
+	payload []byte
+	done    chan error // buffered 1
+}
+
 type wsConn struct {
 	server       *Server
 	conn         *websocket.Conn
 	scope        protocol.Scope
 	agentThread  string // The thread an agent proved to work for, or "".
 	companionSrv *http.Server
+	tokenID      string                 // see signIn
+	phoneInFront atomic.Pointer[string] // the phone that this is and that shows the app now
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	writeMu sync.Mutex
+	writeMu      sync.Mutex
+	writeHigh    []*wsQueuedWrite
+	writeBulk    []*wsQueuedWrite
+	writeRunning bool
+	writeClosed  bool
+	writeStall   time.Duration
+	writeFn      func(ctx context.Context, payload []byte) error // test hook
 
 	streamsMu sync.Mutex
 	streams   map[uint64]*activeStream
@@ -2078,6 +2139,11 @@ func (c *wsConn) closeNow() {
 
 func (c *wsConn) cleanup() {
 	c.cancel()
+	// Prevent detached RPCs from admitting new writer goroutines into c.wg
+	// once cleanup begins waiting.
+	c.writeMu.Lock()
+	c.writeClosed = true
+	c.writeMu.Unlock()
 	c.streamsMu.Lock()
 	for id, st := range c.streams {
 		if !st.detached {
@@ -2219,7 +2285,7 @@ func (c *wsConn) unary(req protocol.Request) func() {
 }
 
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
-	reqCtx, looked := c.server.withRequestVia(reqCtx, req)
+	reqCtx, looked := c.server.withRequestVia(context.WithValue(reqCtx, wsConnContextKey{}, c), req)
 	var res any
 	var err error
 	done := false
@@ -2238,15 +2304,21 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	}
 	looked()
 	if err != nil {
-		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
+		if reqCtx.Err() != nil || c.ctx.Err() != nil {
+			return
+		}
+		_ = c.sendResponseContext(reqCtx, protocol.NewErrorResponse(req.ID, mapRPCError(err)))
+		return
+	}
+	if reqCtx.Err() != nil || c.ctx.Err() != nil {
 		return
 	}
 	frame, err := protocol.NewOKResponse(req.ID, res)
 	if err != nil {
-		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)))
+		_ = c.sendResponseContext(reqCtx, protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)))
 		return
 	}
-	_ = c.sendResponse(frame)
+	_ = c.sendResponseContext(reqCtx, frame)
 }
 
 // onSubscribedContextKey holds the function that an event stream calls once
@@ -2313,50 +2385,212 @@ func (c *wsConn) startStream(req protocol.Request) {
 					}
 				}
 			}
-			return c.sendResponse(frame)
+			return c.sendResponseContext(streamCtx, frame)
 		})
 
 		if err != nil && !errors.Is(err, context.Canceled) {
-			_ = c.sendResponse(protocol.NewErrorResponse(req.ID, mapRPCError(err)))
+			_ = c.sendResponseContext(streamCtx, protocol.NewErrorResponse(req.ID, mapRPCError(err)))
 			return
 		}
 		if streamCtx.Err() == nil {
-			_ = c.sendResponse(protocol.NewStreamDone(req.ID))
+			_ = c.sendResponseContext(streamCtx, protocol.NewStreamDone(req.ID))
 		}
 	}()
 }
 
-// sendResponse writes a single NDJSON Response frame, fragmenting payloads
-// larger than WSFragmentBytes (1 MiB) across WebSocket continuation frames.
+// sendResponse writes a single NDJSON Response frame bound to the connection lifetime.
 func (c *wsConn) sendResponse(resp protocol.Response) error {
+	return c.sendResponseContext(nil, resp)
+}
+
+// sendResponseContext enqueues a single NDJSON Response frame on the connection's
+// prioritized writer. Small frames (control, events, errors, small RPC replies)
+// jump ahead of queued bulk responses, and frames whose reqCtx is canceled before
+// hitting the wire are dropped without consuming socket bandwidth.
+func (c *wsConn) sendResponseContext(reqCtx context.Context, resp protocol.Response) error {
+	if c.ctx.Err() != nil {
+		return c.ctx.Err()
+	}
+	if reqCtx != nil && reqCtx.Err() != nil {
+		return reqCtx.Err()
+	}
+
 	payload, err := json.Marshal(resp)
 	if err != nil {
 		return err
 	}
 	payload = append(payload, '\n')
 
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-
 	if c.ctx.Err() != nil {
 		return c.ctx.Err()
 	}
+	if reqCtx != nil && reqCtx.Err() != nil {
+		return reqCtx.Err()
+	}
 
-	if len(payload) <= WSFragmentBytes {
+	item := &wsQueuedWrite{
+		ctx:     reqCtx,
+		payload: payload,
+		done:    make(chan error, 1),
+	}
+	high := len(payload) <= wsPriorityResponseBytes
+
+	c.writeMu.Lock()
+	if c.writeClosed || c.ctx.Err() != nil {
+		c.writeMu.Unlock()
+		if err := c.ctx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	if reqCtx != nil && reqCtx.Err() != nil {
+		c.writeMu.Unlock()
+		return reqCtx.Err()
+	}
+	if high {
+		c.writeHigh = append(c.writeHigh, item)
+	} else {
+		c.writeBulk = append(c.writeBulk, item)
+	}
+	if !c.writeRunning {
+		c.writeRunning = true
+		c.wg.Add(1)
+		go c.runWriter()
+	}
+	c.writeMu.Unlock()
+
+	var reqDone <-chan struct{}
+	if reqCtx != nil {
+		reqDone = reqCtx.Done()
+	}
+	select {
+	case err := <-item.done:
+		return err
+	case <-reqDone:
+		c.dropQueuedWrite(item, high)
+		return reqCtx.Err()
+	case <-c.ctx.Done():
+		c.dropQueuedWrite(item, high)
+		return c.ctx.Err()
+	}
+}
+
+func (c *wsConn) dropQueuedWrite(item *wsQueuedWrite, high bool) bool {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	q := &c.writeBulk
+	if high {
+		q = &c.writeHigh
+	}
+	idx := slices.Index(*q, item)
+	if idx < 0 {
+		return false
+	}
+	*q = slices.Delete(*q, idx, idx+1)
+	return true
+}
+
+func (c *wsConn) runWriter() {
+	defer c.wg.Done()
+	highStreak := 0
+	for {
+		c.writeMu.Lock()
+		if c.ctx.Err() != nil {
+			err := c.ctx.Err()
+			for _, cand := range c.writeHigh {
+				cand.done <- err
+			}
+			for _, cand := range c.writeBulk {
+				cand.done <- err
+			}
+			c.writeHigh = nil
+			c.writeBulk = nil
+			c.writeRunning = false
+			c.writeMu.Unlock()
+			return
+		}
+		popLive := func(q *[]*wsQueuedWrite) *wsQueuedWrite {
+			for len(*q) > 0 {
+				cand := (*q)[0]
+				(*q)[0] = nil
+				*q = (*q)[1:]
+				if cand.ctx == nil || cand.ctx.Err() == nil {
+					return cand
+				}
+				cand.done <- cand.ctx.Err()
+			}
+			*q = nil
+			return nil
+		}
+
+		var item *wsQueuedWrite
+		if highStreak >= wsMaxConsecutiveHighWrites && len(c.writeBulk) > 0 {
+			item = popLive(&c.writeBulk)
+			highStreak = 0
+		}
+		if item == nil {
+			if item = popLive(&c.writeHigh); item != nil {
+				if len(c.writeBulk) > 0 {
+					highStreak++
+				} else {
+					highStreak = 0
+				}
+			} else {
+				item = popLive(&c.writeBulk)
+				highStreak = 0
+			}
+		}
+		if item == nil {
+			c.writeHigh = nil
+			c.writeBulk = nil
+			c.writeRunning = false
+			c.writeMu.Unlock()
+			return
+		}
+		c.writeMu.Unlock()
+
+		var err error
+		switch {
+		case c.ctx.Err() != nil:
+			err = c.ctx.Err()
+		case item.ctx != nil && item.ctx.Err() != nil:
+			err = item.ctx.Err()
+		case c.writeFn != nil:
+			err = c.writeFn(c.ctx, item.payload)
+		default:
+			err = c.writePayload(item.payload)
+		}
+		item.done <- err
+	}
+}
+
+// writePayload writes a single complete NDJSON WebSocket message, fragmenting
+// large payloads into chunks and closing the connection if no chunk makes
+// forward progress within the stall timeout.
+func (c *wsConn) writePayload(payload []byte) error {
+	stall := c.writeStall
+	if stall <= 0 {
+		stall = wsWriteStallTimeout
+	}
+	stalled := time.AfterFunc(stall, c.cancel)
+	defer stalled.Stop()
+
+	chunkSize := min(WSFragmentBytes, wsWriteChunkBytes)
+	if len(payload) <= chunkSize {
 		return c.conn.Write(c.ctx, websocket.MessageText, payload)
 	}
 
-	// Fragment large payloads (> 1 MiB) cleanly across continuation frames.
 	w, err := c.conn.Writer(c.ctx, websocket.MessageText)
 	if err != nil {
 		return err
 	}
-	for off := 0; off < len(payload); off += WSFragmentBytes {
-		end := min(off+WSFragmentBytes, len(payload))
+	for off := 0; off < len(payload); off += chunkSize {
+		end := min(off+chunkSize, len(payload))
 		if _, err := w.Write(payload[off:end]); err != nil {
 			_ = w.Close()
 			return err
 		}
+		stalled.Reset(stall)
 	}
 	return w.Close()
 }

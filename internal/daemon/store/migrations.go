@@ -1350,6 +1350,47 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_project_copies_project ON project_copies(project_id)`,
 		},
 	},
+	{
+		Version: 35,
+		Name:    "turn_items_page_indexes",
+		Statements: []string{
+			`CREATE INDEX IF NOT EXISTS idx_turn_items_thread_message ON turn_items(thread_id, message_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_turn_items_thread_created ON turn_items(thread_id, created_at ASC, ordinal ASC)`,
+			`ALTER TABLE remote_threads_replica ADD COLUMN active_run_id TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		Version: 37,
+		Name:    "push_notifications",
+		Statements: []string{
+			`CREATE TABLE IF NOT EXISTS push_devices (
+				id TEXT PRIMARY KEY,
+				name TEXT NOT NULL DEFAULT '',
+				system TEXT NOT NULL,
+				token TEXT NOT NULL,
+				hub_ref TEXT NOT NULL DEFAULT '',
+				remote_token_id TEXT REFERENCES remote_tokens(id) ON DELETE CASCADE,
+				problem TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				seen_at INTEGER NOT NULL
+			)`,
+			`CREATE TABLE IF NOT EXISTS push_outbox (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				phone_id TEXT NOT NULL REFERENCES push_devices(id) ON DELETE CASCADE,
+				event_key TEXT NOT NULL,
+				host_id TEXT NOT NULL DEFAULT '',
+				thread_id TEXT NOT NULL,
+				request_id TEXT NOT NULL DEFAULT '',
+				run_status TEXT NOT NULL DEFAULT '',
+				happened_at INTEGER NOT NULL,
+				attempts INTEGER NOT NULL DEFAULT 0,
+				next_at INTEGER NOT NULL,
+				done_at INTEGER,
+				UNIQUE (event_key, phone_id)
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_push_outbox_open ON push_outbox(next_at) WHERE done_at IS NULL`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

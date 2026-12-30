@@ -110,7 +110,7 @@ func (s *Server) handleSubagentRPC(ctx context.Context, req protocol.Request) (a
 		if target.ID == "" {
 			return nil, store.ErrInvalidInput
 		}
-		params := protocol.MessageListParams{ThreadID: target.ID, Limit: p.Limit}
+		params := protocol.MessageListParams{ThreadID: target.ID, Limit: p.Limit, ItemsByPage: true}
 		var msgs protocol.MessageListResult
 		if remote && target.Subagent.Status != protocol.SubagentStatusDraft {
 			r, err := s.routePeerSubagent(ctx, target, peerSubagentRequest{})

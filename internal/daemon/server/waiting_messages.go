@@ -47,6 +47,8 @@ type waitingDelivery struct {
 	news    map[string]chan struct{} // holds a value if a machine is worth another try now
 	wakes   map[string]int           // tries in a row that did not reach each machine
 	pauses  []time.Duration
+
+	answers map[string]protocol.RequestResolveParams // those with InMemory set, by command ID
 }
 
 // inSendOrder has run wait for the sends to the same thread that came before
@@ -66,24 +68,34 @@ func (s *Server) inSendOrder(req protocol.Request, run func()) func() {
 }
 
 // sendOrKeep sends the user's message to a thread on hostID, or keeps it if that
-// is a sandbox that sleeps or can't be reached.
-func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p protocol.MessageSendParams) (any, error) {
+// is a sandbox that sleeps or can't be reached. With an answer, that is sent
+// instead, and p only has the thread.
+func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p protocol.MessageSendParams, answer *protocol.RequestResolveParams) (any, error) {
 	p.CommandID = commandID
+	send := func(ctx context.Context) (any, error) { return s.sendToHost(ctx, hostID, p) }
+	keep := func() (any, error) { return s.keepMessage(ctx, hostID, p) }
+	if answer != nil {
+		send = func(ctx context.Context) (any, error) { return s.sendAnswer(ctx, hostID, commandID, *answer) }
+		keep = func() (any, error) { return s.keepAnswer(ctx, hostID, commandID, *answer) }
+	}
 	if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil || h.Kind != protocol.HostKindSandbox {
 		if err != nil {
 			return nil, err
 		}
-		return s.sendToHost(ctx, hostID, p)
+		return send(ctx)
 	}
-	if strings.TrimSpace(p.Text) == "" && len(p.AttachmentIDs) == 0 {
+	if answer == nil && strings.TrimSpace(p.Text) == "" && len(p.AttachmentIDs) == 0 {
 		return nil, fmt.Errorf("%w: message text or attachment is required", store.ErrInvalidInput)
 	}
 	waiting, err := s.store.WaitingMessages(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
 	}
-	if len(waiting) > 0 {
-		return s.keepMessage(ctx, hostID, p)
+	// An answer needs no place behind messages, but another one may be first.
+	if slices.ContainsFunc(waiting, func(m store.WaitingMessage) bool {
+		return answer == nil || m.Answer != nil && m.Answer.ID == answer.ID
+	}) {
+		return keep()
 	}
 	sendCtx := ctx
 	if commandID != "" {
@@ -100,12 +112,12 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 		if errors.As(err, &refused) || ctx.Err() != nil {
 			return nil, err
 		}
-		return s.keepMessage(ctx, hostID, p)
+		return keep()
 	}
-	res, err := s.sendToHost(sendCtx, hostID, p)
+	res, err := send(sendCtx)
 	if commandID != "" && s.unreachable(ctx, err) {
 		// It may have arrived all the same, which the command ID takes care of.
-		return s.keepMessage(ctx, hostID, p)
+		return keep()
 	}
 	if err == nil {
 		// The machine is there, so what failed before may work now.
@@ -159,11 +171,12 @@ func (s *Server) keepMessage(ctx context.Context, hostID string, p protocol.Mess
 	return &protocol.MessageSendResult{Queued: &qm}, nil
 }
 
-// waitingChanged has the apps read a thread's queue again, and its status,
+// waitingChanged has the apps read a thread's queue and cards again, and its status,
 // which they showed as working when they sent the message.
 func (s *Server) waitingChanged(ctx context.Context, hostID, threadID string) {
 	scope := protocol.HintScopes{HostID: hostID, ThreadID: threadID}
 	s.engine.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintUpdate, threadID, scope)
+	s.engine.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintUpdate, threadID, scope)
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, threadID, scope)
 }
 
@@ -207,7 +220,7 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 			if m.Agent != nil {
 				cause = s.sendKeptAgentMessage(sendCtx, m)
 			} else {
-				_, cause = s.sendToHost(sendCtx, hostID, m.Params)
+				cause = s.sendWaiting(sendCtx, m)
 			}
 			cancel()
 		}
@@ -219,6 +232,7 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 			if err := s.store.DeleteWaitingMessage(ctx, m.Params.CommandID); err != nil {
 				return err
 			}
+			s.forgetAnswer(m.Params.CommandID)
 			s.waitingChanged(ctx, hostID, m.Params.ThreadID)
 			continue
 		}
@@ -277,7 +291,11 @@ func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sen
 		}
 		tries = m.Sends
 	}
-	slog.Warn("messages waiting for a machine", "host", m.HostID, "sent", sent, "tries", tries, "temporary", temporary, "err", withoutURLSecrets(cause.Error()))
+	why := withoutURLSecrets(cause.Error())
+	if sent && m.Answer != nil && m.Answer.InMemory {
+		why = "not logged, as it may quote a credential"
+	}
+	slog.Warn("messages waiting for a machine", "host", m.HostID, "sent", sent, "tries", tries, "temporary", temporary, "err", why)
 	switch {
 	case tries == 0: // The user asked for it meanwhile.
 	case !temporary && sent:
@@ -301,7 +319,7 @@ const (
 // its machine not be reached, and whether that may pass.
 func (s *Server) whyNotDelivered(ctx context.Context, m *store.WaitingMessage, err error, sent bool) (reason string, temporary bool) {
 	var refused *protocol.RPCError
-	if errors.Is(err, errSenderGone) {
+	if errors.Is(err, errSenderGone) || errors.Is(err, errAnsweredBefore) || errors.Is(err, errCredentialsGone) {
 		return err.Error(), false
 	}
 	if sent {
@@ -348,11 +366,18 @@ func whyHostFailed(hostID string, err error) string {
 	return reason
 }
 
-var urlSecrets = regexp.MustCompile(`\b((?:https?|wss?)://)(?:[^\s"'<>/?#]*@)?([^\s"'<>?#]*)(?:[?#][^\s"'<>]*)?`)
+// A login or query may have quotes in it, so only what closes the text around an
+// address stays.
+var (
+	urlLogin = regexp.MustCompile(`(\w://)[^\s/?#]*@`)
+	urlQuery = regexp.MustCompile(`(\w://[^\s?#]*)[?#]\S*?(["'<>()\[\],.:;]*(?:\s|$))`)
+)
 
-// withoutURLSecrets takes logins and queries, which can hold tokens, out of the
-// URLs in text.
-func withoutURLSecrets(text string) string { return urlSecrets.ReplaceAllString(text, "$1$2") }
+// withoutURLSecrets takes logins, queries and fragments, which can hold tokens,
+// out of the URLs in text.
+func withoutURLSecrets(text string) string {
+	return urlQuery.ReplaceAllString(urlLogin.ReplaceAllString(text, "$1"), "$1$2")
+}
 
 func (s *Server) wakeForWaiting(ctx context.Context, hostID string) error {
 	ctx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
@@ -389,11 +414,15 @@ func (s *Server) waitingSent(hostID string) {
 	delete(s.waiting.sending, hostID)
 }
 
-// failSend is failWaiting for a send. An agent's message fails alone.
+// failSend is failWaiting for a send. An agent's message and an answer fail alone.
 func (s *Server) failSend(ctx context.Context, m *store.WaitingMessage, reason string) error {
 	if m.Agent != nil {
 		defer s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
 		return s.store.FailAgentMessage(ctx, m.Params.CommandID, reason)
+	}
+	if m.Answer != nil {
+		defer s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
+		return s.store.FailWaitingAnswer(ctx, m.Params.CommandID, reason)
 	}
 	return s.failWaiting(ctx, m.HostID, m.Params.ThreadID, reason)
 }
@@ -456,7 +485,9 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 	if req.Method == protocol.MethodMessageQueueCancel && !sending && told {
 		err = s.store.FailAgentMessage(ctx, p.ItemID, "The user cancelled it.")
 	} else if req.Method == protocol.MethodMessageQueueCancel && !sending {
-		err = s.store.DeleteWaitingMessage(ctx, p.ItemID)
+		if err = s.store.DeleteWaitingMessage(ctx, p.ItemID); err == nil {
+			delete(s.waiting.answers, p.ItemID)
+		}
 	}
 	s.waiting.mu.Unlock()
 	if req.Method == protocol.MethodMessageQueueCancel {

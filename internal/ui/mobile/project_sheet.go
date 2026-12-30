@@ -1066,7 +1066,7 @@ func cleanProjectPath(raw string) string {
 }
 
 func normalizeRepoKey(raw string) string {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := protocol.WithoutLogin(strings.TrimSpace(raw))
 	if trimmed == "" {
 		return ""
 	}
@@ -1127,15 +1127,7 @@ func normalizeRepoURLForProject(raw string) string {
 }
 
 func deriveRepoNameFromInput(raw string) string {
-	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if idx := strings.LastIndexAny(trimmed, "/:"); idx >= 0 {
-		trimmed = trimmed[idx+1:]
-	}
-	name := strings.TrimSuffix(trimmed, ".git")
-	if name == "" || name == "." || name == ".." {
-		return "Cloned repo"
-	}
-	return name
+	return firstNonEmptyStr(protocol.RepoName(raw), "Cloned repo")
 }
 
 func projectMatchesRepoKey(pr protocol.Project, wantKey string) bool {

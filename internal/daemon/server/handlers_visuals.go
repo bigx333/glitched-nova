@@ -280,12 +280,12 @@ func (s *Server) handleVisualUpdateState(ctx context.Context, req protocol.Reque
 
 func (s *Server) handleVisualDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	scope, ok := s.authenticateBearer(r)
+	who, ok := s.authenticateBearer(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if scope != protocol.ScopeFull {
+	if who.scope != protocol.ScopeFull {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

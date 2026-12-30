@@ -150,7 +150,10 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		}
 		return err
 	} else if busy {
-		e.stopActiveSessionLocked(ctx, targetID, false)
+		if err = e.interruptAndAwaitSettleLocked(ctx, target); err != nil {
+			e.tellAgain(targetID)
+			return err
+		}
 	}
 	e.startNewsTurnLocked(ctx, targetID, busy)
 	return nil
@@ -463,7 +466,7 @@ func (e *Engine) passUpNews(ctx context.Context, threadID string, keep map[strin
 			}
 		default:
 			err = e.store.RetargetCrewReport(ctx, r.ID, threadID, p.CaptainID)
-			e.EnableCaptainReactor().schedule(p.CaptainID)
+			defer e.EnableCaptainReactor().schedule(p.CaptainID) // Once it has them all: they are one turn.
 		}
 		if err != nil {
 			log.Printf("crew news from %s to %s: %v", r.ThreadID, threadID, err)
