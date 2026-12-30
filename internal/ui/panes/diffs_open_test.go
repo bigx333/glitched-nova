@@ -474,6 +474,25 @@ func TestDiffFromTheChatOfTheLastChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	const clean = "Working tree is clean for the selected scope."
+	for _, err := range []error{errors.New("git is stuck"), state.ErrBackendUnavailable} {
+		// Without an answer, nothing says that there are no changes.
+		fail(err)
+		if err := tt.Click("PR Preview"); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, tt, "that the other scope failed", func() bool {
+			if tt.HasText(clean) {
+				t.Fatalf("%v: it says that nothing changed; texts=%q", err, tt.Texts())
+			}
+			return tt.HasText("Couldn’t load the changes")
+		})
+		fail(nil)
+		if err := tt.Click("Uncommitted"); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, tt, "the first scope", func() bool { return tt.HasText(clean) || tt.HasText("a.txt") })
+	}
 	if err := tt.Click("PR Preview"); err != nil {
 		t.Fatal(err)
 	}

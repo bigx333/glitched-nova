@@ -2,7 +2,6 @@ package panes
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -198,6 +197,12 @@ func shortCommitSHA(sha string) string {
 	return sha
 }
 
+// Answered reports whether Files are what the hub answered for the choice there
+// is, also if there are none.
+func (s *Changes) Answered() bool {
+	return s.Loaded.Get() && !s.Loading.Get() && s.Err.Get() == ""
+}
+
 // Outdate makes the next Load count, not what is there or on its way.
 func (s *Changes) Outdate() {
 	s.Loaded.Set(false)
@@ -246,7 +251,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 			}
 			return
 		}
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+		if err != nil {
 			if !asleep {
 				s.Loaded.Set(true)
 			}
@@ -257,11 +262,9 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		if len(turns.Turns) > 0 {
 			s.Turns = turns.Turns
 		}
-		if err == nil {
-			s.Files, s.root, s.top, s.folder = diff.Files, req.WorktreePath, diff.Top, diff.Folder
-			if s.OnFiles != nil {
-				s.OnFiles()
-			}
+		s.Files, s.root, s.top, s.folder = diff.Files, req.WorktreePath, diff.Top, diff.Folder
+		if s.OnFiles != nil {
+			s.OnFiles()
 		}
 		s.Bump()
 	})

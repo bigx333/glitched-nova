@@ -551,13 +551,10 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 				if ds.ask.Get().name != "" {
 					return "single"
 				}
-				if ds.Loading.Get() {
-					return "loading"
+				if ds.Answered() {
+					return "empty"
 				}
-				if ds.Err.Get() != "" {
-					return "failed"
-				}
-				return "empty"
+				return "missing"
 			}
 			if ds.showSidebar.Get() && !(ds.commenting.Get() && ds.narrow()) {
 				return "split"
@@ -565,14 +562,10 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 			return "single"
 		}, func(mode string) {
 			switch mode {
-			case "loading":
-				renderDiffsLoading()
-			case "empty", "failed":
-				title, body := "No changes", "Working tree is clean for the selected scope."
-				if mode == "failed" {
-					title, body = "Couldn’t load the changes", ""
-				}
-				theme.EmptyState("doc.on.doc", title, body, func() {
+			case "missing":
+				renderDiffsMissing(m, st, ds, "Couldn’t load the changes", "", threadID, key)
+			case "empty":
+				theme.EmptyState("doc.on.doc", "No changes", "Working tree is clean for the selected scope.", func() {
 					paneButton("diff-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
 						ds.Load(st, m.runCall(c, st), threadID)
 					})
@@ -872,35 +865,41 @@ func renderDiffsLoading() {
 // renderAskedDiff stands for the file that the chat opened while there is no
 // diff of it.
 func renderAskedDiff(m *Manager, st *state.AppState, ds *diffsPaneState, ask diffAsk, threadID, key string) {
-	c := ui.Current()
 	switch {
 	case ask.answered && ask.inside:
 		theme.EmptyState("doc.text", "This file isn't changed any more", ask.path+" was committed or undone since.", nil)
 	case ask.answered:
 		theme.EmptyState("doc.text", "No changes to show", "This file isn’t among this thread’s changes.", nil)
 	default:
-		type wait struct {
-			loading bool
-			machine state.BoatStatus
-		}
-		ui.DynamicOn(func() wait {
-			_ = st.Track(state.DomainThreads, state.DomainData)
-			return wait{ds.Loading.Get(), st.ThreadBoatStatus(threadID)}
-		}, func(w wait) {
-			switch {
-			case w.loading:
-				renderDiffsLoading()
-			case w.machine.DeferReads: // It is loaded once the machine is there.
-				theme.EmptyState(w.machine.Icon(), w.machine.Label, w.machine.Detail, nil)
-			default:
-				theme.EmptyState("doc.text", "Couldn’t load the diff", ask.name, func() {
-					paneButton("diff-asked-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
-						ds.Load(st, m.runCall(c, st), threadID)
-					})
-				})
-			}
-		})
+		renderDiffsMissing(m, st, ds, "Couldn’t load the diff", ask.name, threadID, key)
 	}
+}
+
+// renderDiffsMissing says why there is no answer of the hub: it is on its way,
+// the machine isn't there, or else that it failed.
+func renderDiffsMissing(m *Manager, st *state.AppState, ds *diffsPaneState, failed, body, threadID, key string) {
+	c := ui.Current()
+	type wait struct {
+		loading bool
+		machine state.BoatStatus
+	}
+	ui.DynamicOn(func() wait {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return wait{ds.Loading.Get(), st.ThreadBoatStatus(threadID)}
+	}, func(w wait) {
+		switch {
+		case w.loading:
+			renderDiffsLoading()
+		case w.machine.DeferReads: // It is loaded once the machine is there.
+			theme.EmptyState(w.machine.Icon(), w.machine.Label, w.machine.Detail, nil)
+		default:
+			theme.EmptyState("doc.on.doc", failed, body, func() {
+				paneButton("diff-missing-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
+					ds.Load(st, m.runCall(c, st), threadID)
+				})
+			})
+		}
+	})
 }
 
 func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, leafID, key string) {
