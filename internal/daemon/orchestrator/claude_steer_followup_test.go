@@ -27,6 +27,8 @@ func TestFakeClaudeCLI(t *testing.T) {
 		runFakeClaudeLateResult(scenario)
 	case "background":
 		runFakeClaudeBackground(os.Getenv("NOVA_FAKE_CLAUDE_CUES"))
+	case "canceling":
+		runFakeClaudeCanceling(os.Getenv("NOVA_FAKE_CLAUDE_DIR"))
 	default:
 		runFakeClaudeCLI(scenario)
 	}
