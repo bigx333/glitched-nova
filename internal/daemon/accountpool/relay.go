@@ -175,13 +175,17 @@ type relayParent struct {
 	mu       sync.Mutex
 	held     int64 // bytes of the request bodies that wait
 	conn     *http.ClientConn
+	hub      RelayHub           // serves conn, or did last
+	refused  map[[2]string]bool // hub and holder of each refusal
 	attached chan struct{}
 	everUsed bool
 	closed   bool
+
+	log func(string)
 }
 
 func newRelayParent(now func() int64) *relayParent {
-	r := &relayParent{wait: relayReattachWait, maxHeld: relayMaxHeldBytes, attached: make(chan struct{})}
+	r := &relayParent{wait: relayReattachWait, maxHeld: relayMaxHeldBytes, attached: make(chan struct{}), refused: map[[2]string]bool{}, log: logRelay}
 	client := &http.Client{Transport: r}
 	r.pool = ParentPool{BaseURL: relayBaseURL, client: client}
 	r.avail = NewParentAvailability(r.pool, client, now)
@@ -271,22 +275,42 @@ func (r *relayParent) availability(ctx context.Context) protocol.PoolAvailabilit
 	return r.avail.Get(ctx)
 }
 
-func (r *relayParent) attach(conn *http.ClientConn) bool {
+func (r *relayParent) attach(conn *http.ClientConn, adm RelayAdmission) error {
+	hub := adm.hub
+	hub.Since = time.Now()
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
-		return false
+		return errRelayDetached
 	}
-	prev := r.conn
-	r.conn, r.everUsed = conn, true
+	prev, was := r.conn, r.hub
+	alive := prev != nil && prev.Err() == nil
+	if alive && prev != adm.over && !hub.replaces(was) { // It connected since the admission.
+		r.mu.Unlock()
+		return r.refuse(hub, was)
+	}
+	first := !r.everUsed
+	r.conn, r.hub, r.everUsed = conn, hub, true
 	close(r.attached)
 	r.attached = make(chan struct{})
 	r.mu.Unlock()
+	switch {
+	case first:
+		r.log(fmt.Sprintf("hub connected (%s)", hub))
+	case hub.Process != was.Process:
+		how := "had disconnected"
+		if alive && hub.replaces(was) {
+			how = "gave way"
+		} else if alive {
+			how = "didn't answer"
+		}
+		r.log(fmt.Sprintf("another hub connected (%s). The one before it, connected since %s, %s (%s)", hub, was.SinceText(), how, was))
+	}
 	if prev != nil {
 		_ = prev.Close()
 	}
 	r.avail.Expire()
-	return true
+	return nil
 }
 
 func (r *relayParent) detach(conn *http.ClientConn) {
@@ -372,9 +396,9 @@ func (s *Service) WaitRelay(ctx context.Context) error {
 }
 
 // AttachRelay uses the pool served at the far end of conn as this daemon's
-// parent pool. It blocks until conn closes, ctx ends, or a newer relay
-// replaces this one.
-func (s *Service) AttachRelay(ctx context.Context, conn net.Conn) error {
+// parent pool, as adm of AdmitRelay allows. It blocks until conn closes, ctx
+// ends, or another relay replaces this one.
+func (s *Service) AttachRelay(ctx context.Context, conn net.Conn, adm RelayAdmission) error {
 	c := newCloseNotifyConn(conn)
 	defer c.Close()
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
@@ -398,8 +422,8 @@ func (s *Service) AttachRelay(ctx context.Context, conn net.Conn) error {
 		return err
 	}
 	defer cc.Close()
-	if !s.relay.attach(cc) {
-		return errRelayDetached
+	if err := s.relay.attach(cc, adm); err != nil {
+		return err
 	}
 	defer s.relay.detach(cc)
 	s.relay.availability(ctx)

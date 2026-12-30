@@ -44,7 +44,7 @@ func connectRelay(t *testing.T, owner, child *fixture) func() {
 	attached := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Go(func() { _ = owner.svc.ServeRelay(ctx, near, relayHost, func() { close(attached) }) })
-	wg.Go(func() { _ = child.svc.AttachRelay(ctx, far) })
+	wg.Go(func() { _ = child.svc.AttachRelay(ctx, far, RelayAdmission{}) })
 	select {
 	case <-attached:
 	case <-time.After(5 * time.Second):

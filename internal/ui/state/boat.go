@@ -220,6 +220,17 @@ func (s *AppState) ThreadSandboxStatus(threadID string) BoatStatus {
 	return s.SandboxStatus(s.threadHostID(threadID))
 }
 
+// SandboxProblem is what is wrong with a sandbox, or with its connection while
+// that is up.
+func (s *AppState) SandboxProblem(sb protocol.SandboxInstance) string {
+	if sb.LastError == "" && sb.HostID != "" {
+		if h, ok := s.HostByID(sb.HostID); ok && h.Status == protocol.HostStatusOnline {
+			return h.LastError
+		}
+	}
+	return sb.LastError
+}
+
 // SandboxInstanceStatus returns the live lifecycle status for a sandbox card in
 // Machines & sandboxes (combining sandbox state with live host connection state).
 func (s *AppState) SandboxInstanceStatus(sb protocol.SandboxInstance) BoatStatus {

@@ -78,7 +78,7 @@ func (s *Server) askHubForIssues(ctx context.Context, path string, body []byte) 
 	case err == nil && status == http.StatusForbidden:
 		return nil, errNotManaged
 	case err == nil && status == http.StatusNotFound:
-		return nil, refuse(protocol.ErrCodeUnsupported, "The Nova hub keeps the issues, but it runs an older version that can't share them with a VM. Update it first.")
+		return nil, refuse(protocol.ErrCodeUnsupported, "%s", s.hubTooOld("The Nova hub keeps the issues, but it runs an older version that can't share them with a VM. Update it first."))
 	case err != nil || status != http.StatusOK || json.Unmarshal(raw, &reply) != nil:
 		return nil, errHubSilent
 	case reply.Error != nil:
