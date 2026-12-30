@@ -39,7 +39,9 @@ func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return protocol.Thread{}, err
 	}
-	if err := s.mayStartCaptain(ctx, hostID, p.ThreadID); err != nil {
+	done, err := s.placeCaptain(ctx, hostID, p.ThreadID)
+	defer done()
+	if err != nil {
 		if th, terr := s.threadAnywhere(ctx, p.ThreadID); p.HostID == "" && terr == nil && th.Kind == protocol.ThreadKindCaptain {
 			return th, nil // Already one, from before.
 		}
