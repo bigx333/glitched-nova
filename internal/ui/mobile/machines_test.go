@@ -402,3 +402,23 @@ func TestBoatSignInOnThePhone(t *testing.T) {
 		t.Fatalf("signed in, on %+v: %q", sh.Page, tt.Texts())
 	}
 }
+
+// Another novad can be the sandbox's hub. This one then still reaches it, and
+// says so as the desktop does.
+func TestSandboxSaysWhatIsWrongWithItsConnection(t *testing.T) {
+	st, _, tt := machinesPhone(t, sandboxItem+"sbx")
+	const reason = "Another Nova is connected as this machine's hub"
+	for _, status := range []protocol.HostStatus{protocol.HostStatusOnline, protocol.HostStatusOffline} {
+		for i := range st.Sandboxes {
+			if st.Sandboxes[i].ID == "sbx" {
+				st.Sandboxes[i].HostID, st.Sandboxes[i].LastError = "sbx-host", ""
+			}
+		}
+		st.UpsertHost(protocol.Host{ID: "sbx-host", Kind: protocol.HostKindSandbox, Status: status, LastError: reason})
+		st.Touch(state.DomainData)
+		advanceFrames(tt, 300*time.Millisecond)
+		if got := tt.HasText(reason); got != (status == protocol.HostStatusOnline) {
+			t.Errorf("%s: shown: %v", status, got)
+		}
+	}
+}

@@ -322,3 +322,33 @@ func TestRemovableSkillHasAButton(t *testing.T) {
 		t.Fatalf("removed %v", removed)
 	}
 }
+
+// The scope menu offers Project only to a skill that has a project: the hub
+// refuses it otherwise (CAP-224).
+func TestScopeMenuOffersOnlyWhatWorks(t *testing.T) {
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	st.Skills = []protocol.Skill{
+		{ID: "global", Name: "tidy", Scope: "global", Enabled: true},
+		{ID: "project", Name: "ship", Scope: "project", ProjectID: "p", Enabled: true},
+	}
+	st.Navigate(state.Route{Kind: state.RouteExplore})
+	for id, label := range map[string]string{"global": "Scope: Global", "project": "Scope: Project"} {
+		pg.Explore.SelectedSkillID.Set(id)
+		frames(tt)
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+		var offered []string
+		for _, a := range tt.AccessAll() {
+			if a.Role == ui.RoleMenuItemRadio {
+				offered = append(offered, a.Name)
+			}
+		}
+		if want := id == "project"; slices.Contains(offered, "Project") != want || !slices.Contains(offered, "Drive") {
+			t.Errorf("%s: offers %q", id, offered)
+		}
+		tt.Key(0, ui.KeyEscape)
+		frames(tt)
+	}
+}

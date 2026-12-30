@@ -101,8 +101,9 @@ type Config struct {
 	LocalStatus    func() (activeRuns int, activeTerminals int, capabilities []string)
 	// PeerSession runs alongside each peer connection until ctx ends. Connect
 	// waits, up to peerSessionReadyTimeout, for it to call ready or return, so
-	// that work started on the peer right after Connect can rely on it.
-	PeerSession func(ctx context.Context, host protocol.Host, cli *client.Client, ready func())
+	// that work started on the peer right after Connect can rely on it. What it
+	// gives to problem is the host's LastError until it gives "".
+	PeerSession func(ctx context.Context, host protocol.Host, cli *client.Client, ready func(), problem func(string))
 }
 
 type storedSecret struct {
@@ -124,6 +125,7 @@ type peerConn struct {
 	status          protocol.HostStatus
 	latencyMs       int64
 	lastError       string
+	problem         string // of the peer session
 	lastSeenAt      *time.Time
 	activeRuns      int
 	activeTerminals int
@@ -863,8 +865,26 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	m.mu.RLock()
 	existingPeer := m.peers[hostID]
 	m.mu.RUnlock()
-	if !wake && existingPeer != nil && existingPeer.client != nil && existingPeer.client.State() == client.StateConnected {
-		return m.enrichHost(host), nil
+	if !wake && existingPeer != nil && existingPeer.client != nil {
+		switch existingPeer.client.State() {
+		case client.StateConnected:
+			return m.enrichHost(host), nil
+		case client.StateReconnecting:
+			// Stopping it for an attempt of its own would leave nobody to dial
+			// again if that fails.
+			err := m.redialNow(ctx, host, existingPeer)
+			if err == nil {
+				return m.enrichHost(host), nil
+			}
+			if !errors.Is(err, errMoved) { // It can't follow there, but a new one can.
+				// The peer itself shows that another machine answers. If only the
+				// caller or the manager went away, nothing has failed.
+				if !errors.Is(err, ErrHostIdentityMismatch) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrManagerClosed) {
+					m.noteFailure(ctx, host, err)
+				}
+				return protocol.Host{}, err
+			}
+		}
 	}
 
 	// Remove stale peers before publishing progress. Otherwise enrichHost
@@ -1151,6 +1171,29 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	m.emitHostHint(protocol.HintUpdate, saved.ID)
 	m.emitThreadsHint(host.ID)
 	return m.enrichHost(saved), nil
+}
+
+// redialNow has a peer that connects again by itself do so now, and returns how
+// that went. After a failure it goes on.
+func (m *Manager) redialNow(ctx context.Context, host protocol.Host, pc *peerConn) error {
+	var err error
+	if host.Transport == protocol.HostTransportSSH && host.SSH != nil {
+		_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
+	}
+	if err == nil {
+		err = pc.client.RedialNow(ctx)
+	}
+	m.mu.RLock()
+	left := m.peers[host.ID] != pc
+	m.mu.RUnlock()
+	if left {
+		_ = m.sshTunnels.Disconnect(host.ID)
+		return ErrManagerClosed
+	}
+	if err != nil {
+		return fmt.Errorf("hosts: connect %s: %w", host.ID, err)
+	}
+	return nil
 }
 
 // redialConfig is how a peer connects again by itself: over the route that the
@@ -1860,9 +1903,18 @@ func (m *Manager) startPeerSession(ctx, peerCtx context.Context, pc *peerConn, h
 	readyCh := make(chan struct{})
 	var once sync.Once
 	ready := func() { once.Do(func() { close(readyCh) }) }
+	problem := func(text string) {
+		pc.mu.Lock()
+		news := pc.problem != text
+		pc.problem = text
+		pc.mu.Unlock()
+		if news {
+			m.emitHostHint(protocol.HintUpdate, host.ID)
+		}
+	}
 	pc.wg.Go(func() {
 		defer ready()
-		m.cfg.PeerSession(peerCtx, host, pc.client, ready)
+		m.cfg.PeerSession(peerCtx, host, pc.client, ready, problem)
 	})
 	timer := time.NewTimer(peerSessionReadyTimeout)
 	defer timer.Stop()
@@ -2137,7 +2189,7 @@ func (m *Manager) enrichHost(h protocol.Host) protocol.Host {
 		pc.mu.RLock()
 		h.Status = pc.status
 		h.LatencyMs = pc.latencyMs
-		h.LastError = pc.lastError
+		h.LastError = cmp.Or(pc.lastError, pc.problem)
 		if pc.lastSeenAt != nil {
 			t := *pc.lastSeenAt
 			h.LastSeenAt = &t
@@ -2280,7 +2332,18 @@ func (m *Manager) noteFailure(ctx context.Context, host protocol.Host, err error
 	if host.Kind == protocol.HostKindSandbox && m.cfg.SandboxFailure != nil {
 		reason = m.cfg.SandboxFailure(host.ID, err)
 	}
-	m.updatePersistedStatus(context.WithoutCancel(ctx), host.ID, protocol.HostStatusError, reason, 0, nil)
+	m.mu.RLock()
+	pc := m.peers[host.ID]
+	m.mu.RUnlock()
+	if pc != nil { // It still redials, and clears this once it is back.
+		pc.mu.Lock()
+		if pc.status != protocol.HostStatusOnline {
+			pc.status, pc.lastError = protocol.HostStatusError, reason
+		}
+		pc.mu.Unlock()
+	} else {
+		m.updatePersistedStatus(context.WithoutCancel(ctx), host.ID, protocol.HostStatusError, reason, 0, nil)
+	}
 	m.emitHostHint(protocol.HintUpdate, host.ID)
 }
 

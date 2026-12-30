@@ -3,7 +3,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -139,83 +138,6 @@ func isMacOSLaunchArg(arg string) bool {
 	return false
 }
 
-// terminalHostTracker keeps a thread-safe mapping from workspace root to remote
-// HostID updated on the UI thread when rendering threads, so TerminalOpener can
-// target remote peer/sandbox hosts without touching AppState off the UI thread.
-type terminalHostEntry struct {
-	hostID   string
-	threadID string
-}
-
-type terminalHostTracker struct {
-	mu         sync.RWMutex
-	byRoot     map[string]terminalHostEntry
-	activeHost string
-	activeTID  string
-}
-
-func newTerminalHostTracker() *terminalHostTracker {
-	return &terminalHostTracker{
-		byRoot: make(map[string]terminalHostEntry),
-	}
-}
-
-func (t *terminalHostTracker) recordThread(st *state.AppState, threadID string) {
-	if t == nil || st == nil || threadID == "" {
-		return
-	}
-	th, ok := st.FindThread(threadID)
-	if !ok || th == nil {
-		t.mu.Lock()
-		t.activeHost = ""
-		t.activeTID = threadID
-		t.mu.Unlock()
-		return
-	}
-	hostID := strings.TrimSpace(th.HostID)
-	root := strings.TrimSpace(th.WorktreePath)
-	if pr, ok := st.ProjectOfThread(th); ok {
-		hostID, root = cmp.Or(hostID, strings.TrimSpace(pr.HostID)), cmp.Or(root, strings.TrimSpace(pr.RootPath))
-	}
-	if !st.IsRemoteHost(hostID) {
-		hostID = ""
-	}
-	t.mu.Lock()
-	t.activeHost = hostID
-	t.activeTID = threadID
-	if root != "" {
-		t.byRoot[root] = terminalHostEntry{
-			hostID:   hostID,
-			threadID: threadID,
-		}
-	}
-	t.mu.Unlock()
-}
-
-func (t *terminalHostTracker) resolve(workspaceRoot string) (hostID, threadID string) {
-	if t == nil {
-		return "", ""
-	}
-	root := strings.TrimSpace(workspaceRoot)
-	t.mu.RLock()
-	if root != "" {
-		if entry, ok := t.byRoot[root]; ok {
-			t.mu.RUnlock()
-			if entry.hostID == "local" {
-				entry.hostID = ""
-			}
-			return entry.hostID, entry.threadID
-		}
-	}
-	hid := t.activeHost
-	tid := t.activeTID
-	t.mu.RUnlock()
-	if hid == "local" {
-		hid = ""
-	}
-	return hid, tid
-}
-
 // activeThreadHostID resolves the target HostID for the currently active thread tab.
 func activeThreadHostID(st *state.AppState) string {
 	if st == nil {
@@ -294,28 +216,20 @@ func bindBrowserLifetimes(st *state.AppState, paneMgr *panes.Manager) {
 	}
 }
 
-// newTerminalOpener returns a panes.TerminalOpener backed by client.OpenTerminalConn
-// with automatic session creation and stale-session recovery.
+// newTerminalOpener returns a panes.TerminalOpener that makes a new shell in
+// place of one that the hub doesn't know any more.
 func newTerminalOpener(backend *clientBackend) panes.TerminalOpener {
-	return newTerminalOpenerWithTracker(backend, nil)
-}
-
-func newTerminalOpenerWithTracker(backend *clientBackend, tracker *terminalHostTracker) panes.TerminalOpener {
-	return func(ctx context.Context, workspaceRoot, existingSessionID string) (io.ReadWriteCloser, string, error) {
-		if existingSessionID != "" {
-			conn, id, err := backend.OpenShell(ctx, existingSessionID, terminals.Place{})
+	return func(ctx context.Context, id string, p terminals.Place) (io.ReadWriteCloser, string, error) {
+		if id != "" {
+			conn, got, err := backend.OpenShell(ctx, id, p)
 			var gone *protocol.RPCError
 			if !errors.As(err, &gone) || gone.Code != protocol.ErrCodeNotFound {
 				// If it failed, the shell may well run on: a new one in its
 				// place would leave it out of reach.
-				return conn, id, err
+				return conn, got, err
 			}
 		}
-		// When connected to a VPS hub and targeting the hub itself, HostID is ""
-		// so TerminalCreate opens a PTY directly on the VPS. For remote peer/sandbox
-		// threads, tracker supplies the peer HostID (and ThreadID) so the hub proxies the PTY.
-		hostID, threadID := tracker.resolve(workspaceRoot)
-		return backend.OpenShell(ctx, "", terminals.Place{HostID: hostID, ThreadID: threadID, Root: workspaceRoot})
+		return backend.OpenShell(ctx, "", p)
 	}
 }
 
@@ -583,9 +497,8 @@ func runGUI(args []string) error {
 			hubMgr.LoadInitialProfiles()
 		}
 
-		termHosts := newTerminalHostTracker()
 		paneMgr := panes.NewManager()
-		paneMgr.TerminalOpener = newTerminalOpenerWithTracker(backend, termHosts)
+		paneMgr.TerminalOpener = newTerminalOpener(backend)
 		paneMgr.OnOpenExternalEditor = func(path string) {
 			targetHostID := activeThreadHostID(st)
 			if !st.IsLocalMacHost(targetHostID) {
@@ -606,11 +519,6 @@ func runGUI(args []string) error {
 		pg.CheckPermission = permissionflow.Check
 
 		routes := buildRouteRenderer(paneMgr, pg)
-		origRenderThread := routes.RenderThread
-		routes.RenderThread = func(st *state.AppState, threadID string) ui.Element {
-			termHosts.recordThread(st, threadID)
-			return origRenderThread(st, threadID)
-		}
 
 		visualDataDir := ""
 		if pathsErr == nil {

@@ -3,11 +3,11 @@ package main
 import (
 	"log"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"glitched-nova/internal/notice"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
@@ -217,11 +217,7 @@ func (n *phoneNotifier) tell(threadID, request, title, subtitle, body string) {
 
 // link is the ID of the notification about a thread of the hub on screen.
 func (n *phoneNotifier) link(threadID string) string {
-	link := url.URL{Scheme: "nova", Host: "thread", Path: "/" + threadID}
-	if hub := n.st.ActiveHub.ID; hub != "" {
-		link.RawQuery = url.Values{"hub": {hub}}.Encode()
-	}
-	return link.String()
+	return notice.ThreadLink(threadID, n.st.ActiveHub.ID)
 }
 
 // post runs fn off the UI thread, after those before it.

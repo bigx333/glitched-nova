@@ -247,6 +247,11 @@ func TestCredentialsInUnreadableAddresses(t *testing.T) {
 		{"ssh://git@exa%mple/x", "ssh://git@exa%mple/x", nil},
 		{"git@github.com:a/b.git", "git@github.com:a/b.git", nil},
 		{"https://exa^mple.com/x", "https://exa^mple.com/x", nil},
+		{"https://example.com/x.git?private_token=fake%2Btoken", "https://example.com/x.git", []string{"private_token=fake%2Btoken", "fake%2Btoken", "fake+token"}},
+		{"https://me:pass@example.com/x.git?a=1#fragment", "https://xxxxx:xxxxx@example.com/x.git", []string{"pass", "me", "a=1#fragment", "fragment"}},
+		{"ssh://git@example.com/x.git?token=faketoken", "ssh://git@example.com/x.git", []string{"token=faketoken", "faketoken"}},
+		{"https://me:pa#ss?@example.com/x", "https://xxxxx", []string{"pa#ss?", "me", "me:pa#ss?@example.com/x", "ss?@example.com/x", "@example.com/x"}},
+		{"https://example.com:bad/x?mail=a@b.example&t=faketoken", "https://xxxxx", []string{"bad/x?mail=a", "example.com", "example.com:bad/x?mail=a@b.example&t=faketoken", "mail=a@b.example&t=faketoken", "a@b.example", "faketoken"}},
 	} {
 		if got := RedactURL(c.url); got != c.redacted {
 			t.Errorf("RedactURL(%q) = %q, want %q", c.url, got, c.redacted)

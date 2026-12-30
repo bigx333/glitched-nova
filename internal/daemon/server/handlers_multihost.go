@@ -2324,6 +2324,7 @@ func (s *Server) reconcileCachedCaptainsForHost(hostID string, active []protocol
 			if _, ok := activeIDs[id]; !ok {
 				delete(s.remoteThreadMeta, id)
 				delete(s.remoteThreads, id)
+				delete(s.listedThreads, id)
 			}
 		}
 	}
@@ -3189,6 +3190,7 @@ func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protoco
 			}
 		}
 	}
+	s.noteAnswers(ctx, out)
 	return append(out, s.keptThreads(ctx)...)
 }
 
@@ -3252,6 +3254,7 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 	if owner := s.remoteThreads[threadID]; owner == "" || owner == hostID {
 		delete(s.remoteThreads, threadID)
 		delete(s.remoteThreadMeta, threadID)
+		delete(s.listedThreads, threadID)
 	}
 	delete(s.disputedThreads, threadID)
 	delete(s.threadRoutes, threadID)
@@ -3283,6 +3286,8 @@ func (s *Server) forgetRemoteHost(hostID string) {
 		}
 	}
 	maps.DeleteFunc(s.threadRoutes, func(_, way string) bool { return way == hostID })
+	maps.DeleteFunc(s.listedThreads, func(_ string, l listedThread) bool { return l.hostID == hostID })
+	maps.DeleteFunc(s.wholeLists, func(p protocol.ThreadListParams, _ uint64) bool { return p.HostID == hostID })
 	for id, meta := range s.remoteThreadMeta {
 		if meta.HostID == hostID {
 			delete(s.remoteThreadMeta, id)
@@ -3569,9 +3574,9 @@ func (s *Server) resolveRequestHost(ctx context.Context, requestID string) strin
 	return ""
 }
 
-// answerHost returns the machine that an answer goes to and the request there,
-// or "" for this machine. It refuses an answer whose thread, machine and
-// request don't belong together.
+// answerHost returns the machine that an answer goes to, or "" for this one, and
+// the request there if the answer doesn't name its thread. It refuses an answer
+// whose thread and machine don't belong together.
 func (s *Server) answerHost(ctx context.Context, p protocol.RequestResolveParams) (string, protocol.RuntimeRequest, error) {
 	var there protocol.RuntimeRequest
 	if p.ThreadID == "" {
@@ -3581,17 +3586,7 @@ func (s *Server) answerHost(ctx context.Context, p protocol.RequestResolveParams
 	if p.HostID != "" && (s.isRemoteHost(p.HostID) != (hostID != "") || hostID != "" && p.HostID != hostID) {
 		return "", there, refuse(protocol.ErrCodeConflict, "The thread that asks isn't on the machine this answer is for. Nothing was answered.")
 	}
-	if hostID == "" {
-		return "", there, nil // the engine compares the thread
-	}
-	// An older novad there looks at the ID only.
-	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
-		return "", there, err
-	}
-	if there.ThreadID != p.ThreadID {
-		return "", there, refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
-	}
-	return hostID, there, nil
+	return hostID, there, nil // sendAnswer or the engine compares the thread
 }
 
 // onlyHostWithRequest finds a request and its machine by the ID alone, which is
@@ -3761,6 +3756,10 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 		cp.Seq = 0
 		ev.Hint = &cp
 		s.noteRemoteVisualHint(cp)
+		if cp.HostIsBack {
+			s.endRemoteHistoryBackoff(cp.Scopes.HostID)
+			s.pushOpenRequests(cp.Scopes.HostID)
+		}
 		if cp.Table == protocol.TableThreads && cp.Op == protocol.HintDelete {
 			deletedThreadID = strings.TrimSpace(cp.EntityID)
 			deletedHostID = strings.TrimSpace(cp.Scopes.HostID)

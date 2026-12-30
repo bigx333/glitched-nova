@@ -379,3 +379,56 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 		eventually(t, 20*time.Second, func() bool { return hub.Hosts().ConnectedPeerClient(id) != nil }, id+" isn't connected")
 	}
 }
+
+// A second novad, as one with a copy of the hub's data, finds the place taken.
+// Its machine list says why, until the first hub stops.
+func TestSecondHubIsRefusedAndSaysWhy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	box := startPoolServer(t, ctx, server.Config{})
+	connect := func(version string) (*server.Server, func() string) {
+		hub := startPoolServer(t, ctx, server.Config{Version: version})
+		host, err := hub.Hosts().AddHost(ctx, protocol.HostAddParams{
+			ID: box.HostID(), Name: "box", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportDirect,
+			HTTPURL: box.URL(), WSURL: box.WSURL(), Token: box.Tokens().Full,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		if _, err := hub.Hosts().Connect(ctx, host.ID); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(started); took > 4*time.Second {
+			t.Errorf("connecting took %s", took)
+		}
+		return hub, func() string {
+			h, err := hub.Hosts().GetHost(ctx, protocol.HostGetParams{ID: host.ID})
+			if err != nil || h.Status != protocol.HostStatusOnline {
+				t.Fatalf("host %+v, %v", h, err)
+			}
+			return h.LastError
+		}
+	}
+	first, problem := connect("0.1.1")
+	eventually(t, 5*time.Second, box.AccountPool().RelayAttached, "the first hub isn't connected")
+	if text := problem(); text != "" {
+		t.Errorf("the first hub says %q", text)
+	}
+	_, problem = connect("0.1.2")
+	text := problem()
+	if !strings.Contains(text, "Another Nova is connected as this machine's hub since ") || !strings.Contains(text, "0.1.1") || strings.Contains(text, box.Tokens().Full) || strings.Contains(text, "://") {
+		t.Errorf("the second hub says %q", text)
+	}
+	if hub, _ := box.AccountPool().RelayHub(); hub.Version != "0.1.1" {
+		t.Errorf("the hub is %s", hub)
+	}
+	if err := first.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 30*time.Second, func() bool {
+		hub, ok := box.AccountPool().RelayHub()
+		return ok && hub.Version == "0.1.2" && problem() == ""
+	}, "the second hub didn't take over")
+}

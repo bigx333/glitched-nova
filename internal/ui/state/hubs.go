@@ -233,6 +233,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.Captains = nil
 	s.UnrecordedCaptains = nil
 	s.CaptainRosters = nil
+	s.archivedCrew, s.read = nil, readThreads{}
 	s.branchSwitches = nil
 	s.rosterApplied = nil
 	s.rosterListed = nil
@@ -240,6 +241,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.beginHubEpoch() // also when it is the same hub
 	s.ActiveHub = hub
 	s.hubPrefs = nil
+	s.orderSaves.forget()
 	s.AwaitHubPreferences()
 	s.CustomThemes = nil
 	s.rosterMaxGen = s.rosterFloor

@@ -218,7 +218,10 @@ func TestAgentsTabUpdatesOnlyWhatChanged(t *testing.T) {
 	// A row that changes group moves, and the others stay as they are.
 	a.set("c005", func(t *protocol.Thread) { t.NeedsAttention = true })
 	after = ids()
-	for _, name := range []string{"Release Captain", "c000", "c002", "c007"} {
+	if !a.tt.HasText("Crew needs you") {
+		t.Error("the Captain's row doesn't say that its crew needs the user")
+	}
+	for _, name := range []string{"c000", "c002", "c007"} {
 		if before[name] != after[name] {
 			t.Errorf("%s was rebuilt when another row moved", name)
 		}

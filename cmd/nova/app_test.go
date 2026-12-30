@@ -26,6 +26,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/terminals"
 )
 
 func initIntegrationGitRepo(t *testing.T) string {
@@ -361,7 +362,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 	}
 
 	// 7. Verify live PTY terminal opener through daemon + client.OpenTerminalConn.
-	termConn, termID, err := paneMgr.TerminalOpener(ctx, repoDir, "")
+	termConn, termID, err := paneMgr.TerminalOpener(ctx, "", terminals.Place{Root: repoDir})
 	if err != nil {
 		t.Fatalf("TerminalOpener: %v", err)
 	}

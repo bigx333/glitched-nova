@@ -117,10 +117,12 @@ func mapRPCError(err error) *protocol.RPCError {
 	return protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)
 }
 
-// scrubbedRPCError maps err like mapRPCError and redacts secrets from its message.
+// scrubbedRPCError maps err like mapRPCError and redacts secrets from its
+// message. Any other address in it, such as of a redirect, loses its login and
+// query too.
 func scrubbedRPCError(err error, secrets ...string) *protocol.RPCError {
 	out := *mapRPCError(err)
-	out.Message = git.ScrubSecrets(out.Message, secrets...)
+	out.Message = withoutURLSecrets(git.ScrubSecrets(out.Message, secrets...))
 	return &out
 }
 
@@ -202,6 +204,13 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodWorktreeInstallRift:
 		return s.handleWorktreeRPC(ctx, req)
 
+	case methodProjectCloneAddress:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		proj, err := s.store.GetProject(ctx, p.ID)
+		return s.cloneAddress(ctx, proj), err
 	case methodIssueExport:
 		p, err := decodeParams[issueExportParams](req.Params)
 		if err != nil {
@@ -261,6 +270,10 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		return s.handleReplyActionList(ctx, req)
 	case protocol.MethodReplyActionPress:
 		return s.handleReplyActionPress(ctx, req)
+
+	case protocol.MethodPushStatus, protocol.MethodPushSetKeys, protocol.MethodPushRemoveKeys, protocol.MethodPushRegister,
+		protocol.MethodPushUnregister, protocol.MethodPushPresence:
+		return s.handlePushRPC(ctx, req)
 
 	// --- 6. request.* ---
 	case protocol.MethodRequestList,

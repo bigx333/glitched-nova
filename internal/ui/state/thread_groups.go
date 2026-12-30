@@ -119,7 +119,7 @@ func (s *AppState) projectThreadGroups(threads []protocol.Thread) []ThreadGroup 
 		}
 		groups = append(groups, ThreadGroup{
 			Key:       "proj-" + proj.ID,
-			Title:     proj.Name,
+			Title:     s.ProjectLabel(proj),
 			ProjectID: proj.ID,
 			Threads:   list,
 		})

@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/terminals"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
 )
@@ -182,7 +183,7 @@ func TestClosingConnectingShellClosesOpenedConn(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var opened atomic.Pointer[trackingConn]
-	mgr.TerminalOpener = func(context.Context, string, string) (io.ReadWriteCloser, string, error) {
+	mgr.TerminalOpener = func(context.Context, string, terminals.Place) (io.ReadWriteCloser, string, error) {
 		close(started)
 		<-release
 		a, b := net.Pipe()
@@ -227,7 +228,7 @@ func TestReconnectWhileConnectingStartsNewAttempt(t *testing.T) {
 	var firstConn atomic.Pointer[trackingConn]
 	secondOpened := make(chan struct{})
 
-	mgr.TerminalOpener = func(context.Context, string, string) (io.ReadWriteCloser, string, error) {
+	mgr.TerminalOpener = func(context.Context, string, terminals.Place) (io.ReadWriteCloser, string, error) {
 		n := calls.Add(1)
 		a, b := net.Pipe()
 		go func() { _, _ = io.Copy(io.Discard, b) }()
@@ -274,7 +275,7 @@ func TestReconnectWhileConnectingStartsNewAttempt(t *testing.T) {
 	t.Fatalf("pane did not finish reconnecting cleanly (firstClosed=%v, texts=%q)",
 		firstConn.Load() != nil && firstConn.Load().closed.Load(), tt.Texts())
 }
-func pipeTerminal(context.Context, string, string) (io.ReadWriteCloser, string, error) {
+func pipeTerminal(context.Context, string, terminals.Place) (io.ReadWriteCloser, string, error) {
 	a, b := net.Pipe()
 	go func() { _, _ = io.Copy(io.Discard, b) }()
 	return a, "sess-1", nil

@@ -53,10 +53,7 @@ func (tc bulk) run(st *state.AppState, ids []string) {
 			if err == nil {
 				ok++
 				if tc.gone {
-					isIt := func(th protocol.Thread) bool { return th.ID == id }
-					st.Threads = slices.DeleteFunc(st.Threads, isIt)
-					st.Captains = slices.DeleteFunc(st.Captains, isIt)
-					st.Archived.List = slices.DeleteFunc(st.Archived.List, isIt)
+					st.ForgetThread(id)
 					st.Touch(state.DomainThreads)
 				}
 			} else if ask := protocol.SandboxDeletesToConfirm(err); tc.ask != nil && len(ask) > 0 {

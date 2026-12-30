@@ -339,3 +339,6 @@ func ActsOn(method string) bool {
 	_, ok := actsOn[method]
 	return ok
 }
+
+// ForgetAnswer is what follows the delivery of the answer commandID.
+func (s *Server) ForgetAnswer(commandID string) { s.forgetAnswer(commandID) }

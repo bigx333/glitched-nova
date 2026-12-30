@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -555,10 +556,13 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		if err != nil {
 			return protocol.Thread{}, err
 		}
-		cloneURL = protocol.ProjectCloneURL(project)
+		cloneURL = s.cloneAddress(ctx, project)
 	}
 	if p.Crew != nil && p.Crew.Project != nil && projectID == "" {
-		project.Name, cloneURL = p.Crew.Project.Name, p.Crew.Project.CloneURL
+		project.Name, project.DefaultBranch, cloneURL = p.Crew.Project.Name, p.Crew.Project.DefaultBranch, p.Crew.Project.CloneURL
+	}
+	if branch != "" && cloneURL == "" {
+		return protocol.Thread{}, branchNotPushed(branch)
 	}
 	if p.Captain != nil && cloneURL == "" {
 		return protocol.Thread{}, errors.New("selected project has no Git remote URL to clone into the sandbox")
@@ -568,7 +572,7 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 	if err := s.callLocal(ctx, protocol.MethodSandboxCreate, protocol.SandboxCreateParams{
 		ProviderID: provider,
 		Name:       launchSandboxName(provider, p.Title),
-		RepoURL:    cloneURL,
+		RepoURL:    protocol.WithoutLogin(cloneURL),
 		Ephemeral:  true,
 		LaunchID:   p.ID,
 	}, &sb); err != nil {
@@ -598,25 +602,37 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 
 	var clone protocol.ProjectCloneResult
 	var cloneErr error
+	picked := branch != "" // The apps send none if the user didn't pick one.
+	if !picked {
+		branch = strings.TrimSpace(project.DefaultBranch)
+	}
 	if cloneURL != "" {
 		req := protocol.ProjectCloneParams{
-			HostID: hostID, RemoteURL: cloneURL, Branch: branch, LaunchID: p.ID,
+			HostID: hostID, RemoteURL: cloneURL, Branch: branch, NoTag: true, LaunchID: p.ID,
 			CreateProject: &protocol.ProjectCreateParams{Name: project.Name, DefaultBranch: branch},
 		}
 		cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone)
 		if cloneErr != nil && branch != "" && isMissingRemoteBranch(cloneErr) {
-			if p.Crew != nil {
-				return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Branch %q isn't on the Git remote. Push it first.", branch)
+			if picked {
+				return protocol.Thread{}, branchNotPushed(branch)
 			}
-			// The branch may exist only on the hub. Use the remote's default.
+			// The project's default may exist only on the hub. Use the remote's.
+			detail := fmt.Sprintf("Branch %q isn't on the Git remote, using the remote's default", branch)
 			req.Branch, req.CreateProject.DefaultBranch, branch = "", "", ""
-			cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone)
+			if cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone); cloneErr == nil {
+				s.emitSetupProgress(p.ID, protocol.LaunchStepClone, "", detail, "done", "")
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return protocol.Thread{}, err
 	}
 
+	if cloneErr != nil {
+		err := cloneFailure(cloneErr)
+		s.emitSetupProgress(p.ID, protocol.LaunchStepClone, "", "", "error", err.Message)
+		return protocol.Thread{}, err
+	}
 	if clone.Project != nil {
 		id := project.ID
 		if id == "" { // The Captain's machine has it, and maybe the hub too.
@@ -628,9 +644,6 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 	}
 
 	if p.Captain != nil {
-		if cloneErr != nil {
-			return protocol.Thread{}, cloneErr
-		}
 		c := p.Captain
 		c.HostID, c.ProjectID, c.WorktreeMode, c.WorktreePath = hostID, clone.Project.ID, "checkout", ""
 		c.Branch = firstString(branch, clone.Project.DefaultBranch)
@@ -638,9 +651,6 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 	}
 	t := p.Thread
 	t.HostID, t.WorktreePath = hostID, ""
-	if p.Crew != nil && cloneErr != nil {
-		return protocol.Thread{}, fmt.Errorf("the repository could not be cloned: %w", cloneErr)
-	}
 	if clone.Project != nil && p.Crew != nil && t.WorktreeMode == "worktree" {
 		t.ProjectID, t.BaseBranch = clone.Project.ID, firstString(branch, clone.Project.DefaultBranch)
 	} else if clone.Project != nil {
@@ -648,11 +658,7 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 		t.BaseBranch = firstString(branch, clone.Project.DefaultBranch)
 	} else {
 		if t.ProjectID != "" {
-			detail := "No Git remote, continuing in an empty workspace"
-			if cloneErr != nil {
-				detail = "Clone failed, continuing in an empty workspace: " + mapRPCError(cloneErr).Message
-			}
-			s.emitSetupProgress(p.ID, protocol.LaunchStepClone, "", detail, "done", "")
+			s.emitSetupProgress(p.ID, protocol.LaunchStepClone, "", "No Git remote, continuing in an empty workspace", "done", "")
 		}
 		t.ProjectID, t.WorktreeMode, t.BaseBranch = "", "scratch", ""
 	}
@@ -700,7 +706,7 @@ func (s *Server) cloneAndCreateProject(ctx context.Context, clone protocol.Proje
 	}
 	create.HostID, create.RootPath = clone.HostID, res.Path
 	create.Name = firstString(create.Name, res.Checkout.RepoFullName, filepath.Base(res.Path))
-	create.RepoURL = firstString(create.RepoURL, res.Checkout.RemoteURL, git.RedactURL(git.NormalizeCloneURL(clone.RemoteURL)))
+	create.RepoURL = firstString(create.RepoURL, res.Checkout.RemoteURL, protocol.WithoutLogin(git.NormalizeCloneURL(clone.RemoteURL)))
 	create.DefaultBranch = firstString(create.DefaultBranch, res.Checkout.DefaultBranch, res.Checkout.Branch)
 	res.Project = &protocol.Project{}
 	if err := s.callLocal(ctx, protocol.MethodProjectCreate, create, res.Project); err != nil {
@@ -730,6 +736,57 @@ func (s *Server) suggestedSetup(ctx context.Context, hostID, path, projectID str
 		return nil
 	}
 	return &setup
+}
+
+func branchNotPushed(branch string) error {
+	return refuse(protocol.ErrCodePrecondition, "Branch %q isn't on the Git remote. Push it first.", branch)
+}
+
+var (
+	gitSaid = regexp.MustCompile(`(?s)^git .*?\(exit -?\d+\): (.*)`)
+	// What git, ssh and the Git host say about the cause.
+	cloneCause = regexp.MustCompile(`(?i)^ssh: |no space left|quota exceeded|permission denied|host key verification failed|could not resolve|repository not found|access denied`)
+)
+
+// cloneFailure says in one sentence why git could not clone, without the
+// command. Errors of others, such as a lost connection, are kept whole.
+func cloneFailure(err error) *protocol.RPCError {
+	rpcErr := *mapRPCError(err)
+	m := gitSaid.FindStringSubmatch(rpcErr.Message)
+	if m == nil {
+		rpcErr.Message = "The repository could not be cloned: " + rpcErr.Message
+		return &rpcErr
+	}
+	reason := "git gave no reason"
+	lines := strings.Split(m[1], "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+	// Git says only this when ssh ends. Its own words stand before.
+	lines = slices.DeleteFunc(lines, func(l string) bool {
+		return l == "" || strings.HasPrefix(l, "Cloning into ") || strings.HasPrefix(l, "Warning: ")
+	})
+	if i := slices.Index(lines, "fatal: Could not read from remote repository."); i > 0 {
+		lines = lines[:i]
+	}
+	for _, tells := range []func(string) bool{
+		cloneCause.MatchString,
+		func(l string) bool { return strings.HasPrefix(l, "fatal: ") || strings.HasPrefix(l, "error: ") },
+		func(string) bool { return true }, // Such as "signal: killed".
+	} {
+		i := slices.IndexFunc(lines, tells)
+		if i < 0 {
+			continue
+		}
+		reason = lines[i]
+		for _, prefix := range []string{"remote: ", "fatal: ", "error: ", "ERROR: ", "ssh: "} {
+			reason = strings.TrimPrefix(reason, prefix)
+		}
+		reason = strings.TrimRight(reason, ".:")
+		break
+	}
+	rpcErr.Message = "Git could not clone the repository: " + reason + "."
+	return &rpcErr
 }
 
 func isMissingRemoteBranch(err error) bool {

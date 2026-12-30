@@ -3357,7 +3357,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		if len(mb.threadParams) != 1 {
 			t.Fatalf("expected 1 launch, got %+v", mb.threadParams)
 		}
-		if tp := mb.threadParams[0]; tp.HostID != "cloud:boat" || tp.ProjectID != "proj-cloud-1" || tp.BaseBranch != "main" {
+		if tp := mb.threadParams[0]; tp.HostID != "cloud:boat" || tp.ProjectID != "proj-cloud-1" || tp.BaseBranch != "" {
 			t.Fatalf("unexpected launch params for cloud repo: %+v", tp)
 		}
 		if calls := mb.setupCalls(); len(calls) != 0 {

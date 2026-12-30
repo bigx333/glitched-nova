@@ -79,6 +79,7 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 			parent := s.agentSelf(ctx)
 			if known, perr := s.store.GetProject(ctx, firstString(p.ProjectID, parent.ProjectID)); perr == nil {
 				project = launchProject(known)
+				project.CloneURL = s.cloneAddress(ctx, known)
 			}
 			inheritModel(&p, parent)
 			return s.startCrew(ctx, p, captain, s.effectivePermissionMode(ctx, captain), project)
@@ -158,7 +159,9 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	}
 	if project != nil {
 		params.ProjectName = project.Name
-		if target.provider != "" && p.WorktreeMode != "scratch" && project.CloneURL == "" {
+		if target.provider == "" {
+			project.CloneURL = protocol.WithoutLogin(project.CloneURL) // Only compared there.
+		} else if p.WorktreeMode != "scratch" && project.CloneURL == "" {
 			return nil, noRemote(project.Name)
 		}
 	}
@@ -169,7 +172,7 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		}
 		params.Thread.HostID = protocol.CloudProviderHostPrefix + string(target.provider)
 		if p.WorktreeMode == "scratch" {
-			params.Thread.ProjectID, params.Crew.Project = "", nil
+			params.Thread.ProjectID, params.Thread.BaseBranch, params.Crew.Project = "", "", nil
 		}
 	}
 	threadID, err := s.launches.startCrew(params)
@@ -864,7 +867,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		// The project of the hub. That machine has its own ID for it.
 		create.Params.ProjectID, create.ProjectName, create.RepoIdentity, create.CloneURL = "", project.Name, project.RepoIdentity, protocol.ProjectCloneURL(project)
 	} else if c.Project != nil && t.ProjectID == "" {
-		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, c.Project.RepoIdentity, c.Project.CloneURL
+		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, protocol.WithoutLogin(c.Project.RepoIdentity), protocol.WithoutLogin(c.Project.CloneURL)
 	}
 	if c.ShareWith != "" && !c.OwnProject {
 		create.ProjectName, create.Params.ProjectID = "", ""
