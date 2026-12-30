@@ -729,6 +729,9 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 			}
 		}
 		s.syncSignalsFromFields(st)
+		if st.Connection == state.ConnConnected && !st.HubSwitching {
+			s.uploadNext(st) // What waited for this hub to be back.
+		}
 	})
 
 	ui.Watch(s.activeTabSig.Get, func(v, _ int) {

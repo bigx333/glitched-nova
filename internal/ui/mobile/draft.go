@@ -27,7 +27,7 @@ func (s *Shell) syncDraft(st *state.AppState) {
 	for chat, text := range s.Drafts {
 		if to := now(chat); to != chat {
 			delete(s.Drafts, chat)
-			s.Drafts[to] = text
+			s.Drafts[to] = joinDrafts(s.Drafts[to], text)
 		}
 	}
 	shows := now(s.DraftChat)
@@ -35,7 +35,7 @@ func (s *Shell) syncDraft(st *state.AppState) {
 		shows = now(hub + " " + s.currentChatThreadID(st))
 	}
 	from := cmp.Or(now(s.DraftChat), shows) // The first chat takes what is there.
-	files, same := slices.Clone(s.files().Peek()), shows == s.DraftChat
+	files, same := slices.Clone(s.files().Peek()), shows == s.DraftChat && s.Drafts[shows] == ""
 	for i, f := range files {
 		files[i].Chat = cmp.Or(now(f.Chat), from)
 		same = same && files[i].Chat == f.Chat
@@ -50,12 +50,21 @@ func (s *Shell) syncDraft(st *state.AppState) {
 		if s.DraftText != "" {
 			s.Drafts[from] = s.DraftText
 		}
-		s.DraftText = s.Drafts[shows]
-		delete(s.Drafts, shows)
+		s.DraftText = ""
 	}
+	s.DraftText = joinDrafts(s.DraftText, s.Drafts[shows])
+	delete(s.Drafts, shows)
 	s.DraftChat = shows
 	s.files().Set(files)
-	s.uploadNext(st) // Those of a hub that is back.
+}
+
+// joinDrafts keeps both texts, as when a thread had a draft before Nova knew
+// that it came from a launch that had one too.
+func joinDrafts(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "\n\n" + b
 }
 
 // shownFiles are the files of the draft in the composer.

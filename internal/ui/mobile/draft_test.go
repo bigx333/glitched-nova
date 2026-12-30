@@ -66,32 +66,45 @@ func TestPhoneKeepsADraftPerChat(t *testing.T) {
 	wantDraft(t, tt, sh, "back in the other chat", "For the other")
 }
 
-// Two hubs can have a chat with the same ID.
+// Two hubs can have a chat with the same ID. A file that waits for its upload
+// as the user leaves the hub goes there once it is back.
 func TestPhoneKeepsDraftsPerHub(t *testing.T) {
-	be, st, sh, tt, _ := pickPhone(t, "th-1", "beach.png")
-	typeDraft(tt, sh, "For the VPS")
-	pickFrom(t, tt, "Photos")
+	be, st, sh, tt, _ := pickPhone(t, "th-1", "beach.png", "notes.txt")
 	threads, vps := st.Threads, st.ActiveHub
 	other := vps
 	other.ID, other.Name = "hub-2", "Laptop"
 	visit := func(hub state.HubProfileView) {
 		st.ResetForHubSwitch()
 		st.ActiveHub, st.Threads = hub, threads
+		sh.ActiveThreadID, sh.LastThreadID, sh.ComposingNew, sh.ActiveTab = "", "", false, TabMachines
 		st.Touch(state.DomainThreads, state.DomainData, state.DomainConnection)
-		sh.ActiveThreadID, sh.LastThreadID, sh.ComposingNew = "", "", false
-		sh.Sync()
-		tt.Frame()
-		sh.openThread(st, "th-1")
 	}
-	visit(other)
+	typeDraft(tt, sh, "For the VPS")
+	be.during = func(context.Context) {
+		be.during = nil
+		visit(other)
+	}
+	pickFrom(t, tt, "Photos")
+	sh.openThread(st, "th-1")
 	wantDraft(t, tt, sh, "the same chat on another hub", "")
-	typeDraft(tt, sh, "For the laptop")
-	visit(vps)
-	wantDraft(t, tt, sh, "back on the first hub", "For the VPS", "beach.png")
 	if len(be.uploads) != 1 {
-		t.Errorf("uploaded %+v", be.uploads)
+		t.Errorf("on the other hub: uploaded %+v", be.uploads)
 	}
+	typeDraft(tt, sh, "For the laptop")
+
+	visit(vps)
+	tt.Frame()
 	visit(other)
+	tt.Frame()
+	visit(vps)
+	tt.Frame()
+	if len(be.uploads) != 2 {
+		t.Errorf("back on the first hub: uploaded %+v", be.uploads)
+	}
+	sh.openThread(st, "th-1")
+	wantDraft(t, tt, sh, "back on the first hub", "For the VPS", "beach.png", "notes.txt")
+	visit(other)
+	sh.openThread(st, "th-1")
 	wantDraft(t, tt, sh, "back on the other hub", "For the laptop")
 }
 
@@ -119,6 +132,15 @@ func TestPhoneDraftFollowsItsChat(t *testing.T) {
 	tt.Frame()
 	sh.openThread(st, launched.ID)
 	wantDraft(t, tt, sh, "the thread that it became", "Then paint it", "beach.png")
+
+	// The thread can be there, with a draft, before the launch says it is its.
+	late := st.NextPendingLaunchID()
+	sh.Drafts[hub.ID+" "+late] = "And the door"
+	launched.ID = "th-1"
+	sh.openThread(st, "th-1")
+	typeDraft(tt, sh, "Also the roof")
+	st.ApplyLaunch(protocol.Launch{ID: late, Rev: 1, Status: protocol.LaunchDone, Thread: &launched})
+	wantDraft(t, tt, sh, "a thread with two drafts", "Also the roof\n\nAnd the door")
 }
 
 // A file goes on uploading for its own chat after the user has opened another.
