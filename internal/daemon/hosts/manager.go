@@ -979,7 +979,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
 
-	ids, err := m.readProjectIDs(ctx, hostID)
+	ids, err := m.readProjectIDs(ctx, host.ID)
 	if err != nil {
 		peerCancel()
 		return cleanupOnFailure(err)
