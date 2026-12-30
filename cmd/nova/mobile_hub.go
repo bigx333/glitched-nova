@@ -26,7 +26,7 @@ import (
 const (
 	mobileHubKeychainService      = "glitched-nova.hub"
 	mobileDisableKeychainEnv      = "NOVA_DISABLE_KEYCHAIN"
-	mobileLocalHubErrMsg          = "Mobile connects to a remote Mac or VPS hub."
+	mobileLocalHubErrMsg          = "Mobile connects to a remote hub."
 	mobileTailscaleAPIKeySecretID = "__tailscale_api_key__"
 )
 
