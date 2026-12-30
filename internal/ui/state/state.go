@@ -240,6 +240,9 @@ type AppState struct {
 	rosterGen atomic.Uint64
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
+	// messageSources has the one of each thread that was read (MessageRead).
+	messageSourcesMu sync.Mutex
+	messageSources   map[string]*messageSource
 	// See MachineAsk. The last two are the newest answers that show.
 	machineAsks, machineChanges atomic.Uint64
 	hostsShown, sandboxesShown  uint64
@@ -871,6 +874,9 @@ func (s *AppState) HostDisplayName(hostID string) string {
 	}
 	if !s.IsRemoteHost(trimmed) {
 		if s != nil {
+			if !s.hubIsHere() {
+				return s.ActiveHubLabel() // as in HostPlace: the hub may call itself "This Machine"
+			}
 			if h, ok := s.HostByID("local"); ok && strings.TrimSpace(h.Name) != "" {
 				return strings.TrimSpace(h.Name)
 			}
@@ -1676,6 +1682,7 @@ func (s *AppState) RemoveThread(id string) {
 		delete(s.heldText, m.ID)
 	}
 	delete(s.textGaps, id)
+	s.endMessageReads(id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)

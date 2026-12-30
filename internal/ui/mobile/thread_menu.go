@@ -93,6 +93,33 @@ func (s *Shell) openThreadMenu(st *state.AppState, threadID string) {
 	s.threadMenu.open.Set(true)
 }
 
+// followThreadMenu does what the entry of a thread's menu does that keys lead
+// to, or opens the menu at its choices.
+func (s *Shell) followThreadMenu(st *state.AppState, threadID string, keys ...string) {
+	var rows, path []threadMenuRow
+	if th, ok := chatThread(st, threadID); ok && !th.Archived {
+		rows = threadMenuRows(st, s, *th)
+	}
+	for i, key := range keys {
+		at := slices.IndexFunc(rows, func(r threadMenuRow) bool { return r.key == key })
+		if at < 0 {
+			st.PushToast(state.ToastInfo, "The thread has changed", "Nothing was done.")
+			return
+		}
+		row := rows[at]
+		if path = append(path, row); row.more == nil {
+			row.do()
+			return
+		}
+		pg := row.more()
+		if rows = pg.rows; i == len(keys)-1 {
+			pg.thread, pg.path = threadID, path
+			s.threadMenu.page.Set(pg)
+			s.threadMenu.open.Set(true)
+		}
+	}
+}
+
 // renderThreadMenuButton shows the menu's button for the chat on screen.
 func renderThreadMenuButton(st *state.AppState, s *Shell) {
 	current := func() string {

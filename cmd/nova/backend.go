@@ -3581,7 +3581,7 @@ func (r *cdcRefresher) settle(key string, h protocol.HintEvent, err error) {
 // they are dispatched: from then on the UI thread owns them and changes them.
 // The machines are saved once they show (MachineAsk).
 func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
-	machines := r.state.AskMachines()
+	machines, reading := r.state.AskMachines(), r.state.StartMessageReadAsync(h.Scopes.ThreadID)
 	cli, hubKey, err := r.backend.readyWithHubKey()
 	if err != nil {
 		return err
@@ -3705,7 +3705,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 					r.deferCDC(msgKey, applyFn)
 					return
 				}
-				r.state.ApplyMessageList(tid, snapshot)
+				if reading.Apply(snapshot) == state.PageObsolete {
+					r.enqueue(h)
+				}
 			}
 			r.dispatchCDC(msgKey, applyFn)
 		}

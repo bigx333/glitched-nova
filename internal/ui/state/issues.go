@@ -111,6 +111,18 @@ func (s *AppState) FindIssue(id string) *protocol.Issue {
 	return nil
 }
 
+// IssueByRef returns the cached issue that a link names by its ID or its code,
+// or nil.
+func (s *AppState) IssueByRef(ref string) *protocol.Issue {
+	if iss := s.FindIssue(ref); iss != nil || ref == "" {
+		return iss
+	}
+	if i := slices.IndexFunc(s.Issues, func(iss protocol.Issue) bool { return iss.Code == ref }); i >= 0 {
+		return &s.Issues[i]
+	}
+	return nil
+}
+
 // AnyIssuePriority is an IssueFilter's Priority that lets all pass.
 const AnyIssuePriority = -1
 

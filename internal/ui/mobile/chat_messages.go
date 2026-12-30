@@ -543,10 +543,9 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 				if len(files) == 0 {
 					return
 				}
-				// The phone has nowhere to open them.
-				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(6)).Children(func() {
-					for _, f := range files {
-						Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Icon: f.Icon, Label: f.Label}).Style(mygostyle.Shrink(1), mygostyle.MinWidth(0))
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.GapX(6)).Children(func() {
+					for i, f := range files {
+						renderMessageFile(st, s, threadID, fmt.Sprintf("a-file-%s-%d", key, i), f)
 					}
 				})
 			})

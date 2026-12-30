@@ -129,9 +129,18 @@ func (s *AppState) ActiveHubLabel() string {
 // one of the next. Use SwitchToHub to drop the last hub's data as well.
 func (s *AppState) SetActiveHub(hub HubProfileView) {
 	if was := s.ActiveHub.ID; was != "" && was != hub.ID { // "" until the hubs are loaded
-		s.hubEpoch.Add(1)
+		s.beginHubEpoch()
 	}
 	s.ActiveHub = hub
+}
+
+// beginHubEpoch makes the reads under way obsolete, and forgets what they were
+// compared with.
+func (s *AppState) beginHubEpoch() {
+	s.hubEpoch.Add(1)
+	s.messageSourcesMu.Lock()
+	s.messageSources = nil
+	s.messageSourcesMu.Unlock()
 }
 
 // ApplyHubProfiles updates SavedHubs and ActiveHub from a ListHubs result.
@@ -222,7 +231,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.rosterApplied = nil
 	s.rosterListed = nil
 	s.rosterFloor = s.rosterGen.Load()
-	s.hubEpoch.Add(1) // also when it is the same hub
+	s.beginHubEpoch() // also when it is the same hub
 	s.ActiveHub = hub
 	s.hubPrefs = nil
 	s.AwaitHubPreferences()

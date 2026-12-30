@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
@@ -59,5 +60,48 @@ func TestCardAnswersFromBeforeUpgradeStayQuiet(t *testing.T) {
 	}
 	if all, err := s.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: th.ID}); err != nil || len(all) != 6 {
 		t.Errorf("%d cards after the upgrade, want 6 (%v)", len(all), err)
+	}
+}
+
+// Both ways to answer a card leave the answer for a tool call only if one still
+// waits as it is stored.
+func TestAnswerIsNotLeftForACallThatEnded(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	th, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Cards"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dismiss := range []bool{false, true} {
+		for _, ended := range []bool{false, true} {
+			req, err := s.CreateRuntimeRequestAs(ctx, protocol.RuntimeRequest{ThreadID: th.ID, RunID: "run", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "Card"}, AnswerAwaited)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ended {
+				if err := s.UpdateThreadRuntimeStateIfRun(ctx, th.ID, "run", protocol.ThreadStatusIdle, "", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if dismiss {
+				err = s.DismissRuntimeRequestAs(ctx, req.ID, AnswerAwaited)
+			} else {
+				_, err = s.WriteTx(ctx, []sqlite.Statement{AnswerProjection(req.ID, protocol.RequestStatusResolved, "{}", time.Now(), AnswerAwaited)})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := AnswerAwaited
+			if ended {
+				want = AnswerOwed
+			}
+			if got, err := s.RequestAnswerState(ctx, req.ID); err != nil || got != want {
+				t.Errorf("dismissed %v, call ended %v: %q, %v, want %q", dismiss, ended, got, err, want)
+			}
+		}
 	}
 }
