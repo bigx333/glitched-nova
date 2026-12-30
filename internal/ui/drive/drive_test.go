@@ -627,7 +627,7 @@ func TestKeepBothWithTheCopyOpenAlready(t *testing.T) {
 		{"mine, and more", "typed in the copy", "mine, and more", "typed in the copy"},
 		{"mine, and more", "mine", "mine, and more", ""},
 		{"mine", "mine", "", ""},
-		{"mine, and more", "", "mine, and more", ""}, // it isn't open
+		{"mine, and more", "", "", "mine, and more"}, // it isn't open
 	} {
 		hub, st, ds, of, to := conflict(t)
 		first, second := ReadKey("vol", "1.md"), ReadKey("vol", "1-2.md")
@@ -669,10 +669,10 @@ func TestKeepBothOfAFileThatIsGone(t *testing.T) {
 		}
 	}
 	st.Modal.OnAlt()
-	if hub.writes[len(hub.writes)-1].Path != "1.md" || *to != "1.md" || ds.Modified("vol", "1.md") != of || of.Buffer.String() != "mine, and more" {
+	if hub.writes[len(hub.writes)-1].Path != "1.md" || *to != "1.md" || ds.Modified("vol", "1.md") == nil || of.Buffer.String() != "mine, and more" {
 		t.Errorf("wrote %+v, went to %q", hub.writes, *to)
 	}
-	if of.Buffer.Set("mine"); of.Modified() {
+	if of.Buffer.Set("mine"); ds.Modified("vol", "1.md") != nil {
 		t.Error("the saved text is unsaved")
 	}
 }
