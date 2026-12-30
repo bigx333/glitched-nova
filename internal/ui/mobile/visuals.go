@@ -249,8 +249,8 @@ func mobileVisualActions(st *state.AppState, c *ui.Context) visuals.HostActions 
 			if st == nil || st.Backend == nil || strings.TrimSpace(prompt) == "" {
 				return
 			}
-			runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
-				_, err := st.Backend.SendMessage(ctx, protocol.MessageSendParams{
+			st.RunAfterAccessPick(threadID, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context, hub state.Backend) error {
+				_, err := hub.SendMessage(ctx, protocol.MessageSendParams{
 					ThreadID: threadID,
 					Text:     prompt,
 					Delivery: "auto",

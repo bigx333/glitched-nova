@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,10 +34,14 @@ type Changes struct {
 	TurnIdx int // -1 for uncommitted/pr_preview, 0..N-1 for turns
 	Turns   []protocol.TurnDiff
 	Files   []protocol.DiffFile
+	// top is the path of the repository, from which Files are named, and folder
+	// is where the thread works in it.
+	top, folder string
 	// OnFiles, if any, runs as Files were loaded.
 	OnFiles func()
 
 	RetryAfterLoad bool
+	again          bool // load once more, as the load under way may be too old
 	Loading        *ui.Signal[bool]
 	Loaded         *ui.Signal[bool]
 	Err            *ui.Signal[string]
@@ -49,6 +55,7 @@ type Changes struct {
 	PRTitle   *ui.Signal[string]
 	PRBody    *ui.Signal[string]
 	PRDraft   *ui.Signal[bool]
+	suggested string // what SuggestPRTitle wrote
 }
 
 func NewChanges() *Changes {
@@ -69,7 +76,66 @@ func NewChanges() *Changes {
 	}
 }
 
+// File returns the changed file that Files call name.
+func (s *Changes) File(name string) (protocol.DiffFile, bool) {
+	return s.find(name, func(f protocol.DiffFile) bool { return f.Path == name })
+}
+
+// AgentFile returns the changed file that an agent calls name, by its whole path
+// or from the thread's folder. Without such a file, its Path is what the hub
+// would call it, or still name if it is outside the repository.
+func (s *Changes) AgentFile(st *state.AppState, threadID, name string) (protocol.DiffFile, bool) {
+	_, root := ThreadFolder(st, threadID)
+	whole := name
+	if !path.IsAbs(name) {
+		root, whole = "/", "/"+name
+	}
+	if rest, ok := Below(root, whole); ok {
+		name = path.Join(s.folder, rest)
+	} else if rest, ok := Below(s.top, name); ok {
+		name = rest
+	} else {
+		return protocol.DiffFile{Path: name}, false
+	}
+	if f, ok := s.File(name); ok {
+		return f, true
+	}
+	return s.find(name, func(f protocol.DiffFile) bool { return f.Status == "renamed" && f.OldPath == name })
+}
+
+func (s *Changes) find(name string, is func(protocol.DiffFile) bool) (protocol.DiffFile, bool) {
+	if i := slices.IndexFunc(s.Files, is); i >= 0 {
+		return s.Files[i], true
+	}
+	return protocol.DiffFile{Path: name}, false
+}
+
 func (s *Changes) Bump() { s.Rev.Set(s.Rev.Peek() + 1) }
+
+// Show chooses what Load asks for: a scope, and in Turns which turn. Files of
+// another choice are gone.
+func (s *Changes) Show(scope protocol.DiffScope, turn int) {
+	if s.Scope == scope && s.TurnIdx == turn {
+		return
+	}
+	s.Scope, s.TurnIdx, s.Files = scope, turn, nil
+	s.Loaded.Set(false)
+	s.Err.Set("")
+	s.Bump()
+}
+
+// OnlyDrafts returns fresh Changes that have what the user wrote and what is
+// being done with it, and nothing more. They share it with s, whose late answers
+// then show in both.
+func (s *Changes) OnlyDrafts() *Changes {
+	next := NewChanges()
+	next.CommitMsg, next.PRTitle, next.PRBody, next.PRDraft = s.CommitMsg, s.PRTitle, s.PRBody, s.PRDraft
+	next.Busy, next.BusyLabel, next.ActionErr = s.Busy, s.BusyLabel, s.ActionErr
+	if title := s.PRTitle.Peek(); title == s.suggested && !s.Busy.Peek() {
+		s.PRTitle.Set("") // The thread may have another name by then.
+	}
+	return next
+}
 
 // ScopeLabel names what is shown.
 func (s *Changes) ScopeLabel() string {
@@ -128,6 +194,12 @@ func shortCommitSHA(sha string) string {
 	return sha
 }
 
+// Outdate makes the next Load count, not what is there or on its way.
+func (s *Changes) Outdate() {
+	s.Loaded.Set(false)
+	s.again = s.Loading.Peek()
+}
+
 // Load asks for the changes of Scope and TurnIdx.
 func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 	if s.Loading.Peek() {
@@ -143,16 +215,22 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 	}
 	var turns protocol.GitTurnsResult
 	var diff protocol.GitDiffResult
-	hub, epoch := st.PinHub(), st.HubEpoch()
+	hub, epoch, turn := st.PinHub(), st.HubEpoch(), s.TurnIdx
 	run(changesTimeout, func(ctx context.Context) error {
-		_ = hub.Call(ctx, protocol.MethodGitTurns, protocol.GitStatusParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID}, &turns)
+		_ = hub.Call(ctx, protocol.MethodGitTurns, protocol.IDParams{ID: target.ThreadID}, &turns)
 		return hub.Call(ctx, protocol.MethodGitDiff, params, &diff)
 	}, func(err error) {
 		s.Loading.Set(false)
 		retry := s.RetryAfterLoad
 		s.RetryAfterLoad = false
+		again := s.again
+		s.again = false
 		if st.HubEpoch() != epoch {
 			s.Loaded.Set(false) // It is read again when its hub is back.
+			return
+		}
+		if again || s.Scope != params.Scope || s.TurnIdx != turn {
+			s.Load(st, run, threadID) // Something else was chosen meanwhile.
 			return
 		}
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
@@ -171,7 +249,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 			s.Turns = turns.Turns
 		}
 		if err == nil || len(s.Files) == 0 {
-			s.Files = diff.Files
+			s.Files, s.top, s.folder = diff.Files, diff.Top, diff.Folder
 			if s.OnFiles != nil {
 				s.OnFiles()
 			}
@@ -196,6 +274,17 @@ func (s *Changes) end() {
 	s.BusyLabel.Set("")
 }
 
+// teller returns PushToast for what comes of a call to the hub in use. On
+// another one it says nothing, where it would seem to be about that hub.
+func teller(st *state.AppState) func(kind state.ToastKind, title, body string) {
+	epoch := st.HubEpoch()
+	return func(kind state.ToastKind, title, body string) {
+		if st.HubEpoch() == epoch {
+			st.PushToast(kind, title, body)
+		}
+	}
+}
+
 // Commit commits everything with CommitMsg, and pushes it if push is set. ok
 // runs if all of it went well.
 func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string, push bool, ok func()) {
@@ -211,7 +300,7 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 	if !s.start(label) {
 		return
 	}
-	target, hub, epoch := diffGitTargetFor(st, threadID), st.PinHub(), st.HubEpoch()
+	target, hub, epoch, tell := diffGitTargetFor(st, threadID), st.PinHub(), st.HubEpoch(), teller(st)
 	var res protocol.GitCommitResult
 	var pushErr error
 	run(changesTimeout, func(ctx context.Context) error {
@@ -226,7 +315,7 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 		s.end()
 		if err != nil {
 			s.ActionErr.Set(err.Error())
-			st.PushToast(state.ToastError, "Commit failed", err.Error())
+			tell(state.ToastError, "Commit failed", err.Error())
 			return
 		}
 		s.CommitMsg.Set("")
@@ -237,11 +326,11 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 				what = "Committed " + sha
 			}
 			s.ActionErr.Set(fmt.Sprintf("%s, push failed: %v", what, pushErr))
-			st.PushToast(state.ToastError, "Push failed", pushErr.Error())
+			tell(state.ToastError, "Push failed", pushErr.Error())
 		} else {
 			ok()
 			if res.Unsigned {
-				st.PushToast(state.ToastWarning, "This commit isn't signed", "The Nova on that machine can't sign commits yet. Update it there.")
+				tell(state.ToastWarning, "This commit isn't signed", "The Nova on that machine can't sign commits yet. Update it there.")
 			}
 			title, body := "Committed", msg
 			if push {
@@ -250,7 +339,7 @@ func (s *Changes) Commit(st *state.AppState, run state.RunCall, threadID string,
 			if sha != "" {
 				body = sha + " — " + msg
 			}
-			st.PushToast(state.ToastSuccess, title, body)
+			tell(state.ToastSuccess, title, body)
 		}
 		if st.HubEpoch() == epoch {
 			s.Load(st, run, threadID)
@@ -270,19 +359,19 @@ func (s *Changes) Push(st *state.AppState, run state.RunCall, threadID string) {
 	if !s.start(GitPushing) {
 		return
 	}
-	target, hub := diffGitTargetFor(st, threadID), st.PinHub()
+	target, hub, tell := diffGitTargetFor(st, threadID), st.PinHub(), teller(st)
 	run(changesTimeout, func(ctx context.Context) error { return target.push(ctx, hub) }, func(err error) {
 		s.end()
 		if err != nil {
 			s.ActionErr.Set(err.Error())
-			st.PushToast(state.ToastError, "Push failed", err.Error())
+			tell(state.ToastError, "Push failed", err.Error())
 			return
 		}
 		body := "Pushed current branch to origin"
 		if target.Branch != "" {
 			body = fmt.Sprintf("Pushed %s to origin", target.Branch)
 		}
-		st.PushToast(state.ToastSuccess, "Pushed", body)
+		tell(state.ToastSuccess, "Pushed", body)
 	})
 }
 
@@ -297,6 +386,7 @@ func (s *Changes) SuggestPRTitle(st *state.AppState, threadID string) {
 	} else if target.Branch != "" {
 		s.PRTitle.Set(target.Branch)
 	}
+	s.suggested = s.PRTitle.Peek()
 }
 
 // CreatePR opens a pull request with PRTitle, PRBody and PRDraft. ok runs if
@@ -310,7 +400,7 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 	if !s.start(GitCreatingPR) {
 		return
 	}
-	target, hub, epoch := diffGitTargetFor(st, threadID), st.PinHub(), st.HubEpoch()
+	target, hub, epoch, tell := diffGitTargetFor(st, threadID), st.PinHub(), st.HubEpoch(), teller(st)
 	params := protocol.PRCreateParams{
 		RepoPath:   target.WorktreePath,
 		Title:      title,
@@ -327,7 +417,7 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 		s.end()
 		if err != nil {
 			s.ActionErr.Set(err.Error())
-			st.PushToast(state.ToastError, "Create PR failed", err.Error())
+			tell(state.ToastError, "Create PR failed", err.Error())
 			return
 		}
 		s.PRTitle.Set("")
@@ -346,6 +436,6 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 		if u := strings.TrimSpace(created.URL); u != "" {
 			body += " — " + u
 		}
-		st.PushToast(state.ToastSuccess, toast, body)
+		tell(state.ToastSuccess, toast, body)
 	})
 }

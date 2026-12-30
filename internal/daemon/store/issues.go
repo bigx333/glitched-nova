@@ -169,15 +169,21 @@ func (s *Store) UpsertIssueLabel(ctx context.Context, label protocol.IssueLabel)
 	return label, nil
 }
 
+// issueUpdatedAt sets when an issue was changed, given the time. It is always
+// later than before, also if the clock went back or another change was written
+// since the time was taken: the apps tell by it which of two values is newer.
+const issueUpdatedAt = `updated_at = MAX(?, updated_at + 1)`
+
 // DeleteIssueLabel deletes an issue label and its assignments.
 func (s *Store) DeleteIssueLabel(ctx context.Context, id string) error {
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE issues SET ` + issueUpdatedAt + ` WHERE id IN (SELECT issue_id FROM issue_label_assignments WHERE label_id = ?)`, Args: []any{timeToInt64(nowUTC()), id}},
 		{SQL: `DELETE FROM issue_labels WHERE id = ?`, Args: []any{id}},
 	})
 	if err != nil {
 		return err
 	}
-	if len(results) == 0 || results[0].Changes == 0 {
+	if len(results) < 2 || results[1].Changes == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -382,10 +388,8 @@ func (s *Store) UpdateIssue(ctx context.Context, p protocol.IssueUpdateParams) (
 	if p.ID == "" {
 		return protocol.Issue{}, fmt.Errorf("%w: issue id is required", ErrInvalidInput)
 	}
-	now := nowUTC()
-	nowNS := timeToInt64(now)
-
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		nowNS := timeToInt64(nowUTC())
 		rows, err := writer.Query(ctx, `SELECT id, code, number, project_id, COALESCE(captain_id, remote_captain_id), title, description, state_id,
 			priority, assignee, position, due_date, unread, archived_at, created_at, updated_at, from_host_id
 			FROM issues WHERE id = ?`, p.ID)
@@ -421,7 +425,7 @@ func (s *Store) UpdateIssue(ctx context.Context, p protocol.IssueUpdateParams) (
 		stmts := []sqlite.Statement{
 			{
 				SQL: `UPDATE issues
-				      SET title = ?, description = ?, state_id = ?, priority = ?, assignee = ?, due_date = ?, unread = ?, updated_at = ?
+				      SET title = ?, description = ?, state_id = ?, priority = ?, assignee = ?, due_date = ?, unread = ?, ` + issueUpdatedAt + `
 				      WHERE id = ?`,
 				Args: []any{iss.Title, iss.Description, iss.StateID, int(iss.Priority), iss.Assignee, nullTime(iss.DueDate), boolToInt(iss.Unread), nowNS, iss.ID},
 			},
@@ -490,9 +494,8 @@ func (s *Store) MoveIssue(ctx context.Context, p protocol.IssueMoveParams) (prot
 	if p.ID == "" || p.StateID == "" {
 		return protocol.Issue{}, fmt.Errorf("%w: issue id and stateId are required", ErrInvalidInput)
 	}
-	nowNS := timeToInt64(nowUTC())
-
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		nowNS := timeToInt64(nowUTC())
 		checkRows, err := writer.Query(ctx, `SELECT id FROM issues WHERE id = ?`, p.ID)
 		if err != nil {
 			return err
@@ -526,7 +529,7 @@ func (s *Store) MoveIssue(ctx context.Context, p protocol.IssueMoveParams) (prot
 		for idx, issID := range ordered {
 			if issID == p.ID {
 				stmts = append(stmts, sqlite.Statement{
-					SQL:  `UPDATE issues SET state_id = ?, position = ?, updated_at = ? WHERE id = ?`,
+					SQL:  `UPDATE issues SET state_id = ?, position = ?, ` + issueUpdatedAt + ` WHERE id = ?`,
 					Args: []any{p.StateID, idx, nowNS, issID},
 				})
 			} else {
@@ -553,7 +556,7 @@ func (s *Store) ArchiveIssue(ctx context.Context, id string, archived bool) (pro
 		archVal = timeToInt64(now)
 	}
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE issues SET archived_at = ?, updated_at = ? WHERE id = ?`, Args: []any{archVal, timeToInt64(now), id}},
+		{SQL: `UPDATE issues SET archived_at = ?, ` + issueUpdatedAt + ` WHERE id = ?`, Args: []any{archVal, timeToInt64(now), id}},
 	})
 	if err != nil {
 		return protocol.Issue{}, err
@@ -622,7 +625,7 @@ func (s *Store) AddIssueComment(ctx context.Context, p protocol.IssueAddCommentP
 			Args: []any{c.ID, c.IssueID, c.Author, c.Body, nowNS, nowNS},
 		},
 		{
-			SQL:  `UPDATE issues SET updated_at = ? WHERE id = ?`,
+			SQL:  `UPDATE issues SET ` + issueUpdatedAt + ` WHERE id = ?`,
 			Args: []any{nowNS, c.IssueID},
 		},
 	}, issueReceipt(ctx)...))
@@ -744,6 +747,9 @@ func scanIssue(r []any) protocol.Issue {
 }
 
 func hydrateIssueConn(ctx context.Context, db *sqlite.DB, iss *protocol.Issue) error {
+	if err := hydrateIssueGitHub(ctx, db, iss); err != nil {
+		return err
+	}
 	lblRows, err := db.Query(ctx, `SELECT label_id FROM issue_label_assignments WHERE issue_id = ? ORDER BY label_id ASC`, iss.ID)
 	if err != nil {
 		return err

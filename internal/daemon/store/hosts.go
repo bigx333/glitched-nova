@@ -53,10 +53,44 @@ func (s *Store) UpdateHost(ctx context.Context, h protocol.Host) (protocol.Host,
 	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, strings.TrimSpace(h.ID)))
 }
 
+// ChangeHost changes the record of a host as it is now. Nothing else is written
+// in between. It returns ErrNotFound if the host was removed, and writes nothing
+// if change fails. What change wrote elsewhere, its undo takes back if the record
+// can't be written.
+func (s *Store) ChangeHost(ctx context.Context, id string, change func(*protocol.Host) (undo func() error, err error)) (protocol.Host, error) {
+	err := s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		rows, err := w.Query(ctx, `SELECT `+hostSelectCols+` FROM hosts WHERE id = ?`, strings.TrimSpace(id))
+		if err == nil && len(rows.Values) == 0 {
+			err = ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		h := scanHost(rows.Values[0])
+		undo, err := change(&h)
+		if err != nil {
+			return err
+		}
+		stmt, err := hostStatement(&h)
+		if err == nil {
+			_, err = w.Transaction(ctx, []sqlite.Statement{stmt})
+		}
+		if err != nil && undo != nil {
+			err = errors.Join(err, undo())
+		}
+		return err
+	})
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	return s.GetHost(ctx, id)
+}
+
 // SaveSandboxHost makes or changes the host of a sandbox. It returns ErrNotFound
-// if the sandbox itself has no record any more.
+// if the sandbox itself has no record any more, or was deleted by its provider.
 func (s *Store) SaveSandboxHost(ctx context.Context, h protocol.Host, sandboxID string) (protocol.Host, error) {
-	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?`, strings.TrimSpace(sandboxID)))
+	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM sandbox_instances
+		WHERE id = ? AND ? NOT IN (SELECT host_id FROM deleted_machines)`, strings.TrimSpace(sandboxID), h.ID))
 }
 
 func hasRow(ctx context.Context, query string, args ...any) func(*sqlite.DB) error {
@@ -72,25 +106,43 @@ func hasRow(ctx context.Context, query string, args ...any) func(*sqlite.DB) err
 // writeIf runs stmts if check, which may be nil, allows it. Nothing else is
 // written in between.
 func (s *Store) writeIf(ctx context.Context, check func(*sqlite.DB) error, stmts ...sqlite.Statement) error {
+	return s.lockedIf(ctx, check, func(w *sqlite.DB) error {
+		_, err := w.Transaction(ctx, stmts)
+		return err
+	})
+}
+
+func (s *Store) lockedIf(ctx context.Context, check, fn func(*sqlite.DB) error) error {
 	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
 		if check != nil {
 			if err := check(w); err != nil {
 				return err
 			}
 		}
-		_, err := w.Transaction(ctx, stmts)
-		return err
+		return fn(w)
 	})
 }
 
 func (s *Store) saveHost(ctx context.Context, h protocol.Host, check func(*sqlite.DB) error) (protocol.Host, error) {
+	stmt, err := hostStatement(&h)
+	if err == nil {
+		err = s.writeIf(ctx, check, stmt)
+	}
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	return s.GetHost(ctx, h.ID)
+}
+
+// hostStatement completes a host and returns what saves it.
+func hostStatement(h *protocol.Host) (sqlite.Statement, error) {
 	h.ID = strings.TrimSpace(h.ID)
 	h.Name = strings.TrimSpace(h.Name)
 	if h.ID == "" {
 		h.ID = "host_" + uuid.NewString()
 	}
 	if h.Name == "" {
-		return protocol.Host{}, fmt.Errorf("%w: host name is required", ErrInvalidInput)
+		return sqlite.Statement{}, fmt.Errorf("%w: host name is required", ErrInvalidInput)
 	}
 	if h.Kind == "" {
 		if h.IsLocal {
@@ -122,78 +174,72 @@ func (s *Store) saveHost(ctx context.Context, h protocol.Host, check func(*sqlit
 
 	extraHeadersJSON, err := marshalOptionalJSON(h.ExtraHeaders)
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("marshal host extraHeaders: %w", err)
+		return sqlite.Statement{}, fmt.Errorf("marshal host extraHeaders: %w", err)
 	}
 	sshJSON, err := marshalOptionalJSON(h.SSH)
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("marshal host ssh config: %w", err)
+		return sqlite.Statement{}, fmt.Errorf("marshal host ssh config: %w", err)
 	}
 	sandboxJSON, err := marshalOptionalJSON(h.Sandbox)
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("marshal host sandbox meta: %w", err)
+		return sqlite.Statement{}, fmt.Errorf("marshal host sandbox meta: %w", err)
 	}
 	capsJSON, err := marshalOptionalJSON(h.Capabilities)
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("marshal host capabilities: %w", err)
+		return sqlite.Statement{}, fmt.Errorf("marshal host capabilities: %w", err)
 	}
 
-	err = s.writeIf(ctx, check,
-		sqlite.Statement{
-			SQL: `INSERT INTO hosts (
-				id, name, kind, transport, status, is_local, address, http_url, ws_url,
-				tls_required, token_header, extra_headers_json, ssh_json, sandbox_json,
-				enabled, has_token, platform, arch, hostname, version, build_id,
-				protocol_version, capabilities_json, latency_ms, active_runs, active_terminals,
-				last_error, last_seen_at, created_at, updated_at
-			) VALUES (
-				?, ?, ?, ?, ?, ?, ?, ?, ?,
-				?, ?, ?, ?, ?,
-				?, ?, ?, ?, ?, ?, ?,
-				?, ?, ?, ?, ?,
-				?, ?, ?, ?
-			) ON CONFLICT(id) DO UPDATE SET
-				name = excluded.name,
-				kind = excluded.kind,
-				transport = excluded.transport,
-				status = excluded.status,
-				is_local = excluded.is_local,
-				address = excluded.address,
-				http_url = excluded.http_url,
-				ws_url = excluded.ws_url,
-				tls_required = excluded.tls_required,
-				token_header = excluded.token_header,
-				extra_headers_json = excluded.extra_headers_json,
-				ssh_json = excluded.ssh_json,
-				sandbox_json = excluded.sandbox_json,
-				enabled = excluded.enabled,
-				has_token = excluded.has_token,
-				platform = excluded.platform,
-				arch = excluded.arch,
-				hostname = excluded.hostname,
-				version = excluded.version,
-				build_id = excluded.build_id,
-				protocol_version = excluded.protocol_version,
-				capabilities_json = excluded.capabilities_json,
-				latency_ms = excluded.latency_ms,
-				active_runs = excluded.active_runs,
-				active_terminals = excluded.active_terminals,
-				last_error = excluded.last_error,
-				last_seen_at = excluded.last_seen_at,
-				updated_at = excluded.updated_at`,
-			Args: []any{
-				h.ID, h.Name, string(h.Kind), string(h.Transport), string(h.Status), boolToInt(h.IsLocal),
-				h.Address, h.HTTPURL, h.WSURL,
-				boolToInt(h.TLSRequired), h.TokenHeader, extraHeadersJSON, sshJSON, sandboxJSON,
-				boolToInt(h.Enabled), boolToInt(h.HasToken), h.Platform, h.Arch, h.Hostname, h.Version, h.BuildID,
-				h.ProtocolVersion, capsJSON, h.LatencyMs, h.ActiveRuns, h.ActiveTerminals,
-				h.LastError, nullTime(h.LastSeenAt), timeToInt64(h.CreatedAt), timeToInt64(h.UpdatedAt),
-			},
+	return sqlite.Statement{
+		SQL: `INSERT INTO hosts (
+			id, name, kind, transport, status, is_local, address, http_url, ws_url,
+			tls_required, token_header, extra_headers_json, ssh_json, sandbox_json,
+			enabled, has_token, platform, arch, hostname, version, build_id,
+			protocol_version, capabilities_json, latency_ms, active_runs, active_terminals,
+			last_error, last_seen_at, created_at, updated_at
+		) VALUES (
+			?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?, ?, ?
+		) ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			kind = excluded.kind,
+			transport = excluded.transport,
+			status = excluded.status,
+			is_local = excluded.is_local,
+			address = excluded.address,
+			http_url = excluded.http_url,
+			ws_url = excluded.ws_url,
+			tls_required = excluded.tls_required,
+			token_header = excluded.token_header,
+			extra_headers_json = excluded.extra_headers_json,
+			ssh_json = excluded.ssh_json,
+			sandbox_json = excluded.sandbox_json,
+			enabled = excluded.enabled,
+			has_token = excluded.has_token,
+			platform = excluded.platform,
+			arch = excluded.arch,
+			hostname = excluded.hostname,
+			version = excluded.version,
+			build_id = excluded.build_id,
+			protocol_version = excluded.protocol_version,
+			capabilities_json = excluded.capabilities_json,
+			latency_ms = excluded.latency_ms,
+			active_runs = excluded.active_runs,
+			active_terminals = excluded.active_terminals,
+			last_error = excluded.last_error,
+			last_seen_at = excluded.last_seen_at,
+			updated_at = excluded.updated_at`,
+		Args: []any{
+			h.ID, h.Name, string(h.Kind), string(h.Transport), string(h.Status), boolToInt(h.IsLocal),
+			h.Address, h.HTTPURL, h.WSURL,
+			boolToInt(h.TLSRequired), h.TokenHeader, extraHeadersJSON, sshJSON, sandboxJSON,
+			boolToInt(h.Enabled), boolToInt(h.HasToken), h.Platform, h.Arch, h.Hostname, h.Version, h.BuildID,
+			h.ProtocolVersion, capsJSON, h.LatencyMs, h.ActiveRuns, h.ActiveTerminals,
+			h.LastError, nullTime(h.LastSeenAt), timeToInt64(h.CreatedAt), timeToInt64(h.UpdatedAt),
 		},
-	)
-	if err != nil {
-		return protocol.Host{}, err
-	}
-	return s.GetHost(ctx, h.ID)
+	}, nil
 }
 
 // GetHost fetches a single Host by ID.
@@ -241,18 +287,30 @@ func (s *Store) SetSandboxProjects(ctx context.Context, hostID string, projects 
 	return err
 }
 
-// DeleteHost permanently removes a host record by ID.
+// DeleteHost permanently removes a host, and the records of sandboxes that name
+// it. One that stayed would vouch for the next host with this ID.
 func (s *Store) DeleteHost(ctx context.Context, id string) error {
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `DELETE FROM hosts WHERE id = ?`, Args: []any{strings.TrimSpace(id)}},
+	id = strings.TrimSpace(id)
+	return s.lockedIf(ctx, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, id), func(w *sqlite.DB) error {
+		// A host that was added by hand can be all there is of its sandbox. Work
+		// that began before must not bring that one back either.
+		sandboxes, err := w.Query(ctx, `SELECT provider_id, id FROM sandbox_instances WHERE host_id = ?1
+			UNION SELECT json_extract(sandbox_json, '$.providerId'), trim(json_extract(sandbox_json, '$.sandboxId'))
+			FROM hosts WHERE id = ?1 AND json_valid(sandbox_json)`, id)
+		if err != nil {
+			return err
+		}
+		if _, err := w.Transaction(ctx, []sqlite.Statement{
+			{SQL: `DELETE FROM hosts WHERE id = ?`, Args: []any{id}},
+			{SQL: `DELETE FROM sandbox_instances WHERE host_id = ?`, Args: []any{id}},
+		}); err != nil {
+			return err
+		}
+		for _, r := range sandboxes.Values {
+			s.removedSandboxes[[3]string{asString(r[0]), asString(r[1]), id}] = s.sandboxRemovals.Add(1)
+		}
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // UpdateHostStatus updates connectivity status, last error, latency, and optional last_seen_at for a host.
@@ -644,6 +702,11 @@ func (s *Store) UpsertSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 const hostOfSandbox = `(id = ?2 AND kind = 'sandbox' AND json_valid(sandbox_json)
 	AND json_extract(sandbox_json, '$.sandboxId') = ?1 AND json_extract(sandbox_json, '$.providerId') = ?3)`
 
+// notMarked refuses the same three if that machine is kept as deleted. An old
+// record of a deleted sandbox can be without the host that was marked.
+const notMarked = `NOT EXISTS (SELECT 1 FROM deleted_machines WHERE host_id = ?2 OR (sandbox_id = ?1 AND provider_id = ?3
+	AND EXISTS (SELECT 1 FROM sandbox_instances WHERE id = ?1 AND provider_id = ?3 AND state = 'deleted')))`
+
 // SameMachine reports whether a and b are the same host of the same sandbox.
 func SameMachine(a, b protocol.Host) bool {
 	return a.ID == b.ID && a.Sandbox != nil && b.Sandbox != nil &&
@@ -651,10 +714,10 @@ func SameMachine(a, b protocol.Host) bool {
 }
 
 // UpdateSandbox changes a sandbox that has a record or a host. It returns
-// ErrNotFound if it was removed.
+// ErrNotFound if it was removed, or deleted by its provider.
 func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
-	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?1 AND provider_id = ?3
-		UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox,
+	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM (SELECT 1 FROM sandbox_instances WHERE id = ?1 AND provider_id = ?3
+		UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox+`) WHERE `+notMarked,
 		strings.TrimSpace(sb.ID), sb.HostID, string(sb.ProviderID)))
 }
 
@@ -662,15 +725,20 @@ func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 func (s *Store) SandboxRemovals() uint64 { return s.sandboxRemovals.Load() }
 
 // AddSandbox makes or changes a sandbox, as it was found by work that began at
-// since. It returns ErrNotFound if the sandbox was removed after that. With 0,
-// it must never have been removed.
+// since. It returns ErrNotFound if it was removed from that host after that, or
+// deleted by its provider. With 0, it must never have been removed.
 func (s *Store) AddSandbox(ctx context.Context, sb protocol.SandboxInstance, since uint64) (protocol.SandboxInstance, error) {
-	return s.saveSandbox(ctx, sb, func(*sqlite.DB) error {
-		if s.removedSandboxes[[2]string{string(sb.ProviderID), strings.TrimSpace(sb.ID)}] > since {
+	return s.saveSandbox(ctx, sb, s.notGone(ctx, sb, since))
+}
+
+// notGone checks that sb wasn't removed after since, or deleted by its provider.
+func (s *Store) notGone(ctx context.Context, sb protocol.SandboxInstance, since uint64) func(*sqlite.DB) error {
+	return func(w *sqlite.DB) error {
+		if s.removedSandboxes[[3]string{string(sb.ProviderID), strings.TrimSpace(sb.ID), sb.HostID}] > since {
 			return ErrNotFound
 		}
-		return nil
-	})
+		return hasRow(ctx, `SELECT 1 WHERE `+notMarked, strings.TrimSpace(sb.ID), sb.HostID, string(sb.ProviderID))(w)
+	}
 }
 
 func (s *Store) saveSandbox(ctx context.Context, sb protocol.SandboxInstance, check func(*sqlite.DB) error) (protocol.SandboxInstance, error) {
@@ -781,26 +849,33 @@ func (s *Store) ListSandboxes(ctx context.Context, providerID protocol.SandboxPr
 // DeleteSandbox permanently removes the records of one machine: what it deletes
 // has the host ID, the provider and the sandbox ID of h.
 func (s *Store) DeleteSandbox(ctx context.Context, h protocol.Host) error {
+	found, err := s.deleteSandbox(ctx, h, nil)
+	if err == nil && !found {
+		return ErrNotFound
+	}
+	return err
+}
+
+func (s *Store) deleteSandbox(ctx context.Context, h protocol.Host, check func(*sqlite.DB) error, more ...sqlite.Statement) (found bool, err error) {
 	id := strings.TrimSpace(h.Sandbox.SandboxID)
 	args := []any{id, h.ID, string(h.Sandbox.ProviderID)}
-	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
-		results, err := w.Transaction(ctx, []sqlite.Statement{
+	err = s.lockedIf(ctx, check, func(w *sqlite.DB) error {
+		results, err := w.Transaction(ctx, append([]sqlite.Statement{
 			{SQL: `DELETE FROM hosts WHERE ` + hostOfSandbox, Args: args},
 			{SQL: `DELETE FROM sandbox_instances WHERE id = ?1 AND host_id IN ('', ?2) AND provider_id = ?3`, Args: args},
 			// The login is on record by the sandbox ID alone. Another machine may need it.
 			{SQL: `DELETE FROM settings WHERE key = ?1 || ?2 AND NOT EXISTS (SELECT 1 FROM sandbox_instances WHERE id = ?2)
 				AND NOT EXISTS (SELECT 1 FROM hosts WHERE json_valid(sandbox_json) AND json_extract(sandbox_json, '$.sandboxId') = ?2)`,
 				Args: []any{sandboxLoginKey, id}},
-		})
+		}, more...))
 		if err != nil {
 			return err
 		}
-		s.removedSandboxes[[2]string{string(h.Sandbox.ProviderID), id}] = s.sandboxRemovals.Add(1)
-		if results[1].Changes == 0 {
-			return ErrNotFound
-		}
+		s.removedSandboxes[[3]string{string(h.Sandbox.ProviderID), id, h.ID}] = s.sandboxRemovals.Add(1)
+		found = results[1].Changes > 0
 		return nil
 	})
+	return found, err
 }
 
 func scanSandbox(r []any) protocol.SandboxInstance {

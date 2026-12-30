@@ -1,8 +1,6 @@
 package pages
 
 import (
-	"slices"
-
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -22,32 +20,13 @@ func projectOfNew(st *state.AppState, open *ui.Signal[bool], choose func()) {
 	}
 }
 
-// likelyProject is the project something new is probably for: that of what is
-// open beside the dialog, of the last thread, the one used last, or the first
-// that can be used.
-func likelyProject(st *state.AppState, can func(protocol.Project) bool, beside, last string) string {
-	ofThread := ""
-	if th, ok := st.FindThread(st.LastThreadID); ok {
-		ofThread = th.ProjectID
-	}
-	for _, id := range []string{beside, ofThread, last} {
-		if id != "" && slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == id && can(pr) }) {
-			return id
-		}
-	}
-	if i := slices.IndexFunc(st.Projects, can); i >= 0 {
-		return st.Projects[i].ID
-	}
-	return ""
-}
-
 // renderProjectChoice builds the menu that says and changes which project
 // something new is for. why names the reason a project can't be chosen; none
 // labels the choice of no project, where there is one.
 func renderProjectChoice(st *state.AppState, key string, cur *ui.Signal[string], why func(protocol.Project) string, none string, choose func(id string), pal *ui.Memo[theme.Palette]) {
 	ui.Show(func() bool {
 		st.Track(state.DomainData)
-		return len(st.Projects) > 1 || (none != "" && len(st.Projects) > 0)
+		return len(st.Projects) > 1 || (none != "" && (len(st.Projects) > 0 || st.ProjectGone(cur.Get())))
 	}, func() {
 		ui.Row().Children(func() {
 			renderThreadFilterMenu(key, "Project", cur, func(m *ui.Menu) {
@@ -67,6 +46,9 @@ func renderProjectChoice(st *state.AppState, key string, cur *ui.Signal[string],
 					if pr.ID == cur.Get() {
 						return pr.Name
 					}
+				}
+				if st.ProjectGone(cur.Get()) {
+					return "Unavailable project"
 				}
 				return none
 			}, pal)

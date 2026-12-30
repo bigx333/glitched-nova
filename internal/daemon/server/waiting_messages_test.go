@@ -219,7 +219,7 @@ func TestMessagesWaitForASleepingMachine(t *testing.T) {
 			att := upload(t, h.cli, h.thread, "shot.png", "image/png", img)
 			h.sleep()
 
-			res := h.send(protocol.MessageSendParams{Text: "first", AttachmentIDs: []string{att.ID}, ModelID: "mock-opus", Effort: protocol.EffortHigh, PermissionMode: protocol.PermissionAutoEdit, CommandID: "c1"})
+			res := h.send(protocol.MessageSendParams{Text: "first", AttachmentIDs: []string{att.ID}, ModelID: "mock-opus", Effort: protocol.EffortHigh, PermissionMode: protocol.PermissionPlan, CommandID: "c1"})
 			if res.Queued == nil || res.Queued.Mode != protocol.QueuedMessageModeWaiting || len(res.Queued.Attachments) != 1 {
 				t.Fatalf("answer %+v", res)
 			}
@@ -244,7 +244,7 @@ func TestMessagesWaitForASleepingMachine(t *testing.T) {
 			if turn := h.agent.Sessions()[0].SentTurns()[0]; turn.Model != "mock-opus" || turn.Effort != protocol.EffortHigh {
 				t.Errorf("delivered with %q, %q", turn.Model, turn.Effort)
 			}
-			if th, err := h.peer.Store().GetThread(t.Context(), h.thread); err != nil || th.PermissionMode != protocol.PermissionAutoEdit {
+			if th, err := h.peer.Store().GetThread(t.Context(), h.thread); err != nil || th.PermissionMode != protocol.PermissionPlan {
 				t.Errorf("delivered with the access %q %v", th.PermissionMode, err)
 			}
 			if got := h.userMessages(t, h.thread); len(got) != 2 {
@@ -541,7 +541,7 @@ func testOutOfReach(t *testing.T, providerID protocol.SandboxProviderID) {
 		}
 	}
 	// Nor does it take a copy of the chat to see the message.
-	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(t.Context(), h.thread); err != nil {
+	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(t.Context(), h.hostID, h.thread); err != nil {
 		t.Fatal(err)
 	}
 	if q := h.list().Queue; len(q) != 1 {

@@ -142,7 +142,7 @@ func TestPhoneTodosOfCaptainAndCrew(t *testing.T) {
 		"far": func() []protocol.TodoItem { return st.CaptainRosters["cap"][0].Todos },
 	} {
 		hub.todos = someTodos()
-		sh.MessagesLoaded[id] = true
+		messagesLoaded(st, sh, id)
 		sh.openThread(st, id)
 		advanceFrames(tt, 200*time.Millisecond)
 		openTodoSheet(t, tt, "To-dos: 1 of 3 done. Write the fix")
@@ -187,4 +187,47 @@ func TestPhoneTodosLongList(t *testing.T) {
 	if !ok || last.Y+last.H > 640-34 {
 		t.Errorf("the last item is at %v after scrolling to the end", last)
 	}
+}
+
+// A thread without to-dos gets its first one from the menu.
+func TestPhoneTodoAddAndDelete(t *testing.T) {
+	hub, st, sh, tt := todoPhone(t)
+	press(t, tt, "Thread menu")
+	pressRow(t, tt, "To-dos")
+	wantTexts(t, tt, "The agent has no to-dos now.")
+	add := func(title string) {
+		t.Helper()
+		tapByLabel(t, tt, "New to-do")
+		tt.Type(title)
+		advanceFrames(tt, 100*time.Millisecond)
+		tapByLabel(t, tt, "Save to-do")
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	if _, ok := tt.Find("New to-do"); ok {
+		t.Error("the sheet opens with the keyboard")
+	}
+	press(t, tt, "Add a to-do")
+	add("  ")
+	add("Ship it")
+	add("Tell the others")
+	if len(hub.todos) != 2 || hub.todos[0].Title != "Ship it" || hub.todos[0].Status != "pending" || hub.todos[0].ID == hub.todos[1].ID {
+		t.Fatalf("the hub has %+v", hub.todos)
+	}
+	wantChecked(t, tt, "Tell the others", false)
+	tapByLabel(t, tt, "Delete Ship it")
+	advanceFrames(tt, 200*time.Millisecond)
+	if len(hub.todos) != 1 || hub.todos[0].Title != "Tell the others" {
+		t.Fatalf("the hub has %+v", hub.todos)
+	}
+	wantNoTexts(t, tt, "Ship it")
+
+	// From a list the menu goes to the thread's chat first.
+	sh.TodoSheetOpen, sh.ActiveThreadID = false, ""
+	sh.Sync()
+	sh.openTodos(st, st.Threads[0].ID)
+	advanceFrames(tt, 600*time.Millisecond)
+	if sh.ActiveThreadID != st.Threads[0].ID {
+		t.Error("the to-dos are shown over another screen")
+	}
+	wantTexts(t, tt, "Tell the others")
 }

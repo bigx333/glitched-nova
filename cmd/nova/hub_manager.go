@@ -464,7 +464,7 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 		m.dispatchUI(func() {
 			prevActiveID := m.state.ActiveHub.ID
 			if resetState {
-				m.state.ResetForHubSwitch()
+				m.state.SwitchToHub(hubProfileToView(target, true))
 			}
 			m.state.ApplyHubProfiles(views, activeID)
 			if hasCachedProviders && (resetState || !m.state.ProvidersLoaded || prevActiveID != activeID) {
@@ -843,11 +843,11 @@ func (m *HubManager) JoinCurrentHubAsPeer(ctx context.Context, listenAddr string
 		ctx = context.Background()
 	}
 	if m.state == nil || !m.state.IsRemoteHub() {
-		return protocol.Host{}, errors.New("connect to a remote VPS hub before pairing this MacBook as a peer")
+		return protocol.Host{}, errors.New("connect to a remote hub before pairing this MacBook as a peer")
 	}
 	hubCli, err := m.backend.ready()
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("active VPS hub is not connected: %w", err)
+		return protocol.Host{}, fmt.Errorf("active hub is not connected: %w", err)
 	}
 
 	port := m.paths.Port
@@ -984,10 +984,10 @@ func (m *HubManager) JoinCurrentHubAsPeer(ctx context.Context, listenAddr string
 		PairCode:  peerPairCode,
 	})
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("register MacBook peer on VPS hub: %w", err)
+		return protocol.Host{}, fmt.Errorf("register MacBook peer on hub: %w", err)
 	}
 	if added == nil {
-		return protocol.Host{}, errors.New("VPS hub returned empty host record")
+		return protocol.Host{}, errors.New("hub returned empty host record")
 	}
 	return *added, nil
 }
@@ -1100,7 +1100,7 @@ func (m *HubManager) mintLocalDaemonPairCode(ctx context.Context) (string, error
 		return "", err
 	}
 	pc, err := localCli.HostPairCreate(pairCtx, protocol.HostPairCreateParams{
-		Label:      "VPS Hub Peer",
+		Label:      "Hub peer",
 		TTLSeconds: 120,
 	})
 	if err != nil || pc == nil {

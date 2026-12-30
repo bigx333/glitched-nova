@@ -24,6 +24,7 @@ func (b BoatStatus) IsDeleted() bool { return b.Label == machineDeletedLabel }
 // SetHosts takes a host list from the hub.
 func (s *AppState) SetHosts(res protocol.HostListResult) {
 	s.Hosts, s.DeletedMachines = res.Hosts, res.Deleted
+	s.leaveDisabled()
 }
 
 // DeletedMachine returns the deleted machine that had hostID.
@@ -85,11 +86,12 @@ func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDelet
 		return err
 	}, func(err error) {
 		if ask := protocol.SandboxDeletesToConfirm(err); len(ask) > 0 {
-			s.ConfirmSandboxDeletes("this thread", ask, func(allowLoss bool) {
+			s.ConfirmSandboxDeletes("this thread", ask, func(how protocol.ThreadDeleteParams) {
 				if still != nil && !still() {
 					return
 				}
-				s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: p.ID, DeleteSandbox: true, AllowHistoryLoss: allowLoss}, still, done)
+				how.ID = p.ID
+				s.deleteThread(hub, run, how, still, done)
 			})
 			return
 		}
@@ -98,21 +100,39 @@ func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDelet
 }
 
 // ConfirmSandboxDeletes asks whether the sandboxes that would go with what
-// may go too. do learns whether the user has accepted that messages are lost.
-func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDeletePreview, do func(allowLoss bool)) {
-	title, label := fmt.Sprintf("Also delete the sandbox %q?", ask[0].Name), "Delete Sandbox Too"
-	body := fmt.Sprintf("Nothing else is active on it, so it is deleted with %s. %s", what, ask[0].Consequences())
-	allowLoss := ask[0].MayLoseMessages()
+// may go too, or be removed from Nova if it can't delete them. do gets what the
+// user has agreed to, without the ID of a thread.
+func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDeletePreview, do func(how protocol.ThreadDeleteParams)) {
+	var how protocol.ThreadDeleteParams
+	for _, p := range ask {
+		if p.OnlyRemove {
+			how.RemoveSandboxes = append(how.RemoveSandboxes, p.SandboxID)
+		} else {
+			how.DeleteSandbox = true
+			how.AllowHistoryLoss = how.AllowHistoryLoss || p.MayLoseMessages()
+		}
+	}
+	remove, also := len(how.RemoveSandboxes) > 0, ""
+	title, label, fate := fmt.Sprintf("Also delete the sandbox %q?", ask[0].Name), "Delete Sandbox Too", "deleted"
+	if remove {
+		also = " The chats that go are deleted on the machine too, if Nova can reach it."
+		title, label, fate = fmt.Sprintf("Also remove %q from Nova?", ask[0].Name), "Remove from Nova Too", "removed from Nova"
+	}
+	body := fmt.Sprintf("Nothing else is active on it, so it is %s with %s.%s %s", fate, what, also, ask[0].Consequences())
 	if len(ask) > 1 {
 		title, label = fmt.Sprintf("Also delete %d sandboxes?", len(ask)), "Delete Sandboxes Too"
-		parts := []string{fmt.Sprintf("Nothing else is active on them, so they are deleted with %s.", what)}
+		if remove && how.DeleteSandbox {
+			title, label, fate = fmt.Sprintf("Also delete or remove %d sandboxes?", len(ask)), "Delete or Remove Too", "deleted, or removed from Nova,"
+		} else if remove {
+			title, label = fmt.Sprintf("Also remove %d sandboxes from Nova?", len(ask)), "Remove from Nova Too"
+		}
+		parts := []string{fmt.Sprintf("Nothing else is active on them, so they are %s with %s.%s", fate, what, also)}
 		for _, p := range ask {
 			parts = append(parts, p.Name+": "+strings.ReplaceAll(p.Consequences(), "\n\n", " "))
-			allowLoss = allowLoss || p.MayLoseMessages()
 		}
 		body = strings.Join(parts, "\n\n")
 	}
-	s.Confirm(title, body, label, func() { do(allowLoss) })
+	s.Confirm(title, body, label, func() { do(how) })
 }
 
 // DeleteSandbox has the hub copy the chats of a sandbox, says what deleting it

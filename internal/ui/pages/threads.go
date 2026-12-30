@@ -297,7 +297,7 @@ func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
 	})
 }
 
-func renderFilterMenu(key, label string, active func() bool, build func(m *ui.Menu), display func() string, pal *ui.Memo[theme.Palette]) {
+func renderFilterMenu(key, label string, active func() bool, build func(m *ui.Menu), display func() string, pal *ui.Memo[theme.Palette]) ui.Element {
 	textFn := func() string {
 		if d := display(); d != "" {
 			return label + ": " + d
@@ -340,6 +340,7 @@ func renderFilterMenu(key, label string, active func() bool, build func(m *ui.Me
 		ui.Text(textFn).Style(s.SingleLine(true))
 		theme.Icon("chevron.down", 10, s.Palette.TextMuted)
 	})
+	return btn
 }
 
 func renderThreadFilterMenu(key, label string, current *ui.Signal[string], build func(m *ui.Menu), display func() string, pal *ui.Memo[theme.Palette]) {

@@ -83,7 +83,7 @@ func (s *Store) GetProject(ctx context.Context, id string) (protocol.Project, er
 			return err
 		}
 		proj.Setup = setup
-		return nil
+		return hydrateProjectGitHub(ctx, reader, &proj)
 	})
 	return proj, err
 }
@@ -145,6 +145,9 @@ func (s *Store) ListProjectsByHost(ctx context.Context, p protocol.ProjectListPa
 			}
 			if setup, err := getProjectSetupConn(ctx, reader, proj.ID); err == nil {
 				proj.Setup = setup
+			}
+			if err := hydrateProjectGitHub(ctx, reader, &proj); err != nil {
+				return err
 			}
 			projects = append(projects, proj)
 		}
@@ -219,13 +222,16 @@ func (s *Store) UpdateProject(ctx context.Context, p protocol.ProjectUpdateParam
 // DeleteProject soft-archives a project when hard is false, or permanently removes it when hard is true.
 func (s *Store) DeleteProject(ctx context.Context, id string, hard bool) error {
 	nowNS := timeToInt64(nowUTC())
-	var stmt sqlite.Statement
+	var stmts []sqlite.Statement
 	if hard {
-		stmt = sqlite.Statement{SQL: `DELETE FROM projects WHERE id = ?`, Args: []any{id}}
+		stmts = []sqlite.Statement{{SQL: `DELETE FROM projects WHERE id = ?`, Args: []any{id}}}
 	} else {
-		stmt = sqlite.Statement{SQL: `UPDATE projects SET archived_at = ?, updated_at = ? WHERE id = ?`, Args: []any{nowNS, nowNS, id}}
+		stmts = []sqlite.Statement{
+			{SQL: `UPDATE projects SET archived_at = ?, updated_at = ? WHERE id = ?`, Args: []any{nowNS, nowNS, id}},
+			stopGitHubSync(id, "Sync with GitHub was turned off when the project was archived."),
+		}
 	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{stmt})
+	results, err := s.WriteTx(ctx, stmts)
 	if err != nil {
 		return err
 	}

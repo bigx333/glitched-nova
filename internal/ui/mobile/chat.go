@@ -12,23 +12,14 @@ import (
 // chatThread returns the thread with id for its chat, from the cache or else
 // from the crew rosters, which hold crew that never reach the cache.
 func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
-	if th, ok := st.FindThread(id); ok {
-		return th, true
-	}
-	for _, roster := range st.CaptainRosters {
-		for i := range roster {
-			if roster[i].ID == id {
-				return &roster[i], true
-			}
-		}
-	}
-	return nil, false
+	return st.KnownThread(id)
 }
 
 func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
 	c := ui.Current()
 	s.ensureMarkdownLinks(st)
 	s.bindMarkdownTheme(st)
+	s.history(st, threadID).Watch()
 
 	type historyState struct{ working, deferred bool }
 	ui.Watch(func() historyState {
@@ -39,7 +30,6 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		if threadID == "" {
 			return
 		}
-		ensureThreadMessages(st, s, threadID, false)
 		if cur.deferred {
 			return
 		}
@@ -69,10 +59,14 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 			renderTodoStrip(st, s, threadID)
-			renderChatTimeline(st, s, threadID)
+			chatHeight := renderChatTimeline(st, s, threadID)
 			if threadID != "" || !bottomBarVisible {
 				needsYouBar(st, s)
 			}
+
+			renderArchivedNotice(st, s, threadID)
+			renderLimitNotice(st, threadID)
+			renderSandboxGitHubNotice(st, threadID)
 
 			// Actionable error banner docked above the composer when a thread/Captain errored.
 			ui.Dynamic(func() {
@@ -93,6 +87,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			})
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {
+				hub       uint64
 				reqID     string
 				kind      protocol.RuntimeRequestKind
 				minimized bool
@@ -107,6 +102,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 					return takeoverKey{}
 				}
 				return takeoverKey{
+					hub:       st.HubEpoch(),
 					reqID:     pendingReqs[activeIdx].Key(),
 					kind:      pendingReqs[activeIdx].Kind,
 					minimized: s.TakeoverMinimized[threadID],
@@ -140,7 +136,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				})
 			})
 
-			renderTouchComposer(st, s, threadID, bottomBarVisible)
+			renderTouchComposer(st, s, threadID, bottomBarVisible, chatHeight)
 		})
 	})
 }

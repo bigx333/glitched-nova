@@ -3,6 +3,7 @@ package mobile
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
@@ -27,6 +28,9 @@ type uploadBackend struct {
 	uploads []protocol.Attachment
 	err     error
 	during  func(ctx context.Context)
+
+	texts     map[string]string // the hub's files by ID; without it, each is a photo
+	downloads []string
 }
 
 func (b *uploadBackend) UploadAttachment(ctx context.Context, threadID, filename, mimeType string, data []byte) (protocol.Attachment, error) {
@@ -38,13 +42,21 @@ func (b *uploadBackend) UploadAttachment(ctx context.Context, threadID, filename
 	}
 	a := protocol.Attachment{
 		ID: fmt.Sprintf("att-%s-%d", filename, len(b.uploads)), ThreadID: threadID, Filename: filename, MimeType: mimeType,
-		Size: int64(len(data)), LocalPath: "/hub/blobs/" + filename,
+		Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), LocalPath: "/hub/blobs/" + filename,
 	}
 	b.uploads = append(b.uploads, a)
 	return a, nil
 }
 
-func (b *uploadBackend) DownloadAttachment(context.Context, string) ([]byte, error) {
+func (b *uploadBackend) DownloadAttachment(_ context.Context, id string) ([]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.downloads = append(b.downloads, id)
+	if text, ok := b.texts[id]; ok {
+		return []byte(text), nil
+	} else if b.texts != nil {
+		return nil, protocol.ErrAttachmentUnavailable
+	}
 	return testPhoto(40, 30), nil
 }
 
@@ -79,7 +91,7 @@ func pickPhone(t *testing.T, thread string, names ...string) (*uploadBackend, *s
 	sh := NewShell()
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID, sh.LastThreadID, sh.ComposingNew = thread, thread, thread == ""
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	dir := t.TempDir()
 	var paths []string
 	for _, name := range names {
@@ -146,6 +158,7 @@ func TestPhoneSendsPickedFiles(t *testing.T) {
 		t.Errorf("Remove is small or clipped: %+v", r)
 	}
 	sh.ComposerEl.Focus()
+	swipeDraftFiles(t, tt, "beach.png")
 	tapByLabel(t, tt, "Remove blurry.png")
 	tt.Frame()
 	if _, ok := tt.Find("blurry.png"); ok {
@@ -328,7 +341,7 @@ func TestPhoneDraftFilesComeBack(t *testing.T) {
 
 	back := NewShell()
 	back.ActiveThreadID, back.LastThreadID = "th-1", "th-1"
-	back.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, back, "th-1")
 	back.RestoreDraftFiles(append(sh.DraftFiles(), DraftFile{Attachment: protocol.Attachment{Filename: "late.txt"}, Path: "late.txt", HubID: st.ActiveHub.ID}))
 	tt = newPhoneTester(st, back)
 	if _, ok := tt.Find("beach.png"); !ok || !tt.HasText("late.txt isn't uploaded: The upload was interrupted.") {

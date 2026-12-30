@@ -31,6 +31,7 @@ import (
 
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/cliupdate"
+	"glitched-nova/internal/daemon/githubissues"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
@@ -87,6 +88,7 @@ type Config struct {
 	Snapshots     *git.SnapshotManager
 	Worktrees     *git.WorktreeManager
 	Pulls         *git.PullsClient
+	GitHubIssues  *githubissues.Client
 	FS            *workspace.FS
 	WatchHub      *workspace.FsWatchHub
 	Search        *workspace.SearchService
@@ -177,12 +179,14 @@ type Server struct {
 	worktrees     *git.WorktreeManager
 	reverts *git.Reverter
 	pulls         *git.PullsClient
+	issueSync     *githubissues.Syncer
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
 	search        *workspace.SearchService
 	ports         *workspace.PortScanner
 	skills        *workspace.SkillStore
 	skillRegistry *skills.Registry
+	skillsMu      sync.Mutex // Held while a saved skill's row and copy change.
 	drive         *workspace.VersionedDrive
 	memory        *workspace.MemoryStore
 	mcp           *workspace.MCPHost
@@ -288,12 +292,15 @@ type Server struct {
 	sandboxLifecycleLocks *orchestrator.KeyedLock
 
 	sandboxDeleteLocks *orchestrator.KeyedLock
+	forgetLocks        *orchestrator.KeyedLock // by host ID, for what is kept from deleted machines
 	// accessLocks are held by thread ID while its permission mode changes.
 	accessLocks *orchestrator.KeyedLock
 	// freshSandboxes holds the hosts of sandboxes made for a launch since this
 	// hub started, until anything but that launch uses them. The value is the
 	// ID of the launch, or "" if a client runs it.
 	freshSandboxes sync.Map
+
+	setupRuns sync.Map // folders where the setup of a project runs now
 	sandboxGate    sandboxGate
 	issueTakeovers sync.Map // *issueTakeover by host ID
 
@@ -385,6 +392,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.DataDir != "" && reg != nil {
 		reg.SetCachePath(filepath.Join(cfg.DataDir, "provider-models-cache.json"))
 		providersLoadedFromCache = reg.LoadCache()
+		marks, err := st.ModelMarks(context.Background())
+		if err != nil {
+			slog.Error("load the favorite and hidden models", "err", err)
+		}
+		reg.KeepModelFlags(marks, func(p protocol.ProviderSetModelFlagsParams) ([]protocol.ProviderSetModelFlagsParams, error) {
+			return st.MarkModel(context.Background(), p)
+		})
 	}
 	gitRunner := cfg.Git
 	if gitRunner == nil {
@@ -411,6 +425,7 @@ func New(cfg Config) (*Server, error) {
 	if pullsClient == nil {
 		pullsClient = git.NewPullsClient(gitRunner, git.WithToolLookup(provider.ResolveTool, provider.ToolPATH))
 	}
+	wtMgr.SetGitHub(pullsClient)
 	fsSvc := cfg.FS
 	if fsSvc == nil {
 		fsSvc = workspace.NewFS(workspace.WithDataDir(cfg.DataDir))
@@ -567,6 +582,7 @@ func New(cfg Config) (*Server, error) {
 		placements:               newPlacements(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
+		forgetLocks:              orchestrator.NewKeyedLock(),
 		accessLocks:              orchestrator.NewKeyedLock(),
 		deletedMachines:          make(map[string]protocol.DeletedMachine),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
@@ -575,6 +591,12 @@ func New(cfg Config) (*Server, error) {
 		pairAttempts:             make(map[string][]time.Time),
 	}
 	s.launches = newLaunchManager(s)
+	issuesClient := cfg.GitHubIssues
+	if issuesClient == nil {
+		issuesClient = githubissues.NewClient(pullsClient)
+	}
+	s.issueSync = githubissues.NewSyncer(st, issuesClient, githubissues.Hooks{RepoOf: s.gitHubRepoOf, Changed: s.gitHubSyncChanged, Off: s.onManagedSandbox})
+	engine.SetOnHint(s.sendIssuesSoon)
 
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
@@ -595,6 +617,7 @@ func New(cfg Config) (*Server, error) {
 			EventsMissed:    engine.Hub().HostEventsMissed,
 			SecretLookup:    hostSec.Lookup,
 			SecretSave:      hostSec.Save,
+			SecretSaveToken: hostSec.saveToken,
 			SecretDelete:    hostSec.Delete,
 			SandboxWaker:    s.wakeSandboxHost,
 			SandboxFailure:  whyHostFailed,
@@ -950,6 +973,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.serveWG.Add(1)
 	go s.sandboxIdleReaperLoop(bgCtx)
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
+	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
 	if s.cfg.SandboxGitHub != nil {
 		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
 	}
@@ -1226,7 +1250,7 @@ func (s *Server) Sandboxes() *sandbox.Registry { return s.sandboxes }
 func (s *Server) HostID() string { return s.hostID }
 
 func (s *Server) capabilities() []string {
-	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox"}
+	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox", protocol.CapabilityKeepLowerAccess}
 	if s.cfg.SandboxGitHub != nil {
 		caps = append(caps, protocol.CapabilitySandboxGitHub)
 	}

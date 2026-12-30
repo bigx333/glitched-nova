@@ -16,17 +16,42 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Section owns its requests for the lifetime of the pane. A PR section is
-// read-only and hidden when the PR has no linked verification files.
-func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
+// List holds the artifacts of a thread or pull request, and follows them for
+// as long as the screen that made it is there.
+type List struct {
+	Items   *ui.Signal[[]protocol.ThreadArtifact]
+	Loaded  *ui.Signal[bool]   // the hub has answered
+	Busy    *ui.Signal[bool]   // while Scan or Delete runs
+	Message *ui.Signal[string] // why the list could not be read, or ""
+
+	Reload func()
+	Scan   func() // looks for new files in the thread's folder
+	Delete func(id string)
+}
+
+// OfPull asks for the artifacts of a pull request: those of its project's
+// threads, else of the thread it is linked to. ok is false if it has neither.
+func OfPull(pr *protocol.PullRequest) (q protocol.ArtifactListParams, ok bool) {
+	if pr == nil || pr.Number == 0 || pr.ProjectID == "" && pr.LinkedThreadID == "" {
+		return q, false
+	}
+	q = protocol.ArtifactListParams{ProjectID: pr.ProjectID, PRNumber: pr.Number, PRURL: pr.URL}
+	if pr.ProjectID == "" {
+		q.ThreadID = pr.LinkedThreadID
+	}
+	return q, true
+}
+
+// NewList reads the artifacts of q.
+func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 	c := ui.Current()
-	backend := st.Backend
 	lifetime, dispose := context.WithCancel(context.Background())
 	ui.OnCleanup(dispose)
-	list := ui.NewSignalFunc([]protocol.ThreadArtifact(nil), slices.Equal[[]protocol.ThreadArtifact])
-	busy := ui.NewSignal(false)
-	message := ui.NewSignal("")
-	thread := q.PRNumber == 0
+	l := &List{
+		Items:  ui.NewSignalFunc([]protocol.ThreadArtifact(nil), slices.Equal[[]protocol.ThreadArtifact]),
+		Loaded: ui.NewSignal(false), Busy: ui.NewSignal(false), Message: ui.NewSignal(""),
+	}
+	epoch := st.HubEpoch()
 	var generation uint64
 	var cancelLoad context.CancelFunc
 	ui.OnCleanup(func() {
@@ -34,31 +59,38 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 			cancelLoad()
 		}
 	})
-	load := func() {
+	l.Reload = func() {
 		if cancelLoad != nil {
 			cancelLoad()
 		}
 		generation++
 		gen := generation
+		backend := st.PinHub()
+		if epoch != st.HubEpoch() { // another hub, which knows none of these
+			epoch = st.HubEpoch()
+			l.Items.Set(nil)
+			l.Loaded.Set(false)
+		}
 		reqCtx, cancel := context.WithTimeout(lifetime, 15*time.Second)
 		cancelLoad = cancel
 		go func() {
 			defer cancel()
 			var res protocol.ArtifactListResult
 			err := backend.Call(reqCtx, protocol.MethodArtifactList, q, &res)
-			if errors.Is(err, state.ErrBackendUnavailable) || lifetime.Err() != nil || reqCtx.Err() != nil {
+			if errors.Is(err, state.ErrBackendUnavailable) || lifetime.Err() != nil || errors.Is(reqCtx.Err(), context.Canceled) {
 				return
 			}
 			c.Post(func() {
-				if lifetime.Err() != nil || generation != gen {
+				if lifetime.Err() != nil || generation != gen || epoch != st.HubEpoch() {
 					return
 				}
 				if err != nil {
-					message.Set("Could not load artifacts")
+					l.Message.Set("Could not load artifacts")
 					return
 				}
-				message.Set("")
-				list.Set(res.Artifacts)
+				l.Message.Set("")
+				l.Items.Set(res.Artifacts)
+				l.Loaded.Set(true)
 			})
 		}()
 	}
@@ -71,12 +103,13 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 	ui.Watch(func() watchKey {
 		st.Track(state.DomainArtifacts, state.DomainConnection)
 		return watchKey{seq: st.ArtifactsSeq, conn: st.Connection, hubEpoch: st.HubEpoch(), stream: st.EventStreamSeq}
-	}, func(_, _ watchKey) { load() })
+	}, func(_, _ watchKey) { l.Reload() })
 	mutate := func(id string) {
-		if busy.Peek() {
+		if l.Busy.Peek() || lifetime.Err() != nil || epoch != st.HubEpoch() {
 			return
 		}
-		busy.Set(true)
+		backend, asked := st.PinHub(), epoch
+		l.Busy.Set(true)
 		go func() {
 			ctx, cancel := context.WithTimeout(lifetime, time.Minute)
 			defer cancel()
@@ -91,7 +124,10 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 				if lifetime.Err() != nil {
 					return
 				}
-				busy.Set(false)
+				l.Busy.Set(false)
+				if asked != st.HubEpoch() {
+					return
+				}
 				if err != nil {
 					st.PushToast(state.ToastError, "Could not update artifacts", err.Error())
 					return
@@ -99,13 +135,28 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 				if len(result.Skipped) > 0 {
 					st.PushToast(state.ToastInfo, "Some files were skipped", result.Skipped[0])
 				}
-				load()
+				l.Reload()
 			})
 		}()
 	}
+	l.Scan = func() { mutate("") }
+	l.Delete = func(id string) {
+		// The question may be from before a switch to another hub.
+		if slices.ContainsFunc(l.Items.Peek(), func(a protocol.ThreadArtifact) bool { return a.ID == id }) {
+			mutate(id)
+		}
+	}
+	return l
+}
+
+// Section lists the artifacts of a pane. A PR section is read-only and hidden
+// when the PR has no linked verification files.
+func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
+	l := NewList(st, q)
+	thread := q.PRNumber == 0
 	ui.Dynamic(func() {
-		items := list.Get()
-		msg := message.Get()
+		items := l.Items.Get()
+		msg := l.Message.Get()
 		if !thread && len(items) == 0 && msg == "" {
 			return
 		}
@@ -115,7 +166,7 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 		}
 		if thread {
 			spec.Trailing = func() {
-				theme.Button(key+"-scan", theme.ButtonSpec{Label: "Scan", Icon: "arrow.clockwise", Size: theme.SizeCompact, Variant: theme.ButtonGhost, Tooltip: "Scan the thread’s artifacts folder"}).Disabled(busy).OnClick(func() { mutate("") })
+				theme.Button(key+"-scan", theme.ButtonSpec{Label: "Scan", Icon: "arrow.clockwise", Size: theme.SizeCompact, Variant: theme.ButtonGhost, Tooltip: "Scan the thread’s artifacts folder"}).Disabled(l.Busy).OnClick(l.Scan)
 			}
 		}
 		ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
@@ -129,7 +180,7 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 			for _, a := range items {
 				var remove func()
 				if thread {
-					remove = func() { mutate(a.ID) }
+					remove = func() { l.Delete(a.ID) }
 				}
 				row(st, key+"-"+a.ID, a, remove)
 			}
@@ -137,7 +188,8 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 	})
 }
 
-func metadata(a protocol.ThreadArtifact) string {
+// Metadata is the size of an artifact, and how long a recording is.
+func Metadata(a protocol.ThreadArtifact) string {
 	size := fmt.Sprintf("%d B", a.SizeBytes)
 	if a.SizeBytes >= 1<<20 {
 		size = fmt.Sprintf("%.1f MiB", float64(a.SizeBytes)/(1<<20))
@@ -152,7 +204,6 @@ func metadata(a protocol.ThreadArtifact) string {
 }
 
 func row(st *state.AppState, key string, a protocol.ThreadArtifact, remove func()) {
-	kind := map[protocol.ArtifactKind]string{protocol.ArtifactScreenshot: "Screenshot", protocol.ArtifactRecording: "Recording", protocol.ArtifactFile: "File"}[a.Kind]
 	loading := ui.NewSignal(false)
 	ctx, cancel := context.WithCancel(context.Background())
 	ui.OnCleanup(cancel)
@@ -160,12 +211,12 @@ func row(st *state.AppState, key string, a protocol.ThreadArtifact, remove func(
 		theme.ListRow(key+"-open", theme.ListRowSpec{Height: theme.RowHeightTwoLine}).
 			Style(s.Width(0), s.Grow(1), s.MinWidth(0)).
 			Label("Open " + a.FileName).Tooltip(a.FileName).Disabled(loading).
-			OnClick(func() { open(ctx, st, a, loading) }).Children(func() {
+			OnClick(func() { Open(ctx, st, a, loading) }).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
 				theme.BodyStrong.Apply(ui.Text(a.FileName)).Style(s.Width(s.Fill), s.SingleLine(true), s.TextColor(s.Palette.Text))
 				ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space6), s.Align(s.Center)).Children(func() {
-					theme.NeutralChip(kind)
-					theme.Tabular(theme.Small.Apply(ui.Text(metadata(a)))).Style(s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(func() s.Color { return theme.Current().TextSecondary }))
+					theme.NeutralChip(KindName(a.Kind))
+					theme.Tabular(theme.Small.Apply(ui.Text(Metadata(a)))).Style(s.Shrink(1), s.MinWidth(0), s.SingleLine(true), s.TextColor(func() s.Color { return theme.Current().TextSecondary }))
 				})
 			})
 		})
@@ -173,4 +224,9 @@ func row(st *state.AppState, key string, a protocol.ThreadArtifact, remove func(
 			theme.Button(key+"-delete", theme.ButtonSpec{Size: theme.SizeCompact, Variant: theme.ButtonDanger, Icon: "trash", Tooltip: "Delete " + a.FileName}).OnClick(remove)
 		}
 	})
+}
+
+// KindName is what a kind of artifact is called.
+func KindName(k protocol.ArtifactKind) string {
+	return map[protocol.ArtifactKind]string{protocol.ArtifactScreenshot: "Screenshot", protocol.ArtifactRecording: "Recording", protocol.ArtifactFile: "File"}[k]
 }

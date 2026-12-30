@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
@@ -46,9 +48,8 @@ func (r *chatRows) add(key string, row chatRow) {
 }
 
 // buildChatRows returns the rows of a thread's chat, its groups of tool calls
-// closed. The desktop's cards of changed files are left out: the phone has
-// nowhere to open them. It keeps opened, the calls of the open groups, as calls
-// join a group or leave it to show as visuals.
+// closed. It keeps opened, the calls of the open groups, as calls join a group
+// or leave it to show as visuals.
 func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) chatRows {
 	rows := chatRows{byKey: map[string]chatRow{}}
 	add := rows.add
@@ -82,7 +83,7 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
-		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError:
+		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
 			if len(e.Items) > 0 { // a subagent; rowThinking stands for the agent itself
@@ -153,7 +154,9 @@ func (s *Shell) holdChat() {
 // at its end and follows it while it shows it. Elsewhere the row at the top
 // stays where it is as rows above it change, as when earlier messages load near
 // the start.
-func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
+// renderChatTimeline returns the height that the other parts of the chat leave
+// to the messages.
+func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height func() float32) {
 	s.ensureMaps()
 	// Its own for every opening, for the chat to open at its end. Only the way
 	// back leads to where it was left.
@@ -169,14 +172,27 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 	}, nil)
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 
+	ui.Show(func() bool { return len(keys()) > 0 }, func() { renderHistoryNotice(st, s, threadID) })
+	area := ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
+		Children(func() { renderChatRows(st, s, threadID, rows, keys) })
+	return func() float32 { return area.Size().Get().Height }
+}
+
+func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo[chatRows], keys func() []string) {
+	shown := ui.NewSignal[*chat.JumpList](nil).OwnedWrite()
+	chat.Jump{
+		Thread:  threadID,
+		History: func() *chat.History { return s.history(st, threadID) },
+		Row:     func(messageID string) int { return slices.Index(keys(), "m-"+messageID) },
+		List:    shown.Get,
+	}.Watch(st)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
-		renderHistoryNotice(st, s, threadID)
 		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
 				row := ui.Untrack(rows.Get).byKey[k]
 				if row.call.title != "" {
 					call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
-					ui.Dynamic(func() { renderToolCall(theme.Current(), k, call.Get()) })
+					ui.Dynamic(func() { renderToolCall(st, s, theme.Current(), threadID, k, call.Get()) })
 					return
 				}
 				// The gap above a row is its own: the calls of a group have none.
@@ -227,17 +243,34 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
-			renderEarlierMessages(st, threadID, list.Visible)
+			loading, older := renderEarlierMessages(st, threadID, list.Visible)
+			shown.Set(&chat.JumpList{
+				Show: func(row int) {
+					list.HoldPlace()
+					list.ScrollTo(row, mygostyle.Start)
+				},
+				Loading: loading,
+				Older:   older,
+			})
+			ui.OnCleanup(func() { shown.Set(nil) })
+			renderJumpToLatest(list.AtEnd, func() {
+				st.ClearPendingMessageJump(threadID)
+				list.ScrollToEnd()
+			})
 		})
 	}, func() {
-		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
+		empty := ui.ScrollView().Key("mobile-chat-empty-" + threadID)
+		if threadID == "" {
+			empty.TrackScroll(s.ChatScroll) // back leads to the suggestion that was opened
+		}
+		empty.
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
 			Children(func() {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin)).Children(func() {
 					ui.Show(func() bool {
-						_ = st.Track(state.DomainThreads, state.DomainData)
+						_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 						_ = st.TrackThreadMessages(threadID)
-						return s.loadingChat(st, threadID)
+						return s.history(st, threadID).Loading()
 					}, func() {
 						ui.Column().Key("mobile-chat-loading").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {
 							theme.Spinner(IconTab, theme.Current().TextMuted)
@@ -249,13 +282,32 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 	})
 }
 
+// renderJumpToLatest leads to the end of the chat while something else shows.
+func renderJumpToLatest(atEnd func() bool, jump func()) {
+	ui.Show(func() bool { return !atEnd() }, func() {
+		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(8), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Justify(mygostyle.Center)).PassThrough(true).Children(func() {
+			tappable("mobile-jump-latest", CompactHeight, func(face ui.Element, _ *ui.Signal[bool]) {
+				theme.PopoverSurface(face, ui.Untrack(theme.Current))
+				face.Style(mygostyle.Padding(0, 14), mygostyle.Gap(6), mygostyle.Radius(theme.PillRadius)).Children(func() {
+					theme.Icon("arrow.down", 13, mygostyle.Color{}).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }))
+					Label(MetaStrong, "Jump to latest", mygostyle.Color{}).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }), mygostyle.SingleLine(true))
+				})
+			}).Label("Jump to latest").Style(theme.Enter(theme.EnterPop)).OnClick(func() {
+				mygo.Haptics.Selection()
+				jump()
+			})
+		})
+	})
+}
+
 // earlierFrom is how many rows from the start of a chat its earlier messages
 // load.
 const earlierFrom = 3
 
 // renderEarlierMessages loads the earlier messages of a chat as the user nears
-// its start, and says over its top that they load, or why they can't.
-func renderEarlierMessages(st *state.AppState, threadID string, visible func() (first, last int)) {
+// its start, and says over its top that they load, or why they can't. It returns
+// whether they load, and what loads them for a link to a message.
+func renderEarlierMessages(st *state.AppState, threadID string, visible func() (first, last int)) (isLoading func() bool, older func()) {
 	loading, failed, near := ui.NewSignal(false), ui.NewSignal(""), ui.NewSignal(false)
 	source := 0 // counts changes of where messages come from
 	load := func() {
@@ -263,10 +315,13 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			return
 		}
 		failed.Set("")
-		from := source
+		from, message := source, st.PendingMessageJumpFor(threadID)
 		st.LoadOlderMessages(threadID, loading.Set, func(_ *protocol.MessageListResult, err error) {
 			if err != nil && from == source {
 				failed.Set(err.Error())
+			}
+			if message != "" {
+				chat.OlderFailed(st, threadID, message, err)
 			}
 		})
 	}
@@ -290,7 +345,11 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 		failed.Set("")
 	})
 
-	ui.Show(func() bool { return near.Get() && (loading.Get() || failed.Get() != "") }, func() {
+	ui.Show(func() bool {
+		_ = st.Track(state.DomainNav)
+		jumps := st.PendingMessageJumpFor(threadID) != ""
+		return near.Get() && failed.Get() != "" || (near.Get() || jumps) && loading.Get()
+	}, func() {
 		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(8), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin), mygostyle.Justify(mygostyle.Center)).PassThrough(true).Children(func() {
 			card := ui.Row().Key("mobile-earlier-"+threadID).
 				Style(mygostyle.MinHeight(HitMin), mygostyle.Padding(4, 14), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center))
@@ -312,10 +371,15 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			})
 		})
 	})
+	return loading.Get, load
 }
 
 // renderWorkRow draws the work that is not collapsed: cards and visuals.
 func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID string, e timeline.Entry) {
+	if e.Kind == timeline.KindDiffCard {
+		renderDiffCard(st, s, threadID, e)
+		return
+	}
 	if len(e.Items) == 0 {
 		return
 	}
@@ -379,7 +443,7 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 		head := ui.Row().Key("m-hdr-"+key).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(6, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
 			Role(ui.RoleButton).
-			Label(func() string { return clusterLabel(statsFn()) }).
+			Label(func() string { return statsFn().Label() }).
 			Expanded(isOpen).
 			OnClick(func() {
 				mygo.Haptics.Selection()
@@ -406,7 +470,7 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 				default:
 					StatusGlyph(StatusSettled)
 				}
-				Label(MetaStrong, clusterLine(stats), ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				Label(MetaStrong, stats.Label(), ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			})
 			ui.DynamicOn(isOpen, func(open bool) {
 				chev := "chevron.right"
@@ -419,69 +483,74 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 	})
 }
 
-// clusterLine is the line for a cluster, short enough for the narrowest phone.
-// It tells of failures also while other calls run, which the glyph shows.
-func clusterLine(s timeline.ClusterStats) string {
-	if s.Failed == 0 {
-		return s.Label()
-	}
-	return timeline.ClusterStats{Total: s.Total, Failed: s.Failed}.Label()
-}
-
-// clusterLabel is clusterLine for assistive technology, which hears no glyph.
-func clusterLabel(s timeline.ClusterStats) string {
-	if s.Failed > 0 && s.Running > 0 {
-		return fmt.Sprintf("%s · %d running", clusterLine(s), s.Running)
-	}
-	return clusterLine(s)
-}
-
-// toolCall is what the phone shows of a tool call.
+// toolCall is what the phone's chat shows of a tool call.
 type toolCall struct {
-	title, detail, err string
-	phase              protocol.TurnItemPhase
-	last               bool // in its group
+	id, title, detail, err string
+	failure, took          string
+	phase                  protocol.TurnItemPhase
+	last                   bool // in its group
+	more                   bool // a tap shows it
 }
 
 func newToolCall(it protocol.TurnItem) toolCall {
-	title := nonEmpty(it.Title, nonEmpty(it.ToolName, nonEmpty(string(it.Kind), "Tool")))
-	if state.IsVisualPreviewTool(it.ToolName) {
-		title = "Previewed visual"
-		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-			title = "Previewing visual"
-		}
+	call := toolCall{id: it.ID, title: timeline.ToolTitle(it), detail: it.InputSummary, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
+	if it.DurationMs > 0 {
+		call.took = timeline.FormatDuration(it.DurationMs)
 	}
-	return toolCall{title: title, detail: it.InputSummary, err: it.Error, phase: it.Phase}
+	call.more = it.ID != "" && (it.Kind == protocol.TurnItemCommand || it.InputSummary != "" || it.Error != "" ||
+		it.OutputPreview != "" || it.JournalLength > 0 || len(it.TouchedPaths) > 0)
+	return call
+}
+
+// label names the button of a call.
+func (c toolCall) label() string {
+	parts := slices.DeleteFunc([]string{c.title, c.detail, c.failure, c.took}, func(s string) bool { return s == "" })
+	return strings.Join(parts, ", ")
 }
 
 // renderToolCall is one tool call of an open group: a status glyph, the title,
-// the argument in mono on a second line, and why it failed.
-func renderToolCall(p theme.Palette, key string, call toolCall) {
+// how it failed and how long it took, the argument in mono on a second line, and
+// why it failed. A tap shows all of it (toolSheet).
+func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key string, call toolCall) {
 	cardSlice(ui.Column().Key("m-"+key), func() bool { return false }, func() bool { return call.last }).Children(func() {
 		theme.Divider().Style(mygostyle.Margin(0, 0, 0, ScreenMargin+IconRow+rowGap))
-		ui.Row().
-			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(10, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
-			Children(func() {
-				switch call.phase {
-				case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
-					StatusGlyph(StatusRunning)
-				case protocol.TurnPhaseDone:
-					StatusGlyph(StatusSettled)
-				case protocol.TurnPhaseFailed:
-					failedGlyph(p)
-				default:
-					StatusGlyph(StatusIdle)
-				}
-				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-					Label(MetaStrong, call.title, p.Text).Style(mygostyle.SingleLine(true))
-					if call.detail != "" {
-						Label(Mono, call.detail, p.TextMuted).Style(mygostyle.SingleLine(true))
+		row := ui.Row().
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(10, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center))
+		if call.more {
+			PressFill(row, theme.Palette{}).Key("m-more-" + key).Role(ui.RoleButton).Label(call.label()).OnClick(func() {
+				mygo.Haptics.Selection()
+				s.openToolCall(threadID, call.id)
+			})
+		}
+		row.Children(func() {
+			switch call.phase {
+			case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
+				StatusGlyph(StatusRunning)
+			case protocol.TurnPhaseDone:
+				StatusGlyph(StatusSettled)
+			case protocol.TurnPhaseFailed:
+				failedGlyph(p)
+			default:
+				StatusGlyph(StatusIdle)
+			}
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
+					Label(MetaStrong, call.title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					if call.failure != "" {
+						Label(MetaStrong, call.failure, p.DangerInk).Style(mygostyle.NoShrink(true))
 					}
-					if call.err != "" {
-						Label(Mono, call.err, p.DangerInk).Style(mygostyle.MaxLines(3))
+					if call.took != "" {
+						theme.Tabular(Label(Meta, call.took, p.TextMuted)).Style(mygostyle.NoShrink(true))
 					}
 				})
+				if call.detail != "" {
+					Label(Mono, call.detail, p.TextMuted).Style(mygostyle.SingleLine(true))
+				}
+				if call.err != "" {
+					Label(Mono, call.err, p.DangerInk).Style(mygostyle.MaxLines(3))
+				}
 			})
+		})
 	})
 }
 

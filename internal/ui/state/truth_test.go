@@ -45,6 +45,68 @@ func TestStreamedTextIsWholeAndOnce(t *testing.T) {
 	}
 }
 
+// A list that keeps lacking the same text doesn't have the chat read it for ever.
+// It starts anew once there is more text, or the stream starts again.
+func TestMissingTextIsToldAFewTimes(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	reads := func(text string) int {
+		before := s.TextGaps("t")
+		for range 50 {
+			gaps := s.TextGaps("t")
+			s.ApplyMessageList("t", listOf(text))
+			if s.TextGaps("t") == gaps {
+				break
+			}
+		}
+		return int(s.TextGaps("t") - before)
+	}
+	s.ApplyMessageList("t", listOf("The "))
+	s.ApplyRealtimeEvent(textEvent(10, "brown "))
+	if n := reads("The "); n != maxGapTold-1 { // the piece told of it first
+		t.Errorf("told %d times more of the same gap, want %d", n, maxGapTold-1)
+	}
+	s.ApplyRealtimeEvent(textEvent(16, "fox"))
+	if n := reads("The "); n != 0 {
+		t.Errorf("told %d times more once it gave up", n)
+	}
+	if n := reads("The qu"); n != maxGapTold {
+		t.Errorf("told %d times with more text, want %d", n, maxGapTold)
+	}
+	s.NoteEventStreamStarted()
+	if n := reads("The qu"); n != maxGapTold {
+		t.Errorf("told %d times on a new stream, want %d", n, maxGapTold)
+	}
+	s.ApplyMessageList("t", listOf("The quick "))
+	if got := s.ActiveMessages["t"][0].Text; got != "The quick brown fox" {
+		t.Errorf("text %q", got)
+	}
+}
+
+// Missing reasoning and missing text are two gaps, also with as much before each.
+func TestMissingReasoningAndTextAreTwoGaps(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	list := func(reasoning string) protocol.MessageListResult {
+		res := listOf("abcd")
+		res.Messages[0].Reasoning = reasoning
+		return res
+	}
+	s.ApplyMessageList("t", list("1234"))
+	thought := 8
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaReasoningDelta, ThreadID: "t", RunID: "r",
+		Reasoning: &protocol.ReasoningDelta{MessageID: "m", Delta: "9", Offset: &thought}}})
+	s.ApplyRealtimeEvent(textEvent(8, "i"))
+	for range 2 * maxGapTold {
+		s.ApplyMessageList("t", list("1234"))
+	}
+	gaps := s.TextGaps("t")
+	s.ApplyMessageList("t", list("12345678"))
+	if m := s.ActiveMessages["t"][0]; m.Reasoning != "123456789" || s.TextGaps("t") != gaps+1 {
+		t.Errorf("reasoning %q, told %d times of the text that still lacks, want 1", m.Reasoning, s.TextGaps("t")-gaps)
+	}
+}
+
 func TestTabsGoWhereTheyShould(t *testing.T) {
 	s := NewAppState(nil)
 	for _, id := range []string{"a", "b"} {
@@ -135,11 +197,48 @@ func TestOldCommandOutputIsForgotten(t *testing.T) {
 	for i := range 500 {
 		put("idle", fmt.Sprint(i))
 	}
+	out := func(threadID, item string) string { return s.CommandOutputs[ItemKey{threadID, item}].Text }
 	if n := len(s.CommandOutputs); n > maxCommandOutputs {
 		t.Fatalf("the output of %d commands is kept", n)
 	}
-	if s.CommandOutputs["first"] == "" || s.CommandOutputs["499"] == "" || s.CommandOutputs["0"] != "" {
+	if out("busy", "first") == "" || out("idle", "499") == "" || out("idle", "0") != "" {
 		t.Fatal("kept the wrong ones")
+	}
+}
+
+// Two machines may give a command the same ID. What was loaded stays until it
+// is forgotten as a whole.
+func TestCommandOutputBelongsToItsThread(t *testing.T) {
+	s := NewAppState(nil)
+	put := func(threadID, item, chunk string, replace bool) {
+		s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaCommandOutput, ThreadID: threadID,
+			CommandOutput: &protocol.CommandOutputDelta{ItemID: item, Chunk: chunk, Replace: replace}}})
+	}
+	a, b := ItemKey{"a", "1"}, ItemKey{"b", "1"}
+	put("a", "1", "here", false)
+	put("b", "1", "there", false)
+	s.SetFullOutput(a, "all")
+	put("a", "1", "late", false)
+	put("a", "1", "again", true)
+	s.DropPartialOutput(a)
+	if got := s.CommandOutputs[a]; got != (CommandOutput{"all", true}) || s.CommandOutputs[b] != (CommandOutput{"there", false}) {
+		t.Fatalf("a has %+v, b has %+v", got, s.CommandOutputs[b])
+	}
+	s.DropPartialOutput(b)
+	for i := range maxCommandOutputs {
+		s.SetFullOutput(ItemKey{"c", fmt.Sprint(i)}, "x")
+	}
+	if len(s.CommandOutputs) != maxCommandOutputs || s.CommandOutputs[a].Full {
+		t.Fatalf("%d are kept, a has %+v", len(s.CommandOutputs), s.CommandOutputs[a])
+	}
+	// What can be loaded again goes also from an open thread, live output doesn't.
+	s.UpsertThread(protocol.Thread{ID: "open", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	put("open", "live", "tail", false)
+	for i := range maxCommandOutputs {
+		s.SetFullOutput(ItemKey{"open", fmt.Sprint(i)}, "x")
+	}
+	if len(s.CommandOutputs) != maxCommandOutputs || s.CommandOutputs[ItemKey{"open", "live"}].Text != "tail" {
+		t.Fatalf("%d are kept, the live output is %+v", len(s.CommandOutputs), s.CommandOutputs[ItemKey{"open", "live"}])
 	}
 }
 

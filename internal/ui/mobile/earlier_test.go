@@ -20,14 +20,17 @@ import (
 // sleeps, the hub's copy has the latest page and the first messages only.
 type longChatBackend struct {
 	*mockMobileBackend
-	msgs    []protocol.Message
-	reads   int // of earlier messages
-	fail    error
-	during  func() // happens while earlier messages are read
-	copied  int
-	asked   chan context.Context // set to hold a read of earlier messages until release
-	release chan struct{}
-	away    bool // the hub answers with its copy, as it can't reach the machine
+	msgs   []protocol.Message
+	reads  int // of earlier messages
+	fail   error
+	during func() // happens while earlier messages are read
+	copied int
+	// copyFail is what reading the hub's copy ends with.
+	copyFail error
+	own      []protocol.Message   // earlier ones in the app's own copy
+	asked    chan context.Context // set to hold a read of earlier messages until release
+	release  chan struct{}
+	away     bool // the hub answers with its copy, as it can't reach the machine
 }
 
 func newLongChat(n int) *longChatBackend {
@@ -64,7 +67,10 @@ func (b *longChatBackend) ListMessages(ctx context.Context, p protocol.MessageLi
 	return protocol.MessageListResult{Messages: slices.Clone(b.msgs[from:end]), HasMore: from > 0, Unchanged: p.BeforeID == "" && b.copied > 0}, nil
 }
 
-func (b *longChatBackend) LoadCachedMessages(protocol.MessageListParams) (protocol.MessageListResult, bool) {
+func (b *longChatBackend) LoadCachedMessages(p protocol.MessageListParams) (protocol.MessageListResult, bool) {
+	if p.BeforeID != "" && len(b.own) > 0 {
+		return protocol.MessageListResult{Messages: b.own, Cached: true, OwnCopy: true}, true
+	}
 	return protocol.MessageListResult{}, false
 }
 
@@ -74,6 +80,9 @@ func (b *longChatBackend) FetchHubCachedMessages(ctx context.Context, p protocol
 		<-b.release
 	}
 	res := protocol.MessageListResult{Messages: b.msgs[:b.copied]}
+	if b.copyFail != nil {
+		return protocol.MessageListResult{}, b.copyFail
+	}
 	if p.BeforeID == "" {
 		res, _ = b.ListMessages(ctx, p)
 		res.Unchanged = false
@@ -95,10 +104,9 @@ func openLongChat(t *testing.T, b *longChatBackend, host *protocol.Host) (*state
 			onHost.HostID = host.ID
 			st.UpsertThread(onHost)
 		})
-		delete(sh.MessagesLoaded, toolsThread)
-		ensureThreadMessages(st, sh, toolsThread, false)
+		sh.history(st, toolsThread).Reload()
 	} else {
-		ensureThreadMessages(st, sh, toolsThread, true)
+		sh.history(st, toolsThread).Reload()
 	}
 	settle(tt)
 	return st, tt
@@ -187,8 +195,13 @@ func TestPhoneSaysWhyEarlierMessagesDontLoad(t *testing.T) {
 		st.Touch(state.DomainConnection)
 	})
 	settle(tt)
-	if n := len(st.MessagesFor(toolsThread)); n != 16 {
-		t.Errorf("%d messages once connected again, want 16 with a page more", n)
+	if n := len(st.MessagesFor(toolsThread)); n != 12 || tt.HasText(state.ErrOlderMessagesOffline.Error()) {
+		t.Errorf("%d messages once connected again, want the latest 12: %q", n, tt.Texts())
+	}
+	toTop(tt)
+	settle(tt)
+	if n := len(st.MessagesFor(toolsThread)); n != 20 {
+		t.Errorf("%d messages at the top, want 20 with a page more", n)
 	}
 }
 

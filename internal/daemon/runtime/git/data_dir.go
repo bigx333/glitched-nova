@@ -478,41 +478,56 @@ func (r *Runner) pushSubmodules(ctx context.Context, dir string) ([]string, erro
 	return nil, nil
 }
 
-// RefusePush refuses to push ref from dir, or what git would push if it is "",
-// if that takes along commits with files of the data folder.
-func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error {
+// oneCommit returns the commit and the branch of the remote that ref, or the
+// branch checked out in dir if it is "", stands for. For a local branch, local
+// is its name. Anything but one commit to one branch is refused: git has many
+// ways to say what to push, and the check has to know them all.
+func (r *Runner) oneCommit(ctx context.Context, dir, ref string) (commit, branch, local string, err error) {
+	refused := func(why string) error {
+		return fmt.Errorf("%w: it is in this repository, so only one commit can be pushed to one branch, and %s", ErrDataDir, why)
+	}
+	src, to, hasTo := strings.Cut(ref, ":")
+	switch {
+	case hasTo:
+		var ok bool
+		if branch, ok = strings.CutPrefix(to, "refs/heads/"); !ok || src == "" {
+			return "", "", "", refused(fmt.Sprintf("%q isn't that", ref))
+		}
+	case ref == "" || ref == "HEAD":
+		if src, err = r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--quiet", "HEAD"); err != nil {
+			return "", "", "", refused("no branch is checked out")
+		}
+		local = strings.TrimPrefix(src, "refs/heads/")
+		branch = local
+	default:
+		local = strings.TrimPrefix(ref, "refs/heads/")
+		src, branch = "refs/heads/"+local, local
+	}
+	if _, err := r.RunText(ctx, dir, PriorityInteractive, nil, "check-ref-format", "refs/heads/"+branch); err != nil {
+		return "", "", "", refused(fmt.Sprintf("%q is no branch", branch))
+	}
+	commit, err = r.RunText(ctx, dir, PriorityInteractive, storedHistory, "rev-parse", "--verify", "--end-of-options", src+"^{commit}")
+	if err != nil {
+		return "", "", "", fmt.Errorf("%w: %w", refused(fmt.Sprintf("%q is no commit", src)), err)
+	}
+	// git push would take a branch that is called like the ID.
+	like, err := r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "refs/"+commit, "refs/heads/"+commit, "refs/tags/"+commit, "refs/remotes/"+commit)
+	if err != nil || like != "" {
+		return "", "", "", errors.Join(refused("a branch or tag has the ID of the commit as its name"), err)
+	}
+	return commit, branch, local, nil
+}
+
+// RefusePush refuses to push commit from dir if that takes along commits with
+// files of the data folder.
+func (r *Runner) RefusePush(ctx context.Context, dir, remote, commit string) error {
 	_, rel, err := r.dataDirOfRepo(ctx, dir)
 	if err != nil || rel == "" {
 		return err
 	}
-	ref = strings.TrimPrefix(ref, "+")
-	src, _, _ := strings.Cut(ref, ":")
-	switch {
-	case src != "":
-	case strings.HasPrefix(ref, ":") && ref != ":":
-		return nil // It deletes a branch.
-	default:
-		src = "HEAD"
-		mode, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "push.default")
-		refs, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get-all", "remote."+remote+".push")
-		mirror, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "remote."+remote+".mirror")
-		if ref == ":" || mode == "matching" || refs != "" || mirror != "" {
-			src = "--all"
-		}
-	}
-	kinds := "commit"
-	if src == "--all" {
-		kinds, err = r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "--format=%(objecttype)%(*objecttype)")
-	} else {
-		_, err = r.commitOf(ctx, dir, src)
-	}
+	src, err := r.RunText(ctx, dir, PriorityInteractive, storedHistory, "rev-parse", "--verify", "--end-of-options", commit+"^{commit}")
 	if err != nil {
 		return fmt.Errorf("%w: only commits can be pushed where it is in the repository: %w", ErrDataDir, err)
-	}
-	for _, kind := range strings.Fields(kinds) {
-		if kind != "commit" && kind != "tagcommit" {
-			return fmt.Errorf("%w: only commits can be pushed where it is in the repository, and a tag isn't one", ErrDataDir)
-		}
 	}
 	// Git LFS sends its files on its own, whatever the remote has. It goes by the
 	// history that git shows, and a push by the one that is stored.
@@ -649,7 +664,7 @@ const withoutDataDirFile = "without-data-folder"
 // dataDirNames are files and folders that Nova keeps in its data folder, without
 // names that are common elsewhere, such as "secrets".
 var dataDirNames = []string{
-	"nova.sqlite", "nova.sqlite-wal", "nova.sqlite-shm", "ipc-token", "ipc-token-agent", "remote-token", "remote-token.new", "host-secrets.json",
+	"nova.sqlite", "nova.sqlite-wal", "nova.sqlite-shm", "ipc-token", "ipc-token-agent", "remote-token", "remote-token.new", "novad-starts", "host-secrets.json",
 	"sandbox-secrets.json", "daemon-stderr.log", "novad.sock", "cli-updates.json", "client-cache.sqlite",
 	"client-models-cache.json", "provider-models-cache.json", "provider-rate-limits.json", "worktree-folders.json",
 	"account-pool", "mcp-configs", "worktree-archives", "run-skills", "html-artifacts",

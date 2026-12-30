@@ -1,0 +1,155 @@
+package mobile
+
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
+)
+
+// contextTarget is the thread that the context sheet was opened for, on the hub
+// that it was opened on (HubEpoch).
+type contextTarget struct {
+	threadID string
+	hub      uint64
+}
+
+// renderContextButton shows how full the context of a thread is, below the
+// composer. A tap opens the details.
+func renderContextButton(st *state.AppState, s *Shell, threadID string) {
+	meter := thread.ContextMeterOf(st, threadID, func() float32 { return 0 })
+	btn := ui.Row().Key("mobile-context-btn").
+		Style(style.MinHeight(HitMin), style.MinWidth(HitMin), style.Padding(0, 8), style.Gap(6), style.Align(style.Center), style.Justify(style.Center), style.Radius(RadiusControl), style.NoShrink(true)).
+		Role(ui.RoleButton).
+		Label(func() string { return "Context " + meter().HeaderValue }).
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			s.contextOf.Set(contextTarget{threadID, st.HubEpoch()})
+			s.contextSheet.Set(true)
+		})
+	PressFill(btn, theme.Palette{}).Children(func() {
+		ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.NoShrink(true), style.Background(func() style.Color { return meter().Dot }))
+		theme.Tabular(LabelBind(Meta, func() string { return meter().ShortLabel }, style.Color{})).
+			Style(style.TextColor(func() style.Color { return meter().Ink }), style.SingleLine(true))
+	})
+}
+
+// renderContextSheet shows what fills the context of the chat that it was opened
+// in, and lets the agent compact it. It closes when another chat opens, as from
+// a notification, or the hub changes.
+func renderContextSheet(st *state.AppState, s *Shell) {
+	left := func(of contextTarget) bool {
+		return of.hub != st.HubEpoch() || of.threadID != s.currentChatThreadID(st)
+	}
+	ui.Watch(func() bool {
+		_ = s.track()
+		_ = st.TrackAll()
+		return s.contextSheet.Get() && left(s.contextOf.Get())
+	}, func(gone, _ bool) {
+		if gone {
+			s.contextSheet.Set(false)
+		}
+	})
+	Sheet(s.contextSheet, SheetSpec{Detents: []float32{0.78}, Title: "Context"}, func() {
+		ui.DynamicOn(s.contextOf.Get, func(of contextTarget) {
+			var content ui.Element // The sheet is narrower than a wide window.
+			width := func() float32 { return content.Size().Get().Width }
+			meter := thread.ContextMeterOf(st, of.threadID, width)
+			ui.ScrollView().Key("mobile-context-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0)).Children(func() {
+				sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
+					content = ui.Column().Style(style.Width(style.Fill), style.Gap(12))
+					content.Children(func() {
+						theme.Tabular(LabelBind(MetaStrong, func() string { return meter().HeaderValue }, style.Color{})).
+							Style(style.TextColor(func() style.Color { return meter().Ink }))
+						thread.ContextDetails(st, of.threadID, width, meter)
+						Button("mobile-context-compact", ButtonSpec{Label: "Compact"}).Style(style.Width(style.Fill)).OnClick(func() {
+							s.contextSheet.Set(false)
+							if left(of) {
+								return
+							}
+							mygo.Haptics.Selection()
+							st.CompactThread(of.threadID, nil)
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
+// renderLimitNotice says above the composer that the thread's account is at a
+// usage limit.
+func renderLimitNotice(st *state.AppState, threadID string) {
+	thread.LimitNotice(st, threadID, func(text string) {
+		danger := theme.Current().Tone(theme.ToneDanger)
+		ui.Column().Key("mobile-limit-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(RadiusControl), style.Align(style.Center), style.Background(danger.Soft)).
+				Label(text).
+				Children(func() {
+					theme.Icon("exclamationmark.octagon", 16, danger.Solid).Style(style.NoShrink(true))
+					Label(Body, text, danger.Ink).Style(style.Grow(1), style.Basis(0))
+				})
+		})
+	})
+}
+
+// renderArchivedNotice says above the composer that the thread is archived.
+func renderArchivedNotice(st *state.AppState, s *Shell, threadID string) {
+	chat.ArchivedNotice(st, threadID, func() {
+		s.seen = threadID
+		ui.OnCleanup(func() {
+			if th, ok := chatThread(st, threadID); ok && !th.Archived {
+				s.seen = "" // it was brought back
+			}
+		})
+		ui.Column().Key("mobile-archived-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(4, 4, 4, 12), style.Gap(8), style.Radius(RadiusControl), style.Align(style.Center),
+				style.Background(func() style.Color { return theme.Current().Tone(theme.ToneNeutral).Soft })).
+				Children(func() {
+					theme.Icon("tray.full", 16, style.Palette.TextMuted).Style(style.NoShrink(true))
+					Label(Body, chat.ArchivedTitle, style.Color{}).Style(style.Grow(1), style.Basis(0), style.MinWidth(0),
+						style.TextColor(func() style.Color { return theme.Current().Tone(theme.ToneNeutral).Ink }))
+					ui.DynamicOn(func() bool { return st.BringingBack(threadID) }, func(busy bool) {
+						Button("mobile-archived-back-"+threadID, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: chat.Unarchive, Loading: busy, Disabled: busy}).OnClick(func() {
+							mygo.Haptics.Selection()
+							st.BringBack(threadID)
+						})
+					})
+				})
+		})
+	})
+}
+
+// renderSandboxGitHubNotice says above the composer that agents on the
+// thread's sandbox can't use GitHub.
+func renderSandboxGitHubNotice(st *state.AppState, threadID string) {
+	thread.SandboxGitHubNotice(st, threadID, func(message, fix string) {
+		p := theme.Current()
+		warning := p.Tone(theme.ToneWarning)
+		ui.Column().Key("mobile-github-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 4, 12), style.Gap(4), style.Radius(RadiusControl), style.Background(warning.Soft)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					theme.Icon("exclamationmark.triangle", 16, warning.Solid).Style(style.NoShrink(true), style.Margin(2, 0, 0, 0))
+					ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+						Label(MetaStrong, thread.SandboxGitHubTitle, warning.Ink)
+						Label(Meta, message+" "+fix, p.Text)
+					})
+				})
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(4)).Children(func() {
+					Button("mobile-github-dismiss-"+threadID, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Dismiss"}).OnClick(func() {
+						mygo.Haptics.Selection()
+						st.DismissSandboxGitHubProblem(message)
+					})
+					Button("mobile-github-check-"+threadID, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: "Check again"}).OnClick(func() {
+						mygo.Haptics.Selection()
+						st.FetchSandboxGitHub(true)
+					})
+				})
+			})
+		})
+	})
+}

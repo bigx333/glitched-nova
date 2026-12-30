@@ -21,8 +21,10 @@ import (
 
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/drive"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
+	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -50,6 +52,8 @@ type Pages struct {
 	// EditorEnv detects installed external editors for Settings.
 	EditorEnv func() exteditor.Env
 
+	phone *PhoneKit // of the phone app, once it shows a page
+
 	// Shared Markdown rendering options (reused across pages).
 	MarkdownOpts         markdown.Options
 	markdownBoundState   *state.AppState
@@ -61,12 +65,16 @@ type Pages struct {
 	Issues      issuesPageState
 	Pulls       pullsPageState
 	Automations automationsPageState
-	Drive       drivePageState
+	Drive       drivePageState // of driveHub
+	driveHub    string
+	drives      map[string]drivePageState // by hub, with files that are open there
 	Memory      memoryPageState
 	Explore     explorePageState
-	Settings    settingsPageState
+	Settings    *settingsPageState // replaced for another hub, so late answers go to the old one
 
-	hubEpoch uint64 // the hub the filters and choices are for
+	hubEpoch  uint64 // the hub the filters and choices are for
+	hubID     string
+	pullsAway map[string]*pulls.State // what is being written on the other hubs, by their ID
 }
 
 // NewPages creates a Pages coordinator with sensible Nova defaults.
@@ -88,21 +96,37 @@ func NewPages() *Pages {
 }
 
 // forHub forgets the filters, choices and lists of the hub one has left. What
-// was being written stays.
+// was being written about pull requests waits for that hub to be back; elsewhere
+// it stays, except in the settings and a new MCP server, which would be saved on
+// the next hub.
 func (p *Pages) forHub(st *state.AppState) {
 	epoch := st.HubEpoch()
 	if p.hubEpoch == epoch {
+		p.hubID = st.ActiveHub.ID
 		return
 	}
-	p.hubEpoch = epoch
-	issueTalk, pullTalk, grouping, view := p.Issues.OnlyDrafts(), p.Pulls.OnlyDrafts(), p.Threads.Grouping, p.Issues.ViewMode
+	if p.pullsAway == nil {
+		p.pullsAway = make(map[string]*pulls.State)
+	}
+	p.pullsAway[p.hubID] = p.Pulls.OnlyDrafts()
+	p.hubEpoch, p.hubID = epoch, st.ActiveHub.ID
+	issueTalk, grouping, view := p.Issues.OnlyDrafts(), p.Threads.Grouping, p.Issues.ViewMode
 	p.Threads, p.Issues, p.Pulls = newThreadsPageState(), newIssuesPageState(), newPullsPageState()
-	p.Issues.IssueTalk, p.Pulls.State = issueTalk, pullTalk
+	p.Issues.IssueTalk = issueTalk
+	if back := p.pullsAway[p.hubID]; back != nil {
+		p.Pulls.State = back
+		delete(p.pullsAway, p.hubID)
+	}
 	p.Threads.Grouping = grouping
-	p.Issues.SetViewMode(view)
+	tab := p.Explore.ActiveTab
+	p.Explore = newExplorePageState()
+	p.Explore.ActiveTab = tab
+	p.Issues.ViewMode, p.Issues.viewModeSig = view, ui.NewSignal(view)
 	if !p.Automations.Modified() {
 		p.Automations = newAutomationsPageState()
 	}
+	p.Settings = newSettingsPageState()
+	p.Settings.boatOAuthEpoch = epoch
 }
 
 // BindRoutes populates every non-thread page renderer on r.
@@ -195,6 +219,17 @@ func runCall(st *state.AppState) state.RunCall {
 // window, or synchronously when running headless.
 func runRPCWithTimeout(st *state.AppState, timeout time.Duration, call func(ctx context.Context) error, onDone func(err error)) {
 	st.RunAsync(timeout, call, onDone)
+}
+
+// hubRPC makes calls of the settings to the hub on screen. After a switch to
+// another one they fail, and what they bring is dropped: done writes to the
+// state of the app and to that of the settings, both of which start anew.
+func hubRPC(st *state.AppState, timeout time.Duration, call func(ctx context.Context, hub state.Backend) error, done func(err error)) {
+	if done == nil {
+		done = func(error) {}
+	}
+	hub, run := st.OnHub(st.RunAsync)
+	run(timeout, func(ctx context.Context) error { return call(ctx, hub) }, done)
 }
 
 // --- Shared UI Building Blocks (never storing transient elements) ---
@@ -525,13 +560,7 @@ func diffStat(add, del int) ui.Element {
 
 // dotChips builds at most two dot chips, then a "+n" neutral chip.
 func dotChips(names []string, hues []s.Color) {
-	for i, n := range names {
-		if i == 2 {
-			theme.NeutralChip(fmt.Sprintf("+%d", len(names)-2))
-			return
-		}
-		theme.DotChip(hues[i], n)
-	}
+	theme.DotChips(names, hues, theme.Chip)
 }
 
 // rowCheck builds a row's selection box, shown while the row is hovered,
@@ -562,7 +591,7 @@ func propRow(label string, value func()) {
 
 // propMenu builds the value of a property row as a quiet menu button: only
 // the value shows, and the accessible name keeps the "label: value" form.
-func propMenu(key, label string, display func() string, build func(m *ui.Menu), pal *ui.Memo[theme.Palette]) {
+func propMenu(key, label string, display func() string, build func(m *ui.Menu), pal *ui.Memo[theme.Palette]) ui.Element {
 	btn := theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeDefault, false).
 		Style(s.Margin(0, 0, 0, -theme.Space8)).
 		Label(func() string { return label + ": " + display() })
@@ -571,6 +600,7 @@ func propMenu(key, label string, display func() string, build func(m *ui.Menu), 
 		theme.Body.Apply(ui.Text(display)).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.SingleLine(true))
 		theme.Icon("chevron.down", 10, s.Palette.TextMuted)
 	})
+	return btn
 }
 
 // detailSection builds a titled block of a detail view: a caption label with
@@ -688,20 +718,9 @@ func formatRelTime(t time.Time) string {
 	}
 }
 
-func formatBytes(n int64) string {
-	switch {
-	case n < 1024:
-		return fmt.Sprintf("%d B", n)
-	case n < 1024*1024:
-		return fmt.Sprintf("%.1f KB", float64(n)/1024)
-	case n < 1024*1024*1024:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
-	default:
-		return fmt.Sprintf("%.2f GB", float64(n)/(1024*1024*1024))
-	}
-}
+func formatBytes(n int64) string { return drive.Size(n) }
 
-func formatCompactNumber(n int64) string {
+func FormatCompactNumber(n int64) string {
 	switch {
 	case n >= 1_000_000:
 		return fmt.Sprintf("%.2fM", float64(n)/1_000_000)
@@ -716,15 +735,8 @@ func projectName(st *state.AppState, projectID string) string {
 	if projectID == "" {
 		return "Scratch"
 	}
-	for _, pr := range st.Projects {
-		if pr.ID == projectID {
-			if pr.Name != "" {
-				return pr.Name
-			}
-			return pr.ID
-		}
-	}
-	return projectID
+	pr, _ := st.KnownProject(projectID)
+	return nonEmpty(pr.Name, projectID)
 }
 
 func folderName(st *state.AppState, folderID string) string {

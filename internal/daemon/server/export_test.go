@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"time"
 
 	"glitched-nova/internal/daemon/store"
@@ -144,6 +145,30 @@ func (s *Server) RememberRemoteThread(threadID, hostID string) {
 	s.rememberRemoteThread(threadID, hostID)
 }
 
+// PublishRemoteHint relays a hint of another machine to the clients.
+func (s *Server) PublishRemoteHint(h protocol.HintEvent) {
+	s.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h})
+}
+
+func (s *Server) ThreadGone(ctx context.Context, h protocol.HintEvent) protocol.HintEvent {
+	return s.threadGone(ctx, h)
+}
+
+func (s *Server) SaveVisualCopy(ctx context.Context, hostID string, a protocol.VisualArtifact, data []byte) error {
+	return s.saveVisualCopy(ctx, hostID, a, data, a.ContentType)
+}
+
+// RemoteThreadHost is the machine that calls about a thread go to.
+func (s *Server) RemoteThreadHost(threadID string) string {
+	s.remoteIndexMu.RLock()
+	defer s.remoteIndexMu.RUnlock()
+	return s.remoteThreads[threadID]
+}
+
+func (s *Server) DropEmptyDeletedMachine(ctx context.Context, hostID string) {
+	s.dropEmptyDeletedMachine(ctx, hostID)
+}
+
 // ForgetThreadOf removes what the hub has of a thread on a machine.
 func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
 	return s.forgetThreadOf(ctx, hostID, id)
@@ -184,5 +209,88 @@ func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, th
 	return err
 }
 
+// AskForCaptain asks the hub for a Captain on record, for an agent whose thread is
+// own. placed is the ID of a captainAsk; an older novad has none.
+func (s *Server) AskForCaptain(ctx context.Context, own protocol.Thread, placed string) error {
+	raw, err := json.Marshal(protocol.CaptainCreateParams{Title: "Spock"})
+	if err != nil {
+		return err
+	}
+	_, err = s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCreate, Params: raw, ThreadID: own.ID, Mode: protocol.PermissionSupervised, Captain: &store.CaptainCard{Thread: own}, Placed: placed})
+	return err
+}
+
+// ForgetCaptainPath makes this an older hub, which sandboxes that connect from now
+// on can't ask whether an agent may make a Captain.
+func (s *Server) ForgetCaptainPath() {
+	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, r *http.Request, hostID string) {
+		if r.URL.Path == hubCaptainPath {
+			http.NotFound(w, r)
+			return
+		}
+		s.serveHubRPC(w, r, hostID)
+	})
+}
+
+// DisownSandboxes answers sandboxes that connect from now on as a hub that doesn't
+// manage them.
+func (s *Server) DisownSandboxes() {
+	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, _ *http.Request, _ string) {
+		http.Error(w, "not a managed sandbox", http.StatusForbidden)
+	})
+}
+
 // NoteSandboxGone records that the provider of a sandbox no longer has it.
 func (s *Server) NoteSandboxGone(ctx context.Context, h protocol.Host) { s.noteSandboxGone(ctx, h) }
+
+// DropSandbox removes a sandbox after its provider deleted it.
+func (s *Server) DropSandbox(ctx context.Context, h protocol.Host) error {
+	return s.dropSandboxKeepingChats(ctx, h)
+}
+
+// DeletedName is the name of the deleted machine that calls to hostID are
+// refused for, or "".
+func (s *Server) DeletedName(hostID string) string { return s.Deleted(hostID).Name }
+
+func (s *Server) Deleted(hostID string) protocol.DeletedMachine {
+	m, _ := s.deletedMachine(hostID)
+	return m
+}
+
+// ForgetKept is a request to forget m that waited for another one.
+func (s *Server) ForgetKept(ctx context.Context, m protocol.DeletedMachine) error {
+	return s.whileKept(m, func() error { return s.forgetKept(ctx, m) })
+}
+
+// CleanUpLate deletes a sandbox whose setup failed, as a cleanup does that hung
+// until its block ran out or, if inTime, until just before.
+func (s *Server) CleanUpLate(ctx context.Context, h protocol.Host, inTime bool) error {
+	block := s.sandboxGate.block(h.ID, "", time.Now().Add(time.Minute))
+	defer block.end()
+	if !inTime {
+		block.end()
+	}
+	return s.destroyFailedSetup(ctx, h, block)
+}
+
+// LockLifecycle stands in for a start, wake or stop of a sandbox.
+func (s *Server) LockLifecycle(sandboxID string) (unlock func()) {
+	return s.sandboxLifecycleLocks.Lock(sandboxID)
+}
+
+// WaitingForLifecycle counts the calls that wait for LockLifecycle.
+func (s *Server) WaitingForLifecycle(sandboxID string) int {
+	return s.sandboxLifecycleLocks.Waiting(sandboxID)
+}
+
+// CreateCrewElsewhere is one try of a crew launch on a machine that is there.
+func (s *Server) CreateCrewElsewhere(ctx context.Context, p protocol.LaunchStartParams) error {
+	_, err := s.createCrewElsewhere(ctx, p)
+	return err
+}
+
+// WaitingForCollection returns how many wait until the crew on a machine have
+// been collected.
+func (s *Server) WaitingForCollection(hostID string) int {
+	return s.subagentPeerLocks.Waiting("crew:" + hostID)
+}

@@ -1,5 +1,6 @@
 // Package chat is what the chats of the desktop and the phone do alike: it
-// loads messages and says why they are missing. It draws nothing.
+// loads messages, says why they are missing, and does what a message offers. It
+// draws nothing.
 package chat
 
 import (
@@ -39,7 +40,7 @@ type History struct {
 	st       *state.AppState
 	run      state.RunCall
 	threadID string
-	after    func(time.Duration, func()) // of the view that shows the chat
+	view     *view // that shows the chat, or nil
 
 	epoch     uint64 // the hub's
 	seen      missed // what the load took into account
@@ -48,6 +49,7 @@ type History struct {
 
 	ownCopy  bool  // the app's own copy was read
 	hubCopy  bool  // the hub's copy was read
+	copyErr  error // or why it couldn't be
 	current  *load // the one under way, or nil
 	loaded   bool
 	failures int
@@ -55,6 +57,16 @@ type History struct {
 	failed   string // why the last load failed
 	hubAway  bool   // that was because the app has no hub
 	copied   copied // what the last load gave
+}
+
+// view is a chat on screen. What it waits for ends with it.
+type view struct {
+	after func(time.Duration, func()) (cancel func())
+	waits map[*byte]func() // cancel them
+}
+
+func newView(after func(time.Duration, func()) func()) *view {
+	return &view{after: after, waits: map[*byte]func(){}}
 }
 
 // load is one read of a chat. It has all that it needs, as the History may
@@ -94,8 +106,17 @@ func missedOf(st *state.AppState, threadID string) missed {
 // being built is there.
 func (h *History) Watch() {
 	c := ui.Current()
-	h.after = func(d time.Duration, fn func()) { c.After(d, fn) }
-	c.Post(h.Ensure)
+	v := newView(c.After)
+	if h.view != nil {
+		h.leave()
+	}
+	h.view = v
+	ui.OnCleanup(func() {
+		if h.view == v {
+			h.leave()
+		}
+	})
+	c.Post(func() { h.open(v) })
 	ui.Watch(func() uint64 {
 		return h.st.Track(state.DomainData, state.DomainNav, state.DomainThreads, state.DomainConnection)
 	}, func(_, _ uint64) { h.Ensure() })
@@ -105,9 +126,47 @@ func (h *History) Watch() {
 	}, func(_, _ uint64) { h.Ensure() })
 }
 
+// leave ends the view: what it waits for won't come, and a load under way is
+// dropped. The next view loads what is missing.
+func (h *History) leave() {
+	if h.view != nil {
+		for _, cancel := range h.view.waits {
+			cancel()
+		}
+		h.view = nil
+	}
+	if h.due || !h.loaded {
+		h.due = false
+		h.stale()
+	}
+}
+
+// later runs fn after d, for as long as the view is there and the app stays on
+// the hub.
+func (h *History) later(d time.Duration, fn func()) {
+	v, epoch := h.view, h.epoch
+	key := new(byte)
+	v.waits[key] = v.after(d, func() {
+		delete(v.waits, key)
+		if h.view == v && h.st.HubEpoch() == epoch {
+			fn()
+		}
+	})
+}
+
+// open loads the messages for v, unless it has gone already.
+func (h *History) open(v *view) {
+	if h.view == v {
+		h.Ensure()
+	}
+}
+
 // Close ends the history for good: without a thread it loads nothing, and drops
 // what is still to come.
-func (h *History) Close() { h.threadID, h.current = "", nil }
+func (h *History) Close() {
+	h.leave()
+	h.threadID, h.current = "", nil
+}
 
 // Reload loads the messages again, in place of a load under way.
 func (h *History) Reload() {
@@ -130,6 +189,13 @@ func (h *History) stale() {
 	h.loaded, h.current, h.failures, h.retryAt = false, nil, 0, time.Time{}
 }
 
+// end is for a removed thread: nothing is to come. Once the thread is back, it
+// loads as after a lost connection.
+func (h *History) end() {
+	h.stale()
+	h.loaded, h.failed, h.copied, h.connected = true, "", notCopied, false
+}
+
 func (h *History) touch() {
 	h.st.TouchThreadMessages(h.threadID)
 	h.st.Touch(state.DomainMessages, state.DomainData)
@@ -142,22 +208,33 @@ func (h *History) Ensure() {
 		return
 	}
 	if epoch := st.HubEpoch(); epoch != h.epoch {
-		*h = History{OnLoaded: h.OnLoaded, st: st, run: h.run, threadID: h.threadID, after: h.after, epoch: epoch, seen: missedOf(st, h.threadID), due: h.due}
+		if !st.KnowsThread(h.threadID) {
+			h.current = nil
+			return // the chat of the hub before, still on screen
+		}
+		*h = History{OnLoaded: h.OnLoaded, st: st, run: h.run, threadID: h.threadID, view: h.view, epoch: epoch, seen: missedOf(st, h.threadID)}
+	}
+	if st.ThreadRemoved(h.threadID) {
+		h.end()
+		return
 	}
 	connected := st.Connection == state.ConnConnected
 	if connected && !h.connected {
 		h.hubCopy = false
 		h.stale()
+		if h.hubAway {
+			h.failed = ""
+		}
 	}
 	h.connected = connected
 	if now := missedOf(st, h.threadID); now != h.seen {
 		h.seen = now
 		h.hubCopy = false
-		if h.after == nil {
+		if h.view == nil {
 			h.stale()
 		} else if !h.due {
 			h.due = true
-			h.after(storePause, func() { h.due = false; h.Reload() })
+			h.later(storePause, func() { h.due = false; h.Reload() })
 		}
 	}
 
@@ -167,9 +244,10 @@ func (h *History) Ensure() {
 	var since int64
 	if hasCache && !h.loaded && !h.ownCopy && len(st.ActiveMessages[h.threadID]) == 0 {
 		h.ownCopy = true
+		read := st.StartMessageRead(h.threadID)
 		if res, ok := cache.LoadCachedMessages(latest); ok {
 			since = res.HighSeq
-			h.apply(res)
+			h.apply(read, res)
 		}
 	}
 	if !connected || h.loaded {
@@ -193,7 +271,7 @@ func (h *History) start(l *load) {
 	if h.failed != "" || h.copied != notCopied {
 		h.touch() // the notice's button is busy now
 	}
-	epoch := h.epoch
+	epoch, read := h.epoch, h.st.StartMessageRead(h.threadID)
 	var res protocol.MessageListResult
 	h.run(loadTimeout, func(ctx context.Context) (err error) {
 		if l.copy {
@@ -207,18 +285,23 @@ func (h *History) start(l *load) {
 			return // a newer load has newer messages, or this is from another hub
 		}
 		h.current = nil
+		age := read.Age(res)
 		switch {
+		case age == state.PageRemoved:
+			h.end()
+		case age == state.PageObsolete: // An error, too, says nothing about what is here now.
+			h.stale() // what is here now needs a load of its own
 		case l.copy:
-			h.hubCopy = true
+			h.hubCopy, h.copyErr = true, err
 			if err == nil {
-				h.apply(res)
+				h.apply(read, res)
 			}
 		case err != nil:
 			h.fail(err)
 			return
 		default:
 			h.loaded, h.failures, h.failed, h.copied = true, 0, "", copyOf(res)
-			h.apply(res)
+			h.apply(read, res)
 			if h.OnLoaded != nil {
 				h.OnLoaded()
 			}
@@ -247,8 +330,8 @@ func (h *History) fail(err error) {
 	if h.failures < maxFailures {
 		pause := min(RetryPause<<(h.failures-1), 30*time.Second)
 		h.retryAt = time.Now().Add(pause)
-		if h.after != nil {
-			h.after(pause, h.Ensure)
+		if h.view != nil {
+			h.later(pause, h.Ensure)
 		}
 	}
 	h.touch()
@@ -256,9 +339,10 @@ func (h *History) fail(err error) {
 
 // apply takes a latest page. A copy without anything in it says nothing about
 // the chat.
-func (h *History) apply(res protocol.MessageListResult) {
+func (h *History) apply(read state.MessageRead, res protocol.MessageListResult) {
 	st, id := h.st, h.threadID
 	switch {
+	case read.Age(res) != state.PageCurrent:
 	case st.UpToDate(id, res):
 		switch {
 		case !res.HasMore && !res.Cached:
@@ -267,12 +351,26 @@ func (h *History) apply(res protocol.MessageListResult) {
 			st.NoteEarlierMessages(id) // else older pages are here, and know better
 		}
 	case !res.Cached || len(res.Messages) > 0 || len(res.TurnItems) > 0 || len(res.Requests) > 0 || len(res.Queue) > 0 || len(res.ReplyActions) > 0:
-		st.ApplyMessageList(id, res)
+		read.Apply(res)
 	}
 }
 
 // Loaded reports whether the messages here are what the hub has.
 func (h *History) Loaded() bool { return h.loaded }
+
+// Settled reports whether the messages here are all that is to come for now:
+// what the hub has, or a copy while the hub or the thread's machine is away.
+func (h *History) Settled() bool {
+	switch {
+	case h.loaded:
+		return true
+	case h.current != nil:
+		return false
+	case h.st.Connection != state.ConnConnected:
+		return h.ownCopy || len(h.st.ActiveMessages[h.threadID]) > 0
+	}
+	return h.hubCopy && h.st.ThreadBoatStatus(h.threadID).DeferReads
+}
 
 // Loading reports whether messages of a chat that shows none are still to
 // come. It is false once loading them has failed.
@@ -296,8 +394,8 @@ type Notice struct {
 }
 
 // Notice returns why messages may be missing. Its zero value means that none
-// are. It goes with DomainThreads, DomainData, DomainMessages and
-// DomainConnection.
+// are. It goes with DomainThreads, DomainData, DomainMessages,
+// DomainConnection and the thread's messages.
 func (h *History) Notice() Notice {
 	st, id := h.st, h.threadID
 	if id == "" || state.IsPendingLaunchID(id) {
@@ -323,7 +421,7 @@ func (h *History) Notice() Notice {
 		n.Title = "Newer messages couldn't be loaded"
 	}
 	switch {
-	case st.Connection != state.ConnConnected || h.failed != "" && h.hubAway:
+	case st.Connection != state.ConnConnected:
 		// The connection comes back by itself, and the chat then loads.
 		if saved || st.Connection == state.ConnReconnecting {
 			return Notice{}

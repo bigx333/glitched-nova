@@ -340,7 +340,7 @@ func TestCrewShareAVM(t *testing.T) {
 	if _, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: res.Thread.ID, Text: "Finish it"}); err != nil {
 		t.Fatal(err)
 	}
-	f.waitTold(t, "A crew thread finished its run", "Mate")
+	f.waitTold(t, "mock reply: Finish it", "Mate") // The Painter repeats the notice of the first run.
 }
 
 // Without a sandbox account on the hub, crew run on the Captain's machine. For a
@@ -1228,4 +1228,77 @@ func TestLostJoinOfALeavingThreadKeepsItsReports(t *testing.T) {
 		_, err := vm.CrewCaptain(ctx, painter.ID)
 		return errors.Is(err, store.ErrNotFound)
 	}, "the thread never left")
+}
+
+// A start is tried again because the answer to the first was lost. The thread
+// may run, so whatever becomes of the second, the link of the first stands.
+func TestAnotherStartLeavesTheCrewLink(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	try := func(id, hostID string, files ...string) error {
+		return f.hub.CreateCrewElsewhere(ctx, protocol.LaunchStartParams{ID: "again", Title: "Again",
+			Thread: &protocol.ThreadCreateParams{HostID: hostID, Title: "Again", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", AttachmentIDs: files},
+			Crew:   &protocol.LaunchCrew{ThreadID: id, CaptainID: f.captain.ID, ParentThreadID: f.captain.ID}})
+	}
+	link := func(id string) store.CrewLink {
+		l, _ := f.hub.Store().CrewLink(ctx, id)
+		return l
+	}
+
+	before := link(painter.ID)
+	if err := try(painter.ID, painter.HostID, "att_none"); err == nil || before.Starting || link(painter.ID) != before {
+		t.Errorf("without its file: %v; the link was %+v and is %+v", err, before, link(painter.ID))
+	}
+
+	// The VM of the first start couldn't be deleted. The second has a new one.
+	old := store.CrewLink{ThreadID: "thr_old", HostID: "sbx_boat_old", CaptainID: f.captain.ID, Title: "Old", ByHub: true}
+	if err := f.hub.Store().SaveCrewLink(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	before = link(old.ThreadID)
+	wantRefusal(t, "on another machine", try(old.ThreadID, painter.HostID), protocol.ErrCodeConflict, "isn't settled")
+	if got := link(old.ThreadID); got != before {
+		t.Errorf("the link to the old VM was %+v and is %+v", before, got)
+	}
+
+	// The first start never arrived, and a collection notices just now.
+	lost := store.CrewLink{ThreadID: "thr_lost", HostID: painter.HostID, CaptainID: f.captain.ID, Title: "Lost", ByHub: true}
+	unlock := f.hub.LockCrewOn(painter.HostID)
+	if err := f.hub.Store().SaveCrewLink(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- try(lost.ThreadID, painter.HostID) }()
+	eventually(t, 10*time.Second, func() bool { return f.hub.WaitingForCollection(painter.HostID) > 0 }, "the start didn't wait for the collection")
+	if err := f.hub.Store().DeleteCrewLink(ctx, lost.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := <-result; err != nil || link(lost.ThreadID).HostID != painter.HostID || link(lost.ThreadID).Starting {
+		t.Errorf("after the collection: %v, link %+v", err, link(lost.ThreadID))
+	}
+	if err := f.hub.Store().DeleteCrewLink(ctx, old.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+
+	down, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_ = f.vms[0].Shutdown(down)
+	before = link(painter.ID)
+	if err := try(painter.ID, painter.HostID); err == nil || link(painter.ID) != before {
+		t.Errorf("with the machine off: %v; the link was %+v and is %+v", err, before, link(painter.ID))
+	}
+	// The hub restarted during the first start, which isn't settled yet.
+	open := store.CrewLink{ThreadID: "thr_open", HostID: painter.HostID, CaptainID: f.captain.ID, Title: "Open", Starting: true, ByHub: true}
+	if err := f.hub.Store().SaveCrewLink(ctx, open); err != nil {
+		t.Fatal(err)
+	}
+	if err := try(open.ThreadID, painter.HostID); err == nil || !link(open.ThreadID).Starting {
+		t.Errorf("with the machine off: %v; a collection may drop the link of the first start: %+v", err, link(open.ThreadID))
+	}
+	if err := try("thr_never", painter.HostID); err == nil || link("thr_never").ThreadID != "" {
+		t.Errorf("a first start with the machine off: %v; it left %+v", err, link("thr_never"))
+	}
 }

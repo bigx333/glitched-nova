@@ -42,7 +42,7 @@ func TestMobileReplyActionLaunchesThenOpens(t *testing.T) {
 	st.ApplyReplyActionDelta(action)
 
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	sh.ActiveThreadID = "th-1"
@@ -100,7 +100,7 @@ func TestMobileInlineReplyActionPills(t *testing.T) {
 	st.ApplyReplyActionDelta(extra)
 
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	sh.ActiveThreadID = "th-1"
@@ -164,7 +164,7 @@ func TestMobileChatTabRendersInlineReplyActionForLastThread(t *testing.T) {
 	st.ApplyReplyActionDelta(act)
 
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	sh.ActiveTab = TabChat
@@ -186,7 +186,7 @@ func TestMobileInlineReplyActionOnDeletedMachineIsText(t *testing.T) {
 	}
 	st.ApplyReplyActionDelta(protocol.ReplyAction{ID: "a", ThreadID: "kept", MessageID: "m", Label: "Try it", State: protocol.ReplyActionStateReady})
 	sh := NewShell()
-	sh.MessagesLoaded["kept"] = true
+	messagesLoaded(st, sh, "kept")
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	sh.ActiveThreadID = "kept"
 	tt := newPhoneTester(st, sh)

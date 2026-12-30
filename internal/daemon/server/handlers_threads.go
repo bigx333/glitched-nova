@@ -55,12 +55,15 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				projects[i].HostID = hosts.LocalHostIDAlias
 			}
 		}
+		var answered []string
 		if strings.TrimSpace(p.HostID) == "" {
+			answered = []string{}
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				var remote protocol.ProjectListResult
 				rp := p
 				rp.HostID = hosts.LocalHostIDAlias
 				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodProjectList, rp, &remote); perr == nil {
+					answered = append(answered, h.ID)
 					for i := range remote.Projects {
 						remote.Projects[i].HostID = h.ID
 						s.rememberRemoteProject(remote.Projects[i].ID, h.ID)
@@ -72,7 +75,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				}
 			}
 		}
-		return protocol.ProjectListResult{Projects: projects}, nil
+		return protocol.ProjectListResult{Projects: projects, Answered: answered}, nil
 
 	case protocol.MethodProjectGet:
 		p, err := decodeParams[protocol.IDParams](req.Params)
@@ -195,10 +198,11 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if hostID := s.resolveProjectHost(ctx, p.ID); hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectDelete, p)
 		}
-		if err := s.store.DeleteProject(ctx, p.ID, false); err != nil {
+		if err := s.issueSync.Archive(ctx, p.ID); err != nil {
 			return nil, err
 		}
-		s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintDelete, p.ID, protocol.HintScopes{ProjectID: p.ID})
+		// It is gone now, also for a client that has left.
+		s.engine.EmitHint(context.WithoutCancel(ctx), protocol.TableProjects, protocol.HintDelete, p.ID, protocol.HintScopes{ProjectID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 
 	case protocol.MethodProjectRestore:
@@ -530,6 +534,9 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveProjectHost(ctx, p.ProjectID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectSetupRun, p)
+		}
 		setup, err := s.store.GetProjectSetup(ctx, p.ProjectID)
 		if err != nil {
 			return nil, err
@@ -540,6 +547,18 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				cwd = proj.RootPath
 			}
 		}
+		// An app that lost its connection doesn't know that its run goes on.
+		folder, err := filepath.Abs(cwd)
+		if err != nil {
+			return nil, err
+		}
+		if real, err := filepath.EvalSymlinks(folder); err == nil {
+			folder = real
+		}
+		if _, busy := s.setupRuns.LoadOrStore(folder, true); busy {
+			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "setup is already running in this folder", false)
+		}
+		defer s.setupRuns.Delete(folder)
 		now := time.Now().UTC()
 		_ = s.store.UpdateProjectSetupRunStatus(ctx, p.ProjectID, "running", "", now)
 
@@ -594,6 +613,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		doneAt := time.Now().UTC()
+		ctx = context.WithoutCancel(ctx) // A run that was canceled has ended too.
 		_ = s.store.UpdateProjectSetupRunStatus(ctx, p.ProjectID, status, logBuf.String(), doneAt)
 		s.engine.EmitHint(ctx, protocol.TableProjectSetups, protocol.HintUpdate, p.ProjectID, protocol.HintScopes{ProjectID: p.ProjectID})
 		return s.store.GetProjectSetup(ctx, p.ProjectID)
@@ -1273,6 +1293,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					}
 				} else {
 					parentWorktreePath = parent.WorktreePath
+					if !s.isRemoteHost(parent.HostID) {
+						parent.PermissionMode = s.effectivePermissionMode(ctx, parent)
+					}
 				}
 				if strings.TrimSpace(string(parent.PermissionMode)) != "" {
 					ceiling = parent.PermissionMode
@@ -1347,7 +1370,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				p.HostID = targetHost
 				th, err := s.createCrewElsewhere(ctx, protocol.LaunchStartParams{ID: p.LaunchID, Title: p.Title, Thread: &p,
-					Crew: &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captain.ID, ParentThreadID: firstString(p.ParentThreadID, captain.ID)}})
+					Crew: newLaunchCrew(ctx, captain.ID, firstString(p.ParentThreadID, captain.ID))})
 				if err != nil {
 					return nil, err
 				}
@@ -1367,7 +1390,14 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			var remote protocol.Thread
 			create := func(id string) (string, error) {
 				rp.ID = id
-				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote)
+				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+					asked := p.PermissionMode
+					if p.Kind == protocol.ThreadKindCaptain && isUnsetMode(asked) {
+						asked = protocol.PermissionFullAccess
+					}
+					rp.PermissionMode, err = s.accessToSend(ctx, asked, rp.ID)
+					return rp, err
+				}), &remote)
 				return remote.ID, err
 			}
 			// One that was looked up is only what that machine says.
@@ -1387,7 +1417,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 					defer cancel()
 					if derr := s.proxyTypedRPC(dctx, targetHost, protocol.MethodThreadDelete, protocol.IDParams{ID: remote.ID}, nil); derr == nil {
-						s.forgetRemoteThread(remote.ID)
+						s.forgetRemoteThread(targetHost, remote.ID)
 					}
 					return nil, fmt.Errorf("send the first message: %w", err)
 				}
@@ -1467,20 +1497,24 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", wtDetail, "running", "")
 				name, isNew := worktreeName(ctx, p)
-				for _, r := range proj.Repos {
-					if p.Pull != nil && r.LocalPath != "" && strings.EqualFold(r.RepoFullName, p.Pull.Repo) {
-						proj.RootPath = r.LocalPath
-					}
+				var wt protocol.Worktree
+				var remote string
+				var werr error
+				if p.Pull != nil {
+					proj.RootPath, remote, werr = s.folderOfPull(ctx, proj, p.Pull.Repo)
 				}
-				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
-					RepoPath:   proj.RootPath,
-					ProjectID:  proj.ID,
-					Name:       name,
-					New:        isNew,
-					Pull:       p.Pull,
-					BaseBranch: branch,
-					NoRift:     p.WorktreeName != "", // A thread moved here brings its own changes.
-				})
+				if werr == nil {
+					wt, werr = s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
+						RepoPath:   proj.RootPath,
+						ProjectID:  proj.ID,
+						Name:       name,
+						New:        isNew,
+						Pull:       p.Pull,
+						PullRemote: remote,
+						BaseBranch: branch,
+						NoRift:     p.WorktreeName != "", // A thread moved here brings its own changes.
+					})
+				}
 				if werr != nil {
 					s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "", "error", werr.Error())
 					return nil, protocol.NewRPCError(protocol.ErrCodeGitError, fmt.Sprintf("failed to create worktree: %v", werr), false)
@@ -1615,14 +1649,23 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					if cerr != nil {
 						return nil, cerr
 					}
-					p.PermissionMode = &normMode
+					p.PermissionMode, p.KeepLowerAccess = &normMode, true
 				}
 				if p.WorktreePath != nil && strings.TrimSpace(*p.WorktreePath) != "" && strings.TrimSpace(*p.WorktreePath) != strings.TrimSpace(cur.WorktreePath) {
 					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
 				}
 			}
 			var remote protocol.Thread
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, p, &remote); err != nil {
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, hosts.AtSend(func(ctx context.Context) (any, error) {
+				if p.PermissionMode != nil {
+					mode, err := hosts.AccessOf(ctx, protocol.Thread{PermissionMode: *p.PermissionMode}, s.store.GetPreferences)
+					if err != nil {
+						return nil, err
+					}
+					p.PermissionMode = &mode
+				}
+				return p, nil
+			}), &remote); err != nil {
 				return nil, err
 			}
 			if p.PermissionMode != nil && !isAgent {
@@ -1653,11 +1696,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if strings.TrimSpace(string(*p.PermissionMode)) == "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot clear thread permissionMode", false)
 			}
-			normMode, cerr := enforceServerPermissionCeiling(existing.PermissionMode, *p.PermissionMode)
+			normMode, cerr := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, existing), *p.PermissionMode)
 			if cerr != nil {
 				return nil, cerr
 			}
-			p.PermissionMode = &normMode
+			p.PermissionMode, p.KeepLowerAccess = &normMode, true
 		}
 		if workspaceChangeRequested {
 			targetProjectID := existing.ProjectID
@@ -2240,15 +2283,25 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return res.TargetThread.ID, err
 		}
 		if isCaptain {
-			p.CaptainMode = s.effectivePermissionMode(ctx, captain)
+			mode, merr := hosts.AccessOf(ctx, captain, s.store.GetPreferences)
+			if merr != nil {
+				return nil, merr
+			}
+			p.CaptainAccess = func(ctx context.Context) (protocol.PermissionMode, error) {
+				now, err := s.captain(ctx, p.ThreadID)
+				if err != nil {
+					return "", err
+				}
+				return hosts.AccessOf(ctx, now, s.store.GetPreferences)
+			}
 			if s.isRemoteHost(captain.HostID) {
 				p.SourceHostID = captain.HostID
 			}
-			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, p.CaptainMode, move)
+			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, mode, move)
 		} else {
 			_, err = move("")
 		}
-		if err != nil {
+		if err != nil && res.TargetThread.ID == "" {
 			return nil, err
 		}
 		if s.isRemoteHost(res.TargetHostID) && res.TargetThread.ID != "" {
@@ -2260,6 +2313,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ProjectID: res.TargetThread.ProjectID,
 			ThreadID:  res.TargetThread.ID,
 		})
+		if err != nil {
+			return nil, err // The new thread is there without the conversation.
+		}
 		if p.ArchiveSource && res.SourceThreadID != "" {
 			s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, res.SourceThreadID, protocol.HintScopes{
 				HostID:   res.SourceHostID,
@@ -2430,7 +2486,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		return res, nil
 
 	case protocol.MethodMessageSend:
-		p, err := decodeParams[protocol.MessageSendParams](req.Params)
+		p, err := decodeMessage(req.Params)
 		if err != nil {
 			return nil, err
 		}
@@ -2473,19 +2529,17 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				return nil, terr
 			}
 			if strings.TrimSpace(string(p.PermissionMode)) != "" {
-				normMode, cerr := enforceServerPermissionCeiling(th.PermissionMode, p.PermissionMode)
+				normMode, cerr := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, th), p.PermissionMode)
 				if cerr != nil {
 					return nil, cerr
 				}
 				p.PermissionMode = normMode
-			} else if strings.TrimSpace(string(th.PermissionMode)) == "" {
-				p.PermissionMode = protocol.PermissionSupervised
 			}
 		}
 		return s.engine.SendMessage(ctx, req.CommandID, p)
 
 	case protocol.MethodMessageSteer:
-		p, err := decodeParams[protocol.MessageSendParams](req.Params)
+		p, err := decodeMessage(req.Params)
 		if err != nil {
 			return nil, err
 		}
@@ -3011,12 +3065,19 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "scratch workspace is not allowed for a Captain", false)
 		}
 
+		if isAgent && strings.TrimSpace(string(p.PermissionMode)) != "" {
+			// No hub lets it give more than it has, so don't ask one first.
+			if _, err := enforceServerPermissionCeiling(s.agentCeiling(ctx), p.PermissionMode); err != nil {
+				return nil, err
+			}
+		}
 		targetHost := ""
 		if s.isRemoteHost(p.HostID) {
 			targetHost = p.HostID
 		} else if strings.TrimSpace(p.HostID) == "" && p.ProjectID != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
+		ctx = context.WithValue(ctx, captainAskID{}, uuid.NewString())
 		done, err := s.placeCaptain(ctx, targetHost, "")
 		defer done()
 		if err != nil {
@@ -3049,7 +3110,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			var remote protocol.Thread
 			create := func(id string) (string, error) {
 				rp.ID = id
-				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, rp, &remote)
+				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+					rp.PermissionMode, err = s.accessToSend(ctx, p.PermissionMode, rp.ID)
+					return rp, err
+				}), &remote)
 				return remote.ID, err
 			}
 			if targetHost == p.HostID {
@@ -3467,6 +3531,23 @@ func validateExistingWorktreeDir(wtPath string) (string, error) {
 		return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("worktree path does not exist or is not a directory: %s", wtPath), false)
 	}
 	return filepath.Clean(wtPath), nil
+}
+
+// decodeMessage reads a message to send or steer. It refuses an unknown access.
+func decodeMessage(params json.RawMessage) (protocol.MessageSendParams, error) {
+	p, err := decodeParams[protocol.MessageSendParams](params)
+	if err != nil {
+		return p, err
+	}
+	_, mode, known := serverPermissionModeRank(p.PermissionMode)
+	if !known {
+		return p, fmt.Errorf("%w: invalid permissionMode %q", store.ErrInvalidInput, p.PermissionMode)
+	}
+	if isUnsetMode(p.PermissionMode) {
+		mode = ""
+	}
+	p.PermissionMode = mode
+	return p, nil
 }
 
 func serverPermissionModeRank(mode protocol.PermissionMode) (int, protocol.PermissionMode, bool) {

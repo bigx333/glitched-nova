@@ -3,7 +3,6 @@ package mobile
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -11,11 +10,12 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
+	"glitched-nova/internal/ui/timeline"
+	"glitched-nova/internal/ui/visuals"
 )
 
 const kindsThread = "th-kinds"
@@ -26,6 +26,10 @@ type messageKind struct {
 	add  func(st *state.AppState, at time.Time)
 	want []string
 }
+
+// phoneLacks are the kinds that only the desktop shows so far. Take one out
+// once the phone shows it.
+var phoneLacks []string
 
 func addMessage(m protocol.Message) func(*state.AppState, time.Time) {
 	return func(st *state.AppState, at time.Time) {
@@ -96,6 +100,18 @@ func messageKinds() []messageKind {
 		{"unsent", func(st *state.AppState, _ time.Time) {
 			st.SaveUnsentMessage(kindsThread, state.UnsentMessage{CommandID: "c", Text: "Lost text"})
 		}, []string{"Lost text"}},
+		{"captain's instructions", addMessage(protocol.Message{Role: user, Text: state.CaptainBootstrapPrefix + " of this project."}), []string{"Captain initialized"}},
+		{"image", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "show_image", OutputPreview: `{"kind":"image_visual","visualKind":"image","title":"The new icon","width":120,"height":80,"fileUrl":"file:///tmp/none.png"}`}), []string{"The new icon"}},
+		{"changed files", addMessage(protocol.Message{Role: agent, Text: "Answered text", Parts: []protocol.ContentPart{{Type: "diff_ref", Path: "cmd/main.go"}}}), []string{"Open diff for cmd/main.go"}},
+		{"reply actions without their reply", func(st *state.AppState, _ time.Time) {
+			st.ActiveReplyActions[kindsThread] = []protocol.ReplyAction{{ID: "ra", ThreadID: kindsThread, MessageID: "older", Label: "Open the report", Prompt: "Open it", State: "ready"}}
+		}, []string{"Open the report"}},
+		{"background work", func(st *state.AppState, _ time.Time) {
+			st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.Status = protocol.ThreadStatusBackground })
+		}, []string{state.BackgroundTitle}},
+		{"setup", func(st *state.AppState, at time.Time) {
+			st.PendingLaunches[kindsThread] = &state.PendingLaunch{ID: kindsThread, HostLabel: "Build box", StartedAt: at}
+		}, []string{"Setting up Build box"}},
 	}
 }
 
@@ -109,6 +125,8 @@ func kindsState(now time.Time, kinds ...messageKind) *state.AppState {
 
 // addKinds adds the chat of kindsState to st.
 func addKinds(st *state.AppState, now time.Time, kinds ...messageKind) {
+	// Without a window, an image would change the UI from another goroutine.
+	st.VisualRuntime = visuals.NewRuntime(visuals.RuntimeConfig{OnUI: func(func()) {}})
 	st.UpsertThread(protocol.Thread{ID: kindsThread, Title: "Every kind", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, ProviderID: "claude", ModelID: "claude-sonnet-4-5", UpdatedAt: now})
 	for i, k := range kinds {
 		n := len(st.ActiveMessages[kindsThread])
@@ -146,7 +164,8 @@ func phoneKinds(t *testing.T, h float32, kinds ...messageKind) *ui.Tester {
 	tt := ui.NewTester(func() {
 		if st == nil {
 			st = kindsState(ui.Current().Now(), kinds...)
-			sh.MessagesLoaded[kindsThread], sh.MachinesFetched, sh.HubsFetched = true, true, true
+			sh.MachinesFetched, sh.HubsFetched = true, true
+			messagesLoaded(st, sh, kindsThread)
 			sh.openThread(st, kindsThread)
 		}
 		RootView(st, sh)
@@ -168,6 +187,12 @@ func TestPhoneShowsEveryMessageKind(t *testing.T) {
 				tt := app.open(t, 900, k)
 				texts := tt.Texts()
 				tt.Close()
+				if app.name == "phone" && slices.Contains(phoneLacks, k.name) {
+					if slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(s, k.want[0]) }) {
+						t.Errorf("the phone shows %q now: take it out of phoneLacks", k.want[0])
+					}
+					continue
+				}
 				for _, want := range k.want {
 					if !slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(s, want) }) {
 						t.Errorf("the %s lacks %q", app.name, want)
@@ -175,6 +200,25 @@ func TestPhoneShowsEveryMessageKind(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// messageKinds has every kind of entry that a chat has.
+func TestMessageKindsAreAllThere(t *testing.T) {
+	seen := map[timeline.Kind]bool{
+		timeline.KindEarlier: true, // the phone loads them by itself: TestPhoneLoadsEarlierMessagesAtTheTop
+	}
+	for _, k := range messageKinds() {
+		st := kindsState(time.Unix(1_000_000, 0), k)
+		th, _ := st.FindThread(kindsThread)
+		for _, e := range timeline.Build(st, kindsThread, th) {
+			seen[e.Kind] = true
+		}
+	}
+	for kind := range timeline.KindCount {
+		if !seen[kind] {
+			t.Errorf("messageKinds lacks timeline.Kind %d", kind)
+		}
 	}
 }
 
@@ -304,7 +348,7 @@ func TestPhoneSaysThatTheHubIsAway(t *testing.T) {
 	be.err = nil
 	st.NoteEventStreamStarted()
 	tt.Frame()
-	tt.Frame()
+	tt.Advance(time.Second)
 	if !tt.HasText("It was here") || tt.HasText("Try again") {
 		t.Fatalf("after the hub is back: %q", tt.Texts())
 	}
@@ -327,7 +371,6 @@ func TestPhoneNoticeOverMessages(t *testing.T) {
 	}
 	st.ActiveMessages["th-1"] = []protocol.Message{{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}}
 	st.TouchThreadMessages("th-1")
-	st.Touch(state.DomainMessages)
 	tt.Frame()
 	if !tt.HasText("Newer messages couldn't be loaded") {
 		t.Fatalf("a chat with messages: %q", tt.Texts())
@@ -468,18 +511,5 @@ func TestPhoneTryAgainOnce(t *testing.T) {
 	tapByLabel(t, tt, "Try again")
 	if n := be.listMessagesCalls - loads; n != 1 {
 		t.Errorf("two taps loaded the messages %d times, want 1", n)
-	}
-}
-
-func TestLoadErrorText(t *testing.T) {
-	for want, err := range map[string]error{
-		"The app isn't connected to the hub.":     state.ErrBackendUnavailable,
-		"The app lost its connection to the hub.": fmt.Errorf("%w: read tcp: reset by peer", client.ErrConnectionLost),
-		"The hub didn't answer in time.":          fmt.Errorf("call: %w", context.DeadlineExceeded),
-		"no such thread":                          errors.New("no such thread"),
-	} {
-		if got := loadErrorText(err); got != want {
-			t.Errorf("%v: %q, want %q", err, got, want)
-		}
 	}
 }

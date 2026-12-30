@@ -31,7 +31,7 @@ func navPhone(t *testing.T) (*state.AppState, *Shell, *ui.Tester) {
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	for _, th := range st.Threads {
-		sh.MessagesLoaded[th.ID] = true
+		messagesLoaded(st, sh, th.ID)
 	}
 	return st, sh, newPhoneTester(st, sh)
 }
@@ -243,7 +243,7 @@ func TestThreadMenuLeadsBack(t *testing.T) {
 	}
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
-	press(t, tt, "Move to Machine / Sandbox")
+	pressRow(t, tt, "Move to Machine / Sandbox")
 	tapByLabel(t, tt, "boat-worker")
 	advanceFrames(tt, time.Second) // the sheet goes down
 	if sh.ActiveThreadID != "th-2" {
@@ -423,32 +423,16 @@ func TestMorePageTitlesFit(t *testing.T) {
 // notOnPhone are the desktop's routes and settings sections that the phone
 // lacks, each with the reason. A new one on the desktop fails the test below
 // until it is on the phone or here.
-var notOnPhone = map[string]string{
-	"drive":             "not built yet; has Artifacts, MCP and Skills too",
-	"memory":            "not built yet",
-	"explore":           "not built yet",
-
-	"settings/profile":      "not built yet",
-	"settings/shortcuts":    "not built yet",
-	"settings/models":       "not built yet",
-	"settings/accounts":     "not built yet",
-	"settings/projects":     "not built yet",
-	"settings/import":       "not built yet",
-	"settings/instructions": "not built yet",
-	"settings/threads":      "not built yet",
-	"settings/git":          "not built yet",
-	"settings/issue-states": "not built yet",
-	"settings/usage":        "not built yet",
-}
+var notOnPhone = map[string]string{}
 
 // onPhone are the routes of the desktop that are no page of More on the phone.
 var onPhone = map[string]string{
-	"new":          "a new chat",
-	"thread":       "a chat",
-	"issues":       "the Issues tab",
-	"issue_detail": "the Issues tab",
-	"pull_detail":  "an item of the Pull requests page",
-	"settings":     "More itself",
+	"new":               "a new chat",
+	"thread":            "a chat",
+	"issues":            "the Issues tab",
+	"issue_detail":      "the Issues tab",
+	"pull_detail":       "an item of the Pull requests page",
+	"settings":          "More itself",
 	"automation_detail": "an item of the automations page",
 }
 

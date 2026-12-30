@@ -99,16 +99,19 @@ func (s *Store) SyncPeerSubagent(ctx context.Context, t protocol.Thread, d Subag
 	return deactivated, err
 }
 
-func (s *Store) SetPeerActive(ctx context.Context, id string, active bool) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_peers SET active=? WHERE thread_id=?`, Args: []any{boolToInt(active), id}}})
-	return err
+// SetPeerActive reports whether that changed anything.
+func (s *Store) SetPeerActive(ctx context.Context, id string, active bool) (bool, error) {
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_peers SET active=?1 WHERE thread_id=?2 AND active<>?1`, Args: []any{boolToInt(active), id}}})
+	return err == nil && res[0].Changes > 0, err
 }
 
-func (s *Store) PeerSubagentsByHost(ctx context.Context, hostID string) ([]string, error) {
-	rows, err := s.readQuery(ctx, `SELECT p.thread_id FROM subagent_peers p
+const peerSubagentsOnHost = `SELECT p.thread_id FROM subagent_peers p
 		JOIN threads t ON t.id=p.thread_id
 		JOIN subagent_states s ON s.thread_id=p.thread_id
-		WHERE t.host_id=? AND t.archived=0 AND (s.started_at IS NOT NULL OR p.active=1)`, hostID)
+		WHERE t.host_id=?1 AND t.archived=0 AND (s.started_at IS NOT NULL OR p.active=1)`
+
+func (s *Store) PeerSubagentsByHost(ctx context.Context, hostID string) ([]string, error) {
+	rows, err := s.readQuery(ctx, peerSubagentsOnHost, hostID)
 	if err != nil {
 		return nil, err
 	}

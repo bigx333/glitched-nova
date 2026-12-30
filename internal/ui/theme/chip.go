@@ -95,6 +95,17 @@ func DotChip(hue style.Color, label string) ui.Element {
 	return Chip(ChipSpec{Kind: ChipDot, Hue: hue, Label: label})
 }
 
+// DotChips builds at most two dot chips with chip, then a neutral "+n" chip.
+func DotChips(names []string, hues []style.Color, chip func(ChipSpec) ui.Element) {
+	for i, n := range names {
+		if i == 2 {
+			chip(ChipSpec{Kind: ChipNeutral, Label: "+" + strconv.Itoa(len(names)-2)})
+			return
+		}
+		chip(ChipSpec{Kind: ChipDot, Hue: hues[i], Label: n})
+	}
+}
+
 // CountChip builds a neutral chip showing n in tabular figures.
 func CountChip(n int) ui.Element {
 	return NeutralChip(strconv.Itoa(n))
