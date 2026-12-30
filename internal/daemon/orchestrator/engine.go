@@ -1005,7 +1005,9 @@ type turnStartEffectPayload struct {
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
-	FromQueue     bool     `json:"fromQueue,omitempty"`
+	// ChosenAccess says that the user chose Permission with this message.
+	// Any other turn gets no more than the thread's when it begins.
+	ChosenAccess bool `json:"chosenAccess,omitempty"`
 
 	// Set as the turn starts, see carryAnswers.
 	carried    string // Answers to cards that go along with Text.
@@ -1340,6 +1342,19 @@ func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protoco
 	return mode
 }
 
+// capAccess lowers the access of a turn that is about to begin to the thread's
+// by now, unless the user chose it with the message. It says whether it did.
+func (e *Engine) capAccess(ctx context.Context, p *turnStartEffectPayload) bool {
+	was := protocol.PermissionMode(p.Permission)
+	if p.ChosenAccess {
+		return false
+	}
+	mode := e.cappedAccess(ctx, p.ThreadID, was)
+	p.Permission = string(mode)
+	e.turnModes.CompareAndSwap(p.RunID, was, mode) // Unless the run has ended.
+	return mode != was
+}
+
 // canSteer reports whether a message can be steered into the thread's live
 // session. Capabilities come from the session's provider, which may differ from
 // a per-message provider override. Messages with attachments need
@@ -1631,7 +1646,7 @@ func (e *Engine) startTurnLocked(
 		Speed:         string(speed),
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
-		FromQueue:     p.FromQueue != "",
+		ChosenAccess:  p.PermissionMode != "" && !p.FromAgent && p.FromQueue == "",
 	})
 
 	effects := []store.EffectInput{
@@ -3145,17 +3160,11 @@ func (e *Engine) dispatchTurnToSession(
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return
 	}
-	mode := protocol.PermissionMode(p.Permission)
-	if p.FromQueue {
-		mode = e.cappedAccess(ctx, thread.ID, mode)
-	}
-	if string(mode) != p.Permission {
+	if e.capAccess(ctx, &p) {
 		// The thread's access was lowered since the turn was stored. From here
 		// on, that is for the next turn.
-		p.Permission = string(mode)
-		e.turnModes.Store(p.RunID, mode)
 		unlockThread()
-		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), mode, sessionAttempt{runID: p.RunID})
+		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), sessionAttempt{runID: p.RunID})
 		if err != nil {
 			e.startFailed(ctx, thread, p, assistantMsgID, err)
 			return

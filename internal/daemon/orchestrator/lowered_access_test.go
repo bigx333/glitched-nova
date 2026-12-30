@@ -70,3 +70,51 @@ func TestOnlyTheUsersChoiceRaisesTheAccess(t *testing.T) {
 		})
 	}
 }
+
+// The turn is stored by then, but the agent doesn't have the message yet.
+func TestAccessLoweredAsATurnStarts(t *testing.T) {
+	const full, plan = protocol.PermissionFullAccess, protocol.PermissionPlan
+	send := func(p protocol.MessageSendParams) func(*queueEnv) error {
+		return func(e *queueEnv) error {
+			p.ThreadID, p.Text, p.Delivery = e.thread, "next", "interrupt"
+			_, err := e.eng.SendMessage(e.Context(), "", p)
+			return err
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		start func(*queueEnv) error
+		want  protocol.PermissionMode
+	}{
+		{"send", send(protocol.MessageSendParams{}), plan},
+		{"agent's with its access", send(protocol.MessageSendParams{PermissionMode: full, FromAgent: true}), plan},
+		{"user's with their access", send(protocol.MessageSendParams{PermissionMode: full}), full},
+		{"notification", func(e *queueEnv) error {
+			_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "next", nil, "interrupt", queuedMessageModeNotification)
+			return err
+		}, plan},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newQueueEnv(t, openTestStore(t), runsOn)
+			e.start()
+			// A session of its own for the next turn.
+			e.eng.evictAndCloseSession(e.eng.liveSession(e.thread))
+			e.adapter.starting = func(req provider.SessionRequest) {
+				if req.PermissionMode == full {
+					e.access(plan)
+				}
+			}
+			if err := c.start(e); err != nil {
+				t.Fatal(err)
+			}
+			e.waitFor(firstTurn, "next model-0 low  "+string(c.want))
+			th, err := e.st.GetThread(t.Context(), e.thread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if begun, _ := e.eng.LivePermissionModes(th); begun != c.want || th.PermissionMode != plan {
+				t.Errorf("the turn is taken for %q, the thread has %q", begun, th.PermissionMode)
+			}
+		})
+	}
+}
