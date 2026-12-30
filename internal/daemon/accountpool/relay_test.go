@@ -369,3 +369,102 @@ func TestClaudeAccountKeys(t *testing.T) {
 		t.Error("no login has no key")
 	}
 }
+
+// A daemon that stops doesn't wait for requests that wait for its hub. Claude
+// Code drops a request that is silent for 304 seconds.
+func TestStopEndsRequestsThatWaitForTheHub(t *testing.T) {
+	if relayReattachWait > 280*time.Second {
+		t.Errorf("a request may wait %s", relayReattachWait)
+	}
+	owner := newFixture(t, nil, nil)
+	child := newRelayChild(t)
+	child.svc.hub.drainTimeout = time.Minute
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-owner")
+	drop := connectRelay(t, owner, child)
+	child.svc.CanServe(child.ctx, protocol.PoolProviderClaude)
+	drop()
+	status := make(chan int, 1)
+	go func() {
+		resp := child.post(protocol.PoolProviderClaude, claudeBody("s"), nil)
+		resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	for {
+		child.svc.hub.mu.Lock()
+		waiting := child.svc.hub.inFlightTotalLocked()
+		child.svc.hub.mu.Unlock()
+		if waiting > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	began := time.Now()
+	child.svc.Stop(child.ctx)
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("the stop took %s", took)
+	}
+	if got := <-status; got != http.StatusBadGateway {
+		t.Errorf("the request ended with %d", got)
+	}
+}
+
+// Only so much waits for the hub. What is over that is told to come back later.
+func TestRequestsThatWaitForTheHubAreLimited(t *testing.T) {
+	owner := newFixture(t, func(w http.ResponseWriter, r *http.Request, key string) {
+		writeJSON(w, 200, nil, map[string]string{"account": key})
+	}, nil)
+	child := newRelayChild(t)
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-owner")
+	drop := connectRelay(t, owner, child)
+	child.svc.CanServe(child.ctx, protocol.PoolProviderClaude)
+	relay := child.svc.relay
+	body := claudeBody("s")
+	relay.maxHeld = int64(len(body)) + 10
+	big := body + strings.Repeat(" ", 1<<20)
+	child.sendOK(protocol.PoolProviderClaude, big, nil) // With the hub there, nothing waits.
+	drop()
+
+	first := make(chan int, 1)
+	go func() {
+		resp := child.post(protocol.PoolProviderClaude, body, nil)
+		resp.Body.Close()
+		first <- resp.StatusCode
+	}()
+	held := func(add int64) int64 {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		relay.held += add
+		return relay.held
+	}
+	for held(0) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	for _, more := range []string{body, big} {
+		resp := child.post(protocol.PoolProviderClaude, more, nil)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
+			t.Errorf("%d bytes more: %d, %v", len(more), resp.StatusCode, resp.Header)
+		}
+	}
+	// Requests for this daemon's own accounts don't wait for the hub.
+	child.svc.hub.parentRoute = func(context.Context, protocol.PoolProvider) *ParentPool { return nil }
+	resp := child.post(protocol.PoolProviderClaude, big, nil)
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(raw), "Too many requests") {
+		t.Errorf("a request for an account here: %d %s", resp.StatusCode, raw)
+	}
+	child.svc.hub.parentRoute = child.svc.parentFor
+
+	connectRelay(t, owner, child)
+	if got := <-first; got != http.StatusOK {
+		t.Errorf("the request that waited: %d", got)
+	}
+	// The hub is back, though those that waited still count.
+	held(relay.maxHeld)
+	child.sendOK(protocol.PoolProviderClaude, body, nil)
+	held(-relay.maxHeld)
+	if n := held(0); n != 0 {
+		t.Errorf("%d bytes still count", n)
+	}
+}

@@ -321,6 +321,7 @@ type Server struct {
 	sandboxLastBusy       map[string]time.Time
 	sandboxActivityVer    map[string]uint64
 	sandboxLastRenewed    map[string]sandboxRenewal
+	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64
 	beforeIdleStopForTest func(hostID string)
@@ -984,9 +985,11 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}
 
-	// Background idle sandbox auto-sleep reaper (default 30s tick).
-	s.serveWG.Add(1)
-	go s.sandboxIdleReaperLoop(bgCtx)
+	// Sandboxes get their time, their connection, and their stop when idle
+	// (default 30s tick).
+	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.reapIdleSandboxesOnce} {
+		s.serveWG.Go(func() { s.sandboxLoop(bgCtx, pass) })
+	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
 	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
 	if s.cfg.SandboxGitHub != nil {
