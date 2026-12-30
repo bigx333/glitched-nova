@@ -20,12 +20,12 @@ import (
 type toolSheet struct {
 	open  *ui.Signal[bool]
 	page  *ui.Signal[*toolPage]
-	pages map[string]*toolPage // by the call, as its output stays loaded
+	pages map[state.ItemKey]*toolPage // as a load goes on without the sheet
 }
 
 type toolPage struct {
-	thread, item    string
-	loading, loaded *ui.Signal[bool] // all of the output
+	key     state.ItemKey
+	loading *ui.Signal[bool] // all of the output
 }
 
 func (sh *toolSheet) leaveHub() {
@@ -35,13 +35,14 @@ func (sh *toolSheet) leaveHub() {
 
 func (s *Shell) openToolCall(threadID, itemID string) {
 	sh := s.tool
-	pg := sh.pages[itemID]
+	key := state.ItemKey{ThreadID: threadID, ItemID: itemID}
+	pg := sh.pages[key]
 	if pg == nil {
-		pg = &toolPage{thread: threadID, item: itemID, loading: ui.NewSignal(false), loaded: ui.NewSignal(false)}
+		pg = &toolPage{key: key, loading: ui.NewSignal(false)}
 		if sh.pages == nil {
-			sh.pages = make(map[string]*toolPage)
+			sh.pages = make(map[state.ItemKey]*toolPage)
 		}
-		sh.pages[itemID] = pg
+		sh.pages[key] = pg
 	}
 	sh.page.Set(pg)
 	sh.open.Set(true)
@@ -62,9 +63,9 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 	var last protocol.TurnItem // stays if the call goes
 	item := ui.NewMemoFunc(func() protocol.TurnItem {
 		_ = st.Track(state.DomainData)
-		_ = st.TrackThreadMessages(pg.thread)
-		items := st.TurnItemsFor(pg.thread)
-		if i := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == pg.item }); i >= 0 {
+		_ = st.TrackThreadMessages(pg.key.ThreadID)
+		items := st.TurnItemsFor(pg.key.ThreadID)
+		if i := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == pg.key.ItemID }); i >= 0 {
 			last = items[i]
 		}
 		return last
@@ -112,7 +113,7 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 						}).OnClick(func() {
 							mygo.Haptics.Selection()
 							sh.open.Set(false)
-							panes.OpenFileFromChat(st, pg.thread, file, 0)
+							panes.OpenFileFromChat(st, pg.key.ThreadID, file, 0)
 						})
 					}
 				})
@@ -120,7 +121,7 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 			ui.Show(func() bool {
 				_ = st.Track(state.DomainData)
 				it := item()
-				return it.Kind == protocol.TurnItemCommand || chat.HasToolOutput(st, it, pg.loaded.Get())
+				return it.Kind == protocol.TurnItemCommand || chat.HasToolOutput(st, pg.key.ThreadID, it)
 			}, func() { renderToolOutput(st, pg, item) })
 		})
 	})
@@ -129,15 +130,18 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.TurnItem) {
 	output := func() string {
 		_ = st.Track(state.DomainData)
-		return chat.ToolOutput(st, item(), pg.loaded.Get())
+		return chat.ToolOutput(st, pg.key.ThreadID, item())
 	}
 	failed := func() string { return item().Error }
 	// Before the output, whose end may be far down.
-	ui.Show(func() bool { return !pg.loaded.Get() }, func() {
+	ui.Show(func() bool {
+		_ = st.Track(state.DomainData)
+		return chat.OffersFullOutput(st, pg.key.ThreadID, item())
+	}, func() {
 		ui.DynamicOn(pg.loading.Get, func(loading bool) {
 			Button("mobile-tool-load", ButtonSpec{Variant: ButtonSecondary, Compact: true, Label: chat.LoadFullOutput, Loading: loading, Disabled: loading}).OnClick(func() {
 				if !loading {
-					chat.LoadToolOutput(st, phoneRunCall(st), pg.thread, pg.item, pg.loading, pg.loaded)
+					chat.LoadToolOutput(st, phoneRunCall(st), pg.key, pg.loading)
 				}
 			})
 		})

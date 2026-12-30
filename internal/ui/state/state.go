@@ -373,8 +373,8 @@ type AppState struct {
 	QueuedMessages             map[string][]protocol.QueuedMessage
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
-	CommandOutputs             map[string]string
-	commandOrder               []commandOf // of CommandOutputs, the latest last
+	CommandOutputs             map[ItemKey]CommandOutput
+	commandOrder               []ItemKey   // of CommandOutputs, the latest last
 	// ActiveReplyActions holds each thread's reply actions, merged
 	// monotonically so a stale snapshot never regresses a started one.
 	ActiveReplyActions map[string][]protocol.ReplyAction
@@ -543,7 +543,7 @@ func NewAppState(backend Backend) *AppState {
 		QueuedMessages:             make(map[string][]protocol.QueuedMessage),
 		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
 		DismissedPromptSuggestions: make(map[string]string),
-		CommandOutputs:             make(map[string]string),
+		CommandOutputs:             make(map[ItemKey]CommandOutput),
 		ActiveReplyActions:         make(map[string][]protocol.ReplyAction),
 		PressingReplyActions:       make(map[string]bool),
 		PreviewURLs:                make(map[string]string),
@@ -3822,8 +3822,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		co := d.CommandOutput
-		s.CommandOutputs[co.ItemID] = appendLiveCommandOutput(s.CommandOutputs[co.ItemID], co.Chunk, co.Replace)
-		s.noteCommandOutput(tid, co.ItemID)
+		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Replace)
 
 	case protocol.DeltaRuntimeRequest:
 		if d.RuntimeRequest == nil {

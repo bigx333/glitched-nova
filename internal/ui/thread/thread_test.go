@@ -623,7 +623,8 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 			UpdatedAt:    now,
 		},
 	}
-	st.CommandOutputs["ti-1"] = "ok glitched-nova/internal/ui/thread (tail)"
+	out := state.ItemKey{ThreadID: tid, ItemID: "ti-1"}
+	st.CommandOutputs[out] = state.CommandOutput{Text: "ok glitched-nova/internal/ui/thread (tail)"}
 
 	view := func() {
 		theme.ApplySystemTheme(theme.Overrides{})
@@ -677,8 +678,8 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	if err := tt.Click("Load full output"); err != nil {
 		t.Fatalf("click Load full output failed: %v", err)
 	}
-	if !strings.Contains(st.CommandOutputs["ti-1"], "FULL_JOURNAL_LINE") {
-		t.Fatalf("expected full tool output loaded, got %q", st.CommandOutputs["ti-1"])
+	if !strings.Contains(st.CommandOutputs[out].Text, "FULL_JOURNAL_LINE") {
+		t.Fatalf("expected full tool output loaded, got %q", st.CommandOutputs[out].Text)
 	}
 
 	// 4. Click Copy on assistant message and verify clipboard populated.

@@ -197,11 +197,39 @@ func TestOldCommandOutputIsForgotten(t *testing.T) {
 	for i := range 500 {
 		put("idle", fmt.Sprint(i))
 	}
+	out := func(threadID, item string) string { return s.CommandOutputs[ItemKey{threadID, item}].Text }
 	if n := len(s.CommandOutputs); n > maxCommandOutputs {
 		t.Fatalf("the output of %d commands is kept", n)
 	}
-	if s.CommandOutputs["first"] == "" || s.CommandOutputs["499"] == "" || s.CommandOutputs["0"] != "" {
+	if out("busy", "first") == "" || out("idle", "499") == "" || out("idle", "0") != "" {
 		t.Fatal("kept the wrong ones")
+	}
+}
+
+// Two machines may give a command the same ID. What was loaded stays until it
+// is forgotten as a whole.
+func TestCommandOutputBelongsToItsThread(t *testing.T) {
+	s := NewAppState(nil)
+	put := func(threadID, item, chunk string, replace bool) {
+		s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaCommandOutput, ThreadID: threadID,
+			CommandOutput: &protocol.CommandOutputDelta{ItemID: item, Chunk: chunk, Replace: replace}}})
+	}
+	a, b := ItemKey{"a", "1"}, ItemKey{"b", "1"}
+	put("a", "1", "here", false)
+	put("b", "1", "there", false)
+	s.SetFullOutput(a, "all")
+	put("a", "1", "late", false)
+	put("a", "1", "again", true)
+	s.DropPartialOutput(a)
+	if got := s.CommandOutputs[a]; got != (CommandOutput{"all", true}) || s.CommandOutputs[b] != (CommandOutput{"there", false}) {
+		t.Fatalf("a has %+v, b has %+v", got, s.CommandOutputs[b])
+	}
+	s.DropPartialOutput(b)
+	for i := range maxCommandOutputs {
+		s.SetFullOutput(ItemKey{"c", fmt.Sprint(i)}, "x")
+	}
+	if len(s.CommandOutputs) != maxCommandOutputs || s.CommandOutputs[a].Full {
+		t.Fatalf("%d are kept, a has %+v", len(s.CommandOutputs), s.CommandOutputs[a])
 	}
 }
 

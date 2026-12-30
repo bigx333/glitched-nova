@@ -60,7 +60,6 @@ type chatViewState struct {
 	ExpandedReason    map[string]*ui.Signal[bool]
 	ExpandedSummary   map[string]*ui.Signal[bool]
 	ExpandedBootstrap map[string]*ui.Signal[bool]
-	LoadedFullOut     map[string]*ui.Signal[bool]
 	LoadingFullOut    map[string]*ui.Signal[bool]
 	EditingMsgID      *ui.Signal[string]
 	EditDraft         *ui.Signal[string]
@@ -97,7 +96,6 @@ func newChatViewState() *chatViewState {
 		ExpandedReason:     make(map[string]*ui.Signal[bool]),
 		ExpandedSummary:    make(map[string]*ui.Signal[bool]),
 		ExpandedBootstrap:  make(map[string]*ui.Signal[bool]),
-		LoadedFullOut:      make(map[string]*ui.Signal[bool]),
 		LoadingFullOut:     make(map[string]*ui.Signal[bool]),
 		EditingMsgID:       ui.NewSignal(""),
 		MarkdownRev:        ui.NewSignal(0),
@@ -144,10 +142,6 @@ func (ts *chatViewState) summaryOpen(key string) *ui.Signal[bool] {
 
 func (ts *chatViewState) bootstrapOpen(key string) *ui.Signal[bool] {
 	return boolSignalFromMap(&ts.ExpandedBootstrap, key)
-}
-
-func (ts *chatViewState) loadedFullOut(key string) *ui.Signal[bool] {
-	return boolSignalFromMap(&ts.LoadedFullOut, key)
 }
 
 func (ts *chatViewState) loadingFullOut(key string) *ui.Signal[bool] {
@@ -2239,16 +2233,15 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 
 	title := timeline.ToolTitle(item)
 
-	loaded := func() bool { return ts != nil && ts.loadedFullOut(item.ID).Get() }
 	liveOutFn := func() string {
 		st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
-		return chat.ToolOutput(st, item, loaded())
+		return chat.ToolOutput(st, threadID, item)
 	}
 	hasOutputFn := func() bool {
 		st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
-		return chat.HasToolOutput(st, item, loaded())
+		return chat.HasToolOutput(st, threadID, item)
 	}
 	var showOutSig *ui.Signal[bool]
 	if ts != nil {
@@ -2420,7 +2413,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 								}
 
 								loading := ts != nil && ts.loadingFullOut(item.ID).Get()
-								if !loaded() {
+								if chat.OffersFullOutput(st, threadID, item) {
 									loadLbl := chat.LoadFullOutput
 									if loading {
 										loadLbl = "Loading..."
@@ -2436,7 +2429,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 										if !loading {
 											b.OnClick(func() {
 												if ts != nil {
-													chat.LoadToolOutput(st, threadRunCall(st), threadID, item.ID, ts.loadingFullOut(item.ID), ts.loadedFullOut(item.ID))
+													chat.LoadToolOutput(st, threadRunCall(st), state.ItemKey{ThreadID: threadID, ItemID: item.ID}, ts.loadingFullOut(item.ID))
 												}
 											})
 										}

@@ -7,7 +7,15 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-type commandOf struct{ threadID, itemID string }
+// ItemKey names a tool call. The machines of a hub give out their item IDs on
+// their own, so one may be in two threads.
+type ItemKey struct{ ThreadID, ItemID string }
+
+// CommandOutput is what the app has of the output of a tool call.
+type CommandOutput struct {
+	Text string
+	Full bool // All of it was loaded.
+}
 
 // maxCommandOutputs is how many commands' output is kept. For older ones the
 // hub's preview shows, and "Load full output" brings all of it back.
@@ -37,24 +45,49 @@ func appendLiveCommandOutput(cur, chunk string, replace bool) string {
 	return cur + chunk
 }
 
-// noteCommandOutput keeps CommandOutputs from growing for as long as the app
+// addCommandOutput takes what a running command printed. Once all of its output
+// is here, that is nothing new.
+func (s *AppState) addCommandOutput(key ItemKey, chunk string, replace bool) {
+	cur := s.CommandOutputs[key]
+	if !cur.Full {
+		s.keepCommandOutput(key, CommandOutput{Text: appendLiveCommandOutput(cur.Text, chunk, replace)})
+	}
+}
+
+// SetFullOutput keeps all that a tool call which has ended has printed.
+func (s *AppState) SetFullOutput(key ItemKey, text string) {
+	s.keepCommandOutput(key, CommandOutput{Text: text, Full: true})
+	s.Touch(DomainData)
+}
+
+// DropPartialOutput forgets output that has a gap.
+func (s *AppState) DropPartialOutput(key ItemKey) {
+	if !s.CommandOutputs[key].Full {
+		delete(s.CommandOutputs, key)
+	}
+}
+
+// keepCommandOutput keeps CommandOutputs from growing for as long as the app
 // runs: the oldest go, except those of threads that are at work or open.
-func (s *AppState) noteCommandOutput(threadID, itemID string) {
-	c := commandOf{threadID, itemID}
+func (s *AppState) keepCommandOutput(c ItemKey, out CommandOutput) {
+	if s.CommandOutputs == nil {
+		s.CommandOutputs = make(map[ItemKey]CommandOutput)
+	}
+	s.CommandOutputs[c] = out
 	if n := len(s.commandOrder); n > 0 && s.commandOrder[n-1] == c {
 		return
 	}
-	s.commandOrder = append(slices.DeleteFunc(s.commandOrder, func(o commandOf) bool { return o == c }), c)
+	s.commandOrder = append(slices.DeleteFunc(s.commandOrder, func(o ItemKey) bool { return o == c }), c)
 	extra := len(s.commandOrder) - maxCommandOutputs
 	if extra <= 0 {
 		return
 	}
-	s.commandOrder = slices.DeleteFunc(s.commandOrder, func(o commandOf) bool {
-		if extra <= 0 || o == c || s.threadInUse(o.threadID) {
+	s.commandOrder = slices.DeleteFunc(s.commandOrder, func(o ItemKey) bool {
+		if extra <= 0 || o == c || s.threadInUse(o.ThreadID) {
 			return false
 		}
 		extra--
-		delete(s.CommandOutputs, o.itemID)
+		delete(s.CommandOutputs, o)
 		return true
 	})
 }

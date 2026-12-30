@@ -18,14 +18,14 @@ const (
 )
 
 // ToolOutput returns what a tool call has printed, as far as the app has it.
-// loaded says that all of it was loaded.
-func ToolOutput(st *state.AppState, item protocol.TurnItem, loaded bool) string {
+func ToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) string {
 	// An app that wasn't connected all the time a command ran has only a part
 	// of its output. The hub's preview shows more if it starts or ends with
 	// that part; it may also be cut and lack the last lines.
-	s, preview := st.CommandOutputs[item.ID], item.OutputPreview
+	out, preview := st.CommandOutputs[state.ItemKey{ThreadID: threadID, ItemID: item.ID}], item.OutputPreview
+	s := out.Text
 	part := strings.TrimSpace(s)
-	showsMore := !loaded && part != "" && len(preview) > len(s) &&
+	showsMore := !out.Full && part != "" && len(preview) > len(s) &&
 		(strings.HasPrefix(preview, part) || strings.HasSuffix(preview, part))
 	if s != "" && !showsMore {
 		return s
@@ -35,18 +35,25 @@ func ToolOutput(st *state.AppState, item protocol.TurnItem, loaded bool) string 
 
 // HasToolOutput reports whether there is anything to show of what a tool call
 // gave.
-func HasToolOutput(st *state.AppState, item protocol.TurnItem, loaded bool) bool {
-	return ToolOutput(st, item, loaded) != "" || item.Error != "" || item.JournalLength > 0
+func HasToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) bool {
+	return ToolOutput(st, threadID, item) != "" || item.Error != "" || item.JournalLength > 0
+}
+
+// OffersFullOutput reports whether the output of a tool call can be loaded. Not
+// while it runs: what is loaded would lack what comes meanwhile.
+func OffersFullOutput(st *state.AppState, threadID string, item protocol.TurnItem) bool {
+	ended := item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed
+	return ended && !st.CommandOutputs[state.ItemKey{ThreadID: threadID, ItemID: item.ID}].Full
 }
 
 // LoadToolOutput loads all that a tool call has printed.
-func LoadToolOutput(st *state.AppState, run state.RunCall, threadID, itemID string, loading, loaded *ui.Signal[bool]) {
+func LoadToolOutput(st *state.AppState, run state.RunCall, key state.ItemKey, loading *ui.Signal[bool]) {
 	loading.Set(true)
 	hub, epoch := st.PinHub(), st.HubEpoch()
 	var out string
 	run(2*time.Minute, func(ctx context.Context) error {
 		var err error
-		out, err = ReadToolOutput(ctx, hub, threadID, itemID)
+		out, err = ReadToolOutput(ctx, hub, key.ThreadID, key.ItemID)
 		return err
 	}, func(err error) {
 		loading.Set(false)
@@ -57,14 +64,7 @@ func LoadToolOutput(st *state.AppState, run state.RunCall, threadID, itemID stri
 			st.PushToast(state.ToastError, "The output couldn't be loaded", err.Error())
 			return
 		}
-		if out != "" {
-			if st.CommandOutputs == nil {
-				st.CommandOutputs = make(map[string]string)
-			}
-			st.CommandOutputs[itemID] = out
-			st.Touch(state.DomainData)
-		}
-		loaded.Set(true)
+		st.SetFullOutput(key, out)
 	})
 }
 

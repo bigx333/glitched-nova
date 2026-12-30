@@ -53,7 +53,9 @@ func TestToolCallShowsAllOfIt(t *testing.T) {
 	press(t, tt, row)
 	wantTexts(t, tt, "the start", "exit 2", "2.3s", "row.go", "internal/ui", "Load full output")
 
-	changeChat(st, tt, func() { st.CommandOutputs = map[string]string{"run-0-0": "the start and more"} })
+	changeChat(st, tt, func() {
+		st.CommandOutputs = map[state.ItemKey]state.CommandOutput{{ThreadID: toolsThread, ItemID: "run-0-0"}: {Text: "the start and more"}}
+	})
 	wantTexts(t, tt, "the start and more")
 
 	hub.err = errors.New("the machine is away")
@@ -76,6 +78,31 @@ func TestToolCallShowsAllOfIt(t *testing.T) {
 	if at := sh.shownFile(); sh.anySheetOpen() || at.path != "internal/ui/row.go" || at.thread != toolsThread {
 		t.Fatalf("at %+v", at)
 	}
+}
+
+// A running command has no more to load than what it prints. Once the app
+// forgets what was loaded, it can be loaded again.
+func TestToolCallOffersItsOutputOnceItEnded(t *testing.T) {
+	_, st, sh, tt := toolPhone(t, func(it *protocol.TurnItem) { it.Phase, it.OutputPreview = protocol.TurnPhaseRunning, "the start" })
+	sh.openToolCall(toolsThread, "run-0-0")
+	advanceFrames(tt, time.Second)
+	wantTexts(t, tt, "the start")
+	if tt.HasText("Load full output") {
+		t.Fatal("offered while it runs")
+	}
+	changeChat(st, tt, func() { st.ActiveTurnItems[toolsThread][0].Phase = protocol.TurnPhaseDone })
+	press(t, tt, "Load full output")
+	wantTexts(t, tt, "all of it")
+
+	// The same ID in a thread on another machine.
+	st.ActiveTurnItems["th-1"] = []protocol.TurnItem{{ID: "run-0-0", ThreadID: "th-1", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, OutputPreview: "elsewhere"}}
+	sh.openToolCall("th-1", "run-0-0")
+	advanceFrames(tt, time.Second)
+	wantTexts(t, tt, "elsewhere", "Load full output")
+
+	sh.openToolCall(toolsThread, "run-0-0")
+	changeChat(st, tt, func() { clear(st.CommandOutputs) })
+	wantTexts(t, tt, "the start", "Load full output")
 }
 
 // A failed call without output shows why, once. A call that goes leaves what
