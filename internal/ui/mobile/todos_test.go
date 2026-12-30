@@ -198,7 +198,7 @@ func TestPhoneTodoAddAndDelete(t *testing.T) {
 	add := func(title string) {
 		t.Helper()
 		tapByLabel(t, tt, "New to-do")
-		tt.TypeText(title)
+		tt.Type(title)
 		advanceFrames(tt, 100*time.Millisecond)
 		tapByLabel(t, tt, "Add to-do")
 		advanceFrames(tt, 200*time.Millisecond)
