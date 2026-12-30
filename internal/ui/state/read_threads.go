@@ -32,33 +32,40 @@ func (s *AppState) noteRead(threads ...protocol.Thread) []string {
 		if s.read.deleted[t.ID] {
 			continue
 		}
-		if s.read.byID[t.ID] != nil {
-			s.noteListed(t)
-			continue
+		if s.read.byID[t.ID] == nil { // A list may have got a newer one meanwhile.
+			first := protocol.Thread{}
+			s.updateThreadCopies(t.ID, func(have *protocol.Thread) {
+				if !first.UpdatedAt.After(have.UpdatedAt) {
+					first = *have // Of the same time, the rosters come last.
+				}
+			})
+			s.read.byID[t.ID] = &first
 		}
-		// A list may have got a newer one meanwhile.
-		s.updateThreadCopies(t.ID, func(have *protocol.Thread) {
-			if have.UpdatedAt.After(t.UpdatedAt) {
-				t = *have
-			}
-		})
-		s.read.byID[t.ID] = &t
+		now := s.latest(t)
+		s.updateThreadCopies(t.ID, func(have *protocol.Thread) { *have = now })
 	}
 	return ids
 }
 
-// noteListed updates the records there are by what a list, or a single answer,
-// says of these threads. Every place that applies one calls it, as the lists may
-// leave a thread out again. Of two answers with the same UpdatedAt, the one
-// applied later counts, as it does for the lists themselves.
-func (s *AppState) noteListed(threads ...protocol.Thread) {
-	if len(s.read.byID) == 0 {
-		return
+// latest writes an answer about a thread to its record, if there is one, and
+// returns what is known now: the newer of the two. Of the same UpdatedAt, the
+// one applied later counts, as it does for the lists themselves.
+func (s *AppState) latest(t protocol.Thread) protocol.Thread {
+	was := s.read.byID[t.ID]
+	if was == nil {
+		return t
 	}
+	if !was.UpdatedAt.After(t.UpdatedAt) {
+		*was = t
+	}
+	return *was
+}
+
+// noteListed is latest for all threads of a list. Every place that applies one
+// calls it, as the lists may leave a thread out again.
+func (s *AppState) noteListed(threads []protocol.Thread) {
 	for i := range threads {
-		if was := s.read.byID[threads[i].ID]; was != nil && !was.UpdatedAt.After(threads[i].UpdatedAt) {
-			*was = threads[i]
-		}
+		threads[i] = s.latest(threads[i])
 	}
 }
 
@@ -66,19 +73,19 @@ func (s *AppState) noteListed(threads ...protocol.Thread) {
 func (s *AppState) ShowThreads(threads []protocol.Thread) {
 	s.Threads = threads
 	s.ThreadsSeq++
-	s.noteListed(threads...)
+	s.noteListed(threads)
 }
 
 // ShowSubagents replaces the list of subagents by a new one of the hub.
 func (s *AppState) ShowSubagents(subagents []protocol.Thread) {
 	s.Subagents = subagents
-	s.noteListed(subagents...)
+	s.noteListed(subagents)
 }
 
 // ShowCaptains replaces the list of Captains by a new one of the hub.
 func (s *AppState) ShowCaptains(captains []protocol.Thread) {
 	s.Captains = captains
-	s.noteListed(captains...)
+	s.noteListed(captains)
 }
 
 // ForgetThread takes a deleted thread out of the lists and the records. No late
@@ -105,6 +112,15 @@ func (s *AppState) readOf(ids []string) []protocol.Thread {
 		}
 	}
 	return out
+}
+
+// AsRead returns threads that a page read by their records, as they are by now.
+func (s *AppState) AsRead(threads []protocol.Thread) []protocol.Thread {
+	ids := make([]string, len(threads))
+	for i := range threads {
+		ids[i] = threads[i].ID
+	}
+	return s.readOf(ids)
 }
 
 func (s *AppState) forgetRead(id string) {

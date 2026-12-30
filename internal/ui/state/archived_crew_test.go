@@ -161,6 +161,49 @@ func TestFirstReadStartsFromTheNewestCopy(t *testing.T) {
 	}
 }
 
+// No list keeps, or brings, an older copy than the record.
+func TestListsAreAsNewAsTheRecord(t *testing.T) {
+	st, now := NewAppState(nil), time.Now()
+	list := func(title string, at time.Duration) []protocol.Thread {
+		return []protocol.Thread{{ID: "one", Title: title, UpdatedAt: now.Add(at)}}
+	}
+	show := func(title string, at time.Duration) {
+		st.ShowThreads(list(title, at))
+		st.ShowSubagents(list(title, at))
+		st.ShowCaptains(append(list(title, at), protocol.Thread{ID: "cap"}))
+		st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{"cap": list(title, at)}, st.NextRosterGen(), st.RequestsSeq())
+	}
+	want := func(title string) {
+		t.Helper()
+		known, _ := st.KnownThread("one")
+		for i, th := range []protocol.Thread{*known, st.Threads[0], st.Subagents[0], st.Captains[0], st.CaptainRosters["cap"][0]} {
+			if th.Title != title {
+				t.Errorf("copy %d is %q, want %q", i, th.Title, title)
+			}
+		}
+	}
+	show("listed", 0)
+	st.NoteCrewRead("parent", CrewRead{Children: list("read", time.Minute)})
+	want("read")
+	show("late", 0)
+	want("read")
+	st.UpsertThread(list("late", 0)[0])
+	want("read")
+	show("newer", time.Hour)
+	want("newer")
+}
+
+// Of copies with the same time, a roster's was applied last.
+func TestFirstReadTakesTheRostersCopyOnATie(t *testing.T) {
+	st, now := NewAppState(nil), time.Now()
+	st.ShowThreads([]protocol.Thread{{ID: "one", Title: "list", UpdatedAt: now}})
+	st.ApplyCaptainRosters([]protocol.Thread{{ID: "cap"}}, map[string][]protocol.Thread{"cap": {{ID: "one", Title: "roster", UpdatedAt: now}}}, st.NextRosterGen(), st.RequestsSeq())
+	st.NoteCrewRead("parent", CrewRead{Children: []protocol.Thread{{ID: "one", Title: "old", UpdatedAt: now.Add(-time.Minute)}}})
+	if th, _ := st.KnownThread("one"); th.Title != "roster" {
+		t.Errorf("the record has %q", th.Title)
+	}
+}
+
 // An older answer to a page leaves the record as it is, whatever the lists have.
 func TestOlderReadDoesNotChangeTheRecord(t *testing.T) {
 	st, now := NewAppState(nil), time.Now()

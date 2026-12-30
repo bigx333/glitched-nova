@@ -66,7 +66,7 @@ func (s *AppState) loadArchivedThreads(askAgain bool) {
 			s.Archived.failedAt = seq
 		} else {
 			s.Archived.Loaded, s.Archived.seq = true, seq
-			s.noteListed(res.Threads...)
+			s.noteListed(res.Threads)
 			s.Archived.List = slices.DeleteFunc(res.Threads, func(th protocol.Thread) bool { return !th.Archived })
 		}
 		s.Touch(DomainThreads)

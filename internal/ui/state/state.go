@@ -1729,7 +1729,7 @@ func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 // UpsertThread inserts or updates a thread in the local cache and refreshes
 // open tab titles. A subagent goes to Subagents, never Threads.
 func (s *AppState) UpsertThread(th protocol.Thread) {
-	s.noteListed(th)
+	th = s.latest(th)
 	if th.Kind == protocol.ThreadKindSubagent {
 		if idx := slices.IndexFunc(s.Subagents, func(c protocol.Thread) bool { return c.ID == th.ID }); idx >= 0 {
 			s.Subagents[idx] = th

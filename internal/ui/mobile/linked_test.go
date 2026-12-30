@@ -575,6 +575,10 @@ func TestPhoneLinkedFollowsTheBranchOfCrew(t *testing.T) {
 	st.Touch(state.DomainThreads)
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, be.pulls[0].Title)
+	st.RemoveThread("kid")
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantNoTexts(t, tt, be.pulls[0].Title)
 }
 
 // A read belongs to the machine that the Captain was on, and to the page.
