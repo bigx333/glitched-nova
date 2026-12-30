@@ -45,13 +45,14 @@ const desktopOnly = "Only for the desktop app; the phone looks the same."
 // phoneNotes ends the description of a setting that the hub keeps for every
 // app and the phone itself doesn't use, by the key of its row.
 var phoneNotes = map[string]string{
-	"gen-sidebar-layout":   desktopOnly,
-	"gen-pages-pos":        desktopOnly,
-	"gen-floating-browser": desktopOnly,
-	"app-code-font":        desktopOnly,
-	"app-diff-layout":      desktopOnly,
-	"notif-sys":            "This switch is for this phone alone.",
-	"app-bg":               "The phone shows only Aurora; the others are for the desktop app.",
+	"gen-sidebar-layout":     desktopOnly,
+	"gen-pages-pos":          desktopOnly,
+	"gen-floating-browser":   desktopOnly,
+	"gen-prompt-suggestions": "On the phone, tap the suggestion to fill it in.",
+	"app-code-font":          desktopOnly,
+	"app-diff-layout":        desktopOnly,
+	"notif-sys":              "This switch is for this phone alone.",
+	"app-bg":                 "The phone shows only Aurora; the others are for the desktop app.",
 }
 
 // phoneKits holds the kit of each window that is a phone's, by a value that

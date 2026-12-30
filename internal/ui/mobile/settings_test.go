@@ -47,3 +47,27 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 		}
 	}
 }
+
+// The screen keyboard doesn't cover the text one types. MyGo scrolls the
+// caret's line above it, not all of the field's box.
+func TestKeyboardLeavesTheSettingsField(t *testing.T) {
+	_, sh, tt := navPhone(t)
+	sh.openPage(settingsPage("appearance"), "")
+	tt.Frame()
+	tapByLabel(t, tt, "Custom")
+	tt.Resize(390, 844)
+	tt.Frame()
+	const field = "Surface hex"
+	if err := tt.Focus(field); err != nil {
+		t.Fatal(err)
+	}
+	advanceFrames(tt, 300*time.Millisecond)
+	const keyboard = 340
+	tt.SetInsets(47, 0, keyboard, 0)
+	advanceFrames(tt, 300*time.Millisecond)
+	b, ok := tt.Find(field)
+	const halfLine = 8
+	if !ok || b.Y < 47 || b.Y+b.H/2+halfLine > 844-keyboard {
+		t.Fatalf("the field is at %+v, the keyboard from %v", b, 844-keyboard)
+	}
+}
