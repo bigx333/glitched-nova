@@ -966,3 +966,57 @@ func TestCardAnswer_CollectedButUnconfirmed(t *testing.T) {
 	}
 	r.waitState(card.ID, store.AnswerDelivered)
 }
+
+// A permission request that closed with the daemon takes one answer, unless the
+// thread has gone on. An answer that is sent again counts once.
+func TestCardAnswer_LateForPermission(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, false, heldTurn())
+	r.start()
+	held, sibling := r.waitHeld(), r.card(protocol.RequestKindPermission, false)
+	if err := r.eng.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restart := func() {
+		r.mock = provider.NewMockAdapter()
+		r.eng = newCardEngine(t, r.st, r.mock)
+		if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.eng.StartEffectWorkers(ctx)
+	}
+	restart()
+	answer := func(command, id, decision string, want bool) {
+		t.Helper()
+		_, answered, err := r.eng.AnswerRequest(ctx, command, protocol.RequestResolveParams{ID: id, Resolution: protocol.RuntimeRequestResolution{Decision: decision}})
+		if err != nil || answered != want {
+			t.Errorf("%s: answered %v, want %v (%v)", command, answered, want, err)
+		}
+	}
+	answer("c1", held, "allow", true)
+	answer("c1", held, "allow", true)
+	answer("c2", held, "allow", false)
+	r.waitTurns(1)
+	r.waitIdle()
+	answer("c3", sibling.ID, "deny", true) // Its turn is the same, which only went on with an answer.
+	r.waitTurns(2)
+	r.waitIdle()
+	r.wantOnce("has allowed that request", 1)
+	r.wantOnce("has denied that request", 1)
+
+	late := r.card(protocol.RequestKindPermission, false)
+	if _, err := r.st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runtime_requests SET run_id = ? WHERE id = ?`, Args: []any{func() string {
+		runs, _ := r.st.ListRuns(ctx, r.th.ID)
+		return runs[0].ID
+	}(), late.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.eng.Shutdown(ctx)
+	restart()
+	if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "never mind"}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitTurns(1)
+	r.waitIdle()
+	answer("c4", late.ID, "allow", false)
+}

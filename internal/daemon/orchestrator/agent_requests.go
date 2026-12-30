@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 

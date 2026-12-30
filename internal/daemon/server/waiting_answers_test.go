@@ -1,0 +1,296 @@
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+func asksToRun(command string) provider.MockTurnScript {
+	return provider.MockTurnScript{TextChunks: []string{"done"}, Requests: []provider.MockRequestScript{
+		{ID: "ask", Kind: protocol.RequestKindPermission, Title: "Allow Bash", ToolName: "Bash", Command: command},
+	}}
+}
+
+// askAndSleep has the agent ask for something, and the machine sleep then.
+func (h *sleepyHub) askAndSleep() protocol.RuntimeRequest {
+	h.t.Helper()
+	h.send(protocol.MessageSendParams{Text: "work"})
+	waitUntil(h.t, "the card", func() bool { return len(h.open()) == 1 })
+	card := h.open()[0]
+	h.sleep()
+	return card
+}
+
+// open returns the thread's open cards as the hub shows them with the chat. A
+// list of the cards alone has to agree.
+func (h *sleepyHub) open() (out []protocol.RuntimeRequest) {
+	h.t.Helper()
+	for _, r := range h.list().Requests {
+		if r.Status == protocol.RequestStatusPending {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (h *sleepyHub) checkOpen(want int) {
+	h.t.Helper()
+	if got := h.open(); len(got) != want {
+		h.t.Errorf("open cards with the chat: %+v, want %d", got, want)
+	}
+	if res, err := h.cli.RequestList(h.t.Context(), protocol.RequestListParams{ThreadID: h.thread, Status: protocol.RequestStatusPending}); err != nil || len(res.Requests) != want {
+		h.t.Errorf("open cards by themselves: %+v %v, want %d", res, err, want)
+	}
+	threads, err := h.cli.ThreadList(h.t.Context(), protocol.ThreadListParams{})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, th := range threads.Threads {
+		if th.ID == h.thread && (th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting) != (want > 0) {
+			h.t.Errorf("the thread in the list: %q, needs attention %v, with %d open cards", th.Status, th.NeedsAttention, want)
+		}
+	}
+	th, err := h.cli.ThreadGet(h.t.Context(), h.thread)
+	if err != nil || (th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting) != (want > 0) {
+		h.t.Errorf("the thread: %+v %v, with %d open cards", th, err, want)
+	}
+}
+
+func (h *sleepyHub) resolve(id string, res protocol.RuntimeRequestResolution) *protocol.RequestResolveResult {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(h.t.Context(), 5*time.Second)
+	defer cancel()
+	out, err := h.cli.RequestResolve(ctx, protocol.RequestResolveParams{ID: id, ThreadID: h.thread, HostID: h.hostID, Resolution: res})
+	if err != nil {
+		h.t.Fatalf("answer: %v", err)
+	}
+	return out
+}
+
+// restartPeer ends the novad on the machine and starts another on its data. If
+// killed, that is the data as it was while the first still ran.
+func (h *sleepyHub) restartPeer(killed bool, turns ...provider.MockTurnScript) {
+	h.t.Helper()
+	dir := h.peer.Store().DataDir()
+	if killed {
+		dir = h.t.TempDir()
+		if err := os.CopyFS(dir, os.DirFS(h.peer.Store().DataDir())); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	if err := h.peer.Shutdown(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+	h.agent = provider.NewMockAdapter(turns...)
+	peer, err := server.New(server.Config{DataDir: dir, ListenAddr: "127.0.0.1:0", Version: "0.1.0-test", BuildID: "test-build-1", Registry: provider.NewRegistry(h.agent)})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := peer.Start(context.Background()); err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
+	h.peer = peer
+	h.box.mu.Lock()
+	h.box.targetServer = peer
+	clear(h.box.sandboxTargets)
+	h.box.mu.Unlock()
+}
+
+func (h *sleepyHub) resolutions() (out []provider.MockRecordedResolution) {
+	for _, s := range h.agent.Sessions() {
+		out = append(out, s.RecordedResolutions()...)
+	}
+	return out
+}
+
+func TestAnswerWakesItsMachine(t *testing.T) {
+	t.Parallel()
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+		t.Run(string(id), func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, id, asksToRun("make"))
+			card := h.askAndSleep()
+			h.checkOpen(1)
+			if res := h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "allow"}); res.AlreadyAnswered || res.Status != protocol.RequestStatusResolved {
+				t.Fatalf("answer: %+v", res)
+			}
+			h.awaitWake()
+			if q := h.waiting(); len(q) != 1 || q[0].Text != `Your answer to "Allow Bash": Allow` || q[0].Error != "" {
+				t.Fatalf("waiting: %+v", q)
+			}
+			h.checkOpen(0)
+			if res := h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "deny"}); !res.AlreadyAnswered || res.Resolution.Decision != "allow" {
+				t.Errorf("a second answer: %+v", res)
+			}
+			h.stopHub()
+			h.start()
+			h.awaitWake()
+			h.checkOpen(0)
+			h.box.finish <- nil
+			waitUntil(t, "the answer", func() bool { return len(h.resolutions()) == 1 && len(h.waiting()) == 0 })
+			if got := h.resolutions()[0].Resolution["decision"]; got != "allow" {
+				t.Errorf("the agent got %v", got)
+			}
+			h.awaitTurnEnd()
+			h.awaitArrived("work") // It goes on with its turn.
+			h.checkOpen(0)
+		})
+	}
+}
+
+func TestCancelledAnswerOpensItsCardAgain(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("make"))
+	card := h.askAndSleep()
+	h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "allow"})
+	h.awaitWake()
+	q := h.waiting()
+	if err := h.cli.Call(t.Context(), protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: q[0].ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.checkOpen(1)
+	h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "deny"})
+	h.box.finish <- nil
+	waitUntil(t, "the answer", func() bool { return len(h.resolutions()) == 1 })
+	if got := h.resolutions()[0].Resolution["decision"]; got != "deny" {
+		t.Errorf("the agent got %v", got)
+	}
+}
+
+// The turn that asked is gone when the machine's novad has restarted. The
+// decision then comes as a message, and allows nothing by itself.
+func TestAnswerAfterTheMachineRestarted(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		killed   bool
+		decision string
+		want     string
+	}{
+		"killed, allow":  {true, "allow", "grants no permission"},
+		"stopped, allow": {false, "always", "grants no permission"},
+		"killed, deny":   {true, "deny", "Go on without it."},
+		"stopped, deny":  {false, "deny", "Go on without it."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("rm -r build"))
+			card := h.askAndSleep()
+			h.restartPeer(c.killed, asksToRun("rm -r build"))
+			h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: c.decision})
+			h.awaitWake()
+			h.box.finish <- nil
+			h.awaitArrived(c.want)
+			if got := h.arrived()[0]; !strings.Contains(got, `"rm -r build"`) {
+				t.Errorf("the agent was told %q", got)
+			}
+			// The same command needs a new answer.
+			waitUntil(t, "the new card", func() bool { return len(h.open()) == 1 })
+			if again := h.open()[0]; again.ID == card.ID || len(h.resolutions()) != 0 {
+				t.Errorf("card %+v, answers %+v", again, h.resolutions())
+			}
+			if got := h.userMessages(t, h.thread); len(got) != 2 {
+				t.Errorf("the chat has %+v", got)
+			}
+		})
+	}
+}
+
+func TestAnswerThatComesTooLate(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("make"))
+	card := h.askAndSleep()
+	h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "allow"})
+	h.awaitWake()
+	h.send(protocol.MessageSendParams{Text: "and then?", Delivery: "queue"})
+	// Somebody answers on the machine itself.
+	there := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+	if _, err := there.RequestResolve(t.Context(), protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "deny"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.box.finish <- nil
+	waitUntil(t, "the message", func() bool { return len(h.arrived()) == 2 })
+	waitUntil(t, "the notice", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, "was not used") })
+	if got := h.resolutions(); len(got) != 1 || got[0].Resolution["decision"] != "deny" {
+		t.Errorf("the agent got %+v", got)
+	}
+	h.checkOpen(0)
+}
+
+func TestCredentialsWaitInMemoryOnly(t *testing.T) {
+	t.Parallel()
+	const secret = "made-up-value-7391"
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	created, err := h.cli.RequestCreate(t.Context(), protocol.RequestCreateParams{
+		ThreadID: h.thread, Kind: protocol.RequestKindEnvRequest, Title: "Key", EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.checkOpen(1)
+	h.sleep()
+	answer := protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": secret}}
+	if res := h.resolve(created.ID, answer); len(res.Resolution.EnvValues) != 0 {
+		t.Error("the answer has the value")
+	}
+	h.awaitWake()
+	h.checkOpen(0)
+	if q := h.waiting(); len(q) != 1 || q[0].Text != `Your answer to "Key": API_KEY` {
+		t.Fatalf("waiting: %+v", q)
+	}
+	h.stopHub()
+	noFileHas(t, h.dir, secret)
+	h.start()
+	h.checkOpen(1)
+	if q := h.waiting(); len(q) != 0 {
+		t.Fatalf("waiting after a restart: %+v", q)
+	}
+
+	h.restartPeer(true)
+	h.resolve(created.ID, answer)
+	h.awaitWake()
+	h.box.finish <- nil
+	h.awaitArrived("API_KEY")
+	if strings.Contains(h.arrived()[0], secret) {
+		t.Error("the agent was told the value")
+	}
+	found := false
+	_ = filepath.WalkDir(h.peer.Store().DataDir(), func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			raw, _ := os.ReadFile(path)
+			found = found || bytes.Contains(raw, []byte(secret))
+		}
+		return nil
+	})
+	if !found {
+		t.Error("the machine did not save the value")
+	}
+	noFileHas(t, h.dir, secret)
+}
+
+func noFileHas(t *testing.T, dir, secret string) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if bytes.Contains(raw, []byte(secret)) {
+			t.Errorf("%s has the credential", path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
