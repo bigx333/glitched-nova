@@ -582,3 +582,27 @@ func TestShownNewsWakesNoStoppedStarter(t *testing.T) {
 		})
 	}
 }
+
+// A turn for news takes along what came before its agent was ready.
+func TestNewsInterruptsNoTurnThatHasIt(t *testing.T) {
+	w := newNewsWorld(t, gated)
+	finish := w.busy()
+	if err := w.st.ReceiveCrewReports(t.Context(), []store.CrewReport{{ID: "new", ThreadID: w.crew.ID, TargetID: w.captain.ID, CreatedAt: time.Now(),
+		Payload: json.RawMessage(`{"message":{"state":"working","summary":"Look now.","delivery":"interrupt"}}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	th, err := w.st.GetThread(t.Context(), w.captain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.eng.newsRuns.Store(th.ActiveRunID, []string{"new"})
+	if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	waitUntil(t, 5*time.Second, func() bool { return w.unread() == 0 }, "it stays unread")
+	w.quiet(1)
+	if runs, err := w.st.ListRuns(t.Context(), w.captain.ID); err != nil || len(runs) != 1 || runs[0].Status != protocol.RunStatusCompleted {
+		t.Errorf("runs = %+v, %v", runs, err)
+	}
+}

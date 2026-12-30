@@ -120,7 +120,7 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 			told, again := e.toldNews.Swap(id, targetID)
 			isNew, first = isNew || told != targetID, first || !again
 		}
-		interrupt = interrupt || first && n.delivery == "interrupt"
+		interrupt = interrupt || first && !n.steered && n.delivery == "interrupt"
 		if isNew && steer {
 			now, size = append(now, n), size+len(n.text)
 		}
@@ -146,7 +146,7 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 func (e *Engine) tellAgain(threadID string) {
 	e.toldNews.Range(func(id, target any) bool {
 		if target == threadID {
-			e.toldNews.Store(id, "")
+			e.toldNews.CompareAndSwap(id, target, "") // It may have been read just now.
 		}
 		return true
 	})
