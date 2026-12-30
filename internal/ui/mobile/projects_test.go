@@ -86,7 +86,7 @@ func TestAddProjectFromTheSettings(t *testing.T) {
 		}
 		sh.DraftHostID = "host-y" // chosen in the sheet
 		want := PageRef{projectsPage, "new"}
-		session := sh.startProjectAction()
+		session := sh.startProjectAction(st, "acme/new")
 		if late {
 			want.ID = ""
 			sh.projectSheetSig.Set(false)
@@ -117,7 +117,7 @@ func TestLateProjectOfADisabledMachine(t *testing.T) {
 	sh.DraftProjectID, sh.ProjectSheetOpen = "", true
 	sh.projectSheetSig.Set(true)
 	tt.Frame()
-	session := sh.startProjectAction()
+	session := sh.startProjectAction(st, "acme/new")
 	if !sh.endProjectAction(st, session, nil) {
 		t.Fatal("it failed")
 	}

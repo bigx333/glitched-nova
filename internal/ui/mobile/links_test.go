@@ -167,7 +167,7 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 			be := &mockMobileBackend{}
 			st := seededAppState(be, &mockMobileHubs{})
 			sh, tt := openProjectSheet(t, st, "th-1")
-			session := sh.startProjectAction()
+			session := sh.startProjectAction(st, "acme/new")
 			if closed {
 				sh.projectSheetSig.Set(false)
 				advanceFrames(tt, 600*time.Millisecond)
@@ -183,7 +183,7 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 	t.Run("a new one for the next chat", func(t *testing.T) {
 		st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 		sh, tt := openProjectSheet(t, st, "")
-		was, session := sh.DraftProjectID, sh.startProjectAction()
+		was, session := sh.DraftProjectID, sh.startProjectAction(st, "acme/new")
 		sh.projectSheetSig.Set(false)
 		advanceFrames(tt, 600*time.Millisecond)
 		sh.endProjectAction(st, session, nil)

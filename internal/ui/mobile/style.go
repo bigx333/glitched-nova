@@ -938,7 +938,7 @@ func Notice(tone theme.Tone, text string) ui.Element {
 	if tone == theme.ToneSuccess {
 		name = "checkmark"
 	}
-	return ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
+	return ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Start), mygostyle.Padding(0, 4)).Children(func() {
 		theme.Icon(name, 14, theme.ToneInk(tone)).Style(mygostyle.NoShrink(true), mygostyle.Margin(2, 0, 0, 0))
 		Label(Meta, text, mygostyle.Color{}).Style(
 			mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Tone(tone).Ink }),
@@ -951,18 +951,28 @@ func Notice(tone theme.Tone, text string) ui.Element {
 // sheetNotice says in a sheet what came of its button, such as why nothing was
 // saved. It goes beside the part that scrolls, never in it: there the user may
 // have scrolled past it, and the button would seem to do nothing. top is the room
-// above it.
+// above it. A long text scrolls in it, so that it leaves the form its room and
+// its button, also above a keyboard.
 func sheetNotice(top float32, says func() (tone theme.Tone, text string)) {
 	type said struct {
 		tone theme.Tone
 		text string
 	}
+	c := ui.Current()
+	safe, window := c.SafeArea(), c.Size()
 	ui.DynamicOn(func() said {
 		tone, text := says()
 		return said{tone, text}
 	}, func(now said) {
 		if now.text != "" {
-			sheetInset().Style(mygostyle.Padding(top, ScreenMargin, 8, ScreenMargin)).Children(func() { Notice(now.tone, now.text) })
+			sheetInset().Style(mygostyle.Padding(top, ScreenMargin, 8, ScreenMargin)).Children(func() {
+				line := ui.ShapeText("x", Meta.StyleAttr(), 0).Height
+				ui.ScrollView().Key("mobile-sheet-notice").Style(mygostyle.Dynamic(func() mygostyle.Attr {
+					// Half a line at the end shows that there is more.
+					lines := float32(int((window.Get().Height - safe.Get().Bottom) / 4 / line))
+					return mygostyle.Of(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(max(lines-0.5, 1.5)*line))
+				})).Children(func() { Notice(now.tone, now.text) })
+			})
 		}
 	})
 }

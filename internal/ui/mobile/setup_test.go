@@ -230,7 +230,7 @@ func TestFolderAttachedAtOnceGetsSuggestedSetup(t *testing.T) {
 	sh.Sync()
 	tt.Resize(390, 2600)
 	advanceFrames(tt, 600*time.Millisecond)
-	sh.startProjectAction()
+	sh.startProjectAction(st, "acme/new")
 	sh.remotePathSig.Set("/srv/app")
 	advanceFrames(tt, 600*time.Millisecond)
 	_ = tt.Click("Toggle Auto-configure worktree setup")
@@ -259,7 +259,7 @@ func TestCloneOfADismissedSheetChoosesNothing(t *testing.T) {
 	sh.ProjectSheetOpen = true
 	sh.Sync()
 	advanceFrames(tt, 600*time.Millisecond)
-	session := sh.startProjectAction()
+	session := sh.startProjectAction(st, "acme/new")
 	sh.projectSheetSig.Set(false)
 	advanceFrames(tt, 600*time.Millisecond)
 	was := sh.DraftProjectID

@@ -1649,6 +1649,7 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "captain-form-320", setup: captainScene(320, false)},
 		{name: "captain-refused-390", setup: refusedScene(390)},
 		{name: "captain-refused-320", setup: refusedScene(320)},
+		{name: "captain-refused-keyboard", setup: keyboardScene},
 		{name: "captain-work-390", setup: captainScene(390, true)},
 		{name: "captain-work-320", setup: captainScene(320, true)},
 		{name: "new-captain-no-sandbox", setup: func(g *mobileGallery) {

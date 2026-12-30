@@ -22,6 +22,18 @@ func refusedScene(w float32) func(g *mobileGallery) {
 	}
 }
 
+// longWhy is a reason as a tool on the hub can give it, longer than the sheet.
+var longWhy = "fatal: the remote end hung up\n" + strings.Repeat("remote: the server refused the request because the repository is locked\n", 12) + "last line"
+
+// keyboardScene is a refused form on a small phone, above the keyboard.
+func keyboardScene(g *mobileGallery) {
+	captainScene(320, false)(g)
+	g.tt.Resize(320, 568)
+	g.tt.SetInsets(20, 0, 260, 0)
+	g.sh.NewCaptainError = longWhy
+	g.sh.touch()
+}
+
 // inView fails unless all of text is between two heights of the screen.
 func inView(t *testing.T, tt *ui.Tester, when, text string, top, bottom float32) {
 	t.Helper()
@@ -69,6 +81,60 @@ func TestRefusedCaptainSaysWhy(t *testing.T) {
 	}
 }
 
+// A long reason leaves the button its place above the keyboard, and scrolls.
+func TestLongReasonLeavesTheButton(t *testing.T) {
+	_, _, sh, tt := captainPhone(t)
+	tt.Resize(320, 568)
+	tt.SetInsets(20, 0, 260, 0)
+	sh.NewCaptainError = longWhy
+	sh.touch()
+	advanceFrames(tt, time.Second)
+	button := findRect(t, tt, "Launch Captain")
+	if button.Y+button.H > 568-260 {
+		t.Fatalf("the button is at %+v, the keyboard from %v", button, 568-260)
+	}
+	sheet, text := findRect(t, tt, "New Captain"), findRect(t, tt, longWhy)
+	if text.Y < sheet.Y || text.Y+text.H < button.Y {
+		t.Fatalf("the reason is at %+v, not cut between %v and %v", text, sheet.Y, button.Y)
+	}
+	tt.Scroll(ui.Point{X: 160, Y: text.Y + 10}, 0, 5000)
+	advanceFrames(tt, time.Second)
+	if end := findRect(t, tt, longWhy); end.Y+end.H > button.Y {
+		t.Errorf("its end can't be read: %+v, the button from %v", end, button.Y)
+	}
+}
+
+// What came of a project that the user has left the tab or the machine of isn't
+// said there, as if it were about what is on the screen now.
+func TestRefusedProjectElsewhere(t *testing.T) {
+	const why = "The address can't be reached."
+	for name, leave := range map[string]func(sh *Shell){
+		"stays":   func(*Shell) {},
+		"tab":     func(sh *Shell) { sh.ProjectSheetMode = 0 },
+		"machine": func(sh *Shell) { sh.DraftHostID = "box" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, st, sh, tt := captainPhone(t)
+			sh.newCaptainSheetSig.Set(false)
+			sh.NewCaptainSheetOpen = false
+			sh.ActiveTab, sh.ComposingNew = TabChat, true
+			sh.ProjectSheetOpen, sh.ProjectSheetMode = true, 3
+			sh.Sync()
+			advanceFrames(tt, time.Second)
+			session := sh.startProjectAction(st, "acme/app")
+			leave(sh)
+			sh.touch()
+			advanceFrames(tt, time.Second)
+			sh.endProjectAction(st, session, errors.New(why))
+			advanceFrames(tt, time.Second)
+			here, toast := sh.ProjectActionStatus == why, lastToastBody(st) == "acme/app: "+why
+			if want := name == "stays"; here != want || toast == want {
+				t.Errorf("in the sheet %v, as a toast %v (%q)", here, toast, lastToastBody(st))
+			}
+		})
+	}
+}
+
 // What came of adding a project shows on each tab, however far down the row was
 // that was tapped.
 func TestRefusedProjectSaysWhy(t *testing.T) {
@@ -88,7 +154,7 @@ func TestRefusedProjectSaysWhy(t *testing.T) {
 		for n := range 12 { // rows to attach, longer than the screen
 			sh.ProjectCheckouts = append(sh.ProjectCheckouts, protocol.CheckoutInfo{Path: fmt.Sprintf("/srv/repo-%d", n)})
 		}
-		sh.endProjectAction(st, sh.projectSheetSession, errors.New(why))
+		sh.endProjectAction(st, sh.startProjectAction(st, "acme/app"), errors.New(why))
 		advanceFrames(tt, time.Second)
 		tt.Scroll(ui.Point{X: 195, Y: 480}, 0, 5000)
 		advanceFrames(tt, time.Second)

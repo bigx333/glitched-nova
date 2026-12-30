@@ -130,6 +130,19 @@ func renderFixedPlacement(st *state.AppState, s *Shell) {
 	})
 }
 
+// projectSheetConfig is the machine and the project that the sheet is on, and the
+// thread it is for, if any.
+func (s *Shell) projectSheetConfig(st *state.AppState) (hostID, projID string, th *protocol.Thread) {
+	if found, ok := chatThread(st, s.currentChatThreadID(st)); ok {
+		th = found
+	}
+	_, _, _, _, _, hostID, projID = activeComposerConfig(st, s, th)
+	if th == nil && s.DraftHostID != "" {
+		hostID = s.newThreadParams(st).HostID
+	}
+	return hostID, projID, th
+}
+
 func renderProjectHostPicker(st *state.AppState, s *Shell) {
 	ui.Watch(func() string {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -145,19 +158,7 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 		}
 	})
 
-	configOf := func() (curHostID, curProjID string, th *protocol.Thread) {
-		threadID := s.currentChatThreadID(st)
-		if threadID != "" {
-			if found, ok := chatThread(st, threadID); ok {
-				th = found
-			}
-		}
-		_, _, _, _, _, curHostID, curProjID = activeComposerConfig(st, s, th)
-		if th == nil && s.DraftHostID != "" {
-			curHostID = s.newThreadParams(st).HostID
-		}
-		return curHostID, curProjID, th
-	}
+	configOf := func() (string, string, *protocol.Thread) { return s.projectSheetConfig(st) }
 
 	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 		sheetInset().Children(func() {
@@ -1217,20 +1218,33 @@ func unlinkedCheckouts(st *state.AppState, hostID string, checkouts []protocol.C
 	return out
 }
 
-// startProjectAction begins to add a project, and returns the session of the
-// sheet that asked for it. One action runs at a time.
-func (s *Shell) startProjectAction() (session int) {
+// projectPlace is a tab of the project sheet, and the machine it is for.
+type projectPlace struct {
+	mode   int
+	hostID string
+}
+
+func (s *Shell) projectPlace(st *state.AppState) projectPlace {
+	hostID, _, _ := s.projectSheetConfig(st)
+	return projectPlace{s.ProjectSheetMode, hostID}
+}
+
+// startProjectAction begins to add the project what, and returns the session of
+// the sheet that asked for it. One action runs at a time.
+func (s *Shell) startProjectAction(st *state.AppState, what string) (session int) {
 	s.ProjectActionBusy = true
+	s.projectAdding, s.projectAddingAt = what, s.projectPlace(st)
 	s.ProjectActionStatus, s.ProjectActionIsErr = "", false
 	s.touch()
 	return s.projectSheetSession
 }
 
-// endProjectAction notes how the action went, and reports whether it did.
+// endProjectAction notes how the action went, and reports whether it did. Where
+// the user has left the tab or the machine it was for, a toast says it.
 func (s *Shell) endProjectAction(st *state.AppState, session int, err error) bool {
 	s.ProjectActionBusy = false
-	if err != nil && session != s.projectSheetSession {
-		st.PushToast(state.ToastError, "Project not added", err.Error())
+	if err != nil && (session != s.projectSheetSession || s.projectAddingAt != s.projectPlace(st)) {
+		st.PushToast(state.ToastError, "Project not added", s.projectAdding+": "+err.Error())
 	} else if err != nil {
 		s.ProjectActionStatus, s.ProjectActionIsErr = err.Error(), true
 	}
@@ -1496,7 +1510,7 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 		s.touch()
 		return
 	}
-	session := s.startProjectAction()
+	session := s.startProjectAction(st, nonEmpty(repo.FullName, deriveRepoNameFromInput(repoURL)))
 
 	var created protocol.Project
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
@@ -1534,7 +1548,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if baseDir == "" {
 		baseDir = strings.TrimSpace(s.ProjectGHCloneBaseDir)
 	}
-	session := s.startProjectAction()
+	session := s.startProjectAction(st, nonEmpty(repo.FullName, deriveRepoNameFromInput(repoURL)))
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
@@ -1593,7 +1607,7 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
 	name := firstNonEmptyStr(co.RepoFullName, path.Base(strings.TrimRight(co.Path, "/")), co.Path)
-	session := s.startProjectAction()
+	session := s.startProjectAction(st, name)
 
 	var created protocol.Project
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
@@ -1647,7 +1661,7 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 	initGit := s.projectInitGitSig.Peek() || s.ProjectInitGit
 	install, run := s.suggestedScripts(rpcHostID, rootPath)
 	unseen := s.inspection(rpcHostID, rootPath) == nil // The user was faster.
-	session := s.startProjectAction()
+	session := s.startProjectAction(st, rootPath)
 
 	var created protocol.Project
 	var setup state.ProjectSetupOutcome
@@ -1699,7 +1713,7 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 	}
 	normalized := normalizeRepoURLForProject(repoURL)
 	name := deriveRepoNameFromInput(repoURL)
-	session := s.startProjectAction()
+	session := s.startProjectAction(st, deriveRepoNameFromInput(repoURL))
 
 	var created protocol.Project
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
@@ -1747,7 +1761,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if baseDir == "" {
 		baseDir = strings.TrimSpace(s.CloneBaseDirInput)
 	}
-	session := s.startProjectAction()
+	session := s.startProjectAction(st, deriveRepoNameFromInput(repoURL))
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
