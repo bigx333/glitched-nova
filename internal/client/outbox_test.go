@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"glitched-nova/internal/protocol"
 )
 
@@ -316,24 +318,77 @@ func TestDropAfterTheConnectionBroke(t *testing.T) {
 	}
 }
 
+// giveUp ends what c sends on conn, which needs c.connMu. The WebSocket doesn't
+// hear of it, as if that took long.
+func giveUp(c *Client, conn *websocket.Conn) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.conn, c.outbox = conn, &outbox{conn: conn, ctx: ctx, cancel: cancel, stall: time.Minute}
+}
+
+// watchedContext calls looked each time that something is about to wait for it.
+type watchedContext struct {
+	context.Context
+	looked func()
+}
+
+func (w watchedContext) Done() <-chan struct{} { w.looked(); return w.Context.Done() }
+
 // A connection that was given up sends nothing any more, but its WebSocket may
 // answer a ping until it is closed a moment later.
-func TestProbeReplacesAConnectionThatWasGivenUp(t *testing.T) {
+func TestProbeWaitsForAConnectionThatSends(t *testing.T) {
 	t.Parallel()
-	srv := newMockDaemon(t, "t")
-	c := connectOver(t, srv, &testLine{}, time.Minute)
-	given, giveUp := context.WithCancel(t.Context())
-	giveUp()
-	c.connMu.Lock() // The WebSocket doesn't hear of it, as if that took long.
-	c.outbox = &outbox{conn: c.conn, ctx: given, cancel: giveUp, stall: time.Minute}
-	c.connMu.Unlock()
-	if err := within(t, "reconnecting", func() error { return c.ProbeOrReconnect(t.Context()) }); err != nil {
-		t.Fatal(err)
+	start := func(t *testing.T) (c *Client, first *websocket.Conn, probed func(ctx context.Context)) {
+		srv := newMockDaemon(t, "t")
+		c = connectOver(t, srv, &testLine{}, time.Minute)
+		c.connMu.Lock()
+		defer c.connMu.Unlock()
+		return c, c.conn, func(ctx context.Context) {
+			t.Helper()
+			if err := within(t, "reconnecting", func() error { return c.ProbeOrReconnect(ctx) }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.DaemonInfo(t.Context()); err != nil {
+				t.Errorf("a call after the probe: %v", err)
+			}
+			if n := srv.dialCount.Load(); n != 2 {
+				t.Errorf("connected %d times, want 2", n)
+			}
+		}
 	}
-	if _, err := c.DaemonInfo(t.Context()); err != nil {
-		t.Errorf("a call after the probe: %v", err)
-	}
-	if n := srv.dialCount.Load(); n != 2 {
-		t.Errorf("connected %d times, want 2", n)
-	}
+	t.Run("given up before", func(t *testing.T) {
+		c, first, probed := start(t)
+		c.connMu.Lock()
+		giveUp(c, first)
+		c.connMu.Unlock()
+		probed(t.Context())
+	})
+	t.Run("taken down during the ping", func(t *testing.T) {
+		c, _, probed := start(t)
+		probed(watchedContext{t.Context(), sync.OnceFunc(func() {
+			c.connMu.Lock()
+			defer c.connMu.Unlock()
+			c.conn = nil
+		})})
+	})
+	t.Run("the next one is given up too", func(t *testing.T) {
+		c, next, probed := start(t)
+		c.connMu.Lock()
+		c.conn, c.state = nil, StateReconnecting
+		c.connMu.Unlock()
+		looks := 0
+		probed(watchedContext{t.Context(), func() {
+			switch looks++; looks {
+			case 1: // It waits for a connection, and gets one that is given up at once.
+				c.connMu.Lock()
+				defer c.connMu.Unlock()
+				giveUp(c, next)
+				c.state = StateConnected
+				close(c.connectedCh)
+				c.connectedCh = make(chan struct{})
+			case 2: // It goes on waiting, until that one closes.
+				_ = next.CloseNow()
+			}
+		}})
+	})
 }
