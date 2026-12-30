@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	novaclient "glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 )
 
@@ -244,7 +245,7 @@ func doJSONRequest(
 
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
-		return 0, nil, fmt.Errorf("build %s request: %w", provider, err)
+		return 0, nil, fmt.Errorf("build %s request: %w", provider, novaclient.HubRequestError(err))
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -258,7 +259,7 @@ func doJSONRequest(
 
 	resp, err := pickHTTPClient(client).Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("%s %s %s: %w", provider, method, redactURLForError(fullURL), err)
+		return 0, nil, fmt.Errorf("%s %s %s: %w", provider, method, redactURLForError(fullURL), novaclient.HubRequestError(err)) // That has the URL again.
 	}
 	defer resp.Body.Close()
 

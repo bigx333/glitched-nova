@@ -591,7 +591,7 @@ func downloadVerifiedFile(ctx context.Context, client *http.Client, rawURL, expe
 	}
 	resp, err := pickHTTPClient(client).Do(req)
 	if err != nil {
-		return err
+		return novaclient.HubRequestError(err)
 	}
 	defer resp.Body.Close()
 
