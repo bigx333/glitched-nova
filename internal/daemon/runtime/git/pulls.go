@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -117,7 +118,7 @@ func (c *PullsClient) runGHInput(ctx context.Context, repoPath string, extraEnv 
 		ctx = context.Background()
 	}
 	if repoPath != "" {
-		if fi, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) || err == nil && !fi.IsDir() {
+		if fi, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && !fi.IsDir() {
 			return nil, ErrRepoFolderMissing
 		}
 	}

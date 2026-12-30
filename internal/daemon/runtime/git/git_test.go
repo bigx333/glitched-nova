@@ -1107,7 +1107,7 @@ func TestPullsClientNoGitHubRepo(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{filepath.Join(repoDir, "gone"), file} {
+	for _, path := range []string{filepath.Join(repoDir, "gone"), file, filepath.Join(file, "below")} {
 		_, err := NewPullsClient(r).List(context.Background(), protocol.PRListParams{RepoPath: path})
 		if !errors.Is(err, ErrRepoFolderMissing) || err.Error() != protocol.RepoFolderMissing {
 			t.Errorf("%s: got %v", path, err)
