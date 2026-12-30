@@ -20,12 +20,21 @@ type phonePullHub struct {
 	*mockMobileBackend
 	pulls    []protocol.PullRequest
 	comments []protocol.PullComment
+	files    []protocol.PullDiffFile
+	diffs    int   // how often it was asked for them
 	done     []any // the changes it was asked for
 	fail     error
 }
 
 func (h *phonePullHub) ListPulls(context.Context, protocol.PRListParams) (protocol.PRListResult, error) {
 	return protocol.PRListResult{Pulls: h.pulls}, h.fail
+}
+
+func (h *phonePullHub) CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	if h.fail != nil {
+		return protocol.Thread{}, h.fail
+	}
+	return h.mockMobileBackend.CreateThread(ctx, p)
 }
 
 func (h *phonePullHub) Call(ctx context.Context, method string, params, result any) error {
@@ -39,6 +48,9 @@ func (h *phonePullHub) Call(ctx context.Context, method string, params, result a
 				switch method {
 				case protocol.MethodPRGet:
 					return copyJSON(pr, result)
+				case protocol.MethodPRDiff:
+					h.diffs++
+					return copyJSON(protocol.PRDiffResult{Files: h.files}, result)
 				case protocol.MethodPRChecks:
 					return copyJSON(protocol.PRChecksResult{Checks: pr.Checks}, result)
 				case protocol.MethodPRComments:
@@ -46,7 +58,7 @@ func (h *phonePullHub) Call(ctx context.Context, method string, params, result a
 				}
 			}
 		}
-	case protocol.PRMergeParams, protocol.PRActionParams, protocol.PRCommentParams, protocol.PRReviewParams:
+	case protocol.PRMergeParams, protocol.PRActionParams, protocol.PRCommentParams, protocol.PRReviewParams, protocol.PRMarkViewedParams:
 		h.done = append(h.done, p)
 		return nil
 	}
@@ -86,12 +98,25 @@ func phonePullComments(now time.Time) []protocol.PullComment {
 	}
 }
 
+func phonePullFiles() []protocol.PullDiffFile {
+	file := func(path string, add, del int, patch string) protocol.PullDiffFile {
+		return protocol.PullDiffFile{DiffFile: protocol.DiffFile{Path: path, Status: "modified", Additions: add, Deletions: del, Patch: patch}}
+	}
+	out := []protocol.PullDiffFile{
+		file("internal/ui/mobile/inbox_with_a_long_name_for_a_file.go", 3, 1, "@@ -210,5 +210,7 @@ func (s *Shell) renderInbox(st *state.AppState) {\n \trows := s.rows(st)\n-\tui.ScrollView().Children(func() {\n+\t// The list keeps its place while a Captain's crew is running on many machines.\n+\tscroll := s.screenScroll(st)\n+\tui.List(rows.Get, key, row).TrackScroll(scroll).Children(func() {\n \t\trenderRows(rows)\n \t})\n }\n"),
+		file("README.md", 1, 0, "@@ -1 +1,2 @@\n # Nova\n+On a phone, too.\n"),
+		file("logo.png", 0, 0, "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n"),
+	}
+	out[1].Viewed, out[2].Binary = true, true
+	return out
+}
+
 func pullsPhone(t *testing.T) (*phonePullHub, *state.AppState, *Shell, *ui.Tester) {
 	t.Helper()
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})
 	now := time.Now()
-	hub := &phonePullHub{mockMobileBackend: be, pulls: phonePulls(now, "acme/capy-swarm"), comments: phonePullComments(now)}
+	hub := &phonePullHub{mockMobileBackend: be, pulls: phonePulls(now, "acme/capy-swarm"), comments: phonePullComments(now), files: phonePullFiles()}
 	st.Backend = hub
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
@@ -131,6 +156,21 @@ func TestPhonePullsListAndFilters(t *testing.T) {
 	wantTexts(t, tt, "Pull requests", "Second try")
 }
 
+// showInPull scrolls a pull request's screen to label.
+func showInPull(t *testing.T, tt *ui.Tester, sh *Shell, label string) {
+	t.Helper()
+	sh.scroll.ScrollTo(0, 0)
+	advanceFrames(tt, 200*time.Millisecond)
+	for range 20 {
+		if r, ok := tt.Find(label); ok && r.Y > 110 && r.Y+r.H < 640 {
+			return
+		}
+		sh.scroll.ScrollTo(0, sh.scroll.Y()+150)
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	t.Fatalf("no %q; texts=%q", label, tt.Texts())
+}
+
 // The hub is asked for what the desktop asks it for, and a merge or a close
 // only after a yes.
 func TestPhonePullActions(t *testing.T) {
@@ -139,19 +179,7 @@ func TestPhonePullActions(t *testing.T) {
 	sh.openPage(pullsPage, id)
 	advanceFrames(tt, 300*time.Millisecond)
 	repo := st.Projects[0].RootPath
-	show := func(label string) {
-		t.Helper()
-		sh.scroll.ScrollTo(0, 0)
-		advanceFrames(tt, 200*time.Millisecond)
-		for range 20 {
-			if r, ok := tt.Find(label); ok && r.Y > 110 && r.Y+r.H < 640 {
-				return
-			}
-			sh.scroll.ScrollTo(0, sh.scroll.Y()+150)
-			advanceFrames(tt, 200*time.Millisecond)
-		}
-		t.Fatalf("no %q; texts=%q", label, tt.Texts())
-	}
+	show := func(label string) { t.Helper(); showInPull(t, tt, sh, label) }
 	last := func(want any) {
 		t.Helper()
 		if n := len(hub.done); n == 0 || hub.done[n-1] != want {
@@ -268,4 +296,80 @@ func TestPhonePullsOfAnotherHub(t *testing.T) {
 		t.Errorf("the draft is %q", got)
 	}
 	wantTexts(t, tt, "This pull request isn't here")
+}
+
+func TestPhonePullFiles(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	id := hub.pulls[0].ID
+	repo := st.Projects[0].RootPath
+	long := hub.files[0].Path
+	hub.fail = errors.New("no network")
+	sh.openPage(pullsPage, pullPlace(id, pullFiles))
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Couldn't load the changes", "no network")
+	hub.fail = nil
+	press(t, tt, "Refresh")
+	wantTexts(t, tt, "Changed files", "README.md", "logo.png", "+3")
+
+	press(t, tt, "Mark "+long+" as viewed")
+	if want := (protocol.PRMarkViewedParams{PullID: id, Path: long, Viewed: true}); len(hub.done) != 1 || hub.done[0] != want {
+		t.Fatalf("the hub was asked for %+v", hub.done)
+	}
+	if _, ok := tt.Find("Mark " + long + " as not viewed"); !ok {
+		t.Error("the row doesn't show the mark")
+	}
+
+	// A file's comment is its own, and outlives a look at another file.
+	press(t, tt, long+", 3 added, 1 deleted")
+	wantTexts(t, tt, long)
+	key := pulls.FileDraft(id, long)
+	sh.pulls.Drafts(key).Comment.Set("Why not both?")
+	back(tt)
+	press(t, tt, "README.md, 1 added, 0 deleted")
+	if got := sh.pulls.Drafts(pulls.FileDraft(id, "README.md")).Comment.Peek(); got != "" {
+		t.Errorf("README.md has the draft %q", got)
+	}
+	back(tt)
+	press(t, tt, long+", 3 added, 1 deleted")
+	press(t, tt, "Send comment")
+	if want := (protocol.PRCommentParams{RepoPath: repo, Number: 41, Body: "Why not both?", Path: long}); hub.done[len(hub.done)-1] != want {
+		t.Fatalf("the hub was asked for %+v", hub.done)
+	}
+	if got := sh.pulls.Drafts(key).Comment.Peek(); got != "" {
+		t.Errorf("the sent comment is still there: %q", got)
+	}
+	if hub.diffs != 1 {
+		t.Errorf("the diff was asked for %d times", hub.diffs)
+	}
+	back(tt)
+	press(t, tt, "logo.png, 0 added, 0 deleted")
+	wantTexts(t, tt, "No text to show")
+}
+
+func TestPhonePullGuideAndChat(t *testing.T) {
+	hub, _, sh, tt := pullsPhone(t)
+	id := hub.pulls[0].ID
+	sh.openPage(pullsPage, pullPlace(id, pullGuide))
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Guide", "Walkthrough Guide for #41")
+
+	sh.openPage(pullsPage, id)
+	advanceFrames(tt, 300*time.Millisecond)
+	showInPull(t, tt, sh, "Chat with Nova")
+	press(t, tt, "Chat with Nova")
+	sh.pulls.Drafts(id).Chat.Set("Is it safe?")
+	tt.Frame()
+	hub.fail = errors.New("no network")
+	press(t, tt, "Open in Thread")
+	wantTexts(t, tt, "Failed to start thread")
+	if got := sh.pulls.Drafts(id).Chat.Peek(); got != "Is it safe?" || sh.pulls.chat.Peek() {
+		t.Fatalf("the prompt is %q, the sheet %v", got, sh.pulls.chat.Peek())
+	}
+	hub.fail = nil
+	showInPull(t, tt, sh, "Chat with Nova")
+	press(t, tt, "Chat with Nova")
+	press(t, tt, "Open in Thread")
+	if sh.ActiveThreadID == "" || sh.pulls.chat.Peek() {
+		t.Fatalf("thread %q, sheet %v; texts=%q", sh.ActiveThreadID, sh.pulls.chat.Peek(), tt.Texts())
+	}
 }
