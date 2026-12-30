@@ -591,10 +591,12 @@ func settingRowCard(key, title, desc, keywords string, searchQuery func() string
 	})
 }
 
+// persistPrefs saves what the user has changed in the settings. Unlike a change
+// of the window's layout, it says so if there is no hub to save it.
 func persistPrefs(st *state.AppState) {
 	st.ApplyPreferences(st.Preferences)
 	st.Touch(state.DomainData)
-	st.SavePreferences(st.Preferences)
+	st.SavePreferencesThen(st.Preferences, func(error) {})
 }
 
 // savePrefsSaying saves the preferences, and says so once they are.
@@ -1048,7 +1050,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 				return st.Track(state.DomainTheme, state.DomainData)
 			}, func(_, _ uint64) { ss.showSavedTheme(st) })
 			isCustomActive := func() bool {
-				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-") || ss.CustomThemeOpen.Get()
+				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-")
 			}
 			customMode := func() string {
 				if ss.CustomThemeMode.Get() == 0 {

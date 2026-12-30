@@ -33,6 +33,7 @@ type mockMobileBackend struct {
 	updated           []protocol.ThreadUpdateParams
 	resolved          []protocol.RequestResolveParams
 	archived          []string
+	archiveErr        error
 	pinned            []string
 	pinErr            error
 	hostTest          protocol.HostTestResult
@@ -322,7 +323,7 @@ func (m *mockMobileBackend) ArchiveThread(_ context.Context, id string, _ bool) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.archived = append(m.archived, id)
-	return nil
+	return m.archiveErr
 }
 
 func (m *mockMobileBackend) StopThread(_ context.Context, p protocol.ThreadStopParams) error {

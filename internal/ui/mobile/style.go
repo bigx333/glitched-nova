@@ -684,6 +684,7 @@ type GroupRowSpec struct {
 	// a theme.ProviderTile at 28 or a StatusGlyph.
 	Leading  func()
 	Title    string
+	Wrap     bool   // a long title takes two lines instead of being cut short
 	Subtitle string // a second line in Meta
 	Value    string // trailing text in Meta, as a state or a count
 	// Trailing builds a trailing control: a switch, a compact Button, a Chip.
@@ -728,7 +729,12 @@ func GroupRow(key any, spec GroupRowSpec) ui.Element {
 			ui.Row().Style(mygostyle.Width(leadingSlot), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(spec.Leading)
 		}
 		ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-			Label(RowTitle, spec.Title, mygostyle.Color{}).Style(mygostyle.SingleLine(true))
+			title := Label(RowTitle, spec.Title, mygostyle.Color{})
+			if spec.Wrap {
+				title.Style(mygostyle.MaxLines(2))
+			} else {
+				title.Style(mygostyle.SingleLine(true))
+			}
 			if spec.Subtitle != "" {
 				Label(Meta, spec.Subtitle, mygostyle.Color{}).Style(mygostyle.MaxLines(3))
 			}

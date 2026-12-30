@@ -93,6 +93,33 @@ func (s *Shell) openThreadMenu(st *state.AppState, threadID string) {
 	s.threadMenu.open.Set(true)
 }
 
+// followThreadMenu does what the entry of a thread's menu does that keys lead
+// to, or opens the menu at its choices.
+func (s *Shell) followThreadMenu(st *state.AppState, threadID string, keys ...string) {
+	var rows, path []threadMenuRow
+	if th, ok := chatThread(st, threadID); ok && !th.Archived {
+		rows = threadMenuRows(st, s, *th)
+	}
+	for i, key := range keys {
+		at := slices.IndexFunc(rows, func(r threadMenuRow) bool { return r.key == key })
+		if at < 0 {
+			st.PushToast(state.ToastInfo, "The thread has changed", "Nothing was done.")
+			return
+		}
+		row := rows[at]
+		if path = append(path, row); row.more == nil {
+			row.do()
+			return
+		}
+		pg := row.more()
+		if rows = pg.rows; i == len(keys)-1 {
+			pg.thread, pg.path = threadID, path
+			s.threadMenu.page.Set(pg)
+			s.threadMenu.open.Set(true)
+		}
+	}
+}
+
 // renderThreadMenuButton shows the menu's button for the chat on screen.
 func renderThreadMenuButton(st *state.AppState, s *Shell) {
 	current := func() string {
@@ -273,14 +300,14 @@ func renderThreadMenuPage(st *state.AppState, s *Shell, pg *threadMenuPage) {
 				theme.Icon("chevron.left", IconNav, style.Palette.Text)
 			}).OnClick(func() { m.page.Set(pg.back) })
 		}
-		Label(SheetTitle, pg.title, style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
+		Label(SheetTitle, pg.title, style.Color{}).Style(style.Grow(1), style.Basis(0), style.MaxLines(2)).Role(ui.RoleHeading).Level(1)
 	})
 	ui.ScrollView().Key("mobile-thread-menu-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 		sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
 			Group(func() {
 				for _, r := range pg.rows {
 					GroupRow("mobile-menu-"+r.key, GroupRowSpec{
-						Leading: func() { IconTile(r.icon, r.svg) }, Title: r.title, Subtitle: r.subtitle, Checked: r.checked, Chevron: r.more != nil,
+						Leading: func() { IconTile(r.icon, r.svg) }, Title: r.title, Wrap: true, Subtitle: r.subtitle, Checked: r.checked, Chevron: r.more != nil,
 					}).OnClick(func() {
 						mygo.Haptics.Selection()
 						path := append(slices.Clone(pg.path), r)

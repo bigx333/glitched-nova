@@ -85,20 +85,27 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 	if err != nil {
 		return "", err
 	}
-	// A tool call doesn't outlive the run that made it.
-	if state == store.AnswerAwaited && (req.RunID == "" || req.RunID == thread.ActiveRunID) {
+	// A tool call doesn't outlive the run that made it, nor a stop.
+	if state == store.AnswerAwaited && (req.RunID == "" || req.RunID == thread.ActiveRunID && !e.stoppedTurnEnds(thread)) {
 		return store.AnswerAwaited, nil
 	}
 	return store.AnswerOwed, nil
 }
 
-// cardAnsweredLocked sends the stored answer on its way.
-func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeRequest, state store.AnswerState) {
+// cardAnsweredLocked sends the stored answer on its way, by the state that it
+// has now: the turn may have ended while it was stored.
+func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeRequest) {
+	ctx = context.WithoutCancel(ctx)
+	state, err := e.store.RequestAnswerState(ctx, req.ID)
+	if err != nil {
+		log.Printf("orchestrator: read the state of the answer to card %s: %v", req.ID, err)
+		state = store.AnswerAwaited // releaseAnswer looks again.
+	}
 	switch state {
 	case store.AnswerAwaited:
 		time.AfterFunc(e.answerCollectGrace, func() { e.releaseAnswer(req) })
 	case store.AnswerOwed:
-		_, _ = e.deliverAnswersLocked(context.WithoutCancel(ctx), req.ThreadID, answerSteers)
+		_, _ = e.deliverAnswersLocked(ctx, req.ThreadID, answerSteers)
 	}
 }
 
@@ -109,7 +116,8 @@ func (e *Engine) releaseAnswer(req protocol.RuntimeRequest) {
 	}
 	ctx := context.Background()
 	defer e.threadLocks.Lock(req.ThreadID)()
-	if moved, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed); err == nil && moved {
+	// The run's end may have moved it, but not every end delivers.
+	if _, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed); err == nil {
 		_, _ = e.deliverAnswersLocked(ctx, req.ThreadID, answerSteers)
 	}
 }
@@ -134,6 +142,12 @@ func (e *Engine) CollectRequest(ctx context.Context, p protocol.RequestCollectPa
 		return out, err
 	case answered:
 		runID := e.activeRun(req.ThreadID)
+		if runID == "" && req.RunID != "" {
+			// The turn that made the call is ending, and the call may be gone
+			// with it. That end sends the answer, or else releaseAnswer does.
+			_, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed)
+			break
+		}
 		if runID == "" { // Nothing that could confirm it.
 			out.Collected, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerDelivered)
 			break

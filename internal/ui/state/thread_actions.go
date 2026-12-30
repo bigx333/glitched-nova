@@ -523,13 +523,22 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 		return
 	}
 	hub, run := s.OnHub(run)
+	was, hadError := s.ThreadErrors[captainID]
 	delete(s.ThreadErrors, captainID)
 	s.SetThreadStatus(captainID, protocol.ThreadStatusWorking)
 	s.PushToast(ToastInfo, "Retrying Captain", capThread.Title)
 
 	onDone := func(err error) {
-		if err != nil && !errors.Is(err, ErrBackendUnavailable) {
-			s.SetThreadStatus(captainID, protocol.ThreadStatusError)
+		if err != nil {
+			if th, ok := s.KnownThread(captainID); ok && th.Status == protocol.ThreadStatusWorking && th.ActiveRunID == "" {
+				s.SetThreadStatus(captainID, protocol.ThreadStatusError)
+				s.UpdateThreadCopies(captainID, func(th *protocol.Thread) {
+					th.LastError, th.UpdatedAt = capThread.LastError, capThread.UpdatedAt
+				})
+				if hadError {
+					s.ThreadErrors[captainID] = was
+				}
+			}
 			s.PushToast(ToastError, "Retry failed", err.Error())
 		}
 	}
