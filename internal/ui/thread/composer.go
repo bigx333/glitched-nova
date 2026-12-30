@@ -3824,7 +3824,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 									subLabel := hostMenuSubtitle(dst)
 									if dst.IsLocal || dst.Kind == protocol.HostKindLocal {
 										if st.IsRemoteHub() {
-											subLabel = "Active VPS hub"
+											subLabel = "Active hub"
 										} else {
 											subLabel = "This computer"
 										}

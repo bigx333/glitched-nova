@@ -819,7 +819,7 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 							localName := st.HostDisplayName("")
 							localSub := "This computer"
 							if st.IsRemoteHub() {
-								localSub = "Active VPS hub"
+								localSub = "Active hub"
 							}
 							m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(curHost)).OnClick(func() {
 								selectHomeHost(st, cs, "")
