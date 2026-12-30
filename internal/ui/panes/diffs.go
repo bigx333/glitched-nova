@@ -2,7 +2,6 @@ package panes
 
 import (
 	"fmt"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -339,7 +338,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 			return
 		}
 		st.DropPendingDiffFile(threadID, tab.ID)
-		ds.findAsked = func() string { f, _ := ds.File(st, threadID, file); return f.Path }
+		ds.findAsked = func() string { f, _ := ds.AgentFile(st, threadID, file); return f.Path }
 		ds.asked = ds.findAsked()
 		ds.Show(protocol.DiffScopeUncommitted, -1)
 		ds.selectedPath.Set(ds.asked)
@@ -843,6 +842,10 @@ func renderDiffFileSidebar(ds *diffsPaneState, key string) {
 							file := f
 							row := theme.ListRow("df-"+key+"-"+file.Path, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: file.Path == sel})
 							row.OnClick(func() {
+								if ds.isAsked(file.Path) { // now by the list, so Revert is sure of it
+									ds.asked = ""
+									ds.Bump()
+								}
 								ds.selectedPath.Set(file.Path)
 							})
 							row.Children(func() {
@@ -883,7 +886,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 		}
 		if activeFile == nil && ds.isAsked(ak.path) {
 			title, body := "This file isn't changed any more", ak.path+" was committed or undone since."
-			if path.IsAbs(ak.path) {
+			if !filepath.IsLocal(ak.path) {
 				title, body = "No changes to show", "This file isn’t among this thread’s changes."
 			}
 			theme.EmptyState("doc.text", title, body, nil)

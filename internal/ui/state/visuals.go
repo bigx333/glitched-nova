@@ -295,7 +295,7 @@ func (s *AppState) TakePendingFileLine(threadID, tabID string) int {
 	return line
 }
 
-// OpenDiffs opens the Diffs pane of a thread at file, as Changes.File takes it,
+// OpenDiffs opens the Diffs pane of a thread at the file that its agent calls so,
 // or where it is if file is "".
 func (s *AppState) OpenDiffs(threadID, file string) {
 	tabID := s.OpenPaneTab(threadID, "", PaneTab{Kind: PaneDiffs, Title: "Diffs", Closable: true})

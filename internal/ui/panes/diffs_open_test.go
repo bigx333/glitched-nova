@@ -2,6 +2,7 @@ package panes_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -121,5 +122,69 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 	shows("mounted anew", "b.go", gone)
 	if tt.HasText("web/b.go") {
 		t.Fatalf("the chat's file is back; texts=%q", tt.Texts())
+	}
+}
+
+// An older hub doesn't say where the thread's folder is in the repository. A
+// file that the chat opened may be another one then, so Revert is only offered
+// once the user has chosen it in the list.
+func TestDiffFromTheChatRevertsOnlyWhatIsSure(t *testing.T) {
+	const tid = "th-revert"
+	st := state.NewAppState(nil)
+	bk := &diffReviewMockBackend{diffFiles: []protocol.DiffFile{{Path: "a.txt", Status: "modified", Patch: revertPatch, Additions: 2, Deletions: 2}}}
+	st.Backend = bk
+	st.Threads = []protocol.Thread{{ID: tid, Title: "Diffs", WorktreePath: "/w"}}
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tab := state.PaneTab{ID: "tab-diffs", Kind: state.PaneDiffs, Title: "Diffs", Closable: true}
+	var tt *ui.Tester
+	offered := func() bool {
+		for y := float32(60); y < 400; y += 4 {
+			tt.MoveTo(ui.Point{X: 700, Y: y})
+			tt.Frame()
+			if _, ok := tt.AccessNamed("Revert this change"); ok {
+				return true
+			}
+		}
+		return false
+	}
+	open := func(top string) {
+		t.Helper()
+		bk.mu.Lock()
+		bk.diffTop = top
+		n := len(bk.diffCalls)
+		bk.mu.Unlock()
+		panes.OpenDiffFromChat(st, tid, "a.txt")
+		if tt == nil {
+			tt = ui.NewTester(func() {
+				theme.ApplySystemTheme(theme.Overrides{})
+				mgr.RenderPane(st, tid, tab, "side", true)
+			}, 1200, 760)
+		}
+		st.Notify()
+		waitUntil(t, tt, "the diff", func() bool { return len(bk.snapshotDiffs()) > n && tt.HasText("New text") })
+		advance(tt)
+	}
+	open("")
+	if offered() {
+		t.Error("Revert is offered for a file that may be another one")
+	}
+	if err := tt.Click("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !offered() {
+		t.Error("Revert isn't offered for a file of the list")
+	}
+	open("/w")
+	if !offered() {
+		t.Error("Revert isn't offered though the hub says which file it is")
+	}
+}
+
+func advance(tt *ui.Tester) {
+	for range 5 {
+		time.Sleep(10 * time.Millisecond)
+		tt.Frame()
 	}
 }
