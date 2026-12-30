@@ -37,6 +37,7 @@ func TestHeldCtrlGoesToTheNextKey(t *testing.T) {
 		{"F5", []string{hold, "\x1b[15~", "d"}, "\x1b[15~ d", 1},
 		{"F1", []string{hold, "\x1bOP", "d"}, "\x1bOP d", 1},
 		{"Alt+x", []string{hold, "\x1bx", "d"}, "\x1bx d", 1},
+		{"Ctrl+Alt+J", []string{hold, "\x1b\n", "d"}, "\x1b\n d", 1},
 		{"Alt+Shift+P", []string{hold, "\x1bP", "d"}, "\x1bP d", 1},
 		{"what was typed before", []string{"d", hold, "c"}, "d \x03", 1},
 		{"let go", []string{hold, release, "c"}, "c", 0},
@@ -68,7 +69,7 @@ func TestHeldCtrlGoesToTheNextKey(t *testing.T) {
 			}
 			close(conn.let)
 			var got []string
-			for range strings.Fields(strings.ReplaceAll(tc.want, "\r", "x")) {
+			for range strings.Split(tc.want, " ") {
 				select {
 				case p := <-conn.got:
 					got = append(got, p)
@@ -92,7 +93,7 @@ func TestScannerSeesApplicationCursorKeys(t *testing.T) {
 	for _, tc := range []struct {
 		out  string
 		want bool
-	}{{"\x1b[?1h", true}, {"\x1b[?2004h\x1b[?12l", true}, {"\x1b[?25;1l", false}, {"\x1b[1h\x1b[?1049h", false}, {"\x1b[?1;2004h", true}, {"\x1b[?1l", false}, {"\x1b[?1h\x1bc", false}, {"\x1b[?1h\x1b[!p", false}, {"\x1b[?1h\x1b[!x\x1b7", true}} {
+	}{{"\x1b[?1h", true}, {"\x1b[?2004h\x1b[?12l", true}, {"\x1b[?25;1l", false}, {"\x1b[1h\x1b[?1049h", false}, {"\x1b[?1;2004h", true}, {"\x1b[?1l", false}, {"\x1b[?1h\x1bc", false}, {"\x1b[?1h\x1b[!p", true}, {"\x1b[?1s\x1b[?1l", false}, {"\x1b[?25;1r", true}, {"\x1b[?1l\x1b[?2004r", false}} {
 		if s.feed([]byte(tc.out)); s.appCursor != tc.want {
 			t.Errorf("after %q: %v, want %v", tc.out, s.appCursor, tc.want)
 		}

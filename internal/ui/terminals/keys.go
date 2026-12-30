@@ -146,7 +146,7 @@ func (k *shellKeys) stop(err error) {
 
 // escapeKey matches the keys that begin with Esc. What else does is the
 // terminal's answer to a program, or the mouse.
-var escapeKey = regexp.MustCompile(`^\x1b(O.|\[[0-9;:]*[~A-FHPQSZu]|.)$`)
+var escapeKey = regexp.MustCompile(`(?s)^\x1b(O.|\[[0-9;:]*[~A-FHPQSZu]|.)$`)
 
 // typed returns what p is with Ctrl, if it is held and p is a key.
 func (k *shellKeys) typed(p []byte) []byte {

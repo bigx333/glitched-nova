@@ -13,7 +13,6 @@ const (
 	decScanESC
 	decScanCSI
 	decScanPrivateParams
-	decScanSoftReset // ESC [ !, before the p
 )
 
 type decPrivateModeScanner struct {
@@ -24,6 +23,7 @@ type decPrivateModeScanner struct {
 	matched1       bool
 	bracketedPaste bool
 	appCursor      bool
+	savedCursor    bool // appCursor, as a program saved it
 }
 
 func (s *decPrivateModeScanner) reset() {
@@ -53,21 +53,13 @@ func (s *decPrivateModeScanner) feed(p []byte) {
 			case 0x1b:
 				s.state = decScanESC
 			case 'c': // the terminal starts anew
-				s.appCursor = false
+				s.appCursor, s.savedCursor = false, false
 				s.state = decScanGround
 			default:
 				s.state = decScanGround
 			}
-		case decScanSoftReset:
-			s.appCursor = s.appCursor && b != 'p'
-			s.state = decScanGround
-			if b == 0x1b {
-				s.state = decScanESC
-			}
 		case decScanCSI:
 			switch b {
-			case '!':
-				s.state = decScanSoftReset
 			case '?':
 				s.state = decScanPrivateParams
 				s.curParam = 0
@@ -97,6 +89,13 @@ func (s *decPrivateModeScanner) feed(p []byte) {
 				}
 				if s.matched1 {
 					s.appCursor = b == 'h'
+				}
+				s.reset()
+			case b == 's' || b == 'r':
+				if s.match(); s.matched1 && b == 's' {
+					s.savedCursor = s.appCursor
+				} else if s.matched1 {
+					s.appCursor = s.savedCursor
 				}
 				s.reset()
 			case b == 0x1b:
