@@ -33,7 +33,7 @@ func ChangedPath(st *state.AppState, threadID, name string) (string, bool) {
 	if path.IsAbs(name) {
 		_, root := ThreadFolder(st, threadID)
 		rel, err := filepath.Rel(root, name)
-		if !path.IsAbs(root) || err != nil {
+		if err != nil {
 			return "", false
 		}
 		name = filepath.ToSlash(rel)
