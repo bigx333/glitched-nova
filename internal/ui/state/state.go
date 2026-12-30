@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -2002,6 +2003,15 @@ func (s *AppState) ThreadErrorMessage(th protocol.Thread) string {
 		}
 	}
 	return ""
+}
+
+// ThreadErrorTooltip says why th failed and what to do, or "" if it didn't.
+func (s *AppState) ThreadErrorTooltip(th protocol.Thread) string {
+	if th.Status != protocol.ThreadStatusError {
+		return ""
+	}
+	msg := s.ThreadErrorMessage(th)
+	return cmp.Or(msg, "The last run failed.") + "\n" + ErrorRecoveryHint(msg)
 }
 
 // CompactErrorSummary collapses whitespace and truncates errMsg to at most

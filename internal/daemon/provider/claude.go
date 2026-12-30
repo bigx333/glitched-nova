@@ -999,7 +999,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	}
 
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start claude cli: %w", err)
+		return nil, launchError("start claude cli", cmd.Dir, err)
 	}
 	ctrl.TrackProcess(cmd.Process.Pid)
 
@@ -1343,7 +1343,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.stateMu.Lock()
 	if s.closed {
 		s.stateMu.Unlock()
-		return ErrSessionClosed
+		return explainQuit(ErrSessionClosed, false, s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 	runID := strings.TrimSpace(input.RunID)
 	if runID == "" {
@@ -1383,7 +1383,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 		s.turnActive = false
 		s.stateMu.Unlock()
 		s.ctrl.EndTurn()
-		return fmt.Errorf("claude send turn: %w", err)
+		return fmt.Errorf("claude send turn: %w", explainQuit(err, false, s.cmd, s.ctrl, s.done, s.stderrBuf))
 	}
 
 	s.emit(AgentEvent{
@@ -1847,8 +1847,7 @@ func (s *claudeSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 		if s.stopHeartbeat != nil {
 			s.stopHeartbeat()
 		}
-		waitErr := s.cmd.Wait()
-		<-stderrDone
+		waitErr := reap(s.cmd, s.ctrl, stderrDone)
 		s.ctrl.MarkProcessExited()
 		if s.adapter != nil {
 			s.adapter.rateLimits.removeSession(s)
@@ -1931,7 +1930,7 @@ func (s *claudeSession) settleOnExit(waitErr error) {
 		return
 	}
 
-	stderrText := s.stderrBuf.String()
+	stderrText := hideSecrets(s.stderrBuf.String())
 	switch {
 	case s.ctrl.Context().Err() != nil:
 		s.emit(AgentEvent{

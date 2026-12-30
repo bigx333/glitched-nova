@@ -203,6 +203,8 @@ type Engine struct {
 
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
+	starting   map[string]int            // Sessions that are starting, by provider.
+	updating   map[string]chan time.Time // Closed when the provider's program is replaced.
 
 	// Messages that the user is asked about, see ask_to_send.go.
 	asksMu       sync.Mutex
@@ -465,6 +467,8 @@ func NewEngine(cfg Config) (*Engine, error) {
 		commandLocks:       NewKeyedLock(),
 		driveLocks:         NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
+		starting:           make(map[string]int),
+		updating:           make(map[string]chan time.Time),
 		rested:             make(map[string]restedSession),
 		staleSessions:      make(map[string]map[string]bool),
 		lanes:              make(map[string]chan struct{}),
@@ -674,7 +678,8 @@ func (e *Engine) ActiveRunCount() int {
 }
 
 // ActiveRunCountForProvider returns the number of threads with an active
-// in-flight run using providerID (case-insensitive trimmed match).
+// in-flight run using providerID (case-insensitive trimmed match), and of
+// sessions that are starting.
 func (e *Engine) ActiveRunCountForProvider(providerID string) int {
 	target := strings.TrimSpace(providerID)
 	if target == "" {
@@ -682,7 +687,7 @@ func (e *Engine) ActiveRunCountForProvider(providerID string) int {
 	}
 	e.sessionsMu.Lock()
 	defer e.sessionsMu.Unlock()
-	count := 0
+	count := e.starting[strings.ToLower(target)]
 	for _, s := range e.sessions {
 		s.mu.Lock()
 		if (s.activeRunID != "" || s.held != nil) && strings.EqualFold(strings.TrimSpace(s.providerID), target) {
@@ -3056,7 +3061,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	}
 
 	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.
-	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
+	as, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), sessionAttempt{startsRun: p.RunID})
 	if err != nil {
 		e.startFailed(ctx, thread, p, "", err)
 		return nil
@@ -3309,6 +3314,8 @@ type sessionAttempt struct {
 	fresh    bool   // Begin a new conversation, whatever the thread had before.
 	replaces string // The conversation the new one takes the place of, if it may still be there.
 	runID    string // The run that tries again: once it may not begin, the thread's session isn't its to touch.
+
+	startsRun string // The run that a first session is for: once it may not begin, no other start is tried.
 }
 
 var errRunRefused = errors.New("the run was stopped or replaced")
@@ -3754,7 +3761,6 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	e.lanesMu.Unlock()
 
-	ctrl := provider.NewTurnControl(parentCtx)
 	req := provider.SessionRequest{
 		ThreadID:          thread.ID,
 		ProviderSessionID: resumeID,
@@ -3774,20 +3780,19 @@ func (e *Engine) ensureSessionAttempt(
 	req.Rights = e.takeRights(thread.ID, adapter.DriverID(), resumeID, perm)
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
-	sess, err := adapter.StartSession(ctx, req, ctrl)
-	for err != nil && req.ProviderSessionID != "" && ctx.Err() == nil {
+	forRun := cmp.Or(attempt.runID, attempt.startsRun)
+	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, req, forRun)
+	var early *provider.StartError
+	for err != nil && req.ProviderSessionID != "" && !errors.As(err, &early) && e.mayStart(ctx, thread.ID, forRun) {
 		attempt = e.attemptAfter(thread.ID, adapter.DriverID(), req.ProviderSessionID, attempt.resume != "", err.Error())
-		ctrl.Cancel()
-		ctrl = provider.NewTurnControl(parentCtx)
 		req.ProviderSessionID = attempt.resume
 		resumeID = attempt.resume
 		if resumeID == "" {
 			req.Rights = provider.SessionRights{}
 		}
-		sess, err = adapter.StartSession(ctx, req, ctrl)
+		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, req, forRun)
 	}
 	if err != nil {
-		ctrl.Cancel()
 		return nil, err
 	}
 	if got := sess.ProviderSessionID(); resumeID != "" && got != "" && got != resumeID {
@@ -6089,11 +6094,7 @@ func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, r
 
 func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, assistantMsgID, errMsg string) {
 	now := e.nowFn()
-	if e.vault != nil && errMsg != "" {
-		if redactVals := e.vault.RedactValues(thread.ID); len(redactVals) > 0 {
-			errMsg = secrets.Redact(errMsg, redactVals)
-		}
-	}
+	errMsg = secrets.Redact(errMsg, e.redactValues(thread.ID))
 
 	if thread.Subagent != nil {
 		unlock := e.threadLocks.Lock(thread.ID)

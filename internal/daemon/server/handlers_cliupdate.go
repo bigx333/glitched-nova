@@ -390,7 +390,12 @@ func (s *Server) handleProviderUpdateCLI(ctx context.Context, req protocol.Reque
 	defer release()
 
 	// Refuse immediately if this provider has an active turn unless whenIdle was requested.
-	if s.engine != nil && s.engine.ActiveRunCountForProvider(providerID) > 0 {
+	// No session may start from here on: it would run a half-replaced program.
+	for s.engine != nil {
+		if resume, idle := s.engine.HoldStarts(providerID); idle {
+			defer resume()
+			break
+		}
 		if !p.WhenIdle {
 			curStatus := s.inspectSingleCLIStatus(ctx, providerID, false)
 			return protocol.ProviderUpdateCLIResult{

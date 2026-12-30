@@ -307,18 +307,22 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 	it.status, it.statusText = agentStatus(st, th)
 
 	if th.Status == protocol.ThreadStatusError {
-		// The meta line says it, so the glyph stands alone.
-		it.meta = "Error"
-		if errMsg := state.CompactErrorSummary(st.ThreadErrorMessage(th), 60); errMsg != "" {
-			it.meta = "Error · " + errMsg
-		}
-		it.metaTone = theme.ToneDanger
-		it.status, it.statusText = StatusFailed, ""
+		it.showError(st, th)
 	} else if it.status == StatusNeedsYou {
 		it.meta = st.AttentionLabel(th)
 		it.metaTone = theme.ToneWarning
 	}
 	return it
+}
+
+// showError has the meta line say why th failed, so the glyph stands alone.
+func (it *agentItem) showError(st *state.AppState, th protocol.Thread) {
+	it.meta = "Error"
+	if errMsg := state.CompactErrorSummary(st.ThreadErrorMessage(th), 60); errMsg != "" {
+		it.meta = "Error · " + errMsg
+	}
+	it.metaTone = theme.ToneDanger
+	it.status, it.statusText = StatusFailed, ""
 }
 
 func threadItem(st *state.AppState, th protocol.Thread) agentItem {
@@ -345,6 +349,8 @@ func crewItem(st *state.AppState, r state.CrewRow) agentItem {
 	it := threadItem(st, th)
 	if group == state.CrewDone && !r.NeedsYou && st.PendingLaunch(th.ID) == nil {
 		it.status, it.statusText = StatusSettled, "Done"
+	} else if it.status == StatusFailed && st.PendingLaunch(th.ID) == nil {
+		it.showError(st, th)
 	}
 	return it
 }

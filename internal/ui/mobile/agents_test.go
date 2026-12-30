@@ -271,3 +271,12 @@ func TestAgentsTabFitsASmallPhone(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentsTabTellsWhyCrewFailed(t *testing.T) {
+	failed := crewThread("failed", protocol.ThreadStatusError, 5)
+	failed.LastError = "codex initialize: Not logged in"
+	a := openAgentsTab(t, 393, failed)
+	if want := "Error · codex initialize: Not logged in"; !a.tt.HasText(want) {
+		t.Errorf("the row lacks %q; texts=%q", want, a.tt.Texts())
+	}
+}

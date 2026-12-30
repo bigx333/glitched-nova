@@ -1,0 +1,113 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+)
+
+const (
+	startRetryDelay = time.Second            // Before an agent that quit as it started gets its second try.
+	startStopPoll   = 100 * time.Millisecond // How often a start that waits looks for a stop.
+)
+
+// startSession starts an agent for runID, and once more if it quit before it
+// had begun, for a reason that may pass, and nobody stopped the run meanwhile.
+func (e *Engine) startSession(ctx, parent context.Context, adapter provider.ProviderAdapter, req provider.SessionRequest, runID string) (provider.Session, *provider.TurnControl, error) {
+	try := func() (provider.Session, *provider.TurnControl, error) {
+		started, err := e.beginStart(ctx, adapter.DriverID(), req.ThreadID, runID)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer started()
+		ctrl := provider.NewTurnControl(parent)
+		sess, err := adapter.StartSession(ctx, req, ctrl)
+		if err != nil {
+			ctrl.Cancel()
+			return nil, nil, err
+		}
+		return sess, ctrl, nil
+	}
+	sess, ctrl, err := try()
+	var early *provider.StartError
+	if !errors.As(err, &early) || !early.Temporary || !e.waitToStart(ctx, req.ThreadID, runID, time.After(startRetryDelay)) {
+		return sess, ctrl, err
+	}
+	return try()
+}
+
+// mayStart reports whether an agent may still be started for runID, or for no
+// run in particular.
+func (e *Engine) mayStart(ctx context.Context, threadID, runID string) bool {
+	if ctx.Err() != nil || e.closed.Load() {
+		return false
+	}
+	if runID == "" {
+		return true
+	}
+	defer e.threadLocks.Lock(threadID)()
+	return e.runMayBegin(ctx, threadID, runID)
+}
+
+// waitToStart waits for ready, and reports whether the start may go on.
+func (e *Engine) waitToStart(ctx context.Context, threadID, runID string, ready <-chan time.Time) bool {
+	poll := time.NewTicker(startStopPoll)
+	defer poll.Stop()
+	for e.mayStart(ctx, threadID, runID) {
+		select {
+		case <-ready:
+			return e.mayStart(ctx, threadID, runID)
+		case <-ctx.Done():
+		case <-poll.C:
+		}
+	}
+	return false
+}
+
+// beginStart counts a session of providerID as starting until started is
+// called. While Nova replaces the provider's program, it waits.
+func (e *Engine) beginStart(ctx context.Context, providerID, threadID, runID string) (started func(), err error) {
+	key := strings.ToLower(strings.TrimSpace(providerID))
+	for {
+		e.sessionsMu.Lock()
+		updated := e.updating[key]
+		if updated == nil {
+			e.starting[key]++
+			e.sessionsMu.Unlock()
+			return func() {
+				e.sessionsMu.Lock()
+				e.starting[key]--
+				e.sessionsMu.Unlock()
+			}, nil
+		}
+		e.sessionsMu.Unlock()
+		if !e.waitToStart(ctx, threadID, runID, updated) {
+			return nil, errRunRefused
+		}
+	}
+}
+
+// HoldStarts keeps new sessions of providerID waiting until release is called,
+// so that none runs a program that is being replaced. It refuses while the
+// provider is at work. One caller at a time may hold a provider.
+func (e *Engine) HoldStarts(providerID string) (release func(), ok bool) {
+	key := strings.ToLower(strings.TrimSpace(providerID))
+	updated := make(chan time.Time)
+	e.sessionsMu.Lock()
+	e.updating[key] = updated
+	e.sessionsMu.Unlock()
+	release = func() {
+		e.sessionsMu.Lock()
+		delete(e.updating, key)
+		e.sessionsMu.Unlock()
+		close(updated)
+	}
+	if e.ActiveRunCountForProvider(providerID) > 0 {
+		release()
+		return nil, false
+	}
+	return release, true
+}
