@@ -26,6 +26,7 @@ func TestAcceptsTokenKeepsTheProxysLogin(t *testing.T) {
 		}
 		novad(w, r)
 	}
+	refuses := func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "unauthorized", http.StatusUnauthorized) }
 	for _, tc := range []struct {
 		name                string
 		serve               http.HandlerFunc
@@ -34,7 +35,9 @@ func TestAcceptsTokenKeepsTheProxysLogin(t *testing.T) {
 		accepted, unclear   bool
 	}{
 		{"proxy, right token", proxy, "X-Nova-Token", "Authorization", "Basic made-up", "right", true, false},
-		{"proxy, wrong token", proxy, "X-Nova-Token", "Authorization", "Basic made-up", "wrong", false, false},
+		{"proxy, wrong token", proxy, "X-Nova-Token", "Authorization", "Basic made-up", "wrong", false, true},
+		{"proxy that refuses its login", refuses, "X-Nova-Token", "Authorization", "Basic expired", "right", false, true},
+		{"no proxy, wrong token", novad, "", "Cookie", "made-up", "wrong", false, false},
 		{"another login in the token's header", novad, "", "Authorization", "Bearer another", "right", true, false},
 		{"another login beside the wrong token", novad, "X-Login", "X-Nova-Token", "another", "wrong", false, true},
 		{"another login in novad's other header", novad, "", "X-Nova-Token", "another", "wrong", false, true},

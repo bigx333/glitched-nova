@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -125,7 +126,7 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 	b.now.legacy.Store(legacy)
 	var err error
 	b.mgr, err = hosts.NewManager(hosts.Config{
-		LocalHostID: "hub", LocalHostName: "Hub",
+		LocalHostID: "hub", LocalHostName: "Hub", HTTPClient: &http.Client{Timeout: 15 * time.Second, Transport: b.upgrading()},
 		SecretLookup: func(string) (string, map[string]string, string, error) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
@@ -155,6 +156,36 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// upgrading reaches b.now at https://box.test, and at http://box.test a server
+// that only redirects there.
+func (b *movingBox) upgrading() *http.Transport {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, "https://box.test"+req.URL.RequestURI(), http.StatusMovedPermanently)
+	}))
+	b.t.Cleanup(plain.Close)
+	dial := func(from string, to *httptest.Server) func(context.Context, string, string) (net.Conn, error) {
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == from {
+				addr = to.Listener.Addr().String()
+			}
+			return new(net.Dialer).DialContext(ctx, network, addr)
+		}
+	}
+	return &http.Transport{DialContext: dial("box.test:80", plain), DialTLSContext: dial("box.test:443", b.now.Server)}
+}
+
+// A proxy that only redirects to https is no reason to stay away.
+func TestPeerFollowsItsProxyToHTTPS(t *testing.T) {
+	b := newMovingBox(t, false)
+	b.set(func() { b.headers, b.tokenHeader = map[string]string{"Cookie": "at=now"}, "X-Nova-Token" })
+	at := "http://box.test"
+	if _, err := b.mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: "box", HTTPURL: &at}); err != nil {
+		t.Fatal(err)
+	}
+	b.old.close()
+	b.wait("the connection", func() bool { return b.now.logins.Load() > 0 && b.connected() })
 }
 
 func (b *movingBox) set(f func()) {
@@ -245,7 +276,7 @@ const (
 // The machine answers at one of its two new addresses only, but the token would
 // go to both: to one with the connection, to the other with files.
 func TestPeerKeepsItsLoginFromAnotherServer(t *testing.T) {
-	for _, tc := range []string{"other WebSocket server", "other HTTP server", "other path of one server", "other path with an escaped slash"} {
+	for _, tc := range []string{"other WebSocket server", "other HTTP server", "other path of one server", "other path with an escaped slash", "other path with two slashes"} {
 		t.Run(tc, func(t *testing.T) {
 			b := newMovingBox(t, false)
 			toOther := func(w http.ResponseWriter, req *http.Request) bool {
@@ -255,7 +286,7 @@ func TestPeerKeepsItsLoginFromAnotherServer(t *testing.T) {
 			b.other.front.Store(&toOther)
 			paths := func(w http.ResponseWriter, req *http.Request) bool {
 				path, isOther := strings.CutPrefix(req.URL.Path, "/box-b")
-				isOther = isOther || strings.HasPrefix(req.URL.EscapedPath(), "/box%2Da%2F")
+				isOther = isOther || strings.HasPrefix(req.URL.EscapedPath(), "/box%2Da%2F") || req.URL.Path == "/box-a//ws"
 				req.URL.Path = strings.TrimPrefix(path, "/box-a")
 				if isOther {
 					b.other.Config.Handler.ServeHTTP(w, req)
@@ -271,6 +302,8 @@ func TestPeerKeepsItsLoginFromAnotherServer(t *testing.T) {
 				at, wsAt = b.now.URL+"/box-a", b.now.URL+"/box-b"
 			case "other path with an escaped slash":
 				at, wsAt, reason = b.now.URL+"/box-a", b.now.URL+"/box%2Da%2F", noIdentity
+			case "other path with two slashes":
+				at, wsAt, reason = b.now.URL+"/box-a", b.now.URL+"/box-a/", noIdentity
 			}
 			ws := "ws" + strings.TrimPrefix(wsAt, "http") + "/ws"
 			b.set(func() { b.headers, b.tokenHeader = map[string]string{"Cookie": "at=now"}, "X-Nova-Token" })
@@ -334,23 +367,31 @@ func TestPeerKeepsItsLoginFromARedirect(t *testing.T) {
 
 // The new address only passes the question who is there on to the machine.
 func TestPeerDoesNotTrustARedirectedIdentity(t *testing.T) {
-	b := newMovingBox(t, false)
-	real := newRoute(t, b.novad, "at=now", "")
-	var asked atomic.Int32
-	redirect := func(w http.ResponseWriter, req *http.Request) bool {
-		if req.URL.Path != "/healthz" {
-			return false
-		}
-		asked.Add(1)
-		http.Redirect(w, req, real.URL+"/healthz", http.StatusTemporaryRedirect)
-		return true
-	}
-	b.now.front.Store(&redirect)
-	b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
-	b.old.close()
-	b.wait("the question who is there", func() bool { return asked.Load() >= 2 })
-	if n := b.now.logins.Load(); n != 0 || b.connected() {
-		t.Errorf("%d logins at an address that redirects", n)
+	for _, where := range []string{"other server", "other path"} {
+		t.Run(where, func(t *testing.T) {
+			b := newMovingBox(t, false)
+			real := newRoute(t, b.novad, "at=now", "").URL
+			if where == "other path" {
+				real = b.now.URL + "/real"
+			}
+			var asked atomic.Int32
+			redirect := func(w http.ResponseWriter, req *http.Request) bool {
+				if req.URL.Path != "/healthz" {
+					req.URL.Path = strings.TrimPrefix(req.URL.Path, "/real")
+					return false
+				}
+				asked.Add(1)
+				http.Redirect(w, req, real+"/healthz", http.StatusTemporaryRedirect)
+				return true
+			}
+			b.now.front.Store(&redirect)
+			b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
+			b.old.close()
+			b.wait("the question who is there", func() bool { return asked.Load() >= 2 })
+			if n := b.now.logins.Load(); n != 0 || b.connected() {
+				t.Errorf("%d logins at an address that redirects", n)
+			}
+		})
 	}
 }
 
