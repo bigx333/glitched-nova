@@ -441,6 +441,7 @@ func openMobileNewCaptainSheet(st *state.AppState, s *Shell) {
 	s.NewCaptainEffort = protocol.EffortMedium
 	s.NewCaptainSpeed = protocol.ModelSpeedStandard
 	s.NewCaptainPermission = protocol.PermissionFullAccess
+	s.NewCaptainWork = WorkPick{}
 	s.NewCaptainBusy = false
 	s.NewCaptainError = ""
 	s.NewCaptainInitialized = false
@@ -504,6 +505,26 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 	}
 }
 
+// newCaptainParams is what the sheet would launch now, as a thread's.
+func (s *Shell) newCaptainParams(st *state.AppState) protocol.ThreadCreateParams {
+	return completeWork(st, s.NewCaptainWork.on(st, protocol.ThreadCreateParams{
+		Kind:       protocol.ThreadKindCaptain,
+		HostID:     strings.TrimSpace(s.NewCaptainHostID),
+		ProjectID:  strings.TrimSpace(s.NewCaptainProjectID),
+		ProviderID: strings.TrimSpace(s.NewCaptainProviderID),
+		ModelID:    strings.TrimSpace(s.NewCaptainModelID),
+		Effort:     s.NewCaptainEffort, Speed: s.NewCaptainSpeed,
+		PermissionMode: protocol.PermissionFullAccess,
+	}), &s.captainGit)
+}
+
+func (s *Shell) newCaptainWork(st *state.AppState) workStart {
+	w := workStart{p: s.newCaptainParams(st), pick: &s.NewCaptainWork, git: &s.captainGit, now: s.newCaptainParams}
+	w.proj = projectOf(st, w.p)
+	w.edit = func(st *state.AppState, edit func(*WorkPick)) { s.newCaptainWork(st).change(st, s, edit) }
+	return w
+}
+
 func selectMobileCaptainHost(st *state.AppState, s *Shell, hostID string) {
 	s.NewCaptainHostID = st.CaptainHost(hostID)
 	projs := st.ProjectsForHost(s.NewCaptainHostID)
@@ -557,6 +578,14 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 			s.touch()
 		}
 	})
+	ui.Watch(func() projectFolder {
+		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+		_ = s.track()
+		if !s.newCaptainSheetSig.Get() || st.IsCloudProviderHost(s.NewCaptainHostID) {
+			return projectFolder{} // A new sandbox only needs the branches to pick from.
+		}
+		return folderOf(st, s.NewCaptainHostID, s.NewCaptainProjectID)
+	}, func(folder, _ projectFolder) { s.captainGit.ask(st, s, folder, s.newCaptainParams) })
 
 	Sheet(s.newCaptainSheetSig, SheetSpec{
 		Detents:  []float32{0.92},
@@ -641,7 +670,43 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 				})
 
 				ui.Column().Style(style.Width(style.Fill), style.Gap(GroupGap), style.Padding(0, ScreenMargin)).Children(func() {
-					// 3. Model
+					// 3. Worktree and branch
+					ui.Dynamic(func() {
+						_ = s.track()
+						_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+						w := s.newCaptainWork(st)
+						if w.proj == nil {
+							return
+						}
+						place := w.place(st)
+						if w.git.checking(st, w.p) {
+							place = "Checking the project…"
+						}
+						Group(func() {
+							GroupRow("mobile-cap-work", GroupRowSpec{
+								Leading:  func() { IconTile("arrow.triangle.branch", nil) },
+								Title:    "Worktree and branch",
+								Subtitle: place,
+								Chevron:  true,
+							}).OnClick(func() {
+								mygo.Haptics.Selection()
+								s.openWorkSheet(st)
+							})
+						})
+					})
+
+					// 4. Effort, speed and model
+					renderEffortAndSpeed(st, s, func() modelSettings {
+						return modelSettings{s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID, s.NewCaptainEffort, s.NewCaptainSpeed}
+					}, func(p protocol.ThreadUpdateParams) {
+						if p.Effort != nil {
+							s.NewCaptainEffort = *p.Effort
+						}
+						if p.Speed != nil {
+							s.NewCaptainSpeed = *p.Speed
+						}
+						s.touch()
+					})
 					ui.Column().Key("mobile-cap-model-sec").Style(style.Width(style.Fill)).Children(func() {
 						SectionLabel(theme.SectionLabelSpec{Title: "Model"})
 						ui.Dynamic(func() {
@@ -671,7 +736,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 						})
 					})
 
-					// 4. Optional Name
+					// 5. Optional Name
 					ui.Column().Key("mobile-cap-name-sec").Style(style.Width(style.Fill)).Children(func() {
 						Field("mobile-cap-name-in", s.newCaptainTitleSig, FieldSpec{Label: "Name (optional)"}).
 							Placeholder("Defaults to the project name").
@@ -690,9 +755,9 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 
 		ui.Dynamic(func() {
 			_ = s.track()
-			_ = st.Track(state.DomainData)
-			missingProject := strings.TrimSpace(s.NewCaptainProjectID) == ""
-			launchDisabled := s.NewCaptainBusy || missingProject || s.NewCaptainHostID == "" || st.HostDisabled(s.NewCaptainHostID)
+			_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+			w := s.newCaptainWork(st)
+			launchDisabled := s.NewCaptainBusy || w.p.ProjectID == "" || w.gone(st) || w.git.checking(st, w.p) || s.NewCaptainHostID == "" || st.HostDisabled(s.NewCaptainHostID)
 			launchLbl := "Launch Captain"
 			if s.NewCaptainBusy {
 				launchLbl = "Launching…"
@@ -741,25 +806,18 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		s.touch()
 		return
 	}
-	wtMode := "worktree"
-	branch := ""
-	for _, pr := range st.ProjectsForHost(hostID) {
-		if pr.ID == projID {
-			branch = pr.DefaultBranch
-			break
-		}
-	}
-
+	p := s.newCaptainParams(st)
 	params := protocol.CaptainCreateParams{
 		Title:          title,
 		HostID:         hostID,
 		ProjectID:      projID,
-		WorktreeMode:   wtMode,
-		Branch:         branch,
-		ProviderID:     strings.TrimSpace(s.NewCaptainProviderID),
-		ModelID:        strings.TrimSpace(s.NewCaptainModelID),
-		Effort:         s.NewCaptainEffort,
-		Speed:          s.NewCaptainSpeed,
+		WorktreeMode:   p.WorktreeMode,
+		WorktreePath:   p.WorktreePath,
+		Branch:         p.BaseBranch,
+		ProviderID:     p.ProviderID,
+		ModelID:        p.ModelID,
+		Effort:         p.Effort,
+		Speed:          p.Speed,
 		PermissionMode: protocol.PermissionFullAccess,
 		AutoStart:      true,
 	}
