@@ -20,7 +20,8 @@ import (
 )
 
 type pkg struct {
-	Dir, ImportPath   string
+	Name, Dir         string
+	ImportPath        string
 	GoFiles, CgoFiles []string
 	ImportMap         map[string]string
 }
@@ -59,8 +60,9 @@ func main() {
 
 // check returns how many errors the app's own packages have for goos.
 func check(goos, app string) (int, error) {
-	// Dependencies come before what imports them.
-	cmd := exec.Command("go", "list", "-e", "-deps", "-json=Dir,ImportPath,GoFiles,CgoFiles,ImportMap", app)
+	// Dependencies come before what imports them. The tags are those of a
+	// release that MyGo builds.
+	cmd := exec.Command("go", "list", "-tags=mygo_noinspector,mygo_nodownload", "-deps", "-json=Name,Dir,ImportPath,GoFiles,CgoFiles,ImportMap", app)
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=arm64", "CGO_ENABLED=1")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
@@ -105,6 +107,10 @@ func check(goos, app string) (int, error) {
 			}}
 		d, _ := c.Check(p.ImportPath, fs, files, nil)
 		done[p.ImportPath] = d
+		if p.Name == "main" && d.Scope().Lookup("main") == nil {
+			fmt.Println(goos+":", p.ImportPath, "has no main function")
+			n++
+		}
 		if own {
 			bad += n
 		}
