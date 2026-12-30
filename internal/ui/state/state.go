@@ -220,6 +220,7 @@ type AppState struct {
 	Sound         *theme.SoundPlayer
 	VisualRuntime *visuals.Runtime
 	unsaved map[string]func() []string // See TrackUnsaved.
+	messageEdits map[string]*MessageEdits // by thread
 	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
