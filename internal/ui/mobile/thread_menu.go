@@ -51,10 +51,15 @@ func phoneRunCall(st *state.AppState) state.RunCall {
 	}
 }
 
-// runOnHub is runBackend for what is asked of the hub on screen.
+// runOnHub is runBackend for what is asked of the hub on screen: once there is
+// another, the calls fail and onDone isn't called.
 func runOnHub(st *state.AppState, call func(ctx context.Context, hub state.Backend) error, onDone func(err error)) {
+	runOnHubWithTimeout(st, 15*time.Second, call, onDone)
+}
+
+func runOnHubWithTimeout(st *state.AppState, timeout time.Duration, call func(ctx context.Context, hub state.Backend) error, onDone func(err error)) {
 	hub, run := st.OnHub(phoneRunCall(st))
-	run(15*time.Second, func(ctx context.Context) error { return call(ctx, hub) }, onDone)
+	run(timeout, func(ctx context.Context) error { return call(ctx, hub) }, onDone)
 }
 
 // threadMenuEntry returns the entry of a thread's menu that path leads to, as

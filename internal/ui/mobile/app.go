@@ -2134,23 +2134,23 @@ func refreshAll(st *state.AppState, s *Shell) {
 		cachePath = s.ProviderCachePath()
 	}
 	hubKey := mobileHubCacheKey(st)
-	runBackend(st, func(ctx context.Context) error {
-		if r, err := st.Backend.ListThreads(ctx, protocol.ThreadListParams{IncludeSubagent: true}); err == nil {
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		if r, err := hub.ListThreads(ctx, protocol.ThreadListParams{IncludeSubagent: true}); err == nil {
 			threadsRes, gotThreads = r, true
 		}
-		if r, err := st.Backend.ListProjects(ctx, protocol.ProjectListParams{}); err == nil {
+		if r, err := hub.ListProjects(ctx, protocol.ProjectListParams{}); err == nil {
 			projectsRes, gotProjects = r, true
 		}
-		if r, err := st.Backend.ListCaptains(ctx); err == nil {
+		if r, err := hub.ListCaptains(ctx); err == nil {
 			captainsRes, gotCaptains = r, true
 		}
-		if r, err := st.Backend.ListProviders(ctx); err == nil {
+		if r, err := hub.ListProviders(ctx); err == nil {
 			provRes, gotProv = r, true
 			if cachePath != "" && len(r.Providers) > 0 {
 				_ = client.SaveProviderCache(cachePath, hubKey, r.Providers)
 			}
 		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
+		if err := hub.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
 			gotSBProv = true
 		}
 		return nil
@@ -2172,8 +2172,9 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SandboxProviders = sbProvRes.Providers
 		}
 		st.Touch(state.DomainThreads, state.DomainData)
+		epoch := st.HubEpoch()
 		st.LoadMachines(true, func() {
-			if s == nil {
+			if s == nil || st.HubEpoch() != epoch {
 				return
 			}
 			if s.Refreshing != nil {

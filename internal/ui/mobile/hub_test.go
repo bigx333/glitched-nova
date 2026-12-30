@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -54,6 +55,61 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What was asked of one hub does nothing on the next when it answers late.
+func TestLateAnswersOfAnotherHub(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	sh := NewShell()
+	tt := newPhoneTester(st, sh)
+	leave := func() {
+		st.ResetForHubSwitch()
+		st.Touch(state.DomainConnection)
+		tt.Frame()
+	}
+	be.cloneFunc = func(protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error) {
+		leave()
+		return protocol.ProjectCloneResult{Project: &protocol.Project{ID: "of-the-last-hub"}}, nil
+	}
+	sh.startNewThread(st)
+	sh.cloneURLSig.Set("acme/site")
+	cloneRemoteRepo(st, sh, nil, "local")
+	tt.Frame()
+	if len(st.Projects) != 0 || sh.DraftProjectID != "" || sh.ProjectActionBusy {
+		t.Errorf("projects %+v, picked %q, busy %v", st.Projects, sh.DraftProjectID, sh.ProjectActionBusy)
+	}
+}
+
+// What one wrote in a chat or about an issue is still there back on its hub.
+func TestDraftsOutliveAHubSwitch(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	threads, issues, vps := st.Threads, st.Issues, st.ActiveHub
+	id := threads[0].ID
+	sh.openThread(st, id)
+	tt.Frame()
+	sh.draftTextSig.Set("For the chat")
+	tt.Frame()
+	sh.issues.talk.Drafts("i1").Comment.Set("For the issue")
+
+	other := vps
+	other.ID = "hub-2"
+	for _, hub := range []state.HubProfileView{other, vps} {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Threads, st.Issues = hub, threads, issues
+		sh.ActiveThreadID, sh.LastThreadID, sh.ActiveTab = "", "", TabMore
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainConnection)
+		tt.Frame()
+	}
+	sh.openThread(st, id)
+	tt.Frame()
+	tt.Frame()
+	if got := sh.draftTextSig.Peek(); got != "For the chat" {
+		t.Errorf("the chat has %q", got)
+	}
+	if got := sh.issues.talk.Drafts("i1").Comment.Peek(); got != "For the issue" {
+		t.Errorf("the issue has %q", got)
 	}
 }
 

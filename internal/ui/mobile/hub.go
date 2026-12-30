@@ -50,6 +50,7 @@ func (s *Shell) leaveHub() {
 	s.resetProjectSheetCache() // its requests that still run don't count
 	s.hubForms = hubForms{}
 	s.ensureMaps()
+	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)
 	s.threadMenu.open.Set(false)
 	s.issues.leaveHub()
