@@ -444,11 +444,11 @@ func (s *Shell) ensureMaps() {
 }
 
 func (s *Shell) ensureSignals(st *state.AppState) {
-	if s.setBars == nil {
-		s.setBars = mygo.SystemBars.SetStyle
-	}
 	if s == nil {
 		return
+	}
+	if s.setBars == nil {
+		s.setBars = mygo.SystemBars.SetStyle
 	}
 	s.ensureMaps()
 	if s.threadMenu == nil {
