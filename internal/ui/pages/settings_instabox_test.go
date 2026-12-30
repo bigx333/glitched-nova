@@ -12,6 +12,12 @@ import (
 
 type instaBoxBackend struct{ *recordingBackend }
 
+// Like the desktop backend, the hub-bound view can call RPCs but has no
+// direct client of its own for PinCall.
+func (b instaBoxBackend) PinCall() func(context.Context, string, any, any) error {
+	return func(context.Context, string, any, any) error { return state.ErrBackendUnavailable }
+}
+
 func (b instaBoxBackend) Call(ctx context.Context, method string, params, result any) error {
 	if method == protocol.MethodSandboxSnapshotList {
 		return decodeInto(protocol.SandboxSnapshotListResult{Snapshots: []protocol.SandboxSnapshot{

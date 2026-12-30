@@ -42,7 +42,8 @@ func OpenDesktop(st *state.AppState, hostID, id, surface string, done func()) {
 	woke := false
 	run(state.ProvisionTimeoutFor(protocol.SandboxProviderInstaBox), func(ctx context.Context) error {
 		if stopped {
-			if err := wake.Run(ctx, hub); err != nil {
+			// OnHub already pinned this backend. PinCall on it has no direct client.
+			if err := wake.RunCall(ctx, hub.Call); err != nil {
 				return err
 			}
 			woke = true
