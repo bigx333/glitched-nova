@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1616,6 +1617,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
+		if isAgent {
+			p.LeavePlan, p.PlanEntry = nil, nil // An agent names what it wants, to be checked.
+		} else if p.LeavePlan != nil && p.PermissionMode == nil {
+			ask := protocol.PermissionSupervised
+			p.PermissionMode = &ask
+		}
 		if p.PermissionMode != nil {
 			// An agent's change is checked against the mode it replaces, and the hub
 			// records what a Captain's machine has, so they go one at a time.
@@ -1625,6 +1632,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			if p.LeavePlan != nil {
+				if _, err := s.store.RemoteCaptain(ctx, p.ID); !errors.Is(err, store.ErrNotFound) {
+					p.LeavePlan = nil // The hub has to know what the Captain has afterwards.
+				}
+			}
 			if isAgent && (p.PermissionMode != nil || (p.WorktreePath != nil && strings.TrimSpace(*p.WorktreePath) != "")) {
 				if _, cerr := s.hosts.Connect(ctx, hostID); cerr != nil {
 					return nil, cerr

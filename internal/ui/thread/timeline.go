@@ -42,6 +42,7 @@ const (
 	entryDiffCard         = timeline.KindDiffCard
 	entryWaitingMarker    = timeline.KindWaitingMarker
 	entryBackgroundMarker = timeline.KindBackgroundMarker
+	entryNeedsYouMarker   = timeline.KindNeedsYouMarker
 	entrySummaryCard      = timeline.KindSummaryCard
 	entryErrorRow         = timeline.KindErrorRow
 	entrySetupProgress    = timeline.KindSetupProgress
@@ -278,33 +279,27 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	type timelineThreadMeta struct {
 		status        protocol.ThreadStatus
 		activeRunID   string
-		providerID    string
-		modelID       string
-		modelName     string
 		pendingLaunch bool
+		waitsForUser  bool
 	}
 	threadMetaMemo := ui.NewMemo(func() timelineThreadMeta {
 		st.Track(state.DomainThreads, state.DomainData)
-		th, _ := st.FindThread(threadID)
+		th, _ := st.KnownThread(threadID)
 		m := timelineThreadMeta{
 			pendingLaunch: st.PendingLaunch(threadID) != nil,
 		}
 		if th != nil {
 			m.status = th.Status
 			m.activeRunID = th.ActiveRunID
-			m.providerID = th.ProviderID
-			m.modelID = th.ModelID
-			if th.Status == protocol.ThreadStatusWorking {
-				m.modelName = modelDisplayName(st, th.ProviderID, th.ModelID)
-			}
+			m.waitsForUser = st.WaitsForUser(th)
 		}
 		return m
 	})
 	entriesMemo := ui.NewMemoFunc(func() []timelineEntry {
 		st.TrackThreadMessages(threadID)
 		_ = threadMetaMemo.Get()
-		th, _ := st.FindThread(threadID)
-		entries := buildTimelineEntries(st, threadID, th)
+		th, _ := st.KnownThread(threadID)
+		entries := timeline.Build(st, threadID, th)
 		if ts.hasMore(st, threadID) && len(entries) > 0 {
 			entries = slices.Insert(entries, 0, timelineEntry{Kind: entryEarlier, Key: "earlier", MessageIdx: -1})
 		}
@@ -580,7 +575,7 @@ func renderThreadActionHeader(
 		}
 		if st != nil {
 			st.Track(state.DomainThreads)
-			if th, ok := st.FindThread(threadID); ok && th != nil && th.PermissionMode == protocol.PermissionPlan {
+			if th, ok := st.FindThread(threadID); ok && th != nil && st.ThreadAccess(th) == protocol.PermissionPlan {
 				return true
 			}
 		}
@@ -606,7 +601,7 @@ func renderThreadActionHeader(
 					}, func(status protocol.ThreadStatus) {
 						switch status {
 						case protocol.ThreadStatusWaiting:
-							theme.Lamp(mygostyle.Palette.Warning).Tooltip("Waiting for you")
+							theme.Lamp(mygostyle.Palette.Warning).Tooltip(state.WaitingForTitle)
 						case protocol.ThreadStatusError:
 							theme.Lamp(mygostyle.Palette.Danger).Tooltip("Run failed")
 						case protocol.ThreadStatusWorking:
@@ -944,16 +939,6 @@ func buildMarkdownOptions(
 	return opts
 }
 
-// buildTimelineEntries returns the rows of the chat, with the model's name in
-// the row that shows it thinks.
-func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thread) []timelineEntry {
-	entries := timeline.Build(st, threadID, th)
-	if n := len(entries) - 1; n >= 0 && entries[n].Key == "wait-active-"+threadID {
-		entries[n].Detail = modelDisplayName(st, th.ProviderID, th.ModelID)
-	}
-	return entries
-}
-
 func renderTimelineRow(
 	st *state.AppState,
 	ts *chatViewState,
@@ -1002,9 +987,13 @@ func renderTimelineRow(
 	case entryDiffCard:
 		renderDiffCard(st, threadID, entry.Key, entry.DiffPaths)
 	case entryWaitingMarker:
-		renderWaitingMarker(st, entry.Key, entry.Title, entry.Detail, onCancel)
+		renderWaitingMarker(entry.Key, entry.Title, entry.Detail, onCancel)
 	case entryBackgroundMarker:
 		renderBackgroundMarker(entry.Key, onCancel)
+	case entryNeedsYouMarker:
+		ui.Row().Key(entry.Key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center)).Children(func() {
+			theme.WaitingSign(state.WaitingForTitle, theme.Small.Spec().Size)
+		})
 	case entrySummaryCard:
 		renderSummaryCard(st, ts, entry.Key, entry.Title, entry.Detail)
 	case entryErrorRow:
@@ -1911,7 +1900,7 @@ func renderAgentMessage(
 				return st.ReplyActionsForMessage(threadID, msgID)
 			})
 
-			// Footer: live state, the model and time, then the actions,
+			// Footer: whether it was stopped, the model and time, then the actions,
 			// which show while the message is hovered or holds the focus.
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).Children(func() {
 				ui.Dynamic(func() {
@@ -1921,9 +1910,6 @@ func renderAgentMessage(
 					}
 					p := pFn()
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(0, theme.Space6, 0, 0)).Children(func() {
-						if m.Status == "streaming" {
-							theme.Activity(14, true)
-						}
 						if m.Status == "aborted" {
 							theme.TonalChip(theme.ToneWarning, "Stopped")
 						}
@@ -2614,30 +2600,11 @@ func hoverFill(hovered bool, p theme.Palette) mygostyle.Color {
 	return mygostyle.Transparent
 }
 
-func renderWaitingMarker(st *state.AppState, key, title, detail string, onCancel func()) {
-	c := ui.Current()
-	if strings.TrimSpace(title) == "" {
-		title = "Thinking…"
-	}
+func renderWaitingMarker(key, title, detail string, onCancel func()) {
 	ui.Row().Key(key).
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8)).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
 		Children(func() {
-			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
-				ui.Show(func() bool { return !c.Preferences().ReduceMotion }, func() {
-					pulse := ui.Keyframes([]ui.Keyframe{
-						{Value: 0.45, Ease: ui.EaseInOut},
-						{At: 700 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
-						{At: 1400 * time.Millisecond, Value: 0.45},
-					}, ui.KeyframeOptions{Repeat: ui.RepeatForever})
-					theme.Dot(mygostyle.Palette.Accent).Key(key + "-dot").Style(ui.LiveOpacity(pulse))
-				}, func() {
-					theme.Dot(mygostyle.Palette.Accent).Key(key + "-dot")
-				})
-				theme.ShimmerText(title, theme.Small.Spec().Size, mygostyle.Color{}, mygostyle.Color{})
-				if detail != "" {
-					theme.Small.Apply(ui.Text(detail)).Style(mygostyle.TextColor(func() mygostyle.Color { return threadPaletteCtx(c, st).TextFaint }), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-				}
-			})
+			theme.WorkingSign(title, detail, theme.Small.Spec().Size)
 			if onCancel != nil {
 				ghostAction(key+"-cancel", "Cancel active run", "Cancel", "", nil, onCancel)
 			}
@@ -2650,8 +2617,7 @@ func renderBackgroundMarker(key string, onStop func()) {
 	ui.Row().Key(key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
 		Children(func() {
-			theme.Activity(14, false)
-			theme.Label(theme.Small, state.BackgroundTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.MinWidth(0))
+			theme.WaitingSign(state.BackgroundTitle, theme.Small.Spec().Size)
 			if onStop != nil {
 				ghostAction(key+"-stop", "Stop waiting and end helper agents", "Stop", "", nil, onStop)
 			}

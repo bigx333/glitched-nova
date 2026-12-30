@@ -244,3 +244,156 @@ func TestInboxKeepsTheOffsetBetweenLists(t *testing.T) {
 		t.Errorf("the other list is at %v, this one was at %v", y, was)
 	}
 }
+
+// The subagents of a thread are folded away under it, and a tap shows them.
+func TestInboxNestsSubagents(t *testing.T) {
+	st, sh, tt := settledPhone(t, 3)
+	sub := func(id, parent string, status protocol.SubagentStatus, th protocol.ThreadStatus) {
+		st.UpsertThread(protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: parent, Title: "Helper " + id, Status: th,
+			Subagent: &protocol.SubagentSummary{Path: id, Status: status, Placement: protocol.SubagentPlacementShared}})
+	}
+	sub("1", "s0", protocol.SubagentStatusWorking, protocol.ThreadStatusWorking)
+	sub("1.1", "1", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+	sub("2", "s0", protocol.SubagentStatusIdle, protocol.ThreadStatusIdle)
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Settled, 3, expanded")
+	wantNoTexts(t, tt, "Helper")
+	press(t, tt, "Settled thread 0, 3 subagents · 1 working, collapsed")
+	wantTexts(t, tt, "Helper 1", "1 · working · shared", "Helper 1.1", "1.1 · done · shared", "Helper 2")
+	one, nested, next := findRect(t, tt, "Helper 1"), findRect(t, tt, "Helper 1.1"), findRect(t, tt, "Settled thread 1")
+	if nested.X <= one.X || nested.Y <= one.Y || next.Y <= nested.Y {
+		t.Errorf("one %+v, nested %+v, next thread %+v", one, nested, next)
+	}
+
+	// What they do shows at once, also folded.
+	sub("1", "s0", protocol.SubagentStatusWaiting, protocol.ThreadStatusWaiting)
+	sub("2", "s0", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "2 · done · shared")
+	press(t, tt, "Settled thread 0, 3 subagents · 1 Needs you, expanded")
+	wantNoTexts(t, tt, "Helper")
+	press(t, tt, "Settled thread 0, 3 subagents · 1 Needs you, collapsed")
+	press(t, tt, "Helper 2, 2 · done · shared, Remote hub · Prod VPS")
+	if got := sh.ActiveThreadID; got != "2" {
+		t.Errorf("open: %q", got)
+	}
+}
+
+// The card of a group is round at its last row, also below subagents.
+func TestInboxCardEndsAfterSubagents(t *testing.T) {
+	st, sh, tt := settledPhone(t, 2)
+	st.UpsertThread(protocol.Thread{ID: "x", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s1", Title: "Helper"})
+	last := func() (out []string) {
+		for _, it := range newInboxView(st, sh, tt.Now()).items {
+			if it.last {
+				out = append(out, it.key)
+			}
+		}
+		return out
+	}
+	if got := last(); !slices.Equal(got, []string{"subagents-s1"}) {
+		t.Errorf("folded: %q", got)
+	}
+	perHub(sh, newGroupsUI).subagents["s1"] = true
+	if got := last(); !slices.Equal(got, []string{"subagent-s1-x"}) {
+		t.Errorf("open: %q", got)
+	}
+}
+
+// Subagents that come and go above the rows in view don't move those.
+func TestInboxStaysWhereSubagentsComeAbove(t *testing.T) {
+	st, sh, tt := settledPhone(t, 100)
+	perHub(sh, newGroupsUI).subagents["s20"] = true
+	sh.InboxScroll.ScrollTo(0, 3000)
+	advanceFrames(tt, 300*time.Millisecond)
+	var seen string
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "Settled thread ") && !strings.Contains(s, ",") {
+			if y := findRect(t, tt, s).Y; y > 300 && y < 600 {
+				seen = s
+				break
+			}
+		}
+	}
+	if seen == "" || seen <= "Settled thread 20" {
+		t.Fatalf("in view: %q of %q", seen, tt.Texts())
+	}
+	was := findRect(t, tt, seen)
+	st.UpsertThread(protocol.Thread{ID: "x", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s20", Title: "Helper"})
+	st.UpsertThread(protocol.Thread{ID: "y", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s2", Title: "Helper"})
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	if now := findRect(t, tt, seen); now != was {
+		t.Errorf("%s was at %+v, is at %+v", seen, was, now)
+	}
+	st.Subagents = nil
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	if now := findRect(t, tt, seen); now != was {
+		t.Errorf("without them %s was at %+v, is at %+v", seen, was, now)
+	}
+}
+
+// A subagent that needs the user has a row of its own beside its parent's. What
+// is under it shows below both, each time as another row of the list.
+func TestInboxShowsASubagentUnderTwoRows(t *testing.T) {
+	st, sh, tt := settledPhone(t, 1)
+	st.Threads[0].Settled, st.Threads[0].Disposition = false, protocol.DispositionOpen
+	st.Threads[0].NeedsAttention = true
+	st.UpsertThread(protocol.Thread{ID: "sub", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s0", Title: "Helper"})
+	st.UpsertThread(protocol.Thread{ID: "deep", Kind: protocol.ThreadKindSubagent, ParentThreadID: "sub", Title: "Deep helper"})
+	st.ActiveRequests["sub"] = []protocol.RuntimeRequest{{ID: "r", ThreadID: "sub", Status: protocol.RequestStatusPending}}
+	perHub(sh, newGroupsUI).subagents["s0"] = true
+	perHub(sh, newGroupsUI).subagents["sub"] = true
+	sh.ActivityBucket = bucketInbox
+	seen, deep := map[string]bool{}, 0
+	for _, it := range newInboxView(st, sh, tt.Now()).items {
+		if seen[it.key] {
+			t.Errorf("two rows with the key %q", it.key)
+		}
+		seen[it.key] = true
+		if it.id == "deep" {
+			deep++
+		}
+	}
+	if deep != 2 {
+		t.Errorf("the subagent of the subagent shows %d times: %v", deep, seen)
+	}
+}
+
+// The subagents that show stay so while the phone is on another hub, which has
+// its own.
+func TestInboxKeepsOpenSubagentsPerHub(t *testing.T) {
+	st, _, tt := settledPhone(t, 1)
+	list, first := st.Threads, st.ActiveHub
+	visit := func(hub state.HubProfileView) {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Threads = hub, list
+		st.UpsertThread(protocol.Thread{ID: "x", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s0", Title: "Helper"})
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainConnection)
+		advanceFrames(tt, 300*time.Millisecond)
+	}
+	visit(first)
+	press(t, tt, "Settled thread 0, 1 subagent, collapsed")
+	wantTexts(t, tt, "Helper")
+	other := first
+	other.ID, other.Name = "hub-2", "Laptop"
+	visit(other)
+	wantTexts(t, tt, "1 subagent, collapsed")
+	visit(first)
+	wantTexts(t, tt, "1 subagent, expanded", "Helper")
+}
+
+// A subagent from before they had a state of their own says what its glyph shows.
+func TestOldSubagentSaysItsStatus(t *testing.T) {
+	st, sh, tt := settledPhone(t, 1)
+	for id, status := range map[string]protocol.ThreadStatus{"a": protocol.ThreadStatusWorking, "b": protocol.ThreadStatusError, "c": protocol.ThreadStatusIdle} {
+		st.UpsertThread(protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: "s0", Title: "Helper " + id, Status: status})
+	}
+	perHub(sh, newGroupsUI).subagents["s0"] = true
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Helper a, Running, ", "Helper b, Error, ", "Helper c, Done, ")
+}

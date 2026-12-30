@@ -436,22 +436,38 @@ type segmentedThumb struct{ key string }
 // thumb is never the accent. key names the control, selected is the chosen
 // index, and onSelect runs for a new choice, after the selection haptic.
 func Segmented(key string, selected int, segments []Segment, onSelect func(int)) ui.Element {
-	return segmented(key, selected, segments, mygostyle.Basis(0), onSelect)
+	return segmented(key, selected, segments, mygostyle.Basis(0), false, onSelect)
 }
 
 // SegmentedFit is Segmented with segments as wide as what they hold and an
 // equal share of the rest, for labels and counts too long for equal widths on
 // a small phone.
 func SegmentedFit(key string, selected int, segments []Segment, onSelect func(int)) ui.Element {
-	return segmented(key, selected, segments, mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 4)), onSelect)
+	return segmented(key, selected, segments, mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 4)), false, onSelect)
 }
 
-func segmented(key string, selected int, segments []Segment, width mygostyle.Attr, onSelect func(int)) ui.Element {
+// SegmentedToggle is SegmentedFit for a filter that may have nothing chosen, -1:
+// a tap on the segment that is on calls onSelect with -1. It scrolls sideways
+// where it doesn't fit, and scroll keeps its place when it is built again.
+func SegmentedToggle(key string, scroll *ui.ScrollState, segments func() []Segment, selected func() int, onSelect func(int)) {
+	edgeScrollAt(scroll, ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)), 0, 0, func() {
+		ui.Dynamic(func() {
+			segmented(key, selected(), segments(), mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 10)), true, onSelect).
+				Style(mygostyle.Width(mygostyle.Auto), mygostyle.Grow(1))
+		})
+	})
+}
+
+func segmented(key string, selected int, segments []Segment, width mygostyle.Attr, toggle bool, onSelect func(int)) ui.Element {
 	const inset = (HitMin - CompactHeight) / 2
 	slide := !theme.ReduceMotion()
+	group, item := ui.RoleTabList, ui.RoleTab
+	if toggle { // of which none may be on
+		group, item = ui.RoleGroup, ui.RoleToggleButton
+	}
 	return ui.Row().Key(key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
-		Role(ui.RoleTabList).
+		Role(group).
 		Children(func() {
 			ui.Box().
 				Style(
@@ -480,15 +496,20 @@ func segmented(key string, selected int, segments []Segment, width mygostyle.Att
 				}
 				ui.Row().Key(segKey).
 					Style(mygostyle.Grow(1), width, mygostyle.MinWidth(0), mygostyle.Height(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Gap(4)).
-					Role(ui.RoleTab).
+					Role(item).
 					Label(nonEmpty(seg.AccessLabel, seg.Label)).
 					Checked(on).
 					OnClick(func() {
-						if !on {
-							mygo.Haptics.Selection()
-							if onSelect != nil {
-								onSelect(idx)
+						choice := idx
+						if on {
+							if !toggle {
+								return
 							}
+							choice = -1
+						}
+						mygo.Haptics.Selection()
+						if onSelect != nil {
+							onSelect(choice)
 						}
 					}).
 					Children(func() {
@@ -1070,7 +1091,11 @@ const edgeFade float32 = 0.12
 // inset by inset and spaced by gap. It fades an edge only while there is
 // more to scroll that way, so a cut chip reads as "scroll for more".
 func edgeScroll(scroll ui.Element, inset, gap float32, items func()) {
-	sc := ui.NewScrollState()
+	edgeScrollAt(ui.NewScrollState(), scroll, inset, gap, items)
+}
+
+// edgeScrollAt is edgeScroll with its place in sc, which can outlive the row.
+func edgeScrollAt(sc *ui.ScrollState, scroll ui.Element, inset, gap float32, items func()) {
 	scroll.TrackScroll(sc)
 	ui.Effect(func() {
 		x := sc.X()
