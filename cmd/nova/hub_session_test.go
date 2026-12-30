@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -621,5 +622,90 @@ func TestCopyOfTheHubStaysACopy(t *testing.T) {
 		if err != nil || len(res.Messages) != 1 || res.Cached != want {
 			t.Fatalf("answer %d: %d messages, cached %v, %v; want 1, %v", i+1, len(res.Messages), res.Cached, err, want)
 		}
+	}
+}
+
+// A machine that is removed while its list is on the way stays away, however
+// the app came to ask for the list.
+func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
+	refresh := func(table string) func(*testing.T, *clientBackend, *state.AppState) error {
+		return func(t *testing.T, b *clientBackend, st *state.AppState) error {
+			r := newCDCRefresher(t.Context(), b, st)
+			t.Cleanup(r.stop)
+			return r.refreshTable(protocol.HintEvent{Table: table})
+		}
+	}
+	connect := func(t *testing.T, b *clientBackend, st *state.AppState) error { return b.Hydrate(t.Context(), st) }
+	for name, load := range map[string]func(*testing.T, *clientBackend, *state.AppState) error{
+		"connecting, hosts": connect,
+		"connecting, boxes": connect,
+		"hosts changed":     refresh(protocol.TableHosts),
+		"sandboxes changed": refresh(protocol.TableSandboxes),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var remove, checkSaved func()
+			var gone atomic.Bool
+			// Only one list arrives at first, or else the other could hide a mistake.
+			missing := map[string]string{"connecting, hosts": protocol.MethodSandboxList, "connecting, boxes": protocol.MethodHostList}[name]
+			hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+				if method != protocol.MethodHostList && method != protocol.MethodSandboxList {
+					return nil, nil
+				}
+				if n == 1 && method == missing {
+					return nil, &protocol.RPCError{Code: protocol.ErrCodeUnsupported, Message: "unknown method"}
+				}
+				if gone.Load() {
+					checkSaved()
+				}
+				host, sandbox := "h", "sb"
+				if gone.Load() {
+					host, sandbox = "new", "new"
+				}
+				remove()
+				if method == protocol.MethodHostList {
+					return protocol.HostListResult{Hosts: []protocol.Host{{ID: "local"}, {ID: host}}}, nil
+				}
+				return protocol.SandboxListResult{Sandboxes: []protocol.SandboxInstance{{ID: sandbox, HostID: host}}}, nil
+			})
+			b, st, ui := hub.dial(t)
+			b.SetClientCachePath(filepath.Join(t.TempDir(), client.ClientCacheFileName))
+			b.SetActiveHubKey("hub")
+			st.ActiveHub.ID = "hub"
+			t.Cleanup(b.CloseClientCache)
+			b.SetDispatcher(func(fn func()) {
+				ui.run(func() {
+					fn()
+					if gone.Load() && (slices.ContainsFunc(st.Hosts, func(h protocol.Host) bool { return h.ID == "h" }) ||
+						slices.ContainsFunc(st.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == "sb" })) {
+						t.Error("the removed machine shows again")
+					}
+				})
+			})
+			checkSaved = func() {
+				ws, _ := b.LoadCachedWorkspace("hub")
+				if slices.ContainsFunc(ws.Hosts, func(h protocol.Host) bool { return h.ID == "h" }) || slices.ContainsFunc(ws.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == "sb" }) {
+					t.Error("the removed machine was saved for the next start")
+				}
+			}
+			remove = sync.OnceFunc(func() {
+				ui.run(func() {
+					gone.Store(true)
+					st.RemoveSandbox("sb")
+					st.MachineDeleted("h", "blue-box")
+				})
+			})
+			if err := load(t, b, st); err != nil {
+				t.Fatal(err)
+			}
+			ui.eventually(t, "the lists without the removed machine", func() bool {
+				return len(st.Hosts) == 2 && st.Hosts[1].ID == "new" && len(st.Sandboxes) == 1 && st.Sandboxes[0].ID == "new"
+			})
+			ui.run(func() {
+				ws, _ := b.LoadCachedWorkspace("hub")
+				if len(ws.Hosts) != 2 || ws.Hosts[1].ID != "new" || len(ws.Sandboxes) != 1 || ws.Sandboxes[0].ID != "new" {
+					t.Errorf("the next start shows %+v and %+v", ws.Hosts, ws.Sandboxes)
+				}
+			})
+		})
 	}
 }
