@@ -461,6 +461,7 @@ func (sh *phoneShell) again(c *ui.Context, st *state.AppState, s *Shell, u *shel
 		return
 	}
 	if ended {
+		u.ending[sh.ID.Peek()] = true // the list may still have it
 		sh.ID.Set("")
 	}
 	sh.attach(c, st, s, u)

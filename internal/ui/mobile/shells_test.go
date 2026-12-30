@@ -304,6 +304,14 @@ func TestPhoneShellThatEnded(t *testing.T) {
 		}
 	})
 
+	// A new one takes its place, also while the list still has it.
+	p.newInItsPlace()
+	p.wait("a new shell", func() bool { return strings.Contains(p.screen(), "this is term_new") })
+	if p.tt.HasText("first") {
+		t.Error("the shell that ended is still there to switch to")
+	}
+	p.hub.see(func() { p.hub.opened = nil })
+
 	// One that ended while the phone was away isn't on the hub any more.
 	p.sh.openPage(shellsPage, listedShell+"term_c")
 	p.shows("term_c")
@@ -315,6 +323,18 @@ func TestPhoneShellThatEnded(t *testing.T) {
 	p.wait("the notice", func() bool { return p.tt.HasText("This shell has ended.") && p.tt.HasText("New shell") })
 	advanceFrames(p.tt, 2*time.Second)
 	p.openedOnly("term_c")
+}
+
+// newInItsPlace taps the "New shell" of a shell that ended, which is below the
+// bar's + of the same name.
+func (p *shellPhone) newInItsPlace() {
+	var again ui.AccessInfo
+	for _, a := range p.tt.AccessAll() {
+		if a.Name == "New shell" && a.Bounds.Y > again.Bounds.Y {
+			again = a
+		}
+	}
+	p.tt.ClickAt(again.Bounds.Center())
 }
 
 // openedOnly checks what was opened since the test last looked.
@@ -686,13 +706,7 @@ func TestPhoneStartsNoShellOnADisabledMachine(t *testing.T) {
 	_ = p.hub.conns["term_r"].Close()
 	p.st.Toasts = nil
 	p.wait("its end", func() bool { return p.tt.HasText("Exited (0)") })
-	var again ui.AccessInfo // the lower of the two: below the bar's +
-	for _, a := range p.tt.AccessAll() {
-		if a.Name == "New shell" && a.Bounds.Y > again.Bounds.Y {
-			again = a
-		}
-	}
-	p.tt.ClickAt(again.Bounds.Center())
+	p.newInItsPlace()
 	advanceFrames(p.tt, 300*time.Millisecond)
 	if !hasToast(p.st, "gpu-node is disabled") || perHub(p.sh, newShellsUI).open[listedShell+"term_r"].ID.Peek() != "term_r" {
 		t.Error("the shell that ended made way for one that can't be")
