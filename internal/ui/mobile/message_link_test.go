@@ -54,7 +54,7 @@ func TestPhoneLinkToAMessageOfAnotherChat(t *testing.T) {
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	clickLink(t, tt, "the source")
 	advanceFrames(tt, time.Second)
 	if r, ok := tt.Find(longText(3)); !ok || r.Y < 47 || r.Y > 220 || sh.ActiveThreadID != toolsThread {
@@ -190,6 +190,7 @@ func TestPhoneLinkToAMessageThatJustComes(t *testing.T) {
 		})
 		RootView(st, sh)
 	}, 390, 844)
+	t.Cleanup(tt.Close)
 	advanceFrames(tt, time.Second)
 	if n := len(st.MessagesFor(toolsThread)); n != 0 {
 		t.Fatalf("the chat has %d messages", n)
@@ -298,7 +299,7 @@ func TestPhonePullRequestsInText(t *testing.T) {
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	for name, want := range map[string]string{"#12": "Acme/Swarm#12", "#13": "acme/swarm#13", "other/repo#5": "other/repo#5"} {
 		clickLink(t, tt, name)
 		advanceFrames(tt, 300*time.Millisecond)
