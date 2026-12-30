@@ -14,7 +14,10 @@ type machineBackend struct {
 	sandboxes []protocol.SandboxInstance
 	meanwhile func() // runs once the answer has been read
 	asked     int
+	saved     []any
 }
+
+func (b *machineBackend) SaveMachines(list any) { b.saved = append(b.saved, list) }
 
 func (b *machineBackend) Call(_ context.Context, method string, _, result any) error {
 	switch method {
@@ -126,4 +129,54 @@ func TestMachineListsThatChangeWhileTheyLoad(t *testing.T) {
 		st.LoadMachines(false, nil)
 		wantMachines(t, st, 2, 1, 0)
 	})
+	for name, change := range map[string]func(*AppState){
+		"added or connected": func(st *AppState) { st.UpsertHost(protocol.Host{ID: "new", Name: "new"}) },
+		"started": func(st *AppState) {
+			a := SandboxAction{Sandbox: protocol.SandboxInstance{ID: "sb", HostID: "h"}, Start: true}
+			a.Apply(st)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, be := newMachineState()
+			st.LoadMachines(false, nil)
+			be.meanwhile = func() {
+				be.meanwhile = nil
+				change(st)
+			}
+			st.LoadMachines(false, nil)
+			if be.asked != 3 {
+				t.Errorf("asked %d times, want 3", be.asked)
+			}
+		})
+	}
+	t.Run("only what shows is saved", func(t *testing.T) {
+		st, be := newMachineState()
+		be.meanwhile = func() {
+			be.meanwhile = nil
+			be.without(true)
+			st.MachineDeleted("h", "blue-box")
+		}
+		st.LoadMachines(false, nil)
+		if len(be.saved) != 2 {
+			t.Fatalf("saved %+v", be.saved)
+		}
+		hosts, _ := be.saved[0].(protocol.HostListResult)
+		boxes, ok := be.saved[1].(protocol.SandboxListResult)
+		if len(hosts.Hosts) != 1 || len(hosts.Deleted) != 1 || !ok || len(boxes.Sandboxes) != 0 {
+			t.Errorf("saved %+v", be.saved)
+		}
+	})
+}
+
+func TestStartedSandboxLeavesTheOldHostAlone(t *testing.T) {
+	st, be := newMachineState()
+	old := &protocol.HostSandboxMeta{SandboxState: "stopped"}
+	be.hosts.Hosts[1].Sandbox = old
+	st.LoadMachines(false, nil)
+	a := SandboxAction{Sandbox: protocol.SandboxInstance{ID: "sb", HostID: "h", State: "running"}, Start: true}
+	a.Apply(st)
+	h, _ := st.HostByID("h")
+	if h.Sandbox.SandboxState != "running" || h.Status != protocol.HostStatusOnline || old.SandboxState != "stopped" {
+		t.Errorf("host %+v with %+v, and before %+v", h, h.Sandbox, old)
+	}
 }

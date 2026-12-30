@@ -2277,14 +2277,15 @@ func refreshAll(st *state.AppState, s *Shell) {
 		}
 		st.Touch(state.DomainThreads, state.DomainData)
 		st.LoadMachines(true, func() {
-			if s != nil {
-				if s.Refreshing != nil {
-					s.Refreshing.Set(false)
-				}
-				s.MachinesFetched = true
-				s.MachinesLoading = false
-				s.touch()
+			if s == nil {
+				return
 			}
+			if s.Refreshing != nil {
+				s.Refreshing.Set(false)
+			}
+			s.MachinesFetched = true
+			s.MachinesLoading = false
+			s.touch()
 		})
 	})
 	if st.Hubs != nil {

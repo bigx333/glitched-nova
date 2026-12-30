@@ -665,6 +665,10 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 				return protocol.SandboxListResult{Sandboxes: []protocol.SandboxInstance{{ID: sandbox, HostID: host}}}, nil
 			})
 			b, st, ui := hub.dial(t)
+			b.SetClientCachePath(filepath.Join(t.TempDir(), client.ClientCacheFileName))
+			b.SetActiveHubKey("hub")
+			st.ActiveHub.ID = "hub"
+			t.Cleanup(b.CloseClientCache)
 			b.SetDispatcher(func(fn func()) {
 				ui.run(func() {
 					fn()
@@ -686,6 +690,12 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 			}
 			ui.eventually(t, "the lists without the removed machine", func() bool {
 				return len(st.Hosts) == 2 && st.Hosts[1].ID == "new" && len(st.Sandboxes) == 1 && st.Sandboxes[0].ID == "new"
+			})
+			ui.run(func() {
+				ws, _ := b.LoadCachedWorkspace("hub")
+				if len(ws.Hosts) != 2 || ws.Hosts[1].ID != "new" || len(ws.Sandboxes) != 1 || ws.Sandboxes[0].ID != "new" {
+					t.Errorf("the next start shows %+v and %+v", ws.Hosts, ws.Sandboxes)
+				}
 			})
 		})
 	}

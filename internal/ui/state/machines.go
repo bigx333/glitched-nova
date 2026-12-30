@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -17,6 +18,7 @@ type MachineAsk struct {
 	s                *AppState
 	hub, changes, nr uint64
 	try              int
+	Hub              Backend // The one that is asked. It saves what shows for the next start.
 }
 
 // AskMachines starts a request. Call it before asking the hub, on any goroutine.
@@ -36,9 +38,11 @@ func (a MachineAsk) Show(hosts *protocol.HostListResult, sandboxes *protocol.San
 	}
 	if hosts != nil && current(&s.hostsShown) {
 		s.SetHosts(*hosts)
+		a.save(protocol.HostListResult{Hosts: slices.Clone(hosts.Hosts), Deleted: slices.Clone(hosts.Deleted)})
 	}
 	if sandboxes != nil && current(&s.sandboxesShown) {
 		s.Sandboxes = sandboxes.Sandboxes
+		a.save(protocol.SandboxListResult{Sandboxes: slices.Clone(sandboxes.Sandboxes)})
 	}
 	s.Touch(DomainData, DomainThreads)
 	if again && a.try < maxMachineAsks {
@@ -48,19 +52,36 @@ func (a MachineAsk) Show(hosts *protocol.HostListResult, sandboxes *protocol.San
 	}
 }
 
-// LoadMachines asks the hub for the hosts and the sandboxes, and shows them.
-// With refresh, the hub asks the providers of the sandboxes first. done runs
-// after the first answer.
+// save keeps list off the UI thread, after those that showed before it.
+func (a MachineAsk) save(list any) {
+	hub, ok := a.Hub.(interface{ SaveMachines(list any) })
+	if !ok {
+		return
+	}
+	before, done := a.s.machinesSaved, make(chan struct{})
+	a.s.machinesSaved = done
+	a.s.RunBackend(0, func(context.Context) error {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		hub.SaveMachines(list)
+		return nil
+	}, nil)
+}
+
+// LoadMachines asks the hub, which with refresh asks the sandbox providers first,
+// for both lists and shows them. done runs after the first answer.
 func (s *AppState) LoadMachines(refresh bool, done func()) { s.AskMachines().load(refresh, done) }
 
 func (a MachineAsk) load(refresh bool, done func()) {
-	call := PinCall(a.s.Backend)
+	a.Hub = a.s.PinHub()
 	hosts, sandboxes := &protocol.HostListResult{}, &protocol.SandboxListResult{}
 	a.s.RunBackend(15*time.Second, func(ctx context.Context) error {
-		if call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: refresh}, sandboxes) != nil {
+		if a.Hub.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: refresh}, sandboxes) != nil {
 			sandboxes = nil
 		}
-		if call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, hosts) != nil || (!refresh && len(hosts.Hosts) == 0) {
+		if a.Hub.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, hosts) != nil || (!refresh && len(hosts.Hosts) == 0) {
 			hosts = nil
 		}
 		return nil

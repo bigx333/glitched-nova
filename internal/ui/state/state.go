@@ -242,6 +242,7 @@ type AppState struct {
 	// See MachineAsk. The last two are the newest answers that show.
 	machineAsks, machineChanges atomic.Uint64
 	hostsShown, sandboxesShown  uint64
+	machinesSaved               chan struct{} // closed once the last ones are
 	// The place last gone to, not by Back or a tab, and how many before it.
 	visited string
 	visits  uint64
@@ -982,6 +983,7 @@ func (s *AppState) UpsertHost(h protocol.Host) {
 	if s == nil || h.ID == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	if idx := slices.IndexFunc(s.Hosts, func(c protocol.Host) bool { return c.ID == h.ID }); idx >= 0 {
 		s.Hosts[idx] = h
 		s.Touch(DomainData)
