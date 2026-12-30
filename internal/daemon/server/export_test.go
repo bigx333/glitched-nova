@@ -196,6 +196,9 @@ func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) erro
 	return s.noCaptainOn(ctx, hostID, captainID)
 }
 
+// DeliverWaiting has what waits for a machine tried now.
+func (s *Server) DeliverWaiting(hostID string) { s.deliverWaiting(hostID) }
+
 // SetWaitingPauses sets the pauses between the tries to deliver what waits for
 // a machine. It must come before the first message.
 func (s *Server) SetWaitingPauses(pauses ...time.Duration) {

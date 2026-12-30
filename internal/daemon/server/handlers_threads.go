@@ -2356,9 +2356,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(p.ThreadID) == "" {
+		if p.ThreadID = strings.TrimSpace(p.ThreadID); p.ThreadID == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
 		}
+		p.Delivery = strings.ToLower(strings.TrimSpace(p.Delivery))
 		// Before its route: crew on the hub may have their Captain on a VM.
 		if res, ok, err := s.notifyElsewhere(ctx, p); ok {
 			return res, err
@@ -2370,13 +2371,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					return nil, err
 				}
 				defer awake()
+				own := agentThreadFromContext(ctx)
+				if own == "" { // Nobody to check again later, or to tell.
+					return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
+				}
+				p.FromThreadID = own
 			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
+			return s.notifyOrKeep(ctx, hostID, req.CommandID, p)
 		}
 		if own := agentThreadFromContext(ctx); own != "" {
 			p.FromThreadID = own
 		}
 		res, err := s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{
+			CommandID:      req.CommandID,
 			TargetThreadID: p.ThreadID,
 			FromThreadID:   p.FromThreadID,
 			FromTitle:      p.FromTitle,
