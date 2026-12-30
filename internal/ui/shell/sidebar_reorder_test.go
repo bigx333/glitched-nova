@@ -85,6 +85,7 @@ func newReorderTester(t *testing.T, mode state.SidebarMode, grouping state.Threa
 		// takes most of the time and is nothing these tests look at.
 		shell.RootView(st, shell.RouteRenderer{RenderThread: thread.ChatView})
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return st, be, tt
 }

@@ -34,6 +34,7 @@ func TestUnsentMessagesWaitApartFromTheComposer(t *testing.T) {
 		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
 		ChatView(st, "th")
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	files := []composerAttachment{{ID: "a1", Filename: "notes.txt"}}
 	sendThreadMessage(st, newComposerState(), "th", "first message", files, false, "")
@@ -79,6 +80,7 @@ func TestSendAgainRefusedAfterNoAnswer(t *testing.T) {
 		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
 		ChatView(st, "th")
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	const review = "Review feedback (2 inline comments)\n\nFirst.\n\nWith it."
 	st.KeepUnsent("th", state.UnsentMessage{CommandID: "c", Text: review}, context.DeadlineExceeded)

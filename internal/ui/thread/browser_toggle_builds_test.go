@@ -53,6 +53,7 @@ func TestHeaderBrowserToggleBuildsOnModeChange(t *testing.T) {
 		theme.ApplyTheme(ui.Untrack(ui.Current().Theme).Dark, s.Color{})
 		thread.ChatView(st, tid)
 	}, 920, 760)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if err := tt.Click("Open browser"); err != nil {
 		t.Fatal(err)

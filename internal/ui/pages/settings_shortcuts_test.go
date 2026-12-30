@@ -35,6 +35,7 @@ func TestSettingsRefusesTypingKeyRebinds(t *testing.T) {
 			theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
 			pg.RenderSettings(st, "shortcuts")
 		}, 1024, 900)
+		t.Cleanup(tt.Close)
 		if err := tt.Click("Search shortcuts..."); err != nil {
 			t.Fatalf("search: %v", err)
 		}
@@ -79,6 +80,7 @@ func TestSettingsRefusesUnparseableRebinds(t *testing.T) {
 			theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
 			pg.RenderSettings(st, "shortcuts")
 		}, 1024, 900)
+		t.Cleanup(tt.Close)
 		if err := tt.Click("Search shortcuts..."); err != nil {
 			t.Fatalf("search: %v", err)
 		}
@@ -132,6 +134,7 @@ func TestSettingsShowsBindingInForce(t *testing.T) {
 		theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
 		pg.RenderSettings(st, "shortcuts")
 	}, 1024, 2400)
+	t.Cleanup(tt.Close)
 	for _, want := range []string{
 		"Toggle Left Sidebar: Cmd+B, Alt+K ignored",
 		"Open Settings: Cmd+,, Cmd+Foo ignored",
@@ -164,6 +167,7 @@ func TestSettingsRebindsSendAndNextThread(t *testing.T) {
 				theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
 				pg.RenderSettings(st, "shortcuts")
 			}, 1024, 900)
+			t.Cleanup(tt.Close)
 			if err := tt.Click("Search shortcuts..."); err != nil {
 				t.Fatalf("search: %v", err)
 			}
@@ -218,6 +222,7 @@ func TestSettingsRefusesComposerReservedRebinds(t *testing.T) {
 				theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
 				pg.RenderSettings(st, "shortcuts")
 			}, 1024, 900)
+			t.Cleanup(tt.Close)
 			if err := tt.Click("Search shortcuts..."); err != nil {
 				t.Fatalf("search: %v", err)
 			}

@@ -3,6 +3,7 @@ package accountpool
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"net/http"
@@ -25,15 +26,24 @@ const (
 
 	relayBaseURL        = "http://nova-hub.relay" + RoutePrefix
 	relayAvailTTLMS     = int64(2 * 1000)
-	relayReattachWait   = 30 * time.Second
 	relayPingInterval   = 20 * time.Second
 	relayPingTimeout    = 15 * time.Second
 	relayMaxConcurrency = 1000
+
+	// relayReattachWait is how long a model request waits for a hub that is
+	// away. Claude Code drops a request that stays silent for 304 seconds, so
+	// this leaves the model some time to begin its answer.
+	relayReattachWait = 4*time.Minute + 30*time.Second
+
+	// relayMaxHeldBytes is how much the bodies of the requests that wait for
+	// the hub may take together. One request of any allowed size fits.
+	relayMaxHeldBytes = maxRequestBodyBytes
 )
 
 var (
 	errRelayDetached = errors.New("account pool: the Nova app that owns the pool is not connected")
 	errRelayServed   = errors.New("account pool: relay connection already served")
+	errRelayFull     = fmt.Errorf("%w, and too many requests wait for it", errRelayDetached)
 )
 
 func relayProtocols() *http.Protocols {
@@ -160,7 +170,10 @@ type relayParent struct {
 	avail *ParentAvailability
 	wait  time.Duration
 
+	maxHeld int64
+
 	mu       sync.Mutex
+	held     int64 // bytes of the request bodies that wait
 	conn     *http.ClientConn
 	attached chan struct{}
 	everUsed bool
@@ -168,7 +181,7 @@ type relayParent struct {
 }
 
 func newRelayParent(now func() int64) *relayParent {
-	r := &relayParent{wait: relayReattachWait, attached: make(chan struct{})}
+	r := &relayParent{wait: relayReattachWait, maxHeld: relayMaxHeldBytes, attached: make(chan struct{})}
 	client := &http.Client{Transport: r}
 	r.pool = ParentPool{BaseURL: relayBaseURL, client: client}
 	r.avail = NewParentAvailability(r.pool, client, now)
@@ -194,13 +207,40 @@ func (r *relayParent) used() bool {
 	return r.everUsed
 }
 
-// RoundTrip sends req over the live relay, waiting briefly for the pool owner
-// to reconnect when there is none.
+// RoundTrip sends req over the live relay, waiting for the pool owner to
+// reconnect when there is none.
 func (r *relayParent) RoundTrip(req *http.Request) (*http.Response, error) {
 	return r.roundTrip(req, r.wait)
 }
 
 func (r *relayParent) roundTrip(req *http.Request, wait time.Duration) (*http.Response, error) {
+	conn, err := r.await(req, wait)
+	if err != nil {
+		return nil, err
+	}
+	return conn.RoundTrip(req)
+}
+
+// await returns the connection to the pool owner, once there is one. While req
+// waits for that, its body counts towards maxHeld.
+func (r *relayParent) await(req *http.Request, wait time.Duration) (*http.ClientConn, error) {
+	size := max(req.ContentLength, 0)
+	r.mu.Lock()
+	if r.conn != nil && r.conn.Err() == nil {
+		defer r.mu.Unlock()
+		return r.conn, nil
+	}
+	if size > 0 && r.held+size > r.maxHeld {
+		r.mu.Unlock()
+		return nil, errRelayFull
+	}
+	r.held += size
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.held -= size
+		r.mu.Unlock()
+	}()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
@@ -209,7 +249,7 @@ func (r *relayParent) roundTrip(req *http.Request, wait time.Duration) (*http.Re
 		case closed:
 			return nil, errRelayDetached
 		case conn != nil:
-			return conn.RoundTrip(req)
+			return conn, nil
 		}
 		select {
 		case <-attached:

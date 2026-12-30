@@ -23,6 +23,7 @@ func TestBoatSignInRecovery(t *testing.T) {
 	pg.Settings.DevicesFetched = true
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
 	tt := ui.NewTester(func() { shell.RootView(st, pg.RouteRenderer()) }, 1400, 1200)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	click := func(label string) {
 		t.Helper()

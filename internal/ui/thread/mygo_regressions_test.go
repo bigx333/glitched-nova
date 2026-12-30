@@ -48,6 +48,7 @@ func TestAddToChatDrainsIntoMountedComposer(t *testing.T) {
 			theme.ApplySystemTheme(theme.Overrides{})
 			thread.ChatView(st, tid)
 		}, 980, 800)
+		t.Cleanup(tt.Close)
 		st.AddToChat(tid, "quoted for the thread")
 		tt.Frame()
 		if !composerHolds(tt, "quoted for the thread") {
@@ -64,6 +65,7 @@ func TestAddToChatDrainsIntoMountedComposer(t *testing.T) {
 			theme.ApplySystemTheme(theme.Overrides{})
 			thread.HomeView(st)
 		}, 1200, 800)
+		t.Cleanup(tt.Close)
 		st.AddToChat("", "quoted for home")
 		tt.Frame()
 		if !composerHolds(tt, "quoted for home") {
@@ -86,6 +88,7 @@ func TestTakeoverStackShowsReconciledRequests(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	const title = "Choose session token stores"
 	if tt.HasText(title) {
 		t.Fatal("takeover shown before any request")
@@ -124,6 +127,7 @@ func TestChatMarkdownFollowsAppearance(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, tid)
 	}, 980, 800)
+	t.Cleanup(tt.Close)
 	tt.Advance(time.Second)
 
 	check := func(dark bool) {

@@ -209,6 +209,7 @@ func newPoolHarness(t *testing.T) *poolHarness {
 	})
 	routes := newTestPages().RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 4000)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "accounts"})
 	tt.Frame()
 	return &poolHarness{bk: bk, st: st, tt: tt}
@@ -494,6 +495,7 @@ func TestAccountPoolParentModeToggle(t *testing.T) {
 	st := state.NewAppState(bk)
 	st.Sound.SetMuted(true)
 	tt := ui.NewTester(func() { shell.RootView(st, newTestPages().RouteRenderer()) }, 1440, 4000)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "accounts"})
 	tt.Frame()
 	if !tt.HasText("Parent pool detected") {

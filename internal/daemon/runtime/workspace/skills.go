@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -200,8 +201,12 @@ func ParseSkillFile(path, scope, projectID string) (protocol.Skill, error) {
 	}, nil
 }
 
+// skillMarker is a file in the folder that SaveSkill makes, with the ID of the
+// skill. Only that says whose folder it is: a name or a path can lead to another.
+const skillMarker = ".nova-skill"
+
 // SaveSkill writes a SKILL.md file under `<skillsRoot>/<slug>/SKILL.md` with
-// YAML frontmatter and Markdown content.
+// YAML frontmatter and Markdown content, and marks the folder as the skill's.
 func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) {
 	if strings.TrimSpace(skillsRoot) == "" {
 		return protocol.Skill{}, errors.New("skills: skillsRoot is required")
@@ -240,6 +245,11 @@ func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) 
 	buf.WriteString(strings.TrimSpace(skill.Content))
 	buf.WriteByte('\n')
 
+	if skill.ID != "" {
+		if err := atomicWriteFile(filepath.Join(dir, skillMarker), []byte(skill.ID+"\n"), 0o644); err != nil {
+			return protocol.Skill{}, err
+		}
+	}
 	skillPath := filepath.Join(dir, "SKILL.md")
 	if err := atomicWriteFile(skillPath, buf.Bytes(), 0o644); err != nil {
 		return protocol.Skill{}, err
@@ -251,14 +261,36 @@ func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) 
 	return ParseSkillFile(skillPath, scope, skill.ProjectID)
 }
 
-// SkillCopyDir returns the folder in skillsRoot where SaveSkill put a skill of
-// this name, or "" if there is none.
+// SkillCopyDir returns the folder in skillsRoot where SaveSkill puts a skill of
+// this name, or "" if it saves none.
 func SkillCopyDir(skillsRoot, name string) string {
-	dir := filepath.Join(skillsRoot, sanitizeSlug(name))
-	if _, err := os.Lstat(filepath.Join(dir, "SKILL.md")); err != nil || dir == filepath.Clean(skillsRoot) {
+	slug := sanitizeSlug(name)
+	if slug == "" {
 		return ""
 	}
-	return dir
+	return filepath.Join(skillsRoot, slug)
+}
+
+// SkillCopyOwner returns the ID of the skill that SaveSkill made dir for, or "" if
+// nothing says so.
+func SkillCopyOwner(dir string) string {
+	f, _, err := openRegularReadOnly(filepath.Join(dir, skillMarker))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	id, _ := io.ReadAll(io.LimitReader(f, 1<<10))
+	return strings.TrimSpace(string(id))
+}
+
+// SkillCopyHolds reports whether the SKILL.md in dir is what SaveSkill writes for
+// the skill.
+func SkillCopyHolds(dir string, skill protocol.Skill) bool {
+	has, err := ParseSkillFile(filepath.Join(dir, "SKILL.md"), "", "")
+	return err == nil && has.Name == strings.TrimSpace(skill.Name) && has.Description == strings.TrimSpace(skill.Description) &&
+		slices.Equal(has.Globs, normalizeGlobsField(skill.Globs)) &&
+		has.AlwaysApply == skill.AlwaysApply && has.DisableModelInvocation == skill.DisableModelInvocation &&
+		has.Content == strings.TrimSpace(strings.ReplaceAll(skill.Content, "\r\n", "\n"))
 }
 
 func splitYAMLFrontmatter(raw []byte) (frontmatter []byte, body []byte) {

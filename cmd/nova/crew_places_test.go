@@ -134,10 +134,17 @@ func TestCrewPlacesOnEveryDesktopSurface(t *testing.T) {
 			if tc.all {
 				want = append(want, "Cloud sandbox · boat-docs · Sleeping", "Local Docker sandbox · nova-e2e", "Unknown host · No longer in Nova", "Machine deleted · blue-box")
 			}
-			for _, w := range want {
-				if !accessContains(g.tt, w) {
-					t.Errorf("missing accessible %q", w)
+			shown := func(w string) bool { return accessContains(g.tt, w) }
+			want = slices.DeleteFunc(want, shown)
+			if tc.name == "overview crew" { // The idle ones are behind the filter.
+				if err := g.tt.Click("Idle 3"); err != nil {
+					t.Fatal(err)
 				}
+				g.settle()
+				want = slices.DeleteFunc(want, shown)
+			}
+			for _, w := range want {
+				t.Errorf("missing accessible %q", w)
 			}
 			if accessContains(g.tt, "This computer") {
 				t.Error("crew on this computer should carry no marker")
