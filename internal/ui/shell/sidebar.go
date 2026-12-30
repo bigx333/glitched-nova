@@ -1879,6 +1879,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
 		row.Tooltip(st.AttentionTooltip(th))
+	} else if tip := st.ThreadErrorTooltip(th); tip != "" {
+		row.Tooltip(tip)
 	}
 
 	titleColor := p.TextSecondary
@@ -2707,6 +2709,8 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
 		row.Tooltip(st.AttentionTooltip(th))
+	} else if tip := st.ThreadErrorTooltip(th); tip != "" {
+		row.Tooltip(tip)
 	}
 
 	confirmation, ink := fx.confirmation(p)
