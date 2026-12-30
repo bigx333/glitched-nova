@@ -191,6 +191,9 @@ type Engine struct {
 	// beforeFollowUpReopen, when set (tests only), runs between writing a
 	// reopened follow-up's message and claiming the run.
 	beforeFollowUpReopen func()
+	// beforeStreamedWrite, when set (tests only), runs between reading a
+	// session's streamed text and storing it.
+	beforeStreamedWrite func()
 	// beforeFollowUpFinishSet, when set (tests only), runs after a settle
 	// armed a follow-up and before it attaches the run's finish.
 	beforeFollowUpFinishSet func()
@@ -352,7 +355,8 @@ type activeSession struct {
 	calls            map[string]callName   // The calls of this process, by the agent's names.
 	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
 	lastFlush          time.Time
-	unsavedText        bool // Text came since lastFlush.
+	unsavedText        bool       // Text came since lastFlush.
+	flushMu            sync.Mutex // Held from reading the streamed text until it is stored, so an older text never follows a newer one. Taken before mu.
 	latestUsage        *protocol.TokenUsage
 	latestContext      *protocol.ContextUsage
 	hasLastCompactAt   bool
@@ -2736,7 +2740,7 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 	as := e.sessions[p.ThreadID]
 	e.sessionsMu.Unlock()
 	if as != nil {
-		e.flushPausedText(ctx, as)
+		e.flushStreamedText(ctx, as)
 	}
 	forked, err := e.store.ForkThread(ctx, p)
 	if err != nil {
@@ -4016,9 +4020,13 @@ func (e *Engine) skillsOff(ctx context.Context, thread protocol.Thread, cwd stri
 	return off
 }
 
-// flushPausedText stores streamed text that came since the last write.
-func (e *Engine) flushPausedText(ctx context.Context, as *activeSession) {
+// flushStreamedText stores streamed text that came since the last write. When
+// it returns, all text from before the call is stored. Its message may end
+// meanwhile: the store then keeps the final text.
+func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession) {
 	vals := e.redactValues(as.threadID)
+	as.flushMu.Lock()
+	defer as.flushMu.Unlock()
 	as.mu.Lock()
 	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
 	as.unsavedText = false
@@ -4029,6 +4037,9 @@ func (e *Engine) flushPausedText(ctx context.Context, as *activeSession) {
 	}
 	as.mu.Unlock()
 	if unsaved {
+		if e.beforeStreamedWrite != nil {
+			e.beforeStreamedWrite()
+		}
 		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil)
 	}
 }
@@ -4054,7 +4065,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 				pause.Reset(streamMessageFlushPeriod)
 			}
 		case <-pause.C:
-			e.flushPausedText(ctx, as)
+			e.flushStreamedText(ctx, as)
 		}
 	}
 
@@ -4480,20 +4491,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		msgID := as.activeMessageID
 		runID := as.activeRunID
 		shouldFlush := ev.TextDelta.Done || now.Sub(as.lastFlush) >= streamMessageFlushPeriod
-		textSnap := as.assistantText.String()
-		reasonSnap := as.assistantReason.String()
-		if shouldFlush {
-			as.lastFlush = now
-		}
-		as.unsavedText = !shouldFlush
+		as.unsavedText = true
 		as.mu.Unlock()
 
-		if len(redactVals) > 0 {
-			textSnap = secrets.Redact(textSnap, redactVals)
-			reasonSnap = secrets.Redact(reasonSnap, redactVals)
-		}
-		if shouldFlush && msgID != "" {
-			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
+		if shouldFlush {
+			e.flushStreamedText(ctx, as)
 		}
 		if joinsPieces {
 			shown := *ev.TextDelta
@@ -4547,20 +4549,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		msgID := as.activeMessageID
 		runID := as.activeRunID
 		shouldFlush := ev.ReasoningDelta.Done || now.Sub(as.lastFlush) >= streamMessageFlushPeriod
-		textSnap := as.assistantText.String()
-		reasonSnap := as.assistantReason.String()
-		if shouldFlush {
-			as.lastFlush = now
-		}
-		as.unsavedText = !shouldFlush
+		as.unsavedText = true
 		as.mu.Unlock()
 
-		if len(redactVals) > 0 {
-			textSnap = secrets.Redact(textSnap, redactVals)
-			reasonSnap = secrets.Redact(reasonSnap, redactVals)
-		}
-		if shouldFlush && msgID != "" {
-			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
+		if shouldFlush {
+			e.flushStreamedText(ctx, as)
 		}
 		if joinsPieces {
 			shown := *ev.ReasoningDelta
