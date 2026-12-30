@@ -2228,6 +2228,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err := s.enterSandbox(ctx, p.TargetHostID, req.Method); err != nil {
 			return nil, err
 		}
+		p.SourceHostID = s.resolveThreadHost(ctx, p.ThreadID)
 		var res protocol.ThreadMoveHostResult
 		move := func(id string) (string, error) {
 			p.CaptainID = id
@@ -2237,9 +2238,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if isCaptain {
 			p.CaptainMode = s.effectivePermissionMode(ctx, captain)
-			if s.isRemoteHost(captain.HostID) {
-				p.SourceHostID = captain.HostID
-			}
 			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, p.CaptainMode, move)
 		} else {
 			_, err = move("")

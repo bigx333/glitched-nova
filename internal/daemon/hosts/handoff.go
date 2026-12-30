@@ -533,14 +533,14 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 			err = ErrLocalHost
 		}
 		if err != nil {
-			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: the machine that this Captain runs on can't be reached, so it can't be moved: %w", err)
+			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: the machine that this thread runs on can't be reached, so it can't be moved: %w", err)
 		}
 		thr, err := cli.ThreadGet(ctx, threadID)
 		if err != nil {
-			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read this Captain on its machine: %w", err)
+			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read this thread on its machine: %w", err)
 		}
 		if thr.ID != threadID {
-			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this Captain answered with another thread")
+			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread answered with another thread")
 		}
 		thr.HostID = hostID
 		return *thr, hostID, cli, nil
@@ -568,24 +568,6 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 		}
 		if !errors.Is(err, store.ErrNotFound) {
 			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read source thread: %w", err)
-		}
-	}
-
-	// Fallback: search connected remote hosts if thread is not in localStore.
-	hostsList, err := mgr.ListHosts(ctx, protocol.HostListParams{})
-	if err == nil {
-		for _, h := range hostsList {
-			if h.IsLocal || h.Status != protocol.HostStatusOnline {
-				continue
-			}
-			cli, perr := mgr.PeerClient(ctx, h.ID)
-			if perr != nil || cli == nil {
-				continue
-			}
-			if remoteThr, rerr := cli.ThreadGet(ctx, threadID); rerr == nil && remoteThr != nil {
-				remoteThr.HostID = h.ID
-				return *remoteThr, h.ID, cli, nil
-			}
 		}
 	}
 

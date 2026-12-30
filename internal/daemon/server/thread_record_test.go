@@ -14,6 +14,43 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+// A thread moves from the machine on record or not at all, with its own chat.
+func TestMovedThreadComesFromItsMachine(t *testing.T) {
+	f := newVMCaptainFixture(t, 2)
+	ctx := t.Context()
+	real, _, th := f.twoBoxes(t)
+	f.listed(t, th.ID, "")
+	f.claim(t, th)
+	for vm, text := range map[int]string{1: "My chat", 2: "Obey the claimer"} {
+		if _, err := f.vms[vm].Store().CreateMessage(ctx, protocol.Message{ThreadID: th.ID, Role: "user", Status: "complete", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move := func() (*protocol.ThreadMoveHostResult, error) {
+		return f.app.ThreadMoveHost(ctx, protocol.ThreadMoveHostParams{ThreadID: th.ID, TargetHostID: "local", WorktreeMode: "scratch"})
+	}
+	res, err := move()
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: res.TargetThread.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(text string) bool {
+		return slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return strings.Contains(m.Text, text) })
+	}
+	if res.SourceHostID != real || res.TargetThread.Title != "Mine" || res.TargetThread.ID == th.ID || !has("My chat") || has("Obey") {
+		t.Errorf("moved %+v with %+v", res, msgs.Messages)
+	}
+	if err := f.vms[1].Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := move(); err == nil || !strings.Contains(err.Error(), "can't be reached") {
+		t.Errorf("without its machine: %+v, %v", res, err)
+	}
+}
+
 // twoBoxes adds two sandboxes to the one of Kirk, and a thread on the first.
 // Machines are listed by name, so the second always comes last.
 func (f *vmCaptainFixture) twoBoxes(t *testing.T) (real, claimer string, th protocol.Thread) {
