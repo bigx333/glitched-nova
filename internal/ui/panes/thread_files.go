@@ -179,6 +179,14 @@ func IsFolderMissing(err error) bool {
 // FileErrText says in the user's words why a file or folder can't be read.
 func FileErrText(err error) string { return fileErrText(err) }
 
+// OpenFileErrText is FileErrText for a file that was read before from its folder.
+func OpenFileErrText(err error) string {
+	if IsFolderMissing(err) {
+		return "The folder that this file was in isn't there any more."
+	}
+	return fileErrText(err)
+}
+
 // FileIcon is the icon of a file or folder.
 func FileIcon(path string, isDir bool) string { return fileIconName(path, isDir) }
 

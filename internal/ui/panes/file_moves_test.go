@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -132,5 +133,41 @@ func TestUnsavedFileStaysWhileItsMachineSleeps(t *testing.T) {
 	defer b.mu.Unlock()
 	if buffer() != mine || mine.String() != "mine" || !tt.HasText("Save") || len(b.reads) != reads {
 		t.Errorf("shows %q after %d more reads: %q", buffer().String(), len(b.reads)-reads, tt.Texts())
+	}
+}
+
+// A Drive file isn't in the folder of the thread, and its text stays too.
+func TestUnsavedDriveFileStaysWhenItsThreadMoves(t *testing.T) {
+	st := state.NewAppState(&rootedFSBackend{})
+	st.UpsertThread(protocol.Thread{ID: "thr-1", WorktreePath: "/wt/one"})
+	mgr := panes.NewManager()
+	t.Cleanup(mgr.Close)
+	tab := state.PaneTab{ID: "drive", Kind: state.PaneDriveFile, Title: "a.md", Path: "a.md", ResourceID: "vol"}
+	tt := ui.NewTester(func() { mgr.RenderPane(st, "thr-1", tab, "side", true) }, 900, 600)
+	waitUntil(t, tt, "the file", func() bool { return tt.HasText("Save") })
+	mine := panes.FileBufferForTest(mgr, "thr-1", "drive")
+	mine.Set("mine")
+	tt.Frame()
+	moveThread(st, tt, "h-vps", "/wt/two")
+	if now := panes.FileBufferForTest(mgr, "thr-1", "drive"); now != mine || now.String() != "mine" || tt.HasText(leftBehind) {
+		t.Errorf("shows %q: %q", now.String(), tt.Texts())
+	}
+}
+
+// If the old folder is gone, a save says so and the text stays.
+func TestUnsavedFileStaysWhenItsFolderIsGone(t *testing.T) {
+	b, st, _, tt, buffer := newRootedFile(t, "one")
+	buffer().Set("mine")
+	tt.Frame()
+	moveThread(st, tt, "", "/wt/two")
+	b.mu.Lock()
+	b.writeErr = protocol.NewRPCError(protocol.ErrCodeNotFound, "workspace fs: resolve root: no such file", false)
+	b.mu.Unlock()
+	if err := tt.Click("Save"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, "the error", func() bool { return tt.HasText("The folder that this file was in isn't there any more.") })
+	if buffer().String() != "mine" || !buffer().Modified() {
+		t.Errorf("shows %q", buffer().String())
 	}
 }

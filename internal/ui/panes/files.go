@@ -1103,8 +1103,8 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 		m.postUICtx(c, st, func() {
 			fs.saving.Set(false)
 			if saveErr != nil {
-				fs.errMsg.Set(fileErrText(saveErr))
-				st.PushToast(state.ToastError, "Save failed", fileErrText(saveErr))
+				fs.errMsg.Set(OpenFileErrText(saveErr))
+				st.PushToast(state.ToastError, "Save failed", OpenFileErrText(saveErr))
 				return
 			}
 			if newSHA != "" {
