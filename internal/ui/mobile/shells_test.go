@@ -353,6 +353,51 @@ func (p *shellPhone) newInItsPlace() {
 	p.tt.ClickAt(again.Bounds.Center())
 }
 
+// A shell of the hub's may belong to a thread of another machine. One that is
+// started beside it, or in its place, is the hub's too. The first of a thread
+// is on the thread's machine.
+func TestPhoneStartsAShellWhereTheLastOneIs(t *testing.T) {
+	p := newShellPhone(t)
+	th := &p.st.Threads[0]
+	th.HostID = "gpu"
+	p.st.Hosts = append(p.st.Hosts, protocol.Host{ID: "gpu", Name: "gpu-node", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true})
+	p.hub.shells = []protocol.TerminalSession{{ID: "term_h", HostID: "local", ThreadID: th.ID, Title: "near", Cwd: "/work", Running: true}}
+	p.st.Touch(state.DomainData, state.DomainThreads)
+	made := func(host string) (id string) {
+		t.Helper()
+		p.wait("a new shell", func() bool {
+			p.hub.see(func() { id = p.hub.shells[len(p.hub.shells)-1].ID })
+			return strings.Contains(p.screen(), "this is "+id)
+		})
+		p.hub.see(func() {
+			if n := p.hub.shells[len(p.hub.shells)-1]; n.HostID != host || n.ThreadID != th.ID {
+				t.Errorf("the new shell is %+v, want it on %q", n, host)
+			}
+		})
+		return id
+	}
+	p.sh.openPage(shellsPage, listedShell+"term_h")
+	p.shows("term_h")
+	id := "term_h"
+	for range 2 { // from one that is listed, and from one just started
+		p.hub.see(func() { code := 0; p.hub.conns[id].exit = &code; _ = p.hub.conns[id].Close() })
+		p.wait("its end", func() bool { return p.tt.HasText("Exited (0)") })
+		p.newInItsPlace()
+		p.restarted(id)
+		id = made("local")
+		tapByLabel(t, p.tt, "New shell")
+		p.restarted(id)
+		id = made("local")
+	}
+
+	p.hub.see(func() { p.hub.shells = nil })
+	p.sh.openPage(shellsPage, threadShells+th.ID)
+	p.wait("the choice", func() bool { _, ok := p.tt.Find("New shell on gpu-node"); return ok })
+	tapByLabel(t, p.tt, "New shell on gpu-node")
+	p.wait("the first shell", func() (ok bool) { p.hub.see(func() { ok = len(p.hub.shells) == 1 }); return ok })
+	made("gpu")
+}
+
 // openedOnly checks what was opened since the test last looked.
 func (p *shellPhone) openedOnly(want ...string) {
 	p.t.Helper()
