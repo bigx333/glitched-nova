@@ -1027,13 +1027,18 @@ func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palet
 							}
 							ss.TailscalePairingBusyID.Set(peerKey)
 							done := func(err error, name string) {
-								ss.TailscalePairingBusyID.Set("")
+								// By now the form may be open for another peer.
+								if ss.TailscalePairingBusyID.Peek() == peerKey {
+									ss.TailscalePairingBusyID.Set("")
+								}
 								if err != nil {
 									st.PushToast(state.ToastError, "Pairing failed", err.Error())
 									return
 								}
-								ss.TailscalePairTargetID.Set("")
-								ss.TailscalePairCodeDraft.Set("")
+								if ss.TailscalePairTargetID.Peek() == peerKey {
+									ss.TailscalePairTargetID.Set("")
+									ss.TailscalePairCodeDraft.Set("")
+								}
 								st.PushToast(state.ToastSuccess, "Machine paired", name)
 							}
 							if st.Hubs == nil || st.IsRemoteHub() {
