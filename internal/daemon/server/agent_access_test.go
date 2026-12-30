@@ -396,3 +396,31 @@ func TestAgentCannotSteerATurnWithMoreRights(t *testing.T) {
 	_, err := newAgentClient(t, srv, asks.ID).MessageSend(ctx, protocol.MessageSendParams{ThreadID: free.ID, Text: "run it"})
 	wantForbidden(t, "message.send into a turn with more rights", err)
 }
+
+// A thread without an access of its own runs with the default, so that is what
+// its agent has too.
+func TestAnAgentOnTheDefaultAccess(t *testing.T) {
+	ctx := t.Context()
+	e := newAgentAccessEnv(t)
+	for _, mode := range []protocol.PermissionMode{protocol.PermissionFullAccess, protocol.PermissionPlan} {
+		e.defaultMode(t, mode)
+		own := e.thread(t, "")
+		agent := newAgentClient(t, e.srv, own.ID)
+		child, err := agent.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Child", ProjectID: e.project.ID, ParentThreadID: own.ID, WorktreeMode: "checkout"})
+		if err != nil || child.PermissionMode != mode {
+			t.Errorf("default %q: child %+v, %v", mode, child, err)
+		}
+		_, err = agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: own.ID, Text: "go on"})
+		wantOK(t, "message", err)
+		if got, err := e.user.ThreadGet(ctx, own.ID); err != nil || got.PermissionMode != "" {
+			t.Errorf("default %q: a message gave the thread %q, %v", mode, got.PermissionMode, err)
+		}
+		edit := protocol.PermissionAutoEdit
+		_, err = agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: own.ID, PermissionMode: &edit})
+		if mode == protocol.PermissionPlan {
+			wantForbidden(t, "more than the default", err)
+		} else {
+			wantOK(t, "less than the default", err)
+		}
+	}
+}

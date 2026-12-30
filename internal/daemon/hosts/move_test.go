@@ -172,3 +172,32 @@ func (e *moveEnv) hubMove(t *testing.T, p protocol.ThreadMoveHostParams) (protoc
 	err := e.cli.Call(t.Context(), protocol.MethodThreadMoveHost, p, &res)
 	return res, err
 }
+
+// A thread that follows the default of its machine doesn't get more on one that
+// allows more by default, there or back.
+func TestMoveKeepsTheDefaultAccess(t *testing.T) {
+	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
+	e := newMoveEnv(t)
+	defaults := func(hub, peer protocol.PermissionMode) {
+		t.Helper()
+		for srv, mode := range map[*server.Server]protocol.PermissionMode{e.hub: hub, e.peer: peer} {
+			if _, err := srv.Store().UpdatePreferences(t.Context(), []byte(`{"defaultPermissions":"`+string(mode)+`"}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	defaults(plan, full)
+	res, err := e.move(t, false)
+	if err != nil || res.TargetThread.PermissionMode != plan {
+		t.Errorf("moved there: %q, %v", res.TargetThread.PermissionMode, err)
+	}
+	defaults(full, plan)
+	away, err := e.peer.Store().CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "Away", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: away.ID, TargetHostID: "local"})
+	if err != nil || res.TargetThread.PermissionMode != plan {
+		t.Errorf("moved here: %q, %v", res.TargetThread.PermissionMode, err)
+	}
+}

@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -460,15 +461,10 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		effort = prefs.DefaultEffort
 	}
 	speed := thread.Speed
-	permMode := thread.PermissionMode
-	if thread.Subagent != nil && thread.Subagent.Placement == protocol.SubagentPlacementShared {
+	permMode := cmp.Or(thread.PermissionMode, prefs.DefaultPermissions, protocol.PermissionSupervised)
+	readOnly := thread.Subagent != nil && thread.Subagent.Placement == protocol.SubagentPlacementShared && thread.PermissionMode != protocol.PermissionPlan
+	if readOnly {
 		permMode = protocol.PermissionPlan
-	}
-	if permMode == "" {
-		permMode = prefs.DefaultPermissions
-	}
-	if permMode == "" {
-		permMode = protocol.PermissionSupervised
 	}
 
 	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
@@ -476,7 +472,7 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		thread.Settled ||
 		thread.SnoozedUntil != nil
 
-	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || permMode != thread.PermissionMode || reopenDisposition {
+	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || readOnly || reopenDisposition {
 		upd := protocol.ThreadUpdateParams{
 			ID:         thread.ID,
 			ProviderID: &providerID,
@@ -484,7 +480,7 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 			Effort:     &effort,
 			Speed:      &speed,
 		}
-		if permMode != thread.PermissionMode {
+		if readOnly {
 			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
 		if reopenDisposition {

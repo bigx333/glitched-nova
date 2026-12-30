@@ -1,6 +1,7 @@
 package hosts
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -93,6 +94,11 @@ func MoveThreadToHost(
 
 	if params.CaptainMode != "" {
 		srcThread.PermissionMode = params.CaptainMode
+	} else if srcThread.PermissionMode == "" {
+		// It follows the default of its machine; the other one may allow more.
+		if srcThread.PermissionMode, err = defaultAccess(ctx, localStore, srcClient); err != nil {
+			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: read the default access where the thread is: %w", err)
+		}
 	}
 
 	// Reject moving an actively running thread unless ForceStop is requested.
@@ -590,6 +596,20 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 	}
 
 	return protocol.Thread{}, "", nil, fmt.Errorf("handoff: source thread %s not found", threadID)
+}
+
+// defaultAccess is what threads without an access of their own run with, on
+// srcClient's machine or on this one.
+func defaultAccess(ctx context.Context, localStore *store.Store, srcClient *client.Client) (protocol.PermissionMode, error) {
+	if srcClient == nil {
+		prefs, err := localStore.GetPreferences(ctx)
+		return cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised), err
+	}
+	prefs, err := srcClient.SettingsGet(ctx)
+	if err != nil {
+		return "", err
+	}
+	return cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised), nil
 }
 
 func loadSourceMessages(ctx context.Context, localStore *store.Store, srcClient *client.Client, threadID string) ([]protocol.Message, error) {

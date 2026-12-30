@@ -57,3 +57,16 @@ func TestTurnsStartAfterAnAccessChange(t *testing.T) {
 		})
 	}
 }
+
+// A thread without an access of its own shows the default as it is now.
+func TestComposerFollowsTheDefaultAccess(t *testing.T) {
+	st := state.NewAppState(&orderedHub{})
+	st.UpsertThread(protocol.Thread{ID: "t"})
+	var shown composerDefaultsSnapshot
+	for _, mode := range []protocol.PermissionMode{protocol.PermissionFullAccess, protocol.PermissionPlan} {
+		st.Preferences.DefaultPermissions = mode
+		if shown = computeComposerDefaults(shown, st, "t"); shown.PermissionMode != mode {
+			t.Errorf("default %q: it shows %q", mode, shown.PermissionMode)
+		}
+	}
+}

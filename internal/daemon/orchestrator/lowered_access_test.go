@@ -292,3 +292,70 @@ func TestNoCompactionIfTheAccessIsLoweredAsItStarts(t *testing.T) {
 		t.Errorf("the agent was asked: %q", got)
 	}
 }
+
+// A thread without an access of its own follows the default, also when the user
+// lowers that as a turn starts.
+func TestATurnLeavesTheThreadOnTheDefaultAccess(t *testing.T) {
+	const full, plan = protocol.PermissionFullAccess, protocol.PermissionPlan
+	for name, start := range map[string]func(*queueEnv) error{
+		"send": func(e *queueEnv) error {
+			_, err := e.eng.SendMessage(e.Context(), "", protocol.MessageSendParams{ThreadID: e.thread, Text: "next", Delivery: "interrupt"})
+			return err
+		},
+		"notification": func(e *queueEnv) error {
+			_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "next", nil, "interrupt", queuedMessageModeNotification)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newQueueEnv(t, openTestStore(t), runsOn)
+			e.start()
+			e.access("")
+			e.defaultAccess(full)
+			e.eng.evictAndCloseSession(e.eng.liveSession(e.thread))
+			e.adapter.starting = func(req provider.SessionRequest) {
+				if req.PermissionMode == full {
+					e.defaultAccess(plan)
+				}
+			}
+			if err := start(e); err != nil {
+				t.Fatal(err)
+			}
+			e.waitFor(firstTurn, "next model-0 low  plan")
+			if got := e.settings(); got != "model-0 low  " {
+				t.Errorf("the thread has %s", got)
+			}
+		})
+	}
+}
+
+func TestAMessageThatLowersTheDefaultAccessIsKept(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	e.start()
+	e.access("")
+	e.defaultAccess(protocol.PermissionFullAccess)
+	e.send(protocol.MessageSendParams{Text: "next", Delivery: "interrupt", PermissionMode: protocol.PermissionPlan})
+	e.waitFor(firstTurn, "next model-0 low  plan")
+	if got := e.settings(); got != "model-0 low  plan" {
+		t.Errorf("the thread has %s", got)
+	}
+}
+
+// The other machine has a default of its own.
+func TestADraftForAnotherMachineTakesTheAccessAlong(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	e.start()
+	e.access("")
+	e.defaultAccess(protocol.PermissionPlan)
+	got, err := e.eng.DraftSubagent(t.Context(), protocol.SubagentDraftParams{ParentThreadID: e.thread, Title: "There", Prompt: "Go", HostID: "peer"})
+	if err != nil || got.Thread.PermissionMode != protocol.PermissionPlan {
+		t.Errorf("the draft has %q, %v", got.Thread.PermissionMode, err)
+	}
+}
+
+func (e *queueEnv) defaultAccess(mode protocol.PermissionMode) {
+	e.Helper()
+	if _, err := e.st.UpdatePreferences(e.Context(), fmt.Appendf(nil, `{"defaultPermissions":%q}`, mode)); err != nil {
+		e.Error(err)
+	}
+}

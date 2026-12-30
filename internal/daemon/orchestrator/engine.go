@@ -1234,8 +1234,9 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
 	permMode := cmp.Or(thread.PermissionMode, prefs.DefaultPermissions, protocol.PermissionSupervised)
-	if p.PermissionMode != "" && p.PermissionMode.AllowsLess(permMode) {
-		permMode = p.PermissionMode // It can't raise the thread's.
+	lowers := p.PermissionMode != "" && p.PermissionMode.AllowsLess(permMode) // It can't raise the thread's.
+	if lowers {
+		permMode = p.PermissionMode
 	}
 
 	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
@@ -1244,7 +1245,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		thread.SnoozedUntil != nil
 
 	// Persist provider/model/speed changes and auto-reopen snoozed/settled threads.
-	if p.FromQueue == "" && (providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || permMode != thread.PermissionMode || reopenDisposition) {
+	if p.FromQueue == "" && (providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || lowers || reopenDisposition) {
 		upd := protocol.ThreadUpdateParams{
 			ID:         thread.ID,
 			ProviderID: &providerID,
@@ -1252,7 +1253,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			Effort:     &effort,
 			Speed:      &speed,
 		}
-		if permMode != thread.PermissionMode {
+		if lowers { // A thread without an access of its own goes on following the default.
 			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
 		if reopenDisposition {

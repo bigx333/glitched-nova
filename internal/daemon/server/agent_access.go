@@ -389,6 +389,7 @@ func (s *Server) holdThreadCreate(ctx context.Context, req protocol.Request) (an
 			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: upID}, &up)
 		} else {
 			up, err = s.store.GetThread(ctx, upID)
+			up.PermissionMode = s.effectivePermissionMode(ctx, up)
 		}
 		if err != nil {
 			return nil, forbidden("parent thread %q not found", upID)

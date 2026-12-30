@@ -56,3 +56,13 @@ func TestPhoneCaptainAccess(t *testing.T) {
 		}
 	}
 }
+
+// A thread without an access of its own shows the default, not the next chat's.
+func TestPhoneShowsTheDefaultAccessOfAThread(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Preferences.DefaultPermissions = protocol.PermissionFullAccess
+	sh := &Shell{DraftPermission: protocol.PermissionAutoEdit}
+	if _, _, _, _, perm, _, _ := activeComposerConfig(st, sh, &protocol.Thread{ID: "t"}); perm != protocol.PermissionFullAccess {
+		t.Errorf("it shows %q", perm)
+	}
+}

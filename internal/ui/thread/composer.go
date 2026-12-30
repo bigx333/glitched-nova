@@ -9,6 +9,7 @@
 package thread
 
 import (
+	"cmp"
 	"bytes"
 	"context"
 	"errors"
@@ -727,8 +728,8 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 	// is the preferences, until something is picked.
 	if st != nil && threadID != "" {
 		if th, ok := st.FindThread(threadID); ok {
-			if th.PermissionMode != "" {
-				cur.PermissionMode = th.PermissionMode
+			if access := cmp.Or(th.PermissionMode, st.Preferences.DefaultPermissions); access != "" {
+				cur.PermissionMode = access
 			}
 			cur.follow(th, func() composerDefaultsSnapshot {
 				return computeComposerDefaults(composerDefaultsSnapshot{HostID: cur.HostID}, st, threadID)

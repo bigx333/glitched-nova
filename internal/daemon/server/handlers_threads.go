@@ -1273,6 +1273,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					}
 				} else {
 					parentWorktreePath = parent.WorktreePath
+					if !s.isRemoteHost(parent.HostID) {
+						parent.PermissionMode = s.effectivePermissionMode(ctx, parent)
+					}
 				}
 				if strings.TrimSpace(string(parent.PermissionMode)) != "" {
 					ceiling = parent.PermissionMode
@@ -1657,7 +1660,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if strings.TrimSpace(string(*p.PermissionMode)) == "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot clear thread permissionMode", false)
 			}
-			normMode, cerr := enforceServerPermissionCeiling(existing.PermissionMode, *p.PermissionMode)
+			normMode, cerr := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, existing), *p.PermissionMode)
 			if cerr != nil {
 				return nil, cerr
 			}
@@ -2477,13 +2480,11 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				return nil, terr
 			}
 			if strings.TrimSpace(string(p.PermissionMode)) != "" {
-				normMode, cerr := enforceServerPermissionCeiling(th.PermissionMode, p.PermissionMode)
+				normMode, cerr := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, th), p.PermissionMode)
 				if cerr != nil {
 					return nil, cerr
 				}
 				p.PermissionMode = normMode
-			} else if strings.TrimSpace(string(th.PermissionMode)) == "" {
-				p.PermissionMode = protocol.PermissionSupervised
 			}
 		}
 		return s.engine.SendMessage(ctx, req.CommandID, p)

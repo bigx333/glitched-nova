@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -363,9 +364,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		if th.Speed != "" {
 			speed = th.Speed
 		}
-		if th.PermissionMode != "" {
-			perm = th.PermissionMode
-		}
+		perm = cmp.Or(th.PermissionMode, st.Preferences.DefaultPermissions)
 		if th.HostID != "" {
 			hostID = th.HostID
 		}
