@@ -151,6 +151,7 @@ var Files = []Entry{
 	e(HubOwned, "drive", "drive"),
 	e(HubOwned, "memory", "memories"),
 	e(HubOwned, "skills", "skills"),
+	e(HubOwned, "removed-skills", "skills"),
 	e(HubOwned, "secrets", "secrets"),
 	e(HubOwned, "account-pool", "provider accounts"),
 
