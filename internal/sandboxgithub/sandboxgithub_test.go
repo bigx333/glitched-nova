@@ -22,6 +22,7 @@ import (
 
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // The test binary stands in for novad in the wrapper and the helper.
@@ -339,9 +340,7 @@ func TestGitWithoutLogin(t *testing.T) {
 func installFakeGH(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\necho \"args=$* token=$GH_TOKEN\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, filepath.Join(dir, "gh"), "#!/bin/sh\necho \"args=$* token=$GH_TOKEN\"\n")
 	return dir
 }
 

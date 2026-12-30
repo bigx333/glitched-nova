@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"glitched-nova/internal/testscript"
 )
 
 // fakeCLI writes a shell program that answers each line of its input.
@@ -16,9 +18,7 @@ func fakeCLI(t *testing.T, cases string) (bin, log string) {
 	bin, log = filepath.Join(dir, "cli"), filepath.Join(dir, "log")
 	script := "#!/bin/sh\nwhile IFS= read -r line; do\nprintf '%s\\n' \"$line\" >> '" + log + "'\n" +
 		"id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\ncase \"$line\" in\n" + cases + "\nesac\ndone\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, bin, script)
 	return bin, log
 }
 

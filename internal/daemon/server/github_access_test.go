@@ -22,6 +22,7 @@ import (
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/sandboxgithub"
+	"glitched-nova/internal/testscript"
 )
 
 // The test binary stands in for novad in the sandbox's gh and git helper.
@@ -70,12 +71,8 @@ case "$*" in
 esac
 exit 1
 `
-	if err := os.WriteFile(hubGH, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho \"token=$GH_TOKEN\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, hubGH, script)
+	testscript.Write(t, filepath.Join(bin, "gh"), "#!/bin/sh\necho \"token=$GH_TOKEN\"\n")
 
 	exe, err := os.Executable()
 	if err != nil {

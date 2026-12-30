@@ -11,6 +11,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // fakeCodex runs quit in its first tries, of which it writes a line each to
@@ -43,9 +44,7 @@ while read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, bin, script)
 	reg := provider.NewRegistry(provider.NewCodexAdapter(provider.CodexConfig{BinaryPath: bin, Env: map[string]string{"CODEX_HOME": f.dir}}))
 	captain := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"Noted."}, Outcome: "settled"})
 	captain.SetDriverID("mock-cap")
@@ -186,9 +185,10 @@ func TestQuitOfAResumedTurnIsTriedOnceMore(t *testing.T) {
 	raw, _ := os.ReadFile(bin)
 	broken := strings.Replace(string(raw), "*'\"method\":\"turn/start\"'*)", "*'\"method\":\"turn/start\"'*)\n    if [ \"$(wc -l < \""+f.dir+"/starts\")\" = 2 ]; then echo broke >&2; exit 1; fi", 1)
 	broken = strings.Replace(broken, `thread/start"'*)`, `thread/start"'*|*'"method":"thread/resume"'*)`, 1)
-	if broken == string(raw) || os.WriteFile(bin, []byte(broken), 0o755) != nil {
+	if broken == string(raw) {
 		t.Fatal("the fake was not changed")
 	}
+	testscript.Write(t, bin, broken)
 	if _, err := f.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: f.thread.ID, Text: "Go on"}); err != nil {
 		t.Fatal(err)
 	}
