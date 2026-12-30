@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1915,7 +1916,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 	inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, host.Sandbox)
 	if isSandboxNotFound(err) {
 		s.noteSandboxGone(ctx, host)
-		return nil, s.errIfMachineDeleted(host.ID)
+		return nil, cmp.Or(s.errIfMachineDeleted(host.ID), err)
 	}
 	if err != nil {
 		return nil, err
