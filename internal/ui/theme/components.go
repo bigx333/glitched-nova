@@ -94,6 +94,8 @@ func initFallbacks() {
 			"slider.horizontal.3":                parse(`<line x1="2" y1="4" x2="14" y2="4"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="12"/><circle cx="10.5" cy="4" r="1.3" fill="currentColor"/><circle cx="5" cy="8" r="1.3" fill="currentColor"/><circle cx="9" cy="12" r="1.3" fill="currentColor"/>`),
 			"paintbrush":                         parse(`<path d="M13.5 2.5L7 9"/><path d="M6.8 8.8a2.3 2.3 0 0 0-3.3 1.5c-.2 1.4-.6 2-1.5 2.7 2 .8 4.6.5 5.5-1a2.3 2.3 0 0 0-.7-3.2z"/>`),
 			"bell":                               parse(`<path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.2H2.8L4 11z"/><path d="M6.8 14.2h2.4"/>`),
+			"bell.badge":                         parse(`<path d="M9 3.1A4 4 0 0 0 4 7v4l-1.2 1.2h10.4L12 11V9"/><path d="M6.8 14.2h2.4"/><circle cx="12" cy="4.5" r="1.7"/>`),
+			"folder.badge.plus":                  parse(`<path d="M14 7.5V6a1.5 1.5 0 0 0-1.5-1.5H8L6.5 3h-3A1.5 1.5 0 0 0 2 4.5V12a1.5 1.5 0 0 0 1.5 1.5H8"/><path d="M12 9.5v5M9.5 12h5"/>`),
 			"command":                            parse(`<path d="M6 6h4v4H6z"/><path d="M6 6H4.2A1.8 1.8 0 1 1 6 4.2V6zM10 6V4.2A1.8 1.8 0 1 1 11.8 6H10zM10 10h1.8a1.8 1.8 0 1 1-1.8 1.8V10zM6 10v1.8A1.8 1.8 0 1 1 4.2 10H6z"/>`),
 			"cpu":                                parse(`<rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6.3 2v2M9.7 2v2M6.3 12v2M9.7 12v2M2 6.3h2M2 9.7h2M12 6.3h2M12 9.7h2"/>`),
 			"person.2":                           parse(`<circle cx="6" cy="5.5" r="2.2"/><path d="M2 13a4 4 0 0 1 8 0"/><path d="M10.5 3.6a2.2 2.2 0 0 1 0 3.9M11.8 9.6A4 4 0 0 1 14 13"/>`),

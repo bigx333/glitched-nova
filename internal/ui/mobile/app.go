@@ -950,12 +950,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		return bar.Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, tabTitles[TabAgents]) - trailing.Get()
 	}
 	navBar("mobile-top-header", titleFn, func() {
-		showNewBtn := func() bool {
-			_ = s.track()
-			_ = st.Track(state.DomainThreads)
-			return s.activeTabSig.Get() == TabChat && s.chatTabThreadID(st) != ""
-		}
-		ui.Show(showNewBtn, func() {
+		ui.Show(func() bool { return s.chatOnTab(st) }, func() {
 			Button("mobile-chat-new-btn", ButtonSpec{
 				Variant:     ButtonGhost,
 				Compact:     true,
@@ -981,7 +976,10 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			// A page's title needs the room.
-			ui.Show(func() bool { return !onPage() }, func() { renderHubStatusPill(st, s) })
+			ui.Show(func() bool { return !onPage() }, func() {
+				renderHubStatusPill(st, s)
+				searchButton(s)
+			})
 			renderThreadMenuButton(st, s)
 		})
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
@@ -1141,6 +1139,13 @@ func renderMobileCLIUpdateIcon(st *state.AppState, s *Shell) {
 	})
 }
 
+// chatOnTab says that the Chat tab shows a chat, not a new thread.
+func (s *Shell) chatOnTab(st *state.AppState) bool {
+	_ = s.track()
+	_ = st.Track(state.DomainThreads)
+	return s.activeTabSig.Get() == TabChat && s.chatTabThreadID(st) != ""
+}
+
 // renderHubStatusPill builds the hub status in the nav bar: a state dot and
 // the hub name, with no outline and no fill.
 func renderHubStatusPill(st *state.AppState, s *Shell) {
@@ -1174,11 +1179,14 @@ func renderHubStatusPill(st *state.AppState, s *Shell) {
 			}),
 			style.NoShrink(true),
 		)
-		LabelBind(Meta, labelFn, style.Color{}).Style(
-			style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
-			style.SingleLine(true),
-			style.MaxWidth(navSideMax),
-		)
+		// A chat's bar has more buttons, and a title that needs the room.
+		ui.Show(func() bool { return !s.chatOnTab(st) }, func() {
+			LabelBind(Meta, labelFn, style.Color{}).Style(
+				style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
+				style.SingleLine(true),
+				style.MaxWidth(navSideMax),
+			)
+		})
 	})
 }
 

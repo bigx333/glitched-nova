@@ -1,0 +1,216 @@
+package mobile
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/shell"
+	"glitched-nova/internal/ui/state"
+)
+
+func searchPhone(t *testing.T) (*state.AppState, *Shell, *ui.Tester) {
+	st, sh, tt := navPhone(t)
+	st.IssueStates = phoneIssueStates()
+	st.Issues = []protocol.Issue{{ID: "i1", Code: "ENG-7", Title: "Quokka leaks", StateID: st.IssueStates[0].ID}}
+	st.Pulls = []protocol.PullRequest{{ID: "p1", Number: 12, Title: "Feed the wombat", RepoFullName: "o/r"}}
+	st.Touch(state.DomainData)
+	return st, sh, tt
+}
+
+func search(t *testing.T, tt *ui.Tester, query string) {
+	t.Helper()
+	tapByLabel(t, tt, "Search")
+	advanceFrames(tt, 300*time.Millisecond)
+	tt.Type(query) // the field has the keyboard
+	advanceFrames(tt, 300*time.Millisecond)
+}
+
+func query(sh *Shell) string { return perHub(sh, newSearchUI).query.Peek() }
+
+// everyResult is all that the desktop's palette can show, also in a thread and
+// beyond the number of results that it lists.
+func everyResult(st *state.AppState) []shell.PaletteItem {
+	var all []shell.PaletteItem
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "n1"})
+	for _, q := range []string{"", "a"} {
+		shell.PaletteItems(st, q, func(it shell.PaletteItem) bool {
+			if !slices.ContainsFunc(all, func(o shell.PaletteItem) bool { return o.ID == it.ID }) {
+				all = append(all, it)
+			}
+			return false
+		})
+	}
+	return all
+}
+
+// A new action, page or setting of the desktop's palette fails this until the
+// phone opens it or says why not.
+func TestSearchOpensWhatTheDesktopFindsOrExplains(t *testing.T) {
+	st, sh, _ := searchPhone(t)
+	all := everyResult(st)
+	if len(all) < 60 {
+		t.Fatalf("only %d results", len(all))
+	}
+	for _, it := range all {
+		page := string(it.Route.Kind)
+		if it.Route.Kind == state.RouteSettings {
+			page = settingsPage(it.Route.Section)
+		}
+		opens, why := sh.resultOpener(st, it) != nil, searchOmits[it.ID]+notOnPhone[page]
+		if it.Route.Kind == state.RouteDrive && it.Route.Section != "" {
+			why = "" // these are pages of their own here
+		}
+		if opens == (why != "") {
+			t.Errorf("%s (%s): opens %v, but the reason it is missing is %q", it.ID, it.Title, opens, why)
+		}
+	}
+	for id := range searchOmits {
+		if !slices.ContainsFunc(all, func(it shell.PaletteItem) bool { return it.ID == id }) {
+			t.Errorf("%s is no result of the desktop", id)
+		}
+	}
+}
+
+func TestSearchFromEveryTabAndBack(t *testing.T) {
+	st, sh, tt := searchPhone(t)
+	sh.LastThreadID = "n3"
+	for _, tab := range []int{TabInbox, TabChat, TabAgents, TabIssues, TabMore} {
+		for _, c := range []struct {
+			query, result string
+			there         func() bool
+		}{
+			{"Chat 17", "thr-n17", func() bool { return sh.ActiveThreadID == "n17" }},
+			{"quokka", "iss-i1", func() bool { return sh.ActiveTab == TabIssues && sh.issues.open.Peek() == "i1" }},
+			{"wombat", "pr-p1", func() bool { return sh.Page == PageRef{pullsPage, "p1"} }},
+			{"automations", "nav-automations", func() bool { return sh.Page == PageRef{Key: automationsPage} }},
+			{"drive mcp", "nav-drive-mcp", func() bool {
+				return sh.Page == PageRef{Key: explorePage} && perHub(sh, newExploreUI).tab.Peek() == exploreServers
+			}},
+			{"completion chime", "set-notifications-completion-sound", func() bool { return sh.Page == PageRef{Key: settingsPage("notifications")} }},
+			{"Fix README.md", "quick-new-thread", func() bool { return sh.ComposingNew && strings.HasPrefix(sh.DraftText, "Fix README.md") }},
+			{"> add project", "act-add-project", func() bool { return sh.ComposingNew && sh.ProjectSheetOpen }},
+		} {
+			sh.openTab(tab)
+			advanceFrames(tt, 300*time.Millisecond)
+			search(t, tt, c.query)
+			if query(sh) != c.query {
+				t.Fatalf("tab %d: typed %q, the search has %q", tab, c.query, query(sh))
+			}
+			items := shell.PaletteItems(st, c.query, func(it shell.PaletteItem) bool { return sh.resultOpener(st, it) != nil })
+			i := slices.IndexFunc(items, func(it shell.PaletteItem) bool { return it.ID == c.result })
+			if i < 0 {
+				t.Fatalf("%q doesn't find %s", c.query, c.result)
+			}
+			label := items[i].Title
+			if items[i].Subtitle != "" {
+				label += ", " + items[i].Subtitle
+			}
+			tt.Resize(390, 4000)
+			tt.Frame()
+			tapByLabel(t, tt, label)
+			tt.Resize(390, 844)
+			advanceFrames(tt, 300*time.Millisecond)
+			if !c.there() {
+				t.Fatalf("tab %d: %s led to tab %d, page %+v, chat %q", tab, c.result, sh.ActiveTab, sh.Page, sh.ActiveThreadID)
+			}
+			sh.ProjectSheetOpen = false
+			sh.projectSheetSig.Set(false)
+			advanceFrames(tt, 600*time.Millisecond)
+			back(tt)
+			if sh.Page.Key != searchPage || query(sh) != c.query || sh.ActiveThreadID != "" || sh.ComposingNew {
+				t.Fatalf("tab %d: back from %s led to %+v with %q", tab, c.result, sh.Page, query(sh))
+			}
+			back(tt)
+			if sh.ActiveTab != tab || sh.Page != (PageRef{}) || len(sh.trail) != 0 {
+				t.Fatalf("back from the search led to tab %d, %+v", sh.ActiveTab, sh.Page)
+			}
+		}
+	}
+}
+
+// The results come back at the place where they were left.
+func TestSearchKeepsItsPlace(t *testing.T) {
+	st, sh, tt := searchPhone(t)
+	tt.Frame()
+	search(t, tt, "Chat")
+	sh.scroll.ScrollTo(0, 400)
+	advanceFrames(tt, 300*time.Millisecond)
+	y := sh.scroll.Y()
+	sh.openThread(st, "n9")
+	advanceFrames(tt, 300*time.Millisecond)
+	back(tt)
+	if y < 300 || sh.scroll.Y() != y {
+		t.Fatalf("left at %v, back at %v", y, sh.scroll.Y())
+	}
+	perHub(sh, newSearchUI).query.Set("Chat 1")
+	advanceFrames(tt, 300*time.Millisecond)
+	if sh.scroll.Y() != 0 {
+		t.Fatalf("other results start at %v", sh.scroll.Y())
+	}
+}
+
+// The results have the desktop's order, without what the phone can't open.
+func TestSearchHasTheDesktopsOrder(t *testing.T) {
+	st, sh, tt := searchPhone(t)
+	search(t, tt, "th")
+	tt.Resize(390, 6000)
+	advanceFrames(tt, 300*time.Millisecond)
+	var want, got []string
+	for _, it := range shell.PaletteItems(st, "th", func(it shell.PaletteItem) bool { return sh.resultOpener(st, it) != nil }) {
+		want = append(want, it.Title)
+	}
+	for _, text := range tt.Texts() {
+		if len(got) < len(want) && text == want[len(got)] {
+			got = append(got, text)
+		}
+	}
+	if len(want) < 10 || !slices.Equal(got, want) {
+		t.Fatalf("shows %q, want %q", got, want)
+	}
+}
+
+func TestSearchFilters(t *testing.T) {
+	_, sh, tt := searchPhone(t)
+	search(t, tt, "quokka")
+	tapByLabel(t, tt, "Filter by kind")
+	tt.Type("issue")
+	advanceFrames(tt, 300*time.Millisecond)
+	if query(sh) != "quokka kind:issue" || !tt.HasText("ENG-7 Quokka leaks") || tt.HasText("Quick start") {
+		t.Fatalf("%q shows %q", query(sh), tt.Texts())
+	}
+	tapByLabel(t, tt, "Clear search")
+	tapByLabel(t, tt, "Toggle actions")
+	advanceFrames(tt, 300*time.Millisecond)
+	if !tt.HasText("New Captain") || tt.HasText("Navigation") {
+		t.Fatalf("%q shows %q", query(sh), tt.Texts())
+	}
+}
+
+// Every button in the bar of a tab is on the screen of a narrow phone.
+func TestSearchButtonFitsEveryTab(t *testing.T) {
+	st, sh, tt := searchPhone(t)
+	th, _ := chatThread(st, "n3")
+	th.Kind = protocol.ThreadKindCaptain
+	sh.LastThreadID = "n3"
+	st.CLIUpdates = []protocol.CLIUpdateStatus{{Provider: "claude", Installed: "2.1.0", Latest: "2.2.0", Available: true, Checked: time.Now()}}
+	st.Touch(state.DomainData, state.DomainThreads)
+	tt.Resize(320, 844)
+	for _, tab := range []int{TabInbox, TabChat, TabAgents, TabIssues, TabMore} {
+		sh.openTab(tab)
+		advanceFrames(tt, 300*time.Millisecond)
+		labels := []string{"Search", "CLI updates icon"}
+		if tab == TabChat {
+			labels = append(labels, "Thread menu", "New thread")
+		}
+		for _, label := range labels {
+			if r := findRect(t, tt, label); r.X < 0 || r.X+r.W > 320 || r.W < HitMin || r.H < HitMin {
+				t.Errorf("tab %d: %q is at %+v", tab, label, r)
+			}
+		}
+	}
+}

@@ -95,6 +95,19 @@ func needsYouScene(open bool) func(*mobileGallery) {
 	}
 }
 
+func searchScene(width float32, query string, keyboard bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, 844)
+		g.settle()
+		g.tap("Search")
+		g.settle()
+		g.tt.Type(query)
+		if keyboard {
+			g.tt.SetInsets(47, 0, 336, 0)
+		}
+	}
+}
+
 func inboxBucket(bucket string) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.ActivityBucket = bucket }
 }
@@ -1026,6 +1039,21 @@ func mobileGalleryScenes() []mobileScene {
 			g.tap("Sync issues with GitHub: " + g.st.Projects[0].Name)
 			g.settle()
 			g.tap("Existing ones too")
+		}},
+		{name: "search-390", setup: searchScene(390, "", false)},
+		{name: "search-320", setup: searchScene(320, "a", false)},
+		{name: "search-keyboard-390", setup: searchScene(390, "a", true)},
+		{name: "search-keyboard-320", setup: searchScene(320, "kind:settings", true)},
+		{name: "search-none", setup: searchScene(320, "kind:issue zzzq", true)},
+		{name: "search-button-inbox", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabInbox)(g) }},
+		{name: "search-button-chat", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabChat)(g) }},
+		{name: "search-button-agents", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabAgents)(g) }},
+		{name: "search-button-issues", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabIssues)(g) }},
+		{name: "search-button-more", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabMore)(g) }},
+		{name: "search-button-captain", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 844)
+			openTab(TabChat)(g)
+			g.sh.LastThreadID = g.st.Captains[0].ID
 		}},
 		{name: "settings-appearance-narrow", setup: func(g *mobileGallery) {
 			g.tt.Resize(320, 844)
