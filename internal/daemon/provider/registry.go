@@ -30,6 +30,7 @@ type modelFlagOverride struct {
 
 type refreshFlight struct {
 	done chan struct{}
+	out  []protocol.ProviderInfo // without the flags
 	err  error
 }
 
@@ -236,7 +237,7 @@ func (r *Registry) Refresh(ctx context.Context) ([]protocol.ProviderInfo, error)
 				if fl.err != nil && ctx.Err() == nil {
 					continue
 				}
-				return r.refreshed(fl.err)
+				return r.withFlags(fl.out), fl.err
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -249,31 +250,33 @@ func (r *Registry) Refresh(ctx context.Context) ([]protocol.ProviderInfo, error)
 		}
 		r.mu.Unlock()
 
-		err := r.runRefresh(ctx, adapters)
+		out, err := r.runRefresh(ctx, adapters)
 
 		r.mu.Lock()
+		fl.out = out
 		fl.err = err
 		if r.inFlight == fl {
 			r.inFlight = nil
 		}
 		close(fl.done)
 		r.mu.Unlock()
-		return r.refreshed(err)
+		return r.withFlags(out), err
 	}
 }
 
-// refreshed is what a caller of Refresh gets once the sweep it waited for is
-// over. The flags are those of now: they can change while a sweep goes on.
-func (r *Registry) refreshed(err error) ([]protocol.ProviderInfo, error) {
-	if err != nil {
-		return nil, err
-	}
+// withFlags returns a copy of what a sweep found with the flags of now: they can
+// change while a sweep goes on.
+func (r *Registry) withFlags(found []protocol.ProviderInfo) []protocol.ProviderInfo {
+	out := cloneProviderInfos(found)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return cloneProviderInfos(r.snapshotProvidersLocked()), nil
+	for i := range out {
+		out[i] = r.applyFlagsToProviderLocked(out[i])
+	}
+	return out
 }
 
-func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) error {
+func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) ([]protocol.ProviderInfo, error) {
 	type probeResult struct {
 		id   string
 		info protocol.ProviderInfo
@@ -307,7 +310,7 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) e
 	wg.Wait()
 
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 
 	r.mu.Lock()
@@ -315,9 +318,12 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) e
 		r.probes[res.id] = res.info
 	}
 	r.cacheLoaded = false
+	out := r.rawProbesSnapshotLocked()
 	r.mu.Unlock()
-	_ = r.saveCache() // Nothing to save without a provider.
-	return nil
+	if len(out) > 0 {
+		_ = r.saveCache()
+	}
+	return out, nil
 }
 
 func cloneProviderInfo(p protocol.ProviderInfo) protocol.ProviderInfo {
