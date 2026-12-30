@@ -546,6 +546,11 @@ func TestTurnEndsAsItIsStopped(t *testing.T) {
 	if s, th := c.run(run).Status, c.thread().Status; s != protocol.RunStatusCompleted || th != protocol.ThreadStatusIdle {
 		t.Errorf("the run is %q and the thread %q, want completed and idle", s, th)
 	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if left := c.eng.workLeftLocked(as); left > 0 {
+		t.Errorf("that work can hold a later run for %v", left)
+	}
 }
 
 // Work that may never end holds the run up to a limit, and a server not at all.

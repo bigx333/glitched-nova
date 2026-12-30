@@ -199,16 +199,21 @@ func (e *Engine) stopWait(as *activeSession) {
 		return
 	}
 	// Another goroutine may be about to hold the run or to end its wait. It sees
-	// stoppedAt and needs no thread lock before the run's end is stored. The
-	// limit is for a store that hangs.
-	if held == nil {
+	// stoppedAt and needs no thread lock before the run's end is stored.
+	as.awaitRelease(held)
+}
+
+// awaitRelease waits until the store no longer has w, if any, as waiting. The
+// limit is for a store that hangs.
+func (as *activeSession) awaitRelease(w *waitingRun) {
+	if w == nil {
 		return
 	}
 	limit := time.NewTimer(stopWaitLimit)
 	defer limit.Stop()
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
-	for as.isHeld(held) {
+	for as.isHeld(w) {
 		select {
 		case <-tick.C:
 		case <-limit.C:

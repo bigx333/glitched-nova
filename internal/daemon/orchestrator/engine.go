@@ -377,7 +377,7 @@ type activeSession struct {
 	// know yet, it goes on by wakeBy. held is the run held for it, from the end
 	// of its turn until its own end is stored, and waiting is the same run while
 	// only the work can end it, see background.go. Work from before stoppedAt
-	// holds no run, nor does the run stoppedRunID.
+	// holds no run. stoppedRunID is the run that was active then.
 	work      []provider.BackgroundWork
 	wakeBy    time.Time
 	held      *waitingRun
@@ -3878,10 +3878,12 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 
 	// While a stop still finds the session.
 	as.mu.Lock()
-	held := takeWaitLocked(as)
+	w, held := takeWaitLocked(as), as.held
 	as.mu.Unlock()
-	if held != nil {
-		e.endWait(as, held, protocol.RunStatusFailed, "the agent's process ended while its background work was running", true)
+	if w != nil {
+		e.endWait(as, w, protocol.RunStatusFailed, "the agent's process ended while its background work was running", true)
+	} else {
+		as.awaitRelease(held)
 	}
 
 	e.sessionsMu.Lock()
@@ -4808,9 +4810,12 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		fu = &followUpTurn{runID: runID, steerID: ids[0], extraSteers: append([]string(nil), ids[1:]...)}
 		as.followUp = fu
 	}
+	if as.stoppedRunID == runID { // Nor does work count that it reported since.
+		as.stoppedAt, as.wakeBy = time.Now(), time.Time{}
+	}
 	// Work in the background holds it open too, see background.go.
 	var held *waitingRun
-	if drain && as.lastSettledRunID != "" && !as.closed && !isolatedWorktree && as.stoppedRunID != runID && (!as.wakeBy.IsZero() || e.workLeftLocked(as) > 0) {
+	if drain && as.lastSettledRunID != "" && !as.closed && !isolatedWorktree && (!as.wakeBy.IsZero() || e.workLeftLocked(as) > 0) {
 		held = &waitingRun{runID: runID, stopEpoch: runStopEpoch, managedSubagent: managedSubagent, since: time.Now()}
 		as.held = held
 	}
@@ -4970,17 +4975,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	// Preserve waiting / needs_attention when persistent runtime requests
 	// (such as non-blocking clarify_questions cards) remain pending.
 	needsAttention := false
-	storedStatus, completedAt := runStatus, &now
-	if held != nil {
-		as.mu.Lock()
-		if as.stoppedAt.After(held.since) { // holdRun ends it.
-			storedStatus = protocol.RunStatusInterrupted
-		} else {
-			storedStatus, completedAt = protocol.RunStatusWaiting, nil
-			threadStatus = protocol.ThreadStatusBackground
-		}
-		as.mu.Unlock()
-	}
 	if pendingReqs, perr := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{
 		ThreadID: as.threadID,
 		Status:   protocol.RequestStatusPending,
@@ -5019,6 +5013,20 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, &ce)
 		} else {
 			_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, nil)
+		}
+	}
+	storedStatus, completedAt := runStatus, &now
+	if held != nil {
+		as.mu.Lock()
+		stopped := as.stoppedAt.After(held.since)
+		as.mu.Unlock()
+		if stopped { // holdRun ends it.
+			storedStatus = protocol.RunStatusInterrupted
+		} else {
+			storedStatus, completedAt = protocol.RunStatusWaiting, nil
+			if !needsAttention {
+				threadStatus = protocol.ThreadStatusBackground
+			}
 		}
 	}
 	_ = e.store.UpdateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
