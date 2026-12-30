@@ -78,8 +78,8 @@ func New() *State {
 type OpenFile struct {
 	Buffer *editor.Buffer
 	Base   string // The digest of the file that the edit began from, or "" if unknown.
-	// draft is set when the text is unsaved whatever the buffer says, as the
-	// version that the buffer knows as saved was taken away.
+	// draft is set when the text is unsaved whatever the buffer says: the version
+	// that the buffer knows as saved was taken away, or a save may have replaced it.
 	draft bool
 }
 
@@ -97,6 +97,16 @@ func (ds *State) OnlyDrafts() *State {
 		}
 	}
 	return next
+}
+
+// Holds reports whether b is the text of an open file.
+func (ds *State) Holds(b *editor.Buffer) bool {
+	for _, of := range ds.Open {
+		if of.Buffer == b {
+			return true
+		}
+	}
+	return false
 }
 
 // GivenUp is an open file as it was when the user agreed to lose its edits.
@@ -379,6 +389,11 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 			BaseSHA256: base,
 		}, &entry)
 	}, func(err error) {
+		if state.IsConflict(err) && base != nil && *base == "" && ds.Gone(volID, cleanPath) {
+			// It is there after all, so its name is taken.
+			ds.Entries[volID] = append(ds.Entries[volID], protocol.DriveEntry{VolumeID: volID, Path: cleanPath})
+			ds.FetchVolume(st, volID, true)
+		}
 		if state.IsConflict(err) && onConflict != nil {
 			onConflict()
 			return
@@ -770,6 +785,19 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 	if ds.Gone(volID, relPath) {
 		base = new(string) // Only if it is still gone.
 	}
+	keepBoth := func(mine string, taken func()) {
+		ds.Write(st, volID, mine, text, "Added "+mine, new(string), func() {
+			// What was typed since goes along, unsaved.
+			of.Buffer.MarkSavedAt(sent)
+			delete(ds.Open, key)
+			k := ReadKey(volID, mine)
+			ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
+			ds.FetchFile(st, volID, relPath, true)
+			moved(mine)
+			st.PushToast(state.ToastSuccess, "Drive saved", "Your text is in "+mine)
+		}, taken)
+	}
+	of.draft = true // until it is known what was saved
 	ds.Write(st, volID, relPath, text, "Updated "+relPath, base, saved, func() {
 		st.Modal = &state.ModalState{
 			Kind:         "confirm",
@@ -782,20 +810,11 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 			},
 			AltLabel: "Keep Both",
 			OnAlt: func() {
-				mine := relPath
-				if !ds.Gone(volID, relPath) {
-					mine = ds.FreePath(volID, relPath)
+				if ds.Gone(volID, relPath) {
+					keepBoth(relPath, func() { keepBoth(ds.FreePath(volID, relPath), nil) })
+				} else {
+					keepBoth(ds.FreePath(volID, relPath), nil)
 				}
-				ds.Write(st, volID, mine, text, "Added "+mine, new(string), func() {
-					// What was typed since goes along, unsaved.
-					of.Buffer.MarkSavedAt(sent)
-					delete(ds.Open, key)
-					k := ReadKey(volID, mine)
-					ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
-					ds.FetchFile(st, volID, relPath, true)
-					moved(mine)
-					st.PushToast(state.ToastSuccess, "Drive saved", "Your text is in "+mine)
-				}, nil)
 			},
 		}
 		st.Touch(state.DomainModal)

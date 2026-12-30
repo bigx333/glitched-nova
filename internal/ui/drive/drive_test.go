@@ -23,6 +23,7 @@ type fakeHub struct {
 	during  func(method string) // while a call is answered
 	writes  []protocol.DriveWriteParams
 	text    string // of every file, and its digest
+	made    string // a file that is there, too
 }
 
 func (h *fakeHub) Call(_ context.Context, method string, params, result any) error {
@@ -33,6 +34,9 @@ func (h *fakeHub) Call(_ context.Context, method string, params, result any) err
 		res := protocol.DriveTreeResult{}
 		for i := range h.version {
 			res.Entries = append(res.Entries, protocol.DriveEntry{Path: fmt.Sprintf("%d.md", i+1), Size: 1})
+		}
+		if h.made != "" {
+			res.Entries = append(res.Entries, protocol.DriveEntry{Path: h.made})
 		}
 		answer = res
 	case protocol.MethodDriveVersions:
@@ -48,6 +52,9 @@ func (h *fakeHub) Call(_ context.Context, method string, params, result any) err
 		answer = protocol.FileContent{Content: h.text, SHA256: h.text}
 	case protocol.MethodDriveWrite:
 		p := params.(protocol.DriveWriteParams)
+		if h.made == p.Path && p.BaseSHA256 != nil && *p.BaseSHA256 == "" {
+			return protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
+		}
 		h.writes = append(h.writes, p)
 		h.text = p.Content
 		h.version++
@@ -494,5 +501,65 @@ func TestUploadsOfOneName(t *testing.T) {
 	upload("first")
 	if len(hub.writes) != 2 || hub.writes[0].Path != "uploads/a.md" || hub.writes[1].Path != "uploads/a-2.md" || hub.writes[1].Content != "second" {
 		t.Errorf("wrote %+v", hub.writes)
+	}
+}
+
+// A text that is as it was before a save began is unsaved until the save is over:
+// it may have replaced it.
+func TestUndoWhileSavingIsKept(t *testing.T) {
+	hub := &fakeHub{version: 1, text: "old"}
+	st, ds, show := follow(t, hub)
+	show()
+	of := &OpenFile{Buffer: editor.NewBuffer("old"), Base: "old"}
+	ds.Open[ReadKey("vol", "1.md")] = of
+	of.Buffer.Set("new")
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			of.Buffer.Set("old")
+			if ds.OnlyDrafts().Modified("vol", "1.md") != of {
+				t.Error("it is gone when the hub is left")
+			}
+		}
+	}
+	ds.Save(st, "vol", "1.md", nil)
+	if ds.Modified("vol", "1.md") != of {
+		t.Error("it is gone after the save")
+	}
+	if of.Buffer.Set("new"); of.Modified() {
+		t.Error("the saved text is unsaved")
+	}
+}
+
+// Keep Both makes a copy also if the file that was gone is there again.
+func TestKeepBothOfAFileMadeAgain(t *testing.T) {
+	for _, asked := range []bool{false, true} { // made again before the question, or after it
+		hub := &fakeHub{version: 1, text: "theirs"}
+		st, ds, show := follow(t, hub)
+		show()
+		of := &OpenFile{Buffer: editor.NewBuffer("old"), Base: "old"}
+		of.Buffer.Set("mine")
+		ds.Open[ReadKey("vol", "gone.md")] = of
+		if asked {
+			hub.fail = protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
+		} else {
+			hub.made = "gone.md"
+		}
+		to := ""
+		ds.Save(st, "vol", "gone.md", func(name string) { to = name })
+		if st.Modal == nil {
+			t.Fatal("it doesn't ask")
+		}
+		if hub.fail = nil; asked {
+			ds.FetchVolume(st, "vol", true)
+			if !ds.Gone("vol", "gone.md") {
+				t.Fatal("it isn't gone")
+			}
+			hub.made = "gone.md"
+		}
+		st.Modal.OnAlt()
+		if to != "gone-2.md" || len(ds.Open) != 1 || ds.Open[ReadKey("vol", to)] == nil {
+			t.Errorf("asked %v: the copy is %q; %d files are open", asked, to, len(ds.Open))
+		}
 	}
 }

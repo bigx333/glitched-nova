@@ -55,7 +55,8 @@ func (ds *driveUI) take(st *state.AppState, f *openFile, at driveAt) {
 		f.loaded.Set(true)
 	} else if why == "" && ds.ReadFetched[key] {
 		text := ds.Contents[at.volume][at.file]
-		if !f.loaded.Peek() || f.code.Buffer.String() != text {
+		// After Keep Both the copy has the buffer.
+		if !f.loaded.Peek() || ds.Holds(f.code.Buffer) || f.code.Buffer.String() != text {
 			f.file = panes.ThreadFile{}
 			f.show(panes.ThreadFile{FileContent: protocol.FileContent{Kind: "text", Content: text, Size: int64(len(text))}}, f.loaded.Peek())
 		}

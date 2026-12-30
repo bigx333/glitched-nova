@@ -367,6 +367,13 @@ func TestPhoneDriveFileIsEdited(t *testing.T) {
 	if mine == "plan.md" || hub.files[mine] != "# Both" || hub.files["plan.md"] != "theirs" {
 		t.Errorf("on %q: %q", mine, hub.files)
 	}
+	// Each has its own text, even if the texts are the same.
+	hub.files["plan.md"] = "# Both"
+	st.DriveVolumes[0].CurrentVersion++
+	st.Notify()
+	if first := openDriveFile(tt, sh, "plan.md"); first.code.Buffer.String() != "# Both" || first.code.Buffer == openDriveFile(tt, sh, mine).code.Buffer {
+		t.Error("the copy and the first file are edited as one")
+	}
 
 	press(t, tt, "Delete file")
 	if slices.Contains(hub.calls, protocol.MethodDriveDelete+" "+mine) {
