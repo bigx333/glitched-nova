@@ -641,6 +641,9 @@ func TestDeleteHostTakesItsSandboxRecord(t *testing.T) {
 	if _, err := s.GetSandbox(ctx, "sb"); err != nil {
 		t.Errorf("the record went with another host: %v", err)
 	}
+	if _, err := s.AddSandbox(ctx, sb, since); err != nil {
+		t.Errorf("work on the sandbox of the other host: %v", err)
+	}
 	if err := s.DeleteHost(ctx, "h"); err != nil {
 		t.Fatal(err)
 	}
@@ -655,5 +658,34 @@ func TestDeleteHostTakesItsSandboxRecord(t *testing.T) {
 	}
 	if _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); err != nil {
 		t.Errorf("found again: %v", err)
+	}
+}
+
+// host.add makes a host without the record of its sandbox. A list that began
+// before the host was removed must not bring it back.
+func TestDeleteHostWithoutARecordStaysGone(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	sb := protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderDocker, HostID: "h"}
+	host := protocol.Host{ID: "h", Name: "h", Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: " sb "}}
+	if _, err := s.UpsertHost(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	since := s.SandboxRemovals()
+	if err := s.DeleteHost(ctx, "h"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, since); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an older list made the record: %v", err)
+	}
+	if _, err := s.SaveSandboxHost(ctx, host, "sb"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("and the host: %v", err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); err != nil {
+		t.Errorf("a newer list: %v", err)
 	}
 }

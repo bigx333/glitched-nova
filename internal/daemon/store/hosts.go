@@ -253,7 +253,12 @@ func (s *Store) SetSandboxProjects(ctx context.Context, hostID string, projects 
 func (s *Store) DeleteHost(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	return s.lockedIf(ctx, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, id), func(w *sqlite.DB) error {
-		sandboxes, err := w.Query(ctx, `SELECT provider_id, id FROM sandbox_instances WHERE host_id = ?`, id)
+		// A host that was added by hand can be all there is of its sandbox. Work
+		// that began before must not bring that one back either.
+		sandboxes, err := w.Query(ctx, `SELECT provider_id, id FROM sandbox_instances WHERE host_id = ?1
+			UNION SELECT p, sb FROM (SELECT json_extract(sandbox_json, '$.providerId') p, trim(json_extract(sandbox_json, '$.sandboxId')) sb
+				FROM hosts WHERE id = ?1 AND json_valid(sandbox_json))
+			WHERE NOT EXISTS (SELECT 1 FROM sandbox_instances WHERE provider_id = p AND id = sb AND host_id NOT IN ('', ?1))`, id)
 		if err != nil {
 			return err
 		}
