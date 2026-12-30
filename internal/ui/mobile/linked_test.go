@@ -253,6 +253,20 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "The folder of capy-swarm is missing on the hub's machine.", "None in the lists that could be loaded.")
+
+	// Nothing is linked, and reading again says so too.
+	*st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{FetchedAt: tt.Now()}
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, none)
+	hub.mu.Lock()
+	hub.gate = make(chan struct{})
+	hub.mu.Unlock()
+	st.AttachWindow(&mygo.Window{})
+	refreshLinked(st, tt.Now(), refreshing, reading)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "Loading pull requests…")
+	wantNoTexts(t, tt, none)
 }
 
 // What was merged on GitHub meanwhile shows when the page opens again.
