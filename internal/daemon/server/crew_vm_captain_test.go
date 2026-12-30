@@ -154,9 +154,8 @@ func TestCrewStartFromTheProjectsDefaultBranch(t *testing.T) {
 		"the hub": crew.spawn(t, crewParams("Painter")), "a VM": f.start(t, crewParams("Builder")),
 		"a VM, started by crew on the hub,": *waitLaunch(t, f.app, mate.ID, protocol.LaunchDone).Thread,
 	} {
-		p, err := f.app.ProjectGet(t.Context(), th.ProjectID)
-		if err != nil || p.DefaultBranch != develop {
-			t.Errorf("crew of a Captain on %s works on %+v, %v", where, p, err)
+		if th.Branch != develop {
+			t.Errorf("crew of a Captain on %s started on %q", where, th.Branch)
 		}
 	}
 	// Without a repository, a base branch means nothing.
