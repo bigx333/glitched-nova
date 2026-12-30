@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -896,11 +897,18 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if r != nil && r.engine != nil && status != protocol.RunStatusCompleted {
 		go r.engine.passUpNewsOfEnded(threadID)
 	}
-	// Only react to completed or failed runs — NEVER wake on aborted/interrupted.
-	if status != protocol.RunStatusCompleted && status != protocol.RunStatusFailed {
+	if r == nil || r.engine == nil || r.store == nil || r.engine.closed.Load() {
 		return
 	}
-	if r == nil || r.engine == nil || r.store == nil || r.engine.closed.Load() {
+	runs := []string{runID}
+	told := func() {
+		if err := r.store.RunEndsTold(context.Background(), runs...); err != nil {
+			log.Printf("crew thread %s: note the end of run %s: %v", threadID, runID, err)
+		}
+	}
+	// Only react to completed or failed runs — NEVER wake on aborted/interrupted.
+	if status != protocol.RunStatusCompleted && status != protocol.RunStatusFailed {
+		told()
 		return
 	}
 	threadID = strings.TrimSpace(threadID)
@@ -911,6 +919,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if slices.Contains(r.engine.carriedBy(threadID), runID) {
 		return // The run that takes over reports for both.
 	}
+	runs = append(runs, r.engine.carriedBy(threadID)...)
 
 	r.mu.Lock()
 	if !r.active || r.stopped {
@@ -929,6 +938,10 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		return
 	} // Managed completions are read from SQLite.
 	captain, err := r.store.CrewCaptain(ctx, crew.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		log.Printf("crew thread %s: look up its Captain: %v", crew.ID, err)
+		return // The next start tells it.
+	}
 	elsewhere := err == nil
 	var (
 		parent protocol.Thread
@@ -941,15 +954,19 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		parent, elsewhere = starter, false
 	}
 	if !elsewhere && parent.ID == "" {
-		var ok bool
-		if parent, ok = r.resolveCaptainThread(ctx, crew); !ok {
+		if parent, err = r.resolveCaptainThread(ctx, crew); errors.Is(err, store.ErrNotFound) {
+			told() // Nobody is there to tell.
+			return
+		} else if err != nil {
+			log.Printf("crew thread %s: look up its Captain: %v", crew.ID, err)
 			return
 		}
 	}
 
-	// Its own final report has the news already.
+	// Its own final report has the news already, but not that of the runs it took over.
 	target := firstNonEmpty(parent.ID, captain.ParentThreadID, captain.CaptainID)
-	if v, ok := r.engine.finalReports.Load(threadID); ok && status == protocol.RunStatusCompleted && v == runID+" "+target {
+	if v, ok := r.engine.finalReports.Load(threadID); ok && status == protocol.RunStatusCompleted && v == runID+" "+target && len(runs) == 1 {
+		told()
 		return
 	}
 	// The ID is the same whenever this end is told again. A run a steer's
@@ -961,8 +978,8 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	}
 	summary := r.engine.buildCrewCompletionSummary(ctx, crew, runID, status, errMsg)
 	if elsewhere {
-		_, err = r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary})
-	} else if err = r.engine.keepNews(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary, CaptainID: crew.CaptainID}); err == nil {
+		_, err = r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary}, runs...)
+	} else if err = r.engine.keepNews(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary, CaptainID: crew.CaptainID}, runs...); err == nil {
 		r.schedule(target)
 	}
 	if err != nil {
@@ -970,28 +987,31 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	}
 }
 
-func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, bool) {
+func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, error) {
 	candidate := strings.TrimSpace(crew.CaptainID)
 	viaCaptainID := candidate != ""
 	if !viaCaptainID {
 		candidate = strings.TrimSpace(crew.ParentThreadID)
 	}
 	if candidate == "" || candidate == crew.ID {
-		return protocol.Thread{}, false
+		return protocol.Thread{}, store.ErrNotFound
 	}
 
 	parent, err := r.store.GetThread(ctx, candidate)
-	if err != nil || parent.ID == "" || parent.ID == crew.ID {
-		return protocol.Thread{}, false
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if parent.ID == "" || parent.ID == crew.ID {
+		return protocol.Thread{}, store.ErrNotFound
 	}
 	if parent.Archived || parent.ArchivedAt != nil {
-		return protocol.Thread{}, false
+		return protocol.Thread{}, store.ErrNotFound
 	}
 	isCaptainWake := viaCaptainID || parent.Kind == protocol.ThreadKindCaptain
 	if !isCaptainWake && crew.Kind != protocol.ThreadKindSubagent {
-		return protocol.Thread{}, false
+		return protocol.Thread{}, store.ErrNotFound
 	}
-	return parent, true
+	return parent, nil
 }
 
 func (r *Engine) buildCrewCompletionSummary(

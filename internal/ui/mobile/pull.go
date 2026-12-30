@@ -10,9 +10,11 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/prcontrols"
 	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -35,6 +37,7 @@ func pullParts(pr *protocol.PullRequest, comments int) []pullPart {
 		}
 	}
 	several("check", len(pr.Checks))
+	out = append(out, pullPart{kind: "actions", key: "actions"})
 	if len(pr.Reviews) > 0 {
 		out = append(out, pullPart{kind: "reviews", key: "reviews"})
 		several("review", len(pr.Reviews))
@@ -44,7 +47,7 @@ func pullParts(pr *protocol.PullRequest, comments int) []pullPart {
 	return out
 }
 
-// renderPull shows one pull request to read: the desktop's Overview tab.
+// renderPull shows one pull request: what the desktop's Overview tab has.
 func renderPull(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 	s.ensureMarkdownLinks(st)
 	s.bindMarkdownTheme(st)
@@ -74,7 +77,9 @@ func renderPull(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 				}).Key("mobile-pull-scroll").TrackScroll(s.screenScroll(st)).
 					Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 24, ScreenMargin))
 			})
+			renderPullCommentBox(st, ps, id)
 		})
+		renderPullReviewSheet(st, ps, id)
 	}, func() {
 		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Dynamic(func() {
@@ -103,7 +108,10 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 	case "head":
 		renderPullHead(pr)
 	case "facts":
-		ui.Column().Style(style.Width(style.Fill), style.Padding(16, 0, 0, 0)).Children(func() { renderPullFacts(st, s, pr) })
+		ui.Column().Style(style.Width(style.Fill), style.Padding(16, 0, 0, 0), style.Gap(GroupGap)).Children(func() {
+			renderPullFacts(st, s, pr)
+			renderPullAutopilot(st, pr)
+		})
 	case "body":
 		section("Description", 0)
 		if text := strings.TrimSpace(pr.Body); text != "" {
@@ -122,6 +130,9 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 		if p.i < len(pr.Checks) {
 			renderPullCheck(pr.Checks[p.i], p)
 		}
+	case "actions":
+		section("Review and merge", 0)
+		renderPullActions(st, ps, pr)
 	case "reviews":
 		section("Reviews", len(pr.Reviews))
 	case "review":
@@ -210,6 +221,42 @@ func renderPullFacts(st *state.AppState, s *Shell, pr *protocol.PullRequest) {
 	})
 }
 
+func renderPullAutopilot(st *state.AppState, pr *protocol.PullRequest) {
+	id, pull := pr.LinkedThreadID, *pr
+	if !pulls.IsOpen(pr) || !prcontrols.Has(id, pull) {
+		return
+	}
+	a, disabled := prcontrols.Of(st, id, pull)
+	toggle := func(label, hint string, on, review bool) {
+		GroupRow("pull-"+label, GroupRowSpec{Title: label, Subtitle: hint, Static: true, Trailing: func() {
+			sig := ui.NewSignal(on)
+			umobile.Switch(sig, label).Disabled(disabled)
+			ui.Watch(sig.Get, func(now, _ bool) {
+				if now != on {
+					prcontrols.Set(st, id, pull, review, now)
+				}
+			})
+		}})
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Gap(LabelGap)).Children(func() {
+		Group(func() {
+			toggle(prcontrols.AutopilotLabel, prcontrols.AutopilotHint, a.Enabled, false)
+			toggle(prcontrols.ReviewLabel, prcontrols.ReviewHint, a.AutoReviewEnabled, true)
+			if a.Enabled || a.NeedsUser {
+				label, tone := prcontrols.Status(a)
+				GroupRow("pull-autopilot-status", GroupRowSpec{Title: "Status", Static: true, Trailing: func() {
+					Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: tone, Label: label})
+					Button("pull-recheck", ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "arrow.clockwise", AccessLabel: "Recheck pull request", Disabled: disabled || !a.Enabled}).
+						OnClick(func() { st.RecheckPRAutopilot(id) })
+				}})
+			}
+		})
+		if (a.Enabled || a.NeedsUser) && a.LastError != "" {
+			Notice(theme.ToneDanger, a.LastError)
+		}
+	})
+}
+
 // pullCardRow builds a row of the checks' or reviews' card.
 func pullCardRow(p pullPart, content func()) {
 	cardRow(ui.Column(), p.first, p.last).Children(func() {
@@ -266,5 +313,96 @@ func renderPullComment(s *Shell, cm protocol.PullComment) {
 					markdown.View(cm.Body, o).Key("pull-comment-md-" + cm.ID).Style(style.Width(style.Fill))
 				})
 			})
+	})
+}
+
+// askPull asks before what a tap by mistake can't take back. The desktop,
+// where a scroll presses nothing, doesn't.
+// The yes counts for the hub it was asked on: another one can have the same
+// pull request.
+func askPull(st *state.AppState, title, body, yes string, danger bool, do func()) {
+	epoch := st.HubEpoch()
+	st.Modal = &state.ModalState{Kind: "confirm", Title: title, Body: body, ConfirmLabel: yes, Danger: danger, OnConfirm: func() {
+		if st.HubEpoch() != epoch {
+			st.PushToast(state.ToastWarning, "Nothing was done", "You switched to another hub since you were asked.")
+			return
+		}
+		do()
+	}}
+	st.Touch(state.DomainModal)
+}
+
+func renderPullActions(st *state.AppState, ps *pullsUI, pr *protocol.PullRequest) {
+	id, name := pr.ID, fmt.Sprintf("#%d %s", pr.Number, pr.Title)
+	if pulls.RepoPath(st, pr) == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
+		Notice(theme.ToneWarning, pulls.RepoMissing)
+		return
+	}
+	busy, reviewing := ps.Busy(id)(), ps.Reviewing(id)()
+	button := func(key, label, icon string, v ButtonVariant, off bool, do func()) {
+		Button("mobile-pull-"+key, ButtonSpec{Variant: v, Icon: icon, Label: label, Disabled: off}).Style(style.Width(style.Fill)).OnClick(func() {
+			mygo.Haptics.Light()
+			do()
+		})
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+		switch {
+		case pulls.IsOpen(pr):
+			button("review", "Write a review", "square.and.pencil", ButtonSecondary, reviewing, func() { ps.review.Set(true) })
+			button("merge", "Squash & Merge", "checkmark", ButtonPrimary, busy, func() {
+				body := name + "\n\nIts commits become one on " + pr.BaseBranch + "."
+				if _, failed := pulls.SummarizeChecks(pr.Checks); failed > 0 {
+					body += fmt.Sprintf(" %d of its checks failed.", failed)
+				}
+				askPull(st, "Squash and merge?", body, "Merge", false, func() { ps.Merge(st, id) })
+			})
+			if pr.Draft {
+				button("ready", "Mark Ready for Review", "checkmark", ButtonSecondary, busy, func() { ps.Do(st, id, pulls.Ready) })
+			} else {
+				button("draft", "Convert to Draft", "doc.text", ButtonSecondary, busy, func() { ps.Do(st, id, pulls.Draft) })
+			}
+			button("close", "Close PR", "xmark", ButtonDanger, busy, func() {
+				askPull(st, "Close this pull request?", name+"\n\nIt isn't merged. You can reopen it later.", "Close PR", true, func() { ps.Do(st, id, pulls.Close) })
+			})
+		case pr.State == protocol.PullStateClosed:
+			button("reopen", "Reopen PR", "arrow.clockwise", ButtonPrimary, busy, func() { ps.Do(st, id, pulls.Reopen) })
+		default:
+			Notice(theme.ToneSuccess, "This pull request is merged.")
+		}
+	})
+}
+
+func renderPullCommentBox(st *state.AppState, ps *pullsUI, id string) {
+	draft := ps.Drafts(id).Comment
+	commentBar("mobile-pull-comment", draft, ps.Commenting(id), func() { ps.PostComment(st, id) })
+}
+
+func renderPullReviewSheet(st *state.AppState, ps *pullsUI, id string) {
+	ui.OnCleanup(func() { ps.review.Set(false) })
+	Sheet(ps.review, SheetSpec{Detents: []float32{0.7}, Label: "Review"}, func() {
+		d := ps.Drafts(id)
+		// The button is up here, so that the keyboard doesn't cover it.
+		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			Label(SheetTitle, "Review", style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
+			ui.Dynamic(func() {
+				off := d.Event.Get() == 0 && strings.TrimSpace(d.Review.Get()) == "" || ps.Reviewing(id)()
+				Button("mobile-review-submit", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Submit", AccessLabel: "Submit review", Disabled: off}).OnClick(func() {
+					if !off {
+						mygo.Haptics.Light()
+						// What the hub refuses stays written, and a message says why.
+						ps.review.Set(false)
+						ps.SubmitReview(st, id, "")
+					}
+				})
+			})
+		})
+		ui.ScrollView().Key("mobile-review-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+			sheetInset().Style(style.Gap(16)).Children(func() {
+				ui.DynamicOn(d.Event.Get, func(ev int) {
+					SegmentedFit("mobile-review-event", ev, []Segment{{Label: "Comment"}, {Label: "Approve"}, {Label: "Request changes"}}, d.Event.Set)
+				})
+				textBox("mobile-review-text", d.Review, "What do you think of it?", "Review", 4, 10)
+			})
+		})
 	})
 }
