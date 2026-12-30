@@ -66,8 +66,8 @@ func wantColumn(t *testing.T, sh *Shell, tt *ui.Tester, id, card string) {
 	if card == "" {
 		return
 	}
-	if r := findRect(t, tt, card); r.X < 0 || r.X > ScreenMargin+1 || r.X+r.W > 320 {
-		t.Errorf("%s is at %v, off the screen", card, r)
+	if r := findRect(t, tt, card); r.X < ScreenMargin-0.5 || r.X > ScreenMargin+0.5 || r.X+r.W > 320 {
+		t.Errorf("%s is at %v, not at the margin", card, r)
 	}
 }
 
@@ -87,6 +87,9 @@ func TestPhoneIssueBoard(t *testing.T) {
 		} else {
 			last = r.X
 		}
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("written while the view was built: %v", w)
 	}
 	// The next column looks in.
 	if r := findRect(t, tt, phoneIssueRow); r.X >= 320 || r.X < 290 {
@@ -171,6 +174,25 @@ func TestPhoneIssueBoardFilters(t *testing.T) {
 	boardTap(t, tt, "Show all issues")
 	wantTexts(t, tt, "Keep the draft of a comment")
 
+	// The board stays when the last issue that the filters let pass moves away.
+	sh.issues.search.Set("finished")
+	chipTap(t, tt, "Done, 1")
+	sh.issues.filters.state.Set("done")
+	advanceFrames(tt, 600*time.Millisecond)
+	boardTap(t, tt, "Move CAP-3", "Todo")
+	wantColumn(t, sh, tt, "done", "")
+	wantTexts(t, tt, "Done  0", "No issues match")
+	boardTap(t, tt, "New issue")
+	if f := sh.issues.forms[sh.issues.formFor.Peek()]; f == nil || f.state.Peek() != "done" {
+		t.Errorf("the new issue is not for the column on the screen: %+v", f)
+	}
+	sh.issues.closeSheets()
+	advanceFrames(tt, 600*time.Millisecond)
+	boardTap(t, tt, "Show all issues")
+	st.MoveIssue("i3", "done")
+	advanceFrames(tt, 600*time.Millisecond)
+	chipTap(t, tt, "Todo, 1")
+
 	// By state it is that column alone.
 	sh.issues.filters.state.Set("doing")
 	advanceFrames(tt, 600*time.Millisecond)
@@ -218,8 +240,15 @@ func TestPhoneIssueBoardSelected(t *testing.T) {
 	if _, ok := tt.Find("Move CAP-2"); ok {
 		t.Error("a card has Move while issues are selected")
 	}
-	// All is about the column on the screen, and adds to what is selected.
-	chipTap(t, tt, "In progress, 1")
+	// All is about the column on the screen, and adds to what is selected. None
+	// takes back that column alone. A chip shows its column at once, so that All
+	// never selects what is still to come.
+	tapByLabel(t, tt, "In progress, 1")
+	wantColumn(t, sh, tt, "doing", phoneIssueRow)
+	boardTap(t, tt, "Select all shown", "Select none")
+	if got := p.ids.Peek(); !slices.Equal(got, []string{"i2"}) {
+		t.Fatalf("None left %q", got)
+	}
 	boardTap(t, tt, "Select all shown")
 	if got := p.ids.Peek(); !slices.Equal(got, []string{"i2", "i1"}) {
 		t.Fatalf("selected %q", got)

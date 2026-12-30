@@ -92,10 +92,6 @@ func renderIssueBoard(st *state.AppState, s *Shell, view *ui.Memo[issuesView]) {
 		}
 		return ids
 	}, slices.Equal)
-	// It opens where it was left, else on the first state with issues.
-	if v := view.Peek(); v.index(b.column.Peek()) < 0 {
-		b.column.Set(v.groups[slices.IndexFunc(v.groups, func(g issueGroup) bool { return g.total > 0 })].state.ID)
-	}
 
 	ui.Show(func() bool { return issuesOffline(st) }, func() {
 		ui.Box().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin), style.NoShrink(true)).Children(func() {
@@ -103,22 +99,21 @@ func renderIssueBoard(st *state.AppState, s *Shell, view *ui.Memo[issuesView]) {
 		})
 	})
 	step := ui.NewSignal(float32(0)) // from one column to the next
-	show := func(id string, a ...ui.Animation) {
-		b.pages.ScrollTo(float32(max(0, slices.Index(columns.Peek(), id)))*step.Peek(), 0, a...)
+	// It jumps there: after a glide of ScrollTo, a container that snaps goes back
+	// to where it rested before as soon as something is laid out.
+	show := func(id string) {
+		b.pages.ScrollTo(float32(max(0, slices.Index(columns.Peek(), id)))*step.Peek(), 0)
 	}
 	renderBoardChips(is, view, func(id string) {
 		b.column.Set(id)
-		if theme.ReduceMotion() {
-			show(id)
-		} else {
-			show(id, ui.Smooth)
-		}
+		show(id)
 	})
 
 	pages := ui.ScrollView().Key("mobile-issues-board-pages").
 		TrackScroll(b.pages).
 		ScrollSnap(style.SnapPaged).
-		Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.Basis(0), style.Width(style.Fill), style.Align(style.Stretch))
+		Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.Basis(0), style.Width(style.Fill), style.Align(style.Stretch),
+			style.Gap(boardGap), style.Padding(0, ScreenMargin+boardGap, 0, ScreenMargin))
 	size := pages.Size()
 	ui.Watch(func() float32 { return size.Get().Width }, func(w, _ float32) {
 		step.Set(max(0, w-ScreenMargin-boardPeek))
@@ -135,8 +130,10 @@ func renderIssueBoard(st *state.AppState, s *Shell, view *ui.Memo[issuesView]) {
 			return
 		}
 		if now.step != was.step || now.ids != was.ids {
+			// It opens where it was left, else on the first state with issues.
 			if !slices.Contains(ids, b.column.Peek()) {
-				b.column.Set(ids[0])
+				first := slices.IndexFunc(view.Peek().groups, func(g issueGroup) bool { return g.total > 0 })
+				b.column.Set(ids[max(0, first)])
 			}
 			show(b.column.Peek())
 			return
@@ -153,12 +150,10 @@ func renderIssueBoard(st *state.AppState, s *Shell, view *ui.Memo[issuesView]) {
 	}, follow)
 
 	pages.Children(func() {
-		ui.Row().Style(style.Height(style.Fill), style.Gap(boardGap), style.Padding(0, ScreenMargin+boardGap, 0, ScreenMargin), style.Align(style.Stretch), style.NoShrink(true)).Children(func() {
-			ui.For(columns, func(id string) string { return id }, func(id string) {
-				ui.Column().Key("board-column-"+id).
-					Style(style.Width(func() float32 { return max(0, step.Get()-boardGap) }), style.Height(style.Fill), style.NoShrink(true), style.SnapAlignX(style.Start)).
-					Children(func() { renderBoardColumn(st, is, view, id) })
-			})
+		ui.For(columns, func(id string) string { return id }, func(id string) {
+			ui.Column().Key("board-column-"+id).
+				Style(style.Width(func() float32 { return max(0, step.Get()-boardGap) }), style.Height(style.Fill), style.NoShrink(true), style.SnapAlignX(style.Start)).
+				Children(func() { renderBoardColumn(st, is, view, id) })
 		})
 	})
 }
@@ -223,6 +218,12 @@ func renderBoardColumn(st *state.AppState, is *issuesUI, view *ui.Memo[issuesVie
 			ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0, 96, 0), style.Gap(8)).Children(func() {
 				ui.Dynamic(func() {
 					g, picking := group.Get(), is.picking.on.Get()
+					if !view.Get().matches() {
+						if is.board.column.Get() == id { // once is enough
+							is.renderNoMatch()
+						}
+						return
+					}
 					if g.total == 0 {
 						Label(Meta, "No issues here", style.Color{}).Style(style.Width(style.Fill), style.Padding(24, 0), style.TextAlign(style.Center))
 					}

@@ -140,17 +140,12 @@ func renderIssuePickBar(s *Shell, view *ui.Memo[issuesView], picked *ui.Memo[[]s
 					}
 					Button("mobile-issues-pick-all", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label, AccessLabel: access}).OnClick(func() {
 						mygo.Haptics.Selection()
-						if all {
-							p.ids.Set(nil)
-						} else {
-							ids := slices.Clone(picked.Peek())
-							for _, id := range ui.Untrack(page) {
-								if !slices.Contains(ids, id) {
-									ids = append(ids, id)
-								}
-							}
-							p.ids.Set(ids)
+						here := ui.Untrack(page)
+						ids := slices.DeleteFunc(slices.Clone(picked.Peek()), func(id string) bool { return slices.Contains(here, id) })
+						if !all {
+							ids = append(ids, here...)
 						}
+						p.ids.Set(ids)
 					})
 				})
 				ui.DynamicOn(func() bool { return len(picked.Get()) == 0 }, func(none bool) {

@@ -196,7 +196,7 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 				})
 				renderIssueProjects(st, is)
 			})
-			ui.Show(func() bool { return is.board.on.Get() && view.Get().matches() }, func() {
+			ui.Show(func() bool { return is.board.on.Get() && view.Get().any && !view.Get().waiting }, func() {
 				renderIssueBoard(st, s, view)
 			}, func() {
 				ui.ScrollView().Key("mobile-issues-scroll").
@@ -305,13 +305,7 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 		}})
 		return
 	case !v.matches():
-		EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No issues match", Body: "Nothing matches the search and the filters.", Action: func() {
-			Button("mobile-issues-reset", ButtonSpec{Variant: ButtonSecondary, Label: "Show all issues"}).OnClick(func() {
-				is.search.Set("")
-				is.project.Set("")
-				is.filters.clear()
-			})
-		}})
+		is.renderNoMatch()
 		return
 	}
 	picking := is.picking.on.Get()
@@ -324,6 +318,16 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 		}
 		renderIssueGroup(is, g, &is.picking, picking, trailing)
 	}
+}
+
+func (is *issuesUI) renderNoMatch() {
+	EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No issues match", Body: "Nothing matches the search and the filters.", Action: func() {
+		Button("mobile-issues-reset", ButtonSpec{Variant: ButtonSecondary, Label: "Show all issues"}).OnClick(func() {
+			is.search.Set("")
+			is.project.Set("")
+			is.filters.clear()
+		})
+	}})
 }
 
 func (is *issuesUI) selectButton() ui.Element {
@@ -769,8 +773,9 @@ func openIssueForm(st *state.AppState, is *issuesUI, id string) {
 	key := st.ActiveHub.ID + " " + id
 	if f := is.forms[key]; f == nil || !f.written() && !f.busy.Peek() {
 		was := protocol.Issue{ProjectID: is.project.Peek(), Priority: protocol.IssuePriorityMedium}
-		if is.board.on.Peek() {
-			was.StateID = is.board.column.Peek()
+		column := is.board.column.Peek()
+		if is.board.on.Peek() && slices.ContainsFunc(st.IssueStates, func(ws protocol.IssueState) bool { return ws.ID == column }) {
+			was.StateID = column
 		}
 		if id != "" {
 			cur := st.FindIssue(id)
