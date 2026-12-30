@@ -16,18 +16,27 @@ type ArchivedThreads struct {
 	Loading bool
 	Err     error // why the last load failed
 
-	again bool // asked for during a load
+	asked bool
+	seq   uint64 // ThreadsSeq as the last load that counts began
+}
+
+// ArchivedStale reports whether threads have changed since the archived ones
+// were last asked for.
+func (s *AppState) ArchivedStale() bool {
+	return !s.Archived.asked || s.Archived.seq != s.ThreadsSeq
 }
 
 // LoadArchivedThreads asks the hub for the archived threads.
-func (s *AppState) LoadArchivedThreads() {
-	if s.Backend == nil {
+func (s *AppState) LoadArchivedThreads() { s.loadArchivedThreads(true) }
+
+// loadArchivedThreads drops an answer that threads changed under, as it may
+// have one that is gone, and asks once more. That answer counts in any case,
+// or a busy hub would never show any; it is stale, if they changed again.
+func (s *AppState) loadArchivedThreads(askAgain bool) {
+	if s.Backend == nil || s.Archived.Loading {
 		return
 	}
-	if s.Archived.Loading {
-		s.Archived.again = true
-		return
-	}
+	seq := s.ThreadsSeq
 	s.Archived.Loading = true
 	s.Touch(DomainThreads)
 	hub, run := s.OnHub(s.RunAsync)
@@ -37,15 +46,16 @@ func (s *AppState) LoadArchivedThreads() {
 		res, err = hub.ListThreads(ctx, protocol.ThreadListParams{IncludeArchived: true})
 		return err
 	}, func(err error) {
-		again := s.Archived.again
-		s.Archived.again, s.Archived.Loading, s.Archived.Err = false, false, err
+		s.Archived.Loading = false
+		if err == nil && askAgain && s.ThreadsSeq != seq {
+			s.loadArchivedThreads(false)
+			return
+		}
+		s.Archived.asked, s.Archived.seq, s.Archived.Err = true, seq, err
 		if err == nil {
 			s.Archived.Loaded = true
 			s.Archived.List = slices.DeleteFunc(res.Threads, func(th protocol.Thread) bool { return !th.Archived })
 		}
 		s.Touch(DomainThreads)
-		if again {
-			s.LoadArchivedThreads()
-		}
 	})
 }

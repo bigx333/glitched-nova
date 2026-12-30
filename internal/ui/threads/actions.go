@@ -103,7 +103,9 @@ func MarkRead(st *state.AppState, ids []string) {
 	bulk{
 		change: func(th *protocol.Thread) { th.UnreadCount = 0 },
 		undo:   undoUnread,
-		call:   func(ctx context.Context, hub state.Backend, id string) error { return hub.MarkThreadRead(ctx, id, false) },
+		call: func(ctx context.Context, hub state.Backend, id string) error {
+			return hub.MarkThreadRead(ctx, id, false)
+		},
 		done: func(n int) {
 			st.PushToast(state.ToastInfo, "Marked read", fmt.Sprintf("Updated %d threads", n))
 		},
@@ -116,7 +118,9 @@ func MarkUnread(st *state.AppState, ids []string) {
 	bulk{
 		change: func(th *protocol.Thread) { th.UnreadCount = max(1, th.UnreadCount) },
 		undo:   undoUnread,
-		call:   func(ctx context.Context, hub state.Backend, id string) error { return hub.MarkThreadRead(ctx, id, true) },
+		call: func(ctx context.Context, hub state.Backend, id string) error {
+			return hub.MarkThreadRead(ctx, id, true)
+		},
 		failed: "Not marked unread",
 	}.run(st, ids)
 }

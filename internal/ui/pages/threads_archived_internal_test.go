@@ -2,7 +2,9 @@ package pages
 
 import (
 	"context"
+	"slices"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -14,6 +16,8 @@ type archiveHub struct {
 	state.BaseBackend
 	threads []protocol.Thread
 	down    error
+	asked   int    // for the archived ones
+	during  func() // runs while the hub answers that
 }
 
 func (h *archiveHub) ListThreads(_ context.Context, p protocol.ThreadListParams) (protocol.ThreadListResult, error) {
@@ -21,6 +25,12 @@ func (h *archiveHub) ListThreads(_ context.Context, p protocol.ThreadListParams)
 	for _, th := range h.threads {
 		if p.IncludeArchived || !th.Archived {
 			out = append(out, th)
+		}
+	}
+	if during := h.during; p.IncludeArchived {
+		h.asked++
+		if h.during = nil; during != nil {
+			during()
 		}
 	}
 	return protocol.ThreadListResult{Threads: out}, h.down
@@ -93,6 +103,68 @@ func TestArchivedThreadsAreFoundAndComeBack(t *testing.T) {
 		t.Fatalf("toast %q", got)
 	}
 	want("refused", true, false)
+}
+
+// What another client does with an archived thread shows, though the main list
+// never had that thread.
+func TestArchivedThreadsFollowOtherClients(t *testing.T) {
+	hub := &archiveHub{threads: []protocol.Thread{{ID: "a", Code: "OLD-1", Archived: true}, {ID: "b", Code: "OLD-2", Archived: true}, {ID: "c", Code: "OLD-3"}}}
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	st.Backend = hub
+	hint := func() {
+		st.ThreadsSeq++
+		st.Touch(state.DomainThreads)
+		frames(tt)
+	}
+	want := func(step string, codes ...string) {
+		t.Helper()
+		for _, code := range []string{"OLD-1", "OLD-2", "OLD-3"} {
+			if tt.HasText(code) != slices.Contains(codes, code) {
+				t.Errorf("%s: want %q, %s is shown: %v", step, codes, code, tt.HasText(code))
+			}
+		}
+	}
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	pg.Threads.ViewTab.Set("archived")
+	frames(tt)
+	want("at first", "OLD-1", "OLD-2")
+
+	hub.threads[0].Archived, hub.threads[2].Archived = false, true
+	before := hub.asked
+	for range 50 {
+		hint()
+	}
+	tt.Advance(6 * time.Second)
+	frames(tt)
+	want("after changes elsewhere", "OLD-2", "OLD-3")
+	if n := hub.asked - before; n > 2 {
+		t.Errorf("50 changes asked for the threads %d times", n)
+	}
+
+	// Deleted while the hub answers: that answer still has it.
+	hub.during = func() {
+		hub.threads = hub.threads[:2]
+		st.RemoveThread("c")
+		st.ThreadsSeq++
+	}
+	st.LoadArchivedThreads()
+	frames(tt)
+	want("deleted meanwhile", "OLD-2")
+
+	pg.Threads.ViewTab.Set("all")
+	frames(tt)
+	before = hub.asked
+	hub.threads[1].Archived = false
+	hint()
+	tt.Advance(time.Minute)
+	if hub.asked != before {
+		t.Error("asked for the archived threads without showing them")
+	}
+	pg.Threads.ViewTab.Set("archived")
+	frames(tt)
+	tt.Advance(time.Second)
+	frames(tt)
+	want("shown again")
 }
 
 func TestArchivedThreadsThatCannotLoadSaySo(t *testing.T) {

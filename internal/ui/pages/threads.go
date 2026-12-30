@@ -37,7 +37,7 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 	pal := pagePalette(st)
 
 	ts.KeepFilters(st)
-	threads.FollowArchived(st)
+	ts.FollowArchived(st)
 
 	filtered := ui.NewMemoFunc(func() []protocol.Thread {
 		st.Track(state.DomainThreads, state.DomainData)

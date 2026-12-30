@@ -41,6 +41,22 @@ func TestRefusedMoveBetweenListsIsTakenBack(t *testing.T) {
 	}
 }
 
+// Each move says once what it did.
+func TestMovesBetweenListsSaySoOnce(t *testing.T) {
+	for want, do := range map[string]func(*state.AppState){
+		"Snoozed":                 func(st *state.AppState) { snoozeMobileThread(st, "t", time.Now().Add(time.Hour), "Later") },
+		"Settled. Provisionally.": func(st *state.AppState) { settleMobileThread(st, "t") },
+		"Back in inbox":           func(st *state.AppState) { reopenMobileThread(st, "t") },
+	} {
+		st := state.NewAppState(&mockMobileBackend{})
+		st.Threads = []protocol.Thread{{ID: "t"}}
+		do(st)
+		if len(st.Toasts) != 1 || st.Toasts[0].Title != want {
+			t.Errorf("want one toast %q, got %+v", want, st.Toasts)
+		}
+	}
+}
+
 // subagentHub lists a subagent if asked to, as the hub does.
 type subagentHub struct{ *mockMobileBackend }
 

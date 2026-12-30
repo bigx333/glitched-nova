@@ -6,6 +6,7 @@ package threads
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -180,31 +181,59 @@ func archived(st *state.AppState) []protocol.Thread {
 	return out
 }
 
-// FollowArchived loads the archived threads, and again once a thread has left
-// the main list, for as long as the page is built.
-func FollowArchived(st *state.AppState) {
+// archivedPause is the least time between two loads of the archived threads:
+// while agents work, threads change all the time.
+const archivedPause = 5 * time.Second
+
+// FollowArchived loads the archived threads if they are stale, and again as
+// threads change while the page shows them.
+func (m *State) FollowArchived(st *state.AppState) {
+	c := ui.Current()
 	had := st.Threads
 	ui.Watch(func() uint64 {
 		st.Track(state.DomainThreads)
 		return st.ThreadsSeq
 	}, func(_, _ uint64) {
-		have := make(map[string]bool, len(st.Threads))
-		for _, th := range st.Threads {
-			have[th.ID] = true
-		}
-		left := slices.DeleteFunc(slices.Clone(had), func(th protocol.Thread) bool { return have[th.ID] })
+		keepArchived(st, had)
 		had = st.Threads
-		// One archived here stays in sight during the load.
-		for _, th := range left {
-			if th.Archived && !slices.ContainsFunc(st.Archived.List, func(a protocol.Thread) bool { return a.ID == th.ID }) {
-				st.Archived.List = append(st.Archived.List, th)
-			}
-		}
-		if len(left) > 0 || !st.Archived.Loaded {
-			st.LoadArchivedThreads()
+	})
+	var last time.Time
+	load := func() {
+		last = c.Now()
+		st.LoadArchivedThreads()
+	}
+	stop := func() {}
+	ui.OnCleanup(func() { stop() })
+	ui.Watch(func() bool {
+		st.Track(state.DomainThreads)
+		return m.ViewTab.Get() == ViewArchived && !st.Archived.Loading && st.ArchivedStale()
+	}, func(due, _ bool) {
+		stop()
+		if due {
+			stop = c.After(max(0, archivedPause-c.Now().Sub(last)), load)
 		}
 	})
-	ui.Current().Post(st.LoadArchivedThreads)
+	c.Post(func() {
+		if st.ArchivedStale() {
+			load()
+		}
+	})
+}
+
+// keepArchived keeps those of had that were archived here in sight, once the
+// hub leaves them out of the main list, until the next load.
+func keepArchived(st *state.AppState, had []protocol.Thread) {
+	have := make(map[string]bool, len(st.Threads)+len(st.Archived.List))
+	for _, list := range [][]protocol.Thread{st.Threads, st.Archived.List} {
+		for _, th := range list {
+			have[th.ID] = true
+		}
+	}
+	for _, th := range had {
+		if th.Archived && !have[th.ID] {
+			st.Archived.List = append(st.Archived.List, th)
+		}
+	}
 }
 
 // SelectedOf returns the IDs of the selected threads among visible.
