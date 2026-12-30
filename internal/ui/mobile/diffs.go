@@ -90,14 +90,29 @@ func (d *diffsUI) onlyDrafts() any {
 	return next
 }
 
+// diffsWait reports whether the changes of a thread can't be read now.
+func diffsWait(st *state.AppState, threadID string) bool {
+	_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+	return issuesOffline(st) || st.ThreadBoatStatus(threadID).DeferReads
+}
+
+// openDiffs opens the changes of a thread, at file if not "", as they are now:
+// its agent may have changed more since the page was open.
+func (s *Shell) openDiffs(st *state.AppState, threadID, file string) {
+	if ui.Untrack(func() bool { return !diffsWait(st, threadID) }) {
+		perHub(s, newDiffsUI).of(threadID).Loaded.Set(false)
+	}
+	if file != "" {
+		threadID += "?" + file
+	}
+	s.openPage(diffsPage, threadID)
+}
+
 func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 	d := perHub(s, newDiffsUI)
 	threadID, file, one := strings.Cut(id, "?")
 	ch := d.of(threadID)
-	asleep := func() bool {
-		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
-		return issuesOffline(st) || st.ThreadBoatStatus(threadID).DeferReads
-	}
+	asleep := func() bool { return diffsWait(st, threadID) }
 	load := func() {
 		if !ui.Untrack(asleep) {
 			ch.Load(st, phoneRunCall(st), threadID)
