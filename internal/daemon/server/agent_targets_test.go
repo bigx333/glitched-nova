@@ -104,7 +104,7 @@ func TestAgentStartsTheSubagentThatWasChecked(t *testing.T) {
 // A VM knows only its own threads, and only the hub can bring what its crew sends
 // to the others.
 func TestCrewOnAVMReachesCrewElsewhere(t *testing.T) {
-	f := newVMCaptainFixture(t, 1)
+	f := newVMCaptainFixture(t, 2)
 	ctx := t.Context()
 	painter := f.start(t, crewParams("Painter"))
 	byPainter := newAgentClient(t, f.vms[1], painter.ID)
@@ -121,6 +121,10 @@ func TestCrewOnAVMReachesCrewElsewhere(t *testing.T) {
 	_, err = newAgentClient(t, f.vms[2], mate).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: painter.ID, State: "final", Summary: "Mixed the red"})
 	wantOK(t, "a report to the one that started it", err)
 	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "Mixed the red") == 1 }, "the painter wasn't told")
+	child, err := byPainter.ThreadCreate(ctx, protocol.ThreadCreateParams{ParentThreadID: painter.ID, CaptainID: f.kirk.ID, Title: "Child", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil || child.ParentThreadID != painter.ID {
+		t.Errorf("a child of it in the crew = %+v, %v", child, err)
+	}
 	_, err = byPainter.MessageSend(ctx, protocol.MessageSendParams{ThreadID: "thr_nobody", Text: "Hi", MayAskUser: true})
 	wantRefusal(t, "a message to nobody", err, protocol.ErrCodeNotFound, "thr_nobody")
 }

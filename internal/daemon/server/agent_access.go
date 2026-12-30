@@ -364,9 +364,12 @@ func (by agentCaller) mayReport(t callTarget, advice string) error {
 	return by.mayDrive(t, advice)
 }
 
-// mayStart is mayDrive for starting a thread for t.
+// mayStart is mayDrive for starting a thread for t. The caller's own Captain can be
+// elsewhere, and t then isn't found.
 func (by agentCaller) mayStart(t callTarget, advice string) error {
-	if t.ID != "" && !t.Found {
+	if t.ID != "" && !t.Found && t.ID == by.CaptainID {
+		return nil
+	} else if t.ID != "" && !t.Found {
 		return forbidden("parent thread %q not found", t.ID)
 	}
 	return by.mayDrive(t, advice)

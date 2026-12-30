@@ -199,7 +199,7 @@ func TestAgentStopsOnlyWhatWasLookedUp(t *testing.T) {
 		protocol.MethodThreadStop:    func(id string) any { return protocol.ThreadStopParams{ThreadID: id} },
 		protocol.MethodSubagentStop:  func(id string) any { return protocol.SubagentStopParams{ParentThreadID: id} },
 		protocol.MethodMessageSend: func(id string) any {
-			return protocol.MessageSendParams{ThreadID: id, Text: "Hi", MayAskUser: true}
+			return protocol.MessageSendParams{ThreadID: id, Text: "Hi"}
 		},
 		protocol.MethodThreadNotify: func(id string) any { return protocol.ThreadNotifyParams{ThreadID: id, Summary: "Hi"} },
 		protocol.MethodThreadUpdate: func(id string) any { return map[string]string{"id": id, "title": "Mine"} },

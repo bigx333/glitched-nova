@@ -1424,7 +1424,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return remote, nil
 		}
 		for _, id := range []string{p.ParentThreadID, p.CaptainID} {
-			if t, _ := targetIn(ctx, id); isAgent && id != "" && !t.Here { // One that is here by now wasn't checked.
+			if t, _ := targetIn(ctx, id); isAgent && t.HostID != "" && !t.Here { // One that is here by now wasn't checked.
 				return nil, fmt.Errorf("%w: thread %s isn't on this machine", store.ErrNotFound, id)
 			}
 		}
