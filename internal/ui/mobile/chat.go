@@ -3007,7 +3007,7 @@ func sendMobileMessage(
 			InitialPrompt:  text,
 			AttachmentIDs:  attachmentIDs(atts),
 		})
-		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
+		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
 		return
 	}
 	th, ok := chatThread(st, threadID)

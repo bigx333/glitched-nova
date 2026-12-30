@@ -57,14 +57,25 @@ func (s *Shell) followPlace(st *state.AppState) {
 	case first:
 	case now.root():
 		s.trail = nil
-	case was.composing && now.thread != "", was.thread != now.thread && st.LaunchedThread(was.thread) == now.thread:
-		// The new thread or the launch became this chat.
+	case was.thread != now.thread && st.LaunchedThread(was.thread) == now.thread:
+		// The launch became this chat.
 	default:
 		if (was.thread != "" || was.last != "") && scroll != nil && scroll.Y() >= scroll.MaxY()-1 {
 			scroll = nil // a chat left at its end opens there, with what is new
 		}
 		s.trail = append(s.trail, visited{was, scroll})
 	}
+}
+
+// openSent opens the chat that the new thread became. Back doesn't lead to that
+// screen again, and the next new thread doesn't start with what it picked.
+func (s *Shell) openSent(st *state.AppState, id string) {
+	s.followPlace(st)
+	if s.at.composing {
+		s.at.composing, s.at.thread, s.scroll, s.returned = false, id, nil, false
+	}
+	s.openThread(st, id)
+	s.newChat = s.picks()
 }
 
 // screenScroll is the scroll state of the place that is shown: where it was
@@ -108,6 +119,11 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	s.ActiveTab, s.Page, s.ActiveThreadID, s.ComposingNew = to.tab, to.page, to.thread, to.composing
 	if to.thread != "" {
 		s.LastThreadID = to.thread
+	}
+	if chat := s.currentChatThreadID(st); chat != "" {
+		s.takeSettings(st, chat)
+	} else if to.composing || to.tab == TabChat {
+		s.setPicks(s.newChat)
 	}
 	s.at, s.scroll, s.returned = to.place, to.scroll, to.scroll != nil
 	s.issues.open.Set(to.issue)

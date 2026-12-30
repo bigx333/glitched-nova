@@ -210,6 +210,7 @@ type Shell struct {
 	scroll     *ui.ScrollState // of at, see screenScroll
 	returned   bool            // back led to at, and scroll is where it was left
 	trail      []visited        // the places before at, the last one last
+	newChat    draftPicks       // of the new chat, before another was opened over it
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
@@ -2162,9 +2163,19 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 		// its newest message.
 		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 	}
+	if s.currentChatThreadID(st) == "" {
+		s.newChat = s.picks()
+	}
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
+	s.takeSettings(st, threadID)
+	ensureThreadMessages(st, s, threadID, false)
+	s.touch()
+}
+
+// takeSettings gives the composer the settings of a chat.
+func (s *Shell) takeSettings(st *state.AppState, threadID string) {
 	s.DraftSettingsOf = threadID
 	if th, ok := chatThread(st, threadID); ok {
 		if th.ProviderID != "" {
@@ -2191,8 +2202,6 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 			s.DraftProjectID = th.ProjectID
 		}
 	}
-	ensureThreadMessages(st, s, threadID, false)
-	s.touch()
 }
 
 func (s *Shell) startNewThread(st *state.AppState) {

@@ -172,7 +172,7 @@ func TestBackFromNewThreadsChat(t *testing.T) {
 	tt.Frame()
 	sh.startNewThread(st)
 	tt.Frame()
-	sh.openThread(st, "pending-1") // as sending does
+	sh.openSent(st, "pending-1")
 	tt.Frame()
 	st.ApplyLaunches([]protocol.Launch{{ID: "pending-1", Rev: 9, Status: protocol.LaunchDone, Thread: &protocol.Thread{ID: "n1"}}}, time.Now())
 	st.Notify()
@@ -184,6 +184,40 @@ func TestBackFromNewThreadsChat(t *testing.T) {
 	back(tt)
 	if sh.ComposingNew || sh.ActiveThreadID != "" || sh.ActiveTab != TabAgents {
 		t.Fatalf("back led to composing %v, chat %q, tab %d", sh.ComposingNew, sh.ActiveThreadID, sh.ActiveTab)
+	}
+}
+
+// A look at another chat leaves what was picked for a new one.
+func TestBackKeepsNewThreadsPicks(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	st.Threads[len(st.Threads)-1].ProjectID, st.Threads[len(st.Threads)-1].HostID = "other", "host-2"
+	other := st.Threads[len(st.Threads)-1].ID
+	for _, start := range []func(){
+		func() { sh.openTab(TabAgents); tt.Frame(); sh.startNewThread(st) },
+		func() { sh.ActiveThreadID, sh.LastThreadID, sh.ComposingNew = "", "", false; sh.openTab(TabChat) },
+	} {
+		start()
+		tt.Frame()
+		sh.forgetPicks()
+		sh.DraftProjectID, sh.DraftHostID, sh.DraftModelID = "proj-1", "local", "picked"
+		sh.touch()
+		tt.Frame()
+		want := sh.currentPlace(st)
+		sh.openThread(st, other)
+		tt.Frame()
+		back(tt)
+		if sh.currentPlace(st) != want || sh.DraftProjectID != "proj-1" || sh.DraftHostID != "local" || sh.DraftModelID != "picked" || sh.DraftSettingsOf != "" {
+			t.Errorf("on tab %d the new thread has project %q, host %q, model %q of %q", sh.ActiveTab, sh.DraftProjectID, sh.DraftHostID, sh.DraftModelID, sh.DraftSettingsOf)
+		}
+	}
+	// Back to a chat, "New" starts from that one.
+	sh.openThread(st, "n1")
+	tt.Frame()
+	sh.openThread(st, other)
+	tt.Frame()
+	back(tt)
+	if sh.DraftSettingsOf != "n1" || sh.DraftProjectID != "proj-1" {
+		t.Errorf("the composer has the settings of %q, project %q", sh.DraftSettingsOf, sh.DraftProjectID)
 	}
 }
 
