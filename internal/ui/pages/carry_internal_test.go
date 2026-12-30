@@ -151,12 +151,12 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 // can't, but not for a project that isn't on GitHub (43).
 func TestPullsPageListsEveryProject(t *testing.T) {
 	asked := map[string]int{}
-	broken := ""
+	broken, brokenWhy := "", "gh: signed out"
 	bk := &hookBackend{pulls: func(p protocol.PRListParams) (protocol.PRListResult, error) {
 		asked[p.ProjectID]++
 		switch p.ProjectID {
 		case broken:
-			return protocol.PRListResult{}, errors.New("gh: signed out")
+			return protocol.PRListResult{}, errors.New(brokenWhy)
 		case "plain":
 			return protocol.PRListResult{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "gh: no GitHub repository here", false)
 		}
@@ -195,6 +195,15 @@ func TestPullsPageListsEveryProject(t *testing.T) {
 	frames(tt)
 	if asked["two"] != 3 {
 		t.Fatalf("asked %v", asked)
+	}
+	// A folder that is gone is told on the page, not at every refresh.
+	broken, brokenWhy = "two", protocol.RepoFolderMissing
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if !tt.HasText("The folder of Two is missing on the hub's machine.") || lastToast(st).Title != "Pull requests synced" {
+		t.Fatalf("toast %+v; %q", lastToast(st), tt.Texts())
 	}
 }
 

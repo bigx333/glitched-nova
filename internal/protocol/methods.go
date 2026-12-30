@@ -1540,6 +1540,10 @@ type PRListParams struct {
 	Refresh   bool      `json:"refresh,omitempty"`
 }
 
+// RepoFolderMissing is in the error of a pr.* call for a repository whose
+// folder is no longer on the machine.
+const RepoFolderMissing = "the repository's folder is missing"
+
 type PRListResult struct {
 	Pulls []PullRequest `json:"pulls"`
 }
