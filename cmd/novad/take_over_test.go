@@ -237,6 +237,7 @@ func TestTakeOverDoesNotAskAnotherProgram(t *testing.T) {
 	for _, tc := range []struct{ name, listen, reply string }{
 		{"refuses on another port", "127.0.0.1:0", "401 "},
 		{"gives a ticket on another port", "127.0.0.1:0", `200 {"ticket":"t"}`},
+		{"refuses where novad listens on another address", "127.0.0.2:{port}", "401 "},
 		{"no address", "", "401 "},
 		{"no ticket", "same", `200 {"ok":true}`},
 	} {
@@ -260,7 +261,7 @@ func TestTakeOverDoesNotAskAnotherProgram(t *testing.T) {
 				// It says so, and the fake one must not take the port itself.
 				args = append(args, "--listen", addr, "--remote-token-env", "NO_LISTENER")
 			} else if tc.listen != "" {
-				args = append(args, "--listen", tc.listen)
+				args = append(args, "--listen", strings.ReplaceAll(tc.listen, "{port}", portOf(addr)))
 			}
 			old := startNovad(t, exe, "401 old", args...)
 			kept, lock, err := takeOver(t.Context(), dir, addr, staged, active)
@@ -281,19 +282,17 @@ func TestTakeOverDoesNotAskAnotherProgram(t *testing.T) {
 	}
 }
 
-// An ordinary start can wait for the lock while a take-over changes the token.
+// An ordinary start can wait for the lock while a take-over writes the token,
+// also the first one.
 func TestDaemonReadsItsTokenOnceItHasTheLock(t *testing.T) {
 	exe, _ := needsProc(t)
 	dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
 	active := filepath.Join(dir, "remote-token")
-	if err := lifecycle.WriteRemoteToken(active, "old"); err != nil {
-		t.Fatal(err)
-	}
 	lock, err := lifecycle.AcquireLock(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(exe, "daemon", "--data-dir", dir, "--listen", addr, "--remote-token-file", active)
+	cmd := exec.Command(exe, "daemon", "--data-dir", dir, "--listen", addr, "--remote-token-file", active+" ")
 	cmd.Env = append(os.Environ(), envTestNovad+"=real")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -447,5 +446,16 @@ func TestStartThatFailsAfterTheOldNovadStoppedIsReported(t *testing.T) {
 	}
 	if _, err := os.Stat(staged); !os.IsNotExist(err) {
 		t.Errorf("the token of this attempt is still there: %v", err)
+	}
+}
+
+func TestAnswersAt(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"127.0.0.1:1": true, "localhost:1": true, "0.0.0.0:1": true, ":1": true,
+		"127.0.0.1:2": false, "10.0.0.1:1": false, "[::1]:1": false, "[::]:1": false, "": false,
+	} {
+		if got := answersAt(addr, "1"); got != want {
+			t.Errorf("%q: %v", addr, got)
+		}
 	}
 }

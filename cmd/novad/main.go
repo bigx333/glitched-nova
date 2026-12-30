@@ -229,14 +229,17 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 
 // serve runs the daemon until it is stopped. It calls started once it listens.
 func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
-	paths, listenAddr, tokens, err := resolveDaemonStartup(df)
+	forgetToken := func() {
+		if envName := strings.TrimSpace(df.remoteTokenEnv); envName != "" {
+			_ = os.Unsetenv(envName)
+		}
+		_ = os.Unsetenv(lifecycle.EnvRemoteToken)
+	}
+	defer forgetToken()
+	paths, err := resolveCLIPaths(df.dataDir, df.port, df.dev)
 	if err != nil {
 		return err
 	}
-	if envName := strings.TrimSpace(df.remoteTokenEnv); envName != "" {
-		_ = os.Unsetenv(envName)
-	}
-	_ = os.Unsetenv(lifecycle.EnvRemoteToken)
 	if err := lifecycle.EnsureDataDir(paths); err != nil {
 		return err
 	}
@@ -247,11 +250,12 @@ func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
 		return err
 	}
 	defer lock.Unlock()
-	if df.remoteTokenFile != "" { // The last novad to have the lock may have changed it.
-		if tokens.Full, err = lifecycle.ReadToken(df.remoteTokenFile); err != nil {
-			return fmt.Errorf("read remote token: %w", err)
-		}
+	// Only now: the last one to have the lock may have changed the token.
+	_, listenAddr, tokens, err := resolveDaemonStartup(df)
+	if err != nil {
+		return err
 	}
+	forgetToken()
 	hostID, err := lifecycle.EnsureHostID(paths.DataDir)
 	if err != nil {
 		return fmt.Errorf("ensure host-id: %w", err)

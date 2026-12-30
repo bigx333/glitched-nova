@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -77,7 +78,7 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 		}
 		status := 0
 		// Another program could answer at an address that isn't this novad's.
-		if df, _ := isNovadOf(p.Pid, dataDir); portOf(df.listen) == portOf(listenAddr) {
+		if df, _ := isNovadOf(p.Pid, dataDir); answersAt(df.listen, portOf(listenAddr)) {
 			status = askNovad(ctx, listenAddr, token)
 		}
 		if status == http.StatusOK {
@@ -133,6 +134,13 @@ func askNovad(ctx context.Context, listenAddr, token string) int {
 		return 0
 	}
 	return resp.StatusCode
+}
+
+// answersAt reports whether only a novad with that address can answer at port of
+// 127.0.0.1. "[::]" often includes that address, but not everywhere.
+func answersAt(listenAddr, port string) bool {
+	host, _, _ := net.SplitHostPort(listenAddr)
+	return portOf(listenAddr) == port && slices.Contains([]string{"127.0.0.1", "localhost", "0.0.0.0", ""}, host)
 }
 
 func portOf(listenAddr string) string {

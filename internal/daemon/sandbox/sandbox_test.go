@@ -3502,24 +3502,26 @@ func TestBootstrapReportsWhyNoNovadStarted(t *testing.T) {
 }
 
 // Without an address for HTTP, the check runs on the machine: another start can
-// have replaced the novad, and its token, in the meantime.
+// have replaced the novad, and its token, in the meantime. This curl takes the
+// token as novad does, and notes its arguments.
 func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
 	origInterval, origTimeout := BootstrapPollInterval, BootstrapHealthTimeout
 	BootstrapPollInterval, BootstrapHealthTimeout = 10*time.Millisecond, 200*time.Millisecond
 	t.Cleanup(func() { BootstrapPollInterval, BootstrapHealthTimeout = origInterval, origTimeout })
 	home := t.TempDir()
-	testscript.Write(t, filepath.Join(home, "curl"), "#!/bin/sh\necho '{\"ok\":true}'\n")
-	if err := lifecycle.WriteRemoteToken(filepath.Join(home, ".glitched-nova", "remote-token"), "active-token"); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, filepath.Join(home, "curl"), "#!/bin/sh\necho \"$@\" >>"+home+"/args\nread -r line\n[ \"$line\" = 'header = \"Authorization: Bearer active-token\"' ] || exit 22\necho '{\"ticket\":\"t\"}'\n")
 	for token, ok := range map[string]bool{"active-token": true, "replaced-token": false} {
 		shell := &localShellAdapter{home: home}
 		err := waitForNovadHealth(t.Context(), shell, nil, "bx", EndpointInfo{Transport: EndpointSSHTunnel}, 1, token)
 		if (err == nil) != ok {
 			t.Errorf("%s: %v", token, err)
 		}
-		if err != nil && strings.Contains(err.Error(), "-token") || strings.Contains(shell.commands, token) {
-			t.Errorf("the token is in the error %v or in %s", err, shell.commands)
+		args, _ := os.ReadFile(filepath.Join(home, "args"))
+		if !strings.Contains(string(args), "http://127.0.0.1:1/api/ws-ticket") {
+			t.Errorf("curl got %q", args)
+		}
+		if all := fmt.Sprint(err, shell.commands, string(args)); strings.Contains(all, token) {
+			t.Errorf("the token is in %s", all)
 		}
 	}
 }
