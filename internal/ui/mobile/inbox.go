@@ -1,10 +1,8 @@
 package mobile
 
 import (
-	"cmp"
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -41,33 +39,43 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 			ui.Column().Key("mobile-inbox-search-bar").
 				Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 4, ScreenMargin), style.Gap(4), style.NoShrink(true)).
 				Children(func() {
-					Field("mobile-inbox-search", s.searchQuerySig, FieldSpec{
-						Leading: func() {
-							theme.Icon("magnifyingglass", IconRow, style.Palette.TextMuted).Style(style.NoShrink(true))
-						},
-						Trailing: func() {
-							ui.Show(func() bool {
-								return strings.TrimSpace(s.searchQuerySig.Get()) != ""
-							}, func() {
-								Button("mobile-inbox-search-clear", ButtonSpec{
-									Variant:     ButtonGhost,
-									Compact:     true,
-									Label:       "Clear",
-									AccessLabel: "Clear search",
-								}).OnClick(func() {
-									s.SearchQuery = ""
-									s.searchQuerySig.Set("")
-									s.touch()
-								})
-							}, func() {
-								ui.Box().Style(style.Width(10))
-							})
-						},
-					}).
-						Placeholder("Search threads…").
-						Keyboard(ui.KeyboardDefault).
-						ReturnKey(ui.ReturnSearch).
-						Label("Search threads")
+					ui.Row().Style(style.Width(style.Fill), style.Gap(4), style.Align(style.Center)).Children(func() {
+						ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+							Field("mobile-inbox-search", s.searchQuerySig, FieldSpec{
+								Leading: func() {
+									theme.Icon("magnifyingglass", IconRow, style.Palette.TextMuted).Style(style.NoShrink(true))
+								},
+								Trailing: func() {
+									ui.Show(func() bool {
+										return strings.TrimSpace(s.searchQuerySig.Get()) != ""
+									}, func() {
+										Button("mobile-inbox-search-clear", ButtonSpec{
+											Variant:     ButtonGhost,
+											Compact:     true,
+											Label:       "Clear",
+											AccessLabel: "Clear search",
+										}).OnClick(func() {
+											s.SearchQuery = ""
+											s.searchQuerySig.Set("")
+											s.touch()
+										})
+									}, func() {
+										ui.Box().Style(style.Width(10))
+									})
+								},
+							}).
+								Placeholder("Search threads…").
+								Keyboard(ui.KeyboardDefault).
+								ReturnKey(ui.ReturnSearch).
+								Label("Search threads")
+						})
+						navIconButton("mobile-inbox-group-by", "Group threads by", func() {
+							theme.Icon("slider.horizontal.3", IconNav, style.Palette.Text)
+						}).OnClick(func() {
+							mygo.Haptics.Selection()
+							perHub(s, newGroupsUI).choosing.Set(true)
+						})
+					})
 
 					// Activity filter buckets (Captains only while they need the user)
 					ui.Dynamic(func() {
@@ -95,7 +103,7 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 						ui.Dynamic(func() {
 							_ = s.track()
 							_ = s.searchQuerySig.Get()
-							_ = st.Track(state.DomainThreads, state.DomainData)
+							_ = st.Track(state.DomainThreads, state.DomainData, state.DomainSidebar)
 							p := theme.Current()
 							now := c.Now()
 							bucket := activeMobileBucket(s)
@@ -105,45 +113,9 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 								return
 							}
 
-							section := func(key, title string, threads []protocol.Thread) {
-								groupSection(key, title, fmt.Sprint(len(threads)), func() {
-									for _, th := range threads {
-										renderThreadSwipeRow(st, s, p, th, bucket)
-									}
-								})
+							for _, g := range inboxGroups(st, bucket, items) {
+								threadGroupSection(s, g, func(th protocol.Thread) { renderThreadSwipeRow(st, s, p, th, bucket) })
 							}
-
-							if bucket == bucketInbox {
-								var needsYou, ready []protocol.Thread
-								byID := make(map[string]protocol.Thread, len(items))
-								for _, th := range items {
-									byID[th.ID] = th
-								}
-								// In the order of the Needs you list.
-								for _, th := range st.AttentionThreads() {
-									if _, ok := byID[th.ID]; ok {
-										needsYou = append(needsYou, th)
-										delete(byID, th.ID)
-									}
-								}
-								for _, th := range items {
-									if _, ok := byID[th.ID]; ok {
-										ready = append(ready, th)
-									}
-								}
-								if len(needsYou) > 0 {
-									section("inbox-sec-active", "Needs you", needsYou)
-								}
-								if len(ready) > 0 {
-									title := "Inbox"
-									if len(needsYou) > 0 {
-										title = "Ready"
-									}
-									section("inbox-sec-recent", title, ready)
-								}
-								return
-							}
-							section("inbox-sec-"+bucket, bucketDisplayTitle(bucket), items)
 						})
 					})
 			})
@@ -375,8 +347,9 @@ type rowAction struct {
 
 // renderThreadRow draws a thread row: the status column, the title on up to
 // two lines with the time on its first line, and the meta line or the amber
-// reason. actions, when set, sits at the trailing end of the meta line, below
-// the title and the time, so no hit area covers them.
+// reason. actions, when set, sits at the trailing end of the last line, below
+// the title and the time, so no hit area covers them. Next to actions or a diff
+// the meta text has a line of its own, else a narrow phone shows little of it.
 func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction) {
 	c := ui.Current()
 	threadID := th.ID
@@ -395,7 +368,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 		label += ", " + meta
 	}
 	place := st.HostPlace(th.HostID)
-	label += ", " + place.Description()
+	label += ", " + place.Description() + diffWords(diffOf(th))
 	if th.Pinned {
 		label += ", Pinned"
 	}
@@ -423,10 +396,23 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 			// reach 4 from the trailing edge and down to the row's bottom.
 			metaAttrs = append(metaAttrs, style.Margin(0, 4-ScreenMargin, -12, 0))
 		}
+		add, del := diffOf(th)
+		ownLine := meta != "" && (len(actions) > 0 || add+del > 0)
+		if ownLine {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 0, IconRow+rowGap), style.Align(style.Center)).Children(func() {
+				pinMark(th.Pinned)
+				Label(Meta, meta, metaCol).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+			})
+			if len(actions) > 0 {
+				metaAttrs = append(metaAttrs, style.Margin(-8, 4-ScreenMargin, -12, 0))
+			}
+			meta = ""
+		}
 		metaLine := ui.Row().Style(metaAttrs...)
 		metaLine.Children(func() {
-			pinMark(th.Pinned)
+			pinMark(th.Pinned && !ownLine)
 			metaWithPlace(meta, metaCol, place)
+			diffMark(add, del)
 			for _, a := range actions {
 				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)
 			}
@@ -648,33 +634,7 @@ func filterBucketThreads(st *state.AppState, query, bucket string, now time.Time
 		}
 		out = append(out, th)
 	}
-	sortThreadsDesc(out)
-	return out
-}
-
-func sortThreadsDesc(list []protocol.Thread) {
-	slices.SortFunc(list, func(a, b protocol.Thread) int {
-		if a.NeedsAttention != b.NeedsAttention {
-			if a.NeedsAttention {
-				return -1
-			}
-			return 1
-		}
-		ta, tb := a.UpdatedAt, b.UpdatedAt
-		if a.LastMessageAt != nil && a.LastMessageAt.After(ta) {
-			ta = *a.LastMessageAt
-		}
-		if b.LastMessageAt != nil && b.LastMessageAt.After(tb) {
-			tb = *b.LastMessageAt
-		}
-		if !ta.Equal(tb) {
-			if ta.After(tb) {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+	return state.ApplySidebarThreadOrder(out, st.Preferences.SidebarThreadOrder)
 }
 
 func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
@@ -691,8 +651,8 @@ func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
 }
 
 // threadMetaLine is the meta line of a thread row: the launch step while a
-// thread sets up, else, when it is snoozed, until when, then its project. Where
-// the thread runs follows it (metaWithPlace).
+// thread sets up, else, when it is snoozed, until when, then its project and
+// branch. Where the thread runs follows it (metaWithPlace).
 func threadMetaLine(st *state.AppState, th protocol.Thread, now time.Time) string {
 	if pl := st.PendingLaunch(th.ID); pl != nil && !pl.Failed {
 		if stepLbl := st.ActivePendingStepLabel(th.ID); stepLbl != "" {
@@ -704,10 +664,14 @@ func threadMetaLine(st *state.AppState, th protocol.Thread, now time.Time) strin
 	if state.Snoozed(th, now) && th.SnoozedUntil != nil {
 		parts = append(parts, "Until "+th.SnoozedUntil.Local().Format("Mon 3:04 PM"))
 	}
-	if proj := projectNameByID(st, th.ProjectID); proj != "" {
-		parts = append(parts, proj)
+	if work := projectAndBranch(st, th); work != "" {
+		parts = append(parts, work)
 	}
 	return strings.Join(parts, " · ")
+}
+
+func projectAndBranch(st *state.AppState, th protocol.Thread) string {
+	return strings.Trim(projectNameByID(st, th.ProjectID)+" · "+th.Branch, " ·")
 }
 
 // threadActivityTime is when a thread last changed.

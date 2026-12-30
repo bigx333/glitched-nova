@@ -200,6 +200,9 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 			case k.list.Problem != "":
 				spec.Title, spec.Body, spec.Hints = "Couldn't load all pull requests", k.list.Problem, nil
 			}
+			if k.list.Missing != "" {
+				spec.Body += "\n" + k.list.Missing
+			}
 			theme.EmptyStateWith(spec)
 		})
 	}, func() {
@@ -213,6 +216,13 @@ func (p *Pages) renderPullListView(st *state.AppState, pal *ui.Memo[theme.Palett
 			columnTitle("Updated", colDate)
 		}, pal, 1070)
 
+		ui.DynamicOn(func() string { return listState.Get().Missing }, func(gone string) {
+			if gone != "" {
+				ui.Row().Key("pr-list-missing").Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space16), s.NoShrink(true)).Children(func() {
+					theme.Small.Apply(ui.Text(gone)).Style(s.TextColor(func() s.Color { return pal.Get().Tone(theme.ToneWarning).Ink }), s.Width(s.Fill))
+				})
+			}
+		})
 		pageList("pr-list-scroll", ps.ListScroll).Children(func() {
 			ui.Dynamic(func() {
 				p := pal.Get()
@@ -290,18 +300,18 @@ func renderPullRow(st *state.AppState, ps *pullsPageState, item protocol.PullReq
 					attrs = append(attrs, s.Width(colPriority))
 				}
 				ui.Row().Style(attrs...).Children(func() {
-					if len(item.Checks) == 0 {
+					sum := pulls.SummarizeChecks(item.Checks)
+					if sum.Label == "" {
 						return
 					}
-					passed, failed := pulls.SummarizeChecks(item.Checks)
-					if failed > 0 {
-						theme.TonalChip(theme.ToneDanger, fmt.Sprintf("%d failed", failed))
+					if sum.Failed > 0 {
+						theme.TonalChip(sum.Tone, sum.Label)
 						return
 					}
-					ui.DynamicOn(func() s.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c s.Color) {
-						theme.Icon("checkmark", 12, c)
+					ui.DynamicOn(func() s.Color { return pal.Get().Tone(sum.Tone).Solid }, func(c s.Color) {
+						theme.Icon(sum.Icon, 12, c)
 					})
-					theme.Tabular(theme.Readout.Apply(ui.Textf("%d/%d", passed, len(item.Checks)))).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
+					theme.Tabular(theme.Readout.Apply(ui.Text(sum.Label))).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
 				})
 			}
 			if !narrow || item.Additions > 0 || item.Deletions > 0 {
@@ -473,9 +483,9 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								}
 							})
 						}
-						if pr.Mergeable != "" {
+						if can := pulls.Mergeable(pr); can != "" {
 							propRow("Mergeable", func() {
-								theme.Body.Apply(ui.Text(pr.Mergeable)).Style(s.TextColor(cp.TextSecondary))
+								theme.Body.Apply(ui.Text(can)).Style(s.TextColor(cp.TextSecondary))
 							})
 						}
 						propRow("Changes", func() {

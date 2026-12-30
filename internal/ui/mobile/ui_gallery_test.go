@@ -17,6 +17,7 @@ import (
 	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -74,6 +75,20 @@ func openSettings(slug string, y float32) func(*mobileGallery) {
 	}
 }
 
+func openMachineItem(id string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		fillMachines(g.st)
+		g.sh.openPage(machinesPage, id)
+	}
+}
+
+func openFilledSettings(slug string, y float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		fillSettings(g.st)
+		openSettings(slug, y)(g)
+	}
+}
+
 // needsYouScene adds a Captain with a question to the waiting threads, and
 // opens the Needs you list.
 func needsYouScene(open bool) func(*mobileGallery) {
@@ -88,7 +103,36 @@ func needsYouScene(open bool) func(*mobileGallery) {
 }
 
 func inboxBucket(bucket string) func(*mobileGallery) {
-	return func(g *mobileGallery) { g.sh.ActivityBucket = bucket }
+	return func(g *mobileGallery) { g.sh.ActivityBucket = bucket; g.sh.Sync() }
+}
+
+func scrollInbox(g *mobileGallery) { g.sh.InboxScroll.ScrollTo(0, 330) }
+
+// groupsScene shows threads with branches, changes, folders and automations.
+func groupsScene(width float32, by state.ThreadGrouping, then func(*mobileGallery)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.st.Folders = []protocol.Folder{{ID: "fld", Name: "Release"}, {ID: "none", Name: "Empty"}}
+		g.st.Sidebar.ThreadGrouping = by
+		for i := range g.st.Threads {
+			th := &g.st.Threads[i]
+			th.Branch = []string{"feat/phone-lists-like-the-sidebar", "main", ""}[i%3]
+			th.DiffStat = &protocol.DiffStat{Additions: []int{1284, 7, 0}[i%3], Deletions: []int{312, 0, 0}[i%3]}
+			th.Pinned = i%4 == 1
+			if i%3 == 0 {
+				th.FolderID = "fld"
+			}
+			if i%5 == 4 {
+				th.Kind = protocol.ThreadKindAutomation
+			}
+		}
+		g.st.Touch(state.DomainThreads, state.DomainSidebar)
+		g.tt.Resize(width, galHeight)
+		g.settle()
+		if then != nil {
+			then(g)
+			g.settle()
+		}
+	}
 }
 
 func inboxSearch(q string) func(*mobileGallery) {
@@ -359,6 +403,10 @@ func pullScenes() []mobileScene {
 		}
 		scene("offline", "", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })
 		scene("empty", "", func(g *mobileGallery) { g.st.Pulls = nil })
+		scene("missing", "", func(g *mobileGallery) {
+			g.st.Backend.(*phonePullHub).failFor = map[string]error{g.st.Projects[0].ID: errors.New(protocol.RepoFolderMissing)}
+			pulls.Refresh(g.st, g.tt.Now())
+		})
 		scene("problem", "", func(g *mobileGallery) {
 			g.st.Pulls = nil
 			g.st.Backend.(*phonePullHub).fail = errors.New("gh: could not connect to api.github.com")
@@ -384,6 +432,79 @@ func pullScenes() []mobileScene {
 		})
 	}
 	return out
+}
+
+// diffsScenes are what a thread changed.
+func diffsScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name, file string, then func(*mobileGallery, *diffsHub, *diffsUI)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("diffs-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				hub := &diffsHub{mockMobileBackend: g.be, files: phoneDiffFiles(), fail: make(map[string]error)}
+				g.st.Backend = hub
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(diffsPage, galChat+file)
+				g.settle()
+				if then != nil {
+					then(g, hub, perHub(g.sh, newDiffsUI))
+				}
+			}})
+		}
+		sheet := func(name string, keyboard float32) func(*mobileGallery, *diffsHub, *diffsUI) {
+			return func(g *mobileGallery, _ *diffsHub, d *diffsUI) {
+				d.sheets[name].Set(true)
+				g.tt.SetInsets(47, 0, keyboard, 0)
+			}
+		}
+		scene("list", "", nil)
+		scene("file", "?"+phoneDiffFiles()[0].Path, nil)
+		queued := func(g *mobileGallery, _ *diffsHub, d *diffsUI) {
+			r, name := d.review(galChat), phoneDiffFiles()[0].Path
+			for _, text := range []string{"The list should keep its place when the hub changes too, not only when the user comes back.", "Name it."} {
+				r.StartAtTop(name)
+				r.Draft().Set(text)
+				r.Queue()
+			}
+		}
+		scene("queued", "?"+phoneDiffFiles()[0].Path, queued)
+		scene("queued-list", "", queued)
+		scene("unfinished", "?"+phoneDiffFiles()[0].Path, func(g *mobileGallery, h *diffsHub, d *diffsUI) {
+			queued(g, h, d)
+			d.review(galChat).StartAtTop(phoneDiffFiles()[0].Path)
+			d.review(galChat).Draft().Set("Half a thought")
+		})
+		scene("comment", "?"+phoneDiffFiles()[0].Path, func(g *mobileGallery, h *diffsHub, d *diffsUI) {
+			d.review(galChat).StartAtTop(phoneDiffFiles()[0].Path)
+			sheet(diffsNote, 336)(g, h, d)
+		})
+		scene("commit", "", sheet(diffsCommit, 336))
+		scene("pr", "", sheet(diffsPR, 336))
+		if w != galWidth {
+			continue
+		}
+		scene("scope", "", sheet(diffsScope, 34))
+		scene("failed", "", func(_ *mobileGallery, _ *diffsHub, d *diffsUI) {
+			d.of(galChat).ActionErr.Set("Committed 0123456, push failed: remote rejected (protected branch)")
+		})
+		scene("none", "", func(g *mobileGallery, hub *diffsHub, d *diffsUI) {
+			hub.files = nil
+			d.of(galChat).Load(g.st, phoneRunCall(g.st), galChat)
+		})
+	}
+	return out
+}
+
+func exploreScene(tab int, id string, then func(*mobileGallery)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.st.Backend = &exploreHub{mockMobileBackend: g.be}
+		g.st.Skills, g.st.MCPServers, g.st.SkillRegistryResults = phoneSkills(), phoneServers(), phoneRegistry()
+		g.st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "sol-loop", Scope: "global", UpdateAvailable: true}}
+		openExplore(g.tt, g.sh, tab, id)
+		if then != nil {
+			then(g)
+		}
+		g.settle()
+	}
 }
 
 // memoryScenes are the Memory page and a topic on it.
@@ -447,6 +568,9 @@ func galIssues(n int) []protocol.Issue {
 			Description:     "Scrolling the inbox drops frames while the crew works.\n\n1. Start a Captain with **six** crew threads\n2. Scroll the inbox\n\nExpected: it stays smooth. `renderThreadRow` runs for every row.",
 			LinkedThreadIDs: []string{galChat}, LinkedPRURLs: []string{"https://github.com/acme/glitched-nova/pull/244"},
 		})
+	}
+	if n > 0 {
+		out[0].GitHub = &protocol.IssueGitHub{Number: 12, URL: "https://github.com/acme/glitched-nova/issues/12", Author: "octocat", Problem: "The description is too long for GitHub, which allows 65,536 characters."}
 	}
 	return out
 }
@@ -624,7 +748,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), fileScenes()...), memoryScenes()...), []mobileScene{
+	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), memoryScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -642,6 +766,16 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Inbox.
 		{name: "inbox"},
+		{name: "inbox-groups-flat", setup: groupsScene(320, state.GroupFlat, nil)},
+		{name: "inbox-groups-projects", setup: groupsScene(320, state.GroupProjects, nil)},
+		{name: "inbox-groups-projects-wide", setup: groupsScene(galWidth, state.GroupProjects, nil)},
+		{name: "inbox-groups-folders", setup: groupsScene(320, state.GroupFolders, scrollInbox)},
+		{name: "inbox-groups-scrolled", setup: groupsScene(320, state.GroupProjects, scrollInbox)},
+		{name: "inbox-groups-working", setup: groupsScene(320, state.GroupFlat, inboxBucket(bucketWorking))},
+		{name: "inbox-groups-settled", setup: groupsScene(320, state.GroupFlat, inboxBucket(bucketSettled))},
+		{name: "inbox-groups-sheet", setup: groupsScene(320, state.GroupFlat, func(g *mobileGallery) { g.tap("Group threads by") })},
+		{name: "inbox-groups-agents", setup: groupsScene(320, state.GroupFlat, openTab(TabAgents))},
+		{name: "inbox-groups-agents-projects", setup: groupsScene(320, state.GroupProjects, openTab(TabAgents))},
 		{name: "inbox-working", setup: inboxBucket(bucketWorking)},
 		{name: "inbox-snoozed", setup: inboxBucket(bucketSnoozed)},
 		{name: "inbox-settled", setup: inboxBucket(bucketSettled)},
@@ -876,6 +1010,23 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 
 		// Machines.
+		{name: "explore-skills", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreInstalled, "", nil)(g) }},
+		{name: "explore-skill", setup: exploreScene(exploreInstalled, exploreSkill+"s1", nil)},
+		{name: "explore-directory", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreDirectory, "", nil)(g) }},
+		{name: "explore-offline", setup: exploreScene(exploreInstalled, "", func(g *mobileGallery) {
+			g.st.Connection, g.st.Skills = state.ConnReconnecting, nil
+			g.st.Touch(state.DomainConnection, state.DomainData)
+		})},
+		{name: "explore-mcp", setup: exploreScene(exploreServers, "", nil)},
+		{name: "explore-mcp-one", setup: exploreScene(exploreServers, exploreServer+"m2", nil)},
+		{name: "explore-mcp-off", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			exploreScene(exploreServers, exploreServer+"m1", func(g *mobileGallery) { g.st.MCPServers[0].Enabled = false; g.st.Notify() })(g)
+		}},
+		{name: "explore-mcp-form", setup: exploreScene(exploreServers, "", func(g *mobileGallery) {
+			g.tt.SetInsets(47, 0, 336, 0)
+			perHub(g.sh, newExploreUI).form.Set(true)
+		})},
 		{name: "automations", setup: automationsScene("", nil)},
 		{name: "automations-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); automationsScene("", nil)(g) }},
 		{name: "automations-empty", setup: automationsScene("", func(g *mobileGallery) { g.st.Automations = []protocol.Automation{} })},
@@ -944,6 +1095,16 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.issues.filters.open.Set(true)
 		})},
 		{name: "issues-filtered", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.sh.issues.filters.label.Set("bug") })},
+		{name: "issues-picking-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.issues.picking.start("i1")
+		})},
+		{name: "issues-picking-sheet-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.issues.picking.start("i1")
+			g.sh.issues.picking.sheet.Set(true)
+		})},
+		{name: "issues-picking", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.sh.issues.picking.start("i1") })},
 		{name: "issue-new", setup: issuesScene(galIssues(2), func(g *mobileGallery) { openIssueForm(g.st, g.sh.issues, "") })},
 		{name: "issue-edit-keyboard", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
 			g.tt.Resize(320, 640)
@@ -959,9 +1120,44 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "settings-appearance", setup: openSettings("appearance", 0)},
 		{name: "settings-appearance-end", setup: openSettings("appearance", 5000)},
 		{name: "settings-notifications", setup: openSettings("notifications", 0)},
+		{name: "settings-projects", setup: openSettings("projects", 0)},
+		{name: "settings-projects-github", setup: func(g *mobileGallery) {
+			g.st.Backend = &phoneSyncHub{mockMobileBackend: g.be}
+			openSettings("projects", 0)(g)
+			g.settle()
+			g.tap("Sync issues with GitHub: " + g.st.Projects[0].Name)
+			g.settle()
+			g.tap("Existing ones too")
+		}},
 		{name: "settings-appearance-narrow", setup: func(g *mobileGallery) {
 			g.tt.Resize(320, 844)
 			openSettings("appearance", 5000)(g)
+		}},
+		{name: "settings-models", setup: openFilledSettings("models", 0)},
+		{name: "settings-models-end", setup: openFilledSettings("models", 900)},
+		{name: "settings-models-sheet", setup: func(g *mobileGallery) {
+			openFilledSettings("models", 0)(g)
+			perHub(g.sh, newSettingsUI).models.Set(true)
+		}},
+		{name: "settings-accounts", setup: openFilledSettings("accounts", 0)},
+		{name: "settings-accounts-list", setup: openFilledSettings("accounts", 780)},
+		{name: "settings-accounts-end", setup: openFilledSettings("accounts", 5000)},
+		{name: "settings-usage", setup: openFilledSettings("usage", 0)},
+		{name: "settings-usage-end", setup: openFilledSettings("usage", 5000)},
+		{name: "settings-instructions", setup: openFilledSettings("instructions", 0)},
+		{name: "settings-instructions-edit", setup: func(g *mobileGallery) {
+			perHub(g.sh, pages.NewPages).Settings.CaptainPromptMode.Set(1)
+			openFilledSettings("instructions", 380)(g)
+		}},
+		{name: "settings-profile", setup: openFilledSettings("profile", 0)},
+		{name: "settings-threads", setup: openFilledSettings("threads", 0)},
+		{name: "settings-git", setup: openFilledSettings("git", 0)},
+		{name: "settings-issue-states", setup: openFilledSettings("issue-states", 0)},
+		{name: "settings-issue-states-edit", setup: func(g *mobileGallery) {
+			ss := perHub(g.sh, pages.NewPages).Settings
+			ss.EditingStateID.Set(phoneIssueStates()[1].ID)
+			ss.EditingStateName.Set(phoneIssueStates()[1].Name)
+			openFilledSettings("issue-states", 5000)(g)
 		}},
 		{name: "settings-custom-theme", setup: func(g *mobileGallery) {
 			openSettings("appearance", 0)(g)
@@ -984,12 +1180,31 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			g.sh.HubPairSheetOpen = true
 		}},
-		{name: "new-sandbox-sheet", setup: func(g *mobileGallery) {
+		{name: "new-sandbox", setup: func(g *mobileGallery) {
+			ss := perHub(g.sh, pages.NewPages).Settings
+			ss.NewSandboxName.Set("review-runner")
+			ss.NewSandboxRepoURL.Set("https://github.com/acme/glitched-nova")
+			openMachineItem(newSandboxItem)(g)
+		}},
+		{name: "machine-peer", setup: openMachineItem(machineItem + "host:peer")},
+		{name: "machine-sandbox", setup: openMachineItem(sandboxItem + "sbx")},
+		{name: "machine-add", setup: openMachineItem(addMachineItem)},
+		{name: "machine-add-tailscale", setup: func(g *mobileGallery) {
+			foundPeers(perHub(g.sh, pages.NewPages))
+			openMachineItem(addMachineItem)(g)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 5000)
+		}},
+		{name: "machine-add-ssh", setup: func(g *mobileGallery) {
+			perHub(g.sh, pages.NewPages).Settings.AddMachineMode.Set(1)
+			openMachineItem(addMachineItem)(g)
+		}},
+		{name: "machines-end", setup: func(g *mobileGallery) {
+			perHub(g.sh, pages.NewPages).Settings.ExpandedSandboxProvider.Set(protocol.SandboxProviderDocker)
+			fillMachines(g.st)
 			g.sh.OpenMachines()
 			g.settle()
-			g.sh.NewSandboxName = "review-runner"
-			g.sh.NewSandboxRepoURL = "https://github.com/acme/glitched-nova"
-			g.sh.NewSandboxSheetOpen = true
+			g.sh.MachinesScroll.ScrollTo(0, 5000)
 		}},
 		{name: "cli-update-sheet", setup: func(g *mobileGallery) {
 			g.st.ApplyCLIUpdates(galCLIUpdates(), false)

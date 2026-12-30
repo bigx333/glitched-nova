@@ -194,7 +194,7 @@ func TestPhoneForgetsWhereANewChatWorks(t *testing.T) {
 		sh.pickWork(st, pick)
 		sh.workSheet.Set(true)
 		tt.Frame()
-		sh.leaveHub(st)
+		sh.leaveHub(st, st.ActiveHub.ID)
 		if sh.DraftWork != (WorkPick{}) || sh.workSheet.Peek() {
 			t.Errorf("left with %+v, open %v", sh.DraftWork, sh.workSheet.Peek())
 		}
@@ -288,7 +288,7 @@ func TestPhoneAsksGitOnceAtATime(t *testing.T) {
 	}
 
 	// The phone leaves the hub before the answer.
-	hub.during = func() { sh.leaveHub(st) }
+	hub.during = func() { sh.leaveHub(st, st.ActiveHub.ID) }
 	hub.branches.Branches = []string{"late"}
 	ask()
 	if slices.Contains(sh.projectGit.Branches.Branches, "late") || sh.gitAsked != (projectFolder{}) {

@@ -34,6 +34,7 @@ type mockMobileBackend struct {
 	archived          []string
 	pinned            []string
 	pinErr            error
+	hostTest          protocol.HostTestResult
 	moveHost          func() protocol.ThreadMoveHostResult
 	stopped           []string
 	rpcCalls          []rpcCallRecord
@@ -97,6 +98,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		}, result)
 	case protocol.MethodSandboxOAuthDisconnect:
 		return copyJSON(protocol.OKResult{OK: true}, result)
+	case protocol.MethodHostTest:
+		return copyJSON(m.hostTest, result)
 	case protocol.MethodSandboxStop:
 		p, _ := params.(protocol.SandboxActionParams)
 		return copyJSON(protocol.SandboxInstance{
@@ -391,6 +394,15 @@ type mockMobileHubs struct {
 	switched []string
 	saved    []state.HubProfileView
 	activeID string
+	st       *state.AppState // the app that it switches, as the real one does
+}
+
+func (h *mockMobileHubs) use(hub state.HubProfileView) {
+	h.activeID = hub.ID
+	if h.st != nil {
+		h.st.SwitchToHub(hub)
+		h.st.Connection, h.st.HubSwitching = state.ConnConnected, false
+	}
 }
 
 func (h *mockMobileHubs) ListHubs(_ context.Context) ([]state.HubProfileView, string, error) {
@@ -403,7 +415,13 @@ func (h *mockMobileHubs) SwitchHub(_ context.Context, hubID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.switched = append(h.switched, hubID)
-	h.activeID = hubID
+	to := state.HubProfileView{ID: hubID}
+	for _, hub := range h.saved {
+		if hub.ID == hubID {
+			to = hub
+		}
+	}
+	h.use(to)
 	return nil
 }
 
@@ -423,7 +441,7 @@ func (h *mockMobileHubs) AddAndConnectHub(_ context.Context, params state.HubCon
 		Active:   true,
 	}
 	h.saved = append(h.saved, prof)
-	h.activeID = prof.ID
+	h.use(prof)
 	return prof, nil
 }
 
@@ -474,7 +492,7 @@ func newPhoneTester(st *state.AppState, s *Shell) *ui.Tester {
 
 func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState {
 	st := state.NewAppState(be)
-	st.Hubs = hubs
+	st.Hubs, hubs.st = hubs, st
 	st.Connection = state.ConnConnected
 	st.ActiveHub = state.HubProfileView{
 		ID:       "hub-vps-1",
@@ -557,7 +575,7 @@ func TestOnboardingHubPairingFlow(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := state.NewAppState(be)
-	st.Hubs = hubs
+	st.Hubs, hubs.st = hubs, st
 	st.ActiveHub = state.DefaultLocalHubProfile()
 	st.Connection = state.ConnDisconnected
 
@@ -1782,7 +1800,14 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	be.mu.Lock()
 	be.rpcCalls = nil
 	be.mu.Unlock()
-	createMobileSandbox(st, sh)
+	sh.projectSheetSig.Set(false)
+	sh.OpenMachines()
+	tt.Resize(390, 3000)
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "New sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "Create sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
 	toggleSandboxState(st, sh, protocol.SandboxInstance{
 		ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "stopped",
 	}, true)

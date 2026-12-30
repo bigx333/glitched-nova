@@ -108,19 +108,27 @@ func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
 // knownThreadHost is visualThreadHost without asking anyone. The kept history
 // knows the threads of hosts that are away.
 func (s *Server) knownThreadHost(ctx context.Context, threadID string) (hostID string, known bool) {
+	return s.threadHostBesides(ctx, threadID, "")
+}
+
+// threadHostBesides is knownThreadHost for a thread that the host gone deleted.
+// The hub's own row or a late answer can still name that one.
+func (s *Server) threadHostBesides(ctx context.Context, threadID, gone string) (hostID string, known bool) {
 	if t, err := s.store.GetThread(ctx, threadID); err == nil {
-		if t.Subagent != nil && t.Subagent.Status != protocol.SubagentStatusDraft && s.isRemoteHost(t.HostID) {
+		if t.Subagent == nil || t.Subagent.Status == protocol.SubagentStatusDraft || !s.isRemoteHost(t.HostID) {
+			return "", true
+		}
+		if t.HostID != gone {
 			return t.HostID, true
 		}
-		return "", true
 	}
 	s.remoteIndexMu.RLock()
 	hostID = s.remoteThreads[threadID]
 	s.remoteIndexMu.RUnlock()
-	if hostID == "" {
+	if hostID == gone || hostID == "" {
 		hostID, _, _ = s.store.LookupRemoteThreadHistoryCacheHost(ctx, threadID)
 	}
-	return hostID, hostID != "" && s.isRemoteHost(hostID)
+	return hostID, hostID != gone && hostID != "" && s.isRemoteHost(hostID)
 }
 
 // visualPeer connects to hostID without waking it: looking at a visual isn't

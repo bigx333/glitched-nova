@@ -25,7 +25,7 @@ type switchingHub struct {
 }
 
 func (h *switchingHub) Call(_ context.Context, method string, _, _ any) error {
-	if method == protocol.MethodPRMerge {
+	if method == protocol.MethodPRMerge || method == protocol.MethodPRComment {
 		h.during()
 	}
 	return nil
@@ -49,5 +49,34 @@ func TestAnswerOfTheLastHubIsDropped(t *testing.T) {
 	}
 	if m.Busy("a/b#1")() {
 		t.Fatal("it stays busy")
+	}
+}
+
+// What was sent while its hub is away is gone from the drafts that wait for the
+// hub, whether the page was left before or after the answer.
+func TestSentWhileItsHubIsAway(t *testing.T) {
+	for _, leftFirst := range []bool{true, false} {
+		hub := &switchingHub{}
+		st := state.NewAppState(hub)
+		st.Pulls = []protocol.PullRequest{{ID: "a/b#1", Number: 1}}
+		m := New()
+		m.Drafts("a/b#1").Comment.Set("Nice")
+		var next *State
+		hub.during = func() {
+			if leftFirst {
+				next = m.OnlyDrafts()
+				if !next.Commenting("a/b#1")() {
+					t.Error("it doesn't say that the comment is on its way")
+				}
+			}
+			st.ResetForHubSwitch()
+		}
+		m.PostComment(st, "a/b#1")
+		if !leftFirst {
+			next = m.OnlyDrafts()
+		}
+		if got := next.Drafts("a/b#1").Comment.Peek(); got != "" || next.Commenting("a/b#1")() {
+			t.Errorf("left first %v: the draft is %q", leftFirst, got)
+		}
 	}
 }

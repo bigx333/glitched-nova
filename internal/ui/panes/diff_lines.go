@@ -106,7 +106,7 @@ func codeFence(lines []string) string {
 }
 
 // selectionSpans maps a selection in path's diff view to file lines.
-func (ds *diffsPaneState) selectionSpans(path string, r editor.DiffLineRange) []diffLineSpan {
+func (ds *DiffReview) selectionSpans(path string, r editor.DiffLineRange) []diffLineSpan {
 	diffSt := ds.fileDiffs[path]
 	if diffSt == nil {
 		return nil
@@ -124,7 +124,7 @@ type fileLineRange struct{ start, end int }
 
 // fileRanges is the file lines a selection in path's diff view covers, one
 // range per hunk it touches, or the view lines when they map to none.
-func (ds *diffsPaneState) fileRanges(path string, r editor.DiffLineRange) []fileLineRange {
+func (ds *DiffReview) fileRanges(path string, r editor.DiffLineRange) []fileLineRange {
 	return spanRanges(ds.selectionSpans(path, r), r)
 }
 
@@ -156,7 +156,7 @@ func formatLineRanges(ranges []fileLineRange) string {
 // headerCommentRange is where the file header's Comment button starts a
 // comment: the first line of the new side, or of the old side when the new
 // side has none (a deleted file).
-func (ds *diffsPaneState) headerCommentRange(path string) editor.DiffLineRange {
+func (ds *DiffReview) headerCommentRange(path string) editor.DiffLineRange {
 	r := editor.DiffLineRange{Side: editor.DiffNew}
 	if len(ds.selectionSpans(path, r)) == 0 {
 		if old := (editor.DiffLineRange{Side: editor.DiffOld}); len(ds.selectionSpans(path, old)) > 0 {
@@ -168,7 +168,7 @@ func (ds *diffsPaneState) headerCommentRange(path string) editor.DiffLineRange {
 
 // viewLineOf is the line of path's diff view that shows a line of the file on
 // one side, or the first when the view doesn't have it.
-func (ds *diffsPaneState) viewLineOf(path string, side editor.DiffSide, fileLine int) int {
+func (ds *DiffReview) viewLineOf(path string, side editor.DiffSide, fileLine int) int {
 	fp := ds.filePatches[path]
 	if fp == nil {
 		return fileLine // The view holds the whole files.

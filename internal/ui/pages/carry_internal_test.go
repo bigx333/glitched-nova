@@ -83,7 +83,7 @@ func TestWhatTheHubRefusesGoesBack(t *testing.T) {
 		"issue priority":  {func() { st.SetIssuePriority("i", protocol.IssuePriorityHigh) }, func() bool { return st.Issues[0].Priority == protocol.IssuePriorityLow }},
 		"issue label off": {func() { st.ToggleIssueLabel("i", "a") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
 		"issue label on":  {func() { st.ToggleIssueLabel("i", "b") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
-		"skill":           {func() { toggleSkill(st, "sk") }, func() bool { return st.Skills[0].Enabled }},
+		"skill":           {func() { st.ToggleSkill("sk") }, func() bool { return st.Skills[0].Enabled }},
 		"viewed file":     {func() { ps.ToggleViewed(st, "pr", "a.go") }, func() bool { return !ps.DiffFiles["pr"][0].Viewed }},
 		"order of states": {func() { swapIssueStates(st, 0, 1) }, func() bool { return st.IssueStates[0].ID == "x" }},
 	} {
@@ -151,12 +151,12 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 // can't, but not for a project that isn't on GitHub (43).
 func TestPullsPageListsEveryProject(t *testing.T) {
 	asked := map[string]int{}
-	broken := ""
+	broken, brokenWhy := "", "gh: signed out"
 	bk := &hookBackend{pulls: func(p protocol.PRListParams) (protocol.PRListResult, error) {
 		asked[p.ProjectID]++
 		switch p.ProjectID {
 		case broken:
-			return protocol.PRListResult{}, errors.New("gh: signed out")
+			return protocol.PRListResult{}, errors.New(brokenWhy)
 		case "plain":
 			return protocol.PRListResult{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "gh: no GitHub repository here", false)
 		}
@@ -195,6 +195,15 @@ func TestPullsPageListsEveryProject(t *testing.T) {
 	frames(tt)
 	if asked["two"] != 3 {
 		t.Fatalf("asked %v", asked)
+	}
+	// A folder that is gone is told on the page, not at every refresh.
+	broken, brokenWhy = "two", protocol.RepoFolderMissing
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if !tt.HasText("The folder of Two is missing on the hub's machine.") || lastToast(st).Title != "Pull requests synced" {
+		t.Fatalf("toast %+v; %q", lastToast(st), tt.Texts())
 	}
 }
 
@@ -402,6 +411,35 @@ func TestReviewVerdictStaysOnItsHub(t *testing.T) {
 	}
 }
 
+// Two hubs can list the same pull request. What is written about it on one isn't
+// on the other, and is there again on the way back, also if no page was looked at.
+func TestPullDraftsStayOnTheirHub(t *testing.T) {
+	for _, look := range []bool{true, false} {
+		st, pg, tt := newHookEnv(t, &hookBackend{})
+		show := func(id string) {
+			st.SwitchToHub(state.HubProfileView{ID: id})
+			if id == "A" || look {
+				st.Navigate(state.Route{Kind: state.RoutePulls})
+			}
+			frames(tt)
+		}
+		show("A")
+		pg.Pulls.Drafts("o/r#1").Comment.Set("For A")
+		pg.Pulls.NewTitle.Set("A new one")
+		show("B")
+		if look {
+			if c, n := pg.Pulls.Drafts("o/r#1").Comment.Peek(), pg.Pulls.NewTitle.Peek(); c != "" || n != "" {
+				t.Fatalf("hub B has %q and %q", c, n)
+			}
+			pg.Pulls.Drafts("o/r#1").Comment.Set("For B")
+		}
+		show("A")
+		if c, n := pg.Pulls.Drafts("o/r#1").Comment.Peek(), pg.Pulls.NewTitle.Peek(); c != "For A" || n != "A new one" {
+			t.Fatalf("back on A, look %v: %q and %q", look, c, n)
+		}
+	}
+}
+
 // What was typed in the settings for one hub can't be saved on the next, also
 // when the page stays open during the switch.
 func TestSettingsDraftsGoWithTheHub(t *testing.T) {
@@ -599,6 +637,42 @@ func TestSkippedIssuesStaySelected(t *testing.T) {
 	st.MoveIssue("i", "todo")
 	if !pg.Issues.Selected.PeekHas("i") || pg.Issues.Selected.PeekHas("j") || st.FindIssue("j").StateID != "no" {
 		t.Errorf("i selected %v, j %v; issues %+v", pg.Issues.Selected.PeekHas("i"), pg.Issues.Selected.PeekHas("j"), st.Issues)
+	}
+}
+
+// An issue that leaves the filtered list while the question is open isn't
+// deleted.
+func TestDeleteLeavesIssuesThatChanged(t *testing.T) {
+	var deleted []string
+	bk := &hookBackend{call: func(method string, params, _ any) error {
+		if method == protocol.MethodIssueDelete {
+			deleted = append(deleted, params.(protocol.IDParams).ID)
+		}
+		return nil
+	}}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "doing", Name: "Doing"}}
+	list := func(second string) []protocol.Issue {
+		return []protocol.Issue{{ID: "i", Title: "One", StateID: "todo"}, {ID: "j", Title: "Two", StateID: second}, {ID: "k", Title: "Three", StateID: "todo"}}
+	}
+	st.Issues = list("todo")
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SetViewMode(0)
+	pg.Issues.StateFilter.Set("todo")
+	pg.Issues.Selected.Add("i")
+	pg.Issues.Selected.Add("j")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatal(err)
+	}
+	st.SetIssues(list("doing"))
+	pg.Issues.Selected.Add("k") // It wasn't asked about.
+	st.Touch(state.DomainData)
+	tt.Frame()
+	st.Modal.OnConfirm()
+	if !slices.Equal(deleted, []string{"i"}) || !slices.ContainsFunc(st.Toasts, func(tc state.Toast) bool { return tc.Title == "Not deleted: 1 issue" }) {
+		t.Errorf("deleted %q, toasts %+v", deleted, st.Toasts)
 	}
 }
 
