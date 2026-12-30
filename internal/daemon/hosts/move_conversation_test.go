@@ -27,12 +27,13 @@ import (
 
 // sendProxy stands before a novad. onSend answers a message in its place, unless
 // it returns nil. The first lost answers to messages end the connection instead.
-// It refuses every call of the method refuse.
+// It refuses changes of threads from number refuseFrom on, unless that is 0.
 type sendProxy struct {
-	refuse string
-	onSend func(id uint64) *protocol.Response
-	lost   atomic.Int32
-	sends  atomic.Int32
+	refuseFrom int32
+	updates    atomic.Int32
+	onSend     func(id uint64) *protocol.Response
+	lost       atomic.Int32
+	sends      atomic.Int32
 }
 
 func (p *sendProxy) start(t *testing.T, novad *server.Server) string {
@@ -91,7 +92,7 @@ func (p *sendProxy) start(t *testing.T, novad *server.Server) string {
 						}
 						send.Store(req.ID)
 					}
-					if p.refuse != "" && req.Method == p.refuse {
+					if req.Method == protocol.MethodThreadUpdate && p.updates.Add(1) >= p.refuseFrom && p.refuseFrom > 0 {
 						raw, _ := json.Marshal(protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeForbidden, "not today", false)))
 						if front.Write(ctx, kind, append(raw, '\n')) != nil {
 							return
@@ -301,21 +302,27 @@ func TestMoveLowersTheNewThreadBeforeEveryTry(t *testing.T) {
 	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
 	const unknown = "it isn't known whether the conversation arrived"
 	for name, c := range map[string]struct {
-		fails  bool   // the first try, without a trace
-		read   error  // of the access before the second try
-		refuse string // a method that the other machine refuses
+		fails  bool                    // the first try, without a trace
+		read   error                   // of the access before the second try
+		refuse int32                   // the other machine changes no thread from this time on
+		raised bool                    // the new thread, by the user, before the second try
+		mode   protocol.PermissionMode // the old thread's until then
 		says   string
+		reads  int
 		sends  int32
 		has    protocol.PermissionMode // the new thread, in the end
 	}{
-		"the first try failed": {fails: true, sends: 2, has: plan},
-		"its answer was lost":  {sends: 2, has: plan},
-		"it can't be read":     {read: errors.New("the machine is gone"), says: unknown, sends: 1, has: full},
-		"it can't be lowered":  {refuse: protocol.MethodThreadUpdate, says: unknown, sends: 1, has: full},
+		"the first try failed":   {fails: true, mode: full, reads: 3, sends: 2, has: plan},
+		"by an old name":         {fails: true, mode: "ask", reads: 3, sends: 2, has: plan},
+		"its answer was lost":    {mode: full, reads: 3, sends: 2, has: plan},
+		"the new one was raised": {raised: true, mode: plan, reads: 3, sends: 2, has: plan},
+		"it can't be read":       {read: errors.New("the machine is gone"), mode: full, says: unknown, reads: 3, sends: 1, has: full},
+		"it can't be lowered":    {refuse: 2, mode: full, says: unknown, reads: 3, sends: 1, has: full},
+		"not even at first":      {refuse: 1, mode: full, says: "the conversation didn't arrive", reads: 2, has: full},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newMoveEnv(t)
-			proxy := &sendProxy{refuse: c.refuse}
+			proxy := &sendProxy{refuseFrom: c.refuse}
 			if c.fails {
 				var tries atomic.Int32
 				proxy.onSend = func(id uint64) *protocol.Response {
@@ -330,15 +337,25 @@ func TestMoveLowersTheNewThreadBeforeEveryTry(t *testing.T) {
 			}
 			reads := 0
 			res, err := e.moveThrough(t, proxy, "", func(context.Context) (protocol.PermissionMode, error) {
-				if reads++; reads > 2 {
-					return plan, c.read
+				if reads++; reads <= 2 {
+					return c.mode, nil
 				}
-				return full, nil
+				if c.raised {
+					more := full
+					there, err := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{})
+					if err != nil || len(there.Threads) != 1 {
+						t.Fatalf("threads there: %+v, %v", there.Threads, err)
+					}
+					if _, err := e.peer.Store().UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: there.Threads[0].ID, PermissionMode: &more}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return plan, c.read
 			})
 			if c.says == "" && err != nil || c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says)) {
 				t.Errorf("moved: %v", err)
 			}
-			if reads != 3 || proxy.sends.Load() != c.sends {
+			if reads != c.reads || proxy.sends.Load() != c.sends {
 				t.Errorf("%d reads, %d sends", reads, proxy.sends.Load())
 			}
 			if th, err := e.peer.Store().GetThread(t.Context(), res.TargetThread.ID); err != nil || th.PermissionMode != c.has || res.TargetThread.PermissionMode != c.has {
@@ -365,6 +382,8 @@ func TestMoveLowersTheRecordOfACaptain(t *testing.T) {
 		"before the first try":         {fullReads: 1, lowered: plan, record: full, has: plan},
 		"before the last try":          {fullReads: 3, lowered: plan, record: full, has: plan},
 		"the record allows less still": {fullReads: 1, lowered: supervised, record: plan, has: plan},
+		"a record by the old name":     {fullReads: 1, lowered: plan, record: "ask", has: plan},
+		"the same by the old name":     {fullReads: 1, lowered: supervised, record: "ask", has: "ask"},
 		"never":                        {fullReads: 99, record: full, has: full},
 	} {
 		t.Run(name, func(t *testing.T) {

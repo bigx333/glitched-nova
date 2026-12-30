@@ -425,13 +425,15 @@ var (
 // no clear answer comes, it sends the message again: a machine takes a command
 // ID once. So before every try it lowers the access of th to what the old thread
 // has now: an earlier try may be there, and the message then changes nothing.
+// The other machine compares, as th may have changed there. If the user gave th
+// more during the move, this takes it back.
 func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *client.Client, th *protocol.Thread, access func() (protocol.PermissionMode, error), p protocol.MessageSendParams) (*client.Client, error) {
 	unclear := func(why string) error {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "the old thread stays active, but there is a new one on the other machine now too: "+why+". Look at the new one before you go on, and archive the one that you don't need", false)
 	}
 	for try := 1; ; try++ {
 		var err error
-		if p.PermissionMode, err = access(); err == nil && p.PermissionMode.AllowsLess(th.PermissionMode) {
+		if p.PermissionMode, err = access(); err == nil {
 			lowering, cancel := context.WithTimeout(ctx, conversationAnswer)
 			var now *protocol.Thread
 			now, err = cli.ThreadUpdate(lowering, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &p.PermissionMode, KeepLowerAccess: true})

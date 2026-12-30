@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"time"
@@ -383,14 +384,18 @@ func (s *Store) SetRemoteCaptainMode(ctx context.Context, captainID string, mode
 // LowerRemoteCaptainMode lowers what a Captain that is known may do to mode. If
 // it may do less already, that stays.
 func (s *Store) LowerRemoteCaptainMode(ctx context.Context, captainID string, mode protocol.PermissionMode) error {
-	var lower []sqlite.Statement
-	for _, more := range []protocol.PermissionMode{"", protocol.PermissionFullAccess, protocol.PermissionAutoEdit, protocol.PermissionSupervised} {
-		if more == "" || mode.AllowsLess(more) { // None on record is full access.
-			lower = append(lower, sqlite.Statement{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ? AND permission_mode = ?`, Args: []any{string(mode), captainID, string(more)}})
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT permission_mode FROM remote_captains WHERE captain_id = ?`, captainID)
+		if err != nil || len(rows.Values) == 0 {
+			return err
 		}
-	}
-	_, err := s.WriteTx(ctx, lower)
-	return err
+		now := cmp.Or(protocol.PermissionMode(asString(rows.Values[0][0])), protocol.PermissionFullAccess) // As before a choice.
+		if !mode.AllowsLess(now) {
+			return nil
+		}
+		_, err = writer.Transaction(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ?`, Args: []any{string(mode), captainID}}})
+		return err
+	})
 }
 
 // RemoteCaptainMade notes that a Captain's machine has made it.
