@@ -260,7 +260,11 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			})
 		})
 	}, func() {
-		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
+		empty := ui.ScrollView().Key("mobile-chat-empty-" + threadID)
+		if threadID == "" {
+			empty.TrackScroll(s.ChatScroll) // back leads to the suggestion that was opened
+		}
+		empty.
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
 			Children(func() {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin)).Children(func() {

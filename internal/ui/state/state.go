@@ -359,6 +359,7 @@ type AppState struct {
 	CaptainRosters  map[string][]protocol.Thread
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
+	branchSwitches  map[branchSwitchOf]*branchSwitch // while the hub has one
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
@@ -420,6 +421,7 @@ type AppState struct {
 	Models                  []protocol.ModelInfo
 	HostProviders           map[string][]protocol.ProviderInfo
 	ProvidersLoaded         bool
+	ProjectsListed          bool // the hub has said which projects there are
 	ProvidersLoading        bool
 	CLIUpdates              []protocol.CLIUpdateStatus
 	CLIUpdatesLoading       bool
