@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/daemon/accountpool"
-	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -462,10 +461,10 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		t.Here = t.HostID == ""
 		return t, nil
 	}
-	// The launch may end after mayReach, and then no longer answers for the thread.
+	// What the launch says of its failure is for the hub alone.
 	notRunning := func(threadID string) error {
 		if th, _ := s.launches.crewThread(threadID); th.LastError != "" {
-			return refuse(protocol.ErrCodePrecondition, "%s", th.LastError)
+			return refuse(protocol.ErrCodePrecondition, "This crew thread didn't start.")
 		}
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "This crew thread is still starting. Try again once it runs.", true)
 	}
@@ -480,7 +479,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			return nil, err
 		}
 		res, err := s.dispatchRPC(ctx, protocol.Request{Method: call.Method, CommandID: call.CommandID, Params: raw})
-		if starting && errors.Is(err, hosts.ErrHostNotFound) {
+		if starting && err != nil { // Also if the launch ended since, and so no longer answers.
 			return nil, notRunning(t.ID)
 		}
 		return res, s.withoutAddress(ctx, t.HostID, err)

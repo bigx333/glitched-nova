@@ -3,6 +3,7 @@ package server_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -110,21 +111,27 @@ func TestCaptainOnAVMReachesNoCopyOfStartingCrew(t *testing.T) {
 	waitLaunch(t, f.app, "crew_Painter", protocol.LaunchDone)
 }
 
+// holdFile holds the nth attachment that goes to or from a VM until letGo is closed.
+func (f *crewFixture) holdFile(n int32) (held, letGo chan struct{}) {
+	held, letGo = make(chan struct{}, 1), make(chan struct{})
+	var files atomic.Int32
+	wait := func() {
+		if files.Add(1) == n {
+			held <- struct{}{}
+			<-letGo
+		}
+	}
+	f.adapter.onFile.Store(&wait)
+	return held, letGo
+}
+
 // A start that has its machine has a link too, but the thread isn't there yet.
 func TestCaptainOnAVMWaitsForLinkedCrewToRun(t *testing.T) {
 	ctx := t.Context()
 	f := newVMCaptainFixture(t, 1)
 	p := crewParams("Painter")
 	p.AttachmentIDs = []string{attach(t, f.agent, f.kirk.ID, "plan.txt", "the plan")}
-	held, letGo := make(chan struct{}, 1), make(chan struct{})
-	var files atomic.Int32
-	wait := func() {
-		if files.Add(1) == 2 { // The first brings the file to the hub, this one to the new VM.
-			held <- struct{}{}
-			<-letGo
-		}
-	}
-	f.adapter.onFile.Store(&wait)
+	held, letGo := f.holdFile(2) // The first brings the file to the hub, this one to the new VM.
 	res, err := f.agent.CaptainCrewStart(ctx, p)
 	if err != nil || !res.Starting {
 		close(letGo)
@@ -163,9 +170,7 @@ func TestAMessageOutlivesTheStartOfItsCrew(t *testing.T) {
 		t.Fatalf("the start = %+v, %v", res, err)
 	}
 	message := protocol.MessageSendParams{ThreadID: res.Thread.ID, Text: "Look", AttachmentIDs: []string{attach(t, f.agent, f.kirk.ID, "plan.txt", "the plan")}}
-	held, letGo := make(chan struct{}, 8), make(chan struct{})
-	wait := func() { held <- struct{}{}; <-letGo }
-	f.adapter.onFile.Store(&wait)
+	held, letGo := f.holdFile(1)
 	sent := make(chan error, 1)
 	go func() {
 		_, err := f.agent.MessageSend(ctx, message)
@@ -200,16 +205,62 @@ func TestCaptainOnAVMHearsThatItsCrewFailedToStart(t *testing.T) {
 	}
 	waitLaunch(t, f.app, "crew_Painter", protocol.LaunchFailed)
 	_, err = f.agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: res.Thread.ID, Summary: "Hi"})
-	wantRefusal(t, "a notice", err, protocol.ErrCodePrecondition, "out of paint")
+	id := res.Thread.ID
+	wantRefusal(t, "a notice", err, protocol.ErrCodePrecondition, "didn't start")
+	_, sendErr := f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Hi"})
+	wantRefusal(t, "a message", sendErr, protocol.ErrCodePrecondition, "didn't start")
+	if text := err.Error() + sendErr.Error(); strings.Contains(text, "out of paint") {
+		t.Errorf("the refusals tell why: %s", text)
+	}
 
 	// It can have made the thread before it failed, and then left the link.
-	createOn(t, f.vms[1], protocol.ThreadCreateParams{ID: res.Thread.ID})
-	if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: res.Thread.ID, HostID: mate.HostID, CaptainID: f.kirk.ID, Title: "Painter", ByHub: true}); err != nil {
+	there := createOn(t, f.vms[1], protocol.ThreadCreateParams{ID: id, Title: "There"})
+	if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: id, HostID: mate.HostID, CaptainID: f.kirk.ID, Title: "Painter", ByHub: true}); err != nil {
 		t.Fatal(err)
 	}
+	if th, err := f.agent.ThreadGet(ctx, id); err != nil || th.Title != there.Title {
+		t.Errorf("the thread that it made = %+v, %v", th, err)
+	}
 	title := "Red"
-	_, err = f.agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: res.Thread.ID, Title: &title})
-	wantOK(t, "a title for the thread that it made", err)
+	_, err = f.agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: id, Title: &title})
+	wantOK(t, "a title", err)
+	_, err = f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Mix the red"})
+	wantOK(t, "a message", err)
+	_, err = f.agent.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: id})
+	wantOK(t, "a stop", err)
+	waitLaunch(t, f.app, "crew_Painter", protocol.LaunchFailed) // Dismissing it would delete the thread.
+	_, err = f.agent.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: id, Value: true})
+	wantOK(t, "archiving it", err)
+	waitLaunch(t, f.app, "crew_Painter", protocol.LaunchFailed)
+	if th, err := f.vms[1].Store().GetThread(ctx, id); err != nil || !th.Archived {
+		t.Errorf("the thread = %+v, %v", th, err)
+	}
+}
+
+// Until then the launch answers an agent of the hub too, though the link has the machine.
+func TestLaunchAnswersTheHubsAgentsWhileItRuns(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	agent := f.agent(t, f.captain.ID)
+	p := crewParams("Painter")
+	p.AttachmentIDs = []string{attach(t, agent, f.captain.ID, "plan.txt", "the plan")}
+	held, letGo := f.holdFile(1)
+	res, err := agent.CaptainCrewStart(ctx, p)
+	if err != nil || !res.Starting {
+		close(letGo)
+		t.Fatalf("the start = %+v, %v", res, err)
+	}
+	select {
+	case <-held:
+	case <-time.After(20 * time.Second):
+		close(letGo)
+		t.Fatal("the file never went to the new VM")
+	}
+	_, err = agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: res.Thread.ID, Text: "Hi"})
+	wantRefusal(t, "a message", err, protocol.ErrCodeConflict, "still starting")
+	close(letGo)
+	waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
 }
 
 // A Captain on record on a VM stays there, also when the user picks a copy of it.

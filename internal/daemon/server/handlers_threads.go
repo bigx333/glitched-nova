@@ -1246,7 +1246,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if th, ok := s.launches.crewThread(p.ID); ok {
+		if th, ok := s.unstartedCrew(ctx, p.ID); ok {
 			return th, nil
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
@@ -1960,7 +1960,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if th, ok := s.launches.crewThread(p.ID); ok {
+		if th, ok := s.unstartedCrew(ctx, p.ID); ok {
 			s.launches.dismissCrew(p.ID)
 			th.Archived = true
 			return th, nil
@@ -2203,7 +2203,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if s.launches.dismissCrew(p.ThreadID) {
+		if _, ok := s.unstartedCrew(ctx, p.ThreadID); ok && s.launches.dismissCrew(p.ThreadID) {
 			return protocol.OKResult{OK: true}, nil
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
@@ -2552,7 +2552,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		p.ThreadID = strings.TrimSpace(p.ThreadID) // Before any lookup, as each finds it by the exact ID.
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
-		if th, ok := s.launches.crewThread(p.ThreadID); ok {
+		if th, ok := s.unstartedCrew(ctx, p.ThreadID); ok {
 			if th.LastError != "" {
 				return nil, refuse(protocol.ErrCodePrecondition, "%s", th.LastError)
 			}
