@@ -72,7 +72,6 @@ func initFallbacks() {
 			"minus":                              parse(`<line x1="3.5" y1="8" x2="12.5" y2="8"/>`),
 			"stop.fill":                          parse(`<rect x="4" y="4" width="8" height="8" rx="1.5"/>`),
 			"exclamationmark.square.fill":        parse(`<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><line x1="8" y1="5" x2="8" y2="8.5"/><line x1="8" y1="10.7" x2="8" y2="11"/>`),
-			"trash":                              parse(`<polyline points="3 4.5 13 4.5"/><path d="M6 4.5V3h4v1.5"/><path d="M4.2 4.5l.6 8.5h6.4l.6-8.5"/><line x1="6.8" y1="7" x2="6.8" y2="10.5"/><line x1="9.2" y1="7" x2="9.2" y2="10.5"/>`),
 			"arrow.clockwise":                    parse(`<path d="M13 8a5 5 0 1 1-1.5-3.5L13 6"/><polyline points="13 3 13 6 10 6"/>`),
 			"arrow.right":                        parse(`<line x1="3" y1="8" x2="13" y2="8"/><polyline points="9 4 13 8 9 12"/>`),
 			"clock":                              parse(`<circle cx="8" cy="8" r="5.5"/><polyline points="8 5 8 8 10.5 9.5"/>`),
