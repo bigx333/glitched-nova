@@ -634,8 +634,7 @@ func (s *Server) deliverCrewReports(ctx context.Context) {
 			s.deliverElsewhere(target, hostID, byTarget[target])
 			continue
 		}
-		done := s.engine.DeliverCrewReports(ctx, target, byTarget[target])
-		if err := s.store.MarkCrewReportsDelivered(context.WithoutCancel(ctx), done); err != nil {
+		if err := s.engine.TellCrewNews(ctx, target); err != nil {
 			log.Printf("crew reports to %s: %v", target, err)
 		}
 	}

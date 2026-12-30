@@ -79,7 +79,7 @@ func (s *Server) registerOrchestrationTools() {
 			"message":  strSchema("Message or status report text to deliver."),
 			"text":     strSchema("Alias for message."),
 			"state":    enumSchema("string", "Reporter state for upward/peer status updates. Defaults to 'working'.", "working", "final", "needs_you"),
-			"delivery": enumSchema("string", "Delivery mode if target thread is busy. Defaults to 'auto'.", "auto", "queue", "steer", "interrupt"),
+			"delivery": enumSchema("string", "Delivery mode if target thread is busy. Defaults to 'auto': your Captain or the thread that started you gets a question (needs_you) within its turn, and other reports once that ends; any other thread gets the message within its turn.", "auto", "queue", "steer", "interrupt"),
 		}),
 		s.handleMessageAgent,
 	)
@@ -1492,9 +1492,10 @@ func (s *Server) handleThreadList(ctx context.Context, raw json.RawMessage) (any
 }
 
 type threadGetResponse struct {
-	Thread   *protocol.Thread   `json:"thread"`
-	Link     string             `json:"link,omitempty"`
-	Messages []protocol.Message `json:"messages,omitempty"`
+	News     []protocol.CrewNews `json:"unreadNews,omitempty"`
+	Thread   *protocol.Thread    `json:"thread"`
+	Link     string              `json:"link,omitempty"`
+	Messages []protocol.Message  `json:"messages,omitempty"`
 }
 
 func (s *Server) handleThreadGet(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1536,6 +1537,7 @@ func (s *Server) handleThreadGet(ctx context.Context, raw json.RawMessage) (any,
 			Limit:    limit,
 		}); merr == nil && msgRes != nil {
 			resp.Messages = msgRes.Messages
+			resp.News = s.unreadNews(ctx, th.ID)
 		}
 	}
 	return resp, nil

@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -470,6 +471,8 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 		return s.writeError(id, JSONRPCInvalidParams, "invalid JSON in tool arguments")
 	}
 
+	var news []string
+	ctx = context.WithValue(ctx, newsKey{}, &news)
 	result, err := tool.handler(ctx, args)
 	if err != nil {
 		var argErr *invalidArgsError
@@ -496,13 +499,37 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 	if err != nil {
 		return s.writeError(id, JSONRPCInternalError, fmt.Sprintf("encode tool result: %v", err))
 	}
-	return s.writeResult(id, CallToolResult{
+	if err := s.writeResult(id, CallToolResult{
 		Content: []ContentBlock{{
 			Type: "text",
 			Text: string(encoded),
 		}},
 		IsError: false,
-	})
+	}); err != nil {
+		return err
+	}
+	// What was cut off stays unread.
+	news = slices.DeleteFunc(news, func(id string) bool { return !bytes.Contains(encoded, []byte(id)) })
+	if len(news) > 0 {
+		_, _ = s.client.CrewNews(ctx, protocol.CrewNewsParams{Read: news})
+	}
+	return nil
+}
+
+type newsKey struct{}
+
+// unreadNews returns what the calling thread hasn't read yet from the given
+// threads. It counts as read once it is in the tool's output.
+func (s *Server) unreadNews(ctx context.Context, threadIDs ...string) []protocol.CrewNews {
+	res, _ := s.client.CrewNews(ctx, protocol.CrewNewsParams{ThreadIDs: threadIDs}) // An older novad has none.
+	if given, ok := ctx.Value(newsKey{}).(*[]string); ok {
+		for _, n := range res.News {
+			if n.ID != "" {
+				*given = append(*given, n.ID)
+			}
+		}
+	}
+	return res.News
 }
 
 func (s *Server) writeResult(id json.RawMessage, result any) error {

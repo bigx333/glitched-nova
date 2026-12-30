@@ -2270,6 +2270,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
 		}
+		if own := agentThreadFromContext(ctx); own != "" {
+			p.FromThreadID = own
+		}
 		res, err := s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{
 			TargetThreadID: p.ThreadID,
 			FromThreadID:   p.FromThreadID,
@@ -2286,6 +2289,15 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			Item:   res.Item,
 			Result: res.Result,
 		}, nil
+
+	case protocol.MethodCrewNews:
+		p, err := decodeParams[protocol.CrewNewsParams](req.Params)
+		own := agentThreadFromContext(ctx)
+		if err != nil || own == "" {
+			return protocol.CrewNewsResult{}, err // Whoever else reads a chat marks nothing.
+		}
+		news, err := s.engine.CrewNews(ctx, own, p.ThreadIDs, p.Read)
+		return protocol.CrewNewsResult{News: news}, err
 
 	case protocol.MethodThreadPromptSuggestion:
 		p, err := decodeParams[protocol.IDParams](req.Params)

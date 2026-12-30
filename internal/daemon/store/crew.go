@@ -191,9 +191,27 @@ func (s *Store) UndeliveredCrewReports(ctx context.Context) ([]CrewReport, error
 	return s.crewReports(ctx, `SELECT id, thread_id, target_id, payload_json, created_at FROM crew_inbox WHERE delivered_at IS NULL ORDER BY created_at, id`)
 }
 
+// UnreadCrewReports returns what a thread on this machine hasn't read yet, oldest first.
+func (s *Store) UnreadCrewReports(ctx context.Context, targetID string) ([]CrewReport, error) {
+	return s.crewReports(ctx, `SELECT id, thread_id, target_id, payload_json, created_at FROM crew_inbox WHERE target_id = ? AND delivered_at IS NULL ORDER BY created_at, id`, targetID)
+}
+
+// MarkCrewReportsShown notes that the chat of their target has cards of them.
+func (s *Store) MarkCrewReportsShown(ctx context.Context, ids []string) error {
+	stmts := make([]sqlite.Statement, 0, len(ids))
+	for _, id := range ids {
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE crew_inbox SET payload_json = json_set(payload_json, '$.shown', json('true')) WHERE id = ?`, Args: []any{id}})
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err := s.WriteTx(ctx, stmts)
+	return err
+}
+
 // RetargetCrewReport gives an undelivered report to another thread.
 func (s *Store) RetargetCrewReport(ctx context.Context, id, targetID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = ? WHERE id = ? AND delivered_at IS NULL`, Args: []any{targetID, id}}})
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = ?, payload_json = json_remove(payload_json, '$.shown') WHERE id = ? AND delivered_at IS NULL`, Args: []any{targetID, id}}})
 	return err
 }
 

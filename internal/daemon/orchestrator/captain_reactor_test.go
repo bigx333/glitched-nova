@@ -535,18 +535,17 @@ func TestCaptainReactor_BusyCaptainQueuesWakeWithoutInterrupting(t *testing.T) {
 	// Verify Captain gets the notification TurnItem + queued wake while Turn 1 is still active!
 	waitUntil(t, 3*time.Second, func() bool {
 		items, _ := st.ListTurnItems(ctx, captain.ID, "")
-		queued, _ := st.ListQueuedMessages(ctx, captain.ID)
-		return len(items) == 1 && len(queued) == 1
-	}, "expected notification item and queued wake while captain is busy")
+		unread, _ := st.UnreadCrewReports(ctx, captain.ID)
+		return len(items) == 1 && len(unread) == 1
+	}, "expected notification item and unread news while captain is busy")
 
 	// Confirm Captain Turn 1 was NOT interrupted!
 	capRunsMid, _ := st.ListRuns(ctx, captain.ID)
 	if len(capRunsMid) != 1 || capRunsMid[0].Status == protocol.RunStatusInterrupted || capRunsMid[0].Status == protocol.RunStatusAborted {
 		t.Fatalf("busy captain turn 1 should not have been interrupted, runs=%+v", capRunsMid)
 	}
-	queued, _ := st.ListQueuedMessages(ctx, captain.ID)
-	if queued[0].Mode != queuedMessageModeNotification {
-		t.Fatalf("expected queued notification mode %q, got %q", queuedMessageModeNotification, queued[0].Mode)
+	if queued, _ := st.ListQueuedMessages(ctx, captain.ID); len(queued) != 0 {
+		t.Fatalf("expected no queued message, got %+v", queued)
 	}
 
 	// 3. Release Captain Turn 1 -> Turn 1 completes cleanly and Turn 2 drains the queued notification.
@@ -1128,12 +1127,12 @@ func TestCaptainReactor_CrewReportToTheThreadThatStartedThem(t *testing.T) {
 			}
 			send(t, eng, w.reviewer.ID)
 			if c.workerHold && c.before == nil {
-				waitUntil(t, 5*time.Second, func() bool { q, _ := st.ListQueuedMessages(ctx, w.worker.ID); return len(q) == 1 }, "nothing waits for the worker")
+				waitUntil(t, 5*time.Second, func() bool { q, _ := st.UnreadCrewReports(ctx, w.worker.ID); return len(q) == 1 }, "nothing waits for the worker")
 				stopHeldRun(t, st, eng, w.worker.ID)
 			}
 			if c.toCaptain {
 				waitUntil(t, 5*time.Second, func() bool { return told(w.captain.ID) == 1 }, "the Captain wasn't told")
-				waitUntil(t, 5*time.Second, func() bool { q, _ := st.ListQueuedMessages(ctx, w.worker.ID); return len(q) == 0 }, "the worker still has it in its queue")
+				waitUntil(t, 5*time.Second, func() bool { q, _ := st.UnreadCrewReports(ctx, w.worker.ID); return len(q) == 0 }, "the worker still has it")
 				return
 			}
 			// The worker goes on, and its own result is what the Captain hears.

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"time"
 
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -402,15 +401,7 @@ func (e *Engine) scheduleSubagentWake(ctx context.Context, parent string) {
 	if r == nil {
 		r = e.EnableCaptainReactor()
 	}
-	key := "subagent:" + parent
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.active || r.stopped || r.pending[key] != nil || e.closed.Load() {
-		return
-	}
-	batch := &captainPendingBatch{captainID: parent, durable: true}
-	r.pending[key] = batch
-	batch.timer = time.AfterFunc(r.coalesceWindow, func() { r.flushCaptain(key, batch) })
+	r.schedule(parent, true)
 }
 
 func (e *Engine) cancelSubagentWake(id string) {
