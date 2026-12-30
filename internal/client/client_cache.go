@@ -359,7 +359,7 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 			beforeCreated = clientCacheInt64(bRows.Values[0][0])
 			hasBefore = true
 		} else {
-			return protocol.MessageListResult{Messages: []protocol.Message{}, HighSeq: highSeq, Cached: true}, true
+			return protocol.MessageListResult{Messages: []protocol.Message{}, HighSeq: highSeq, Cached: true, OwnCopy: true}, true
 		}
 	}
 
@@ -421,6 +421,7 @@ func (c *ClientCache) LoadThreadHistory(ctx context.Context, hubKey string, p pr
 		HasMore:      hasMore,
 		HighSeq:      highSeq,
 		Cached:       true,
+		OwnCopy:      true,
 	}, true
 }
 

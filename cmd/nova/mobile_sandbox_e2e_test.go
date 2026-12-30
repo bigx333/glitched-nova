@@ -52,7 +52,7 @@ func (b *boatStub) Get(context.Context, map[string]string, string) (protocol.San
 }
 func (b *boatStub) Delete(context.Context, map[string]string, string) error { return nil }
 func (b *boatStub) Exec(context.Context, map[string]string, string, protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
-	return protocol.SandboxExecResult{}, nil
+	return protocol.SandboxExecResult{Stdout: "nova-token-staged"}, nil // confirms the token's write
 }
 func (b *boatStub) Endpoint(context.Context, map[string]string, string, int) (sandbox.EndpointInfo, error) {
 	return sandbox.EndpointInfo{

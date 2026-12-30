@@ -58,7 +58,7 @@ type explorePageState struct {
 	SearchEl       ui.Element
 	RegistryEl     ui.Element
 
-	sending inFlight
+	sending state.InFlight
 }
 
 func newExplorePageState() explorePageState {
@@ -1359,7 +1359,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 									var saved protocol.MCPServer
 									var probed protocol.MCPServer
 									var probeErr error
-									es.sending.run(st, "template-"+t.Name, func(ctx context.Context) error {
+									es.sending.Run(st, "template-"+t.Name, func(ctx context.Context) error {
 										if err := st.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
 											return err
 										}
@@ -1394,7 +1394,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 											st.PushToast(state.ToastSuccess, "MCP server ready", fmt.Sprintf("%s (%d tools)", result.Name, len(result.Tools)))
 										}
 									})
-								}).Disabled(es.sending.has("template-" + t.Name))
+								}).Disabled(es.sending.Has("template-" + t.Name))
 						})
 				})
 			})
