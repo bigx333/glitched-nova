@@ -6,6 +6,12 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+// What a chat says at its end whose agent works, or waits for the user.
+const (
+	WorkingTitle    = "Thinking…"
+	WaitingForTitle = "Waiting for you"
+)
+
 // What a thread says whose agent waits for its own work in the background.
 const (
 	BackgroundLabel = "In background"

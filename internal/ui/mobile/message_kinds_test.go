@@ -56,6 +56,14 @@ func addItem(it protocol.TurnItem) func(*state.AppState, time.Time) {
 	}
 }
 
+func addRequest(st *state.AppState, _ time.Time) {
+	st.ReconcileRuntimeRequests(kindsThread, []protocol.RuntimeRequest{{ID: "r", ThreadID: kindsThread, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Run it?"}}, false)
+}
+
+func withThread(change func(*protocol.Thread)) func(*state.AppState, time.Time) {
+	return func(st *state.AppState, _ time.Time) { st.UpdateThreadCopies(kindsThread, change) }
+}
+
 func addQueued(qm protocol.QueuedMessage) func(*state.AppState, time.Time) {
 	return func(st *state.AppState, at time.Time) {
 		qm.ID, qm.ThreadID, qm.CreatedAt = "q-kind", kindsThread, at
@@ -109,6 +117,8 @@ func messageKinds() []messageKind {
 		{"background work", func(st *state.AppState, _ time.Time) {
 			st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.Status = protocol.ThreadStatusBackground })
 		}, []string{state.BackgroundTitle}},
+		{"working", withThread(func(th *protocol.Thread) { th.Status = protocol.ThreadStatusWorking }), []string{state.WorkingTitle}},
+		{"waiting for the user", addRequest, []string{state.WaitingForTitle}},
 		{"setup", func(st *state.AppState, at time.Time) {
 			st.PendingLaunches[kindsThread] = &state.PendingLaunch{ID: kindsThread, HostLabel: "Build box", StartedAt: at}
 		}, []string{"Setting up Build box"}},

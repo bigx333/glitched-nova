@@ -1,0 +1,142 @@
+package mobile
+
+import (
+	"image/color"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// Both apps say the same about what the agent does, under its reply too.
+func TestBothAppsSayWhatTheAgentDoes(t *testing.T) {
+	reply := addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5", Status: "streaming"})
+	signs := []string{state.WorkingTitle, state.WaitingForTitle, state.BackgroundTitle}
+	for _, tc := range []struct {
+		name string
+		th   protocol.Thread
+		add  func(*state.AppState, time.Time)
+		want string
+	}{
+		{"idle", protocol.Thread{Status: protocol.ThreadStatusIdle}, nil, ""},
+		{"working", protocol.Thread{Status: protocol.ThreadStatusWorking}, nil, state.WorkingTitle},
+		{"writing its reply", protocol.Thread{Status: protocol.ThreadStatusWorking}, reply, state.WorkingTitle},
+		{"a Captain writing its reply", protocol.Thread{Kind: protocol.ThreadKindCaptain, Status: protocol.ThreadStatusWorking}, reply, state.WorkingTitle},
+		{"on another machine", protocol.Thread{HostID: "host-boat-1", Status: protocol.ThreadStatusWorking}, reply, state.WorkingTitle},
+		{"asking in its run", protocol.Thread{Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1"}, addRequest, state.WaitingForTitle},
+		{"asking after its run", protocol.Thread{Status: protocol.ThreadStatusIdle}, addRequest, state.WaitingForTitle},
+		{"flagged by PR Autopilot while it works", protocol.Thread{Status: protocol.ThreadStatusWorking, NeedsAttention: true}, nil, state.WorkingTitle},
+		{"in the background", protocol.Thread{Status: protocol.ThreadStatusBackground}, nil, state.BackgroundTitle},
+	} {
+		kinds := []messageKind{{name: "thread", add: withThread(func(th *protocol.Thread) {
+			th.Status, th.ActiveRunID, th.NeedsAttention = tc.th.Status, tc.th.ActiveRunID, tc.th.NeedsAttention
+			if tc.th.Kind != "" {
+				th.Kind = tc.th.Kind
+			}
+			if tc.th.HostID != "" {
+				th.HostID = tc.th.HostID
+			}
+		})}}
+		if tc.add != nil {
+			kinds = append(kinds, messageKind{name: "more", add: tc.add})
+		}
+		for _, app := range []struct {
+			name string
+			open func(*testing.T, float32, ...messageKind) *ui.Tester
+		}{{"desktop", desktopKinds}, {"phone", phoneKinds}} {
+			for _, still := range []bool{false, true} {
+				tt := app.open(t, 900, kinds...)
+				tt.SetReduceMotion(still)
+				tt.Frame()
+				var got []string
+				for _, s := range signs {
+					if tt.HasText(s) {
+						got = append(got, s)
+					}
+				}
+				var want []string
+				if tc.want != "" {
+					want = []string{tc.want}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s, reduced motion %v: the %s says %q, want %q", tc.name, still, app.name, got, want)
+				}
+				tt.Close()
+			}
+		}
+	}
+}
+
+// The sign follows the agent while the chat is open.
+func TestTheSignFollowsTheAgent(t *testing.T) {
+	for name, open := range map[string]func(*testing.T, float32, ...messageKind) *ui.Tester{"desktop": desktopKinds, "phone": phoneKinds} {
+		var st *state.AppState
+		tt := open(t, 900, messageKind{name: "state", add: func(s *state.AppState, _ time.Time) { st = s }})
+		for _, step := range []struct {
+			do   func()
+			want string
+		}{
+			{func() {
+				st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "run-1" })
+			}, state.WorkingTitle},
+			{func() { addRequest(st, time.Time{}) }, state.WaitingForTitle},
+			{func() { st.ReconcileRuntimeRequests(kindsThread, nil, false) }, state.WorkingTitle},
+			{func() {
+				st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, "" })
+			}, ""},
+		} {
+			step.do()
+			advanceFrames(tt, time.Second)
+			for _, s := range []string{state.WorkingTitle, state.WaitingForTitle} {
+				if tt.HasText(s) != (s == step.want) {
+					t.Errorf("%s: want %q; texts=%q", name, step.want, tt.Texts())
+				}
+			}
+		}
+		tt.Close()
+	}
+}
+
+// What the user wrote reads at Text rank in both apps, also after the
+// appearance changes.
+func TestUserTextHasTheSameColorInBothApps(t *testing.T) {
+	kinds := messageKinds()
+	k := kinds[slices.IndexFunc(kinds, func(k messageKind) bool { return k.name == "user" })]
+	for name, open := range map[string]func(*testing.T, float32, ...messageKind) *ui.Tester{"desktop": desktopKinds, "phone": phoneKinds} {
+		tt := open(t, 900, k)
+		tt.SetScale(4) // the strokes have pixels of the pure color
+		for _, dark := range []bool{true, false, true} {
+			tt.SetDark(dark)
+			advanceFrames(tt, time.Second)
+			p := theme.PaletteFor(dark, theme.Overrides{})
+			r, ok := tt.Find("Typed text")
+			if !ok {
+				t.Fatalf("texts=%q", tt.Texts())
+			}
+			img := tt.Image()
+			near := func(c style.Color) (n int) {
+				wr, wg, wb, _ := color.RGBA{R: c.R, G: c.G, B: c.B, A: 0xff}.RGBA()
+				for y := int(r.Y * 4); y < int((r.Y+r.H)*4); y++ {
+					for x := int(r.X * 4); x < int((r.X+r.W)*4); x++ {
+						cr, cg, cb, _ := img.At(x, y).RGBA()
+						if max(max(cr, wr)-min(cr, wr), max(cg, wg)-min(cg, wg), max(cb, wb)-min(cb, wb)) <= 0x300 {
+							n++
+						}
+					}
+				}
+				return n
+			}
+			text, second := near(p.Text), near(p.TextSecondary)
+			if text < 50 || text < 2*second {
+				t.Errorf("%s, dark %v: %d pixels have the color Text, %d TextSecondary", name, dark, text, second)
+			}
+		}
+		tt.Close()
+	}
+}
