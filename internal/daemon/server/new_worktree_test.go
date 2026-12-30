@@ -3,12 +3,16 @@ package server_test
 import (
 	"context"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/git"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // Every thread that asks for a new worktree gets its own, and returns to it (CAP-141).
@@ -62,7 +66,19 @@ func TestThreadsOfOneTitleHaveTheirOwnWorktrees(t *testing.T) {
 // thread returns to that repository's worktree (CAP-141).
 func TestPullOfTheSecondRepository(t *testing.T) {
 	t.Parallel()
+	for name, repo := range map[string]string{"by its name": "Org/second", "renamed": "org/new"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testPullOfTheSecondRepository(t, repo)
+		})
+	}
+}
+
+func testPullOfTheSecondRepository(t *testing.T, repo string) {
 	ctx := context.Background()
+	gh := filepath.Join(t.TempDir(), "gh")
+	testscript.Write(t, gh, "#!/bin/sh\ncase \"$*\" in *' repos/org/second '*) echo org/new ;; *) exit 1 ;; esac\n")
+	pulls := git.NewPullsClient(nil, git.WithGHBinary(gh))
 	git := func(dir string, args ...string) string {
 		t.Helper()
 		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
@@ -77,7 +93,7 @@ func TestPullOfTheSecondRepository(t *testing.T) {
 	git(origin, "update-ref", "refs/heads/feature", head)
 	git(second, "remote", "add", "origin", "https://github.com/org/second.git")
 	git(second, "config", "url."+origin+".insteadOf", "https://github.com/org/second.git")
-	srv := startTestServer(t)
+	srv := startPoolServer(t, ctx, server.Config{Pulls: pulls})
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Two", Code: "TWO", RootPath: initTempGitRepo(t)})
 	if err != nil {
@@ -86,7 +102,7 @@ func TestPullOfTheSecondRepository(t *testing.T) {
 	if _, err := srv.Store().UpsertProjectRepo(ctx, protocol.ProjectRepo{ProjectID: proj.ID, Name: "second", RepoFullName: "org/second", LocalPath: second}); err != nil {
 		t.Fatal(err)
 	}
-	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "PR #7", Pull: &protocol.PullHead{Repo: "Org/second", Number: 7, Branch: "feature"}})
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "PR #7", Pull: &protocol.PullHead{Repo: repo, Number: 7, Branch: "feature"}})
 	if err != nil {
 		t.Fatal(err)
 	}

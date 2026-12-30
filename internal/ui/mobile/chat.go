@@ -12,17 +12,7 @@ import (
 // chatThread returns the thread with id for its chat, from the cache or else
 // from the crew rosters, which hold crew that never reach the cache.
 func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
-	if th, ok := st.FindThread(id); ok {
-		return th, true
-	}
-	for _, roster := range st.CaptainRosters {
-		for i := range roster {
-			if roster[i].ID == id {
-				return &roster[i], true
-			}
-		}
-	}
-	return nil, false
+	return st.KnownThread(id)
 }
 
 func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
@@ -95,6 +85,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			})
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {
+				hub       uint64
 				reqID     string
 				kind      protocol.RuntimeRequestKind
 				minimized bool
@@ -109,6 +100,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 					return takeoverKey{}
 				}
 				return takeoverKey{
+					hub:       st.HubEpoch(),
 					reqID:     pendingReqs[activeIdx].Key(),
 					kind:      pendingReqs[activeIdx].Kind,
 					minimized: s.TakeoverMinimized[threadID],

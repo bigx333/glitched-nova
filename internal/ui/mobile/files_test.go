@@ -1,0 +1,501 @@
+package mobile
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/visuals"
+)
+
+// filesHub has the files and artifacts of every thread.
+type filesHub struct {
+	*mockMobileBackend
+	at        sync.Mutex
+	files     map[string]string
+	err       error
+	calls     []string
+	during    func() // runs once, while the hub answers
+	artifacts []protocol.ThreadArtifact
+}
+
+func (h *filesHub) Call(ctx context.Context, method string, params, result any) error {
+	h.at.Lock()
+	defer h.at.Unlock()
+	if during := h.during; during != nil && (method == protocol.MethodFSList || method == protocol.MethodSearchFiles) {
+		h.during = nil
+		defer during()
+	}
+	switch p := params.(type) {
+	case protocol.FSListParams:
+		h.calls = append(h.calls, "list "+p.RelPath)
+		if h.err != nil {
+			return h.err
+		}
+		found := map[string]protocol.FileEntry{}
+		for name, text := range h.files {
+			rel := name
+			if p.RelPath != "" {
+				var in bool
+				if rel, in = strings.CutPrefix(name, p.RelPath+"/"); !in {
+					continue
+				}
+			}
+			first, _, dir := strings.Cut(rel, "/")
+			found[first] = protocol.FileEntry{Name: first, Path: path.Join(p.RelPath, first), IsDir: dir, Size: int64(len(text))}
+		}
+		var out []protocol.FileEntry
+		for _, e := range found {
+			out = append(out, e)
+		}
+		return copyJSON(protocol.FSListResult{Entries: out}, result)
+	case protocol.FSReadParams:
+		h.calls = append(h.calls, "read "+p.RelPath)
+		text, ok := h.files[p.RelPath] // the hub takes no absolute paths
+		if h.err != nil {
+			return h.err
+		} else if !ok {
+			return &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "no such file"}
+		}
+		fc := protocol.FileContent{Path: p.RelPath, Kind: "text", Content: text, Size: int64(len(text)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
+		if strings.HasSuffix(p.RelPath, ".bin") {
+			fc.Kind, fc.Content, fc.Base64, fc.MimeType = "binary", "", "AAEC", "application/octet-stream"
+		}
+		return copyJSON(fc, result)
+	case protocol.SearchFilesParams:
+		if h.err != nil {
+			return h.err
+		}
+		var res protocol.SearchResult
+		for name := range h.files {
+			if strings.Contains(strings.ToLower(name), strings.ToLower(p.Query)) {
+				res.Files = append(res.Files, name)
+			}
+		}
+		slices.Sort(res.Files)
+		return copyJSON(res, result)
+	case protocol.ArtifactListParams:
+		return copyJSON(protocol.ArtifactListResult{Artifacts: h.artifacts}, result)
+	case protocol.ArtifactScanParams:
+		h.artifacts = append(h.artifacts, protocol.ThreadArtifact{ID: "new", ThreadID: p.ThreadID, Kind: protocol.ArtifactFile, FileName: "coverage.txt", SizeBytes: 2048})
+		return copyJSON(protocol.ArtifactListResult{Artifacts: h.artifacts}, result)
+	case protocol.ArtifactDeleteParams:
+		h.artifacts = slices.DeleteFunc(h.artifacts, func(a protocol.ThreadArtifact) bool { return a.ID == p.ID })
+		return nil
+	}
+	return h.mockMobileBackend.Call(ctx, method, params, result)
+}
+
+func (h *filesHub) DownloadArtifact(context.Context, string, string) ([]byte, error) {
+	return testPhoto(400, 300), nil
+}
+
+func sampleFiles() map[string]string {
+	var long strings.Builder
+	long.WriteString("package ui\n\n// Row draws one thread of the list, and keeps its height while the title is measured again.\nfunc Row(st *State, id string) {\n")
+	for i := range 200 {
+		fmt.Fprintf(&long, "\tdraw(%d) // step %d\n", i, i)
+	}
+	long.WriteString("}\n")
+	return map[string]string{
+		"README.md":            "# Capy swarm\n\nRead the [guide](docs/guide.md) first.\n\n| Part | State |\n|---|---|\n| Phone | done |\n",
+		"docs/guide.md":        "# Guide\n\nThe rows are in [row.go](../internal/ui/row.go#L120), next to [the plan](plan.md).\n",
+		"docs/plan.md":         "# Plan\n\nShip it.\n",
+		"internal/ui/row.go":   long.String(),
+		"internal/ui/shot.png": "x",
+		"build.csv":            "name,seconds,runs,machine\nunit,42,3,hub\nrace,610,1,boat-worker\n",
+		"firmware.bin":         "x",
+		"go.mod":               "module capy\n",
+	}
+}
+
+func filesPhone(t *testing.T) (*filesHub, *state.AppState, *Shell, *ui.Tester) {
+	t.Helper()
+	hub := &filesHub{mockMobileBackend: &mockMobileBackend{}, files: sampleFiles()}
+	st := seededAppState(hub.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = hub
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+	t.Cleanup(rt.Close)
+	st.VisualRuntime = rt
+	sh := NewShell()
+	messagesLoaded(st, sh, "th-1")
+	tt := ui.NewTester(func() {
+		rt.AttachFactory(nil, ui.Current().Post) // images load on goroutines
+		RootView(st, sh)
+	}, 390, 844)
+	tt.SetInsets(47, 0, 34, 0)
+	tt.Frame()
+	sh.openThread(st, "th-1")
+	advanceFrames(tt, time.Second)
+	return hub, st, sh, tt
+}
+
+func shows(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	for range 100 {
+		if _, ok := tt.Find(label); ok {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+		tt.Advance(16 * time.Millisecond)
+	}
+	t.Fatalf("no %q; texts=%q", label, tt.Texts())
+}
+
+// The files are reached from the menu of a thread, a folder at a time, and back
+// leads up again and to the chat.
+func TestFilesOfAThread(t *testing.T) {
+	_, st, sh, tt := filesPhone(t)
+	sh.DraftText = "half written"
+	sh.Sync()
+	press(t, tt, "Thread menu")
+	press(t, tt, "Files")
+	wantTexts(t, tt, "Files", "capy-swarm", "docs", "README.md")
+	if d, r := findRect(t, tt, "internal"), findRect(t, tt, "build.csv"); d.Y > r.Y {
+		t.Error("a file is above the folders")
+	}
+	press(t, tt, "internal")
+	press(t, tt, "ui")
+	wantTexts(t, tt, "capy-swarm/internal/ui", "row.go")
+	press(t, tt, "row.go")
+	wantTexts(t, tt, "row.go", "capy-swarm/internal/ui/row.go")
+	if _, ok := tt.Find("Preview"); ok {
+		t.Error("a Go file has no preview")
+	}
+	for _, want := range []string{"internal/ui", "internal", ""} {
+		back(tt)
+		if at := sh.shownFile(); at.path != want || at.thread != "th-1" {
+			t.Fatalf("back led to %+v, want %q", at, want)
+		}
+	}
+	back(tt)
+	if sh.ActiveThreadID != "th-1" || sh.DraftText != "half written" {
+		t.Fatalf("back led to chat %q with the draft %q", sh.ActiveThreadID, sh.DraftText)
+	}
+	advanceFrames(tt, 100*time.Millisecond)
+	press(t, tt, "Thread menu")
+	press(t, tt, "Files")
+	if len(sh.openedFiles) != 1 {
+		t.Errorf("holds %d items", len(sh.openedFiles))
+	}
+	_ = st
+}
+
+// A link in a reply opens the file at its line, and an image in the lightbox. A
+// Markdown file links to files next to it.
+func TestFileLinks(t *testing.T) {
+	_, st, sh, tt := filesPhone(t)
+	open := func(dest string) { sh.MarkdownOpts.OnLink(dest); advanceFrames(tt, 200*time.Millisecond) }
+
+	open("internal/ui/row.go#L120")
+	if at := sh.shownFile(); at != (fileAt{"th-1", "internal/ui/row.go", true, 120}) {
+		t.Fatalf("opened %+v", at)
+	}
+	if code := sh.openedFiles[sh.Page.ID].code; code.Buffer.Pos(code.Cursor()).Line != 119 {
+		t.Errorf("the cursor is at %d", code.Cursor())
+	}
+	back(tt)
+
+	open("file:/srv/repos/capy-swarm/README.md")
+	wantTexts(t, tt, "README.md", "Capy swarm")
+	open("docs/guide.md")
+	wantTexts(t, tt, "Guide")
+	open("plan.md")
+	wantTexts(t, tt, "Ship it.")
+	back(tt)
+	open("../internal/ui/row.go:7")
+	if at := sh.shownFile(); at.path != "internal/ui/row.go" || at.line != 7 {
+		t.Fatalf("opened %+v", at)
+	}
+
+	open("shot.png")
+	if !st.VisualRuntime.Lightbox.Open.Peek() || sh.shownFile().path != "internal/ui/row.go" {
+		t.Error("an image opens in the lightbox")
+	}
+	st.VisualRuntime.Lightbox.Open.Set(false)
+	open("/srv/repos/capy-swarm/internal/ui/shot.png")
+	if imgs := st.VisualRuntime.Lightbox.Images.Peek(); imgs[0].ID != "file-th-1--internal/ui/shot.png" {
+		t.Errorf("an absolute path opens %q", imgs[0].ID)
+	}
+	st.VisualRuntime.Lightbox.Open.Set(false)
+
+	if dest, ok := sh.MarkdownOpts.CodeLink("internal/ui/row.go:7"); !ok || dest != "file:internal/ui/row.go:7" {
+		t.Errorf("a path in code leads to %q", dest)
+	}
+	sh.openTab(TabIssues)
+	if _, ok := sh.MarkdownOpts.CodeLink("internal/ui/row.go:7"); ok {
+		t.Error("an issue has no files to open")
+	}
+}
+
+func TestFileViews(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	open := func(p string) {
+		st.OpenWorkspaceFile("th-1", p, 0)
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	open("README.md")
+	wantTexts(t, tt, "Capy swarm", "Phone")
+	press(t, tt, "Code")
+	if _, ok := tt.Find("Capy swarm"); ok {
+		t.Error("the preview still shows")
+	}
+	open("build.csv")
+	wantTexts(t, tt, "seconds", "boat-worker")
+	open("firmware.bin")
+	wantTexts(t, tt, "Binary or media file")
+	open("gone.go")
+	wantTexts(t, tt, "Could not load gone.go", "no such file")
+	hub.files["gone.go"] = "package back\n"
+	press(t, tt, "Retry")
+	f := sh.openedFiles[sh.Page.ID]
+	if f.code.Buffer.String() != "package back\n" {
+		t.Fatalf("shows %q", f.code.Buffer.String())
+	}
+
+	// What can't be read again stays, with the reason.
+	hub.err = errors.New("the disk is gone")
+	press(t, tt, "Reload file")
+	wantTexts(t, tt, "the disk is gone", "gone.go")
+	if !f.loaded.Peek() {
+		t.Error("the text went away")
+	}
+}
+
+func TestFilterFiles(t *testing.T) {
+	_, _, sh, tt := filesPhone(t)
+	sh.openFiles("th-1")
+	advanceFrames(tt, 200*time.Millisecond)
+	press(t, tt, "Filter files")
+	tt.Type("row")
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "row.go", "internal/ui")
+	if _, ok := tt.Find("README.md"); ok {
+		t.Error("README.md doesn't match")
+	}
+	press(t, tt, "row.go, internal/ui")
+	if sh.shownFile().path != "internal/ui/row.go" {
+		t.Fatalf("opened %+v", sh.shownFile())
+	}
+	back(tt)
+	wantTexts(t, tt, "row.go", "internal/ui")
+	press(t, tt, "Clear filter")
+	wantTexts(t, tt, "README.md")
+	press(t, tt, "Filter files")
+	tt.Type("nothing like it")
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "No matching files")
+}
+
+// A sleeping machine isn't asked, and is once it is awake.
+func TestFilesOfASleepingMachine(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	st.Threads[0].HostID = "host-boat-1"
+	st.Sandboxes[0].State = "stopped"
+	st.Touch(state.DomainThreads, state.DomainData)
+	sh.openFiles("th-1")
+	advanceFrames(tt, 200*time.Millisecond)
+	if !st.BoatHostStatus("host-boat-1").DeferReads || len(hub.calls) > 0 {
+		t.Fatalf("status %+v, asked %q", st.BoatHostStatus("host-boat-1"), hub.calls)
+	}
+	wantTexts(t, tt, "Machine is sleeping")
+	st.Sandboxes[0].State = "running"
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "README.md")
+
+	st.Sandboxes[0].State = "stopped"
+	st.Touch(state.DomainData)
+	press(t, tt, "Filter files")
+	tt.Type("row")
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "Could not search", "Machine is sleeping.")
+}
+
+// Crew that the app knows only from its Captain's roster has files too, and
+// another hub has none of them.
+func TestFilesOfCrewAndAnotherHub(t *testing.T) {
+	_, st, sh, tt := filesPhone(t)
+	st.CaptainRosters = map[string][]protocol.Thread{"cap-1": {{ID: "crew-1", Title: "Crew", CaptainID: "cap-1", ProjectID: "proj-1", WorktreePath: "/srv/wt/crew-1"}}}
+	st.Touch(state.DomainThreads)
+	sh.openFiles("crew-1")
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "crew-1", "README.md")
+
+	sh.forgetHub()
+	advanceFrames(tt, 200*time.Millisecond)
+	if sh.Page != (PageRef{}) || len(sh.trail) != 0 {
+		t.Fatalf("still shows %+v, with %v behind", sh.Page, sh.trail)
+	}
+}
+
+// What a thread's old folder answers after the thread moved doesn't show.
+func TestFilesOfAThreadThatMoves(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	st.Sandboxes[0].State = "stopped"
+	moves := func() {
+		st.Threads[0].HostID = "host-boat-1"
+		sh.openedFiles[sh.Page.ID].follow(st)
+	}
+	hub.during = moves
+	sh.openFiles("th-1")
+	advanceFrames(tt, 200*time.Millisecond)
+	f := sh.openedFiles[sh.Page.ID]
+	if len(hub.calls) != 1 || f.loaded.Peek() {
+		t.Fatalf("asked %q, shows %d files", hub.calls, len(f.entries))
+	}
+	wantTexts(t, tt, "Machine is sleeping")
+
+	st.Threads[0].HostID = "local"
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "README.md")
+	hub.during = moves
+	press(t, tt, "Filter files")
+	tt.Type("r")
+	advanceFrames(tt, 200*time.Millisecond)
+	if found := f.found.Peek(); len(found.files) > 0 {
+		t.Fatalf("found %q in the old folder", found.files)
+	}
+	st.Sandboxes[0].State = "running"
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	if found := f.found.Peek(); found.query != "r" || len(found.files) == 0 {
+		t.Fatalf("found %+v on the new machine", found)
+	}
+}
+
+func TestTableTooLarge(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	for name, text := range map[string]string{
+		"wide.csv":  strings.Repeat("a,", 100_000) + "a\n1\n",
+		"long.csv":  "a,b\n" + strings.Repeat("1,2\n", 6000),
+		"short.csv": "a\n" + strings.Repeat("1\n", 200_000) + "\"", // stops before the error at its end
+		"heavy.csv": "a,b\n1," + strings.Repeat("x", 600<<10) + "\n",
+	} {
+		hub.files[name] = text
+		st.OpenWorkspaceFile("th-1", name, 0)
+		advanceFrames(tt, 200*time.Millisecond)
+		wantTexts(t, tt, "This file is too large to show as a table here.")
+		if _, ok := tt.Find("Table"); ok || sh.openedFiles[sh.Page.ID].code.Buffer.Len() != len(text) {
+			t.Errorf("%s: want its text only", name)
+		}
+	}
+}
+
+func TestLongFolder(t *testing.T) {
+	hub, _, sh, tt := filesPhone(t)
+	hub.files = map[string]string{}
+	for i := range 450 {
+		hub.files[fmt.Sprintf("f%03d.txt", i)] = ""
+	}
+	sh.openFiles("th-1")
+	advanceFrames(tt, 200*time.Millisecond)
+	for _, more := range []string{"Show 200 more", "Show 50 more"} {
+		sh.scroll.ScrollTo(0, sh.scroll.MaxY())
+		advanceFrames(tt, 200*time.Millisecond)
+		press(t, tt, more)
+	}
+	wantTexts(t, tt, "f449.txt")
+}
+
+func TestArtifactsOfAThread(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	shot := testPhoto(400, 300)
+	hub.artifacts = []protocol.ThreadArtifact{
+		{ID: "a1", ThreadID: "th-1", Kind: protocol.ArtifactScreenshot, FileName: "menu.png", SizeBytes: int64(len(shot)), SHA256: fmt.Sprintf("%x", sha256.Sum256(shot))},
+		{ID: "a2", ThreadID: "th-1", Kind: protocol.ArtifactRecording, FileName: "scroll.mp4", SizeBytes: 3 << 20, DurationSeconds: 71},
+	}
+	press(t, tt, "Thread menu")
+	press(t, tt, "Artifacts")
+	shows(t, tt, "menu.png")
+	wantTexts(t, tt, "Recording · 3.0 MiB · 1:11")
+
+	press(t, tt, "Open menu.png")
+	if !st.VisualRuntime.Lightbox.Open.Peek() {
+		t.Fatal("a screenshot opens in the lightbox")
+	}
+	st.VisualRuntime.Lightbox.Open.Set(false)
+	advanceFrames(tt, time.Second)
+
+	press(t, tt, "Scan the thread’s artifacts folder")
+	shows(t, tt, "coverage.txt")
+
+	press(t, tt, "Delete menu.png")
+	if len(hub.artifacts) != 3 {
+		t.Fatal("deleted without asking")
+	}
+	press(t, tt, "Delete")
+	for range 100 {
+		if _, ok := tt.Find("menu.png"); !ok {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+		tt.Frame()
+	}
+	if len(hub.artifacts) != 2 {
+		t.Fatalf("has %+v", hub.artifacts)
+	}
+	back(tt)
+	if sh.ActiveThreadID != "th-1" {
+		t.Fatalf("back led to %q", sh.ActiveThreadID)
+	}
+}
+
+func fileScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, 390} {
+		scene := func(name string, setup func(*mobileGallery, *filesHub)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("files-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				hub := &filesHub{mockMobileBackend: g.be, files: sampleFiles()}
+				g.st.Backend = hub
+				g.tt.Resize(w, 640)
+				openChat(galWorking)(g)
+				g.settle()
+				setup(g, hub)
+				g.settle()
+			}})
+		}
+		file := func(p string, line int) func(*mobileGallery, *filesHub) {
+			return func(g *mobileGallery, _ *filesHub) { g.st.OpenWorkspaceFile(galWorking, p, line) }
+		}
+		scene("menu", func(g *mobileGallery, _ *filesHub) { g.tap("Thread menu") })
+		scene("root", func(g *mobileGallery, _ *filesHub) { g.sh.openFiles(galWorking) })
+		scene("folder", func(g *mobileGallery, _ *filesHub) {
+			g.sh.openPage(filesPage, fileAt{thread: galWorking, path: "internal/ui"}.id())
+		})
+		scene("found", func(g *mobileGallery, _ *filesHub) {
+			g.sh.openFiles(galWorking)
+			g.settle()
+			g.sh.openedFiles[g.sh.Page.ID].filter.Set("o")
+		})
+		scene("failed", func(g *mobileGallery, h *filesHub) {
+			h.err = context.DeadlineExceeded
+			g.sh.openFiles(galWorking)
+		})
+		scene("code", file("internal/ui/row.go", 0))
+		scene("line", file("internal/ui/row.go", 120))
+		scene("markdown", file("README.md", 0))
+		scene("table", file("build.csv", 0))
+		scene("binary", file("firmware.bin", 0))
+		artifacts := []protocol.ThreadArtifact{
+			{ID: "a1", Kind: protocol.ArtifactScreenshot, FileName: "thread-menu-on-a-small-phone-dark.png", SizeBytes: 231_000},
+			{ID: "a2", Kind: protocol.ArtifactRecording, FileName: "scroll.mp4", SizeBytes: 3 << 20, DurationSeconds: 71},
+			{ID: "a3", Kind: protocol.ArtifactFile, FileName: "coverage.txt", SizeBytes: 812},
+		}
+		scene("artifacts", func(g *mobileGallery, h *filesHub) { h.artifacts = artifacts; g.sh.openPage(artifactsPage, galWorking) })
+		scene("artifacts-none", func(g *mobileGallery, h *filesHub) { g.sh.openPage(artifactsPage, galWorking) })
+	}
+	return out
+}

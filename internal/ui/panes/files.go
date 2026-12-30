@@ -146,16 +146,7 @@ func (fs *filesPaneState) rebuildTree(entries []protocol.FileEntry) {
 	}
 
 	sortPaths := func(paths []string) {
-		slices.SortFunc(paths, func(a, b string) int {
-			ea, eb := fs.entries[a], fs.entries[b]
-			if ea.IsDir != eb.IsDir {
-				if ea.IsDir {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(strings.ToLower(ea.Name), strings.ToLower(eb.Name))
-		})
+		slices.SortFunc(paths, func(a, b string) int { return CompareEntries(fs.entries[a], fs.entries[b]) })
 	}
 	sortPaths(fs.roots)
 	// All folders open with the first list. After that they stay as the user
@@ -258,8 +249,7 @@ func (m *Manager) loadFolders(c *ui.Context, st *state.AppState, fs *filesPaneSt
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			var res protocol.FSListResult
-			err := backend.Call(ctx, protocol.MethodFSList, params, &res)
+			entries, err := listFolder(ctx, backend, params)
 			m.postUICtx(c, st, func() {
 				if fs.loadSeq != seq || fs.hostID != hostID || fs.rootPath != root {
 					return
@@ -270,7 +260,7 @@ func (m *Manager) loadFolders(c *ui.Context, st *state.AppState, fs *filesPaneSt
 					return
 				}
 				all := slices.Collect(maps.Values(fs.entries))
-				fs.rebuildTree(append(all, res.Entries...))
+				fs.rebuildTree(append(all, entries...))
 				m.loadFolders(c, st, fs)
 			})
 		}()
@@ -287,17 +277,16 @@ func (m *Manager) searchFiles(c *ui.Context, st *state.AppState, fs *filesPaneSt
 	seq := fs.loadSeq
 	hostID := fs.hostID
 	root := fs.rootPath
-	params := protocol.SearchFilesParams{HostID: hostID, RootPath: root, Query: query, Limit: 200}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		var res protocol.SearchResult
-		if err := backend.Call(ctx, protocol.MethodSearchFiles, params, &res); err != nil {
+		files, err := searchFiles(ctx, backend, hostID, root, query)
+		if err != nil {
 			return
 		}
 		m.postUICtx(c, st, func() {
 			if fs.loadSeq == seq && fs.hostID == hostID && fs.rootPath == root && strings.ToLower(strings.TrimSpace(fs.filter.Peek())) == query {
-				fs.found.Set(fileSearch{query, res.Files})
+				fs.found.Set(fileSearch{query, files})
 			}
 		})
 	}()
@@ -922,13 +911,17 @@ func (fs *filePaneState) applyLoadedText(path, content, diffBase, sha string) {
 	fs.contentRev.Set(fs.contentRev.Peek() + 1)
 }
 
-func (fs *filePaneState) parseCSV(content string) {
+func (fs *filePaneState) csvReader(content string) *csv.Reader {
 	r := csv.NewReader(strings.NewReader(content))
 	r.FieldsPerRecord = -1
 	if strings.HasSuffix(strings.ToLower(fs.path), ".tsv") {
 		r.Comma = '\t'
 	}
-	records, err := r.ReadAll()
+	return r
+}
+
+func (fs *filePaneState) parseCSV(content string) {
+	records, err := fs.csvReader(content).ReadAll()
 	if err != nil || len(records) == 0 {
 		fs.csvHeaders = nil
 		fs.csvRows = nil
@@ -1036,7 +1029,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 		fc, raw, loadErr := res.fc, res.raw, res.err
 
 		// Decode images here, off the UI thread, rather than while rendering.
-		binary := fc.Kind == "binary" || (fc.Base64 != "" && fc.Content == "")
+		binary := isBinaryContent(fc)
 		var img ui.ImageSource
 		if binary && loadErr == nil && isPreviewImage(name, fc.MimeType) {
 			if raw == nil && fc.Base64 != "" {
@@ -1454,22 +1447,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 				})
 
 			case "waiting":
-				title := "Machine is sleeping"
-				switch bk.label {
-				case "Sleeping", "Waking", "Connecting", "Going to sleep":
-					title = "Machine is " + strings.ToLower(bk.label)
-				case "":
-				default:
-					title = "Machine " + strings.ToLower(bk.label)
-				}
-				detail := bk.detail
-				if detail == "" {
-					detail = "Wake the machine to load " + filepath.Base(displayPath) + "."
-				}
-				icon := "moon.zzz"
-				if bk.label == "Waking" || bk.label == "Connecting" {
-					icon = "cloud"
-				}
+				icon, title, detail := AsleepText(state.BoatStatus{Label: bk.label, Detail: bk.detail}, filepath.Base(displayPath))
 				theme.EmptyState(icon, title, detail, nil)
 
 			case "error":
@@ -1507,36 +1485,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 					})
 
 			case "csv-table":
-				cols := make([]ui.TableColumn, len(fs.csvHeaders))
-				for i, h := range fs.csvHeaders {
-					title := strings.TrimSpace(h)
-					if title == "" {
-						title = fmt.Sprintf("Col %d", i+1)
-					}
-					cols[i] = ui.TableColumn{
-						ID:       fmt.Sprintf("col-%d", i),
-						Title:    title,
-						MinWidth: 90,
-						Sortable: true,
-					}
-				}
-				tb := ui.Table(
-					func() []csvTableRow {
-						_ = fs.contentRev.Get()
-						return fs.sortedCSVRows(fs.csvSort.Get())
-					},
-					func(r csvTableRow) int { return r.id },
-					cols,
-					func(row csvTableRow, colIdx int) {
-						val := ""
-						if colIdx >= 0 && colIdx < len(row.cells) {
-							val = row.cells[colIdx]
-						}
-						dynLabel(theme.Small, val, func(p theme.Palette) style.Color { return p.Text }).Style(style.SingleLine(true))
-					},
-				).Sort(fs.csvSort).
-					Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
-				tb.Key("file-csv-table-" + key)
+				fs.csvTable("file-csv-table-" + key)
 
 			default:
 				editor.View(fs.editorState).Key("file-editor-"+key).Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
@@ -1671,6 +1620,12 @@ func fileErrText(err error) string {
 	var rpcErr *protocol.RPCError
 	if errors.As(err, &rpcErr) && (rpcErr.Code == protocol.ErrCodeForbidden || strings.Contains(rpcErr.Message, "path escapes workspace root")) {
 		return "Nova can’t open this location. It is outside the project, or holds private data of Nova or Git."
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "The hub took too long to answer."
+	case errors.Is(err, state.ErrBackendUnavailable):
+		return "Nova isn’t connected to the hub."
 	}
 	return err.Error()
 }

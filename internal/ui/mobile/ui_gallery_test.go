@@ -550,7 +550,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), []mobileScene{
+	return append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), fileScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -692,6 +692,21 @@ func mobileGalleryScenes() []mobileScene {
 			g.tap("Composite (project_id, updated_at)")
 		}},
 		{name: "takeover-env", setup: openChat(galEnv)},
+		{name: "takeover-permission-small", setup: func(g *mobileGallery) {
+			g.st.ActiveRequests[galPerm][0].TargetPath = "/workspace/app/node_modules"
+			g.st.ActiveRequests[galPerm][0].Reason = "It deletes files outside of Git."
+			openChat(galPerm)(g)
+			g.tt.Resize(320, 640)
+		}},
+		{name: "takeover-permission-once", setup: func(g *mobileGallery) {
+			g.st.ActiveRequests[galPerm][0].OnceOnly = true
+			openChat(galPerm)(g)
+			g.tt.Resize(320, 640)
+		}},
+		{name: "takeover-env-small", setup: func(g *mobileGallery) {
+			openChat(galEnv)(g)
+			g.tt.Resize(320, 640)
+		}},
 		{name: "takeover-minimized", setup: func(g *mobileGallery) {
 			g.sh.TakeoverMinimized[galPerm] = true
 			openChat(galPerm)(g)

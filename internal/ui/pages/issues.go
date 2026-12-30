@@ -236,7 +236,7 @@ func (p *Pages) RenderIssues(st *state.AppState, route state.Route) ui.Element {
 		ui.Current().Post(func() { is.Fetch(st, sel, false) })
 	}
 
-	filterGoesWith(st, is.LabelFilter, func(id string) bool {
+	state.FilterGoesWith(st, is.LabelFilter, func(id string) bool {
 		return slices.ContainsFunc(st.IssueLabels, func(lb protocol.IssueLabel) bool { return lb.ID == id })
 	})
 

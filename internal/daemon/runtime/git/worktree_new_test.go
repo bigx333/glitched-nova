@@ -2,11 +2,14 @@ package git
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func (f *folderRig) ensureNew(p EnsureWorktreeParams) protocol.Worktree {
@@ -136,4 +139,100 @@ func TestWorktreeOfAPullRequest(t *testing.T) {
 	p.RepoPath, p.New = f.repo, true
 	_, err = f.m.Ensure(context.Background(), p)
 	f.refused(err, "pull request #9")
+}
+
+// After a repository was renamed on GitHub, its remote still has the old name.
+func TestRemoteOfARenamedRepository(t *testing.T) {
+	f := newFolderRig(t)
+	bin, log := filepath.Join(t.TempDir(), "gh"), filepath.Join(t.TempDir(), "log")
+	testscript.Write(t, bin, `#!/bin/sh
+echo "$*" >> '`+log+`'
+case "$*" in
+*" repos/org/old "*) echo Org/New ;;
+*" repos/org/offline "*) echo "error connecting to api.github.com" >&2; exit 1 ;;
+*" repos/"*) echo "$4" | sed 's|repos/||' ;;
+esac
+`)
+	f.m.SetGitHub(NewPullsClient(f.r, WithGHBinary(bin)))
+	asked := func() string {
+		raw, _ := os.ReadFile(log)
+		_ = os.Remove(log)
+		return string(raw)
+	}
+	remote := func(repo string) (string, error) {
+		_, name, err := f.m.RemoteOf(context.Background(), repo, f.repo)
+		return name, err
+	}
+
+	f.git(f.repo, "remote", "add", "elsewhere", "https://gitlab.com/org/old.git")
+	f.git(f.repo, "remote", "add", "mine", "git@github.com:ada/other.git")
+	_, err := remote("org/new")
+	f.refused(err, "no remote for org/new")
+	if got := asked(); strings.Contains(got, "org/old") {
+		t.Errorf("GitHub was asked about a repository on another host: %s", got)
+	}
+	f.git(f.repo, "remote", "add", "origin", "https://github.com/org/old.git")
+	if name, err := remote("org/new"); err != nil || name != "origin" {
+		t.Errorf("the renamed repository is at %q (%v)", name, err)
+	}
+	asked()
+	if name, err := remote("Ada/Other"); err != nil || name != "mine" || asked() != "" {
+		t.Errorf("a remote with the right name is at %q (%v), or GitHub was asked", name, err)
+	}
+	_, err = remote("org/unrelated")
+	f.refused(err, "no remote for org/unrelated")
+	// Git fetches from the first address of a remote.
+	f.git(f.repo, "remote", "set-url", "origin", "https://github.com/org/unrelated.git")
+	f.git(f.repo, "remote", "set-url", "--add", "origin", "https://github.com/org/old.git")
+	f.git(f.repo, "remote", "add", "folder", "org/old")
+	_, err = remote("org/new")
+	f.refused(err, "no remote for org/new")
+	f.git(f.repo, "config", "--unset-all", "remote.origin.url")
+
+	// All folders are looked at before GitHub is asked.
+	second := t.TempDir()
+	f.git(second, "init", "-q")
+	f.git(second, "remote", "add", "up", "https://github.com/org/new.git")
+	f.git(f.repo, "remote", "set-url", "folder", "https://github.com/org/old.git")
+	asked()
+	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err != nil || dir != second || name != "up" || asked() != "" {
+		t.Errorf("the repository is at %q in %s (%v), or GitHub was asked", name, dir, err)
+	}
+	// What git fetches from counts, not an address that it leaves out or turns
+	// into another, and not one on another host.
+	f.git(second, "remote", "set-url", "up", "https://gitlab.com/org/new.git")
+	f.git(second, "remote", "add", "both", "https://github.com/org/first.git")
+	f.git(second, "remote", "set-url", "--add", "both", "https://github.com/org/new.git")
+	f.git(second, "remote", "add", "turned", "https://github.com/org/old.git")
+	f.git(second, "config", "url.https://github.com/org/unrelated.insteadOf", "https://github.com/org/old")
+	f.git(second, "config", "remote.empty.url", "")
+	f.git(second, "config", "--add", "remote.empty.url", "https://github.com/org/new.git")
+	f.git(f.repo, "remote", "remove", "folder")
+	if dir, name, err := f.m.RemoteOf(context.Background(), "", f.repo, second); err == nil {
+		t.Errorf("no repository is at %q in %s", name, dir)
+	}
+	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err == nil {
+		t.Errorf("the repository is at %q in %s", name, dir)
+	}
+	// A mirror has the same repository.
+	f.git(second, "config", "url.https://mirror.example/old.insteadOf", "https://github.com/org/old")
+	f.git(second, "config", "--remove-section", "url.https://github.com/org/unrelated")
+	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err != nil || dir != second || name != "turned" {
+		t.Errorf("the mirror is at %q in %s (%v)", name, dir, err)
+	}
+	for _, name := range []string{"up", "both", "turned", "empty"} {
+		f.git(second, "remote", "remove", name)
+	}
+	f.git(f.repo, "remote", "add", "folder", "https://github.com/org/old.git")
+	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", second, f.repo); err != nil || dir != f.repo || name != "folder" {
+		t.Errorf("the renamed repository is at %q in %s (%v)", name, dir, err)
+	}
+	f.git(f.repo, "remote", "set-url", "folder", "https://github.com/org/offline.git")
+	f.git(f.repo, "remote", "add", "later", "git@github.com:Org/Offline.git")
+	asked()
+	_, err = remote("org/new")
+	f.refused(err, "error connecting")
+	if got := asked(); strings.Count(strings.ToLower(got), "org/offline") != 1 {
+		t.Errorf("GitHub was asked more than once about one repository: %s", got)
+	}
 }
