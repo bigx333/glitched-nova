@@ -172,6 +172,7 @@ func TestPhoneLinkAtTheEdgeOfAShell(t *testing.T) {
 func TestPhoneSendsSeveralLinesAsOne(t *testing.T) {
 	for code, want := range map[string]string{
 		"cd ui\ngo test ./...": "cd ui && go test ./...",
+		"cat <<E\na 'b'\nE":    `eval "$(printf 'cat <<E\na \047b\047\nE')"`,
 		"printf hello\\ ":      "printf hello\\ ", // one is sent as it is
 	} {
 		p := chatWithCommand(t, "```sh\n"+code+"\n```")

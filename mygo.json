@@ -11,7 +11,8 @@
   "android": {
     "permissions": ["INTERNET", "ACCESS_NETWORK_STATE"],
     "cleartextLocalhost": true,
-    "splash": "#0c0c0e"
+    "splash": "#0c0c0e",
+    "notificationIcon": "resources/notification.xml"
   },
   "ios": {
     "launchScreen": {

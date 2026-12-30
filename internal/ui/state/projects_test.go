@@ -110,3 +110,80 @@ func TestReadingTheProjectsAgain(t *testing.T) {
 		t.Fatal("the end of a read on the last hub allows a second one")
 	}
 }
+
+func TestProjectsOfOneNameSayWhereTheyAre(t *testing.T) {
+	s := NewAppState(nil)
+	s.Hosts = []protocol.Host{{ID: "local", Name: "Hub", IsLocal: true}, {ID: "b", Name: "Studio", Enabled: true}}
+	s.Projects = []protocol.Project{
+		{ID: "swarm", Name: "swarm", HostID: "local", RootPath: "/home/me/dev/swarm", Places: []protocol.ProjectPlace{{HostID: "b", RootPath: "/root/swarm"}}},
+		{ID: "nova", Name: "Nova", HostID: "local", RootPath: "/home/me/dev/nova"},
+		{ID: "nova2", Name: "nova ", HostID: "local", RootPath: "/home/me/old/dev/nova"},
+		{ID: "nova3", Name: "nova", HostID: "b", RootPath: "/srv/dev/nova"},
+		{ID: "nova4", Name: "nova", RepoIdentity: "root:abc"},
+		{ID: "proj_app111111", Name: "app", RepoIdentity: "https://me:secret@github.com/o/app.git"},
+		{ID: "proj_app222222", Name: "app", RepoIdentity: "https://me:secret@github.com/o/app.git"},
+		{ID: "app3", Name: "app", RepoIdentity: "o/other"},
+		{ID: "app4", Name: "app", RootPath: "/home/o/other"},
+		{ID: "app5", Name: "app", HostID: "b", RootPath: "/srv/o/app"},
+		{ID: "there", Name: "there", HostID: "b", RootPath: "/srv/there"},
+	}
+	for i, want := range []string{
+		"swarm",
+		"Nova · Hub · me/dev/nova",
+		"nova · Hub · old/dev/nova",
+		"nova · Studio · dev/nova",
+		"nova · Hub · nova4",
+		"app · Hub · o/app · 111111",
+		"app · Hub · o/app · 222222",
+		"app · Hub · o/other",
+		"app · Hub · home/o/other",
+		"app · Studio · o/app",
+		"there · Studio",
+	} {
+		if got := s.ProjectLabel(s.Projects[i]); got != want {
+			t.Errorf("%s is %q, want %q", s.Projects[i].ID, got, want)
+		}
+	}
+	groups := s.projectThreadGroups([]protocol.Thread{{ID: "t", ProjectID: "nova3"}, {ID: "u", ProjectID: "swarm"}})
+	if len(groups) != 2 || groups[0].Title != "swarm" || groups[1].Title != "nova · Studio · dev/nova" {
+		t.Errorf("the sidebar has %+v", groups)
+	}
+	for _, p := range s.ProjectsForHost("b") {
+		if p.ID == "swarm" && s.ProjectPlace(p) != "" {
+			t.Errorf("the hub's project is %q in the list of a machine with a copy", s.ProjectLabel(p))
+		}
+	}
+}
+
+func TestARepositorysNameHasNothingElseOfItsAddress(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://github.com/o/App.git":               "o/App",
+		"https://me:secret@example.com:8443/a/b/c/":  "b/c",
+		"ssh://git@example.com/o/r.git":              "o/r",
+		"git@example.com:o/r.git":                    "o/r",
+		"https://example.com/o/r.git?token=se/cr/et": "o/r",
+		"https://example.com/o/r#se/cr/et":           "o/r",
+		"https://example.com?token=se/cr/et":         "",
+		"https://example.com/?token=se/cr/et":        "",
+		"https://example.com#se/cr/et":               "",
+		"https://example.com/r":                      "",
+		"https://example.com/o//r":                   "",
+		"https://me:se/cr/et@example.com/o/r":        "",
+		"https://me:1/se/cr@example.com/o/r":         "",
+		"https://me:1/se/cr?et@example.com/o/r":      "",
+		"https://me:1/se/cr#et@example.com/o/r":      "",
+		"https://example.com/se%40cr/et":             "",
+		"git@example.com:r?token=se/cr/et":           "",
+		"git@example.com/se/cr":                      "",
+		"":                                           "",
+	} {
+		if got := repoInAddress(address); got != want {
+			t.Errorf("%q gives %q, want %q", address, got, want)
+		}
+	}
+	s := NewAppState(nil)
+	s.Projects = []protocol.Project{{ID: "one", Name: "app", RepoIdentity: "https://example.com?token=se/cr/et"}, {ID: "two", Name: "app"}}
+	if got := s.ProjectLabel(s.Projects[0]); !strings.HasSuffix(got, " · one") || strings.Contains(got, "cr") {
+		t.Errorf("the label is %q", got)
+	}
+}
