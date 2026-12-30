@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,20 +34,10 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 	if threadID == "" || hostID == "" {
 		return nil
 	}
-	th.HostID = hostID
-	kind := string(th.Kind)
-	if kind == "" {
-		kind = string(protocol.ThreadKindThread)
-	}
-	raw, err := json.Marshal(th)
+	stmt, err := threadMetaStatement(hostID, threadID, th)
 	if err != nil {
-		return fmt.Errorf("marshal remote thread replica: %w", err)
+		return err
 	}
-	updatedAt := th.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = nowUTC()
-	}
-
 	if err := s.lockWriter(); err != nil {
 		return err
 	}
@@ -56,7 +45,25 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 	if s.replicaClosed(hostID, threadID) {
 		return nil
 	}
-	_, err = s.writer.Execute(ctx, `INSERT INTO remote_threads_replica
+	_, err = s.writer.Execute(ctx, stmt.SQL, stmt.Args...)
+	return err
+}
+
+func threadMetaStatement(hostID, threadID string, th protocol.Thread) (sqlite.Statement, error) {
+	th.HostID = hostID
+	kind := string(th.Kind)
+	if kind == "" {
+		kind = string(protocol.ThreadKindThread)
+	}
+	raw, err := json.Marshal(th)
+	if err != nil {
+		return sqlite.Statement{}, fmt.Errorf("marshal remote thread replica: %w", err)
+	}
+	updatedAt := th.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = nowUTC()
+	}
+	return sqlite.Statement{SQL: `INSERT INTO remote_threads_replica
 		(thread_id, host_id, parent_thread_id, captain_id, kind, title, thread_json, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(thread_id) DO UPDATE SET
@@ -67,10 +74,9 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 			title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE remote_threads_replica.title END,
 			thread_json = excluded.thread_json,
 			updated_at = MAX(remote_threads_replica.updated_at, excluded.updated_at)`,
-		threadID, hostID, strings.TrimSpace(th.ParentThreadID), strings.TrimSpace(th.CaptainID),
-		kind, th.Title, string(raw), timeToInt64(updatedAt),
-	)
-	return err
+		Args: []any{threadID, hostID, strings.TrimSpace(th.ParentThreadID), strings.TrimSpace(th.CaptainID),
+			kind, th.Title, string(raw), timeToInt64(updatedAt)},
+	}, nil
 }
 
 // GetRemoteThreadReplica returns a replicated remote/sandbox thread record by ID.
@@ -757,9 +763,14 @@ func (s *Store) SearchRemoteThreadsReplicaForHost(ctx context.Context, hostID, q
 	return out, nil
 }
 
-// DeleteRemoteThreadHistoryCache removes a single remote thread's replicated
-// metadata, messages, turn items, and visuals from the hub store.
-func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID string) error {
+// DeleteRemoteThreadHistoryCache removes a remote thread's replicated metadata,
+// messages, turn items, and visuals from the hub store. It leaves those of the
+// same thread on another host: a fork of a sandbox has the same threads.
+func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, hostID, threadID string) error {
+	return s.deleteThreadCopy(ctx, hostID, threadID, nil)
+}
+
+func (s *Store) deleteThreadCopy(ctx context.Context, hostID, threadID string, check func(*sqlite.DB) error) error {
 	threadID = strings.TrimSpace(threadID)
 	if threadID == "" {
 		return nil
@@ -768,23 +779,25 @@ func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID str
 		return err
 	}
 	defer s.writeMu.Unlock()
-	host, err := s.writer.Query(ctx, `SELECT COALESCE(MAX(host_id), '') FROM remote_threads_replica WHERE thread_id = ?`, threadID)
-	if err != nil {
-		return err
+	if check != nil {
+		if err := check(s.writer); err != nil {
+			return err
+		}
 	}
 	if s.deletedRemote == nil {
-		s.deletedRemote = make(map[string]string)
+		s.deletedRemote = make(map[[2]string]bool)
 	}
-	s.deletedRemote[threadID] = cmp.Or(asString(host.Values[0][0]), s.deletedRemote[threadID]) // It may be deleted twice.
-	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ?`, threadID)
+	s.deletedRemote[[2]string{hostID, threadID}] = true
+	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ? AND host_id = ?`, threadID, hostID)
 	if err != nil {
 		return err
 	}
+	args := []any{threadID, hostID}
 	_, err = s.writer.Transaction(ctx, []sqlite.Statement{
-		{SQL: `DELETE FROM remote_messages_replica WHERE thread_id = ?`, Args: []any{threadID}},
-		{SQL: `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`, Args: []any{threadID}},
-		{SQL: `DELETE FROM remote_threads_replica WHERE thread_id = ?`, Args: []any{threadID}},
-		{SQL: `DELETE FROM remote_visuals_replica WHERE thread_id = ?`, Args: []any{threadID}},
+		{SQL: `DELETE FROM remote_messages_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
+		{SQL: `DELETE FROM remote_turn_items_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
+		{SQL: `DELETE FROM remote_threads_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
+		{SQL: `DELETE FROM remote_visuals_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
 	})
 	if err != nil {
 		return err

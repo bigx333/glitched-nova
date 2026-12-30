@@ -134,16 +134,6 @@ func (s *AppState) askHub(ask func(ctx context.Context, hub Backend) error, appl
 	})
 }
 
-// ask is askHub for the call named key: it does nothing while that is under way.
-func (f *InFlight) ask(s *AppState, key string, ask func(ctx context.Context, hub Backend) error, apply func(err error)) {
-	hub, here := s.hubNow()
-	f.Run(s, key, func(ctx context.Context) error { return ask(ctx, hub) }, func(err error) {
-		if here() {
-			apply(err)
-		}
-	})
-}
-
 // FetchRuns reads the last runs of an automation. While they are being read it
 // does nothing, unless refresh is set: then they are read once more.
 func (as *Automations) FetchRuns(s *AppState, autoID string, refresh bool) {

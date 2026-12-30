@@ -224,7 +224,7 @@ func (s *AppState) AddMCPServer(sending *InFlight, d MCPDraft, done func(err err
 		req.URL = strings.TrimSpace(d.URL)
 	}
 	var saved protocol.MCPServer
-	sending.ask(s, MCPAdding(name), func(ctx context.Context, hub Backend) error {
+	sending.RunOnHub(s, MCPAdding(name), func(ctx context.Context, hub Backend) error {
 		return hub.Call(ctx, protocol.MethodMCPUpsert, req, &saved)
 	}, func(err error) {
 		if err == nil && saved.ID == "" {
@@ -256,7 +256,7 @@ func (s *AppState) AddMCPTemplate(sending *InFlight, t MCPTemplate) {
 	var saved protocol.MCPServer
 	var probed protocol.MCPServer
 	var probeErr error
-	sending.ask(s, MCPAdding(t.Name), func(ctx context.Context, hub Backend) error {
+	sending.RunOnHub(s, MCPAdding(t.Name), func(ctx context.Context, hub Backend) error {
 		if err := hub.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
 			return err
 		}
