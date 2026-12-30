@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -57,7 +58,8 @@ func TestPhoneThreadLeadsToItsPullRequestsAndIssues(t *testing.T) {
 		t.Error("back doesn't lead to the chat")
 	}
 
-	st.Pulls, st.Issues = nil, nil
+	st.Pulls = nil
+	st.SetIssues(nil)
 	sh.openPage(linkedPage, "th-1")
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 300*time.Millisecond)
@@ -189,7 +191,11 @@ func (h *linkedHub) ListPulls(ctx context.Context, p protocol.PRListParams) (pro
 	gate := h.gate
 	h.mu.Unlock()
 	if gate != nil {
-		<-gate
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return protocol.PRListResult{}, ctx.Err()
+		}
 	}
 	return h.phonePullHub.ListPulls(ctx, p)
 }
@@ -204,10 +210,12 @@ func (h *linkedHub) Call(ctx context.Context, method string, params, result any)
 // The page tells what isn't there from what it doesn't know.
 func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	be, st, sh, tt := pullsPhone(t)
-	hub := &linkedHub{phonePullHub: be, gate: make(chan struct{}), issues: phoneIssues()}
+	first, second := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(first); close(second) })
+	hub := &linkedHub{phonePullHub: be, gate: first, issues: phoneIssues()}
 	be.pulls[1].LinkedThreadID = "th-1"
 	st.Backend = hub
-	st.Pulls, st.Issues, st.IssueStates = nil, nil, nil
+	st.Pulls, st.Issues, st.IssueStates = nil, nil, phoneIssueStates() // the states came, the issues didn't
 	*st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{}
 	const none, noIssue = "No pull requests linked to this thread.", "No issues linked to this thread."
 	st.AttachWindow(&mygo.Window{}) // load in the background, where it stays
@@ -237,7 +245,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	st.Touch(state.DomainConnection)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "Paste an image", "Not connected to the hub. This list may be out of date.")
-	st.IssueStates, st.Issues, st.Pulls = nil, nil, nil
+	st.Pulls = nil
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantNoTexts(t, tt, none, noIssue)
@@ -260,7 +268,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, none)
 	hub.mu.Lock()
-	hub.gate = make(chan struct{})
+	hub.gate = second
 	hub.mu.Unlock()
 	st.AttachWindow(&mygo.Window{})
 	refreshLinked(st, tt.Now(), refreshing, reading)
@@ -308,4 +316,39 @@ func TestPhonePullAsksForArtifactsOfItsProjectOnceKnown(t *testing.T) {
 	if n := len(hub.asked); n != 2 || hub.asked[0].ThreadID != "th-1" || hub.asked[1].ProjectID != "proj-1" {
 		t.Errorf("asked %+v", hub.asked)
 	}
+}
+
+// On a short phone the notices scroll with the rows.
+func TestPhoneLinkedNoticesLeaveRoomForTheRows(t *testing.T) {
+	be, st, sh, tt := pullsPhone(t)
+	be.pulls[1].LinkedThreadID = "th-1"
+	st.Pulls = be.pulls
+	be.failFor = map[string]error{}
+	for i := range 6 {
+		id := fmt.Sprint("p", i)
+		st.Projects = append(st.Projects, protocol.Project{ID: id, Name: id, RootPath: "/srv/" + id})
+		be.failFor[id] = errors.New(strings.Repeat("gh could not reach GitHub from the hub's machine. ", 4))
+	}
+	tt.Resize(320, 480)
+	sh.openPage(linkedPage, "th-1")
+	advanceFrames(tt, 500*time.Millisecond)
+	tt.Scroll(ui.Point{X: 160, Y: 300}, 0, 100000)
+	advanceFrames(tt, 500*time.Millisecond)
+	press(t, tt, "Paste an image")
+	wantTexts(t, tt, "#42")
+}
+
+// The Issues tab doesn't take the states of issues for a list of them.
+func TestPhoneIssuesTabWaitsForTheIssues(t *testing.T) {
+	_, st, sh, tt := pullsPhone(t)
+	st.IssueStates = phoneIssueStates()
+	sh.openTab(TabIssues)
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "Loading issues…")
+	wantNoTexts(t, tt, "No issues yet")
+	st.SetIssues(nil)
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "No issues yet")
 }

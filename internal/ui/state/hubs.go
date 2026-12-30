@@ -230,7 +230,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.rosterMaxGen = s.rosterFloor
 	s.requestsChangedAt = nil
 	s.lastSnapshotGen = s.requestSnapshotGen.Load()
-	s.Issues = nil
+	s.Issues, s.issuesListed = nil, false
 	s.IssueStates = nil
 	s.IssueLabels = nil
 	s.Pulls = nil

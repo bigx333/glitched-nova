@@ -177,7 +177,9 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 				if len(items.Get()) == 0 {
 					return // The empty state says it.
 				}
-				pullListNotices(st, lists.Get())
+				for _, n := range pullListNotices(st, lists.Get()) {
+					Notice(n.tone, n.text)
+				}
 			})
 		})
 		ui.Show(func() bool { return len(items.Get()) > 0 }, func() {
@@ -208,16 +210,23 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 	})
 }
 
+type pullNotice struct {
+	tone theme.Tone
+	text string
+}
+
 // pullListNotices says what the lists on screen may lack.
-func pullListNotices(st *state.AppState, ls pulls.ListState) {
+func pullListNotices(st *state.AppState, ls pulls.ListState) []pullNotice {
+	var out []pullNotice
 	if issuesOffline(st) {
-		Notice(theme.ToneWarning, "Not connected to the hub. This list may be out of date.")
-	} else if why := ls.Problem; why != "" {
-		Notice(theme.ToneDanger, "Some lists couldn't be loaded. "+why)
+		out = append(out, pullNotice{theme.ToneWarning, "Not connected to the hub. This list may be out of date."})
+	} else if ls.Problem != "" {
+		out = append(out, pullNotice{theme.ToneDanger, "Some lists couldn't be loaded. " + ls.Problem})
 	}
-	if gone := ls.Missing; gone != "" {
-		Notice(theme.ToneWarning, gone)
+	if ls.Missing != "" {
+		out = append(out, pullNotice{theme.ToneWarning, ls.Missing})
 	}
+	return out
 }
 
 func renderPullsEmpty(st *state.AppState, ps *pullsUI, ls pulls.ListState, refresh func()) {
