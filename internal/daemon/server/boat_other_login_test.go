@@ -979,12 +979,19 @@ func TestDeleteLastCaptainOnSandboxOfAnotherLogin(t *testing.T) {
 					t.Fatalf("the Captain was deleted before the user agreed: %v", err)
 				}
 				// Once the maker is back, Nova can delete it, and has to ask for that.
+				h.boat.shared.Store("")
 				h.signIn(boatMaker)
 				err = h.removeWith(captain.ID, h.sbID)
 				if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].OnlyRemove {
 					t.Fatalf("with the maker's login: %v", err)
 				}
-				h.signIn("bob")
+				// Bob signs in while a deletion that ann confirmed copies the chats.
+				bob := func() { h.signIn("bob") }
+				h.boat.asked.Store(&bob)
+				h.wantRefused(h.delete(protocol.MethodThreadDelete, captain.ID, "deleteSandbox", "allowHistoryLoss"), "Nothing was deleted", "sign in as ann first")
+				if _, err := h.peer.Store().GetThread(h.ctx, captain.ID); err != nil {
+					t.Fatalf("the Captain was deleted although the sandbox can't be: %v", err)
+				}
 			}
 			if _, err := h.cli.ThreadGet(h.ctx, captain.ID); err != nil && connected {
 				t.Fatalf("the Captain is gone: %v", err)

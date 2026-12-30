@@ -223,7 +223,7 @@ func TestDeleteThreadOnASandboxOfAnotherLogin(t *testing.T) {
 		t.Errorf("the button says %q", label)
 	}
 	asked := confirm(t, st)
-	for _, want := range []string{`Also remove "blue-box" from Nova?`, "removed from Nova with this thread", "deletes this thread on the machine too, if it can reach it", "sign in as ann first", "may cost money", "2 chats stay in Nova"} {
+	for _, want := range []string{`Also remove "blue-box" from Nova?`, "removed from Nova with this thread", "chats that go are deleted on the machine too, if Nova can reach it", "sign in as ann first", "may cost money", "2 chats stay in Nova"} {
 		if !strings.Contains(asked, want) {
 			t.Errorf("%q does not mention %q", asked, want)
 		}

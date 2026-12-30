@@ -114,7 +114,7 @@ func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDele
 	remove, also := len(how.RemoveSandboxes) > 0, ""
 	title, label, fate := fmt.Sprintf("Also delete the sandbox %q?", ask[0].Name), "Delete Sandbox Too", "deleted"
 	if remove {
-		also = fmt.Sprintf(" Nova deletes %s on the machine too, if it can reach it.", what)
+		also = " The chats that go are deleted on the machine too, if Nova can reach it."
 		title, label, fate = fmt.Sprintf("Also remove %q from Nova?", ask[0].Name), "Remove from Nova Too", "removed from Nova"
 	}
 	body := fmt.Sprintf("Nothing else is active on it, so it is %s with %s.%s %s", fate, what, also, ask[0].Consequences())
