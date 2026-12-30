@@ -620,6 +620,12 @@ func TestInterruptThatGoesAgainStopsNoLaterTurn(t *testing.T) {
 // which waits and never went, isn't a second message.
 func TestMessageThatMayHaveArrivedTakesThePlaceOfItsRepeat(t *testing.T) {
 	t.Parallel()
+	for _, id := range []string{"again", "first"} { // Or sent again by the connection, under its ID.
+		t.Run(id, func(t *testing.T) { t.Parallel(); testTakesThePlace(t, id) })
+	}
+}
+
+func testTakesThePlace(t *testing.T, id string) {
 	link := newSilentLink(t)
 	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
 	h.hub.SetWaitingPauses(time.Hour)
@@ -631,13 +637,13 @@ func TestMessageThatMayHaveArrivedTakesThePlaceOfItsRepeat(t *testing.T) {
 	go func() { answer <- kirk.CallWithCommandID(ctx, protocol.MethodThreadNotify, "first", p, nil) }()
 	waitUntil(t, "the first to arrive", func() bool { return told(t, own, h.thread, "Use more red") == 1 })
 	if err := h.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: h.hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p},
-		Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: "again"}, Shown: protocol.QueuedMessage{ID: "again", ThreadID: h.thread, Mode: protocol.QueuedMessageModeWaiting}}); err != nil {
+		Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: id}, Shown: protocol.QueuedMessage{ID: id, ThreadID: h.thread, Mode: protocol.QueuedMessageModeWaiting}}); err != nil {
 		t.Error(err)
 	}
 	if err := <-answer; err != nil {
 		t.Error(err)
 	}
-	if list, err := h.hub.Store().WaitingMessages(ctx, h.thread); err != nil || len(list) != 1 || list[0].Params.CommandID != "first" || !list[0].Agent.Sent {
+	if list, err := h.hub.Store().WaitingMessages(ctx, h.thread); err != nil || len(list) != 1 || list[0].Params.CommandID != "first" || list[0].Shown.ID != "first" || !list[0].Agent.Sent {
 		t.Errorf("waiting %+v, %v", list, err)
 	}
 	link.breakAll()

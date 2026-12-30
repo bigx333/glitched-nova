@@ -175,6 +175,13 @@ func (s *Store) CountWaitingSend(ctx context.Context, id string) (*WaitingMessag
 	return s.WaitingMessage(ctx, id)
 }
 
+// WaitingMessageSentAs gives an agent's message the ID that its machine may know.
+func (s *Store) WaitingMessageSentAs(ctx context.Context, id, sentAs string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET id = ?1, shown_json = json_set(shown_json, '$.id', ?1),
+		params_json = json_replace(params_json, '$.agent.sent', json('true')) WHERE id = ?2`, Args: []any{sentAs, id}}})
+	return err
+}
+
 func (s *Store) DeleteWaitingMessage(ctx context.Context, id string) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM waiting_messages WHERE id = ?`, Args: []any{id}}})
 	return err

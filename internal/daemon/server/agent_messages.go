@@ -80,13 +80,13 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 	i := slices.IndexFunc(waiting, func(w store.WaitingMessage) bool {
 		return w.Agent != nil && w.Agent.ThreadNotifyParams == m.Agent.ThreadNotifyParams && (!m.Agent.Notice || w.Params.CommandID == m.Params.CommandID)
 	})
-	if i >= 0 && (waiting[i].Agent.Sent || !m.Agent.Sent) {
+	if i >= 0 && m.Agent.Sent && !waiting[i].Agent.Sent {
+		err = s.store.WaitingMessageSentAs(ctx, waiting[i].Params.CommandID, m.Params.CommandID)
+	} else if i >= 0 {
 		m = waiting[i]
 	} else if err == nil {
 		s.waiting.wakes[m.HostID] = 0
-		if err = s.store.AddWaitingMessage(ctx, m); err == nil && i >= 0 { // The machine may know m's ID.
-			err = s.store.DeleteWaitingMessage(ctx, waiting[i].Params.CommandID)
-		}
+		err = s.store.AddWaitingMessage(ctx, m)
 	}
 	s.waiting.mu.Unlock()
 	unlock()
