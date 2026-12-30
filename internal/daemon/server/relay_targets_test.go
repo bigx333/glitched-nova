@@ -1,7 +1,9 @@
 package server_test
 
 import (
+	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +107,96 @@ func TestCaptainOnAVMReachesNoCopyOfStartingCrew(t *testing.T) {
 	}
 	close(gate)
 	waitLaunch(t, f.app, "crew_Painter", protocol.LaunchDone)
+}
+
+// A start that has its machine has a link too, but the thread isn't there yet.
+func TestCaptainOnAVMWaitsForLinkedCrewToRun(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 1)
+	p := crewParams("Painter")
+	p.AttachmentIDs = []string{attach(t, f.agent, f.kirk.ID, "plan.txt", "the plan")}
+	held, letGo := make(chan struct{}, 1), make(chan struct{})
+	var files atomic.Int32
+	wait := func() {
+		if files.Add(1) == 2 { // The first brings the file to the hub, this one to the new VM.
+			held <- struct{}{}
+			<-letGo
+		}
+	}
+	f.adapter.onFile.Store(&wait)
+	res, err := f.agent.CaptainCrewStart(ctx, p)
+	if err != nil || !res.Starting {
+		close(letGo)
+		t.Fatalf("the start = %+v, %v", res, err)
+	}
+	id, title := res.Thread.ID, "Red"
+	select {
+	case <-held:
+	case <-time.After(20 * time.Second):
+		close(letGo)
+		t.Fatal("the file never went to the new VM")
+	}
+	if link, err := f.hub.Store().CrewLink(ctx, id); err != nil || link.CaptainID != f.kirk.ID {
+		t.Errorf("the link = %+v, %v", link, err)
+	}
+	_, err = f.agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: id, Title: &title})
+	wantRefusal(t, "a title", err, protocol.ErrCodeConflict, "still starting")
+	_, err = f.agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: id, Summary: "Hi"})
+	wantRefusal(t, "a notice", err, protocol.ErrCodeConflict, "still starting")
+	close(letGo)
+	waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
+	_, err = f.agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: id, Title: &title})
+	wantOK(t, "a title once it runs", err)
+}
+
+// A message can be on its way to the launch when that ends.
+func TestAMessageOutlivesTheStartOfItsCrew(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 1)
+	gate := make(chan struct{})
+	f.adapter.gate = gate
+	res, err := f.agent.CaptainCrewStart(ctx, crewParams("Painter"))
+	if err != nil || !res.Starting {
+		t.Fatalf("the start = %+v, %v", res, err)
+	}
+	message := protocol.MessageSendParams{ThreadID: res.Thread.ID, Text: "Look", AttachmentIDs: []string{attach(t, f.agent, f.kirk.ID, "plan.txt", "the plan")}}
+	held, letGo := make(chan struct{}, 8), make(chan struct{})
+	wait := func() { held <- struct{}{}; <-letGo }
+	f.adapter.onFile.Store(&wait)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := f.agent.MessageSend(ctx, message)
+		sent <- err
+	}()
+	select {
+	case <-held:
+	case err := <-sent:
+		t.Fatalf("the message didn't wait for its file: %v", err)
+	}
+	close(gate)
+	waitLaunch(t, f.app, "crew_Painter", protocol.LaunchDone)
+	close(letGo)
+	err = <-sent
+	wantRefusal(t, "the message", err, protocol.ErrCodeConflict, "still starting")
+	if refused, ok := errors.AsType[*protocol.RPCError](err); !ok || !refused.Retryable {
+		t.Errorf("the refusal doesn't say to try again: %v", err)
+	}
+	_, err = f.agent.MessageSend(ctx, message)
+	wantOK(t, "the message once more", err)
+}
+
+// A start that failed isn't still starting.
+func TestCaptainOnAVMHearsThatItsCrewFailedToStart(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 1)
+	f.adapter.refusal = errors.New("out of paint")
+	res, err := f.agent.CaptainCrewStart(ctx, crewParams("Painter"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, "crew_Painter", protocol.LaunchFailed)
+	_, err = f.agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: res.Thread.ID, Summary: "Hi"})
+	wantRefusal(t, "a notice", err, protocol.ErrCodePrecondition, "out of paint")
 }
 
 // A Captain on record on a VM stays there, also when the user picks a copy of it.

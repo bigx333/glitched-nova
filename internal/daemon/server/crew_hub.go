@@ -446,24 +446,32 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	ctx = withRPCScope(ctx, protocol.ScopeFull)
 	ceiling := lowerPermissionMode(s.effectivePermissionMode(ctx, captain), call.Mode)
 	// It returns where the thread is by the link that lets the Captain reach it. One
-	// without a link is still starting, and is on no machine that anything can go to.
+	// that is still starting is on no machine that anything can go to.
 	mayReach := func(threadID string) (callTarget, error) {
 		t := callTarget{ID: threadID, CaptainID: captainID, Found: true}
+		th, launch := s.launches.crewThread(threadID) // First, as a start that ends leaves a link.
 		link, err := s.store.CrewLink(ctx, threadID)
-		if err == nil && link.CaptainID == captainID {
-			t.HostID = s.remoteID(link.HostID)
-			t.Here = t.HostID == ""
-			return t, nil
+		linked := err == nil && link.CaptainID == captainID
+		if !linked && !(launch && errors.Is(err, store.ErrNotFound) && s.crewCaptainOf(ctx, th) == captainID) {
+			return t, protocol.NewRPCError(protocol.ErrCodeNotFound, "thread "+threadID+" isn't crew of your Captain", false)
 		}
-		if th, starting := s.launches.crewThread(threadID); starting && errors.Is(err, store.ErrNotFound) && s.crewCaptainOf(ctx, th) == captainID {
+		if t.HostID = s.remoteID(link.HostID); !linked || launch && th.LastError == "" {
 			t.HostID = protocol.CloudProviderHostPrefix
-			return t, nil
 		}
-		return t, protocol.NewRPCError(protocol.ErrCodeNotFound, "thread "+threadID+" isn't crew of your Captain", false)
+		t.Here = t.HostID == ""
+		return t, nil
+	}
+	// The launch may end after mayReach, and then no longer answers for the thread.
+	notRunning := func(threadID string) error {
+		if th, _ := s.launches.crewThread(threadID); th.LastError != "" {
+			return refuse(protocol.ErrCodePrecondition, "%s", th.LastError)
+		}
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "This crew thread is still starting. Try again once it runs.", true)
 	}
 	carry := func(ctx context.Context, t callTarget, params any) (any, error) {
-		if t.HostID == protocol.CloudProviderHostPrefix && !slices.Contains(startingAnswers, call.Method) {
-			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "This crew thread is still starting. Try again once it runs.", true)
+		starting := t.HostID == protocol.CloudProviderHostPrefix
+		if starting && !slices.Contains(startingAnswers, call.Method) {
+			return nil, notRunning(t.ID)
 		}
 		ctx = context.WithValue(ctx, callTargetsKey{}, []callTarget{t})
 		raw, err := protocol.MarshalParams(params)
@@ -471,6 +479,9 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			return nil, err
 		}
 		res, err := s.dispatchRPC(ctx, protocol.Request{Method: call.Method, CommandID: call.CommandID, Params: raw})
+		if starting && errors.Is(err, hosts.ErrHostNotFound) {
+			return nil, notRunning(t.ID)
+		}
 		return res, s.withoutAddress(ctx, t.HostID, err)
 	}
 	pass := func(threadID string, params any) (any, error) {

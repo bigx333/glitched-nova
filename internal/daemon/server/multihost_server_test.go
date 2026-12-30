@@ -39,6 +39,7 @@ import (
 type mockSandboxAdapter struct {
 	edgesMu sync.Mutex
 	edges   map[string]*httptest.Server // the proxies of edgeEndpoint, by the address behind them
+	onFile  atomic.Pointer[func()]      // runs before an attachment goes through one of them
 
 	mu               sync.Mutex
 	providerID       protocol.SandboxProviderID
@@ -376,6 +377,9 @@ func (m *mockSandboxAdapter) edgeEndpoint(novadURL string) sandbox.EndpointInfo 
 			if r.Header.Get("Cookie") != cookie {
 				http.Error(w, "the provider wants its cookie", http.StatusUnauthorized)
 				return
+			}
+			if wait := m.onFile.Load(); wait != nil && strings.HasPrefix(r.URL.Path, "/api/attachments") {
+				(*wait)()
 			}
 			proxy.ServeHTTP(w, r)
 		}))
