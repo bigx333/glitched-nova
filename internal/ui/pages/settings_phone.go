@@ -3,6 +3,7 @@ package pages
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
 
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -26,6 +27,8 @@ type PhoneKit struct {
 	// Choice is one of labels, all visible. It calls SetChanged on its
 	// element after pick.
 	Choice func(labels []string, selected func() int, pick func(int)) ui.Element
+	// Model shows the model that current returns, and has one choose another.
+	Model func(current func() (provID, modelID string), choose func(provID, modelID string))
 	// Notifications builds the switch of the phone's own notifications. The
 	// hub's preference is that of the desktop apps.
 	Notifications func()
@@ -132,6 +135,52 @@ func setSwitch(on *ui.Signal[bool]) ui.Element {
 		return k.Switch(on)
 	}
 	return ui.Switch(on, "")
+}
+
+// setCheck builds a check box in a list, and on the phone a switch.
+func setCheck(key, name string, checked func() bool, toggle func(), pal *ui.Memo[theme.Palette]) {
+	k := phoneKit()
+	if k == nil {
+		renderCheckToggle(key, checked, toggle, pal)
+		return
+	}
+	on := ui.NewSignal(checked())
+	ui.Watch(checked, func(v, _ bool) { on.Set(v) })
+	k.Switch(on).Key(key).Label(name).OnChange(toggle)
+}
+
+// setBeside is on the phone the width that a row's content needs beside its
+// controls: with less room they go under it.
+func setBeside(width float32) s.Attr {
+	if phoneKit() == nil {
+		return s.MinWidth(0)
+	}
+	return s.Of(s.Basis(width), s.MinWidth(0))
+}
+
+// setBoxGap parts two boxes in a row, which the desktop's column does itself.
+func setBoxGap() {
+	if phoneKit() != nil {
+		ui.Column().Style(s.Height(theme.Space12), s.NoShrink(true))
+	}
+}
+
+// setTicks are the labels under a chart's bands: on the phone only as many as
+// fit, away from the edges.
+func setTicks(b chart.Band) []chart.Tick {
+	ticks := b.Ticks()
+	const fit = 5
+	if phoneKit() == nil || len(ticks) <= fit {
+		return ticks
+	}
+	every := (len(ticks) + fit - 1) / fit
+	var out []chart.Tick
+	for i, t := range ticks {
+		if i%every == every/2 {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // setColorWell builds a color, which a phone needs as high as its fields.

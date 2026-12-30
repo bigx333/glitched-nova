@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -15,13 +16,23 @@ import (
 // The desktop's settings fit a phone: nothing is cut at its sides, and what
 // one taps is large enough.
 func TestSharedSettingsFitThePhone(t *testing.T) {
-	for _, slug := range []string{"general", "appearance", "notifications"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage"} {
 		st, sh, tt := navPhone(t)
+		fillSettings(st)
 		st.Preferences.BackgroundMode = theme.BgEffectImage
 		sh.openPage(settingsPage(slug), "")
 		tt.Frame()
 		if slug == "appearance" {
 			tapByLabel(t, tt, "Custom")
+		}
+		if slug == "accounts" {
+			open := []string{"Show advanced pool settings", "Add API key", "Remove Work"}
+			tt.Resize(390, 6000)
+			tt.Frame()
+			for _, l := range open {
+				tapByLabel(t, tt, l)
+				tt.Frame()
+			}
 		}
 		for _, w := range []float32{320, 390, 430} {
 			tt.Resize(w, 6000) // all of it at once
@@ -44,7 +55,7 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 					}
 				}
 			}
-			if seen < 5 {
+			if seen < 5 && slug != "usage" || seen == 0 {
 				t.Fatalf("%s: only %d controls found", slug, seen)
 			}
 		}
@@ -109,6 +120,48 @@ func TestSettingsFormsAreOfOneHub(t *testing.T) {
 		if v := show(); strings.Contains(v, "typed-for-A") || strings.Contains(v, "Sea") {
 			t.Errorf("%s still has %q of the hub before", tc.field, v)
 		}
+	}
+}
+
+func TestPhoneDefaultModel(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	fillSettings(st)
+	sh.openPage(settingsPage("models"), "")
+	tt.Resize(390, 4000)
+	tt.Frame()
+	models := perHub(sh, newSettingsUI).models
+	tapByLabel(t, tt, "Default model: "+st.ModelControlLabel(st.ModelSelection("", "")))
+	advanceFrames(tt, 500*time.Millisecond)
+	if !models.Peek() || !sh.anySheetOpen() {
+		t.Fatal("the list of models is not open")
+	}
+	g := st.ModelGroups()[1]
+	m := g.Models[len(g.Models)-1]
+	tapByLabel(t, tt, m.Name)
+	advanceFrames(tt, 500*time.Millisecond)
+	if p := st.Preferences; p.DefaultProviderID != g.ProviderID || p.DefaultModelID != m.ID || models.Peek() {
+		t.Fatalf("chose %s %s, got %s %s; list open: %v", g.ProviderID, m.ID, p.DefaultProviderID, p.DefaultModelID, models.Peek())
+	}
+}
+
+func TestPhoneHidesAPIKey(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	fillSettings(st)
+	sh.openPage(settingsPage("accounts"), "")
+	tt.Resize(390, 6000)
+	tt.Frame()
+	tapByLabel(t, tt, "Add API key")
+	tt.Frame()
+	if err := tt.Focus("Anthropic API key"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("sk-ant-typed")
+	tt.Frame()
+	if got := perHub(sh, pages.NewPages).Settings.Pool.APIKey.Peek(); got != "sk-ant-typed" {
+		t.Fatalf("typed %q", got)
+	}
+	if v := fieldValue(t, tt, "Anthropic API key"); strings.Contains(v, "sk-ant") || tt.HasText("sk-ant-typed") {
+		t.Fatalf("the field shows %q", v)
 	}
 }
 

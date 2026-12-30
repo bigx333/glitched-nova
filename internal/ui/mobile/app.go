@@ -2004,7 +2004,8 @@ func (s *Shell) anySheetOpen() bool {
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
-		perHub(s, newPullsUI).review.Peek()
+		perHub(s, newPullsUI).review.Peek() ||
+		perHub(s, newSettingsUI).models.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {

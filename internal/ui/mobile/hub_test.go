@@ -21,12 +21,15 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 	for _, p := range phonePages {
 		t.Run(p.Key, func(t *testing.T) {
 			st, sh, tt := navPhone(t)
+			fillSettings(st)
 			tt.Resize(390, 6000) // all of it at once
 			sh.openPage(p.Key, "")
 			advanceFrames(tt, 300*time.Millisecond)
 			before := shown(tt)
 			useAll(tt, sh, p.Key)
-			if p.Key != settingsPage("notifications") && slices.Equal(before, shown(tt)) {
+			// These two have nothing that only the page keeps.
+			stateless := p.Key == settingsPage("notifications") || p.Key == settingsPage("usage")
+			if !stateless && slices.Equal(before, shown(tt)) {
 				t.Error("nothing on the page changed, so this shows nothing")
 			}
 

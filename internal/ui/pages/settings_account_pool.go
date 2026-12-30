@@ -75,10 +75,28 @@ func poolProviderName(p protocol.PoolProvider) string {
 	return "Claude"
 }
 
-func refreshPoolStatus(st *state.AppState, onDone func(error)) {
+// poolCall asks the hub on screen, and shows busyKey as busy meanwhile. After
+// a switch to another hub the call doesn't go there, as it can carry a key or a
+// sign-in, and done isn't called.
+func poolCall(st *state.AppState, ps *accountPoolState, busyKey string, call func(ctx context.Context, hub state.Backend) error, done func(error)) {
+	hub, epoch := st.PinHub(), st.HubEpoch()
+	if busyKey != "" {
+		ps.Busy.Set(busyKey)
+	}
+	runRPC(st, func(ctx context.Context) error { return call(ctx, hub) }, func(err error) {
+		if busyKey != "" && ps.Busy.Peek() == busyKey {
+			ps.Busy.Set("")
+		}
+		if done != nil && st.HubEpoch() == epoch {
+			done(err)
+		}
+	})
+}
+
+func refreshPoolStatus(st *state.AppState, ps *accountPoolState, busyKey string, onDone func(error)) {
 	var res protocol.PoolStatus
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolStatus, nil, &res)
+	poolCall(st, ps, busyKey, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolStatus, nil, &res)
 	}, func(err error) {
 		if err == nil {
 			st.SetPoolStatus(&res)
@@ -89,24 +107,20 @@ func refreshPoolStatus(st *state.AppState, onDone func(error)) {
 	})
 }
 
-func poolAction(st *state.AppState, ps *accountPoolState, busyKey, failTitle string, call func(ctx context.Context) error, onOK func()) {
-	ps.Busy.Set(busyKey)
-	runRPC(st, call, func(err error) {
-		if ps.Busy.Peek() == busyKey {
-			ps.Busy.Set("")
-		}
+func poolAction(st *state.AppState, ps *accountPoolState, busyKey, failTitle string, call func(ctx context.Context, hub state.Backend) error, onOK func()) {
+	poolCall(st, ps, busyKey, call, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, failTitle, err.Error())
 		} else if onOK != nil {
 			onOK()
 		}
-		refreshPoolStatus(st, nil)
+		refreshPoolStatus(st, ps, "", nil)
 	})
 }
 
 func poolSetConfig(st *state.AppState, ps *accountPoolState, busyKey string, u protocol.PoolConfigUpdate, onOK func()) {
-	poolAction(st, ps, busyKey, "Could not update pool settings", func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolConfigSet, u, nil)
+	poolAction(st, ps, busyKey, "Could not update pool settings", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolConfigSet, u, nil)
 	}, onOK)
 }
 
@@ -143,7 +157,7 @@ func (p *Pages) renderSettingsAccountPool(st *state.AppState, q func() string, p
 	ps := &p.Settings.Pool
 	c := ui.Current()
 	if st.PoolStatus == nil {
-		refreshPoolStatus(st, nil)
+		refreshPoolStatus(st, ps, "", nil)
 	}
 
 	ui.Dynamic(func() {
@@ -160,7 +174,7 @@ func (p *Pages) renderSettingsAccountPool(st *state.AppState, q func() string, p
 	setGroupTitle("Routing policy", func() {
 		ui.Dynamic(func() {
 			busy := ps.Busy.Get() == "refresh-all"
-			theme.Button("pool-refresh-all", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "arrow.clockwise", Label: "Refresh all", Loading: busy}).
+			setSpecButton("pool-refresh-all", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "arrow.clockwise", Label: "Refresh all", Loading: busy}).
 				OnClick(func() { poolRefreshAll(st, ps) })
 		})
 	})
@@ -182,9 +196,7 @@ func (p *Pages) renderSettingsAccountPool(st *state.AppState, q func() string, p
 
 func poolRefreshAll(st *state.AppState, ps *accountPoolState) {
 	if st.PoolStatus == nil {
-		ps.Busy.Set("refresh-all")
-		refreshPoolStatus(st, func(err error) {
-			ps.Busy.Set("")
+		refreshPoolStatus(st, ps, "refresh-all", func(err error) {
 			if err != nil {
 				st.PushToast(state.ToastError, "Could not load the account pool", err.Error())
 			}
@@ -195,10 +207,10 @@ func poolRefreshAll(st *state.AppState, ps *accountPoolState) {
 	for _, a := range st.PoolStatus.Accounts {
 		ids = append(ids, a.ID)
 	}
-	poolAction(st, ps, "refresh-all", "Could not refresh usage", func(ctx context.Context) error {
+	poolAction(st, ps, "refresh-all", "Could not refresh usage", func(ctx context.Context, hub state.Backend) error {
 		var errs []string
 		for _, id := range ids {
-			if err := st.Backend.Call(ctx, protocol.MethodPoolAccountRefreshUsage, protocol.PoolAccountRefreshParams{ID: id}, nil); err != nil {
+			if err := hub.Call(ctx, protocol.MethodPoolAccountRefreshUsage, protocol.PoolAccountRefreshParams{ID: id}, nil); err != nil {
 				errs = append(errs, err.Error())
 			}
 		}
@@ -230,7 +242,7 @@ func (p *Pages) renderPoolPolicyCard(st *state.AppState, ps *accountPoolState, p
 			busy := ps.Busy.Get()
 			setInset("pool-parent-banner").Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Shrink(1), setBeside(220), style.Gap(theme.Space2)).Children(func() {
 						theme.Label(theme.BodyStrong, "Parent pool detected", style.Color{})
 						theme.Label(theme.Small, poolParentSummary(parent), style.Color{}).
 							Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
@@ -246,7 +258,7 @@ func (p *Pages) renderPoolPolicyCard(st *state.AppState, ps *accountPoolState, p
 							if parent.Mode == mode {
 								v = theme.ButtonPrimary
 							}
-							theme.Button(key, theme.ButtonSpec{Variant: v, Size: theme.SizeCompact, Label: label, Loading: busy == key}).
+							setSpecButton(key, theme.ButtonSpec{Variant: v, Size: theme.SizeCompact, Label: label, Loading: busy == key}).
 								OnClick(func() {
 									m := mode
 									poolSetConfig(st, ps, key, protocol.PoolConfigUpdate{ParentMode: &m}, nil)
@@ -345,13 +357,13 @@ func (p *Pages) renderPoolProviderCard(st *state.AppState, ps *accountPoolState,
 						Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxWidth(settingsDescWidth))
 				})
 			})
-			ui.Switch(routing, "").
+			setSwitch(routing).
 				Key("pool-routing-" + pid).
 				Label(name + " pool routing").
 				OnChange(func() {
 					enabled := routing.Peek()
-					poolAction(st, ps, "routing-"+pid, "Could not change "+name+" routing", func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodPoolRoutingSet, protocol.PoolRoutingSetParams{Provider: prov, Enabled: enabled}, nil)
+					poolAction(st, ps, "routing-"+pid, "Could not change "+name+" routing", func(ctx context.Context, hub state.Backend) error {
+						return hub.Call(ctx, protocol.MethodPoolRoutingSet, protocol.PoolRoutingSetParams{Provider: prov, Enabled: enabled}, nil)
 					}, nil)
 				})
 		})
@@ -359,11 +371,11 @@ func (p *Pages) renderPoolProviderCard(st *state.AppState, ps *accountPoolState,
 		ui.Row().Key("pool-add-row-"+pid).Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
 			ui.Dynamic(func() {
 				busy := ps.Busy.Get()
-				theme.Button("pool-add-login-"+pid, theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "person.crop.circle.badge.plus", Label: "Sign in", Loading: busy == "login-"+pid}).
+				setSpecButton("pool-add-login-"+pid, theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "person.crop.circle.badge.plus", Label: "Sign in", Loading: busy == "login-"+pid}).
 					Label("Sign in to " + name).
 					OnClick(func() { poolStartLogin(st, ps, prov) })
 				if prov == protocol.PoolProviderClaude {
-					theme.Button("pool-add-apikey-claude", theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "key", Label: "Add API key"}).
+					setSpecButton("pool-add-apikey-claude", theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "key", Label: "Add API key"}).
 						OnClick(func() {
 							ps.ClaudePanel.Set(poolPanelClaudeAPIKey)
 						})
@@ -409,11 +421,9 @@ func poolStartLogin(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 	pid := string(prov)
 	if prov == protocol.PoolProviderClaude {
 		var res protocol.PoolClaudeLoginStartResult
-		ps.Busy.Set("login-" + pid)
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodPoolLoginClaudeStart, nil, &res)
+		poolCall(st, ps, "login-"+pid, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodPoolLoginClaudeStart, nil, &res)
 		}, func(err error) {
-			ps.Busy.Set("")
 			if err != nil {
 				st.PushToast(state.ToastError, "Could not start the Claude sign-in", err.Error())
 				return
@@ -425,11 +435,9 @@ func poolStartLogin(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 		return
 	}
 	var res protocol.PoolCodexLoginStartResult
-	ps.Busy.Set("login-" + pid)
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolLoginCodexStart, nil, &res)
+	poolCall(st, ps, "login-"+pid, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolLoginCodexStart, nil, &res)
 	}, func(err error) {
-		ps.Busy.Set("")
 		if err != nil {
 			st.PushToast(state.ToastError, "Could not start the Codex sign-in", err.Error())
 			return
@@ -457,11 +465,11 @@ func poolClaudePanels(st *state.AppState, ps *accountPoolState, c *ui.Context, p
 					st.PushToast(state.ToastSuccess, "Sign-in link copied", "")
 				})
 			})
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+			setLine(theme.Space8).Children(func() {
 				setMonoField(ps.ClaudeCode).Placeholder("Paste the code").Key("pool-claude-code-input").Label("Claude authorization code").Style(style.Grow(1))
 				ui.Dynamic(func() {
 					busy := ps.Busy.Get() == "claude-complete"
-					theme.Button("pool-claude-code-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Complete", Loading: busy}).
+					setSpecButton("pool-claude-code-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Complete", Loading: busy}).
 						OnClick(func() { poolCompleteClaudeLogin(st, ps) })
 				})
 				setAction("pool-claude-login-cancel", theme.ButtonGhost, "", "Cancel", func() {
@@ -485,7 +493,7 @@ func poolClaudePanels(st *state.AppState, ps *accountPoolState, c *ui.Context, p
 			ui.Row().Style(style.Gap(theme.Space8)).Children(func() {
 				ui.Dynamic(func() {
 					busy := ps.Busy.Get() == "apikey"
-					theme.Button("pool-apikey-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save", Loading: busy}).
+					setSpecButton("pool-apikey-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save", Loading: busy}).
 						Label("Save API key").
 						OnClick(func() { poolSaveAPIKey(st, ps) })
 				})
@@ -507,8 +515,8 @@ func poolCompleteClaudeLogin(st *state.AppState, ps *accountPoolState) {
 	}
 	params := protocol.PoolClaudeLoginCompleteParams{SessionID: ps.ClaudeLogin.Peek().SessionID, Pasted: code}
 	var acct protocol.PoolAccountSummary
-	poolAction(st, ps, "claude-complete", "Claude sign-in failed", func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolLoginClaudeComplete, params, &acct)
+	poolAction(st, ps, "claude-complete", "Claude sign-in failed", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolLoginClaudeComplete, params, &acct)
 	}, func() {
 		ps.ClaudePanel.Set(poolPanelNone)
 		ps.ClaudeLogin.Set(protocol.PoolClaudeLoginStartResult{})
@@ -529,8 +537,8 @@ func poolSaveAPIKey(st *state.AppState, ps *accountPoolState) {
 		APIKey:     key,
 		Label:      strings.TrimSpace(ps.APIKeyLabel.Peek()),
 	}
-	poolAction(st, ps, "apikey", "Could not add the API key", func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolAccountAdd, params, nil)
+	poolAction(st, ps, "apikey", "Could not add the API key", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolAccountAdd, params, nil)
 	}, func() {
 		ps.ClaudePanel.Set(poolPanelNone)
 		ps.APIKey.Set("")
@@ -615,8 +623,8 @@ func poolCodexWaitingText(login protocol.PoolCodexLoginStartResult, now time.Tim
 
 func poolPollCodex(st *state.AppState, ps *accountPoolState, session string) {
 	var res protocol.PoolCodexLoginPollResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolLoginCodexPoll, protocol.PoolCodexLoginPollParams{SessionID: session}, &res)
+	poolCall(st, ps, "", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolLoginCodexPoll, protocol.PoolCodexLoginPollParams{SessionID: session}, &res)
 	}, func(err error) {
 		if ps.CodexLogin.Peek().SessionID != session {
 			return
@@ -632,7 +640,7 @@ func poolPollCodex(st *state.AppState, ps *accountPoolState, session string) {
 				label = res.Account.Label
 			}
 			st.PushToast(state.ToastSuccess, "Codex account added", label)
-			refreshPoolStatus(st, nil)
+			refreshPoolStatus(st, ps, "", nil)
 		case protocol.PoolLoginError:
 			ps.CodexLogin.Set(protocol.PoolCodexLoginStartResult{})
 			ps.CodexMessage.Set(nonEmpty(res.Message, "Codex sign-in failed."))
@@ -647,8 +655,8 @@ func poolCancelCodex(st *state.AppState, ps *accountPoolState) {
 	if session == "" {
 		return
 	}
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolLoginCodexCancel, protocol.PoolCodexLoginCancelParams{SessionID: session}, nil)
+	poolCall(st, ps, "", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolLoginCodexCancel, protocol.PoolCodexLoginCancelParams{SessionID: session}, nil)
 	}, nil)
 }
 
@@ -667,12 +675,13 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 			a := accts[idx]
 			now := time.Now()
 
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space8)).Children(func() {
+			phone := phoneKit() != nil
+			ui.Column().Style(style.Grow(1), style.Shrink(1), setBeside(260), style.Gap(theme.Space8)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space6)).Children(func() {
-					theme.Label(theme.BodyStrong, a.Label, style.Color{}).Style(style.SingleLine(true))
+					theme.Label(theme.BodyStrong, a.Label, style.Color{}).Style(style.SingleLine(!phone))
 					if a.Email != "" && !strings.EqualFold(a.Email, a.Label) {
 						theme.Label(theme.Small, a.Email, style.Color{}).
-							Style(style.SingleLine(true), style.TextColor(func() style.Color { return pal.Get().TextMuted }))
+							Style(style.SingleLine(!phone), style.TextColor(func() style.Color { return pal.Get().TextMuted }))
 					}
 					theme.NeutralChip(poolTierLabel(a))
 					tone, label := poolStatusChip(a, now)
@@ -686,10 +695,14 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 					theme.Label(theme.Small, a.Error, style.Color{}).
 						Style(style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneDanger).Ink }))
 				}
+				var quotaWidth float32 = 140
+				if phone {
+					quotaWidth = 240 // for when it resets
+				}
 				if windows := poolQuotaWindows(a); len(windows) > 0 {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
 						for _, w := range windows {
-							ui.Column().Style(style.Grow(1), style.Basis(140), style.MinWidth(120)).Children(func() {
+							ui.Column().Style(style.Grow(1), style.Basis(quotaWidth), style.MinWidth(120)).Children(func() {
 								usage.WindowRows("pool-q-"+id, theme.Palette{}, protocol.ProviderRateLimits{Windows: []protocol.RateLimitWindow{w}}, now)
 							})
 						}
@@ -697,7 +710,7 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 				}
 			})
 
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(!phone), style.Wrap(phone)).Children(func() {
 				poolIconButton("pool-up-"+id, "chevron.up", "Move up", "Move "+a.Label+" up", idx == 0, false, func() {
 					poolMove(st, ps, prov, id, -1)
 				})
@@ -705,27 +718,27 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 					poolMove(st, ps, prov, id, 1)
 				})
 				poolIconButton("pool-refresh-"+id, "arrow.clockwise", "Refresh usage", "Refresh "+a.Label+" usage", false, busy == "refresh-"+id, func() {
-					poolAction(st, ps, "refresh-"+id, "Could not refresh usage", func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodPoolAccountRefreshUsage, protocol.PoolAccountRefreshParams{ID: id}, nil)
+					poolAction(st, ps, "refresh-"+id, "Could not refresh usage", func(ctx context.Context, hub state.Backend) error {
+						return hub.Call(ctx, protocol.MethodPoolAccountRefreshUsage, protocol.PoolAccountRefreshParams{ID: id}, nil)
 					}, nil)
 				})
 				toggleLabel, method := "Disable", protocol.MethodPoolAccountDisable
 				if !a.Enabled {
 					toggleLabel, method = "Enable", protocol.MethodPoolAccountEnable
 				}
-				theme.Button("pool-toggle-"+id, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: toggleLabel, Loading: busy == "toggle-"+id}).
+				setSpecButton("pool-toggle-"+id, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: toggleLabel, Loading: busy == "toggle-"+id}).
 					Label(toggleLabel + " " + a.Label).
 					OnClick(func() {
-						poolAction(st, ps, "toggle-"+id, "Could not "+strings.ToLower(toggleLabel)+" the account", func(ctx context.Context) error {
-							return st.Backend.Call(ctx, method, protocol.PoolAccountIDParams{ID: id}, nil)
+						poolAction(st, ps, "toggle-"+id, "Could not "+strings.ToLower(toggleLabel)+" the account", func(ctx context.Context, hub state.Backend) error {
+							return hub.Call(ctx, method, protocol.PoolAccountIDParams{ID: id}, nil)
 						}, nil)
 					})
 				if confirm {
-					theme.Button("pool-remove-confirm-"+id, theme.ButtonSpec{Variant: theme.ButtonPrimary, Size: theme.SizeCompact, Label: "Confirm remove", Loading: busy == "remove-"+id}).
+					setSpecButton("pool-remove-confirm-"+id, theme.ButtonSpec{Variant: theme.ButtonPrimary, Size: theme.SizeCompact, Label: "Confirm remove", Loading: busy == "remove-"+id}).
 						Label("Confirm remove " + a.Label).
 						OnClick(func() {
-							poolAction(st, ps, "remove-"+id, "Could not remove the account", func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodPoolAccountRemove, protocol.PoolAccountIDParams{ID: id}, nil)
+							poolAction(st, ps, "remove-"+id, "Could not remove the account", func(ctx context.Context, hub state.Backend) error {
+								return hub.Call(ctx, protocol.MethodPoolAccountRemove, protocol.PoolAccountIDParams{ID: id}, nil)
 							}, func() { ps.ConfirmID.Set("") })
 						})
 				} else {
@@ -739,7 +752,7 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 }
 
 func poolIconButton(key, icon, tooltip, name string, disabled, loading bool, onClick func()) {
-	theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: tooltip, Disabled: disabled, Loading: loading}).
+	setSpecButton(key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: tooltip, Disabled: disabled, Loading: loading}).
 		Label(name).
 		OnClick(onClick)
 }
@@ -756,8 +769,8 @@ func poolMove(st *state.AppState, ps *accountPoolState, prov protocol.PoolProvid
 		return
 	}
 	ids[i], ids[j] = ids[j], ids[i]
-	poolAction(st, ps, "move-"+id, "Could not reorder accounts", func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolAccountReorder, protocol.PoolAccountReorderParams{Provider: prov, AccountIDs: ids}, nil)
+	poolAction(st, ps, "move-"+id, "Could not reorder accounts", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolAccountReorder, protocol.PoolAccountReorderParams{Provider: prov, AccountIDs: ids}, nil)
 	}, nil)
 }
 
@@ -875,7 +888,7 @@ func (p *Pages) renderPoolAdvanced(st *state.AppState, ps *accountPoolState, q f
 			if open {
 				icon, label = "chevron.up", "Hide"
 			}
-			theme.Button("pool-advanced-toggle", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: icon, Label: label}).
+			setSpecButton("pool-advanced-toggle", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: icon, Label: label}).
 				Label(label + " advanced pool settings").
 				OnClick(func() {
 					if !ps.AdvancedOpen.Peek() && st.PoolStatus != nil {
@@ -928,15 +941,15 @@ func (p *Pages) renderPoolAdvanced(st *state.AppState, ps *accountPoolState, q f
 					}, func(h protocol.PoolHubTokenSummary) string { return h.HostID }, func(h protocol.PoolHubTokenSummary) {
 						name := nonEmpty(h.HostName, h.HostID)
 						setListItem("pool-token-" + h.HostID).Children(func() {
-							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
-								theme.Label(theme.BodyStrong, name, style.Color{}).Style(style.SingleLine(true))
+							ui.Column().Style(style.Grow(1), style.Shrink(1), setBeside(140), style.Gap(theme.Space2)).Children(func() {
+								theme.Label(theme.BodyStrong, name, style.Color{}).Style(style.SingleLine(phoneKit() == nil))
 								theme.Label(theme.Small, poolTokenMeta(h, time.Now()), style.Color{}).
 									Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }))
 							})
 							setButton("pool-rotate-"+h.HostID, "arrow.triangle.2.circlepath", "Rotate", false, func() {
 								host := h.HostID
-								poolAction(st, ps, "rotate-"+host, "Could not rotate the token", func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodPoolTokenRotate, protocol.PoolTokenRotateParams{HostID: host}, nil)
+								poolAction(st, ps, "rotate-"+host, "Could not rotate the token", func(ctx context.Context, hub state.Backend) error {
+									return hub.Call(ctx, protocol.MethodPoolTokenRotate, protocol.PoolTokenRotateParams{HostID: host}, nil)
 								}, func() { st.PushToast(state.ToastSuccess, "Token rotated", name) })
 							}).Label("Rotate token for " + name)
 						})

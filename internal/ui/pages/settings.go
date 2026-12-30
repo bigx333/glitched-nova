@@ -1994,11 +1994,12 @@ func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
 	st.ProvidersLoading = true
 	st.Touch(state.DomainData)
 	var res protocol.ProviderListResult
-	runRPC(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
+	hub, run := st.OnHub(runCall(st)) // a switch ends the loading
+	run(0, func(ctx context.Context) error {
+		if err := hub.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
 			return nil
 		}
-		listed, err := st.Backend.ListProviders(ctx)
+		listed, err := hub.ListProviders(ctx)
 		if err != nil {
 			return err
 		}
@@ -2069,7 +2070,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 							labSub := theme.LabSubtitle(prov.ID)
 							versionStr := nonEmpty(prov.Version, updInfo.Installed)
 
-							ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
+							ui.Row().Style(style.Grow(1), style.Shrink(1), setBeside(260), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
 								theme.ProviderTile(prov.ID, 28)
 								ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
 									ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space6)).Children(func() {
@@ -2085,16 +2086,21 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 											if updInfo.Latest != "" {
 												updText = "Update " + formatVersionTag(updInfo.Latest)
 											}
-											updBtn := ui.ButtonBase().Key("prov-upd-" + prov.ID).
-												Label(updText).
-												Style(style.Cursor(style.CursorPointer)).
-												OnClick(func() {
-													st.ShowCLIUpdatePopup = true
-													st.Touch(state.DomainModal, state.DomainData)
-												})
-											updBtn.Children(func() {
-												theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Icon: "arrow.down.circle", Label: updText})
-											})
+											openUpdates := func() {
+												st.ShowCLIUpdatePopup = true
+												st.Touch(state.DomainModal, state.DomainData)
+											}
+											if phoneKit() != nil {
+												setButton("prov-upd-"+prov.ID, "arrow.down.circle", updText, false, openUpdates)
+											} else {
+												ui.ButtonBase().Key("prov-upd-" + prov.ID).
+													Label(updText).
+													Style(style.Cursor(style.CursorPointer)).
+													OnClick(openUpdates).
+													Children(func() {
+														theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Icon: "arrow.down.circle", Label: updText})
+													})
+											}
 										} else if hasUpdInfo && (!updInfo.Checked.IsZero() || updInfo.Latest != "") {
 											theme.TonalChip(theme.ToneSuccess, "Up to date")
 										}
@@ -2134,17 +2140,22 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 	setGroupTitle("Defaults", nil)
 	setCard("set-mod-defaults-card", func() {
 		settingRowItem("mod-def-model", "Default model", "Provider and model selected for new local threads.", "model default provider anthropic openai google claude codex antigravity", q, pal, func() {
+			choose := func(provID, modelID string) {
+				st.Preferences.DefaultProviderID = provID
+				st.Preferences.DefaultModelID = modelID
+				persistPrefs(st)
+			}
+			if k := phoneKit(); k != nil {
+				k.Model(func() (string, string) { return resolveEffectiveDefaultSelection(st) }, choose)
+				return
+			}
 			ui.DynamicOn(func() string {
 				ep, em := resolveEffectiveDefaultSelection(st)
 				return st.ModelControlLabel(ep, em)
 			}, func(disp string) {
 				ui.PopoverMenuButton(disp, func(m *ui.Menu) {
 					ep, em := resolveEffectiveDefaultSelection(st)
-					buildGroupedModelMenu(m, st, ep, em, "", func(provID, modelID string) {
-						st.Preferences.DefaultProviderID = provID
-						st.Preferences.DefaultModelID = modelID
-						persistPrefs(st)
-					})
+					buildGroupedModelMenu(m, st, ep, em, "", choose)
 				}, ui.PopoverMenuButtonOptions{}).Key("set-def-model").
 					Style(style.Justify(style.SpaceBetween))
 			})
@@ -2155,9 +2166,8 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 			return nonEmpty(string(st.Preferences.DefaultEffort), "medium")
 		})
 		settingRowItem("mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, pal, func() {
-			ui.Select(curEffSig, effortOpts).
+			setSelect(curEffSig, effortOpts, 130).
 				Key("set-def-effort").
-				Style(style.Width(130)).
 				OnChange(func() {
 					st.Preferences.DefaultEffort = protocol.ReasoningEffort(curEffSig.Peek())
 					persistPrefs(st)
@@ -2171,7 +2181,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 			return 0
 		})
 		settingRowItem("mod-busy-delivery", "Messages sent while the agent is working", "Steer adds your message to the running turn (providers that can't steer queue it instead). Queue holds it until the turn finishes.", "steer queue busy running follow-up message interrupt", q, pal, func() {
-			theme.Segmented(busySig, "Steer", "Queue").
+			setSegmented(busySig, "Steer", "Queue").
 				Key("set-busy-delivery").
 				Label("Messages sent while the agent is working").
 				OnChange(func() {
@@ -2230,7 +2240,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 							theme.Label(theme.BodyStrong, nonEmpty(mod.Name, mid), style.Color{})
 							theme.Small.Apply(ui.Text(theme.LabName(provID))).Style(style.TextColor(style.Palette.TextMuted))
 						})
-						renderCheckToggle("mod-fav-chk-"+provID+"-"+mid, isFav, func() {
+						setCheck("mod-fav-chk-"+provID+"-"+mid, "Favorite "+nonEmpty(mod.Name, mid), isFav, func() {
 							var fav bool
 							for i := range st.Models {
 								if st.Models[i].ID == mid && st.Models[i].ProviderID == provID {
@@ -2240,8 +2250,9 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 								}
 							}
 							st.Touch(state.DomainData)
-							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodProviderSetModelFlags, protocol.ProviderSetModelFlagsParams{
+							hub, run := st.OnHub(runCall(st))
+							run(0, func(ctx context.Context) error {
+								return hub.Call(ctx, protocol.MethodProviderSetModelFlags, protocol.ProviderSetModelFlagsParams{
 									ProviderID: provID,
 									ModelID:    mid,
 									Favorite:   &fav,
@@ -2967,12 +2978,16 @@ func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) 
 	}
 	ss.UsageLoading = true
 	var summary protocol.UsageSummary
+	hub, epoch := st.PinHub(), st.HubEpoch()
 	runRPC(st, func(ctx context.Context) error {
 		var err error
-		summary, err = st.Backend.GetUsageSummary(ctx, protocol.UsageSummaryParams{})
+		summary, err = hub.GetUsageSummary(ctx, protocol.UsageSummaryParams{})
 		return err
 	}, func(err error) {
 		ss.UsageLoading = false
+		if st.HubEpoch() != epoch {
+			return
+		}
 		ss.UsageFetched = true
 		ss.UsageFetchedAt = time.Now()
 		ss.usageProblem = errText(err)
@@ -3052,7 +3067,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 
 		// Summary KPI cards
 		setGroupTitle("Activity", nil)
-		ui.Row().Key("usage-kpis").Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
+		ui.Row().Key("usage-kpis").Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Wrap(phoneKit() != nil)).Children(func() {
 			renderUsageKPI("kpi-runs", "Total Runs", fmt.Sprintf("%d", usage.TotalRuns), "Local CLI turns", pal)
 			renderUsageKPI("kpi-tokens", "Total Tokens", formatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", formatCompactNumber(usage.InputTokens), formatCompactNumber(usage.OutputTokens)), pal)
 			costSub := "Local BYOK / CLI estimate"
@@ -3085,6 +3100,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 			}
 
 			// Chart 1: daily tokens as bars.
+			setBoxGap()
 			setBox("usage-tokens-chart-card").Children(func() {
 				setBoxHeader("Daily Token Consumption", "", func() {
 					ui.DynamicOn(ss.SelectedDayIdx.Get, func(idx int) {
@@ -3106,7 +3122,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 
 				chart.Plot(chart.Axes{
 					Left:   yLinear.Ticks(4),
-					Bottom: xBand.Ticks(),
+					Bottom: setTicks(xBand),
 					Label:  tickLabel,
 					Gap:    theme.Space8,
 				}, func(area ui.Element) {
@@ -3151,6 +3167,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 			})
 
 			// Chart 2: daily runs as a line over a soft area.
+			setBoxGap()
 			setBox("usage-runs-chart-card").Children(func() {
 				setBoxHeader("Agent Run Activity Trend", "", nil)
 
@@ -3165,7 +3182,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 
 				chart.Plot(chart.Axes{
 					Left:   yRuns.Ticks(4),
-					Bottom: xBand.Ticks(),
+					Bottom: setTicks(xBand),
 					Label:  tickLabel,
 					Gap:    theme.Space8,
 				}, func(area ui.Element) {
@@ -3199,13 +3216,14 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 
 		// Breakdown by model, in fixed right-aligned columns.
 		if len(usage.ByModel) > 0 {
+			setBoxGap()
 			setBox("usage-by-model").Children(func() {
 				setBoxHeader("Breakdown by Model", "", nil)
 				setRows("usage-by-model-rows", func() {
 					for _, bm := range usage.ByModel {
 						setListItem("umod-"+bm.Key).Style(style.MinHeight(theme.RowHeight), style.Padding(theme.Space4, 0)).Children(func() {
 							theme.Label(theme.BodyStrong, nonEmpty(bm.Label, bm.Key), style.Color{}).
-								Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+								Style(style.SingleLine(phoneKit() == nil), style.Grow(1), style.Shrink(1), setBeside(180))
 							ui.Row().Style(style.Gap(theme.Space16), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								usageCell(fmt.Sprintf("%d runs", bm.Runs), func() style.Color { return pal.Get().TextMuted }, 72)
 								usageCell(formatCompactNumber(bm.TotalTokens)+" tok", func() style.Color { return pal.Get().TextSecondary }, 88)
@@ -3239,16 +3257,20 @@ func formatUsageCost(cost float64, runs, unpricedRuns int) string {
 }
 
 func renderUsageKPI(key, title, value, sub string, pal *ui.Memo[theme.Palette]) {
-	theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
+	var basis float32
+	if phoneKit() != nil {
+		basis = 130 // two to a line
+	}
+	setSurface(ui.Column().Key(key)).
 		Style(
 			style.Grow(1),
-			style.Basis(0),
+			style.Basis(basis),
 			style.Padding(theme.Space16),
 			style.Gap(theme.Space4),
 		).
 		Children(func() {
 			theme.Caption.Apply(ui.Text(title)).Style(style.TextColor(style.Palette.TextMuted))
 			theme.Tabular(theme.Label(theme.Heading, value, style.Color{})).Style(style.SingleLine(true))
-			theme.Small.Apply(ui.Text(sub)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+			theme.Small.Apply(ui.Text(sub)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(phoneKit() == nil))
 		})
 }

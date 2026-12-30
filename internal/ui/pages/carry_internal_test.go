@@ -460,3 +460,41 @@ func (b *deadlineBackend) Call(ctx context.Context, method string, _, result any
 	}
 	return nil
 }
+
+// leftHub is a hub that the user leaves as a call to it begins.
+type leftHub struct {
+	state.BaseBackend
+	leave func()
+	got   []string
+}
+
+func (h *leftHub) PinHub(state.HubProfileView) state.Backend { return pinnedLeftHub{hub: h} }
+
+func (h *leftHub) Call(_ context.Context, method string, _, _ any) error {
+	h.got = append(h.got, method)
+	return nil
+}
+
+type pinnedLeftHub struct {
+	state.BaseBackend
+	hub *leftHub
+}
+
+func (p pinnedLeftHub) Call(context.Context, string, any, any) error {
+	p.hub.leave()
+	return state.ErrBackendUnavailable
+}
+
+// A key for the account pool of one hub never goes to the next, whose page
+// isn't left busy.
+func TestPoolKeyStaysOnItsHub(t *testing.T) {
+	hub := &leftHub{}
+	st := state.NewAppState(hub)
+	hub.leave = st.ResetForHubSwitch
+	ps := newAccountPoolState()
+	ps.APIKey.Set("a-key")
+	poolSaveAPIKey(st, &ps)
+	if len(hub.got) != 0 || ps.Busy.Peek() != "" || len(st.Toasts) != 0 {
+		t.Fatalf("the next hub got %v, busy with %q, toasts %+v", hub.got, ps.Busy.Peek(), st.Toasts)
+	}
+}

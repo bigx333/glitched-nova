@@ -74,6 +74,13 @@ func openSettings(slug string, y float32) func(*mobileGallery) {
 	}
 }
 
+func openFilledSettings(slug string, y float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		fillSettings(g.st)
+		openSettings(slug, y)(g)
+	}
+}
+
 // needsYouScene adds a Captain with a question to the waiting threads, and
 // opens the Needs you list.
 func needsYouScene(open bool) func(*mobileGallery) {
@@ -803,6 +810,17 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 844)
 			openSettings("appearance", 5000)(g)
 		}},
+		{name: "settings-models", setup: openFilledSettings("models", 0)},
+		{name: "settings-models-end", setup: openFilledSettings("models", 900)},
+		{name: "settings-models-sheet", setup: func(g *mobileGallery) {
+			openFilledSettings("models", 0)(g)
+			perHub(g.sh, newSettingsUI).models.Set(true)
+		}},
+		{name: "settings-accounts", setup: openFilledSettings("accounts", 0)},
+		{name: "settings-accounts-list", setup: openFilledSettings("accounts", 780)},
+		{name: "settings-accounts-end", setup: openFilledSettings("accounts", 5000)},
+		{name: "settings-usage", setup: openFilledSettings("usage", 0)},
+		{name: "settings-usage-end", setup: openFilledSettings("usage", 5000)},
 		{name: "settings-custom-theme", setup: func(g *mobileGallery) {
 			openSettings("appearance", 0)(g)
 			_ = g.tt.Click("Custom")
