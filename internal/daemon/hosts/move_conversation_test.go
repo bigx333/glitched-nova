@@ -28,7 +28,9 @@ import (
 // sendProxy stands before a novad. onSend answers a message in its place, unless
 // it returns nil. The first lost answers to messages end the connection instead.
 // It refuses changes of threads from number refuseFrom on, unless that is 0.
+// An old one says that it is a novad from before CapabilityKeepLowerAccess.
 type sendProxy struct {
+	old        bool
 	refuseFrom int32
 	updates    atomic.Int32
 	onSend     func(id uint64) *protocol.Response
@@ -91,6 +93,14 @@ func (p *sendProxy) start(t *testing.T, novad *server.Server) string {
 							}
 						}
 						send.Store(req.ID)
+					}
+					if p.old && req.Method == protocol.MethodDaemonHealth {
+						res, _ := protocol.NewOKResponse(req.ID, protocol.HealthStatus{Ready: true, Capabilities: []string{"git", "hosts"}})
+						raw, _ := json.Marshal(res)
+						if front.Write(ctx, kind, append(raw, '\n')) != nil {
+							return
+						}
+						continue
 					}
 					if req.Method == protocol.MethodThreadUpdate && p.updates.Add(1) >= p.refuseFrom && p.refuseFrom > 0 {
 						raw, _ := json.Marshal(protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeForbidden, "not today", false)))
@@ -365,6 +375,22 @@ func TestMoveLowersTheNewThreadBeforeEveryTry(t *testing.T) {
 				t.Errorf("the old thread is archived: %v, %v", old.Archived, err)
 			}
 		})
+	}
+}
+
+// An older novad would raise an access that the user lowered there meanwhile.
+func TestMoveIsRefusedByAnOlderMachine(t *testing.T) {
+	e := newMoveEnv(t)
+	res, err := e.moveThrough(t, &sendProxy{old: true}, "", func(context.Context) (protocol.PermissionMode, error) { return protocol.PermissionSupervised, nil })
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeUnsupported || !strings.Contains(err.Error(), "Edge runs an older version of Nova") || res.TargetThread.ID != "" {
+		t.Errorf("moved: %+v, %v", res.TargetThread, err)
+	}
+	if there, err := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{}); err != nil || len(there.Threads) != 0 {
+		t.Errorf("threads there: %+v, %v", there.Threads, err)
+	}
+	if old, err := e.hub.Store().GetThread(t.Context(), e.thread.ID); err != nil || old.Archived {
+		t.Errorf("the old thread is archived: %v, %v", old.Archived, err)
 	}
 }
 

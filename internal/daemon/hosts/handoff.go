@@ -117,6 +117,8 @@ func MoveThreadToHost(
 		if targetClient == nil {
 			targetIsLocal = true
 			targetHostID = LocalHostIDAlias
+		} else if perr = checkTakesMoves(ctx, mgr, params.TargetHostID, targetClient); perr != nil {
+			return protocol.ThreadMoveHostResult{}, perr
 		}
 	}
 
@@ -411,6 +413,24 @@ func MoveThreadToHost(
 		PatchApplied:       patchApplied,
 		Warnings:           warnings,
 	}, nil
+}
+
+// checkTakesMoves refuses a machine that would give a thread back an access that
+// the user lowered there while it moves. It asks the machine itself, because
+// what the hub noted can be from before an update.
+func checkTakesMoves(ctx context.Context, mgr *Manager, hostID string, cli *client.Client) error {
+	name := hostID
+	if h, err := mgr.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err == nil {
+		name = firstNonEmpty(strings.TrimSpace(h.Name), strings.TrimSpace(h.Hostname), hostID)
+	}
+	health, err := cli.DaemonHealth(ctx)
+	if err != nil {
+		return fmt.Errorf("handoff: ask %s for its version: %w", name, err)
+	}
+	if !slices.Contains(health.Capabilities, protocol.CapabilityKeepLowerAccess) {
+		return protocol.NewRPCError(protocol.ErrCodeUnsupported, name+" runs an older version of Nova that can't take threads from other machines safely. Update Nova there first. Nothing was moved.", false)
+	}
+	return nil
 }
 
 // How long a move waits for the answer to the message with the conversation, and

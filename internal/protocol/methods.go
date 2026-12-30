@@ -758,7 +758,8 @@ type ThreadUpdateParams struct {
 	TodoChange     *TodoChange      `json:"todoChange,omitempty"` // Older daemons ignore it and answer without TodoChangeDone.
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
 
-	// KeepLowerAccess has PermissionMode not replace one that allows less.
+	// KeepLowerAccess has PermissionMode not replace one that allows less. A
+	// machine without CapabilityKeepLowerAccess ignores it.
 	KeepLowerAccess bool `json:"keepLowerAccess,omitempty"`
 }
 
