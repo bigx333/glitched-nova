@@ -12,6 +12,7 @@ import (
 
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // phonePage is a screen that the More tab lists, or that a thread opens. A page adds itself with
@@ -109,14 +110,20 @@ func renderMoreTab(st *state.AppState, s *Shell) {
 func renderMoreList(st *state.AppState, s *Shell) {
 	row := func(key, title, icon string) {
 		spec := GroupRowSpec{Leading: func() { IconTile(icon, nil) }, Title: title, Chevron: true}
-		if key == pullsPage {
+		open := func() string {
 			_ = st.Track(state.DomainData)
-			if n := st.OpenPullsCount(); n > 0 {
-				spec.Value = strconv.Itoa(n)
-				spec.AccessLabel = title + ", " + spec.Value + " open"
+			if n := st.OpenPullsCount(); key == pullsPage && n > 0 {
+				return strconv.Itoa(n)
 			}
+			return ""
 		}
-		GroupRow("more-"+key, spec).OnClick(func() {
+		spec.Trailing = func() { theme.Tabular(LabelBind(Meta, open, style.Color{})) }
+		GroupRow("more-"+key, spec).Label(func() string {
+			if n := open(); n != "" {
+				return title + ", " + n + " open"
+			}
+			return title
+		}).OnClick(func() {
 			mygo.Haptics.Selection()
 			s.openPage(key, "")
 		})

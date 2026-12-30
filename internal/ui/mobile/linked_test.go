@@ -104,6 +104,12 @@ func TestPhoneCountsOpenWork(t *testing.T) {
 	if _, ok := tt.Find("Pull requests, 3 open"); !ok {
 		t.Errorf("no count of open pull requests; texts=%q", tt.Texts())
 	}
+	st.Pulls = st.Pulls[1:]
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 100*time.Millisecond)
+	if _, ok := tt.Find("Pull requests, 2 open"); !ok {
+		t.Errorf("the count stays; texts=%q", tt.Texts())
+	}
 	if got := tabBadgeCount(st, TabIssues); got == "" || got == "0" {
 		t.Errorf("the Issues tab shows %q", got)
 	}
