@@ -57,6 +57,7 @@ type State struct {
 	autoBase   string // the base the project gave
 
 	sending *state.InFlight
+	waits   bool // for its hub to be back: see ForReturn
 }
 
 func New() *State {
@@ -98,6 +99,7 @@ func (m *State) OnlyDrafts() *State {
 // ForReturn is OnlyDrafts for when the same hub is in use again. It also has the
 // form for a new pull request and what is on its way.
 func (m *State) ForReturn() *State {
+	m.waits = true
 	next := m.OnlyDrafts()
 	next.sending = m.sending
 	next.NewTitle, next.NewBody, next.NewHead, next.NewBase = m.NewTitle, m.NewBody, m.NewHead, m.NewBase
@@ -113,11 +115,11 @@ func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) 
 }
 
 // send is InFlight.RunOnHub for something written. arrived runs once the hub has
-// it, also after a switch to another one: it must not be there to send again.
+// it, also while the drafts wait for that hub: it must not be there to send again.
 func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, arrived func(), done func(err error)) {
 	hub, epoch := st.PinHub(), st.HubEpoch()
 	m.sending.Run(st, key, func(ctx context.Context) error { return work(ctx, hub) }, func(err error) {
-		if err == nil {
+		if err == nil && (m.waits || epoch == st.HubEpoch()) {
 			arrived()
 		}
 		if epoch == st.HubEpoch() {
