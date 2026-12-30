@@ -82,12 +82,13 @@ func drivePhone(t *testing.T) (*phoneDriveHub, *state.AppState, *Shell, *ui.Test
 	t.Helper()
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})
-	hub := &phoneDriveHub{mockMobileBackend: be, now: time.Now()}
+	hub := &phoneDriveHub{mockMobileBackend: be}
 	st.Backend = hub
-	seedPhoneDrive(st, hub.now)
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	tt := newPhoneTester(st, sh)
+	hub.now = tt.Now()
+	seedPhoneDrive(st, hub.now)
 	sh.openPage(drivePage, "")
 	advanceFrames(tt, 300*time.Millisecond)
 	return hub, st, sh, tt
