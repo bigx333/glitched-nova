@@ -195,21 +195,27 @@ func renderCrewPaging(list *state.CrewList, f agentsCrewFoot) {
 	if f.none != "" {
 		Label(Meta, f.none, style.Color{}).Style(style.Padding(12, 4))
 	}
-	if f.left == 0 && !f.expanded {
+	renderPaging("agents-crew", f.left, f.expanded, list.ShowMore, list.ShowLess)
+}
+
+// renderPaging ends a long list with "Show more" for the rows left and "Show
+// less" once it is expanded.
+func renderPaging(key string, left int, expanded bool, more, less func()) {
+	if left == 0 && !expanded {
 		return
 	}
 	button := func(id, label string, press func()) {
-		Button("agents-crew-"+id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label}).OnClick(func() {
+		Button(key+"-"+id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label}).OnClick(func() {
 			mygo.Haptics.Selection()
 			press()
 		})
 	}
 	ui.Row().Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
-		if f.left > 0 {
-			button("more", fmt.Sprintf("Show more (%d left)", f.left), list.ShowMore)
+		if left > 0 {
+			button("more", fmt.Sprintf("Show more (%d left)", left), more)
 		}
-		if f.expanded {
-			button("less", "Show less", list.ShowLess)
+		if expanded {
+			button("less", "Show less", less)
 		}
 	})
 }
@@ -344,13 +350,14 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 	it.color = meta.Color
 
 	var parts []string
+	// The crew first: a long description is cut.
+	if n, working, _ := st.CaptainCrewStats(th); n > 0 {
+		parts = append(parts, state.CrewSummary(n, working))
+	}
 	if desc := strings.TrimSpace(meta.Description); desc != "" {
 		parts = append(parts, desc)
 	} else if th.ModelID != "" {
 		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
-	}
-	if len(meta.CrewIDs) > 0 {
-		parts = append(parts, fmt.Sprintf("%d crew", len(meta.CrewIDs)))
 	}
 	it.meta = launchStepOr(st, th.ID, strings.Join(parts, " · "))
 	it.status, it.statusText = agentStatus(st, th)

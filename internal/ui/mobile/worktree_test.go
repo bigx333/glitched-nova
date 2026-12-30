@@ -52,7 +52,7 @@ func workPhone(t *testing.T) (*gitHub, *state.AppState, *Shell, *ui.Tester) {
 	sh := NewShell()
 	sh.startNewThread(st)
 	sh.DraftProjectID = "proj-1"
-	return hub, st, sh, newPhoneTester(st, sh)
+	return hub, st, sh, newPhoneTester(t, st, sh)
 }
 
 func openWork(t *testing.T, tt *ui.Tester) {

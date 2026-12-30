@@ -72,7 +72,7 @@ func diffsPhone(t *testing.T) (*diffsHub, *state.AppState, *Shell, *ui.Tester) {
 	th.WorktreePath, th.Branch, th.HostID = "/srv/work", "feat/place", "h-1"
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
-	return hub, st, sh, newPhoneTester(st, sh)
+	return hub, st, sh, newPhoneTester(t, st, sh)
 }
 
 func TestPhoneDiffs(t *testing.T) {

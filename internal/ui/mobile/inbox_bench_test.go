@@ -12,7 +12,7 @@ import (
 )
 
 // settledPhone is the Inbox tab with n settled threads.
-func settledPhone(n int) (*state.AppState, *Shell, *ui.Tester) {
+func settledPhone(t testing.TB, n int) (*state.AppState, *Shell, *ui.Tester) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.Captains, st.Threads = nil, nil
 	st.Projects = []protocol.Project{{ID: "p0", Name: "nova"}, {ID: "p1", Name: "site"}}
@@ -25,7 +25,7 @@ func settledPhone(n int) (*state.AppState, *Shell, *ui.Tester) {
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	sh.ActivityBucket = bucketSettled
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(390, 844)
 	advanceFrames(tt, 300*time.Millisecond)
 	return st, sh, tt
@@ -34,7 +34,7 @@ func settledPhone(n int) (*state.AppState, *Shell, *ui.Tester) {
 func BenchmarkInbox(b *testing.B) {
 	for _, n := range []int{5, 500} {
 		b.Run(fmt.Sprintf("open/%d", n), func(b *testing.B) {
-			_, sh, tt := settledPhone(n)
+			_, sh, tt := settledPhone(b, n)
 			defer tt.Close()
 			b.ReportAllocs()
 			for b.Loop() {
@@ -47,7 +47,7 @@ func BenchmarkInbox(b *testing.B) {
 			}
 		})
 		b.Run(fmt.Sprintf("change/%d", n), func(b *testing.B) {
-			st, _, tt := settledPhone(n)
+			st, _, tt := settledPhone(b, n)
 			defer tt.Close()
 			b.ReportAllocs()
 			i := 0

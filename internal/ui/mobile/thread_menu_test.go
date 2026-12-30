@@ -19,7 +19,7 @@ func menuPhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *ui.T
 	st := seededAppState(be, &mockMobileHubs{})
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 640)
 	tt.Frame()
 	return be, st, sh, tt
