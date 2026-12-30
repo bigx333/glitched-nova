@@ -769,6 +769,14 @@ func (s *Server) Start(ctx context.Context) error {
 		s.mu.Unlock()
 		return fmt.Errorf("crash recovery: %w", err)
 	}
+	if err := s.store.SettleCrewLinks(ctx); err != nil {
+		if s.lock != nil {
+			_ = s.lock.Unlock()
+			s.lock = nil
+		}
+		s.mu.Unlock()
+		return fmt.Errorf("settle the starts of crew from before: %w", err)
+	}
 
 	// Rotate or install dual IPC tokens.
 	var pair lifecycle.TokenPair
@@ -1944,6 +1952,10 @@ func (s *Server) closeTerminalLanes() {
 
 // --- Credit-Windowed Output Flow Control (T3 Code withOutputWindow) ---
 
+// hasOutputWindow says whether the reader of a stream of method has to
+// acknowledge every item.
+func hasOutputWindow(method string) bool { return method == protocol.MethodTerminalAttach }
+
 type outputWindow struct {
 	maxChunks int
 	maxBytes  int
@@ -2239,7 +2251,7 @@ func noteSubscribed(ctx context.Context) {
 func (c *wsConn) startStream(req protocol.Request) {
 	streamCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(c.ctx, c.scope), c.agentThread))
 	var win *outputWindow
-	if req.Method == protocol.MethodTerminalAttach {
+	if hasOutputWindow(req.Method) {
 		win = newOutputWindow(PTYWindowMaxChunks, PTYWindowMaxBytes)
 	}
 	c.streamsMu.Lock()
