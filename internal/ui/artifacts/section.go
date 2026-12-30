@@ -28,6 +28,8 @@ type List struct {
 	Scan   func() // looks for new files in the thread's folder
 	Delete func(id string)
 
+	FilterScroll *ui.ScrollState // where the filter is, however often its row is built
+
 	only  *ui.Signal[Type] // the type that shows alone, or 0
 	extra *ui.Signal[int]  // rows shown past the first page
 }
@@ -53,7 +55,7 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 	l := &List{
 		Items:  ui.NewSignalFunc([]protocol.ThreadArtifact(nil), slices.Equal[[]protocol.ThreadArtifact]),
 		Loaded: ui.NewSignal(false), Busy: ui.NewSignal(false), Message: ui.NewSignal(""),
-		only: ui.NewSignal(Type(0)), extra: ui.NewSignal(0),
+		only: ui.NewSignal(Type(0)), extra: ui.NewSignal(0), FilterScroll: ui.NewScrollState(),
 	}
 	// Once the last file of the chosen type is gone, or none of another is left,
 	// everything shows, also when some come back.
@@ -141,7 +143,9 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 				}
 				running--
 				l.Busy.Set(running > 0)
-				delete(deleting, id)
+				if err != nil {
+					delete(deleting, id)
+				}
 				if asked != st.HubEpoch() {
 					return
 				}
@@ -176,7 +180,6 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 	l := NewList(st, q)
 	thread := q.PRNumber == 0
-	scroll := ui.NewScrollState()
 	types := ui.NewMemoFunc(l.Types, slices.Equal)
 	type head struct {
 		n   int
@@ -203,7 +206,7 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 			if h.msg != "" {
 				theme.Small.Apply(ui.Text(h.msg)).Style(s.Width(s.Fill), s.Padding(0, theme.Space8), s.TextColor(func() s.Color { return theme.Current().TextSecondary }))
 			}
-			ui.Dynamic(func() { filter(l, key, scroll, types.Get()) })
+			ui.Dynamic(func() { filter(l, key, types.Get()) })
 			ui.Dynamic(func() {
 				v := l.View()
 				for _, a := range v.Rows {
@@ -221,7 +224,7 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 
 // filter is the switch between the types, which looks as the crew's does. It
 // scrolls where it doesn't fit, with the bar below it.
-func filter(l *List, key string, scroll *ui.ScrollState, types []TypeCount) {
+func filter(l *List, key string, types []TypeCount) {
 	if len(types) == 0 {
 		return
 	}
@@ -231,7 +234,7 @@ func filter(l *List, key string, scroll *ui.ScrollState, types []TypeCount) {
 	}
 	chosen := ui.NewSignal(ui.Untrack(func() int { return l.Chosen(types) }))
 	ui.Watch(chosen.Get, func(i, _ int) { l.Choose(types, i) })
-	ui.ScrollView().Key(key+"-filter-scroll").TrackScroll(scroll).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 0, theme.Space8, theme.Space8)).Children(func() {
+	ui.ScrollView().Key(key+"-filter-scroll").TrackScroll(l.FilterScroll).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 0, theme.Space8, theme.Space8)).Children(func() {
 		theme.SegmentedToggle(chosen, theme.SizeCompact, items...).Key(key + "-filter").Label("Filter artifacts")
 	})
 }

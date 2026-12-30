@@ -448,9 +448,9 @@ func SegmentedFit(key string, selected int, segments []Segment, onSelect func(in
 
 // SegmentedToggle is SegmentedFit for a filter that may have nothing chosen, -1:
 // a tap on the segment that is on calls onSelect with -1. It scrolls sideways
-// where it doesn't fit, and stays where it is when the segments change.
-func SegmentedToggle(key string, segments func() []Segment, selected func() int, onSelect func(int)) {
-	edgeScroll(ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)), 0, 0, func() {
+// where it doesn't fit, and scroll keeps its place when it is built again.
+func SegmentedToggle(key string, scroll *ui.ScrollState, segments func() []Segment, selected func() int, onSelect func(int)) {
+	edgeScrollAt(scroll, ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)), 0, 0, func() {
 		ui.Dynamic(func() {
 			segmented(key, selected(), segments(), mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 10)), true, onSelect).
 				Style(mygostyle.Width(mygostyle.Auto), mygostyle.Grow(1))
@@ -1091,7 +1091,11 @@ const edgeFade float32 = 0.12
 // inset by inset and spaced by gap. It fades an edge only while there is
 // more to scroll that way, so a cut chip reads as "scroll for more".
 func edgeScroll(scroll ui.Element, inset, gap float32, items func()) {
-	sc := ui.NewScrollState()
+	edgeScrollAt(ui.NewScrollState(), scroll, inset, gap, items)
+}
+
+// edgeScrollAt is edgeScroll with its place in sc, which can outlive the row.
+func edgeScrollAt(sc *ui.ScrollState, scroll ui.Element, inset, gap float32, items func()) {
 	scroll.TrackScroll(sc)
 	ui.Effect(func() {
 		x := sc.X()

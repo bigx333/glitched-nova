@@ -76,7 +76,7 @@ func artifactRows(st *state.AppState, list *artifacts.List, deletes bool) {
 	ui.Column().Style(style.Width(style.Fill)).Children(func() {
 		ui.Show(func() bool { return len(types.Get()) > 0 }, func() {
 			ui.Row().Style(style.Width(style.Fill), style.Padding(0, 0, LabelGap, 0), style.NoShrink(true)).Children(func() {
-				SegmentedToggle("artifacts-filter", func() []Segment {
+				SegmentedToggle("artifacts-filter", list.FilterScroll, func() []Segment {
 					var out []Segment
 					for _, c := range types.Get() {
 						out = append(out, Segment{Label: c.Type.String(), Count: fmt.Sprint(c.N), AccessLabel: fmt.Sprintf("%s artifacts, %d", c.Type, c.N)})
