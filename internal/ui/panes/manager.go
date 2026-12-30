@@ -24,7 +24,7 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/browse"
-	"glitched-nova/internal/browsermcp"
+	"glitched-nova/internal/browsertool"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
@@ -50,7 +50,7 @@ type Manager struct {
 	OnSendReviewComment  func(threadID, comment string)
 	OnOpenExternalEditor func(path string)
 	browserOpener        browse.Opener
-	visualPreviewFn      func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
+	visualPreviewFn      func(ctx context.Context, req browsertool.VisualPreviewRequest) (*browsertool.VisualPreviewResult, error)
 
 	// Shared markdown rendering options (non-transient), and the state and
 	// visual runtime their Mermaid hooks were made for (ensureMarkdownOpts).
@@ -146,14 +146,14 @@ func (m *Manager) getBrowserOpener() browse.Opener {
 }
 
 // SetVisualPreviewHandler wires the offscreen HTML visual preview capture
-// handler invoked when AgentBrowser receives browsermcp.InternalVisualPreviewTool.
-func (m *Manager) SetVisualPreviewHandler(fn func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)) {
+// handler invoked when AgentBrowser receives browsertool.InternalVisualPreviewTool.
+func (m *Manager) SetVisualPreviewHandler(fn func(ctx context.Context, req browsertool.VisualPreviewRequest) (*browsertool.VisualPreviewResult, error)) {
 	m.mu.Lock()
 	m.visualPreviewFn = fn
 	m.mu.Unlock()
 }
 
-func (m *Manager) getVisualPreviewHandler() func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error) {
+func (m *Manager) getVisualPreviewHandler() func(ctx context.Context, req browsertool.VisualPreviewRequest) (*browsertool.VisualPreviewResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.visualPreviewFn

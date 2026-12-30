@@ -142,9 +142,30 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	s.touch()
 }
 
-// forgetThread drops a deleted chat from the way back.
+// forgetThread drops a chat that went away from the way back.
 func (s *Shell) forgetThread(st *state.AppState, id string) {
-	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return id != "" && st.LaunchedThread(v.thread) == id })
+	if id == "" {
+		return
+	}
+	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return st.LaunchedThread(v.thread) == id })
+	for i := range s.trail {
+		if s.trail[i].last == id {
+			s.trail[i].last = ""
+		}
+	}
+}
+
+// leaveThread leaves a chat that was archived or deleted, if it is shown, and
+// drops it from the way back.
+func (s *Shell) leaveThread(st *state.AppState, id string, captain bool) {
+	s.forgetThread(st, id)
+	if s.LastThreadID == id {
+		s.LastThreadID = ""
+	}
+	if s.ActiveThreadID == id {
+		s.goBackOr(st, listTab(captain))
+	}
+	s.touch()
 }
 
 // forgetHub drops the chats, issues and page details of the hub one has left.
@@ -170,7 +191,7 @@ func backButton(st *state.AppState, s *Shell, key string) {
 		s.goBack(st)
 	}
 	ui.Shortcut(0, ui.KeyEscape, func() {
-		if !s.anySheetOpen() {
+		if !s.anySheetOpen() && st.Modal == nil {
 			goBack()
 		}
 	})

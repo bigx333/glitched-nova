@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -163,6 +164,82 @@ func TestBackSkipsWhatIsGone(t *testing.T) {
 	back(tt)
 	if sh.ActiveThreadID != "old" {
 		t.Fatalf("back led to %q", sh.ActiveThreadID)
+	}
+}
+
+// The menu of a chat archives, deletes and moves it. The way back stays, but
+// without that chat.
+func TestThreadMenuLeadsBack(t *testing.T) {
+	do := func(st *state.AppState, sh *Shell, id, key string) {
+		th, _ := chatThread(st, id)
+		rows := threadMenuRows(st, sh, *th)
+		rows[slices.IndexFunc(rows, func(r threadMenuRow) bool { return r.key == key })].do()
+	}
+	for name, leave := range map[string]func(*testing.T, *state.AppState, *Shell, *ui.Tester){
+		"archive": func(_ *testing.T, st *state.AppState, sh *Shell, _ *ui.Tester) { do(st, sh, "n2", "archive") },
+		"delete": func(t *testing.T, st *state.AppState, sh *Shell, tt *ui.Tester) {
+			th, _ := chatThread(st, "n2")
+			th.Kind = protocol.ThreadKindCaptain
+			do(st, sh, "n2", "delete")
+			advanceFrames(tt, time.Second)
+			back(tt) // of the question alone
+			if sh.ActiveThreadID != "n2" {
+				t.Fatal("back left the chat under the question")
+			}
+			if st.Modal == nil {
+				do(st, sh, "n2", "delete")
+				advanceFrames(tt, time.Second)
+			}
+			press(t, tt, "Delete")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, sh, tt := navPhone(t)
+			sh.openTab(TabAgents)
+			tt.Frame()
+			for _, id := range []string{"n2", "n1", "n2"} {
+				sh.openThread(st, id)
+				advanceFrames(tt, 300*time.Millisecond)
+			}
+			leave(t, st, sh, tt)
+			advanceFrames(tt, 300*time.Millisecond)
+			if sh.ActiveThreadID != "n1" {
+				t.Fatalf("it led to %q", sh.ActiveThreadID)
+			}
+			if back(tt); sh.ActiveThreadID != "" || sh.ActiveTab != TabAgents {
+				t.Fatalf("back led to chat %q on tab %d", sh.ActiveThreadID, sh.ActiveTab)
+			}
+		})
+	}
+
+	// The Chat tab doesn't show it again either.
+	st, sh, tt := navPhone(t)
+	sh.LastThreadID = "n2"
+	sh.openTab(TabChat)
+	tt.Frame()
+	sh.openThread(st, "n1")
+	tt.Frame()
+	do(st, sh, "n2", "archive")
+	if back(tt); sh.currentChatThreadID(st) != "" {
+		t.Fatalf("the Chat tab shows %q", sh.currentChatThreadID(st))
+	}
+
+	// A moved thread leaves its old self archived.
+	be, st, sh, tt := menuPhone(t)
+	sh.openThread(st, "th-1")
+	be.moveHost = func() protocol.ThreadMoveHostResult {
+		return protocol.ThreadMoveHostResult{TargetThread: protocol.Thread{ID: "th-2", HostID: "host-boat-1"}}
+	}
+	advanceFrames(tt, time.Second)
+	press(t, tt, "Thread menu")
+	press(t, tt, "Move to Machine / Sandbox")
+	tapByLabel(t, tt, "boat-worker")
+	advanceFrames(tt, time.Second) // the sheet goes down
+	if sh.ActiveThreadID != "th-2" {
+		t.Fatalf("the move led to %q", sh.ActiveThreadID)
+	}
+	if back(tt); sh.ActiveThreadID != "" || sh.ActiveTab != TabInbox {
+		t.Fatalf("back led to chat %q on tab %d", sh.ActiveThreadID, sh.ActiveTab)
 	}
 }
 
