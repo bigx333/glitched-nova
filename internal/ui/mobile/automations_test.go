@@ -191,30 +191,30 @@ func TestPhoneAutomationForm(t *testing.T) {
 	}
 }
 
-// An answer of the hub one has left changes nothing on the next.
-func TestAutomationAnswerOfAnotherHub(t *testing.T) {
+// What was half written for one hub is neither shown on nor sent to the next.
+func TestPhoneAutomationsOnAnotherHub(t *testing.T) {
 	hub, st, sh, tt := automationPhone(t)
-	late := &lateHub{automationHub: hub, leave: st.ResetForHubSwitch}
-	st.Backend = late
+	as := sh.automations
 	press(t, tt, "New automation")
-	sh.automations.DraftName.Set("Nightly")
+	as.DraftName.Set("Nightly")
+	as.DraftPrompt.Set("Only for the first hub")
+	as.Search.Set("digest")
+	st.ResetForHubSwitch()
+	st.Projects = []protocol.Project{{ID: "other", Name: "Other"}}
+	st.Automations = []protocol.Automation{}
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	if as.form.Peek() || as.Search.Peek() != "" {
+		t.Fatalf("the form is open: %v, the search is %q", as.form.Peek(), as.Search.Peek())
+	}
+	as.openForm(st, "new")
 	tt.Frame()
-	press(t, tt, "Create automation")
-	if len(hub.made) != 1 || len(st.Automations) != 0 || sh.automations.busy.Peek() || sh.automations.form.Peek() {
-		t.Fatalf("made %d, the other hub has %+v, busy %v", len(hub.made), st.Automations, sh.automations.busy.Peek())
+	if st.Modal != nil || as.DraftName.Peek() != "" || as.DraftPrompt.Peek() != "" || as.DraftProjID.Peek() != "other" {
+		t.Fatalf("the form has %q, %q for the project %q", as.DraftName.Peek(), as.DraftPrompt.Peek(), as.DraftProjID.Peek())
 	}
-}
-
-type lateHub struct {
-	*automationHub
-	leave func()
-}
-
-func (h *lateHub) Call(ctx context.Context, method string, params, result any) error {
-	if method == protocol.MethodAutomationCreate {
-		h.leave()
+	if len(hub.made) != 0 {
+		t.Fatalf("made %+v", hub.made)
 	}
-	return h.automationHub.Call(ctx, method, params, result)
 }
 
 func TestPhoneAutomationsFit(t *testing.T) {

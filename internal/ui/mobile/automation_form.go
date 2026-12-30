@@ -45,12 +45,6 @@ func (as *automationsUI) show(fill func()) {
 	as.form.Set(true)
 }
 
-func (as *automationsUI) showAll() {
-	as.Search.Set("")
-	as.StatusFilter.Set(0)
-	as.ProjectFilter.Set("")
-}
-
 func renderAutomationSheet(st *state.AppState, s *Shell) {
 	as := s.automations
 	ui.Watch(func() uint64 {
@@ -62,10 +56,7 @@ func renderAutomationSheet(st *state.AppState, s *Shell) {
 		}
 		as.form.Set(false)
 		as.busy.Set(false)
-		as.showAll()
-		if !as.Modified() {
-			as.EditingID.Set("")
-		}
+		as.Reset()
 	})
 	Sheet(as.form, SheetSpec{Detents: []float32{0.92}, Label: "Automation form"}, func() {
 		ui.DynamicOn(as.models.Get, func(models bool) {
@@ -91,7 +82,7 @@ func (s *Shell) saveAutomation(st *state.AppState) {
 			as.problem.Set(err.Error())
 			return
 		}
-		if id == "" || as.EditingID.Peek() != id || !as.form.Peek() {
+		if as.EditingID.Peek() != id || !as.form.Peek() {
 			return
 		}
 		as.form.Set(false)

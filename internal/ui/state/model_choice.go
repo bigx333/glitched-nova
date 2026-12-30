@@ -138,7 +138,7 @@ func (s *AppState) ProviderName(provID string) string {
 		}
 	}
 	if provID == "" {
-		if s.ProvidersLoading {
+		if s != nil && s.ProvidersLoading {
 			return "Loading…"
 		}
 		return "Select provider"
@@ -175,7 +175,7 @@ func (s *AppState) ModelLabel(providerID, modelID string) string {
 	if p, m := s.DefaultModel(""); m != "" {
 		return s.ModelLabel(p, m)
 	}
-	if s.ProvidersLoading {
+	if s != nil && s.ProvidersLoading {
 		return "Loading models…"
 	}
 	return "Select model"

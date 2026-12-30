@@ -281,7 +281,7 @@ func renderAutomationRow(st *state.AppState, as *automationsPageState, item prot
 			}
 			theme.Button("auto-tog-"+item.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: toggleLabel}).OnClick(func() {
 				as.Toggle(st, item.ID, !item.Enabled)
-			})
+			}).Disabled(as.Sending.Has("toggle-" + item.ID))
 		})
 	})
 }

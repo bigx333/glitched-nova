@@ -105,6 +105,17 @@ func NewAutomations() Automations {
 	}
 }
 
+// Reset empties it, as on another hub: nothing written, read or sent for one
+// hub may show on or go to the next.
+func (as *Automations) Reset() {
+	as.StatusFilter.Set(0)
+	as.ProjectFilter.Set("")
+	as.Search.Set("")
+	as.EditingID.Set("")
+	as.RunsFetched, as.RunsLoading, as.RunsProblem, as.runsAgain = make(map[string]bool), make(map[string]bool), make(map[string]string), ""
+	as.Sending.forget()
+}
+
 // hubNow binds what is asked for now to the hub on screen. here says whether
 // that is still the one shown.
 func (s *AppState) hubNow() (hub Backend, here func() bool) {
@@ -124,7 +135,8 @@ func (as *Automations) FetchRuns(s *AppState, autoID string, refresh bool) {
 		}
 		return
 	}
-	as.RunsLoading[autoID] = true
+	loading := as.RunsLoading
+	loading[autoID] = true
 	var res protocol.AutomationRunsResult
 	hub, here := s.hubNow()
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
@@ -133,14 +145,14 @@ func (as *Automations) FetchRuns(s *AppState, autoID string, refresh bool) {
 			Limit:        50,
 		}, &res)
 	}, func(err error) {
-		as.RunsLoading[autoID] = false
+		loading[autoID] = false
+		if !here() {
+			return
+		}
 		as.RunsFetched[autoID] = err == nil
 		if as.runsAgain == autoID {
 			as.runsAgain = ""
 			defer as.FetchRuns(s, autoID, false)
-		}
-		if !here() {
-			return
 		}
 		delete(as.RunsProblem, autoID)
 		if err != nil {
@@ -246,7 +258,7 @@ func AutomationPermissionLabel(mode protocol.PermissionMode) string {
 }
 
 // Save sends what is in the editor. done, if set, is told the ID of what was
-// saved or why it wasn't, or neither if another hub is shown by then.
+// saved or why it wasn't, and nothing if another hub is shown by then.
 func (as *Automations) Save(s *AppState, done func(id string, err error)) {
 	if done == nil {
 		done = func(string, error) {}
@@ -267,6 +279,10 @@ func (as *Automations) Save(s *AppState, done func(id string, err error)) {
 	sent := as.draft()
 	hub, here := s.hubNow()
 	if edID == "new" {
+		if s.Backend == nil {
+			done("", errors.New("Not connected to the hub."))
+			return
+		}
 		params := protocol.AutomationCreateParams{
 			Name:           name,
 			Description:    as.DraftDesc.Peek(),
@@ -279,11 +295,10 @@ func (as *Automations) Save(s *AppState, done func(id string, err error)) {
 			PermissionMode: as.DraftPerm.Peek(),
 		}
 		var created protocol.Automation
-		sending := as.Sending.Run(s, "create", func(ctx context.Context) error {
+		as.Sending.Run(s, "create", func(ctx context.Context) error {
 			return hub.Call(ctx, protocol.MethodAutomationCreate, params, &created)
 		}, func(err error) {
 			if !here() {
-				done("", nil)
 				return
 			}
 			if err == nil && created.ID == "" {
@@ -303,9 +318,6 @@ func (as *Automations) Save(s *AppState, done func(id string, err error)) {
 			s.PushToast(ToastSuccess, "Automation created", created.Name)
 			done(created.ID, nil)
 		})
-		if !sending {
-			done("", nil)
-		}
 		return
 	}
 
@@ -339,7 +351,6 @@ func (as *Automations) Save(s *AppState, done func(id string, err error)) {
 				}, nil)
 			}, func(err error) {
 				if !here() {
-					done("", nil)
 					return
 				}
 				if err != nil {
@@ -367,7 +378,8 @@ func (as *Automations) Save(s *AppState, done func(id string, err error)) {
 	done("", errors.New("This automation is gone. Save again to make a new one of what is written."))
 }
 
-// Toggle switches the schedule on or off, and back if the hub refuses.
+// Toggle switches the schedule on or off, and back if the hub refuses. It
+// does nothing while the hub has yet to answer to the last switch.
 func (as *Automations) Toggle(s *AppState, id string, enabled bool) {
 	set := func(on bool) {
 		if i := slices.IndexFunc(s.Automations, func(a protocol.Automation) bool { return a.ID == id }); i >= 0 {
@@ -381,13 +393,14 @@ func (as *Automations) Toggle(s *AppState, id string, enabled bool) {
 		}
 	}
 	i := slices.IndexFunc(s.Automations, func(a protocol.Automation) bool { return a.ID == id })
-	if i < 0 {
+	key := "toggle-" + id
+	if i < 0 || as.Sending.Has(key)() {
 		return
 	}
 	was := s.Automations[i].Enabled
 	set(enabled)
 	hub, here := s.hubNow()
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
+	as.Sending.Run(s, key, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodAutomationToggle, protocol.AutomationToggleParams{ID: id, Enabled: enabled}, nil)
 	}, func(err error) {
 		if err == nil || !here() {

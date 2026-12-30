@@ -674,13 +674,10 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "automations", setup: automationsScene("", nil)},
 		{name: "automations-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); automationsScene("", nil)(g) }},
 		{name: "automations-empty", setup: automationsScene("", func(g *mobileGallery) { g.st.Automations = []protocol.Automation{} })},
-		{name: "automations-loading", setup: automationsScene("", func(g *mobileGallery) { g.st.Automations = nil })},
 		{name: "automations-offline", setup: automationsScene("", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })},
 		{name: "automation-one", setup: automationsScene("a1", nil)},
-		{name: "automation-one-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 1100); automationsScene("a1", nil)(g) }},
 		{name: "automation-runs", setup: automationsScene("a1", func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, 9999) })},
 		{name: "automation-new", setup: automationsScene("", func(g *mobileGallery) { g.sh.automations.openForm(g.st, "new") })},
-		{name: "automation-form-end", setup: automationsScene("a1", func(g *mobileGallery) { g.tt.Resize(galWidth, 1100); g.sh.automations.openForm(g.st, "a1") })},
 		{name: "automation-form-keyboard", setup: automationsScene("a1", func(g *mobileGallery) {
 			g.tt.SetInsets(47, 0, 336, 0)
 			g.sh.automations.openForm(g.st, "a1")

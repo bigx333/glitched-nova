@@ -148,15 +148,17 @@ func renderAutomationList(st *state.AppState, s *Shell, count int) {
 		loadingState("Loading automations…")
 		return
 	case count == 0:
-		EmptyState(theme.EmptyStateSpec{Icon: "bolt", Title: "No automations yet", Body: "An automation runs an agent prompt on a schedule. Start from a template below or write your own.", Action: func() {
-			Button("mobile-automations-empty-cta", ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "New automation"}).OnClick(func() { as.openForm(st, "new") })
-		}})
+		EmptyState(theme.EmptyStateSpec{Icon: "bolt", Title: "No automations yet", Body: "An automation runs an agent prompt on a schedule. Start from a template below or write your own."})
 		return
 	}
 	list := as.Filter(st.Automations)
 	if len(list) == 0 {
 		EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No automations match", Body: "Nothing matches the search and the filters.", Action: func() {
-			Button("mobile-automations-reset", ButtonSpec{Variant: ButtonSecondary, Label: "Show all automations"}).OnClick(as.showAll)
+			Button("mobile-automations-reset", ButtonSpec{Variant: ButtonSecondary, Label: "Show all automations"}).OnClick(func() {
+				as.Search.Set("")
+				as.StatusFilter.Set(0)
+				as.ProjectFilter.Set("")
+			})
 		}})
 		return
 	}
@@ -176,7 +178,7 @@ func renderAutomationList(st *state.AppState, s *Shell, count int) {
 					ink = theme.Current().Tone(theme.ToneDanger).Ink
 				}
 				Label(Meta, when, ink)
-			}, nil).OnClick(func() {
+			}).OnClick(func() {
 				mygo.Haptics.Selection()
 				s.openPage(automationsPage, a.ID)
 			})
@@ -185,7 +187,7 @@ func renderAutomationList(st *state.AppState, s *Shell, count int) {
 }
 
 // automationRow is a row that goes somewhere: a dot, filled if on, and lines.
-func automationRow(key, label string, on bool, lines, trailing func()) ui.Element {
+func automationRow(key, label string, on bool, lines func()) ui.Element {
 	RowSeparator(ScreenMargin + IconRow + rowGap)
 	row := ui.Row().Key(key).Role(ui.RoleButton).Label(label).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center))
@@ -198,9 +200,6 @@ func automationRow(key, label string, on bool, lines, trailing func()) ui.Elemen
 			StatusGlyph(StatusUnread)
 		}
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(lines)
-		if trailing != nil {
-			trailing()
-		}
 		theme.Icon("chevron.right", 13, style.Palette.TextMuted).Style(style.NoShrink(true))
 	})
 }
@@ -273,7 +272,7 @@ func renderAutomation(st *state.AppState, s *Shell, id string) {
 				})
 				Group(func() {
 					prefRow("mobile-automation-enabled", "Schedule enabled", "Run now works while it is off too.", func() {
-						umobile.Switch(on, "Schedule enabled").Key("mobile-automation-switch")
+						umobile.Switch(on, "Schedule enabled").Key("mobile-automation-switch").Disabled(as.Sending.Has("toggle-" + id))
 					})
 				})
 				ui.Dynamic(func() {

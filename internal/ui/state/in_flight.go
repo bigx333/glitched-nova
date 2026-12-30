@@ -20,6 +20,13 @@ func (f *InFlight) ensure() {
 	}
 }
 
+// forget has nothing under way any more, as on another hub.
+func (f *InFlight) forget() {
+	f.ensure()
+	f.keys = make(map[string]bool)
+	f.rev.Set(f.rev.Peek() + 1)
+}
+
 // Has reports whether the call named key is under way.
 func (f *InFlight) Has(key string) func() bool {
 	f.ensure()
@@ -29,11 +36,11 @@ func (f *InFlight) Has(key string) func() bool {
 	}
 }
 
-// Run makes the call named key and returns true, unless it is under way already.
-func (f *InFlight) Run(s *AppState, key string, call func(ctx context.Context) error, onDone func(err error)) bool {
+// Run makes the call named key, unless it is under way already.
+func (f *InFlight) Run(s *AppState, key string, call func(ctx context.Context) error, onDone func(err error)) {
 	f.ensure()
 	if f.keys[key] || s.Backend == nil {
-		return false
+		return
 	}
 	keys, rev := f.keys, f.rev // f is another one after a hub switch.
 	set := func(on bool) {
@@ -47,7 +54,6 @@ func (f *InFlight) Run(s *AppState, key string, call func(ctx context.Context) e
 			onDone(err)
 		}
 	})
-	return true
 }
 
 // WithNewest puts what was just made in front of a list, once: the hub may
