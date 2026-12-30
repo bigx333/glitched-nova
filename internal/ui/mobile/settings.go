@@ -13,32 +13,21 @@ import (
 
 // The sections of the settings that are the desktop's code, in the phone's look.
 func init() {
-	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states", "import", "shortcuts"} {
 		registerPage(phonePage{
 			Key: settingsPage(slug), Title: state.SettingsSectionTitle(slug),
 			Render: func(st *state.AppState, s *Shell, _ string) { renderSharedSettings(st, s, slug) },
 		})
 	}
-	// Of the projects' settings the phone has the sync with GitHub so far.
-	registerPage(phonePage{
-		Key: settingsPage("projects"), Title: state.SettingsSectionTitle("projects"),
-		Render: func(st *state.AppState, s *Shell, _ string) {
-			renderSettingsScreen(st, s, "projects", func(p *pages.Pages) { p.RenderPhoneIssueSync(st, s.settingsKit(st)) })
-		},
-	})
 }
 
 func renderSharedSettings(st *state.AppState, s *Shell, slug string) {
-	renderSettingsScreen(st, s, slug, func(p *pages.Pages) { p.RenderPhoneSettings(st, slug, s.settingsKit(st)) })
-}
-
-func renderSettingsScreen(st *state.AppState, s *Shell, slug string, build func(p *pages.Pages)) {
 	ui.ScrollView().Key("mobile-settings-"+slug).TrackScroll(s.screenScroll(st)).
 		Style(style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
 			// The gap before a group is its title's.
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin)).Children(func() {
-				build(perHub(s, pages.NewPages))
+				perHub(s, pages.NewPages).RenderPhoneSettings(st, slug, s.settingsKit(st))
 			})
 		})
 }
@@ -71,6 +60,11 @@ func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
 			s.DraftHostID = st.NormalizeLaunchHostID(hostID)
 			s.touch()
 		},
+		OpenProject: func(id string) {
+			mygo.Haptics.Selection()
+			s.openPage(projectsPage, id)
+		},
+		AddProject: func() { s.addProject() },
 		Notifications: func() {
 			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		},

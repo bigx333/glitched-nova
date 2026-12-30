@@ -16,7 +16,7 @@ type UnsentMessage struct {
 	Text        string
 	Attachments []protocol.Attachment
 	HubID       string // the hub it was for, which has the attachments
-	// MayHaveArrived is set when no answer came.
+	// MayHaveArrived is set when no answer came to one of its sends.
 	MayHaveArrived bool
 }
 
@@ -47,8 +47,20 @@ func (s *AppState) SaveUnsentMessage(threadID string, msg UnsentMessage) {
 	s.Touch(DomainMessages)
 }
 
-// TakeUnsentMessage removes a message from threadID's unsent ones, to send it
-// again or to discard it. It says no if the message isn't there anymore.
+// KeepUnsent saves msg, whose send failed with err, and returns what to tell the
+// user. A message that may have arrived before still may have, whatever err says
+// of the last try.
+func (s *AppState) KeepUnsent(threadID string, msg UnsentMessage, err error) string {
+	msg.MayHaveArrived = msg.MayHaveArrived || SendMayHaveArrived(err)
+	s.SaveUnsentMessage(threadID, msg)
+	detail := err.Error()
+	if msg.MayHaveArrived && !strings.Contains(detail, protocol.MayHaveArrived) {
+		detail += ". " + protocol.MayHaveArrived
+	}
+	return detail
+}
+
+// TakeUnsentMessage removes a message from threadID's unsent ones. It says no if the message isn't there anymore.
 func (s *AppState) TakeUnsentMessage(threadID, commandID string) (UnsentMessage, bool) {
 	unsent := s.UnsentMessages[threadID]
 	i := slices.IndexFunc(unsent, func(m UnsentMessage) bool { return m.CommandID == commandID })

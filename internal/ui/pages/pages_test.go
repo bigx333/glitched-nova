@@ -1971,8 +1971,8 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add relation -> calls issue.relationAdd
-	pg.Issues.NewRelationTargetID.Set("iss-2")
-	pg.Issues.NewRelationKind.Set(protocol.IssueRelationRelated)
+	pg.Issues.Drafts(st, "iss-1").Target.Set("iss-2")
+	pg.Issues.Drafts(st, "iss-1").Kind.Set(protocol.IssueRelationRelated)
 	tt.Frame()
 	if err := tt.Click("Add Relation"); err != nil {
 		t.Fatalf("click Add Relation: %v", err)

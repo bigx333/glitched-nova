@@ -164,6 +164,7 @@ func renderIssueSheets(st *state.AppState, s *Shell) {
 		}
 	})
 	renderIssueFilterSheet(st, s)
+	renderIssueRelateSheet(st, is)
 }
 
 func issueLabelColor(lb protocol.IssueLabel) style.Color {
@@ -182,12 +183,22 @@ func issueLabelNames(st *state.AppState, iss *protocol.Issue) string {
 	return strings.Join(names, ", ")
 }
 
-// startIssueThread opens a new thread that begins with the issue. What was
-// written for the next new thread stays below it.
+// startIssueThread opens a new thread that begins with the issue, in its project
+// if the hub has that.
 func (s *Shell) startIssueThread(st *state.AppState, iss *protocol.Issue) {
+	s.startThreadWith(st, state.IssuePrompt(iss))
+	if host, ok := st.LaunchHostOf(iss.ProjectID, s.DraftHostID); ok {
+		s.DraftHostID, s.DraftProjectID = host, iss.ProjectID
+		s.touch()
+	}
+}
+
+// startThreadWith opens a new thread that begins with the prompt. What was
+// written for the next new thread stays below it.
+func (s *Shell) startThreadWith(st *state.AppState, prompt string) {
 	s.startNewThread(st)
 	s.syncDraft(st)
-	if prompt := state.IssuePrompt(iss); s.DraftText != prompt && !strings.HasPrefix(s.DraftText, prompt+"\n") {
+	if s.DraftText != prompt && !strings.HasPrefix(s.DraftText, prompt+"\n") {
 		s.DraftText = joinDrafts(prompt, s.DraftText)
 	}
 	s.touch()

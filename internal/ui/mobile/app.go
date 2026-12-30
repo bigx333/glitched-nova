@@ -12,6 +12,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,7 +100,9 @@ type Shell struct {
 	DraftPermission         protocol.PermissionMode
 	DraftHostID             string
 	DraftProjectID          string
+	DraftWork               WorkPick
 	gitAsked                projectFolder // that Git is being asked about
+	gitQuestion             int           // counts the times it was
 	gitFolder               projectFolder // that projectGit is of
 	projectGit              thread.ProjectGit
 	ModelProviderFilter     string
@@ -218,6 +221,8 @@ type Shell struct {
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
 	contextSheet       *ui.Signal[bool]
+	workSheet          *ui.Signal[bool]
+	workSearch         *ui.Signal[string]
 	contextOf          *ui.Signal[contextTarget]
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
@@ -421,6 +426,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.modelSheetSig == nil {
 		s.modelSheetSig = ui.NewSignal(s.ModelSheetOpen)
+	}
+	if s.workSheet == nil {
+		s.workSheet, s.workSearch = ui.NewSignal(false), ui.NewSignal("")
 	}
 	if s.contextSheet == nil {
 		s.contextSheet = ui.NewSignal(false)
@@ -827,6 +835,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
+		renderWorkSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
 		renderNewCaptainSheet(st, s)
@@ -860,7 +869,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 
 	navBar("mobile-pushed-header", titleFn, func() {
 		backButton(st, s, "mobile-back-btn")
-	}, func() {
+	}, func(spare func() float32) {
 		renderCaptainAccessButton(st, s)
 		ui.Dynamic(func() {
 			_ = s.track()
@@ -874,13 +883,13 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
 				}
 			}
-			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			row, dot := ui.Row().Style(style.Align(style.Center), style.Gap(6)), float32(0)
+			row.Children(func() {
 				if working {
 					theme.Dot(p.Accent)
+					dot = 6 + 6 // the dot and the gap
 				}
-				if hostName != "" {
-					Label(Meta, hostName, p.TextSecondary).Style(style.SingleLine(true), style.MaxWidth(navSideMax))
-				}
+				navName(func() string { return hostName }, func() float32 { return spare() + row.Size().Get().Width }, func(name float32) float32 { return dot + name })
 			})
 		})
 		renderThreadMenuButton(st, s)
@@ -928,22 +937,23 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		return bar.Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, tabTitles[TabAgents]) - trailing.Get()
 	}
 	navBar("mobile-top-header", titleFn, func() {
-		showNewBtn := func() bool {
-			_ = s.track()
-			_ = st.Track(state.DomainThreads)
-			return s.activeTabSig.Get() == TabChat && s.chatTabThreadID(st) != ""
-		}
-		ui.Show(showNewBtn, func() {
-			Button("mobile-chat-new-btn", ButtonSpec{
-				Variant:     ButtonGhost,
-				Compact:     true,
-				Icon:        "square.and.pencil",
-				Label:       "New",
-				AccessLabel: "New thread",
-			}).OnClick(func() {
-				mygo.Haptics.Selection()
-				s.LastThreadID = ""
-				s.touch()
+		ui.Show(func() bool { return s.chatOnTab(st) }, func() {
+			ui.DynamicOn(func() bool { return bar.Get().Width < 360 }, func(narrow bool) {
+				label := "New"
+				if narrow {
+					label = ""
+				}
+				Button("mobile-chat-new-btn", ButtonSpec{
+					Variant:     ButtonGhost,
+					Compact:     true,
+					Icon:        "square.and.pencil",
+					Label:       label,
+					AccessLabel: "New thread",
+				}).OnClick(func() {
+					mygo.Haptics.Selection()
+					s.LastThreadID = ""
+					s.touch()
+				})
 			})
 		}, func() {
 			ui.Show(onPage, func() { backButton(st, s, "mobile-page-back") }, func() {
@@ -954,12 +964,15 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 				})
 			})
 		})
-	}, func() {
+	}, func(func() float32) {
 		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			// A page's title needs the room.
-			ui.Show(func() bool { return !onPage() }, func() { renderHubStatusPill(st, s) })
+			ui.Show(func() bool { return !onPage() }, func() {
+				renderHubStatusPill(st, s)
+				searchButton(s)
+			})
 			renderThreadMenuButton(st, s)
 		})
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
@@ -1007,18 +1020,22 @@ const navSideMax float32 = 116
 const navPad, navGap float32 = 6, 8
 
 func navTextWidth(s TextStyle, text string) float32 {
-	spec := typeScale[s]
-	return ui.ShapeText(text, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), 0).Width
+	return ui.ShapeText(text, s.StyleAttr(), 0).Width
 }
 
 // navBar builds the bar at the top of a screen: the screen surface, a
 // single-line title between the leading and trailing slots, and one hairline
 // toward the content. A title that fits is centered on the screen; a longer
-// one takes the room between the slots.
-func navBar(key string, title func() string, leading, trailing func()) {
+// one takes the room between the slots, on two smaller lines. trailing gets how
+// much room the title leaves over, which is negative if it doesn't fit on one
+// line.
+func navBar(key string, title func() string, leading func(), trailing func(spare func() float32)) {
 	c := ui.Current()
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Background(func() style.Color { return theme.Current().Panel }), style.NoShrink(true)).Role(ui.RoleGroup).Children(func() {
 		var left, right, lead, trail ui.Element
+		spare := func() float32 {
+			return c.Size().Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, title()) - lead.Size().Get().Width - trail.Size().Get().Width
+		}
 		sideMin := func() float32 {
 			titleW := navTextWidth(NavTitle, title())
 			barW := c.Size().Get().Width
@@ -1032,17 +1049,37 @@ func navBar(key string, title func() string, leading, trailing func()) {
 			left = ui.Row().Style(style.NoShrink(true), style.MinWidth(sideMin)).Children(func() {
 				lead = ui.Row().Style(style.Align(style.Center)).Children(leading)
 			})
-			LabelBind(NavTitle, title, style.Color{}).
-				Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.TextAlign(style.Center), style.SingleLine(true)).
-				Role(ui.RoleHeading).
-				Level(1)
+			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+				ui.DynamicOn(func() bool { return spare() < 0 || strings.Contains(title(), "\n") }, func(long bool) {
+					l := LabelBind(NavTitle, title, style.Color{}).Style(style.Width(style.Fill), style.TextAlign(style.Center)).Role(ui.RoleHeading).Level(1)
+					if long {
+						l.Style(style.FontSize(typeScale[MetaStrong].Size), style.LineHeight(1.2), style.MaxLines(2))
+					} else {
+						l.Style(style.SingleLine(true))
+					}
+				})
+			})
 			right = ui.Row().Style(style.NoShrink(true), style.Justify(style.End), style.MinWidth(sideMin)).Children(func() {
-				trail = ui.Row().Style(style.Align(style.Center)).Children(trailing)
+				trail = ui.Row().Style(style.Align(style.Center))
+				trail.Children(func() { trailing(spare) })
 			})
 		})
 		_ = left
 		_ = right
 		theme.Divider()
+	})
+}
+
+// navName builds the name of a machine in the bar of a chat. It gives way when
+// the title doesn't fit on one line. room is what the title leaves for the
+// control that the name is in, and with how wide the control is with a name of
+// that width.
+func navName(name func() string, room func() float32, with func(name float32) float32) {
+	shown := func() bool {
+		return name() != "" && room() >= with(min(navTextWidth(Meta, name()), navSideMax))
+	}
+	ui.Show(shown, func() {
+		LabelBind(Meta, name, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }), style.SingleLine(true), style.MaxWidth(navSideMax))
 	})
 }
 
@@ -1070,7 +1107,7 @@ func renderMobileCLIUpdateIcon(st *state.AppState, s *Shell) {
 		}
 		lines := make([]string, 0, len(items))
 		for _, u := range items {
-			hostName := nonEmpty(u.HostName, st.HostDisplayName(u.HostID))
+			hostName := cliUpdateHostName(st, u)
 			lines = append(lines, fmt.Sprintf("%s · %s · %s", theme.LabName(u.Provider), formatCLIVersionDiff(u.Installed, u.Latest), hostName))
 		}
 		desc := "CLI updates available"
@@ -1119,9 +1156,19 @@ func renderMobileCLIUpdateIcon(st *state.AppState, s *Shell) {
 	})
 }
 
+// chatOnTab says that the Chat tab shows a chat, not a new thread.
+func (s *Shell) chatOnTab(st *state.AppState) bool {
+	_ = s.track()
+	_ = st.Track(state.DomainThreads)
+	return s.activeTabSig.Get() == TabChat && s.chatTabThreadID(st) != ""
+}
+
 // renderHubStatusPill builds the hub status in the nav bar: a state dot and
 // the hub name, with no outline and no fill.
 func renderHubStatusPill(st *state.AppState, s *Shell) {
+	bar := ui.Current().Size()
+	// What the title of a tab and the buttons beside the name leave of it.
+	nameMax := func() float32 { return min(navSideMax, bar.Get().Width-252) }
 	labelFn := func() string {
 		_ = st.Track(state.DomainConnection, state.DomainData)
 		return st.ActiveHubLabel()
@@ -1152,11 +1199,14 @@ func renderHubStatusPill(st *state.AppState, s *Shell) {
 			}),
 			style.NoShrink(true),
 		)
-		LabelBind(Meta, labelFn, style.Color{}).Style(
-			style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
-			style.SingleLine(true),
-			style.MaxWidth(navSideMax),
-		)
+		// A chat's bar has more buttons, and a title that needs the room.
+		ui.Show(func() bool { return !s.chatOnTab(st) }, func() {
+			LabelBind(Meta, labelFn, style.Color{}).Style(
+				style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
+				style.SingleLine(true),
+				style.MaxWidth(nameMax),
+			)
+		})
 	})
 }
 
@@ -1646,9 +1696,10 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 	})
 }
 
-func switchHub(st *state.AppState, s *Shell, hubID string) {
+// switchHub starts a switch to a saved hub, and says whether it did.
+func switchHub(st *state.AppState, s *Shell, hubID string) bool {
 	if st == nil || st.Hubs == nil || st.HubSwitching || s.HubConnectBusy || hubID == "" {
-		return // HubConnectBusy: a new hub is being paired, and will be the one in use.
+		return false // HubConnectBusy: a new hub is being paired, and will be the one in use.
 	}
 	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
@@ -1681,6 +1732,7 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.touch()
 		st.Touch(state.DomainConnection, state.DomainData, state.DomainNav)
 	})
+	return true
 }
 
 // renderSegmentedControl builds the neutral Segmented from plain labels.
@@ -1737,10 +1789,11 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 // the toast floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
+	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == ""
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && (s.Page == PageRef{Key: automationsPage} || s.Page == PageRef{Key: memoryPage}):
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || onFiles || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage}, s.Page.Key):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -1891,13 +1944,15 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.contextSheet != nil && s.contextSheet.Peek() ||
+		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
 		perHub(s, newGroupsUI).choosing.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
-		perHub(s, newSettingsUI).models.Peek()
+		perHub(s, newSettingsUI).models.Peek() ||
+		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
@@ -1937,7 +1992,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openFileLink(st, dest) {
+		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openDriveLink(dest) || s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {
@@ -2094,9 +2149,14 @@ func runBackend(st *state.AppState, call func(ctx context.Context) error, onDone
 	runBackendWithTimeout(st, 15*time.Second, call, onDone)
 }
 
+// runBackendWithTimeout makes a call off the UI thread, then runs onDone on it.
+// Without a backend the call isn't made, and onDone hears that it failed.
 func runBackendWithTimeout(st *state.AppState, timeout time.Duration, call func(ctx context.Context) error, onDone func(err error)) {
-	if st == nil || st.Backend == nil || call == nil {
+	if st == nil || call == nil {
 		return
+	}
+	if st.Backend == nil {
+		call = func(context.Context) error { return state.ErrBackendUnavailable }
 	}
 	if timeout <= 0 {
 		timeout = 15 * time.Second
@@ -2320,6 +2380,15 @@ func renderCLIUpdateSheet(st *state.AppState, s *Shell) {
 	})
 }
 
+// cliUpdateHostName names the machine of a CLI as the rest of the app does. The
+// update's own name for it is what the machine calls itself.
+func cliUpdateHostName(st *state.AppState, u protocol.CLIUpdateStatus) string {
+	if _, ok := st.HostByID(u.HostID); ok || u.HostName == "" || !st.IsRemoteHost(u.HostID) {
+		return st.HostDisplayName(u.HostID)
+	}
+	return u.HostName
+}
+
 // renderCLIUpdateRow builds one outdated CLI in the update sheet: what and
 // where it is, the version step, and its one action.
 func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u protocol.CLIUpdateStatus) {
@@ -2328,7 +2397,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 	needsIdle := st.CLIUpdateNeedsIdle[key]
 	errMsg := st.CLIUpdateError[key]
 
-	where := nonEmpty(u.HostName, st.HostDisplayName(u.HostID))
+	where := cliUpdateHostName(st, u)
 	if verDiff := formatCLIVersionDiff(u.Installed, u.Latest); verDiff != "" {
 		where += " · " + verDiff
 	}

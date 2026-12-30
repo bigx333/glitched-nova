@@ -295,6 +295,7 @@ type AppState struct {
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
 	issueEdits   map[issueOnHub]*issueEdits
+	issueSending InFlight // of relations, by hub and issue
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
@@ -737,9 +738,9 @@ func (s *AppState) HostByID(id string) (*protocol.Host, bool) {
 	return nil, false
 }
 
-// sameHost reports whether two host IDs mean the same machine. The hub's own
+// SameHost reports whether two host IDs mean the same machine. The hub's own
 // has several.
-func (s *AppState) sameHost(a, b string) bool {
+func (s *AppState) SameHost(a, b string) bool {
 	if !s.IsRemoteHost(a) || !s.IsRemoteHost(b) {
 		return s.IsRemoteHost(a) == s.IsRemoteHost(b)
 	}
@@ -3886,7 +3887,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 		gc := d.GitChange
 		for i := range s.Threads {
-			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.sameHost(s.Threads[i].HostID, d.HostID) {
+			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.SameHost(s.Threads[i].HostID, d.HostID) {
 				if gc.Branch != "" {
 					s.Threads[i].Branch = gc.Branch
 				}

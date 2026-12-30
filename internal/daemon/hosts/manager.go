@@ -1020,9 +1020,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	host.LastError = ""
 	host.LastSeenAt = &now
 	host.LatencyMs = latencyMs
-	if token != "" {
-		host.HasToken = true
-	}
+	newToken := token != "" && !host.HasToken
+	host.HasToken = host.HasToken || newToken
 
 	pc.mu.Lock()
 	pc.status = protocol.HostStatusOnline
@@ -1033,7 +1032,20 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	pc.activeTerminals = health.ActiveTerminals
 	pc.mu.Unlock()
 
-	saved, err := m.updateHost(ctx, host)
+	// Only what the connection found out. The rest of the record, such as its
+	// address and headers, can have changed meanwhile.
+	saved, err := m.changeHost(ctx, host.ID, func(h *protocol.Host) {
+		h.Platform, h.Arch, h.Version, h.BuildID = host.Platform, host.Arch, host.Version, host.BuildID
+		h.ProtocolVersion, h.Capabilities = host.ProtocolVersion, host.Capabilities
+		h.Status, h.LastError, h.LastSeenAt, h.LatencyMs = host.Status, host.LastError, host.LastSeenAt, host.LatencyMs
+		h.ActiveRuns, h.ActiveTerminals = host.ActiveRuns, host.ActiveTerminals
+		h.HasToken = h.HasToken || newToken
+		if h.Sandbox != nil {
+			sb := *h.Sandbox
+			sb.CachedThreads, sb.NeedsBootstrap = nil, false
+			h.Sandbox = &sb
+		}
+	})
 	if errors.Is(err, store.ErrNotFound) { // Its sandbox was deleted meanwhile.
 		_ = initialStream.Cancel()
 		peerCancel()
@@ -1831,6 +1843,8 @@ func (m *Manager) isUnpinnedAutoID(hostKey string) bool {
 	return m.unpinnedAutoIDs[hostKey]
 }
 
+// lookupSecret returns host's token and headers. The headers of a machine are
+// those of its record. Only a sandbox has more with its token: its provider's.
 func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[string]string, string, error) {
 	var token string
 	extra := cloneStringMap(host.ExtraHeaders)
@@ -1842,10 +1856,10 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 			if strings.TrimSpace(t) != "" {
 				token = strings.TrimSpace(t)
 			}
-			if len(eh) > 0 {
+			if host.Sandbox != nil && len(eh) > 0 {
 				extra = mergeStringMaps(extra, eh)
 			}
-			if strings.TrimSpace(th) != "" {
+			if host.Sandbox != nil && strings.TrimSpace(th) != "" {
 				tokenHeader = strings.TrimSpace(th)
 			}
 			return token, extra, tokenHeader, nil
@@ -1860,10 +1874,10 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 		if sec.token != "" {
 			token = sec.token
 		}
-		if len(sec.extraHeaders) > 0 {
+		if host.Sandbox != nil && len(sec.extraHeaders) > 0 {
 			extra = mergeStringMaps(extra, sec.extraHeaders)
 		}
-		if sec.tokenHeader != "" {
+		if host.Sandbox != nil && sec.tokenHeader != "" {
 			tokenHeader = sec.tokenHeader
 		}
 	}
@@ -1958,6 +1972,23 @@ func (m *Manager) updateHost(ctx context.Context, h protocol.Host) (protocol.Hos
 		return m.cfg.Store.UpdateHost(ctx, h)
 	}
 	return m.saveHost(ctx, h)
+}
+
+// changeHost changes the record of a known host as it is now.
+func (m *Manager) changeHost(ctx context.Context, id string, change func(*protocol.Host)) (protocol.Host, error) {
+	if m.cfg.Store != nil {
+		return m.cfg.Store.ChangeHost(ctx, id, change)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	h, ok := m.memHosts[id]
+	if !ok {
+		return protocol.Host{}, store.ErrNotFound
+	}
+	change(&h)
+	h.UpdatedAt = time.Now().UTC()
+	m.memHosts[id] = h
+	return h, nil
 }
 
 func (m *Manager) saveHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {
