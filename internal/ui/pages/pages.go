@@ -23,6 +23,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
+	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -50,6 +51,8 @@ type Pages struct {
 	// EditorEnv detects installed external editors for Settings.
 	EditorEnv func() exteditor.Env
 
+	phone *PhoneKit // of the phone app, once it shows a page
+
 	// Shared Markdown rendering options (reused across pages).
 	MarkdownOpts         markdown.Options
 	markdownBoundState   *state.AppState
@@ -66,7 +69,9 @@ type Pages struct {
 	Explore     explorePageState
 	Settings    *settingsPageState // replaced for another hub, so late answers go to the old one
 
-	hubEpoch uint64 // the hub the filters and choices are for
+	hubEpoch  uint64 // the hub the filters and choices are for
+	hubID     string
+	pullsAway map[string]*pulls.State // what is being written on the other hubs, by their ID
 }
 
 // NewPages creates a Pages coordinator with sensible Nova defaults.
@@ -88,17 +93,27 @@ func NewPages() *Pages {
 }
 
 // forHub forgets the filters, choices and lists of the hub one has left. What
-// was being written stays, except in the settings and a new MCP server, which
-// would be saved on the next hub.
+// was being written about pull requests waits for that hub to be back; elsewhere
+// it stays, except in the settings and a new MCP server, which would be saved on
+// the next hub.
 func (p *Pages) forHub(st *state.AppState) {
 	epoch := st.HubEpoch()
 	if p.hubEpoch == epoch {
+		p.hubID = st.ActiveHub.ID
 		return
 	}
-	p.hubEpoch = epoch
-	issueTalk, pullTalk, grouping, view := p.Issues.OnlyDrafts(), p.Pulls.OnlyDrafts(), p.Threads.Grouping, p.Issues.ViewMode
+	if p.pullsAway == nil {
+		p.pullsAway = make(map[string]*pulls.State)
+	}
+	p.pullsAway[p.hubID] = p.Pulls.OnlyDrafts()
+	p.hubEpoch, p.hubID = epoch, st.ActiveHub.ID
+	issueTalk, grouping, view := p.Issues.OnlyDrafts(), p.Threads.Grouping, p.Issues.ViewMode
 	p.Threads, p.Issues, p.Pulls = newThreadsPageState(), newIssuesPageState(), newPullsPageState()
-	p.Issues.IssueTalk, p.Pulls.State = issueTalk, pullTalk
+	p.Issues.IssueTalk = issueTalk
+	if back := p.pullsAway[p.hubID]; back != nil {
+		p.Pulls.State = back
+		delete(p.pullsAway, p.hubID)
+	}
 	p.Threads.Grouping = grouping
 	tab := p.Explore.ActiveTab
 	p.Explore = newExplorePageState()

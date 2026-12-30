@@ -1102,6 +1102,18 @@ func TestPullsClientNoGitHubRepo(t *testing.T) {
 		}
 	}
 
+	// A folder that is gone is told without a command.
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(repoDir, "gone"), file, filepath.Join(file, "below")} {
+		_, err := NewPullsClient(r).List(context.Background(), protocol.PRListParams{RepoPath: path})
+		if !errors.Is(err, ErrRepoFolderMissing) || err.Error() != protocol.RepoFolderMissing {
+			t.Errorf("%s: got %v", path, err)
+		}
+	}
+
 	// Other gh failures, such as the network, stay GHError.
 	script := filepath.Join(t.TempDir(), "gh")
 	testscript.Write(t, script, "#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n")

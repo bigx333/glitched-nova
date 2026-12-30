@@ -464,7 +464,7 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 		m.dispatchUI(func() {
 			prevActiveID := m.state.ActiveHub.ID
 			if resetState {
-				m.state.ResetForHubSwitch()
+				m.state.SwitchToHub(hubProfileToView(target, true))
 			}
 			m.state.ApplyHubProfiles(views, activeID)
 			if hasCachedProviders && (resetState || !m.state.ProvidersLoaded || prevActiveID != activeID) {

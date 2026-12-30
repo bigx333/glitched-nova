@@ -151,12 +151,12 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 // can't, but not for a project that isn't on GitHub (43).
 func TestPullsPageListsEveryProject(t *testing.T) {
 	asked := map[string]int{}
-	broken := ""
+	broken, brokenWhy := "", "gh: signed out"
 	bk := &hookBackend{pulls: func(p protocol.PRListParams) (protocol.PRListResult, error) {
 		asked[p.ProjectID]++
 		switch p.ProjectID {
 		case broken:
-			return protocol.PRListResult{}, errors.New("gh: signed out")
+			return protocol.PRListResult{}, errors.New(brokenWhy)
 		case "plain":
 			return protocol.PRListResult{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "gh: no GitHub repository here", false)
 		}
@@ -195,6 +195,15 @@ func TestPullsPageListsEveryProject(t *testing.T) {
 	frames(tt)
 	if asked["two"] != 3 {
 		t.Fatalf("asked %v", asked)
+	}
+	// A folder that is gone is told on the page, not at every refresh.
+	broken, brokenWhy = "two", protocol.RepoFolderMissing
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if !tt.HasText("The folder of Two is missing on the hub's machine.") || lastToast(st).Title != "Pull requests synced" {
+		t.Fatalf("toast %+v; %q", lastToast(st), tt.Texts())
 	}
 }
 
@@ -399,6 +408,35 @@ func TestReviewVerdictStaysOnItsHub(t *testing.T) {
 	frames(tt)
 	if d := pg.Pulls.Drafts("pr"); d.Review.Peek() != "Looks fine" || d.Event.Peek() != 0 {
 		t.Fatalf("the review has %q and says %d", d.Review.Peek(), d.Event.Peek())
+	}
+}
+
+// Two hubs can list the same pull request. What is written about it on one isn't
+// on the other, and is there again on the way back, also if no page was looked at.
+func TestPullDraftsStayOnTheirHub(t *testing.T) {
+	for _, look := range []bool{true, false} {
+		st, pg, tt := newHookEnv(t, &hookBackend{})
+		show := func(id string) {
+			st.SwitchToHub(state.HubProfileView{ID: id})
+			if id == "A" || look {
+				st.Navigate(state.Route{Kind: state.RoutePulls})
+			}
+			frames(tt)
+		}
+		show("A")
+		pg.Pulls.Drafts("o/r#1").Comment.Set("For A")
+		pg.Pulls.NewTitle.Set("A new one")
+		show("B")
+		if look {
+			if c, n := pg.Pulls.Drafts("o/r#1").Comment.Peek(), pg.Pulls.NewTitle.Peek(); c != "" || n != "" {
+				t.Fatalf("hub B has %q and %q", c, n)
+			}
+			pg.Pulls.Drafts("o/r#1").Comment.Set("For B")
+		}
+		show("A")
+		if c, n := pg.Pulls.Drafts("o/r#1").Comment.Peek(), pg.Pulls.NewTitle.Peek(); c != "For A" || n != "A new one" {
+			t.Fatalf("back on A, look %v: %q and %q", look, c, n)
+		}
 	}
 }
 

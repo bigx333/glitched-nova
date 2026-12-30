@@ -85,6 +85,7 @@ type Shell struct {
 	DraftChat               string            // whose draft it is, see syncDraft
 	Drafts                  map[string]string // the text of the other chats' drafts
 	ComposerEl              ui.Element
+	mentions                thread.MentionSearch
 	draftFiles              *ui.Signal[[]DraftFile] // read through files
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs
@@ -209,8 +210,6 @@ type Shell struct {
 	cloneBaseDirSig      *ui.Signal[string]
 	ghCloneBaseDirSig    *ui.Signal[string]
 	projectGHQuerySig    *ui.Signal[string]
-	newSandboxNameSig    *ui.Signal[string]
-	newSandboxRepoURLSig *ui.Signal[string]
 	newCaptainTitleSig   *ui.Signal[string]
 	clarifyOtherSigs     map[string]*ui.Signal[string]
 	envDraftSigs         map[string]*ui.Signal[string]
@@ -223,7 +222,6 @@ type Shell struct {
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
-	newSandboxSheetSig *ui.Signal[bool]
 	newCaptainSheetSig *ui.Signal[bool]
 	snoozeSheetSig     *ui.Signal[bool]
 	needsYouSheetSig   *ui.Signal[bool]
@@ -258,8 +256,6 @@ func NewShell() *Shell {
 		EnvDrafts:               make(map[string]*string),
 		EnvRevealed:             make(map[string]bool),
 		SandboxBusy:             make(map[string]bool),
-		NewSandboxProvider:      protocol.SandboxProviderBoat,
-		NewSandboxSize:          "default",
 		NewCaptainPermission:    protocol.PermissionSupervised,
 		NewCaptainEffort:        protocol.EffortMedium,
 		NewCaptainSpeed:         protocol.ModelSpeedStandard,
@@ -308,12 +304,6 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.SandboxBusy == nil {
 		s.SandboxBusy = make(map[string]bool)
-	}
-	if s.NewSandboxProvider == "" {
-		s.NewSandboxProvider = protocol.SandboxProviderBoat
-	}
-	if s.NewSandboxSize == "" {
-		s.NewSandboxSize = "default"
 	}
 	if s.NewCaptainHostProvs == nil {
 		s.NewCaptainHostProvs = make(map[string]bool)
@@ -426,12 +416,6 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.projectGHQuerySig == nil {
 		s.projectGHQuerySig = ui.NewSignal(s.ProjectGHQuery)
 	}
-	if s.newSandboxNameSig == nil {
-		s.newSandboxNameSig = ui.NewSignal(s.NewSandboxName)
-	}
-	if s.newSandboxRepoURLSig == nil {
-		s.newSandboxRepoURLSig = ui.NewSignal(s.NewSandboxRepoURL)
-	}
 	if s.newCaptainTitleSig == nil {
 		s.newCaptainTitleSig = ui.NewSignal(s.NewCaptainTitle)
 	}
@@ -453,9 +437,6 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.hubPairSheetSig == nil {
 		s.hubPairSheetSig = ui.NewSignal(s.HubPairSheetOpen)
-	}
-	if s.newSandboxSheetSig == nil {
-		s.newSandboxSheetSig = ui.NewSignal(s.NewSandboxSheetOpen)
 	}
 	if s.newCaptainSheetSig == nil {
 		s.newCaptainSheetSig = ui.NewSignal(s.NewCaptainSheetOpen)
@@ -536,15 +517,12 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.cloneBaseDirSig, s.CloneBaseDirInput)
 	syncSig(s.ghCloneBaseDirSig, s.ProjectGHCloneBaseDir)
 	syncSig(s.projectGHQuerySig, s.ProjectGHQuery)
-	syncSig(s.newSandboxNameSig, s.NewSandboxName)
-	syncSig(s.newSandboxRepoURLSig, s.NewSandboxRepoURL)
 	syncSig(s.newCaptainTitleSig, s.NewCaptainTitle)
 	syncSig(s.modelSheetSig, s.ModelSheetOpen)
 	syncSig(s.accessSheetSig, s.AccessSheetOpen)
 	syncSig(s.todoSheetSig, s.TodoSheetOpen)
 	syncSig(s.projectSheetSig, s.ProjectSheetOpen)
 	syncSig(s.hubPairSheetSig, s.HubPairSheetOpen)
-	syncSig(s.newSandboxSheetSig, s.NewSandboxSheetOpen)
 	syncSig(s.newCaptainSheetSig, s.NewCaptainSheetOpen)
 	syncSig(s.snoozeSheetSig, s.SnoozeSheetOpen)
 	syncSig(s.needsYouSheetSig, s.NeedsYouSheetOpen)
@@ -636,8 +614,6 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchStr(s.cloneBaseDirSig, &s.CloneBaseDirInput)
 	watchStr(s.ghCloneBaseDirSig, &s.ProjectGHCloneBaseDir)
 	watchStr(s.projectGHQuerySig, &s.ProjectGHQuery)
-	watchStr(s.newSandboxNameSig, &s.NewSandboxName)
-	watchStr(s.newSandboxRepoURLSig, &s.NewSandboxRepoURL)
 	watchStr(s.newCaptainTitleSig, &s.NewCaptainTitle)
 
 	watchBool(s.modelSheetSig, &s.ModelSheetOpen)
@@ -645,7 +621,6 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchBool(s.todoSheetSig, &s.TodoSheetOpen)
 	watchBool(s.projectSheetSig, &s.ProjectSheetOpen)
 	watchBool(s.hubPairSheetSig, &s.HubPairSheetOpen)
-	watchBool(s.newSandboxSheetSig, &s.NewSandboxSheetOpen)
 	watchBool(s.newCaptainSheetSig, &s.NewCaptainSheetOpen)
 	watchBool(s.snoozeSheetSig, &s.SnoozeSheetOpen)
 	watchBool(s.needsYouSheetSig, &s.NeedsYouSheetOpen)
@@ -854,10 +829,10 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderContextSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
-		renderNewSandboxSheet(st, s)
 		renderNewCaptainSheet(st, s)
 		renderSnoozeSheet(st, s)
 		renderNeedsYouSheet(st, s)
+		renderGroupingSheet(st, s)
 		renderCLIUpdateSheet(st, s)
 		renderMobileVisualSheet(st, s)
 		renderIssueSheets(st, s)
@@ -1630,20 +1605,18 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 	}
 
 	s.HubConnectBusy = true
-	st.HubSwitching = true
+	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
 	s.HubStatusIsErr = false
 	s.touch()
 	st.Touch(state.DomainConnection)
 
-	var added state.HubProfileView
 	runHub(st, func(ctx context.Context) error {
-		var err error
-		added, err = st.Hubs.AddAndConnectHub(ctx, params)
+		_, err := st.Hubs.AddAndConnectHub(ctx, params)
 		return err
 	}, func(err error) {
 		s.HubConnectBusy = false
-		st.HubSwitching = false
+		ended()
 		if err != nil {
 			s.HubStatusMsg = err.Error()
 			s.HubStatusIsErr = true
@@ -1653,16 +1626,6 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 			return
 		}
 		mygo.Haptics.Success()
-		if added.Kind == "" {
-			added.Kind = "remote"
-		}
-		if added.Address == "" {
-			added.Address = params.Address
-		}
-		added.Active = true
-		st.ActiveHub = added
-		st.Connection = state.ConnConnected
-		st.ConnectionError = ""
 		s.HubURL = ""
 		s.HubPairingCode = ""
 		s.HubToken = ""
@@ -1684,18 +1647,19 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 }
 
 func switchHub(st *state.AppState, s *Shell, hubID string) {
-	if st == nil || st.Hubs == nil || st.HubSwitching || hubID == "" {
-		return
+	if st == nil || st.Hubs == nil || st.HubSwitching || s.HubConnectBusy || hubID == "" {
+		return // HubConnectBusy: a new hub is being paired, and will be the one in use.
 	}
-	st.HubSwitching = true
+	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
 	s.HubStatusIsErr = false
 	s.touch()
-	st.Touch(state.DomainConnection)
 	runHub(st, func(ctx context.Context) error {
 		return st.Hubs.SwitchHub(ctx, hubID)
 	}, func(err error) {
-		st.HubSwitching = false
+		if !ended() {
+			return
+		}
 		if err != nil {
 			s.HubStatusMsg = err.Error()
 			s.HubStatusIsErr = true
@@ -1706,13 +1670,6 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 			return
 		}
 		mygo.Haptics.Success()
-		st.Connection = state.ConnConnected
-		for i := range st.SavedHubs {
-			st.SavedHubs[i].Active = st.SavedHubs[i].ID == hubID
-			if st.SavedHubs[i].Active {
-				st.ActiveHub = st.SavedHubs[i]
-			}
-		}
 		s.ActiveThreadID = ""
 		s.ComposingNew = false
 		s.LastThreadID = ""
@@ -1931,12 +1888,13 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 
 func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
-		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
+		s.HubPairSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.contextSheet != nil && s.contextSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
+		perHub(s, newGroupsUI).choosing.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newSettingsUI).models.Peek()
