@@ -511,7 +511,7 @@ func (s *Server) holdSubagentTurn(ctx context.Context, req protocol.Request) err
 		}
 		var ok bool
 		if target, ok = findSubagent(tree.Subagents, base, ref); !ok {
-			return nil // The handler reports the missing subagent.
+			return err // Not to the handler, which would look again.
 		}
 		if s.isRemoteHost(target.HostID) {
 			target = protocol.Thread{HostID: target.HostID} // The rest is what its machine says.

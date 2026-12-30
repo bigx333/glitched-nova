@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -143,7 +144,7 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 		if p.WorktreeMode == "checkout" {
 			useFolderOf(&p, share)
 		} else {
-			p.ProjectID = share.ProjectID
+			p.ProjectID = cmp.Or(p.ProjectID, share.ProjectID)
 		}
 	}
 	if c.ProjectName != "" && p.WorktreePath == "" && p.WorktreeMode != "scratch" {

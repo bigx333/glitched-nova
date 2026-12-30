@@ -159,6 +159,22 @@ func TestCrewProjectComesFromTheNamedMachine(t *testing.T) {
 		t.Errorf("the mate = %+v, %v", th, err)
 	}
 
+	// Beside other crew there, it is still the one that the Captain names.
+	second, err := there.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Second", RootPath: initTempGitRepo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = crewParams("Beside")
+	p.ProjectID, p.ShareWith, p.WorktreeMode = second.ID, mate.ID, "worktree"
+	if th, err := there.ThreadGet(ctx, f.spawn(t, p).ID); err != nil || th.ProjectID != second.ID {
+		t.Errorf("beside the mate = %+v, %v", th, err)
+	}
+	p = crewParams("Inherits")
+	p.ShareWith, p.WorktreeMode = mate.ID, "worktree"
+	if th, err := there.ThreadGet(ctx, f.spawn(t, p).ID); err != nil || th.ProjectID != project.ID {
+		t.Errorf("beside the mate without a project = %+v, %v", th, err)
+	}
+
 	// Also if it was on the hub when the crew was asked for.
 	f.adapter.refusal = &sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 402, Message: "add a card"}
 	repo := initTempGitRepo(t)
