@@ -235,6 +235,8 @@ func TestPhoneCardOfAThreadNotYetKnown(t *testing.T) {
 		t.Fatalf("the tap led to %+v", sh.currentPlace(st))
 	}
 
+	st.Toasts = nil
+	st.Touch(state.DomainToasts)
 	// Without a folder of its own, it works in the project's.
 	st.Projects = append(st.Projects, protocol.Project{ID: "proj-late", Name: "Late project", RootPath: "/srv/work"})
 	st.UpsertThread(protocol.Thread{ID: "th-late", Title: "Late", ProjectID: "proj-late"})
