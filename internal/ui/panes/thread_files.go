@@ -30,9 +30,6 @@ func ThreadFolder(st *state.AppState, threadID string) (hostID, root string) {
 func ChangedPath(st *state.AppState, threadID, name string) (string, bool) {
 	if path.IsAbs(name) {
 		_, root := ThreadFolder(st, threadID)
-		if !path.IsAbs(root) {
-			return "", false
-		}
 		inside, ok := strings.CutPrefix(path.Clean(name), strings.TrimSuffix(path.Clean(root), "/")+"/")
 		return inside, ok && inside != ""
 	}
