@@ -286,7 +286,9 @@ func TestLateReadDoesNotCount(t *testing.T) {
 		change func(*fakeHub, *state.AppState, *State)
 		want   string
 	}{
-		"a save": {func(_ *fakeHub, st *state.AppState, ds *State) {
+		"a save": {func(hub *fakeHub, st *state.AppState, ds *State) {
+			// That there is a newer version isn't heard of yet.
+			hub.during = func(string) { hub.during, hub.fail = nil, errors.New("away") }
 			ds.Write(st, "vol", "1.md", "saved", "", nil, nil, nil)
 		}, "saved"},
 		"another client": {func(hub *fakeHub, st *state.AppState, _ *State) {

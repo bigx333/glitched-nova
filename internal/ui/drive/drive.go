@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -189,7 +188,7 @@ func (ds *State) read(st *state.AppState, key, volID string, work func(ctx conte
 		found, err = work(ctx, hub)
 		return err
 	}, func(err error) {
-		if ds.loads[key] != this || !ds.Loading(st, key) {
+		if ds.loads[key] != this || this.hub != st.HubEpoch() {
 			return
 		}
 		this.busy, this.failed, this.version = false, err != nil, max(this.version, found)
@@ -498,12 +497,14 @@ func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVe
 		}
 		delete(ds.Contents, vid)
 		prefix := vid + "\x00"
-		ofVolume := func(k string) bool { return strings.HasPrefix(k, prefix) }
-		maps.DeleteFunc(ds.ReadFetched, func(k string, _ bool) bool { return ofVolume(k) })
-		maps.DeleteFunc(ds.loads, func(k string, _ *load) bool { return ofVolume(k) })
+		for k := range ds.ReadFetched {
+			if strings.HasPrefix(k, prefix) {
+				delete(ds.ReadFetched, k)
+			}
+		}
 		for k, of := range ds.Open {
 			text, ok := lose[k]
-			if ofVolume(k) && (!of.Buffer.Modified() || ok && text == of.Buffer.String()) {
+			if strings.HasPrefix(k, prefix) && (!of.Buffer.Modified() || ok && text == of.Buffer.String()) {
 				delete(ds.Open, k)
 			}
 		}
