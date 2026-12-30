@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/drive"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -111,7 +112,7 @@ func TestThreadsFileHasChanged(t *testing.T) {
 	t.Run("discarded while its copy is written", func(t *testing.T) {
 		hub, st, sh, _, _ := begin(t)
 		u, key := perHub(sh, newFilesUI), fileAt{thread: "th-1", path: name}.key()
-		later := &editedFile{at: u.open[key].at}
+		later := &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(name, "later")}, at: u.open[key].at}
 		hub.saving = func() { u.open[key] = later }
 		st.Modal.OnAlt()
 		if u.open[key] != later || sh.shownFile().path != name {
