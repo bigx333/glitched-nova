@@ -320,3 +320,6 @@ func (s *Server) CreateCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 func (s *Server) WaitingForCollection(hostID string) int {
 	return s.subagentPeerLocks.Waiting("crew:" + hostID)
 }
+
+// ForgetAnswer is what follows the delivery of the answer commandID.
+func (s *Server) ForgetAnswer(commandID string) { s.forgetAnswer(commandID) }

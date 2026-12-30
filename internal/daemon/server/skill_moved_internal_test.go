@@ -36,6 +36,9 @@ func TestSkillFolderSwappedBeforeItMoves(t *testing.T) {
 		if err := os.RemoveAll(dir); err != nil {
 			t.Fatal(err)
 		}
+		if err := workspace.MakeSkillDir(data, dir); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := workspace.SaveSkill(root, protocol.Skill{ID: id, Name: "tidy"}); err != nil {
 			t.Fatal(err)
 		}

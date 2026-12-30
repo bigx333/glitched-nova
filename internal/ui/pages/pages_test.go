@@ -3153,6 +3153,7 @@ func TestExploreSkillsCapitalizedScopeNoClipAndSkillsShIntegration(t *testing.T)
 			Name:        "mygo-maintenance",
 			Description: "Maintain Go MyGo v0.10.0 apps cleanly",
 			Scope:       "project",
+			ProjectID:   "proj-1",
 			SourcePath:  "/Users/developer/very/deeply/nested/workspace/repository/path/.agents/skills/mygo-maintenance/SKILL.md",
 			Enabled:     true,
 			Content:     "# MyGo Maintenance\n\nKeep transient UI values out of state.",
