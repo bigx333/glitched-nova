@@ -26,8 +26,10 @@ func typeIn(tt *ui.Tester, f *openFile, text string) {
 }
 
 func unsavedFile(sh *Shell, name string) *editedFile {
-	if d := perHub(sh, newFilesUI).open[fileAt{thread: "th-1", path: name}.key()]; d != nil && d.Modified() {
-		return d
+	for _, d := range perHub(sh, newFilesUI).open {
+		if d.at.path == name && d.Modified() {
+			return d
+		}
 	}
 	return nil
 }
@@ -127,8 +129,8 @@ func TestThreadsFileHasChanged(t *testing.T) {
 	})
 	t.Run("discarded while its copy is written", func(t *testing.T) {
 		hub, st, sh, _, _ := begin(t)
-		u, key := perHub(sh, newFilesUI), fileAt{thread: "th-1", path: name}.key()
-		later := &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(name, "later")}, at: u.open[key].at}
+		u, key := perHub(sh, newFilesUI), sh.openedFiles[sh.Page.ID].slot()
+		later := &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(name, "later")}, at: u.open[key].at, from: u.open[key].from}
 		hub.saving = func() { u.open[key] = later }
 		st.Modal.OnAlt()
 		if u.open[key] != later || sh.shownFile().path != name {
@@ -227,7 +229,7 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 		t.Errorf("the text is gone: %+v", d)
 	}
 	hub.err = nil
-	delete(perHub(sh, newFilesUI).open, f.at.key())
+	delete(perHub(sh, newFilesUI).open, f.slot())
 	st.Threads[0].WorktreePath, st.Threads[0].HostID = "", host
 	sh.openFile("th-1", name, 0)
 	advanceFrames(tt, 200*time.Millisecond)
@@ -281,6 +283,44 @@ func TestThreadsFileIsLeftBehind(t *testing.T) {
 	move("host-2", "/srv/wt/moved")
 	wantTexts(t, tt, "From crew worktree: Crew")
 	wantNoTexts(t, tt, left)
+}
+
+// The files of one path in two folders are two files, each with its own text.
+func TestTwoFilesOfOnePath(t *testing.T) {
+	const name = "docs/crew.md"
+	hub, st, sh, tt := filesPhone(t)
+	hub.crew = map[string]string{name: "the crew's"}
+	addCrew(st)
+	crews := openThreadFile(tt, sh, name)
+	hub.files[name] = "the thread's"
+	sh.openFile("th-1", name, 2)
+	advanceFrames(tt, 200*time.Millisecond)
+	own := sh.openedFiles[sh.Page.ID]
+	typeIn(tt, own, "edited in the thread")
+	sh.goBack(st)
+	advanceFrames(tt, 200*time.Millisecond)
+	if sh.openedFiles[sh.Page.ID] != crews || crews.code.Buffer.String() != "the crew's" || crews.code.ReadOnly {
+		t.Fatalf("back on the crew's file it shows %q", crews.code.Buffer.String())
+	}
+	wantNoTexts(t, tt, "Discard")
+	typeIn(tt, crews, "edited in the crew's")
+
+	// Each is in the list, and opens from there.
+	for _, tc := range []struct{ dir, text string }{{"docs", "edited in the thread"}, {"crew-1/docs", "edited in the crew's"}} {
+		sh.openFiles("th-1")
+		advanceFrames(tt, 200*time.Millisecond)
+		press(t, tt, tc.dir)
+		if f := sh.openedFiles[sh.Page.ID]; !f.at.file || f.code.Buffer.String() != tc.text {
+			t.Fatalf("%s opens %+v with %q", tc.dir, f.at, f.code.Buffer.String())
+		}
+	}
+	press(t, tt, "Save")
+	if hub.crew[name] != "edited in the crew's" || hub.files[name] != "the thread's" {
+		t.Errorf("the crew has %q, and the thread %q", hub.crew[name], hub.files[name])
+	}
+	if d := unsavedFile(sh, name); d == nil || d.Buffer.String() != "edited in the thread" {
+		t.Errorf("the thread's text is gone: %+v", d)
+	}
 }
 
 // addCrew gives the thread a crew thread with a folder of its own.

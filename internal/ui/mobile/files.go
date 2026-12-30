@@ -40,7 +40,8 @@ type fileAt struct {
 	thread string
 	path   string
 	file   bool
-	line   int // to show in a file, from 1, or 0
+	line   int       // to show in a file, from 1, or 0
+	from   [2]string // the host and folder of unsaved text; others are looked for
 }
 
 func (a fileAt) id() string {
@@ -48,14 +49,20 @@ func (a fileAt) id() string {
 	if a.file {
 		kind = strconv.Itoa(a.line)
 	}
-	return a.thread + ":" + kind + ":" + a.path
+	id := a.thread + ":" + kind + ":" + a.path
+	if a.from[1] != "" {
+		id += "\x00" + a.from[0] + "\x00" + a.from[1]
+	}
+	return id
 }
 
 func parseFileAt(id string) fileAt {
 	thread, rest, _ := strings.Cut(id, ":")
 	kind, p, _ := strings.Cut(rest, ":")
+	p, place, _ := strings.Cut(p, "\x00")
+	host, root, _ := strings.Cut(place, "\x00")
 	line, err := strconv.Atoi(kind)
-	return fileAt{thread: thread, path: p, file: err == nil, line: line}
+	return fileAt{thread: thread, path: p, file: err == nil, line: line, from: [2]string{host, root}}
 }
 
 // openFiles shows the files of a thread.
@@ -139,7 +146,7 @@ type foundFiles struct {
 
 func newOpenFile(at fileAt) *openFile {
 	return &openFile{
-		at:      at,
+		at: at, from: at.from, placed: at.from[1] != "",
 		loading: ui.NewSignal(false), loaded: ui.NewSignal(false), failed: ui.NewSignal(""), rev: ui.NewSignal(0),
 		rows: ui.NewSignal(fileRowsFirst), filter: ui.NewSignal(""),
 		found: ui.NewSignalFunc(foundFiles{}, func(a, b foundFiles) bool {
@@ -452,7 +459,7 @@ func renderEntries(st *state.AppState, s *Shell, f *openFile, most int) {
 	Group(func() {
 		for _, e := range f.entries[:min(most, len(f.entries))] {
 			value := e.GitStatus
-			if d := f.files.open[fileAt{thread: f.at.thread, path: e.Path}.key()]; d != nil && d.Modified() {
+			if d := f.files.open[slot(f.from, e.Path)]; d != nil && d.Modified() {
 				value = "Not saved"
 			}
 			GroupRow("file-"+e.Path, GroupRowSpec{

@@ -242,7 +242,7 @@ func TestFileLinks(t *testing.T) {
 	open := func(dest string) { sh.MarkdownOpts.OnLink(dest); advanceFrames(tt, 200*time.Millisecond) }
 
 	open("internal/ui/row.go#L120")
-	if at := sh.shownFile(); at != (fileAt{"th-1", "internal/ui/row.go", true, 120}) {
+	if at := sh.shownFile(); at != (fileAt{thread: "th-1", path: "internal/ui/row.go", file: true, line: 120}) {
 		t.Fatalf("opened %+v", at)
 	}
 	if code := sh.openedFiles[sh.Page.ID].code; code.Buffer.Pos(code.Cursor()).Line != 119 {
@@ -537,7 +537,7 @@ func fileScenes() []mobileScene {
 		edited := func(g *mobileGallery, h *filesHub, name string) {
 			file(name, 1)(g, h)
 			g.settle()
-			d := perHub(g.sh, newFilesUI).open[fileAt{thread: galWorking, path: name}.key()]
+			d := perHub(g.sh, newFilesUI).open[g.sh.openedFiles[g.sh.Page.ID].slot()]
 			d.Buffer.Set("# Plan\n\nShip it on Friday.\n")
 		}
 		scene("edited", func(g *mobileGallery, h *filesHub) { edited(g, h, "docs/plan.md") })

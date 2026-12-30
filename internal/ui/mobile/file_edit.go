@@ -21,7 +21,7 @@ import (
 // filesUI has the texts of threads' files that are open. An unsaved one stays
 // when its page is left.
 type filesUI struct {
-	open    map[string]*editedFile // by fileAt.key
+	open    map[string]*editedFile // by slot
 	sending state.InFlight
 	rev     *ui.Signal[int] // counts what was saved, made and dropped
 	sheet   *ui.Signal[bool]
@@ -57,7 +57,7 @@ func (u *filesUI) changed() { u.rev.Set(u.rev.Peek() + 1) }
 func (u *filesUI) forget(kept map[string]*openFile) {
 	shown := make(map[string]bool, len(kept))
 	for _, f := range kept {
-		shown[f.at.key()] = true
+		shown[f.slot()] = true
 	}
 	for key, d := range u.open {
 		if !shown[key] && !d.Modified() {
@@ -66,21 +66,24 @@ func (u *filesUI) forget(kept map[string]*openFile) {
 	}
 }
 
-// key names the file, at whatever line it is shown.
-func (a fileAt) key() string { return a.thread + ":" + a.path }
+// slot names the file at p in the folder from, whoever shows it at whatever line.
+func slot(from [2]string, p string) string { return from[0] + "\x00" + from[1] + "\x00" + p }
 
-// hold has the view show the text that is open of its file, and returns that. What
-// is open without edits can be of another folder, and then doesn't count.
+func (d *editedFile) slot() string { return slot(d.from, d.at.path) }
+func (f *openFile) slot() string   { return slot(f.from, f.at.path) }
+
+// hold has the view show the text that is open of its file, and returns that. It
+// isn't known which file that is before it was found.
 func (f *openFile) hold() *editedFile {
-	if !f.at.file {
+	if !f.placed {
 		return nil
 	}
-	d := f.files.open[f.at.key()]
-	if d == nil || !d.Modified() && (!f.placed || d.from != f.from) {
+	d := f.files.open[f.slot()]
+	if d == nil {
 		f.code.ReadOnly = true // until it is read
 		return nil
 	}
-	f.from, f.crew, f.placed = d.from, d.crew, true
+	f.crew = d.crew
 	if f.code.Buffer != d.Buffer {
 		f.code.Buffer = d.Buffer
 		f.code.Refresh()
@@ -125,14 +128,14 @@ func (f *openFile) took(file panes.ThreadFile, err error) {
 		f.keep()
 		return
 	}
-	delete(f.files.open, f.at.key())
+	delete(f.files.open, f.slot())
 	f.code.ReadOnly = file.Binary() || file.Truncated
 	if !f.code.ReadOnly {
 		f.file = panes.ThreadFile{} // to have a text of its own
 	}
 	f.show(file, f.loaded.Peek())
 	if !f.code.ReadOnly {
-		f.files.open[f.at.key()] = &editedFile{OpenFile: drive.OpenFile{Buffer: f.code.Buffer, Base: file.SHA256}, at: f.at, from: f.from, crew: f.crew}
+		f.files.open[f.slot()] = &editedFile{OpenFile: drive.OpenFile{Buffer: f.code.Buffer, Base: file.SHA256}, at: f.at, from: f.from, crew: f.crew}
 	}
 	f.loaded.Set(true)
 	f.rev.Set(f.rev.Peek() + 1)
@@ -168,7 +171,7 @@ func (u *filesUI) write(st *state.AppState, key, failed string, work func(contex
 // began from, it asks. saved runs after it, also if a copy has the text.
 func (u *filesUI) save(st *state.AppState, d *editedFile, saved func()) {
 	host, root := d.from[0], d.from[1]
-	key, name := d.at.key(), d.at.path
+	key, name := d.slot(), d.at.path
 	sent, text := d.Sending()
 	over := func(sha string) func(context.Context) panes.WrittenFile {
 		hub := st.PinHub()
@@ -218,16 +221,19 @@ func (u *filesUI) save(st *state.AppState, d *editedFile, saved func()) {
 
 // editParts are Save and Discard, for a file that can be edited.
 func (f *openFile) editParts(st *state.AppState, s *Shell) *fileEdit {
-	u, key := f.files, f.at.key()
+	u := f.files
 	open := func() *editedFile {
 		_, _, _ = u.rev.Get(), f.rev.Get(), f.code.Version()
-		return u.open[key]
+		if !f.placed {
+			return nil
+		}
+		return u.open[f.slot()]
 	}
 	readAgain := func() {
-		for _, f := range s.openedFiles { // The user can have come back to it.
-			if f.at.key() == key {
-				f.loaded.Set(false)
-				f.read(st)
+		for _, o := range s.openedFiles { // The user can have come back to it.
+			if o.slot() == f.slot() {
+				o.loaded.Set(false)
+				o.read(st)
 			}
 		}
 	}
@@ -239,15 +245,15 @@ func (f *openFile) editParts(st *state.AppState, s *Shell) *fileEdit {
 				if !can {
 					return
 				}
-				saveButtons(st, "mobile-file", func() bool { d := open(); return d != nil && d.Modified() }, u.sending.Has(key), func() bool { return true }, func() {
-					delete(u.open, key)
+				saveButtons(st, "mobile-file", func() bool { d := open(); return d != nil && d.Modified() }, func() bool { return u.sending.Has(f.slot())() }, func() bool { return true }, func() {
+					delete(u.open, f.slot())
 					readAgain()
 					u.changed()
 				}, func() {
-					if d := u.open[key]; d != nil {
+					if d := open(); d != nil {
 						u.save(st, d, func() {
-							f.failed.Set("")        // what was wrong with the file before
-							if u.open[key] == nil { // the text is in a copy
+							f.failed.Set("")             // what was wrong with the file before
+							if u.open[d.slot()] == nil { // the text is in a copy
 								readAgain()
 							}
 						})
@@ -284,25 +290,30 @@ func (f *openFile) newFile(st *state.AppState, s *Shell) {
 	}, func() {})
 }
 
-// renderUnsaved lists the thread's files with unsaved edits, wherever they are.
+// renderUnsaved lists the thread's files with unsaved edits, wherever they are. Two
+// can have one path in different folders.
 func renderUnsaved(s *Shell, f *openFile) {
-	var unsaved []fileAt
+	var unsaved []*editedFile
 	for _, d := range f.files.open {
 		if d.at.thread == f.at.thread && d.Modified() {
-			unsaved = append(unsaved, d.at)
+			unsaved = append(unsaved, d)
 		}
 	}
 	if len(unsaved) == 0 {
 		return
 	}
-	slices.SortFunc(unsaved, func(a, b fileAt) int { return strings.Compare(a.path, b.path) })
+	slices.SortFunc(unsaved, func(a, b *editedFile) int { return strings.Compare(a.at.path+a.slot(), b.at.path+b.slot()) })
 	SectionLabel(theme.SectionLabelSpec{Title: "Not saved"})
 	Group(func() {
-		for _, at := range unsaved {
+		for _, d := range unsaved {
+			at := fileAt{thread: d.at.thread, path: d.at.path, file: true, from: d.from}
 			dir := strings.TrimPrefix(path.Dir(at.path), ".")
-			GroupRow("unsaved-"+at.path, GroupRowSpec{Leading: func() { IconTile(panes.FileIcon(at.path, false), nil) }, Title: path.Base(at.path), Subtitle: dir, Chevron: true}).OnClick(func() {
+			if d.from != f.from {
+				dir = path.Join(path.Base(d.from[1]), dir)
+			}
+			GroupRow("unsaved-"+d.slot(), GroupRowSpec{Leading: func() { IconTile(panes.FileIcon(at.path, false), nil) }, Title: path.Base(at.path), Subtitle: dir, Chevron: true}).OnClick(func() {
 				mygo.Haptics.Selection()
-				s.openFile(at.thread, at.path, 0)
+				s.openPage(filesPage, at.id())
 			})
 		}
 	})
