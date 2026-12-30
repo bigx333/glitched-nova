@@ -251,14 +251,14 @@ func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) 
 	return ParseSkillFile(skillPath, scope, skill.ProjectID)
 }
 
-// SkillCopyDir returns the folder in skillsRoot where SaveSkill put a skill of
-// this name, or "" if there is none.
+// SkillCopyDir returns the folder in skillsRoot where SaveSkill puts a skill of
+// this name, or "" if it saves none. Other names can lead to the same folder.
 func SkillCopyDir(skillsRoot, name string) string {
-	dir := filepath.Join(skillsRoot, sanitizeSlug(name))
-	if _, err := os.Lstat(filepath.Join(dir, "SKILL.md")); err != nil || dir == filepath.Clean(skillsRoot) {
+	slug := sanitizeSlug(name)
+	if slug == "" {
 		return ""
 	}
-	return dir
+	return filepath.Join(skillsRoot, slug)
 }
 
 func splitYAMLFrontmatter(raw []byte) (frontmatter []byte, body []byte) {

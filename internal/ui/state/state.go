@@ -417,6 +417,7 @@ type AppState struct {
 	Skills                  []protocol.Skill
 	SkillRegistryResults    []protocol.SkillRegistryItem
 	SkillRegistryQuery      string
+	skillSearchAgain        bool // What is installed changed during the search.
 	SkillSearchLoading      bool
 	SkillInstallBusy        map[string]bool
 	SkillUpdates            []protocol.SkillUpdateInfo

@@ -79,6 +79,11 @@ func (s *AppState) SearchSkills(query string) {
 			return // Other words are looked for by now.
 		}
 		s.SkillSearchLoading = false
+		if s.skillSearchAgain {
+			s.skillSearchAgain = false
+			s.SearchSkills(q)
+			return
+		}
 		if err != nil {
 			s.Touch(DomainData)
 			s.PushToast(ToastError, "skills.sh search failed", err.Error())
@@ -476,7 +481,7 @@ func (s *AppState) ConfirmRemoveSkill(id string, gone func()) {
 	if !ok || !sk.Removable || s.SkillBusy(id) {
 		return
 	}
-	body := "It has no folder on the hub, so its text is deleted for good."
+	body := "It has no folder of its own on the hub, so its text is deleted for good."
 	if sk.Folder != "" {
 		body = "Its folder on the hub moves out of the skills, with everything in it:\n" + sk.Folder + "\n\nNothing in it is deleted. Afterwards Nova says where it went."
 	}
@@ -506,8 +511,11 @@ func (s *AppState) removeSkill(sk protocol.Skill, gone func()) {
 			s.PushToast(ToastError, "Skill not removed", err.Error())
 			return
 		}
-		if len(s.SkillRegistryResults) > 0 {
-			s.SearchSkills(s.SkillRegistryQuery) // They say what is installed.
+		// The results of a search say what is installed.
+		if s.SkillSearchLoading {
+			s.skillSearchAgain = true
+		} else if len(s.SkillRegistryResults) > 0 {
+			s.SearchSkills(s.SkillRegistryQuery)
 		}
 		text := sk.Name
 		if res.MovedTo != "" {

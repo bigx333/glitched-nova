@@ -665,9 +665,20 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		for _, sk := range dbSkills {
 			seen[sk.Scope+":"+sk.Name] = true
 		}
+		// The copy of a saved skill is no skill of its own, whatever its scope.
+		copies := make(map[string]bool)
+		saved, err := s.store.ListSkills(ctx, protocol.SkillListParams{})
+		if err != nil {
+			return nil, err
+		}
+		for _, sk := range saved {
+			if _, root, rerr := s.skillCopyRoot(ctx, sk); rerr == nil {
+				copies[workspace.SkillCopyDir(root, sk.Name)] = true
+			}
+		}
 		if discovered, derr := s.skills.Discover(projectRoot, p.ProjectID); derr == nil {
 			for _, sk := range discovered {
-				if p.Scope != "" && sk.Scope != p.Scope {
+				if (p.Scope != "" && sk.Scope != p.Scope) || copies[filepath.Dir(sk.SourcePath)] {
 					continue
 				}
 				key := sk.Scope + ":" + sk.Name
@@ -707,8 +718,8 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		for i := range dbSkills {
 			sk := &dbSkills[i]
 			if sk.SourcePath == "" {
-				if _, root, rerr := s.skillCopyRoot(ctx, *sk); rerr == nil {
-					sk.Removable, sk.Folder = true, workspace.SkillCopyDir(root, sk.Name)
+				if _, dir, derr := s.savedSkillFolder(ctx, *sk); derr == nil {
+					sk.Removable, sk.Folder = true, dir
 				}
 			} else if s.skillRegistry.Installed(*sk) {
 				sk.Removable, sk.Folder = true, filepath.Dir(sk.SourcePath)
@@ -730,15 +741,21 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		}
 		s.skillsMu.Lock()
 		defer s.skillsMu.Unlock()
+		target := protocol.Skill{ID: p.ID, Name: p.Name, Scope: p.Scope, ProjectID: p.ProjectID}
+		_, skillsRoot, err := s.skillCopyRoot(ctx, target)
+		if err != nil {
+			skillsRoot = filepath.Join(s.cfg.DataDir, "skills")
+		}
+		if other, err := s.otherSkillInFolder(ctx, skillsRoot, target); err != nil {
+			return nil, err
+		} else if other != "" {
+			return nil, protocol.NewRPCError(protocol.ErrCodePrecondition, fmt.Sprintf("the skill %q already uses the folder that %q would get; choose another name", other, strings.TrimSpace(p.Name)), false)
+		}
 		sk, err := s.store.SaveSkill(ctx, p)
 		if err != nil {
 			return nil, err
 		}
 		// Also materialize SKILL.md on disk under dataDir/skills for local inspection.
-		_, skillsRoot, err := s.skillCopyRoot(ctx, sk)
-		if err != nil {
-			skillsRoot = filepath.Join(s.cfg.DataDir, "skills")
-		}
 		_, _ = workspace.SaveSkill(skillsRoot, sk)
 		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, sk.ID, protocol.HintScopes{ProjectID: sk.ProjectID})
 		return sk, nil
@@ -754,11 +771,11 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		sk, err := s.store.GetSkill(ctx, p.ID)
 		if err == nil {
 			deleteRow := func() error { return s.store.DeleteSkill(ctx, p.ID) }
-			base, root, rerr := s.skillCopyRoot(ctx, sk)
-			if rerr != nil {
-				return nil, rerr
+			base, dir, derr := s.savedSkillFolder(ctx, sk)
+			if derr != nil {
+				return nil, derr
 			}
-			if dir := workspace.SkillCopyDir(root, sk.Name); dir != "" {
+			if dir != "" {
 				res.MovedTo, err = s.skillRegistry.MoveAway(base, dir, deleteRow)
 			} else {
 				err = deleteRow()
@@ -1036,6 +1053,57 @@ func (s *Server) skillCopyRoot(ctx context.Context, sk protocol.Skill) (base, ro
 	}
 	base = filepath.Clean(proj.RootPath)
 	return base, filepath.Join(base, ".agents", "skills"), nil
+}
+
+// savedSkillFolder returns the folder that belongs to a saved skill, and the
+// project or data directory that it is in. The folder is "" if there is none, or
+// if another saved skill has the same one: older hubs let two share it.
+func (s *Server) savedSkillFolder(ctx context.Context, sk protocol.Skill) (base, dir string, err error) {
+	base, root, err := s.skillCopyRoot(ctx, sk)
+	if err != nil {
+		return "", "", err
+	}
+	other, err := s.otherSkillInFolder(ctx, root, sk)
+	if err != nil {
+		return "", "", err
+	}
+	dir = workspace.SkillCopyDir(root, sk.Name)
+	if _, serr := os.Lstat(filepath.Join(dir, "SKILL.md")); serr != nil || other != "" {
+		dir = ""
+	}
+	return base, dir, nil
+}
+
+// otherSkillInFolder returns the name of another saved skill whose copy goes to
+// the folder that sk gets in root, or "".
+func (s *Server) otherSkillInFolder(ctx context.Context, root string, sk protocol.Skill) (string, error) {
+	dir := workspace.SkillCopyDir(root, sk.Name)
+	if dir == "" {
+		return "", nil
+	}
+	saved, err := s.store.ListSkills(ctx, protocol.SkillListParams{})
+	if err != nil {
+		return "", err
+	}
+	for _, o := range saved {
+		if o.ID == sk.ID || workspace.SkillCopyDir(root, o.Name) != dir {
+			continue
+		}
+		if _, oroot, oerr := s.skillCopyRoot(ctx, o); oerr == nil && sameFolder(oroot, root) {
+			return o.Name, nil
+		}
+	}
+	return "", nil
+}
+
+// sameFolder reports whether two paths lead to one folder, also over a link.
+func sameFolder(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
 }
 
 // skillOnDisk finds a skill by the ID that skill.list gives one on disk.

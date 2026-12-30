@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/daemon/server"
@@ -152,7 +153,13 @@ func TestSkillsOfNovaCanBeRemoved(t *testing.T) {
 		return sk.ID
 	}
 	save("global", "")
-	here, nowhere := save("project", proj.ID), save("project", bare.ID)
+	here := save("project", proj.ID)
+	// Older hubs saved this one, with its copy in the global one's folder.
+	old, err := srv.Store().SaveSkill(ctx, protocol.SkillSaveParams{Name: "both", Scope: "project", ProjectID: bare.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowhere := old.ID
 	global, inProject := filepath.Join(data, "skills", "both"), filepath.Join(project, ".agents", "skills", "both")
 	refused := func(why string) {
 		t.Helper()
@@ -215,5 +222,105 @@ func TestSkillsOfNovaCanBeRemoved(t *testing.T) {
 	}
 	if _, err := cli.SkillInstall(ctx, install); err != nil || !there(one) {
 		t.Errorf("installing again: %v", err)
+	}
+}
+
+// A folder belongs to one saved skill. A second one that would get it, by a name
+// that leads to the same folder, is refused. Of two that share one since an older
+// hub, removing the first leaves the folder to the other (CAP-186).
+func TestSavedSkillsDontShareAFolder(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("HOME", t.TempDir())
+	data, project := t.TempDir(), t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(project, link); err != nil {
+		t.Skip(err)
+	}
+	srv, err := server.New(server.Config{DataDir: data, ListenAddr: "127.0.0.1:0", SkipLock: true, SkipWriteFiles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(ctx)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	ids := map[string]string{}
+	for name, root := range map[string]string{"real": project, "linked": link} {
+		p, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: name, RootPath: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[name] = p.ID
+	}
+	save := func(p protocol.SkillSaveParams) *protocol.Skill {
+		t.Helper()
+		sk, err := cli.SkillSave(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sk
+	}
+	first := save(protocol.SkillSaveParams{Name: "Tidy up", Scope: "global", Content: "first"})
+	save(protocol.SkillSaveParams{Name: "Tidy up", Scope: "project", ProjectID: ids["real"], Content: "the project's"})
+	file := filepath.Join(data, "skills", "tidy-up", "SKILL.md")
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for why, p := range map[string]protocol.SkillSaveParams{
+		"another name":  {Name: "tidy-up", Scope: "global"},
+		"the same name": {Name: "Tidy up"},
+		"another scope": {Name: "tidy.up", Scope: "drive"},
+		"over a link":   {Name: "tidy-up", Scope: "project", ProjectID: ids["linked"]},
+	} {
+		if _, err := cli.SkillSave(ctx, p); err == nil || !strings.Contains(err.Error(), `"Tidy up"`) {
+			t.Errorf("%s: %v", why, err)
+		}
+	}
+	if rows, err := srv.Store().ListSkills(ctx, protocol.SkillListParams{}); err != nil || len(rows) != 2 {
+		t.Errorf("the database has %+v, %v", rows, err)
+	}
+	if now, err := os.ReadFile(file); err != nil || string(now) != string(before) {
+		t.Errorf("the copy has %q, %v", now, err)
+	}
+	save(protocol.SkillSaveParams{ID: first.ID, Name: "Tidy up", Scope: "drive", Content: "first"}) // Itself is no other.
+
+	second, err := srv.Store().SaveSkill(ctx, protocol.SkillSaveParams{Name: "tidy-up", Scope: "global", Content: "second"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := func(id string) string {
+		t.Helper()
+		res, err := cli.SkillList(ctx, protocol.SkillListParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sk := range res.Skills {
+			if sk.ID == id && sk.Removable {
+				return sk.Folder
+			}
+		}
+		t.Fatalf("%s isn't listed as removable: %+v", id, res.Skills)
+		return ""
+	}
+	if a, b := folder(first.ID), folder(second.ID); a != "" || b != "" {
+		t.Errorf("the shared folder is listed as %q and %q", a, b)
+	}
+	if res, err := cli.SkillDelete(ctx, first.ID); err != nil || res.MovedTo != "" {
+		t.Errorf("removing the first: %+v, %v", res, err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Error("the other's folder went away")
+	}
+	// The first wrote the copy last. It isn't a skill of its own.
+	if res, err := cli.SkillList(ctx, protocol.SkillListParams{Scope: "global"}); err != nil || len(res.Skills) != 1 || res.Skills[0].ID != second.ID {
+		t.Errorf("after removing the first: %+v, %v", res, err)
+	}
+	if got := folder(second.ID); got != filepath.Dir(file) {
+		t.Errorf("left alone, the second has the folder %q", got)
+	}
+	if res, err := cli.SkillDelete(ctx, second.ID); err != nil || res.MovedTo == "" {
+		t.Errorf("removing the second: %+v, %v", res, err)
 	}
 }

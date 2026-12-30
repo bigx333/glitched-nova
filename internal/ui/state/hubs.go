@@ -257,6 +257,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.Skills = nil
 	s.SkillRegistryResults = nil
 	s.SkillRegistryQuery = ""
+	s.skillSearchAgain = false
 	s.SkillSearchLoading = false
 	s.SkillInstallBusy = make(map[string]bool)
 	s.SkillUpdates = nil

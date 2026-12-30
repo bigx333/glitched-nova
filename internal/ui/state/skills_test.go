@@ -84,6 +84,7 @@ type skillRemover struct {
 	fail     error
 	asked    []string
 	searched []string
+	during   func() // runs while the next search is under way
 }
 
 func (r *skillRemover) Call(_ context.Context, method string, params, result any) error {
@@ -96,6 +97,11 @@ func (r *skillRemover) Call(_ context.Context, method string, params, result any
 
 func (r *skillRemover) SkillSearch(_ context.Context, p protocol.SkillSearchParams) (*protocol.SkillSearchResult, error) {
 	r.searched = append(r.searched, p.Query)
+	if during := r.during; during != nil {
+		r.during = nil
+		during()
+		return &protocol.SkillSearchResult{Skills: []protocol.SkillRegistryItem{{ID: "r", SkillID: "tidy", Installed: true}}}, nil
+	}
 	return &protocol.SkillSearchResult{Skills: []protocol.SkillRegistryItem{{ID: "r", SkillID: "tidy"}}}, nil
 }
 
@@ -163,6 +169,17 @@ func TestRemoveSkill(t *testing.T) {
 	}
 	if len(s.Toasts) != 1 || s.Toasts[0].Kind != ToastSuccess || !strings.Contains(s.Toasts[0].Body, "/data/removed-skills/1/tidy") {
 		t.Errorf("toasts %+v", s.Toasts)
+	}
+
+	// A search that began before the removal still calls the skill installed,
+	// so it runs once more.
+	list(ours)
+	hub.searched, s.SkillRegistryResults = nil, nil
+	yes := ask()
+	hub.during = yes
+	s.SearchSkills("ti")
+	if len(hub.searched) != 2 || s.SkillSearchLoading || len(s.SkillRegistryResults) != 1 || s.SkillRegistryResults[0].Installed {
+		t.Errorf("searched for %v, directory %+v", hub.searched, s.SkillRegistryResults)
 	}
 }
 
