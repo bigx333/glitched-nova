@@ -734,13 +734,13 @@ send_pair_intent() {
 }
 
 # A link never pairs by itself: it fills in the form, and Connect is to be
-# tapped. This taps it for a hub on this computer, once the form has its address
-# and its code, and says that Connect leads there. Should another link change the form after that, Connect
+# tapped. This taps it on an emulator, for a hub on this computer, once the form
+# has its address and its code, and says that Connect leads there. Should another link change the form after that, Connect
 # takes no tap for a moment.
 tap_connect() {
   local serial="$1"
   local pkg="$2"
-  if ! is_loopback_url "${TARGET_HUB_URL}"; then
+  if [[ "${serial}" != emulator-* ]] || ! is_loopback_url "${TARGET_HUB_URL}"; then
     info "Check the hub's address on the device, and tap Connect."
     return 0
   fi
