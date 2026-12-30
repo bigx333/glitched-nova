@@ -129,7 +129,7 @@ type CrewView struct {
 	Filter     CrewGroup
 
 	Rows     []CrewRow
-	NoMatch  bool // no crew pass the filter
+	NoMatch  bool // the filter leaves no rows
 	Left     int  // rows behind "Show more"
 	Expanded bool // "Show less" has rows to take away
 }
@@ -235,6 +235,6 @@ func (l *CrewList) View(st *AppState, crew []protocol.Thread, hold bool) CrewVie
 		l.expanded = page.extra > 0 && len(rows)+v.Left > crewFirstRows+crewSlackRows
 	}
 	v.Expanded = l.expanded
-	v.NoMatch = v.ShowFilter && v.Counts[page.filter] == 0
+	v.NoMatch = v.ShowFilter && len(rows) == 0
 	return v
 }

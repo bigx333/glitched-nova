@@ -329,9 +329,10 @@ func TestCrewListPaging(t *testing.T) {
 
 func TestCrewListShortAndEmpty(t *testing.T) {
 	l := openCrewList(t, 720, &archiveBackend{}, crewMember("one", working, 1), crewMember("two", idle, 2))
-	if l.tt.HasText("All 2") || l.tt.HasText("Show more") {
+	if l.tt.HasText("Idle 1") || l.tt.HasText("Show more") {
 		t.Errorf("a very short list needs no controls; texts=%q", l.tt.Texts())
 	}
+	l.wantRows("without a filter", "one two")
 	l.wantTexts("1 working")
 	// The filter does not push rows down under the pointer. Once there it stays.
 	if err := l.tt.Hover("two"); err != nil {
@@ -372,14 +373,22 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	be := &archiveBackend{}
 	be.fail.Store(true)
 	l = openCrewList(t, 720, be, crew...)
-	if l.tt.HasText("Show more") {
-		t.Error("ten rows need no paging")
-	}
 	l.wantTexts("No working crew.")
+	l.click("Idle 10")
+	if l.tt.HasText("Show more") || len(strings.Fields(l.rows())) != 10 {
+		t.Errorf("ten rows need no paging; texts=%q", l.tt.Texts())
+	}
 	l.click("Done 0")
 	if !l.tt.HasText("Couldn't load archived crew") {
 		t.Errorf("a failed fetch is not shown; texts=%q", l.tt.Texts())
 	}
+	// One that needs the user stays in sight, and then nothing says there is none.
+	l.set("c3", func(t *protocol.Thread) { t.NeedsAttention = true })
+	l.wantRows("needs you in an empty group", "c3")
+	if l.tt.HasText("No done crew.") {
+		t.Error("the row above it is there")
+	}
+	l.set("c3", func(t *protocol.Thread) { t.NeedsAttention = false })
 	be.fail.Store(false)
 	be.archived = []protocol.Thread{archived(crewMember("a-1", idle, 3))}
 	l.click("Retry")
