@@ -94,7 +94,7 @@ func (s *AppState) StartPullsSync(projectID string) (finish func(now time.Time, 
 		case err != nil:
 			ps.Failures++
 			ps.RetryAt = now.Add(PullsRetryDelay(ps.Failures))
-		case created != s.PullsCreated():
+		case created != s.PullsCreated() && !res.MissingFolder:
 			// A PR created meanwhile may be missing from this list: merge
 			// to keep it, and leave FetchedAt at the last full list so the
 			// next due poll replaces.

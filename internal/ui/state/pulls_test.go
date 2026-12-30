@@ -134,9 +134,11 @@ func TestPullsOfAMissingFolder(t *testing.T) {
 	} {
 		s := NewAppState(nil)
 		s.Pulls = []protocol.PullRequest{{ID: "a#1", ProjectID: "pa"}, {ID: "b#1", ProjectID: "pb"}}
-		s.StartPullsSync("pa")(time.Now(), c.res, c.err)
+		finish := s.StartPullsSync("pa")
+		s.AddCreatedPull(protocol.PullRequest{ID: "b#2", ProjectID: "pb"}) // Meanwhile, in another project.
+		finish(time.Now(), c.res, c.err)
 		p := s.ProjectPullsSync("pa")
-		if p.NoFolder != c.gone || (p.Err == nil) != c.gone || (len(s.Pulls) == 1) != c.gone {
+		if p.NoFolder != c.gone || (p.Err == nil) != c.gone || (len(s.Pulls) == 2) != c.gone {
 			t.Errorf("%s: %+v, %d pull requests", name, *p, len(s.Pulls))
 		}
 	}
