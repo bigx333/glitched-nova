@@ -792,11 +792,10 @@ func (s *Store) deleteThreadCopy(ctx context.Context, hostID, threadID string, c
 	if err != nil {
 		return err
 	}
-	const own = ` WHERE thread_id = ?1 AND NOT EXISTS (SELECT 1 FROM remote_threads_replica WHERE thread_id = ?1 AND host_id <> ?2)`
 	args := []any{threadID, hostID}
 	_, err = s.writer.Transaction(ctx, []sqlite.Statement{
-		{SQL: `DELETE FROM remote_messages_replica` + own, Args: args},
-		{SQL: `DELETE FROM remote_turn_items_replica` + own, Args: args},
+		{SQL: `DELETE FROM remote_messages_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
+		{SQL: `DELETE FROM remote_turn_items_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
 		{SQL: `DELETE FROM remote_threads_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
 		{SQL: `DELETE FROM remote_visuals_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
 	})

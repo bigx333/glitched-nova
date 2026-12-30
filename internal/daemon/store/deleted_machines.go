@@ -93,12 +93,17 @@ func stillKept(ctx context.Context, m protocol.DeletedMachine) func(*sqlite.DB) 
 		m.HostID, m.SandboxID, timeToInt64(m.DeletedAt))
 }
 
+// keptThreads selects the threads that the hub has anything of from the host ?1.
+const keptThreads = `SELECT thread_id FROM remote_threads_replica WHERE host_id = ?1
+	UNION SELECT thread_id FROM remote_messages_replica WHERE host_id = ?1
+	UNION SELECT thread_id FROM remote_turn_items_replica WHERE host_id = ?1
+	UNION SELECT thread_id FROM remote_visuals_replica WHERE host_id = ?1`
+
 // DeleteKeptChats removes every chat kept from a deleted machine, but not what is
 // of another host by now. This and the next two return ErrNotFound if m was
 // forgotten meanwhile.
 func (s *Store) DeleteKeptChats(ctx context.Context, m protocol.DeletedMachine) error {
-	rows, err := s.readQuery(ctx, `SELECT thread_id FROM remote_threads_replica WHERE host_id = ?1
-		UNION SELECT thread_id FROM remote_visuals_replica WHERE host_id = ?1`, m.HostID)
+	rows, err := s.readQuery(ctx, keptThreads, m.HostID)
 	if err != nil {
 		return err
 	}
@@ -107,7 +112,7 @@ func (s *Store) DeleteKeptChats(ctx context.Context, m protocol.DeletedMachine) 
 			return err
 		}
 	}
-	return nil
+	return s.lockedIf(ctx, stillKept(ctx, m), func(*sqlite.DB) error { return nil }) // There may be no chats.
 }
 
 // ForgetEmptyMachine removes the record of m if nothing else is left of it: no
@@ -115,7 +120,7 @@ func (s *Store) DeleteKeptChats(ctx context.Context, m protocol.DeletedMachine) 
 func (s *Store) ForgetEmptyMachine(ctx context.Context, m protocol.DeletedMachine) error {
 	return s.writeIf(ctx, hasRow(ctx, `SELECT 1 FROM deleted_machines m WHERE host_id = ?1 AND sandbox_id = ?2 AND deleted_at = ?3
 		AND NOT EXISTS (SELECT 1 FROM hosts WHERE id = ?1)
-		AND NOT EXISTS (SELECT 1 FROM remote_threads_replica WHERE host_id = ?1)
+		AND NOT EXISTS (`+keptThreads+`)
 		AND NOT EXISTS (`+peerSubagentsOnHost+`)`, m.HostID, m.SandboxID, timeToInt64(m.DeletedAt)),
 		sqlite.Statement{SQL: `DELETE FROM deleted_machines WHERE host_id = ?`, Args: []any{m.HostID}})
 }

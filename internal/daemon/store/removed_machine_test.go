@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -233,6 +234,9 @@ func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
 	if err := s.ForgetEmptyMachine(ctx, earlier); !errors.Is(err, ErrNotFound) {
 		t.Errorf("forget an earlier record: %v", err)
 	}
+	if err := s.DeleteKeptChats(ctx, earlier); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete no chats of an earlier record: %v", err)
+	}
 	if err := s.ForgetEmptyMachine(ctx, m); err != nil {
 		t.Error(err)
 	}
@@ -307,6 +311,9 @@ func TestForgetLeavesTheVisualsOfAFork(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if err := s.ForgetEmptyMachine(ctx, m); !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s, moved %t: forget a machine with visuals: %v", name, moved, err)
+			}
 			if err := forget(s, m); err != nil {
 				t.Fatal(err)
 			}
@@ -326,6 +333,65 @@ func TestForgetLeavesTheVisualsOfAFork(t *testing.T) {
 				t.Errorf("%s, moved %t: the fork's file: %v, the machine's: %v", name, moved, live, old)
 			}
 		}
+	}
+}
+
+// An older page from a fork takes over the chat, but the rows that only the
+// original had stay the original's. Forgetting one leaves those of the other.
+func TestForgetLeavesTheMessagesOfTheOther(t *testing.T) {
+	ctx := context.Background()
+	for _, first := range []string{"h", "fork"} {
+		s, err := Open(ctx, Options{DataDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		at := time.Now()
+		page := func(id string, at time.Time) protocol.MessageListResult {
+			return protocol.MessageListResult{
+				Messages:  []protocol.Message{{ID: id, ThreadID: "th", Role: protocol.RoleUser, Text: id, CreatedAt: at}},
+				TurnItems: []protocol.TurnItem{{ID: "item-" + id, ThreadID: "th", CreatedAt: at}},
+			}
+		}
+		if err := errors.Join(
+			s.UpsertRemoteThreadHistoryCache(ctx, "h", protocol.MessageListParams{ThreadID: "th"}, page("h", at)),
+			s.UpsertRemoteThreadHistoryCache(ctx, "fork", protocol.MessageListParams{ThreadID: "th", BeforeID: "h"}, page("fork", at.Add(-time.Minute))),
+		); err != nil {
+			t.Fatal(err)
+		}
+		left := func(want ...string) {
+			t.Helper()
+			for _, table := range []string{"remote_messages_replica", "remote_turn_items_replica"} {
+				rows, err := s.readQuery(ctx, `SELECT host_id FROM `+table+` ORDER BY host_id`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, r := range rows.Values {
+					got = append(got, asString(r[0]))
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s first: %s has rows of %v, want %v", first, table, got, want)
+				}
+			}
+		}
+		left("fork", "h")
+		second := map[string]string{"h": "fork", "fork": "h"}[first]
+		m := protocol.DeletedMachine{HostID: first, DeletedAt: at}
+		if _, err := s.KeepDeletedMachine(ctx, m, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ForgetEmptyMachine(ctx, m); !errors.Is(err, ErrNotFound) {
+			t.Errorf("forget %s as empty: %v", first, err)
+		}
+		if err := s.DeleteKeptChats(ctx, m); err != nil {
+			t.Error(err)
+		}
+		left(second)
+		if err := s.DeleteRemoteThreadHistoryCache(ctx, second, "th"); err != nil {
+			t.Error(err)
+		}
+		left()
 	}
 }
 
