@@ -755,4 +755,18 @@ func TestKeepBothIsTheOnlyWrite(t *testing.T) {
 	if ds.Changing("vol", "1.md")() || ds.Changing("vol", "1-2.md")() {
 		t.Error("a file is busy after the answer")
 	}
+
+	// Nor does Keep Both begin while the first file is saved.
+	hub, st, ds, _, _ = conflict(t)
+	writes = len(hub.writes)
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			st.Modal.OnAlt()
+		}
+	}
+	st.Modal.OnConfirm()
+	if n := len(hub.writes) - writes; n != 1 || hub.writes[writes].Path != "1.md" || ds.Modified("vol", "1.md") != nil {
+		t.Errorf("wrote %+v", hub.writes[writes:])
+	}
 }
