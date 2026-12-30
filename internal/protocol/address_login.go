@@ -8,11 +8,11 @@ import (
 
 // addressLogin matches an address up to its host. Its last form is a password
 // with a "/" in it, which must not look like a port and a path.
-var addressLogin = regexp.MustCompile(`^((?:(?i:remote):\s*)?([A-Za-z][A-Za-z0-9+.-]*)://)([^/?#:@\[]*)(?:[^/?#]*|:\d*[^\d/?#@].*?)@`)
+var addressLogin = regexp.MustCompile(`^((?i:remote:\s*)?(?:[\w-]+::)?([A-Za-z][A-Za-z0-9+.-]*)://)([^/?#:@\[]*)(?:[^/?#]*|:\d*[^\d/?#@].*?)@`)
 
 // webQuery matches a web address with a query or fragment. Elsewhere "?" and "#"
 // are part of the path.
-var webQuery = regexp.MustCompile(`^((?i:remote:\s*)?(?i:https?)://[^?#]*)[?#].*`)
+var webQuery = regexp.MustCompile(`^((?i:remote:\s*)?(?:[\w-]+::)?(?i:https?)://[^?#]*)[?#].*`)
 
 // WithoutLogin returns the address of a repository without the user name and
 // password or token in it. A web address also loses its query and fragment, which
