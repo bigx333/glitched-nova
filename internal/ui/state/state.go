@@ -297,7 +297,8 @@ type AppState struct {
 	// settingPicks has the unanswered changes per thread (see
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
-	issueMoves   map[string]bool // the issues whose move is unanswered
+	issueEdits   map[issueOnHub]*issueEdits
+	issueSending InFlight // of relations, by hub and issue
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
@@ -436,7 +437,7 @@ type AppState struct {
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
 	prefsSaveMu             sync.Mutex
-	pendingPrefs            *prefsSave
+	pendingPrefs            []*prefsSave
 	prefsSeq                atomic.Uint64            // saves begun and ended
 	hubPrefs                *protocol.AppPreferences // what the hub has, as far as known
 	prefsSaving             bool
@@ -482,6 +483,9 @@ type AppState struct {
 	threadUsageLoading map[string]bool
 	threadUsageAt      map[string]time.Time
 	rateLimitGen       int
+
+	hubSwitchSeq uint64 // see AskForHubSwitch
+
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
@@ -2894,6 +2898,16 @@ func (s *AppState) threadHostID(threadID string) string {
 func (s *AppState) ThreadHostOnline(threadID string) bool {
 	h, ok := s.HostByID(s.threadHostID(threadID))
 	return ok && h.Status == protocol.HostStatusOnline
+}
+
+// RequestsListed reports whether a hub-wide list of requests, which couldn't ask
+// the failed hosts, has those of threadID. It isn't sure for an unknown thread.
+func (s *AppState) RequestsListed(threadID string, failed []string) bool {
+	th, ok := s.KnownThread(threadID)
+	if !ok {
+		return len(failed) == 0
+	}
+	return !s.hostUnreachable(th.HostID, failed)
 }
 
 // hostUnreachable reports whether hostID is in failed or is a known remote

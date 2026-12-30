@@ -112,7 +112,7 @@ func renderMoreList(s *Shell) {
 			s.openPage(key, "")
 		})
 	}
-	main := slices.DeleteFunc(slices.Clone(phonePages), func(p phonePage) bool { return p.InThread || strings.HasPrefix(p.Key, settingsPrefix) })
+	main := slices.DeleteFunc(slices.Clone(phonePages), func(p phonePage) bool { return p.InThread || p.Key == searchPage || strings.HasPrefix(p.Key, settingsPrefix) })
 	if len(main) > 0 {
 		Group(func() {
 			for _, p := range main {

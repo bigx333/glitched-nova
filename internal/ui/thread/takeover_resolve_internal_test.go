@@ -25,7 +25,7 @@ func TestResolveRuntimeRequestClearsEveryThreadCopy(t *testing.T) {
 	st.Captains = []protocol.Thread{capThread}
 	st.ActiveRequests["cap"] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: "cap", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending}}
 
-	resolveRuntimeRequest(st, "cap", "r1", protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{})
+	st.ResolveRequest(st.ActiveRequests["cap"][0], protocol.RuntimeRequestResolution{})
 
 	for name, th := range map[string]protocol.Thread{"threads": st.Threads[0], "captains": st.Captains[0]} {
 		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
@@ -43,7 +43,7 @@ func TestInAppAnswerOutranksAnOlderPendingSnapshot(t *testing.T) {
 	st.ActiveRequests["t"] = []protocol.RuntimeRequest{pending}
 
 	token := st.RequestsSeq() // hydrate fetches request.list here
-	resolveRuntimeRequest(st, "t", "r1", protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{})
+	st.ResolveRequest(pending, protocol.RuntimeRequestResolution{})
 	aged := time.Now().Add(-10 * time.Second) // the snapshot lands well after the answer
 	st.ActiveRequests["t"][0].ResolvedAt = &aged
 

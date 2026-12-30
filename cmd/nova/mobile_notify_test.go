@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-type phoneNote struct{ id, title, subtitle string }
+type phoneNote struct{ id, title, subtitle, body string }
 
 // fakePhone stands in for the system. The test runs what is sent to the UI.
 type fakePhone struct {
@@ -23,6 +24,7 @@ type fakePhone struct {
 	allowed bool // Changed only while no check runs.
 	answer  bool // What the user says when asked.
 	saved   []bool
+	open    map[string]string // What was saved of it.
 	held    int
 }
 
@@ -36,10 +38,12 @@ func newFakePhone(want, allowed bool) *fakePhone {
 		st: st, sh: mobile.NewShell(),
 		allowed: func() bool { return f.allowed },
 		ask:     func() bool { f.allowed = f.answer; return f.answer },
-		show: func(id, title, subtitle, _ string) error {
-			f.notes <- phoneNote{id, title, subtitle}
+		show: func(id, title, subtitle, body string) error {
+			f.notes <- phoneNote{id, title, subtitle, body}
 			return nil
 		},
+		remove:      func(id string) { f.notes <- phoneNote{id: id} },
+		saveOpen:    func(open map[string]string) { f.open = open },
 		save:        func(on bool) { f.saved = append(f.saved, on) },
 		keepRunning: func(string) func() { f.held++; return func() { f.held-- } },
 		dispatch:    func(fn func()) { f.ui <- fn },
@@ -77,7 +81,7 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 	}
 
 	ask()
-	want("a question", "Nova needs your input", "Ship it?")
+	want("a question", "Nova needs your input", "Deploy")
 	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
 	want("the end of a run", "Turn completed", "Deploy")
 
@@ -124,10 +128,187 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 	}
 }
 
+// A notification that asks for an answer goes once there is one, given here or on
+// another device, also after the system has ended the app.
+func TestPhoneRemovesAnsweredRequests(t *testing.T) {
+	f := newFakePhone(true, true)
+	st := f.n.st
+	b := newClientBackend(nil)
+	b.setPhoneNotifier(f.n)
+	st.Threads = []protocol.Thread{{ID: "a", Title: "A"}, {ID: "b", Title: "B"}}
+	set := func(threadID, id string, status protocol.RuntimeRequestStatus) {
+		st.ActiveRequests[threadID] = []protocol.RuntimeRequest{{ID: id, ThreadID: threadID, Title: "Allow Bash", Description: "Build", Status: status}}
+	}
+	next := func(want phoneNote) {
+		t.Helper()
+		select {
+		case got := <-f.notes:
+			if got != want {
+				t.Fatalf("got %+v, want %+v", got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("nothing came, want %+v", want)
+		}
+	}
+	list := func() { b.tellOfNewRequests(st, nil, false, func(string) bool { return false }) }
+	idA, idB := f.n.link("a"), f.n.link("b")
+
+	set("a", "1", protocol.RequestStatusPending)
+	list()
+	next(phoneNote{idA, "Nova needs your input", "A", "Allow Bash: Build"})
+	set("b", "1", protocol.RequestStatusPending)
+	list()
+	next(phoneNote{idB, "Nova needs your input", "B", "Allow Bash: Build"})
+	set("a", "1", protocol.RequestStatusResolved)
+	list()
+	next(phoneNote{id: idA})
+	if len(f.open) != 2 {
+		t.Fatalf("saved %v before it was sure to be gone", f.open)
+	}
+	f.runUI()
+	if len(f.open) != 1 || f.open[idB] != "b/1" {
+		t.Fatalf("saved %v", f.open)
+	}
+
+	// The end of a run takes the place of the request, and stays.
+	b.tellOfRunEnd(st, "b", protocol.RunStatusCompleted, "")
+	next(phoneNote{idB, "Turn completed", "B", "Your agent finished its run."})
+	set("b", "1", protocol.RequestStatusResolved)
+	list()
+
+	// The app starts again, first on another hub.
+	f.n.open = map[string]string{idA: "a/2", idB: "b/2"}
+	set("b", "2", protocol.RequestStatusPending)
+	b.noteRequest("b/2", true)
+	delete(st.ActiveRequests, "a")
+	st.ActiveHub.ID = "hub-2"
+	f.n.forgetAnswered(func(string) bool { return true })
+	st.ActiveHub.ID = "hub-1"
+	// The hub couldn't ask the machine of a, or only one thread was listed.
+	st.Hosts = []protocol.Host{{ID: "box", Status: protocol.HostStatusOnline}}
+	st.Threads[0].HostID = "box"
+	list()
+	snapshot := func(failed ...string) {
+		f.n.forgetAnswered(func(threadID string) bool { return st.RequestsListed(threadID, failed) })
+	}
+	snapshot("box")
+	threads := st.Threads
+	st.Threads = nil // Not known yet.
+	snapshot("box")
+	st.Threads = threads
+	if <-f.n.posted; len(f.notes) != 0 {
+		t.Fatalf("removed %+v, which may still be open", <-f.notes)
+	}
+	snapshot("other")
+	next(phoneNote{id: idA})
+	// The next request comes before the removal is known to be done.
+	set("a", "3", protocol.RequestStatusPending)
+	list()
+	next(phoneNote{idA, "Nova needs your input", "A", "Allow Bash: Build"})
+	f.runUI()
+	if <-f.n.posted; len(f.notes) != 0 || len(f.open) != 2 || f.open[idA] != "a/3" {
+		t.Fatalf("%d more changes, saved %v", len(f.notes), f.open)
+	}
+}
+
+// The app starts while the hub can't reach a machine, and the request there is
+// answered elsewhere. The notification goes once the machine is back.
+func TestPhoneRemovesAnAnsweredRequestOnceItsHostIsBack(t *testing.T) {
+	for name, back := range map[string]func(r *cdcRefresher) error{
+		"host list":          func(r *cdcRefresher) error { return r.refreshTable(protocol.HintEvent{Table: protocol.TableHosts}) },
+		"still pending here": func(r *cdcRefresher) error { return r.refreshTable(protocol.HintEvent{Table: protocol.TableHosts}) },
+		"events again": func(r *cdcRefresher) error {
+			r.enqueue(protocol.HintEvent{Table: protocol.TableThreads, HostIsBack: true})
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var online atomic.Bool
+			hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+				status, failed := protocol.HostStatusOnline, []string(nil)
+				if !online.Load() {
+					status, failed = protocol.HostStatusOffline, []string{"box"}
+				}
+				switch method {
+				case protocol.MethodRequestList:
+					if n > 1 { // Of one thread, it says nothing of hosts.
+						failed = nil
+					}
+					return protocol.RequestListResult{FailedHostIDs: failed}, nil
+				case protocol.MethodHostList:
+					return protocol.HostListResult{Hosts: []protocol.Host{{ID: "box", Kind: protocol.HostKindMachine, Status: status}}}, nil
+				}
+				return nil, nil
+			})
+			b, st, ui := hub.dial(t)
+			f := newFakePhone(true, true)
+			f.n.st, f.n.dispatch = st, func(fn func()) { b.dispatchUI(st, fn) }
+			b.setPhoneNotifier(f.n)
+			id := f.n.link("th")
+			ui.run(func() { f.n.open = map[string]string{id: "th/1"} })
+			if err := b.Hydrate(t.Context(), st); err != nil {
+				t.Fatal(err)
+			}
+			r := newCDCRefresher(t.Context(), b, st)
+			defer r.stop()
+			// A list of the thread alone doesn't tell.
+			if err := r.refreshTable(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Scopes: protocol.HintScopes{ThreadID: "th"}}); err != nil {
+				t.Fatal(err)
+			}
+			ui.eventually(t, "the thread's list", func() bool { return st.ActiveRequests["th"] != nil })
+			ui.run(func() {
+				if f.n.posted != nil {
+					t.Error("removed what may still be open")
+				}
+			})
+			if name == "still pending here" { // Its thread was deleted elsewhere.
+				ui.run(func() {
+					st.ReconcileRuntimeRequests("th", []protocol.RuntimeRequest{{ID: "1", ThreadID: "th", Status: protocol.RequestStatusPending}}, false)
+				})
+			}
+			online.Store(true)
+			if err := back(r); err != nil {
+				t.Fatal(err)
+			}
+			ui.eventually(t, "the removal", func() bool { return len(f.notes) == 1 && len(f.n.open) == 0 })
+			if got := <-f.notes; got != (phoneNote{id: id}) {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
+func TestRequestText(t *testing.T) {
+	const permission = protocol.RequestKindPermission
+	ask := []protocol.ClarifyQuestion{{Prompt: "Which version?"}}
+	for want, req := range map[string]protocol.RuntimeRequest{
+		"Allow Bash: Build":          {Title: "Allow Bash", Description: "Build"},
+		"Version: Which version?":    {Title: "Version", Questions: ask},
+		"Which version?":             {Questions: ask},
+		"Allow Bash":                 {Title: "Allow Bash"},
+		"Same":                       {Title: "Same", Description: "Same"},
+		"Open the thread to answer.": {},
+
+		// A permission or a request for secrets says no more than its kind.
+		"Allow command execution":     {Kind: permission, Title: "Allow command execution", Command: "cat .env"},
+		"Permission requested":        {Kind: permission, Title: "rm x", Description: `[{"content":"x"}]`, RawInput: true},
+		"Permission requested: Look":  {Kind: permission, Title: "`cat  .env`", Description: "Look", Command: "cat .env"},
+		"Allow execute":               {Kind: permission, Title: "Allow execute", Description: "curl -H 'Auth…", Command: "curl -H 'Authorization: x' example.com"},
+		"Allow run":                   {Kind: permission, Title: "Allow run", Description: "curl -H  'Auth...", Command: "curl -H 'Authorization: x' example.com"},
+		"Send a message to A?":        {Kind: permission, Title: "Send a message to A?", Description: "The message", ToolName: protocol.ToolCrossThreadSend},
+		"Allow Bash: Read the config": {Kind: permission, Title: "Allow Bash", Description: "Read the config", Command: "cat .env"},
+		"Credentials requested":       {Kind: protocol.RequestKindEnvRequest, Title: "Credentials requested", Questions: ask, EnvFields: []protocol.EnvRequestField{{Key: "KEY"}}},
+	} {
+		if got := requestText(req); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
 func TestPhoneNotificationOpensItsThread(t *testing.T) {
 	f := newFakePhone(true, true)
 	st, sh := f.n.st, f.n.sh
-	f.n.tell("th", "Turn completed", "", "")
+	f.n.tell("th", "", "Turn completed", "", "")
 	id := (<-f.notes).id
 	if applyMobileDeepLink(id, st, sh); sh.ActiveThreadID != "th" {
 		t.Fatalf("%s opened %q", id, sh.ActiveThreadID)

@@ -17,133 +17,6 @@ const (
 	ThreadStepNext ThreadStep = 1
 )
 
-type sidebarThreadGroup struct {
-	key       string
-	title     string
-	projectID string
-	folderID  string
-	threads   []protocol.Thread
-}
-
-func sidebarFlatGroups(threads []protocol.Thread) []sidebarThreadGroup {
-	var pinned, asks, working, settled, automations, recent []protocol.Thread
-	for _, th := range threads {
-		switch {
-		case th.Pinned:
-			pinned = append(pinned, th)
-		case th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting:
-			asks = append(asks, th)
-		case th.AtWork():
-			working = append(working, th)
-		case th.Kind == protocol.ThreadKindAutomation:
-			automations = append(automations, th)
-		case th.Settled || th.Disposition == protocol.DispositionSettled:
-			settled = append(settled, th)
-		default:
-			recent = append(recent, th)
-		}
-	}
-
-	raw := [6]sidebarThreadGroup{
-		{key: "pinned", title: "Pinned", threads: pinned},
-		{key: "asks", title: "Needs you", threads: asks},
-		{key: "working", title: "Working", threads: working},
-		{key: "recent", title: "Recent", threads: recent},
-		{key: "settled", title: "Settled", threads: settled},
-		{key: "automations", title: "Automations", threads: automations},
-	}
-	groups := make([]sidebarThreadGroup, 0, len(raw))
-	for _, g := range raw {
-		if len(g.threads) > 0 {
-			groups = append(groups, g)
-		}
-	}
-	return groups
-}
-
-func sidebarProjectGroups(st *state.AppState, threads []protocol.Thread) []sidebarThreadGroup {
-	projects := st.Projects
-	knownProj := make(map[string]bool, len(projects))
-	for _, proj := range projects {
-		knownProj[proj.ID] = true
-	}
-	byProj := make(map[string][]protocol.Thread)
-	var scratch []protocol.Thread
-	for _, th := range threads {
-		if knownProj[th.ProjectID] {
-			byProj[th.ProjectID] = append(byProj[th.ProjectID], th)
-		} else {
-			scratch = append(scratch, th)
-		}
-	}
-
-	groups := make([]sidebarThreadGroup, 0, len(projects)+1)
-	for _, proj := range projects {
-		list := byProj[proj.ID]
-		if len(list) == 0 {
-			continue
-		}
-		groups = append(groups, sidebarThreadGroup{
-			key:       "proj-" + proj.ID,
-			title:     proj.Name,
-			projectID: proj.ID,
-			threads:   list,
-		})
-		delete(byProj, proj.ID)
-	}
-	if len(scratch) > 0 {
-		groups = append(groups, sidebarThreadGroup{
-			key:     "proj-none",
-			title:   "Scratch",
-			threads: scratch,
-		})
-	}
-	return groups
-}
-
-func sidebarFolderGroups(st *state.AppState, threads []protocol.Thread) []sidebarThreadGroup {
-	folders := st.Folders
-	knownFolder := make(map[string]bool, len(folders))
-	for _, fld := range folders {
-		knownFolder[fld.ID] = true
-	}
-	byFolder := make(map[string][]protocol.Thread)
-	for _, th := range threads {
-		fid := th.FolderID
-		if fid != "" && !knownFolder[fid] {
-			fid = ""
-		}
-		byFolder[fid] = append(byFolder[fid], th)
-	}
-
-	groups := make([]sidebarThreadGroup, 0, len(folders)+1)
-	for _, fld := range folders {
-		groups = append(groups, sidebarThreadGroup{
-			key:      "fld-" + fld.ID,
-			title:    fld.Name,
-			folderID: fld.ID,
-			threads:  byFolder[fld.ID],
-		})
-	}
-	groups = append(groups, sidebarThreadGroup{
-		key:     "fld-none",
-		title:   "Unfiled",
-		threads: byFolder[""],
-	})
-	return groups
-}
-
-func sidebarGroupedThreads(st *state.AppState, threads []protocol.Thread) []sidebarThreadGroup {
-	switch st.Sidebar.ThreadGrouping {
-	case state.GroupProjects:
-		return sidebarProjectGroups(st, threads)
-	case state.GroupFolders:
-		return sidebarFolderGroups(st, threads)
-	default:
-		return sidebarFlatGroups(threads)
-	}
-}
-
 func activitySectionCollapsed(st *state.AppState, spec activitySectionSpec) bool {
 	if !spec.collapsible {
 		return false
@@ -187,18 +60,18 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 	}
 
 	appendGrouped := func() {
-		for _, g := range sidebarGroupedThreads(st, filteredSidebarThreads(st)) {
-			if st.Sidebar.CollapsedGroups[g.key] {
+		for _, g := range st.GroupThreads(st.SidebarThreads()) {
+			if st.Sidebar.CollapsedGroups[g.Key] {
 				continue
 			}
-			appendThreads(g.threads)
+			appendThreads(g.Threads)
 		}
 	}
 
 	switch st.Sidebar.Mode {
 	case state.SidebarSplit:
 		if st.Sidebar.ActiveSplitTab == state.SplitTabCaptains {
-			captains, _ := sidebarCaptains(st)
+			captains, _ := st.SidebarCaptains()
 			appendThreads(captains)
 			return out
 		}
@@ -206,10 +79,10 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 
 	case state.SidebarModeActivity:
 		if !st.Sidebar.CollapsedGroups[captainsGroupKey] {
-			captains, _ := sidebarCaptains(st)
+			captains, _ := st.SidebarCaptains()
 			appendThreads(captains)
 		}
-		buckets := collectActivityBucketsAt(st, nil, filteredSidebarThreads(st), now)
+		buckets := collectActivityBucketsAt(st, nil, st.SidebarThreads(), now)
 		for _, spec := range activitySections {
 			if activitySectionCollapsed(st, spec) {
 				continue
@@ -222,7 +95,7 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 
 	default:
 		if !st.Sidebar.CollapsedGroups[captainsGroupKey] {
-			captains, _ := sidebarCaptains(st)
+			captains, _ := st.SidebarCaptains()
 			appendThreads(captains)
 		}
 		appendGrouped()

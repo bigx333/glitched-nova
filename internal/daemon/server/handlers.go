@@ -39,6 +39,7 @@ func mapRPCError(err error) *protocol.RPCError {
 	}
 	if errors.Is(err, store.ErrNotFound) ||
 		errors.Is(err, fs.ErrNotExist) ||
+		errors.Is(err, git.ErrRepoFolderMissing) ||
 		errors.Is(err, pty.ErrSessionNotFound) ||
 		errors.Is(err, workspace.ErrVolumeNotFound) ||
 		errors.Is(err, workspace.ErrMemoryNotFound) ||
@@ -169,6 +170,9 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodProjectEnvSet,
 		protocol.MethodProjectEnvDelete:
 		return s.handleProjectRPC(ctx, req)
+
+	case protocol.MethodProjectGitHubSyncOffer, protocol.MethodProjectGitHubSyncStart, protocol.MethodProjectGitHubSyncStop:
+		return s.handleGitHubSyncRPC(ctx, req)
 
 	// --- 3. worktree.* ---
 	case protocol.MethodWorktreeList,

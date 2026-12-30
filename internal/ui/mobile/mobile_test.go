@@ -34,6 +34,7 @@ type mockMobileBackend struct {
 	archived          []string
 	pinned            []string
 	pinErr            error
+	hostTest          protocol.HostTestResult
 	moveHost          func() protocol.ThreadMoveHostResult
 	stopped           []string
 	rpcCalls          []rpcCallRecord
@@ -61,6 +62,7 @@ type mockMobileBackend struct {
 	listMessagesCalls int
 	listMessagesErr   error
 	messages          map[string][]protocol.Message // what ListMessages returns
+	files             []string                      // what a search for files finds
 }
 
 type rpcCallRecord struct {
@@ -80,6 +82,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 	switch method {
 	case protocol.MethodHostList:
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
+	case protocol.MethodSearchFiles:
+		return copyJSON(protocol.SearchResult{Files: m.files}, result)
 	case protocol.MethodSandboxList:
 		return copyJSON(protocol.SandboxListResult{Sandboxes: m.sandboxes}, result)
 	case protocol.MethodSandboxProviders:
@@ -94,6 +98,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		}, result)
 	case protocol.MethodSandboxOAuthDisconnect:
 		return copyJSON(protocol.OKResult{OK: true}, result)
+	case protocol.MethodHostTest:
+		return copyJSON(m.hostTest, result)
 	case protocol.MethodSandboxStop:
 		p, _ := params.(protocol.SandboxActionParams)
 		return copyJSON(protocol.SandboxInstance{
@@ -388,6 +394,15 @@ type mockMobileHubs struct {
 	switched []string
 	saved    []state.HubProfileView
 	activeID string
+	st       *state.AppState // the app that it switches, as the real one does
+}
+
+func (h *mockMobileHubs) use(hub state.HubProfileView) {
+	h.activeID = hub.ID
+	if h.st != nil {
+		h.st.SwitchToHub(hub)
+		h.st.Connection, h.st.HubSwitching = state.ConnConnected, false
+	}
 }
 
 func (h *mockMobileHubs) ListHubs(_ context.Context) ([]state.HubProfileView, string, error) {
@@ -400,7 +415,13 @@ func (h *mockMobileHubs) SwitchHub(_ context.Context, hubID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.switched = append(h.switched, hubID)
-	h.activeID = hubID
+	to := state.HubProfileView{ID: hubID}
+	for _, hub := range h.saved {
+		if hub.ID == hubID {
+			to = hub
+		}
+	}
+	h.use(to)
 	return nil
 }
 
@@ -420,7 +441,7 @@ func (h *mockMobileHubs) AddAndConnectHub(_ context.Context, params state.HubCon
 		Active:   true,
 	}
 	h.saved = append(h.saved, prof)
-	h.activeID = prof.ID
+	h.use(prof)
 	return prof, nil
 }
 
@@ -471,7 +492,7 @@ func newPhoneTester(st *state.AppState, s *Shell) *ui.Tester {
 
 func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState {
 	st := state.NewAppState(be)
-	st.Hubs = hubs
+	st.Hubs, hubs.st = hubs, st
 	st.Connection = state.ConnConnected
 	st.ActiveHub = state.HubProfileView{
 		ID:       "hub-vps-1",
@@ -554,7 +575,7 @@ func TestOnboardingHubPairingFlow(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := state.NewAppState(be)
-	st.Hubs = hubs
+	st.Hubs, hubs.st = hubs, st
 	st.ActiveHub = state.DefaultLocalHubProfile()
 	st.Connection = state.ConnDisconnected
 
@@ -825,9 +846,11 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	tt := newPhoneTester(st, sh)
 
 	// 1. Resolve Permission takeover card with "Allow once".
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Allow once")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 
-	// 2. Toggle reveal on masked EnvRequest input, populate secret, and tap "Save secrets".
+	// 2. Toggle reveal on masked EnvRequest input, populate secret, and tap "Save to Project".
 	tapByLabel(t, tt, "Show OPENAI_API_KEY")
 	if !sh.EnvRevealed["th-1/req-env-1:OPENAI_API_KEY"] {
 		t.Fatalf("expected EnvRevealed toggled to true")
@@ -838,8 +861,8 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	}
 
 	save := func() int {
-		if a, ok := tt.AccessNamed("Save secrets"); ok && !a.Disabled {
-			tapByLabel(t, tt, "Save secrets")
+		if a, ok := tt.AccessNamed("Save to Project"); ok && !a.Disabled {
+			tapByLabel(t, tt, "Save to Project")
 		}
 		be.mu.Lock()
 		defer be.mu.Unlock()
@@ -862,11 +885,11 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 		t.Fatalf("unexpected permission resolution: %+v", resolved[0])
 	}
 	if resolved[1].ID != "req-env-1" || resolved[1].Resolution.Decision != "submit" ||
-		resolved[1].Resolution.EnvValues["OPENAI_API_KEY"] != "sk-mobile-secret" {
+		resolved[1].Resolution.EnvValues["OPENAI_API_KEY"] != "sk-mobile-secret" || resolved[1].Resolution.EnvScope != protocol.EnvScopeProject {
 		t.Fatalf("unexpected env resolution: %+v", resolved[1])
 	}
 	if _, leaked := sh.EnvDrafts["th-1/req-env-1:OPENAI_API_KEY"]; leaked {
-		t.Fatalf("expected plaintext secret draft cleared after Save secrets")
+		t.Fatalf("expected plaintext secret draft cleared after Save to Project")
 	}
 	if len(st.PendingRequestsFor("th-1")) != 0 {
 		t.Fatalf("expected zero pending requests remaining, got %d", len(st.PendingRequestsFor("th-1")))
@@ -1777,7 +1800,14 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	be.mu.Lock()
 	be.rpcCalls = nil
 	be.mu.Unlock()
-	createMobileSandbox(st, sh)
+	sh.projectSheetSig.Set(false)
+	sh.OpenMachines()
+	tt.Resize(390, 3000)
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "New sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "Create sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
 	toggleSandboxState(st, sh, protocol.SandboxInstance{
 		ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "stopped",
 	}, true)

@@ -122,7 +122,7 @@ func TestNoNotificationForTheCardOnTheDesktop(t *testing.T) {
 	a.fill(st, newClientBackend(nil))
 	st.VisualRuntime = visuals.NewRuntime(visuals.RuntimeConfig{})
 	st.Preferences.SystemNotifications = true
-	a.b.SetNotifyFunc(func(_, subtitle, _, _ string) { last = subtitle })
+	a.b.SetNotifyFunc(func(_, _, body, _ string) { last = body })
 	paneMgr := panes.NewManager()
 	t.Cleanup(paneMgr.Close)
 	routes := buildRouteRenderer(paneMgr, pages.NewPages())
@@ -172,7 +172,7 @@ func TestNoNotificationForTheCardOnThePhone(t *testing.T) {
 		}
 		select {
 		case n := <-f.notes:
-			return n.subtitle
+			return n.body
 		case <-time.After(wait):
 			return ""
 		}

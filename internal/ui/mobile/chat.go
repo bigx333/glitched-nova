@@ -59,10 +59,12 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 			renderTodoStrip(st, s, threadID)
-			renderChatTimeline(st, s, threadID)
+			chatHeight := renderChatTimeline(st, s, threadID)
 			if threadID != "" || !bottomBarVisible {
 				needsYouBar(st, s)
 			}
+
+			renderLimitNotice(st, threadID)
 
 			// Actionable error banner docked above the composer when a thread/Captain errored.
 			ui.Dynamic(func() {
@@ -83,6 +85,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			})
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {
+				hub       uint64
 				reqID     string
 				kind      protocol.RuntimeRequestKind
 				minimized bool
@@ -97,6 +100,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 					return takeoverKey{}
 				}
 				return takeoverKey{
+					hub:       st.HubEpoch(),
 					reqID:     pendingReqs[activeIdx].Key(),
 					kind:      pendingReqs[activeIdx].Kind,
 					minimized: s.TakeoverMinimized[threadID],
@@ -130,7 +134,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				})
 			})
 
-			renderTouchComposer(st, s, threadID, bottomBarVisible)
+			renderTouchComposer(st, s, threadID, bottomBarVisible, chatHeight)
 		})
 	})
 }

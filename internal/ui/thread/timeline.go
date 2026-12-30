@@ -344,28 +344,14 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		})
 	}
 
-	compactThread := func() {
-		st.PushToast(state.ToastInfo, "Compacting the context", "The agent summarizes earlier turns. This may take a few minutes.")
-		runBackend(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodThreadCompact, protocol.ThreadCompactParams{
-				ThreadID: threadID,
-			}, nil)
-		}, func(err error) {
-			if err != nil {
-				st.PushToast(state.ToastError, "The context wasn't compacted", err.Error())
-				return
-			}
-			ts.History.Reload()
-			st.PushToast(state.ToastInfo, "Context compacted", "Earlier turns summarized.")
-		})
-	}
+	compactThread := func() { st.CompactThread(threadID, ts.History.Reload) }
 
 	forkCurrentThread := func() {
-		forkThread(st, threadID, "")
+		ForkThread(st, threadID, "", st.OpenOrFocusThread)
 	}
 
 	rollbackCurrentThread := func(checkpointID string) {
-		rollbackThread(st, threadID, checkpointID, ts.History.Reload)
+		RollbackThread(st, threadID, checkpointID, ts.History.Reload)
 	}
 
 	root.Children(func() {
@@ -1701,7 +1687,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 								retryMessage(st, threadID, msgID)
 							}), revealFn)
 							hoverReveal(ghostAction("umsg-fork-"+msgID, "Fork from "+msgID, "Fork here", "", nil, func() {
-								forkThread(st, threadID, msgID)
+								ForkThread(st, threadID, msgID, st.OpenOrFocusThread)
 							}), revealFn).Tooltip("Fork thread from this message")
 						}
 
@@ -3161,13 +3147,7 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 // sendUnsentAgain sends an unsent message once more, with what cs has now for
 // the model, permission and delivery.
 func sendUnsentAgain(st *state.AppState, cs *composerState, threadID, commandID string, isRunning bool) {
-	msg, ok := st.TakeUnsentMessage(threadID, commandID)
-	if !ok {
-		return
-	}
-	params := threadSendParams(st, cs, threadID, "")
-	params.CommandID, params.Text, params.AttachmentIDs = msg.CommandID, msg.Text, msg.AttachmentIDs()
-	st.PostMessage(params, msg.Attachments, isRunning, true)
+	st.SendUnsentAgain(threadSendParams(st, cs, threadID, ""), commandID, isRunning)
 }
 
 // threadSendParams is a message to threadID with cs's settings, still empty.

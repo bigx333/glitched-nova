@@ -264,7 +264,8 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		if existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID}); gerr == nil {
+		existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID})
+		if gerr == nil {
 			if existing.Kind == protocol.HostKindSandbox {
 				if err := s.errIfCaptainsLinked(ctx, existing, p.KeepChats); err != nil {
 					return nil, err
@@ -292,6 +293,9 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 			return nil, err
 		}
 		s.forgetRemoteHost(p.ID)
+		if existing.Sandbox != nil {
+			s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, existing.Sandbox.SandboxID, protocol.HintScopes{HostID: p.ID})
+		}
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, p.ID, protocol.HintScopes{HostID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 
@@ -579,7 +583,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					// The list can be older than a delete.
 					if saved, uerr := s.store.AddSandbox(ctx, inst, since); uerr == nil {
 						if !known {
-							s.store.OpenReplicas(saved.HostID) // Its history may have been removed.
+							_ = s.store.OpenReplicas(ctx, saved, since) // Its history may have been removed.
 						}
 						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
 					}
@@ -1674,6 +1678,29 @@ func (s *Server) resolveSandboxTarget(
 			"sandboxId (or hostId) and providerId are required",
 			false,
 		)
+	}
+	if providerID == protocol.SandboxProviderDocker {
+		// Docker takes a container's name or a short ID too, but the hub's records,
+		// host IDs and locks go by the full ID.
+		usual := sandboxHostID(providerID, sandboxID)
+		h, herr := s.store.GetHost(ctx, usual)
+		of := protocol.Host{ID: usual, Sandbox: &protocol.HostSandboxMeta{ProviderID: providerID, SandboxID: sandboxID}}
+		onlyHost := hostID == "" && herr == nil && store.SameMachine(h, of)
+		inst, err := s.sandboxes.Get(ctx, providerID, sandboxID)
+		gone := isSandboxNotFound(err) || (err == nil && inst.ID == "")
+		switch {
+		case gone && !onlyHost:
+			// Not to be asked for again: another container can take the name.
+			return "", "", protocol.SandboxInstance{}, sandbox.ErrSandboxNotFound
+		case err != nil && !gone:
+			return "", "", protocol.SandboxInstance{}, err
+		case !gone && inst.ID != sandboxID:
+			return s.resolveSandboxTarget(ctx, providerID, inst.ID, hostID)
+		case onlyHost:
+			return s.resolveSandboxTarget(ctx, providerID, sandboxID, usual)
+		case (hostID != "" && hostID != usual) || !errors.Is(herr, store.ErrNotFound): // Of another machine.
+			return "", "", protocol.SandboxInstance{}, refuse(protocol.ErrCodeNotFound, "The sandbox %s is not on the machine %q.", sandboxID, firstString(hostID, usual))
+		}
 	}
 	// Not the caller's host ID, which could be another machine's.
 	return providerID, sandboxID, protocol.SandboxInstance{
@@ -3107,22 +3134,26 @@ func (s *Server) isRemoteCaptainCached(threadID string) bool {
 	return ok && meta.Kind == protocol.ThreadKindCaptain
 }
 
-func (s *Server) forgetRemoteThread(threadID string) {
+// forgetRemoteThread drops a thread of a host, but not one of the same ID on
+// another: a fork of a sandbox has the same threads.
+func (s *Server) forgetRemoteThread(hostID, threadID string) {
 	if threadID == "" {
 		return
 	}
 	s.remoteIndexMu.Lock()
-	delete(s.remoteThreads, threadID)
-	delete(s.remoteThreadMeta, threadID)
+	if owner := s.remoteThreads[threadID]; owner == "" || owner == hostID {
+		delete(s.remoteThreads, threadID)
+		delete(s.remoteThreadMeta, threadID)
+	}
 	for id, owner := range s.remoteVisuals {
-		if owner.threadID == threadID {
+		if owner.threadID == threadID && owner.hostID == hostID {
 			delete(s.remoteVisuals, id)
 		}
 	}
 	s.remoteIndexMu.Unlock()
 	if s.store != nil {
 		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = s.store.DeleteRemoteThreadHistoryCache(delCtx, threadID)
+		_ = s.store.DeleteRemoteThreadHistoryCache(delCtx, hostID, threadID)
 		cancel()
 	}
 }
@@ -3623,7 +3654,8 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 				if !cp.NeverStarted {
 					s.freshSandboxes.Delete(deletedHostID)
 				}
-				s.forgetRemoteThread(deletedThreadID)
+				s.forgetRemoteThread(deletedHostID, deletedThreadID)
+				cp = s.threadGone(context.Background(), cp)
 			}
 		} else {
 			if isActiveRemoteRealtimeHint(&cp) && s.isRemoteHost(cp.Scopes.HostID) {

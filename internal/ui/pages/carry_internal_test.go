@@ -77,13 +77,13 @@ func TestWhatTheHubRefusesGoesBack(t *testing.T) {
 		do func()
 		ok func() bool
 	}{
-		"issue state":     {func() { moveIssueToState(st, "i", "done", "Done") }, func() bool { return st.Issues[0].StateID == "todo" }},
+		"issue state":     {func() { st.MoveIssues([]string{"i"}, "done") }, func() bool { return st.Issues[0].StateID == "todo" }},
 		"automation off":  {func() { as.Toggle(st, "two", false) }, func() bool { return st.Automations[1].Enabled }},
 		"automation gone": {func() { as.Delete(st, "one") }, func() bool { return len(st.Automations) == 2 && st.Automations[0].ID == "one" }},
-		"issue priority":  {func() { setIssuePriority(st, "i", protocol.IssuePriorityHigh) }, func() bool { return st.Issues[0].Priority == protocol.IssuePriorityLow }},
-		"issue label off": {func() { toggleIssueLabel(st, "i", "a") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
-		"issue label on":  {func() { toggleIssueLabel(st, "i", "b") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
-		"skill":           {func() { toggleSkill(st, "sk") }, func() bool { return st.Skills[0].Enabled }},
+		"issue priority":  {func() { st.SetIssuePriority("i", protocol.IssuePriorityHigh) }, func() bool { return st.Issues[0].Priority == protocol.IssuePriorityLow }},
+		"issue label off": {func() { st.ToggleIssueLabel("i", "a") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
+		"issue label on":  {func() { st.ToggleIssueLabel("i", "b") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
+		"skill":           {func() { st.ToggleSkill("sk") }, func() bool { return st.Skills[0].Enabled }},
 		"viewed file":     {func() { ps.ToggleViewed(st, "pr", "a.go") }, func() bool { return !ps.DiffFiles["pr"][0].Viewed }},
 		"order of states": {func() { swapIssueStates(st, 0, 1) }, func() bool { return st.IssueStates[0].ID == "x" }},
 	} {
@@ -151,12 +151,12 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 // can't, but not for a project that isn't on GitHub (43).
 func TestPullsPageListsEveryProject(t *testing.T) {
 	asked := map[string]int{}
-	broken := ""
+	broken, brokenWhy := "", "gh: signed out"
 	bk := &hookBackend{pulls: func(p protocol.PRListParams) (protocol.PRListResult, error) {
 		asked[p.ProjectID]++
 		switch p.ProjectID {
 		case broken:
-			return protocol.PRListResult{}, errors.New("gh: signed out")
+			return protocol.PRListResult{}, errors.New(brokenWhy)
 		case "plain":
 			return protocol.PRListResult{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "gh: no GitHub repository here", false)
 		}
@@ -195,6 +195,15 @@ func TestPullsPageListsEveryProject(t *testing.T) {
 	frames(tt)
 	if asked["two"] != 3 {
 		t.Fatalf("asked %v", asked)
+	}
+	// A folder that is gone is told on the page, not at every refresh.
+	broken, brokenWhy = "two", protocol.RepoFolderMissing
+	if err := tt.Click("Refresh"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if !tt.HasText("The folder of Two is missing on the hub's machine.") || lastToast(st).Title != "Pull requests synced" {
+		t.Fatalf("toast %+v; %q", lastToast(st), tt.Texts())
 	}
 }
 
@@ -386,6 +395,51 @@ func TestFiltersGoWithWhatTheyFilterBy(t *testing.T) {
 	}
 }
 
+// What one wrote about a pull request stays for the way back to its hub, but
+// an approval isn't selected on another hub's.
+func TestReviewVerdictStaysOnItsHub(t *testing.T) {
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	st.Navigate(state.Route{Kind: state.RoutePulls})
+	frames(tt)
+	pg.Pulls.Drafts("pr").Review.Set("Looks fine")
+	pg.Pulls.Drafts("pr").Event.Set(1)
+	st.ResetForHubSwitch()
+	st.Navigate(state.Route{Kind: state.RoutePulls})
+	frames(tt)
+	if d := pg.Pulls.Drafts("pr"); d.Review.Peek() != "Looks fine" || d.Event.Peek() != 0 {
+		t.Fatalf("the review has %q and says %d", d.Review.Peek(), d.Event.Peek())
+	}
+}
+
+// Two hubs can list the same pull request. What is written about it on one isn't
+// on the other, and is there again on the way back, also if no page was looked at.
+func TestPullDraftsStayOnTheirHub(t *testing.T) {
+	for _, look := range []bool{true, false} {
+		st, pg, tt := newHookEnv(t, &hookBackend{})
+		show := func(id string) {
+			st.SwitchToHub(state.HubProfileView{ID: id})
+			if id == "A" || look {
+				st.Navigate(state.Route{Kind: state.RoutePulls})
+			}
+			frames(tt)
+		}
+		show("A")
+		pg.Pulls.Drafts("o/r#1").Comment.Set("For A")
+		pg.Pulls.NewTitle.Set("A new one")
+		show("B")
+		if look {
+			if c, n := pg.Pulls.Drafts("o/r#1").Comment.Peek(), pg.Pulls.NewTitle.Peek(); c != "" || n != "" {
+				t.Fatalf("hub B has %q and %q", c, n)
+			}
+			pg.Pulls.Drafts("o/r#1").Comment.Set("For B")
+		}
+		show("A")
+		if c, n := pg.Pulls.Drafts("o/r#1").Comment.Peek(), pg.Pulls.NewTitle.Peek(); c != "For A" || n != "A new one" {
+			t.Fatalf("back on A, look %v: %q and %q", look, c, n)
+		}
+	}
+}
+
 // What was typed in the settings for one hub can't be saved on the next, also
 // when the page stays open during the switch.
 func TestSettingsDraftsGoWithTheHub(t *testing.T) {
@@ -555,4 +609,157 @@ func (b *deadlineBackend) Call(ctx context.Context, method string, _, result any
 		res.Candidates = []protocol.ImportCandidate{{ID: "c", Title: "Old session"}}
 	}
 	return nil
+}
+
+// The menus of an issue are off while the hub has yet to answer to their last
+// choice: a second one would do nothing.
+// Archive leaves the issue selected that it skips, as its last change is
+// unanswered.
+func TestSkippedIssuesStaySelected(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "no", Name: "Canceled", Category: protocol.IssueCategoryCanceled}}
+	st.Issues = []protocol.Issue{{ID: "i", Title: "One", StateID: "no"}, {ID: "j", Title: "Two", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SetViewMode(0)
+	pg.Issues.Selected.Add("i")
+	pg.Issues.Selected.Add("j")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	bk.call = func(string, any, any) error {
+		bk.call = func(string, any, any) error { return nil }
+		tt.Frame()
+		if err := tt.Click("Archive"); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	st.MoveIssue("i", "todo")
+	if !pg.Issues.Selected.PeekHas("i") || pg.Issues.Selected.PeekHas("j") || st.FindIssue("j").StateID != "no" {
+		t.Errorf("i selected %v, j %v; issues %+v", pg.Issues.Selected.PeekHas("i"), pg.Issues.Selected.PeekHas("j"), st.Issues)
+	}
+}
+
+// An issue that leaves the filtered list while the question is open isn't
+// deleted.
+func TestDeleteLeavesIssuesThatChanged(t *testing.T) {
+	var deleted []string
+	bk := &hookBackend{call: func(method string, params, _ any) error {
+		if method == protocol.MethodIssueDelete {
+			deleted = append(deleted, params.(protocol.IDParams).ID)
+		}
+		return nil
+	}}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "doing", Name: "Doing"}}
+	list := func(second string) []protocol.Issue {
+		return []protocol.Issue{{ID: "i", Title: "One", StateID: "todo"}, {ID: "j", Title: "Two", StateID: second}, {ID: "k", Title: "Three", StateID: "todo"}}
+	}
+	st.Issues = list("todo")
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SetViewMode(0)
+	pg.Issues.StateFilter.Set("todo")
+	pg.Issues.Selected.Add("i")
+	pg.Issues.Selected.Add("j")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatal(err)
+	}
+	st.SetIssues(list("doing"))
+	pg.Issues.Selected.Add("k") // It wasn't asked about.
+	st.Touch(state.DomainData)
+	tt.Frame()
+	st.Modal.OnConfirm()
+	if !slices.Equal(deleted, []string{"i"}) || !slices.ContainsFunc(st.Toasts, func(tc state.Toast) bool { return tc.Title == "Not deleted: 1 issue" }) {
+		t.Errorf("deleted %q, toasts %+v", deleted, st.Toasts)
+	}
+}
+
+// The answer to a relation of one issue leaves alone what is picked for another.
+func TestRelationTargetIsOfOneIssue(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+	st.Issues = []protocol.Issue{{ID: "a", Title: "A", StateID: "todo"}, {ID: "b", Title: "B", StateID: "todo"}, {ID: "c", Title: "C", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SelectedIssueID.Set("a")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	target := func(id string) *ui.Signal[string] { return pg.Issues.Drafts(st, id).Target }
+	kind := func(id string) *ui.Signal[protocol.IssueRelationKind] { return pg.Issues.Drafts(st, id).Kind }
+	target("a").Set("b")
+	kind("a").Set(protocol.IssueRelationBlocks)
+	bk.call = func(method string, _, _ any) error {
+		if method == protocol.MethodIssueRelationAdd {
+			pg.Issues.SelectedIssueID.Set("c")
+			target("c").Set("b")
+			kind("c").Set(protocol.IssueRelationDuplicate)
+			tt.Frame()
+		}
+		return nil
+	}
+	tt.Frame()
+	if err := tt.Click("Add Relation"); err != nil {
+		t.Fatal(err)
+	}
+	if target("a").Peek() != "" || target("c").Peek() != "b" {
+		t.Errorf("picked for a: %q, for c: %q", target("a").Peek(), target("c").Peek())
+	}
+	if kind("a").Peek() != protocol.IssueRelationBlocks {
+		t.Errorf("the kind chosen for c is a's too: %q", kind("a").Peek())
+	}
+
+	// With another kind it is another relation, which isn't added yet.
+	bk.call = func(method string, _, _ any) error {
+		if method == protocol.MethodIssueRelationAdd {
+			kind("c").Set(protocol.IssueRelationBlockedBy)
+		}
+		return nil
+	}
+	tt.Frame()
+	if err := tt.Click("Add Relation"); err != nil {
+		t.Fatal(err)
+	}
+	if target("c").Peek() != "b" {
+		t.Error("the answer cleared a relation that was changed while it was on its way")
+	}
+}
+
+func TestIssueMenusAreOffWhileSaving(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "done", Name: "Done"}}
+	st.IssueLabels = []protocol.IssueLabel{{ID: "a", Name: "Bug"}}
+	st.Issues = []protocol.Issue{{ID: "i", Title: "Fix it", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SelectedIssueID.Set("i")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	off := func(name string) bool {
+		t.Helper()
+		tt.Frame()
+		a, ok := tt.AccessByRole(ui.RoleMenuButton, name)
+		if !ok {
+			t.Fatalf("no menu %q; texts %q", name, tt.Texts())
+		}
+		return a.Disabled
+	}
+	for name, change := range map[string]func(){
+		"State: Done":    func() { st.MoveIssue("i", "done") },
+		"Priority: High": func() { st.SetIssuePriority("i", protocol.IssuePriorityHigh) },
+		"Labels":         func() { st.ToggleIssueLabel("i", "a") },
+	} {
+		asked := false
+		bk.call = func(string, any, any) error {
+			if asked = true; !off(name) {
+				t.Errorf("%s is on while it saves", name)
+			}
+			return nil
+		}
+		change()
+		if !asked || off(name) {
+			t.Errorf("%s: asked %v, and off after the answer", name, asked)
+		}
+	}
 }

@@ -145,6 +145,30 @@ func (s *Server) RememberRemoteThread(threadID, hostID string) {
 	s.rememberRemoteThread(threadID, hostID)
 }
 
+// PublishRemoteHint relays a hint of another machine to the clients.
+func (s *Server) PublishRemoteHint(h protocol.HintEvent) {
+	s.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h})
+}
+
+func (s *Server) ThreadGone(ctx context.Context, h protocol.HintEvent) protocol.HintEvent {
+	return s.threadGone(ctx, h)
+}
+
+func (s *Server) SaveVisualCopy(ctx context.Context, hostID string, a protocol.VisualArtifact, data []byte) error {
+	return s.saveVisualCopy(ctx, hostID, a, data, a.ContentType)
+}
+
+// RemoteThreadHost is the machine that calls about a thread go to.
+func (s *Server) RemoteThreadHost(threadID string) string {
+	s.remoteIndexMu.RLock()
+	defer s.remoteIndexMu.RUnlock()
+	return s.remoteThreads[threadID]
+}
+
+func (s *Server) DropEmptyDeletedMachine(ctx context.Context, hostID string) {
+	s.dropEmptyDeletedMachine(ctx, hostID)
+}
+
 // ForgetThreadOf removes what the hub has of a thread on a machine.
 func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
 	return s.forgetThreadOf(ctx, hostID, id)
@@ -218,3 +242,43 @@ func (s *Server) DisownSandboxes() {
 
 // NoteSandboxGone records that the provider of a sandbox no longer has it.
 func (s *Server) NoteSandboxGone(ctx context.Context, h protocol.Host) { s.noteSandboxGone(ctx, h) }
+
+// DropSandbox removes a sandbox after its provider deleted it.
+func (s *Server) DropSandbox(ctx context.Context, h protocol.Host) error {
+	return s.dropSandboxKeepingChats(ctx, h)
+}
+
+// DeletedName is the name of the deleted machine that calls to hostID are
+// refused for, or "".
+func (s *Server) DeletedName(hostID string) string { return s.Deleted(hostID).Name }
+
+func (s *Server) Deleted(hostID string) protocol.DeletedMachine {
+	m, _ := s.deletedMachine(hostID)
+	return m
+}
+
+// ForgetKept is a request to forget m that waited for another one.
+func (s *Server) ForgetKept(ctx context.Context, m protocol.DeletedMachine) error {
+	return s.whileKept(m, func() error { return s.forgetKept(ctx, m) })
+}
+
+// CleanUpLate deletes a sandbox whose setup failed, as a cleanup does that hung
+// until its block ran out or, if inTime, until just before.
+func (s *Server) CleanUpLate(ctx context.Context, h protocol.Host, inTime bool) error {
+	block := s.sandboxGate.block(h.ID, "", time.Now().Add(time.Minute))
+	defer block.end()
+	if !inTime {
+		block.end()
+	}
+	return s.destroyFailedSetup(ctx, h, block)
+}
+
+// LockLifecycle stands in for a start, wake or stop of a sandbox.
+func (s *Server) LockLifecycle(sandboxID string) (unlock func()) {
+	return s.sandboxLifecycleLocks.Lock(sandboxID)
+}
+
+// WaitingForLifecycle counts the calls that wait for LockLifecycle.
+func (s *Server) WaitingForLifecycle(sandboxID string) int {
+	return s.sandboxLifecycleLocks.Waiting(sandboxID)
+}
