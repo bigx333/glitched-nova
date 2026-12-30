@@ -529,6 +529,8 @@ type TurnControl struct {
 	killGrace time.Duration
 
 	routedSteers []RoutedSteer
+
+	Redact func(string) string // Hides the secrets that Nova knows; set before the start, or nil.
 }
 
 // NewTurnControl creates a TurnControl bound to parent (or context.Background() if nil).

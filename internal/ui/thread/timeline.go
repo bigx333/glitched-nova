@@ -248,7 +248,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		})
 	}
 	applyRequestedComposerFocus := func() {
-		if cs.Editor.Valid() && st.ConsumeComposerFocus(threadID) && len(st.PendingRequestsFor(threadID)) == 0 {
+		if cs.Editor.Valid() && st.ConsumeComposerFocus(threadID) && len(st.RequestsShownIn(threadID)) == 0 {
 			cs.Editor.Focus()
 		}
 	}

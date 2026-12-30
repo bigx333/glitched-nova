@@ -561,6 +561,21 @@ func TestQuestionIsToldOfOnce(t *testing.T) {
 	}
 }
 
+func TestQuestionsOfTwoThreadsWithOneIDAreBothToldOf(t *testing.T) {
+	b, st, told := newClientBackend(nil), state.NewAppState(nil), 0
+	st.Preferences.SystemNotifications = true
+	b.SetNotifyFunc(func(_, _, _, _ string) { told++ })
+	for _, tid := range []string{"one", "two", "one"} {
+		b.handleSideEffectsOnUI(st, protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+			Kind: protocol.DeltaRuntimeRequest, ThreadID: tid, RuntimeRequest: &protocol.RuntimeRequestDelta{
+				Request: protocol.RuntimeRequest{ID: "same", ThreadID: tid, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending}},
+		}}, nil)
+	}
+	if told != 2 {
+		t.Errorf("told %d times of the questions of two threads, want 2", told)
+	}
+}
+
 func TestClosingTheWindowAsksWhileItIsStillThere(t *testing.T) {
 	shell.SetKeepRunningAfterQuit(false)
 	st := state.NewAppState(nil)

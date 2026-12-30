@@ -50,12 +50,12 @@ func TestPhoneStartsCodexWithoutModelList(t *testing.T) {
 			sh.DraftProviderID, sh.DraftModelID, sh.DraftProjectID = tc.draftProvider, tc.draftModel, "proj-1"
 			tt := newPhoneTester(st, sh)
 			if tc.pick {
-				tapByLabel(t, tt, "Model Opus 5.6")
+				tapByLabel(t, tt, "Model Opus 5.6 · Medium")
 				advanceFrames(tt, time.Second)
 				tapByLabel(t, tt, "OpenAI Default, OpenAI")
 				advanceFrames(tt, time.Second)
 			}
-			if _, ok := tt.Find("Model OpenAI Default"); !ok {
+			if _, ok := tt.Find("Model OpenAI Default · Medium"); !ok {
 				t.Errorf("expected the model chip to say OpenAI Default; texts=%q", tt.Texts())
 			}
 			sendOnPhone(t, tt, sh)

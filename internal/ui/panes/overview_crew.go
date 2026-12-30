@@ -70,11 +70,12 @@ type crewRowKey struct {
 	group           state.CrewGroup
 	archived        bool
 	needsYou        bool
+	err             string
 }
 
 // crewKey is all of a row that shows.
 func crewKey(r state.CrewRow) crewRowKey {
-	return crewRowKey{r.Thread.ID, r.Thread.Title, r.Thread.HostID, r.Thread.Kind, r.Thread.Status, state.CrewGroupOf(r.Thread), r.Thread.Archived, r.NeedsYou}
+	return crewRowKey{r.Thread.ID, r.Thread.Title, r.Thread.HostID, r.Thread.Kind, r.Thread.Status, state.CrewGroupOf(r.Thread), r.Thread.Archived, r.NeedsYou, r.Thread.LastError}
 }
 
 type crewHead struct {
@@ -256,6 +257,9 @@ func renderCrewRow(st *state.AppState, threadID, leafID, key string, r state.Cre
 			Closable:   true,
 		})
 	})
+	if tip := st.ThreadErrorTooltip(mb); tip != "" {
+		row.Tooltip(tip)
+	}
 	row.Children(func() {
 		if state.CrewWorking(mb) && !mb.Archived {
 			theme.Activity(theme.IconControl, mb.Status != protocol.ThreadStatusBackground)

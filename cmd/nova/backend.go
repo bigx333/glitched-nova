@@ -64,7 +64,7 @@ type clientBackend struct {
 	// requestsClient is the client whose open requests the UI state has. What
 	// a later hydration finds beyond them was asked while the link was down.
 	requestsClient *client.Client
-	// toldRequests has, by ID, whether the user heard of a request. One of the
+	// toldRequests has, by key, whether the user heard of a request. One of the
 	// first list has false.
 	toldRequests map[string]bool
 	// turnEnds is what is known of each thread's last turn that ended.
@@ -903,7 +903,10 @@ func (b *clientBackend) ResolveRequest(ctx context.Context, p protocol.RequestRe
 	if err != nil {
 		return err
 	}
-	_, err = cli.RequestResolve(ctx, p)
+	res, err := cli.RequestResolve(ctx, p)
+	if err == nil && res.AlreadyAnswered {
+		return state.ErrAlreadyAnswered
+	}
 	return err
 }
 
@@ -1963,8 +1966,8 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
 			if first {
-				b.markRequest(req.ID)
-			} else if b.noteRequest(req.ID, false) {
+				b.markRequest(req.Key())
+			} else if b.noteRequest(req.Key(), false) {
 				b.tellOfRequest(st, req, nil)
 			}
 		}
@@ -1973,29 +1976,29 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 
 // markRequest records a request of the first list, which the user didn't hear
 // of. It may have been asked since the app listens: then its event still comes.
-func (b *clientBackend) markRequest(id string) {
+func (b *clientBackend) markRequest(key string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.toldRequests == nil {
 		b.toldRequests = make(map[string]bool)
 	}
-	if !b.toldRequests[id] {
-		b.toldRequests[id] = false
+	if !b.toldRequests[key] {
+		b.toldRequests[key] = false
 	}
 }
 
-// noteRequest reports whether the request with id is news, and records that
+// noteRequest reports whether the request with key is news, and records that
 // the user hears of it. One of the first list is news only as an event.
-func (b *clientBackend) noteRequest(id string, event bool) bool {
+func (b *clientBackend) noteRequest(key string, event bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if told, known := b.toldRequests[id]; told || known && !event {
+	if told, known := b.toldRequests[key]; told || known && !event {
 		return false
 	}
 	if b.toldRequests == nil {
 		b.toldRequests = make(map[string]bool)
 	}
-	b.toldRequests[id] = true
+	b.toldRequests[key] = true
 	return true
 }
 
@@ -2004,8 +2007,8 @@ func (b *clientBackend) noteRequest(id string, event bool) bool {
 func (b *clientBackend) linkIsBack() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for id := range b.toldRequests {
-		b.toldRequests[id] = true
+	for key := range b.toldRequests {
+		b.toldRequests[key] = true
 	}
 }
 
@@ -2024,7 +2027,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.ID)
+	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key())
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2461,7 +2464,7 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		if req.Status != protocol.RequestStatusPending {
 			return
 		}
-		if b.noteRequest(req.ID, true) {
+		if b.noteRequest(req.Key(), true) {
 			b.tellOfRequest(st, req, soundPlayer)
 		}
 

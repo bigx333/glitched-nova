@@ -1036,7 +1036,7 @@ func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl 
 	}
 
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s acp: %w", a.cfg.DefaultBinary, err)
+		return nil, launchError("start "+a.cfg.DefaultBinary+" acp", cmd.Dir, err)
 	}
 	ctrl.TrackProcess(cmd.Process.Pid)
 
@@ -1252,19 +1252,24 @@ func (s *acpSession) call(ctx context.Context, method string, params any) (json.
 		s.rpcMu.Lock()
 		delete(s.pendingRPC, id)
 		s.rpcMu.Unlock()
-		return nil, err
+		return nil, explainQuit(err, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 
 	select {
 	case resp := <-ch:
-		return resp.Result, resp.Err
+		return resp.Result, explainQuit(resp.Err, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	case <-ctx.Done():
 		s.rpcMu.Lock()
 		delete(s.pendingRPC, id)
 		s.rpcMu.Unlock()
-		return nil, ctx.Err()
+		return nil, explainQuit(ctx.Err(), method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	case <-s.done:
-		return nil, ErrSessionClosed
+		select {
+		case resp := <-ch: // It answered before it quit.
+			return resp.Result, explainQuit(resp.Err, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
+		default:
+		}
+		return nil, explainQuit(ErrSessionClosed, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 }
 
@@ -1282,8 +1287,8 @@ func (s *acpSession) notify(method string, params any) error {
 func (s *acpSession) handshake(ctx context.Context) error {
 	initRaw, err := s.call(ctx, "initialize", acpInitializeParams())
 	if err != nil {
-		if stderr := s.stderrBuf.String(); stderr != "" {
-			return fmt.Errorf("acp initialize: %w (%s)", err, truncatePreview(stderr, 300))
+		if stderr := lastWords(s.ctrl.clean(s.stderrBuf)); stderr != "" && !errors.Is(err, ErrSessionClosed) {
+			return fmt.Errorf("acp initialize: %w (%s)", err, stderr)
 		}
 		return fmt.Errorf("acp initialize: %w", err)
 	}
@@ -1364,8 +1369,8 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			if errors.As(newErr, &rpcErr) && rpcErr.isAuthError() {
 				return fmt.Errorf("%w: %s", ErrNotAuthenticated, s.adapter.loginHint())
 			}
-			if stderr := s.stderrBuf.String(); stderr != "" {
-				return fmt.Errorf("acp session/new: %w (%s)", newErr, truncatePreview(stderr, 300))
+			if stderr := lastWords(s.ctrl.clean(s.stderrBuf)); stderr != "" && !errors.Is(newErr, ErrSessionClosed) {
+				return fmt.Errorf("acp session/new: %w (%s)", newErr, stderr)
 			}
 			return fmt.Errorf("acp session/new: %w", newErr)
 		}
@@ -1738,7 +1743,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.stateMu.Lock()
 	if s.closed {
 		s.stateMu.Unlock()
-		return ErrSessionClosed
+		return explainQuit(ErrSessionClosed, false, s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 	if s.activeTurnID != "" {
 		s.stateMu.Unlock()
@@ -1778,7 +1783,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.stateMu.Lock()
 	if s.closed {
 		s.stateMu.Unlock()
-		return ErrSessionClosed
+		return explainQuit(ErrSessionClosed, false, s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 	if s.activeTurnID != "" {
 		s.stateMu.Unlock()
@@ -2059,9 +2064,7 @@ func (s *acpSession) closeInternal(killGroup bool) error {
 	s.stateMu.Unlock()
 
 	if !alreadyClosed {
-		s.writeMu.Lock()
-		_ = s.stdin.Close()
-		s.writeMu.Unlock()
+		_ = s.stdin.Close() // Without writeMu: it ends a write to an agent that reads no more.
 	}
 
 	if killGroup {
@@ -2078,8 +2081,7 @@ func (s *acpSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 		if s.stopHeartbeat != nil {
 			s.stopHeartbeat()
 		}
-		waitErr := s.cmd.Wait()
-		<-stderrDone
+		waitErr := reap(s.cmd, s.ctrl, stderrDone)
 		s.ctrl.MarkProcessExited()
 		s.failPendingRPCs(ErrSessionClosed)
 		s.settleOnExit(waitErr)
@@ -2171,7 +2173,7 @@ func (s *acpSession) settleOnExit(waitErr error) {
 		return
 	}
 
-	stderrText := s.stderrBuf.String()
+	stderrText := s.ctrl.clean(s.stderrBuf)
 	switch {
 	case s.ctrl.Context().Err() != nil:
 		s.emit(AgentEvent{
