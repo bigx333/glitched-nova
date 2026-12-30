@@ -207,6 +207,7 @@ type PendingLaunch struct {
 
 	request        *protocol.LaunchStartParams // when this client started it
 	startedHere    bool
+	hubID          string    // the hub it is for
 	confirmedAt    time.Time // when the hub's record last arrived
 	cancelDelivery context.CancelFunc
 }
@@ -218,6 +219,7 @@ type AppState struct {
 	Sound         *theme.SoundPlayer
 	VisualRuntime *visuals.Runtime
 	unsaved map[string]func() []string // See TrackUnsaved.
+	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
 
@@ -349,7 +351,7 @@ type AppState struct {
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
-	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread
+	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread, on any hub
 	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
 	// turnEndedMessages holds, per thread, the IDs of messages a TurnEnd delta

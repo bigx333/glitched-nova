@@ -1,0 +1,334 @@
+package server_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+// boatWithLogins shows each sandbox only to the login that made it, and to
+// everyone once shared. The token of a login is its name.
+type boatWithLogins struct {
+	*mockSandboxAdapter
+	t       *testing.T
+	shared  atomic.Value // the access that other logins have, "" for none
+	offline atomic.Bool
+	unshare atomic.Bool // during the next start
+}
+
+const boatMaker = "ann"
+
+func (b *boatWithLogins) access(creds map[string]string) string {
+	if sandbox.BoatBearerToken(creds) == boatMaker {
+		return "owner"
+	}
+	return b.shared.Load().(string)
+}
+
+func (b *boatWithLogins) Login(_ context.Context, creds map[string]string) (string, string, error) {
+	if b.offline.Load() {
+		return "", "", errors.New("boat.dev is away")
+	}
+	who := sandbox.BoatBearerToken(creds)
+	return "id-" + who, who, nil
+}
+
+func (b *boatWithLogins) List(ctx context.Context, creds map[string]string) ([]protocol.SandboxInstance, error) {
+	if b.access(creds) == "" {
+		return nil, nil
+	}
+	items, err := b.mockSandboxAdapter.List(ctx, creds)
+	for i := range items {
+		items[i].ProviderMeta = map[string]string{"access": b.access(creds)}
+	}
+	return items, err
+}
+
+func (b *boatWithLogins) Get(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	if b.access(creds) == "" {
+		return protocol.SandboxInstance{}, sandbox.ErrSandboxNotFound
+	}
+	inst, err := b.mockSandboxAdapter.Get(ctx, creds, id)
+	inst.ProviderMeta = map[string]string{"access": b.access(creds)}
+	return inst, err
+}
+
+// touch fails the test when work on a sandbox arrives from a login that may not.
+func (b *boatWithLogins) touch(what string, creds map[string]string) {
+	if a := b.access(creds); a != "owner" && a != "use" {
+		b.t.Errorf("%s was asked for with the login %s", what, sandbox.BoatBearerToken(creds))
+	}
+}
+
+func (b *boatWithLogins) Start(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	b.touch("start", creds)
+	return b.mockSandboxAdapter.Start(ctx, creds, id)
+}
+
+func (b *boatWithLogins) Stop(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	b.touch("stop", creds)
+	return b.mockSandboxAdapter.Stop(ctx, creds, id)
+}
+
+func (b *boatWithLogins) KeepAlive(_ context.Context, creds map[string]string, _ string, _ int) error {
+	b.touch("renewal", creds)
+	return nil
+}
+
+// StartWithTTL says that there is no such sandbox when ann stops sharing it halfway.
+func (b *boatWithLogins) StartWithTTL(ctx context.Context, creds map[string]string, id string, _ int) (protocol.SandboxInstance, bool, error) {
+	if b.unshare.Load() {
+		b.shared.Store("")
+		return protocol.SandboxInstance{}, false, sandbox.ErrSandboxNotFound
+	}
+	inst, err := b.Start(ctx, creds, id)
+	return inst, true, err
+}
+
+// Delete answers other logins that there is no such sandbox, shared or not.
+func (b *boatWithLogins) Delete(ctx context.Context, creds map[string]string, id string) error {
+	b.touch("delete", creds)
+	if b.access(creds) != "owner" {
+		return sandbox.ErrSandboxNotFound
+	}
+	return b.mockSandboxAdapter.Delete(ctx, creds, id)
+}
+
+type loginHub struct {
+	*sandboxHub
+	boat *boatWithLogins
+	reg  *sandbox.Registry
+}
+
+func newLoginHub(t *testing.T) *loginHub {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	t.Cleanup(cancel)
+	h := &loginHub{sandboxHub: &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestSandbox(t)}}
+	h.adapter = newMockSandboxAdapter(protocol.SandboxProviderBoat, h.peer)
+	h.boat = &boatWithLogins{mockSandboxAdapter: h.adapter, t: t}
+	h.boat.shared.Store("")
+	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})
+	h.signIn(boatMaker)
+	h.reg = sandbox.NewRegistry(h.creds, h.boat)
+	hub, err := server.New(server.Config{
+		DataDir: h.dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: h.reg, SkipSandboxBootstrap: true, SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	h.hub, h.cli = hub, newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	created, err := h.cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "blue-box"})
+	if err != nil || created.Host == nil {
+		t.Fatalf("SandboxCreate: %+v %v", created, err)
+	}
+	h.hostID, h.sbID = created.Host.ID, created.Sandbox.ID
+	return h
+}
+
+func (h *loginHub) signIn(who string) {
+	h.t.Helper()
+	seedMockBoatOAuth(h.t, h.creds, who)
+}
+
+// look has the hub compare its sandboxes with boat.dev in every way it does.
+func (h *loginHub) look() {
+	h.t.Helper()
+	h.hub.ReapIdleSandboxesOnceForTest(h.ctx, time.Now())
+	if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat, Refresh: true}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *loginHub) state() string {
+	h.t.Helper()
+	sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return sb.State
+}
+
+func (h *loginHub) lifecycle() map[string]error {
+	p := protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID}
+	_, stopErr := h.cli.SandboxStop(h.ctx, p)
+	_, startErr := h.cli.SandboxStart(h.ctx, p)
+	return map[string]error{
+		"stop":   stopErr,
+		"start":  startErr,
+		"renew":  h.reg.KeepAlive(h.ctx, protocol.SandboxProviderBoat, h.sbID, 60),
+		"delete": h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"),
+	}
+}
+
+func (h *loginHub) wantOtherLogin(words string) {
+	h.t.Helper()
+	for what, err := range h.lifecycle() {
+		if err == nil || !strings.Contains(err.Error(), words) {
+			h.t.Errorf("%s = %v, want it to say %q", what, err, words)
+		}
+	}
+	if h.adapter.deleteCalls.Load() != 0 {
+		h.t.Error("the sandbox was deleted")
+	}
+}
+
+func TestSandboxesOfAnotherBoatLoginStay(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	h.signIn("bob")
+	h.look()
+	h.wantOtherLogin("sign in as ann")
+	h.look()
+	if got := h.state(); got != sandbox.StateRunning {
+		t.Fatalf("state = %q after another login signed in", got)
+	}
+	h.wantKept(th.ID, 2)
+
+	h.signIn(boatMaker)
+	h.look()
+	p := protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID}
+	if _, err := h.cli.SandboxStop(h.ctx, p); err != nil {
+		t.Error(err)
+	}
+	if _, err := h.cli.SandboxStart(h.ctx, p); err != nil {
+		t.Error(err)
+	}
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+		t.Error(err)
+	}
+	if n := h.adapter.deleteCalls.Load(); n != 1 {
+		t.Errorf("deleted %d times", n)
+	}
+	if account, _, err := h.hub.Store().SandboxLogin(h.ctx, h.sbID); account != "" || err != nil {
+		t.Errorf("the login of a deleted sandbox is still on record: %q, %v", account, err)
+	}
+}
+
+func TestNotFoundCountsOnlyForTheMakersLogin(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	h.adapter.vanish(h.sbID)
+	h.signIn("bob")
+	h.look()
+	if got := h.state(); got != sandbox.StateRunning {
+		t.Fatalf("state = %q, but bob can't know", got)
+	}
+	h.signIn("ann-with-a-new-token")
+	h.boat.offline.Store(true)
+	h.look()
+	if got := h.state(); got != sandbox.StateRunning {
+		t.Fatalf("state = %q, but nobody knows who is signed in", got)
+	}
+	h.boat.offline.Store(false)
+	h.signIn(boatMaker)
+	h.look()
+	if got := h.state(); got != sandbox.StateDeleted {
+		t.Fatalf("state = %q, want deleted", got)
+	}
+}
+
+func TestOldSandboxesGetTheLoginThatSeesThem(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	login := func() string {
+		t.Helper()
+		account, _, err := h.hub.Store().SandboxLogin(h.ctx, h.sbID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return account
+	}
+	if got := login(); got != "id-ann" {
+		t.Fatalf("a new sandbox has the login %q", got)
+	}
+	if err := h.hub.Store().DeleteSetting(h.ctx, "sandbox.login."+h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	h.signIn("bob")
+	h.look()
+	h.wantOtherLogin("Sign in with the one that made it")
+	if got := h.state(); got != sandbox.StateRunning || login() != "" {
+		t.Fatalf("state %q, login %q after a login that can't see it", got, login())
+	}
+	for _, access := range []string{"view", "use"} {
+		h.boat.shared.Store(access)
+		h.look()
+		if got := login(); got != "" {
+			t.Fatalf("login = %q, of one that ann lets %s it", got, access)
+		}
+	}
+	h.signIn(boatMaker)
+	h.hub.ReapIdleSandboxesOnceForTest(h.ctx, time.Now())
+	if got := login(); got != "id-ann" {
+		t.Fatalf("login = %q, want ann's", got)
+	}
+}
+
+func TestSharedBoatSandboxesWorkForOtherLogins(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	h.signIn("bob")
+	h.boat.shared.Store("view")
+	h.look()
+	h.wantOtherLogin("sign in as ann")
+
+	h.boat.shared.Store("use")
+	h.look()
+	for what, err := range h.lifecycle() {
+		if (what == "delete") != (err != nil) {
+			t.Errorf("%s = %v", what, err)
+		}
+	}
+	if account, _, _ := h.hub.Store().SandboxLogin(h.ctx, h.sbID); account != "id-ann" {
+		t.Errorf("login = %q, want ann's", account)
+	}
+	if err := h.hub.Store().DeleteSetting(h.ctx, "sandbox.login."+h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	h.lifecycle() // The answers to these don't say whose it is.
+	if account, _, _ := h.hub.Store().SandboxLogin(h.ctx, h.sbID); account != "" {
+		t.Errorf("login = %q, of one that only uses it", account)
+	}
+	if err := h.hub.Store().SetSandboxLogin(h.ctx, h.sbID, "id-ann", "ann"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.hub.Store().GetHost(h.ctx, h.hostID); err != nil {
+		t.Errorf("the sandbox is gone from Nova: %v", err)
+	}
+	if _, err := h.cli.SandboxStop(h.ctx, protocol.SandboxActionParams{SandboxID: h.sbID}); err != nil {
+		t.Fatal(err)
+	}
+	h.boat.unshare.Store(true)
+	if _, err := h.cli.HostConnect(h.ctx, h.hostID); err == nil || !strings.Contains(err.Error(), "sign in as ann") {
+		t.Errorf("waking a sandbox that is no longer shared = %v", err)
+	}
+	if got := h.state(); got != sandbox.StateStopped {
+		t.Errorf("state = %q, want stopped", got)
+	}
+	// A login on record that isn't the maker's gives way to the maker's.
+	if err := h.hub.Store().SetSandboxLogin(h.ctx, h.sbID, "id-bob", "bob"); err != nil {
+		t.Fatal(err)
+	}
+	h.signIn(boatMaker)
+	if _, err := h.reg.Get(h.ctx, protocol.SandboxProviderBoat, h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	if account, _, _ := h.hub.Store().SandboxLogin(h.ctx, h.sbID); account != "id-ann" {
+		t.Errorf("login = %q, want ann's again", account)
+	}
+}

@@ -71,6 +71,8 @@ type clientBackend struct {
 	// askAgainAfter is the first pause before a busy hub is asked again
 	// (0: a second). It doubles each time.
 	askAgainAfter time.Duration
+	// pinnedTo, set by PinHub, makes the calls, all to the hub activeHubKey.
+	pinnedTo *clientBackend
 }
 
 var (
@@ -112,6 +114,12 @@ func (b *clientBackend) PinCall() func(context.Context, string, any, any) error 
 		}
 		return cli.Call(ctx, method, params, result)
 	}
+}
+
+// PinHub returns a backend for the hub that the UI shows, which fails once
+// another one is active. It outlives a reconnection to the same hub.
+func (b *clientBackend) PinHub(shown state.HubProfileView) state.Backend {
+	return &clientBackend{pinnedTo: b, activeHubKey: hubCacheKey(shown.ID, shown.Address)}
 }
 
 // markPrefsLoaded records that prefs fetched through cli were applied to the
@@ -616,6 +624,13 @@ func (b *clientBackend) notifyUser(title, subtitle, body, group string) {
 func (b *clientBackend) ready() (*client.Client, error) {
 	if b == nil {
 		return nil, state.ErrBackendUnavailable
+	}
+	if b.pinnedTo != nil {
+		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
+		if hubKey != "" && hubKey != b.activeHubKey { // "" without a hub manager
+			return nil, fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
+		}
+		return cli, err
 	}
 	b.mu.RLock()
 	cli := b.client

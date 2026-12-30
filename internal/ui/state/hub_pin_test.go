@@ -1,0 +1,162 @@
+package state
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+// twoHubs is a backend whose hub changes once the first call's worker starts.
+type twoHubs struct {
+	BaseBackend
+	active   string
+	pinned   string
+	back     *twoHubs
+	onSwitch func()
+	got      []string // hub and what it got
+}
+
+func (h *twoHubs) PinHub(shown HubProfileView) Backend { return &twoHubs{pinned: shown.ID, back: h} }
+
+func (h *twoHubs) reach(what string) error {
+	real := h
+	if h.back != nil {
+		real = h.back
+	}
+	if f := real.onSwitch; f != nil {
+		real.onSwitch = nil
+		f()
+	}
+	if h.back != nil && h.pinned != real.active {
+		return ErrBackendUnavailable
+	}
+	real.got = append(real.got, real.active+" "+what)
+	return nil
+}
+
+func (h *twoHubs) SendMessage(_ context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	return protocol.MessageSendResult{}, h.reach(p.Text)
+}
+
+func (h *twoHubs) Call(_ context.Context, method string, _, _ any) error { return h.reach(method) }
+
+func (h *twoHubs) PressReplyAction(context.Context, string, string) (*protocol.ReplyActionPressResult, error) {
+	return nil, h.reach("press")
+}
+
+// switchingState is on hub A, and moves to B between a tap and its worker.
+func switchingState() (*twoHubs, *AppState) {
+	hubs := &twoHubs{active: "A"}
+	s := NewAppState(hubs)
+	s.ActiveHub = HubProfileView{ID: "A"}
+	s.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+	hubs.onSwitch = func() { hubs.moveTo(s, "B") }
+	return hubs, s
+}
+
+func (h *twoHubs) moveTo(s *AppState, hub string) {
+	h.active = hub
+	s.ResetForHubSwitch()
+	s.ActiveHub = HubProfileView{ID: hub}
+}
+
+func TestMessageGoesToTheHubOfTheTap(t *testing.T) {
+	atts := []protocol.Attachment{{ID: "a1", Filename: "plan.pdf"}}
+	for name, running := range map[string]bool{"sent": false, "queued": true} {
+		t.Run(name, func(t *testing.T) {
+			hubs, s := switchingState()
+			s.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "Ship it", AttachmentIDs: []string{"a1"}, Delivery: "queue"}, atts, running, true)
+			if len(hubs.got) != 0 {
+				t.Fatalf("another hub got %v", hubs.got)
+			}
+			if len(s.Unsent("th")) != 0 {
+				t.Fatal("the other hub, which may have the same thread, offers to send it")
+			}
+			hubs.moveTo(s, "A")
+			unsent := s.Unsent("th")
+			if len(unsent) != 1 || unsent[0].Text != "Ship it" || len(unsent[0].Attachments) != 1 || unsent[0].CommandID == "" || unsent[0].MayHaveArrived {
+				t.Fatalf("back on its hub, unsent = %+v", unsent)
+			}
+		})
+	}
+}
+
+// A phone can restore messages that an older version kept without their hub.
+func TestRestoredUnsentMessageGetsItsHub(t *testing.T) {
+	hubs, s := switchingState()
+	s.UnsentMessages = map[string][]UnsentMessage{"th": {{CommandID: "c", Text: "Mine"}}}
+	hubs.moveTo(s, "B")
+	if len(s.Unsent("th")) != 0 {
+		t.Fatal("another hub offers it")
+	}
+	hubs.moveTo(s, "A")
+	if len(s.Unsent("th")) != 1 {
+		t.Fatal("it is lost")
+	}
+}
+
+func TestQueuedMessageActionsStayOnTheHubOfTheTap(t *testing.T) {
+	qm := protocol.QueuedMessage{ID: "q1", ThreadID: "th", Text: "Later"}
+	for name, act := range map[string]func(*AppState){
+		"send now": func(s *AppState) { s.SendQueuedNow("th", qm) },
+		"cancel":   func(s *AppState) { s.CancelQueued("th", "q1") },
+		"retry":    func(s *AppState) { s.RetryWaiting("th", "q1") },
+		"press":    func(s *AppState) { s.TriggerReplyAction("th", "act", nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			hubs, s := switchingState()
+			s.QueuedMessages["th"] = []protocol.QueuedMessage{qm}
+			act(s)
+			if len(hubs.got) != 0 {
+				t.Fatalf("another hub got %v", hubs.got)
+			}
+		})
+	}
+}
+
+func TestNewThreadGoesToTheHubOfTheTap(t *testing.T) {
+	atts := []protocol.Attachment{{ID: "a1"}}
+	hubs, s := switchingState()
+	id := s.StartLaunch(protocol.LaunchStartParams{Title: "Go", Thread: &protocol.ThreadCreateParams{InitialPrompt: "Ship it"}}, atts...)
+	if len(hubs.got) != 0 {
+		t.Fatalf("another hub got %v", hubs.got)
+	}
+	s.ApplyLaunches(nil, time.Now())
+	if s.PendingLaunch(id) != nil {
+		t.Fatal("the other hub shows it")
+	}
+
+	hubs.moveTo(s, "A")
+	s.ApplyLaunches(nil, time.Now())
+	pl := s.PendingLaunch(id)
+	if pl == nil || !pl.Failed || pl.InitialPrompt != "Ship it" || len(pl.Attachments) != 1 {
+		t.Fatalf("back on its hub, launch = %+v", pl)
+	}
+	s.RetryLaunch(id)
+	if len(hubs.got) != 1 || hubs.got[0] != "A "+protocol.MethodLaunchStart {
+		t.Fatalf("retried on %v", hubs.got)
+	}
+}
+
+// The answer to a launch was lost in the switch, but its hub has it.
+func TestLaunchThatItsHubHasIsNotShownAsFailed(t *testing.T) {
+	hubs, s := switchingState()
+	id := s.StartLaunch(protocol.LaunchStartParams{Title: "Go", Thread: &protocol.ThreadCreateParams{InitialPrompt: "Ship it"}})
+	hubs.moveTo(s, "A")
+	l := protocol.NewLaunch(protocol.LaunchStartParams{ID: id, Title: "Go", Thread: &protocol.ThreadCreateParams{InitialPrompt: "Ship it"}}, time.Now())
+	l.Rev = 1
+	s.ApplyLaunch(l) // newer than the list, which doesn't have it yet
+	s.ApplyLaunches(nil, time.Now().Add(-time.Second))
+	if pl := s.PendingLaunch(id); pl == nil || pl.Failed {
+		t.Fatalf("launch = %+v", pl)
+	}
+}
+
+func TestPinHubWithoutABackend(t *testing.T) {
+	if _, err := NewAppState(nil).PinHub().SendMessage(t.Context(), protocol.MessageSendParams{}); !errors.Is(err, ErrBackendUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+}

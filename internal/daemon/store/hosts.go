@@ -704,6 +704,7 @@ func (s *Store) ListSandboxes(ctx context.Context, providerID protocol.SandboxPr
 func (s *Store) DeleteSandbox(ctx context.Context, id string) error {
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{SQL: `DELETE FROM sandbox_instances WHERE id = ?`, Args: []any{strings.TrimSpace(id)}},
+		{SQL: `DELETE FROM settings WHERE key = ?`, Args: []any{sandboxLoginKey + strings.TrimSpace(id)}},
 	})
 	if err != nil {
 		return err

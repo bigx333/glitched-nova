@@ -225,11 +225,11 @@ func newVisualRuntime(
 			if prompt == "" || strings.TrimSpace(threadID) == "" || backend == nil {
 				return
 			}
-			timeout := st.MessageTimeout(threadID, 15*time.Second)
+			timeout, hub := st.MessageTimeout(threadID, 15*time.Second), st.PinHub()
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
-				res, err := backend.SendMessage(ctx, protocol.MessageSendParams{
+				res, err := hub.SendMessage(ctx, protocol.MessageSendParams{
 					ThreadID: threadID,
 					Text:     prompt,
 					Delivery: "auto",
