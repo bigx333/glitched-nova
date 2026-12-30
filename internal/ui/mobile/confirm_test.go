@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestPhoneAsksBeforeASandboxGoesWithItsLastThread(t *testing.T) {
 	tapRect(tt, r)
 	tapRect(tt, r) // Again, while the sheet goes down.
 	advanceFrames(tt, time.Second)
-	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", DeleteSandbox: true}}; !slices.Equal(be.deletes, want) {
+	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", DeleteSandbox: true}}; !reflect.DeepEqual(be.deletes, want) {
 		t.Errorf("deletes = %+v, want %+v", be.deletes, want)
 	}
 	if st.Modal != nil || tt.HasText(deleteQuestion) {
@@ -232,7 +233,7 @@ func TestPhoneConfirmationFitsASmallPhone(t *testing.T) {
 
 func TestPhoneRemovesASandboxOfAnotherLogin(t *testing.T) {
 	ask := askLoss
-	ask.OnlyRemove, ask.MadeWith = true, "ann"
+	ask.SandboxID, ask.OnlyRemove, ask.MadeWith = "sb", true, "ann"
 	tt, _, _, be := deletingPhone(t, 390, 844, ask)
 	tapDelete(t, tt)
 	if !tt.HasText(`Also remove "atlas-box" from Nova?`) || tt.HasText("Delete Sandbox Too") {
@@ -240,7 +241,7 @@ func TestPhoneRemovesASandboxOfAnotherLogin(t *testing.T) {
 	}
 	tapByLabel(t, tt, "Remove from Nova Too")
 	advanceFrames(tt, time.Second)
-	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", RemoveSandbox: true}}; !slices.Equal(be.deletes, want) {
+	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", RemoveSandboxes: []string{"sb"}}}; !reflect.DeepEqual(be.deletes, want) {
 		t.Errorf("deletes = %+v, want %+v", be.deletes, want)
 	}
 }

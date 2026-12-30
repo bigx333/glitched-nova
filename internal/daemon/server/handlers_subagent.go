@@ -216,7 +216,7 @@ func (s *Server) cleanupSubagents(ctx context.Context, parent protocol.Thread, d
 		raw, _ := json.Marshal(protocol.ThreadToggleParams{ID: t.ID, Value: true})
 		if remove {
 			method = protocol.MethodThreadDelete
-			raw, _ = json.Marshal(protocol.ThreadDeleteParams{ID: t.ID, DeleteSandbox: del.DeleteSandbox, RemoveSandbox: del.RemoveSandbox, AllowHistoryLoss: del.AllowHistoryLoss})
+			raw, _ = json.Marshal(protocol.ThreadDeleteParams{ID: t.ID, DeleteSandbox: del.DeleteSandbox, RemoveSandboxes: del.RemoveSandboxes, AllowHistoryLoss: del.AllowHistoryLoss})
 		}
 		if _, err := s.handleThreadRPC(ctx, protocol.Request{Method: method, Params: raw}); err != nil {
 			return err

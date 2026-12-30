@@ -332,16 +332,16 @@ func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host,
 	return s.dropSandboxKeepingChats(ctx, h)
 }
 
-// isOfOtherLogin reports whether the provider shows the sandbox of h only to
-// another login, if it still exists.
+// isOfOtherLogin reports whether only another login of the provider may use the
+// sandbox of h, if it still exists.
 func (s *Server) isOfOtherLogin(ctx context.Context, h protocol.Host) bool {
 	if s.sandboxes == nil || h.Sandbox == nil || h.Sandbox.SandboxID == "" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	_, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
-	return errors.Is(err, sandbox.ErrOtherLogin)
+	inst, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
+	return errors.Is(err, sandbox.ErrOtherLogin) || (err == nil && inst.ProviderMeta["access"] == "view")
 }
 
 // errIfCaptainsLinked refuses to take away a machine that a Captain runs on.
@@ -547,15 +547,16 @@ func errUnlessConfirmed(p protocol.ThreadDeleteParams, previews ...protocol.Sand
 	names := make([]string, 0, len(previews))
 	for _, v := range previews {
 		names = append(names, fmt.Sprintf("%q", v.Name))
+		remove := slices.Contains(p.RemoveSandboxes, v.SandboxID)
 		switch {
-		case !v.OnlyRemove:
-			ask = ask || !p.DeleteSandbox || (v.MayLoseMessages() && !p.AllowHistoryLoss)
-		case p.DeleteSandbox && !p.RemoveSandbox:
-			// An app that doesn't know RemoveSandbox would ask the same again and again.
-			return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was deleted. The sandbox %q would have to go too. %s Set removeSandbox to confirm that.",
-				v.Name, strings.ReplaceAll(v.Consequences(), "\n\n", " ")), false)
+		case !v.OnlyRemove: // The login can have changed since the user agreed to a removal.
+			ask = ask || remove || !p.DeleteSandbox || (v.MayLoseMessages() && !p.AllowHistoryLoss)
+		case p.DeleteSandbox && len(p.RemoveSandboxes) == 0:
+			// An app that doesn't know RemoveSandboxes would ask the same again and again.
+			return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was deleted. The sandbox %q would have to go too. %s Set removeSandboxes to [%q] to confirm that.",
+				v.Name, strings.ReplaceAll(v.Consequences(), "\n\n", " "), v.SandboxID), false)
 		default:
-			ask, verb = ask || !p.RemoveSandbox, "delete or remove"
+			ask, verb = ask || !remove, "delete or remove"
 		}
 	}
 	if !ask {
@@ -563,7 +564,7 @@ func errUnlessConfirmed(p protocol.ThreadDeleteParams, previews ...protocol.Sand
 	}
 	return protocol.NewSandboxDeleteNeedsConfirm(
 		fmt.Sprintf("Nothing was deleted: this would also %s the sandbox %s, where nothing else is active.", verb, strings.Join(names, ", ")),
-		"Set deleteSandbox to confirm, and allowHistoryLoss if messages may be lost. Set removeSandbox for a sandbox that can only be removed from Nova.", previews...)
+		"Set deleteSandbox to confirm, and allowHistoryLoss if messages may be lost. Set removeSandboxes to the IDs of those that can only be removed from Nova.", previews...)
 }
 
 // deleteRemoteThread deletes a thread on another host, and its sandbox when

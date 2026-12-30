@@ -112,7 +112,7 @@ func (p SandboxDeletePreview) RemovalConsequences() string {
 	if p.MadeWith != "" {
 		out[0] = fmt.Sprintf("Nova can't delete this sandbox at boat.dev, because it isn't signed in to the account that made it. To delete it, sign in as %s first.", p.MadeWith)
 	}
-	out = append(out, "This only removes it from Nova. Nothing is deleted at boat.dev: if the machine still exists there, it keeps running and may cost money.")
+	out = append(out, "This only removes it from Nova. The machine isn't deleted at boat.dev: if it still exists there, it keeps running and may cost money.")
 	kept := p.kept()
 	if p.MayLoseMessages() {
 		kept += " Messages that Nova has no copy of stay only on the machine."

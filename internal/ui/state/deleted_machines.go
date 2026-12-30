@@ -105,25 +105,27 @@ func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDele
 	var how protocol.ThreadDeleteParams
 	for _, p := range ask {
 		if p.OnlyRemove {
-			how.RemoveSandbox = true
+			how.RemoveSandboxes = append(how.RemoveSandboxes, p.SandboxID)
 		} else {
 			how.DeleteSandbox = true
 			how.AllowHistoryLoss = how.AllowHistoryLoss || p.MayLoseMessages()
 		}
 	}
+	remove, also := len(how.RemoveSandboxes) > 0, ""
 	title, label, fate := fmt.Sprintf("Also delete the sandbox %q?", ask[0].Name), "Delete Sandbox Too", "deleted"
-	if how.RemoveSandbox {
+	if remove {
+		also = fmt.Sprintf(" Nova deletes %s on the machine too, if it can reach it.", what)
 		title, label, fate = fmt.Sprintf("Also remove %q from Nova?", ask[0].Name), "Remove from Nova Too", "removed from Nova"
 	}
-	body := fmt.Sprintf("Nothing else is active on it, so it is %s with %s. %s", fate, what, ask[0].Consequences())
+	body := fmt.Sprintf("Nothing else is active on it, so it is %s with %s.%s %s", fate, what, also, ask[0].Consequences())
 	if len(ask) > 1 {
 		title, label = fmt.Sprintf("Also delete %d sandboxes?", len(ask)), "Delete Sandboxes Too"
-		if how.RemoveSandbox && how.DeleteSandbox {
+		if remove && how.DeleteSandbox {
 			title, label, fate = fmt.Sprintf("Also delete or remove %d sandboxes?", len(ask)), "Delete or Remove Too", "deleted, or removed from Nova,"
-		} else if how.RemoveSandbox {
+		} else if remove {
 			title, label = fmt.Sprintf("Also remove %d sandboxes from Nova?", len(ask)), "Remove from Nova Too"
 		}
-		parts := []string{fmt.Sprintf("Nothing else is active on them, so they are %s with %s.", fate, what)}
+		parts := []string{fmt.Sprintf("Nothing else is active on them, so they are %s with %s.%s", fate, what, also)}
 		for _, p := range ask {
 			parts = append(parts, p.Name+": "+strings.ReplaceAll(p.Consequences(), "\n\n", " "))
 		}
