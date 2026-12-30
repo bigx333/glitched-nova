@@ -30,16 +30,12 @@ type State struct {
 	Contents    map[string]map[string]string
 	Versions    map[string][]protocol.DriveVersion
 	TreeFetched map[string]bool
-	TreeLoading map[string]bool
 	ReadFetched map[string]bool
-	ReadLoading map[string]bool
 	Digests     map[string]string    // Of Contents, by ReadKey.
 	Problems    map[string]string    // Why a file can't be edited, by ReadKey.
 	Open        map[string]*OpenFile // By ReadKey.
 	Trouble     map[string]string    // Why a volume's files or versions couldn't be read.
-	loads       map[string]*load     // The last load of each volume.
-	seen        map[string]int       // The version of each volume that ReadFetched is about.
-	reads       map[string]int       // Counts the reads of a file, by ReadKey: only the last one's answer counts.
+	loads       map[string]*load     // The last one of each volume, by ID, and file, by ReadKey.
 	sending     state.InFlight
 
 	TreeRev *ui.Signal[int]
@@ -47,11 +43,12 @@ type State struct {
 	SaveRev *ui.Signal[int]
 }
 
-// load is one reading of a volume. It is of the version that the hub had told of
-// as it began, or of a newer one that it found.
+// load is one reading of a volume's list or of a file. Only what the last one of
+// each brings counts.
 type load struct {
-	version int
-	stream  uint64 // The connection it began on.
+	hub, stream  uint64 // The epoch and the connection that it began in.
+	version      int    // Of the volume, as the hub had told by then, or a newer one that it found.
+	busy, failed bool
 }
 
 func New() *State {
@@ -63,16 +60,12 @@ func New() *State {
 		Contents:      make(map[string]map[string]string),
 		Versions:      make(map[string][]protocol.DriveVersion),
 		TreeFetched:   make(map[string]bool),
-		TreeLoading:   make(map[string]bool),
 		ReadFetched:   make(map[string]bool),
-		ReadLoading:   make(map[string]bool),
 		Digests:       make(map[string]string),
 		Problems:      make(map[string]string),
 		Open:          make(map[string]*OpenFile),
 		Trouble:       make(map[string]string),
 		loads:         make(map[string]*load),
-		reads:         make(map[string]int),
-		seen:          make(map[string]int),
 		TreeRev:       ui.NewSignal(0),
 		ReadRev:       ui.NewSignal(0),
 		SaveRev:       ui.NewSignal(0),
@@ -107,6 +100,32 @@ func (ds *State) ModifiedIn(volID string) []string {
 	return out
 }
 
+// Gone reports whether a file isn't in its volume any more, or not yet.
+func (ds *State) Gone(volID, relPath string) bool {
+	return ds.TreeFetched[volID] && !slices.ContainsFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool { return strings.Trim(e.Path, "/") == relPath })
+}
+
+// Listed are the files to show of a volume: those it has, and those that are Gone
+// with unsaved edits, which would be lost to the user otherwise.
+func (ds *State) Listed(volID string) []protocol.DriveEntry {
+	out := slices.Clone(ds.Entries[volID])
+	for _, p := range ds.ModifiedIn(volID) {
+		if ds.Gone(volID, p) {
+			out = append(out, protocol.DriveEntry{VolumeID: volID, Path: p})
+		}
+	}
+	return out
+}
+
+// Problem says why a file can't be edited, or "". One with unsaved edits that is
+// Gone can be saved, which makes it anew.
+func (ds *State) Problem(volID, relPath string) string {
+	if ds.Gone(volID, relPath) && ds.Modified(volID, relPath) != nil {
+		return ""
+	}
+	return ds.Problems[ReadKey(volID, relPath)]
+}
+
 // FreePath returns relPath, or a name like it that no file of volID has.
 func (ds *State) FreePath(volID, relPath string) string {
 	taken := func(p string) bool {
@@ -135,43 +154,75 @@ func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) 
 	})
 }
 
-// FetchVolume reads the files and versions of a volume. If the hub tells of a newer
-// version meanwhile, or the connection was made anew under a load that failed,
-// what came is obsolete and it is read again.
+func (ds *State) newLoad(st *state.AppState, key, volID string) *load {
+	vol, _ := VolumeByID(st, volID)
+	ds.loads[key] = &load{hub: st.HubEpoch(), stream: st.EventStreamSeq, version: vol.CurrentVersion}
+	return ds.loads[key]
+}
+
+// Loading reports whether a volume, by ID, or a file, by ReadKey, is being read.
+func (ds *State) Loading(st *state.AppState, key string) bool {
+	l := ds.loads[key]
+	return l != nil && l.busy && l.hub == st.HubEpoch() // An answer to another epoch is dropped.
+}
+
+// due reports whether key has to be read: it never was, the hub has told of a
+// newer version since, or it failed on an older connection.
+func (ds *State) due(st *state.AppState, key, volID string, have bool) bool {
+	l := ds.loads[key]
+	switch {
+	case ds.Loading(st, key):
+		return false
+	case l == nil || l.busy || !have: // Busy for an epoch that is over.
+		return l != nil || !have
+	}
+	vol, _ := VolumeByID(st, volID)
+	return vol.CurrentVersion > l.version || l.failed && l.stream != st.EventStreamSeq
+}
+
+// read asks the hub on screen, and again if the answer is out of date by the time
+// it comes. work returns the version that it found, if it did.
+func (ds *State) read(st *state.AppState, key, volID string, work func(ctx context.Context, hub state.Backend) (int, error), done func(err error)) {
+	this, hub, found := ds.newLoad(st, key, volID), st.PinHub(), 0
+	this.busy = true
+	st.RunAsync(0, func(ctx context.Context) (err error) {
+		found, err = work(ctx, hub)
+		return err
+	}, func(err error) {
+		if ds.loads[key] != this || this.hub != st.HubEpoch() {
+			return
+		}
+		this.busy, this.failed, this.version = false, err != nil, max(this.version, found)
+		if ds.due(st, key, volID, true) {
+			ds.read(st, key, volID, work, done)
+			return
+		}
+		done(err)
+	})
+}
+
+// FetchVolume reads the files and versions of a volume, if that is due or refresh.
 func (ds *State) FetchVolume(st *state.AppState, volID string, refresh bool) {
 	if volID == "" {
 		return
 	}
-	if !refresh && (ds.TreeFetched[volID] || ds.TreeLoading[volID]) {
+	if !refresh && !ds.due(st, volID, volID, ds.TreeFetched[volID]) {
 		return
 	}
-	vol, _ := VolumeByID(st, volID)
-	this := &load{vol.CurrentVersion, st.EventStreamSeq}
-	ds.loads[volID] = this
-	ds.TreeLoading[volID] = true
 	var treeRes protocol.DriveTreeResult
 	var verRes protocol.DriveVersionsResult
 	var treeErr, verErr error
-	call(st, func(ctx context.Context, hub state.Backend) error {
+	version := 0
+	ds.read(st, volID, volID, func(ctx context.Context, hub state.Backend) (int, error) {
+		treeRes, verRes, version = protocol.DriveTreeResult{}, protocol.DriveVersionsResult{}, 0
 		// In this order the files are never older than the versions say.
 		verErr = hub.Call(ctx, protocol.MethodDriveVersions, protocol.IDParams{ID: volID}, &verRes)
 		treeErr = hub.Call(ctx, protocol.MethodDriveTree, protocol.DriveTreeParams{VolumeID: volID}, &treeRes)
-		return cmp.Or(treeErr, verErr)
-	}, func() {
-		if ds.loads[volID] == this {
-			ds.TreeLoading[volID] = false
-		}
-	}, func(err error) {
-		if ds.loads[volID] != this {
-			return
-		}
 		for _, v := range verRes.Versions {
-			this.version = max(this.version, v.Version)
+			version = max(version, v.Version)
 		}
-		if vol, _ := VolumeByID(st, volID); vol.CurrentVersion > this.version || err != nil && st.EventStreamSeq != this.stream {
-			ds.FetchVolume(st, volID, true)
-			return
-		}
+		return version, cmp.Or(treeErr, verErr)
+	}, func(err error) {
 		ds.TreeFetched[volID] = true
 		delete(ds.Trouble, volID)
 		if err != nil {
@@ -201,7 +252,7 @@ func (ds *State) FetchVolume(st *state.AppState, volID string, refresh bool) {
 			ds.Versions[volID] = verRes.Versions
 			for i := range st.DriveVolumes {
 				if st.DriveVolumes[i].ID == volID {
-					st.DriveVolumes[i].CurrentVersion = this.version
+					st.DriveVolumes[i].CurrentVersion = max(st.DriveVolumes[i].CurrentVersion, version)
 					break
 				}
 			}
@@ -211,27 +262,23 @@ func (ds *State) FetchVolume(st *state.AppState, volID string, refresh bool) {
 	})
 }
 
+// FetchFile reads a file, if that is due or refresh.
 func (ds *State) FetchFile(st *state.AppState, volID, relPath string, refresh bool) {
 	if volID == "" || relPath == "" {
 		return
 	}
 	k := ReadKey(volID, relPath)
-	if !refresh && (ds.ReadFetched[k] || ds.ReadLoading[k]) {
+	if !refresh && !ds.due(st, k, volID, ds.ReadFetched[k]) {
 		return
 	}
-	ds.dropReads(k)
-	this := ds.reads[k]
-	ds.ReadLoading[k] = true
 	var fc protocol.FileContent
-	call(st, func(ctx context.Context, hub state.Backend) error {
-		return hub.Call(ctx, protocol.MethodDriveRead, protocol.DriveReadParams{
+	ds.read(st, k, volID, func(ctx context.Context, hub state.Backend) (int, error) {
+		fc = protocol.FileContent{}
+		return 0, hub.Call(ctx, protocol.MethodDriveRead, protocol.DriveReadParams{
 			VolumeID: volID,
 			Path:     relPath,
 		}, &fc)
-	}, func() { ds.ReadLoading[k] = ds.ReadLoading[k] && ds.reads[k] != this }, func(err error) {
-		if ds.reads[k] != this {
-			return
-		}
+	}, func(err error) {
 		ds.ReadFetched[k] = true
 		// What isn't the whole text must not be edited: saving would put it in
 		// the file's place.
@@ -258,23 +305,6 @@ func (ds *State) FetchFile(st *state.AppState, volID, relPath string, refresh bo
 		}
 		ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
 	})
-}
-
-// dropReads has no answer count of a read that is under way: the file is another
-// one by now.
-func (ds *State) dropReads(key string) {
-	ds.reads[key]++
-	ds.ReadLoading[key] = false
-}
-
-// forgetReads has each file of a volume read again when it is shown.
-func (ds *State) forgetReads(volID string) {
-	for k := range ds.reads {
-		if strings.HasPrefix(k, volID+"\x00") {
-			delete(ds.ReadFetched, k)
-			ds.dropReads(k)
-		}
-	}
 }
 
 // Changing reports whether a file is being written or deleted. That is one thing
@@ -311,8 +341,8 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 			ds.Contents[volID] = make(map[string]string)
 		}
 		ds.Contents[volID][cleanPath] = content
-		ds.dropReads(k)
 		ds.ReadFetched[k] = true
+		ds.newLoad(st, k, volID) // What was read before this doesn't count.
 		ds.Digests[k] = entry.SHA256
 		delete(ds.Problems, k)
 		if of := ds.Open[k]; of != nil {
@@ -546,42 +576,25 @@ func (ds *State) Create(st *state.AppState, name string, done func(volID string)
 	})
 }
 
-// Follow reads the volume that active names, and again when the hub has a newer
-// version. Files are read anew then, except one with unsaved edits. Call it in
-// a view that shows the volume.
+// Follow reads the volume that active names, and the file selected of it, whenever
+// that is due. A file with unsaved edits stays as it is. Call it in a view that
+// shows the volume.
 func (ds *State) Follow(st *state.AppState, active func() string) {
-	ui.Watch(active, func(vid, _ string) { ds.FetchVolume(st, vid, false) })
-	ui.Watch(func() uint64 {
-		st.Track(state.DomainConnection)
-		return st.EventStreamSeq
-	}, func(_, _ uint64) {
-		// A load that is still on its way finds out itself.
-		if vid := active(); ds.Trouble[vid] != "" && !ds.TreeLoading[vid] && ds.loads[vid].stream != st.EventStreamSeq {
-			ds.FetchVolume(st, vid, true)
-		}
-	})
-	type revision struct {
-		id      string
-		version int
+	type place struct {
+		hub, stream  uint64
+		volume, file string
+		version      int
 	}
-	ui.Watch(func() revision {
-		st.Track(state.DomainData)
-		vol, _ := VolumeByID(st, active())
-		return revision{vol.ID, vol.CurrentVersion}
-	}, func(now, _ revision) {
-		if l := ds.loads[now.id]; l != nil && !ds.TreeLoading[now.id] && now.version > l.version {
-			ds.FetchVolume(st, now.id, true)
+	ui.Watch(func() place {
+		st.Track(state.DomainData, state.DomainConnection)
+		id := active()
+		vol, _ := VolumeByID(st, id)
+		return place{st.HubEpoch(), st.EventStreamSeq, id, ds.SelectedPath.Get(), vol.CurrentVersion}
+	}, func(now, _ place) {
+		ds.FetchVolume(st, now.volume, false)
+		if ds.Modified(now.volume, now.file) == nil {
+			ds.FetchFile(st, now.volume, now.file, false)
 		}
-		// It may have changed while another page or volume was visible.
-		seen, known := ds.seen[now.id]
-		if ds.seen[now.id] = max(seen, now.version); now.id == "" || !known || now.version <= seen {
-			return
-		}
-		ds.forgetReads(now.id)
-		if ds.Modified(now.id, ds.SelectedPath.Peek()) != nil {
-			return
-		}
-		ds.FetchFile(st, now.id, ds.SelectedPath.Peek(), true)
 	})
 }
 
@@ -679,7 +692,7 @@ func Size(n int64) string {
 func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to string)) {
 	key := ReadKey(volID, relPath)
 	of := ds.Open[key]
-	if volID == "" || relPath == "" || of == nil || ds.Problems[key] != "" {
+	if volID == "" || relPath == "" || of == nil || ds.Problem(volID, relPath) != "" {
 		return
 	}
 	// What is typed while the file is being saved isn't in it.
@@ -694,6 +707,9 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 	var base *string
 	if from := of.Base; from != "" {
 		base = &from
+	}
+	if ds.Gone(volID, relPath) {
+		base = new(string) // Only if it is still gone.
 	}
 	ds.Write(st, volID, relPath, text, "Updated "+relPath, base, saved, func() {
 		st.Modal = &state.ModalState{
@@ -724,8 +740,8 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 	})
 }
 
-// AskDelete deletes a file, after a question if it has unsaved edits.
-func (ds *State) AskDelete(st *state.AppState, volID, relPath string, deleted func()) {
+// AskDelete deletes a file, after a question if it has unsaved edits or always.
+func (ds *State) AskDelete(st *state.AppState, volID, relPath string, always bool, deleted func()) {
 	if volID == "" || relPath == "" {
 		return
 	}
@@ -747,7 +763,7 @@ func (ds *State) AskDelete(st *state.AppState, volID, relPath string, deleted fu
 			}
 			delete(ds.Contents[volID], relPath)
 			delete(ds.ReadFetched, key)
-			ds.dropReads(key)
+			delete(ds.loads, key) // What is on its way of it doesn't count.
 			ds.Entries[volID] = slices.DeleteFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool {
 				return strings.Trim(e.Path, "/") == relPath
 			})
@@ -762,11 +778,14 @@ func (ds *State) AskDelete(st *state.AppState, volID, relPath string, deleted fu
 			st.PushToast(state.ToastInfo, "File deleted", relPath)
 		})
 	}
-	if ds.Modified(volID, relPath) == nil {
+	body := "The saved versions stay in the volume's history."
+	if ds.Modified(volID, relPath) != nil {
+		body = "Your unsaved changes are lost. " + body
+	} else if !always {
 		remove()
 		return
 	}
-	st.Confirm(fmt.Sprintf("Delete %q?", path.Base(relPath)), "Your unsaved changes are lost. The saved versions stay in the volume's history.", "Delete", remove)
+	st.Confirm(fmt.Sprintf("Delete %q?", path.Base(relPath)), body, "Delete", remove)
 }
 
 // Add makes a new file, and never replaces one.

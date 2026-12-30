@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path"
@@ -39,11 +40,14 @@ func (ds *driveUI) fileAt(at driveAt) *openFile {
 
 // take has the viewer show what is known of the file: the unsaved text, or else
 // what the hub has.
-func (ds *driveUI) take(f *openFile, at driveAt) {
+func (ds *driveUI) take(st *state.AppState, f *openFile, at driveAt) {
 	key := drive.ReadKey(at.volume, at.file)
-	why := ds.Problems[key]
-	f.loading.Set(ds.ReadLoading[key])
-	f.failed.Set(why)
+	why, shown := ds.Problem(at.volume, at.file), ""
+	if ds.Modified(at.volume, at.file) != nil && ds.Gone(at.volume, at.file) {
+		shown = "This file isn't in the volume any more. Save makes it anew."
+	}
+	f.loading.Set(ds.Loading(st, key))
+	f.failed.Set(cmp.Or(why, shown))
 	if of := ds.Open[key]; of != nil && (why == "" || of.Buffer.Modified()) {
 		if f.code.Buffer != of.Buffer {
 			f.code.Buffer = of.Buffer
@@ -78,20 +82,11 @@ func renderDriveFile(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 	ds.Follow(st, func() string { return at.volume })
 	read := func(again bool) {
 		ds.FetchFile(st, at.volume, at.file, again)
-		f.loading.Set(ds.ReadLoading[key])
+		f.loading.Set(ds.Loading(st, key))
 	}
 	ui.Watch(func() [3]int { return [3]int{ds.ReadRev.Get(), ds.SaveRev.Get(), ds.TreeRev.Get()} }, func(_, _ [3]int) {
-		ds.take(f, at)
+		ds.take(st, f, at)
 		read(false)
-	})
-	// A file that couldn't be read is read again on a new connection.
-	ui.Watch(func() uint64 {
-		_ = st.Track(state.DomainConnection)
-		return st.EventStreamSeq
-	}, func(now, was uint64) {
-		if now != was && ds.Problems[key] != "" {
-			read(true)
-		}
 	})
 	edited := func() bool {
 		_, _ = f.rev.Get(), f.code.Version()
@@ -107,7 +102,7 @@ func renderDriveFile(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 			ui.Dynamic(func() {
 				Button("mobile-drive-delete", ButtonSpec{Variant: ButtonGhost, Tone: theme.ToneDanger, Compact: true, Icon: "trash", AccessLabel: "Delete file", Disabled: busy()}).OnClick(func() {
 					mygo.Haptics.Light()
-					ds.AskDelete(st, at.volume, at.file, func() {
+					ds.AskDelete(st, at.volume, at.file, true, func() {
 						if shown() {
 							s.goBack(st)
 						}
@@ -126,7 +121,7 @@ func renderDriveFile(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 						})
 					})
 				}
-				Button("mobile-drive-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Save", Loading: changing, Disabled: changing || !on || f.failed.Get() != ""}).OnClick(func() {
+				Button("mobile-drive-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Save", Loading: changing, Disabled: changing || !on || ds.Problem(at.volume, at.file) != ""}).OnClick(func() {
 					mygo.Haptics.Light()
 					ds.Save(st, at.volume, at.file, func(mine string) {
 						if shown() {

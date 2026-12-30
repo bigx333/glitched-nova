@@ -439,6 +439,14 @@ func driveScenes() []mobileScene {
 			f.raw.Set(true)
 			f.code.Buffer.Set("# Plan\n\nAsk before a **release**, and say what isn't finished by then.\n")
 		})
+		scene("gone", "one//plan.md", func(g *mobileGallery) {
+			perHub(g.sh, newDriveUI).fileAt(parseDriveAt("one//plan.md")).code.Buffer.Set("# Plan\n\nMine.\n")
+			g.st.Backend.(*phoneDriveHub).gone = []string{"plan.md"}
+			g.st.DriveVolumes[0].CurrentVersion++
+			g.st.Notify()
+			g.settle()
+			g.sh.openPage(drivePage, "one")
+		})
 		scene("file-go", "one//notes/tools/main.go", nil)
 		scene("new-file", "one/notes", func(g *mobileGallery) { _ = g.tt.Click("New file") })
 		scene("history", "one", func(g *mobileGallery) { perHub(g.sh, newDriveUI).history.Set(true) })

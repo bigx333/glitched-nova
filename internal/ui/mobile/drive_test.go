@@ -31,7 +31,8 @@ type phoneDriveHub struct {
 	now   time.Time
 	calls []string
 	fail  error
-	files map[string]string   // what was written, by path
+	files map[string]string // what was written, by path
+	gone  []string
 	hold  func(method string) // while a call is on its way
 }
 
@@ -47,6 +48,7 @@ func (h *phoneDriveHub) Call(ctx context.Context, method string, params, result 
 				{Path: "notes/2026/december.md", Size: 5000, UpdatedAt: h.now.Add(-time.Hour)},
 				{Path: "plan.md", Size: 3800, UpdatedAt: h.now.Add(-3 * time.Minute)},
 			}}
+			out = protocol.DriveTreeResult{Entries: h.entries(out.(protocol.DriveTreeResult).Entries)}
 		}
 		if p.VolumeID == "bad" && h.fail == nil {
 			return errors.New("the volume's folder can't be opened")
@@ -66,6 +68,9 @@ func (h *phoneDriveHub) Call(ctx context.Context, method string, params, result 
 	case protocol.DriveReadParams:
 		method += " " + p.Path
 		text, ok := h.files[p.Path]
+		if slices.Contains(h.gone, p.Path) {
+			return errors.New("not found")
+		}
 		if !ok {
 			text = "# " + path.Base(p.Path) + "\n\nAsk before a **release**.\n"
 		}
@@ -85,6 +90,8 @@ func (h *phoneDriveHub) Call(ctx context.Context, method string, params, result 
 		out = protocol.DriveEntry{Path: p.Path, Size: int64(len(p.Content)), SHA256: p.Content, UpdatedAt: h.now}
 	case protocol.DriveDeleteParams:
 		method += " " + p.Path
+		h.gone = append(h.gone, p.Path)
+		delete(h.files, p.Path)
 		out = struct{}{}
 	case protocol.DriveRestoreParams:
 		out = protocol.DriveVolume{ID: p.VolumeID, Scope: protocol.DriveScopeUser, Name: "User Drive", CurrentVersion: 4}
@@ -107,6 +114,16 @@ func (h *phoneDriveHub) Call(ctx context.Context, method string, params, result 
 		return nil
 	}
 	return copyJSON(out, result)
+}
+
+// entries are those of the volume with what was written and without what is gone.
+func (h *phoneDriveHub) entries(first []protocol.DriveEntry) []protocol.DriveEntry {
+	for name, text := range h.files {
+		if !slices.ContainsFunc(first, func(e protocol.DriveEntry) bool { return e.Path == name }) {
+			first = append(first, protocol.DriveEntry{Path: name, Size: int64(len(text)), UpdatedAt: h.now})
+		}
+	}
+	return slices.DeleteFunc(first, func(e protocol.DriveEntry) bool { return slices.Contains(h.gone, e.Path) })
 }
 
 func drivePhone(t *testing.T) (*phoneDriveHub, *state.AppState, *Shell, *ui.Tester) {
@@ -277,12 +294,15 @@ func TestPhoneDriveRefreshEnds(t *testing.T) {
 	sh.openPage(drivePage, "one")
 	advanceFrames(tt, 300*time.Millisecond)
 	ds := perHub(sh, newDriveUI)
-	ds.refreshing.Set(true) // as while a load that nothing has told of is on its way
+	ds.pulledOf("one").Set(true) // as while a load that nothing has told of is on its way
 	advanceFrames(tt, 300*time.Millisecond)
 	ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
 	advanceFrames(tt, 300*time.Millisecond)
-	if ds.refreshing.Peek() {
+	if ds.pulledOf("one").Peek() {
 		t.Error("it is read for ever")
+	}
+	if ds.pulledOf("one").Set(true); ds.pulledOf("two").Peek() {
+		t.Error("another volume says that it is read, too")
 	}
 }
 
@@ -349,6 +369,10 @@ func TestPhoneDriveFileIsEdited(t *testing.T) {
 	}
 
 	press(t, tt, "Delete file")
+	if slices.Contains(hub.calls, protocol.MethodDriveDelete+" "+mine) {
+		t.Fatal("deleted without a question")
+	}
+	press(t, tt, "Delete")
 	if !slices.Contains(hub.calls, protocol.MethodDriveDelete+" "+mine) || parseDriveAt(sh.Page.ID).file == mine {
 		t.Errorf("still on %q; %q", sh.Page.ID, hub.calls)
 	}
@@ -370,6 +394,29 @@ func TestPhoneDriveFileFollows(t *testing.T) {
 	if f.code.Buffer != was {
 		t.Error("the same text is built anew, and the caret is gone")
 	}
+}
+
+// A file that is gone while it is edited stays in the list, and can be made anew.
+func TestPhoneDriveFileIsGone(t *testing.T) {
+	hub, st, sh, tt := drivePhone(t)
+	f := openDriveFile(tt, sh, "plan.md")
+	press(t, tt, "Edit")
+	f.code.Buffer.Set("mine")
+	hub.gone = []string{"plan.md"}
+	st.DriveVolumes[0].CurrentVersion++
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "This file isn't in the volume any more. Save makes it anew.")
+	back(tt)
+	sh.openPage(drivePage, "one")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "plan.md, Not there any more")
+	hub.gone = nil // as Save makes it
+	press(t, tt, "Save")
+	if hub.files["plan.md"] != "mine" {
+		t.Fatalf("saved %q", hub.files)
+	}
+	wantNoTexts(t, tt, "This file isn't in the volume any more. Save makes it anew.")
 }
 
 func TestPhoneDriveFileProblem(t *testing.T) {
