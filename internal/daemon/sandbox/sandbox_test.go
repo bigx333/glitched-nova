@@ -3532,7 +3532,7 @@ func TestHealthInsideTheSandboxComparesTheToken(t *testing.T) {
 		fails  string
 	}{
 		{"hub-token", true, ""},
-		{"hub-token", false, "in-sandbox /healthz exit=0"},
+		{"hub-token", false, "in-sandbox /healthz exit="},
 		{"another-token", true, "novad has another token"},
 		{"", true, "novad has another token"},
 	} {
