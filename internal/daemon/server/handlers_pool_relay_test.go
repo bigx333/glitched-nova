@@ -61,7 +61,7 @@ func TestSandboxUsesHubAccountPool(t *testing.T) {
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
 	hub := startPoolServer(t, ctx, server.Config{
 		DataDir:         hubDir,
-		Sandboxes:       sandbox.NewRegistry(secrets, newMockSandboxAdapter(protocol.SandboxProviderBoat, box)),
+		Sandboxes:       sandbox.NewRegistry(secrets, newMockSandboxAdapter(t, protocol.SandboxProviderBoat, box)),
 		NovadBinaryPath: stubNovadBinary(t),
 		AccountPool:     accountpool.ServiceOptions{Client: upstream.Client()},
 	})

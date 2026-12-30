@@ -45,6 +45,7 @@ type shellConn struct {
 	typed strings.Builder
 	exit  *int
 	gone  bool
+	deaf  bool // takes no keys
 }
 
 func (c *shellConn) Read(p []byte) (int, error) {
@@ -63,6 +64,9 @@ func (c *shellConn) Read(p []byte) (int, error) {
 func (c *shellConn) Write(p []byte) (int, error) {
 	c.hub.mu.Lock()
 	defer c.hub.mu.Unlock()
+	if c.deaf {
+		return 0, context.DeadlineExceeded
+	}
 	return c.typed.Write(p)
 }
 func (c *shellConn) Close() error { c.once.Do(func() { close(c.done) }); return nil }

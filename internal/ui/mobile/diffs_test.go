@@ -72,7 +72,7 @@ func diffsPhone(t *testing.T) (*diffsHub, *state.AppState, *Shell, *ui.Tester) {
 	th.WorktreePath, th.Branch, th.HostID = "/srv/work", "feat/place", "h-1"
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
-	return hub, st, sh, newPhoneTester(st, sh)
+	return hub, st, sh, newPhoneTester(t, st, sh)
 }
 
 func TestPhoneDiffs(t *testing.T) {
@@ -182,6 +182,10 @@ func TestPhoneDiffsOfAFailedChoice(t *testing.T) {
 	press(t, tt, "Turn #1")
 	wantTexts(t, tt, "Turn #1", "Couldn't load the changes", "no such commit")
 	wantNoTexts(t, tt, "README.md")
+	hub.fail[protocol.MethodGitDiff] = state.ErrBackendUnavailable
+	press(t, tt, "Refresh")
+	wantTexts(t, tt, "Couldn't load the changes")
+	wantNoTexts(t, tt, "No changes")
 }
 
 func TestPhoneDiffsManyTurns(t *testing.T) {
