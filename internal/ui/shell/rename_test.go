@@ -3,6 +3,7 @@ package shell_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -150,13 +151,89 @@ func TestSidebarCaptainRenameFailureRollsBack(t *testing.T) {
 	}
 }
 
-func TestSidebarRenameOnlyOfferedForCaptains(t *testing.T) {
-	tt, _ := renameSidebarTester(t, &renameBackend{})
-	if err := tt.RightClick("Plain thread"); err != nil {
-		t.Fatalf("right-click thread: %v", err)
+// Every thread is renamed in its row, in each layout of the sidebar (CAP-135).
+func TestSidebarThreadRename(t *testing.T) {
+	for _, mode := range []state.SidebarMode{state.SidebarModeActivity, state.SidebarHybrid} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			be := &renameBackend{}
+			tt, st := renameSidebarTester(t, be)
+			st.Sidebar.Mode = mode
+			st.Touch(state.DomainSidebar)
+			tt.Frame()
+			open := func() {
+				t.Helper()
+				if err := tt.RightClick("Plain thread"); err != nil {
+					t.Fatal(err)
+				}
+				if err := choosePopoverMenuItem(tt, "Rename…"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+				if !tt.Focused("Thread name") {
+					t.Fatalf("no field; texts=%q", tt.Texts())
+				}
+			}
+			open()
+			tt.Type("New")
+			// The hub reports something while the user types.
+			st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Busy Captain", Status: protocol.ThreadStatusWorking})
+			st.UpdateThreadCopies("thr-1", func(th *protocol.Thread) { th.UnreadCount = 2 })
+			st.Notify()
+			tt.Frame()
+			if !tt.Focused("Thread name") || st.Rename.Draft != "New" {
+				t.Fatalf("an update ended the rename: %+v", st.Rename)
+			}
+			tt.Type(" name")
+			tt.Key(0, ui.KeyEnter)
+			tt.Frame()
+			if calls := be.Calls(); len(calls) != 1 || calls[0].ID != "thr-1" || *calls[0].Title != "New name" {
+				t.Fatalf("calls %+v", calls)
+			}
+			if tt.Focused("Thread name") || !tt.HasText("New name") || st.ActiveRoute().ID == "thr-1" {
+				t.Fatalf("after Enter: route %+v, texts=%q", st.ActiveRoute(), tt.Texts())
+			}
+			// The rows follow the hub again.
+			st.UpdateThreadCopies("thr-1", func(th *protocol.Thread) { th.Title = "Plain thread" })
+			tt.Frame()
+			open()
+			tt.Type("Other")
+			tt.Key(0, ui.KeyEscape)
+			tt.Frame()
+			if len(be.Calls()) != 1 || st.Rename.ThreadID != "" || !tt.HasText("Plain thread") {
+				t.Fatalf("after Escape: calls %+v, texts=%q", be.Calls(), tt.Texts())
+			}
+		})
 	}
-	if tt.HasText("Rename…") {
-		t.Fatalf("regular thread menu must not offer Rename…; texts=%q", tt.Texts())
+}
+
+// The field goes with a thread that another client deletes or archives, and the
+// rows follow the hub again.
+func TestSidebarThreadRenameEndsWithItsThread(t *testing.T) {
+	for how, drop := range map[string]func(*state.AppState){
+		"deleted": func(st *state.AppState) { st.RemoveThread("thr-1") },
+		"archived": func(st *state.AppState) {
+			st.UpdateThreadCopies("thr-1", func(th *protocol.Thread) { th.Archived = true })
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			be := &renameBackend{}
+			tt, st := renameSidebarTester(t, be)
+			if err := tt.RightClick("Plain thread"); err != nil {
+				t.Fatal(err)
+			}
+			if err := choosePopoverMenuItem(tt, "Rename…"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			tt.Type("New")
+			drop(st)
+			st.UpsertThread(protocol.Thread{ID: "thr-2", Title: "Newcomer", Status: protocol.ThreadStatusIdle})
+			tt.Frame()
+			tt.Frame()
+			if tt.Focused("Thread name") || st.Rename.ThreadID != "" || len(be.Calls()) != 0 || !tt.HasText("Newcomer") {
+				t.Fatalf("rename %+v, calls %+v, texts=%q", st.Rename, be.Calls(), tt.Texts())
+			}
+		})
 	}
 }
 

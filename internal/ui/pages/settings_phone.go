@@ -1,0 +1,185 @@
+package pages
+
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// The phone shows the sections of this package on screens of its own. The
+// settings, their state and how they are saved are the same code; only the
+// building blocks of settings_style.go look different there.
+
+// PhoneKit builds the parts of a settings section in the phone's look: one
+// column, and controls at least 44 points high.
+type PhoneKit struct {
+	GroupTitle func(title string, trailing func()) ui.Element
+	Surface    func(el ui.Element) ui.Element // the card behind a group
+	// Row shows a control beside the title and description, or under them
+	// when it is too wide for that.
+	Row    func(key, title, desc string, control func())
+	Button func(key any, spec theme.ButtonSpec) ui.Element
+	Field  func(value *ui.Signal[string], spec theme.FieldSpec) *ui.TextInputElement
+	Switch func(on *ui.Signal[bool]) ui.Element
+	// Choice is one of labels, all visible. It calls SetChanged on its
+	// element after pick.
+	Choice func(labels []string, selected func() int, pick func(int)) ui.Element
+	// Notifications builds the switch of the phone's own notifications. The
+	// hub's preference is that of the desktop apps.
+	Notifications func()
+}
+
+// PhoneOmits names what the desktop's settings have and the phone leaves
+// out, by the key of the row, card or button, each with the reason.
+var PhoneOmits = map[string]string{
+	"gen-ext-editor":      "The editor opens on the computer that runs the desktop app.",
+	"gen-keep-running":    "It is about quitting the desktop app, and is kept on that computer.",
+	"set-bg-image-browse": "The picture is a file of the desktop's computer; its path can be typed.",
+	"notif-permflow-card": "The permissions are those of macOS.",
+}
+
+const desktopOnly = "Only for the desktop app; the phone looks the same."
+
+// phoneNotes ends the description of a setting that the hub keeps for every
+// app and the phone itself doesn't use, by the key of its row.
+var phoneNotes = map[string]string{
+	"gen-sidebar-layout":     desktopOnly,
+	"gen-pages-pos":          desktopOnly,
+	"gen-floating-browser":   desktopOnly,
+	"gen-prompt-suggestions": "On the phone, tap the suggestion to fill it in.",
+	"app-code-font":          desktopOnly,
+	"app-diff-layout":        desktopOnly,
+	"notif-sys":              "This switch is for this phone alone.",
+	"app-bg":                 "The phone shows only Aurora; the others are for the desktop app.",
+}
+
+// phoneKits holds the kit of each window that is a phone's, by a value that
+// is one per window. Only the UI thread uses it.
+var phoneKits = map[ui.Reader[ui.Insets]]*PhoneKit{}
+
+func phoneKit() *PhoneKit {
+	if len(phoneKits) == 0 {
+		return nil
+	}
+	return phoneKits[ui.Current().SafeArea()]
+}
+
+func phoneOmits(key string) bool {
+	return phoneKit() != nil && PhoneOmits[key] != ""
+}
+
+// phoneDesc is the description of a row, with its note on a phone.
+func phoneDesc(key, desc string) string {
+	if note := phoneNotes[key]; note != "" && phoneKit() != nil {
+		return desc + " " + note
+	}
+	return desc
+}
+
+// RenderPhoneSettings builds the settings of a section for a phone's screen,
+// without a heading or a scroll view.
+func (p *Pages) RenderPhoneSettings(st *state.AppState, section string, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		p.renderSettingsSection(st, section, q, pal)
+	})
+}
+
+// RenderPhoneHubSettings builds the settings of the hub itself, which the
+// desktop has among its machines.
+func (p *Pages) RenderPhoneHubSettings(st *state.AppState, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		p.renderHubSettingsCard(st, q, pal)
+	})
+}
+
+func (p *Pages) phoneScreen(st *state.AppState, kit *PhoneKit, build func(q func() string, pal *ui.Memo[theme.Palette])) {
+	window := ui.Current().SafeArea()
+	phoneKits[window] = kit
+	ui.OnCleanup(func() {
+		if phoneKits[window] == kit { // and not that of a screen after this one
+			delete(phoneKits, window)
+		}
+	})
+	p.ensureMarkdownLinks(st)
+	build(func() string { return "" }, pagePalette(st))
+}
+
+func setSurface(el ui.Element) ui.Element {
+	if k := phoneKit(); k != nil {
+		return k.Surface(el)
+	}
+	return theme.CardSurface(el, theme.Palette{})
+}
+
+func setSpecButton(key any, spec theme.ButtonSpec) ui.Element {
+	if k := phoneKit(); k != nil {
+		return k.Button(key, spec)
+	}
+	return theme.Button(key, spec)
+}
+
+func setFieldOf(value *ui.Signal[string], spec theme.FieldSpec) *ui.TextInputElement {
+	if k := phoneKit(); k != nil {
+		return k.Field(value, spec)
+	}
+	return theme.Field(value, spec)
+}
+
+func setSwitch(on *ui.Signal[bool]) ui.Element {
+	if k := phoneKit(); k != nil {
+		return k.Switch(on)
+	}
+	return ui.Switch(on, "")
+}
+
+// setColorWell builds a color, which a phone needs as high as its fields.
+func setColorWell(color *ui.Signal[s.Color]) ui.Element {
+	well := ui.ColorWell(color)
+	if phoneKit() != nil {
+		well.Style(s.Width(52), s.Height(44), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
+	}
+	return well
+}
+
+// setSegmented builds a choice of one of labels, by its index.
+func setSegmented(selected *ui.Signal[int], labels ...string) ui.Element {
+	if k := phoneKit(); k != nil {
+		return k.Choice(labels, selected.Get, selected.Set)
+	}
+	return theme.Segmented(selected, labels...)
+}
+
+// setSelect builds a drop-down of options, width wide on the desktop.
+func setSelect(selected *ui.Signal[string], options []string, width float32) ui.Element {
+	if k := phoneKit(); k != nil {
+		return k.Choice(options, func() int {
+			v := selected.Get()
+			for i, o := range options {
+				if o == v {
+					return i
+				}
+			}
+			return -1
+		}, func(i int) { selected.Set(options[i]) })
+	}
+	return ui.Select(selected, options).Style(s.Width(width), s.Height(28))
+}
+
+// setLine builds a line of a form: a row across the card, and on the phone
+// its parts one under the other.
+func setLine(gap float32) ui.Element {
+	if phoneKit() != nil {
+		return ui.Column().Style(s.Width(s.Fill), s.Gap(gap))
+	}
+	return ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(gap))
+}
+
+// setLineEnd builds what goes at the end of a setLine.
+func setLineEnd(gap float32) ui.Element {
+	if phoneKit() != nil {
+		return setLine(gap)
+	}
+	return ui.Row().Style(s.Align(s.Center), s.Gap(gap))
+}

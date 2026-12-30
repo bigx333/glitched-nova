@@ -60,8 +60,14 @@ func IsNotRepo(err error) bool {
 	if !errors.As(err, &ge) {
 		return false
 	}
-	lower := strings.ToLower(ge.Stderr)
-	return strings.Contains(lower, "not a git repository")
+	return saysNotRepo(strings.ToLower(ge.Stderr))
+}
+
+// saysNotRepo also knows what git says since 2.56 of a .git file that leads
+// nowhere.
+func saysNotRepo(lower string) bool {
+	return strings.Contains(lower, "not a git repository") ||
+		strings.Contains(lower, "gitfile does not point to a valid repository")
 }
 
 // RunnerOption configures a Runner.
