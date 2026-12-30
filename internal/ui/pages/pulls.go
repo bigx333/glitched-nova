@@ -838,16 +838,16 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							layout: ps.DiffLayout.Get(),
 						}
 					}, func(k diffKey) {
-						cur, ok := currentFile()
-						if !ok {
-							if cur.Path != "" {
-								theme.EmptyState("doc.text", "File not changed any more", cur.Path+" is no longer part of this pull request. What you wrote about it is kept.", nil)
+						cur := ps.DiffFile(prID, k.path)
+						if cur == nil {
+							if k.path != "" {
+								theme.EmptyState("doc.text", "File not changed any more", k.path+" is no longer part of this pull request. What you wrote about it is kept.", nil)
 							}
 							return
 						}
 						// A DiffState per mount: DynamicOn makes this view before
 						// the old one's cleanup clears the DiffState it was given.
-						d := pulls.DiffOf(cur, max(st.Preferences.CodeFontSize, 12))
+						d := pulls.DiffOf(*cur, max(st.Preferences.CodeFontSize, 12))
 						if k.layout == 1 {
 							d.Layout = editor.DiffUnified
 						} else {
