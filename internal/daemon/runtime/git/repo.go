@@ -643,6 +643,22 @@ func canonicalPath(p string) string {
 	return filepath.Clean(p)
 }
 
+// canonicalPathOfGone is canonicalPath also for a file that was deleted, below
+// a folder that has several names, such as /var on macOS.
+func canonicalPathOfGone(p string) string {
+	p = filepath.Clean(p)
+	for cur, rest := p, ""; ; {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		cur, rest = parent, filepath.Join(filepath.Base(cur), rest)
+	}
+}
+
 func parseNumstatZ(raw []byte) protocol.DiffStat {
 	var stat protocol.DiffStat
 	records := bytes.Split(raw, []byte{0})
