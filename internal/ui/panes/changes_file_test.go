@@ -20,9 +20,9 @@ func TestChangedFileByTheNameAnAgentUses(t *testing.T) {
 		{"/r", "./web/a.go", "web/a.go"},
 		{"/r/web", "/r/web/only.go", "web/only.go"}, // from inside the repository
 		{"/r/web", "./only.go", "web/only.go"},
-		{"/r/web", "/r/web/a.go", "a.go"}, // could be either
+		{"/r/web", "/r/web/a.go", "a.go"},          // could be either
 		{"/r/web", "src/app/b.go", "src/app/b.go"}, // as in Files
-		{"/r", "/r/docs/a.go", ""}, // another file of that name
+		{"/r", "/r/docs/a.go", ""},                 // another file of that name
 		{"/r", "/elsewhere/a.go", ""},
 		{"/r", "/r2/a.go", ""},
 		{"", "/r/a.go", ""},
