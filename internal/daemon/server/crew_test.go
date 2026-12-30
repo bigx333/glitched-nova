@@ -1231,24 +1231,66 @@ func TestLostJoinOfALeavingThreadKeepsItsReports(t *testing.T) {
 }
 
 // A start is tried again because the answer to the first was lost. The thread
-// may run, so the hub keeps its link when the second can't even be sent.
-func TestAStartThatFailsAgainKeepsTheCrewLink(t *testing.T) {
+// may run, so whatever becomes of the second, the link of the first stands.
+func TestAnotherStartLeavesTheCrewLink(t *testing.T) {
 	f := newCrewFixture(t, 1)
 	close(f.adapter.gate)
+	ctx := t.Context()
 	painter := f.spawn(t, crewParams("Painter"))
-	down, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	try := func(id, hostID string, files ...string) error {
+		return f.hub.CreateCrewElsewhere(ctx, protocol.LaunchStartParams{ID: "again", Title: "Again",
+			Thread: &protocol.ThreadCreateParams{HostID: hostID, Title: "Again", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", AttachmentIDs: files},
+			Crew:   &protocol.LaunchCrew{ThreadID: id, CaptainID: f.captain.ID, ParentThreadID: f.captain.ID}})
+	}
+	link := func(id string) store.CrewLink {
+		l, _ := f.hub.Store().CrewLink(ctx, id)
+		return l
+	}
+
+	before := link(painter.ID)
+	if err := try(painter.ID, painter.HostID, "att_none"); err == nil || before.Starting || link(painter.ID) != before {
+		t.Errorf("without its file: %v; the link was %+v and is %+v", err, before, link(painter.ID))
+	}
+
+	// The VM of the first start couldn't be deleted. The second has a new one.
+	old := store.CrewLink{ThreadID: "thr_old", HostID: "sbx_boat_old", CaptainID: f.captain.ID, Title: "Old", ByHub: true}
+	if err := f.hub.Store().SaveCrewLink(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	before = link(old.ThreadID)
+	wantRefusal(t, "on another machine", try(old.ThreadID, painter.HostID), protocol.ErrCodeConflict, "isn't settled")
+	if got := link(old.ThreadID); got != before {
+		t.Errorf("the link to the old VM was %+v and is %+v", before, got)
+	}
+
+	// The first start never arrived, and a collection notices just now.
+	lost := store.CrewLink{ThreadID: "thr_lost", HostID: painter.HostID, CaptainID: f.captain.ID, Title: "Lost", ByHub: true}
+	unlock := f.hub.LockCrewOn(painter.HostID)
+	if err := f.hub.Store().SaveCrewLink(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- try(lost.ThreadID, painter.HostID) }()
+	eventually(t, 10*time.Second, func() bool { return f.hub.WaitingForCollection(painter.HostID) > 0 }, "the start didn't wait for the collection")
+	if err := f.hub.Store().DeleteCrewLink(ctx, lost.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := <-result; err != nil || link(lost.ThreadID).HostID != painter.HostID || link(lost.ThreadID).Starting {
+		t.Errorf("after the collection: %v, link %+v", err, link(lost.ThreadID))
+	}
+	if err := f.hub.Store().DeleteCrewLink(ctx, old.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+
+	down, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	_ = f.vms[0].Shutdown(down)
-	for _, id := range []string{painter.ID, "thr_never"} {
-		err := f.hub.CreateCrewElsewhere(down, protocol.LaunchStartParams{ID: "again", Title: "Painter",
-			Thread: &protocol.ThreadCreateParams{HostID: painter.HostID, Title: "Painter", ProviderID: "mock", ModelID: "mock-sonnet"},
-			Crew:   &protocol.LaunchCrew{ThreadID: id, CaptainID: f.captain.ID, ParentThreadID: f.captain.ID}})
-		if err == nil {
-			t.Fatal("it started on a machine that is off")
-		}
+	before = link(painter.ID)
+	if err := try(painter.ID, painter.HostID); err == nil || link(painter.ID) != before {
+		t.Errorf("with the machine off: %v; the link was %+v and is %+v", err, before, link(painter.ID))
 	}
-	links, err := f.hub.Store().CrewLinksOn(t.Context(), painter.HostID)
-	if err != nil || len(links) != 1 || links[0].ThreadID != painter.ID || links[0].Starting {
-		t.Errorf("the hub has the links %+v, %v; want only that of the thread that runs", links, err)
+	if err := try("thr_never", painter.HostID); err == nil || link("thr_never").ThreadID != "" {
+		t.Errorf("a first start with the machine off: %v; it left %+v", err, link("thr_never"))
 	}
 }

@@ -288,3 +288,9 @@ func (s *Server) CreateCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	_, err := s.createCrewElsewhere(ctx, p)
 	return err
 }
+
+// WaitingForCollection returns how many wait until the crew on a machine have
+// been collected.
+func (s *Server) WaitingForCollection(hostID string) int {
+	return s.subagentPeerLocks.Waiting("crew:" + hostID)
+}

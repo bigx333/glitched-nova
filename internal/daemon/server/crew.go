@@ -836,6 +836,12 @@ func newLaunchCrew(ctx context.Context, captainID, parentID string) *protocol.La
 	return c
 }
 
+// unsettledStart refuses to start a crew thread again while an earlier start of
+// it, on the machine of l, may still have made it.
+func (s *Server) unsettledStart(ctx context.Context, l store.CrewLink) error {
+	return refuse(protocol.ErrCodeConflict, "An earlier start of this thread on %s isn't settled yet: the thread may run there. Try again once that machine has been reached, or delete it first.", s.machineName(ctx, l.HostID))
+}
+
 // createCrewElsewhere creates the thread of a crew launch on another machine
 // that is ready for it.
 func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStartParams) (_ protocol.Thread, err error) {
@@ -867,29 +873,42 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		link.ByHub = err == nil && share.ByHub
 	}
 	// An earlier try may have made the thread, though its answer was lost. Then
-	// this one only undoes what it did itself, and leaves the link.
-	linked := false
-	unlink := func() {
-		if !linked {
-			_ = s.store.DeleteCrewLink(context.WithoutCancel(ctx), c.ThreadID)
-		}
-	}
-	done, err := s.placements.place(hostID, true, func() error {
-		if before, err := s.store.CrewLink(ctx, c.ThreadID); err == nil {
-			linked = before.HostID == hostID
-		} else if !errors.Is(err, store.ErrNotFound) {
+	// its link stands, and only the try that placed a link may remove it.
+	placed := false
+	placeLink := func() error {
+		there, ours, err := s.store.PlaceCrewLink(ctx, link)
+		if err != nil {
 			return err
 		}
+		if there.HostID != hostID || there.CaptainID != c.CaptainID || there.Leaving {
+			return s.unsettledStart(ctx, there)
+		}
+		placed = ours
+		return nil
+	}
+	done, err := s.placements.place(hostID, true, func() error {
 		if s.isRemoteHost(hostID) { // A Captain or other crew may have come since.
 			if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
 				return err
 			}
 		}
-		return s.store.SaveCrewLink(ctx, link)
+		return placeLink()
 	})
 	defer done()
 	if err != nil {
 		return protocol.Thread{}, err
+	}
+	if !placed {
+		// A collection may drop that link, as long as the thread isn't there.
+		defer s.subagentPeerLocks.Lock("crew:" + hostID)()
+		if err := placeLink(); err != nil {
+			return protocol.Thread{}, err
+		}
+	}
+	unlink := func() {
+		if placed {
+			_ = s.store.DeleteCrewLink(context.WithoutCancel(ctx), c.ThreadID)
+		}
 	}
 	if s.isRemoteHost(hostID) { // Now that the machine is taken, and the lock is free again.
 		if create.Params.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
@@ -933,7 +952,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		if unknownMethod(err) {
 			err = refuse(protocol.ErrCodeUnsupported, "%s runs an older version of Nova that can't run crew for another machine. Update it first.", s.machineName(ctx, hostID))
 		}
-		if isDefinitivePeerRejection(err) && !linked {
+		if isDefinitivePeerRejection(err) && placed {
 			unlink()
 			return protocol.Thread{}, err
 		}
