@@ -2,6 +2,7 @@ package hosts_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/git"
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
@@ -235,5 +238,45 @@ func TestMoveTakesTheAccessThatWasLoweredMeanwhile(t *testing.T) {
 				t.Errorf("moved with %q, %v", res.TargetThread.PermissionMode, err)
 			}
 		})
+	}
+}
+
+// The access can't be read once the new thread is there: its first turn could
+// have more than the user allows by now.
+func TestMoveWithoutTheAccessStartsNothing(t *testing.T) {
+	e := newMoveEnv(t)
+	reads := 0
+	res, err := hosts.MoveThreadToHost(t.Context(), e.hub.Store(), git.NewRunner(), e.hub.Hosts(), e.hub.Engine(), protocol.ThreadMoveHostParams{
+		ThreadID: e.thread.ID, TargetHostID: e.peer.HostID(), TargetProjectID: e.target.ID,
+		CaptainAccess: func(context.Context) (protocol.PermissionMode, error) {
+			if reads++; reads > 1 {
+				return "", errors.New("the machine is gone")
+			}
+			return protocol.PermissionFullAccess, nil
+		},
+	})
+	if err != nil || reads != 2 {
+		t.Fatalf("after %d reads: %v", reads, err)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "did not get the conversation") || !strings.Contains(strings.Join(res.Warnings, "\n"), "the machine is gone") {
+		t.Errorf("the user reads %q", res.Warnings)
+	}
+	msgs, err := e.peer.Store().ListMessages(t.Context(), protocol.MessageListParams{ThreadID: res.TargetThread.ID})
+	if err != nil || len(msgs.Messages) != 0 {
+		t.Errorf("it was sent %+v, %v", msgs.Messages, err)
+	}
+}
+
+func TestACallThatCantBeMadeIsNotSent(t *testing.T) {
+	e := newMoveEnv(t)
+	want := errors.New("no access")
+	_, err := e.hub.Hosts().ProxyRPC(t.Context(), e.peer.HostID(), protocol.MethodThreadCreate, hosts.AtSend(func(context.Context) (any, error) {
+		return protocol.ThreadCreateParams{Title: "Never", ProviderID: provider.MockDriverID}, want
+	}))
+	if !errors.Is(err, hosts.ErrNotSent) || !errors.Is(err, want) || err.Error() != "no access" {
+		t.Errorf("err = %v", err)
+	}
+	if threads, err := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{}); err != nil || len(threads.Threads) != 0 {
+		t.Errorf("the machine has %+v, %v", threads, err)
 	}
 }

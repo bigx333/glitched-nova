@@ -348,11 +348,10 @@ func MoveThreadToHost(
 
 		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
 		if strings.TrimSpace(preamble) != "" {
-			access := createParams.PermissionMode
-			if now, aerr := accessThere(ctx, localStore, srcClient, params); aerr == nil && now.AllowsLess(access) {
-				access = now
-			}
-			if _, sendErr := targetClient.MessageSend(ctx, protocol.MessageSendParams{
+			access, aerr := accessThere(ctx, localStore, srcClient, params)
+			if aerr != nil {
+				warnings = append(warnings, fmt.Sprintf("the new thread did not get the conversation: %v", aerr))
+			} else if _, sendErr := targetClient.MessageSend(ctx, protocol.MessageSendParams{
 				ThreadID:       targetThread.ID,
 				Text:           preamble,
 				ProviderID:     providerID,

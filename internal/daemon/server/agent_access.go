@@ -108,6 +108,32 @@ func (s *Server) agentCeiling(ctx context.Context) protocol.PermissionMode {
 	return protocol.PermissionSupervised
 }
 
+// accessToSend is asked, or the default if that is blank, for a thread on
+// another machine. An agent gives no more than it has by now, and the hub has
+// that on record too if the thread is the Captain captainID.
+func (s *Server) accessToSend(ctx context.Context, asked protocol.PermissionMode, captainID string) (protocol.PermissionMode, error) {
+	mode, err := hosts.AccessOf(ctx, protocol.Thread{PermissionMode: asked}, s.store.GetPreferences)
+	id := agentThreadFromContext(ctx)
+	if err != nil || rpcScopeFromContext(ctx) != protocol.ScopeAgent || id == "" {
+		return mode, err // Without a thread of its own, an agent was held to Supervised.
+	}
+	own, err := s.store.GetThread(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	most, err := hosts.AccessOf(ctx, own, s.store.GetPreferences)
+	if err != nil {
+		return "", err
+	}
+	if most.AllowsLess(mode) {
+		mode = most
+		if captainID != "" {
+			err = s.store.SetRemoteCaptainMode(ctx, captainID, mode)
+		}
+	}
+	return mode, err
+}
+
 func sameCrew(a, b protocol.Thread) bool {
 	if a.ID == b.ID {
 		return true

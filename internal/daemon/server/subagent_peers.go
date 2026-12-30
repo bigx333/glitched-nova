@@ -109,6 +109,15 @@ func (s *Server) handleSubagentPeer(ctx context.Context, req protocol.Request) (
 	if t.Archived || t.Subagent == nil || t.ParentThreadID != p.ParentID {
 		return nil, store.ErrNotFound
 	}
+	if p.Start != nil && p.Draft != nil && p.Draft.PermissionMode != "" && t.Subagent.Status == protocol.SubagentStatusDraft {
+		// It may be from a start that failed, and the user lowered it since.
+		if _, err := s.store.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: t.ID, PermissionMode: &p.Draft.PermissionMode, KeepLowerAccess: true}); err != nil {
+			return nil, err
+		}
+		if t, err = s.store.GetThread(ctx, t.ID); err != nil {
+			return nil, err
+		}
+	}
 	if p.Acknowledge != nil {
 		return true, s.store.AcknowledgePeerReport(ctx, p.ID, *p.Acknowledge)
 	}
@@ -228,7 +237,12 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 			return r, err
 		}
 	}
-	if err := s.proxyTypedRPC(ctx, t.HostID, methodSubagentPeer, p, &r); err != nil {
+	if err := s.proxyTypedRPC(ctx, t.HostID, methodSubagentPeer, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+		if p.Start != nil {
+			p.Draft.PermissionMode, err = s.startAccess(ctx, t.ID, p.Start.Placement)
+		}
+		return p, err
+	}), &r); err != nil {
 		// Clear the durable watch only on a definitive peer rejection. Leave
 		// ambiguous transport failures active so watchSubagentPeers reconciles.
 		isPoll := p.Start == nil && p.Message == nil && p.Diff == nil && p.Publish == nil && p.Stop == nil && p.Acknowledge == nil
@@ -275,23 +289,36 @@ func (s *Server) startSubagent(ctx context.Context, p protocol.SubagentStartPara
 	if t.Subagent.Status != protocol.SubagentStatusDraft {
 		return protocol.SubagentResult{}, fmt.Errorf("%w: expected a draft", store.ErrInvalidInput)
 	}
-	if t.PermissionMode, err = hosts.AccessOf(ctx, t, s.store.GetPreferences); err != nil {
+	if _, err := s.startAccess(ctx, t.ID, p.Placement); err != nil {
 		return protocol.SubagentResult{}, err
-	}
-	if p.Placement == protocol.SubagentPlacementFresh {
-		parent, err := s.engine.SubagentParent(ctx, t.ParentThreadID)
-		if err != nil {
-			return protocol.SubagentResult{}, err
-		}
-		if _, err := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, parent), t.PermissionMode); err != nil {
-			return protocol.SubagentResult{}, err
-		}
 	}
 	if !s.isRemoteHost(t.HostID) {
 		return s.engine.StartSubagent(ctx, p)
 	}
 	r, err := s.routePeerSubagent(ctx, t, peerSubagentRequest{Start: &p})
 	return r.turnResult(err)
+}
+
+// startAccess is what a draft would start with now. It refuses more than its
+// parent has.
+func (s *Server) startAccess(ctx context.Context, draftID string, placement protocol.SubagentPlacement) (protocol.PermissionMode, error) {
+	draft, err := s.store.GetThread(ctx, draftID)
+	if err != nil {
+		return "", err
+	}
+	mode, err := hosts.AccessOf(ctx, draft, s.store.GetPreferences)
+	if err != nil || placement != protocol.SubagentPlacementFresh {
+		return mode, err
+	}
+	parent, err := s.engine.SubagentParent(ctx, draft.ParentThreadID)
+	if err != nil {
+		return "", err
+	}
+	ceiling, err := hosts.AccessOf(ctx, parent, s.store.GetPreferences)
+	if err != nil {
+		return "", err
+	}
+	return enforceServerPermissionCeiling(ceiling, mode)
 }
 
 func (r peerSubagentResponse) turnResult(err error) (protocol.SubagentResult, error) {
@@ -492,7 +519,7 @@ func (s *Server) proxyRemoteThreadCommand(ctx context.Context, threadID, hostID,
 }
 
 func isDefinitivePeerRejection(err error) bool {
-	if errors.Is(err, store.ErrInvalidInput) || errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrInvalidInput) || errors.Is(err, store.ErrNotFound) || errors.Is(err, hosts.ErrNotSent) {
 		return true
 	}
 	var rpcErr *protocol.RPCError

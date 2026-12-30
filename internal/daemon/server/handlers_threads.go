@@ -1362,11 +1362,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = ""
-			if p.Kind == protocol.ThreadKindCaptain && isUnsetMode(p.PermissionMode) {
-				rp.PermissionMode = protocol.PermissionFullAccess
-			} else if rp.PermissionMode, err = hosts.AccessOf(ctx, protocol.Thread{PermissionMode: p.PermissionMode}, s.store.GetPreferences); err != nil {
-				return nil, err
-			}
 			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", req.Method, p.AttachmentIDs); err != nil {
 				return nil, err
 			}
@@ -1379,7 +1374,14 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			var remote protocol.Thread
 			create := func(id string) (string, error) {
 				rp.ID = id
-				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote)
+				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+					asked := p.PermissionMode
+					if p.Kind == protocol.ThreadKindCaptain && isUnsetMode(asked) {
+						asked = protocol.PermissionFullAccess
+					}
+					rp.PermissionMode, err = s.accessToSend(ctx, asked, rp.ID)
+					return rp, err
+				}), &remote)
 				return remote.ID, err
 			}
 			// One that was looked up is only what that machine says.
@@ -1637,15 +1639,17 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
 				}
 			}
-			if p.PermissionMode != nil {
-				mode, err := hosts.AccessOf(ctx, protocol.Thread{PermissionMode: *p.PermissionMode}, s.store.GetPreferences)
-				if err != nil {
-					return nil, err
-				}
-				p.PermissionMode = &mode
-			}
 			var remote protocol.Thread
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, p, &remote); err != nil {
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, hosts.AtSend(func(ctx context.Context) (any, error) {
+				if p.PermissionMode != nil {
+					mode, err := hosts.AccessOf(ctx, protocol.Thread{PermissionMode: *p.PermissionMode}, s.store.GetPreferences)
+					if err != nil {
+						return nil, err
+					}
+					p.PermissionMode = &mode
+				}
+				return p, nil
+			}), &remote); err != nil {
 				return nil, err
 			}
 			if p.PermissionMode != nil && !isAgent {
@@ -2263,7 +2267,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return res.TargetThread.ID, err
 		}
 		if isCaptain {
-			mode := s.effectivePermissionMode(ctx, captain)
+			mode, merr := hosts.AccessOf(ctx, captain, s.store.GetPreferences)
+			if merr != nil {
+				return nil, merr
+			}
 			p.CaptainAccess = func(ctx context.Context) (protocol.PermissionMode, error) {
 				now, err := s.captain(ctx, p.ThreadID)
 				if err != nil {
@@ -3087,7 +3094,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			var remote protocol.Thread
 			create := func(id string) (string, error) {
 				rp.ID = id
-				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, rp, &remote)
+				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+					rp.PermissionMode, err = s.accessToSend(ctx, p.PermissionMode, rp.ID)
+					return rp, err
+				}), &remote)
 				return remote.ID, err
 			}
 			if targetHost == p.HostID {

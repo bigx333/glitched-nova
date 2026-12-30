@@ -1496,6 +1496,11 @@ func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID st
 	if m.cfg.OnProxyActivity != nil {
 		m.cfg.OnProxyActivity(hostID, method)
 	}
+	if at, ok := params.(AtSend); ok {
+		if params, err = at.Params(ctx); err != nil {
+			return nil, err
+		}
+	}
 	var raw json.RawMessage
 	if err := cli.CallWithCommandID(ctx, method, commandID, params, &raw); err != nil {
 		return nil, err

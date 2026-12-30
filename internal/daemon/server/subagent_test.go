@@ -401,6 +401,24 @@ func TestADraftWithoutAnAccessStartsWithTheHubsDefault(t *testing.T) {
 			t.Errorf("default %q: started there with %q, %v", now, th.PermissionMode, err)
 		}
 	}
+	// A start that failed left a copy there, from before the user lowered it.
+	defaults(hub, full)
+	left, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Left", Prompt: "inspect", HostID: host.ID, ProjectID: there.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := left.Thread
+	copied.ProjectID, copied.PermissionMode = there.ID, full
+	if _, err := peer.Store().ImportSubagentDraft(ctx, copied); err != nil {
+		t.Fatal(err)
+	}
+	defaults(hub, plan)
+	if _, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: copied.ID, Placement: protocol.SubagentPlacementFresh}); err != nil {
+		t.Fatal(err)
+	}
+	if th, err := peer.Store().GetThread(ctx, copied.ID); err != nil || th.PermissionMode != plan {
+		t.Errorf("the copy started with %q, %v", th.PermissionMode, err)
+	}
 	if _, err := start(protocol.SubagentDraftParams{}, plan); err != nil {
 		t.Errorf("here, on Plan: %v", err)
 	}

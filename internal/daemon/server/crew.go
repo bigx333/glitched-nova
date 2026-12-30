@@ -838,12 +838,6 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	if captain.Kind != protocol.ThreadKindCaptain || captain.Archived {
 		return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "%q isn't an active Captain any more.", captain.Title)
 	}
-	// It may have fewer rights now than when it asked.
-	ceiling := s.effectivePermissionMode(ctx, captain)
-	if isUnsetMode(t.PermissionMode) {
-		t.PermissionMode = ceiling
-	}
-	t.PermissionMode = lowerPermissionMode(ceiling, t.PermissionMode)
 	create := peerCrewCreate{ThreadID: c.ThreadID, Captain: s.crewCaptain(ctx, captain, c.ParentThreadID), Params: t, ShareWith: c.ShareWith, Machine: s.machineName(ctx, hostID)}
 	create.Params.HostID, create.Params.CaptainID, create.Params.ParentThreadID, create.Params.LaunchID = "", "", "", p.ID
 	if project, err := s.store.GetProject(ctx, t.ProjectID); err == nil {
@@ -880,7 +874,22 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		}
 	}
 	var res peerCrewResponse
-	err = s.callCrewHost(ctx, hostID, methodCrewPeer, peerCrewRequest{Create: &create}, &res)
+	err = s.callCrewHost(ctx, hostID, methodCrewPeer, hosts.AtSend(func(ctx context.Context) (any, error) {
+		// The Captain may have fewer rights now than when it asked.
+		now, err := s.captain(ctx, c.CaptainID)
+		if err != nil {
+			return nil, err
+		}
+		ceiling, err := hosts.AccessOf(ctx, now, s.store.GetPreferences)
+		if err != nil {
+			return nil, err
+		}
+		create.Params.PermissionMode = ceiling
+		if !isUnsetMode(t.PermissionMode) {
+			create.Params.PermissionMode = lowerPermissionMode(ceiling, t.PermissionMode)
+		}
+		return peerCrewRequest{Create: &create}, nil
+	}), &res)
 	if err == nil && (res.Thread == nil || res.Thread.ID != c.ThreadID) {
 		err = errors.New("the machine returned another thread")
 	}
