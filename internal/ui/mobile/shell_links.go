@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -74,8 +75,15 @@ func phoneOpens(link string) bool {
 	if err != nil || !state.IsWebLink(link) {
 		return false
 	}
-	ip := net.ParseIP(at.Hostname())
-	return at.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback() && !ip.IsUnspecified())
+	host := strings.TrimSuffix(strings.ToLower(at.Hostname()), ".")
+	ip := net.ParseIP(host)
+	switch {
+	case strings.EqualFold(at.Scheme, "mailto"):
+		return true
+	case host == "", host == "localhost", strings.HasSuffix(host, ".localhost"):
+		return false
+	}
+	return ip == nil || !ip.IsLoopback() && !ip.IsUnspecified()
 }
 
 // renderShellLink shows a button over the output while the word that is held

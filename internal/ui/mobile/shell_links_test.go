@@ -138,3 +138,15 @@ func TestPhoneOpensLinksOfAShell(t *testing.T) {
 	back(p.tt)
 	p.shows("term_a")
 }
+
+func TestPhoneOpensOnlyWhatItReaches(t *testing.T) {
+	for link, want := range map[string]bool{
+		"https://example.com/a": true, "mailto:a@b.c": true, "http://192.168.1.4:3000": true,
+		"http://localhost:5173/": false, "http://LOCALHOST./": false, "http://app.localhost": false, "http://127.0.0.2": false,
+		"http://[::1]:80/": false, "http://0.0.0.0:8080": false, "https://": false, "file:///etc/passwd": false, "ui/row.go": false,
+	} {
+		if got := phoneOpens(link); got != want {
+			t.Errorf("%s: %v", link, got)
+		}
+	}
+}

@@ -23,8 +23,9 @@ func selectedLink(t *terminal.Terminal) string {
 		return ""
 	}
 	endRow, endCol := int((sel.End.Y-top)/height+0.5), int(sel.End.X/sel.End.W)
-	var text []rune // of the rows shown; one that is full goes on in the next
-	end := 0        // about where the selection ends in it
+	var text []rune          // of the rows shown; one that is full may go on in the next
+	joints := map[int]bool{} // where one does
+	end := 0                 // about where the selection ends in text
 	for row := range t.Viewport().Rows {
 		if row == endRow {
 			end = len(text) + endCol + 1
@@ -34,12 +35,17 @@ func selectedLink(t *terminal.Terminal) string {
 			line = strings.TrimRight(line, " ") + "\n"
 		}
 		text = append(text, []rune(line)...)
+		joints[len(text)] = text[len(text)-1] != '\n'
 	}
-	return wordAround(text, []rune(sel.Text), end)
+	return wordAround(text, joints, []rune(sel.Text), end)
 }
 
 // wordAround returns the word in text around the part that ends closest to end.
-func wordAround(text, part []rune, end int) string {
+//
+// The terminal takes a word on into the next row if that belongs to the same line,
+// up to a ":". So where part ends at a joint with anything else after it, a new
+// line begins, and the same goes for its start.
+func wordAround(text []rune, joints map[int]bool, part []rune, end int) string {
 	from, off := -1, 0
 	for i := 0; i+len(part) <= len(text); i++ {
 		if d := max(i+len(part)-end, end-i-len(part)); (from < 0 || d < off) && string(text[i:i+len(part)]) == string(part) {
@@ -50,10 +56,17 @@ func wordAround(text, part []rune, end int) string {
 		return ""
 	}
 	to := from + len(part)
-	for from > 0 && !strings.ContainsRune(linkEnds, text[from-1]) {
+	first, last := 0, len(text)
+	if joints[from] && text[from-1] != ':' {
+		first = from
+	}
+	if joints[to] && to < last && text[to] != ':' {
+		last = to
+	}
+	for from > first && !strings.ContainsRune(linkEnds, text[from-1]) {
 		from--
 	}
-	for to < len(text) && !strings.ContainsRune(linkEnds, text[to]) {
+	for to < last && !strings.ContainsRune(linkEnds, text[to]) {
 		to++
 	}
 	word := string(text[from:to])
