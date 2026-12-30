@@ -104,10 +104,8 @@ type Shell struct {
 	DraftHostID             string
 	DraftProjectID          string
 	DraftWork               WorkPick
-	gitAsked                projectFolder // that Git is being asked about
-	gitQuestion             int           // counts the times it was
-	gitFolder               projectFolder // that projectGit is of
-	projectGit              thread.ProjectGit
+	gitLookup                         // of the new chat's project
+	captainGit              gitLookup // of the one in the New Captain sheet
 	ModelProviderFilter     string
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
@@ -855,11 +853,11 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
 		renderContentsSheet(st, s)
-		renderWorkSheet(st, s)
+		renderNewCaptainSheet(st, s)
+		renderWorkSheet(st, s) // over the New Captain sheet
 		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
-		renderNewCaptainSheet(st, s)
 		renderSnoozeSheet(st, s)
 		renderNeedsYouSheet(st, s)
 		renderGroupingSheet(st, s)

@@ -28,19 +28,44 @@ func (s *Shell) newThreadParams(st *state.AppState) protocol.ThreadCreateParams 
 }
 
 func (s *Shell) completeNewThread(st *state.AppState, p protocol.ThreadCreateParams) protocol.ThreadCreateParams {
-	p = thread.NewThreadParams(st, s.pickedWork(st, p), s.gitOf(st, p))
+	return completeWork(st, s.pickedWork(st, p), &s.gitLookup)
+}
+
+// completeWork completes p, which has what was picked for something new.
+func completeWork(st *state.AppState, p protocol.ThreadCreateParams, git *gitLookup) protocol.ThreadCreateParams {
+	p = thread.NewThreadParams(st, p, git.of(st, p))
 	if p.WorktreeMode != "worktree" && !st.IsCloudProviderHost(p.HostID) {
 		p.BaseBranch = "" // The hub looks which one the folder has.
 	}
 	return p
 }
 
-// gitOf is what Git said of the project of p, if it has been asked.
-func (s *Shell) gitOf(st *state.AppState, p protocol.ThreadCreateParams) thread.ProjectGit {
-	if folderOf(st, p.HostID, p.ProjectID) == s.gitFolder {
-		return s.projectGit
+// gitLookup asks Git about the project that something new starts in.
+type gitLookup struct {
+	gitAsked    projectFolder // that Git is being asked about
+	gitQuestion int           // counts the times it was
+	gitFolder   projectFolder // that projectGit is of
+	projectGit  thread.ProjectGit
+}
+
+// of is what Git said of the project of p, if it has been asked.
+func (g *gitLookup) of(st *state.AppState, p protocol.ThreadCreateParams) thread.ProjectGit {
+	if folderOf(st, p.HostID, p.ProjectID) == g.gitFolder {
+		return g.projectGit
 	}
 	return thread.ProjectGit{}
+}
+
+// checking reports whether Git hasn't said yet if p can have a worktree.
+func (g *gitLookup) checking(st *state.AppState, p protocol.ThreadCreateParams) bool {
+	folder := folderOf(st, p.HostID, p.ProjectID)
+	return folder.root != "" && folder == g.gitAsked && folder != g.gitFolder && !st.IsCloudProviderHost(p.HostID)
+}
+
+// forget drops the answer that is on its way.
+func (g *gitLookup) forget() {
+	g.gitQuestion++
+	g.gitAsked = projectFolder{}
 }
 
 // forgetPicks lets a new chat start with the defaults again.
@@ -108,31 +133,35 @@ func (s *Shell) watchNewThread(st *state.AppState) {
 	}, func(folder, _ projectFolder) { s.askProjectGit(st, folder) })
 }
 
-// askProjectGit asks Git about folder, unless it is being asked already. Only
-// the answer to the last question counts.
 func (s *Shell) askProjectGit(st *state.AppState, folder projectFolder) {
-	if folder.root == "" || folder == s.gitAsked || st.Backend == nil {
+	s.gitLookup.ask(st, s, folder, s.newThreadParams)
+}
+
+// ask asks Git about folder, unless it is being asked already. Only
+// the answer to the last question counts, if params still has that folder.
+func (g *gitLookup) ask(st *state.AppState, s *Shell, folder projectFolder, params func(*state.AppState) protocol.ThreadCreateParams) {
+	if folder.root == "" || folder == g.gitAsked || st.Backend == nil {
 		return
 	}
 	backend := st.PinHub()
 	var git thread.ProjectGit
-	s.gitAsked = folder
-	s.gitQuestion++
-	question := s.gitQuestion
+	g.gitAsked = folder
+	g.gitQuestion++
+	question := g.gitQuestion
 	s.touch()
 	runBackendWithTimeout(st, 5*time.Second, func(ctx context.Context) error {
 		git = thread.LookUpProjectGit(ctx, backend, folder.host, folder.root)
 		return nil
 	}, func(error) {
-		if question != s.gitQuestion {
+		if question != g.gitQuestion {
 			return
 		}
-		s.gitAsked = projectFolder{}
-		if s.gitFolder == folder && !git.Known && !git.OneFolder {
+		g.gitAsked = projectFolder{}
+		if g.gitFolder == folder && !git.Known && !git.OneFolder {
 			return // What it said before is better than nothing.
 		}
-		if p := s.newThreadParams(st); folderOf(st, p.HostID, p.ProjectID) == folder {
-			s.gitFolder, s.projectGit = folder, git
+		if p := params(st); folderOf(st, p.HostID, p.ProjectID) == folder {
+			g.gitFolder, g.projectGit = folder, git
 			s.touch()
 		}
 	})
@@ -141,9 +170,7 @@ func (s *Shell) askProjectGit(st *state.AppState, folder projectFolder) {
 // checkingProject reports whether Git hasn't said yet if the new chat can have
 // a worktree. Its message waits for that.
 func (s *Shell) checkingProject(st *state.AppState) bool {
-	p := s.newThreadParams(st)
-	folder := folderOf(st, p.HostID, p.ProjectID)
-	return folder.root != "" && folder == s.gitAsked && folder != s.gitFolder && !st.IsCloudProviderHost(p.HostID)
+	return s.gitLookup.checking(st, s.newThreadParams(st))
 }
 
 // newThreadNote says with which access the new chat works, and in which folder
@@ -151,7 +178,7 @@ func (s *Shell) checkingProject(st *state.AppState) bool {
 func (s *Shell) newThreadNote(st *state.AppState) string {
 	p := s.newThreadParams(st)
 	access, _, _, _ := accessModeVisuals(theme.Current(), p.PermissionMode)
-	place := s.workPlace(st, p)
+	place := s.newChatWork(st).place(st)
 	switch {
 	case p.ProjectID == "" || place == "New sandbox":
 		return access
