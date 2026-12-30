@@ -247,26 +247,6 @@ type ThreadLayout struct {
 	HiddenSide *TileNode `json:"hiddenSide,omitempty"`
 }
 
-// ChatOnScreen returns the thread whose chat the window shows, or "". Another
-// tab of the chat's pane hides it, and so does another pane that is expanded.
-func (s *AppState) ChatOnScreen() string {
-	r := s.ActiveRoute()
-	if r.Kind != RouteThread {
-		return ""
-	}
-	l := s.LayoutForThread(r.ID)
-	root := l.Root
-	if l.ExpandedPaneID != "" {
-		if n := root.FindNode(l.ExpandedPaneID); n != nil && !n.IsSplit {
-			root = n
-		}
-	}
-	if _, tab := findActiveTabOfKind(root, PaneChat); tab == nil {
-		return ""
-	}
-	return r.ID
-}
-
 // hiddenChatSlot is the ID of the leaf holding the chat's place in HiddenSide.
 const hiddenChatSlot = "hidden-chat-slot"
 

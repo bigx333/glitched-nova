@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/theme"
 )
 
 // RequestsShownIn returns the open requests that threadID's chat shows: its
@@ -18,6 +19,26 @@ func (s *AppState) RequestsShownIn(threadID string) []protocol.RuntimeRequest {
 		own[i].ThreadID = threadID
 	}
 	return append(own, s.crewRequests(threadID)...)
+}
+
+// ShowCards has CardOnScreen ask card, of the chat that is drawn now, until gone.
+// card returns the key of the request whose card it draws in full, or "".
+func (s *AppState) ShowCards(card func() string) (gone func()) {
+	shown := &card
+	s.cards = shown
+	return func() {
+		if s.cards == shown {
+			s.cards = nil
+		}
+	}
+}
+
+// CardOnScreen returns the key of the request whose card the user can see, or "".
+func (s *AppState) CardOnScreen() string {
+	if s.cards == nil || theme.Covered() {
+		return ""
+	}
+	return (*s.cards)()
 }
 
 // crewRequests returns the open requests that captainID shows for its crew.

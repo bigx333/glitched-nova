@@ -184,20 +184,9 @@ func (n *phoneNotifier) resume() {
 	n.check(false)
 }
 
-// chatOnScreen returns the thread whose chat the user looks at, or "".
-func (n *phoneNotifier) chatOnScreen() string {
-	if n.hidden {
-		return ""
-	}
-	return n.sh.OnScreenThreadID(n.st)
-}
-
-// tell shows a notification about a thread, unless the user looks at it. Its
-// ID is the link that a tap opens, so a thread has one notification at most.
+// tell shows a notification about a thread. Its ID is the link that a tap opens,
+// so a thread has one notification at most.
 func (n *phoneNotifier) tell(threadID, title, subtitle, body string) {
-	if n.chatOnScreen() == threadID {
-		return
-	}
 	link := url.URL{Scheme: "nova", Host: "thread", Path: "/" + threadID}
 	if hub := n.st.ActiveHub.ID; hub != "" {
 		link.RawQuery = url.Values{"hub": {hub}}.Encode()

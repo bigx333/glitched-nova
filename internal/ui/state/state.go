@@ -226,6 +226,7 @@ type AppState struct {
 
 	winMu sync.RWMutex
 	win   *mygo.Window
+	cards *func() string // Of the chat on the screen, see ShowCards.
 
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]

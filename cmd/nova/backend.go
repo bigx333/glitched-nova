@@ -34,7 +34,7 @@ type clientBackend struct {
 	client                *client.Client
 	notify                NotifyFunc
 	phone                 *phoneNotifier // On a phone, instead of notify.
-	chatOnScreen          func() string  // Which chat the user has in front of them.
+	inFront               func() bool    // Whether the user has the app in front of them.
 	onTraySync            func()
 	dispatch              func(func())
 	cliUpdateInitialDelay time.Duration
@@ -186,18 +186,18 @@ func (b *clientBackend) SetNotifyFunc(fn NotifyFunc) {
 	b.mu.Unlock()
 }
 
-// setChatOnScreen registers what tells, on the UI thread, which thread's chat
-// the user has in front of them, or "".
-func (b *clientBackend) setChatOnScreen(fn func() string) {
+// setInFront registers what tells, on the UI thread, whether the user has the app
+// in front of them.
+func (b *clientBackend) setInFront(fn func() bool) {
 	b.mu.Lock()
-	b.chatOnScreen = fn
+	b.inFront = fn
 	b.mu.Unlock()
 }
 
 // setPhoneNotifier has a phone's notifier tell what notify tells on a desktop.
 func (b *clientBackend) setPhoneNotifier(n *phoneNotifier) {
 	b.mu.Lock()
-	b.phone, b.chatOnScreen = n, n.chatOnScreen
+	b.phone, b.inFront = n, func() bool { return !n.hidden }
 	b.mu.Unlock()
 }
 
@@ -2038,15 +2038,12 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key())
 }
 
-// showsRequest reports whether the chat in front of the user has the card of
-// req: the chat of the thread that asks, or that of its Captain.
+// showsRequest reports whether the user has the card of req in front of them.
 func (b *clientBackend) showsRequest(st *state.AppState, req protocol.RuntimeRequest) bool {
 	b.mu.RLock()
-	onScreen := b.chatOnScreen
+	inFront := b.inFront
 	b.mu.RUnlock()
-	return onScreen != nil && slices.ContainsFunc(st.RequestsShownIn(onScreen()), func(r protocol.RuntimeRequest) bool {
-		return r.Key() == req.Key()
-	})
+	return inFront != nil && inFront() && st.CardOnScreen() == req.Key()
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2225,6 +2222,12 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	subtitle := ""
 	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
 		subtitle = th.Title
+	}
+	b.mu.RLock()
+	phone := b.phone
+	b.mu.RUnlock()
+	if phone != nil && !phone.hidden && phone.sh.OnScreenThreadID(st) == threadID {
+		return
 	}
 	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID)
 }

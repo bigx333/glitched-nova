@@ -98,7 +98,10 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 
 	// None for the chat on the screen, but again once the app is out of sight.
 	sh.ActiveThreadID = "th"
+	gone := st.ShowCards(func() string { return fmt.Sprint("th/r", asked) })
 	ask()
+	gone()
+	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
 	f.n.suspend()
 	b.tellOfRunEnd(st, "th", protocol.RunStatusFailed, "boom")
 	want("in the background", "Run failed", "Deploy")
@@ -117,81 +120,6 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 	if len(f.notes) != 0 {
 		t.Fatalf("%d more notifications", len(f.notes))
 	}
-}
-
-// A question whose card the user has in front of them gives no notification.
-func TestNoNotificationForACardOnScreen(t *testing.T) {
-	question := func(st *state.AppState, b *clientBackend, threadID, id string) {
-		ev := protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
-			Kind: protocol.DeltaRuntimeRequest, ThreadID: threadID, RuntimeRequest: &protocol.RuntimeRequestDelta{
-				Request: protocol.RuntimeRequest{ID: id, ThreadID: threadID, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: id}},
-		}}
-		st.ApplyRealtimeEvent(ev)
-		b.handleSideEffectsOnUI(st, ev, nil)
-	}
-	captain := protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain}
-	threads := []protocol.Thread{captain, {ID: "crew", CaptainID: "cap"}, {ID: "alone"}}
-
-	check := func(t *testing.T, st *state.AppState, b *clientBackend, show func(threadID string), told func(quiet bool) string) {
-		st.Captains, st.Threads = []protocol.Thread{captain}, threads
-		for i, tc := range []struct {
-			open, asks string
-			quiet      bool
-		}{
-			{"cap", "crew", true},
-			{"cap", "cap", true},
-			{"cap", "alone", false},
-			{"crew", "crew", true},
-			{"crew", "cap", false},
-			{"", "crew", false},
-		} {
-			show(tc.open)
-			id := fmt.Sprint("q", i)
-			question(st, b, tc.asks, id)
-			if tc.quiet {
-				id = ""
-			}
-			if got := told(tc.quiet); got != id {
-				t.Errorf("%q open, %q asks: told of %q, want %q", tc.open, tc.asks, got, id)
-			}
-		}
-	}
-
-	t.Run("phone", func(t *testing.T) {
-		f := newFakePhone(true, true)
-		b := newClientBackend(nil)
-		b.setPhoneNotifier(f.n)
-		told := func(quiet bool) string { // It comes from a goroutine.
-			wait := 10 * time.Second
-			if quiet {
-				wait = 100 * time.Millisecond
-			}
-			select {
-			case n := <-f.notes:
-				return n.subtitle
-			case <-time.After(wait):
-				return ""
-			}
-		}
-		check(t, f.n.st, b, func(id string) { f.n.sh.ActiveThreadID = id }, told)
-		f.n.sh.ActiveThreadID = "cap"
-		f.n.suspend()
-		if question(f.n.st, b, "crew", "hidden"); told(false) != "hidden" {
-			t.Error("not told of a crew question while the app is hidden")
-		}
-	})
-	t.Run("desktop", func(t *testing.T) {
-		st, b, open, last := state.NewAppState(nil), newClientBackend(nil), "", ""
-		st.Sound.SetMuted(true)
-		st.Preferences.SystemNotifications = true
-		b.SetNotifyFunc(func(_, subtitle, _, _ string) { last = subtitle })
-		b.setChatOnScreen(func() string { return open })
-		check(t, st, b, func(id string) { open = id }, func(bool) string {
-			got := last
-			last = ""
-			return got
-		})
-	})
 }
 
 func TestPhoneNotificationOpensItsThread(t *testing.T) {

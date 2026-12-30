@@ -322,6 +322,13 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				}
 			})
 
+			ui.OnCleanup(st.ShowCards(func() string {
+				reqs, at := s.takeovers(st, threadID)
+				if len(reqs) == 0 || s.TakeoverMinimized[threadID] {
+					return ""
+				}
+				return reqs[at].Key()
+			}))
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {
 				reqID     string
@@ -333,13 +340,10 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			ui.DynamicOn(func() takeoverKey {
 				_ = st.Track(state.DomainThreads, state.DomainData)
 				_ = s.track()
-				pendingReqs := st.RequestsShownIn(threadID)
+				pendingReqs, activeIdx := s.takeovers(st, threadID)
 				if len(pendingReqs) == 0 {
-					delete(s.TakeoverShown, threadID)
 					return takeoverKey{}
 				}
-				activeIdx := max(slices.IndexFunc(pendingReqs, func(r protocol.RuntimeRequest) bool { return r.Key() == s.TakeoverShown[threadID] }), 0)
-				s.TakeoverShown[threadID] = pendingReqs[activeIdx].Key()
 				return takeoverKey{
 					reqID:     pendingReqs[activeIdx].Key(),
 					kind:      pendingReqs[activeIdx].Kind,
@@ -1542,6 +1546,19 @@ func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req prot
 			Label(Meta, "Runs on "+place.NamedLabel(), p.TextSecondary)
 		})
 	})
+}
+
+// takeovers returns the requests that threadID's chat shows, and the place of the
+// one whose card it draws, which then stays that one.
+func (s *Shell) takeovers(st *state.AppState, threadID string) (reqs []protocol.RuntimeRequest, at int) {
+	reqs = st.RequestsShownIn(threadID)
+	if len(reqs) == 0 {
+		delete(s.TakeoverShown, threadID)
+		return nil, 0
+	}
+	at = max(slices.IndexFunc(reqs, func(r protocol.RuntimeRequest) bool { return r.Key() == s.TakeoverShown[threadID] }), 0)
+	s.TakeoverShown[threadID] = reqs[at].Key()
+	return reqs, at
 }
 
 // turnTakeover shows the card by places after the one of reqID.
