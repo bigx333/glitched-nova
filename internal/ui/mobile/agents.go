@@ -452,23 +452,26 @@ func selectMobileCaptainHost(st *state.AppState, s *Shell, hostID string) {
 		}
 	}
 
-	// Lazily load remote host providers once if not cached.
-	if st != nil && st.Backend != nil && st.IsRemoteHost(s.NewCaptainHostID) && !st.IsCloudProviderHost(s.NewCaptainHostID) && len(st.ProvidersForHost(s.NewCaptainHostID)) == 0 {
-		hid := s.NewCaptainHostID
-		if !s.NewCaptainHostProvs[hid] {
-			s.NewCaptainHostProvs[hid] = true
-			var res protocol.ProviderListResult
-			runBackend(st, func(ctx context.Context) error {
-				return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hid}, &res)
-			}, func(err error) {
-				if err == nil && len(res.Providers) > 0 {
-					st.SetHostProviders(hid, res.Providers)
-					st.Touch(state.DomainData)
-				}
-			})
-		}
-	}
+	s.loadHostProviders(st, s.NewCaptainHostID)
 	s.touch()
+}
+
+// loadHostProviders asks another machine once for its models, if they aren't known.
+func (s *Shell) loadHostProviders(st *state.AppState, hid string) {
+	if st == nil || st.Backend == nil || !st.IsRemoteHost(hid) || st.IsCloudProviderHost(hid) || len(st.ProvidersForHost(hid)) != 0 || s.NewCaptainHostProvs[hid] {
+		return
+	}
+	s.NewCaptainHostProvs[hid] = true
+	var res protocol.ProviderListResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hid}, &res)
+	}, func(err error) {
+		if err != nil {
+			delete(s.NewCaptainHostProvs, hid) // Ask again when it is chosen again.
+		} else if len(res.Providers) > 0 {
+			st.SetHostProviders(hid, res.Providers)
+		}
+	})
 }
 
 func renderNewCaptainSheet(st *state.AppState, s *Shell) {
