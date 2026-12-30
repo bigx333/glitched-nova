@@ -195,6 +195,9 @@ type Engine struct {
 	// beforeFollowUpReopen, when set (tests only), runs between writing a
 	// reopened follow-up's message and claiming the run.
 	beforeFollowUpReopen func()
+	// textWriteLimit bounds one write of streamed text. The next one, or the end
+	// of the turn, has the text if it fails.
+	textWriteLimit time.Duration
 	// beforeTextWrite, when set (tests only), runs between reading the
 	// text of a session's reply and storing it.
 	beforeTextWrite func()
@@ -505,6 +508,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		vault:              vault,
 		nowFn:              cfg.Now,
 		followUpWindow:     defaultFollowUpWindow,
+		textWriteLimit:     10 * time.Second,
 		workLimit:          backgroundWorkLimit,
 		answerCollectGrace: defaultAnswerCollectGrace,
 		turnStartWatch:     defaultProviderTurnWatchdog,
@@ -3545,11 +3549,8 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 }
 
 // removeSession takes as off its thread, if the thread still has it. Its last
-// text is stored first, while a fork still finds the session, and also if the
-// caller gives up: as is removed in any case.
+// text is stored first, while a fork still finds the session.
 func (e *Engine) removeSession(ctx context.Context, as *activeSession) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
 	e.flushStreamedText(ctx, as)
 	e.sessionsMu.Lock()
 	defer e.sessionsMu.Unlock()
@@ -4065,10 +4066,13 @@ func (as *activeSession) lockText() (stored func()) {
 
 // flushStreamedText stores streamed text that came since the last write. When
 // it returns, all text from before the call is stored. Its message may end
-// meanwhile: the store then keeps the final text.
+// meanwhile: the store then keeps the final text. A caller that gives up doesn't
+// stop the write, and its time doesn't run while another one has the text.
 func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession) {
 	vals := e.redactValues(as.threadID)
 	defer as.lockText()()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.textWriteLimit)
+	defer cancel()
 	as.mu.Lock()
 	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
 	as.unsavedText = false

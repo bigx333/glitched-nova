@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,29 +146,50 @@ func TestForkHasTheWholeReply(t *testing.T) {
 	}
 }
 
-// A caller that gives up doesn't lose the text: a session that goes stores it
-// all the same, and otherwise the next write has it.
-func TestCallerThatGivesUpLosesNoText(t *testing.T) {
+// Text whose write fails goes with the next one, and a session that is removed
+// stores its text, also if the caller gives up or another writer takes longer
+// than a write may.
+func TestRemovedSessionStoresItsText(t *testing.T) {
 	_, eng, as, th, _ := startUnackedSteerThread(t)
 	as.mu.Lock()
 	msgID := as.activeMessageID
 	as.mu.Unlock()
-	gone, cancel := context.WithCancel(t.Context())
-	cancel()
-	stored := func(want string) {
+	limit := func(d time.Duration) {
+		defer as.lockText()() // It is read with it.
+		eng.textWriteLimit = d
+	}
+	text := func() string {
 		t.Helper()
-		if msg, err := eng.store.GetMessage(t.Context(), msgID); err != nil || msg.Text != want {
-			t.Errorf("stored %q (%v), want %q", msg.Text, err, want)
+		msg, err := eng.store.GetMessage(t.Context(), msgID)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return msg.Text
 	}
 	addReplyText(as, " One.")
-	eng.flushStreamedText(gone, as)
+	limit(-1)
 	eng.flushStreamedText(t.Context(), as)
-	stored("Before steer. One.")
+	if got := text(); strings.Contains(got, "One.") {
+		t.Fatalf("stored %q without any time", got)
+	}
+	limit(time.Second)
+	eng.flushStreamedText(t.Context(), as)
+	if got := text(); got != "Before steer. One." {
+		t.Errorf("after a write that failed, the next one stored %q", got)
+	}
+
 	addReplyText(as, " Two.")
-	eng.removeSession(gone, as)
-	stored("Before steer. One. Two.")
-	if eng.hasLiveSession(th.ID) {
-		t.Error("the session is still there")
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	stored, removed := as.lockText(), make(chan struct{})
+	go func() {
+		defer close(removed)
+		eng.removeSession(gone, as)
+	}()
+	time.Sleep(1100 * time.Millisecond) // longer than the limit
+	stored()
+	<-removed
+	if got := text(); got != "Before steer. One. Two." || eng.hasLiveSession(th.ID) {
+		t.Errorf("stored %q, still there: %v", got, eng.hasLiveSession(th.ID))
 	}
 }
