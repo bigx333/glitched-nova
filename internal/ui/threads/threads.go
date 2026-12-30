@@ -337,7 +337,7 @@ func TagColor(tag protocol.Tag, pal theme.Palette) style.Color {
 	return pal.Info
 }
 
-// FolderName is what the folder is called.
+// FolderName is what the folder is called, "" if the hub lists none with the ID.
 func FolderName(st *state.AppState, folderID string) string {
 	if folderID == "" {
 		return "Unfiled"
@@ -347,5 +347,5 @@ func FolderName(st *state.AppState, folderID string) string {
 			return f.Name
 		}
 	}
-	return folderID
+	return ""
 }
