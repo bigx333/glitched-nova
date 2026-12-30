@@ -70,10 +70,19 @@ func isBinaryContent(fc protocol.FileContent) bool {
 	return fc.Kind == "binary" || fc.Base64 != "" && fc.Content == ""
 }
 
-// ReadFile returns a function that reads a file of a thread. It is used as
-// ListFolder is.
+// ReadFile returns a function that reads a file of a thread, or of its crew if it
+// has none of that name. It is used as ListFolder is.
 func ReadFile(st *state.AppState, threadID, path string) func(context.Context) (ThreadFile, error) {
 	hostID, root := ThreadFolder(st, threadID)
+	return readFile(st, threadID, hostID, root, path)
+}
+
+// ReadFileIn is ReadFile for the file that is in the folder root, and no other one.
+func ReadFileIn(st *state.AppState, hostID, root, path string) func(context.Context) (ThreadFile, error) {
+	return readFile(st, "", hostID, root, path)
+}
+
+func readFile(st *state.AppState, threadID, hostID, root, path string) func(context.Context) (ThreadFile, error) {
 	read := newPaneFileReader(st, threadID, state.PaneTab{Kind: state.PaneFile, Path: path}, hostID, root)
 	return func(ctx context.Context) (ThreadFile, error) {
 		res := read(ctx)
@@ -158,6 +167,11 @@ func CreateFile(st *state.AppState, threadID, hostID, rootPath, content string, 
 
 // IsMissing says that a file or folder couldn't be read as it isn't there.
 func IsMissing(err error) bool { return isNotFoundErr(err) }
+
+// IsFolderMissing says that not even the folder of the thread is there.
+func IsFolderMissing(err error) bool {
+	return isNotFoundErr(err) && strings.Contains(err.Error(), "workspace fs: resolve root")
+}
 
 // FileErrText says in the user's words why a file or folder can't be read.
 func FileErrText(err error) string { return fileErrText(err) }

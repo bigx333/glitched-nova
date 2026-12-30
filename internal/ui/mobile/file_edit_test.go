@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"cmp"
-	"context"
 	"slices"
 	"testing"
 	"time"
@@ -106,11 +105,23 @@ func TestThreadsFileHasChanged(t *testing.T) {
 		if hub.files[name] != "theirs" || hub.files["docs/plan-2.md"] != "another" || hub.files["docs/plan-3.md"] != "mine" {
 			t.Errorf("the files are %q, %q and %q", hub.files[name], hub.files["docs/plan-2.md"], hub.files["docs/plan-3.md"])
 		}
-		if d := unsavedFile(sh, "docs/plan-3.md"); sh.shownFile().path != "docs/plan-3.md" || d == nil || d.Buffer.String() != "mine, and more" || unsavedFile(sh, name) != nil {
-			t.Errorf("shows %+v", sh.shownFile())
+		wantTexts(t, tt, "Your text is in docs/plan-3.md")
+		// What was typed since is in no file yet, so it stays.
+		if d := unsavedFile(sh, name); sh.shownFile().path != name || d == nil || f.code.Buffer.String() != "mine, and more" {
+			t.Fatalf("%s shows %q", sh.shownFile().path, f.code.Buffer.String())
 		}
-		if f = openThreadFile(tt, sh, name); f.code.Buffer.String() != "theirs" {
-			t.Errorf("the first file shows %q", f.code.Buffer.String())
+		perHub(sh, newFilesUI).save(st, unsavedFile(sh, name), func() {})
+		st.Modal.OnAlt()
+		if hub.files["docs/plan-4.md"] != "mine, and more" {
+			t.Errorf("the second copy is %q", hub.files["docs/plan-4.md"])
+		}
+	})
+	t.Run("keep both, and nothing typed since", func(t *testing.T) {
+		_, st, sh, tt, f := begin(t)
+		st.Modal.OnAlt()
+		advanceFrames(tt, 200*time.Millisecond)
+		if sh.shownFile().path != name || unsavedFile(sh, name) != nil || f.code.Buffer.String() != "theirs" {
+			t.Errorf("%s shows %q", sh.shownFile().path, f.code.Buffer.String())
 		}
 	})
 	t.Run("discarded while its copy is written", func(t *testing.T) {
@@ -178,43 +189,68 @@ func TestThreadsFileStaysOnItsHub(t *testing.T) {
 	}
 }
 
-// A save goes where the file is: to the crew thread's folder that it was read
-// from, also if its thread has one of the name by now, or to where that has moved.
+// An open file stays the one that was read: that of a crew thread, also if its
+// thread has one of the name by now, or has moved.
 func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 	const name = "docs/crew.md"
 	hub, st, sh, tt := filesPhone(t)
 	hub.crew = map[string]string{name: "text"}
-	st.Threads = append(st.Threads, protocol.Thread{ID: "crew-1", ParentThreadID: "th-1", Title: "Crew", HostID: st.Threads[0].HostID, WorktreePath: crewFolder})
-	st.Touch(state.DomainThreads)
+	host := st.Threads[0].HostID
+	addCrew(st)
 	f := openThreadFile(tt, sh, name)
-	wantTexts(t, tt, "From crew worktree: Crew")
-	typeIn(tt, f, "mine")
+	wantTexts(t, tt, "From crew worktree: Crew", "crew-1/docs/crew.md")
 	hub.files[name] = "text" // as the crew's work is merged
 	press(t, tt, "Reload file")
 	wantTexts(t, tt, "From crew worktree: Crew")
-	press(t, tt, "Save")
-	if hub.crew[name] != "mine" || hub.files[name] != "text" {
-		t.Errorf("the crew has %q, and the thread %q", hub.crew[name], hub.files[name])
+	for i, text := range []string{"mine", "mine again"} {
+		typeIn(tt, f, text)
+		press(t, tt, "Reload file")
+		press(t, tt, "Save")
+		if w := hub.writes[i]; w.RootPath != crewFolder || w.HostID != f.from[0] || hub.crew[name] != text || hub.files[name] != "text" {
+			t.Errorf("wrote %+v", w)
+		}
+		st.Threads[0].WorktreePath, st.Threads[0].HostID = "/srv/wt/moved", "host-2"
+		st.Touch(state.DomainThreads)
+		st.Toasts = nil // which are over the buttons
+		st.Touch(state.DomainToasts)
+		advanceFrames(tt, 200*time.Millisecond)
 	}
-	typeIn(tt, f, "mine again")
-	st.Threads[0].WorktreePath, st.Threads[0].HostID = "/srv/wt/moved", "host-2"
-	hub.err = context.DeadlineExceeded // it can't be read there yet
-	st.Touch(state.DomainThreads)
-	advanceFrames(tt, 200*time.Millisecond)
+
+	// The text stays if that folder is gone. Opened anew, the thread's own is found.
+	typeIn(tt, f, "kept")
+	hub.err = &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "workspace fs: resolve root: no such file"}
+	press(t, tt, "Reload file")
+	wantTexts(t, tt, "The folder that this file was in isn't there any more.")
+	press(t, tt, "Save")
+	if d := unsavedFile(sh, name); d == nil || d.Buffer.String() != "kept" {
+		t.Errorf("the text is gone: %+v", d)
+	}
 	hub.err = nil
-	if f.code.Buffer.String() != "mine again" {
+	delete(perHub(sh, newFilesUI).open, f.at.key())
+	st.Threads[0].WorktreePath, st.Threads[0].HostID = "", host
+	sh.openFile("th-1", name, 0)
+	advanceFrames(tt, 200*time.Millisecond)
+	own := sh.openedFiles[sh.Page.ID]
+	if own.crew != "" || own.code.Buffer.String() != "text" {
+		t.Fatalf("it is of the crew %q, and shows %q", own.crew, own.code.Buffer.String())
+	}
+	// Back on the crew's file, that is what is shown and edited.
+	sh.goBack(st)
+	advanceFrames(tt, 200*time.Millisecond)
+	if f.code.Buffer.String() != "mine again" || f.code.ReadOnly || sh.openedFiles[sh.Page.ID] != f {
 		t.Fatalf("shows %q", f.code.Buffer.String())
 	}
+	typeIn(tt, f, "mine at last")
 	press(t, tt, "Save")
-	if w := hub.writes[1]; w.RootPath != "/srv/wt/moved" || w.HostID != "host-2" || w.ExpectedSHA != digest("mine") || st.Modal == nil {
-		t.Errorf("wrote %+v", w)
+	if hub.crew[name] != "mine at last" || hub.files[name] != "text" {
+		t.Errorf("the crew has %q, and the thread %q", hub.crew[name], hub.files[name])
 	}
-	st.Toasts = nil // which are over the button
-	st.Touch(state.DomainToasts)
-	press(t, tt, "Cancel")
-	press(t, tt, "Reload file") // now it is read there
-	wantTexts(t, tt, "Discard")
-	wantNoTexts(t, tt, "From crew worktree: Crew")
+}
+
+// addCrew gives the thread a crew thread with a folder of its own.
+func addCrew(st *state.AppState) {
+	st.Threads = append(st.Threads, protocol.Thread{ID: "crew-1", ParentThreadID: "th-1", Title: "Crew", HostID: st.Threads[0].HostID, WorktreePath: crewFolder})
+	st.Touch(state.DomainThreads)
 }
 
 // The copy of Keep Both can be opened before the hub answers that it made it.
@@ -224,7 +260,7 @@ func TestCopyThatIsOpenAlready(t *testing.T) {
 	for _, tc := range []struct{ first, copy, wantFirst, wantCopy string }{
 		{"mine", "typed in the copy", "", "typed in the copy"},
 		{"mine, and more", "typed in the copy", "mine, and more", "typed in the copy"},
-		{"mine, and more", "", "mine, and more", ""},
+		{"mine", "", "", ""},
 	} {
 		hub, st, sh, tt := filesPhone(t)
 		f := openThreadFile(tt, sh, name)
@@ -252,64 +288,51 @@ func TestCopyThatIsOpenAlready(t *testing.T) {
 	}
 }
 
-// The copy of a crew thread's file is in that thread's folder, where the path of a
-// file doesn't lead if its thread has one of the name. So the page stays, says where
-// the copy is, and changes nothing in the other file.
+// After Keep Both the page stays on the crew thread's file, also if its thread has
+// files of both names by now, and says where the copy is.
 func TestCopyBesideACrewFile(t *testing.T) {
 	const name, second = "docs/crew.md", "docs/crew-2.md"
-	for _, tc := range []struct{ open, typed bool }{{true, false}, {true, true}, {false, false}, {false, true}} {
+	for _, typed := range []string{"", "mine, and more"} {
 		hub, st, sh, tt := filesPhone(t)
 		hub.crew = map[string]string{name: "text"}
-		hub.files[second] = "mine"
-		st.Threads = append(st.Threads, protocol.Thread{ID: "crew-1", ParentThreadID: "th-1", Title: "Crew", HostID: st.Threads[0].HostID, WorktreePath: crewFolder})
-		st.Touch(state.DomainThreads)
-		if tc.open {
-			openThreadFile(tt, sh, second)
-		}
+		addCrew(st)
 		f := openThreadFile(tt, sh, name)
 		typeIn(tt, f, "mine")
-		hub.crew[name] = "theirs"
+		hub.crew[name], hub.files[name], hub.files[second] = "theirs", "the thread's", "mine"
 		press(t, tt, "Save")
-		shows := "theirs"
-		if tc.typed {
-			shows = "mine, and more"
-			hub.saving = func() { f.code.Buffer.Set(shows) }
+		if typed != "" {
+			hub.saving = func() { f.code.Buffer.Set(typed) }
 		}
 		st.Modal.OnAlt()
 		advanceFrames(tt, 200*time.Millisecond)
-		if hub.crew[second] != "mine" || sh.shownFile().path != name || f.code.Buffer.String() != shows {
-			t.Errorf("%+v: the copy is %q, and %s shows %q", tc, hub.crew[second], sh.shownFile().path, f.code.Buffer.String())
-		}
-		if d := unsavedFile(sh, name); (d != nil) != tc.typed || d != nil && d.root != crewFolder {
-			t.Errorf("%+v: unsaved is %+v", tc, d)
-		}
-		if d := unsavedFile(sh, second); d != nil {
-			t.Errorf("the thread's own file has %q", d.Buffer.String())
+		if shows := f.code.Buffer.String(); hub.crew[second] != "mine" || sh.shownFile() != f.at || shows != cmp.Or(typed, "theirs") || (unsavedFile(sh, name) != nil) != (typed != "") {
+			t.Errorf("typed %q: the copy is %q, and it shows %q", typed, hub.crew[second], shows)
 		}
 		wantTexts(t, tt, "Your text is in docs/crew-2.md, in the crew's worktree", "From crew worktree: Crew")
+		if w := hub.writes[len(hub.writes)-1]; f.from != [2]string{w.HostID, crewFolder} || hub.files[name] != "the thread's" || hub.files[second] != "mine" {
+			t.Errorf("typed %q: wrote %+v, and it is of %q", typed, w, f.from)
+		}
 	}
 }
 
-// Unsaved text of a crew thread's file can be open under the name of the copy. The
-// path leads to that, so the page stays.
-func TestCopyUnderTheNameOfACrewDraft(t *testing.T) {
+// A thread that moves while the copy is made doesn't take the page along.
+func TestCopyWhileTheThreadMoves(t *testing.T) {
 	const name, second = "docs/plan.md", "docs/plan-2.md"
 	hub, st, sh, tt := filesPhone(t)
-	hub.crew = map[string]string{second: "text"}
-	st.Threads = append(st.Threads, protocol.Thread{ID: "crew-1", ParentThreadID: "th-1", Title: "Crew", HostID: st.Threads[0].HostID, WorktreePath: crewFolder})
-	st.Touch(state.DomainThreads)
-	typeIn(tt, openThreadFile(tt, sh, second), "for the crew")
 	f := openThreadFile(tt, sh, name)
+	from := f.from
 	typeIn(tt, f, "mine")
 	hub.files[name] = "theirs"
 	press(t, tt, "Save")
+	hub.crew = map[string]string{name: "the other machine's", second: "the other machine's"}
+	hub.saving = func() {
+		st.Threads[0].WorktreePath, st.Threads[0].HostID = crewFolder, "host-2"
+		st.Touch(state.DomainThreads)
+	}
 	st.Modal.OnAlt()
 	advanceFrames(tt, 200*time.Millisecond)
-	if d := unsavedFile(sh, second); hub.files[second] != "mine" || d == nil || d.Buffer.String() != "for the crew" {
-		t.Errorf("the copy is %q, and the crew's text %+v", hub.files[second], d)
-	}
-	if sh.shownFile().path != name || f.code.Buffer.String() != "theirs" || unsavedFile(sh, name) != nil {
-		t.Errorf("%s shows %q", sh.shownFile().path, f.code.Buffer.String())
+	if hub.files[second] != "mine" || sh.shownFile() != f.at || f.from != from || f.code.Buffer.String() != "theirs" {
+		t.Errorf("the copy is %q; %s in %q shows %q", hub.files[second], sh.shownFile().path, f.from, f.code.Buffer.String())
 	}
 }
 

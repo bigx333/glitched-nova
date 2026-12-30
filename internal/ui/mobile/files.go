@@ -114,6 +114,8 @@ type openFile struct {
 	rev     *ui.Signal[int] // counts what was read
 	reads   int
 	from    [2]string // the host and folder it is read from
+	placed  bool      // a file was found there, and is looked for nowhere else
+	crew    string    // the title of the crew thread that has that folder
 
 	entries []protocol.FileEntry
 	rows    *ui.Signal[int]
@@ -166,10 +168,20 @@ func (s *Shell) openFileAt(st *state.AppState, id string) *openFile {
 	return kept[id]
 }
 
-// follow reads the item from where the files of its thread are now. What came,
-// or still comes, from another place doesn't count.
+// place is where the item is read from: the files of its thread, wherever they are
+// now, or where a file was found.
+func (f *openFile) place(st *state.AppState) (host, root string) {
+	if f.placed {
+		return f.from[0], f.from[1]
+	}
+	return panes.ThreadFolder(st, f.at.thread)
+}
+
+// follow reads the item from its place. What came, or still comes, from another
+// one doesn't count.
 func (f *openFile) follow(st *state.AppState) {
-	host, root := panes.ThreadFolder(st, f.at.thread)
+	d := f.hold()
+	host, root := f.place(st)
 	if from := [2]string{host, root}; f.from != from {
 		f.from = from
 		f.loaded.Set(false)
@@ -177,8 +189,8 @@ func (f *openFile) follow(st *state.AppState) {
 		f.finds++
 		f.found.Set(foundFiles{})
 	}
-	if d := f.hold(); d != nil && d.Modified() {
-		f.keep(d)
+	if d != nil && d.Modified() {
+		f.keep()
 	}
 	f.read(st)
 	f.search(st, strings.TrimSpace(f.filter.Peek()))
@@ -186,7 +198,7 @@ func (f *openFile) follow(st *state.AppState) {
 
 func (f *openFile) read(st *state.AppState) {
 	f.reads++ // what was asked before doesn't count any more, also if nothing is asked now
-	host, root := panes.ThreadFolder(st, f.at.thread)
+	host, root := f.place(st)
 	if root == "" || st.BoatHostStatus(host).DeferReads {
 		f.loading.Set(false)
 		return
@@ -198,6 +210,9 @@ func (f *openFile) read(st *state.AppState) {
 	work := func(ctx context.Context) (err error) { return nil }
 	if f.at.file {
 		read := panes.ReadFile(st, f.at.thread, f.at.path)
+		if f.placed {
+			read = panes.ReadFileIn(st, host, root, f.at.path)
+		}
 		work = func(ctx context.Context) (err error) { file, err = read(ctx); return err }
 	} else {
 		list := panes.ListFolder(st, f.at.thread, f.at.path)
@@ -209,6 +224,10 @@ func (f *openFile) read(st *state.AppState) {
 		}
 		f.loading.Set(false)
 		if f.at.file {
+			if err == nil && !f.placed {
+				f.from, f.crew, f.placed = [2]string{host, file.Root}, file.FromCrew, true
+			}
+			file.FromCrew = f.crew
 			f.took(file, err)
 			return
 		}
@@ -272,7 +291,7 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 	}
 	where := func() source {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
-		host, root := panes.ThreadFolder(st, at.thread)
+		host, root := f.place(st)
 		return source{host, root, st.BoatHostStatus(host).DeferReads, st.EventStreamSeq}
 	}
 	if at.file {
@@ -286,7 +305,7 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 		if _, ok := st.KnownThread(at.thread); !ok {
 			return shown{"empty", "folder", "This thread is gone", "It was deleted, or belongs to another hub."}
 		}
-		host, root := panes.ThreadFolder(st, at.thread)
+		host, root := f.place(st)
 		if root == "" {
 			return shown{"empty", "folder", "No files", "This thread has no project folder."}
 		}

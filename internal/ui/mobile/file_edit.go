@@ -31,9 +31,8 @@ type filesUI struct {
 type editedFile struct {
 	drive.OpenFile
 	at   fileAt
-	from [2]string // the host and folder that its thread had
-	root string    // the folder it was in: that one, or a crew thread's
-	crew string    // the title of that crew thread
+	from [2]string // the host and folder it was read from, and is saved to
+	crew string    // the title of the crew thread that has that folder
 	gone bool
 }
 
@@ -70,12 +69,18 @@ func (u *filesUI) forget(kept map[string]*openFile) {
 // key names the file, at whatever line it is shown.
 func (a fileAt) key() string { return a.thread + ":" + a.path }
 
-// hold has the view show the text that is open of its file, and returns that.
+// hold has the view show the text that is open of its file, and returns that. What
+// is open without edits can be of another folder, and then doesn't count.
 func (f *openFile) hold() *editedFile {
-	d := f.files.open[f.at.key()]
-	if d == nil || !f.at.file {
+	if !f.at.file {
 		return nil
 	}
+	d := f.files.open[f.at.key()]
+	if d == nil || !d.Modified() && (!f.placed || d.from != f.from) {
+		f.code.ReadOnly = true // until it is read
+		return nil
+	}
+	f.from, f.crew, f.placed = d.from, d.crew, true
 	if f.code.Buffer != d.Buffer {
 		f.code.Buffer = d.Buffer
 		f.code.Refresh()
@@ -84,8 +89,8 @@ func (f *openFile) hold() *editedFile {
 }
 
 // keep goes on with the text that is open, whatever the file is by now.
-func (f *openFile) keep(d *editedFile) {
-	f.file = panes.ThreadFile{FileContent: protocol.FileContent{Kind: "text"}, FromCrew: d.crew}
+func (f *openFile) keep() {
+	f.file = panes.ThreadFile{FileContent: protocol.FileContent{Kind: "text"}, FromCrew: f.crew}
 	f.code.ReadOnly = false
 	f.loaded.Set(true)
 	if f.table == nil {
@@ -100,7 +105,9 @@ func (f *openFile) took(file panes.ThreadFile, err error) {
 	d := f.hold()
 	if err != nil {
 		f.failed.Set(panes.FileErrText(err))
-		if d != nil && panes.IsMissing(err) {
+		if panes.IsFolderMissing(err) {
+			f.failed.Set("The folder that this file was in isn't there any more.")
+		} else if d != nil && panes.IsMissing(err) {
 			if d.gone = true; d.Modified() {
 				f.failed.Set("This file isn't there any more. Save makes it anew.")
 			}
@@ -109,12 +116,8 @@ func (f *openFile) took(file panes.ThreadFile, err error) {
 	}
 	f.failed.Set("")
 	if d != nil && (d.Modified() || d.Base == file.SHA256) {
-		// Unsaved text stays with the file it is of, even if another one is found
-		// first by now, unless the thread has moved.
-		if !d.Modified() || d.from != f.from || d.root == file.Root {
-			d.gone, d.from, d.root, d.crew = false, f.from, file.Root, file.FromCrew
-		}
-		f.keep(d)
+		d.gone = false
+		f.keep()
 		return
 	}
 	delete(f.files.open, f.at.key())
@@ -124,7 +127,7 @@ func (f *openFile) took(file panes.ThreadFile, err error) {
 	}
 	f.show(file, f.loaded.Peek())
 	if !f.code.ReadOnly {
-		f.files.open[f.at.key()] = &editedFile{OpenFile: drive.OpenFile{Buffer: f.code.Buffer, Base: file.SHA256}, at: f.at, from: f.from, root: file.Root, crew: file.FromCrew}
+		f.files.open[f.at.key()] = &editedFile{OpenFile: drive.OpenFile{Buffer: f.code.Buffer, Base: file.SHA256}, at: f.at, from: f.from, crew: f.crew}
 	}
 	f.loaded.Set(true)
 	f.rev.Set(f.rev.Peek() + 1)
@@ -157,15 +160,10 @@ func (u *filesUI) write(st *state.AppState, key, failed string, work func(contex
 }
 
 // save writes the text of d to where the file is. If that isn't the version it
-// began from, it asks; moved gets the file to show after it, that one or a copy.
-func (u *filesUI) save(st *state.AppState, d *editedFile, moved func(to fileAt)) {
-	host, folder := panes.ThreadFolder(st, d.at.thread)
-	from, root := [2]string{host, folder}, folder
-	if d.from == from {
-		root = d.root
-	}
+// began from, it asks. saved runs after it, also if a copy has the text.
+func (u *filesUI) save(st *state.AppState, d *editedFile, saved func()) {
+	host, root := d.from[0], d.from[1]
 	key, name := d.at.key(), d.at.path
-	was := d.Buffer.String()
 	sent, text := d.Sending()
 	over := func(sha string) func(context.Context) panes.WrittenFile {
 		hub := st.PinHub()
@@ -173,11 +171,11 @@ func (u *filesUI) save(st *state.AppState, d *editedFile, moved func(to fileAt))
 			return panes.WriteFile(ctx, hub, protocol.FSWriteParams{HostID: host, RootPath: root, RelPath: name, Content: text, ExpectedSHA: sha})
 		}
 	}
-	saved := func(made panes.WrittenFile) {
+	written := func(made panes.WrittenFile) {
 		d.Saved(sent)
-		d.Base, d.from, d.root, d.gone = made.SHA256, from, root, false
+		d.Base, d.gone = made.SHA256, false
 		st.PushToast(state.ToastSuccess, "Saved", path.Base(name))
-		moved(d.at)
+		saved()
 	}
 	keepBoth := func() {
 		var names []string
@@ -185,49 +183,31 @@ func (u *filesUI) save(st *state.AppState, d *editedFile, moved func(to fileAt))
 			names = append(names, drive.CopyName(name, n))
 		}
 		u.write(st, key, "Save failed", panes.CreateFile(st, d.at.thread, host, root, text, names...), func(made panes.WrittenFile) {
-			to := fileAt{thread: d.at.thread, path: made.Path, file: true}
-			where := to.path
-			if root != folder {
+			where := made.Path
+			if d.crew != "" {
 				where += ", in the crew's worktree"
 			}
 			st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+where)
-			// The path leads to the copy unless that is in a crew thread's folder, as
-			// its thread's comes first, or text of such a file is open under it.
-			c, now := u.open[to.key()], d.Buffer.String()
-			leads := root == folder && (c == nil || c.root == root)
-			// What was typed since goes along, unsaved, if the copy isn't open. What is
-			// open stays as it is, and then that stays here.
-			if u.open[key] != d || now != was && (c != nil || !leads) {
-				return
+			// What was typed since is in no file yet, so it stays.
+			if _, now := d.Sending(); u.open[key] == d && now == text {
+				delete(u.open, key)
+				saved()
 			}
-			delete(u.open, key)
-			if !leads {
-				moved(d.at)
-				return
-			}
-			if c == nil {
-				c = &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(to.path, text), Base: made.SHA256}, at: to, from: from, root: root}
-				if now != was {
-					c.Buffer.Set(now)
-				}
-				u.open[to.key()] = c
-			}
-			moved(to)
 		}, func() {
 			st.PushToast(state.ToastError, "Save failed", "There are files of all the names that were tried.")
 		})
 	}
 	var ask func()
 	ask = func() {
-		drive.AskConflict(st, name, func() { u.write(st, key, "Save failed", over(""), saved, ask) }, keepBoth)
+		drive.AskConflict(st, name, func() { u.write(st, key, "Save failed", over(""), written, ask) }, keepBoth)
 	}
 	switch {
 	case d.gone:
-		u.write(st, key, "Save failed", panes.CreateFile(st, d.at.thread, host, root, text, name), saved, ask)
+		u.write(st, key, "Save failed", panes.CreateFile(st, d.at.thread, host, root, text, name), written, ask)
 	case d.Base == "":
 		ask() // It can't be told whether the file has changed.
 	default:
-		u.write(st, key, "Save failed", over(d.Base), saved, ask)
+		u.write(st, key, "Save failed", over(d.Base), written, ask)
 	}
 }
 
@@ -260,14 +240,10 @@ func (f *openFile) editParts(st *state.AppState, s *Shell) *fileEdit {
 					u.changed()
 				}, func() {
 					if d := u.open[key]; d != nil {
-						u.save(st, d, func(to fileAt) {
-							if to.key() == key {
-								f.failed.Set("")        // what was wrong with the file before
-								if u.open[key] == nil { // the text is in a copy
-									readAgain()
-								}
-							} else if s.shownFile() == f.at {
-								s.openFile(to.thread, to.path, 0)
+						u.save(st, d, func() {
+							f.failed.Set("")        // what was wrong with the file before
+							if u.open[key] == nil { // the text is in a copy
+								readAgain()
 							}
 						})
 					}
