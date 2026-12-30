@@ -322,13 +322,13 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				}
 			})
 
-			ui.OnCleanup(st.ShowCards(func() string {
+			st.ShowCards(func() string {
 				reqs, at := s.takeovers(st, threadID)
 				if len(reqs) == 0 || s.TakeoverMinimized[threadID] {
 					return ""
 				}
 				return reqs[at].Key()
-			}))
+			})
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {
 				reqID     string

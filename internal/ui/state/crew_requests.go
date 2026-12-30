@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/theme"
 )
@@ -21,21 +23,27 @@ func (s *AppState) RequestsShownIn(threadID string) []protocol.RuntimeRequest {
 	return append(own, s.crewRequests(threadID)...)
 }
 
-// ShowCards has CardOnScreen ask card, of the chat that is drawn now, until gone.
-// card returns the key of the request whose card it draws in full, or "".
-func (s *AppState) ShowCards(card func() string) (gone func()) {
-	shown := &card
-	s.cards = shown
-	return func() {
-		if s.cards == shown {
+// ShowCards has CardOnScreen ask card while the chat that is made now is there.
+// card returns the key of the request whose card that draws in full, or "".
+func (s *AppState) ShowCards(card func() string) {
+	c := ui.Current()
+	shown := func() string {
+		if theme.Covered(c) {
+			return ""
+		}
+		return card()
+	}
+	s.cards = &shown
+	ui.OnCleanup(func() {
+		if s.cards == &shown {
 			s.cards = nil
 		}
-	}
+	})
 }
 
 // CardOnScreen returns the key of the request whose card the user can see, or "".
 func (s *AppState) CardOnScreen() string {
-	if s.cards == nil || theme.Covered() {
+	if s.cards == nil {
 		return ""
 	}
 	return (*s.cards)()

@@ -20,6 +20,7 @@ type cardApp struct {
 	st   *state.AppState
 	b    *clientBackend
 	tt   *ui.Tester
+	win  *ui.Context
 	told func(quiet bool) string // The question that it notified of last, or "".
 }
 
@@ -70,8 +71,15 @@ func (a *cardApp) card(when, want string) {
 // questions asks in the Captain's chat, which is open.
 func (a *cardApp) questions() {
 	a.Helper()
-	a.ask("no card yet", "crew", "first", true)
-	a.ask("a card about to be drawn", "cap", "before it", false) // The chat lists its own requests first.
+	asked := false
+	a.win.Post(func() { // Both come before the app draws.
+		a.ask("no card yet", "crew", "first", true)
+		a.ask("a card about to be drawn", "cap", "before it", false) // The chat lists its own requests first.
+		asked = true
+	})
+	if a.frames(); !asked {
+		a.Fatal("the questions never came")
+	}
 	a.card("two questions", "crew/first")
 	a.ask("another card in front", "crew", "second", false)
 	a.ask("the Captain's chat open", "alone", "other", false)
@@ -98,6 +106,8 @@ func (a *cardApp) covers(all map[string][2]func()) {
 	a.Helper()
 	for what, do := range all {
 		do[0]()
+		a.frames()
+		a.win.Blur() // As the phone does when its keyboard goes.
 		a.card(what, "")
 		do[1]()
 		a.card("after "+what, "crew/first")
@@ -118,11 +128,21 @@ func TestNoNotificationForTheCardOnTheDesktop(t *testing.T) {
 	t.Cleanup(paneMgr.Close)
 	routes := buildRouteRenderer(paneMgr, pages.NewPages())
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: "cap"})
-	a.tt = ui.NewTester(func() { renderGUIRoot(st, routes, paneMgr) }, 1440, 900)
+	a.tt = ui.NewTester(func() { a.win = ui.Current(); renderGUIRoot(st, routes, paneMgr) }, 1440, 900)
+	t.Cleanup(a.tt.Close)
 	a.frames()
 	a.questions()
 
 	chat := st.LayoutForThread("cap").ChatLeaf()
+	menu := func() {
+		if err := a.tt.Click("Permissions: Ask for approval"); err != nil {
+			a.Fatal(err)
+		}
+	}
+	menu()
+	a.card("a menu of the composer", "")
+	menu()
+	a.card("after the menu", "crew/first")
 	expand := func() { st.ToggleExpandPane("cap", "side") }
 	a.covers(map[string][2]func(){
 		"the command palette": {func() { st.CommandPalette.Open = true }, func() { st.CommandPalette.Open = false }},
@@ -161,7 +181,8 @@ func TestNoNotificationForTheCardOnThePhone(t *testing.T) {
 	a.fill(st, newClientBackend(nil))
 	a.b.setPhoneNotifier(f.n)
 	sh.ActiveThreadID = "cap"
-	a.tt = ui.NewTester(func() { mobile.RootView(st, sh) }, 390, 844)
+	a.tt = ui.NewTester(func() { a.win = ui.Current(); mobile.RootView(st, sh) }, 390, 844)
+	t.Cleanup(a.tt.Close)
 	a.frames()
 	a.questions()
 

@@ -1,25 +1,27 @@
 package theme
 
-import (
-	"sync/atomic"
+import "github.com/egoist/mygo/ui"
 
-	"github.com/egoist/mygo/ui"
-)
+// covers counts the open sheets and dialogs of each window, on the UI thread.
+var covers = map[*ui.Context]int{}
 
-// covers counts the open sheets and dialogs. The app has one window.
-var covers atomic.Int32
+// Covered reports whether a sheet, a dialog or a menu is open over c's page.
+func Covered(c *ui.Context) bool { return covers[c] > 0 || c.FocusInOverlay() }
 
-// Covered reports whether a sheet or dialog is open over the page.
-func Covered() bool { return covers.Load() > 0 }
-
-// CoverWhile counts a sheet or dialog, as it is made, while it is open.
+// CoverWhile counts a sheet or dialog, as it is made, while it is open. The focus
+// alone doesn't tell: one that is open can lose it.
 func CoverWhile(open *ui.Signal[bool]) {
-	var counted bool
+	c, counted := ui.Current(), false
 	count := func(now bool) {
-		if now != counted {
-			counted = now
-			covers.Add(map[bool]int32{true: 1, false: -1}[now])
+		switch {
+		case now && !counted:
+			covers[c]++
+		case counted && !now:
+			if covers[c]--; covers[c] == 0 {
+				delete(covers, c)
+			}
 		}
+		counted = now
 	}
 	ui.Watch(open.Get, func(now, _ bool) { count(now) })
 	ui.OnCleanup(func() { count(false) })
