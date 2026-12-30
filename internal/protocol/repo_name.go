@@ -7,17 +7,18 @@ import "strings"
 // or fragment, which can hold a token, is never part of it.
 func RepoName(address string) string {
 	s := strings.TrimSpace(address)
+	// Elsewhere, as in an ssh address or "./app#1", "?" and "#" are part of the path.
+	path, _, _ := strings.Cut(strings.ReplaceAll(s, "#", "?"), "?")
+	web := !strings.Contains(path, ":") && strings.IndexAny(s, "/.~") != 0 // "owner/repo"
 	if scheme, rest, isURL := strings.Cut(s, "://"); isURL {
+		web = strings.HasSuffix(strings.TrimSuffix(strings.ToLower(scheme), "s"), "http")
 		s = ""
 		if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 			s = rest[end:]
 		}
-		// In other addresses "?" and "#" are part of the path.
-		if strings.HasSuffix(strings.TrimSuffix(strings.ToLower(scheme), "s"), "http") {
-			s, _, _ = strings.Cut(strings.ReplaceAll(s, "#", "?"), "?")
-		}
-	} else if path, _, _ := strings.Cut(s, "?"); !strings.Contains(path, ":") && strings.IndexAny(s, "/.~") != 0 {
-		s = path // "owner/repo"
+	}
+	if web {
+		s, _, _ = strings.Cut(strings.ReplaceAll(s, "#", "?"), "?")
 	}
 	s = strings.TrimRight(s, "/")
 	s = strings.TrimSuffix(s[strings.LastIndexAny(s, "/:")+1:], ".git")

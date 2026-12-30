@@ -18,6 +18,10 @@ func TestGitHubSearchText(t *testing.T) {
 		"HTTPS://ann:fakelogin@GitHub.com/acme/app.git?key=fakelogin":            "acme/app",
 		"https://github.com/acme/app?next=https://ann@github.com/acme/fakelogin": "acme/app",
 		"org:acme \"ann@example.com\"":                                           "org:acme \"ann@example.com\"",
+		"org:acme in:readme \"https://example.com\"":                             "org:acme in:readme \"https://example.com\"",
+		"github.com/acme/app stars:>100":                                         "github.com/acme/app stars:>100",
+		"github.com:acme/app.git":                                                "acme/app",
+		"https://github.com:443/acme/app":                                        "acme/app",
 		"next.js/examples":                                                       "next.js/examples",
 		"http::http://ann:fakelogin@github.com/acme/app":                         "acme/app",
 		"https://fakelogin@www.github.com/acme/app/pull/5#x":                     "acme/app",
@@ -29,7 +33,8 @@ func TestGitHubSearchText(t *testing.T) {
 		}
 	}
 	for _, query := range []string{
-		"https://ann:fakelogin", "https://ann:fake/lo#gin@github.com/acme/app", "gitlab.com/acme/app", "gitlab.com:acme/app.git", "see https://ann:fakelogin@example.com",
+		"https://ann:fakelogin", "https://ann:fake/lo#gin@github.com/acme/app", "gitlab.com/acme/app", "gitlab.com:acme/app.git", "see https://ann:fakelogin@example.com", "see https://fakelogin@example.com/app", "see example.com/app?token=fakelogin", "see example.com/app#fakelogin",
+		"https://github.com:443/fakelogin", "git.example.com:app.git", "git.example.com:/srv/app.git",
 		"ann:fakelogin@example.com", "https://ann:fakelogin@example.com/acme/app.git", "https://example.com/acme/app?token=fakelogin",
 		"https://github.com", "https://github.com/acme?token=fakelogin", "https://github.com.example.com/acme/app",
 		"ann:fakelogin@example.com/acme/app", "git@example.com:acme/app.git", "example.com/acme/app?token=fakelogin", "http::http://example.com/fakelogin",

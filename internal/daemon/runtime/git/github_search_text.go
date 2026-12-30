@@ -6,18 +6,22 @@ import (
 )
 
 var (
-	gitHubAddress = regexp.MustCompile(`(?i)^(?:[a-z0-9+.:-]*://)?(?:[^/?#\s]*@)?(?:www\.|ssh\.)?github\.com(?::\d+/|[:/])/*([^/\s?#]+/[^/\s?#]+)`)
-	// With a scheme, as user@host:path or user:password@host, as host.name/owner/repo,
-	// or with a query.
-	otherAddress = regexp.MustCompile(`://|^\S+@\S*[:/]|^\S*:\S*@|^[\w-]+(?:\.[\w-]+)+[:/][^/\s]+/\S|^\S*/\S*[?#]`)
+	gitHubAddress = regexp.MustCompile(`(?i)^(?:[a-z0-9+.:-]*://(?:[^/?#]*@)?(?:www\.|ssh\.)?github\.com(?::\d+)?/|(?:[^/?#]*@)?(?:www\.)?github\.com[:/])/*([^/?#]+/[^/?#]+)`)
+	// With a scheme, a login, a path on a host, or a query.
+	otherAddress = regexp.MustCompile(`://|.@.*[:/]|:.*@|^[\w-]+(?:\.[\w-]+)+(?::.|/[^/]+/.)|/.*[?#]`)
+	// In a longer text, only an address that can hold a login or token matters.
+	secretAddress = regexp.MustCompile(`://\S*[:@?#]|\S:\S*@|\S/\S*[?#]\S`)
 )
 
 // GitHubSearchText returns what to ask GitHub's search for when a person typed
 // query. An address can hold a login or token, also in its query, which GitHub
 // must not get: one of GitHub becomes "owner/repo", and for any other it returns
-// "" and false, as there is nothing to search for.
+// false, as there is nothing to search for.
 func GitHubSearchText(query string) (string, bool) {
 	query = strings.TrimSpace(query)
+	if strings.ContainsAny(query, " \t\r\n") {
+		return query, !secretAddress.MatchString(query)
+	}
 	if m := gitHubAddress.FindStringSubmatch(query); m != nil {
 		return parseOwnerRepoPair(m[1])
 	}
