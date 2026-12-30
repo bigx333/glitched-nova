@@ -493,9 +493,11 @@ func TestReportsToUnknownCaptainsStay(t *testing.T) {
 		_, err := f.hub.Store().LastCrewLink(ctx, painter.ID)
 		return errors.Is(err, store.ErrNotFound)
 	}, "the link of the thread that left stayed")
-	if left, err := vm.UnsentCrewReports(ctx); err != nil || len(left) != waiting || slices.ContainsFunc(left, func(r store.CrewReport) bool { return r.ThreadID != "thr_guest" }) {
-		t.Errorf("%d reports on the VM = %+v, %v", len(left), left, err)
+	rows, err := vm.ReadQuery(ctx, `SELECT COUNT(*), COALESCE(SUM(thread_id <> 'thr_guest'), 0) FROM crew_outbox`)
+	if err != nil || fmt.Sprint(rows.Values) != fmt.Sprintf("[[%d 0]]", waiting) {
+		t.Errorf("reports on the VM, and those of others than the guest = %v, %v", rows, err)
 	}
+
 }
 
 // addingFixture has a VM with one crew thread of Apollo, who may add any thread
