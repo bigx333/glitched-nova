@@ -669,16 +669,25 @@ func TestAnIPhoneAsksWhatToShow(t *testing.T) {
 		{"another hub", notice.PushLink("t", "h2", false), true, false},
 		{"no link", "%", false, false},
 	} {
-		if got := n.presents(pushedMessage{Link: c.link}); got != c.shows {
+		// The hub's list is asked for only once the phone has shown it. A removal
+		// before that would find nothing.
+		start := time.Now()
+		if got := n.present(pushedMessage{Link: c.link}, 50*time.Millisecond); got != c.shows {
 			t.Errorf("%s: shows %v", c.what, got)
 		}
-		if n.posted != nil {
-			<-n.posted
+		wait := 100 * time.Millisecond
+		if c.asks {
+			wait = 10 * time.Second
 		}
-		if got := len(asked) == 1; got != c.asks {
-			t.Errorf("%s: %d questions noted", c.what, len(asked))
-		} else if got {
-			<-asked
+		select {
+		case <-asked:
+			if !c.asks || time.Since(start) < 50*time.Millisecond {
+				t.Errorf("%s: noted as a question after %v", c.what, time.Since(start))
+			}
+		case <-time.After(wait):
+			if c.asks {
+				t.Errorf("%s: not noted as a question", c.what)
+			}
 		}
 	}
 	n.hidden = true
@@ -690,7 +699,9 @@ func TestAnIPhoneAsksWhatToShow(t *testing.T) {
 		t.Error("shown although the user turned them off")
 	}
 	n.arrived(pushedMessage{Title: "a test, on Android"}) // show tells if it is shown
-	<-n.posted
+	if n.posted != nil {
+		<-n.posted
+	}
 	n.want, n.hidden, n.sh.ActiveThreadID, st.ActiveHub.ID = true, false, "", ""
 	if !n.presents(pushedMessage{}) {
 		t.Error("a test isn't shown while no hub is in use")
@@ -702,6 +713,22 @@ func TestAnIPhoneAsksWhatToShow(t *testing.T) {
 	<-n.posted
 	if want := []string{notice.AppleID(notice.PushLink("t", "h", true))}; !slices.Equal(removed, want) {
 		t.Errorf("removed %q, want %q", removed, want)
+	}
+}
+
+// On Android the app shows a question before it asks whether that has an answer.
+func TestAndroidShowsBeforeItChecks(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.ActiveHub.ID = "h"
+	var did []string
+	p := newTestPush(nil, new(""))
+	p.asked = func(string, []string) <-chan struct{} { did = append(did, "check"); return nil }
+	n := &phoneNotifier{st: st, sh: mobile.NewShell(), push: p, want: true, allows: true, dispatch: func(fn func()) { fn() },
+		show: func(string, string, string, string) error { did = append(did, "show"); return nil }}
+	n.arrived(pushedMessage{Link: notice.PushLink("t", "h", true), Title: "Nova needs your input"})
+	<-n.posted
+	if !slices.Equal(did, []string{"show", "check"}) {
+		t.Errorf("the app did %q", did)
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,6 +25,9 @@ const (
 	phonePushIDKey   = "phone.push.id"
 	phonePushHubsKey = "phone.push.hubs"
 	phonePushedKey   = "phone.push.questions"
+
+	// phonePresentTime is by when an iPhone shows what the app was asked about.
+	phonePresentTime = 4 * time.Second
 
 	phonePushTestLink = "nova://settings/notifications" // what a tap on the hub's test opens
 )
@@ -455,38 +459,53 @@ func (n *phoneNotifier) arrived(m pushedMessage) {
 		if m.Title == "" || !n.active() || !n.presents(m) {
 			return
 		}
-		if m.Link == "" {
-			m.Link = phonePushTestLink
-		}
 		n.post(func() {
-			if err := n.show(m.Link, m.Title, "", m.Body); err != nil {
+			if err := n.show(cmp.Or(m.Link, phonePushTestLink), m.Title, "", m.Body); err != nil {
 				log.Printf("nova mobile: notification: %v", err)
 			}
+			n.recheck(m)
 		})
 	})
+}
+
+// present is what an iPhone asks for one that arrives while the app is in front.
+// It has shown it after the time shown, and only then can the app remove it.
+func (n *phoneNotifier) present(m pushedMessage, shown time.Duration) bool {
+	if !n.presents(m) {
+		return false
+	}
+	time.AfterFunc(shown, func() { n.recheck(m) })
+	return true
+}
+
+// recheck asks for the hub's list after a question is shown, as that may have an
+// answer by now.
+func (n *phoneNotifier) recheck(m pushedMessage) {
+	if hub, thread, asks := m.about(); asks {
+		n.push.asked(hub, []string{thread})
+	}
+}
+
+// about is what the link of a hub's notification names.
+func (m pushedMessage) about() (hub, thread string, asks bool) {
+	u, err := url.Parse(m.Link)
+	if err != nil {
+		return "", "", false
+	}
+	hub, thread = u.Query().Get("hub"), strings.TrimPrefix(u.Path, "/")
+	return hub, thread, m.Link == notice.PushLink(thread, hub, true)
 }
 
 // presents reports whether to show a notification of a hub while the app is in
 // front: not if the page shows what it is about. An iPhone asks this also about
 // the app's own, which have no link in them.
 func (n *phoneNotifier) presents(m pushedMessage) bool {
-	u, err := url.Parse(m.Link)
-	if err != nil {
-		return false
-	}
 	if m.Link == "" {
 		return true
 	}
-	hub, thread := u.Query().Get("hub"), strings.TrimPrefix(u.Path, "/")
-	asks := m.Link == notice.PushLink(thread, hub, true)
-	if !n.active() || hub == n.st.ActiveHub.ID && !n.hidden &&
-		(asks && strings.HasPrefix(n.st.CardOnScreen(), thread+"/") || !asks && n.sh.OnScreenThreadID(n.st) == thread) {
-		return false
-	}
-	if asks { // It may have an answer by now.
-		n.post(func() { n.push.asked(hub, []string{thread}) })
-	}
-	return true
+	hub, thread, asks := m.about()
+	return thread != "" && n.active() && (hub != n.st.ActiveHub.ID || n.hidden ||
+		!(asks && strings.HasPrefix(n.st.CardOnScreen(), thread+"/") || !asks && n.sh.OnScreenThreadID(n.st) == thread))
 }
 
 // pushedQuestion is a thread whose question a hub has sent to this phone.

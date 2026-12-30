@@ -25,7 +25,7 @@ func connectPhonePush(p *phonePush) bool {
 
 // onPushArrived has the system ask whether to show one while the app is in front.
 func onPushArrived(n *phoneNotifier) {
-	push.SetPresentation(func(data []byte) bool { return n.presents(readPushed(data)) })
+	push.SetPresentation(func(data []byte) bool { return n.present(readPushed(data), phonePresentTime) })
 }
 
 // onPushOpened is called before the app runs, for the tap that starts it.
