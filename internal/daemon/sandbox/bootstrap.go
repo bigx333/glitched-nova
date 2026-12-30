@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -1193,11 +1194,24 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 // probeRemoteToken asks for a ticket, which proves that a novad accepts the
 // token. That can be the one from before, if its token stays the same.
 func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) error {
+	// Another login for novad would answer for this one, so it is left out. With a
+	// login for the provider's proxy, that can be what was refused.
+	held := false
+	ep.Headers = maps.Clone(ep.Headers)
+	maps.DeleteFunc(ep.Headers, func(k, _ string) bool {
+		isToken := protocol.IsNovadLogin(k, ep.TokenHeader)
+		held = held || isToken || strings.EqualFold(strings.TrimSpace(k), "Authorization")
+		return isToken
+	})
 	direct := *client
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	status, body, err := askNovad(ctx, &direct, ep, http.MethodPost, "/api/ws-ticket", remoteToken)
 	if err != nil {
 		return err
+	}
+	// The text is from every novad so far. The provider's proxy can send a 401 too.
+	if status == http.StatusUnauthorized && !held && strings.TrimSpace(string(body)) == "unauthorized" {
+		return errTokenRefused
 	}
 	var reply struct {
 		Ticket string `json:"ticket"`
@@ -1206,6 +1220,18 @@ func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo,
 		return fmt.Errorf("novad did not accept its new token (status %d)", status)
 	}
 	return nil
+}
+
+var errTokenRefused = errors.New("novad refused the token")
+
+// AcceptsToken asks the novad at ep whether it takes the token. It is false only
+// if novad refused it; any other failure is an error.
+func AcceptsToken(ctx context.Context, ep EndpointInfo, remoteToken string) (bool, error) {
+	err := probeRemoteToken(ctx, &http.Client{Timeout: 10 * time.Second}, ep, remoteToken)
+	if errors.Is(err, errTokenRefused) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method, path, remoteToken string) (int, []byte, error) {

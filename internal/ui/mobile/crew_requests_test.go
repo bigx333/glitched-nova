@@ -27,7 +27,7 @@ func TestMobileCaptainShowsCrewRequests(t *testing.T) {
 
 	sh := NewShell()
 	messagesLoaded(st, sh, "m-cap", "m-crew")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.openThread(st, "m-cap")
 	tt.Frame()
 	for _, want := range []string{"Crew thread", "Painter", "Runs on workshop", "make paint"} {
@@ -72,7 +72,7 @@ func TestMobilePermissionCardForOnceOnly(t *testing.T) {
 	st.ActiveRequests["m-once"] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: "m-once", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow Bash", ToolName: "Bash", Command: "x", Reason: "Can't read this command.", OnceOnly: true}}
 	sh := NewShell()
 	messagesLoaded(st, sh, "m-once")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.openThread(st, "m-once")
 	tt.Frame()
 	if !tt.HasText("Why it asks: Can't read this command.") || tt.HasText("Always allow") || !tt.HasText("Allow once") || !tt.HasText("Deny") {
@@ -95,7 +95,7 @@ func TestMobileTellsRequestsWithTheSameIDApart(t *testing.T) {
 	}
 	sh := NewShell()
 	messagesLoaded(st, sh, "m-cap")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.openThread(st, "m-cap")
 	tt.Frame()
 	sh.envDraftSig("Painter/codex_req_0:API_KEY", "").Set("for-painter")

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -104,8 +105,8 @@ func TestWakeWithoutSetupStillNeedsOne(t *testing.T) {
 	}
 }
 
-// A new token goes to the file with the hub's tokens. What the provider wants
-// sent along stays there, also when the sandbox wakes.
+// The hub manages the token of its sandbox, so nobody else sets it. What the
+// provider wants sent along stays saved with it, also when the sandbox wakes.
 func TestSandboxTokenAndHeadersAreSavedApart(t *testing.T) {
 	_, cli, adapter, made := stoppedSandbox(t)
 	token := "made-up"
@@ -128,23 +129,29 @@ func TestSandboxTokenAndHeadersAreSavedApart(t *testing.T) {
 		t.Fatal("the provider has no headers")
 	}
 	adapter.during = func() {
-		if _, err := cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: made.Host.ID, Token: &token, ExtraHeaders: map[string]string{"X-Mine": "new"}}); err != nil {
+		mine := map[string]string{"X-Mine": "new"}
+		if _, err := cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: made.Host.ID, Token: &token, ExtraHeaders: mine}); err == nil {
+			t.Error("took a token for a sandbox of the hub")
+		}
+		if _, err := cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: made.Host.ID, ExtraHeaders: mine}); err != nil {
 			t.Error(err)
 		}
-		if e := saved(); e.Token != token || !maps.Equal(e.ExtraHeaders, before.ExtraHeaders) {
-			t.Errorf("after the update: token changed %t, headers %v", e.Token == token, e.ExtraHeaders)
+		if e := saved(); e.Token != before.Token || !maps.Equal(e.ExtraHeaders, before.ExtraHeaders) {
+			t.Errorf("after the update: token kept %t, headers %v", e.Token == before.Token, slices.Sorted(maps.Keys(e.ExtraHeaders)))
 		}
 	}
-	_, _ = cli.HostConnect(t.Context(), made.Host.ID) // novad may refuse the token
-	if e := saved(); e.Token != token || !maps.Equal(e.ExtraHeaders, before.ExtraHeaders) {
-		t.Errorf("after the wake: token kept %t, headers %v", e.Token == token, e.ExtraHeaders)
+	if _, err := cli.HostConnect(t.Context(), made.Host.ID); err != nil {
+		t.Error(err)
+	}
+	if e := saved(); e.Token != before.Token || !maps.Equal(e.ExtraHeaders, before.ExtraHeaders) {
+		t.Errorf("after the wake: token kept %t, headers %v", e.Token == before.Token, slices.Sorted(maps.Keys(e.ExtraHeaders)))
 	}
 }
 
 func stoppedSandbox(t *testing.T) (*server.Server, *client.Client, *wakingAdapter, *protocol.SandboxCreateResult) {
 	t.Helper()
 	box := startTestServer(t)
-	adapter := &wakingAdapter{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderDocker, box)}
+	adapter := &wakingAdapter{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderDocker, box)}
 	dir := t.TempDir()
 	adapter.hubDir = dir
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})

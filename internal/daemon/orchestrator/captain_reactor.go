@@ -483,39 +483,47 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		permMode = protocol.PermissionPlan
 	}
 
-	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
-		thread.Disposition == protocol.DispositionSettled ||
-		thread.Settled ||
-		thread.SnoozedUntil != nil
+	upd := protocol.ThreadUpdateParams{}
+	if readOnly {
+		upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
+	}
+	thread, permMode = e.storeForTurnLocked(ctx, thread, upd, providerID, modelID, effort, permMode)
+	return providerID, modelID, effort, speed, permMode, thread
+}
 
-	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || readOnly || reopenDisposition {
-		upd := protocol.ThreadUpdateParams{
-			ID:         thread.ID,
-			ProviderID: &providerID,
-			ModelID:    &modelID,
-			Effort:     &effort,
-			Speed:      &speed,
-		}
-		if readOnly {
-			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
-		}
-		if reopenDisposition {
-			open := protocol.DispositionOpen
-			upd.Disposition = &open
-			upd.ClearSnooze = true
-		}
-		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
+// storeForTurnLocked stores what a turn that is about to start changes in its
+// thread: upd, which was asked for, and that the thread is open again. What was
+// only read from the thread isn't written, as the user may have changed it since.
+// A thread that doesn't say what to run with gets what Nova chose for it, so that
+// its conversation doesn't move when the defaults change.
+func (e *Engine) storeForTurnLocked(
+	ctx context.Context,
+	thread protocol.Thread,
+	upd protocol.ThreadUpdateParams,
+	providerID, modelID string,
+	effort protocol.ReasoningEffort,
+	permMode protocol.PermissionMode,
+) (protocol.Thread, protocol.PermissionMode) {
+	upd.ID = thread.ID
+	reopen := thread.Disposition == protocol.DispositionSnoozed || thread.Disposition == protocol.DispositionSettled || thread.Settled || thread.SnoozedUntil != nil
+	if reopen {
+		open := protocol.DispositionOpen
+		upd.Disposition, upd.ClearSnooze = &open, true
+	}
+	chosen := providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort
+	if chosen || reopen || upd.ProviderID != nil || upd.Effort != nil || upd.Speed != nil || upd.PermissionMode != nil {
+		if updated, err := e.store.UpdateThreadForTurn(ctx, upd, thread, providerID, modelID, effort); err == nil {
 			thread = updated
 			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}
-		if reopenDisposition {
-			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
-				ProjectID: thread.ProjectID,
-				ThreadID:  thread.ID,
-			})
-		}
 	}
-	return providerID, modelID, effort, speed, permMode, thread
+	if reopen {
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
+			ProjectID: thread.ProjectID,
+			ThreadID:  thread.ID,
+		})
+	}
+	return thread, permMode
 }
 
 func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string, mode string, projections ...sqlite.Statement) (protocol.MessageSendResult, error) {
@@ -711,13 +719,11 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 			{
 				SQL: `UPDATE threads
 				        SET status = ?, active_run_id = ?, needs_attention = 0,
-				            provider_id = ?, model_id = ?, effort = ?, speed = ?,
 				            settled = 0, disposition = 'open', snoozed_until = NULL,
 				            last_message_at = ?, updated_at = ?
 				        WHERE id = ?`,
 				Args: []any{
 					string(protocol.ThreadStatusWorking), run.ID,
-					providerID, modelID, string(effort), string(speed),
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
