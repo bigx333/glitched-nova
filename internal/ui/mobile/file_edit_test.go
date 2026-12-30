@@ -106,15 +106,7 @@ func TestThreadsFileHasChanged(t *testing.T) {
 		if hub.files[name] != "theirs" || hub.files["docs/plan-2.md"] != "another" || hub.files["docs/plan-3.md"] != "mine" {
 			t.Errorf("the files are %q, %q and %q", hub.files[name], hub.files["docs/plan-2.md"], hub.files["docs/plan-3.md"])
 		}
-		// What was typed since is in no file yet, so it stays.
-		if d := unsavedFile(sh, name); sh.shownFile().path != name || d == nil || d.Buffer.String() != "mine, and more" {
-			t.Fatalf("shows %+v", sh.shownFile())
-		}
-		hub.saving = nil
-		press(t, tt, "Save")
-		st.Modal.OnAlt()
-		advanceFrames(tt, 200*time.Millisecond)
-		if sh.shownFile().path != "docs/plan-4.md" || hub.files["docs/plan-4.md"] != "mine, and more" || unsavedFile(sh, name) != nil {
+		if d := unsavedFile(sh, "docs/plan-3.md"); sh.shownFile().path != "docs/plan-3.md" || d == nil || d.Buffer.String() != "mine, and more" || unsavedFile(sh, name) != nil {
 			t.Errorf("shows %+v", sh.shownFile())
 		}
 		if f = openThreadFile(tt, sh, name); f.code.Buffer.String() != "theirs" {
