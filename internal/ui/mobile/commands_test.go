@@ -177,7 +177,7 @@ func TestMobileOffersFitAboveTheKeyboard(t *testing.T) {
 }
 
 func TestMobileFilesOfAnotherHubAreNotOffered(t *testing.T) {
-	be, st, _, write, offers, _ := commandsPhone(t, "th-1")
+	be, st, sh, write, offers, _ := commandsPhone(t, "th-1")
 	write("@")
 	if !offers("Mention README.md") {
 		t.Fatal("no files")
@@ -187,6 +187,9 @@ func TestMobileFilesOfAnotherHubAreNotOffered(t *testing.T) {
 	st.ResetForHubSwitch()
 	st.Threads, st.Projects = threads, projects // It can have the same ones.
 	st.Touch(state.DomainThreads, state.DomainData)
+	write("") // The switch closes the chat.
+	messagesLoaded(st, sh, "th-1")
+	sh.openThread(st, "th-1")
 	write("@")
 	if offers("Mention README.md") || !offers("Mention other.txt") {
 		t.Error("the files are those of the hub before")
