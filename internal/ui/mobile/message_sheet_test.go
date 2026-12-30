@@ -105,6 +105,11 @@ func TestMessageActionsOnThePhone(t *testing.T) {
 // typeEdit replaces the text that is being edited, as the user does.
 func typeEdit(t *testing.T, tt *ui.Tester, sh *Shell, text string) {
 	t.Helper()
+	box, ok := tt.AccessByRole(ui.RoleTextField, "Message")
+	if !ok {
+		t.Fatal("no message is being edited")
+	}
+	tapRect(tt, box.Bounds)
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type(text)
 	advanceFrames(tt, time.Second)
@@ -196,23 +201,27 @@ func TestDraftBackToTheOldTextStays(t *testing.T) {
 		sh.message.open.Set(false)
 		advanceFrames(tt, time.Second)
 	}
-	hub := &slowHub{mockMobileBackend: st.Backend.(*mockMobileBackend)}
-	st.Backend = hub
-	hub.during = func() {
-		advanceFrames(tt, time.Second)
-		if got := edit("Mine"); got != "Mine" {
-			t.Errorf("during the save, Edit begins with %q", got)
-		}
-		typeEdit(t, tt, sh, "Second try")
-		dismiss()
-		if got := edit("Mine"); got != "Second try" {
-			t.Errorf("during the save, the draft became %q", got)
-		}
-		dismiss()
-	}
 	edit("Second try")
 	typeEdit(t, tt, sh, "Mine")
-	press(t, tt, "Save & Branch")
+	dismiss()
+	var answer func()
+	sh.message.page.Peek().save(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		answer = func() { done(work(context.Background())) }
+	}, "u1")
+	st.Notify()
+	advanceFrames(tt, time.Second)
+	if got := edit("Mine"); got != "Mine" {
+		t.Errorf("during the save, Edit begins with %q", got)
+	}
+	typeEdit(t, tt, sh, "Second try")
+	dismiss()
+	if got := edit("Mine"); got != "Second try" {
+		t.Errorf("during the save, the draft became %q", got)
+	}
+	dismiss()
+	answer()
+	st.Notify()
+	advanceFrames(tt, time.Second)
 	if got := edit("Mine"); got != "Second try" {
 		t.Errorf("after the save, the draft became %q", got)
 	}

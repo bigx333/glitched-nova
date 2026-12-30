@@ -189,6 +189,15 @@ func messageBody(content func()) {
 	})
 }
 
+func (pg *messagePage) save(st *state.AppState, run state.RunCall, messageID string) {
+	text := pg.text.Peek()
+	chat.EditMessage(st, run, pg.thread, messageID, text, func() {
+		if pg.text.Peek() == text {
+			pg.edited = false
+		}
+	})
+}
+
 func renderMessageEdit(st *state.AppState, s *Shell, pg *messagePage) {
 	sh := s.message
 	// The buttons are up here, so that the keyboard leaves room for the text.
@@ -201,12 +210,7 @@ func renderMessageEdit(st *state.AppState, s *Shell, pg *messagePage) {
 			Button("mobile-message-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: chat.SaveEdit, Disabled: empty}).OnClick(func() {
 				if m, ok := s.messageNow(st, pg, chat.Edit); ok {
 					sh.open.Set(false)
-					text := pg.text.Peek()
-					chat.EditMessage(st, phoneRunCall(st), pg.thread, m.ID, text, func() {
-						if pg.text.Peek() == text {
-							pg.edited = false
-						}
-					})
+					pg.save(st, phoneRunCall(st), m.ID)
 				}
 			})
 		})
