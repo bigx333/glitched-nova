@@ -1241,9 +1241,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		}
 		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
 			thread = updated
-			if thread.PermissionMode.AllowsLess(permMode) {
-				permMode = thread.PermissionMode // The user lowered it just now.
-			}
+			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}
 		if reopenDisposition {
 			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{

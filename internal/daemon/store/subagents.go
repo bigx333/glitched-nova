@@ -151,7 +151,12 @@ func (s *Store) ReviseSubagentDraft(ctx context.Context, t protocol.Thread, prom
 			return err
 		}
 		if len(rows.Values) > 0 {
-			if has := protocol.PermissionMode(asString(rows.Values[0][0])); t.PermissionMode == "" || has != "" && has.AllowsLess(t.PermissionMode) {
+			has := protocol.PermissionMode(asString(rows.Values[0][0]))
+			now, err := accessOfConn(ctx, writer, has)
+			if err != nil {
+				return err
+			}
+			if t.PermissionMode == "" || now.AllowsLess(t.PermissionMode) {
 				t.PermissionMode = has
 			}
 		}

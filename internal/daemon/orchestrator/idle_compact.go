@@ -603,6 +603,10 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 		out.calledOff = true
 		return out, nil
 	}
+	if e.cappedAccess(ctx, thread.ID, req.PermissionMode).AllowsLess(req.PermissionMode) {
+		out.calledOff, out.problem = true, "the thread's access was lowered meanwhile"
+		return out, nil
+	}
 	turn := provider.TurnInput{Text: "/compact", Model: model}
 	if asked {
 		turn.Compact, turn.Text = true, instructions

@@ -305,6 +305,16 @@ func (s *Store) ListThreadChildren(ctx context.Context, parentThreadID string) (
 	return out, err
 }
 
+// accessOfConn is the access of a thread whose row says mode: the default if
+// it names none.
+func accessOfConn(ctx context.Context, db *sqlite.DB, mode protocol.PermissionMode) (protocol.PermissionMode, error) {
+	if mode != "" {
+		return mode, nil
+	}
+	prefs, err := getPreferencesConn(ctx, db)
+	return cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised), err
+}
+
 // UpdateThread applies partial updates to a thread's mutable fields.
 func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
 	if p.ID == "" {
@@ -370,8 +380,14 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 		if p.Speed != nil {
 			thr.Speed = *p.Speed
 		}
-		if p.PermissionMode != nil && !(p.KeepLowerAccess && thr.PermissionMode != "" && thr.PermissionMode.AllowsLess(*p.PermissionMode)) {
-			thr.PermissionMode = *p.PermissionMode
+		if p.PermissionMode != nil {
+			now, err := accessOfConn(ctx, writer, thr.PermissionMode)
+			if err != nil {
+				return err
+			}
+			if !p.KeepLowerAccess || !now.AllowsLess(*p.PermissionMode) {
+				thr.PermissionMode = *p.PermissionMode
+			}
 		}
 		if p.Disposition != nil {
 			d := *p.Disposition

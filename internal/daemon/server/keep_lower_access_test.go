@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -32,15 +33,21 @@ func TestAnAgentsChangeFromAHubKeepsALowerAccess(t *testing.T) {
 func TestAMessageWithAnUnknownAccessIsRefused(t *testing.T) {
 	srv := startTestServer(t, provider.NewMockAdapter())
 	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	th, err := user.ThreadCreate(t.Context(), protocol.ThreadCreateParams{WorktreeMode: "scratch", Title: "T", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionPlan})
+	th, err := user.ThreadCreate(t.Context(), protocol.ThreadCreateParams{WorktreeMode: "scratch", Title: "T", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionAutoEdit})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = user.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", PermissionMode: "what"})
-	if err == nil || !strings.Contains(err.Error(), `invalid permissionMode "what"`) {
-		t.Errorf("answer: %v", err)
-	}
-	if got, err := user.ThreadGet(t.Context(), th.ID); err != nil || got.PermissionMode != protocol.PermissionPlan {
-		t.Errorf("the thread has %+v, %v", got, err)
+	for name, give := range map[string]func(context.Context, protocol.MessageSendParams) (*protocol.MessageSendResult, error){"send": user.MessageSend, "steer": user.MessageSteer} {
+		_, err = give(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", PermissionMode: "what"})
+		if err == nil || !strings.Contains(err.Error(), `invalid permissionMode "what"`) {
+			t.Errorf("%s: %v", name, err)
+		}
+		// Blank is none.
+		if _, err = give(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", PermissionMode: " "}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got, err := user.ThreadGet(t.Context(), th.ID); err != nil || got.PermissionMode != protocol.PermissionAutoEdit {
+			t.Errorf("%s: the thread has %+v, %v", name, got, err)
+		}
 	}
 }

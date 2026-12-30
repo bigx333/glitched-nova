@@ -2421,14 +2421,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		return res, nil
 
 	case protocol.MethodMessageSend:
-		p, err := decodeParams[protocol.MessageSendParams](req.Params)
+		p, err := decodeMessage(req.Params)
 		if err != nil {
 			return nil, err
-		}
-		if _, mode, known := serverPermissionModeRank(p.PermissionMode); !known {
-			return nil, fmt.Errorf("%w: invalid permissionMode %q", store.ErrInvalidInput, p.PermissionMode)
-		} else if !isUnsetMode(p.PermissionMode) {
-			p.PermissionMode = mode
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if th, ok := s.launches.crewThread(p.ThreadID); ok {
@@ -2481,7 +2476,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		return s.engine.SendMessage(ctx, req.CommandID, p)
 
 	case protocol.MethodMessageSteer:
-		p, err := decodeParams[protocol.MessageSendParams](req.Params)
+		p, err := decodeMessage(req.Params)
 		if err != nil {
 			return nil, err
 		}
@@ -3463,6 +3458,23 @@ func validateExistingWorktreeDir(wtPath string) (string, error) {
 		return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("worktree path does not exist or is not a directory: %s", wtPath), false)
 	}
 	return filepath.Clean(wtPath), nil
+}
+
+// decodeMessage reads a message to send or steer. It refuses an unknown access.
+func decodeMessage(params json.RawMessage) (protocol.MessageSendParams, error) {
+	p, err := decodeParams[protocol.MessageSendParams](params)
+	if err != nil {
+		return p, err
+	}
+	_, mode, known := serverPermissionModeRank(p.PermissionMode)
+	if !known {
+		return p, fmt.Errorf("%w: invalid permissionMode %q", store.ErrInvalidInput, p.PermissionMode)
+	}
+	if isUnsetMode(p.PermissionMode) {
+		mode = ""
+	}
+	p.PermissionMode = mode
+	return p, nil
 }
 
 func serverPermissionModeRank(mode protocol.PermissionMode) (int, protocol.PermissionMode, bool) {

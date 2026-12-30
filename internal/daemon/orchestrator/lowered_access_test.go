@@ -274,3 +274,21 @@ func TestCompactionHasNoMoreThanTheThreadsAccess(t *testing.T) {
 		t.Errorf("it was started with %q, %v", got, err)
 	}
 }
+
+func TestNoCompactionIfTheAccessIsLoweredAsItStarts(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	e.start()
+	th, err := e.st.GetThread(t.Context(), e.thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := e.turns()
+	e.adapter.starting = func(provider.SessionRequest) { e.access(protocol.PermissionPlan) }
+	out, err := e.eng.compactConversation(t.Context(), e.adapter, th, "s", "model-0", "", true, func() bool { return true })
+	if err != nil || !out.calledOff || out.compacted || out.problem == "" {
+		t.Errorf("it ended with %+v, %v", out, err)
+	}
+	if got := e.turns(); !slices.Equal(got, before) {
+		t.Errorf("the agent was asked: %q", got)
+	}
+}
