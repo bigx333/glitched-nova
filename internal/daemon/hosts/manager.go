@@ -509,11 +509,6 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 		if err := m.saveSecret(existing.ID, tok, existing.ExtraHeaders, existing.TokenHeader); err != nil {
 			return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
 		}
-	} else if (params.ExtraHeaders != nil || params.TokenHeader != nil) && existing.Sandbox == nil {
-		// Those saved for a sandbox are its provider's, which the hub sees to.
-		if err := m.saveHeaders(existing); err != nil {
-			return protocol.Host{}, fmt.Errorf("hosts: save headers: %w", err)
-		}
 	}
 
 	saved, err := m.updateHost(ctx, existing)
@@ -1836,6 +1831,8 @@ func (m *Manager) isUnpinnedAutoID(hostKey string) bool {
 	return m.unpinnedAutoIDs[hostKey]
 }
 
+// lookupSecret returns host's token and headers. The headers of a machine are
+// those of its record. Only a sandbox has more with its token: its provider's.
 func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[string]string, string, error) {
 	var token string
 	extra := cloneStringMap(host.ExtraHeaders)
@@ -1847,10 +1844,10 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 			if strings.TrimSpace(t) != "" {
 				token = strings.TrimSpace(t)
 			}
-			if len(eh) > 0 {
+			if host.Sandbox != nil && len(eh) > 0 {
 				extra = mergeStringMaps(extra, eh)
 			}
-			if strings.TrimSpace(th) != "" {
+			if host.Sandbox != nil && strings.TrimSpace(th) != "" {
 				tokenHeader = strings.TrimSpace(th)
 			}
 			return token, extra, tokenHeader, nil
@@ -1865,10 +1862,10 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 		if sec.token != "" {
 			token = sec.token
 		}
-		if len(sec.extraHeaders) > 0 {
+		if host.Sandbox != nil && len(sec.extraHeaders) > 0 {
 			extra = mergeStringMaps(extra, sec.extraHeaders)
 		}
-		if sec.tokenHeader != "" {
+		if host.Sandbox != nil && sec.tokenHeader != "" {
 			tokenHeader = sec.tokenHeader
 		}
 	}
@@ -1889,26 +1886,6 @@ func (m *Manager) saveSecret(hostID, token string, extraHeaders map[string]strin
 	return nil
 }
 
-// saveHeaders replaces the headers that are saved with h's token, if any are
-// saved. They win over those of its record.
-func (m *Manager) saveHeaders(h protocol.Host) error {
-	m.mu.RLock()
-	sec, saved := m.secrets[h.ID]
-	m.mu.RUnlock()
-	if m.cfg.SecretLookup != nil {
-		token, _, _, err := m.cfg.SecretLookup(h.ID)
-		if err == nil {
-			sec.token, saved = token, true
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err // Saving without the token would lose it.
-		}
-	}
-	if !saved {
-		return nil
-	}
-	return m.saveSecret(h.ID, sec.token, h.ExtraHeaders, h.TokenHeader)
-}
-
 func (m *Manager) deleteSecret(hostID string) error {
 	m.mu.Lock()
 	delete(m.secrets, hostID)
@@ -1922,7 +1899,7 @@ func (m *Manager) deleteSecret(hostID string) error {
 func (m *Manager) enrichHost(h protocol.Host) protocol.Host {
 	m.mu.RLock()
 	pc := m.peers[h.ID]
-	hasMemSec := m.secrets[h.ID].token != ""
+	_, hasMemSec := m.secrets[h.ID]
 	m.mu.RUnlock()
 
 	if hasMemSec {

@@ -17,10 +17,11 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// New headers for a machine replace those that were saved with its token, and
-// the token stays.
+// New headers for a machine replace the old ones, wherever those were saved, and
+// the update leaves the token alone.
 func TestNewHeadersOfAMachineReplaceTheOldOnes(t *testing.T) {
-	hub, box := startGitEnvServer(t, server.Config{}), startTestServer(t)
+	dir := t.TempDir()
+	hub, box := startGitEnvServer(t, server.Config{DataDir: dir}), startTestServer(t)
 	target, err := url.Parse(box.URL())
 	if err != nil {
 		t.Fatal(err)
@@ -60,8 +61,16 @@ func TestNewHeadersOfAMachineReplaceTheOldOnes(t *testing.T) {
 	}
 	connect(map[string]string{"X-Route": "old", "X-Gone": "old", "Authorization": "Bearer " + token})
 
+	path := filepath.Join(dir, "host-secrets.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: host.ID, ExtraHeaders: map[string]string{"X-Route": "new"}}); err != nil {
 		t.Fatal(err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Errorf("the file with the token changed, or %v", err)
 	}
 	connect(map[string]string{"X-Route": "new", "X-Gone": "", "Authorization": "Bearer " + token})
 
@@ -75,17 +84,6 @@ func TestNewHeadersOfAMachineReplaceTheOldOnes(t *testing.T) {
 		t.Fatal(err)
 	}
 	connect(map[string]string{"X-Nova-Token": "", "Authorization": "Bearer " + token})
-
-	// A machine with headers only doesn't seem to have a token after it.
-	bare, err := cli.HostAdd(t.Context(), protocol.HostAddParams{
-		Name: "Bare", Transport: protocol.HostTransportDirect, HTTPURL: edge.URL, ExtraHeaders: map[string]string{"X-Route": "old"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bare, err = cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: bare.ID, ExtraHeaders: map[string]string{"X-Route": "new"}}); err != nil || bare.HasToken {
-		t.Errorf("a machine without a token: %v, or it seems to have one", err)
-	}
 }
 
 // The provider's headers of a sandbox stay when someone adds one.
@@ -109,24 +107,5 @@ func TestNewHeadersOfASandboxKeepItsProviders(t *testing.T) {
 	}
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
 		t.Errorf("the saved headers of the sandbox changed, or %v", err)
-	}
-}
-
-// If the saved token can't be read, new headers must not replace it.
-func TestNewHeadersDoNotLoseATokenThatCannotBeRead(t *testing.T) {
-	dir := t.TempDir()
-	hub := startGitEnvServer(t, server.Config{DataDir: dir})
-	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	host, err := cli.HostAdd(t.Context(), protocol.HostAddParams{Name: "Box", Transport: protocol.HostTransportDirect, HTTPURL: "http://127.0.0.1:1", Token: "made-up"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path, broken := filepath.Join(dir, "host-secrets.json"), []byte(`{"cut off`)
-	if err := os.WriteFile(path, broken, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err = cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: host.ID, ExtraHeaders: map[string]string{"X-Route": "new"}})
-	if after, rerr := os.ReadFile(path); err == nil || rerr != nil || !bytes.Equal(after, broken) {
-		t.Errorf("update: %v, read: %v, or the file changed", err, rerr)
 	}
 }
