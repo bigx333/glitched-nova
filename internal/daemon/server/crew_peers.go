@@ -642,6 +642,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		}
 	}
 	for _, t := range res.Threads {
+		t.Title = store.ThreadTitle(t.Title) // As the link has it, or it would change each time.
 		l, known := links[t.ThreadID]
 		// Crew of a Captain that the hub doesn't know can be another hub's.
 		ours := known && l.CaptainID == t.CaptainID || s.knowsTarget(ctx, t.CaptainID)
