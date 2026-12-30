@@ -97,16 +97,6 @@ func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) 
 	run(0, func(ctx context.Context) error { return work(ctx, hub) }, done)
 }
 
-// send is call for a change, unless the one named key is under way.
-func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, done func(err error)) {
-	hub, epoch := st.PinHub(), st.HubEpoch()
-	m.sending.Run(st, key, func(ctx context.Context) error { return work(ctx, hub) }, func(err error) {
-		if epoch == st.HubEpoch() {
-			done(err)
-		}
-	})
-}
-
 // Find returns the pull request id, or nil if the hub's lists don't have it.
 func Find(st *state.AppState, id string) *protocol.PullRequest {
 	if i := slices.IndexFunc(st.Pulls, func(pr protocol.PullRequest) bool { return pr.ID == id }); i >= 0 {

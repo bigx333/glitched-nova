@@ -207,6 +207,7 @@ type Shell struct {
 
 	issues     *issuesUI
 	pulls      *pullsUI
+	memory     *memoryUI
 	threadMenu *threadMenu
 	clipboard  func(text string)
 
