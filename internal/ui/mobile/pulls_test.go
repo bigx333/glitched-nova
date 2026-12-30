@@ -18,6 +18,8 @@ import (
 
 // phonePullHub keeps pull requests and what is done with them, as the hub does.
 type phonePullHub struct {
+	failFor map[string]error // of a project's list
+
 	*mockMobileBackend
 	pulls    []protocol.PullRequest
 	comments []protocol.PullComment
@@ -25,7 +27,6 @@ type phonePullHub struct {
 	diffs    int   // how often it was asked for them
 	done     []any // the changes it was asked for
 	fail     error
-	failFor  map[string]error // of a project's list
 }
 
 func (h *phonePullHub) ListPulls(_ context.Context, p protocol.PRListParams) (protocol.PRListResult, error) {
