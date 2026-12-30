@@ -183,7 +183,7 @@ type Shell struct {
 	HubConnectBusy      bool
 	HubStatusMsg        string
 	hubOffers           int    // links that filled in the form
-	hubOfferMsg         string // what HubStatusMsg says for the last of them
+	hubOfferMsg         string // what HubStatusMsg says for the last of them, until the form is used otherwise
 	HubStatusIsErr      bool
 	HubDiscoverFetched  bool
 	HubDiscoverBusy     bool
@@ -1838,7 +1838,7 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 		s.HubToken = ""
 		s.HubTokenHeader = ""
 		s.HubName = ""
-		s.HubStatusMsg = ""
+		s.HubStatusMsg, s.hubOfferMsg = "", ""
 		s.HubStatusIsErr = false
 		if closeSheet {
 			s.HubPairSheetOpen = false

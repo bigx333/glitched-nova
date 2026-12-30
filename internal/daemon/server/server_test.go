@@ -2277,7 +2277,6 @@ func TestServer_NeedsYouWorkflowAndThreadNotify(t *testing.T) {
 
 	srv := startTestServer(t)
 	fullCli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agentCli := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 
 	proj, err := fullCli.ProjectCreate(ctx, protocol.ProjectCreateParams{
 		Name:     "NeedsYouProj",
@@ -2292,6 +2291,8 @@ func TestServer_NeedsYouWorkflowAndThreadNotify(t *testing.T) {
 		ProviderID: provider.MockDriverID,
 		ModelID:    "mock-fast",
 	})
+
+	agentCli := newAgentClient(t, srv, captain.ID)
 
 	// 1. RequestCreate sets NeedsAttention + AttentionReason on ThreadGet and CaptainList.
 	req1, err := agentCli.RequestCreate(ctx, protocol.RequestCreateParams{
@@ -3715,7 +3716,7 @@ func TestServerShutdownConcurrentWithRequestResolveAndCaptainCreate(t *testing.T
 			if err != nil {
 				t.Fatalf("iter %d: CaptainCreate %d: %v", iter, r, err)
 			}
-			req, err := agentCli.RequestCreate(ctx, protocol.RequestCreateParams{
+			req, err := newAgentClient(t, srv, captain.ID).RequestCreate(ctx, protocol.RequestCreateParams{
 				ThreadID: captain.ID,
 				Kind:     protocol.RequestKindClarify,
 				Title:    "Pick option",

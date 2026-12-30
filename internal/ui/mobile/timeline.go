@@ -276,7 +276,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 					s.contents.at = nil
 				}
 			})
-			renderJumpToLatest(list.AtEnd, func() {
+			renderJumpToLatest(list.AtEnd, list.ScrollBy, func() {
 				st.ClearPendingMessageJump(threadID)
 				list.ScrollToEnd()
 			})
@@ -305,10 +305,13 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 	})
 }
 
-// renderJumpToLatest leads to the end of the chat while something else shows.
-func renderJumpToLatest(atEnd func() bool, jump func()) {
+// renderJumpToLatest leads to the end of the chat while something else shows. A
+// swipe that starts on it scrolls the chat below it.
+func renderJumpToLatest(atEnd func() bool, scroll func(dy float32) bool, jump func()) {
 	ui.Show(func() bool { return !atEnd() }, func() {
-		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(8), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Justify(mygostyle.Center)).PassThrough(true).Children(func() {
+		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(8), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Justify(mygostyle.Center)).PassThrough(true).
+			// Here, as a swipe on the button itself would be the button's.
+			OnScroll(func(ev ui.ScrollEvent) bool { return scroll(ev.DY) }).Children(func() {
 			tappable("mobile-jump-latest", CompactHeight, func(face ui.Element, _ *ui.Signal[bool]) {
 				theme.PopoverSurface(face, ui.Untrack(theme.Current))
 				face.Style(mygostyle.Padding(0, 14), mygostyle.Gap(6), mygostyle.Radius(theme.PillRadius)).Children(func() {

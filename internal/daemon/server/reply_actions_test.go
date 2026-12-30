@@ -20,7 +20,6 @@ type replyActionFixture struct {
 	srv     *server.Server
 	adapter *provider.MockAdapter
 	full    *client.Client
-	agent   *client.Client
 	project *protocol.Project
 }
 
@@ -37,7 +36,6 @@ func newReplyActionFixture(t *testing.T, scripts ...provider.MockTurnScript) rep
 		srv:     srv,
 		adapter: adapter,
 		full:    full,
-		agent:   newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent),
 		project: proj,
 	}
 }
@@ -109,15 +107,35 @@ func firstUserText(t *testing.T, c *client.Client, threadID string) string {
 	return ""
 }
 
+func TestReplyActionOfANamedReplyKeepsItsRun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newReplyActionFixture(t, provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true})
+	src := f.startSource(t)
+	agent := newAgentClient(t, f.srv, src.ID)
+	older, err := f.srv.Store().CreateMessage(ctx, protocol.Message{ThreadID: src.ID, Role: protocol.RoleAssistant, Text: "Before"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+		ThreadID: src.ID, MessageID: older.ID,
+		Actions: []protocol.ReplyActionInput{{Label: "Look again", Prompt: "Look again.", Target: protocol.ReplyActionTargetThread}},
+	})
+	if err != nil || named.Actions[0].MessageID != older.ID || named.Actions[0].RunID != "" {
+		t.Fatalf("mid-turn action of an older reply without a run = %+v, %v", named, err)
+	}
+}
+
 func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newReplyActionFixture(t, provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true})
 	src := f.startSource(t)
+	agent := newAgentClient(t, f.srv, src.ID)
 	activeRun, activeMsg := f.srv.Engine().ActiveTurnContext(src.ID)
 
 	// Mid-turn, an agent's buttons bind to the reply being written.
-	created, err := f.agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+	created, err := agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
 		ThreadID: src.ID,
 		Actions:  []protocol.ReplyActionInput{{Label: "Write tests", Prompt: "Write the tests.", Target: protocol.ReplyActionTargetSubagent}},
 	})
@@ -151,7 +169,7 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 	if len(lastReply.Actions) != 1 || lastReply.Actions[0].ID != bound.ID {
 		t.Fatalf("reply %s actions = %+v, want the mid-turn action", lastReply.ID, lastReply.Actions)
 	}
-	idle, err := f.agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+	idle, err := agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
 		ThreadID: src.ID,
 		Actions:  []protocol.ReplyActionInput{{Label: "Draft docs", Prompt: "Draft the docs.", Target: protocol.ReplyActionTargetThread}},
 	})
@@ -161,7 +179,7 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 	if got := idle.Actions[0]; got.MessageID != lastReply.ID || got.RunID != lastReply.RunID {
 		t.Fatalf("idle action bound to (%s, %s), want latest reply (%s, %s)", got.MessageID, got.RunID, lastReply.ID, lastReply.RunID)
 	}
-	listed, err := f.agent.ReplyActionList(ctx, protocol.ReplyActionListParams{ThreadID: src.ID, MessageID: lastReply.ID})
+	listed, err := agent.ReplyActionList(ctx, protocol.ReplyActionListParams{ThreadID: src.ID, MessageID: lastReply.ID})
 	if err != nil || len(listed.Actions) != 2 {
 		t.Fatalf("agent ReplyActionList = (%+v, %v), want both actions", listed, err)
 	}
@@ -176,7 +194,7 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
-	ok, err := f.agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+	ok, err := agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
 		ThreadID: src.ID,
 		Actions:  []protocol.ReplyActionInput{{Label: "In pkg", Prompt: "Work in pkg.", Target: protocol.ReplyActionTargetThread, Cwd: inside}},
 	})
@@ -203,7 +221,7 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, cwd := range []string{filepath.Join(f.project.RootPath, ".."), outside, link, filepath.Join(f.project.RootPath, "missing"), dataDir, bareScratch, protectedSub, otherWorktree, otherScratch} {
-		_, err := f.agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+		_, err := agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
 			ThreadID: src.ID,
 			Actions:  []protocol.ReplyActionInput{{Label: "Escape", Prompt: "Escape.", Target: protocol.ReplyActionTargetThread, Cwd: cwd}},
 		})
@@ -220,7 +238,7 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 	}
 
 	// An agent may offer buttons but never press them.
-	if _, err := f.agent.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ActionID: bound.ID}); err == nil {
+	if _, err := agent.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ActionID: bound.ID}); err == nil {
 		t.Fatal("agent ReplyActionPress succeeded, want scope rejection")
 	}
 	if got := f.action(t, src.ID, bound.ID); got.State != protocol.ReplyActionStateReady {
@@ -233,9 +251,10 @@ func TestReplyAction_PressThreadStartsStandaloneThreadOnce(t *testing.T) {
 	ctx := context.Background()
 	f := newReplyActionFixture(t, provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true})
 	src := f.startSource(t)
+	agent := newAgentClient(t, f.srv, src.ID)
 	srcRun, srcMsg := f.srv.Engine().ActiveTurnContext(src.ID)
 
-	created, err := f.agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+	created, err := agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
 		ThreadID: src.ID,
 		Actions:  []protocol.ReplyActionInput{{Label: "Draft docs", Prompt: "Draft the docs for the plan.", Target: protocol.ReplyActionTargetThread}},
 	})
