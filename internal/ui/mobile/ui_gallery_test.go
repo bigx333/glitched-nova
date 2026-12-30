@@ -458,6 +458,25 @@ func pullScenes() []mobileScene {
 	return out
 }
 
+// captainIssuesScenes are the issues of a Captain, and none.
+func captainIssuesScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth} {
+		for name, n := range map[string]int{"list": 9, "none": 0} {
+			out = append(out, mobileScene{name: fmt.Sprintf("captain-issues-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.st.Issues, g.st.IssueStates = galIssues(n), phoneIssueStates()
+				for i := range g.st.Issues {
+					g.st.Issues[i].CaptainID = galCaptain
+				}
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(captainIssuesPage, galCaptain)
+				g.settle()
+			}})
+		}
+	}
+	return out
+}
+
 // diffsScenes are what a thread changed.
 func diffsScenes() []mobileScene {
 	var out []mobileScene
@@ -764,7 +783,11 @@ func threadMenuScenes() []mobileScene {
 		})
 		scene("delete", galCaptain, tap("Delete"))
 		scene("moved", galWorking, func(g *mobileGallery) {
-			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker", "Open", func() {})
+			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker · Only in the old thread: earlier messages, text of long messages, attachments", "Open", func() {})
+			g.settle()
+		})
+		scene("not-moved", galWorking, func(g *mobileGallery) {
+			g.st.PushToast(state.ToastError, "Failed to move thread", `the conversation didn't arrive, so the old thread stays active. The new one is now called "Empty: Fix the flaky login test", and you can archive it: forbidden: that machine doesn't take messages from here`)
 			g.settle()
 		})
 	}
@@ -860,6 +883,24 @@ func attachmentScenes() []mobileScene {
 			g.tt.Resize(w, 400)
 			files(photo("beach.png"), failed)(g)
 		})
+		scene("queued", galWorking, "", func(g *mobileGallery) {
+			image := func(id string) protocol.Attachment {
+				a := protocol.Attachment{ID: id, Filename: id + ".png", MimeType: "image/png"}
+				thread.CacheAttachmentThumb(a, thumb)
+				return a
+			}
+			g.st.Backend = &uploadBackend{mockMobileBackend: g.be}
+			g.st.QueuedMessages[galWorking] = []protocol.QueuedMessage{
+				{ID: "q-1", ThreadID: galWorking, Text: "Then make the header look like this one", Attachments: []protocol.Attachment{image("beach")}},
+				{ID: "q-2", ThreadID: galWorking, Attachments: []protocol.Attachment{image("harbor"), notes.Attachment, image("pier"), image("market")}},
+			}
+			g.st.Touch(state.DomainData)
+		})
+		scene("file", galChat, "", func(g *mobileGallery) {
+			g.st.Backend = &uploadBackend{mockMobileBackend: g.be, texts: map[string]string{"notes": "# Release notes\n\n- Files of a message **open** on the phone.\n- So do images that aren't sent yet.\n"}}
+			g.sh.openAttachment(galChat, protocol.Attachment{ID: "notes", Filename: "release-notes-2026.md"})
+			g.settle()
+		})
 		scene("sent", galChat, "", func(g *mobileGallery) {
 			g.st.Backend = &uploadBackend{mockMobileBackend: g.be}
 			files(photo("beach.png"), photo("harbor.png"), photo("market.png"), photo("pier.png"), notes)(g)
@@ -892,7 +933,7 @@ func gallerySetup(setup protocol.ProjectSetup, then func(*mobileGallery)) func(*
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(append(append(composerScenes(), append(threadMenuScenes(), messageScenes()...)...), pullScenes()...), diffsScenes()...), fileScenes()...), append(memoryScenes(), driveScenes()...)...), []mobileScene{
+	return append(append(append(append(append(append(composerScenes(), append(threadMenuScenes(), messageScenes()...)...), pullScenes()...), diffsScenes()...), fileScenes()...), append(append(captainIssuesScenes(), memoryScenes()...), driveScenes()...)...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -1001,6 +1042,10 @@ func mobileGalleryScenes() []mobileScene {
 			g.st.Projects, g.st.ProjectsListed = nil, true
 			g.st.Touch(state.DomainData)
 		}},
+		{name: "chat-new-unanswered", setup: unansweredScene(390, 844, false)},
+		{name: "chat-new-unanswered-small", setup: unansweredScene(320, 640, false)},
+		{name: "chat-new-unanswered-large", setup: unansweredScene(430, 932, false)},
+		{name: "projects-unanswered-small", setup: unansweredScene(320, 640, true)},
 		{name: "work-sheet", setup: workScene(390, 844, "")},
 		{name: "work-sheet-small", setup: workScene(320, 640, "")},
 		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
@@ -1674,7 +1719,7 @@ func kitchenSink(page int) func() {
 				case sinkFields:
 					section("Fields", func() {
 						ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
-							Field("sink-empty", empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("Production VPS")
+							Field("sink-empty", empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("My hub")
 							Field("sink-url", url, FieldSpec{Label: "Hub URL"})
 							Field("sink-focused", focused, FieldSpec{Label: "Focused"})
 							Field("sink-token", token, FieldSpec{Label: "Access token", Trailing: func() {
@@ -1884,6 +1929,24 @@ func seedGalContext(g *mobileGallery) {
 	th, _ := g.st.FindThread(galChat)
 	g.st.SetRateLimits([]protocol.ProviderRateLimits{{HostID: th.HostID, ProviderID: th.ProviderID,
 		Windows: []protocol.RateLimitWindow{{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)", WindowDurationMins: 300, UsedPercent: &full, ResetsAt: &reset, Status: protocol.RateLimitStatusRejected}}}})
+}
+
+// unansweredScene is a new chat on a machine that didn't tell the hub its
+// projects, or the sheet of projects over it.
+func unansweredScene(w, h float32, sheet bool) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		newChatScene(w, h)(g)
+		id := "host-gal-gpu"
+		h, _ := g.st.HostByID(id)
+		h.Enabled = true
+		g.st.ShowProjects(g.st.StartProjectRead(), protocol.ProjectListResult{Projects: g.st.ProjectsForHost(""), Answered: []string{}})
+		g.sh.DraftHostID, g.sh.DraftProjectID = id, ""
+		if sheet {
+			g.sh.ProjectSheetOpen = true
+			g.sh.projectSheetSig.Set(true)
+		}
+		g.st.Touch(state.DomainData)
+	}
 }
 
 func galLongToast(g *mobileGallery) {

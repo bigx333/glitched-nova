@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -563,6 +564,16 @@ func TestAuxPanesSetupTaskSideThreadPRIssueCaptainIssues(t *testing.T) {
 	})
 	if !ttCap.HasText("Support CSV table viewer") {
 		t.Fatalf("expected captain issues list; texts=%q", ttCap.Texts())
+	}
+	// One that was archived is gone, as on the Issues page.
+	put := time.Now()
+	st.Issues[0].ArchivedAt = &put
+	ttCap, _, _ = renderInBothModes(t, func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, tid, capTab, "side", true)
+	})
+	if ttCap.HasText("Support CSV table viewer") || !ttCap.HasText("No Captain issues") {
+		t.Fatalf("shows an archived issue; texts=%q", ttCap.Texts())
 	}
 }
 

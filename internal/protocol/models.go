@@ -1410,6 +1410,11 @@ type Skill struct {
 	DisableModelInvocation bool     `json:"disableModelInvocation,omitempty"`
 	Enabled                bool     `json:"enabled"`
 	Content                string   `json:"content,omitempty"`
+
+	// Removable is set by the hub for a skill that skill.delete takes. Folder is
+	// the one on the hub's machine that moves away with it, if any.
+	Removable bool   `json:"removable,omitempty"`
+	Folder    string `json:"folder,omitempty"`
 }
 
 // SkillLockEntry records one installed skill entry in skills-lock.json (version 2).

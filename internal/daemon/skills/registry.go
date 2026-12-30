@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/runtime/workspace"
@@ -58,6 +59,8 @@ type Registry struct {
 	GitBinary    string
 	HomeDir      string
 	DataDir      string
+
+	mu sync.Mutex // Held while skill folders and their lock files change.
 }
 
 // NewRegistry constructs a Registry with standard defaults for the given daemon DataDir.
@@ -447,6 +450,17 @@ func (r *Registry) Install(ctx context.Context, opts InstallOptions) (protocol.S
 		return protocol.SkillInstallResult{}, err
 	}
 
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if opts.InstallName != "" {
+		// It may have been removed while the update fetched it.
+		if lf, lerr := ReadLockFile(lockPath); lerr != nil {
+			return protocol.SkillInstallResult{}, lerr
+		} else if _, ok := lf.Skills[installName]; !ok {
+			return protocol.SkillInstallResult{}, ErrNotInstalled
+		}
+	}
+
 	// A skill of this name that came from elsewhere, or that the user wrote,
 	// isn't this one's to replace.
 	if _, serr := os.Lstat(destDir); serr == nil {
@@ -661,6 +675,9 @@ func (r *Registry) Update(ctx context.Context, lockPath, targetDir string, names
 			SkillPath:   paths[u.Name],
 			LockPath:    lockPath,
 		})
+		if errors.Is(ierr, ErrNotInstalled) {
+			continue // Removed meanwhile.
+		}
 		if ierr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", u.Name, ierr))
 			continue

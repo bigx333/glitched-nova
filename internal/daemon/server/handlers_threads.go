@@ -55,12 +55,15 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				projects[i].HostID = hosts.LocalHostIDAlias
 			}
 		}
+		var answered []string
 		if strings.TrimSpace(p.HostID) == "" {
+			answered = []string{}
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				var remote protocol.ProjectListResult
 				rp := p
 				rp.HostID = hosts.LocalHostIDAlias
 				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodProjectList, rp, &remote); perr == nil {
+					answered = append(answered, h.ID)
 					for i := range remote.Projects {
 						remote.Projects[i].HostID = h.ID
 						s.rememberRemoteProject(remote.Projects[i].ID, h.ID)
@@ -72,7 +75,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				}
 			}
 		}
-		return protocol.ProjectListResult{Projects: projects}, nil
+		return protocol.ProjectListResult{Projects: projects, Answered: answered}, nil
 
 	case protocol.MethodProjectGet:
 		p, err := decodeParams[protocol.IDParams](req.Params)
