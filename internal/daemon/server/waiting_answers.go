@@ -121,11 +121,11 @@ func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p pro
 	return protocol.RequestResolveResult{RuntimeRequest: answeredCard(card, p), Answered: true}, nil
 }
 
-// forgetCredentials drops those that wait for cards whose key starts so.
-func (s *Server) forgetCredentials(prefix string) {
+// forgetCredentials drops those that wait for a card, or for all cards of a thread.
+func (s *Server) forgetCredentials(id string) {
 	s.waiting.mu.Lock()
 	defer s.waiting.mu.Unlock()
-	maps.DeleteFunc(s.waiting.credentials, func(key string, _ map[string]string) bool { return strings.HasPrefix(key, prefix) })
+	maps.DeleteFunc(s.waiting.credentials, func(key string, _ map[string]string) bool { return key == id || strings.HasPrefix(key, id+"/") })
 }
 
 // dropLostCredentials takes out the answers whose credentials the last process

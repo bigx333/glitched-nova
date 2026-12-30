@@ -243,6 +243,24 @@ func TestAnswerThatComesTooLate(t *testing.T) {
 	h.checkOpen(0)
 }
 
+// The machine had the answer, but its reply was lost: that is no notice.
+func TestAnswerThatArrivedBefore(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("make"))
+	card := h.askAndSleep()
+	h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "allow"})
+	h.awaitWake()
+	there := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+	if err := there.CallWithCommandID(t.Context(), protocol.MethodRequestResolve, h.waiting()[0].ID, protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.wake()
+	waitUntil(t, "the end of the wait", func() bool { q := h.waiting(); return len(q) == 0 || q[0].Error != "" })
+	if q := h.waiting(); len(q) != 0 || len(h.resolutions()) != 1 {
+		t.Errorf("waiting: %+v, the agent got %+v", q, h.resolutions())
+	}
+}
+
 func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	t.Parallel()
 	const secret = "made-up-value-7391"
