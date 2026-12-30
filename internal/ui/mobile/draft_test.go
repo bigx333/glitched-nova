@@ -96,8 +96,8 @@ func TestPhoneKeepsDraftsPerHub(t *testing.T) {
 	tt.Frame()
 	visit(other)
 	tt.Frame()
-	visit(vps)
 	st.HubSwitching = true
+	visit(vps)
 	tt.Frame()
 	if len(be.uploads) != 1 {
 		t.Errorf("before the switch is done: uploaded %+v", be.uploads)
