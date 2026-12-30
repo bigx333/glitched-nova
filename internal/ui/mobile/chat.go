@@ -126,6 +126,18 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 	})
 }
 
+// loadingChat reports whether the messages of threadID are still to come. It is
+// false once loading them has failed.
+func (s *Shell) loadingChat(st *state.AppState, threadID string) bool {
+	if threadID == "" || state.IsPendingLaunchID(threadID) {
+		return false
+	}
+	if st.ThreadBoatStatus(threadID).DeferReads {
+		return s.HubCacheLoading[threadID]
+	}
+	return s.MessagesLoading[threadID] != 0 || !s.MessagesLoaded[threadID] && s.MessagesFailures[threadID] == 0
+}
+
 // noteEarlierMessages keeps what a latest page without news says about earlier
 // messages, unless older pages are here already and know better.
 func noteEarlierMessages(st *state.AppState, threadID string, res protocol.MessageListResult) {
@@ -2453,7 +2465,7 @@ func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn fun
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = s.track()
 		return st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) &&
-			(strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.files().Get()) > 0)
+			(strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0)
 	}
 	submit := func(delivery string) {
 		if ui.Untrack(canSendFn) {
@@ -2639,7 +2651,7 @@ func sendMobileMessage(
 	if text == "" {
 		text = strings.TrimSpace(s.DraftText)
 	}
-	if text == "" && len(s.files().Peek()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
+	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
 	launchHostID := st.NormalizeLaunchHostID(hostID)
