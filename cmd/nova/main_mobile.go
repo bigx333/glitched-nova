@@ -136,8 +136,8 @@ func main() {
 				note.Close()
 				delete(shown, id)
 			},
-			saveAsking: func(asking map[string]string) {
-				if err := preferences.Set(phoneAskingPrefKey, asking); err != nil {
+			saveOpen: func(open map[string]string) {
+				if err := preferences.Set(phoneOpenPrefKey, open); err != nil {
 					log.Printf("nova mobile: save the open notifications: %v", err)
 				}
 			},
@@ -149,7 +149,7 @@ func main() {
 			keepRunning: mygo.Power.KeepRunning,
 			dispatch:    st.Dispatch,
 		}
-		preferences.Get(phoneAskingPrefKey, &notifier.asking)
+		preferences.Get(phoneOpenPrefKey, &notifier.open)
 		wantNotifications := false
 		chosen := preferences.Get(phoneNotifyPrefKey, &wantNotifications)
 		notifier.start(wantNotifications, chosen)

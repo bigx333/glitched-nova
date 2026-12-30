@@ -23,7 +23,7 @@ type fakePhone struct {
 	allowed bool // Changed only while no check runs.
 	answer  bool // What the user says when asked.
 	saved   []bool
-	asking  map[string]string // What was saved of it.
+	open    map[string]string // What was saved of it.
 	held    int
 }
 
@@ -42,7 +42,7 @@ func newFakePhone(want, allowed bool) *fakePhone {
 			return nil
 		},
 		remove:      func(id string) { f.notes <- phoneNote{id: id} },
-		saveAsking:  func(asking map[string]string) { f.asking = asking },
+		saveOpen:    func(open map[string]string) { f.open = open },
 		save:        func(on bool) { f.saved = append(f.saved, on) },
 		keepRunning: func(string) func() { f.held++; return func() { f.held-- } },
 		dispatch:    func(fn func()) { f.ui <- fn },
@@ -161,8 +161,8 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 	set("a", "1", protocol.RequestStatusResolved)
 	list()
 	next(phoneNote{id: idA})
-	if len(f.asking) != 1 || f.asking[idB] != "b/1" {
-		t.Fatalf("saved %v", f.asking)
+	if len(f.open) != 1 || f.open[idB] != "b/1" {
+		t.Fatalf("saved %v", f.open)
 	}
 
 	// The end of a run takes the place of the request, and stays.
@@ -172,15 +172,15 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 	list()
 
 	// The app starts again, first on another hub.
-	f.n.asking = map[string]string{idA: "a/2", idB: "b/2"}
+	f.n.open = map[string]string{idA: "a/2", idB: "b/2"}
 	set("b", "2", protocol.RequestStatusPending)
 	st.ActiveHub.ID = "hub-2"
 	f.n.forgetAnswered()
 	st.ActiveHub.ID = "hub-1"
 	f.n.forgetAnswered()
 	next(phoneNote{id: idA})
-	if <-f.n.posted; len(f.notes) != 0 || len(f.asking) != 1 {
-		t.Fatalf("%d more changes, saved %v", len(f.notes), f.asking)
+	if <-f.n.posted; len(f.notes) != 0 || len(f.open) != 1 {
+		t.Fatalf("%d more changes, saved %v", len(f.notes), f.open)
 	}
 }
 

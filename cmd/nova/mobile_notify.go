@@ -15,7 +15,7 @@ import (
 
 const (
 	phoneNotifyPrefKey = "phone.notifications"
-	phoneAskingPrefKey = "phone.notifications.asking"
+	phoneOpenPrefKey   = "phone.notifications.open"
 	phoneNotifyRefused = "Allow them for Glitched Nova in the phone's settings, then turn the switch on again."
 )
 
@@ -45,11 +45,11 @@ type phoneNotifier struct {
 	keepRunning func(reason string) (release func())
 	dispatch    func(func()) // Onto the UI thread.
 
-	// asking has the notifications that ask for an answer, with the keys of
+	// open has the notifications that ask for an answer, with the keys of
 	// their requests. It is saved, as they stay when the system ends the app.
-	asking     map[string]string
-	saveAsking func(map[string]string)
-	posted     chan struct{} // Closed once the last one is shown or removed.
+	open     map[string]string
+	saveOpen func(map[string]string)
+	posted   chan struct{} // Closed once the last one is shown or removed.
 
 	want     bool // What the user chose.
 	chosen   bool // The user used the switch, or was asked.
@@ -199,14 +199,14 @@ func (n *phoneNotifier) resume() {
 // request is the key of the one that it is about, or "".
 func (n *phoneNotifier) tell(threadID, request, title, subtitle, body string) {
 	id := n.link(threadID)
-	if n.asking[id] != request {
-		if n.asking == nil {
-			n.asking = make(map[string]string)
+	if n.open[id] != request {
+		if n.open == nil {
+			n.open = make(map[string]string)
 		}
-		if n.asking[id] = request; request == "" {
-			delete(n.asking, id)
+		if n.open[id] = request; request == "" {
+			delete(n.open, id)
 		}
-		n.saveAsking(maps.Clone(n.asking))
+		n.saveOpen(maps.Clone(n.open))
 	}
 	n.post(func() {
 		if err := n.show(id, title, subtitle, body); err != nil {
@@ -240,16 +240,16 @@ func (n *phoneNotifier) post(fn func()) {
 // forgetAnswered removes the notifications of requests that no longer wait for
 // the user. It is called once the hub has said which do.
 func (n *phoneNotifier) forgetAnswered() {
-	was := len(n.asking)
-	for id, request := range n.asking {
+	was := len(n.open)
+	for id, request := range n.open {
 		threadID, _, _ := strings.Cut(request, "/")
 		if id != n.link(threadID) || slices.ContainsFunc(n.st.PendingRequestsFor(threadID), func(req protocol.RuntimeRequest) bool { return req.Key() == request }) {
 			continue // Of another hub, or still open.
 		}
-		delete(n.asking, id)
+		delete(n.open, id)
 		n.post(func() { n.remove(id) })
 	}
-	if len(n.asking) != was {
-		n.saveAsking(maps.Clone(n.asking))
+	if len(n.open) != was {
+		n.saveOpen(maps.Clone(n.open))
 	}
 }
