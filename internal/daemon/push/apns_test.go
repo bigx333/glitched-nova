@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/notice"
 	"glitched-nova/internal/protocol"
 )
@@ -188,6 +189,7 @@ func TestIPhonesGetThemFromApple(t *testing.T) {
 	}
 	a.got()
 	var err error
+	old, oldKey := f.key(store.PushPhone{PushPhone: protocol.PushPhone{System: "ios"}}).(*appleKey), a.key
 	if a.key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +201,21 @@ func TestIPhonesGetThemFromApple(t *testing.T) {
 	}
 	if sent, _ := a.got(); len(sent) != 1 || !strings.Contains(sent[0], "Notifications from your hub work") || len(a.remotes) != 2 {
 		t.Errorf("the test: %q on connection %d", sent, len(a.remotes))
+	}
+
+	// One that was on its way with the old key takes nothing from the new one.
+	newKey := a.key
+	a.key = oldKey
+	if err := f.apns.send(t.Context(), old, message{to: iPhone, ttl: time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	a.key = newKey
+	if err := f.Test(t.Context(), "iphone"); err != nil || len(a.logins) != 3 || len(a.remotes) != 2 {
+		t.Errorf("after one with the old key: %v, %d logins, %d connections", err, len(a.logins), len(a.remotes))
+	}
+	f.clock = f.clock.Add(time.Hour)
+	if _, _, err := f.apns.begin(&appleKey{id: "third", ec: newKey}); err != nil || len(f.apns.sessions) != 1 {
+		t.Errorf("%v, %d sessions an hour later", err, len(f.apns.sessions))
 	}
 }
 
@@ -341,6 +358,31 @@ func TestAPhoneThatIsBackStays(t *testing.T) {
 	}
 }
 
+// What was refused counts only while the key is the same, up to the end.
+func TestAKeyStaysWhileARefusalIsSettled(t *testing.T) {
+	f, a := newAppleFixture(t)
+	k := f.key(store.PushPhone{PushPhone: protocol.PushPhone{System: "ios"}})
+	changed := make(chan error, 1)
+	is, err := f.keys.while("ios", k, func() error {
+		go func() { changed <- f.SetAppleKey(a.apple()) }()
+		select {
+		case <-changed:
+			t.Error("the key was changed meanwhile")
+		case <-time.After(50 * time.Millisecond):
+		}
+		return nil
+	})
+	if !is || err != nil {
+		t.Fatalf("%v, %v", is, err)
+	}
+	if err := <-changed; err != nil {
+		t.Fatal(err)
+	}
+	if is, _ := f.keys.while("ios", k, func() error { t.Error("settled for the old key"); return nil }); is {
+		t.Error("the old key is still the one")
+	}
+}
+
 // A notification that goes to the second server isn't kept longer for that.
 func TestTheSecondServerGetsTheSameEnd(t *testing.T) {
 	f, a := newAppleFixture(t)
@@ -352,6 +394,12 @@ func TestTheSecondServerGetsTheSameEnd(t *testing.T) {
 	if sent, asked := a.got(); len(sent) != 1 || asked != "real test" || !strings.Contains(sent[0], " 10 "+end+" ") {
 		t.Errorf("asked %q, sent %q, want the end %s", asked, sent, end)
 	}
+
+	// Nor is it sent there after that.
+	a.home = "real"
+	f.ask(t, "r2")
+	a.during = func() { f.clock = f.clock.Add(time.Hour) }
+	f.appleSends(t, a, "too late for the second server", 0, "test")
 }
 
 // The hub has a key for one system, for both or for none.
@@ -406,6 +454,7 @@ func TestEachSystemHasItsKey(t *testing.T) {
 	}
 	other, _ := x509.MarshalPKCS8PrivateKey(p384)
 	for name, bad := range map[string]protocol.PushAppleKey{
+		"no ID":   {TeamID: good.TeamID, PrivateKey: good.PrivateKey},
 		"key ID":  {KeyID: "abc", TeamID: good.TeamID, PrivateKey: good.PrivateKey},
 		"team ID": {KeyID: good.KeyID, PrivateKey: good.PrivateKey},
 		"key":     {KeyID: good.KeyID, TeamID: good.TeamID, PrivateKey: "secret"},
@@ -479,6 +528,11 @@ func TestKeysFromBeforeApple(t *testing.T) {
 		if err != nil || (s.Firebase != nil) != googleOK || (s.KeyProblem == "") != googleOK || s.Apple == nil || (s.Apple.Problem == "") != appleOK {
 			t.Fatalf("%s: %+v, Apple %+v, %v", when, s, s.Apple, err)
 		}
+	}
+	spoil(good.TeamID)
+	is("Apple's team is wrong", true, false)
+	if err := f.SetAppleKey(good); err != nil {
+		t.Fatal(err)
 	}
 	spoil(good.PrivateKey)
 	if err := f.Register(t.Context(), protocol.PushRegisterParams{PhoneID: "iphone", Name: "iPhone", System: "ios", Token: iPhone, HubRef: "hub 1"}, ""); err != nil {

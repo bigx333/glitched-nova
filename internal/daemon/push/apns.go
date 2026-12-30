@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"strconv"
 	"sync"
@@ -34,81 +35,87 @@ type apns struct {
 	tls     *tls.Config
 	now     func() time.Time
 
-	mu     sync.Mutex
-	forKey *appleKey
-	http   *http.Client // Apple ties a connection to the key that it began with.
-	login  string
-	since  time.Time
-	test   map[string]bool // the addresses that belong to the test server
+	mu       sync.Mutex
+	sessions map[string]*appleSession // by the ID of the key
+}
+
+// appleSession is what the hub has with Apple for one key. Apple ties a
+// connection to the key that it began with.
+type appleSession struct {
+	http  *http.Client
+	login string
+	since time.Time
+	test  map[string]bool // the addresses that belong to the test server
 }
 
 func newAPNs() *apns {
-	return &apns{servers: [2]string{appleServer, appleTestServer}, now: time.Now}
+	return &apns{servers: [2]string{appleServer, appleTestServer}, now: time.Now, sessions: make(map[string]*appleSession)}
 }
 
 // begin returns what a request with a key needs.
-func (a *apns) begin(k *appleKey) (*http.Client, string, error) {
+func (a *apns) begin(k *appleKey) (*appleSession, string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.forKey.same(k) { // The user may have entered the same one again.
-		if a.http != nil {
-			a.http.CloseIdleConnections()
-		}
-		a.forKey, a.login, a.test = k, "", make(map[string]bool)
-		a.http = &http.Client{
+	now := a.now()
+	s := a.sessions[k.id]
+	if s == nil {
+		// One of another key may still be sending, or come back.
+		maps.DeleteFunc(a.sessions, func(_ string, old *appleSession) bool { return now.Sub(old.since) >= time.Hour })
+		s = &appleSession{test: make(map[string]bool), http: &http.Client{
 			Timeout:       20 * time.Second,
 			Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: a.tls, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // It would take the login along.
-		}
+		}}
+		a.sessions[k.id] = s
 	}
-	now := a.now()
-	if a.login == "" || now.Sub(a.since) >= appleLogin {
+	if s.login == "" || now.Sub(s.since) >= appleLogin {
 		head, _ := json.Marshal(map[string]string{"alg": "ES256", "kid": k.KeyID})
 		claims, _ := json.Marshal(map[string]any{"iss": k.TeamID, "iat": now.Unix()})
 		b64 := base64.RawURLEncoding.EncodeToString
 		signed := b64(head) + "." + b64(claims)
 		sum := sha256.Sum256([]byte(signed))
-		r, s, err := ecdsa.Sign(rand.Reader, k.ec, sum[:])
+		r, t, err := ecdsa.Sign(rand.Reader, k.ec, sum[:])
 		if err != nil {
 			return nil, "", err
 		}
 		sig := make([]byte, 64)
 		r.FillBytes(sig[:32])
-		s.FillBytes(sig[32:])
-		a.login, a.since = signed+"."+b64(sig), now
+		t.FillBytes(sig[32:])
+		s.login, s.since = signed+"."+b64(sig), now
 	}
-	return a.http, a.login, nil
+	return s, s.login, nil
 }
 
 // send delivers to the server that the phone's app belongs to. Only trying
 // tells which one that is. A key may be for one of them only.
 func (a *apns) send(ctx context.Context, k *appleKey, m message) error {
-	client, login, err := a.begin(k)
+	s, login, err := a.begin(k)
 	if err != nil {
 		return err
 	}
 	a.mu.Lock()
 	first := 0
-	if a.test[m.to] {
+	if s.test[m.to] {
 		first = 1
 	}
 	a.mu.Unlock()
 	until := a.now().Add(m.ttl)
-	status, reason, gone, err := a.post(ctx, client, login, a.servers[first], m, until)
+	status, reason, gone, err := a.post(ctx, s.http, login, a.servers[first], m, until)
 	if err != nil {
 		return err
 	}
 	if other := 1 - first; reason == "BadDeviceToken" || reason == "BadEnvironmentKeyIdInToken" {
+		if !a.now().Before(until) {
+			return &sendError{text: "Apple took too long to answer."}
+		}
 		was := reason
-		if status, reason, gone, err = a.post(ctx, client, login, a.servers[other], m, until); err != nil {
+		if status, reason, gone, err = a.post(ctx, s.http, login, a.servers[other], m, until); err != nil {
 			return err
 		}
 		switch {
 		case status == http.StatusOK:
 			a.mu.Lock()
-			if a.forKey.same(k) {
-				a.test[m.to] = other == 1
-			}
+			s.test[m.to] = other == 1
 			a.mu.Unlock()
 		case reason != was && (reason == "BadDeviceToken" || reason == "BadEnvironmentKeyIdInToken"):
 			return &sendError{text: "The hub's Apple key and the app on this phone don't belong together: one is for Apple's test server (Sandbox), the other for Production. Create a key for the other one."}
@@ -117,7 +124,7 @@ func (a *apns) send(ctx context.Context, k *appleKey, m message) error {
 	if status == http.StatusOK {
 		return nil
 	}
-	return a.refused(k, m, status, reason, gone)
+	return a.refused(s, m, status, reason, gone)
 }
 
 func (a *apns) post(ctx context.Context, client *http.Client, login, server string, m message, until time.Time) (status int, reason string, gone time.Time, err error) {
@@ -162,7 +169,7 @@ func (a *apns) post(ctx context.Context, client *http.Client, login, server stri
 
 // refused reads why Apple didn't take a notification.
 // gone is since when the address isn't valid, if that is why.
-func (a *apns) refused(k *appleKey, m message, status int, reason string, gone time.Time) error {
+func (a *apns) refused(s *appleSession, m message, status int, reason string, gone time.Time) error {
 	switch {
 	case status == http.StatusGone && m.seen.After(gone) && gone.UnixMilli() > 0:
 		return &sendError{text: "Apple doesn't know yet that the phone is back."}
@@ -173,12 +180,10 @@ func (a *apns) refused(k *appleKey, m message, status int, reason string, gone t
 	case reason == "BadTopic", reason == "TopicDisallowed", reason == "Forbidden":
 		return &sendError{text: "The hub's Apple key may not send to the app " + appID + ".", final: reason == "Forbidden"}
 	case status == http.StatusForbidden:
+		s.http.CloseIdleConnections()
 		a.mu.Lock()
-		if a.forKey.same(k) {
-			a.http.CloseIdleConnections()
-			if reason == "ExpiredProviderToken" && a.now().Sub(a.since) >= appleLoginMin {
-				a.login = ""
-			}
+		if reason == "ExpiredProviderToken" && a.now().Sub(s.since) >= appleLoginMin {
+			s.login = ""
 		}
 		a.mu.Unlock()
 		return &sendError{text: "Apple didn't accept the hub's key. It may have been revoked, the key ID or team ID may be wrong, or the hub's clock."}

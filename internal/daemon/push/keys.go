@@ -110,24 +110,26 @@ type appleKey struct {
 	KeyID      string `json:"keyId"`
 	PrivateKey string `json:"privateKey"`
 
-	ec *ecdsa.PrivateKey
+	ec *ecdsa.PrivateKey // nil if the key can't be used
+	id string            // the same for the same key, entered again
 }
 
 var appleIDs = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 
 func readAppleKey(p protocol.PushAppleKey) (*appleKey, error) {
 	k := &appleKey{TeamID: strings.TrimSpace(p.TeamID), KeyID: strings.TrimSpace(p.KeyID), PrivateKey: p.PrivateKey}
-	if !appleIDs.MatchString(k.KeyID) || !appleIDs.MatchString(k.TeamID) {
-		return nil, fail("The key ID and the team ID have 10 capital letters and digits each.")
-	}
 	return k, k.parse()
 }
 
 func (k *appleKey) parse() error {
+	if !appleIDs.MatchString(k.KeyID) || !appleIDs.MatchString(k.TeamID) {
+		return fail("The key ID and the team ID have 10 capital letters and digits each.")
+	}
 	if block, _ := pem.Decode([]byte(k.PrivateKey)); block != nil {
 		if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
 			if ec, ok := key.(*ecdsa.PrivateKey); ok && ec.Curve == elliptic.P256() {
-				k.ec = ec
+				public, _ := x509.MarshalPKIXPublicKey(&ec.PublicKey)
+				k.ec, k.id = ec, k.TeamID+k.KeyID+string(public)
 			}
 		}
 	}
@@ -135,14 +137,6 @@ func (k *appleKey) parse() error {
 		return fail("This isn't the .p8 file of an Apple key.")
 	}
 	return nil
-}
-
-// same reports whether two keys are one, or none.
-func (k *appleKey) same(other *appleKey) bool {
-	if k == nil || other == nil {
-		return k == other
-	}
-	return k.TeamID == other.TeamID && k.KeyID == other.KeyID && k.PrivateKey == other.PrivateKey
 }
 
 // unreadable is said of a key that the hub has and can't use.
@@ -190,6 +184,17 @@ func (f *keyFile) get() (keySet, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.load()
+}
+
+// while calls fn if key is still the one for a system. It can't be changed
+// until fn returns.
+func (f *keyFile) while(system string, key any, fn func() error) (is bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if set, _ := f.load(); set.of(system) != key {
+		return false, nil
+	}
+	return true, fn()
 }
 
 // load reads the file once. A key is the same pointer until it is changed.

@@ -244,27 +244,29 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 	if ctx.Err() != nil {
 		return ctx.Err() // The hub stops, and tries again when it is back.
 	}
-	if err != nil && s.key(p.Phone) != k {
-		return nil // Google or Apple refused the old key. It goes again with the new one.
-	}
 	if err == nil {
 		return errors.Join(s.store.EndPush(ctx, p, true), s.store.SetPushProblem(ctx, p.Phone, ""))
 	}
-	refused, _ := errors.AsType[*sendError](err)
-	if refused != nil && refused.gone {
-		return s.store.RemoveGonePhone(ctx, p.Phone)
-	}
-	pause := min(firstPause<<min(p.Attempts, 10), longestPause)
-	if refused != nil {
-		if err := s.store.SetPushProblem(ctx, p.Phone, refused.text); err != nil {
-			return err
+	// What Google or Apple refused counts only for the key that it was sent with.
+	// It goes again if there is another now.
+	_, err = s.keys.while(p.Phone.System, k, func() error {
+		refused, _ := errors.AsType[*sendError](err)
+		if refused != nil && refused.gone {
+			return s.store.RemoveGonePhone(ctx, p.Phone)
 		}
-		pause = max(pause, refused.after)
-	}
-	if refused != nil && refused.final {
-		return s.store.EndPush(ctx, p, false)
-	}
-	return s.store.RetryPush(ctx, p, s.now().Add(pause))
+		pause := min(firstPause<<min(p.Attempts, 10), longestPause)
+		if refused != nil {
+			if err := s.store.SetPushProblem(ctx, p.Phone, refused.text); err != nil {
+				return err
+			}
+			pause = max(pause, refused.after)
+		}
+		if refused != nil && refused.final {
+			return s.store.EndPush(ctx, p, false)
+		}
+		return s.store.RetryPush(ctx, p, s.now().Add(pause))
+	})
+	return err
 }
 
 // Test sends a notification to a phone at once, also if the app is in front.
@@ -284,18 +286,23 @@ func (s *Service) Test(ctx context.Context, phoneID string) error {
 	if err == nil {
 		err = send(message{to: p.Token, title: "Notifications from your hub work", ttl: time.Minute, seen: p.SeenAt})
 	}
-	refused, _ := errors.AsType[*sendError](err)
-	switch {
-	case err == nil:
+	if err == nil {
 		return s.store.SetPushProblem(ctx, p, "")
-	case s.key(p) != k:
-		return fail("The hub's key was changed meanwhile. Send the test again.")
-	case refused == nil:
-		return err
-	case refused.gone:
-		err = s.store.RemoveGonePhone(ctx, p)
-	default:
-		err = s.store.SetPushProblem(ctx, p, refused.text)
 	}
-	return cmp.Or(err, fail("%s", refused.text))
+	is, wrong := s.keys.while(p.System, k, func() error {
+		refused, _ := errors.AsType[*sendError](err)
+		switch {
+		case refused == nil:
+			return err
+		case refused.gone:
+			err = s.store.RemoveGonePhone(ctx, p)
+		default:
+			err = s.store.SetPushProblem(ctx, p, refused.text)
+		}
+		return cmp.Or(err, fail("%s", refused.text))
+	})
+	if !is {
+		return fail("The hub's key was changed meanwhile. Send the test again.")
+	}
+	return wrong
 }
