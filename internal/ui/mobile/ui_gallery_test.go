@@ -428,6 +428,12 @@ func pullScenes() []mobileScene {
 		}
 		scene("linked", "", linked(false))
 		scene("linked-closed", "", linked(true))
+		scene("linked-captain", "", func(g *mobileGallery) {
+			g.st.Pulls[1].LinkedThreadID = "far"
+			g.st.CaptainRosters = map[string][]protocol.Thread{galCaptain: {{ID: "far", Title: "Fix the relay benchmark"}}}
+			g.st.Backend = &crewHub{phonePullHub: g.st.Backend.(*phonePullHub), childrenErr: errNoCrew}
+			g.sh.openPage(linkedPage, galCaptain)
+		})
 		scene("linked-none", "", func(g *mobileGallery) { g.sh.openPage(linkedPage, galWorking) })
 		scene("more", "", func(g *mobileGallery) {
 			g.st.Issues, g.st.IssueStates = phoneIssues(), phoneIssueStates()
@@ -732,6 +738,11 @@ func threadMenuScenes() []mobileScene {
 		})
 		scene("working", galWorking, open)
 		scene("captain", galCaptain, open)
+		scene("captain-project", galCaptain, func(g *mobileGallery) {
+			open(g)
+			g.settle()
+			pressRow(g.t, g.tt, "Move to Project")
+		})
 		scene("rename", galWorking, tap("Rename…"))
 		for tab, name := range map[int]string{TabInbox: "inbox", TabAgents: "agents"} {
 			scene("pinned-"+name, galWorking, func(g *mobileGallery) {
