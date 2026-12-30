@@ -545,6 +545,16 @@ func TestPhoneCrewReadEndsWithItsPlace(t *testing.T) {
 		t.Errorf("the crew was listed %d times, want only on the new machine", n)
 	}
 
+	// What the last machine said doesn't stay when the new one doesn't answer.
+	hub.childrenErr = errNoCrew
+	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = "third" })
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	if got := crew.Peek(); len(got.read.Children) != 0 || got.read.ChildrenErr == nil {
+		t.Errorf("after a move to a machine that doesn't answer: %+v", got)
+	}
+	hub.childrenErr = nil
+
 	lists = hub.times(protocol.MethodCaptainCrewList)
 	hub.onChildren = func() {
 		open.Set(false)
