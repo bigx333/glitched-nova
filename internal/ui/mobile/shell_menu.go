@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -29,7 +31,11 @@ func (sh *phoneShell) attached() bool { return sh.Term.Get() != nil && !sh.Exite
 func renderShellMenu(st *state.AppState, s *Shell, u *shellsUI, item string, sh *phoneShell) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
-	ui.OnCleanup(func() { u.menu.Set(false) })
+	left := false
+	ui.OnCleanup(func() {
+		left = true
+		u.menu.Set(false)
+	})
 	ui.Watch(sh.attached, func(now, _ bool) {
 		if !now {
 			u.menu.Set(false)
@@ -53,28 +59,27 @@ func renderShellMenu(st *state.AppState, s *Shell, u *shellsUI, item string, sh 
 						t.ClearScreen()
 					}
 				})
+				if _, started := strings.CutPrefix(item, startedShell); !started && !sh.found {
+					return // where a new one belongs isn't known yet
+				}
 				row("restart", "arrow.clockwise", "Restart", "Ends this shell, starts a new one", func() {
-					s.restartShell(c, st, u, item, sh)
+					s.restartShell(c, st, u, item, sh, func() bool { return left })
 				})
 			})
 		})
 	})
 }
 
-// restartShell ends a shell, after a question if a program runs in it, and
-// starts a new one in its place. It does nothing once the user has left it.
-func (s *Shell) restartShell(c *ui.Context, st *state.AppState, u *shellsUI, item string, sh *phoneShell) {
-	id := sh.ID.Peek()
-	if id == "" || noShellAt(st, sh.place) {
-		return
-	}
-	here := func() bool {
-		return s.Page == (PageRef{shellsPage, item}) && u.open[item] == sh && sh.ID.Peek() == id
-	}
+// restartShell ends a shell, after a question if a program runs in it, and then
+// shows a new one at the same place. It does nothing if the shell isn't there to
+// restart any more, or was asked for again, once the hub has said what runs.
+func (s *Shell) restartShell(c *ui.Context, st *state.AppState, u *shellsUI, item string, sh *phoneShell, left func() bool) {
+	sh.restarts++
+	id, ask := sh.ID.Peek(), sh.restarts
 	onUI, answered := post(c, st), false
 	terminals.AskAndEnd(st, id, sh.machine(), true, func(fn func()) {
 		onUI(func() {
-			if !answered && !here() {
+			if !answered && (left() || ask != sh.restarts || !ui.Untrack(sh.attached) || noShellAt(st, sh.place)) {
 				return
 			}
 			answered = true
@@ -82,14 +87,12 @@ func (s *Shell) restartShell(c *ui.Context, st *state.AppState, u *shellsUI, ite
 		})
 	}, func() {
 		u.ending[id] = true
-		u.list.Set(u.list.Peek())
-		if here() {
-			sh.ID.Set("")
-			sh.attach(c, st, s, u)
-		}
 	}, func(ok bool) {
 		if !ok {
 			delete(u.ending, id) // it is still there
+		} else if !left() && s.startShell(st, u, sh.place) != nil {
+			sh.Detach()
+			delete(u.open, item)
 		}
 		u.load(st)
 	})

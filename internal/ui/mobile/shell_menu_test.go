@@ -41,13 +41,11 @@ func TestPhoneClearsAShell(t *testing.T) {
 
 func TestPhoneRestartsAShell(t *testing.T) {
 	p, sh := openShellPhone(t)
-	page := p.sh.Page
 	was := sh.place
 	p.pick("Restart")
 	id := p.restarted("term_a")
-	p.wait("the end of the old one", func() bool { return slices.Equal(p.endedShells(), []string{"term_a"}) })
-	if p.sh.Page != page {
-		t.Errorf("the page is %+v", p.sh.Page)
+	if got := p.endedShells(); !slices.Equal(got, []string{"term_a"}) || sh.Term.Peek() != nil {
+		t.Errorf("ended %q, the old one is attached: %v", got, sh.Term.Peek() != nil)
 	}
 	p.hub.see(func() {
 		at := slices.IndexFunc(p.hub.shells, func(t protocol.TerminalSession) bool { return t.ID == id })
@@ -70,22 +68,71 @@ func TestPhoneAsksBeforeARestart(t *testing.T) {
 	p.restarted("term_b")
 }
 
-// Nothing ends or starts once the user has gone on while the hub was asked.
-func TestPhoneRestartsNoShellThatWasLeft(t *testing.T) {
-	p, _ := openShellPhone(t)
-	ask := make(chan struct{})
-	p.hub.see(func() { p.hub.asked = func() { <-ask }; p.hub.during = p.hub.asked; p.hub.opened = nil })
-	p.pick("Restart")
-	advanceFrames(p.tt, 300*time.Millisecond)
-	back(p.tt)
-	close(ask)
-	for range 20 {
-		p.tt.Advance(20 * time.Millisecond)
-		time.Sleep(time.Millisecond)
+// Nothing ends or starts if the shell was left, lost or asked for again while
+// the hub was asked what runs there.
+func TestPhoneRestartsNothingTooLate(t *testing.T) {
+	for name, meanwhile := range map[string]func(p *shellPhone, sh *phoneShell){
+		"left and opened again": func(p *shellPhone, _ *phoneShell) {
+			page := p.sh.Page
+			back(p.tt)
+			if p.sh.Page == page {
+				p.t.Error("back didn't leave the shell")
+			}
+			p.sh.openPage(page.Key, page.ID)
+			p.shows("term_a")
+		},
+		"without its link": func(p *shellPhone, sh *phoneShell) {
+			p.hub.see(func() { p.hub.fail = errors.New("away"); _ = p.hub.conns["term_a"].Close() })
+			p.wait("the end of the link", func() bool { return sh.Exited.Peek() })
+			p.hub.see(func() { p.hub.fail = nil })
+		},
+		"asked again": func(_ *shellPhone, sh *phoneShell) { sh.restarts++ },
+		"disabled": func(p *shellPhone, sh *phoneShell) {
+			sh.place.HostID = "gpu"
+			p.st.Hosts = append(p.st.Hosts, protocol.Host{ID: "gpu", Kind: protocol.HostKindMachine})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, sh := openShellPhone(t)
+			ask := make(chan struct{})
+			p.hub.see(func() { p.hub.during = func() { <-ask } })
+			p.pick("Restart")
+			advanceFrames(p.tt, 500*time.Millisecond)
+			meanwhile(p, sh)
+			close(ask)
+			for range 20 {
+				p.tt.Advance(20 * time.Millisecond)
+				time.Sleep(time.Millisecond)
+			}
+			p.hub.see(func() {
+				if len(p.hub.ended) != 0 || slices.Contains(p.hub.opened, "") {
+					t.Errorf("ended %q, opened %q", p.hub.ended, p.hub.opened)
+				}
+			})
+		})
 	}
-	p.openedOnly()
-	if len(p.endedShells()) != 0 {
-		t.Errorf("ended %q", p.endedShells())
+}
+
+func TestPhoneKeepsAShellThatCouldNotEnd(t *testing.T) {
+	p, sh := openShellPhone(t)
+	p.hub.see(func() { p.hub.fail = errors.New("the machine is away") })
+	p.pick("Restart")
+	p.wait("the reason", func() bool { return p.tt.HasText("The shell couldn't be ended") })
+	if page := p.sh.Page; page.ID != listedShell+"term_a" || sh.Term.Peek() == nil {
+		t.Errorf("the page is %+v, attached: %v", page, sh.Term.Peek() != nil)
+	}
+}
+
+// A shell whose place the hub hasn't said yet can be cleared alone.
+func TestPhoneRestartsNoShellWithoutAPlace(t *testing.T) {
+	p := newShellPhone(t)
+	p.hub.see(func() { p.hub.noList = errors.New("no answer") })
+	p.sh.openPage(shellsPage, listedShell+"term_a")
+	p.shows("term_a")
+	tapByLabel(t, p.tt, "Shell menu")
+	p.wait("the menu", func() bool { return p.tt.HasText("Clear") })
+	if p.tt.HasText("Restart") {
+		t.Error("it can be restarted")
 	}
 }
 

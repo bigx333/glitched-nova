@@ -76,6 +76,8 @@ type phoneShell struct {
 	lost    *ui.Signal[bool] // its machine says that it isn't there
 	misses  *ui.Signal[int]  // how often the machine didn't answer that
 
+	restarts int // how often the user asked for one
+
 	finding *ui.Signal[bool]   // the bar to find text is open
 	query   *ui.Signal[string] // what it looks for
 }
