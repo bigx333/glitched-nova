@@ -157,7 +157,7 @@ func (u *filesUI) write(st *state.AppState, key, failed string, work func(contex
 }
 
 // save writes the text of d to where the file is. If that isn't the version it
-// began from, it asks; moved gets the file that keeps the text, that one or a copy.
+// began from, it asks; moved gets the file to show after it, that one or a copy.
 func (u *filesUI) save(st *state.AppState, d *editedFile, moved func(to fileAt)) {
 	host, folder := panes.ThreadFolder(st, d.at.thread)
 	from, root := [2]string{host, folder}, folder
@@ -186,21 +186,32 @@ func (u *filesUI) save(st *state.AppState, d *editedFile, moved func(to fileAt))
 		}
 		u.write(st, key, "Save failed", panes.CreateFile(st, d.at.thread, host, root, text, names...), func(made panes.WrittenFile) {
 			to := fileAt{thread: d.at.thread, path: made.Path, file: true}
-			st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+to.path)
-			// What is open under the copy's name already stays as it is, and then
-			// what was typed since stays here. Otherwise that goes along, unsaved.
+			where := to.path
+			if root != folder {
+				where += ", in the crew's worktree"
+			}
+			st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+where)
+			// The path leads to the copy unless that is in a crew thread's folder, as
+			// its thread's comes first, or text of such a file is open under it.
 			c, now := u.open[to.key()], d.Buffer.String()
-			if u.open[key] != d || c != nil && now != was {
+			leads := root == folder && (c == nil || c.root == root)
+			// What was typed since goes along, unsaved, if the copy isn't open. What is
+			// open stays as it is, and then that stays here.
+			if u.open[key] != d || now != was && (c != nil || !leads) {
+				return
+			}
+			delete(u.open, key)
+			if !leads {
+				moved(d.at)
 				return
 			}
 			if c == nil {
-				c = &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(to.path, text), Base: made.SHA256}, at: to, from: from, root: root, crew: d.crew}
+				c = &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(to.path, text), Base: made.SHA256}, at: to, from: from, root: root}
 				if now != was {
 					c.Buffer.Set(now)
 				}
 				u.open[to.key()] = c
 			}
-			delete(u.open, key)
 			moved(to)
 		}, func() {
 			st.PushToast(state.ToastError, "Save failed", "There are files of all the names that were tried.")
@@ -227,6 +238,14 @@ func (f *openFile) editParts(st *state.AppState, s *Shell) *fileEdit {
 		_, _, _ = u.rev.Get(), f.rev.Get(), f.code.Version()
 		return u.open[key]
 	}
+	readAgain := func() {
+		for _, f := range s.openedFiles { // The user can have come back to it.
+			if f.at.key() == key {
+				f.loaded.Set(false)
+				f.read(st)
+			}
+		}
+	}
 	return &fileEdit{
 		read:  func() { f.read(st) },
 		tools: func() {},
@@ -237,14 +256,16 @@ func (f *openFile) editParts(st *state.AppState, s *Shell) *fileEdit {
 				}
 				saveButtons(st, "mobile-file", func() bool { d := open(); return d != nil && d.Modified() }, u.sending.Has(key), func() bool { return true }, func() {
 					delete(u.open, key)
-					f.loaded.Set(false)
-					f.read(st)
+					readAgain()
 					u.changed()
 				}, func() {
 					if d := u.open[key]; d != nil {
 						u.save(st, d, func(to fileAt) {
 							if to.key() == key {
 								f.failed.Set("") // what was wrong with the file before
+								if u.open[key] == nil { // the text is in a copy
+									readAgain()
+								}
 							} else if s.shownFile() == f.at {
 								s.openFile(to.thread, to.path, 0)
 							}
