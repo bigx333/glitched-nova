@@ -711,6 +711,7 @@ func TestWriteLeavesTheBaseOfOthers(t *testing.T) {
 		hub.during = func(method string) {
 			if method == protocol.MethodDriveWrite {
 				hub.during = nil
+				hub.made = []string{"1-2.md"}
 				open()
 				c.Buffer.Set("edited")
 			}
@@ -721,7 +722,7 @@ func TestWriteLeavesTheBaseOfOthers(t *testing.T) {
 		}
 		ds.Save(st, "vol", "1-2.md", func(string) {})
 		if w := hub.writes[len(hub.writes)-1]; w.Content != "edited" || w.BaseSHA256 == nil || *w.BaseSHA256 != began {
-			t.Errorf("%s: saved %q over %v", began, w.Content, w.BaseSHA256)
+			t.Errorf("%s: saved %+v, and its base is %q", began, w, c.Base)
 		}
 		if ds.Modified("vol", "1-2.md") != nil || c.Base != "edited" {
 			t.Errorf("%s: after the save it is of %q", began, c.Base)
