@@ -79,6 +79,26 @@ func SubagentTree(threadID string, childrenOf func(string) []protocol.Thread) []
 	return out
 }
 
+// SubagentSearch returns what finds the subagents under a thread, at any depth,
+// whose title has every word of query. A blank one finds none, and neither does
+// a Captain, whose subagents no list shows.
+func (s *AppState) SubagentSearch(query string) func(th protocol.Thread) []NestedSubagent {
+	words := strings.Fields(strings.ToLower(query))
+	if len(words) == 0 {
+		return func(protocol.Thread) []NestedSubagent { return nil }
+	}
+	byParent := s.SubagentsByParent()
+	return func(th protocol.Thread) []NestedSubagent {
+		if len(byParent[th.ID]) == 0 || s.IsCaptain(th) {
+			return nil
+		}
+		return slices.DeleteFunc(SubagentTree(th.ID, func(id string) []protocol.Thread { return byParent[id] }), func(sub NestedSubagent) bool {
+			title := strings.ToLower(sub.Title)
+			return slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(title, w) })
+		})
+	}
+}
+
 // SubagentLine is what a list says under a subagent's title, "" for one of
 // before subagents had a state of their own.
 func SubagentLine(sub protocol.Thread) string {

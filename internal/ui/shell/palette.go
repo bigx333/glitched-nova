@@ -740,17 +740,19 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 
 	// Threads
 	if kindFilter == "" || kindFilter == "thread" || kindFilter == "threads" {
+		subagents := st.SubagentSearch(strings.Join(pq.terms, " "))
+		hasStatus := func(th protocol.Thread) bool {
+			return statusFilter == "" || strings.ToLower(string(th.Status)) == statusFilter
+		}
 		for _, th := range st.Threads {
-			if th.Archived || shownInNeedsYou[th.ID] {
-				continue
-			}
-			if statusFilter != "" && strings.ToLower(string(th.Status)) != statusFilter {
+			if th.Archived {
 				continue
 			}
 			if projectFilter != "" && !strings.Contains(projNames[th.ProjectID], projectFilter) {
 				continue
 			}
-			if !fuzzyMatch(th.Title+" "+th.Code+" "+th.Branch, pq.terms) {
+			found := slices.DeleteFunc(subagents(th), func(sub state.NestedSubagent) bool { return !hasStatus(sub.Thread) })
+			if len(found) == 0 && !(hasStatus(th) && fuzzyMatch(th.Title+" "+th.Code+" "+th.Branch, pq.terms)) {
 				continue
 			}
 			tid := th.ID
@@ -758,15 +760,28 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 			if th.Branch != "" {
 				sub = th.Branch + " · " + sub
 			}
-			add(PaletteItem{
-				ID:       "thr-" + tid,
-				Category: "Threads",
-				Title:    th.Title,
-				Subtitle: sub,
-				Icon:     "bubble.left.and.bubble.right",
-				Place:    markedPlace(st, th),
-				Route:    state.Route{Kind: state.RouteThread, ID: tid},
-			})
+			if !shownInNeedsYou[tid] {
+				add(PaletteItem{
+					ID:       "thr-" + tid,
+					Category: "Threads",
+					Title:    th.Title,
+					Subtitle: sub,
+					Icon:     "bubble.left.and.bubble.right",
+					Place:    markedPlace(st, th),
+					Route:    state.Route{Kind: state.RouteThread, ID: tid},
+				})
+			}
+			for _, sub := range found { // below their thread
+				add(PaletteItem{
+					ID:       "sub-" + sub.ID,
+					Category: "Threads",
+					Title:    sub.Title,
+					Subtitle: "Subagent of " + th.Title,
+					Icon:     "arrow.turn.down.right",
+					Place:    markedPlace(st, sub.Thread),
+					Route:    state.Route{Kind: state.RouteThread, ID: sub.ID},
+				})
+			}
 		}
 	}
 

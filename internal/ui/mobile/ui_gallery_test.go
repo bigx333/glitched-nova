@@ -1192,6 +1192,10 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "inbox-snoozed", setup: inboxBucket(bucketSnoozed)},
 		{name: "inbox-settled", setup: inboxBucket(bucketSettled)},
 		{name: "inbox-search", setup: inboxSearch("relay")},
+		{name: "inbox-search-subagent", setup: func(g *mobileGallery) {
+			subagentsScene(320, false)(g)
+			inboxSearch("palettes")(g)
+		}},
 		{name: "inbox-search-empty", setup: inboxSearch("kubernetes")},
 		{name: "inbox-empty", fixture: galEmpty},
 		{name: "inbox-empty-working", fixture: galEmpty, setup: inboxBucket(bucketWorking)},

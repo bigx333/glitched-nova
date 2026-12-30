@@ -397,3 +397,46 @@ func TestOldSubagentSaysItsStatus(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Helper a, Running, ", "Helper b, Error, ", "Helper c, Done, ")
 }
+
+// The search finds subagents too. Their thread shows with them unfolded, and
+// what the user had folded stays folded after it.
+func TestInboxSearchFindsSubagents(t *testing.T) {
+	st, sh, tt := settledPhone(t, 3)
+	for _, id := range []string{"s0", "s1"} {
+		st.UpsertThread(protocol.Thread{ID: "sub-" + id, Kind: protocol.ThreadKindSubagent, ParentThreadID: id, Title: "Parser of " + id})
+	}
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Settled, 3, expanded")
+	wantTexts(t, tt, "Settled, 3, collapsed")
+	search := func(q string) {
+		t.Helper()
+		sh.searchQuerySig.Set(q)
+		advanceFrames(tt, 300*time.Millisecond)
+	}
+	const line = "Settled thread 0, 1 subagent, "
+	search("s0 parser")
+	wantTexts(t, tt, "Settled, 1, expanded", line+"expanded", "Parser of s0")
+	wantNoTexts(t, tt, "Settled thread 1", "Parser of s1")
+	if n := countActivityBuckets(st, sh.SearchQuery, tt.Now()); n.settled != 1 || n.inbox != 0 {
+		t.Errorf("counts %+v", n)
+	}
+
+	// Folding works in the results, and only there.
+	press(t, tt, line+"expanded")
+	wantTexts(t, tt, line+"collapsed")
+	wantNoTexts(t, tt, "Parser of s0")
+	press(t, tt, line+"collapsed")
+	wantTexts(t, tt, "Parser of s0")
+	press(t, tt, "Settled, 1, expanded")
+	wantTexts(t, tt, "Settled, 1, collapsed")
+	wantNoTexts(t, tt, "Settled thread 0")
+	search("parser")
+	wantTexts(t, tt, "Settled, 2, expanded", "Parser of s0", "Parser of s1")
+
+	search("")
+	wantTexts(t, tt, "Settled, 3, collapsed")
+	press(t, tt, "Settled, 3, collapsed")
+	wantTexts(t, tt, line+"collapsed")
+	wantNoTexts(t, tt, "Parser of")
+}
