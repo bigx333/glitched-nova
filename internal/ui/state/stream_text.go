@@ -28,9 +28,10 @@ type textPiece struct {
 // heldText are the pieces of a reply that wait.
 type heldText struct {
 	pieces []textPiece
-	// The gap before them was told so often, with this much text before it and
-	// this stream.
+	// The gap in this part of the reply was told so often, with this much text
+	// before it and this stream.
 	told   int
+	part   textPart
 	have   int
 	stream uint64
 }
@@ -119,9 +120,10 @@ func (s *AppState) joinHeldText(threadID string, msg *protocol.Message) {
 // didn't help so far.
 func (s *AppState) noteTextGap(threadID string, msg *protocol.Message) {
 	held, stream := s.heldText[msg.ID], s.ThreadStreamSeq(threadID)
-	have := len(*partOf(msg, held.pieces[0].part))
-	if held.have != have || held.stream != stream {
-		held.told, held.have, held.stream = 0, have, stream
+	part := held.pieces[0].part
+	have := len(*partOf(msg, part))
+	if held.part != part || held.have != have || held.stream != stream {
+		held.told, held.part, held.have, held.stream = 0, part, have, stream
 	}
 	if held.told >= maxGapTold {
 		return

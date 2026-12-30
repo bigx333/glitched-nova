@@ -83,6 +83,30 @@ func TestMissingTextIsToldAFewTimes(t *testing.T) {
 	}
 }
 
+// Missing reasoning and missing text are two gaps, also with as much before each.
+func TestMissingReasoningAndTextAreTwoGaps(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	list := func(reasoning string) protocol.MessageListResult {
+		res := listOf("abcd")
+		res.Messages[0].Reasoning = reasoning
+		return res
+	}
+	s.ApplyMessageList("t", list("1234"))
+	thought := 8
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaReasoningDelta, ThreadID: "t", RunID: "r",
+		Reasoning: &protocol.ReasoningDelta{MessageID: "m", Delta: "9", Offset: &thought}}})
+	s.ApplyRealtimeEvent(textEvent(8, "i"))
+	for range 2 * maxGapTold {
+		s.ApplyMessageList("t", list("1234"))
+	}
+	gaps := s.TextGaps("t")
+	s.ApplyMessageList("t", list("12345678"))
+	if m := s.ActiveMessages["t"][0]; m.Reasoning != "123456789" || s.TextGaps("t") != gaps+1 {
+		t.Errorf("reasoning %q, told %d times of the text that still lacks, want 1", m.Reasoning, s.TextGaps("t")-gaps)
+	}
+}
+
 func TestTabsGoWhereTheyShould(t *testing.T) {
 	s := NewAppState(nil)
 	for _, id := range []string{"a", "b"} {

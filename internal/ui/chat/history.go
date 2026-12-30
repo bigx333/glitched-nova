@@ -60,7 +60,11 @@ type History struct {
 // view is a chat on screen. What it waits for ends with it.
 type view struct {
 	after func(time.Duration, func()) (cancel func())
-	waits []func() // cancel them
+	waits map[*byte]func() // cancel them
+}
+
+func newView(after func(time.Duration, func()) func()) *view {
+	return &view{after: after, waits: map[*byte]func(){}}
 }
 
 // load is one read of a chat. It has all that it needs, as the History may
@@ -100,7 +104,7 @@ func missedOf(st *state.AppState, threadID string) missed {
 // being built is there.
 func (h *History) Watch() {
 	c := ui.Current()
-	v := &view{after: c.After}
+	v := newView(c.After)
 	if h.view != nil {
 		h.leave()
 	}
@@ -110,7 +114,7 @@ func (h *History) Watch() {
 			h.leave()
 		}
 	})
-	c.Post(h.Ensure)
+	c.Post(func() { h.open(v) })
 	ui.Watch(func() uint64 {
 		return h.st.Track(state.DomainData, state.DomainNav, state.DomainThreads, state.DomainConnection)
 	}, func(_, _ uint64) { h.Ensure() })
@@ -139,11 +143,20 @@ func (h *History) leave() {
 // the hub.
 func (h *History) later(d time.Duration, fn func()) {
 	v, epoch := h.view, h.epoch
-	v.waits = append(v.waits, v.after(d, func() {
+	key := new(byte)
+	v.waits[key] = v.after(d, func() {
+		delete(v.waits, key)
 		if h.view == v && h.st.HubEpoch() == epoch {
 			fn()
 		}
-	}))
+	})
+}
+
+// open loads the messages for v, unless it has gone already.
+func (h *History) open(v *view) {
+	if h.view == v {
+		h.Ensure()
+	}
 }
 
 // Close ends the history for good: without a thread it loads nothing, and drops

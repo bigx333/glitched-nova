@@ -175,13 +175,13 @@ func TestWaitsForTheHubToStoreText(t *testing.T) {
 	h := &hub{answers: []answer{{res: page(false, "a")}, {res: page(false, "a", "b")}}}
 	st, hist := newChat(t, h)
 	var later []func()
-	hist.view = &view{after: func(d time.Duration, fn func()) func() {
+	hist.view = newView(func(d time.Duration, fn func()) func() {
 		if d != storePause {
 			t.Errorf("waits %v", d)
 		}
 		later = append(later, fn)
 		return func() {}
-	}}
+	})
 	hist.Ensure()
 	st.NoteEventStreamStarted()
 	hist.Ensure()
@@ -244,10 +244,10 @@ func TestNothingFollowsAClosedView(t *testing.T) {
 			}
 			st, hist := newChat(t, h)
 			var later []func()
-			hist.view = &view{after: func(_ time.Duration, fn func()) func() {
+			hist.view = newView(func(_ time.Duration, fn func()) func() {
 				later = append(later, fn)
 				return func() {} // it may be too late to cancel
-			}}
+			})
 			hist.Ensure()
 			if !failing {
 				missed(st)
@@ -260,7 +260,11 @@ func TestNothingFollowsAClosedView(t *testing.T) {
 			leaves(st, hist)
 			st.Connection = state.ConnConnected
 			st.UpsertThread(protocol.Thread{ID: tid}) // the same thread, as on the hub before
+			v := hist.view
 			later[0]()
+			if v != nil && len(v.waits) != 0 {
+				t.Errorf("%s, failing %v: the view keeps %d waits that are over", name, failing, len(v.waits))
+			}
 			if h.asked != asked {
 				t.Errorf("%s, failing %v: a load that was to come ran", name, failing)
 			}
@@ -277,6 +281,25 @@ func TestNothingFollowsAClosedView(t *testing.T) {
 	h.during = hist.leave
 	hist.Ensure()
 	wantShown(t, st)
+}
+
+// A view that goes before its first read was due leaves it out.
+func TestViewThatIsGoneAtOnceReadsNothing(t *testing.T) {
+	h := &hub{answers: []answer{{res: page(false, "a")}}}
+	_, hist := newChat(t, h)
+	gone := newView(nil)
+	hist.view = gone
+	hist.leave()
+	hist.open(gone)
+	hist.view = newView(nil)
+	hist.open(gone)
+	if h.asked != 0 {
+		t.Errorf("asked %d times for a view that is gone", h.asked)
+	}
+	hist.open(hist.view)
+	if h.asked != 1 {
+		t.Errorf("asked %d times for the view that is there, want 1", h.asked)
+	}
 }
 
 // twoHubs moves to the hub "B" before the app shows that.
@@ -382,10 +405,10 @@ func TestFailedLoadWaits(t *testing.T) {
 	h := &hub{answers: []answer{{err: errors.New("no")}}}
 	_, hist := newChat(t, h)
 	var pauses []time.Duration
-	hist.view = &view{after: func(d time.Duration, _ func()) func() {
+	hist.view = newView(func(d time.Duration, _ func()) func() {
 		pauses = append(pauses, d)
 		return func() {}
-	}}
+	})
 	hist.Ensure()
 	hist.Ensure()
 	if h.asked != 1 || len(pauses) != 1 || pauses[0] != RetryPause {

@@ -2066,7 +2066,6 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.LastThreadID = threadID
 	s.ComposingNew = false
 	s.takeSettings(st, threadID)
-	s.history(st, threadID).Ensure()
 	s.touch()
 }
 

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
@@ -119,5 +121,29 @@ func TestPhoneClosedChatAsksNoOtherHub(t *testing.T) {
 	}
 	if n := be.listMessagesCalls - reads; n != 0 {
 		t.Errorf("the other hub was asked %d times for the chat before", n)
+	}
+}
+
+// A chat that is left before it was drawn isn't read.
+func TestPhoneChatThatIsNotThereReadsNothing(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	sh := NewShell()
+	var window *ui.Context
+	tt := ui.NewTester(func() {
+		window = ui.Current()
+		RootView(st, sh)
+	}, 390, 844)
+	defer tt.Close()
+	tt.Frame()
+	reads := be.listMessagesCalls
+	window.Post(func() { // as an event does, all in one
+		sh.openThread(st, "th-1")
+		switchHub(st, sh, "other")
+	})
+	tt.Frame()
+	tt.Advance(time.Second)
+	if n := be.listMessagesCalls - reads; n != 0 {
+		t.Errorf("read a chat that never showed %d times", n)
 	}
 }
