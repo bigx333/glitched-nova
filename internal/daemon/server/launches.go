@@ -1,10 +1,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -422,9 +425,39 @@ func (m *launchManager) setStep(id, key, label, detail, phase, errMsg string) bo
 	case "error":
 		status = protocol.LaunchStepError
 	}
+	if status == protocol.LaunchStepError {
+		detail, errMsg = m.s.withoutAddresses(it.hostID, detail), m.s.withoutAddresses(it.hostID, errMsg)
+	}
 	it.Launch.SetStep(key, label, detail, status, errMsg, time.Now().UTC())
 	m.saveLocked(it)
 	return true
+}
+
+// connecting is what errors of a connection, by Go or by us, say of where it went.
+var connecting = regexp.MustCompile(`\b(?:(?:Get|Head|Post|Put|Patch|Delete) "[^"]*"|dial (?:(?:tcp|udp)[46]? )?\S+|lookup \S+(?: on \S+)?|(?:read|write) (?:tcp|udp)[46]? \S+): `)
+var answeredFrom = regexp.MustCompile(`(HTTP \d+) from \w+://\S+`)
+
+// withoutAddresses is the text of a launch's error without how the hub reaches the
+// launch's machine. Agents get to see it, so only the hub's log has all of it.
+func (s *Server) withoutAddresses(hostID, text string) string {
+	out := answeredFrom.ReplaceAllString(connecting.ReplaceAllString(text, ""), "$1")
+	if host, err := s.store.GetHost(context.Background(), hostID); err == nil && hostID != "" {
+		for _, address := range []string{host.HTTPURL, host.WSURL, host.Address} {
+			at := address
+			if u, err := url.Parse(address); err == nil && u.Host != "" {
+				out, at = strings.ReplaceAll(out, strings.TrimRight(address, "/"), "the machine"), u.Host
+				out = strings.ReplaceAll(out, at, "the machine")
+				at = u.Hostname()
+			}
+			if strings.ContainsAny(at, ".:") { // Not a word like localhost.
+				out = strings.ReplaceAll(out, at, "the machine")
+			}
+		}
+	}
+	if out != text {
+		slog.Warn("a launch failed", "host", hostID, "err", withoutURLSecrets(text))
+	}
+	return out
 }
 
 func (m *launchManager) runLocked(it *launchItem) {
@@ -446,6 +479,7 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it.block.end()
+	hostID := cmp.Or(it.hostID, it.Launch.HostID)
 	it.cancel, it.hostID, it.block = nil, "", nil
 	if it.Launch.Status != protocol.LaunchRunning { // dismissed
 		if c := it.Params.Crew; c != nil {
@@ -463,9 +497,9 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	case m.s.shutting.Load():
 		it.Launch.Fail("The hub restarted during setup. Retry to start again.", now)
 	case errors.Is(ctxErr, context.DeadlineExceeded):
-		it.Launch.Fail("Setup took too long: "+mapRPCError(err).Message, now)
+		it.Launch.Fail("Setup took too long: "+m.s.withoutAddresses(hostID, mapRPCError(err).Message), now)
 	default:
-		it.Launch.Fail(mapRPCError(err).Message, now)
+		it.Launch.Fail(m.s.withoutAddresses(hostID, mapRPCError(err).Message), now)
 	}
 	m.saveLocked(it)
 	if it.Launch.Status == protocol.LaunchFailed && it.Params.Crew != nil {
@@ -584,6 +618,9 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 	}
 	th, err := s.launchInSandbox(ctx, p, sbHostID, project, cloneURL, branch)
 	if err != nil {
+		said := *mapRPCError(err)
+		said.Message = s.withoutAddresses(sbHostID, said.Message) // While the hub still knows them.
+		err = &said
 		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		// Not sandbox.delete, which spares a sandbox with a Captain: when the
