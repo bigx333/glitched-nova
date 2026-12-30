@@ -1,0 +1,67 @@
+name: Android
+
+# Builds the phone app, so that it can't break unnoticed. The APK is signed with
+# a debug key that the build makes itself, and nothing is published.
+
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - cmd/nova/**
+      - internal/ui/**
+      - go.mod
+      - go.sum
+      - mygo.json
+      - .github/workflows/android.yml
+      - "!**/*_test.go"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build the Android app
+    runs-on: ubuntu-24.04 # has the Android SDK, an NDK and a JDK
+    timeout-minutes: 30
+    env:
+      CACHED: |
+        ~/.cache/go-build
+        ~/.cache/mygo
+        ~/go/pkg/mod
+        ~/.gradle/caches
+        ~/.gradle/wrapper
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore what earlier builds downloaded and compiled
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CACHED }}
+          key: android-${{ hashFiles('go.mod', 'go.sum', '.github/workflows/android.yml') }}
+          restore-keys: android-
+
+      - name: Build the app for android/arm64
+        run: go tool mygo build -platform android/arm64
+
+      # Only main's can be used by every pull request.
+      - name: Save them for the next build
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CACHED }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
