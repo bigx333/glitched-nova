@@ -1,0 +1,124 @@
+package state
+
+import (
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+func readPage(seq int64, texts ...string) protocol.MessageListResult {
+	res := protocol.MessageListResult{HighSeq: seq}
+	for i, text := range texts {
+		res.Messages = append(res.Messages, protocol.Message{ID: text, ThreadID: "t", Role: protocol.RoleAssistant, Status: "complete", Text: text, CreatedAt: time.Unix(int64(i+1), 0)})
+	}
+	return res
+}
+
+func TestMessageReadsThatEndLate(t *testing.T) {
+	const kept, replaced = "new", "late"
+	for name, c := range map[string]struct {
+		between func(s *AppState)
+		late    protocol.MessageListResult
+		want    PageAge
+	}{
+		"older":        {nil, readPage(89, replaced), PageOld},
+		"as new":       {nil, readPage(90, replaced), PageCurrent},
+		"newer":        {nil, readPage(91, replaced), PageCurrent},
+		"unnumbered":   {nil, readPage(0, replaced), PageCurrent},
+		"stream broke": {(*AppState).NoteEventStreamStarted, readPage(91, replaced), PageObsolete},
+		"machine is back": {func(s *AppState) {
+			s.ApplyHint(protocol.HintEvent{Table: protocol.TableHosts, HostIsBack: true, Scopes: protocol.HintScopes{HostID: "box"}})
+		}, readPage(91, replaced), PageObsolete},
+		"another machine is back": {func(s *AppState) {
+			s.ApplyHint(protocol.HintEvent{Table: protocol.TableHosts, HostIsBack: true, Scopes: protocol.HintScopes{HostID: "other"}})
+		}, readPage(91, replaced), PageCurrent},
+		"thread moved": {func(s *AppState) { s.UpsertThread(protocol.Thread{ID: "t", HostID: "other"}) }, readPage(91, replaced), PageObsolete},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := NewAppState(nil)
+			s.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
+			late, async := s.StartMessageRead("t"), s.StartMessageReadAsync("t")
+			if age := s.StartMessageRead("t").Apply(readPage(90, kept)); age != PageCurrent {
+				t.Fatalf("the first page is %v", age)
+			}
+			if c.between != nil {
+				c.between(s)
+			}
+			if a, b := late.Age(c.late), async.Age(c.late); a != c.want || b != c.want {
+				t.Errorf("the late page is %v, and %v off the UI thread; want %v", a, b, c.want)
+			}
+			late.Apply(c.late)
+			want := kept
+			if c.want == PageCurrent {
+				want = replaced
+			}
+			if got := s.ActiveMessages["t"]; len(got) != 1 || got[0].Text != want {
+				t.Errorf("the chat shows %v, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A machine set up again counts from the start. A late page from before that
+// must neither win nor keep the pages of the new database away.
+func TestLatePageOfAReplacedDatabase(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
+	before := s.StartMessageRead("t")
+	s.NoteEventStreamStarted()
+	for _, p := range []struct {
+		read MessageRead
+		page protocol.MessageListResult
+		want PageAge
+	}{
+		{s.StartMessageRead("t"), readPage(5, "five"), PageCurrent},
+		{before, readPage(90, "ninety"), PageObsolete},
+		{s.StartMessageRead("t"), readPage(6, "six"), PageCurrent},
+	} {
+		if got := p.read.Apply(p.page); got != p.want {
+			t.Errorf("page %d is %v, want %v", p.page.HighSeq, got, p.want)
+		}
+	}
+	if got := s.ActiveMessages["t"]; len(got) != 1 || got[0].Text != "six" {
+		t.Errorf("the chat shows %v", got)
+	}
+}
+
+func TestMessageReadBeforeTheThreadIsListed(t *testing.T) {
+	s := NewAppState(nil)
+	first, second := s.StartMessageRead("t"), s.StartMessageRead("t")
+	s.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
+	if age := first.Apply(readPage(90, "a")); age != PageCurrent {
+		t.Errorf("the first page is %v", age)
+	}
+	if age := s.StartMessageRead("t").Apply(readPage(5, "b")); age != PageCurrent {
+		t.Errorf("a page is %v because of one from an unknown machine", age)
+	}
+	if age := second.Age(readPage(90, "a")); age != PageObsolete {
+		t.Errorf("a page of an unknown machine is %v next to one of a known machine", age)
+	}
+}
+
+func TestMessageReadsOfCopiesAndOtherHubs(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
+	s.StartMessageRead("t").Apply(readPage(90, "a"))
+	copied := readPage(5, "a")
+	copied.Cached = true
+	if age := s.StartMessageRead("t").Apply(copied); age != PageCurrent {
+		t.Errorf("a copy is %v", age)
+	}
+	if age := s.StartMessageRead("t").Age(readPage(89, "a")); age != PageOld {
+		t.Errorf("an older page after a copy is %v", age)
+	}
+	read, async := s.StartMessageRead("t"), s.StartMessageReadAsync("t")
+	s.ResetForHubSwitch()
+	s.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
+	if a, b := read.Apply(readPage(91, "a")), async.Apply(readPage(91, "a")); a != PageObsolete || b != PageObsolete || len(s.ActiveMessages["t"]) != 0 {
+		t.Errorf("pages of the hub before are %v and %v, and %d messages show", a, b, len(s.ActiveMessages["t"]))
+	}
+	if age := s.StartMessageRead("t").Apply(readPage(1, "a")); age != PageCurrent {
+		t.Errorf("the other hub's first page is %v", age)
+	}
+}

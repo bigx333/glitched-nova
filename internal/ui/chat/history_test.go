@@ -555,3 +555,52 @@ func TestErrorText(t *testing.T) {
 		}
 	}
 }
+
+// Two readers of a chat can end in the wrong order: the refresh after an event
+// shows a reply before the page that was read as the chat opened arrives.
+func TestOlderPageDoesNotWin(t *testing.T) {
+	older, newer := page(false, "a"), page(false, "a", "b")
+	older.HighSeq, newer.HighSeq = 7, 8
+	h := &hub{answers: []answer{{res: older}}}
+	st, hist := newChat(t, h)
+	h.during = func() { st.StartMessageReadAsync(tid).Apply(newer) }
+	hist.Ensure()
+	hist.Ensure()
+	wantShown(t, st, "a", "b")
+	if h.asked != 1 || !hist.Loaded() {
+		t.Errorf("asked %d times, loaded %v; want once", h.asked, hist.Loaded())
+	}
+}
+
+// An answer that says "nothing new" shows nothing, so it must not keep away a
+// page that waits to show.
+func TestNothingNewKeepsNoPageAway(t *testing.T) {
+	first, waiting := page(false, "a"), page(false, "a", "b")
+	first.HighSeq, waiting.HighSeq = 7, 8
+	h := &hub{answers: []answer{{res: first}, {res: protocol.MessageListResult{HighSeq: 9, Unchanged: true}}}}
+	st, hist := newChat(t, h)
+	hist.Ensure()
+	read := st.StartMessageReadAsync(tid)
+	hist.Reload()
+	read.Apply(waiting)
+	wantShown(t, st, "a", "b")
+}
+
+// The thread moves while its messages load. What the machine before says is
+// dropped, and the new one is asked.
+func TestPageOfTheMachineBeforeIsDropped(t *testing.T) {
+	old, now := page(false, "old"), page(false, "a", "b")
+	old.HighSeq, now.HighSeq = 90, 5
+	h := &hub{answers: []answer{{res: old}, {res: now}}}
+	st, hist := newChat(t, h)
+	h.during = func() {
+		st.UpsertThread(protocol.Thread{ID: tid, HostID: "other box", Status: protocol.ThreadStatusIdle})
+	}
+	hist.Ensure()
+	wantShown(t, st)
+	if hist.Loaded() {
+		t.Error("the chat counts as loaded")
+	}
+	hist.Ensure()
+	wantShown(t, st, "a", "b")
+}
