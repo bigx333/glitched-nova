@@ -54,7 +54,7 @@ func visualHub(t *testing.T, ctx context.Context, dir string, boxes *sandbox.Reg
 func publishVisual(t *testing.T, ctx context.Context, srv *server.Server, threadID, id string, kind protocol.VisualKind, data []byte) protocol.VisualArtifact {
 	t.Helper()
 	var res protocol.VisualPublishResult
-	if err := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent).Call(ctx, protocol.MethodVisualPublish, protocol.VisualPublishParams{
+	if err := newAgentClient(t, srv, threadID).Call(ctx, protocol.MethodVisualPublish, protocol.VisualPublishParams{
 		ID: id, ThreadID: threadID, Kind: kind, Title: "Shown remotely", ContentBase64: base64.StdEncoding.EncodeToString(data),
 	}, &res); err != nil {
 		t.Fatalf("publish %s: %v", kind, err)
@@ -188,7 +188,7 @@ func TestRemoteVisualsLoadThroughHub(t *testing.T) {
 
 	// The same picture captured as an artifact finds its host by the thread in
 	// its address.
-	saved, err := newConnectedClient(t, peer, peer.Tokens().Agent, protocol.ScopeAgent).ArtifactSave(ctx, protocol.ArtifactSaveParams{
+	saved, err := newAgentClient(t, peer, th.ID).ArtifactSave(ctx, protocol.ArtifactSaveParams{
 		ThreadID: th.ID, FileName: "picture.png", ContentBase64: base64.StdEncoding.EncodeToString(picture),
 	})
 	if err != nil {

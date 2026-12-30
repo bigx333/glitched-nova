@@ -27,7 +27,7 @@ func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID 
 			}
 		}
 		ui.Row().Key("m-takeover-turn-"+req.Key()).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, 4, 0, 16)).Children(func() {
-			Label(MetaStrong, fmt.Sprintf("Needs you %d/%d", pendingIdx+1, pendingCount), p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
+			Label(MetaStrong, fmt.Sprintf("Needs you %d/%d", pendingIdx+1, pendingCount), theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
 			mobileTakeoverIconButton("m-takeover-prev-"+req.Key(), "Previous", mobileChevronUpSVG, turn(-1))
 			mobileTakeoverIconButton("m-takeover-next-"+req.Key(), "Next", mobileChevronDnSVG, turn(1))
 		})
@@ -72,13 +72,12 @@ func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req prot
 	ui.Dynamic(func() {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		title, place, _ := st.RequestOrigin(threadID, req)
-		p := theme.Current()
 		ui.Column().Key("m-req-origin-" + req.Key()).Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
 			ButtonFrame("m-req-origin-open-"+req.Key(), ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: "Open thread " + title}, func(mygostyle.Color) {
-				Label(Meta, "Crew thread", p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-				Label(MetaStrong, title, p.TextLink).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+				Label(Meta, "Crew thread", theme.Roles.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				Label(MetaStrong, title, theme.Roles.TextLink).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
 			}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -12), mygostyle.AlignSelf(mygostyle.Start), mygostyle.MaxWidth(mygostyle.Fill)).OnClick(func() { s.openThread(st, req.ThreadID) })
-			Label(Meta, "Runs on "+place.NamedLabel(), p.TextSecondary)
+			Label(Meta, "Runs on "+place.NamedLabel(), theme.Roles.TextSecondary)
 		})
 	})
 }
@@ -194,10 +193,10 @@ func renderMobileTakeoverBar(st *state.AppState, s *Shell, p theme.Palette, thre
 					mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
 					mygostyle.NoShrink(true),
 				)
-				Label(MetaStrong, "Needs you", p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-				theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", idx+1, total), p.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-				Label(Meta, "·", p.TextFaint).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-				Label(Body, title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+				Label(MetaStrong, "Needs you", theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", idx+1, total), theme.Roles.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				Label(Meta, "·", theme.Roles.TextFaint).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				Label(Body, title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 			})
 		mobileTakeoverIconButton("m-takeover-bar-expand-"+threadID, "Expand", mobileExpandSVG, expand)
 	})
@@ -260,10 +259,10 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 		})
 
 		if req.Description != "" {
-			Label(Body, req.Description, p.TextSecondary)
+			Label(Body, req.Description, theme.Roles.TextSecondary)
 		}
 		if req.Reason != "" {
-			Label(Body, state.RequestReason(req), p.Text)
+			Label(Body, state.RequestReason(req), theme.Roles.Text)
 		}
 		if req.Command != "" || req.TargetPath != "" {
 			// The whole command shows: the takeover area scrolls a tall card.
@@ -277,10 +276,10 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 				).
 				Children(func() {
 					if req.Command != "" {
-						Label(Mono, req.Command, p.Text)
+						Label(Mono, req.Command, theme.Roles.Text)
 					}
 					if req.TargetPath != "" {
-						Label(Mono, "Target: "+req.TargetPath, p.TextMuted)
+						Label(Mono, "Target: "+req.TargetPath, theme.Roles.TextMuted)
 					}
 				})
 		}
@@ -477,10 +476,10 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				mygostyle.Align(mygostyle.Center),
 				mygostyle.Gap(rowGap),
 			}
-			ink, tagFill, tagInk := p.Text, p.Hover, p.TextMuted
+			ink, tagFill, tagInk := theme.Roles.Text, theme.Roles.Hover, theme.Roles.TextMuted
 			if chosen {
 				attrs = append(attrs, mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent.Alpha(tonalAlpha) }))
-				ink, tagFill, tagInk = p.AccentInk, p.Accent, p.AccentText
+				ink, tagFill, tagInk = theme.Roles.AccentInk, theme.Roles.Accent, theme.Roles.AccentText
 			}
 			row := ui.Row().Key(key).
 				Style(attrs...).
@@ -502,7 +501,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 					mygostyle.Align(mygostyle.Center),
 					mygostyle.Justify(mygostyle.Center),
 					mygostyle.Radius(8),
-					mygostyle.Background(tagFill),
+					mygostyle.Background(func() mygostyle.Color { return tagFill(theme.Current()) }),
 					mygostyle.NoShrink(true),
 				).Children(func() {
 					Label(MetaStrong, letter, tagInk).Style(mygostyle.SingleLine(true))
@@ -511,11 +510,11 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Baseline), mygostyle.Wrap(true), mygostyle.Gap(6)).Children(func() {
 						Label(RowTitle, label, ink)
 						if recommended {
-							Label(Meta, "· Recommended", p.TextMuted).Style(mygostyle.SingleLine(true))
+							Label(Meta, "· Recommended", theme.Roles.TextMuted).Style(mygostyle.SingleLine(true))
 						}
 					})
 					if meta != "" {
-						Label(Meta, meta, p.TextMuted)
+						Label(Meta, meta, theme.Roles.TextMuted)
 					}
 				})
 			})
@@ -534,8 +533,8 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 							mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
 							mygostyle.NoShrink(true),
 						)
-						Label(MetaStrong, "Needs you", p.TextSecondary).Style(mygostyle.SingleLine(true))
-						theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", counterIdx, counterTotal), p.TextFaint)).Style(mygostyle.SingleLine(true))
+						Label(MetaStrong, "Needs you", theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true))
+						theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", counterIdx, counterTotal), theme.Roles.TextFaint)).Style(mygostyle.SingleLine(true))
 					})
 					if counterTotal > 1 {
 						mobileTakeoverIconButton("m-clarify-prev-"+req.Key(), "Previous", mobileChevronUpSVG, func() {
@@ -555,14 +554,14 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 			// 2. Title + relative timestamp, context, and a distinct prompt
 			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
 				takeoverTitle(cardTitle)
-				Label(Meta, relTime, p.TextFaint).Style(mygostyle.SingleLine(true))
+				Label(Meta, relTime, theme.Roles.TextFaint).Style(mygostyle.SingleLine(true))
 				desc := strings.TrimSpace(req.Description)
 				prompt := strings.TrimSpace(q.Prompt)
 				if desc != "" && desc != cardTitle {
-					Label(Body, desc, p.TextSecondary).Style(mygostyle.Margin(4, 0, 0, 0))
+					Label(Body, desc, theme.Roles.TextSecondary).Style(mygostyle.Margin(4, 0, 0, 0))
 				}
 				if prompt != "" && prompt != cardTitle && prompt != desc {
-					Label(RowTitle, prompt, p.Text).Style(mygostyle.Margin(6, 0, 0, 0))
+					Label(RowTitle, prompt, theme.Roles.Text).Style(mygostyle.Margin(6, 0, 0, 0))
 				}
 			})
 
@@ -660,10 +659,10 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 				mobileTakeoverMinimizeButton(s, p, threadID, req.Key())
 			})
 			if req.Description != "" {
-				Label(Body, req.Description, p.TextSecondary)
+				Label(Body, req.Description, theme.Roles.TextSecondary)
 			}
 			if req.EnvFile == "" { // which an agent can read
-				Label(Meta, "Values are never exposed to the model.", p.TextMuted)
+				Label(Meta, "Values are never exposed to the model.", theme.Roles.TextMuted)
 			}
 		})
 
@@ -674,7 +673,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 			valSig := s.envDraftSig(dKey, f.DefaultVal)
 
 			ui.Column().Key("env-field-"+dKey).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).Children(func() {
-				Label(Mono, f.Key, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Padding(0, 4))
+				Label(Mono, f.Key, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Padding(0, 4))
 				if f.URL != "" {
 					// The link has its own line, so the destination host shows whole.
 					urlStr := f.URL
@@ -689,14 +688,14 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 							AccessLabel: "Get key " + urlStr,
 						}, func(mygostyle.Color) {
 							ui.Text("Get key").Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-							Label(Meta, "· "+dest, p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+							Label(Meta, "· "+dest, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
 						}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -8), mygostyle.Shrink(1)).OnClick(func() {
 							c.OpenURL(urlStr)
 						})
 					})
 				}
 				if f.Description != "" {
-					Label(Meta, f.Description, p.TextMuted).Style(mygostyle.Padding(0, 4))
+					Label(Meta, f.Description, theme.Roles.TextMuted).Style(mygostyle.Padding(0, 4))
 				}
 
 				var trailing func()
@@ -763,7 +762,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 			}
 		}
 		if note := state.SecretNote(req, crew); note != "" {
-			Label(Meta, note, p.TextSecondary)
+			Label(Meta, note, theme.Roles.TextSecondary)
 		}
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 			guard(Button("env-save-thread-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Save to Thread"}), save(protocol.EnvScopeThread)).

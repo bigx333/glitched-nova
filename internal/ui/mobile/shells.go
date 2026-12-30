@@ -323,10 +323,8 @@ func newShellPlaces(st *state.AppState, threadID string) []terminals.Place {
 		p := terminals.Place{ThreadID: threadID}
 		if th, ok := chatThread(st, threadID); ok {
 			p.HostID, p.Root = th.HostID, th.WorktreePath
-			for _, pr := range st.Projects {
-				if pr.ID == th.ProjectID {
-					p.HostID, p.Root = cmp.Or(p.HostID, pr.HostID), cmp.Or(p.Root, pr.RootPath)
-				}
+			if pr, ok := st.ProjectOfThread(th); ok {
+				p.HostID, p.Root = cmp.Or(p.HostID, pr.HostID), cmp.Or(p.Root, pr.RootPath)
 			}
 		}
 		if !st.IsRemoteHost(p.HostID) {

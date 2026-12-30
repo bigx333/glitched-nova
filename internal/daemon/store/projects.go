@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -83,6 +84,9 @@ func (s *Store) GetProject(ctx context.Context, id string) (protocol.Project, er
 			return err
 		}
 		proj.Setup = setup
+		if err := hydrateProjectPlaces(ctx, reader, &proj); err != nil {
+			return err
+		}
 		return hydrateProjectGitHub(ctx, reader, &proj)
 	})
 	return proj, err
@@ -146,7 +150,7 @@ func (s *Store) ListProjectsByHost(ctx context.Context, p protocol.ProjectListPa
 			if setup, err := getProjectSetupConn(ctx, reader, proj.ID); err == nil {
 				proj.Setup = setup
 			}
-			if err := hydrateProjectGitHub(ctx, reader, &proj); err != nil {
+			if err := cmp.Or(hydrateProjectGitHub(ctx, reader, &proj), hydrateProjectPlaces(ctx, reader, &proj)); err != nil {
 				return err
 			}
 			projects = append(projects, proj)

@@ -36,64 +36,15 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 			sheetInset().Style(mygostyle.Gap(16)).Children(func() {
-				ui.Column().Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
-					SectionLabel(theme.SectionLabelSpec{Title: "Reasoning effort"})
-					type effortPick struct {
-						levels   []thread.EffortChoice
-						selected int
+				renderEffortAndSpeed(st, s, func() modelSettings {
+					prov, model, effort, speed, hostID, _ := configOf()
+					return modelSettings{hostID, prov, model, effort, speed}
+				}, func(p protocol.ThreadUpdateParams) {
+					if p.Speed != nil {
+						s.SpeedChangedAt = ui.Current().Now()
 					}
-					ui.DynamicOnFunc(func() effortPick {
-						_ = st.Track(state.DomainThreads, state.DomainData)
-						_ = s.track()
-						prov, model, effort, _, hostID, _ := configOf()
-						levels := thread.EffortChoices(st, hostID, prov, model)
-						// None is selected if the provider doesn't have the thread's.
-						want := cmp.Or(effort, protocol.EffortMedium)
-						return effortPick{levels, slices.IndexFunc(levels, func(l thread.EffortChoice) bool { return l.ID == want })}
-					}, func(pick effortPick) {
-						choose := func(i int) {
-							_, _, _, _, _, th := configOf()
-							changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{Effort: &pick.levels[i].ID})
-						}
-						if len(pick.levels) <= 4 {
-							segments := make([]Segment, len(pick.levels))
-							for i, l := range pick.levels {
-								segments[i].Label = l.Label
-							}
-							Segmented("mobile-effort-seg", pick.selected, segments, choose)
-							return
-						}
-						// More don't fit beside each other on a small phone.
-						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(8)).Children(func() {
-							for i, l := range pick.levels {
-								ChoiceChip("mobile-effort-"+string(l.ID), ChoiceChipSpec{Label: l.Label, Selected: i == pick.selected}).OnClick(func() {
-									mygo.Haptics.Selection()
-									choose(i)
-								})
-							}
-						})
-					}, func(a, b effortPick) bool { return a.selected == b.selected && slices.Equal(a.levels, b.levels) })
-				})
-
-				// Fast and Superfast show only when the selected model supports them.
-				ui.Dynamic(func() {
-					_ = st.Track(state.DomainThreads, state.DomainData)
-					_ = s.track()
-					curProv, curModel, _, curSpeed, hostID, th := configOf()
-					if curMod, ok := findMobileModelInfo(st, hostID, curProv, curModel); ok && modelHasAnySpeed(curMod) {
-						ui.Column().Key("mobile-speed-section").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
-							SectionLabel(theme.SectionLabelSpec{Title: "Speed"})
-							ui.Row().Key("mobile-speed-toggles").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
-								renderSpeedChoiceButton(theme.Current(), s, st, th, curSpeed, protocol.ModelSpeedStandard, "Standard")
-								if slices.Contains(curMod.Speeds, protocol.ModelSpeedFast) {
-									renderSpeedChoiceButton(theme.Current(), s, st, th, curSpeed, protocol.ModelSpeedFast, "Fast")
-								}
-								if slices.Contains(curMod.Speeds, protocol.ModelSpeedUltrafast) {
-									renderSpeedChoiceButton(theme.Current(), s, st, th, curSpeed, protocol.ModelSpeedUltrafast, "Superfast")
-								}
-							})
-						})
-					}
+					_, _, _, _, _, th := configOf()
+					changeThreadSettings(st, s, th, p)
 				})
 
 				SectionLabel(theme.SectionLabelSpec{Title: "Model"}).Style(mygostyle.Margin(0, 0, -4, 0))
@@ -150,6 +101,75 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 	})
 }
 
+type modelSettings struct {
+	hostID, provID, modelID string
+	effort                  protocol.ReasoningEffort
+	speed                   protocol.ModelSpeed
+}
+
+// renderEffortAndSpeed lets the user choose both for the model of now, which
+// may have no other speed.
+func renderEffortAndSpeed(st *state.AppState, s *Shell, now func() modelSettings, change func(protocol.ThreadUpdateParams)) {
+	shown := func() modelSettings {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = s.track()
+		return now()
+	}
+	ui.Column().Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+		SectionLabel(theme.SectionLabelSpec{Title: "Reasoning effort"})
+		type effortPick struct {
+			levels   []thread.EffortChoice
+			selected int
+		}
+		ui.DynamicOnFunc(func() effortPick {
+			m := shown()
+			levels := thread.EffortChoices(st, m.hostID, m.provID, m.modelID)
+			// None is selected if the provider doesn't have the thread's.
+			want := cmp.Or(m.effort, protocol.EffortMedium)
+			return effortPick{levels, slices.IndexFunc(levels, func(l thread.EffortChoice) bool { return l.ID == want })}
+		}, func(pick effortPick) {
+			choose := func(i int) { change(protocol.ThreadUpdateParams{Effort: &pick.levels[i].ID}) }
+			if len(pick.levels) <= 4 {
+				segments := make([]Segment, len(pick.levels))
+				for i, l := range pick.levels {
+					segments[i].Label = l.Label
+				}
+				Segmented("mobile-effort-seg", pick.selected, segments, choose)
+				return
+			}
+			// More don't fit beside each other on a small phone.
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(8)).Children(func() {
+				for i, l := range pick.levels {
+					ChoiceChip("mobile-effort-"+string(l.ID), ChoiceChipSpec{Label: l.Label, Selected: i == pick.selected}).OnClick(func() {
+						mygo.Haptics.Selection()
+						choose(i)
+					})
+				}
+			})
+		}, func(a, b effortPick) bool { return a.selected == b.selected && slices.Equal(a.levels, b.levels) })
+	})
+
+	// Fast and Superfast show only when the selected model supports them.
+	ui.Dynamic(func() {
+		m := shown()
+		mod, ok := findMobileModelInfo(st, m.hostID, m.provID, m.modelID)
+		if !ok || !modelHasAnySpeed(mod) {
+			return
+		}
+		ui.Column().Key("mobile-speed-section").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+			SectionLabel(theme.SectionLabelSpec{Title: "Speed"})
+			ui.Row().Key("mobile-speed-toggles").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+				for _, sp := range []protocol.ModelSpeed{protocol.ModelSpeedStandard, protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast} {
+					if modelSupportsSpeed(mod, sp) {
+						label, _, _ := speedModeVisuals(sp)
+						renderSpeedChoiceButton(theme.Current(), m.speed, sp, label, func() { change(protocol.ThreadUpdateParams{Speed: &sp}) })
+					}
+				}
+			})
+		})
+	})
+}
+
 // sheetScrollBottom is the space under the last item of a scrolling sheet,
 // so it clears the sheet's bottom edge when scrolled to the end.
 const sheetScrollBottom float32 = 32
@@ -158,14 +178,16 @@ const sheetScrollBottom float32 = 32
 // their electric hue as a tonal fill when selected; Standard is neutral.
 func renderSpeedChoiceButton(
 	p theme.Palette,
-	s *Shell,
-	st *state.AppState,
-	th *protocol.Thread,
 	curSpeed, speed protocol.ModelSpeed,
 	label string,
+	choose func(),
 ) {
 	active := curSpeed == speed
 	electric := speed != protocol.ModelSpeedStandard
+	share := float32(4)
+	if speed == protocol.ModelSpeedUltrafast {
+		share = 5 // "Superfast" doesn't fit in a third of 320 points.
+	}
 	fill, ink, iconInk := p.Hover, p.TextSecondary, p.TextMuted
 	if active {
 		fill, ink = p.Active, p.Text
@@ -195,13 +217,12 @@ func renderSpeedChoiceButton(
 			ui.Text(label).Style(mygostyle.SingleLine(true))
 		})
 	}).
-		Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).
+		Style(mygostyle.Grow(share), mygostyle.Basis(0), mygostyle.MinWidth(0)).
 		Label(label).
 		Checked(active).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			s.SpeedChangedAt = ui.Current().Now()
-			changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{Speed: &speed})
+			choose()
 		})
 }
 
@@ -410,9 +431,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		if th.ModelID != "" {
 			modelID = th.ModelID
 		}
-		if th.Effort != "" {
-			effort = th.Effort
-		}
+		effort = th.Effort
 		if th.Speed != "" {
 			speed = th.Speed
 		}
@@ -440,6 +459,12 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		perm = th.PermissionMode
 	} else if perm == "" {
 		perm = protocol.PermissionSupervised
+	}
+	if effort == "" {
+		effort = protocol.EffortMedium
+		if st != nil && st.Preferences.DefaultEffort != "" {
+			effort = st.Preferences.DefaultEffort
+		}
 	}
 	if speed != protocol.ModelSpeedStandard {
 		if mod, ok := findMobileModelInfo(st, hostID, provID, modelID); !ok || !modelSupportsSpeed(mod, speed) {
