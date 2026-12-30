@@ -209,6 +209,8 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 		t.Errorf("wrote %+v", w)
 	}
 	st.Modal = nil
+	st.Touch(state.DomainModal)
+	advanceFrames(tt, 200*time.Millisecond)
 	press(t, tt, "Reload file") // now it is read there
 	wantTexts(t, tt, "Discard")
 	wantNoTexts(t, tt, "From crew worktree: Crew")
