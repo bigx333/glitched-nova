@@ -1006,7 +1006,7 @@ func TestNormalizeLaunchHostID(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
-		{ID: "host-vps-1", Name: "Prod VPS", Kind: protocol.HostKindMachine},
+		{ID: "host-vps-1", Name: "Prod VPS", Kind: protocol.HostKindMachine, Enabled: true},
 		{
 			ID:      "host-boat-1",
 			Name:    "boat-api",
@@ -1767,7 +1767,7 @@ func TestAddProjectModalStateAndFindExistingProject(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true},
-		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine},
+		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine, Enabled: true},
 	}
 
 	// OpenAddProjectModal populates fields and increments OpenSeq.
@@ -1824,7 +1824,7 @@ func TestAddProjectModalStateAndFindExistingProject(t *testing.T) {
 	// FindExistingProject matches cleaned path, RepoIdentity, and Repos[] within host scope.
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true},
-		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine},
+		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine, Enabled: true},
 	}
 	st.UpsertProject(protocol.Project{
 		ID:           "p-local",

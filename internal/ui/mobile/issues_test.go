@@ -343,6 +343,12 @@ func TestPhoneIssueForm(t *testing.T) {
 	}
 	f.title.Set("Broken on the phone")
 	f.desc.Set("Steps:\n1. Open it")
+	f.project.Set("gone") // as with its machine disabled meanwhile
+	tt.Frame()
+	tapByLabel(t, tt, "Create issue")
+	if len(hub.issues) != 3 || !is.formSheet.Peek() {
+		t.Fatal("made an issue for a project that is gone")
+	}
 	tapByLabel(t, tt, "Project Site")
 	f.priority.Set(protocol.IssuePriorityUrgent)
 	f.assignee.Set(" Release Captain ")
@@ -550,7 +556,7 @@ func TestPhoneIssueStartsThread(t *testing.T) {
 // The new thread is for the issue's project, on a machine that has it.
 func TestPhoneIssueStartsThreadInItsProject(t *testing.T) {
 	_, st, sh, tt := issuePhone(t)
-	st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine})
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine, Enabled: true})
 	st.Projects = []protocol.Project{{ID: "p2", Name: "Site", RootPath: "/site"}, {ID: "p1", Name: "Nova", RootPath: "/nova"}}
 	for _, host := range []string{"", "box"} {
 		st.Projects[1].HostID = host

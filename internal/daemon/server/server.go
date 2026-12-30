@@ -209,6 +209,9 @@ type Server struct {
 	remoteIndexMu      sync.RWMutex
 	remoteThreads      map[string]string
 	remoteThreadMeta   map[string]protocol.Thread
+	threadRoutes       map[string]string
+	disputedThreads    map[string][]string // the machines that have one, see findThread
+	threadRecordMu     sync.Mutex          // no thread is put on record and disputed at once
 	remoteProjects     map[string]string
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
@@ -218,7 +221,7 @@ type Server struct {
 	remoteSubagentOwners map[string]string
 
 	remoteHistorySyncMu sync.Mutex
-	remoteHistorySync   map[string]*remoteHistorySyncState
+	remoteHistorySync   map[remoteHistorySyncKey]*remoteHistorySyncState
 
 	prBodyMu    sync.Mutex
 	prBodyLocks map[string]*sync.Mutex
@@ -281,6 +284,7 @@ type Server struct {
 	// replyActionLocks serializes presses of one reply action.
 	replyActionLocks  *orchestrator.KeyedLock
 	subagentPeerLocks *orchestrator.KeyedLock
+	moves sync.Map // threads that are being moved, to the name of the machine they go to
 	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
@@ -556,6 +560,8 @@ func New(cfg Config) (*Server, error) {
 		lookups:                  make(map[string]int),
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
+		threadRoutes:             make(map[string]string),
+		disputedThreads:          make(map[string][]string),
 		remoteProjects:           make(map[string]string),
 		remoteTerms:              make(map[string]string),
 		remoteReqs:               make(map[string]string),
@@ -564,7 +570,7 @@ func New(cfg Config) (*Server, error) {
 		remoteVisuals:            make(map[string]remoteVisualOwner),
 		visualCopies:             make(map[visualCopyJob]bool),
 		remoteSubagentOwners:     make(map[string]string),
-		remoteHistorySync:        make(map[string]*remoteHistorySyncState),
+		remoteHistorySync:        make(map[remoteHistorySyncKey]*remoteHistorySyncState),
 		prBodyLocks:              make(map[string]*sync.Mutex),
 		tickets:                  make(map[string]wsTicket),
 		conns:                    make(map[*wsConn]struct{}),
@@ -2193,10 +2199,16 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	reqCtx, looked := c.server.withRequestVia(reqCtx, req)
 	var res any
 	var err error
+	done := false
 	if c.scope != protocol.ScopeFull {
 		req, err = c.server.holdAgentRPC(reqCtx, req)
+		if errors.As(err, new(heldElsewhere)) {
+			if r, ok, herr := c.server.viaHub(reqCtx, req); ok {
+				res, err, done = r, herr, true
+			}
+		}
 	}
-	if err == nil {
+	if err == nil && !done {
 		res, err = c.server.dispatchRPC(reqCtx, req)
 	}
 	looked()

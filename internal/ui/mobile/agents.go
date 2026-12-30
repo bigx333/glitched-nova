@@ -604,6 +604,12 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 						_ = s.track()
 						_ = st.Track(state.DomainData)
 						p := theme.Current()
+						if st.HostDisabled(s.NewCaptainHostID) {
+							sheetInset().Children(func() {
+								Notice(theme.ToneWarning, st.HostDisplayName(s.NewCaptainHostID)+" is disabled. Choose another host.")
+							})
+							return
+						}
 						projects := st.ProjectsForHost(s.NewCaptainHostID)
 						if len(projects) == 0 {
 							if step, ok := thread.UnansweredStep(st, s.NewCaptainHostID, phoneRunCall(st)); ok {
@@ -679,7 +685,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 			_ = s.track()
 			_ = st.Track(state.DomainData)
 			missingProject := strings.TrimSpace(s.NewCaptainProjectID) == ""
-			launchDisabled := s.NewCaptainBusy || missingProject || s.NewCaptainHostID == ""
+			launchDisabled := s.NewCaptainBusy || missingProject || s.NewCaptainHostID == "" || st.HostDisabled(s.NewCaptainHostID)
 			launchLbl := "Launch Captain"
 			if s.NewCaptainBusy {
 				launchLbl = "Launching…"

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,7 +145,7 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 		if p.WorktreeMode == "checkout" {
 			useFolderOf(&p, share)
 		} else {
-			p.ProjectID = share.ProjectID
+			p.ProjectID = cmp.Or(p.ProjectID, share.ProjectID)
 		}
 	}
 	if c.ProjectName != "" && p.WorktreePath == "" && p.WorktreeMode != "scratch" {
@@ -156,6 +157,13 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 			return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Project %q isn't on %s. Clone it there first.", c.ProjectName, c.Machine)
 		}
 		p.ProjectID = id
+	}
+	if p.ProjectID != "" {
+		if _, err := s.store.GetProject(ctx, p.ProjectID); errors.Is(err, store.ErrNotFound) {
+			return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Project %q isn't on %s.", p.ProjectID, c.Machine)
+		} else if err != nil {
+			return protocol.Thread{}, err
+		}
 	}
 	if p.WorktreeMode == "" && p.WorktreePath == "" {
 		p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
@@ -650,7 +658,14 @@ func (s *Server) deliverCrewReports(ctx context.Context) {
 		byTarget[r.TargetID] = append(byTarget[r.TargetID], r)
 	}
 	for _, target := range order {
-		if hostID := s.resolveThreadHost(ctx, target); hostID != "" {
+		// Nobody gets those for a Captain that is no longer on record.
+		hostID := ""
+		if _, err := s.store.GetThread(ctx, target); err == nil {
+			hostID = s.resolveThreadHost(ctx, target)
+		} else if hostID, err = s.crewOnRecord(ctx, target); err != nil {
+			continue
+		}
+		if hostID != "" {
 			s.deliverElsewhere(target, hostID, byTarget[target])
 			continue
 		}

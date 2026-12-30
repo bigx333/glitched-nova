@@ -123,9 +123,6 @@ func TestPhoneGetsStarted(t *testing.T) {
 	if tt.HasText("Get started") {
 		t.Error("says what is missing before the hub has answered")
 	}
-	if h, ok := st.HostByID("host-boat-1"); ok {
-		h.Enabled = true
-	}
 	st.ProjectsListed = true
 	sh.DraftHostID = "host-boat-1"
 	sh.touch()

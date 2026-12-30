@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/url"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/issueboard"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -32,6 +34,7 @@ type issuesUI struct {
 
 	filters issueFilters
 	picking issuePicking
+	board   issueBoard
 	relate  issueRelate
 
 	stateSheet, prioritySheet, labelsSheet *ui.Signal[bool]
@@ -45,13 +48,13 @@ func newIssuesUI() *issuesUI {
 	return &issuesUI{
 		open: ui.NewSignal(""), search: ui.NewSignal(""), project: ui.NewSignal(""),
 		more: make(map[string]int), moreRev: ui.NewSignal(0), scroll: ui.NewScrollState(), refreshing: ui.NewSignal(false),
-		filters: newIssueFilters(), picking: newIssuePicking(), relate: newIssueRelate(), stateSheet: ui.NewSignal(false), prioritySheet: ui.NewSignal(false), labelsSheet: ui.NewSignal(false),
+		filters: newIssueFilters(), picking: newIssuePicking(), board: newIssueBoard(), relate: newIssueRelate(), stateSheet: ui.NewSignal(false), prioritySheet: ui.NewSignal(false), labelsSheet: ui.NewSignal(false),
 		formSheet: ui.NewSignal(false), formFor: ui.NewSignal(""), forms: make(map[string]*issueForm),
 	}
 }
 
 func (is *issuesUI) sheets() []*ui.Signal[bool] {
-	return []*ui.Signal[bool]{is.stateSheet, is.prioritySheet, is.labelsSheet, is.formSheet, is.filters.open, is.picking.sheet, is.relate.open}
+	return []*ui.Signal[bool]{is.stateSheet, is.prioritySheet, is.labelsSheet, is.formSheet, is.filters.open, is.picking.sheet, is.relate.open, is.board.moveSheet}
 }
 
 func (is *issuesUI) closeSheets() {
@@ -74,6 +77,7 @@ func (is *issuesUI) leaveHub() {
 	clear(is.more)
 	is.closeSheets()
 	is.picking.stop()
+	is.board.leaveHub()
 	is.refreshing.Set(false)
 	is.talk = is.talk.OnlyDrafts()
 }
@@ -83,10 +87,11 @@ const (
 	issueRowsMore  = 50
 )
 
-// issueRow is all that a row of the Issues tab shows.
+// issueRow is all that a row of the Issues tab shows. card is what else a card
+// of the board shows, to tell when it changes.
 type issueRow struct {
-	id, code, title, meta string
-	priority              protocol.IssuePriority
+	id, code, title, meta, card string
+	priority                    protocol.IssuePriority
 }
 
 type issueGroup struct {
@@ -103,10 +108,12 @@ type issuesView struct {
 	groups  []issueGroup
 }
 
+func (g issueGroup) equal(o issueGroup) bool {
+	return g.state == o.state && g.total == o.total && slices.Equal(g.rows, o.rows)
+}
+
 func (v issuesView) equal(o issuesView) bool {
-	return v.waiting == o.waiting && v.why == o.why && v.any == o.any && slices.EqualFunc(v.groups, o.groups, func(a, b issueGroup) bool {
-		return a.state == b.state && a.total == b.total && slices.Equal(a.rows, b.rows)
-	})
+	return v.waiting == o.waiting && v.why == o.why && v.any == o.any && slices.EqualFunc(v.groups, o.groups, issueGroup.equal)
 }
 
 func closedIssueState(st protocol.IssueState) bool {
@@ -118,11 +125,13 @@ func newIssuesView(st *state.AppState, is *issuesUI) issuesView {
 	shown := all
 	shown.Query, shown.ProjectID = is.search.Get(), is.project.Get()
 	shown.StateID, shown.LabelID, shown.Priority = is.filters.state.Get(), is.filters.label.Get(), is.filters.priority.Get()
-	return is.viewOf(st, all, shown)
+	return is.viewOf(st, all, shown, is.board.on.Get())
 }
 
-// viewOf has the issues that pass shown, by state, of a list that has all.
-func (is *issuesUI) viewOf(st *state.AppState, all, shown state.IssueFilter) issuesView {
+// viewOf has the issues that pass shown, by state, of a list that has all. For
+// the board it also has the states without issues, and doesn't fold the closed
+// ones.
+func (is *issuesUI) viewOf(st *state.AppState, all, shown state.IssueFilter, board bool) issuesView {
 	states, issues := st.OrderedIssueStates(), shown.Of(st.Issues)
 	v := issuesView{any: len(all.Of(st.Issues)) > 0}
 	if v.waiting = states == nil || !v.any && !st.IssuesListed(); v.waiting {
@@ -131,19 +140,15 @@ func (is *issuesUI) viewOf(st *state.AppState, all, shown state.IssueFilter) iss
 	for _, ws := range states {
 		g := issueGroup{state: ws, more: shown.CaptainID + "/" + ws.ID}
 		show := is.more[g.more]
-		if !closedIssueState(ws) || strings.TrimSpace(shown.Query) != "" || shown.StateID != "" {
+		if board || !closedIssueState(ws) || strings.TrimSpace(shown.Query) != "" || shown.StateID != "" {
 			show += issueRowsFirst
 		}
-		for _, iss := range issues {
-			if iss.StateID != ws.ID {
-				continue
-			}
-			g.total++
-			if len(g.rows) < show {
-				g.rows = append(g.rows, newIssueRow(st, iss, shown.ProjectID == ""))
-			}
+		column := issueboard.Column(issues, ws.ID)
+		g.total = len(column)
+		for _, iss := range column[:min(show, g.total)] {
+			g.rows = append(g.rows, newIssueRow(st, iss, shown.ProjectID == ""))
 		}
-		if g.total > 0 {
+		if g.total > 0 || board && (shown.StateID == "" || shown.StateID == ws.ID) {
 			v.groups = append(v.groups, g)
 		}
 	}
@@ -161,7 +166,11 @@ func newIssueRow(st *state.AppState, iss protocol.Issue, withProject bool) issue
 	if names := issueLabelNames(st, &iss); names != "" {
 		meta = append(meta, names)
 	}
-	return issueRow{id: iss.ID, code: iss.Code, title: iss.Title, meta: strings.Join(meta, " · "), priority: iss.Priority}
+	card := fmt.Sprintf("%q %d", iss.Assignee, len(iss.LinkedThreadIDs))
+	for _, lb := range st.IssueLabelsOf(iss.LabelIDs) {
+		card += fmt.Sprintf(" %q %s", lb.Name, lb.Color)
+	}
+	return issueRow{card: card, id: iss.ID, code: iss.Code, title: iss.Title, meta: strings.Join(meta, " · "), priority: iss.Priority}
 }
 
 func issuesOffline(st *state.AppState) bool {
@@ -186,22 +195,27 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 					ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 						searchField("mobile-issues-search", is.search, "Search issues…", "Search issues")
 					})
+					is.board.button()
 					is.filters.button()
 				})
 				renderIssueProjects(st, is)
 			})
-			ui.ScrollView().Key("mobile-issues-scroll").
-				TrackScroll(is.scroll).
-				PullToRefresh(is.refreshing, func() { refreshIssues(st, is) }).
-				Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
-				Children(func() {
-					ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 96, ScreenMargin), style.Gap(GroupGap)).Children(func() {
-						ui.Show(func() bool { return issuesOffline(st) && !view.Get().waiting }, func() {
-							Notice(theme.ToneWarning, "Not connected to the hub. This list may be out of date.")
+			ui.Show(func() bool { return is.board.on.Get() && view.Get().any && !view.Get().waiting }, func() {
+				renderIssueBoard(st, s, view)
+			}, func() {
+				ui.ScrollView().Key("mobile-issues-scroll").
+					TrackScroll(is.scroll).
+					PullToRefresh(is.refreshing, func() { refreshIssues(st, is) }).
+					Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
+					Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 96, ScreenMargin), style.Gap(GroupGap)).Children(func() {
+							ui.Show(func() bool { return issuesOffline(st) && !view.Get().waiting }, func() {
+								Notice(theme.ToneWarning, "Not connected to the hub. This list may be out of date.")
+							})
+							ui.Dynamic(func() { renderIssueGroups(st, s, view.Get()) })
 						})
-						ui.Dynamic(func() { renderIssueGroups(st, s, view.Get()) })
 					})
-				})
+			})
 			ui.Show(is.picking.on.Get, func() { renderIssuePickBar(s, view, picked) })
 		})
 		renderIssuePickSheet(st, is, picked)
@@ -300,14 +314,8 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 			Button("mobile-issues-empty-cta", ButtonSpec{Variant: ButtonPrimary, Icon: "plus", Label: "Create an issue"}).OnClick(func() { openIssueForm(st, is, "") })
 		}})
 		return
-	case len(v.groups) == 0:
-		EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No issues match", Body: "Nothing matches the search and the filters.", Action: func() {
-			Button("mobile-issues-reset", ButtonSpec{Variant: ButtonSecondary, Label: "Show all issues"}).OnClick(func() {
-				is.search.Set("")
-				is.project.Set("")
-				is.filters.clear()
-			})
-		}})
+	case !v.matches():
+		is.renderNoMatch()
 		return
 	}
 	picking := is.picking.on.Get()
@@ -315,16 +323,28 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 		var trailing func()
 		if i == 0 && !picking {
 			trailing = func() {
-				Button("mobile-issues-select", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Select", AccessLabel: "Select issues"}).
-					Style(style.Margin(-16, -8, -16, 0)). // no higher than the label, so that the list stays where it is
-					OnClick(func() {
-						mygo.Haptics.Selection()
-						is.picking.start("")
-					})
+				is.selectButton().Style(style.Margin(-16, -8, -16, 0)) // no higher than the label, so that the list stays where it is
 			}
 		}
 		renderIssueGroup(is, g, &is.picking, picking, trailing)
 	}
+}
+
+func (is *issuesUI) renderNoMatch() {
+	EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No issues match", Body: "Nothing matches the search and the filters.", Action: func() {
+		Button("mobile-issues-reset", ButtonSpec{Variant: ButtonSecondary, Label: "Show all issues"}).OnClick(func() {
+			is.search.Set("")
+			is.project.Set("")
+			is.filters.clear()
+		})
+	}})
+}
+
+func (is *issuesUI) selectButton() ui.Element {
+	return Button("mobile-issues-select", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Select", AccessLabel: "Select issues"}).OnClick(func() {
+		mygo.Haptics.Selection()
+		is.picking.start("")
+	})
 }
 
 // renderIssueGroup has the issues of one state. Without pick, they can't be
@@ -336,45 +356,31 @@ func renderIssueGroup(is *issuesUI, g issueGroup, pick *issuePicking, picking bo
 			for _, row := range g.rows {
 				renderIssueRow(is, row, g.state.Name, pick, picking)
 			}
-			left := g.total - len(g.rows)
-			if left == 0 {
-				return
+			if left := g.total - len(g.rows); left > 0 {
+				renderIssuesMore(is, g, left)
 			}
-			title, count := "Show more", strconv.Itoa(left)+" left"
-			if len(g.rows) == 0 {
-				title, count = "Show "+strings.ToLower(g.state.Name), strconv.Itoa(left)
-			}
-			GroupRow("issues-more-"+g.state.ID, GroupRowSpec{Title: title, Value: count, AccessLabel: title + ", " + count}).OnClick(func() {
-				mygo.Haptics.Selection()
-				is.more[g.more] += issueRowsMore
-				is.moreRev.Set(is.moreRev.Peek() + 1)
-			})
 		})
+	})
+}
+
+// renderIssuesMore is the row that shows more of the issues of a state.
+func renderIssuesMore(is *issuesUI, g issueGroup, left int) {
+	title, count := "Show more", strconv.Itoa(left)+" left"
+	if len(g.rows) == 0 {
+		title, count = "Show "+strings.ToLower(g.state.Name), strconv.Itoa(left)
+	}
+	GroupRow("issues-more-"+g.state.ID, GroupRowSpec{Title: title, Value: count, AccessLabel: title + ", " + count}).OnClick(func() {
+		mygo.Haptics.Selection()
+		is.more[g.more] += issueRowsMore
+		is.moreRev.Set(is.moreRev.Peek() + 1)
 	})
 }
 
 func renderIssueRow(is *issuesUI, it issueRow, stateName string, pick *issuePicking, picking bool) {
 	RowSeparator(ScreenMargin + IconRow + rowGap)
 	row := ui.Row().Key("issue-"+it.id).
-		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
-		Role(ui.RoleButton).
-		Label(it.code + " " + it.title + ", " + stateName + ", " + state.IssuePriorityLabel(it.priority) + " priority").
-		OnClick(func() {
-			mygo.Haptics.Selection()
-			if picking {
-				pick.toggle(it.id)
-			} else {
-				is.open.Set(it.id)
-			}
-		})
-	if picking {
-		row.Checked(func() bool { return pick.has(it.id) })
-	} else if pick != nil {
-		row.OnLongPress(func() {
-			mygo.Haptics.Selection()
-			pick.start(it.id)
-		})
-	}
+		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center))
+	issueTaps(is, row, it, stateName, pick, picking)
 	PressFill(row, theme.Palette{}).Children(func() {
 		if picking {
 			pickCircle(func() bool { return pick.has(it.id) })
@@ -386,6 +392,29 @@ func renderIssueRow(is *issuesUI, it issueRow, stateName string, pick *issuePick
 			theme.Tabular(Label(Meta, it.meta, style.Color{})).Style(style.SingleLine(true))
 		})
 	})
+}
+
+// issueTaps has a tap on el open the issue, or select it, and a long press
+// start to select.
+func issueTaps(is *issuesUI, el ui.Element, it issueRow, stateName string, pick *issuePicking, picking bool) {
+	el.Role(ui.RoleButton).
+		Label(it.code + " " + it.title + ", " + stateName + ", " + state.IssuePriorityLabel(it.priority) + " priority").
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			if picking {
+				pick.toggle(it.id)
+			} else {
+				is.open.Set(it.id)
+			}
+		})
+	if picking {
+		el.Checked(func() bool { return pick.has(it.id) })
+	} else if pick != nil {
+		el.OnLongPress(func() {
+			mygo.Haptics.Selection()
+			pick.start(it.id)
+		})
+	}
 }
 
 func issuePriorityIcon(pr protocol.IssuePriority) {
@@ -773,6 +802,7 @@ func openIssueForm(st *state.AppState, is *issuesUI, id string) {
 	key := st.ActiveHub.ID + " " + id
 	if f := is.forms[key]; f == nil || !f.written() && !f.busy.Peek() {
 		was := protocol.Issue{ProjectID: is.project.Peek(), Priority: protocol.IssuePriorityMedium}
+		was.StateID = is.board.shown(st)
 		if id != "" {
 			cur := st.FindIssue(id)
 			if cur == nil {
@@ -909,7 +939,7 @@ func renderIssueChips[T comparable](title string, value *ui.Signal[T], choices f
 func saveIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm) {
 	id, title := f.was.ID, strings.TrimSpace(f.title.Peek())
 	desc := f.desc.Peek()
-	if title == "" || f.busy.Peek() || st.Backend == nil {
+	if title == "" || f.busy.Peek() || st.Backend == nil || id == "" && st.RefuseGoneProject(f.project.Peek()) {
 		return
 	}
 	done := func(iss protocol.Issue) {
