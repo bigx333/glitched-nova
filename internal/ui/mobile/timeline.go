@@ -266,6 +266,8 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				// Another list of the same chat may have come first.
 				if s.contents.view.Peek() == view {
 					s.contents.open.Set(false)
+					s.contents.view.Set(nil)
+					s.contents.at = nil
 				}
 			})
 			renderJumpToLatest(list.AtEnd, func() {
