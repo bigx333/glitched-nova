@@ -6436,16 +6436,29 @@ func (e *Engine) threadBusy(thread protocol.Thread) bool {
 	return thread.Status == protocol.ThreadStatusWorking || e.hasActiveRun(thread.ID) || e.followUpPending(thread.ID)
 }
 
-// LockThread keeps messages and turns of a thread from starting until unlock.
-func (e *Engine) LockThread(threadID string) (unlock func()) {
-	return e.threadLocks.Lock(threadID)
+// LockThread keeps messages and turns of a thread from starting until unlock. It
+// waits for its turn until ctx ends.
+func (e *Engine) LockThread(ctx context.Context, threadID string) (unlock func(), err error) {
+	locked := make(chan func(), 1)
+	go func() { locked <- e.threadLocks.Lock(threadID) }()
+	select {
+	case unlock := <-locked:
+		return unlock, nil
+	case <-ctx.Done():
+		go func() { (<-locked)() }()
+		return nil, ctx.Err()
+	}
 }
 
 // ArchiveIfLast archives a thread, and its subagents if asked to. It returns a
 // conflict if the thread has a newer message than lastMessageID, one that waits,
 // or a turn that runs. No message gets in between.
 func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID string, subagents bool) error {
-	defer e.threadLocks.Lock(threadID)()
+	unlock, err := e.LockThread(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
 		return err

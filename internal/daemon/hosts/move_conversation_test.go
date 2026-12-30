@@ -417,4 +417,18 @@ func TestArchiveIfLast(t *testing.T) {
 			t.Errorf("%s: archived %v, %v, %v", name, now.Archived, err, gerr)
 		}
 	}
+	// A stop that hangs may have the lock.
+	unlock, err := e.hub.Engine().LockThread(ctx, e.thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	soon, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := e.hub.Engine().ArchiveIfLast(soon, e.thread.ID, "", true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("while the thread is locked: %v", err)
+	}
+	unlock()
+	if err := e.hub.Engine().ArchiveIfLast(ctx, e.thread.ID, "", true); err != nil {
+		t.Errorf("after it: %v", err)
+	}
 }

@@ -384,7 +384,7 @@ func MoveThreadToHost(
 	// 7. Archive source thread ONLY after destination thread has the conversation.
 	if params.ArchiveSource {
 		if aerr := archiveSource(ctx, localStore, runs, srcClient, srcThread.ID, lastMessageID(srcMessages)); isConflict(aerr) {
-			warnings = append(warnings, "the old thread stays active, because it has new messages or work that didn't go along")
+			warnings = append(warnings, "the old thread stays active, because something happened in it during the move")
 		} else if aerr != nil {
 			warnings = append(warnings, fmt.Sprintf("failed to archive the old thread: %v", aerr))
 		}
@@ -502,19 +502,23 @@ type LocalRuns interface {
 	StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error
 	HasActiveRun(threadID string) bool
 	CheckThreadModel(ctx context.Context, providerID, modelID string) error
-	LockThread(threadID string) (unlock func())
+	LockThread(ctx context.Context, threadID string) (unlock func(), err error)
 	ArchiveIfLast(ctx context.Context, threadID, lastMessageID string, subagents bool) error
 }
 
 // archiveSource archives the thread that was moved, or returns a conflict if
 // last isn't its last message any more.
 func archiveSource(ctx context.Context, localStore *store.Store, runs LocalRuns, srcClient *client.Client, threadID, last string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // The lock holds up messages.
+	defer cancel()
 	if srcClient == nil {
 		return runs.ArchiveIfLast(ctx, threadID, last, true)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // The lock holds up messages.
-	defer cancel()
-	defer runs.LockThread(threadID)() // The hub keeps no message for it meanwhile.
+	unlock, err := runs.LockThread(ctx, threadID) // The hub keeps no message for it meanwhile.
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	changed := protocol.NewRPCError(protocol.ErrCodeConflict, "something came after the last message that was copied", false)
 	if localStore != nil { // The hub keeps messages that its machine didn't take yet.
 		if waiting, err := localStore.WaitingMessages(ctx, threadID); err != nil {
