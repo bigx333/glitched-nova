@@ -23,6 +23,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
+	"glitched-nova/internal/ui/drive"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -1052,7 +1053,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 	}()
 }
 
-func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, leafID, tabID string, fs *filePaneState) {
+func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, leafID string, tab state.PaneTab, fs *filePaneState) {
 	if !fs.loaded.Peek() || fs.saving.Peek() || fs.cutOff.Peek() || fs.editorState == nil || fs.editorState.Buffer == nil {
 		return
 	}
@@ -1063,61 +1064,102 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 	var text strings.Builder
 	_, _ = buf.WriteTo(&text)
 	content := text.String()
-	fs.saving.Set(true)
-	fs.errMsg.Set("")
-	backend := st.Backend
-	rootPath := fs.rootPath
-	hostID := fs.hostID
+	relPath := fs.path
+	// write runs work off the UI thread, one at a time. It returns the digest of
+	// what it wrote.
+	write := func(work func(ctx context.Context) (string, error), done func(sha string), conflict func()) {
+		if fs.saving.Peek() {
+			return
+		}
+		fs.saving.Set(true)
+		fs.errMsg.Set("")
+		go func() {
+			sha, err := work(context.Background())
+			m.postUICtx(c, st, func() {
+				fs.saving.Set(false)
+				switch {
+				case conflict != nil && state.IsConflict(err):
+					conflict()
+				case err != nil:
+					fs.errMsg.Set(OpenFileErrText(err))
+					st.PushToast(state.ToastError, "Save failed", OpenFileErrText(err))
+				default:
+					done(sha)
+				}
+			})
+		}()
+	}
+	saved := func(sha string) {
+		if sha != "" || fs.kind == state.PaneDriveFile {
+			fs.sha256 = sha
+		}
+		buf.MarkSavedAt(sent)
+		dirty := fs.editorState.Buffer.Modified()
+		fs.editorState.Refresh()
+		fs.dirty.Set(dirty)
+		setPaneTabDirty(st, threadID, leafID, tab.ID, dirty)
+		st.PushToast(state.ToastSuccess, "Saved", filepath.Base(relPath))
+	}
+
+	if fs.kind == state.PaneDriveFile && fs.volumeID != "" {
+		hub, volID := st.PinHub(), fs.volumeID
+		// See protocol.DriveWriteParams for base.
+		put := func(ctx context.Context, name, message string, base *string) (string, error) {
+			var entry protocol.DriveEntry
+			err := hub.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
+				VolumeID: volID, Path: name, Content: content, Message: message, BaseSHA256: base,
+			}, &entry)
+			return entry.SHA256, err
+		}
+		over := func(base *string) func(context.Context) (string, error) {
+			return func(ctx context.Context) (string, error) { return put(ctx, relPath, "Updated "+relPath, base) }
+		}
+		keepBoth := func() {
+			var name string
+			write(func(ctx context.Context) (sha string, err error) {
+				for n := 2; n < 12; n++ {
+					name = drive.CopyName(relPath, n)
+					if sha, err = put(ctx, name, "Added "+name, new(string)); !state.IsConflict(err) {
+						return sha, err
+					}
+				}
+				return "", errors.New("There are files of all the names that were tried.")
+			}, func(string) {
+				st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+name)
+				// What was typed since is in no file yet, so it stays.
+				if fs.editorState.Buffer == buf && buf.Version() == sent.Version() {
+					m.loadFileContent(c, st, fs, threadID, tab, fs.hostID, fs.threadRoot)
+				}
+			}, nil)
+		}
+		ask := func() {
+			drive.AskConflict(st, relPath, func() { write(over(nil), saved, nil) }, keepBoth)
+		}
+		if base := fs.sha256; base != "" {
+			write(over(&base), saved, ask)
+		} else {
+			ask() // It can't be told whether the file has changed.
+		}
+		return
+	}
+
+	backend, rootPath, hostID, expectedSHA := st.Backend, fs.rootPath, fs.hostID, fs.sha256
 	if hostID == "" && !fs.leftBehind.Peek() {
 		hostID = resolveThreadHostID(st, threadID)
 	}
-	relPath := fs.path
-	expectedSHA := fs.sha256
-	kind := fs.kind
-	volID := fs.volumeID
-
-	go func() {
-		var saveErr error
-		var newSHA string
-
-		if kind == state.PaneDriveFile && backend != nil && volID != "" {
-			var ok protocol.OKResult
-			saveErr = backend.Call(context.Background(), protocol.MethodDriveWrite, protocol.DriveWriteParams{
-				VolumeID: volID,
-				Path:     relPath,
-				Content:  content,
-			}, &ok)
-		} else if backend != nil && rootPath != "" && relPath != "" {
-			res := WriteFile(context.Background(), backend, protocol.FSWriteParams{
-				HostID:      hostID,
-				RootPath:    rootPath,
-				RelPath:     relPath,
-				Content:     content,
-				ExpectedSHA: expectedSHA,
-			})
-			newSHA, saveErr = res.SHA256, res.Err
-		} else {
-			saveErr = state.ErrBackendUnavailable
+	write(func(ctx context.Context) (string, error) {
+		if backend == nil || rootPath == "" || relPath == "" {
+			return "", state.ErrBackendUnavailable
 		}
-
-		m.postUICtx(c, st, func() {
-			fs.saving.Set(false)
-			if saveErr != nil {
-				fs.errMsg.Set(OpenFileErrText(saveErr))
-				st.PushToast(state.ToastError, "Save failed", OpenFileErrText(saveErr))
-				return
-			}
-			if newSHA != "" {
-				fs.sha256 = newSHA
-			}
-			buf.MarkSavedAt(sent)
-			dirty := fs.editorState.Buffer.Modified()
-			fs.editorState.Refresh()
-			fs.dirty.Set(dirty)
-			setPaneTabDirty(st, threadID, leafID, tabID, dirty)
-			st.PushToast(state.ToastSuccess, "Saved", filepath.Base(relPath))
+		res := WriteFile(ctx, backend, protocol.FSWriteParams{
+			HostID:      hostID,
+			RootPath:    rootPath,
+			RelPath:     relPath,
+			Content:     content,
+			ExpectedSHA: expectedSHA,
 		})
-	}()
+		return res.SHA256, res.Err
+	}, saved, nil)
 }
 
 func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.PaneTab, leafID string, active bool) ui.Element {
@@ -1261,7 +1303,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		activePane := activePaneMemo(st, threadID, leafID, active)
 		ui.Show(func() bool { return activePane.Get() && fs.loaded.Get() && fs.fileKind.Get() != "binary" && !fs.cutOff.Get() }, func() {
 			ui.Shortcut(ui.Cmd, ui.KeyS, func() {
-				m.saveFileContent(c, st, threadID, leafID, tab.ID, fs)
+				m.saveFileContent(c, st, threadID, leafID, tab, fs)
 			})
 		})
 	}
@@ -1330,7 +1372,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 						variant = theme.ButtonPrimary
 					}
 					paneButton("file-save-"+key, variant, "square.and.arrow.down", "Save", false).OnClick(func() {
-						m.saveFileContent(c, st, threadID, leafID, tab.ID, fs)
+						m.saveFileContent(c, st, threadID, leafID, tab, fs)
 					})
 				})
 			})
