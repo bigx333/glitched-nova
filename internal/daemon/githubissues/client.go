@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,7 @@ const (
 	// loginAge is how long a login is reused. gh may raise a keychain prompt, so
 	// it isn't asked for every poll.
 	loginAge = 5 * time.Minute
-	// readAgain makes up for changes that GitHub lists late.
+	// readAgain makes up for changes that GitHub lists late, and for clocks.
 	readAgain = time.Minute
 	// limitPause is the wait after a refusal for asking too much that names none.
 	limitPause = time.Minute
@@ -69,6 +70,11 @@ type Logins interface {
 
 // Client asks GitHub's REST API.
 type Client struct {
+	*conn
+	as string // the only account that may be used, if set
+}
+
+type conn struct {
 	logins Logins
 	base   string
 	http   *http.Client
@@ -91,16 +97,20 @@ func WithAPI(base string) Option { return func(c *Client) { c.base = strings.Tri
 func WithClock(now func() time.Time) Option { return func(c *Client) { c.now = now } }
 
 func NewClient(logins Logins, opts ...Option) *Client {
-	c := &Client{logins: logins, base: githubAPI, now: time.Now, http: &http.Client{
+	c := &Client{conn: &conn{logins: logins, base: githubAPI, now: time.Now, http: &http.Client{
 		Timeout: requestTimeout,
 		// A POST would be repeated as a GET.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	}}}
 	for _, o := range opts {
 		o(c)
 	}
 	return c
 }
+
+// As returns a client that refuses to go on when the hub's login changes to
+// another account.
+func (c *Client) As(account string) *Client { return &Client{conn: c.conn, as: account} }
 
 // Repo is a repository as the hub's login sees it.
 type Repo struct {
@@ -122,7 +132,7 @@ type User struct {
 
 type Label struct {
 	Name  string `json:"name"`
-	Color string `json:"color"` // like d73a4a
+	Color string `json:"color,omitempty"` // like d73a4a
 }
 
 type Issue struct {
@@ -218,31 +228,33 @@ func (c *Client) Repo(ctx context.Context, name, etag string) (r Repo, newTag st
 	return r, res.etag, true, nil
 }
 
-// Issues returns the issues and pull requests that changed since at, oldest
-// change first, and where to go on. more means that there are others already.
+// Issues returns a page of the issues and pull requests that changed since at,
+// and where to go on. more means that there is another page.
 func (c *Client) Issues(ctx context.Context, repo string, at store.GitHubCursor) (list []Issue, next store.GitHubCursor, more bool, err error) {
-	return changes(ctx, c, "/repos/"+repo+"/issues?state=all&", at, func(i Issue) time.Time { return i.UpdatedAt })
+	return changes[Issue](ctx, c, "/repos/"+repo+"/issues?state=all&", at)
 }
 
 // Comments is Issues for the comments on all issues and pull requests.
 func (c *Client) Comments(ctx context.Context, repo string, at store.GitHubCursor) (list []Comment, next store.GitHubCursor, more bool, err error) {
-	return changes(ctx, c, "/repos/"+repo+"/issues/comments?", at, func(m Comment) time.Time { return m.UpdatedAt })
+	return changes[Comment](ctx, c, "/repos/"+repo+"/issues/comments?", at)
 }
 
-// changes goes on from the time of the last entry of a full page, not to the
-// next page: an entry that changes meanwhile moves to the end, and the others
-// move up, so one would be missed.
-func changes[T any](ctx context.Context, c *Client, path string, at store.GitHubCursor, changed func(T) time.Time) ([]T, store.GitHubCursor, bool, error) {
-	q := url.Values{"sort": {"updated"}, "direction": {"asc"}, "per_page": {strconv.Itoa(pageSize)}}
-	if !at.Since.IsZero() {
-		q.Set("since", at.Since.UTC().Format(time.RFC3339))
-	}
+// changes reads the list in the order of creation. In the order of change, an
+// entry that changes meanwhile would move to the end and pull an unread one onto
+// a page that was read. What joins a page that was read is found next time, as
+// that goes on from when this list began.
+func changes[T any](ctx context.Context, c *Client, path string, at store.GitHubCursor) ([]T, store.GitHubCursor, bool, error) {
 	tag := at.ETag
-	if at.Page > 0 {
-		q.Set("page", strconv.Itoa(at.Page+1))
-		tag = ""
+	if at.Next != "" {
+		path, tag = at.Next, ""
+	} else {
+		q := url.Values{"sort": {"created"}, "direction": {"asc"}, "per_page": {strconv.Itoa(pageSize)}}
+		if !at.Since.IsZero() {
+			q.Set("since", at.Since.UTC().Format(time.RFC3339))
+		}
+		path += q.Encode()
 	}
-	res, err := c.do(ctx, http.MethodGet, path+q.Encode(), tag, nil)
+	res, err := c.do(ctx, http.MethodGet, path, tag, nil)
 	if err != nil || res.same {
 		return nil, at, false, err
 	}
@@ -250,28 +262,16 @@ func changes[T any](ctx context.Context, c *Client, path string, at store.GitHub
 	if err := res.decode(&list); err != nil {
 		return nil, at, false, err
 	}
-	next := store.GitHubCursor{Since: at.Since}
-	if len(list) == 0 {
-		if at.Page == 0 {
-			next.ETag = res.etag
-		}
-		return nil, next, false, nil
+	if at.Next == "" {
+		at.Began = res.at
 	}
-	last := changed(list[len(list)-1])
-	if len(list) >= pageSize {
-		if last.After(at.Since) {
-			next.Since = last
-		} else { // all in the same second
-			next.Page = at.Page + 1
-		}
-		return list, next, true, nil
+	switch {
+	case res.next != "":
+		return list, store.GitHubCursor{Since: at.Since, Next: res.next, Began: at.Began}, true, nil
+	case at.Next == "" && len(list) == 0:
+		return nil, store.GitHubCursor{Since: at.Since, ETag: res.etag}, false, nil
 	}
-	if again := last.Add(-readAgain); again.After(at.Since) {
-		next.Since = again
-	} else if at.Page == 0 {
-		next.ETag = res.etag
-	}
-	return list, next, false, nil
+	return list, store.GitHubCursor{Since: at.Began.Add(-readAgain)}, false, nil
 }
 
 // Issue returns one issue as it is now.
@@ -300,9 +300,9 @@ func (c *Client) CreateComment(ctx context.Context, repo string, number int, bod
 
 // CreateLabel adds a label to the repository, unless it has one of that name.
 func (c *Client) CreateLabel(ctx context.Context, repo string, l Label) error {
-	_, err := c.do(ctx, http.MethodPost, "/repos/"+repo+"/labels", "", l)
-	if e := (*Error)(nil); errors.As(err, &e) && e.Problem == Refused {
-		return nil // It is there, or the issue that needs it is refused too.
+	res, err := c.do(ctx, http.MethodPost, "/repos/"+repo+"/labels", "", l)
+	if e := (*Error)(nil); errors.As(err, &e) && e.Problem == Refused && strings.Contains(string(res.body), `"already_exists"`) {
+		return nil
 	}
 	return err
 }
@@ -326,6 +326,8 @@ type reply struct {
 	etag     string
 	same     bool   // nothing is new since the ETag
 	location string // a path of the API, when Moved
+	next     string // the path of the next page
+	at       time.Time
 }
 
 func (r reply) decode(to any) error {
@@ -346,6 +348,9 @@ func (c *Client) do(ctx context.Context, method, path, etag string, body any) (r
 	if err != nil {
 		return reply{}, err
 	}
+	if c.as != "" && !strings.EqualFold(login.Account, c.as) {
+		return reply{}, &Error{Problem: NoLogin, Message: "The hub is signed in to GitHub with another account now."}
+	}
 	var sent io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -356,7 +361,7 @@ func (c *Client) do(ctx context.Context, method, path, etag string, body any) (r
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, sent)
 	if err != nil {
-		return reply{}, err
+		return reply{}, &Error{Problem: NoAccess, Message: "This isn't a repository on GitHub."}
 	}
 	req.Header.Set("Authorization", "Bearer "+login.Token)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -374,13 +379,19 @@ func (c *Client) do(ctx context.Context, method, path, etag string, body any) (r
 		return reply{}, unreachable(writes)
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, maxReply))
+	raw, readErr := io.ReadAll(io.LimitReader(res.Body, maxReply))
 	out := reply{method: method, body: raw, etag: res.Header.Get("ETag"), same: res.StatusCode == http.StatusNotModified}
+	if out.at, err = http.ParseTime(res.Header.Get("Date")); err != nil {
+		out.at = c.now()
+	}
+	if m := nextPage.FindStringSubmatch(res.Header.Get("Link")); m != nil {
+		out.next = c.pathOf(m[1])
+	}
 	wait := c.noteLimit(res)
-	if out.same || (err == nil && res.StatusCode/100 == 2) {
+	if out.same || (readErr == nil && res.StatusCode/100 == 2) {
 		return out, nil
 	}
-	if err != nil {
+	if readErr != nil {
 		return reply{}, unreachable(writes)
 	}
 	return c.failure(res, out, wait)
@@ -415,6 +426,18 @@ func (c *Client) noteLimit(res *http.Response) time.Time {
 	return asked
 }
 
+var nextPage = regexp.MustCompile(`<([^>]*)>; *rel="next"`)
+
+// pathOf returns the path of an address of the API, or "" for one elsewhere,
+// which must not get the login.
+func (c *Client) pathOf(address string) string {
+	path, ok := strings.CutPrefix(address, c.base)
+	if !ok || !strings.HasPrefix(path, "/") {
+		return ""
+	}
+	return path
+}
+
 func limited(until time.Time) *Error {
 	return &Error{Problem: RateLimited, RetryAt: until, Message: "GitHub's limit for requests is used up for now. Nova goes on by itself."}
 }
@@ -439,9 +462,7 @@ func (c *Client) failure(res *http.Response, out reply, wait time.Time) (reply, 
 		c.mu.Unlock()
 		return out, &Error{Problem: NoLogin, Message: `GitHub refused the hub's login. Run "gh auth login" on the hub to sign in again.`}
 	case code/100 == 3:
-		if to, err := url.Parse(res.Header.Get("Location")); err == nil && strings.HasPrefix(to.String(), c.base+"/") {
-			out.location = strings.TrimPrefix(to.String(), c.base)
-		}
+		out.location = c.pathOf(res.Header.Get("Location"))
 		return out, &Error{Problem: Moved, Message: "This has moved to another place on GitHub."}
 	case code == http.StatusGone && strings.Contains(said, "issues") && strings.Contains(said, "disabled"):
 		return out, &Error{Problem: IssuesOff, Message: "Issues are turned off in the GitHub repository."}

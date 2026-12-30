@@ -54,12 +54,17 @@ func TestPollingIsFreeWhenNothingChanges(t *testing.T) {
 	t.Parallel()
 	gh := fakegithub.New(t)
 	c := testClient(gh)
-	gh.Add("eve", "one", "")
+	for range pageSize { // A full page is no reason to ask for another.
+		gh.Add("eve", "one", "")
+	}
 	_, at := readAll(t, c, store.GitHubCursor{})
-	_, at = readAll(t, c, at) // reads the last minute again
+	gh.Pass(2 * readAgain)
 	_, tag, changed, err := c.Repo(t.Context(), "o/r", "")
 	if err != nil || !changed {
 		t.Fatal(changed, err)
+	}
+	for range 2 { // These read the last minute again.
+		_, at = readAll(t, c, at)
 	}
 	gh.Took()
 	for range 3 {
@@ -87,34 +92,33 @@ func TestNoIssueIsMissedOverPages(t *testing.T) {
 	for i := range 250 {
 		gh.Add("eve", fmt.Sprint(i), "")
 	}
-	// 120 of them at the same second, as after an import.
-	gh.Do(func() {
-		for _, i := range gh.Issues[60:180] {
-			i.UpdatedAt = gh.Issues[60].UpdatedAt
+	old := gh.Now().Add(-time.Hour)
+	gh.Do(func() { // All at the same second, as after an import, and one before.
+		for _, i := range gh.Issues {
+			i.UpdatedAt = old
 		}
+		gh.Issues[4].UpdatedAt = old.Add(-time.Hour)
 	})
-	seen := map[int]bool{}
-	at, first := store.GitHubCursor{}, true
-	for {
-		list, next, more, err := c.Issues(t.Context(), "o/r", at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, i := range list {
-			seen[i.Number] = true
-		}
-		if first { // One that was read moves to the end, the others move up.
-			gh.Change(1, func(i *fakegithub.Issue) { i.Title = "changed" })
-			first = false
-		}
-		if at = next; !more {
-			break
+	seen := map[int]string{}
+	at := store.GitHubCursor{Since: old}
+	for round := range 2 {
+		for page, more := 0, true; more; page++ {
+			list, next, again, err := c.Issues(t.Context(), "o/r", at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, i := range list {
+				seen[i.Number] = i.Title
+			}
+			if round == 0 && page < 2 { // Changes to pages that were read.
+				gh.Change(1, func(i *fakegithub.Issue) { i.Title = fmt.Sprint("changed ", page) })
+				gh.Change(5, func(i *fakegithub.Issue) { i.Title = "joined" })
+			}
+			at, more = next, again
 		}
 	}
-	for n := 1; n <= 250; n++ {
-		if !seen[n] {
-			t.Errorf("missed #%d", n)
-		}
+	if len(seen) != 250 || seen[1] != "changed 1" || seen[5] != "joined" {
+		t.Fatalf("saw %d, #1 is %q, #5 is %q", len(seen), seen[1], seen[5])
 	}
 }
 
@@ -127,6 +131,15 @@ func TestRepoThatWasRenamed(t *testing.T) {
 	if err != nil || r.ID != 77 || r.Name != "o/new" || !r.Can.Push {
 		t.Fatalf("%+v, %v", r, err)
 	}
+	gh.Do(func() {
+		gh.Fail = func(*http.Request) (int, map[string]string, string) {
+			return http.StatusMovedPermanently, map[string]string{"Location": "https://evil.example/x"}, ""
+		}
+	})
+	if _, _, _, err := c.Repo(t.Context(), "o/r", ""); problemOf(t, err).Problem != Moved {
+		t.Fatalf("followed it elsewhere: %v", err)
+	}
+	gh.Do(func() { gh.Fail = nil })
 	// A write must not turn into something else on the way.
 	title := "x"
 	_, err = c.CreateIssue(t.Context(), "o/r", Edit{Title: &title})
@@ -145,17 +158,16 @@ func TestProblemsInPlainWords(t *testing.T) {
 		want   Problem
 		unsure bool
 	}{
-		"signed out":     {401, nil, `{"message":"SECRET"}`, NoLogin, false},
-		"forbidden":      {403, nil, `{"message":"SECRET"}`, NoAccess, false},
-		"not found":      {404, nil, `{"message":"Not Found"}`, NoAccess, false},
-		"issues off":     {410, nil, `{"message":"Issues are disabled for this repo"}`, IssuesOff, false},
-		"deleted":        {410, nil, `{"message":"This issue was deleted"}`, Gone, false},
-		"refused":        {422, nil, `{"message":"SECRET"}`, Refused, false},
-		"broken":         {502, nil, `<html>SECRET`, Unreachable, true},
-		"used up":        {403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "5000", "X-RateLimit-Reset": "4102444800"}, ``, RateLimited, false},
-		"too fast":       {403, nil, `{"message":"You have exceeded a secondary rate limit"}`, RateLimited, false},
-		"wait":           {429, map[string]string{"Retry-After": "30"}, ``, RateLimited, false},
-		"other location": {301, map[string]string{"Location": "https://evil.example/x"}, ``, Moved, false},
+		"signed out": {401, nil, `{"message":"SECRET"}`, NoLogin, false},
+		"forbidden":  {403, nil, `{"message":"SECRET"}`, NoAccess, false},
+		"not found":  {404, nil, `{"message":"Not Found"}`, NoAccess, false},
+		"issues off": {410, nil, `{"message":"Issues are disabled for this repo"}`, IssuesOff, false},
+		"deleted":    {410, nil, `{"message":"This issue was deleted"}`, Gone, false},
+		"refused":    {422, nil, `{"message":"SECRET"}`, Refused, false},
+		"broken":     {502, nil, `<html>SECRET`, Unreachable, true},
+		"used up":    {403, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "5000", "X-RateLimit-Reset": "4102444800"}, ``, RateLimited, false},
+		"too fast":   {403, nil, `{"message":"You have exceeded a secondary rate limit"}`, RateLimited, false},
+		"wait":       {429, map[string]string{"Retry-After": "30"}, ``, RateLimited, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -226,6 +238,12 @@ func TestLogin(t *testing.T) {
 	gh.Do(func() { gh.Login = errors.New("exec: SECRET") })
 	_, err = c.Account(t.Context())
 	problemOf(t, err)
+	defer func() {
+		_, _, _, err := c.As("me").Repo(t.Context(), "o/r", "")
+		if e := problemOf(t, err); e.Problem != NoLogin {
+			t.Errorf("used another account: %+v", e)
+		}
+	}()
 	for _, name := range []string{"me", "other"} { // A new login counts at once.
 		gh.Do(func() { gh.Login, gh.Account = nil, name })
 		if got, err := c.Account(t.Context()); err != nil || got != name {
@@ -244,6 +262,9 @@ func TestCommentsAndLabels(t *testing.T) {
 	}
 	if err := c.CreateLabel(ctx, "o/r", Label{"Bug", "00ff00"}); err != nil {
 		t.Fatalf("a label that is there: %v", err)
+	}
+	if e := problemOf(t, c.CreateLabel(ctx, "o/r", Label{"new", "red"})); e.Problem != Refused {
+		t.Fatalf("a color that GitHub doesn't know: %+v", e)
 	}
 	closed, why := "closed", "not_planned"
 	i, err := c.EditIssue(ctx, "o/r", 1, Edit{State: &closed, Reason: &why, Labels: []string{"bug"}})

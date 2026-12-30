@@ -86,7 +86,7 @@ type Server struct {
 }
 
 func New(t testing.TB) *Server {
-	s := &Server{RepoID: 77, Name: "o/r", Private: true, HasIssues: true, Account: "hub", Left: 5000, clock: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)}
+	s := &Server{RepoID: 77, Name: "o/r", Private: true, HasIssues: true, Account: "hub", Left: 5000, clock: time.Now().UTC().Truncate(time.Second)}
 	h := httptest.NewServer(s)
 	t.Cleanup(h.Close)
 	s.Do(func() { s.URL = h.URL })
@@ -205,6 +205,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 		return
 	}
+	w.Header().Set("Date", s.clock.Format(http.TimeFormat))
 	if s.Fail != nil {
 		if status, header, body := s.Fail(r); status != 0 {
 			for k, v := range header {
@@ -275,6 +276,9 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) (int, any) {
 		var l Label
 		_ = json.NewDecoder(r.Body).Decode(&l)
 		if slices.ContainsFunc(s.Labels, func(have Label) bool { return strings.EqualFold(have.Name, l.Name) }) {
+			return http.StatusUnprocessableEntity, map[string]any{"message": "Validation Failed", "errors": []any{map[string]string{"resource": "Label", "code": "already_exists", "field": "name"}}}
+		}
+		if len(l.Color) != 6 && l.Color != "" {
 			return http.StatusUnprocessableEntity, said("Validation Failed")
 		}
 		s.Labels = append(s.Labels, l)
@@ -295,9 +299,9 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) (int, any) {
 		}
 		return http.StatusCreated, s.add(s.Account, *e.Title, deref(e.Body), e.Labels)
 	case len(parts) == 1:
-		return http.StatusOK, page(r, s.Issues, func(i *Issue) time.Time { return i.UpdatedAt })
+		return http.StatusOK, page(s, w, r, s.Issues, func(i *Issue) time.Time { return i.UpdatedAt })
 	case parts[1] == "comments":
-		return http.StatusOK, page(r, s.Comments, func(c *Comment) time.Time { return c.UpdatedAt })
+		return http.StatusOK, page(s, w, r, s.Comments, func(c *Comment) time.Time { return c.UpdatedAt })
 	}
 	n, _ := strconv.Atoi(parts[1])
 	if n < 1 || n > len(s.Issues) {
@@ -319,7 +323,7 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) (int, any) {
 				on = append(on, c)
 			}
 		}
-		return http.StatusOK, cut(r, on)
+		return http.StatusOK, cut(s, w, r, on)
 	}
 	if i.State == "deleted" {
 		return http.StatusGone, said("This issue was deleted")
@@ -363,16 +367,25 @@ func derefOr(s *string, or string) string {
 	return *s
 }
 
-func page[T any](r *http.Request, all []T, changed func(T) time.Time) []T {
+// page lists in the order of creation, which is the only one that the sync uses.
+func page[T any](s *Server, w http.ResponseWriter, r *http.Request, all []T, changed func(T) time.Time) []T {
+	if r.URL.Query().Get("sort") != "created" || r.URL.Query().Get("direction") != "asc" {
+		panic("the fake GitHub only sorts by creation")
+	}
 	since, _ := time.Parse(time.RFC3339, r.URL.Query().Get("since"))
-	list := slices.DeleteFunc(slices.Clone(all), func(x T) bool { return changed(x).Before(since) })
-	slices.SortStableFunc(list, func(a, b T) int { return changed(a).Compare(changed(b)) })
-	return cut(r, list)
+	return cut(s, w, r, slices.DeleteFunc(slices.Clone(all), func(x T) bool { return changed(x).Before(since) }))
 }
 
-func cut[T any](r *http.Request, list []T) []T {
-	per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
-	at, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	from := min((max(at, 1)-1)*per, len(list))
-	return append([]T{}, list[from:min(from+per, len(list))]...)
+func cut[T any](s *Server, w http.ResponseWriter, r *http.Request, list []T) []T {
+	q := r.URL.Query()
+	per, _ := strconv.Atoi(q.Get("per_page"))
+	at, _ := strconv.Atoi(q.Get("page"))
+	at = max(at, 1)
+	from := min((at-1)*per, len(list))
+	to := min(from+per, len(list))
+	if to < len(list) {
+		q.Set("page", strconv.Itoa(at+1))
+		w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next", <%s>; rel="last"`, s.URL, r.URL.Path, q.Encode(), s.URL))
+	}
+	return append([]T{}, list[from:to]...)
 }
