@@ -346,6 +346,16 @@ func TestDiffFromTheChatOfTheLastChange(t *testing.T) {
 	if !tt.HasText(gone) {
 		t.Fatalf("after the last change is gone: %q", tt.Texts())
 	}
+	fail := func(err error) {
+		bk.mu.Lock()
+		bk.diffErr = err
+		bk.mu.Unlock()
+	}
+	fail(state.ErrBackendUnavailable)
+	st.OpenDiffs(tid, "a.txt")
+	st.Notify()
+	waitUntil(t, tt, "that nobody answered", func() bool { return tt.HasText("Couldn’t load the diff") })
+	fail(nil)
 	st.OpenDiffs(tid, "/srv/other/a.txt")
 	st.Notify()
 	waitUntil(t, tt, "that the file is outside", func() bool { return tt.HasText("This file isn’t among this thread’s changes.") })

@@ -902,7 +902,7 @@ func renderAskedDiff(m *Manager, st *state.AppState, ds *diffsPaneState, ask dif
 			case w.loading:
 				renderDiffsLoading()
 			case w.machine.DeferReads: // It is loaded once the machine is there.
-				theme.EmptyState("doc.text", w.machine.Label, w.machine.Detail, nil)
+				theme.EmptyState(w.machine.Icon(), w.machine.Label, w.machine.Detail, nil)
 			default:
 				theme.EmptyState("doc.text", "Couldn’t load the diff", ask.name, func() {
 					paneButton("diff-asked-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
