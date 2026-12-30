@@ -251,12 +251,14 @@ func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) 
 	return ParseSkillFile(skillPath, scope, skill.ProjectID)
 }
 
-// DeleteSkill removes the directory containing sourcePath (if it ends in SKILL.md).
-func DeleteSkill(sourcePath string) error {
-	if filepath.Base(sourcePath) != "SKILL.md" {
-		return errors.New("skills: refusing to delete non-SKILL.md path")
+// SkillCopyDir returns the folder in skillsRoot where SaveSkill put a skill of
+// this name, or "" if there is none.
+func SkillCopyDir(skillsRoot, name string) string {
+	dir := filepath.Join(skillsRoot, sanitizeSlug(name))
+	if _, err := os.Lstat(filepath.Join(dir, "SKILL.md")); err != nil || dir == filepath.Clean(skillsRoot) {
+		return ""
 	}
-	return os.RemoveAll(filepath.Dir(sourcePath))
+	return dir
 }
 
 func splitYAMLFrontmatter(raw []byte) (frontmatter []byte, body []byte) {

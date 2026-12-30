@@ -492,6 +492,10 @@ type ProjectListParams struct {
 
 type ProjectListResult struct {
 	Projects []Project `json:"projects"`
+	// Answered has the IDs of the other machines whose projects are among these.
+	// Those of any other machine are missing. It is nil if nobody asked them, and
+	// from an older hub, which doesn't say.
+	Answered []string `json:"answered"`
 }
 
 type ProjectCreateParams struct {
@@ -540,6 +544,9 @@ type ProjectCloneParams struct {
 	// goes away meanwhile does not leave a clone without one. The hub fills in
 	// the host and path, and the name, URL and branch when they are empty.
 	CreateProject *ProjectCreateParams `json:"createProject,omitempty"`
+	// SetUp also gives that project the setup scripts that project.inspectDir
+	// suggests for the clone. Its Setup in the result says that it has them.
+	SetUp bool `json:"setUp,omitempty"`
 }
 
 type ProjectCloneResult struct {
@@ -850,6 +857,7 @@ type ThreadMoveHostResult struct {
 	CommitsTransferred int      `json:"commitsTransferred,omitempty"`
 	PatchApplied       bool     `json:"patchApplied"`
 	AttachmentsCopied  int      `json:"attachmentsCopied,omitempty"`
+	OnlyInOldThread    string   `json:"onlyInOldThread,omitempty"` // What of the conversation didn't go along.
 	Warnings           []string `json:"warnings,omitempty"`
 }
 
@@ -1344,7 +1352,11 @@ type GitDiffParams struct {
 }
 
 type GitDiffResult struct {
-	Scope    DiffScope  `json:"scope"`
+	Scope DiffScope `json:"scope"`
+	// Top is the physical path of the repository, from which Files are named, and
+	// Folder is where the folder asked for is in it. Older hubs send neither.
+	Top      string     `json:"top,omitempty"`
+	Folder   string     `json:"folder,omitempty"`
 	FromSHA  string     `json:"fromSha,omitempty"`
 	ToSHA    string     `json:"toSha,omitempty"`
 	Files    []DiffFile `json:"files"`
@@ -1880,6 +1892,13 @@ type SkillSaveParams struct {
 	Globs       []string `json:"globs,omitempty"`
 	AlwaysApply bool     `json:"alwaysApply,omitempty"`
 	Content     string   `json:"content"`
+}
+
+// SkillDeleteResult says where on the hub's machine the skill's folder went. It
+// is empty if the skill had none.
+type SkillDeleteResult struct {
+	OK      bool   `json:"ok"`
+	MovedTo string `json:"movedTo,omitempty"`
 }
 
 type SkillToggleParams struct {

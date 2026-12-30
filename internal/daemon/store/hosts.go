@@ -54,8 +54,10 @@ func (s *Store) UpdateHost(ctx context.Context, h protocol.Host) (protocol.Host,
 }
 
 // ChangeHost changes the record of a host as it is now. Nothing else is written
-// in between. It returns ErrNotFound if the host was removed.
-func (s *Store) ChangeHost(ctx context.Context, id string, change func(*protocol.Host)) (protocol.Host, error) {
+// in between. It returns ErrNotFound if the host was removed, and writes nothing
+// if change fails. What change wrote elsewhere, its undo takes back if the record
+// can't be written.
+func (s *Store) ChangeHost(ctx context.Context, id string, change func(*protocol.Host) (undo func() error, err error)) (protocol.Host, error) {
 	err := s.WithWriteLock(ctx, func(w *sqlite.DB) error {
 		rows, err := w.Query(ctx, `SELECT `+hostSelectCols+` FROM hosts WHERE id = ?`, strings.TrimSpace(id))
 		if err == nil && len(rows.Values) == 0 {
@@ -65,10 +67,16 @@ func (s *Store) ChangeHost(ctx context.Context, id string, change func(*protocol
 			return err
 		}
 		h := scanHost(rows.Values[0])
-		change(&h)
+		undo, err := change(&h)
+		if err != nil {
+			return err
+		}
 		stmt, err := hostStatement(&h)
 		if err == nil {
 			_, err = w.Transaction(ctx, []sqlite.Statement{stmt})
+		}
+		if err != nil && undo != nil {
+			err = errors.Join(err, undo())
 		}
 		return err
 	})

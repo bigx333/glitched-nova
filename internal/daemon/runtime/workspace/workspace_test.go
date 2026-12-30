@@ -1111,7 +1111,7 @@ Global guidance.
 		t.Fatalf("expected global scope for Global Helper")
 	}
 
-	// SaveSkill + DeleteSkill round-trip.
+	// SaveSkill round-trip.
 	saved, err := SaveSkill(filepath.Join(projectRoot, ".agents", "skills"), protocol.Skill{
 		Name:        "Saved Skill",
 		Description: "Persisted via SaveSkill",
@@ -1122,9 +1122,6 @@ Global guidance.
 	})
 	if err != nil || saved.Name != "Saved Skill" || !saved.AlwaysApply {
 		t.Fatalf("SaveSkill: %+v err=%v", saved, err)
-	}
-	if err := DeleteSkill(saved.SourcePath); err != nil {
-		t.Fatalf("DeleteSkill: %v", err)
 	}
 }
 

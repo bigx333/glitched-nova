@@ -358,6 +358,9 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 		meta, metaCol = st.AttentionLabel(th), p.WarningInk
 	} else if th.Status == protocol.ThreadStatusBackground {
 		meta, metaCol = state.BackgroundLabel, p.InfoInk
+	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(threadID) == nil && !state.Snoozed(th, c.Now()) {
+		// A snoozed thread says until when.
+		meta, metaCol = errorLine(st, th), p.DangerInk
 	}
 	titleCol := p.TextSecondary
 	if needsYou || th.UnreadCount > 0 {
@@ -564,7 +567,14 @@ func setDisposition(st *state.AppState, threadID, failed string, to protocol.Thr
 }
 
 func archiveThread(st *state.AppState, threadID string) {
-	st.ArchiveThread(phoneRunCall(st), threadID)
+	_, run := st.OnHub(phoneRunCall(st))
+	st.ArchiveThread(func(timeout time.Duration, work func(context.Context) error, done func(error)) {
+		run(timeout, work, func(err error) {
+			if done(err); err == nil {
+				st.PushToast(state.ToastSuccess, "Archived", "")
+			}
+		})
+	}, threadID)
 }
 
 func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time.Time) (string, bool) {
