@@ -344,9 +344,6 @@ func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host,
 			return err
 		}
 	}
-	if err := s.store.ForgetForksOf(ctx, h.ID); err != nil {
-		return err
-	}
 	return s.dropSandboxKeepingChats(ctx, h)
 }
 
@@ -409,6 +406,9 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 			return err
 		}
 	}
+	meta := *h.Sandbox
+	meta.SandboxState = sandbox.StateDeleted
+	h.Sandbox = &meta
 	return s.dropSandboxKeepingChats(ctx, h)
 }
 

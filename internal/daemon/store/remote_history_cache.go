@@ -50,7 +50,7 @@ func (s *Store) RecordThreadHost(ctx context.Context, threadID, hostID string) (
 		return cmp.Or(owner, hostID), err
 	}
 	if owner != "" {
-		forks, err := s.writer.Query(ctx, `SELECT 1 FROM hosts JOIN deleted_machines d ON d.host_id = ?1
+		forks, err := s.writer.Query(ctx, `SELECT 1 FROM hosts JOIN deleted_machines d ON d.host_id = ?1 AND d.confirmed
 			WHERE id = ?2 AND json_valid(sandbox_json) AND json_extract(sandbox_json, '$.forkedFrom') = ?1`, owner, hostID)
 		if err != nil || len(forks.Values) == 0 {
 			return owner, err
@@ -60,14 +60,6 @@ func (s *Store) RecordThreadHost(ctx context.Context, threadID, hostID string) (
 	_, err = s.writer.Execute(ctx, `INSERT INTO remote_threads_replica (thread_id, host_id, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id, high_seq = 0`, threadID, hostID, timeToInt64(nowUTC()))
 	return hostID, err
-}
-
-// ForgetForksOf is for a machine that Nova forgets though it may still run: its
-// forks don't take over its threads.
-func (s *Store) ForgetForksOf(ctx context.Context, hostID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE hosts SET sandbox_json = json_remove(sandbox_json, '$.forkedFrom')
-		WHERE json_valid(sandbox_json) AND json_extract(sandbox_json, '$.forkedFrom') = ?`, Args: []any{hostID}}})
-	return err
 }
 
 // UpsertRemoteThreadReplicaMeta persists a remote/sandbox thread's metadata

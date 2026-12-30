@@ -116,6 +116,7 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, news b
 		ProviderID: h.Sandbox.ProviderID,
 		SandboxID:  h.Sandbox.SandboxID,
 		DeletedAt:  time.Now().UTC(),
+		Confirmed:  news || h.Sandbox.SandboxState == sandbox.StateDeleted,
 	}
 	s.deletedMu.Lock() // The record and the map change together.
 	added, err := s.store.KeepDeletedMachine(ctx, m, seen, news)
