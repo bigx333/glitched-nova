@@ -42,8 +42,6 @@ func TestAgentStopsOnlyWhatItMayDrive(t *testing.T) {
 			for what, err := range ends(agent, free.ID) {
 				wantForbidden(t, what+" of a thread that may do more", err)
 			}
-			_, err := agent.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: free.ID, All: true})
-			wantForbidden(t, "stop of its subagents", err)
 			if th, err := at.Store().GetThread(ctx, free.ID); err != nil || th.Archived {
 				t.Errorf("the thread = %+v, %v", th, err)
 			}
@@ -60,7 +58,7 @@ func TestAgentStopsOnlyWhatItMayDrive(t *testing.T) {
 			captain := create(at, "Captain", protocol.PermissionSupervised, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain})
 			worker := create(at, "Worker", protocol.PermissionFullAccess, protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, CaptainID: captain.ID, ParentThreadID: captain.ID})
 			member := protocol.CaptainCrewParams{CaptainID: captain.ID, ThreadID: worker.ID}
-			_, err = agent.CaptainCrewRemove(ctx, member)
+			_, err := agent.CaptainCrewRemove(ctx, member)
 			wantForbidden(t, "removal from another Captain's crew", err)
 			if th, err := at.Store().GetThread(ctx, worker.ID); err != nil || th.CaptainID != captain.ID {
 				t.Errorf("the worker = %+v, %v", th, err)
@@ -73,6 +71,22 @@ func TestAgentStopsOnlyWhatItMayDrive(t *testing.T) {
 			wantOK(t, "removal of its crew", err)
 		})
 	}
+}
+
+func TestAgentStopsNoSubagentsOfOthers(t *testing.T) {
+	ctx := t.Context()
+	e := newAgentAccessEnv(t)
+	own, free := e.thread(t, protocol.PermissionSupervised), e.thread(t, protocol.PermissionFullAccess)
+	sub, err := e.user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: free.ID, Title: "Helper", Prompt: "Help"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := func(threadID string) error {
+		_, err := newAgentClient(t, e.srv, threadID).SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: free.ID, Refs: []string{sub.Thread.ID}, Teardown: true})
+		return err
+	}
+	wantForbidden(t, "stop by another thread", stop(own.ID))
+	wantOK(t, "stop by their parent", stop(free.ID))
 }
 
 // Crew that doesn't run yet has no row in threads, and its Captain is known all

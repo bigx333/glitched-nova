@@ -183,18 +183,18 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 	if targetID == "" || targetID == own.ID {
 		return nil
 	}
-	// Only the hub's own records say who is crew of whom.
-	mine := own.CaptainID
-	if own.Kind == protocol.ThreadKindCaptain {
-		mine = own.ID
-	} else if link, err := s.store.CrewLink(ctx, own.ID); err == nil {
-		mine = link.CaptainID // Crew on the hub of a Captain elsewhere.
-	}
+	mine := s.crewCaptainOf(ctx, own)
 	if link, err := s.store.CrewLink(ctx, targetID); mine != "" && (mine == targetID || err == nil && link.CaptainID == mine) {
 		return nil
 	}
 	held := forbidden("thread %q may do more than you; ask the user to %s themselves", targetID, advice)
 	target, err := s.store.GetThread(ctx, targetID)
+	if th, ok := s.launches.crewThread(targetID); ok { // Not started yet.
+		if mine != "" && mine == th.CaptainID {
+			return nil
+		}
+		target, err = th, nil
+	}
 	mode := protocol.PermissionMode("")
 	switch {
 	case err == nil && !s.isRemoteHost(target.HostID):
@@ -236,6 +236,29 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 		return held
 	}
 	return nil
+}
+
+// crewCaptainOf is the Captain in whose crew own works, or own if it is one.
+// Only the hub's own records say who is crew of whom.
+func (s *Server) crewCaptainOf(ctx context.Context, own protocol.Thread) string {
+	if own.Kind == protocol.ThreadKindCaptain {
+		return own.ID
+	}
+	if link, err := s.store.CrewLink(ctx, own.ID); err == nil {
+		return link.CaptainID // Crew on the hub of a Captain elsewhere.
+	}
+	return own.CaptainID
+}
+
+// mayEnd is mayDrive for stopping or archiving a thread, which its parent may do
+// too, whatever the thread may do itself.
+func (s *Server) mayEnd(ctx context.Context, targetID, advice string) error {
+	if own := s.agentSelf(ctx); own.ID != "" {
+		if t, err := s.store.GetThread(ctx, strings.TrimSpace(targetID)); err == nil && t.ParentThreadID == own.ID {
+			return nil
+		}
+	}
+	return s.mayDrive(ctx, targetID, advice)
 }
 
 // mayReport is mayDrive for messages, which a thread may also send up to the
@@ -379,8 +402,35 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 			p.RunID = msg.RunID
 		}
 		held = p
+	case protocol.MethodThreadArchive:
+		p, err := decodeParams[protocol.ThreadToggleParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		return req, s.mayEnd(ctx, p.ID, "archive it")
+	case protocol.MethodThreadStop:
+		p, err := decodeParams[protocol.ThreadStopParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		return req, s.mayEnd(ctx, p.ThreadID, "stop it")
+	case protocol.MethodSubagentStop:
+		p, err := decodeParams[protocol.SubagentStopParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		return req, s.mayEnd(ctx, p.ParentThreadID, "stop its subagents")
 	case protocol.MethodCaptainCrewAdd:
 		return req, s.holdCrewAdd(ctx, req)
+	case protocol.MethodCaptainCrewRemove:
+		p, err := decodeParams[protocol.CaptainCrewParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		if mine := s.crewCaptainOf(ctx, s.agentSelf(ctx)); mine == "" || p.CaptainID != mine {
+			return req, forbidden("an agent may only remove a thread from its own Captain's crew")
+		}
+		return req, nil
 	default:
 		return req, nil
 	}
