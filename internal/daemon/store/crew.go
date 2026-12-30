@@ -83,7 +83,7 @@ func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(thread_id) DO UPDATE SET by_hub = by_hub AND host_id = excluded.host_id, host_id = excluded.host_id, captain_id = excluded.captain_id,
 			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = excluded.leaving`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, ThreadTitle(l.Title), boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
 	}})
 	return err
 }
@@ -103,7 +103,7 @@ func (s *Store) WantCrewLink(ctx context.Context, l CrewLink, free bool) error {
 			parent_thread_id = CASE WHEN captain_id = ?3 THEN parent_thread_id ELSE '' END,
 			replaces = CASE WHEN ?8 AND leaving THEN json_insert(?6, '$[#]', captain_id) WHEN ?8 AND host_id = ?2 THEN replaces ELSE ?6 END
 			WHERE NOT ?8 OR leaving OR captain_id = ?3`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.Title, boolToInt(l.Archived), l.Replaces, nowUTC().UnixNano(), boolToInt(free)},
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, ThreadTitle(l.Title), boolToInt(l.Archived), l.Replaces, nowUTC().UnixNano(), boolToInt(free)},
 	}})
 	if err == nil && res[0].Changes == 0 {
 		err = fmt.Errorf("%w: the thread is in another crew", ErrConflict)
@@ -143,7 +143,7 @@ func (s *Store) PlaceCrewLink(ctx context.Context, l CrewLink) (there CrewLink, 
 		_, err = writer.Transaction(ctx, []sqlite.Statement{{
 			SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, by_hub, created_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
+			Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, ThreadTitle(l.Title), boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
 		}})
 		return err
 	})
@@ -264,7 +264,7 @@ func (s *Store) DropCrewLink(ctx context.Context, l CrewLink) error {
 // DescribeCrewLink stores the title of a crew thread and whether it is archived.
 func (s *Store) DescribeCrewLink(ctx context.Context, threadID, title string, archived bool) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `UPDATE crew_links SET title = ?, archived = ? WHERE thread_id = ?`, Args: []any{title, boolToInt(archived), threadID},
+		SQL: `UPDATE crew_links SET title = ?, archived = ? WHERE thread_id = ?`, Args: []any{ThreadTitle(title), boolToInt(archived), threadID},
 	}})
 	return err
 }
@@ -416,12 +416,17 @@ type CaptainCard struct {
 	Rules  string          `json:"rules,omitempty"` // CREW.md of its Drive
 }
 
+func cardJSON(c CaptainCard) ([]byte, error) {
+	c.Thread.Title = ThreadTitle(c.Thread.Title)
+	return json.Marshal(c)
+}
+
 // SaveRemoteCaptain puts a Captain on record. One that is there stays as it is.
 func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 	if c.Thread.ID == "" || c.HostID == "" {
 		return ErrInvalidInput
 	}
-	card, err := json.Marshal(c.CaptainCard)
+	card, err := cardJSON(c.CaptainCard)
 	if err != nil {
 		return err
 	}
@@ -436,7 +441,7 @@ func (s *Store) SaveRemoteCaptain(ctx context.Context, c RemoteCaptain) error {
 // UpdateRemoteCaptain stores what a Captain's machine says about it. It returns
 // ErrNotFound for one that isn't on record there, or not any more.
 func (s *Store) UpdateRemoteCaptain(ctx context.Context, hostID string, c CaptainCard) error {
-	card, err := json.Marshal(c)
+	card, err := cardJSON(c)
 	if err != nil {
 		return err
 	}
@@ -574,7 +579,7 @@ func setCrewCaptain(threadID string, c CrewCaptain) sqlite.Statement {
 		SQL: `INSERT INTO crew_captains (thread_id, captain_id, parent_thread_id, title, alias, rules) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(thread_id) DO UPDATE SET captain_id = excluded.captain_id, parent_thread_id = excluded.parent_thread_id,
 			title = excluded.title, alias = excluded.alias, rules = excluded.rules`,
-		Args: []any{threadID, c.CaptainID, c.ParentThreadID, c.Title, c.Alias, c.Rules},
+		Args: []any{threadID, c.CaptainID, c.ParentThreadID, ThreadTitle(c.Title), c.Alias, c.Rules},
 	}
 }
 
@@ -640,7 +645,7 @@ func (s *Store) setCaptain(ctx context.Context, threadID, captainID string, else
 func (s *Store) UpdateCrewCaptain(ctx context.Context, c CrewCaptain) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
 		SQL:  `UPDATE crew_captains SET title = ?, alias = ?, rules = ? WHERE captain_id = ?`,
-		Args: []any{c.Title, c.Alias, c.Rules, c.CaptainID},
+		Args: []any{ThreadTitle(c.Title), c.Alias, c.Rules, c.CaptainID},
 	}})
 	return err
 }
