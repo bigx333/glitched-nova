@@ -49,7 +49,11 @@ func selectedLink(t *terminal.Terminal) string {
 	joined := sync.OnceValue(t.Text)
 	return wordAround(text, []rune(sel.Text), end, func(at int) bool {
 		row, is := full[at]
-		return !is || next[at] != "" && strings.Contains(joined(), row+next[at])
+		if !is {
+			return true
+		}
+		// The same rows may be there twice, and only once be one line.
+		return next[at] != "" && strings.Contains(joined(), row+next[at]) && !strings.Contains(joined(), row+"\n"+next[at])
 	})
 }
 

@@ -146,7 +146,7 @@ func TestPhoneLinkAtTheEdgeOfAShell(t *testing.T) {
 	link := "https://example.com:8443/"
 	link += strings.Repeat("p", cols-len(link))
 	path := "ui/" + strings.Repeat("r", cols-3-len(".go:4")) + ".go:42"
-	p.hub.conns["term_a"].out <- "\x1b[2J\x1b[H" + link + "\r\ndone\r\n" + path + "\r\nend"
+	p.hub.conns["term_a"].out <- "\x1b[2J\x1b[H" + link + "\r\ndone\r\n" + path + "\r\n" + link + "done\r\nend"
 	p.wait("output", func() bool { return strings.Contains(p.screen(), "end") })
 	for row, want := range map[int]string{0: link, 1: "done", 2: path} {
 		if p.hold(sh, 2+row%2, row); row == 0 {
@@ -159,10 +159,15 @@ func TestPhoneLinkAtTheEdgeOfAShell(t *testing.T) {
 }
 
 func TestPhoneSendsSeveralLinesAsOne(t *testing.T) {
-	p := chatWithCommand(t, "```sh\ncd ui\ngo test ./...\n```")
-	tapByLabel(t, p.tt, "Send to terminal")
-	p.shows("term_a")
-	p.wait("the command", func() bool { return p.typed("term_a") == "cd ui && go test ./..." })
+	for code, want := range map[string]string{
+		"cd ui\ngo test ./...": "cd ui && go test ./...",
+		"printf hello\\ ":      "printf hello\\ ", // one is sent as it is
+	} {
+		p := chatWithCommand(t, "```sh\n"+code+"\n```")
+		tapByLabel(t, p.tt, "Send to terminal")
+		p.shows("term_a")
+		p.wait("the command", func() bool { return p.typed("term_a") == want })
+	}
 }
 
 func TestPhoneOpensOnlyWhatItReaches(t *testing.T) {
