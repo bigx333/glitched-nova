@@ -3,6 +3,7 @@ package terminals
 import (
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/plugins/terminal"
 )
@@ -23,29 +24,38 @@ func selectedLink(t *terminal.Terminal) string {
 		return ""
 	}
 	endRow, endCol := int((sel.End.Y-top)/height+0.5), int(sel.End.X/sel.End.W)
-	var text []rune          // of the rows shown; one that is full may go on in the next
-	joints := map[int]bool{} // where one does
-	end := 0                 // about where the selection ends in text
+	var text []rune          // of the rows shown
+	full := map[int]string{} // the rows whose text goes to the edge, by where they end in it
+	next := map[int]string{} // and the rows after them
+	end, before := 0, -1     // about where the selection ends in text
 	for row := range t.Viewport().Rows {
 		if row == endRow {
 			end = len(text) + endCol + 1
 		}
 		line := t.RowText(row)
+		if before >= 0 {
+			next[before] = strings.TrimRight(line, " ")
+		}
+		before = -1
 		if strings.HasSuffix(line, " ") || line == "" {
 			line = strings.TrimRight(line, " ") + "\n"
+			text = append(text, []rune(line)...)
+			continue
 		}
 		text = append(text, []rune(line)...)
-		joints[len(text)] = text[len(text)-1] != '\n'
+		before = len(text)
+		full[before] = line
 	}
-	return wordAround(text, joints, []rune(sel.Text), end)
+	joined := sync.OnceValue(t.Text)
+	return wordAround(text, []rune(sel.Text), end, func(at int) bool {
+		row, is := full[at]
+		return !is || next[at] != "" && strings.Contains(joined(), row+next[at])
+	})
 }
 
 // wordAround returns the word in text around the part that ends closest to end.
-//
-// The terminal takes a word on into the next row if that belongs to the same line,
-// up to a ":". So where part ends at a joint with anything else after it, a new
-// line begins, and the same goes for its start.
-func wordAround(text []rune, joints map[int]bool, part []rune, end int) string {
+// goesOn says whether the text at an index is of the same line as that before it.
+func wordAround(text, part []rune, end int, goesOn func(at int) bool) string {
 	from, off := -1, 0
 	for i := 0; i+len(part) <= len(text); i++ {
 		if d := max(i+len(part)-end, end-i-len(part)); (from < 0 || d < off) && string(text[i:i+len(part)]) == string(part) {
@@ -56,17 +66,10 @@ func wordAround(text []rune, joints map[int]bool, part []rune, end int) string {
 		return ""
 	}
 	to := from + len(part)
-	first, last := 0, len(text)
-	if joints[from] && text[from-1] != ':' {
-		first = from
-	}
-	if joints[to] && to < last && text[to] != ':' {
-		last = to
-	}
-	for from > first && !strings.ContainsRune(linkEnds, text[from-1]) {
+	for from > 0 && !strings.ContainsRune(linkEnds, text[from-1]) && goesOn(from) {
 		from--
 	}
-	for to < last && !strings.ContainsRune(linkEnds, text[to]) {
+	for to < len(text) && !strings.ContainsRune(linkEnds, text[to]) && goesOn(to) {
 		to++
 	}
 	word := string(text[from:to])

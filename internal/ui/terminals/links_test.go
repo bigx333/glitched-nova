@@ -15,7 +15,7 @@ func TestWordAroundASelection(t *testing.T) {
 		{"“ä” ./run.sh.\n", "/run.sh", 12, "./run.sh"},
 		{"nothing\n", "other", 3, ""},
 	} {
-		if got := wordAround([]rune(c.text), nil, []rune(c.part), c.end); got != c.want {
+		if got := wordAround([]rune(c.text), []rune(c.part), c.end, func(int) bool { return true }); got != c.want {
 			t.Errorf("%q in %q is of %q, want %q", c.part, c.text, got, c.want)
 		}
 	}
@@ -23,21 +23,13 @@ func TestWordAroundASelection(t *testing.T) {
 
 // A row that is full may be the end of a line, or go on in the next row.
 func TestWordAroundAtTheEndOfARow(t *testing.T) {
-	for _, c := range []struct {
-		rows [2]string
-		part string
-		end  int
-		want string
-	}{
-		{[2]string{"see row.go", "Next line\n"}, "row.go", 10, "row.go"},
-		{[2]string{"see row.go", "Next line\n"}, "Next", 14, "Next"},
-		{[2]string{"see row.go", ":42 is bad\n"}, "row.go", 10, "row.go:42"},
-		{[2]string{"see https:", "//a.com/b\n"}, "//a.com/b", 19, "https://a.com/b"},
-		{[2]string{"see ui/row", ".go:42\n"}, "ui/row.go", 13, "ui/row.go:42"},
-	} {
-		text := []rune(c.rows[0] + c.rows[1])
-		if got := wordAround(text, map[int]bool{10: true}, []rune(c.part), c.end); got != c.want {
-			t.Errorf("%q in %q is of %q, want %q", c.part, c.rows, got, c.want)
+	text := []rune("see ui/row.go:42 is bad\n") // whose first row is 12 wide
+	for goesOn, want := range map[bool]string{true: "ui/row.go:42", false: "ui/row.g"} {
+		if got := wordAround(text, []rune("row"), 10, func(at int) bool { return at != 12 || goesOn }); got != want {
+			t.Errorf("got %q, want %q", got, want)
 		}
+	}
+	if got := wordAround(text, []rune("42"), 16, func(at int) bool { return at != 12 }); got != "o:42" {
+		t.Errorf("got %q", got)
 	}
 }

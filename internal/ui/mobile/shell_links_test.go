@@ -139,11 +139,37 @@ func TestPhoneOpensLinksOfAShell(t *testing.T) {
 	p.shows("term_a")
 }
 
+// A row that a link fills may be the end of its line, or go on in the next row.
+func TestPhoneLinkAtTheEdgeOfAShell(t *testing.T) {
+	p, sh := openShellPhone(t)
+	cols := sh.Term.Peek().Viewport().Cols
+	link := "https://example.com:8443/"
+	link += strings.Repeat("p", cols-len(link))
+	path := "ui/" + strings.Repeat("r", cols-3-len(".go:4")) + ".go:42"
+	p.hub.conns["term_a"].out <- "\x1b[2J\x1b[H" + link + "\r\ndone\r\n" + path + "\r\nend"
+	p.wait("output", func() bool { return strings.Contains(p.screen(), "end") })
+	for row, want := range map[int]string{0: link, 1: "done", 2: path} {
+		if p.hold(sh, 2+row%2, row); row == 0 {
+			p.hold(sh, 12, row) // example.com
+		}
+		if got := sh.Link.Peek(); got != want {
+			t.Errorf("row %d is of %q, want %q", row, got, want)
+		}
+	}
+}
+
+func TestPhoneSendsSeveralLinesAsOne(t *testing.T) {
+	p := chatWithCommand(t, "```sh\ncd ui\ngo test ./...\n```")
+	tapByLabel(t, p.tt, "Send to terminal")
+	p.shows("term_a")
+	p.wait("the command", func() bool { return p.typed("term_a") == "cd ui && go test ./..." })
+}
+
 func TestPhoneOpensOnlyWhatItReaches(t *testing.T) {
 	for link, want := range map[string]bool{
 		"https://example.com/a": true, "mailto:a@b.c": true, "http://192.168.1.4:3000": true,
 		"http://localhost:5173/": false, "http://LOCALHOST./": false, "http://app.localhost": false, "http://127.0.0.2": false,
-		"http://[::1]:80/": false, "http://0.0.0.0:8080": false, "https://": false, "file:///etc/passwd": false, "ui/row.go": false,
+		"http://[::1]:80/": false, "http://0.0.0.0:8080": false, "http://127.1/": false, "http://2130706433": false, "http://0x7f000001": false, "https://": false, "file:///etc/passwd": false, "ui/row.go": false,
 	} {
 		if got := phoneOpens(link); got != want {
 			t.Errorf("%s: %v", link, got)

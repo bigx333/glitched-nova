@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -18,8 +19,13 @@ import (
 
 // sendToShell shows a shell of the thread with cmd typed into it, which the user
 // runs. It is one where no program runs, or else a new one.
+//
+// The command becomes one line. A shell takes several without running them only
+// in a mode that it can leave at any time, and one that is shown again first plays
+// back when it did.
 func (s *Shell) sendToShell(c *ui.Context, st *state.AppState, threadID, cmd string) {
 	mygo.Haptics.Selection()
+	cmd = state.FormatForPlainTerminal(cmd)
 	u := perHub(s, newShellsUI)
 	u.loadThen(st, func(err error) {
 		if s.currentChatThreadID(st) != threadID {
@@ -81,6 +87,10 @@ func phoneOpens(link string) bool {
 	case strings.EqualFold(at.Scheme, "mailto"):
 		return true
 	case host == "", host == "localhost", strings.HasSuffix(host, ".localhost"):
+		return false
+	}
+	// A browser reads 127.1 and 0x7f000001 as addresses as well.
+	if _, err := strconv.ParseUint(host[strings.LastIndexByte(host, '.')+1:], 0, 64); err == nil && ip == nil {
 		return false
 	}
 	return ip == nil || !ip.IsLoopback() && !ip.IsUnspecified()
