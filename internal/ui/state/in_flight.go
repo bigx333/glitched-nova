@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -39,7 +40,9 @@ func (f *InFlight) ensure() {
 
 // forget has nothing under way any more, as on another hub.
 func (f *InFlight) forget() {
-	f.ensure()
+	if !slices.Contains(slices.Collect(maps.Values(f.keys)), true) {
+		return
+	}
 	f.keys = make(map[string]bool)
 	f.rev.Set(f.rev.Peek() + 1)
 }
