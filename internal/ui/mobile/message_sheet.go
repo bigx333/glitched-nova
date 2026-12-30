@@ -24,8 +24,9 @@ type messageSheet struct {
 type messagePage struct {
 	thread, key string
 	kind        messagePageKind
-	msg         protocol.Message   // as it was when the page opened, or as the hub took it since
+	msg         protocol.Message   // as it was when the page opened
 	text        *ui.Signal[string] // while it is edited
+	edited      bool               // The user typed in text, and the hub hasn't taken what is there now.
 }
 
 type messagePageKind int
@@ -89,7 +90,7 @@ func (s *Shell) act(st *state.AppState, pg *messagePage, action chat.Action) {
 	switch action {
 	case chat.Edit:
 		id := [2]string{pg.thread, pg.key}
-		if was := sh.edits[id]; was == nil || was.text.Peek() == was.msg.Text && was.msg.Text != m.Text {
+		if was := sh.edits[id]; was == nil || !was.edited {
 			if sh.edits == nil {
 				sh.edits = make(map[[2]string]*messagePage)
 			}
@@ -201,10 +202,16 @@ func renderMessageEdit(st *state.AppState, s *Shell, pg *messagePage) {
 				if m, ok := s.messageNow(st, pg, chat.Edit); ok {
 					sh.open.Set(false)
 					text := pg.text.Peek()
-					chat.EditMessage(st, phoneRunCall(st), pg.thread, m.ID, text, func() { pg.msg.Text = text })
+					chat.EditMessage(st, phoneRunCall(st), pg.thread, m.ID, text, func() {
+						if pg.text.Peek() == text {
+							pg.edited = false
+						}
+					})
 				}
 			})
 		})
 	})
-	messageBody(func() { textBox("mobile-message-text", pg.text, "", "Message", 3, 8).AutoFocus() })
+	messageBody(func() {
+		textBox("mobile-message-text", pg.text, "", "Message", 3, 8).AutoFocus().OnChange(func() { pg.edited = true })
+	})
 }
