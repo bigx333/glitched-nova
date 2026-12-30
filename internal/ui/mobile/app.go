@@ -1935,14 +1935,15 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 }
 
 // toastPlace says where a toast floats: above the tab bar, clear of the
-// floating button if the screen has one. On a chat screen the composer is there, so
-// the toast floats under the nav bar instead.
+// floating button if the screen has one. On a chat screen the composer is there,
+// and on the Threads page the actions for the selected threads, so the toast
+// floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
 	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == "" ||
 		s.ActiveTab == TabMore && s.Page.Key == filesPage && !parseFileAt(s.Page.ID).file
 	switch {
-	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
+	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && (s.Page.Key == diffsPage || s.Page.Key == threadsPage) || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
 	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || onFiles || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage}, s.Page.Key):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
