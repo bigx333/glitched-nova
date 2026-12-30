@@ -631,6 +631,7 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 		}
 	}
 	timeout := s.MessageTimeout(captainID, 15*time.Second)
+	run = s.WaitForAccessPick(captainID, run)
 	if msgID := s.LastUserMessageID(captainID); msgID != "" {
 		run(timeout, func(ctx context.Context) error {
 			return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{

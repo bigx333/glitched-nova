@@ -67,12 +67,12 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "diffs files setup artifacts rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup artifacts rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup artifacts rename pin copy snooze reopen project host archive"},
-		"captain": {captain, "stop issues artifacts rename copy demote archive delete"},
+		"idle":    {th, "diffs files setup artifacts todos linked rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup artifacts todos linked rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup artifacts todos linked rename pin copy snooze reopen project host archive"},
+		"captain": {captain, "stop issues artifacts todos linked rename copy project demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
-			"retry issues artifacts rename copy demote archive delete"},
+			"retry issues artifacts todos linked rename copy project demote archive delete"},
 	} {
 		st.UpsertThread(c.th)
 		if got := menuKeys(threadMenuRows(st, NewShell(), c.th)); got != c.want {
@@ -206,7 +206,7 @@ func TestThreadMenuDeletesACaptain(t *testing.T) {
 	sh.openThread(st, "cap-1")
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
-	press(t, tt, "Delete")
+	pressRow(t, tt, "Delete")
 	if len(st.Captains) != 1 {
 		t.Fatal("deleted without asking")
 	}
@@ -246,7 +246,7 @@ func TestThreadMenuLeavesAChangedThreadAlone(t *testing.T) {
 				c.change(st)
 				tt.Frame()
 			}
-			press(t, tt, label)
+			pressRow(t, tt, label)
 		}
 		if len(st.Toasts) != 1 || st.Toasts[0].Title != "The thread has changed" || len(st.Captains) != 1 || len(be.sent)+len(be.updated)+len(be.rpcCalls) != 0 {
 			t.Errorf("%s: toasts %+v, sent %d, updated %d, calls %+v", name, st.Toasts, len(be.sent), len(be.updated), be.rpcCalls)

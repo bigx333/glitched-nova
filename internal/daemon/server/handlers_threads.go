@@ -1285,6 +1285,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					}
 				} else {
 					parentWorktreePath = parent.WorktreePath
+					if !s.isRemoteHost(parent.HostID) {
+						parent.PermissionMode = s.effectivePermissionMode(ctx, parent)
+					}
 				}
 				if strings.TrimSpace(string(parent.PermissionMode)) != "" {
 					ceiling = parent.PermissionMode
@@ -1359,7 +1362,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				p.HostID = targetHost
 				th, err := s.createCrewElsewhere(ctx, protocol.LaunchStartParams{ID: p.LaunchID, Title: p.Title, Thread: &p,
-					Crew: &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captain.ID, ParentThreadID: firstString(p.ParentThreadID, captain.ID)}})
+					Crew: newLaunchCrew(ctx, captain.ID, firstString(p.ParentThreadID, captain.ID))})
 				if err != nil {
 					return nil, err
 				}
@@ -1379,7 +1382,14 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			var remote protocol.Thread
 			create := func(id string) (string, error) {
 				rp.ID = id
-				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote)
+				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+					asked := p.PermissionMode
+					if p.Kind == protocol.ThreadKindCaptain && isUnsetMode(asked) {
+						asked = protocol.PermissionFullAccess
+					}
+					rp.PermissionMode, err = s.accessToSend(ctx, asked, rp.ID)
+					return rp, err
+				}), &remote)
 				return remote.ID, err
 			}
 			// One that was looked up is only what that machine says.
@@ -1630,14 +1640,23 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					if cerr != nil {
 						return nil, cerr
 					}
-					p.PermissionMode = &normMode
+					p.PermissionMode, p.KeepLowerAccess = &normMode, true
 				}
 				if p.WorktreePath != nil && strings.TrimSpace(*p.WorktreePath) != "" && strings.TrimSpace(*p.WorktreePath) != strings.TrimSpace(cur.WorktreePath) {
 					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
 				}
 			}
 			var remote protocol.Thread
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, p, &remote); err != nil {
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, hosts.AtSend(func(ctx context.Context) (any, error) {
+				if p.PermissionMode != nil {
+					mode, err := hosts.AccessOf(ctx, protocol.Thread{PermissionMode: *p.PermissionMode}, s.store.GetPreferences)
+					if err != nil {
+						return nil, err
+					}
+					p.PermissionMode = &mode
+				}
+				return p, nil
+			}), &remote); err != nil {
 				return nil, err
 			}
 			if p.PermissionMode != nil && !isAgent {
@@ -1668,11 +1687,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if strings.TrimSpace(string(*p.PermissionMode)) == "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot clear thread permissionMode", false)
 			}
-			normMode, cerr := enforceServerPermissionCeiling(existing.PermissionMode, *p.PermissionMode)
+			normMode, cerr := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, existing), *p.PermissionMode)
 			if cerr != nil {
 				return nil, cerr
 			}
-			p.PermissionMode = &normMode
+			p.PermissionMode, p.KeepLowerAccess = &normMode, true
 		}
 		if workspaceChangeRequested {
 			targetProjectID := existing.ProjectID
@@ -2258,8 +2277,21 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return res.TargetThread.ID, err
 		}
 		if isCaptain {
-			p.CaptainMode = s.effectivePermissionMode(ctx, captain)
-			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, p.CaptainMode, move)
+			mode, merr := hosts.AccessOf(ctx, captain, s.store.GetPreferences)
+			if merr != nil {
+				return nil, merr
+			}
+			p.CaptainAccess = func(ctx context.Context) (protocol.PermissionMode, error) {
+				now, err := s.captain(ctx, p.ThreadID)
+				if err != nil {
+					return "", err
+				}
+				return hosts.AccessOf(ctx, now, s.store.GetPreferences)
+			}
+			if s.isRemoteHost(captain.HostID) {
+				p.SourceHostID = captain.HostID
+			}
+			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, mode, move)
 		} else {
 			_, err = move("")
 		}
@@ -2448,7 +2480,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		return res, nil
 
 	case protocol.MethodMessageSend:
-		p, err := decodeParams[protocol.MessageSendParams](req.Params)
+		p, err := decodeMessage(req.Params)
 		if err != nil {
 			return nil, err
 		}
@@ -2491,19 +2523,17 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				return nil, terr
 			}
 			if strings.TrimSpace(string(p.PermissionMode)) != "" {
-				normMode, cerr := enforceServerPermissionCeiling(th.PermissionMode, p.PermissionMode)
+				normMode, cerr := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, th), p.PermissionMode)
 				if cerr != nil {
 					return nil, cerr
 				}
 				p.PermissionMode = normMode
-			} else if strings.TrimSpace(string(th.PermissionMode)) == "" {
-				p.PermissionMode = protocol.PermissionSupervised
 			}
 		}
 		return s.engine.SendMessage(ctx, req.CommandID, p)
 
 	case protocol.MethodMessageSteer:
-		p, err := decodeParams[protocol.MessageSendParams](req.Params)
+		p, err := decodeMessage(req.Params)
 		if err != nil {
 			return nil, err
 		}
@@ -3061,7 +3091,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			var remote protocol.Thread
 			create := func(id string) (string, error) {
 				rp.ID = id
-				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, rp, &remote)
+				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+					rp.PermissionMode, err = s.accessToSend(ctx, p.PermissionMode, rp.ID)
+					return rp, err
+				}), &remote)
 				return remote.ID, err
 			}
 			if targetHost == p.HostID {
@@ -3476,6 +3509,23 @@ func validateExistingWorktreeDir(wtPath string) (string, error) {
 		return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("worktree path does not exist or is not a directory: %s", wtPath), false)
 	}
 	return filepath.Clean(wtPath), nil
+}
+
+// decodeMessage reads a message to send or steer. It refuses an unknown access.
+func decodeMessage(params json.RawMessage) (protocol.MessageSendParams, error) {
+	p, err := decodeParams[protocol.MessageSendParams](params)
+	if err != nil {
+		return p, err
+	}
+	_, mode, known := serverPermissionModeRank(p.PermissionMode)
+	if !known {
+		return p, fmt.Errorf("%w: invalid permissionMode %q", store.ErrInvalidInput, p.PermissionMode)
+	}
+	if isUnsetMode(p.PermissionMode) {
+		mode = ""
+	}
+	p.PermissionMode = mode
+	return p, nil
 }
 
 func serverPermissionModeRank(mode protocol.PermissionMode) (int, protocol.PermissionMode, bool) {

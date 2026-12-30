@@ -29,6 +29,19 @@ type List struct {
 	Delete func(id string)
 }
 
+// OfPull asks for the artifacts of a pull request: those of its project's
+// threads, else of the thread it is linked to. ok is false if it has neither.
+func OfPull(pr *protocol.PullRequest) (q protocol.ArtifactListParams, ok bool) {
+	if pr == nil || pr.Number == 0 || pr.ProjectID == "" && pr.LinkedThreadID == "" {
+		return q, false
+	}
+	q = protocol.ArtifactListParams{ProjectID: pr.ProjectID, PRNumber: pr.Number, PRURL: pr.URL}
+	if pr.ProjectID == "" {
+		q.ThreadID = pr.LinkedThreadID
+	}
+	return q, true
+}
+
 // NewList reads the artifacts of q.
 func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 	c := ui.Current()

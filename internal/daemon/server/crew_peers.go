@@ -228,6 +228,12 @@ func (s *Server) callCrewHost(ctx context.Context, hostID, method string, params
 	if s.isRemoteHost(hostID) {
 		return s.proxyTypedRPC(ctx, hostID, method, params, out)
 	}
+	if at, ok := params.(hosts.AtSend); ok {
+		var err error
+		if params, err = at.Params(ctx); err != nil {
+			return err
+		}
+	}
 	return s.callLocal(withRPCScope(ctx, protocol.ScopeFull), method, params, out)
 }
 
