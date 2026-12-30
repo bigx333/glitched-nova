@@ -233,7 +233,7 @@ func TestPhoneCardOfAThreadNotYetKnown(t *testing.T) {
 	back(tt)
 
 	// Without a folder of its own, it works in the project's.
-	st.Projects = append(st.Projects, protocol.Project{ID: "proj-late", RootPath: "/srv/work"})
+	st.Projects = append(st.Projects, protocol.Project{ID: "proj-late", Name: "Late project", RootPath: "/srv/work"})
 	st.UpsertThread(protocol.Thread{ID: "th-late", Title: "Late", ProjectID: "proj-late"})
 	st.Notify()
 	advanceFrames(tt, time.Second)
