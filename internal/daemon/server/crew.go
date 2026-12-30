@@ -821,14 +821,6 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	if captain.Kind != protocol.ThreadKindCaptain || captain.Archived {
 		return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "%q isn't an active Captain any more.", captain.Title)
 	}
-	if s.isRemoteHost(hostID) { // Checked again below, but files go there first.
-		if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
-			return protocol.Thread{}, err
-		}
-		if t.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
-			return protocol.Thread{}, err
-		}
-	}
 	// It may have fewer rights now than when it asked.
 	ceiling := s.effectivePermissionMode(ctx, captain)
 	if isUnsetMode(t.PermissionMode) {
@@ -863,6 +855,12 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	defer done()
 	if err != nil {
 		return protocol.Thread{}, err
+	}
+	if s.isRemoteHost(hostID) { // Now that the machine is taken, and the lock is free again.
+		if create.Params.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
+			_ = s.store.DeleteCrewLink(context.WithoutCancel(ctx), c.ThreadID)
+			return protocol.Thread{}, err
+		}
 	}
 	var res peerCrewResponse
 	err = s.callCrewHost(ctx, hostID, methodCrewPeer, peerCrewRequest{Create: &create}, &res)
