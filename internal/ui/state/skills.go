@@ -308,7 +308,10 @@ func (s *AppState) updateSkills(names []string, scope, projectID, busyKey string
 			s.PushToast(ToastError, "Skill update failed", err.Error())
 			return
 		}
-		s.takeSkills(listRes.Skills, func(sk protocol.Skill) bool { return busyKey == allSkills || sk.ID == busyKey })
+		s.takeSkills(listRes.Skills, func(sk protocol.Skill) bool {
+			_, outdated := FindSkillUpdate(s.SkillUpdates, sk)
+			return sk.ID == busyKey || busyKey == allSkills && outdated
+		})
 		updatedSet := make(map[string]bool, len(names))
 		done := names // The daemon may say nothing at all.
 		if res != nil && len(res.Updated)+len(res.UpToDate)+len(res.Errors) > 0 {

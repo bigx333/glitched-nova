@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -44,6 +45,30 @@ func TestOldSkillListKeepsNewerChanges(t *testing.T) {
 	// The list knows more of an installed skill than the answer, such as that it is off.
 	s.installed(&protocol.SkillInstallResult{Skill: protocol.Skill{ID: "d", Enabled: true}}, []protocol.Skill{{ID: "b"}, {ID: "d"}})
 	if len(s.Skills) != 4 || s.Skills[3].Enabled || !s.Skills[1].Enabled {
+		t.Fatalf("%+v", s.Skills)
+	}
+}
+
+type skillLister struct {
+	BaseBackend
+	skills []protocol.Skill
+}
+
+func (*skillLister) SkillUpdate(context.Context, protocol.SkillUpdateParams) (*protocol.SkillUpdateResult, error) {
+	return nil, nil
+}
+
+func (l *skillLister) ListSkills(context.Context, protocol.SkillListParams) (protocol.SkillListResult, error) {
+	return protocol.SkillListResult{Skills: l.skills}, nil
+}
+
+// Updating all skills replaces those that had an update, and no others.
+func TestUpdateAllLeavesOtherSkills(t *testing.T) {
+	s := NewAppState(&skillLister{skills: []protocol.Skill{{ID: "a", Name: "a", Content: "new"}, {ID: "b", Name: "b", Content: "old"}}})
+	s.Skills = []protocol.Skill{{ID: "a", Name: "a", Content: "old"}, {ID: "b", Name: "b", Content: "installed again meanwhile"}}
+	s.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "a", UpdateAvailable: true}}
+	s.UpdateAllSkills()
+	if s.Skills[0].Content != "new" || s.Skills[1].Content == "old" || s.SkillsBusy() {
 		t.Fatalf("%+v", s.Skills)
 	}
 }
