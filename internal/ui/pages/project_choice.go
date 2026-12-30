@@ -1,8 +1,6 @@
 package pages
 
 import (
-	"slices"
-
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -20,25 +18,6 @@ func projectOfNew(st *state.AppState, open *ui.Signal[bool], choose func()) {
 	if open.Peek() {
 		choose()
 	}
-}
-
-// likelyProject is the project something new is probably for: that of what is
-// open beside the dialog, of the last thread, the one used last, or the first
-// that can be used.
-func likelyProject(st *state.AppState, can func(protocol.Project) bool, beside, last string) string {
-	ofThread := ""
-	if th, ok := st.FindThread(st.LastThreadID); ok {
-		ofThread = th.ProjectID
-	}
-	for _, id := range []string{beside, ofThread, last} {
-		if id != "" && slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == id && can(pr) }) {
-			return id
-		}
-	}
-	if i := slices.IndexFunc(st.Projects, can); i >= 0 {
-		return st.Projects[i].ID
-	}
-	return ""
 }
 
 // renderProjectChoice builds the menu that says and changes which project

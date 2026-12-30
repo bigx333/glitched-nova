@@ -3022,27 +3022,28 @@ func SlashCommands(st *state.AppState, threadID string) []SlashCommand {
 	return out
 }
 
-// Prompt is the text that c puts into the draft, or "" if c does something.
-func (c SlashCommand) Prompt() string {
+// Prompt is the text that c stands for, with args behind it, or "" if c does
+// something.
+func (c SlashCommand) Prompt(args string) string {
 	switch {
 	case c.IsSkill:
-		return formatSkillPrompt(c.SkillName, c.SkillText, c.SkillContent, "")
+		return formatSkillPrompt(c.SkillName, c.SkillText, c.SkillContent, args)
 	case c.Command == "/review":
-		return "Please review the current git diff for bugs, edge cases, and regressions."
+		return strings.TrimSpace("Please review the current git diff for bugs, edge cases, and regressions.\n\n" + strings.TrimSpace(args))
 	}
 	return ""
 }
 
-// SkillPrompt is the prompt that text means when it is a skill's command, which
-// may have more text behind it.
-func SkillPrompt(text string, commands []SlashCommand) (prompt string, ok bool) {
+// CommandPrompt is the prompt that text means when it is the command of a skill
+// or another prompt, which may have more text behind it.
+func CommandPrompt(text string, commands []SlashCommand) (prompt string, ok bool) {
 	cmd, _, rest, ok := slashCommandFields(text)
 	if !ok {
 		return "", false
 	}
 	for _, sc := range commands {
-		if sc.IsSkill && sc.Command == cmd {
-			return formatSkillPrompt(sc.SkillName, sc.SkillText, sc.SkillContent, rest), true
+		if prompt := sc.Prompt(rest); sc.Command == cmd && prompt != "" {
+			return prompt, true
 		}
 	}
 	return "", false
@@ -3084,7 +3085,7 @@ func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOption
 				row := theme.ListRow(opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
 					Label(sc.Command + " " + sc.Label)
 				row.OnClick(func() {
-					if text := sc.Prompt(); text != "" {
+					if text := sc.Prompt(""); text != "" {
 						cs.Draft.Set(text)
 						ui.Flush()
 						if cs.Editor.Valid() {
@@ -3219,7 +3220,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 // runSkillSlashCommand expands a typed /<skill> command and submits it as a
 // prompt. It reports whether it submitted.
 func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState, opts composerOptions) bool {
-	expanded, ok := SkillPrompt(trimmed, availableSlashCommands(st, opts))
+	expanded, ok := CommandPrompt(trimmed, availableSlashCommands(st, opts))
 	if !ok {
 		return false
 	}

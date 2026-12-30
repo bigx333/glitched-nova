@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,6 +116,7 @@ func renderTouchComposer(
 	s *Shell,
 	threadID string,
 	bottomBarVisible bool,
+	chatHeight func() float32,
 ) {
 	_ = bottomBarVisible
 
@@ -150,6 +152,15 @@ func renderTouchComposer(
 	sendAgain := func(commandID string) {
 		provID, modelID, effort, speed, perm, hostID, _, _, _, isPending, isWorking := configOf()
 		if isPending {
+			return
+		}
+		unsent := st.Unsent(threadID)
+		i := slices.IndexFunc(unsent, func(m state.UnsentMessage) bool { return m.CommandID == commandID })
+		if i < 0 {
+			return
+		}
+		linked, _ := protocol.SplitMessageLinkedThreads(unsent[i].Text)
+		if _, ok := checkLinks(st, threadID, hostID, linked, "The message stays here."); !ok {
 			return
 		}
 		msg, ok := st.TakeUnsentMessage(threadID, commandID)
@@ -209,7 +220,7 @@ func renderTouchComposer(
 
 			renderMobileUnsent(st, threadID, sendAgain)
 			s.renderMobileQueue(st, threadID)
-			renderDraftOffers(st, s, threadID, func() (hostID, projID string) {
+			renderDraftOffers(st, s, threadID, chatHeight, func() (hostID, projID string) {
 				_, _, _, _, _, hostID, projID, _, _, _, _ = configOf()
 				return hostID, projID
 			})
@@ -862,7 +873,7 @@ func sendMobileMessage(
 	if !ok || s.sendBlocked(st, providerID, hostID) {
 		return
 	}
-	if prompt, ok := thread.SkillPrompt(text, thread.SlashCommands(st, threadID)); ok {
+	if prompt, ok := thread.CommandPrompt(text, thread.SlashCommands(st, threadID)); ok {
 		text = prompt
 	}
 	atts := s.draftAttachments()

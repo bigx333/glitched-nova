@@ -138,7 +138,7 @@ func setMemoryTopic(st *state.AppState, t protocol.MemoryTopic) bool {
 // saveMemoryDraft saves d as the topic id. force replaces whatever is there.
 func saveMemoryDraft(st *state.AppState, ms *memoryPageState, id string, d *memoryDraft, force bool) {
 	if d.isNew && d.base.Scope != protocol.MemoryScopeUser && !slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == d.base.ProjectID }) {
-		d.setProject(st, likelyProject(st, anyProject, "", "")) // Its project is gone.
+		d.setProject(st, st.LikelyProject(anyProject, "", "")) // Its project is gone.
 	}
 	sent := d.base
 	sent.ID = id
@@ -306,7 +306,7 @@ func (p *Pages) renderDriveMemoryTab(st *state.AppState) {
 				}
 				projectID := ""
 				if scope != protocol.MemoryScopeUser {
-					if projectID = likelyProject(st, anyProject, "", ""); projectID == "" {
+					if projectID = st.LikelyProject(anyProject, "", ""); projectID == "" {
 						st.PushToast(state.ToastWarning, "No project yet", "A topic for a project needs one. Add a project first.")
 						return
 					}

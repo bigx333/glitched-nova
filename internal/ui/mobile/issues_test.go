@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ type phoneIssueHub struct {
 	updates  []protocol.IssueUpdateParams
 	fail     error
 	onList   func() // Runs before the list is answered.
+	onCreate func() // The same for a new issue.
 }
 
 func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result any) error {
@@ -50,8 +52,17 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 		if p.Description != nil {
 			iss.Description = *p.Description
 		}
+		if p.Priority != nil {
+			iss.Priority = *p.Priority
+		}
+		if p.LabelIDs != nil {
+			iss.LabelIDs = p.LabelIDs
+		}
 		return copyJSON(*iss, result)
 	case protocol.IssueCreateParams:
+		if h.onCreate != nil {
+			h.onCreate()
+		}
 		iss := protocol.Issue{
 			ID: "new", Code: "CAP-99", Title: p.Title, Description: p.Description,
 			StateID: nonEmpty(p.StateID, "todo"), Priority: p.Priority, ProjectID: p.ProjectID,
@@ -229,7 +240,7 @@ func TestPhoneIssueScreen(t *testing.T) {
 	wantTexts(t, tt, "the hub is read-only")
 
 	// A comment that is refused stays written.
-	draft := sh.issues.talk.Drafts("i1").Comment
+	draft := sh.issues.talk.Drafts(st, "i1").Comment
 	draft.Set("Done now.")
 	tt.Frame()
 	tapByLabel(t, tt, "Send comment")
@@ -278,6 +289,7 @@ func TestPhoneIssueForm(t *testing.T) {
 		return is.forms[is.formFor.Peek()]
 	}
 	f := open("New issue")
+	wantTexts(t, tt, "Priority High")
 	tapByLabel(t, tt, "Create issue") // off: it has no title
 	if len(hub.issues) != 3 {
 		t.Fatal("made an issue without a title")
@@ -304,6 +316,7 @@ func TestPhoneIssueForm(t *testing.T) {
 	is.open.Set("i1")
 	tt.Frame()
 	f = open("Edit issue")
+	wantNoTexts(t, tt, "Priority High") // It has a sheet of its own, which changes it one at a time.
 	f.desc.Set("Better words.")
 	is.formSheet.Set(false)
 	advanceFrames(tt, 600*time.Millisecond)
@@ -330,6 +343,8 @@ func TestPhoneIssuesOfAnotherHub(t *testing.T) {
 	is := sh.issues
 	is.open.Set("i1")
 	is.project.Set("p1")
+	is.filters.state.Set("todo")
+	is.filters.label.Set("bug")
 	advanceFrames(tt, 100*time.Millisecond)
 	sh.OpenMachines() // where one changes the hub
 	tt.Frame()
@@ -337,12 +352,149 @@ func TestPhoneIssuesOfAnotherHub(t *testing.T) {
 	st.ResetForHubSwitch()
 	st.Touch(state.DomainData)
 	tt.Frame()
+	if is.filters.on() != 0 {
+		t.Error("the last hub's filters stay")
+	}
 	if is.open.Peek() != "" || is.project.Peek() != "" || is.formSheet.Peek() || len(is.talk.Comments) != 0 {
 		t.Errorf("open %q, project %q, form %v, comments %v", is.open.Peek(), is.project.Peek(), is.formSheet.Peek(), is.talk.Comments)
 	}
 	for _, v := range sh.trail {
 		if v.issue != "" {
 			t.Errorf("back leads to issue %q of the last hub", v.issue)
+		}
+	}
+}
+
+// An answer from one hub leaves alone what is written for another one.
+func TestPhoneIssueFormsAreOfOneHub(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	is := sh.issues
+	st.ActiveHub = state.HubProfileView{ID: "A"}
+	open := func(title string) *issueForm {
+		openIssueForm(st, is, "")
+		f := is.forms[is.formFor.Peek()]
+		if f.title.Peek() != "" {
+			t.Errorf("the form for %s has %q", title, f.title.Peek())
+		}
+		f.title.Set(title)
+		return f
+	}
+	open("For A")
+	var onB *issueForm
+	hub.onCreate = func() {
+		st.ResetForHubSwitch()
+		st.ActiveHub = state.HubProfileView{ID: "B"}
+		st.Touch(state.DomainData)
+		tt.Frame()
+		onB = open("For B")
+	}
+	key := is.formFor.Peek()
+	saveIssueForm(st, is, key, is.forms[key])
+	if onB == nil || is.forms[is.formFor.Peek()] != onB || !is.formSheet.Peek() || is.open.Peek() != "" || is.forms[key] != nil {
+		t.Errorf("sheet %v, open %q, forms %v", is.formSheet.Peek(), is.open.Peek(), is.forms)
+	}
+}
+
+func phoneIssueLabels() []protocol.IssueLabel {
+	return []protocol.IssueLabel{{ID: "bug", Name: "Bug", Color: "#e5484d"}, {ID: "ui", Name: "Interface", Color: "#3e63dd"}}
+}
+
+func TestPhoneIssueFilters(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	st.IssueLabels = phoneIssueLabels()
+	st.Issues[1].LabelIDs = []string{"ui", "gone"}
+	st.Touch(state.DomainData)
+	tt.Frame()
+	wantTexts(t, tt, "CAP-2 · Site · Interface")
+	const first, second, third = "Show the issues on the phone", "Keep the draft of a comment", "Old and finished"
+	pick := func(open, chip string) {
+		t.Helper()
+		tapByLabel(t, tt, open)
+		advanceFrames(tt, 600*time.Millisecond)
+		tapByLabel(t, tt, chip)
+		sh.issues.filters.open.Set(false)
+		advanceFrames(tt, 600*time.Millisecond)
+	}
+	pick("Filter issues", "Priority High")
+	wantTexts(t, tt, first)
+	wantNoTexts(t, tt, second)
+	pick("Filter issues, 1 on", "Label Interface")
+	wantTexts(t, tt, "No issues match")
+	tapByLabel(t, tt, "Show all issues")
+	wantTexts(t, tt, first, second)
+	pick("Filter issues", "State Done") // A closed state shows its issues at once.
+	wantTexts(t, tt, third)
+	wantNoTexts(t, tt, first, second)
+	pick("Filter issues, 1 on", "Clear filters")
+	wantTexts(t, tt, first, second)
+
+	// A label that is deleted filters nothing.
+	pick("Filter issues", "Label Interface")
+	wantNoTexts(t, tt, first)
+	st.IssueLabels = st.IssueLabels[:1]
+	st.Touch(state.DomainData)
+	tt.Frame()
+	wantTexts(t, tt, first, second)
+}
+
+func TestPhoneIssuePriorityAndLabels(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	st.IssueLabels = phoneIssueLabels()
+	st.Issues[0].UpdatedAt = tt.Now().Add(-3 * time.Hour)
+	hub.issues[0].UpdatedAt = st.Issues[0].UpdatedAt
+	sh.issues.open.Set("i1")
+	advanceFrames(tt, 100*time.Millisecond)
+	wantTexts(t, tt, "Updated 3h ago")
+	tapByLabel(t, tt, "Priority: High")
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "Low")
+	advanceFrames(tt, 600*time.Millisecond)
+	if got := hub.issues[0].Priority; got != protocol.IssuePriorityLow {
+		t.Errorf("the hub has priority %v", got)
+	}
+	tapByLabel(t, tt, "Labels: None")
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "Bug")
+	tapByLabel(t, tt, "Interface") // The sheet stays open for several.
+	tapByLabel(t, tt, "Bug")
+	if got := hub.issues[0].LabelIDs; !slices.Equal(got, []string{"ui"}) {
+		t.Errorf("the hub has labels %q", got)
+	}
+	hub.fail = errors.New("the hub is read-only")
+	tapByLabel(t, tt, "Interface")
+	if got := st.Issues[0].LabelIDs; !slices.Equal(got, []string{"ui"}) {
+		t.Errorf("a refused change stays: %q", got)
+	}
+}
+
+// A thread from an issue begins as any new thread does, with the issue as its
+// text. Back leads to the issue.
+func TestPhoneIssueStartsThread(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	sh.startNewThread(st)
+	tt.Frame()
+	want := sh.newThreadParams(st)
+	sh.DraftText = "Also run the tests of CAP-1: Show the issues on the phone"
+	sh.touch()
+	tt.Frame()
+	sh.goBack(st)
+	sh.openTab(TabIssues)
+	sh.issues.open.Set("i1")
+	advanceFrames(tt, 100*time.Millisecond)
+	const text = "CAP-1: Show the issues on the phone\n\nAlso run the tests of CAP-1: Show the issues on the phone"
+	for range 2 { // The second time it is there already.
+		tapByLabel(t, tt, "Start thread")
+		advanceFrames(tt, 100*time.Millisecond)
+		if !sh.ComposingNew || sh.DraftText != text {
+			t.Fatalf("composing %v, draft %q", sh.ComposingNew, sh.DraftText)
+		}
+		if got := sh.newThreadParams(st); !reflect.DeepEqual(got, want) {
+			t.Errorf("starts with %+v, a new thread with %+v", got, want)
+		}
+		sh.goBack(st)
+		advanceFrames(tt, 100*time.Millisecond)
+		if got := sh.issues.open.Peek(); got != "i1" {
+			t.Fatalf("Back led to issue %q", got)
 		}
 	}
 }
