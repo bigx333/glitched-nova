@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"math"
 	"slices"
 	"strings"
 
@@ -174,7 +175,8 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, place func
 			// What the header, the composer and the keyboard leave, with half a
 			// row cut off to show that there are more.
 			in := safe.Get()
-			return mygostyle.Px(min(max(window.Get().Height-in.Top-in.Bottom-draftOffersRest, 1.5*HitMin), 5.5*HitMin))
+			rows := (window.Get().Height - in.Top - in.Bottom - draftOffersRest) / HitMin
+			return mygostyle.Px((min(max(float32(math.Floor(float64(rows-0.5))), 1), 5) + 0.5) * HitMin)
 		}))
 		theme.PopoverSurface(pop, ui.Untrack(theme.Current)).Style(mygostyle.Radius(RadiusControl)).Children(func() {
 			for _, o := range list {

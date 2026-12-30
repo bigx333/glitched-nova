@@ -111,7 +111,7 @@ func TestMobileMentions(t *testing.T) {
 	}
 	tap("Mention The other work")
 	if sh.DraftText != "Like in " || !offers("Remove The other work") {
-		t.Fatalf("the draft is %q, linked %v", sh.DraftText, offers("Remove The other work"))
+		t.Fatalf("the draft is %q, its files %+v", sh.DraftText, sh.DraftFiles())
 	}
 	tap("Send message")
 	if len(be.sent) != 1 || len(be.sent[0].AttachmentIDs) != 0 {
