@@ -250,6 +250,7 @@ type Engine struct {
 	onThreadRunEndMu    sync.RWMutex
 	onThreadRunEnd      func(threadID string, status protocol.RunStatus, errMsg string)
 	onThreadRunEndHooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
+	onHint atomic.Pointer[func(protocol.HintEvent)]
 	onThreadStopHooks   []func(threadID string) string
 
 	// Automatic idle compaction before prompt cache expiry.
@@ -940,6 +941,10 @@ func (e *Engine) EmitHint(ctx context.Context, table string, op protocol.HintOp,
 	return e.EmitHintEvent(ctx, protocol.HintEvent{Table: table, Op: op, EntityID: entityID, Scopes: scopes})
 }
 
+// SetOnHint has fn called with each hint of EmitHint, for a part of the hub that
+// follows changes. It must not block.
+func (e *Engine) SetOnHint(fn func(protocol.HintEvent)) { e.onHint.Store(&fn) }
+
 // EmitHintEvent is EmitHint for a hint with more to say.
 func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int64 {
 	now, scopes := e.nowFn(), hint.Scopes
@@ -961,6 +966,9 @@ func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int
 		hint.Seq = res.Events[0].Seq
 	}
 	e.hub.PublishHint(hint)
+	if fn := e.onHint.Load(); fn != nil {
+		(*fn)(hint)
+	}
 	return hint.Seq
 }
 

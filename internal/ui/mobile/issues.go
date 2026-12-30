@@ -522,7 +522,23 @@ func renderIssueFacts(st *state.AppState, is *issuesUI, iss *protocol.Issue) {
 		}
 		fact("Project", projectNameByID(st, iss.ProjectID))
 		fact("Assignee", iss.Assignee)
+		if g := iss.GitHub; g != nil {
+			web := g.Number > 0 && state.IsWebLink(g.URL)
+			by := ""
+			if g.Author != "" {
+				by = "by " + g.Author
+			}
+			c := ui.Current()
+			GroupRow("mobile-issue-github", GroupRowSpec{Title: "GitHub", Subtitle: by, Value: nonEmpty(g.Label(), "Not there yet"), Chevron: web, Static: !web}).OnClick(func() {
+				if web {
+					c.OpenURL(g.URL)
+				}
+			})
+		}
 	})
+	if iss.GitHub != nil && iss.GitHub.Problem != "" {
+		Notice(theme.ToneDanger, iss.GitHub.Problem)
+	}
 }
 
 func renderIssueDescription(s *Shell, issue func() *protocol.Issue) {
@@ -649,9 +665,9 @@ func commentBar(key string, draft *ui.Signal[string], posting func() bool, post 
 }
 
 // textBox is a Field of several lines that grows with its text.
-func textBox(key string, value *ui.Signal[string], placeholder, label string, minLines, maxLines int) {
-	in := ui.TextArea(value).Lines(minLines, maxLines).Placeholder(placeholder).Key(key)
-	RowTitle.Apply(in).Style(
+func textBox(key string, value *ui.Signal[string], placeholder, label string, minLines, maxLines int) *ui.TextAreaElement {
+	in := ui.TextArea(value).Lines(minLines, maxLines).Placeholder(placeholder)
+	RowTitle.Apply(in.Key(key)).Style(
 		style.Width(style.Fill),
 		style.MinHeight(FieldHeight),
 		style.Padding(13, 14),
@@ -663,6 +679,7 @@ func textBox(key string, value *ui.Signal[string], placeholder, label string, mi
 		style.TextColor(func() style.Color { return theme.Current().Text }),
 		style.PlaceholderColor(func() style.Color { return theme.Current().TextMuted }),
 	).Label(label)
+	return in
 }
 
 // issueForm is a new issue, or the changes of one, while it is written.

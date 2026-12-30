@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +43,8 @@ const (
 // shell, composer, bottom sheets, onboarding/pairing form, and takeover drafts.
 type Shell struct {
 	hubForms // what is dropped when the hub changes
+	// hubDrafts has what perHub keeps for the hubs that aren't in use, by ID.
+	hubDrafts map[string]map[reflect.Type]any
 
 	// Primary navigation state.
 	ActiveTab      int
@@ -1937,6 +1940,7 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newExploreUI).form.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
+		perHub(s, newSettingsUI).models.Peek() ||
 		perHub(s, newDriveUI).newSheet.Peek()
 }
 

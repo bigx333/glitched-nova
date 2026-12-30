@@ -243,7 +243,10 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 	if perHub(sh, newMemoryUI).Edited(st, "m1") {
 		t.Error("the next hub has an edit of the last one")
 	}
+	st.ResetForHubSwitch()
 	st.ActiveHub.ID = first
+	st.Notify()
+	tt.Frame()
 	if !perHub(sh, newMemoryUI).Edited(st, "m1") || !perHub(sh, newMemoryUI).Edited(st, made) {
 		t.Error("what was typed is gone")
 	}
