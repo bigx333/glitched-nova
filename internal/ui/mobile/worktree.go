@@ -20,7 +20,7 @@ import (
 // that project on that machine only. What is empty wasn't picked.
 type WorkPick struct {
 	HostID, ProjectID string
-	Mode              string // as ThreadCreateParams.WorktreeMode
+	Mode              string // as ThreadCreateParams.WorktreeMode; "scratch" if no project was picked
 	Path              string // of an existing worktree
 	Created           int64  // when that was made, in Unix nanoseconds; 0 if it isn't known
 	Branch            string // that a new worktree or a sandbox starts from

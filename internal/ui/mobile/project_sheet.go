@@ -331,6 +331,7 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 								return
 							}
 							s.DraftProjectID = ""
+							s.DraftWork = WorkPick{HostID: curHostID, Mode: "scratch"}
 							s.closeProjectSheet()
 							st.Touch(state.DomainThreads, state.DomainData)
 						})
