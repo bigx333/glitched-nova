@@ -303,3 +303,38 @@ func TestInboxCardEndsAfterSubagents(t *testing.T) {
 		t.Errorf("open: %q", got)
 	}
 }
+
+// Subagents that come and go above the rows in view don't move those.
+func TestInboxStaysWhereSubagentsComeAbove(t *testing.T) {
+	st, sh, tt := settledPhone(100)
+	defer tt.Close()
+	perHub(sh, newGroupsUI).subagents["s20"] = true
+	sh.InboxScroll.ScrollTo(0, 3000)
+	advanceFrames(tt, 300*time.Millisecond)
+	var seen string
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "Settled thread ") && !strings.Contains(s, ",") {
+			if y := findRect(t, tt, s).Y; y > 300 && y < 600 {
+				seen = s
+				break
+			}
+		}
+	}
+	if seen == "" || seen <= "Settled thread 20" {
+		t.Fatalf("in view: %q of %q", seen, tt.Texts())
+	}
+	was := findRect(t, tt, seen)
+	st.UpsertThread(protocol.Thread{ID: "x", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s20", Title: "Helper"})
+	st.UpsertThread(protocol.Thread{ID: "y", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s2", Title: "Helper"})
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	if now := findRect(t, tt, seen); now != was {
+		t.Errorf("%s was at %+v, is at %+v", seen, was, now)
+	}
+	st.Subagents = nil
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	if now := findRect(t, tt, seen); now != was {
+		t.Errorf("without them %s was at %+v, is at %+v", seen, was, now)
+	}
+}
