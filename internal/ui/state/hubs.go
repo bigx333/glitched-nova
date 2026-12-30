@@ -135,9 +135,10 @@ func (s *AppState) SetActiveHub(hub HubProfileView) {
 }
 
 // beginHubEpoch makes the calls under way obsolete, and forgets what reads were
-// compared with and the edits that saves would have ended.
+// compared with, the retries, and the edits that saves would have ended.
 func (s *AppState) beginHubEpoch() {
 	s.hubEpoch.Add(1)
+	s.Retries.forget()
 	for _, e := range s.messageEdits { // Views on screen keep theirs.
 		e.drop()
 	}
@@ -239,7 +240,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.beginHubEpoch() // also when it is the same hub
 	s.ActiveHub = hub
 	s.hubPrefs = nil
-	s.orderSaves = InFlight{}
+	s.orderSaves.forget()
 	s.AwaitHubPreferences()
 	s.CustomThemes = nil
 	s.rosterMaxGen = s.rosterFloor

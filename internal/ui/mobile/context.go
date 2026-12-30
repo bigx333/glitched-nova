@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -35,6 +37,37 @@ func renderContextButton(st *state.AppState, s *Shell, threadID string) {
 		ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.NoShrink(true), style.Background(func() style.Color { return meter().Dot }))
 		theme.Tabular(LabelBind(Meta, func() string { return meter().ShortLabel }, style.Color{})).
 			Style(style.TextColor(func() style.Color { return meter().Ink }), style.SingleLine(true))
+	})
+}
+
+// renderDiffStatButton shows how many lines a thread changed, below the composer
+// as on the desktop. A tap opens Diffs.
+func renderDiffStatButton(st *state.AppState, s *Shell, threadID string) {
+	ui.DynamicOn(func() [2]int {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		if th, ok := chatThread(st, threadID); ok {
+			add, del := diffOf(*th)
+			return [2]int{add, del}
+		}
+		return [2]int{}
+	}, func(n [2]int) {
+		btn := ui.Column().Key("mobile-diffstat-btn").
+			Style(style.MinHeight(HitMin), style.MinWidth(HitMin), style.Padding(0, 6), style.Align(style.End), style.Justify(style.Center), style.Radius(RadiusControl), style.NoShrink(true)).
+			Role(ui.RoleButton).
+			Label(fmt.Sprintf("Diff stat +%d -%d", n[0], n[1])).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.openDiffs(st, threadID, "")
+			})
+		PressFill(btn, theme.Palette{}).Children(func() {
+			// One over the other, which leaves room for the names beside it.
+			line := func(sign string, n int, ink func(theme.Palette) style.Color) {
+				theme.Tabular(Label(Caption, fmt.Sprintf("%s%d", sign, n), style.Color{})).
+					Style(style.SingleLine(true), style.TextColor(func() style.Color { return ink(theme.Current()) }))
+			}
+			line("+", n[0], func(p theme.Palette) style.Color { return p.DiffAdd })
+			line("−", n[1], func(p theme.Palette) style.Color { return p.DiffDel })
+		})
 	})
 }
 
@@ -91,13 +124,12 @@ func renderContextSheet(st *state.AppState, s *Shell) {
 // usage limit.
 func renderLimitNotice(st *state.AppState, threadID string) {
 	thread.LimitNotice(st, threadID, func(text string) {
-		danger := theme.Current().Tone(theme.ToneDanger)
 		ui.Column().Key("mobile-limit-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(RadiusControl), style.Align(style.Center), style.Background(danger.Soft)).
+			ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(RadiusControl), style.Align(style.Center), style.Background(func() style.Color { return theme.Current().Tone(theme.ToneDanger).Soft })).
 				Label(text).
 				Children(func() {
-					theme.Icon("exclamationmark.octagon", 16, danger.Solid).Style(style.NoShrink(true))
-					Label(Body, text, danger.Ink).Style(style.Grow(1), style.Basis(0))
+					theme.Icon("exclamationmark.octagon", 16, theme.ToneSolid(theme.ToneDanger)).Style(style.NoShrink(true))
+					Label(Body, text, theme.ToneInk(theme.ToneDanger)).Style(style.Grow(1), style.Basis(0))
 				})
 		})
 	})
@@ -134,15 +166,13 @@ func renderArchivedNotice(st *state.AppState, s *Shell, threadID string) {
 // thread's sandbox can't use GitHub.
 func renderSandboxGitHubNotice(st *state.AppState, threadID string) {
 	thread.SandboxGitHubNotice(st, threadID, func(message, fix string) {
-		p := theme.Current()
-		warning := p.Tone(theme.ToneWarning)
 		ui.Column().Key("mobile-github-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 4, 12), style.Gap(4), style.Radius(RadiusControl), style.Background(warning.Soft)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 4, 12), style.Gap(4), style.Radius(RadiusControl), style.Background(func() style.Color { return theme.Current().Tone(theme.ToneWarning).Soft })).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-					theme.Icon("exclamationmark.triangle", 16, warning.Solid).Style(style.NoShrink(true), style.Margin(2, 0, 0, 0))
+					theme.Icon("exclamationmark.triangle", 16, theme.ToneSolid(theme.ToneWarning)).Style(style.NoShrink(true), style.Margin(2, 0, 0, 0))
 					ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-						Label(MetaStrong, thread.SandboxGitHubTitle, warning.Ink)
-						Label(Meta, message+" "+fix, p.Text)
+						Label(MetaStrong, thread.SandboxGitHubTitle, theme.ToneInk(theme.ToneWarning))
+						Label(Meta, message+" "+fix, theme.Roles.Text)
 					})
 				})
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(4)).Children(func() {

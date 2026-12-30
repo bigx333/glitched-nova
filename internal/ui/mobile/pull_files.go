@@ -209,7 +209,7 @@ func changedFileRow(name string, add, del int, note string, first, last bool, le
 						Label(Meta, dir, style.Color{}).Style(style.MaxLines(2))
 					}
 					if note != "" {
-						Label(Meta, note, theme.Current().Tone(theme.ToneWarning).Ink)
+						Label(Meta, note, theme.ToneInk(theme.ToneWarning))
 					}
 				})
 				changeStat(add, del)
@@ -220,8 +220,8 @@ func changedFileRow(name string, add, del int, note string, first, last bool, le
 
 func changeStat(add, del int) {
 	ui.Row().Style(style.Gap(6), style.NoShrink(true)).Children(func() {
-		theme.Tabular(Label(MetaStrong, fmt.Sprintf("+%d", add), theme.Current().DiffAdd))
-		theme.Tabular(Label(MetaStrong, fmt.Sprintf("−%d", del), theme.Current().DiffDel))
+		theme.Tabular(Label(MetaStrong, fmt.Sprintf("+%d", add), theme.Roles.DiffAdd))
+		theme.Tabular(Label(MetaStrong, fmt.Sprintf("−%d", del), theme.Roles.DiffDel))
 	})
 }
 
@@ -238,10 +238,10 @@ func viewedButton(f protocol.PullDiffFile, view func()) {
 			view()
 		}).
 		Children(func() {
-			p := theme.Current()
-			box := ui.Box().Style(style.Width(IconRow), style.Height(IconRow), style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.KbdRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(p.BorderStrong))
+			box := ui.Box().Style(style.Width(IconRow), style.Height(IconRow), style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.KbdRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(func() style.Color { return theme.Current().BorderStrong }))
 			if f.Viewed {
-				box.Style(style.Background(p.Accent), style.BorderColor(p.Accent)).Children(func() { theme.Icon("checkmark", 12, p.AccentText) })
+				accent := func() style.Color { return theme.Current().Accent }
+				box.Style(style.Background(accent), style.BorderColor(accent)).Children(func() { theme.Icon("checkmark", 12, theme.Roles.AccentText) })
 			}
 		})
 }

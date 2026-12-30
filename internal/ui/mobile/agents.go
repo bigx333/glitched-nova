@@ -164,7 +164,10 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 		key, fold := "agents-sec-active-"+g.key, "run-"+g.key
 		ui.Column().Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 			count := ui.NewMemo(func() string { return fmt.Sprint(len(runs())) })
-			ui.Dynamic(func() { foldHeading(s, key+"-head", fold, "Active runs · "+g.title, count.Get()) })
+			ui.Dynamic(func() {
+				_ = s.track()
+				foldHeading(s, key+"-head", fold, "Active runs · "+g.title, count.Get(), perHub(s, newGroupsUI).folded)
+			})
 			ui.Show(func() bool { return !s.groupFolded(fold) }, func() { rows("run", runs) })
 		})
 	})
@@ -254,14 +257,11 @@ func agentRow(key string, it agentItem, first func() bool, onClick func()) ui.El
 		}
 		return theme.HairlineWidth
 	}))
-	ink := func(tone theme.Tone) func() style.Color {
-		return func() style.Color {
-			p := theme.Current()
-			if tone == theme.ToneNeutral {
-				return p.TextMuted
-			}
-			return p.Tone(tone).Ink
+	ink := func(tone theme.Tone) theme.Role {
+		if tone == theme.ToneNeutral {
+			return theme.Roles.TextMuted
 		}
+		return theme.ToneInk(tone)
 	}
 	statusTone := theme.ToneNeutral
 	if it.status == StatusNeedsYou {
@@ -291,7 +291,7 @@ func agentRow(key string, it agentItem, first func() bool, onClick func()) ui.El
 			if ownLine {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
 					pinMark(it.pinned)
-					Label(Meta, meta, style.Color{}).Style(style.TextColor(ink(it.metaTone)), style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+					Label(Meta, meta, ink(it.metaTone)).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
 				})
 				meta = ""
 			}
@@ -304,7 +304,7 @@ func agentRow(key string, it agentItem, first func() bool, onClick func()) ui.El
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
 			StatusGlyph(it.status)
 			if it.statusText != "" {
-				Label(Meta, it.statusText, style.Color{}).Style(style.TextColor(ink(statusTone)), style.SingleLine(true))
+				Label(Meta, it.statusText, ink(statusTone)).Style(style.SingleLine(true))
 			}
 		})
 	})
@@ -595,7 +595,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 							return
 						}
 						ui.Column().Key("mobile-cap-setup").Style(style.Width(style.Fill), style.Gap(12), style.Padding(0, ScreenMargin)).Children(func() {
-							Label(Body, "Captains run in a cloud or Docker sandbox, and none is set up yet.", theme.Current().TextSecondary)
+							Label(Body, "Captains run in a cloud or Docker sandbox, and none is set up yet.", theme.Roles.TextSecondary)
 							Button("mobile-cap-setup-btn", ButtonSpec{Variant: ButtonSecondary, Label: "Set up a sandbox"}).OnClick(func() {
 								s.NewCaptainSheetOpen = false
 								s.newCaptainSheetSig.Set(false)
@@ -611,7 +611,6 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 					ui.Dynamic(func() {
 						_ = s.track()
 						_ = st.Track(state.DomainData)
-						p := theme.Current()
 						if st.HostDisabled(s.NewCaptainHostID) {
 							sheetInset().Children(func() {
 								Notice(theme.ToneWarning, st.HostDisplayName(s.NewCaptainHostID)+" is disabled. Choose another host.")
@@ -624,7 +623,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 								sheetInset().Style(style.Padding(0, ScreenMargin)).Children(func() { Group(func() { renderStep(step) }) })
 								return
 							}
-							Label(Body, "Add a project first to launch a Captain.", p.TextSecondary).Style(style.Padding(0, ScreenMargin+4))
+							Label(Body, "Add a project first to launch a Captain.", theme.Roles.TextSecondary).Style(style.Padding(0, ScreenMargin+4))
 							return
 						}
 						edgeScroll(ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)).Key("mobile-cap-proj-scroll"), ScreenMargin, 8, func() {
