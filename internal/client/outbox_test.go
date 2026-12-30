@@ -229,26 +229,52 @@ func TestWhatNeverWentOutSaysSo(t *testing.T) {
 			check("after its time", send(c, ended, nil), context.DeadlineExceeded)
 			check("with parameters that are none", send(c, t.Context(), make(chan int)), nil)
 
-			// The connection breaks at a message, with another one behind it.
+			// The connection breaks at a message, with others behind it.
 			line.block()
-			first, second := make(chan error, 1), make(chan error, 1)
-			go func() { first <- send(c, t.Context(), nil) }()
-			<-line.waiting
+			t.Cleanup(line.open) // or else a failure here leaves it stuck
+			start := func(ctx context.Context) chan error {
+				done := make(chan error, 1)
+				go func() { done <- send(c, ctx, nil) }()
+				return done
+			}
+			first := start(t.Context())
+			_ = within(t, "the first message", func() error { <-line.waiting; return nil })
 			c.connMu.Lock()
 			out := c.outbox
 			c.connMu.Unlock()
-			go func() { second <- send(c, t.Context(), nil) }()
-			for queued := 0; queued == 0; time.Sleep(time.Millisecond) {
-				out.mu.Lock()
-				queued = len(out.queue)
-				out.mu.Unlock()
+			queue := func(ctx context.Context) chan error {
+				t.Helper()
+				done := start(ctx)
+				err := within(t, "a message to queue", func() error {
+					for ; len(done) == 0; time.Sleep(time.Millisecond) {
+						out.mu.Lock()
+						queued := len(out.queue)
+						out.mu.Unlock()
+						if queued == 1 {
+							return nil
+						}
+					}
+					return errors.New("it returned instead")
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return done
 			}
+			result := func(done chan error) error {
+				t.Helper()
+				return within(t, "a message", func() error { return <-done })
+			}
+			leaving, leave := context.WithCancel(t.Context())
+			left := queue(leaving)
+			leave()
+			check("given up in the queue", result(left), context.Canceled)
+			behind := queue(t.Context())
 			out.cancel()
-			if err := within(t, "the message that was going out", func() error { return <-first }); !errors.Is(err, ErrConnectionLost) || errors.Is(err, ErrNotSent) {
+			if err := result(first); !errors.Is(err, ErrConnectionLost) || errors.Is(err, ErrNotSent) {
 				t.Errorf("the message that was going out: %v", err)
 			}
-			check("behind a message that broke the connection", within(t, "the one behind it", func() error { return <-second }), ErrConnectionLost)
-			line.open()
+			check("behind a message that broke the connection", result(behind), ErrConnectionLost)
 
 			_ = c.Close()
 			check("on a closed client", send(c, t.Context(), nil), ErrClientClosed)
