@@ -563,11 +563,15 @@ func TestDataDirIsNotPushedByAnotherName(t *testing.T) {
 	d.git("tag", "main", secret)
 	d.git("config", "remote.origin.push", secret+":refs/heads/out")
 	d.git("config", "branch.autoSetupRebase", "always")
-	push("", true)
-	if got := d.git("config", "branch.main.rebase"); got != "true" {
-		t.Errorf("branch.main.rebase = %q", got)
+	for _, place := range []string{"custom", "origin"} {
+		d.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/"+place+"/*")
+		push("", true)
+		if got := d.git("config", "branch.main.rebase"); got != "true" {
+			t.Errorf("%s: branch.main.rebase = %q", place, got)
+		}
+		d.git("config", "--unset", "branch.main.rebase")
+		d.git("branch", "-q", "--unset-upstream")
 	}
-	d.git("branch", "-q", "--unset-upstream")
 	push("", false)
 	push("main", false)
 	push("HEAD", true)
