@@ -726,6 +726,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	ui.Watch(func() uint64 {
 		return st.TrackAll() + s.track()
 	}, func(_, _ uint64) {
+		s.leaveTakeovers(st)
 		for tid := range s.TakeoverMinimized {
 			if len(st.RequestsShownIn(tid)) == 0 {
 				delete(s.TakeoverMinimized, tid)

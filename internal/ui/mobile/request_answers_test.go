@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -92,6 +94,33 @@ func TestMobileSecretsGoToTheThreadOrTheProject(t *testing.T) {
 	}
 }
 
+// Before the values are saved, the card says who can read the file, right above
+// the buttons, and doesn't say that no agent can.
+func TestMobileSecretsCardNamesTheFile(t *testing.T) {
+	for _, file := range []string{"", ".env.local"} {
+		st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+		req := protocol.RuntimeRequest{ID: "r1", ThreadID: "th-1", Kind: protocol.RequestKindEnvRequest, Status: protocol.RequestStatusPending, Title: "Keys",
+			EnvFile: file, EnvFields: []protocol.EnvRequestField{{Key: "API_KEY"}, {Key: "REGION"}}}
+		st.ActiveRequests["th-1"] = []protocol.RuntimeRequest{req}
+		sh := NewShell()
+		sh.MessagesLoaded["th-1"] = true
+		tt := newPhoneTester(st, sh)
+		sh.openThread(st, "th-1")
+		tt.Frame()
+		tt.Frame()
+		if tt.HasText("Values are never exposed to the model.") != (file == "") {
+			t.Errorf("file %q: texts=%q", file, tt.Texts())
+		}
+		if file == "" {
+			continue
+		}
+		note, save := findRect(t, tt, state.SecretNote(req, false)), findRect(t, tt, "Save to Thread")
+		if gap := save.Y - note.Y - note.H; gap < 0 || gap > 24 {
+			t.Errorf("the note at %+v is not right above the buttons at %+v", note, save)
+		}
+	}
+}
+
 // The second tap of a double tap comes when the next card is in the place of
 // the one that the first tap answered.
 func TestMobileDoubleTapAnswersOneCard(t *testing.T) {
@@ -121,12 +150,45 @@ func TestMobileDoubleTapAnswersOneCard(t *testing.T) {
 		if n := answers(); n != 1 {
 			t.Errorf("%s: a double tap gave %d answers", kind, n)
 		}
+		// Nor does one count that starts too soon and is held.
+		finger := ui.Point{X: at.X + at.W/2, Y: at.Y + at.H/2}
+		tt.FingerDown(finger)
 		advanceFrames(tt, stopGuard)
+		tt.FingerUp(finger)
+		tt.Frame()
+		if n := answers(); n != 1 {
+			t.Errorf("%s: a tap that started too soon counts: %d answers", kind, n)
+		}
 		tapRect(tt, findRect(t, tt, button))
 		tt.Frame()
 		if n := answers(); n != 2 {
 			t.Errorf("%s: %d answers after a tap on the next card", kind, n)
 		}
+	}
+}
+
+// What was typed goes with its hub on any page, not only once a chat opens.
+func TestMobileSecretGoesWithItsHub(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	sh := NewShell()
+	tt := newPhoneTester(st, sh)
+	sh.ActiveThreadID, sh.ActiveTab = "", TabMore
+	sh.touch()
+	tt.Frame()
+	sh.envDraftSig("th-1/r1:API_KEY", "").Set("of-hub-a")
+	*sh.envDraftPtr("th-1/r1:API_KEY", "") = "of-hub-a"
+	sh.EnvRevealed["th-1/r1:API_KEY"] = true
+	*sh.clarifyOtherPtr("th-1/r2:q") = "an answer"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if len(sh.EnvDrafts) != 1 {
+		t.Fatal("the draft goes without a switch")
+	}
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if n := len(sh.EnvDrafts) + len(sh.envDraftSigs) + len(sh.EnvRevealed) + len(sh.ClarifyOther); n != 0 {
+		t.Errorf("%d things typed on the other hub are still there", n)
 	}
 }
 

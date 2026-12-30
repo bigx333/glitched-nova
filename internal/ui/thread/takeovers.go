@@ -415,15 +415,15 @@ func renderRequestOrigin(st *state.AppState, threadID string, req protocol.Runti
 
 // takeoverBody holds what a card says between its title and its buttons. It
 // scrolls once it is higher than the window has room for, so the buttons stay
-// in view.
-func takeoverBody(st *state.AppState, threadID, key string, body func()) {
+// in view. below is the height of what the card has between it and the buttons.
+func takeoverBody(st *state.AppState, threadID, key string, below float32, body func()) {
 	size := ui.Current().Size()
 	ui.ScrollView().Key(key).
 		Style(s.Width(s.Fill), s.Gap(theme.Space8), s.MaxHeight(func() s.Length {
 			st.TrackThreadMessages(threadID)
 			// Below the tabs and the header, and above the composer, with
 			// a line of the chat; each queued message takes a row.
-			room := size.Get().Height - 420 - 32*float32(min(len(st.QueuedMessages[threadID]), 3))
+			room := size.Get().Height - 420 - below - 32*float32(min(len(st.QueuedMessages[threadID]), 3))
 			return s.Px(min(max(room, 80), 460))
 		})).
 		Children(body)
@@ -741,7 +741,7 @@ func renderClarifyTakeover(
 					})
 				})
 
-			takeoverBody(st, threadID, "clarify-scroll-"+req.Key(), func() {
+			takeoverBody(st, threadID, "clarify-scroll-"+req.Key(), 0, func() {
 				// 2. Title and its age.
 				ui.Column().Key("clarify-title-blk-"+req.Key()).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
 					theme.Label(theme.Title, cardTitle, p.Text)
@@ -893,7 +893,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			}
 		})
 
-		takeoverBody(st, threadID, "perm-scroll-"+req.Key(), func() {
+		takeoverBody(st, threadID, "perm-scroll-"+req.Key(), 0, func() {
 			if req.Description != "" {
 				theme.Label(theme.Body, req.Description, p.TextSecondary)
 			}
@@ -991,28 +991,13 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			theme.NeutralChip(fmt.Sprintf("%d vars", len(req.EnvFields)))
 		})
 
-		takeoverBody(st, threadID, "env-scroll-"+req.Key(), func() {
+		note, noteHeight := state.SecretNote(req, crew), float32(0)
+		if note != "" {
+			noteHeight = 52 // of two lines, with the gap
+		}
+		takeoverBody(st, threadID, "env-scroll-"+req.Key(), noteHeight, func() {
 			if req.Description != "" {
 				theme.Label(theme.Body, req.Description, p.TextSecondary)
-			}
-			note := state.SecretNote(req, crew)
-			if note != "" && req.EnvFile == "" {
-				theme.Label(theme.Small, note, p.TextMuted)
-			}
-			if req.EnvFile != "" {
-				ui.Row().Key("env-file-note-"+req.Key()).
-					Style(
-						s.Width(s.Fill),
-						s.Padding(theme.Space6, theme.Space8),
-						s.Radius(theme.ControlRadius),
-						s.Background(func() s.Color { return theme.Current().InfoSoft }),
-						s.Align(s.Center),
-						s.Gap(theme.Space6),
-					).
-					Children(func() {
-						theme.Icon("doc.text", 12, p.InfoInk)
-						theme.Label(theme.Small, note, p.InfoInk).Style(s.Grow(1), s.Basis(0))
-					})
 			}
 
 			for _, field := range req.EnvFields {
@@ -1079,6 +1064,25 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 				})
 			}
 		})
+
+		// Beside the buttons, where scrolling the fields can't hide it.
+		if req.EnvFile != "" {
+			ui.Row().Key("env-file-note-"+req.Key()).
+				Style(
+					s.Width(s.Fill),
+					s.Padding(theme.Space6, theme.Space8),
+					s.Radius(theme.ControlRadius),
+					s.Background(func() s.Color { return theme.Current().InfoSoft }),
+					s.Align(s.Center),
+					s.Gap(theme.Space6),
+				).
+				Children(func() {
+					theme.Icon("doc.text", 12, p.InfoInk)
+					theme.Label(theme.Small, note, p.InfoInk).Style(s.Grow(1), s.Basis(0))
+				})
+		} else if note != "" {
+			theme.Label(theme.Small, note, p.TextMuted)
+		}
 
 		ui.Row().Key("env-actions-"+req.Key()).
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).
