@@ -102,3 +102,59 @@ func TestThreadsPageKnowsTheHubsTags(t *testing.T) {
 		}
 	}
 }
+
+// A thread that another app files, tags or takes a tag from says so here
+// without anything else changing.
+func TestThreadFollowsItsFolderAndTags(t *testing.T) {
+	cli := realHub(t)
+	call := func(method string, params, out any) {
+		t.Helper()
+		if err := cli.Call(t.Context(), method, params, out); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+	}
+	var tag, other protocol.Tag
+	var folder protocol.Folder
+	call(protocol.MethodTagCreate, protocol.TagCreateParams{Name: "Release"}, &tag)
+	call(protocol.MethodTagCreate, protocol.TagCreateParams{Name: "Later"}, &other)
+	call(protocol.MethodFolderCreate, protocol.FolderCreateParams{Name: "Phone"}, &folder)
+	th, err := cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "Ship it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ui := &lockedUI{}
+	b := newClientBackend(cli)
+	b.SetDispatcher(ui.run)
+	st := state.NewAppState(b)
+	st.Sound.SetMuted(true)
+	startSession(t, b, st)
+	shows := func(what, folderID string, tags ...string) {
+		t.Helper()
+		ui.eventually(t, what, func() bool {
+			got, ok := st.FindThread(th.ID)
+			return ok && got.FolderID == folderID && slices.Equal(got.Tags, tags)
+		})
+	}
+	shows("the thread", "")
+	onTag := func(tg protocol.Tag) protocol.TagThreadParams {
+		return protocol.TagThreadParams{TagID: tg.ID, ThreadID: th.ID}
+	}
+	inFolder := protocol.FolderThreadParams{FolderID: folder.ID, ThreadID: th.ID}
+	call(protocol.MethodTagAssign, onTag(tag), nil)
+	shows("a tag", "", tag.ID)
+	call(protocol.MethodFolderAssign, inFolder, nil)
+	shows("the folder", folder.ID, tag.ID)
+	call(protocol.MethodTagAssign, onTag(other), nil)
+	shows("a second tag", folder.ID, tag.ID, other.ID)
+	call(protocol.MethodTagUnassign, onTag(tag), nil)
+	shows("one tag less", folder.ID, other.ID)
+	call(protocol.MethodFolderUnassign, inFolder, nil)
+	shows("no folder", "", other.ID)
+	call(protocol.MethodFolderAssign, inFolder, nil)
+	shows("the folder again", folder.ID, other.ID)
+	call(protocol.MethodFolderDelete, protocol.IDParams{ID: folder.ID}, nil)
+	shows("the folder deleted", "", other.ID)
+	call(protocol.MethodTagDelete, protocol.IDParams{ID: other.ID}, nil)
+	shows("the tag deleted", "")
+}

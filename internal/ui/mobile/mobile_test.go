@@ -31,6 +31,7 @@ type refusal struct {
 }
 
 type mockMobileBackend struct {
+	afterPlan protocol.PermissionMode // what a thread gets back
 	state.BaseBackend
 
 	mu                sync.Mutex
@@ -327,6 +328,9 @@ func (m *mockMobileBackend) UpdateThread(_ context.Context, p protocol.ThreadUpd
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.updated = append(m.updated, p)
+	if p.LeavePlan != nil {
+		return protocol.Thread{ID: p.ID, PermissionMode: m.afterPlan}, nil
+	}
 	return protocol.Thread{ID: p.ID}, nil
 }
 
@@ -657,7 +661,7 @@ func TestFourTabNavigation(t *testing.T) {
 	if sh.ActiveTab != TabAgents {
 		t.Fatalf("expected TabAgents after tapping Agents, got %d", sh.ActiveTab)
 	}
-	if _, ok := tt.Find("Release Captain, Coordinates nightly builds · 1 crew, Remote hub · Prod VPS"); !ok {
+	if _, ok := tt.Find("Release Captain, 1 crew · Coordinates nightly builds, Remote hub · Prod VPS"); !ok {
 		t.Fatalf("expected Captain row visible in Agents tab")
 	}
 
@@ -1099,11 +1103,11 @@ func countText(tt *ui.Tester, text string) (n int) {
 	return n
 }
 
+// Plan is a switch beside the three modes, not a fourth one.
 func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	// The sheet has no Plan, but a thread that has it says so.
 	st.Threads[0].PermissionMode = protocol.PermissionPlan
 
 	sh := NewShell()

@@ -74,10 +74,14 @@ type phoneShell struct {
 	discard bool             // ended before the hub answered
 	lost    *ui.Signal[bool] // its machine says that it isn't there
 	misses  *ui.Signal[int]  // how often the machine didn't answer that
+
+	finding *ui.Signal[bool]   // the bar to find text is open
+	query   *ui.Signal[string] // what it looks for
 }
 
 func newPhoneShell(id string, p terminals.Place) *phoneShell {
-	sh := &phoneShell{Session: terminals.New(), place: p, making: ui.NewSignal(false), lost: ui.NewSignal(false), misses: ui.NewSignal(0)}
+	sh := &phoneShell{Session: terminals.New(), place: p, making: ui.NewSignal(false), lost: ui.NewSignal(false), misses: ui.NewSignal(0),
+		finding: ui.NewSignal(false), query: ui.NewSignal("")}
 	sh.ID.Set(id)
 	return sh
 }
@@ -406,7 +410,7 @@ func (sh *phoneShell) attach(c *ui.Context, st *state.AppState, s *Shell, u *she
 	}
 	hub, _ := st.PinHub().(terminals.Hub)
 	place, epoch := sh.place, st.HubEpoch()
-	t := terminals.Target{Root: place.Root, HostID: place.HostID, SessionID: sh.ID.Peek(), FontSize: size, Ctx: c, Post: post(c, st)}
+	t := terminals.Target{Root: place.Root, HostID: place.HostID, SessionID: sh.ID.Peek(), FontSize: size, Ctx: c, Post: post(c, st), ScreenKeys: true}
 	t.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
 		// Android's back comes as Escape, before the shortcut of backButton.
 		if key != ui.KeyEscape || mods != 0 {
@@ -563,6 +567,7 @@ func renderShell(st *state.AppState, s *Shell, u *shellsUI, item string, sh *pho
 		renderShellBar(st, s, u, item, sh)
 		theme.Divider()
 		renderShellStatus(st, s, u, sh)
+		ui.Show(sh.finding, func() { renderShellFind(sh) })
 		ui.DynamicOn(sh.Term.Get, func(t *terminal.Terminal) {
 			if t == nil {
 				ui.Spacer()
@@ -572,6 +577,7 @@ func renderShell(st *state.AppState, s *Shell, u *shellsUI, item string, sh *pho
 				Style(style.Grow(1), style.Basis(0), style.Width(style.Fill))
 			ui.OnCleanup(func() { sh.View = ui.Element{} })
 		})
+		ui.Show(func() bool { return sh.Term.Get() != nil && !sh.Exited.Get() && !sh.finding.Get() }, func() { renderShellKeys(sh) })
 	})
 }
 
@@ -608,6 +614,15 @@ func renderShellBar(st *state.AppState, s *Shell, u *shellsUI, item string, sh *
 					})
 				}
 			})
+		})
+		navIconButton("mobile-shell-find-open", "Find", func() {
+			theme.Icon("magnifyingglass", IconNav, style.Palette.Text)
+		}).OnClick(func() {
+			if sh.finding.Peek() {
+				sh.endFind()
+				return
+			}
+			sh.finding.Set(true)
 		})
 		navIconButton("mobile-shell-add", "New shell", func() {
 			theme.Icon("plus", IconNav, style.Palette.Text)

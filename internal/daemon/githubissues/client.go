@@ -214,7 +214,7 @@ func (c *Client) useLogin(ctx context.Context) (git.GitHubLogin, error) {
 }
 
 func unreachable(unsure bool) *Error {
-	return &Error{Problem: Unreachable, Message: "GitHub couldn't be reached. Nova tries again by itself.", Unsure: unsure}
+	return &Error{Problem: Unreachable, Message: "GitHub couldn't be reached.", Unsure: unsure}
 }
 
 // Repo returns a repository by its name, also by an earlier one. With the ETag
@@ -462,7 +462,7 @@ func (c *Client) pathOf(address string) string {
 }
 
 func limited(until time.Time) *Error {
-	return &Error{Problem: RateLimited, RetryAt: until, Message: "GitHub's limit for requests is used up for now. Nova goes on by itself."}
+	return &Error{Problem: RateLimited, RetryAt: until, Message: "GitHub's limit for requests is used up for now."}
 }
 
 func (c *Client) failure(res *http.Response, out reply, wait time.Time) (reply, error) {
