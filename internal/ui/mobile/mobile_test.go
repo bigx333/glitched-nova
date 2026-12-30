@@ -388,6 +388,15 @@ type mockMobileHubs struct {
 	switched []string
 	saved    []state.HubProfileView
 	activeID string
+	st       *state.AppState // the app that it switches, as the real one does
+}
+
+func (h *mockMobileHubs) use(hub state.HubProfileView) {
+	h.activeID = hub.ID
+	if h.st != nil {
+		h.st.SwitchToHub(hub)
+		h.st.Connection, h.st.HubSwitching = state.ConnConnected, false
+	}
 }
 
 func (h *mockMobileHubs) ListHubs(_ context.Context) ([]state.HubProfileView, string, error) {
@@ -400,7 +409,13 @@ func (h *mockMobileHubs) SwitchHub(_ context.Context, hubID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.switched = append(h.switched, hubID)
-	h.activeID = hubID
+	to := state.HubProfileView{ID: hubID}
+	for _, hub := range h.saved {
+		if hub.ID == hubID {
+			to = hub
+		}
+	}
+	h.use(to)
 	return nil
 }
 
@@ -420,7 +435,7 @@ func (h *mockMobileHubs) AddAndConnectHub(_ context.Context, params state.HubCon
 		Active:   true,
 	}
 	h.saved = append(h.saved, prof)
-	h.activeID = prof.ID
+	h.use(prof)
 	return prof, nil
 }
 
@@ -471,7 +486,7 @@ func newPhoneTester(st *state.AppState, s *Shell) *ui.Tester {
 
 func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState {
 	st := state.NewAppState(be)
-	st.Hubs = hubs
+	st.Hubs, hubs.st = hubs, st
 	st.Connection = state.ConnConnected
 	st.ActiveHub = state.HubProfileView{
 		ID:       "hub-vps-1",
@@ -554,7 +569,7 @@ func TestOnboardingHubPairingFlow(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := state.NewAppState(be)
-	st.Hubs = hubs
+	st.Hubs, hubs.st = hubs, st
 	st.ActiveHub = state.DefaultLocalHubProfile()
 	st.Connection = state.ConnDisconnected
 

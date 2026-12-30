@@ -228,9 +228,19 @@ func TestHubIDAndEpochChangeTogether(t *testing.T) {
 	}
 
 	// The list is read while the switch to B is on its way.
-	s.applyHubList(list, "B", first)
+	s.applyHubList(list, first)
 	if s.ActiveHub.ID != "A" || s.HubEpoch() != first {
 		t.Fatalf("a list alone changed the hub: %q in epoch %d", s.ActiveHub.ID, s.HubEpoch())
+	}
+	// Nor does one without A, which is being removed.
+	s.applyHubList(list[1:], first)
+	if s.ActiveHub.ID != "A" || s.HubEpoch() != first || len(s.SavedHubs) != 1 || s.SavedHubs[0].Active {
+		t.Fatalf("a list without it: %q in epoch %d, %+v", s.ActiveHub.ID, s.HubEpoch(), s.SavedHubs)
+	}
+	fresh := NewAppState(&twoHubs{}) // a phone that isn't connected to any
+	fresh.ActiveHub = HubProfileView{}
+	if fresh.applyHubList(list, 0); fresh.ActiveHub.ID != "" || len(fresh.SavedHubs) != 2 {
+		t.Fatalf("a list chose %q", fresh.ActiveHub.ID)
 	}
 	inBetween := false
 	s.OnThreadGone = func(string) { // called while the switch runs

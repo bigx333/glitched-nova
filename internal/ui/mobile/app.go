@@ -1643,7 +1643,9 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 		return err
 	}, func(err error) {
 		s.HubConnectBusy = false
-		st.HubSwitching = false
+		if err != nil || added.ID == st.ActiveHub.ID { // else another switch began
+			st.HubSwitching = false
+		}
 		if err != nil {
 			s.HubStatusMsg = err.Error()
 			s.HubStatusIsErr = true
@@ -1653,16 +1655,6 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 			return
 		}
 		mygo.Haptics.Success()
-		if added.Kind == "" {
-			added.Kind = "remote"
-		}
-		if added.Address == "" {
-			added.Address = params.Address
-		}
-		added.Active = true
-		st.SetActiveHub(added)
-		st.Connection = state.ConnConnected
-		st.ConnectionError = ""
 		s.HubURL = ""
 		s.HubPairingCode = ""
 		s.HubToken = ""
@@ -1695,6 +1687,9 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 	runHub(st, func(ctx context.Context) error {
 		return st.Hubs.SwitchHub(ctx, hubID)
 	}, func(err error) {
+		if err == nil && st.ActiveHub.ID != hubID {
+			return // Another switch began since.
+		}
 		st.HubSwitching = false
 		if err != nil {
 			s.HubStatusMsg = err.Error()
@@ -1706,13 +1701,6 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 			return
 		}
 		mygo.Haptics.Success()
-		st.Connection = state.ConnConnected
-		for i := range st.SavedHubs {
-			st.SavedHubs[i].Active = st.SavedHubs[i].ID == hubID
-			if st.SavedHubs[i].Active {
-				st.SetActiveHub(st.SavedHubs[i])
-			}
-		}
 		s.ActiveThreadID = ""
 		s.ComposingNew = false
 		s.LastThreadID = ""

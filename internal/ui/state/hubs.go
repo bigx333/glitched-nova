@@ -3,6 +3,7 @@ package state
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -301,8 +302,8 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.Notify()
 }
 
-// RefreshHubs queries s.Hubs.ListHubs and dispatches updates to SavedHubs and
-// ActiveHub. Safe to call when s.Hubs is nil.
+// RefreshHubs queries s.Hubs.ListHubs and dispatches updates to SavedHubs and to
+// what is known of ActiveHub. Safe to call when s.Hubs is nil.
 func (s *AppState) RefreshHubs() {
 	if s == nil || s.Hubs == nil {
 		return
@@ -311,9 +312,8 @@ func (s *AppState) RefreshHubs() {
 	if s.Window() == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		list, activeID, err := ctrl.ListHubs(ctx)
-		if err == nil {
-			s.ApplyHubProfiles(list, activeID)
+		if list, _, err := ctrl.ListHubs(ctx); err == nil {
+			s.applyHubList(list, s.HubEpoch())
 		}
 		return
 	}
@@ -321,21 +321,29 @@ func (s *AppState) RefreshHubs() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		list, activeID, err := ctrl.ListHubs(ctx)
+		list, _, err := ctrl.ListHubs(ctx)
 		if err != nil {
 			return
 		}
-		s.Dispatch(func() { s.applyHubList(list, activeID, epoch) })
+		s.Dispatch(func() { s.applyHubList(list, epoch) })
 	}()
 }
 
-// applyHubList takes over a list that was asked for in epoch. One with another
-// hub in use is of a switch that is on its way: until SwitchToHub, what is on
-// screen, and so a tap, is still of the last hub.
-func (s *AppState) applyHubList(list []HubProfileView, activeID string, epoch uint64) {
-	if epoch == s.HubEpoch() && (s.ActiveHub.ID == "" || s.ActiveHub.ID == activeID) {
-		s.ApplyHubProfiles(list, activeID)
+// applyHubList takes over a list that was asked for in epoch. It never chooses
+// the hub in use: the hub controller does that when it switches, and until then
+// what is on screen, and so a tap, is of the last hub.
+func (s *AppState) applyHubList(list []HubProfileView, epoch uint64) {
+	if epoch != s.HubEpoch() {
+		return
 	}
+	s.SavedHubs = slices.Clone(list)
+	for i := range s.SavedHubs {
+		hub := &s.SavedHubs[i]
+		if hub.Active = hub.ID != "" && hub.ID == s.ActiveHub.ID; hub.Active {
+			s.ActiveHub = *hub
+		}
+	}
+	s.Touch(DomainData, DomainConnection)
 }
 
 // HubEpoch counts hub switches, so work begun under one hub can tell the

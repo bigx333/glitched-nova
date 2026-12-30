@@ -321,7 +321,9 @@ func (p *Pages) useMachineAsHub(st *state.AppState, e state.MachineEntry) {
 	runHubOp(st, func(ctx context.Context) error {
 		return st.Hubs.SwitchHub(ctx, hubID)
 	}, func(err error) {
-		st.HubSwitching = false
+		if err != nil || st.ActiveHub.ID == hubID { // else another switch began
+			st.HubSwitching = false
+		}
 		ss.HubActionBusy.Set(false)
 		st.Touch(state.DomainConnection)
 		if err != nil {
@@ -664,7 +666,7 @@ func (p *Pages) addDirectMachine(st *state.AppState, activate bool) {
 		return err
 	}, func(err error) {
 		ss.HubActionBusy.Set(false)
-		if activate {
+		if activate && (err != nil || added.ID == st.ActiveHub.ID) { // else another switch began
 			st.HubSwitching = false
 			st.Touch(state.DomainConnection)
 		}
@@ -675,8 +677,6 @@ func (p *Pages) addDirectMachine(st *state.AppState, activate bool) {
 		}
 		name := nonEmpty(added.Name, nonEmpty(added.Hostname, params.Address))
 		if activate && added.ID != "" {
-			added.Active = true
-			st.SetActiveHub(added)
 			ss.DevicesFetched = false
 		}
 		ss.resetMachineDraft()

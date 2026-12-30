@@ -380,3 +380,23 @@ func shown(tt *ui.Tester) []string {
 	}
 	return out
 }
+
+// overtakenHubs begins a switch to "C" before the answer of the one to "B" is in.
+type overtakenHubs struct{ *mockMobileHubs }
+
+func (h overtakenHubs) SwitchHub(ctx context.Context, hubID string) error {
+	err := h.mockMobileHubs.SwitchHub(ctx, hubID)
+	h.use(state.HubProfileView{ID: "C"})
+	h.st.HubSwitching = true
+	return err
+}
+
+func TestPhoneLateEndOfASwitch(t *testing.T) {
+	hubs := &mockMobileHubs{saved: []state.HubProfileView{{ID: "B"}, {ID: "C"}}}
+	st := seededAppState(&mockMobileBackend{}, hubs)
+	st.Hubs, st.SavedHubs = overtakenHubs{hubs}, hubs.saved
+	switchHub(st, NewShell(), "B")
+	if st.ActiveHub.ID != "C" || !st.HubSwitching {
+		t.Fatalf("the hub is %q, switching %v", st.ActiveHub.ID, st.HubSwitching)
+	}
+}
