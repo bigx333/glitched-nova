@@ -296,7 +296,8 @@ func consumeHomeComposeDraft(st *state.AppState) string {
 	return draft
 }
 
-func worktreeShortName(wt protocol.Worktree) string {
+// WorktreeShortName names a worktree without its branch.
+func WorktreeShortName(wt protocol.Worktree) string {
 	if strings.TrimSpace(wt.Name) != "" {
 		return strings.TrimSpace(wt.Name)
 	}
@@ -310,7 +311,7 @@ func worktreeShortName(wt protocol.Worktree) string {
 }
 
 func worktreeMenuLabel(wt protocol.Worktree) string {
-	label := worktreeShortName(wt)
+	label := WorktreeShortName(wt)
 	if wt.Branch != "" && wt.Branch != label {
 		label += " (" + wt.Branch + ")"
 	}
@@ -577,10 +578,10 @@ func selectHomeRunOn(cs *composerState, mode, worktreePath string) {
 	cs.ShowCustomWorktreeInput.Set(false)
 }
 
-// baseBranchMenuGroups orders base-branch choices: the default branch, the
+// BaseBranchMenuGroups orders base-branch choices: the default branch, the
 // checked-out branch, then the rest. Nova worktree branches go in their own
 // group so they never crowd out normal branches.
-func baseBranchMenuGroups(st *state.AppState, proj *protocol.Project, fetched protocol.GitBranchesResult, selected string) (primary, worktree []string) {
+func BaseBranchMenuGroups(st *state.AppState, proj *protocol.Project, fetched protocol.GitBranchesResult, selected string) (primary, worktree []string) {
 	add := func(b string) {
 		b = strings.TrimSpace(b)
 		if b == "" || slices.Contains(primary, b) || slices.Contains(worktree, b) {
@@ -602,6 +603,17 @@ func baseBranchMenuGroups(st *state.AppState, proj *protocol.Project, fetched pr
 		add(r.BaseBranch)
 	}
 	return primary, worktree
+}
+
+// BranchNote says what is special about a branch of BaseBranchMenuGroups.
+func BranchNote(proj *protocol.Project, fetched protocol.GitBranchesResult, branch string) string {
+	switch branch {
+	case proj.DefaultBranch:
+		return "default"
+	case fetched.Current:
+		return "checked out"
+	}
+	return ""
 }
 
 type homeBarSnap struct {
@@ -1014,7 +1026,7 @@ func renderHomeWorkspaceSelect(st *state.AppState, cs *composerState, keyPrefix 
 			path := strings.TrimSpace(sn.wtPath)
 			switch {
 			case sn.selectedWT != nil:
-				name = worktreeShortName(*sn.selectedWT)
+				name = WorktreeShortName(*sn.selectedWT)
 				tooltip = "Worktree: " + name + " — " + sn.selectedWT.Path
 			case path != "":
 				name = filepath.Base(path)
@@ -1141,16 +1153,9 @@ func renderHomeBranchControl(st *state.AppState, cs *composerState, keyPrefix st
 			if sn.activeProject == nil {
 				return
 			}
-			primary, worktree := baseBranchMenuGroups(st, sn.activeProject, sn.fetchedBranches, sn.branchState.Branch)
+			primary, worktree := BaseBranchMenuGroups(st, sn.activeProject, sn.fetchedBranches, sn.branchState.Branch)
 			item := func(b string) {
-				sub := ""
-				switch b {
-				case sn.activeProject.DefaultBranch:
-					sub = "default"
-				case sn.fetchedBranches.Current:
-					sub = "checked out"
-				}
-				m.Item(b).Subtitle(sub).Radio(b == sn.branchState.Branch).OnClick(func() {
+				m.Item(b).Subtitle(BranchNote(sn.activeProject, sn.fetchedBranches, b)).Radio(b == sn.branchState.Branch).OnClick(func() {
 					cs.Branch.Set(b)
 					cs.UserPickedBranch = true
 				})

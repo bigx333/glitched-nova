@@ -23,15 +23,21 @@ type gitHub struct {
 	branches protocol.GitBranchesResult
 	err      error
 	asked    []protocol.GitStatusParams
+	during   func() // runs once, while Git is being asked
 }
 
 func (b *gitHub) Call(ctx context.Context, method string, params, result any) error {
 	if method == protocol.MethodGitBranches {
 		b.asked = append(b.asked, params.(protocol.GitStatusParams))
+		answer := b.branches
+		if during := b.during; during != nil {
+			b.during = nil
+			during()
+		}
 		if b.err != nil {
 			return b.err
 		}
-		return copyJSON(b.branches, result)
+		return copyJSON(answer, result)
 	}
 	if p, ok := params.(protocol.ProviderListParams); ok && p.HostID == "box" {
 		return copyJSON(protocol.ProviderListResult{Providers: []protocol.ProviderInfo{{ID: "codex", Available: true, Authenticated: true,
