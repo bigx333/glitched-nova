@@ -18,8 +18,26 @@ func TestCompactAsksTheAgent(t *testing.T) {
 	ctx := context.Background()
 	eng, st, mock := newMockEngine(t)
 	th := compactThreadAfterATurn(t, eng, st)
+	sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+	defer sub.Close()
 	if err := eng.CompactThread(ctx, "c-1", protocol.ThreadCompactParams{ThreadID: th.ID, Instructions: "keep the plan"}); err != nil {
 		t.Fatal(err)
+	}
+	// The chat gets the note, and then the thread says how full the context is.
+	deadline := time.After(3 * time.Second)
+	for noted, told := false, false; !told; {
+		select {
+		case ev, ok := <-sub.Events():
+			if !ok {
+				t.Fatal("the subscription ended before the thread was announced")
+			}
+			if h := ev.Hint; h != nil {
+				noted = noted || h.Table == protocol.TableMessages && h.Op == protocol.HintInsert
+				told = noted && h.Table == protocol.TableThreads && h.EntityID == th.ID
+			}
+		case <-deadline:
+			t.Fatal("the thread's new context usage isn't announced")
+		}
 	}
 	var asked []provider.TurnInput
 	for _, s := range mock.Sessions() {

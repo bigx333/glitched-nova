@@ -1176,8 +1176,8 @@ func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
 	s.touch()
 
 	var res protocol.ProjectSearchGitHubResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectSearchGitHub, protocol.ProjectSearchGitHubParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectSearchGitHub, protocol.ProjectSearchGitHubParams{
 			HostID: ghHostID,
 			Query:  query,
 			Limit:  25,
@@ -1225,8 +1225,8 @@ func loadDiscoveredCheckouts(st *state.AppState, s *Shell, rpcHostID string) {
 	s.touch()
 
 	var res protocol.ProjectFindCheckoutsResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectFindCheckout, protocol.ProjectFindCheckoutsParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectFindCheckout, protocol.ProjectFindCheckoutsParams{
 			HostID: rpcHostID,
 		}, &res)
 	}, func(err error) {
@@ -1267,8 +1267,8 @@ func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 	s.touch()
 
 	var res protocol.ProjectBrowseDirsResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectBrowseDirs, protocol.ProjectBrowseDirsParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectBrowseDirs, protocol.ProjectBrowseDirsParams{
 			HostID: rpcHostID,
 			Path:   dirPath,
 		}, &res)
@@ -1305,8 +1305,8 @@ func inspectProjectDir(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 	s.touch()
 
 	var res protocol.ProjectInspectDirResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{
 			HostID: rpcHostID,
 			Path:   dirPath,
 		}, &res)
@@ -1351,9 +1351,9 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 	s.touch()
 
 	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			Name:          firstNonEmptyStr(repo.Name, repo.FullName, deriveRepoNameFromInput(repoURL)),
 			RepoURL:       repoURL,
 			DefaultBranch: repo.DefaultBranch,
@@ -1397,8 +1397,8 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
-	runBackendWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+	runOnHubWithTimeout(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
+		if err := hub.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 			HostID:    rpcHostID,
 			RemoteURL: repoURL,
 			BaseDir:   baseDir,
@@ -1417,7 +1417,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		}
 		// An older hub only clones.
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			HostID:        rpcHostID,
 			Name:          firstNonEmptyStr(repo.Name, cloned.Checkout.RepoFullName, repo.FullName, deriveRepoNameFromInput(repoURL)),
 			RootPath:      cloned.Path,
@@ -1456,9 +1456,9 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 	s.touch()
 
 	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			HostID:        rpcHostID,
 			Name:          name,
 			RootPath:      co.Path,
@@ -1515,9 +1515,9 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 	s.touch()
 
 	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			HostID:   rpcHostID,
 			Name:     name,
 			RootPath: rootPath,
@@ -1566,9 +1566,9 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 	s.touch()
 
 	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			Name:    name,
 			RepoURL: normalized,
 		})
@@ -1620,8 +1620,8 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
-	runBackendWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+	runOnHubWithTimeout(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
+		if err := hub.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 			HostID:    rpcHostID,
 			RemoteURL: repoURL,
 			BaseDir:   baseDir,
@@ -1641,7 +1641,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			name = cloned.Checkout.RepoFullName
 		}
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			HostID:        rpcHostID,
 			Name:          nonEmpty(name, "Cloned repo"),
 			RootPath:      cloned.Path,

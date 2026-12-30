@@ -38,6 +38,10 @@ type recordingBackend struct {
 	createThreads  []protocol.ThreadCreateParams
 	updateThreads  []protocol.ThreadUpdateParams
 	updateSettings []protocol.AppPreferences
+
+	worktreeFolders   []string
+	worktreeFolderErr error
+
 	listPulls      []protocol.PRListParams
 	pullsResult    []protocol.PullRequest
 	pullsOf        map[string][]protocol.PullRequest // by project, before pullsResult
@@ -873,6 +877,13 @@ func (b *recordingBackend) UpdateSettings(_ context.Context, prefs protocol.AppP
 	return prefs, nil
 }
 
+func (b *recordingBackend) SetWorktreeFolder(_ context.Context, folder string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.worktreeFolders = append(b.worktreeFolders, folder)
+	return b.worktreeFolderErr
+}
+
 func (b *recordingBackend) GetUsageSummary(_ context.Context, _ protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1316,7 +1327,8 @@ func TestSettingsKeepAwakeHasSingleToggle(t *testing.T) {
 }
 
 func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
-	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	hub := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(hub)
 	routes := newTestPages().RouteRenderer()
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
@@ -1380,6 +1392,49 @@ func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
 	}
 	if got := st.Preferences.CloneFolder; !strings.Contains(got, "/tmp/src") {
 		t.Fatalf("Preferences.CloneFolder = %q after Save", got)
+	}
+
+	// A folder that the hub refuses is not called saved.
+	saved := func() (n int) {
+		for _, toast := range st.Toasts {
+			if toast.Title == "Saved" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := saved(); n != 1 {
+		t.Fatalf("said %d times that it is saved, want once", n)
+	}
+	hub.worktreeFolderErr = errors.New("not a folder")
+	tt.ClickAt(fields[0].Bounds.Center())
+	tt.Type("/bad")
+	tt.Frame()
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if n := len(hub.worktreeFolders); n != 2 || saved() != 1 || st.Preferences.WorktreeFolder != "/tmp/nova-wt" {
+		t.Fatalf("after a refusal: sent %q, saved said %d times, folder %q", hub.worktreeFolders, saved(), st.Preferences.WorktreeFolder)
+	}
+
+	// What is typed stays when the hub's folder changes, and is sent as typed.
+	hub.worktreeFolderErr = nil
+	st.Preferences.WorktreeFolder = "/from-the-phone"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if n := len(hub.worktreeFolders); n != 3 || !strings.Contains(hub.worktreeFolders[2], "/bad") {
+		t.Fatalf("sent %q, want what was typed last", hub.worktreeFolders)
+	}
+
+	// A folder that wasn't edited isn't sent, and the field follows the hub's.
+	st.Preferences.WorktreeFolder = "/from-the-phone"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if len(hub.worktreeFolders) != 3 || saved() != 3 {
+		t.Fatalf("sent %q, saved said %d times", hub.worktreeFolders, saved())
 	}
 	assertReactiveHygiene(t, tt)
 }
@@ -1906,7 +1961,7 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add comment -> calls issue.addComment and appends daemon ID
-	pg.Issues.Drafts("iss-1").Comment.Set("New daemon comment")
+	pg.Issues.Drafts(st, "iss-1").Comment.Set("New daemon comment")
 	tt.Frame()
 	if err := tt.Click("Comment"); err != nil {
 		t.Fatalf("click Comment: %v", err)
@@ -3817,7 +3872,7 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 		t.Fatalf("click Memory New Topic: %v", err)
 	}
 	tt.Frame()
-	draft := pg.Memory.Draft(st.MemoryTopics[0])
+	draft := pg.Memory.Draft(st, st.MemoryTopics[0])
 	draft.Title.Set("Drive Memory Topic")
 	draft.Body.Set("## Synced Notes\n\n- Stored in Drive")
 	tt.Frame()
@@ -5004,9 +5059,9 @@ func TestDraftsStayWithTheirPullAndIssue(t *testing.T) {
 
 	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
 	tt.Frame()
-	pg.Issues.Drafts("iss-1").Comment.Set("for one")
-	pg.Issues.Drafts("iss-1").Desc.Set("half written")
-	pg.Issues.Drafts("iss-1").Editing.Set(true)
+	pg.Issues.Drafts(st, "iss-1").Comment.Set("for one")
+	pg.Issues.Drafts(st, "iss-1").Desc.Set("half written")
+	pg.Issues.Drafts(st, "iss-1").Editing.Set(true)
 	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-2"})
 	tt.Frame()
 	if err := tt.Click("Comment"); err != nil {
@@ -5017,7 +5072,7 @@ func TestDraftsStayWithTheirPullAndIssue(t *testing.T) {
 	}
 	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
 	tt.Frame()
-	if d := pg.Issues.Drafts("iss-1"); d.Comment.Peek() != "for one" || d.Desc.Peek() != "half written" || !d.Editing.Peek() {
+	if d := pg.Issues.Drafts(st, "iss-1"); d.Comment.Peek() != "for one" || d.Desc.Peek() != "half written" || !d.Editing.Peek() {
 		t.Error("the drafts of iss-1 are gone")
 	}
 }

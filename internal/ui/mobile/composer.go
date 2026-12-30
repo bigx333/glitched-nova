@@ -304,41 +304,47 @@ func renderTouchComposer(
 				_ = s.track()
 				return s.newThreadNote(st)
 			}
-			bar := ui.Row().Key("mobile-project-host-bar").
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
-				Role(ui.RoleButton).
-				Label(func() string {
-					if threadID == "" {
-						return "Project and host " + ctxTextFn() + " · " + noteFn()
-					}
-					return "Project and host " + ctxTextFn()
-				}).
-				OnClick(func() {
-					mygo.Haptics.Selection()
-					s.ProjectSheetOpen = true
-					s.projectSheetSig.Set(true)
-					s.touch()
-				})
-			PressFill(bar, theme.Palette{}).Children(func() {
-				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
-					ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
-					LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
-					if threadID == "" {
-						LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
-					}
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
+				bar := ui.Row().Key("mobile-project-host-bar").
+					Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
+					Role(ui.RoleButton).
+					Label(func() string {
+						if threadID == "" {
+							return "Project and host " + ctxTextFn() + " · " + noteFn()
+						}
+						return "Project and host " + ctxTextFn()
+					}).
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						s.ProjectSheetOpen = true
+						s.projectSheetSig.Set(true)
+						s.touch()
+					})
+				PressFill(bar, theme.Palette{}).Children(func() {
+					ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+						ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
+						LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+						if threadID == "" {
+							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+						}
+					})
+					ui.Show(func() bool {
+						_ = st.Track(state.DomainThreads)
+						_ = s.track()
+						return !fixedPlacement(st, threadID)
+					}, func() {
+						Label(Meta, "Change", mygostyle.Color{}).Style(
+							mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
+							mygostyle.SingleLine(true),
+							mygostyle.NoShrink(true),
+						)
+					})
+					theme.Icon("chevron.right", 11, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 				})
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads)
-					_ = s.track()
-					return !fixedPlacement(st, threadID)
-				}, func() {
-					Label(Meta, "Change", mygostyle.Color{}).Style(
-						mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
-						mygostyle.SingleLine(true),
-						mygostyle.NoShrink(true),
-					)
-				})
-				theme.Icon("chevron.right", 11, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+					return threadID != "" && st.PendingLaunch(threadID) == nil
+				}, func() { renderContextButton(st, s, threadID) })
 			})
 		})
 }
