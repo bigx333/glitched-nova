@@ -2,7 +2,10 @@ package hosts_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -133,5 +136,77 @@ func TestForgetHostLeavesTheNextMachineWithThatID(t *testing.T) {
 	}
 	if !mgr.ForgetHost(ctx, "h") || deleted != 1 {
 		t.Errorf("secrets deleted %d times, want once", deleted)
+	}
+}
+
+// A machine can be paired under the same ID while the last one is cleaned up.
+// Its host and its token stay.
+func TestPairingWaitsForForgetHost(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true, HostID: "h", ProtocolVersion: protocol.ProtocolVersion})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(protocol.HostPairRedeemResult{HostID: "h", Name: "next", Token: "new", ProtocolVersion: protocol.ProtocolVersion})
+	}))
+	defer srv.Close()
+	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	var mgr *hosts.Manager
+	saved, paired := make(chan struct{}), make(chan error, 1)
+	mgr, err = hosts.NewManager(hosts.Config{
+		Store:      db,
+		SecretSave: func(string, string, map[string]string, string) error { close(saved); return nil },
+		SecretDelete: func(string) error {
+			go func() {
+				_, _, err := mgr.PairRedeem(ctx, srv.URL, "NOVA-ABCD-EFGH", "next")
+				paired <- err
+			}()
+			select {
+			case <-saved:
+				t.Error("the token was saved while the old one was being deleted")
+			case <-time.After(200 * time.Millisecond): // It has to wait.
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	if !mgr.ForgetHost(ctx, "h") {
+		t.Fatal("the host has no record, but was left alone")
+	}
+	if err := <-paired; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetHost(ctx, "h"); err != nil {
+		t.Errorf("the paired host: %v", err)
+	}
+}
+
+func TestForgetHostDeletesNoRecord(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	mgr, err := hosts.NewManager(hosts.Config{Store: db, SecretDelete: func(string) error {
+		_, err := db.UpsertHost(ctx, protocol.Host{ID: "h", Name: "next"})
+		return err
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	mgr.ForgetHost(ctx, "h")
+	if _, err := db.GetHost(ctx, "h"); err != nil {
+		t.Errorf("the next machine: %v", err)
 	}
 }

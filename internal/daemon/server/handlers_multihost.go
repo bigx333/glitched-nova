@@ -797,7 +797,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			unlockLifecycle = s.sandboxLifecycleLocks.Lock(sandboxID)
 			// Refresh existing sandbox state under the lock in case a concurrent
 			// start/wake/reconcile updated it while we waited.
-			if refreshed, gerr := s.store.GetSandbox(ctx, sandboxID); gerr == nil {
+			if refreshed, ok := s.sandboxRecord(ctx, providerID, sandboxID, existing.HostID); ok {
 				existing = refreshed
 			}
 		}
@@ -1581,6 +1581,24 @@ func (s *Server) waitForSandboxRunning(
 	}
 }
 
+// sandboxRecord returns the record of a sandbox if it is the one on hostID, or
+// any if that is "". Two providers or hosts can have the same sandbox ID. A
+// record without a host, from an older hub, is of the host that says so.
+func (s *Server) sandboxRecord(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID, hostID string) (protocol.SandboxInstance, bool) {
+	sb, err := s.store.GetSandbox(ctx, sandboxID)
+	if err == nil && sb.HostID == "" && hostID != "" {
+		h, _ := s.store.GetHost(ctx, hostID)
+		of := protocol.Host{ID: hostID, Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: sb.ID}}
+		if hostID == sandboxHostID(sb.ProviderID, sb.ID) || store.SameMachine(h, of) {
+			sb.HostID = hostID
+		}
+	}
+	if err != nil || (providerID != "" && providerID != sb.ProviderID) || (hostID != "" && hostID != sb.HostID) {
+		return protocol.SandboxInstance{}, false
+	}
+	return sb, true
+}
+
 func (s *Server) resolveSandboxTarget(
 	ctx context.Context,
 	providerID protocol.SandboxProviderID,
@@ -1589,12 +1607,7 @@ func (s *Server) resolveSandboxTarget(
 	sandboxID = strings.TrimSpace(sandboxID)
 	hostID = strings.TrimSpace(hostID)
 
-	// Machines of two providers, or two hosts, can have the same sandbox ID.
-	record := func(hostID string) (protocol.SandboxInstance, bool) {
-		sb, err := s.store.GetSandbox(ctx, sandboxID)
-		return sb, err == nil && (providerID == "" || providerID == sb.ProviderID) && (hostID == "" || hostID == sb.HostID)
-	}
-	if sb, ok := record(hostID); ok {
+	if sb, ok := s.sandboxRecord(ctx, providerID, sandboxID, hostID); ok {
 		return sb.ProviderID, sb.ID, sb, nil
 	}
 	if hostID != "" {
@@ -1610,7 +1623,7 @@ func (s *Server) resolveSandboxTarget(
 		}
 		if ofHost {
 			providerID, sandboxID = h.Sandbox.ProviderID, h.Sandbox.SandboxID
-			if sb, ok := record(hostID); ok {
+			if sb, ok := s.sandboxRecord(ctx, providerID, sandboxID, hostID); ok {
 				return providerID, sb.ID, sb, nil
 			}
 			return providerID, sandboxID, protocol.SandboxInstance{
@@ -1628,8 +1641,8 @@ func (s *Server) resolveSandboxTarget(
 			}
 		}
 	}
-	if sb, ok := record(""); ok {
-		return sb.ProviderID, sb.ID, sb, nil
+	if _, ok := s.sandboxRecord(ctx, providerID, sandboxID, ""); ok {
+		return "", "", protocol.SandboxInstance{}, refuse(protocol.ErrCodeNotFound, "The sandbox %s belongs to another machine than %q.", sandboxID, hostID)
 	}
 	if providerID == "" || sandboxID == "" {
 		return "", "", protocol.SandboxInstance{}, protocol.NewRPCError(
@@ -2265,12 +2278,12 @@ func (s *Server) sleepSandboxHostIfIdle(
 		if err != nil {
 			return err
 		}
-		existing, _ := s.store.GetSandbox(stopCtx, sandboxID)
+		existing, _ := s.sandboxRecord(stopCtx, providerID, sandboxID, hostID)
 		if inst.ProviderID == "" {
 			inst.ProviderID = providerID
 		}
 		if inst.HostID == "" {
-			inst.HostID = firstString(existing.HostID, hostID, sandboxHostID(providerID, sandboxID))
+			inst.HostID = firstString(hostID, sandboxHostID(providerID, sandboxID))
 		}
 		if inst.Name == "" {
 			inst.Name = firstString(existing.Name, host.Name)

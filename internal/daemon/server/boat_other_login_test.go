@@ -795,3 +795,89 @@ func TestDeleteTakesTheHostThatWasNamed(t *testing.T) {
 		t.Errorf("the other host: %v", err)
 	}
 }
+
+// newAlias adds a second host of the sandbox and makes it the one to ask for.
+// It returns the first, which the sandbox's record names.
+func (h *loginHub) newAlias() string {
+	h.t.Helper()
+	first := h.hostID
+	h.hostID = "second"
+	if _, err := h.hub.Store().UpsertHost(h.ctx, protocol.Host{
+		ID: h.hostID, Name: "second", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportSandbox, Enabled: true,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID, SandboxState: sandbox.StateRunning},
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+	return first
+}
+
+func (h *loginHub) wantRecordOn(hostID string) {
+	h.t.Helper()
+	sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID)
+	if err != nil || sb.HostID != hostID {
+		h.t.Errorf("the record is on the host %q, %v, want %q", sb.HostID, err, hostID)
+	}
+}
+
+func TestDeleteOfARemovedHostTakesNoOther(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	first := h.newAlias()
+	if err := h.hub.Store().DeleteHost(h.ctx, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err == nil || !strings.Contains(err.Error(), "another machine") {
+		t.Errorf("deleting a host that is gone = %v", err)
+	}
+	if n := h.adapter.deleteCalls.Load(); n != 0 {
+		t.Errorf("the provider was asked to delete the sandbox %d times", n)
+	}
+	if _, err := h.hub.Store().GetHost(h.ctx, first); err != nil {
+		t.Errorf("the other host: %v", err)
+	}
+	h.wantRecordOn(first)
+}
+
+func TestStartAndStopKeepToTheNamedHost(t *testing.T) {
+	t.Parallel()
+	for what, act := range map[string]func(*loginHub, protocol.SandboxActionParams) error{
+		"start": func(h *loginHub, p protocol.SandboxActionParams) error {
+			_, err := h.cli.SandboxStart(h.ctx, p)
+			return err
+		},
+		"stop": func(h *loginHub, p protocol.SandboxActionParams) error {
+			_, err := h.cli.SandboxStop(h.ctx, p)
+			return err
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			h := newLoginHub(t)
+			h.newAlias()
+			if err := act(h, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID, HostID: h.hostID}); err != nil {
+				t.Fatal(err)
+			}
+			h.wantRecordOn("second")
+		})
+	}
+}
+
+// Older hubs made records without a host.
+func TestRecordWithoutAHost(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	first := h.newAlias()
+	if _, err := h.hub.Store().WriteTx(h.ctx, []sqlite.Statement{{SQL: `UPDATE sandbox_instances SET host_id = ''`}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{first, "second"} {
+		h.hostID = id
+		if p := h.preview(); p.HostID != id {
+			t.Errorf("asked about %q, got %q", id, p.HostID)
+		}
+	}
+	h.hostID = "unknown"
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err == nil || h.adapter.deleteCalls.Load() != 0 {
+		t.Errorf("deleted it for a host that nobody knows: %v", err)
+	}
+}

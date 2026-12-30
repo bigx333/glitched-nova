@@ -531,7 +531,12 @@ func (m *Manager) RemoveHost(ctx context.Context, id string) error {
 	// between would save the host again.
 	unlock := m.lockHost(id)
 	defer unlock()
-	return m.removeHostLocked(ctx, id)
+	m.cleanUpLocked(ctx, id)
+	if err := m.deleteHost(ctx, id); err != nil {
+		return err
+	}
+	m.emitHostHint(protocol.HintDelete, id)
+	return nil
 }
 
 // ForgetHost drops the connection and the secrets of a host whose record is gone.
@@ -541,11 +546,11 @@ func (m *Manager) ForgetHost(ctx context.Context, id string) bool {
 	if _, err := m.loadHost(ctx, id); !errors.Is(err, ErrHostNotFound) {
 		return false
 	}
-	_ = m.removeHostLocked(ctx, id) // There is no record to remove.
+	m.cleanUpLocked(ctx, id)
 	return true
 }
 
-func (m *Manager) removeHostLocked(ctx context.Context, id string) error {
+func (m *Manager) cleanUpLocked(ctx context.Context, id string) {
 	m.disconnectLocked(ctx, id)
 	_ = m.deleteSecret(id)
 
@@ -553,12 +558,6 @@ func (m *Manager) removeHostLocked(ctx context.Context, id string) error {
 	delete(m.pinnedHostIDs, id)
 	delete(m.unpinnedAutoIDs, id)
 	m.mu.Unlock()
-
-	if err := m.deleteHost(ctx, id); err != nil {
-		return err
-	}
-	m.emitHostHint(protocol.HintDelete, id)
-	return nil
 }
 
 // TestHost probes a persisted or candidate remote host:
@@ -1638,6 +1637,7 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 		LastSeenAt:      &now,
 	}
 
+	defer m.lockHost(h.ID)() // As in AddHost.
 	saved, err := m.saveHost(ctx, h)
 	if err != nil {
 		return protocol.Host{}, "", err
