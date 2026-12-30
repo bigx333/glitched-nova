@@ -73,12 +73,12 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "diffs files setup crew artifacts shells todos linked rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup crew artifacts shells todos linked rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup crew artifacts shells todos linked rename pin copy snooze reopen project host archive"},
-		"captain": {captain, "stop issues crew artifacts shells todos linked rename copy project demote archive delete"},
+		"idle":    {th, "diffs files setup crew artifacts shells preview todos linked rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup crew artifacts shells preview todos linked rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup crew artifacts shells preview todos linked rename pin copy snooze reopen project host archive"},
+		"captain": {captain, "stop issues crew artifacts shells preview todos linked rename copy project demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
-			"retry issues crew artifacts shells todos linked rename copy project demote archive delete"},
+			"retry issues crew artifacts shells preview todos linked rename copy project demote archive delete"},
 	} {
 		st.UpsertThread(c.th)
 		if got := menuKeys(threadMenuRows(st, NewShell(), c.th)); got != c.want {

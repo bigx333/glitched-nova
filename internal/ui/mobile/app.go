@@ -47,6 +47,8 @@ type Shell struct {
 	hubForms // what is dropped when the hub changes
 	// hubDrafts has what perHub keeps for the hubs that aren't in use, by ID.
 	hubDrafts map[string]map[reflect.Type]any
+	// previewCookies is of all hubs, as the web view's cookies are.
+	previewCookies previewCookies
 
 	// Primary navigation state.
 	ActiveTab      int
@@ -2158,7 +2160,7 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newSettingsUI).models.Peek() ||
 		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek() ||
-		perHub(s, newFilesUI).sheet.Peek()
+		perHub(s, newFilesUI).sheet.Peek() || perHub(s, newShellsUI).menu.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {

@@ -175,7 +175,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if repoURL := strings.TrimSpace(p.RepoURL); repoURL != "" && proj.RepoIdentity == "" {
 			_ = s.store.TouchProject(ctx, proj.ID, repoURL)
-			proj.RepoIdentity = repoURL
+			proj.RepoIdentity = protocol.WithoutLogin(repoURL)
 		}
 		s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintInsert, proj.ID, protocol.HintScopes{ProjectID: proj.ID})
 		return proj, nil
@@ -288,9 +288,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			}
 			res, perr := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectClone, p)
 			if perr != nil {
-				if len(urlSecrets) > 0 {
-					perr = scrubbedRPCError(perr, urlSecrets...)
-				}
+				perr = scrubbedRPCError(perr, urlSecrets...)
 				if launchID != "" {
 					s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", "", "error", perr.Error())
 				}

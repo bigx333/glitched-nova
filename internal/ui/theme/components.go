@@ -36,6 +36,7 @@ func initFallbacks() {
 			"arrow.triangle.2.circlepath":        parse(`<path d="M3 7a5 5 0 0 1 9-2l1 1M13 9a5 5 0 0 1-9 2l-1-1"/><polyline points="13 3 13 6 10 6"/><polyline points="3 13 3 10 6 10"/>`),
 			"person.crop.circle.badge.plus":      parse(`<path d="M8.5 13.4A5.5 5.5 0 1 1 13.4 8"/><circle cx="8" cy="6.5" r="1.8"/><path d="M4.5 12a4 4 0 0 1 4.5-2.3M12.5 10.5v4M10.5 12.5h4"/>`),
 			"plus":                               parse(`<line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/>`),
+			"eraser":                             parse(`<path d="M3.2 9l5.6-5.6a1 1 0 0 1 1.4 0l2.8 2.8a1 1 0 0 1 0 1.4L7.6 13H5.4l-2.2-2.2a1.27 1.27 0 0 1 0-1.8z"/><line x1="6" y1="6.2" x2="10.2" y2="10.4"/><line x1="7.6" y1="13" x2="13" y2="13"/>`),
 			"xmark":                              parse(`<line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/>`),
 			"magnifyingglass":                    parse(`<circle cx="7" cy="7" r="4.5"/><line x1="10.5" y1="10.5" x2="13.5" y2="13.5"/>`),
 			"square.and.pencil":                  parse(`<path d="M11.5 2.5l2 2-7 7H4.5v-2l7-7z"/><path d="M3 13.5h10"/>`),

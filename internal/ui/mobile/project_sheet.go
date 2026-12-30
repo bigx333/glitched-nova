@@ -1066,7 +1066,7 @@ func cleanProjectPath(raw string) string {
 }
 
 func normalizeRepoKey(raw string) string {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := protocol.WithoutLogin(strings.TrimSpace(raw))
 	if trimmed == "" {
 		return ""
 	}
