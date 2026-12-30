@@ -349,7 +349,6 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		settingRowItem("dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, pal, func() {
 			setField(cloneSig).
 				Placeholder(clonePlaceholder).
-				OnChange(func() { st.Preferences.CloneFolder = cloneSig.Peek() }).
 				Key("set-dev-clone").
 				Style(style.Width(240))
 		})
@@ -359,13 +358,14 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 				Key("set-dev-wt").
 				Style(style.Width(220))
 			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-				st.Preferences.CloneFolder = cloneSig.Peek()
 				// The hub looks at the folder first, and may refuse it. Until it
 				// has taken it, no other switch may send it along.
 				next := st.Preferences
+				next.CloneFolder = cloneSig.Peek()
 				next.WorktreeFolder = strings.TrimSpace(wtSig.Peek())
 				st.SavePreferencesThen(next, func(err error) {
 					if err == nil {
+						st.Preferences.CloneFolder = next.CloneFolder
 						st.Preferences.WorktreeFolder = next.WorktreeFolder
 						st.Touch(state.DomainData)
 						st.PushToast(state.ToastSuccess, "Saved", savedToast)

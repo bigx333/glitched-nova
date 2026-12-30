@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/visuals"
 )
 
 // Whatever one typed, picked or opened on a page is gone on the next hub, where
@@ -79,6 +81,46 @@ func TestLateAnswersOfAnotherHub(t *testing.T) {
 	tt.Frame()
 	if len(st.Projects) != 0 || sh.DraftProjectID != "" || sh.ProjectActionBusy {
 		t.Errorf("projects %+v, picked %q, busy %v", st.Projects, sh.DraftProjectID, sh.ProjectActionBusy)
+	}
+}
+
+// An image that is still loading full size isn't loaded on for a hub that the
+// phone has left.
+func TestLightboxStopsLoadingAtAHubSwitch(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+	t.Cleanup(rt.Close)
+	st.VisualRuntime = rt
+	tt := newPhoneTester(st, NewShell())
+	rt.AttachFactory(nil, func(f func()) { f() })
+	begun, ended := make(chan bool, 1), make(chan bool, 1)
+	rt.OpenImages([]visuals.ImageItem{{ID: "1", Title: "1.png", Load: func() visuals.ImageLoader {
+		return func(ctx context.Context) (visuals.LoadedImage, error) {
+			begun <- true
+			<-ctx.Done()
+			ended <- true
+			return visuals.LoadedImage{}, ctx.Err()
+		}
+	}}}, 0)
+	wait := func(what string, c chan bool) {
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			tt.Frame()
+			select {
+			case <-c:
+				return
+			default:
+			}
+			if time.Now().After(end) {
+				t.Fatalf("the image did not %s loading", what)
+			}
+		}
+	}
+	wait("start", begun)
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection)
+	wait("stop", ended)
+	if rt.Lightbox.Open.Peek() || rt.Images.Len() != 0 {
+		t.Errorf("open %v, %d images kept", rt.Lightbox.Open.Peek(), rt.Images.Len())
 	}
 }
 

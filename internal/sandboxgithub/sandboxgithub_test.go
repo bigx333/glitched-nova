@@ -18,10 +18,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // The test binary stands in for novad in the wrapper and the helper.
@@ -69,7 +71,10 @@ func newFakeNovad(t *testing.T, r Reply) *fakeNovad {
 		t.Fatal(err)
 	}
 	f := &fakeNovad{Setup: Setup{DataDir: filepath.Join(t.TempDir(), "it's data"), Novad: exe, Machine: filepath.Join(t.TempDir(), "machine")}}
-	if err := f.Prepare(); err != nil {
+	syscall.ForkLock.RLock() // It writes a program, as testscript.Write does.
+	err = f.Prepare()
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	tokens, err := lifecycle.RotateTokens(f.DataDir)
@@ -339,9 +344,7 @@ func TestGitWithoutLogin(t *testing.T) {
 func installFakeGH(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\necho \"args=$* token=$GH_TOKEN\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, filepath.Join(dir, "gh"), "#!/bin/sh\necho \"args=$* token=$GH_TOKEN\"\n")
 	return dir
 }
 

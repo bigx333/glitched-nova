@@ -63,3 +63,56 @@ func TestFailedSaveOfPreferencesIsSaid(t *testing.T) {
 		t.Fatal("what was chosen is gone")
 	}
 }
+
+// heldPrefsHub answers a save when the test says so.
+type heldPrefsHub struct {
+	BaseBackend
+	asked chan string
+	free  chan struct{}
+}
+
+func (h heldPrefsHub) UpdateSettings(_ context.Context, p protocol.AppPreferences) (protocol.AppPreferences, error) {
+	h.asked <- p.UserName
+	<-h.free
+	return p, nil
+}
+
+// A save belongs to the hub it was made on: one that waits isn't sent to the
+// next hub, and a late answer doesn't pass for what the next hub has.
+func TestPreferencesAreSavedOnTheirHub(t *testing.T) {
+	newHub := func() heldPrefsHub { return heldPrefsHub{asked: make(chan string, 4), free: make(chan struct{}, 4)} }
+	a, b := newHub(), newHub()
+	st := NewAppState(a)
+	answers := make(chan func(), 4)
+	st.asyncDispatch = func(fn func()) { answers <- fn }
+	var told []string
+	save := func(name string) {
+		st.Preferences.UserName = name
+		st.SavePreferencesThen(st.Preferences, func(error) { told = append(told, name) })
+	}
+	st.ApplyHubPreferences(protocol.AppPreferences{}, 0)
+	save("first on a")
+	<-a.asked
+	save("waits on a")
+
+	st.ResetForHubSwitch()
+	st.Backend = b
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "b's own"}, st.PreferencesSeq())
+	a.free <- struct{}{}
+	a.free <- struct{}{}
+	(<-answers)()
+	(<-answers)()
+	if got := <-a.asked; got != "waits on a" || len(b.asked) != 0 {
+		t.Fatalf("a was sent %q, b %d saves", got, len(b.asked))
+	}
+	if st.hubPrefs.UserName != "b's own" || len(told) != 0 {
+		t.Fatalf("the hub is taken to have %q, told %q", st.hubPrefs.UserName, told)
+	}
+
+	save("on b")
+	b.free <- struct{}{}
+	(<-answers)()
+	if got := <-b.asked; got != "on b" || st.hubPrefs.UserName != "on b" || len(told) != 1 {
+		t.Fatalf("b was sent %q and is taken to have %q, told %q", got, st.hubPrefs.UserName, told)
+	}
+}

@@ -221,12 +221,18 @@ func TestComposerMarkdownRangesPathologicalLines(t *testing.T) {
 	}
 	for name, line := range shapes {
 		t.Run(name, func(t *testing.T) {
-			start := time.Now()
-			composerMarkdownRanges(line, testMDPal)
-			if d := time.Since(start); d > 200*time.Millisecond {
-				t.Fatalf("%d-byte line took %v", len(line), d)
-			} else {
+			// A busy machine slows down one try, a slow algorithm every one.
+			for try := 1; ; try++ {
+				start := time.Now()
+				composerMarkdownRanges(line, testMDPal)
+				d := time.Since(start)
 				t.Logf("%d-byte line: %v", len(line), d)
+				if d <= 200*time.Millisecond {
+					return
+				}
+				if try == 5 {
+					t.Fatalf("%d-byte line took too long %d times, the last time %v", len(line), try, d)
+				}
 			}
 		})
 	}

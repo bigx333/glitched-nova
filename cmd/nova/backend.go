@@ -130,9 +130,6 @@ func (b *clientBackend) PinHub(shown state.HubProfileView) state.Backend {
 // markPrefsLoaded records that prefs fetched through cli were applied to the
 // UI state. It is ignored if the active client changed since the fetch.
 func (b *clientBackend) markPrefsLoaded(cli *client.Client) {
-	if b.pinnedTo != nil {
-		b = b.pinnedTo
-	}
 	b.mu.Lock()
 	if b.client == cli {
 		b.prefsClient = cli
@@ -142,7 +139,7 @@ func (b *clientBackend) markPrefsLoaded(cli *client.Client) {
 
 func (b *clientBackend) prefsLoaded(cli *client.Client) bool {
 	if b.pinnedTo != nil {
-		b = b.pinnedTo
+		return b.pinnedTo.prefsLoaded(cli)
 	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()

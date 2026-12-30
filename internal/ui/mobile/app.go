@@ -908,6 +908,9 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 
 	// Global bottom sheets always mount cleanly at root level.
 	renderHubPairSheet(st, s) // stays open while it pairs another hub
+	if st.VisualRuntime != nil {
+		st.VisualRuntime.RenderLightbox() // leaveHub closes it, and it lets go of what it holds
+	}
 	hub(func() {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
@@ -919,9 +922,6 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderNeedsYouSheet(st, s)
 		renderCLIUpdateSheet(st, s)
 		renderMobileVisualSheet(st, s)
-		if st.VisualRuntime != nil {
-			st.VisualRuntime.RenderLightbox()
-		}
 		renderIssueStateSheet(st, s)
 		renderIssueFormSheet(st, s)
 		renderThreadMenu(st, s)
@@ -2001,7 +2001,8 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
-		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
+		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
+		perHub(s, newPullsUI).review.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {

@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ type phonePullHub struct {
 	*mockMobileBackend
 	pulls    []protocol.PullRequest
 	comments []protocol.PullComment
+	done     []any // the changes it was asked for
 	fail     error
 }
 
@@ -44,6 +46,9 @@ func (h *phonePullHub) Call(ctx context.Context, method string, params, result a
 				}
 			}
 		}
+	case protocol.PRMergeParams, protocol.PRActionParams, protocol.PRCommentParams, protocol.PRReviewParams:
+		h.done = append(h.done, p)
+		return nil
 	}
 	return h.mockMobileBackend.Call(ctx, method, params, result)
 }
@@ -116,7 +121,7 @@ func TestPhonePullsListAndFilters(t *testing.T) {
 
 	// Back from one leads to the list, as does a link in a chat.
 	press(t, tt, "Second try")
-	wantTexts(t, tt, "#45", "CI checks")
+	wantTexts(t, tt, "#45", "Reopen PR")
 	back(tt)
 	wantTexts(t, tt, "Second try")
 	sh.openThread(st, "th-1")
@@ -124,6 +129,94 @@ func TestPhonePullsListAndFilters(t *testing.T) {
 	sh.MarkdownOpts.OnLink("nova://pulls")
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Pull requests", "Second try")
+}
+
+// The hub is asked for what the desktop asks it for, and a merge or a close
+// only after a yes.
+func TestPhonePullActions(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	id := "acme/capy-swarm#41"
+	sh.openPage(pullsPage, id)
+	advanceFrames(tt, 300*time.Millisecond)
+	repo := st.Projects[0].RootPath
+	show := func(label string) {
+		t.Helper()
+		sh.scroll.ScrollTo(0, 0)
+		advanceFrames(tt, 200*time.Millisecond)
+		for range 20 {
+			if r, ok := tt.Find(label); ok && r.Y > 110 && r.Y+r.H < 640 {
+				return
+			}
+			sh.scroll.ScrollTo(0, sh.scroll.Y()+150)
+			advanceFrames(tt, 200*time.Millisecond)
+		}
+		t.Fatalf("no %q; texts=%q", label, tt.Texts())
+	}
+	last := func(want any) {
+		t.Helper()
+		if n := len(hub.done); n == 0 || hub.done[n-1] != want {
+			t.Fatalf("the hub was asked for %+v, not %+v", hub.done, want)
+		}
+	}
+
+	show("Write a review")
+	press(t, tt, "Write a review")
+	press(t, tt, "Request changes")
+	perHub(sh, newPullsUI).Drafts(id).Review.Set("Not yet")
+	tt.Frame()
+	press(t, tt, "Submit review")
+	last(protocol.PRReviewParams{RepoPath: repo, Number: 41, Event: "REQUEST_CHANGES", Body: "Not yet"})
+
+	show("Write a review")
+	press(t, tt, "Write a review")
+	perHub(sh, newPullsUI).Drafts(id).Review.Set("Looks fine")
+	tt.Frame()
+	press(t, tt, "Submit review")
+	last(protocol.PRReviewParams{RepoPath: repo, Number: 41, Event: "COMMENT", Body: "Looks fine"})
+
+	// What the hub refuses stays written.
+	hub.fail = errors.New("no network")
+	perHub(sh, newPullsUI).Drafts(id).Comment.Set("Nice")
+	tt.Frame()
+	press(t, tt, "Send comment")
+	if got := perHub(sh, newPullsUI).Drafts(id).Comment.Peek(); got != "Nice" || !tt.HasText("Comment failed") {
+		t.Fatalf("the comment is %q; texts=%q", got, tt.Texts())
+	}
+	hub.fail = nil
+	press(t, tt, "Send comment")
+	last(protocol.PRCommentParams{RepoPath: repo, Number: 41, Body: "Nice"})
+
+	n := len(hub.done)
+	for _, no := range []string{"Close PR", "Squash & Merge"} {
+		show(no)
+		press(t, tt, no)
+		press(t, tt, "Cancel")
+	}
+	if len(hub.done) != n {
+		t.Fatalf("the hub was asked without a yes: %+v", hub.done[n:])
+	}
+	show("Squash & Merge")
+	tapByLabel(t, tt, "Squash & Merge")
+	advanceFrames(tt, time.Second)
+	wantTexts(t, tt, "Squash and merge?")
+	old := st.Modal.OnConfirm
+	press(t, tt, "Merge")
+	last(protocol.PRMergeParams{RepoPath: repo, Number: 41, Method: "squash"})
+	if pr := pulls.Find(st, id); pr.State != protocol.PullStateMerged {
+		t.Fatalf("it is %q", pr.State)
+	}
+
+	// A yes for one hub's pull request isn't one for another hub's.
+	n = len(hub.done)
+	projects, list := st.Projects, st.Pulls
+	st.ResetForHubSwitch()
+	st.Projects, st.Pulls = projects, list
+	st.Connection = state.ConnConnected
+	old()
+	advanceFrames(tt, time.Second)
+	if len(hub.done) != n {
+		t.Fatalf("another hub was asked for %+v", hub.done[n:])
+	}
 }
 
 // A long list of checks and comments is not built whole.

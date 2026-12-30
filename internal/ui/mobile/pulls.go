@@ -35,9 +35,12 @@ func init() {
 type pullsUI struct {
 	*pulls.State
 	refreshing *ui.Signal[bool]
+	review     *ui.Signal[bool] // the sheet a review is written in
 }
 
-func newPullsUI() *pullsUI { return &pullsUI{State: pulls.New(), refreshing: ui.NewSignal(false)} }
+func newPullsUI() *pullsUI {
+	return &pullsUI{State: pulls.New(), refreshing: ui.NewSignal(false), review: ui.NewSignal(false)}
+}
 
 func (ps *pullsUI) onlyDrafts() any {
 	next := newPullsUI()
