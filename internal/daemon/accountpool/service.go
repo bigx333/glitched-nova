@@ -197,6 +197,9 @@ func (s *Service) Stop(ctx context.Context) {
 		cancel()
 		<-done
 	}
+	if !s.RelayAttached() {
+		s.relay.close() // Requests that wait for the hub have nothing to drain.
+	}
 	s.hub.stop(ctx)
 	s.relay.close()
 }

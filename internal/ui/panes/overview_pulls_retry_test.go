@@ -50,6 +50,7 @@ func TestOverviewPullsFetchRetriesAfterError(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		m.RenderPane(st, "t1", tab, "side", true)
 	}, 900, 900)
+	t.Cleanup(tt.Close)
 	ps := st.ProjectPullsSync("proj")
 
 	waitFor := func(what string, cond func() bool) {

@@ -32,6 +32,7 @@ func renderGlowComposer(t *testing.T, kind protocol.ThreadKind, effort protocol.
 		theme.ApplyTheme(true, s.Color{})
 		renderComposer(st, cs, composerOptions{KeyPrefix: "t", ThreadID: "thr_glow"})
 	}, float32(width), 200, ui.TesterOptions{ReduceMotion: true})
+	t.Cleanup(tt.Close)
 	return settleGlow(tt)
 }
 
@@ -110,10 +111,12 @@ func TestModelPickerDoesNotOverlapFullAccess(t *testing.T) {
 		"launch": func(effort protocol.ReasoningEffort) *ui.Tester {
 			st := glowState()
 			cfg := &LaunchConfig{ProviderID: "claude", ModelID: "opus", Effort: effort, PermissionMode: protocol.PermissionFullAccess}
-			return settleGlow(ui.NewTesterWith(func() {
+			tt := ui.NewTesterWith(func() {
 				theme.ApplyTheme(true, s.Color{})
 				RenderLaunchPickers(st, "lp", cfg, "")
-			}, 900, 300, ui.TesterOptions{ReduceMotion: true}))
+			}, 900, 300, ui.TesterOptions{ReduceMotion: true})
+			t.Cleanup(tt.Close)
+			return settleGlow(tt)
 		},
 	}
 	for name, render := range renders {

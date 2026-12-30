@@ -44,6 +44,7 @@ func TestPendingSteerShowsWaitingAndInterruptsNow(t *testing.T) {
 		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 900)
+	t.Cleanup(tt.Close)
 	if !tt.HasText(pendingSteerNote) || !tt.HasText("Interrupt now") {
 		t.Fatalf("pending steer not shown; texts=%q", tt.Texts())
 	}
@@ -80,6 +81,7 @@ func TestTakenSteerShowsNoPendingState(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	if !tt.HasText("Check the logs") {
 		t.Fatalf("message not rendered; texts=%q", tt.Texts())
 	}
@@ -105,6 +107,7 @@ func TestPendingSteerNoteRestoredWhenStillPending(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	if err := tt.Click("Interrupt now"); err != nil {
 		t.Fatalf("click Interrupt now: %v", err)
 	}
@@ -132,6 +135,7 @@ func TestPendingSteerNoteRestoredOnRPCError(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	if err := tt.Click("Interrupt now"); err != nil {
 		t.Fatalf("click Interrupt now: %v", err)
 	}

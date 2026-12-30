@@ -14,6 +14,7 @@ func openTestPalette(t *testing.T) (*state.AppState, *ui.Tester) {
 	t.Helper()
 	st := seedTestState()
 	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 980, 640)
+	t.Cleanup(tt.Close)
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Advance(300 * time.Millisecond)
 	if !st.CommandPalette.Open {

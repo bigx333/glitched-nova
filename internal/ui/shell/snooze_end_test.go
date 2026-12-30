@@ -29,6 +29,7 @@ func TestSnoozesEndOnTimeInEverySidebarMode(t *testing.T) {
 				st.Threads = append(st.Threads, protocol.Thread{ID: fmt.Sprint("th-", i), Title: fmt.Sprint("Nap ", i), Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &until})
 			}
 			tt := ui.NewTester(func() { theme.ApplyTheme(true, style.Color{}); shell.RootView(st, shell.RouteRenderer{}) }, 1280, 1000) // So high that the menu covers the row, whose buttons have the same names.
+			t.Cleanup(tt.Close)
 			tt.Advance(40 * time.Second)
 			for i := range 3 {
 				// The menu is open as the snooze ends, and follows it.
