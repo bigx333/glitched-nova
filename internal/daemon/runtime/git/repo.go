@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -414,15 +415,20 @@ func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote,
 	if err != nil {
 		return err
 	}
-	var env map[string]string
-	if rel != "" { // The check goes by what is stored, so the push has to, too.
-		if ref, err = r.plainPush(ctx, dir, ref); err != nil {
+	upstream := ""
+	if rel != "" { // git has nothing left to choose: it gets the commit that was checked.
+		commit, branch, local, err := r.oneCommit(ctx, dir, ref)
+		if err != nil {
 			return err
 		}
-		env = storedHistory
-	}
-	if err := r.RefusePush(ctx, dir, remote, ref); err != nil {
-		return err
+		if err := r.RefusePush(ctx, dir, remote, commit); err != nil {
+			return err
+		}
+		if slices.Contains(flags, "-u") {
+			upstream = local
+		}
+		flags = append(slices.DeleteFunc(slices.Clone(flags), func(f string) bool { return f == "-u" }), "--no-follow-tags")
+		ref = commit + ":refs/heads/" + branch
 	}
 	args, err := r.pushSubmodules(ctx, dir)
 	if err != nil {
@@ -433,8 +439,16 @@ func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote,
 	if ref != "" {
 		args = append(args, ref)
 	}
-	_, _, err = r.Run(ctx, dir, prio, env, args...)
-	return err
+	if _, _, err = r.Run(ctx, dir, prio, nil, args...); err != nil || upstream == "" {
+		return err
+	}
+	// As git push -u does, which needs the name of a branch.
+	for key, value := range map[string]string{"remote": remote, "merge": "refs/heads/" + upstream} {
+		if _, err := r.RunText(ctx, dir, prio, nil, "config", "branch."+upstream+"."+key, value); err != nil {
+			return fmt.Errorf("the branch was pushed, but not set to follow the one of %s: %w", remote, err)
+		}
+	}
+	return nil
 }
 
 // ResolveRev resolves a git revision string to its full object SHA.

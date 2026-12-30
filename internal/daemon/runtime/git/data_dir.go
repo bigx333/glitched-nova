@@ -478,116 +478,55 @@ func (r *Runner) pushSubmodules(ctx context.Context, dir string) ([]string, erro
 	return nil, nil
 }
 
-// plainPush returns ref with a source that means one thing only, to git push and
-// to the check: the full name of a branch or tag, by which git chooses the
-// remote branch and the upstream, or else the ID of the object. It refuses what
-// it can't name so.
-func (r *Runner) plainPush(ctx context.Context, dir, ref string) (string, error) {
-	unclear := fmt.Errorf("%w: %q can't be checked, so nothing was pushed", ErrDataDir, ref)
-	if strings.Count(ref, ":") > 1 {
-		return "", unclear
+// oneCommit returns the commit and the branch of the remote that ref, or the
+// branch checked out in dir if it is "", stands for. For a local branch, local
+// is its name. Anything but one commit to one branch is refused: git has many
+// ways to say what to push, and the check has to know them all.
+func (r *Runner) oneCommit(ctx context.Context, dir, ref string) (commit, branch, local string, err error) {
+	refused := func(why string) error {
+		return fmt.Errorf("%w: it is in this repository, so only one commit can be pushed to one branch, and %s", ErrDataDir, why)
 	}
-	src, to, hasTo := strings.Cut(strings.TrimPrefix(ref, "+"), ":")
-	if src == "" {
-		return ref, nil // All branches, or one to delete.
+	src, to, hasTo := strings.Cut(ref, ":")
+	switch {
+	case hasTo:
+		var ok bool
+		if branch, ok = strings.CutPrefix(to, "refs/heads/"); !ok || src == "" {
+			return "", "", "", refused(fmt.Sprintf("%q isn't that", ref))
+		}
+	case ref == "" || ref == "HEAD":
+		if src, err = r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--quiet", "HEAD"); err != nil {
+			return "", "", "", refused("no branch is checked out")
+		}
+		local = strings.TrimPrefix(src, "refs/heads/")
+		branch = local
+	default:
+		src, branch, local = "refs/heads/"+ref, ref, ref
 	}
-	plain, err := r.plainRef(ctx, dir, src)
+	if _, err := r.RunText(ctx, dir, PriorityInteractive, nil, "check-ref-format", "refs/heads/"+branch); err != nil {
+		return "", "", "", refused(fmt.Sprintf("%q is no branch", branch))
+	}
+	commit, err = r.RunText(ctx, dir, PriorityInteractive, storedHistory, "rev-parse", "--verify", "--end-of-options", src+"^{commit}")
 	if err != nil {
-		return "", errors.Join(unclear, err)
+		return "", "", "", fmt.Errorf("%w: %w", refused(fmt.Sprintf("%q is no commit", src)), err)
 	}
-	if plain != "" && !hasTo && (src == "HEAD" || src == "@") {
-		to, hasTo = plain, true // As git has it, whatever the remote's settings say of the branch.
+	// git push would take a branch that is called like the ID.
+	like, err := r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "refs/"+commit, "refs/heads/"+commit, "refs/tags/"+commit, "refs/remotes/"+commit)
+	if err != nil || like != "" {
+		return "", "", "", errors.Join(refused("a branch or tag has the ID of the commit as its name"), err)
 	}
-	if plain == "" {
-		id, err := r.ResolveRev(ctx, dir, src)
-		if err != nil {
-			return "", fmt.Errorf("%w: only commits can be pushed where it is in the repository: %w", ErrDataDir, err)
-		}
-		// git push would prefer a branch that is called like the ID.
-		like, err := r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "refs/"+id, "refs/heads/"+id, "refs/tags/"+id, "refs/remotes/"+id)
-		if err != nil || like != "" {
-			return "", errors.Join(unclear, err)
-		}
-		plain = id
-	}
-	if hasTo {
-		plain += ":" + to
-	}
-	if strings.HasPrefix(ref, "+") {
-		plain = "+" + plain
-	}
-	return plain, nil
+	return commit, branch, local, nil
 }
 
-// plainRef returns the full name of the branch or tag src, or "" if it is none.
-// Like git push, it refuses one that is both.
-func (r *Runner) plainRef(ctx context.Context, dir, src string) (string, error) {
-	if src == "HEAD" || src == "@" {
-		name, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--quiet", "HEAD")
-		return name, nil
-	}
-	found := ""
-	for _, name := range []string{"refs/heads/" + src, "refs/tags/" + src, src} {
-		if !strings.HasPrefix(name, "refs/") {
-			continue
-		}
-		if _, err := r.RunText(ctx, dir, PriorityInteractive, nil, "show-ref", "--verify", "--quiet", name); err != nil {
-			continue
-		}
-		if found != "" {
-			return "", fmt.Errorf("%s can mean %s or %s", src, found, name)
-		}
-		found = name
-	}
-	return found, nil
-}
-
-// RefusePush refuses to push ref from dir, or what git would push if it is "",
-// if that takes along commits with files of the data folder.
-func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error {
+// RefusePush refuses to push commit from dir if that takes along commits with
+// files of the data folder.
+func (r *Runner) RefusePush(ctx context.Context, dir, remote, commit string) error {
 	_, rel, err := r.dataDirOfRepo(ctx, dir)
 	if err != nil || rel == "" {
 		return err
 	}
-	ref = strings.TrimPrefix(ref, "+")
-	src, _, _ := strings.Cut(ref, ":")
-	switch {
-	case src != "":
-	case strings.HasPrefix(ref, ":") && ref != ":":
-		return nil // It deletes a branch.
-	default:
-		src = "HEAD"
-		mode, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "push.default")
-		refs, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get-all", "remote."+remote+".push")
-		mirror, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "remote."+remote+".mirror")
-		if ref == ":" || mode == "matching" || refs != "" || mirror != "" {
-			src = "--all"
-		}
-		for _, spec := range strings.Split(refs, "\n") {
-			if ref != "" {
-				break // git leaves the settings out then.
-			}
-			from, _, _ := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
-			all := from == "" || from[0] == '^' || strings.Contains(from, "*")
-			name, err := r.plainRef(ctx, dir, from)
-			if strings.Count(spec, ":") > 1 || !all && (err != nil || name == "") {
-				return fmt.Errorf("%w: %q in the settings of %s can't be checked, so nothing was pushed", ErrDataDir, spec, remote)
-			}
-		}
-	}
-	kinds := "commit"
-	if src == "--all" {
-		kinds, err = r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "--format=%(objecttype)%(*objecttype)")
-	} else {
-		_, err = r.commitOf(ctx, dir, src)
-	}
+	src, err := r.RunText(ctx, dir, PriorityInteractive, storedHistory, "rev-parse", "--verify", "--end-of-options", commit+"^{commit}")
 	if err != nil {
 		return fmt.Errorf("%w: only commits can be pushed where it is in the repository: %w", ErrDataDir, err)
-	}
-	for _, kind := range strings.Fields(kinds) {
-		if kind != "commit" && kind != "tagcommit" {
-			return fmt.Errorf("%w: only commits can be pushed where it is in the repository, and a tag isn't one", ErrDataDir)
-		}
 	}
 	// Git LFS sends its files on its own, whatever the remote has. It goes by the
 	// history that git shows, and a push by the one that is stored.

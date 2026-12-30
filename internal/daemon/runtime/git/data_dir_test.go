@@ -444,7 +444,7 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	remote := t.TempDir()
 	d.git("init", "-q", "--bare", remote)
 	d.git("remote", "add", "origin", remote)
-	if err := d.run.Push(ctx, d.top, "", "main", true); err != nil {
+	if err := d.run.Push(ctx, d.top, "", "", true); err != nil {
 		t.Fatal(err)
 	}
 	if got := d.git("rev-parse", "--abbrev-ref", "main@{upstream}"); got != "origin/main" {
@@ -461,7 +461,12 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	d.wantRefused("push from another worktree", d.run.Push(ctx, other, "origin", "other", false))
 	d.git("checkout", "-q", "-b", "fine", "origin/main")
 	d.git("config", "push.default", "matching")
-	d.wantRefused("push of all branches", d.run.Push(ctx, d.top, "", "", false))
+	if err := d.run.Push(ctx, d.top, "", "", false); err != nil { // Only the branch that is checked out.
+		t.Error(err)
+	}
+	if got := d.git("ls-remote", "origin"); got != d.git("rev-parse", "fine")+"\trefs/heads/fine\n"+d.git("rev-parse", "fine")+"\trefs/heads/main" {
+		t.Errorf("sent %q", got)
+	}
 	d.git("config", "push.default", "simple")
 	d.wantRefused("forced push of all branches", d.run.Push(ctx, d.top, "", "+:", false))
 	if err := d.run.Push(ctx, d.top, "", "fine", false); err != nil {
@@ -504,8 +509,8 @@ func newPushRepo(t *testing.T) (d *dataDirRepo, clean, secret string) {
 	return d, clean, secret
 }
 
-// A replacement or a graft can give a commit other parents. What HEAD~1 is with
-// them is what is checked and pushed.
+// A replacement or a graft can show another parent than the one that git sends.
+// The stored one is what is checked and pushed.
 func TestDataDirIsNotPushedWithOtherParents(t *testing.T) {
 	ctx := context.Background()
 	for _, how := range []string{"replacement", "graft"} {
@@ -519,77 +524,61 @@ func TestDataDirIsNotPushedWithOtherParents(t *testing.T) {
 					d.git("replace", "--graft", "HEAD", shown)
 				}
 			}
+			tip(secret, clean)
+			d.wantRefused("push of the parent", d.run.Push(ctx, d.top, "", "HEAD~1:refs/heads/out", false))
+			d.wantRefused("push of the branch", d.run.Push(ctx, d.top, "", "main", false))
 			tip(clean, secret)
-			for _, ref := range []string{"HEAD~1:refs/heads/out", "+main^:refs/heads/out"} {
-				d.wantRefused("push of "+ref, d.run.Push(ctx, d.top, "", ref, false))
-			}
 			// The tag is on the branch only as git shows it.
 			d.git("tag", "-a", "-m", "x", "v1", secret)
 			d.git("config", "push.followTags", "true")
-			if err := d.run.Push(ctx, d.top, "", "main:refs/heads/tags", false); err != nil {
-				t.Error(err)
-			}
-			tip(secret, clean)
 			if err := d.run.Push(ctx, d.top, "", "HEAD~1:refs/heads/out", false); err != nil {
 				t.Error(err)
 			}
-			if got := d.git("ls-remote", "origin"); !strings.HasPrefix(got, clean+"\trefs/heads/out\n") || strings.Contains(got, "refs/tags") {
-				t.Errorf("sent %q, want %s and no tag", got, clean)
+			if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/out" {
+				t.Errorf("sent %q, want only %s", got, clean)
 			}
 		})
 	}
 }
 
-// git push takes some sources for another commit than the rest of git does.
+// Whatever names and settings there are, git gets one commit for one branch.
 func TestDataDirIsNotPushedByAnotherName(t *testing.T) {
 	ctx := context.Background()
 	d, clean, secret := newPushRepo(t)
-	d.git("update-ref", "refs/heads/HEAD", secret)
-	for _, src := range []string{"HEAD", "@", clean} {
-		if err := d.run.Push(ctx, d.top, "", src+":refs/heads/fine", false); err != nil {
-			t.Errorf("push of %s: %v", src, err)
+	push := func(ref string, setUpstream bool) {
+		t.Helper()
+		if err := d.run.Push(ctx, d.top, "", ref, setUpstream); err != nil {
+			t.Errorf("push of %q: %v", ref, err)
 		}
 	}
-	d.git("update-ref", "refs/heads/"+clean, secret)
-	d.wantRefused("push of an ID", d.run.Push(ctx, d.top, "", "main~0:refs/heads/out", false))
-	d.wantRefused("push of a branch like an ID", d.run.Push(ctx, d.top, "", clean+":refs/heads/out", false))
-	d.git("update-ref", "refs/heads/refs/heads/main", secret)
-	if err := d.run.Push(ctx, d.top, "", "main:refs/heads/out", false); err == nil {
-		t.Error("git took a name that two branches have")
+	d.git("update-ref", "refs/heads/HEAD", secret)
+	d.git("tag", "main", secret)
+	d.git("config", "remote.origin.push", secret+":refs/heads/out")
+	push("", false)
+	push("main", false)
+	push("HEAD", true)
+	push(clean+":refs/heads/fine", true)
+	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine\n"+clean+"\trefs/heads/main" {
+		t.Errorf("sent %q", got)
 	}
-	for _, name := range []string{"HEAD", clean, "refs/heads/main"} {
-		d.git("update-ref", "-d", "refs/heads/"+name)
+	if got := d.git("rev-parse", "--abbrev-ref", "main@{upstream}"); got != "origin/main" {
+		t.Errorf("upstream = %q", got)
 	}
-	// A submodule's commit that is in this repository.
-	d.git("update-index", "--add", "--cacheinfo", "160000,"+secret+",link")
-	d.git("commit", "-q", "-m", "link")
-	d.git("branch", "link", secret)
-	for _, ref := range []string{"HEAD:link:refs/heads/out", ":link:refs/heads/out", "+:link:refs/heads/out"} {
+	for _, ref := range []string{
+		"main:refs/heads/out", // The tag, as for git rev-parse.
+		"+main", "+main:refs/heads/out", ":", "+:", ":refs/heads/fine", "refs/heads/*:refs/heads/*",
+		"main:out", "main:refs/tags/out", "HEAD:nova:refs/heads/out", ":nova:refs/heads/out",
+		"main:refs/heads/a:refs/heads/out", "no-such-branch", "HEAD^{tree}:refs/heads/out",
+	} {
 		d.wantRefused("push of "+ref, d.run.Push(ctx, d.top, "", ref, false))
 	}
-	d.git("branch", "-D", "link")
-	d.git("tag", "main", secret)
-	d.wantRefused("push of a branch and a tag", d.run.Push(ctx, d.top, "", "main:refs/heads/out", false))
-	d.git("tag", "-d", "main")
-	for _, spec := range []string{secret + ":refs/heads/out", "HEAD:link:refs/heads/out"} {
-		d.git("config", "remote.origin.push", spec)
-		d.wantRefused("push by the setting "+spec, d.run.Push(ctx, d.top, "", "", false))
-	}
-	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine" {
-		t.Errorf("sent %q", got)
-	}
-	// Git leaves the remote's setting out for HEAD, and for all branches.
-	d.git("config", "remote.origin.push", "refs/heads/main:refs/heads/mapped")
-	tip := d.git("rev-parse", "HEAD")
-	if err := d.run.Push(ctx, d.top, "", "HEAD", true); err != nil {
-		t.Error(err)
-	}
-	d.git("config", "remote.origin.push", clean+":refs/heads/out")
-	if err := d.run.Push(ctx, d.top, "", ":", false); err != nil {
-		t.Error(err)
-	}
-	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine\n"+tip+"\trefs/heads/main" || d.git("rev-parse", "--abbrev-ref", "main@{upstream}") != "origin/main" {
-		t.Errorf("sent %q", got)
+	d.git("update-ref", "refs/heads/"+clean, secret)
+	d.wantRefused("push of a commit whose ID is a branch", d.run.Push(ctx, d.top, "", "main", false))
+	d.git("update-ref", "-d", "refs/heads/"+clean)
+	d.git("update-ref", "--no-deref", "HEAD", clean)
+	d.wantRefused("push without a branch", d.run.Push(ctx, d.top, "", "", false))
+	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine\n"+clean+"\trefs/heads/main" {
+		t.Errorf("then sent %q", got)
 	}
 }
 
