@@ -553,3 +553,21 @@ func TestSandboxThatVanishesWhileItIsDeleted(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviewDropsNothing(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 3)
+	h.preview()
+	if _, err := h.peer.Store().WriteTx(h.ctx, []sqlite.Statement{{SQL: `DELETE FROM messages WHERE thread_id = ? AND text = 'message 1'`, Args: []any{th.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.preview(); p.OnlyRemove {
+		t.Fatalf("preview = %+v", p)
+	}
+	h.adapter.vanish(h.sbID)
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	h.wantKept(th.ID, 3)
+}

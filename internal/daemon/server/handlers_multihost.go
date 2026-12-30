@@ -1038,7 +1038,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if req.Method == protocol.MethodSandboxDeletePreview {
 			gone := s.checkSandboxGone(ctx, host)
 			onlyRemove := gone || s.isOfOtherLogin(ctx, host)
-			preview := s.copySandboxChats(ctx, host, nil, onlyRemove)
+			preview := s.copySandboxChats(ctx, host, nil, true) // It may yet turn out to be gone.
 			if gone || preview.Copy == protocol.SandboxCopyGone { // The copy may find out first.
 				preview.OnlyRemove, preview.Copy = true, protocol.SandboxCopyGone
 			} else if preview.OnlyRemove = onlyRemove; onlyRemove {

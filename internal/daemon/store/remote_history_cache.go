@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -204,11 +205,8 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 			}
 		}
 		for _, q := range had {
-			known := slices.ContainsFunc(queue, func(o protocol.QueuedMessage) bool { return o.ID == q.ID })
-			known = known || q.Text != "" && slices.ContainsFunc(res.Messages, func(m protocol.Message) bool {
-				return m.Role == protocol.RoleUser && m.Text == q.Text && !m.CreatedAt.Before(q.CreatedAt)
-			})
-			if !known {
+			// One that was sent meanwhile stays too: nothing tells it from a lost one.
+			if !slices.ContainsFunc(queue, func(o protocol.QueuedMessage) bool { return o.ID == q.ID }) {
 				queue = append(queue, q)
 			}
 		}
@@ -777,7 +775,7 @@ func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID str
 	if s.deletedRemote == nil {
 		s.deletedRemote = make(map[string]string)
 	}
-	s.deletedRemote[threadID] = asString(host.Values[0][0])
+	s.deletedRemote[threadID] = cmp.Or(asString(host.Values[0][0]), s.deletedRemote[threadID]) // It may be deleted twice.
 	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ?`, threadID)
 	if err != nil {
 		return err

@@ -9,6 +9,7 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+// A message of the same text doesn't show that a queued one was sent: its files can differ.
 func TestLastCopyKeepsQueuedMessages(t *testing.T) {
 	ctx := context.Background()
 	s, err := Open(ctx, Options{DataDir: t.TempDir()})
@@ -21,12 +22,12 @@ func TestLastCopyKeepsQueuedMessages(t *testing.T) {
 		return protocol.QueuedMessage{ID: id, ThreadID: "thr", Text: "text of " + id, CreatedAt: at}
 	}
 	p := protocol.MessageListParams{ThreadID: "thr"}
-	if err := s.UpsertRemoteThreadHistoryCache(ctx, "host", p, protocol.MessageListResult{HighSeq: 1, Queue: []protocol.QueuedMessage{queued("sent"), queued("lost"), queued("listed")}}); err != nil {
+	if err := s.UpsertRemoteThreadHistoryCache(ctx, "host", p, protocol.MessageListResult{HighSeq: 1, Queue: []protocol.QueuedMessage{queued("lost"), queued("listed")}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.AddToRemoteThreadHistoryCache(ctx, "host", p, protocol.MessageListResult{
 		HighSeq:  2,
-		Messages: []protocol.Message{{ID: "msg", ThreadID: "thr", Role: protocol.RoleUser, Text: "text of sent", CreatedAt: at.Add(time.Second)}},
+		Messages: []protocol.Message{{ID: "msg", ThreadID: "thr", Role: protocol.RoleUser, Text: "text of lost", CreatedAt: at.Add(time.Second)}},
 		Queue:    []protocol.QueuedMessage{queued("listed")},
 	}); err != nil {
 		t.Fatal(err)
@@ -54,6 +55,9 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := s.DeleteRemoteThreadHistoryCache(ctx, thread); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DeleteRemoteThreadHistoryCache(ctx, thread); err != nil { // As a subagent, say.
 			t.Fatal(err)
 		}
 		if err := save(thread); !errors.Is(err, ErrNotFound) {
