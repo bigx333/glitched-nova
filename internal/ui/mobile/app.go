@@ -22,7 +22,6 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -145,7 +144,10 @@ type Shell struct {
 
 	issues     *issuesUI
 	threadMenu *threadMenu
+	message    *messageSheet
+	tool       *toolSheet
 	clipboard  func(text string)
+	setBars    func(mygo.BarStyle) // the icons of the phone's own bars
 
 	// Where the user is and came from, see nav.go.
 	Page       PageRef // open on the More tab
@@ -185,38 +187,26 @@ type Shell struct {
 	HubTailscaleKeyOpen bool
 	HubTailscaleAPIKey  string
 
-	// Boat sign-in sheet on the Machines tab.
-	boatAuthOpen         *ui.Signal[bool]
-	boatChallenge        *ui.Signal[*boatauth.Challenge]
-	BoatAuthEmail        string
-	BoatAuthBusy         bool
-	BoatAuthError        string
-	boatAuthFlowID       uint64
-	boatAuthServerFlowID uint64
-	boatAuthEpoch        uint64
-	boatAuthPinnedCall   func(context.Context, string, any, any) error
-
 	// Reactive signals backing Shell fields for MyGo 1.0 retained UI.
-	revSig               *ui.Signal[uint64]
-	activeTabSig         *ui.Signal[int]
-	draftTextSig         *ui.Signal[string]
-	searchQuerySig       *ui.Signal[string]
-	hubURLSig            *ui.Signal[string]
-	hubCodeSig           *ui.Signal[string]
-	hubTokenSig          *ui.Signal[string]
-	hubNameSig           *ui.Signal[string]
-	hubTSKeySig          *ui.Signal[string]
-	boatAuthEmailSig     *ui.Signal[string]
-	remotePathSig        *ui.Signal[string]
-	remoteProjNameSig    *ui.Signal[string]
-	cloneURLSig          *ui.Signal[string]
-	cloneBaseDirSig      *ui.Signal[string]
-	ghCloneBaseDirSig    *ui.Signal[string]
-	projectGHQuerySig    *ui.Signal[string]
-	newCaptainTitleSig   *ui.Signal[string]
-	clarifyOtherSigs     map[string]*ui.Signal[string]
-	envDraftSigs         map[string]*ui.Signal[string]
-	swipeOffsetSigs      map[string]*ui.Signal[ui.Point]
+	revSig             *ui.Signal[uint64]
+	activeTabSig       *ui.Signal[int]
+	draftTextSig       *ui.Signal[string]
+	searchQuerySig     *ui.Signal[string]
+	hubURLSig          *ui.Signal[string]
+	hubCodeSig         *ui.Signal[string]
+	hubTokenSig        *ui.Signal[string]
+	hubNameSig         *ui.Signal[string]
+	hubTSKeySig        *ui.Signal[string]
+	remotePathSig      *ui.Signal[string]
+	remoteProjNameSig  *ui.Signal[string]
+	cloneURLSig        *ui.Signal[string]
+	cloneBaseDirSig    *ui.Signal[string]
+	ghCloneBaseDirSig  *ui.Signal[string]
+	projectGHQuerySig  *ui.Signal[string]
+	newCaptainTitleSig *ui.Signal[string]
+	clarifyOtherSigs   map[string]*ui.Signal[string]
+	envDraftSigs       map[string]*ui.Signal[string]
+	swipeOffsetSigs    map[string]*ui.Signal[ui.Point]
 
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
@@ -355,9 +345,18 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s == nil {
 		return
 	}
+	if s.setBars == nil {
+		s.setBars = mygo.SystemBars.SetStyle
+	}
 	s.ensureMaps()
 	if s.threadMenu == nil {
 		s.threadMenu = &threadMenu{open: ui.NewSignal(false), page: ui.NewSignal[*threadMenuPage](nil)}
+	}
+	if s.message == nil {
+		s.message = &messageSheet{open: ui.NewSignal(false), page: ui.NewSignal[*messagePage](nil)}
+	}
+	if s.tool == nil {
+		s.tool = &toolSheet{open: ui.NewSignal(false), page: ui.NewSignal[*toolPage](nil)}
 	}
 	if s.issues == nil {
 		s.issues = newIssuesUI()
@@ -395,13 +394,6 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.hubTSKeySig == nil {
 		s.hubTSKeySig = ui.NewSignal(s.HubTailscaleAPIKey)
-	}
-	if s.boatAuthOpen == nil {
-		s.boatAuthOpen = ui.NewSignal(false)
-		s.boatChallenge = ui.NewSignal[*boatauth.Challenge](nil)
-	}
-	if s.boatAuthEmailSig == nil {
-		s.boatAuthEmailSig = ui.NewSignal(s.BoatAuthEmail)
 	}
 	if s.remotePathSig == nil {
 		s.remotePathSig = ui.NewSignal(s.RemotePathInput)
@@ -518,7 +510,6 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.hubTokenSig, s.HubToken)
 	syncSig(s.hubNameSig, s.HubName)
 	syncSig(s.hubTSKeySig, s.HubTailscaleAPIKey)
-	syncSig(s.boatAuthEmailSig, s.BoatAuthEmail)
 	syncSig(s.remotePathSig, s.RemotePathInput)
 	syncSig(s.remoteProjNameSig, s.RemoteProjectName)
 	syncSig(s.cloneURLSig, s.CloneURLInput)
@@ -615,7 +606,6 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchStr(s.hubTokenSig, &s.HubToken)
 	watchStr(s.hubNameSig, &s.HubName)
 	watchStr(s.hubTSKeySig, &s.HubTailscaleAPIKey)
-	watchStr(s.boatAuthEmailSig, &s.BoatAuthEmail)
 	watchStr(s.remotePathSig, &s.RemotePathInput)
 	watchStr(s.remoteProjNameSig, &s.RemoteProjectName)
 	watchStr(s.cloneURLSig, &s.CloneURLInput)
@@ -723,6 +713,15 @@ type themeWatchKey struct {
 	ov   theme.Overrides
 }
 
+// barStyle is how the phone's own bars stand out from the app's background,
+// which need not be as light or dark as the phone's own look.
+func barStyle(p theme.Palette) mygo.BarStyle {
+	if p.Dark {
+		return mygo.BarStyleLight
+	}
+	return mygo.BarStyleDark
+}
+
 // RootView renders the complete Glitched Nova mobile experience: either the
 // first-launch Hub pairing onboarding flow or the 5-tab navigation shell with
 // pushed thread detail screens and bottom sheets.
@@ -765,6 +764,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 			st.VisualRuntime.SyncTheme(p)
 		}
 	})
+	ui.Effect(func() { s.setBars(barStyle(theme.Current())) })
 	ui.Effect(func() {
 		if c != nil && c.Theme() != nil {
 			st.DarkMode = c.Theme().Dark
@@ -811,7 +811,14 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 				ui.Show(pushedChat, func() {
 					renderPushedThreadScreen(st, s)
 				}, func() {
-					ui.DynamicOn(s.issues.open.Get, func(id string) {
+					ui.DynamicOn(func() string {
+						id := s.issues.open.Get()
+						_ = st.Track(state.DomainData)
+						if iss := st.IssueByRef(id); iss != nil {
+							return iss.ID // A link may have named its code.
+						}
+						return id
+					}, func(id string) {
 						if id != "" {
 							renderIssueScreen(st, s, id)
 						} else {
@@ -850,6 +857,8 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderAutomationSheet(st, s)
 		renderMCPSheet(st, s)
 		renderThreadMenu(st, s)
+		renderMessageSheet(st, s)
+		renderToolSheet(st, s)
 		renderConfirmSheet(st)
 	})
 
@@ -1948,6 +1957,8 @@ func (s *Shell) anySheetOpen() bool {
 		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newThreadWorkUI).sheet.Peek() ||
+		s.message != nil && s.message.open.Peek() ||
+		s.tool != nil && s.tool.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
 		perHub(s, newGroupsUI).choosing.Peek() ||
@@ -1994,7 +2005,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openDriveLink(dest) || s.openFileLink(st, dest) {
+		if s.OpenLink(st, dest) || s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {

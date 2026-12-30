@@ -29,8 +29,7 @@ func (ss *settingsPageState) syncBoatSignIn(st *state.AppState) {
 		ss.boatOAuthEpoch = epoch
 		ss.endBoatSignIn("")
 		ss.BoatOAuthEmail.Set("")
-		ss.BoatOAuthClientID.Set("")
-		delete(ss.SandboxDrafts, boatID)
+		ss.boatClient.Set(false)
 		return
 	}
 	if ss.BoatChallenge.Peek() == nil {
@@ -55,18 +54,14 @@ func boatIdentity(cred protocol.SandboxCredentialStatus) string {
 	return nonEmpty(cred.AccountEmail, nonEmpty(cred.AccountLogin, cred.MaskedHint))
 }
 
-func (ss *settingsPageState) startBoatSignIn(st *state.AppState, draft *sandboxCredDraft, browser bool) {
+func (ss *settingsPageState) startBoatSignIn(st *state.AppState, browser bool) {
 	if ss.BoatOAuthBusy.Peek() || ss.BoatChallenge.Peek() != nil {
 		return
 	}
-	params := protocol.SandboxOAuthStartParams{
-		ProviderID: boatID,
-		BaseURL:    strings.TrimSpace(draft.BaseURL.Peek()),
-		Org:        strings.TrimSpace(draft.Org.Peek()),
-	}
-	if browser {
-		params.ClientID = strings.TrimSpace(ss.BoatOAuthClientID.Peek())
-	} else {
+	// The hub knows the address, the organization and the OAuth client. What this
+	// app last heard of them can be older than what another one has saved.
+	params := protocol.SandboxOAuthStartParams{ProviderID: boatID}
+	if !browser {
 		params.Email = strings.TrimSpace(ss.BoatOAuthEmail.Peek())
 		if !boatauth.ValidEmail(params.Email) {
 			ss.BoatOAuthStatusErr.Set("Enter a valid boat.dev email address.")
@@ -115,7 +110,7 @@ func (ss *settingsPageState) startBoatSignIn(st *state.AppState, draft *sandboxC
 		ss.BoatChallenge.Set(ch)
 		// A provider update can arrive before the start RPC returns.
 		ss.syncBoatSignIn(st)
-		if ss.BoatChallenge.Peek() == ch && ch.Code == "" {
+		if ss.BoatChallenge.Peek() == ch && ch.Code == "" && ss.boatShown {
 			// PKCE goes straight to the browser. With a code the user
 			// explicitly chooses when to copy it and switch to the browser.
 			ch.Continue(ss.BoatChallenge)
