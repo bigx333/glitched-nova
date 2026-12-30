@@ -341,7 +341,7 @@ func renderTouchComposer(
 						ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
 						LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
 						if threadID == "" {
-							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.MaxLines(3))
+							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.MaxLines(4))
 						}
 					})
 					ui.Show(func() bool {
