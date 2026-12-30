@@ -65,6 +65,7 @@ func (s *Shell) leaveHub(st *state.AppState) {
 	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)
 	s.contextSheet.Set(false)
+	s.workSheet.Set(false)
 	s.syncBoatSignIn(st)
 	s.threadMenu.open.Set(false)
 	s.issues.leaveHub()

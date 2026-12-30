@@ -96,6 +96,7 @@ type Shell struct {
 	DraftPermission         protocol.PermissionMode
 	DraftHostID             string
 	DraftProjectID          string
+	DraftWork               WorkPick
 	gitAsked                projectFolder // that Git is being asked about
 	gitFolder               projectFolder // that projectGit is of
 	projectGit              thread.ProjectGit
@@ -217,6 +218,8 @@ type Shell struct {
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
 	contextSheet       *ui.Signal[bool]
+	workSheet          *ui.Signal[bool]
+	workSearch         *ui.Signal[string]
 	contextOf          *ui.Signal[contextTarget]
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
@@ -435,6 +438,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.modelSheetSig == nil {
 		s.modelSheetSig = ui.NewSignal(s.ModelSheetOpen)
+	}
+	if s.workSheet == nil {
+		s.workSheet, s.workSearch = ui.NewSignal(false), ui.NewSignal("")
 	}
 	if s.contextSheet == nil {
 		s.contextSheet = ui.NewSignal(false)
@@ -850,6 +856,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
+		renderWorkSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
 		renderNewSandboxSheet(st, s)
@@ -1930,6 +1937,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.contextSheet != nil && s.contextSheet.Peek() ||
+		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
