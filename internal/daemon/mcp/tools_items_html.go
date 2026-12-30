@@ -133,17 +133,15 @@ func (s *Server) handleThreadReadItem(ctx context.Context, raw json.RawMessage) 
 			}
 		}
 
-		if page == 0 {
-			for _, it := range res.TurnItems {
-				if it.ID == itemID || (it.ToolCallID != "" && it.ToolCallID == itemID) {
-					fullText := s.extractTurnItemText(ctx, threadID, it)
-					kind := string(it.Kind)
-					if kind == "" {
-						kind = "turn_item"
-					}
-					title := firstNonEmptyStr(it.Title, it.ToolName, kind)
-					return paginateThreadItem(it.ID, kind, "tool", title, fullText, textOffset, maxChars), nil
+		for _, it := range res.TurnItems {
+			if it.ID == itemID || (it.ToolCallID != "" && it.ToolCallID == itemID) {
+				fullText := s.extractTurnItemText(ctx, threadID, it)
+				kind := string(it.Kind)
+				if kind == "" {
+					kind = "turn_item"
 				}
+				title := firstNonEmptyStr(it.Title, it.ToolName, kind)
+				return paginateThreadItem(it.ID, kind, "tool", title, fullText, textOffset, maxChars), nil
 			}
 		}
 

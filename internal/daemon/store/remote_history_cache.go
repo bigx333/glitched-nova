@@ -314,8 +314,8 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 	if p.BeforeID == "" {
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `INSERT INTO remote_threads_replica
-				(thread_id, host_id, remote_has_more, high_seq, history_synced_at, requests_json, queue_json, reply_actions_json, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				(thread_id, host_id, remote_has_more, high_seq, history_synced_at, requests_json, queue_json, reply_actions_json, active_run_id, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(thread_id) DO UPDATE SET
 					host_id = excluded.host_id,
 					remote_has_more = CASE
@@ -329,8 +329,9 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 					requests_json = excluded.requests_json,
 					queue_json = excluded.queue_json,
 					reply_actions_json = excluded.reply_actions_json,
+					active_run_id = excluded.active_run_id,
 					updated_at = MAX(remote_threads_replica.updated_at, excluded.updated_at)`,
-			Args: []any{threadID, hostID, boolToInt(res.HasMore), res.HighSeq, now, string(reqsJSON), string(queueJSON), string(actionsJSON), now, afterGap},
+			Args: []any{threadID, hostID, boolToInt(res.HasMore), res.HighSeq, now, string(reqsJSON), string(queueJSON), string(actionsJSON), strings.TrimSpace(res.ActiveRunID), now, afterGap},
 		})
 	} else {
 		// Older-page load: NEVER advance the latest-page high_seq or history_synced_at,
@@ -423,18 +424,61 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 		})
 	}
 
-	// Turn items: ListMessages always returns the complete shown turn-item list
-	// for the thread. Only the latest page, whose age is known, may replace it.
-	if p.BeforeID == "" {
-		if !onlyAdd {
+	// Turn items are page-scoped in ListMessages: merge items from every page
+	// (protecting newer cached item versions and messages) and replace only items
+	// covered by a latest-page refresh without dropping tools on retained older messages.
+	if p.BeforeID == "" && !onlyAdd {
+		if !res.HasMore {
 			stmts = append(stmts, sqlite.Statement{
 				SQL:  `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`,
 				Args: []any{threadID},
 			})
+		} else if len(res.Messages) > 0 {
+			oldest := oldestMessageTime(res.Messages)
+			deleteIDs, err := s.remoteTurnItemIDsToReplace(ctx, threadID, res.Messages, oldest, afterGap)
+			if err != nil {
+				return err
+			}
+			for _, id := range deleteIDs {
+				stmts = append(stmts, sqlite.Statement{
+					SQL:  `DELETE FROM remote_turn_items_replica WHERE thread_id = ? AND id = ?`,
+					Args: []any{threadID, id},
+				})
+			}
+		}
+	}
+
+	if len(res.TurnItems) > 0 {
+		var (
+			allMsgsStale    bool
+			existingItemMod map[string]time.Time
+		)
+		if p.BeforeID != "" {
+			allMsgsStale, err = s.allRemoteMessagesStale(ctx, threadID, res.Messages)
+			if err != nil {
+				return err
+			}
+			existingItemMod, err = s.existingRemoteTurnItemUpdatedAt(ctx, threadID)
+			if err != nil {
+				return err
+			}
 		}
 		for _, item := range res.TurnItems {
 			if strings.TrimSpace(item.ID) == "" {
 				continue
+			}
+			if p.BeforeID != "" {
+				prevMod, exists := existingItemMod[item.ID]
+				itemMod := turnItemUpdatedAt(item)
+				if allMsgsStale {
+					// Reject unseen or older/undated items from a stale older page,
+					// while still letting a demonstrably newer item update win.
+					if !exists || !itemMod.After(prevMod) {
+						continue
+					}
+				} else if exists && prevMod.After(itemMod) {
+					continue
+				}
 			}
 			payload, ierr := json.Marshal(item)
 			if ierr != nil {
@@ -477,17 +521,19 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 		found bool
 	)
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
-		metaRows, err := reader.Query(ctx, `SELECT high_seq, history_synced_at, requests_json, queue_json, reply_actions_json
+		metaRows, err := reader.Query(ctx, `SELECT high_seq, history_synced_at, requests_json, queue_json, reply_actions_json,
+				COALESCE(active_run_id, '')
 			FROM remote_threads_replica WHERE thread_id = ?`, threadID)
 		if err != nil {
 			return err
 		}
-		if len(metaRows.Values) == 0 || len(metaRows.Values[0]) < 5 {
+		if len(metaRows.Values) == 0 || len(metaRows.Values[0]) < 6 {
 			return nil
 		}
 		mr := metaRows.Values[0]
 		highSeq := asInt64(mr[0])
 		syncedAt := asInt64(mr[1])
+		activeRunID := strings.TrimSpace(asString(mr[5]))
 		if syncedAt == 0 {
 			// Metadata-only row (no history synced yet).
 			return nil
@@ -565,13 +611,14 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 		if err != nil {
 			return err
 		}
-		turnItems := make([]protocol.TurnItem, 0, len(itemRows.Values))
+		allTurnItems := make([]protocol.TurnItem, 0, len(itemRows.Values))
 		for _, ir := range itemRows.Values {
 			var item protocol.TurnItem
 			if jerr := json.Unmarshal([]byte(asString(ir[0])), &item); jerr == nil {
-				turnItems = append(turnItems, item)
+				allTurnItems = append(allTurnItems, item)
 			}
 		}
+		turnItems := filterTurnItemsForPage(messages, allTurnItems, hasBefore, asTime(beforeCreated), hasMore, activeRunID)
 
 		var (
 			requests     []protocol.RuntimeRequest
@@ -582,12 +629,17 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 		_ = json.Unmarshal([]byte(asString(mr[3])), &queue)
 		_ = json.Unmarshal([]byte(asString(mr[4])), &replyActions)
 
+		var resActiveRunID string
+		if !hasBefore {
+			resActiveRunID = activeRunID
+		}
 		res = protocol.MessageListResult{
 			Messages:     messages,
 			TurnItems:    turnItems,
 			Requests:     requests,
 			Queue:        queue,
 			ReplyActions: replyActions,
+			ActiveRunID:  resActiveRunID,
 			HasMore:      hasMore,
 			HighSeq:      highSeq,
 			Cached:       true,
@@ -595,6 +647,191 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 		return nil
 	})
 	return res, found, err
+}
+
+// turnItemUpdatedAt returns the effective modification timestamp of a TurnItem.
+func turnItemUpdatedAt(it protocol.TurnItem) time.Time {
+	if !it.UpdatedAt.IsZero() {
+		return it.UpdatedAt
+	}
+	return it.CreatedAt
+}
+
+// remoteTurnItemIDsToReplace returns cached turn item IDs covered by a partial
+// latest-page refresh, preserving items linked to messages retained before oldest.
+// Queries only lightweight JSON fields via json_extract so large cached bodies
+// are never decoded under the store write lock.
+func (s *Store) remoteTurnItemIDsToReplace(ctx context.Context, threadID string, pageMsgs []protocol.Message, oldest time.Time, afterGap bool) ([]string, error) {
+	itemRows, err := s.readQuery(ctx, `SELECT id, created_at,
+		COALESCE(json_extract(payload_json, '$.messageId'), ''),
+		COALESCE(json_extract(payload_json, '$.runId'), ''),
+		COALESCE(json_extract(payload_json, '$.phase'), '')
+		FROM remote_turn_items_replica WHERE thread_id = ?`, threadID)
+	if err != nil || len(itemRows.Values) == 0 {
+		return nil, err
+	}
+	oldestNS := timeToInt64(oldest)
+	retRows, err := s.readQuery(ctx, `SELECT id, COALESCE(json_extract(payload_json, '$.runId'), '')
+		FROM remote_messages_replica
+		WHERE thread_id = ? AND NOT (created_at > ? OR ? AND created_at = ?)`,
+		threadID, oldestNS, afterGap, oldestNS)
+	if err != nil {
+		return nil, err
+	}
+	retainedMsgs := make(map[string]bool, len(retRows.Values))
+	retainedRuns := make(map[string]bool, len(retRows.Values))
+	for _, r := range retRows.Values {
+		retainedMsgs[asString(r[0])] = true
+		if runID := asString(r[1]); runID != "" {
+			retainedRuns[runID] = true
+		}
+	}
+	pageMsgIDs := make(map[string]bool, len(pageMsgs))
+	pageRunIDs := make(map[string]bool, len(pageMsgs))
+	for _, m := range pageMsgs {
+		if m.ID != "" {
+			pageMsgIDs[m.ID] = true
+		}
+		if m.RunID != "" {
+			pageRunIDs[m.RunID] = true
+		}
+	}
+	var drop []string
+	for _, r := range itemRows.Values {
+		id := asString(r[0])
+		createdNS := asInt64(r[1])
+		msgID := asString(r[2])
+		runID := asString(r[3])
+		phase := protocol.TurnItemPhase(asString(r[4]))
+		inWindow := createdNS > oldestNS || (afterGap && createdNS == oldestNS)
+		switch {
+		case msgID != "":
+			if pageMsgIDs[msgID] || !retainedMsgs[msgID] {
+				drop = append(drop, id)
+			}
+		case phase == protocol.TurnPhaseForming || phase == protocol.TurnPhaseRunning:
+			drop = append(drop, id)
+		case runID != "":
+			if pageRunIDs[runID] || (!retainedRuns[runID] && inWindow) {
+				drop = append(drop, id)
+			}
+		default:
+			if inWindow {
+				drop = append(drop, id)
+			}
+		}
+	}
+	return drop, nil
+}
+
+func (s *Store) allRemoteMessagesStale(ctx context.Context, threadID string, msgs []protocol.Message) (bool, error) {
+	if len(msgs) == 0 {
+		return false, nil
+	}
+	var minCreated, maxCreated int64
+	for i, m := range msgs {
+		ts := timeToInt64(m.CreatedAt)
+		if i == 0 || ts < minCreated {
+			minCreated = ts
+		}
+		if i == 0 || ts > maxCreated {
+			maxCreated = ts
+		}
+	}
+	rows, err := s.readQuery(ctx, `SELECT id, updated_at FROM remote_messages_replica
+		WHERE thread_id = ? AND created_at >= ? AND created_at <= ?`, threadID, minCreated, maxCreated)
+	if err != nil {
+		return false, err
+	}
+	existing := make(map[string]int64, len(rows.Values))
+	for _, r := range rows.Values {
+		existing[asString(r[0])] = asInt64(r[1])
+	}
+	nonEmpty, stale := 0, 0
+	for _, m := range msgs {
+		if strings.TrimSpace(m.ID) == "" {
+			continue
+		}
+		nonEmpty++
+		updatedAt := timeToInt64(m.UpdatedAt)
+		if updatedAt == 0 {
+			updatedAt = timeToInt64(m.CreatedAt)
+		}
+		if prev, ok := existing[m.ID]; ok && prev > updatedAt {
+			stale++
+		}
+	}
+	return nonEmpty > 0 && stale == nonEmpty, nil
+}
+
+func (s *Store) existingRemoteTurnItemUpdatedAt(ctx context.Context, threadID string) (map[string]time.Time, error) {
+	rows, err := s.readQuery(ctx, `SELECT id, COALESCE(json_extract(payload_json, '$.updatedAt'), ''), created_at
+		FROM remote_turn_items_replica WHERE thread_id = ?`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(rows.Values))
+	for _, r := range rows.Values {
+		ts := asTime(r[2])
+		if raw := asString(r[1]); raw != "" {
+			if parsed, perr := time.Parse(time.RFC3339Nano, raw); perr == nil && !parsed.IsZero() {
+				ts = parsed
+			}
+		}
+		out[asString(r[0])] = ts
+	}
+	return out, nil
+}
+
+// filterTurnItemsForPage scopes cached turn items to the messages in a single
+// returned page, matching Store.ListMessages' page-scoping rules.
+func filterTurnItemsForPage(messages []protocol.Message, items []protocol.TurnItem, hasBefore bool, beforeTime time.Time, hasMore bool, activeRunID string) []protocol.TurnItem {
+	if len(messages) == 0 {
+		if hasBefore {
+			return []protocol.TurnItem{}
+		}
+		return items
+	}
+	msgIDs := make(map[string]bool, len(messages))
+	runIDs := make(map[string]bool, len(messages))
+	var oldest time.Time
+	for i, m := range messages {
+		if m.ID != "" {
+			msgIDs[m.ID] = true
+		}
+		if m.RunID != "" {
+			runIDs[m.RunID] = true
+		}
+		if i == 0 || m.CreatedAt.Before(oldest) {
+			oldest = m.CreatedAt
+		}
+	}
+	out := make([]protocol.TurnItem, 0, len(items))
+	for _, it := range items {
+		switch {
+		case !hasBefore && (it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning || (activeRunID != "" && it.RunID == activeRunID)):
+			out = append(out, it)
+		case it.MessageID != "":
+			if msgIDs[it.MessageID] {
+				out = append(out, it)
+			}
+		case it.RunID != "" && runIDs[it.RunID]:
+			out = append(out, it)
+		case it.CreatedAt.IsZero():
+			if !hasBefore {
+				out = append(out, it)
+			}
+		case !hasBefore:
+			if !hasMore || !it.CreatedAt.Before(oldest) {
+				out = append(out, it)
+			}
+		default:
+			if it.CreatedAt.Before(beforeTime) && (!hasMore || !it.CreatedAt.Before(oldest)) {
+				out = append(out, it)
+			}
+		}
+	}
+	return out
 }
 
 // GetRemoteThreadReplicaHighSeq returns the last synced HighSeq for threadID
