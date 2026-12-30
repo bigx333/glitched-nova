@@ -780,12 +780,24 @@ func TestPhoneIssuesThatCouldNotBeRead(t *testing.T) {
 	}
 
 	hub.fail = nil
-	hub.onList = func() { // one that is filed live is no list yet
-		st.ShowIssue(protocol.Issue{ID: "filed", Title: "Filed live", StateID: "todo"})
+	// An answer from before an issue was filed doesn't take it away: the list,
+	// which is still to come, is read again.
+	filed := protocol.Issue{ID: "filed", Title: "Filed meanwhile", StateID: "todo"}
+	hub.onList = func() {
+		st.ShowIssue(filed)
+		hub.onList = func() {
+			if st.FindIssue(filed.ID) == nil {
+				t.Error("the older answer took the new issue away")
+			}
+			hub.issues = append(hub.issues, filed)
+		}
 	}
 	tapByLabel(t, tt, "Try again")
 	tt.Frame()
-	wantTexts(t, tt, phoneIssues()[0].Title)
+	wantTexts(t, tt, phoneIssues()[0].Title, filed.Title)
+	if !st.IssuesListed() {
+		t.Error("no list after the second read")
+	}
 
 	hub.onList, hub.fail = nil, errors.New("the database is locked")
 	refreshIssues(st, newIssuesUI())
