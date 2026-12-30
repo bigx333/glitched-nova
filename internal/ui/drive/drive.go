@@ -374,7 +374,8 @@ func (ds *State) Changing(volID, relPath string) func() bool {
 
 // Write saves content, unless the file is Changing. base is the digest of the version it was made
 // from, or "" for a new file; the hub refuses to replace another one, and
-// onConflict runs. A nil base replaces whatever is there.
+// onConflict runs. A nil base replaces whatever is there. What is open of the file
+// keeps its Base, as it can have begun from another version.
 func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message string, base *string, onSuccess, onConflict func()) {
 	var entry protocol.DriveEntry
 	k := ReadKey(volID, cleanPath)
@@ -407,9 +408,6 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 		ds.newLoad(st, k, volID).version = before.CurrentVersion
 		ds.Digests[k] = entry.SHA256
 		delete(ds.Problems, k)
-		if of := ds.Open[k]; of != nil {
-			of.Base = entry.SHA256
-		}
 		if entry.Path == "" {
 			entry = protocol.DriveEntry{
 				VolumeID: volID,
@@ -764,13 +762,16 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 		return
 	}
 	// What is typed while the file is being saved isn't in it.
-	sent, was := of.Buffer.Snapshot(), of.Buffer.String()
-	var lines strings.Builder // each with its own end
-	_, _ = sent.WriteTo(&lines)
-	text := lines.String()
+	sent := of.Buffer.Snapshot()
+	written := func(s editor.Snapshot) string {
+		var lines strings.Builder // each with its own end
+		_, _ = s.WriteTo(&lines)
+		return lines.String()
+	}
+	text := written(sent)
 	saved := func() {
 		of.Buffer.MarkSavedAt(sent)
-		of.draft = false
+		of.draft, of.Base = false, ds.Digests[key]
 		st.PushToast(state.ToastSuccess, "Drive saved", fmt.Sprintf("Saved %s", relPath))
 	}
 	var base *string
@@ -802,7 +803,7 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 				delete(ds.Open, key)
 				ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
 				moved(mine)
-			case of.Buffer.String() == was:
+			case written(of.Buffer.Snapshot()) == text:
 				// The copy was opened already and stays as it is.
 				delete(ds.Open, key)
 				moved(mine)
