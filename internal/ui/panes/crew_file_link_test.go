@@ -61,6 +61,9 @@ func (b *rootedFSBackend) Call(_ context.Context, method string, params any, res
 		}
 		*result.(*protocol.FileContent) = protocol.FileContent{Content: content, Kind: "text", SHA256: "sha-1"}
 		return nil
+	case protocol.MethodDriveRead:
+		*result.(*protocol.FileContent) = protocol.FileContent{Content: "in Drive", Kind: "text", SHA256: "sha-1"}
+		return nil
 	case protocol.MethodFSStat:
 		p := params.(protocol.FSPathParams)
 		if _, ok := b.files[p.RootPath+"|"+p.RelPath]; !ok {

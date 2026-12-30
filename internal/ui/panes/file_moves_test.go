@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
@@ -144,13 +145,14 @@ func TestUnsavedDriveFileStaysWhenItsThreadMoves(t *testing.T) {
 	t.Cleanup(mgr.Close)
 	tab := state.PaneTab{ID: "drive", Kind: state.PaneDriveFile, Title: "a.md", Path: "a.md", ResourceID: "vol"}
 	tt := ui.NewTester(func() { mgr.RenderPane(st, "thr-1", tab, "side", true) }, 900, 600)
-	waitUntil(t, tt, "the file", func() bool { return tt.HasText("Save") })
-	mine := panes.FileBufferForTest(mgr, "thr-1", "drive")
+	buffer := func() *editor.Buffer { return panes.FileBufferForTest(mgr, "thr-1", "drive") }
+	waitUntil(t, tt, "the file", func() bool { return buffer().String() == "in Drive" })
+	mine := buffer()
 	mine.Set("mine")
 	tt.Frame()
 	moveThread(st, tt, "h-vps", "/wt/two")
-	if now := panes.FileBufferForTest(mgr, "thr-1", "drive"); now != mine || now.String() != "mine" || tt.HasText(leftBehind) {
-		t.Errorf("shows %q: %q", now.String(), tt.Texts())
+	if buffer() != mine || mine.String() != "mine" || tt.HasText(leftBehind) {
+		t.Errorf("shows %q: %q", buffer().String(), tt.Texts())
 	}
 }
 
