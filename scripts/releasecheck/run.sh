@@ -50,7 +50,7 @@ upgrade() { # seed
 }
 mix() { # name, hub, machine, app
   local d=$W/$1; ip link set lo up; copy "$R/seed-old" "$d"
-  up "$d" "$2" "$3" && { "$R/bin/$4/rc" snap "$d/hub/data" >"$d/snap"; same "$R/seed-old/snap" "$d/snap" "hub $2, machine $3, app $4"; cp "$R"/seed-old/app.sqlite* "$d/"; for how in latest fill; do env_lib "$R/bin/$4/rc" copy "$d/hub/data" "$d/app.sqlite" $how; done; "$R/bin/$4/rc" use "$d/hub/data" "$1"; "$R/bin/$4/rc" snap "$d/hub/data" | grep FAIL; }; down
+  up "$d" "$2" "$3" && { "$R/bin/$4/rc" snap "$d/hub/data" >"$d/snap"; same "$R/seed-old/snap" "$d/snap" "hub $2, machine $3, app $4"; cp "$R"/seed-old/app.sqlite* "$d/"; for how in latest fill; do env_lib "$R/bin/$4/rc" copy "$d/hub/data" "$d/app.sqlite" $how; done; [ "$1" != old-app ] || { echo "--- the app is updated"; env_lib "$R/bin/new/rc" copy "$d/hub/data" "$d/app.sqlite" fill; }; "$R/bin/$4/rc" use "$d/hub/data" "$1"; "$R/bin/$4/rc" snap "$d/hub/data" | grep FAIL; }; down
 }
 fresh() { ip link set lo up; up "$W/fresh" new new; down; }
 break_it() { # Does the check notice a lost message, thread and column?
@@ -78,9 +78,9 @@ check) export W=$R/run-$(date +%H%M%S); mkdir -p "$W"
   for f in "$W"/*.txt; do echo "=== $(basename "$f" .txt)"; cat "$f"; done; echo "daemon errors:"; grep -hiE 'panic|migrat|fatal|SQLITE' "$W"/*/*/novad.log | sort | uniq -c | sort -rn | head ;;
 control) export W=$R/control-$(date +%H%M%S); mkdir -p "$W"; net break_it ;;
 build) cd "$R/src-new" || exit 1; O=$R/out; mkdir -p "$O"; t() { local n=$1; shift; if "$@" >"$O/$n.log" 2>&1; then echo "ok   $n"; else echo "FAIL $n"; tail -15 "$O/$n.log"; fi; }
-  t go-vet go vet ./cmd/... ./internal/... ; t mygo-vet go tool mygo vet . ; t phonetypes go run ./scripts/phonetypes
-  for a in amd64 arm64; do t "novad-linux-$a" env CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -o "$O/novad-linux-$a" ./cmd/novad; done
-  for a in amd64 arm64; do t "nova-darwin-$a" env CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -o "$O/nova-darwin-$a" ./cmd/nova; done
-  t mygo-build go tool mygo build -skip-dmg ; t nova-cli "$(find build -type f -perm -u+x -size +5M | head -1)" version ;;
+  { t go-vet go vet ./cmd/... ./internal/... ; t mygo-vet go tool mygo vet . ; t phonetypes go run ./scripts/phonetypes; } &
+  { for a in amd64 arm64; do t "novad-linux-$a" env CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -o "$O/novad-linux-$a" ./cmd/novad; done
+    for a in amd64 arm64; do t "nova-darwin-$a" env CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -o "$O/nova-darwin-$a" ./cmd/nova; done
+    t mygo-build go tool mygo build -skip-dmg; t nova-cli env HOME="$O" build/linux-amd64/glitched-nova version; } & wait ;;
 one_seed|upgrade|mix|fresh|break_it) "$@" ;;
 esac
