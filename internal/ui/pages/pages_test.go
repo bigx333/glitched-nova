@@ -1415,6 +1415,27 @@ func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
 	if n := len(hub.worktreeFolders); n != 2 || saved() != 1 || st.Preferences.WorktreeFolder != "/tmp/nova-wt" {
 		t.Fatalf("after a refusal: sent %q, saved said %d times, folder %q", hub.worktreeFolders, saved(), st.Preferences.WorktreeFolder)
 	}
+
+	// What is typed stays when the hub's folder changes, and is sent as typed.
+	hub.worktreeFolderErr = nil
+	st.Preferences.WorktreeFolder = "/from-the-phone"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if n := len(hub.worktreeFolders); n != 3 || !strings.Contains(hub.worktreeFolders[2], "/bad") {
+		t.Fatalf("sent %q, want what was typed last", hub.worktreeFolders)
+	}
+
+	// A folder that wasn't edited isn't sent, and the field follows the hub's.
+	st.Preferences.WorktreeFolder = "/from-the-phone"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if len(hub.worktreeFolders) != 3 || saved() != 3 {
+		t.Fatalf("sent %q, saved said %d times", hub.worktreeFolders, saved())
+	}
 	assertReactiveHygiene(t, tt)
 }
 

@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -268,8 +269,9 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 	crewVMSig := prefIntSignal(st, func() int {
 		return slices.Index(crewVMPresets, st.Preferences.EffectiveCrewVMLimit())
 	})
-	cloneSig := prefStringSignal(st, func() string { return st.Preferences.CloneFolder })
-	wtSig := prefStringSignal(st, func() string { return st.Preferences.WorktreeFolder })
+	cloneSig := prefDraftSignal(st, func() string { return st.Preferences.CloneFolder })
+	wtSig := prefDraftSignal(st, func() string { return st.Preferences.WorktreeFolder })
+	foldersOnTheWay := 0
 
 	setCard("set-dev-card", func() {
 		awakeTitle := "Keep awake while running"
@@ -359,16 +361,24 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 				Style(style.Width(220))
 			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
 				st.Preferences.CloneFolder = cloneSig.Peek()
+				st.Touch(state.DomainData)
 				folder := strings.TrimSpace(wtSig.Peek())
-				st.SavePreferencesThen(st.Preferences, func(err error) {
-					if err != nil {
-						return
+				said := func(err error) {
+					if err == nil {
+						st.PushToast(state.ToastSuccess, "Saved", savedToast)
 					}
-					st.SaveWorktreeFolder(folder, func(err error) {
-						if err == nil {
-							st.PushToast(state.ToastSuccess, "Saved", savedToast)
-						}
-					})
+				}
+				if folder == st.Preferences.WorktreeFolder && foldersOnTheWay == 0 {
+					// Not edited, so don't undo a change made in another app.
+					st.SavePreferencesThen(st.Preferences, said)
+					return
+				}
+				var others error // told first: they are sent first
+				st.SavePreferencesThen(st.Preferences, func(err error) { others = err })
+				foldersOnTheWay++
+				st.SaveWorktreeFolder(folder, func(err error) {
+					foldersOnTheWay--
+					said(errors.Join(others, err))
 				})
 			})
 		})

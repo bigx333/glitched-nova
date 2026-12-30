@@ -322,6 +322,21 @@ func prefStringSignal(st *state.AppState, get func() string) *ui.Signal[string] 
 	return sig
 }
 
+// prefDraftSignal follows a preference that is only changed by a Save button,
+// but keeps what is typed and not saved yet.
+func prefDraftSignal(st *state.AppState, get func() string) *ui.Signal[string] {
+	sig := ui.NewSignal(get())
+	ui.Watch(func() string {
+		st.Track(state.DomainData)
+		return get()
+	}, func(v, was string) {
+		if sig.Peek() == was {
+			sig.Set(v)
+		}
+	})
+	return sig
+}
+
 func prefIntSignal(st *state.AppState, get func() int) *ui.Signal[int] {
 	sig := ui.NewSignal(get())
 	ui.Watch(func() int {
