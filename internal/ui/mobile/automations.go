@@ -64,7 +64,7 @@ func findAutomation(st *state.AppState, id string) *protocol.Automation {
 }
 
 func renderAutomations(st *state.AppState, s *Shell) {
-	as := s.automations
+	as := perHub(s, newAutomationsUI)
 	count := ui.NewMemo(func() int {
 		_ = st.Track(state.DomainData)
 		if st.Automations == nil {
@@ -139,7 +139,7 @@ func renderAutomationFilters(st *state.AppState, as *automationsUI) {
 }
 
 func renderAutomationList(st *state.AppState, s *Shell, count int) {
-	as := s.automations
+	as := perHub(s, newAutomationsUI)
 	switch {
 	case count < 0 && issuesOffline(st):
 		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The automations appear once the app reaches the hub again."})
@@ -238,7 +238,7 @@ func nextRun(now time.Time, a protocol.Automation) string {
 
 // renderAutomation shows one automation and its runs.
 func renderAutomation(st *state.AppState, s *Shell, id string) {
-	as := s.automations
+	as := perHub(s, newAutomationsUI)
 	there := func() bool {
 		_ = st.Track(state.DomainData)
 		return findAutomation(st, id) != nil
@@ -363,7 +363,7 @@ func factRow(title, value string) {
 }
 
 func renderAutomationRuns(st *state.AppState, s *Shell, now time.Time, id string) {
-	as := s.automations
+	as := perHub(s, newAutomationsUI)
 	runs, problem := st.AutomationRuns[id], as.RunsProblem[id]
 	ui.Column().Key("mobile-automation-runs").Style(style.Width(style.Fill)).Children(func() {
 		SectionLabel(theme.SectionLabelSpec{Title: "Run history", Count: strconv.Itoa(len(runs)), Trailing: func() {
@@ -415,7 +415,7 @@ func renderAutomationRun(st *state.AppState, s *Shell, now time.Time, id string,
 		if r.Status == protocol.AutomationRunRunning || r.Status == protocol.AutomationRunPending {
 			Button("automation-run-cancel-"+r.ID, ButtonSpec{Variant: ButtonDanger, Compact: true, Label: "Cancel", AccessLabel: "Cancel run"}).OnClick(func() {
 				mygo.Haptics.Selection()
-				s.automations.CancelRun(st, id, r.ID)
+				perHub(s, newAutomationsUI).CancelRun(st, id, r.ID)
 			})
 		}
 		if r.ThreadID != "" {
