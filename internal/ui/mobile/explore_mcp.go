@@ -64,13 +64,20 @@ func renderMCPServers(st *state.AppState, s *Shell, es *exploreUI) {
 
 // mcpServerRow is an MCP server in a Group. Set OnClick on the result.
 func mcpServerRow(srv protocol.MCPServer) ui.Element {
-	return exploreRow("mcp-"+srv.ID, "server.rack", srv.Name, mcpStatus(srv)+" · "+string(srv.Transport)+" · "+strconv.Itoa(len(srv.Tools))+" tools", srv.LastError)
+	return exploreRow("mcp-"+srv.ID, "server.rack", srv.Name, state.MCPStatus(srv)+" · "+string(srv.Transport)+" · "+strconv.Itoa(len(srv.Tools))+" tools", srv.LastError)
 }
 
-func mcpStatus(srv protocol.MCPServer) string { return nonEmpty(srv.Status, "disconnected") }
-
 func renderMCPServer(st *state.AppState, s *Shell, id string) {
+	es := perHub(s, newExploreUI)
+	server := func() protocol.MCPServer {
+		_ = st.Track(state.DomainData)
+		srv, _ := st.MCPServerByID(id)
+		return srv
+	}
 	exploreScroll(st, s, "mobile-mcp-server", func() {
+		ui.Show(func() bool { return server().ID != "" }, func() {
+			enabledSwitch("MCP server enabled", func() bool { return server().Enabled }, es.sending.Has(state.MCPToggling(id)), func() { st.ToggleMCPServer(&es.sending, id) })
+		})
 		ui.Dynamic(func() {
 			_ = st.Track(state.DomainData, state.DomainConnection)
 			srv, ok := st.MCPServerByID(id)
@@ -89,7 +96,7 @@ func renderMCPServer(st *state.AppState, s *Shell, id string) {
 				st.ProbeMCPServer(id)
 			})
 			Group(func() {
-				factRow("Status", mcpStatus(srv))
+				factRow("Status", state.MCPStatus(srv))
 				factRow("Transport", string(srv.Transport))
 				if at := redact.MCPAddress(srv); at != "" {
 					title := "URL"

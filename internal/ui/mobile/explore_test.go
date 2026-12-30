@@ -25,7 +25,7 @@ type exploreHub struct {
 
 func (h *exploreHub) Call(ctx context.Context, method string, params, result any) error {
 	switch method {
-	case protocol.MethodSkillToggle, protocol.MethodSkillSave, protocol.MethodMCPUpsert, protocol.MethodMCPProbe, protocol.MethodMCPDelete:
+	case protocol.MethodSkillToggle, protocol.MethodSkillSave, protocol.MethodMCPUpsert, protocol.MethodMCPToggle, protocol.MethodMCPProbe, protocol.MethodMCPDelete:
 	default:
 		return h.mockMobileBackend.Call(ctx, method, params, result)
 	}
@@ -185,6 +185,17 @@ func TestPhoneMCPServers(t *testing.T) {
 	wantNoTexts(t, tt, "sk-very-secret", "API_KEY")
 	press(t, tt, "Probe")
 	wantTexts(t, tt, "browser_click")
+	press(t, tt, "MCP server enabled")
+	if st.MCPServers[0].Enabled || hub.calls[len(hub.calls)-1] != protocol.MethodMCPToggle {
+		t.Fatalf("still on after %v", hub.calls)
+	}
+	wantTexts(t, tt, "off")
+	hub.fail = errors.New("no")
+	press(t, tt, "MCP server enabled")
+	if hub.fail = nil; st.MCPServers[0].Enabled {
+		t.Fatal("on, though the hub refused")
+	}
+	wantTexts(t, tt, "off")
 	press(t, tt, "Delete MCP server")
 	if len(st.MCPServers) != 2 {
 		t.Fatal("deleted without a question")

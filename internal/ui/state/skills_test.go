@@ -77,3 +77,33 @@ func TestUpdateAllLeavesOtherSkills(t *testing.T) {
 		t.Fatalf("%+v", s.Skills)
 	}
 }
+
+// A server is switched once at a time, back if the hub refuses, and an answer
+// of the hub one has left changes nothing on the next.
+func TestMCPServerSwitch(t *testing.T) {
+	hub := newSlowHub()
+	s, _, answers := slowAutomations(hub)
+	var sending InFlight
+	s.MCPServers = []protocol.MCPServer{{ID: "s", Enabled: true}}
+	s.ToggleMCPServer(&sending, "s")
+	hub.wantAsked(t, protocol.MethodMCPToggle)
+	s.ToggleMCPServer(&sending, "s")
+	if s.MCPServers[0].Enabled {
+		t.Fatal("switched again before the answer")
+	}
+	hub.answer <- errors.New("no")
+	(<-answers)()
+	if !s.MCPServers[0].Enabled || len(s.Toasts) != 1 || sending.Has(MCPToggling("s"))() {
+		t.Fatalf("after a refusal: %+v, toasts %+v", s.MCPServers[0], s.Toasts)
+	}
+
+	s.ToggleMCPServer(&sending, "s")
+	hub.wantAsked(t, protocol.MethodMCPToggle)
+	s.ResetForHubSwitch()
+	s.Toasts, s.MCPServers = nil, []protocol.MCPServer{{ID: "s"}}
+	hub.answer <- errors.New("no")
+	(<-answers)()
+	if s.MCPServers[0].Enabled || len(s.Toasts) != 0 {
+		t.Fatalf("the last hub's refusal: %+v, toasts %+v", s.MCPServers[0], s.Toasts)
+	}
+}
