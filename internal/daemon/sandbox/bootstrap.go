@@ -1106,8 +1106,7 @@ func waitForNovadHealth(
 		} else {
 			res, err := adapter.Exec(deadlineCtx, creds, sandboxID, protocol.SandboxExecParams{
 				// The shell itself prints, so the token is in no program's arguments.
-				Command: fmt.Sprintf(`printf 'header = "Authorization: Bearer %%s"\n' "$%s" | curl -fsS --noproxy '*' -m 4 -K - -X POST http://127.0.0.1:%d/api/ws-ticket`,
-					lifecycle.EnvRemoteToken, port),
+				Command: fmt.Sprintf(`printf 'header = "Authorization: Bearer %%s"\n' "$%s" | curl -fsS --noproxy '*' -m 4 -K - -X POST http://127.0.0.1:%d/api/ws-ticket`, lifecycle.EnvRemoteToken, port),
 				Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
 				TimeoutSeconds: 5,
 			})
