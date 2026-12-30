@@ -12,6 +12,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -143,6 +144,8 @@ func TestCaptainOnAVMWaitsForLinkedCrewToRun(t *testing.T) {
 	wantRefusal(t, "a title", err, protocol.ErrCodeConflict, "still starting")
 	_, err = f.agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: id, Summary: "Hi"})
 	wantRefusal(t, "a notice", err, protocol.ErrCodeConflict, "still starting")
+	_, err = f.agent.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.kirk.ID, ThreadID: id})
+	wantRefusal(t, "a removal", err, protocol.ErrCodeConflict, "still starting")
 	close(letGo)
 	waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
 	_, err = f.agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: id, Title: &title})
@@ -197,6 +200,15 @@ func TestCaptainOnAVMHearsThatItsCrewFailedToStart(t *testing.T) {
 	waitLaunch(t, f.app, "crew_Painter", protocol.LaunchFailed)
 	_, err = f.agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: res.Thread.ID, Summary: "Hi"})
 	wantRefusal(t, "a notice", err, protocol.ErrCodePrecondition, "out of paint")
+
+	// It can have made the thread before it failed, and then left the link.
+	createOn(t, f.vms[0], protocol.ThreadCreateParams{ID: res.Thread.ID})
+	if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: res.Thread.ID, HostID: f.kirk.HostID, CaptainID: f.kirk.ID, Title: "Painter", ByHub: true}); err != nil {
+		t.Fatal(err)
+	}
+	title := "Red"
+	_, err = f.agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: res.Thread.ID, Title: &title})
+	wantOK(t, "a title for the thread that it made", err)
 }
 
 // A Captain on record on a VM stays there, also when the user picks a copy of it.
