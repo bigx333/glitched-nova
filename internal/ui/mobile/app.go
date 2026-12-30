@@ -924,6 +924,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderMobileVisualSheet(st, s)
 		renderIssueStateSheet(st, s)
 		renderIssueFormSheet(st, s)
+		renderAutomationSheet(st, s)
 		renderThreadMenu(st, s)
 		renderConfirmSheet(st)
 	})
@@ -1850,7 +1851,7 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues:
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || s.ActiveTab == TabMore && s.Page == PageRef{Key: automationsPage}:
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -2001,6 +2002,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
+		perHub(s, newAutomationsUI).form.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
 		perHub(s, newPullsUI).review.Peek()
 }

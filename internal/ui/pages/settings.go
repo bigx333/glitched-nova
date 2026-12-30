@@ -1919,234 +1919,13 @@ func shortcutKeycaps(keys string) {
 
 // --- 6. Providers & Models ---
 
-type pageProviderModelGroup struct {
-	ProviderID    string
-	ProviderName  string
-	DefaultModel  string
-	Available     bool
-	Authenticated bool
-	Models        []protocol.ModelInfo
-}
-
-func groupedPageProviders(st *state.AppState) []pageProviderModelGroup {
-	byProv := make(map[string]*pageProviderModelGroup)
-	order := make([]string, 0, 4)
-
-	ensureGroup := func(id, name, defModel string, avail, auth bool) *pageProviderModelGroup {
-		labName := theme.LabName(id)
-		if labName == "" {
-			labName = name
-		}
-		if g, ok := byProv[id]; ok {
-			if labName != "" {
-				g.ProviderName = labName
-			}
-			if defModel != "" && g.DefaultModel == "" {
-				g.DefaultModel = defModel
-			}
-			return g
-		}
-		g := &pageProviderModelGroup{
-			ProviderID:    id,
-			ProviderName:  labName,
-			DefaultModel:  defModel,
-			Available:     avail,
-			Authenticated: auth,
-		}
-		byProv[id] = g
-		order = append(order, id)
-		return g
-	}
-
-	if st != nil {
-		for _, pr := range st.Providers {
-			g := ensureGroup(pr.ID, pr.Name, pr.DefaultModel, pr.Available, pr.Authenticated)
-			for _, m := range pr.Models {
-				if m.ID != "" && m.Enabled {
-					g.Models = append(g.Models, m)
-				}
-			}
-		}
-		for _, m := range st.Models {
-			if m.ID == "" || !m.Enabled {
-				continue
-			}
-			provID := m.ProviderID
-			if provID == "" {
-				provID = "claude"
-			}
-			g := ensureGroup(provID, "", "", true, true)
-			if !slices.ContainsFunc(g.Models, func(x protocol.ModelInfo) bool { return x.ID == m.ID }) {
-				g.Models = append(g.Models, m)
-			}
-		}
-	}
-
-	out := make([]pageProviderModelGroup, 0, len(order))
-	for _, id := range order {
-		out = append(out, *byProv[id])
-	}
-	return out
-}
-
-func isPageDefaultModel(g pageProviderModelGroup, m protocol.ModelInfo) bool {
-	if g.DefaultModel != "" {
-		return m.ID == g.DefaultModel
-	}
-	return slices.Contains(m.Tags, "default")
-}
-
-func resolvePageDefaultModel(st *state.AppState, preferredProvID string) (provID, modelID string) {
-	groups := groupedPageProviders(st)
-	pickFrom := func(g pageProviderModelGroup) (string, string, bool) {
-		if len(g.Models) == 0 {
-			return "", "", false
-		}
-		if g.DefaultModel != "" && slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == g.DefaultModel }) {
-			return g.ProviderID, g.DefaultModel, true
-		}
-		for _, m := range g.Models {
-			if slices.Contains(m.Tags, "default") {
-				return g.ProviderID, m.ID, true
-			}
-		}
-		return g.ProviderID, g.Models[0].ID, true
-	}
-	if preferredProvID != "" {
-		for _, g := range groups {
-			if g.ProviderID == preferredProvID {
-				if p, m, ok := pickFrom(g); ok {
-					return p, m
-				}
-			}
-		}
-	}
-	for _, g := range groups {
-		if g.Available && g.Authenticated {
-			if p, m, ok := pickFrom(g); ok {
-				return p, m
-			}
-		}
-	}
-	for _, g := range groups {
-		if p, m, ok := pickFrom(g); ok {
-			return p, m
-		}
-	}
-	for _, g := range groups {
-		if g.Available && g.Authenticated {
-			return g.ProviderID, ""
-		}
-	}
-	return "", ""
-}
-
-func providerDisplayName(st *state.AppState, provID string) string {
-	for _, g := range groupedPageProviders(st) {
-		if g.ProviderID == provID {
-			return g.ProviderName
-		}
-	}
-	if provID == "" {
-		if st != nil && st.ProvidersLoading {
-			return "Loading…"
-		}
-		return "Select provider"
-	}
-	return provID
-}
-
-func modelLabelOrFallback(st *state.AppState, providerID, modelID string) string {
-	trimmed := strings.TrimSpace(modelID)
-	groups := groupedPageProviders(st)
-	if trimmed != "" && !strings.EqualFold(trimmed, "default") && !strings.EqualFold(trimmed, "cli default") {
-		for _, g := range groups {
-			if providerID != "" && g.ProviderID != providerID {
-				continue
-			}
-			for _, m := range g.Models {
-				if m.ID == trimmed {
-					return nonEmpty(m.Name, m.ID)
-				}
-			}
-		}
-		for _, g := range groups {
-			for _, m := range g.Models {
-				if m.ID == trimmed {
-					return nonEmpty(m.Name, m.ID)
-				}
-			}
-		}
-		return trimmed
-	}
-	if providerID != "" {
-		return providerDisplayName(st, providerID) + " Default"
-	}
-	if p, m := resolvePageDefaultModel(st, ""); m != "" {
-		return modelLabelOrFallback(st, p, m)
-	}
-	if st != nil && st.ProvidersLoading {
-		return "Loading models…"
-	}
-	return "Select model"
-}
-
 func resolveEffectiveDefaultSelection(st *state.AppState) (provID, modelID string) {
 	st.Track(state.DomainData)
-	return resolvePageModelSelection(st, st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
-}
-
-// ownPageModel is modelID, or "" when it clearly belongs to another provider
-// than provID, so that provID's default is used.
-func ownPageModel(st *state.AppState, provID, modelID string) string {
-	if !protocol.IsOtherProvidersModel(provID, modelID) {
-		return modelID
-	}
-	for _, g := range groupedPageProviders(st) {
-		if g.ProviderID == provID && slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == modelID }) {
-			return modelID
-		}
-	}
-	return ""
-}
-
-func resolvePageModelSelection(st *state.AppState, provID, modelID string) (string, string) {
-	modelID = ownPageModel(st, provID, modelID)
-	switch {
-	case provID != "" && modelID != "":
-		return provID, modelID
-	case provID == "" && modelID != "":
-		for _, g := range groupedPageProviders(st) {
-			if slices.ContainsFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == modelID }) {
-				return g.ProviderID, modelID
-			}
-		}
-		rp, _ := resolvePageDefaultModel(st, "")
-		return rp, modelID
-	case provID != "":
-		if rp, rm := resolvePageDefaultModel(st, provID); rp == provID {
-			return provID, rm
-		}
-		return provID, ""
-	default:
-		return resolvePageDefaultModel(st, "")
-	}
-}
-
-func pageModelControlLabel(st *state.AppState, provID, modelID string) string {
-	modelLabel := modelLabelOrFallback(st, provID, modelID)
-	if provID == "" || modelID == "" {
-		return modelLabel
-	}
-	provName := providerDisplayName(st, provID)
-	if provName != "" && !strings.HasPrefix(strings.ToLower(modelLabel), strings.ToLower(provName)) {
-		return provName + " · " + modelLabel
-	}
-	return modelLabel
+	return st.ModelSelection(st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
 }
 
 func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selectedModelID, filterProvID string, onSelect func(provID, modelID string)) {
-	groups := groupedPageProviders(st)
+	groups := st.ModelGroups()
 	rendered := 0
 	for _, grp := range groups {
 		g := grp
@@ -2184,7 +1963,7 @@ func buildGroupedModelMenu(m *ui.Menu, st *state.AppState, selectedProvID, selec
 			name := nonEmpty(mod.Name, mod.ID)
 			sel := selectedModelID == id && (selectedProvID == "" || selectedProvID == provID)
 			it := m.Item(name).Radio(sel)
-			if isPageDefaultModel(g, mod) {
+			if state.IsDefaultModel(g, mod) {
 				it.Subtitle("Default")
 			}
 			it.OnClick(func() {
@@ -2357,7 +2136,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 		settingRowItem("mod-def-model", "Default model", "Provider and model selected for new local threads.", "model default provider anthropic openai google claude codex antigravity", q, pal, func() {
 			ui.DynamicOn(func() string {
 				ep, em := resolveEffectiveDefaultSelection(st)
-				return pageModelControlLabel(st, ep, em)
+				return st.ModelControlLabel(ep, em)
 			}, func(disp string) {
 				ui.PopoverMenuButton(disp, func(m *ui.Menu) {
 					ep, em := resolveEffectiveDefaultSelection(st)
