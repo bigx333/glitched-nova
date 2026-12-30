@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"encoding/json"
 	"testing"
 	"time"
@@ -121,15 +122,22 @@ func TestATurnStoresOnlyWhatItChanges(t *testing.T) {
 
 // What Nova chose for a thread's first turn stays when the defaults change.
 func TestAThreadKeepsWhatItsFirstTurnRanWith(t *testing.T) {
-	for name, start := range map[string]func(*queueEnv) error{
-		"send": func(e *queueEnv) error {
-			_, err := e.eng.SendMessage(e.Context(), "", protocol.MessageSendParams{ThreadID: e.thread, Text: "first"})
-			return err
-		},
-		"notification": func(e *queueEnv) error {
-			_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "first", nil, "", queuedMessageModeNotification)
-			return err
-		},
+	send := func(e *queueEnv) error {
+		_, err := e.eng.SendMessage(e.Context(), "", protocol.MessageSendParams{ThreadID: e.thread, Text: "first"})
+		return err
+	}
+	notify := func(e *queueEnv) error {
+		_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "first", nil, "", queuedMessageModeNotification)
+		return err
+	}
+	for name, c := range map[string]struct {
+		start func(*queueEnv) error
+		has   protocol.ThreadCreateParams
+	}{
+		"send":                    {send, protocol.ThreadCreateParams{}},
+		"send, no effort":         {send, protocol.ThreadCreateParams{ProviderID: provider.MockDriverID, ModelID: "model-0"}},
+		"notification":            {notify, protocol.ThreadCreateParams{}},
+		"notification, no effort": {notify, protocol.ThreadCreateParams{ProviderID: provider.MockDriverID, ModelID: "model-0"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newQueueEnv(t, openTestStore(t), endsSoon)
@@ -139,16 +147,16 @@ func TestAThreadKeepsWhatItsFirstTurnRanWith(t *testing.T) {
 				}
 			}
 			prefer(`{"defaultProviderId":"` + provider.MockDriverID + `","defaultModelId":"model-0","defaultEffort":"medium"}`)
-			th, err := e.st.CreateThread(t.Context(), protocol.ThreadCreateParams{PermissionMode: protocol.PermissionPlan})
+			th, err := e.st.CreateThread(t.Context(), c.has)
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.thread = th.ID
-			if err := start(e); err != nil {
+			if err := c.start(e); err != nil {
 				t.Fatal(err)
 			}
 			prefer(`{"defaultModelId":"model-1","defaultEffort":"high"}`)
-			if th, err = e.st.GetThread(t.Context(), th.ID); err != nil || th.ProviderID != provider.MockDriverID || e.settings() != "model-0 medium  plan" {
+			if th, err = e.st.GetThread(t.Context(), th.ID); err != nil || th.ProviderID != provider.MockDriverID || e.settings() != "model-0 medium  " {
 				t.Errorf("the thread has %q, %s, %v", th.ProviderID, e.settings(), err)
 			}
 		})
@@ -171,6 +179,34 @@ func TestAMessageChangesWhatItNames(t *testing.T) {
 				t.Errorf("the thread has %s", got)
 			}
 			e.waitFor(firstTurn, "next "+want)
+		})
+	}
+}
+
+// It does so also if the user picks something just before that is stored. What it
+// names counts then, and what it doesn't name stays as the user picked it.
+func TestAMessageChangesOnlyWhatItNames(t *testing.T) {
+	const mock, high, fast = provider.MockDriverID, protocol.EffortHigh, protocol.ModelSpeedFast
+	for want, p := range map[string]protocol.MessageSendParams{
+		"model-9 high fast ":  {},
+		"model-1 high fast ":  {ModelID: "model-1"},
+		"model-2 high fast ":  {ProviderID: mock, ModelID: "model-2"},
+		"model-9 max fast ":   {Effort: "max"},
+		"model-9 high other ": {Speed: "other"},
+	} {
+		t.Run(want, func(t *testing.T) {
+			e := newQueueEnv(t, openTestStore(t), endsSoon)
+			read, err := e.st.CreateThread(t.Context(), protocol.ThreadCreateParams{ProviderID: mock, ModelID: "model-0", Effort: protocol.EffortLow})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.thread = read.ID
+			e.pick(protocol.ThreadUpdateParams{ModelID: ptr("model-9"), Effort: ptr(high), Speed: ptr(fast)})
+			model, effort := cmp.Or(p.ModelID, read.ModelID), cmp.Or(p.Effort, read.Effort)
+			e.eng.storeForTurnLocked(t.Context(), read, settingsNamedIn(p, mock, model), mock, model, effort, protocol.PermissionPlan)
+			if got := e.settings(); got != want {
+				t.Errorf("the thread has %q", got)
+			}
 		})
 	}
 }

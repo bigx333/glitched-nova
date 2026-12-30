@@ -1261,18 +1261,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			speed = thread.Speed
 		}
 	}
-	upd := protocol.ThreadUpdateParams{} // What the message itself asks to change.
-	if p.FromQueue == "" {
-		if p.ProviderID != "" || p.ModelID != "" {
-			upd.ProviderID, upd.ModelID = &providerID, &modelID // A model is one of its provider's.
-		}
-		if p.Effort != "" {
-			upd.Effort = &effort
-		}
-		if p.Speed != "" {
-			upd.Speed = &speed
-		}
-	}
+	upd := settingsNamedIn(p, providerID, modelID)
 	if p.ProviderID != "" || p.ModelID != "" || p.Effort != "" || p.Speed != "" {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
@@ -1348,6 +1337,21 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	}
 
 	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg)
+}
+
+// settingsNamedIn is what p asks to change in its thread, where it runs with modelID
+// of providerID.
+func settingsNamedIn(p protocol.MessageSendParams, providerID, modelID string) (upd protocol.ThreadUpdateParams) {
+	if p.ProviderID != "" || p.ModelID != "" {
+		upd.ProviderID, upd.ModelID = &providerID, &modelID // A model is one of its provider's.
+	}
+	if p.Effort != "" {
+		upd.Effort = &p.Effort
+	}
+	if p.Speed != "" {
+		upd.Speed = &p.Speed
+	}
+	return upd
 }
 
 // turnHasSettingsOf reports whether the turn that runs has the settings that
