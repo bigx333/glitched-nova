@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -78,16 +79,29 @@ func (s *Shell) watchNewThread(st *state.AppState) {
 		}
 		backend := st.PinHub()
 		var git thread.ProjectGit
-		runBackend(st, func(ctx context.Context) error {
+		s.gitAsked = folder
+		s.touch()
+		runBackendWithTimeout(st, 5*time.Second, func(ctx context.Context) error {
 			git = thread.LookUpProjectGit(ctx, backend, folder.host, folder.root)
 			return nil
 		}, func(error) {
+			if s.gitAsked == folder {
+				s.gitAsked = projectFolder{}
+			}
 			if p := s.newThreadParams(st); folderOf(st, p.HostID, p.ProjectID) == folder {
 				s.gitFolder, s.projectGit = folder, git
 				s.touch()
 			}
 		})
 	})
+}
+
+// checkingProject reports whether Git hasn't said yet if the new chat can have
+// a worktree. Its message waits for that.
+func (s *Shell) checkingProject(st *state.AppState) bool {
+	p := s.newThreadParams(st)
+	folder := folderOf(st, p.HostID, p.ProjectID)
+	return folder.root != "" && folder == s.gitAsked && folder != s.gitFolder
 }
 
 // newThreadNote says with which access the new chat works, and in which folder
@@ -98,6 +112,8 @@ func (s *Shell) newThreadNote(st *state.AppState) string {
 	switch {
 	case p.ProjectID == "" || st.IsCloudProviderHost(p.HostID):
 		return access
+	case s.checkingProject(st):
+		return "Checking the project… · " + access
 	case p.WorktreeMode == "worktree":
 		return "New worktree · " + access
 	}

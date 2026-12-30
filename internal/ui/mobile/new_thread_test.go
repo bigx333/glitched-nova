@@ -202,3 +202,20 @@ func TestPhoneShowsWhereANewThreadWorks(t *testing.T) {
 		})
 	}
 }
+
+// Until Git has answered, the phone doesn't know if it can have a worktree.
+func TestPhoneKeepsAMessageUntilTheProjectIsChecked(t *testing.T) {
+	hub, st := newGitHub()
+	sh := NewShell()
+	sh.startNewThread(st)
+	sh.DraftProjectID = "proj-1"
+	tt := newPhoneTester(st, sh)
+	sh.gitAsked, sh.gitFolder = sh.gitFolder, projectFolder{}
+	sendOnPhone(t, tt, sh)
+	if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || !tt.HasText("Checking the project… · Ask for approval") {
+		t.Fatalf("%d threads started, draft %q, texts %q", len(hub.created), sh.DraftText, tt.Texts())
+	}
+	sh.gitAsked = projectFolder{}
+	sendOnPhone(t, tt, sh)
+	hub.started(t)
+}

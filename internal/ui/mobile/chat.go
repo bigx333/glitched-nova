@@ -2478,7 +2478,7 @@ func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn fun
 	canSendFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = s.track()
-		return st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) &&
+		return st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && (threadID != "" || !s.checkingProject(st)) &&
 			(strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0)
 	}
 	submit := func(delivery string) {
