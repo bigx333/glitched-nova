@@ -1750,6 +1750,8 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			})
 			if managed {
 				stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
+			} else if status == protocol.RunStatusCompleted || status == protocol.RunStatusFailed {
+				stmts = append(stmts, untoldRunEnd(threadID, id, nowNS))
 			}
 		}
 

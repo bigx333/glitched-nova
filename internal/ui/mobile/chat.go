@@ -1,8 +1,6 @@
 package mobile
 
 import (
-	"slices"
-
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -14,23 +12,14 @@ import (
 // chatThread returns the thread with id for its chat, from the cache or else
 // from the crew rosters, which hold crew that never reach the cache.
 func chatThread(st *state.AppState, id string) (*protocol.Thread, bool) {
-	if th, ok := st.FindThread(id); ok {
-		return th, true
-	}
-	for _, roster := range st.CaptainRosters {
-		for i := range roster {
-			if roster[i].ID == id {
-				return &roster[i], true
-			}
-		}
-	}
-	return nil, false
+	return st.KnownThread(id)
 }
 
 func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisible bool) {
 	c := ui.Current()
 	s.ensureMarkdownLinks(st)
 	s.bindMarkdownTheme(st)
+	s.history(st, threadID).Watch()
 
 	type historyState struct{ working, deferred bool }
 	ui.Watch(func() historyState {
@@ -41,7 +30,6 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		if threadID == "" {
 			return
 		}
-		ensureThreadMessages(st, s, threadID, false)
 		if cur.deferred {
 			return
 		}
@@ -76,6 +64,8 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				needsYouBar(st, s)
 			}
 
+			renderLimitNotice(st, threadID)
+
 			// Actionable error banner docked above the composer when a thread/Captain errored.
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainThreads, state.DomainData)
@@ -87,8 +77,15 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				}
 			})
 
+			st.ShowCards(func() string {
+				if reqs, at := s.takeovers(st, threadID); len(reqs) > 0 && !s.TakeoverMinimized[threadID] {
+					return reqs[at].Key()
+				}
+				return ""
+			})
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {
+				hub       uint64
 				reqID     string
 				kind      protocol.RuntimeRequestKind
 				minimized bool
@@ -98,14 +95,12 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			ui.DynamicOn(func() takeoverKey {
 				_ = st.Track(state.DomainThreads, state.DomainData)
 				_ = s.track()
-				pendingReqs := st.RequestsShownIn(threadID)
+				pendingReqs, activeIdx := s.takeovers(st, threadID)
 				if len(pendingReqs) == 0 {
-					delete(s.TakeoverShown, threadID)
 					return takeoverKey{}
 				}
-				activeIdx := max(slices.IndexFunc(pendingReqs, func(r protocol.RuntimeRequest) bool { return r.Key() == s.TakeoverShown[threadID] }), 0)
-				s.TakeoverShown[threadID] = pendingReqs[activeIdx].Key()
 				return takeoverKey{
+					hub:       st.HubEpoch(),
 					reqID:     pendingReqs[activeIdx].Key(),
 					kind:      pendingReqs[activeIdx].Kind,
 					minimized: s.TakeoverMinimized[threadID],

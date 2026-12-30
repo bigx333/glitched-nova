@@ -135,6 +135,7 @@ func renderMobileVisualSheet(st *state.AppState, s *Shell) {
 	if s == nil || s.visualSheetSig == nil {
 		return
 	}
+	theme.CoverWhile(s.visualSheetSig)
 	ui.DialogBase(s.visualSheetSig, func(backdrop, panel ui.Element) {
 		backdrop.Style(
 			mygostyle.Background(func() mygostyle.Color { return theme.Current().Scrim }),

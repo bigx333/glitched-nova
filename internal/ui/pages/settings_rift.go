@@ -75,7 +75,7 @@ func renderRiftInstallWell(st *state.AppState, ss *settingsPageState, c *ui.Cont
 							Style(secondary, style.MaxWidth(settingsDescWidth))
 						ui.Text(cmd).Style(theme.Mono.StyleAttr(), style.SingleLine(true), secondary)
 					})
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(phoneKit() != nil)).Children(func() {
 						label := "Install Rift"
 						switch ri.Phase {
 						case riftInstallRunning:
@@ -83,7 +83,7 @@ func renderRiftInstallWell(st *state.AppState, ss *settingsPageState, c *ui.Cont
 						case riftInstallError:
 							label = "Retry install"
 						}
-						theme.Button("set-rift-install-btn", theme.ButtonSpec{
+						setSpecButton("set-rift-install-btn", theme.ButtonSpec{
 							Variant:  theme.ButtonPrimary,
 							Icon:     "arrow.down.circle",
 							Label:    label,
@@ -94,7 +94,7 @@ func renderRiftInstallWell(st *state.AppState, ss *settingsPageState, c *ui.Cont
 							c.WriteClipboard(cmd)
 							st.PushToast(state.ToastSuccess, "Command copied", cmd)
 						})
-						theme.Button("set-rift-recheck", theme.ButtonSpec{
+						setSpecButton("set-rift-recheck", theme.ButtonSpec{
 							Variant:  theme.ButtonSecondary,
 							Icon:     "arrow.clockwise",
 							Label:    "Check again",
@@ -127,8 +127,8 @@ func installRiftCLI(st *state.AppState, ss *settingsPageState) {
 
 	ss.setRiftInstall(riftInstallState{HubID: hubID, Phase: riftInstallRunning, ManualCommand: cur.ManualCommand})
 	var res protocol.WorktreeInstallRiftResult
-	runRPCWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		return backend.Call(ctx, protocol.MethodWorktreeInstallRift, protocol.WorktreeInstallRiftParams{}, &res)
+	hubRPC(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodWorktreeInstallRift, protocol.WorktreeInstallRiftParams{}, &res)
 	}, func(err error) {
 		if st.ActiveHub.ID != hubID || st.Backend != backend || ss.riftReqSeq != seq {
 			if ss.RiftInstall.HubID == hubID && ss.riftReqSeq == seq {
@@ -155,8 +155,8 @@ func installRiftCLI(st *state.AppState, ss *settingsPageState) {
 			return
 		}
 		var updated protocol.AppPreferences
-		runRPC(st, func(ctx context.Context) error {
-			return backend.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: enableRiftWorktreesPatch}, &updated)
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: enableRiftWorktreesPatch}, &updated)
 		}, func(enableErr error) {
 			if st.ActiveHub.ID != hubID || st.Backend != backend {
 				return
@@ -221,8 +221,8 @@ func refreshRiftDaemonInfo(st *state.AppState, ss *settingsPageState, toast bool
 	seq := ss.riftReqSeq
 
 	var info protocol.DaemonInfo
-	runRPC(st, func(ctx context.Context) error {
-		return backend.Call(ctx, protocol.MethodDaemonInfo, nil, &info)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodDaemonInfo, nil, &info)
 	}, func(err error) {
 		if st.ActiveHub.ID != hubID || st.Backend != backend || ss.riftReqSeq != seq {
 			if ss.RiftInstall.HubID == hubID && ss.riftReqSeq == seq {

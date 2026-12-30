@@ -18,6 +18,7 @@ import (
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func TestArtifactRPCAndHTTP(t *testing.T) {
@@ -159,9 +160,7 @@ case "$2" in
  *) exit 1;;
 esac
 `
-	if err := os.WriteFile(gh, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, gh, script)
 	srv := startPoolServer(t, ctx, server.Config{Pulls: git.NewPullsClient(nil, git.WithGHBinary(gh))})
 	c := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	th, err := c.ThreadCreate(ctx, protocol.ThreadCreateParams{WorktreePath: dir, Title: "Verify PR"})

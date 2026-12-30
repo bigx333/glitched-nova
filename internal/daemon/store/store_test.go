@@ -96,8 +96,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 29 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (29, nil)", ver, err)
+	if err != nil || ver != 30 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (30, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -1892,7 +1892,7 @@ func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
 	if err != nil || len(allSB) != 2 {
 		t.Fatalf("ListSandboxes('') = (%d, %v), want 2", len(allSB), err)
 	}
-	if err := s.DeleteSandbox(ctx, "ctr_202"); err != nil {
+	if err := s.DeleteSandbox(ctx, protocol.Host{Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "ctr_202"}}); err != nil {
 		t.Fatalf("DeleteSandbox: %v", err)
 	}
 	if _, err := s.GetSandbox(ctx, "ctr_202"); !errors.Is(err, ErrNotFound) {
@@ -2335,10 +2335,10 @@ func TestOldWaitingErrorsAreReplaced(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.SaveDeletedMachine(ctx, protocol.DeletedMachine{HostID: "gone", Name: "sbx-1", DeletedAt: time.Now()}); err != nil {
+	if _, err := s.KeepDeletedMachine(ctx, protocol.DeletedMachine{HostID: "gone", Name: "sbx-1", DeletedAt: time.Now()}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DROP TABLE github_issue_sync`}, {SQL: `DROP TABLE github_issue_links`}, {SQL: `DROP TABLE github_comment_links`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.migrate(ctx); err != nil {

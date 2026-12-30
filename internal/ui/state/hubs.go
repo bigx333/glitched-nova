@@ -162,6 +162,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.Projects = nil
 	s.Worktrees = nil
 	s.Threads = nil
+	s.Archived = ArchivedThreads{}
 	s.Subagents = nil
 	s.ActiveReplyActions = make(map[string][]protocol.ReplyAction)
 	s.PressingReplyActions = make(map[string]bool)
@@ -189,6 +190,9 @@ func (s *AppState) ResetForHubSwitch() {
 	s.heldText, s.textGaps = nil, nil
 	s.PreviewURLs = make(map[string]string)
 	s.VisualArtifacts = make(map[string]protocol.VisualArtifact)
+	if rt := s.VisualRuntime; rt != nil && rt.Lightbox != nil {
+		rt.Lightbox.Close()
+	}
 	s.VisualSidePaneIDs = make(map[string]string)
 	s.VisualSidePaneExternalURLs = make(map[string]string)
 	s.PendingFileLines = make(map[string]int)
@@ -202,6 +206,8 @@ func (s *AppState) ResetForHubSwitch() {
 	s.rosterFloor = s.rosterGen.Load()
 	s.hubEpoch.Add(1)
 	s.hubPrefs = nil
+	s.AwaitHubPreferences()
+	s.CustomThemes = nil
 	s.rosterMaxGen = s.rosterFloor
 	s.requestsChangedAt = nil
 	s.lastSnapshotGen = s.requestSnapshotGen.Load()
@@ -232,7 +238,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.resetRateLimits()
 	s.resetRenames()
 	s.settingPicks = nil
-	s.issueMoves = nil
+	s.keepUnansweredIssueEdits()
 	s.todoEdits, s.todoErrors = nil, nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false
@@ -264,6 +270,11 @@ func (s *AppState) ResetForHubSwitch() {
 	if s.OnThreadGone != nil {
 		s.OnThreadGone("")
 	}
+	if end := s.EndSignIn; end != nil {
+		s.EndSignIn = nil
+		end()
+	}
+	s.Sidebar.SettingsSearch = ""
 
 	s.ClosedTabs = nil
 	s.Tabs = nil

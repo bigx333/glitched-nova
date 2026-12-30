@@ -33,6 +33,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/terminals"
 	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/tile"
 	"glitched-nova/internal/ui/visuals"
@@ -310,45 +311,20 @@ func newTerminalOpener(backend *clientBackend) panes.TerminalOpener {
 
 func newTerminalOpenerWithTracker(backend *clientBackend, tracker *terminalHostTracker) panes.TerminalOpener {
 	return func(ctx context.Context, workspaceRoot, existingSessionID string) (io.ReadWriteCloser, string, error) {
-		cli, err := backend.ready()
-		if err != nil {
-			return nil, "", err
-		}
 		if existingSessionID != "" {
-			conn, err := cli.OpenTerminalConn(ctx, client.TerminalConnOptions{
-				TerminalID: existingSessionID, // its size comes with the first layout
-			})
-			if err == nil {
-				return conn, existingSessionID, nil
-			}
+			conn, id, err := backend.OpenShell(ctx, existingSessionID, terminals.Place{})
 			var gone *protocol.RPCError
 			if !errors.As(err, &gone) || gone.Code != protocol.ErrCodeNotFound {
-				// The shell may well run on: a new one in its place would
-				// leave it out of reach.
-				return nil, "", err
+				// If it failed, the shell may well run on: a new one in its
+				// place would leave it out of reach.
+				return conn, id, err
 			}
 		}
 		// When connected to a VPS hub and targeting the hub itself, HostID is ""
 		// so TerminalCreate opens a PTY directly on the VPS. For remote peer/sandbox
 		// threads, tracker supplies the peer HostID (and ThreadID) so the hub proxies the PTY.
 		hostID, threadID := tracker.resolve(workspaceRoot)
-		sess, err := cli.TerminalCreate(ctx, protocol.TerminalCreateParams{
-			HostID:   hostID,
-			ThreadID: threadID,
-			Cwd:      workspaceRoot,
-			Cols:     120,
-			Rows:     32,
-		})
-		if err != nil {
-			return nil, "", fmt.Errorf("create terminal session: %w", err)
-		}
-		conn, err := cli.OpenTerminalConn(ctx, client.TerminalConnOptions{
-			TerminalID: sess.ID,
-		})
-		if err != nil {
-			return nil, "", err
-		}
-		return conn, sess.ID, nil
+		return backend.OpenShell(ctx, "", terminals.Place{HostID: hostID, ThreadID: threadID, Root: workspaceRoot})
 	}
 }
 
@@ -594,6 +570,7 @@ func runGUI(args []string) error {
 	mygo.App.WhenReady(func() {
 		backend := newClientBackend(nil)
 		st := state.NewAppState(backend)
+		st.AwaitHubPreferences()
 		st.Connection = state.ConnReconnecting
 		shell.LoadShellPrefs(st)
 

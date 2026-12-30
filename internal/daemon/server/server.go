@@ -288,6 +288,7 @@ type Server struct {
 	sandboxLifecycleLocks *orchestrator.KeyedLock
 
 	sandboxDeleteLocks *orchestrator.KeyedLock
+	forgetLocks        *orchestrator.KeyedLock // by host ID, for what is kept from deleted machines
 	// accessLocks are held by thread ID while its permission mode changes.
 	accessLocks *orchestrator.KeyedLock
 	// freshSandboxes holds the hosts of sandboxes made for a launch since this
@@ -411,6 +412,7 @@ func New(cfg Config) (*Server, error) {
 	if pullsClient == nil {
 		pullsClient = git.NewPullsClient(gitRunner, git.WithToolLookup(provider.ResolveTool, provider.ToolPATH))
 	}
+	wtMgr.SetGitHub(pullsClient)
 	fsSvc := cfg.FS
 	if fsSvc == nil {
 		fsSvc = workspace.NewFS(workspace.WithDataDir(cfg.DataDir))
@@ -567,6 +569,7 @@ func New(cfg Config) (*Server, error) {
 		placements:               newPlacements(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
+		forgetLocks:              orchestrator.NewKeyedLock(),
 		accessLocks:              orchestrator.NewKeyedLock(),
 		deletedMachines:          make(map[string]protocol.DeletedMachine),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
@@ -1115,7 +1118,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		for _, h := range all {
 			if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Sandbox.SandboxState == sandbox.StateRunning {
 				h.Sandbox.CachedThreads = s.knownBoatThreads(h.ID)
-				_, _ = s.store.UpsertHost(ctx, h)
+				_, _ = s.store.UpdateHost(ctx, h)
 			}
 		}
 	}

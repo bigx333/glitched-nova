@@ -10,7 +10,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,15 +28,14 @@ import (
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/terminals"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
 	"glitched-nova/internal/ui/visuals"
 )
 
-// TerminalOpener opens or attaches to a daemon-backed PTY connection suitable
-// for MyGo's plugins/terminal.Options{Conn: conn}. It returns the stream, the
-// resolved daemon session ID, and any error.
-type TerminalOpener func(ctx context.Context, workspaceRoot, existingSessionID string) (io.ReadWriteCloser, string, error)
+// TerminalOpener is terminals.Opener.
+type TerminalOpener = terminals.Opener
 
 // Manager owns all persistent, non-transient widget state across open thread
 // panes (editors, diffs, file outlines, Ghostty terminals, web views, scroll
@@ -260,7 +258,7 @@ func (m *Manager) dropKey(key string, force bool) {
 	m.mu.Unlock()
 
 	if sh != nil {
-		sh.closeTerminal()
+		sh.Detach()
 	}
 	changed := false
 	switch {
@@ -469,6 +467,19 @@ func (m *Manager) registerUICtx(c *ui.Context) {
 	})
 }
 
+// runCall runs what the desktop shares with the phone, and posts its end as
+// postUICtx does.
+func (m *Manager) runCall(c *ui.Context, st *state.AppState) state.RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			err := work(ctx)
+			m.postUICtx(c, st, func() { done(err) })
+		}()
+	}
+}
+
 // postUICtx marshals background updates onto the UI thread via st.Dispatch when
 // a live MyGo window is attached, else c.Post (works in both live windows and
 // ui.Tester), falling back to drainPending when no UI context is mounted.
@@ -563,7 +574,7 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 	if st == nil || threadID == "" {
 		return ""
 	}
-	if th, ok := st.FindThread(threadID); ok && th != nil {
+	if th, ok := st.KnownThread(threadID); ok && th != nil {
 		if hid := strings.TrimSpace(th.HostID); hid != "" {
 			return hid
 		}
@@ -578,7 +589,7 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 
 // workspaceRootForThread resolves the active worktree or project root path for threadID.
 func workspaceRootForThread(st *state.AppState, threadID string) string {
-	if th, ok := st.FindThread(threadID); ok && th != nil {
+	if th, ok := st.KnownThread(threadID); ok && th != nil {
 		if strings.TrimSpace(th.WorktreePath) != "" {
 			return th.WorktreePath
 		}
@@ -597,7 +608,7 @@ func workspaceRootForThread(st *state.AppState, threadID string) string {
 
 // projectForThread returns the Project associated with threadID, if any.
 func projectForThread(st *state.AppState, threadID string) *protocol.Project {
-	if th, ok := st.FindThread(threadID); ok && th != nil && th.ProjectID != "" {
+	if th, ok := st.KnownThread(threadID); ok && th != nil && th.ProjectID != "" {
 		for i := range st.Projects {
 			if st.Projects[i].ID == th.ProjectID {
 				return &st.Projects[i]
@@ -642,19 +653,10 @@ func (m *Manager) openFileTab(st *state.AppState, threadID, leafID, relPath stri
 // reviewCommentSendTimeout bounds a review comment's SendMessage call.
 const reviewCommentSendTimeout = 15 * time.Second
 
-// sendMessage routes a diff review or a message to a nested thread to
-// OnSendReviewComment or directly into the thread via Backend.SendMessage. One
-// sent before has its command ID. giveBack puts the words back where they were
-// written if the hub doesn't take them; without it they wait with the thread's
-// unsent messages. sent, if not nil, says that they arrived in place of the
-// usual notice. done, if not nil, runs once the hub has answered or failed to,
-// unless the user has changed hubs.
+// sendMessage is SendToThread, unless OnSendReviewComment takes the message.
 func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.UnsentMessage, giveBack, sent, done func()) {
 	comment := strings.TrimSpace(msg.Text)
-	if comment == "" && len(msg.Attachments) == 0 {
-		return
-	}
-	if m.OnSendReviewComment != nil {
+	if m.OnSendReviewComment != nil && (comment != "" || len(msg.Attachments) > 0) {
 		m.OnSendReviewComment(threadID, comment)
 		if sent != nil {
 			sent()
@@ -664,22 +666,44 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 		}
 		return
 	}
+	SendToThread(st, m.runCall(nil, st), threadID, msg, giveBack, sent, done)
+}
+
+// sender returns sendMessage for one thread.
+func (m *Manager) sender(st *state.AppState, threadID string) Sender {
+	return func(msg state.UnsentMessage, giveBack, sent, done func()) {
+		m.sendMessage(st, threadID, msg, giveBack, sent, done)
+	}
+}
+
+// SendToThread sends a diff review or a message to a thread. One
+// sent before has its command ID. giveBack puts the words back where they were
+// written if the hub doesn't take them; without it they wait with the thread's
+// unsent messages. sent, if not nil, says that they arrived in place of the
+// usual notice. done, if not nil, runs once the hub has answered or failed to,
+// unless the user has changed hubs.
+func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg state.UnsentMessage, giveBack, sent, done func()) {
+	comment := strings.TrimSpace(msg.Text)
+	if comment == "" && len(msg.Attachments) == 0 {
+		return
+	}
 	if st.Backend != nil {
 		delivery := st.Preferences.MessageDelivery()
 		epoch, hubID := st.HubEpoch(), st.ActiveHub.ID
 		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
 		commandID := cmp.Or(msg.CommandID, uuid.NewString())
+		var res protocol.MessageSendResult
 		send := func(hub state.Backend) {
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			defer cancel()
-			res, err := hub.SendMessage(ctx, protocol.MessageSendParams{
-				CommandID:     commandID,
-				ThreadID:      threadID,
-				Text:          comment,
-				AttachmentIDs: msg.AttachmentIDs(),
-				Delivery:      delivery,
-			})
-			m.postUI(st, func() {
+			run(timeout, func(ctx context.Context) (err error) {
+				res, err = hub.SendMessage(ctx, protocol.MessageSendParams{
+					CommandID:     commandID,
+					ThreadID:      threadID,
+					Text:          comment,
+					AttachmentIDs: msg.AttachmentIDs(),
+					Delivery:      delivery,
+				})
+				return err
+			}, func(err error) {
 				if epoch != st.HubEpoch() {
 					if err != nil && giveBack != nil {
 						giveBack()
@@ -714,7 +738,7 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 				}
 			})
 		}
-		st.AfterAccessPick(threadID, func(hub state.Backend) { go send(hub) })
+		st.AfterAccessPick(threadID, send)
 	} else {
 		st.PushToast(state.ToastInfo, "Review comment queued", comment)
 		if done != nil {

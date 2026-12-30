@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -829,14 +829,16 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
 	sh.LastThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 
 	tt := newPhoneTester(st, sh)
 
 	// 1. Resolve Permission takeover card with "Allow once".
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Allow once")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 
-	// 2. Toggle reveal on masked EnvRequest input, populate secret, and tap "Save secrets".
+	// 2. Toggle reveal on masked EnvRequest input, populate secret, and tap "Save to Project".
 	tapByLabel(t, tt, "Show OPENAI_API_KEY")
 	if !sh.EnvRevealed["th-1/req-env-1:OPENAI_API_KEY"] {
 		t.Fatalf("expected EnvRevealed toggled to true")
@@ -847,8 +849,8 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	}
 
 	save := func() int {
-		if a, ok := tt.AccessNamed("Save secrets"); ok && !a.Disabled {
-			tapByLabel(t, tt, "Save secrets")
+		if a, ok := tt.AccessNamed("Save to Project"); ok && !a.Disabled {
+			tapByLabel(t, tt, "Save to Project")
 		}
 		be.mu.Lock()
 		defer be.mu.Unlock()
@@ -871,11 +873,11 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 		t.Fatalf("unexpected permission resolution: %+v", resolved[0])
 	}
 	if resolved[1].ID != "req-env-1" || resolved[1].Resolution.Decision != "submit" ||
-		resolved[1].Resolution.EnvValues["OPENAI_API_KEY"] != "sk-mobile-secret" {
+		resolved[1].Resolution.EnvValues["OPENAI_API_KEY"] != "sk-mobile-secret" || resolved[1].Resolution.EnvScope != protocol.EnvScopeProject {
 		t.Fatalf("unexpected env resolution: %+v", resolved[1])
 	}
 	if _, leaked := sh.EnvDrafts["th-1/req-env-1:OPENAI_API_KEY"]; leaked {
-		t.Fatalf("expected plaintext secret draft cleared after Save secrets")
+		t.Fatalf("expected plaintext secret draft cleared after Save to Project")
 	}
 	if len(st.PendingRequestsFor("th-1")) != 0 {
 		t.Fatalf("expected zero pending requests remaining, got %d", len(st.PendingRequestsFor("th-1")))
@@ -899,8 +901,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 		t.Fatalf("expected sandbox stopped after tapping Stop, got %+v", st.Sandboxes)
 	}
 
-	// Scroll down to Appearance section on 390x844 phone screen.
-	sh.MachinesScroll.ScrollTo(0, 360)
+	sh.openPage(settingsPage("appearance"), "")
 	tt.Frame()
 	tt.Frame()
 
@@ -913,17 +914,18 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	}
 
 	// Toggle Dark theme mode and select Glitched Light, then restore Glitched Dark default.
+	sh.scroll.ScrollTo(0, 5000)
+	tt.Frame()
+	tt.Frame()
 	tapByLabel(t, tt, "Dark")
 	if st.ThemeMode != "dark" || !st.DarkMode {
 		t.Fatalf("expected dark mode enabled, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
 	}
 
-	rThemeLight, ok := tt.Find("Theme Glitched Light")
-	if !ok {
-		t.Fatalf("missing Theme Glitched Light")
-	}
-	// Glitched Light is the 2nd chip in the horizontal presets scroller; tap its visible left half inside the 374pt Group edge.
-	tapRect(tt, ui.Rect{X: rThemeLight.X, Y: rThemeLight.Y, W: min(rThemeLight.W, 48), H: rThemeLight.H})
+	sh.scroll.ScrollTo(0, 0)
+	tt.Frame()
+	tt.Frame()
+	tapByLabel(t, tt, "Glitched Light")
 	if st.Preferences.ActiveThemeID != "glitched-light" || st.ThemeMode != "light" {
 		t.Fatalf("expected Glitched Light preset applied, got id=%q mode=%q", st.Preferences.ActiveThemeID, st.ThemeMode)
 	}
@@ -931,7 +933,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 		t.Fatalf("expected resolved accent color to match Glitched Light violet")
 	}
 
-	tapByLabel(t, tt, "Theme Glitched Dark")
+	tapByLabel(t, tt, "Glitched Dark")
 	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || !st.DarkMode {
 		t.Fatalf("expected Glitched default theme restored, got id=%q dark=%v", st.Preferences.ActiveThemeID, st.DarkMode)
 	}
@@ -997,7 +999,7 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
 	sh.LastThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 
 	tt := newPhoneTester(st, sh)
 
@@ -1046,7 +1048,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
 	sh.LastThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 
 	tt := newPhoneTester(st, sh)
 
@@ -1125,7 +1127,7 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
 	sh.LastThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 
 	tt := newPhoneTester(st, sh)
 
@@ -1314,8 +1316,9 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 
 	tt := newPhoneTester(st, sh)
 
-	// Scroll to Appearance Background & Preferences section.
-	sh.MachinesScroll.ScrollTo(0, 580)
+	sh.openPage(settingsPage("appearance"), "")
+	tt.Frame()
+	sh.scroll.ScrollTo(0, 5000)
 	tt.Frame()
 	tt.Frame()
 
@@ -1323,11 +1326,11 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	if got := st.ActiveBackgroundMode(); got != theme.BgEffectWind {
 		t.Fatalf("expected default mobile background mode %q, got %q", theme.BgEffectWind, got)
 	}
-	tapByLabel(t, tt, "Background Aurora")
+	tapByLabel(t, tt, "Aurora")
 	if st.Preferences.BackgroundMode != theme.BgEffectAurora || st.Preferences.WindBackground {
 		t.Fatalf("expected Aurora background mode persisted, got mode=%q wind=%v", st.Preferences.BackgroundMode, st.Preferences.WindBackground)
 	}
-	tapByLabel(t, tt, "Background Wind")
+	tapByLabel(t, tt, "Wind")
 	if st.Preferences.BackgroundMode != theme.BgEffectWind || !st.Preferences.WindBackground {
 		t.Fatalf("expected Wind background mode restored, got mode=%q wind=%v", st.Preferences.BackgroundMode, st.Preferences.WindBackground)
 	}
@@ -1335,8 +1338,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 		t.Fatalf("expected no New wind reseed row on mobile")
 	}
 
-	// Scroll further down to Preferences toggles + Check now.
-	sh.MachinesScroll.ScrollTo(0, 900)
+	sh.openPage(settingsPage("general"), "")
 	tt.Frame()
 	tt.Frame()
 
@@ -1348,6 +1350,9 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	if st.Preferences.CompactBeforeExpireEnabled() {
 		t.Fatalf("expected CompactBeforeExpire toggled to false")
 	}
+	sh.scroll.ScrollTo(0, 5000)
+	tt.Frame()
+	tt.Frame()
 	tapByLabel(t, tt, "Toggle Check for CLI updates")
 	if st.Preferences.CheckCLIUpdatesEnabled() {
 		t.Fatalf("expected CheckCLIUpdates toggled to false")
@@ -1360,7 +1365,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 		{HostID: "host-vps", HostName: "GPU Node", Provider: "codex", Installed: "0.40.0", Latest: "0.42.0", Available: true},
 		{HostID: "host-mac", HostName: "Mac Studio", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "brew upgrade antigravity"},
 	}
-	tapByLabel(t, tt, "Check now, Check connected machines for CLI updates")
+	tapByLabel(t, tt, "Check now")
 	advanceFrames(tt, 300*time.Millisecond)
 
 	if st.ShowCLIUpdatePopup || sh.CLIUpdateSheetOpen {
@@ -2322,7 +2327,7 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	sh.MessagesLoaded[capThread.ID] = true
+	messagesLoaded(st, sh, capThread.ID)
 	tt := newPhoneTester(st, sh)
 
 	// 1. Mobile Agents tab Captain row displays the active pending request title.
@@ -2428,7 +2433,7 @@ func TestMobileNotificationCardRendersMarkdownSummary(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	sh.MessagesLoaded[capThread.ID] = true
+	messagesLoaded(st, sh, capThread.ID)
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, capThread.ID)
 	tt.Frame()
@@ -2919,8 +2924,8 @@ func TestMobilePromptSuggestionPillRegularThreadAndCaptain(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
-	sh.MessagesLoaded["cap-1"] = true
+	messagesLoaded(st, sh, "th-1")
+	messagesLoaded(st, sh, "cap-1")
 	tt := newPhoneTester(st, sh)
 
 	// 1. Regular idle thread shows 1-tap suggestion pill with >=44px touch targets.
@@ -3024,7 +3029,7 @@ func TestMobilePromptSuggestionPillGuards(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 
 	pillLabel := "Use suggested prompt: Check CI logs"
@@ -3131,8 +3136,8 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 	st.Captains[0].ActiveRunID = ""
 
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
-	sh.MessagesLoaded["cap-1"] = true
+	messagesLoaded(st, sh, "th-1")
+	messagesLoaded(st, sh, "cap-1")
 	sh.ActiveThreadID = "th-1"
 	tt := newPhoneTester(st, sh)
 	tt.Frame()
@@ -3177,7 +3182,7 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 		Title:  "Pref off thread",
 		Status: protocol.ThreadStatusIdle,
 	})
-	sh.MessagesLoaded["th-pref-off"] = true
+	messagesLoaded(st, sh, "th-pref-off")
 	off := false
 	st.Preferences.PromptSuggestions = &off
 	sh.ActiveThreadID = "th-pref-off"
@@ -3196,7 +3201,7 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 		Title:  "Unavailable thread",
 		Status: protocol.ThreadStatusIdle,
 	})
-	sh.MessagesLoaded["th-unavail"] = true
+	messagesLoaded(st, sh, "th-unavail")
 	be.mu.Lock()
 	be.promptSugErr = state.ErrBackendUnavailable
 	be.mu.Unlock()
@@ -3253,7 +3258,7 @@ func TestMobileCaptainTimelineCollapsesBootstrapPrompt(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID = capID
-	sh.MessagesLoaded[capID] = true
+	messagesLoaded(st, sh, capID)
 	tt := newPhoneTester(st, sh)
 	tt.Frame()
 
@@ -3377,9 +3382,9 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 	}
 
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
-	sh.MessagesLoaded["th-2"] = true
-	sh.MessagesLoaded[capID] = true
+	messagesLoaded(st, sh, "th-1")
+	messagesLoaded(st, sh, "th-2")
+	messagesLoaded(st, sh, capID)
 	sh.openThread(st, "th-1")
 
 	tt := newPhoneTester(st, sh)
@@ -3447,7 +3452,7 @@ func TestMobileUserMessageRendersMarkdown(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	sh.MessagesLoaded[th.ID] = true
+	messagesLoaded(st, sh, th.ID)
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, th.ID)
 	tt.Frame()
@@ -3507,7 +3512,7 @@ func TestMobileEnsureThreadMessagesErrorBackoff(t *testing.T) {
 	}
 
 	// Explicit force=true resets backoff and invokes ListMessages once more.
-	ensureThreadMessages(st, sh, tid, true)
+	sh.history(st, tid).Reload()
 	for range 5 {
 		tt.Frame()
 	}
@@ -3544,8 +3549,8 @@ func TestMobileEnsureThreadMessagesErrorBackoff(t *testing.T) {
 	if unavailCalls != 1 {
 		t.Fatalf("expected ErrBackendUnavailable to call ListMessages 1 time, got %d", unavailCalls)
 	}
-	if !sh.MessagesLoaded[tidUnavail] {
-		t.Fatalf("expected MessagesLoaded[%q] = true on ErrBackendUnavailable", tidUnavail)
+	if sh.history(st, tidUnavail).Loading() {
+		t.Fatalf("the chat %q still loads after ErrBackendUnavailable", tidUnavail)
 	}
 }
 
@@ -3582,7 +3587,7 @@ func TestMobileReactiveHygieneAndComposerScrollPreservation(t *testing.T) {
 	st.ActiveMessages["th-1"] = msgs
 
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)

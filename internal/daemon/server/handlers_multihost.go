@@ -536,6 +536,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		persisted, err := s.store.ListSandboxes(ctx, p.ProviderID)
 		if err != nil {
 			return nil, err
@@ -575,10 +576,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					if _, removed := s.deletedMachine(inst.HostID); removed {
 						continue // It was taken out of Nova while another login was signed in.
 					}
-					if !known {
-						s.store.OpenReplicas(inst.HostID) // Its history may have been removed.
-					}
-					if saved, uerr := s.store.UpsertSandbox(ctx, inst); uerr == nil {
+					// The list can be older than a delete.
+					if saved, uerr := s.store.AddSandbox(ctx, inst, since); uerr == nil {
+						if !known {
+							_ = s.store.OpenReplicas(ctx, saved, since) // Its history may have been removed.
+						}
 						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
 					}
 				}
@@ -608,6 +610,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		createParams := p
 		if s.cfg.SkipSandboxBootstrap {
 			createParams.SkipBootstrap = true
@@ -657,7 +660,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					sb.WSURL = ep.WSURL
 				}
 			}
-			savedSB, uerr := s.store.UpsertSandbox(persistCtx, sb)
+			savedSB, uerr := s.store.AddSandbox(persistCtx, sb, since)
 			if uerr != nil {
 				return sb, nil, uerr
 			}
@@ -773,6 +776,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
@@ -793,7 +797,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			unlockLifecycle = s.sandboxLifecycleLocks.Lock(sandboxID)
 			// Refresh existing sandbox state under the lock in case a concurrent
 			// start/wake/reconcile updated it while we waited.
-			if refreshed, gerr := s.store.GetSandbox(ctx, sandboxID); gerr == nil {
+			if refreshed, ok := s.sandboxRecord(ctx, providerID, sandboxID, existing.HostID); ok {
 				existing = refreshed
 			}
 		}
@@ -839,7 +843,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					sb.WSURL = ep.WSURL
 				}
 			}
-			savedSB, uerr := s.store.UpsertSandbox(persistCtx, sb)
+			savedSB, uerr := s.store.AddSandbox(persistCtx, sb, since)
 			if uerr != nil {
 				return sb, uerr
 			}
@@ -955,6 +959,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
@@ -1002,7 +1007,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			inst.State = sandbox.StateStopped
 		}
 
-		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		savedSB, err := s.store.AddSandbox(ctx, inst, since)
 		if err != nil {
 			return nil, err
 		}
@@ -1061,6 +1066,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
@@ -1157,7 +1163,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 
-		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		savedSB, err := s.store.AddSandbox(ctx, inst, since)
 		if err != nil {
 			return nil, err
 		}
@@ -1599,6 +1605,24 @@ func (s *Server) waitForSandboxRunning(
 	}
 }
 
+// sandboxRecord returns the record of a sandbox if it is the one on hostID, or
+// any if that is "". Two providers or hosts can have the same sandbox ID. A
+// record without a host, from an older hub, is of the host that says so.
+func (s *Server) sandboxRecord(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID, hostID string) (protocol.SandboxInstance, bool) {
+	sb, err := s.store.GetSandbox(ctx, sandboxID)
+	if err == nil && sb.HostID == "" && hostID != "" {
+		h, herr := s.store.GetHost(ctx, hostID)
+		of := protocol.Host{ID: hostID, Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: sb.ID}}
+		if store.SameMachine(h, of) || (errors.Is(herr, store.ErrNotFound) && hostID == sandboxHostID(sb.ProviderID, sb.ID)) {
+			sb.HostID = hostID
+		}
+	}
+	if err != nil || (providerID != "" && providerID != sb.ProviderID) || (hostID != "" && hostID != sb.HostID) {
+		return protocol.SandboxInstance{}, false
+	}
+	return sb, true
+}
+
 func (s *Server) resolveSandboxTarget(
 	ctx context.Context,
 	providerID protocol.SandboxProviderID,
@@ -1607,13 +1631,8 @@ func (s *Server) resolveSandboxTarget(
 	sandboxID = strings.TrimSpace(sandboxID)
 	hostID = strings.TrimSpace(hostID)
 
-	if sandboxID != "" {
-		if sb, err := s.store.GetSandbox(ctx, sandboxID); err == nil {
-			if providerID == "" {
-				providerID = sb.ProviderID
-			}
-			return providerID, sb.ID, sb, nil
-		}
+	if sb, ok := s.sandboxRecord(ctx, providerID, sandboxID, hostID); ok {
+		return sb.ProviderID, sb.ID, sb, nil
 	}
 	if hostID != "" {
 		h, err := s.store.GetHost(ctx, hostID)
@@ -1628,7 +1647,7 @@ func (s *Server) resolveSandboxTarget(
 		}
 		if ofHost {
 			providerID, sandboxID = h.Sandbox.ProviderID, h.Sandbox.SandboxID
-			if sb, serr := s.store.GetSandbox(ctx, sandboxID); serr == nil {
+			if sb, ok := s.sandboxRecord(ctx, providerID, sandboxID, hostID); ok {
 				return providerID, sb.ID, sb, nil
 			}
 			return providerID, sandboxID, protocol.SandboxInstance{
@@ -1645,6 +1664,9 @@ func (s *Server) resolveSandboxTarget(
 				}
 			}
 		}
+	}
+	if _, ok := s.sandboxRecord(ctx, providerID, sandboxID, ""); ok {
+		return "", "", protocol.SandboxInstance{}, refuse(protocol.ErrCodeNotFound, "The sandbox %s belongs to another machine than %q.", sandboxID, hostID)
 	}
 	if providerID == "" || sandboxID == "" {
 		return "", "", protocol.SandboxInstance{}, protocol.NewRPCError(
@@ -1792,7 +1814,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 		}
 	}
 
-	saved, uerr := s.store.UpsertHost(ctx, h)
+	saved, uerr := s.store.SaveSandboxHost(ctx, h, sb.ID)
 	if uerr != nil {
 		return nil
 	}
@@ -1938,7 +1960,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	if ep.WSURL != "" {
 		inst.WSURL = ep.WSURL
 	}
-	if _, err := s.store.UpsertSandbox(ctx, inst); err != nil {
+	if _, err := s.store.UpdateSandbox(ctx, inst); err != nil {
 		return protocol.Host{}, err
 	}
 
@@ -2273,12 +2295,12 @@ func (s *Server) sleepSandboxHostIfIdle(
 		if err != nil {
 			return err
 		}
-		existing, _ := s.store.GetSandbox(stopCtx, sandboxID)
+		existing, _ := s.sandboxRecord(stopCtx, providerID, sandboxID, hostID)
 		if inst.ProviderID == "" {
 			inst.ProviderID = providerID
 		}
 		if inst.HostID == "" {
-			inst.HostID = firstString(existing.HostID, hostID, sandboxHostID(providerID, sandboxID))
+			inst.HostID = firstString(hostID, sandboxHostID(providerID, sandboxID))
 		}
 		if inst.Name == "" {
 			inst.Name = firstString(existing.Name, host.Name)
@@ -2291,7 +2313,7 @@ func (s *Server) sleepSandboxHostIfIdle(
 			inst.State = sandbox.StateStopped
 		}
 
-		savedSB, err = s.store.UpsertSandbox(stopCtx, inst)
+		savedSB, err = s.store.UpdateSandbox(stopCtx, inst)
 		if err != nil {
 			return err
 		}
@@ -3085,22 +3107,26 @@ func (s *Server) isRemoteCaptainCached(threadID string) bool {
 	return ok && meta.Kind == protocol.ThreadKindCaptain
 }
 
-func (s *Server) forgetRemoteThread(threadID string) {
+// forgetRemoteThread drops a thread of a host, but not one of the same ID on
+// another: a fork of a sandbox has the same threads.
+func (s *Server) forgetRemoteThread(hostID, threadID string) {
 	if threadID == "" {
 		return
 	}
 	s.remoteIndexMu.Lock()
-	delete(s.remoteThreads, threadID)
-	delete(s.remoteThreadMeta, threadID)
+	if owner := s.remoteThreads[threadID]; owner == "" || owner == hostID {
+		delete(s.remoteThreads, threadID)
+		delete(s.remoteThreadMeta, threadID)
+	}
 	for id, owner := range s.remoteVisuals {
-		if owner.threadID == threadID {
+		if owner.threadID == threadID && owner.hostID == hostID {
 			delete(s.remoteVisuals, id)
 		}
 	}
 	s.remoteIndexMu.Unlock()
 	if s.store != nil {
 		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = s.store.DeleteRemoteThreadHistoryCache(delCtx, threadID)
+		_ = s.store.DeleteRemoteThreadHistoryCache(delCtx, hostID, threadID)
 		cancel()
 	}
 }
@@ -3601,7 +3627,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 				if !cp.NeverStarted {
 					s.freshSandboxes.Delete(deletedHostID)
 				}
-				s.forgetRemoteThread(deletedThreadID)
+				s.forgetRemoteThread(deletedHostID, deletedThreadID)
 			}
 		} else {
 			if isActiveRemoteRealtimeHint(&cp) && s.isRemoteHost(cp.Scopes.HostID) {

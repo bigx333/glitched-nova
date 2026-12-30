@@ -1367,6 +1367,10 @@ type MemoryTopic struct {
 	ForgottenAt    *time.Time  `json:"forgottenAt,omitempty"`
 	CreatedAt      time.Time   `json:"createdAt"`
 	UpdatedAt      time.Time   `json:"updatedAt"`
+
+	// OnlyHere marks a topic that an app lists for its unsaved text alone, as the
+	// hub doesn't have it.
+	OnlyHere bool `json:"-"`
 }
 
 // Skill describes a discovered or installed agent skill (SKILL.md).

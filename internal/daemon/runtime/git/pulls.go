@@ -185,7 +185,7 @@ func isGHAuthError(stderr string) bool {
 func isGHNoRepoError(stderr string) bool {
 	lower := strings.ToLower(stderr)
 	return strings.Contains(lower, "no git remotes found") ||
-		strings.Contains(lower, "not a git repository")
+		saysNotRepo(lower)
 }
 
 // CheckAuth verifies that `gh` is installed and logged in.
@@ -268,6 +268,16 @@ func (c *PullsClient) resolveRepoFullName(ctx context.Context, repoPath string) 
 		return ident.RepoFullName
 	}
 	return ""
+}
+
+// currentName returns the name that a repository on GitHub has now. GitHub
+// forwards requests for its former ones.
+func (c *PullsClient) currentName(ctx context.Context, repo string) (string, error) {
+	if !ValidPRRepo(repo) {
+		return "", fmt.Errorf("%w: repository %q", ErrInvalidGitArg, repo)
+	}
+	out, err := c.runGHWithEnv(ctx, "", noEnterpriseEnv, "api", "--hostname", "github.com", "repos/"+repo, "--jq", ".full_name")
+	return strings.TrimSpace(string(out)), err
 }
 
 func repoFromPRURL(rawURL string) string {

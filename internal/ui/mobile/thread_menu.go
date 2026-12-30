@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -51,10 +51,15 @@ func phoneRunCall(st *state.AppState) state.RunCall {
 	}
 }
 
-// runOnHub is runBackend for what is asked of the hub on screen.
+// runOnHub is runBackend for what is asked of the hub on screen: once there is
+// another, the calls fail and onDone isn't called.
 func runOnHub(st *state.AppState, call func(ctx context.Context, hub state.Backend) error, onDone func(err error)) {
+	runOnHubWithTimeout(st, 15*time.Second, call, onDone)
+}
+
+func runOnHubWithTimeout(st *state.AppState, timeout time.Duration, call func(ctx context.Context, hub state.Backend) error, onDone func(err error)) {
 	hub, run := st.OnHub(phoneRunCall(st))
-	run(15*time.Second, func(ctx context.Context) error { return call(ctx, hub) }, onDone)
+	run(timeout, func(ctx context.Context) error { return call(ctx, hub) }, onDone)
 }
 
 // threadMenuEntry returns the entry of a thread's menu that path leads to, as
@@ -127,12 +132,17 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		}})
 	}
 
-	if canStop(st, id) {
-		rows = append(rows, threadMenuRow{key: "stop", title: "Stop run", icon: "stop.fill", do: func() { stopMobileThread(st, id) }})
+	if st.CanStop(id) {
+		rows = append(rows, threadMenuRow{key: "stop", title: "Stop run", icon: "stop.fill", do: func() { st.StopThread(run, id) }})
 	}
 	if captain && th.Status == protocol.ThreadStatusError {
 		rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: func() { st.RetryCaptain(run, th) }})
 	}
+	if _, root := panes.ThreadFolder(st, id); root != "" {
+		rows = append(rows, threadMenuRow{key: "diffs", title: "Diffs", icon: "doc.on.doc", do: func() { s.openPage(diffsPage, id) }})
+		rows = append(rows, threadMenuRow{key: "files", title: "Files", icon: "folder", do: func() { s.openFiles(id) }})
+	}
+	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {
 		return &threadMenuPage{title: "Rename", rename: &th}
 	}})
@@ -143,10 +153,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		}
 		rows = append(rows, threadMenuRow{key: "pin", title: pin, icon: "pin", do: func() { st.PinThread(run, id, !th.Pinned) }})
 	}
-	rows = append(rows, threadMenuRow{key: "copy", title: "Copy link", icon: "doc.on.doc", do: func() {
-		s.clipboard("nova://thread/" + id)
-		st.PushToast(state.ToastInfo, "Link copied", "")
-	}})
+	rows = append(rows, threadMenuRow{key: "copy", title: "Copy link", icon: "doc.on.doc", do: func() { st.CopyThreadLink(s.clipboard, id) }})
 	if !captain {
 		rows = append(rows, threadMenuRow{key: "snooze", title: "Snooze", svg: theme.GlitchedSVG("clock"), do: func() {
 			s.SnoozeTargetThreadID = id
@@ -197,17 +204,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		gone()
 	}})
 	if captain {
-		title := threadDisplayTitle(th)
-		del := threadMenuRow{key: "delete", title: "Delete", icon: "xmark"}
-		del.do = func() {
-			st.Confirm(fmt.Sprintf("Delete %q?", title), "Its messages are deleted too.", "Delete", func() {
-				// It may be a thread by now, which would be deleted as well.
-				if _, ok := s.threadMenuEntry(st, id, del); ok {
-					st.DeleteCaptain(run, id, title, gone)
-				}
-			})
-		}
-		rows = append(rows, del)
+		rows = append(rows, threadMenuRow{key: "delete", title: "Delete", icon: "xmark", do: func() {
+			st.ConfirmDeleteCaptain(run, id, threadDisplayTitle(th), gone)
+		}})
 	}
 	return rows
 }
@@ -236,16 +235,6 @@ func renderThreadMenu(st *state.AppState, s *Shell) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
 	m := s.threadMenu
-	ui.Watch(func() uint64 {
-		_ = st.TrackAll()
-		return st.HubEpoch()
-	}, func(epoch, before uint64) {
-		if epoch != before {
-			m.open.Set(false)
-			s.SnoozeSheetOpen = false
-			s.snoozeSheetSig.Set(false)
-		}
-	})
 	s.clipboard = func(text string) { c.Clipboard().SetText(text) }
 	Sheet(m.open, SheetSpec{
 		DetentsFunc: func() []float32 {

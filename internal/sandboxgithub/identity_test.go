@@ -97,3 +97,39 @@ func TestSandboxStartsAgain(t *testing.T) {
 		}
 	}
 }
+
+// Git that starts between the two writes never has the hub's name without its
+// login (CAP-171). A folder in the place of a file stops WriteGitConfig there.
+func TestNameIsThereOnlyWithTheLogin(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name     string
+		from, to Reply
+		blocked  func(Setup) string
+	}{
+		{"signed in", signedOut, ready, Setup.identity},
+		{"turned on", turnedOff, ready, Setup.identity},
+		{"signed out", ready, signedOut, Setup.gitConfig},
+		{"turned off", ready, turnedOff, Setup.gitConfig},
+	} {
+		f := newFakeNovad(t, c.from)
+		path := c.blocked(f.Setup)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.WriteGitConfig(c.to); err == nil {
+			t.Fatalf("%s: a file was written over a folder", c.name)
+		}
+		// The other file has to be written already.
+		file, want := f.gitConfig(), f.gitConfigFor(c.to)
+		if path == file {
+			file, want = f.identity(), identityFor(c.to)
+		}
+		if raw, err := os.ReadFile(file); err != nil || string(raw) != want {
+			t.Errorf("%s: %s wasn't written first: %q, %v", c.name, file, raw, err)
+		}
+	}
+}

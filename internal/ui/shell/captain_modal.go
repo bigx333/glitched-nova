@@ -35,6 +35,7 @@ func NewCaptainDialog(st *state.AppState) {
 		}
 	})
 
+	theme.CoverWhile(open)
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
 		if st == nil {
 			return

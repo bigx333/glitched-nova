@@ -31,7 +31,7 @@ func navPhone(t *testing.T) (*state.AppState, *Shell, *ui.Tester) {
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	for _, th := range st.Threads {
-		sh.MessagesLoaded[th.ID] = true
+		messagesLoaded(st, sh, th.ID)
 	}
 	return st, sh, newPhoneTester(st, sh)
 }
@@ -243,7 +243,7 @@ func TestThreadMenuLeadsBack(t *testing.T) {
 	}
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
-	press(t, tt, "Move to Machine / Sandbox")
+	pressRow(t, tt, "Move to Machine / Sandbox")
 	tapByLabel(t, tt, "boat-worker")
 	advanceFrames(tt, time.Second) // the sheet goes down
 	if sh.ActiveThreadID != "th-2" {
@@ -326,6 +326,18 @@ func TestBackKeepsNewThreadsPicks(t *testing.T) {
 	back(tt)
 	if sh.DraftSettingsOf != "n1" || sh.DraftProjectID != "proj-1" {
 		t.Errorf("the composer has the settings of %q, project %q", sh.DraftSettingsOf, sh.DraftProjectID)
+	}
+}
+
+// A chat without a project leaves none for the next new thread.
+func TestScratchChatLeavesNoProject(t *testing.T) {
+	st, sh, _ := navPhone(t)
+	th, _ := chatThread(st, "n2")
+	th.ProjectID = ""
+	sh.openThread(st, "n1")
+	sh.openThread(st, "n2")
+	if sh.startNewThread(st); sh.DraftProjectID != "" {
+		t.Fatalf("the new thread has project %q", sh.DraftProjectID)
 	}
 }
 
@@ -412,38 +424,31 @@ func TestMorePageTitlesFit(t *testing.T) {
 // lacks, each with the reason. A new one on the desktop fails the test below
 // until it is on the phone or here.
 var notOnPhone = map[string]string{
-	"pulls":             "not built yet",
-	"pull_detail":       "not built yet",
-	"threads":           "not built yet",
-	"automations":       "not built yet",
-	"automation_detail": "not built yet",
-	"drive":             "not built yet; has Artifacts, MCP and Skills too",
-	"memory":            "not built yet",
-	"explore":           "not built yet",
+	"threads": "not built yet",
+	"drive":   "not built yet; its Skills and MCP Servers are under Explore",
 
-	"settings/general":       "its phone settings are under the machines until the next change",
-	"settings/appearance":    "its phone settings are under the machines until the next change",
-	"settings/notifications": "its phone settings are under the machines until the next change",
-	"settings/profile":       "not built yet",
-	"settings/shortcuts":     "not built yet",
-	"settings/models":        "not built yet",
-	"settings/accounts":      "not built yet",
-	"settings/projects":      "not built yet",
-	"settings/import":        "not built yet",
-	"settings/instructions":  "not built yet",
-	"settings/threads":       "not built yet",
-	"settings/git":           "not built yet",
-	"settings/issue-states":  "not built yet",
-	"settings/usage":         "not built yet",
+	"settings/profile":      "not built yet",
+	"settings/shortcuts":    "not built yet",
+	"settings/models":       "not built yet",
+	"settings/accounts":     "not built yet",
+	"settings/projects":     "not built yet",
+	"settings/import":       "not built yet",
+	"settings/instructions": "not built yet",
+	"settings/threads":      "not built yet",
+	"settings/git":          "not built yet",
+	"settings/issue-states": "not built yet",
+	"settings/usage":        "not built yet",
 }
 
 // onPhone are the routes of the desktop that are no page of More on the phone.
 var onPhone = map[string]string{
-	"new":          "a new chat",
-	"thread":       "a chat",
-	"issues":       "the Issues tab",
-	"issue_detail": "the Issues tab",
-	"settings":     "More itself",
+	"new":               "a new chat",
+	"thread":            "a chat",
+	"issues":            "the Issues tab",
+	"issue_detail":      "the Issues tab",
+	"pull_detail":       "an item of the Pull requests page",
+	"settings":          "More itself",
+	"automation_detail": "an item of the automations page",
 }
 
 func TestDesktopPagesAreOnPhoneOrExplained(t *testing.T) {

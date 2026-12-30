@@ -83,15 +83,22 @@ func New() *State {
 	}
 }
 
-// OnlyDrafts returns the state without what is known, for another hub.
+// OnlyDrafts returns the state without what is known, for another hub. A review
+// keeps its text, but nobody approves there what they approved here.
 func (m *State) OnlyDrafts() *State {
 	next := New()
 	next.drafts = m.drafts
+	for _, d := range next.drafts {
+		d.Event.Set(0)
+	}
 	return next
 }
 
-func call(st *state.AppState, work func(ctx context.Context) error, done func(err error)) {
-	st.RunAsync(0, work, done)
+// call asks the hub on screen. What comes back after a switch to another one
+// is dropped.
+func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) error, done func(err error)) {
+	hub, run := st.OnHub(st.RunAsync)
+	run(0, func(ctx context.Context) error { return work(ctx, hub) }, done)
 }
 
 // Find returns the pull request id, or nil if the hub's lists don't have it.
@@ -105,7 +112,8 @@ func Find(st *state.AppState, id string) *protocol.PullRequest {
 // Drafts is what is being written about one pull request.
 type Drafts struct {
 	Chat, Comment, Review *ui.Signal[string]
-	Event                 *ui.Signal[int] // 0=Comment, 1=Approve, 2=Request Changes
+	Event                 *ui.Signal[int]    // 0=Comment, 1=Approve, 2=Request Changes
+	File                  *ui.Signal[string] // the path of the file that Review is about, on the desktop
 }
 
 // Drafts returns what is being written about the pull request prID.
@@ -115,7 +123,7 @@ func (m *State) Drafts(prID string) *Drafts {
 	}
 	d := m.drafts[prID]
 	if d == nil {
-		d = &Drafts{Chat: ui.NewSignal(""), Comment: ui.NewSignal(""), Review: ui.NewSignal(""), Event: ui.NewSignal(0)}
+		d = &Drafts{Chat: ui.NewSignal(""), Comment: ui.NewSignal(""), Review: ui.NewSignal(""), Event: ui.NewSignal(0), File: ui.NewSignal("")}
 		m.drafts[prID] = d
 	}
 	return d
@@ -266,15 +274,15 @@ func (m *State) FetchDetail(st *state.AppState, pr protocol.PullRequest, refresh
 	var checksOK bool
 	var commentsRes protocol.PRCommentsResult
 	var commentsOK bool
-	call(st, func(ctx context.Context) error {
-		getErr := st.Backend.Call(ctx, protocol.MethodPRGet, params, &detail)
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		getErr := hub.Call(ctx, protocol.MethodPRGet, params, &detail)
 		if getErr == nil && (detail.ID != "" || detail.Number > 0) {
 			detailOK = true
 		}
-		if err := st.Backend.Call(ctx, protocol.MethodPRChecks, params, &checksRes); err == nil {
+		if err := hub.Call(ctx, protocol.MethodPRChecks, params, &checksRes); err == nil {
 			checksOK = true
 		}
-		err := st.Backend.Call(ctx, protocol.MethodPRComments, params, &commentsRes)
+		err := hub.Call(ctx, protocol.MethodPRComments, params, &commentsRes)
 		if err == nil {
 			commentsOK = true
 		}
@@ -328,8 +336,8 @@ func (m *State) FetchDiff(st *state.AppState, pr protocol.PullRequest, refresh b
 	}
 	prID := pr.ID
 	var res protocol.PRDiffResult
-	call(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPRDiff, params, &res)
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPRDiff, params, &res)
 	}, func(err error) {
 		m.DiffLoading[prID] = false
 		m.DiffFetched[prID] = true
@@ -346,16 +354,20 @@ func (m *State) FetchDiff(st *state.AppState, pr protocol.PullRequest, refresh b
 	})
 }
 
+// DiffFile returns the file path as the pull request changes it, or nil if it
+// doesn't.
+func (m *State) DiffFile(prID, path string) *protocol.PullDiffFile {
+	files := m.DiffFiles[prID]
+	if i := slices.IndexFunc(files, func(f protocol.PullDiffFile) bool { return f.Path == path }); i >= 0 {
+		return &files[i]
+	}
+	return nil
+}
+
 // togglePullFileViewed marks a file as viewed or not, and back if the hub
 // refuses.
 func (m *State) ToggleViewed(st *state.AppState, prID, path string) {
-	find := func() *protocol.PullDiffFile {
-		files := m.DiffFiles[prID]
-		if i := slices.IndexFunc(files, func(f protocol.PullDiffFile) bool { return f.Path == path }); i >= 0 {
-			return &files[i]
-		}
-		return nil
-	}
+	find := func() *protocol.PullDiffFile { return m.DiffFile(prID, path) }
 	file := find()
 	if file == nil {
 		return
@@ -363,8 +375,8 @@ func (m *State) ToggleViewed(st *state.AppState, prID, path string) {
 	viewed := !file.Viewed
 	file.Viewed = viewed
 	m.DiffRev.Set(m.DiffRev.Peek() + 1)
-	call(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPRMarkViewed, protocol.PRMarkViewedParams{PullID: prID, Path: path, Viewed: viewed}, nil)
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPRMarkViewed, protocol.PRMarkViewedParams{PullID: prID, Path: path, Viewed: viewed}, nil)
 	}, func(err error) {
 		if err == nil {
 			return

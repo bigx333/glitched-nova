@@ -177,6 +177,16 @@ func (h *sleepyHub) awaitArrived(texts ...string) {
 	}
 }
 
+// awaitTurnEnd waits for the agent to be done. While it works, the next message
+// goes into that turn, and not into one of its own.
+func (h *sleepyHub) awaitTurnEnd() {
+	h.t.Helper()
+	waitUntil(h.t, "the end of the turn", func() bool {
+		th, err := h.peer.Store().GetThread(h.t.Context(), h.thread)
+		return err == nil && th.Status == protocol.ThreadStatusIdle && th.ActiveRunID == ""
+	})
+}
+
 // failWake sends a message whose machine can't be woken.
 func (h *sleepyHub) failWake(text string) protocol.QueuedMessage {
 	h.t.Helper()
@@ -531,7 +541,7 @@ func testOutOfReach(t *testing.T, providerID protocol.SandboxProviderID) {
 		}
 	}
 	// Nor does it take a copy of the chat to see the message.
-	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(t.Context(), h.thread); err != nil {
+	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(t.Context(), h.hostID, h.thread); err != nil {
 		t.Fatal(err)
 	}
 	if q := h.list().Queue; len(q) != 1 {
@@ -636,6 +646,7 @@ func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
 	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
 	h.send(protocol.MessageSendParams{Text: "one"})
 	h.awaitArrived("one")
+	h.awaitTurnEnd()
 
 	link.hold.Lock()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -762,6 +773,7 @@ func TestConnectionEndsWhileSending(t *testing.T) {
 			h.hub.SetWaitingPauses(time.Hour)
 			h.send(protocol.MessageSendParams{Text: "one"})
 			h.awaitArrived("one")
+			h.awaitTurnEnd()
 
 			link.hold.Lock()
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

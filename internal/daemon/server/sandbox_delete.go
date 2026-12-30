@@ -178,7 +178,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 				err := copy(th)
 				if isPeerNotFound(err) {
 					if !onlyAdd {
-						s.forgetRemoteThread(th.ID) // Deleted meanwhile.
+						s.forgetRemoteThread(hostID, th.ID) // Deleted meanwhile.
 					}
 				} else if err != nil {
 					mu.Lock()
@@ -238,7 +238,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 			continue
 		}
 		if _, err := cli.ThreadGet(ctx, th.ID); isPeerNotFound(err) {
-			s.forgetRemoteThread(th.ID)
+			s.forgetRemoteThread(hostID, th.ID)
 		}
 	}
 	return todo
@@ -300,41 +300,55 @@ func (s *Server) deleteSandboxKeepingChats(ctx context.Context, h protocol.Host,
 }
 
 // removeSandboxOfOtherLogin takes a sandbox out of Nova that it can't delete,
-// as its provider only shows it to another login. Nothing is deleted there.
-func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host) error {
+// as its provider only shows it to another login. Nothing is deleted there but
+// the threads in leaving, as far as the sandbox can be reached. With those, the
+// caller has just copied the other chats.
+func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host, leaving ...string) error {
 	unlock := s.sandboxDeleteLocks.Lock(h.Sandbox.SandboxID)
 	defer unlock()
 	if !s.checkSandboxGone(ctx, h) && !s.isOfOtherLogin(ctx, h) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("The sandbox %q was not removed: Nova can delete it, or can't ask its provider now.", h.Name), false)
 	}
-	s.copySandboxChats(ctx, h, nil, true) // As far as it can be reached.
+	if len(leaving) == 0 {
+		s.copySandboxChats(ctx, h, nil, true) // As far as it can be reached.
+	}
 	// That can have connected it, so that a Captain there shows or can start.
 	defer s.placements.locks.Lock(h.ID)()
 	if s.placements.arriving(h.ID, false) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("The sandbox %q was not removed: a Captain is starting on it.", h.Name), false)
 	}
-	if err := s.errIfCaptainsLinked(ctx, h, true); err != nil {
+	if err := s.errIfCaptainsLinked(ctx, h, true, leaving...); err != nil {
 		return err
 	}
-	return s.dropSandboxKeepingChats(context.WithoutCancel(ctx), h)
+	ctx = context.WithoutCancel(ctx)
+	if cli := s.hosts.ConnectedPeerClient(h.ID); cli != nil && len(leaving) > 0 {
+		takeOffSandbox(ctx, cli, leaving, 10*time.Second)
+	}
+	for _, id := range leaving {
+		if err := s.forgetThreadOf(ctx, h.ID, id); err != nil {
+			return err
+		}
+	}
+	return s.dropSandboxKeepingChats(ctx, h)
 }
 
-// isOfOtherLogin reports whether the provider shows the sandbox of h only to
-// another login, if it still exists.
+// isOfOtherLogin reports whether only another login of the provider may use the
+// sandbox of h, if it still exists.
 func (s *Server) isOfOtherLogin(ctx context.Context, h protocol.Host) bool {
 	if s.sandboxes == nil || h.Sandbox == nil || h.Sandbox.SandboxID == "" {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	_, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
-	return errors.Is(err, sandbox.ErrOtherLogin)
+	inst, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
+	return errors.Is(err, sandbox.ErrOtherLogin) || (err == nil && inst.ProviderMeta["access"] == "view")
 }
 
 // errIfCaptainsLinked refuses to take away a machine that a Captain runs on.
-// One that is gone, or out of reach with another login, can't run any.
-func (s *Server) errIfCaptainsLinked(ctx context.Context, h protocol.Host, removeOnly bool) error {
-	caps := s.activeCaptainsOnHost(ctx, h.ID)
+// One that is gone, or out of reach with another login, can't run any. Those in
+// leaving are about to be deleted.
+func (s *Server) errIfCaptainsLinked(ctx context.Context, h protocol.Host, removeOnly bool, leaving ...string) error {
+	caps := slices.DeleteFunc(s.activeCaptainsOnHost(ctx, h.ID), func(c protocol.Thread) bool { return slices.Contains(leaving, c.ID) })
 	if len(caps) == 0 || s.checkSandboxGone(ctx, h) ||
 		(removeOnly && s.hosts.ConnectedPeerClient(h.ID) == nil && s.isOfOtherLogin(ctx, h)) {
 		return nil
@@ -360,7 +374,7 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 	getCtx, cancelGet := context.WithTimeout(ctx, 8*time.Second)
 	_, getErr := s.sandboxes.Get(getCtx, h.Sandbox.ProviderID, sandboxID)
 	cancelGet()
-	if mayDelete != nil && !mayDelete() {
+	if !isSandboxNotFound(getErr) && mayDelete != nil && !mayDelete() {
 		s.noteDeleteFailed(ctx, h, errSetupInterrupted)
 		return errSetupInterrupted
 	}
@@ -385,16 +399,21 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 // come back once its owner signs in, who can then delete it.
 func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) error {
 	hostID, sandboxID := h.ID, h.Sandbox.SandboxID
+	if cur, err := s.store.GetHost(ctx, hostID); err == nil && !store.SameMachine(cur, h) {
+		hostID = "" // Another machine has that ID by now.
+	}
 	if hostID != "" {
-		if err := s.keepDeletedMachine(ctx, h); err != nil {
+		if err := s.keepDeletedMachine(ctx, h, false); err != nil {
 			return err // The host stays, so that the next look at it tries again.
 		}
-		_ = s.hosts.RemoveHost(ctx, hostID)
-		_ = s.hostSecrets.Delete(hostID)
 	}
-	_ = s.store.DeleteSandbox(ctx, sandboxID)
-	if hostID != "" {
+	if err := s.store.DeleteSandbox(ctx, h); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if hostID != "" && s.hosts.ForgetHost(ctx, hostID) {
 		s.forgetRemoteHost(hostID)
+	} else {
+		hostID = ""
 	}
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
 	if hostID != "" {
@@ -407,8 +426,16 @@ func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) e
 // noteDeleteFailed lists a sandbox that could not be deleted with the error, so
 // that the user sees that it still runs and can try again.
 func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause error) {
+	save := s.store.UpdateSandbox
 	sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID)
-	if err != nil { // Its setup failed before it was stored.
+	if err == nil && sb.ProviderID != h.Sandbox.ProviderID {
+		return // The record is of another machine.
+	}
+	if err != nil {
+		// Its setup failed before it was stored, or another call deleted it.
+		save = func(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
+			return s.store.AddSandbox(ctx, sb, 0)
+		}
 		sb = protocol.SandboxInstance{
 			ID: h.Sandbox.SandboxID, ProviderID: h.Sandbox.ProviderID, HostID: h.ID, Name: h.Name,
 			State: firstString(h.Sandbox.SandboxState, sandbox.StateError),
@@ -416,7 +443,10 @@ func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause er
 		}
 	}
 	sb.LastError = store.DeleteFailedPrefix + cause.Error()
-	saved, err := s.store.UpsertSandbox(ctx, sb)
+	saved, err := save(ctx, sb)
+	if errors.Is(err, store.ErrNotFound) {
+		return // Another call deleted it.
+	}
 	if err != nil {
 		slog.Error("record a failed sandbox delete", "sandbox", sb.ID, "err", err)
 		return
@@ -499,14 +529,43 @@ func anyLeft(threads []protocol.Thread, leaving map[string]bool) bool {
 	return false
 }
 
-func confirmThreadDelete(previews ...protocol.SandboxDeletePreview) error {
+// previewWithThreads is what deleting threads says about the sandbox h that goes
+// with them.
+func (s *Server) previewWithThreads(ctx context.Context, h protocol.Host, leaving []string) protocol.SandboxDeletePreview {
+	other := s.isOfOtherLogin(ctx, h)
+	p := s.copySandboxChats(ctx, h, leaving, other)
+	// The copy can take a while, and what is confirmed now is deleted right after.
+	if p.OnlyRemove = other || s.isOfOtherLogin(ctx, h); p.OnlyRemove {
+		_, p.MadeWith, _ = s.store.SandboxLogin(ctx, p.SandboxID)
+	}
+	return p
+}
+
+// errUnlessConfirmed refuses to delete threads until the caller has confirmed
+// what happens to each of their sandboxes.
+func errUnlessConfirmed(p protocol.ThreadDeleteParams, previews ...protocol.SandboxDeletePreview) error {
+	ask, verb := false, "delete"
 	names := make([]string, 0, len(previews))
-	for _, p := range previews {
-		names = append(names, fmt.Sprintf("%q", p.Name))
+	for _, v := range previews {
+		names = append(names, fmt.Sprintf("%q", v.Name))
+		remove := slices.Contains(p.RemoveSandboxes, v.SandboxID)
+		switch {
+		case !v.OnlyRemove: // The login can have changed since the user agreed to a removal.
+			ask = ask || remove || !p.DeleteSandbox || (v.MayLoseMessages() && !p.AllowHistoryLoss)
+		case p.DeleteSandbox && len(p.RemoveSandboxes) == 0:
+			// An app that doesn't know RemoveSandboxes would ask the same again and again.
+			return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was deleted. The sandbox %q would have to go too. %s Set removeSandboxes to [%q] to confirm that.",
+				v.Name, strings.ReplaceAll(v.Consequences(), "\n\n", " "), v.SandboxID), false)
+		default:
+			ask, verb = ask || !remove, "delete or remove"
+		}
+	}
+	if !ask {
+		return nil
 	}
 	return protocol.NewSandboxDeleteNeedsConfirm(
-		fmt.Sprintf("Nothing was deleted: this would also delete the sandbox %s, where nothing else is active.", strings.Join(names, ", ")),
-		"Set deleteSandbox to confirm, and allowHistoryLoss if messages may be lost.", previews...)
+		fmt.Sprintf("Nothing was deleted: this would also %s the sandbox %s, where nothing else is active.", verb, strings.Join(names, ", ")),
+		"Set deleteSandbox to confirm, and allowHistoryLoss if messages may be lost. Set removeSandboxes to the IDs of those that can only be removed from Nova.", previews...)
 }
 
 // deleteRemoteThread deletes a thread on another host, and its sandbox when
@@ -533,16 +592,23 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 
 	remote := protocol.IDParams{ID: p.ID}
 	if last {
-		preview := s.copySandboxChats(ctx, host, append([]string{p.ID}, with...), false)
-		if !p.DeleteSandbox || (preview.MayLoseMessages() && !p.AllowHistoryLoss) {
-			return nil, confirmThreadDelete(preview)
+		ids := slices.Concat(with, []string{p.ID})
+		preview := s.previewWithThreads(ctx, host, ids)
+		if err := errUnlessConfirmed(p, preview); err != nil {
+			return nil, err
+		}
+		if preview.OnlyRemove {
+			if err := s.removeSandboxOfOtherLogin(ctx, host, ids...); err != nil {
+				return nil, err
+			}
+			return protocol.OKResult{OK: true}, nil
 		}
 		// Take them off the sandbox first: it may turn out that it can't be
 		// deleted. That is worth a try also if not everything could be copied.
 		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil {
-			takeOffSandbox(ctx, cli, slices.Concat(with, []string{p.ID}), 10*time.Second)
+			takeOffSandbox(ctx, cli, ids, 10*time.Second)
 		}
-		if err := s.destroySandbox(ctx, host, append(with, p.ID), nil); err != nil {
+		if err := s.destroySandbox(ctx, host, ids, nil); err != nil {
 			return nil, fmt.Errorf("the sandbox %q could not be deleted: %w", preview.Name, err)
 		}
 		return protocol.OKResult{OK: true}, nil
@@ -612,7 +678,6 @@ func (s *Server) confirmSubagentSandboxes(ctx context.Context, p protocol.Thread
 		}
 	}
 	var ask []protocol.SandboxDeletePreview
-	confirmed := p.DeleteSandbox
 	for _, hostID := range order {
 		if _, gone := s.deletedMachine(hostID); gone {
 			continue
@@ -625,12 +690,7 @@ func (s *Server) confirmSubagentSandboxes(ctx context.Context, p protocol.Thread
 		for id := range leaving[hostID] {
 			ids = append(ids, id)
 		}
-		preview := s.copySandboxChats(ctx, host, ids, false)
-		confirmed = confirmed && (p.AllowHistoryLoss || !preview.MayLoseMessages())
-		ask = append(ask, preview)
+		ask = append(ask, s.previewWithThreads(ctx, host, ids))
 	}
-	if len(ask) == 0 || confirmed {
-		return nil
-	}
-	return confirmThreadDelete(ask...)
+	return errUnlessConfirmed(p, ask...)
 }

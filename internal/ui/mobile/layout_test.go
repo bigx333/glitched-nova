@@ -78,7 +78,7 @@ func TestTakeoverKeepsStopOnShortScreen(t *testing.T) {
 	}}
 	sh := NewShell()
 	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 	tt.Resize(375, 640)
 	tt.Frame()

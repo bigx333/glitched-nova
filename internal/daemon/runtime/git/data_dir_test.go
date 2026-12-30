@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // dataDirRepo is a checkout with Nova's data folder in nova/data, which git
@@ -446,6 +447,9 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	if err := d.run.Push(ctx, d.top, "", "", true); err != nil {
 		t.Fatal(err)
 	}
+	if got := d.git("rev-parse", "--abbrev-ref", "main@{upstream}"); got != "origin/main" {
+		t.Errorf("upstream = %q", got)
+	}
 	d.git("add", "-A")
 	d.git("commit", "-q", "-m", "all")
 	d.git("rm", "-r", "-q", "--cached", "nova/data")
@@ -457,7 +461,12 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	d.wantRefused("push from another worktree", d.run.Push(ctx, other, "origin", "other", false))
 	d.git("checkout", "-q", "-b", "fine", "origin/main")
 	d.git("config", "push.default", "matching")
-	d.wantRefused("push of all branches", d.run.Push(ctx, d.top, "", "", false))
+	if err := d.run.Push(ctx, d.top, "", "", false); err != nil { // Only the branch that is checked out.
+		t.Error(err)
+	}
+	if got := d.git("ls-remote", "origin"); got != d.git("rev-parse", "fine")+"\trefs/heads/fine\n"+d.git("rev-parse", "fine")+"\trefs/heads/main" {
+		t.Errorf("sent %q", got)
+	}
 	d.git("config", "push.default", "simple")
 	d.wantRefused("forced push of all branches", d.run.Push(ctx, d.top, "", "+:", false))
 	if err := d.run.Push(ctx, d.top, "", "fine", false); err != nil {
@@ -483,6 +492,110 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	d.git("init", "-q", "--bare", second)
 	d.git("config", "remote.origin.pushurl", second)
 	d.wantRefused("push to a place that hasn't got it", d.run.Push(ctx, d.top, "", "main", false))
+}
+
+// newPushRepo returns a repository whose branch main never had the data folder,
+// and the ID of a commit with it that no branch has.
+func newPushRepo(t *testing.T) (d *dataDirRepo, clean, secret string) {
+	t.Helper()
+	d = newDataDirRepo(t)
+	remote := t.TempDir()
+	d.git("init", "-q", "--bare", remote)
+	d.git("remote", "add", "origin", remote)
+	clean = d.git("rev-parse", "HEAD")
+	d.git("add", "-A")
+	secret = d.git("commit-tree", "-p", clean, "-m", "all", d.git("write-tree"))
+	d.git("reset", "-q")
+	return d, clean, secret
+}
+
+// A replacement or a graft can show another parent than the one that git sends.
+// The stored one is what is checked and pushed.
+func TestDataDirIsNotPushedWithOtherParents(t *testing.T) {
+	ctx := context.Background()
+	for _, how := range []string{"replacement", "graft"} {
+		t.Run(how, func(t *testing.T) {
+			d, clean, secret := newPushRepo(t)
+			tip := func(parent, shown string) {
+				d.git("update-ref", "HEAD", d.git("commit-tree", "-p", parent, "-m", "tip on "+parent, clean+"^{tree}"))
+				if how == "graft" {
+					d.write(".git/info/grafts", d.git("rev-parse", "HEAD")+" "+shown+"\n")
+				} else {
+					d.git("replace", "--graft", "HEAD", shown)
+				}
+			}
+			tip(secret, clean)
+			d.wantRefused("push of the parent", d.run.Push(ctx, d.top, "", "HEAD~1:refs/heads/out", false))
+			d.wantRefused("push of the branch", d.run.Push(ctx, d.top, "", "main", false))
+			tip(clean, secret)
+			// The tag is on the branch only as git shows it.
+			d.git("tag", "-a", "-m", "x", "v1", secret)
+			d.git("config", "push.followTags", "true")
+			if err := d.run.Push(ctx, d.top, "", "HEAD~1:refs/heads/out", false); err != nil {
+				t.Error(err)
+			}
+			if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/out" {
+				t.Errorf("sent %q, want only %s", got, clean)
+			}
+			// Nor is the parent sent that only git shows.
+			if err := d.run.Push(ctx, d.top, "", "main", false); err != nil {
+				t.Error(err)
+			}
+			remote := d.git("remote", "get-url", "origin")
+			if _, _, err := d.run.Run(ctx, remote, PriorityInteractive, nil, "cat-file", "-e", secret); err == nil {
+				t.Error("the remote got the commit with the data folder")
+			}
+		})
+	}
+}
+
+// Whatever names and settings there are, git gets one commit for one branch.
+func TestDataDirIsNotPushedByAnotherName(t *testing.T) {
+	ctx := context.Background()
+	d, clean, secret := newPushRepo(t)
+	push := func(ref string, setUpstream bool) {
+		t.Helper()
+		if err := d.run.Push(ctx, d.top, "", ref, setUpstream); err != nil {
+			t.Errorf("push of %q: %v", ref, err)
+		}
+	}
+	d.git("update-ref", "refs/heads/HEAD", secret)
+	d.git("tag", "main", secret)
+	d.git("config", "remote.origin.push", secret+":refs/heads/out")
+	d.git("config", "branch.autoSetupRebase", "always")
+	d.git("config", "--unset", "remote.origin.fetch")
+	push("", true)
+	if got := d.git("config", "branch.main.rebase"); got != "true" {
+		t.Errorf("branch.main.rebase = %q", got)
+	}
+	d.git("config", "--remove-section", "branch.main")
+	d.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	push("", false)
+	push("main", false)
+	push("HEAD", true)
+	push(clean+":refs/heads/fine", true)
+	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine\n"+clean+"\trefs/heads/main" {
+		t.Errorf("sent %q", got)
+	}
+	if got := d.git("rev-parse", "--abbrev-ref", "main@{upstream}"); got != "origin/main" {
+		t.Errorf("upstream = %q", got)
+	}
+	for _, ref := range []string{
+		"main:refs/heads/out", // The tag, as for git rev-parse.
+		"+main", "+main:refs/heads/out", ":", "+:", ":refs/heads/fine", "refs/heads/*:refs/heads/*",
+		"main:out", "main:refs/tags/out", "HEAD:nova:refs/heads/out", ":nova:refs/heads/out",
+		"main:refs/heads/a:refs/heads/out", "no-such-branch", "HEAD^{tree}:refs/heads/out",
+	} {
+		d.wantRefused("push of "+ref, d.run.Push(ctx, d.top, "", ref, false))
+	}
+	d.git("update-ref", "refs/heads/"+clean, secret)
+	d.wantRefused("push of a commit whose ID is a branch", d.run.Push(ctx, d.top, "", "main", false))
+	d.git("update-ref", "-d", "refs/heads/"+clean)
+	d.git("update-ref", "--no-deref", "HEAD", clean)
+	d.wantRefused("push without a branch", d.run.Push(ctx, d.top, "", "", false))
+	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine\n"+clean+"\trefs/heads/main" {
+		t.Errorf("then sent %q", got)
+	}
 }
 
 // Where the remote has the commits, Git LFS could still send the files.
@@ -837,9 +950,7 @@ func TestDataDirIsNotInNewWorktrees(t *testing.T) {
 	ctx := context.Background()
 	d := newDataDirRepo(t)
 	bin := filepath.Join(t.TempDir(), "rift")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho used >> \"$0.log\"\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, bin, "#!/bin/sh\necho used >> \"$0.log\"\nexit 1\n")
 	m := NewWorktreeManager(d.run, d.data, "")
 	m.SetRiftBinary(bin)
 	m.SetUseRift(true)
@@ -883,8 +994,15 @@ func TestDataDirIsNotInNewWorktrees(t *testing.T) {
 	if diff, err := d.run.DiffUncommitted(ctx, old, ""); err != nil || len(diff.Files) != 0 {
 		t.Errorf("diff of a worktree = %q, %v", diffPaths(diff.Files), err)
 	}
-	if _, err := d.run.Commit(ctx, old, "secrets", []string{"nova/data/secrets/env"}); !errors.Is(err, ErrDataDir) {
-		t.Errorf("commit in a worktree = %v", err)
+	// The worktree by another name, as all of macOS's temporary folder has.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(old, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{old, link} {
+		if _, err := d.run.Commit(ctx, dir, "secrets", []string{"nova/data/secrets/env"}); !errors.Is(err, ErrDataDir) {
+			t.Errorf("commit in a worktree = %v", err)
+		}
 	}
 	d.git("branch", "clean", "HEAD~1")
 	if err := d.run.Checkout(ctx, old, "clean", false); err != nil {

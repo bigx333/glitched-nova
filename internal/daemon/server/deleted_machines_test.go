@@ -705,7 +705,7 @@ func TestCleanupLeavesASandboxWithANewChat(t *testing.T) {
 		t.Errorf("threads of the sandbox = %+v, %v", left, err)
 	}
 
-	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(h.ctx, th.ID); err != nil {
+	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(h.ctx, h.hostID, th.ID); err != nil {
 		t.Fatal(err)
 	}
 	h.hub.CleanUpAfterFailedCaptain(h.hostID, "captain")
@@ -964,5 +964,22 @@ func TestSandboxThatStopsReadingDoesNotHoldUpItsDelete(t *testing.T) {
 	}
 	if state := cli.State(); state != client.StateConnected {
 		t.Errorf("connection state = %s", state)
+	}
+}
+
+func TestLateNewsOfADeletedSandboxChangesNothing(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
+	host, err := h.hub.Store().GetHost(h.ctx, h.hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.NoteSandboxGone(h.ctx, host)
+	list, err := h.cli.HostList(h.ctx, protocol.HostListParams{IncludeDisabled: true})
+	if err != nil || len(list.Hosts) != 1 || len(list.Deleted) != 0 {
+		t.Errorf("host.list = %+v, %v", list, err)
 	}
 }

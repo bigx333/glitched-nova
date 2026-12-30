@@ -39,8 +39,8 @@ func (m *State) Merge(st *state.AppState, prID string) {
 	if !ok {
 		return
 	}
-	m.sending.Run(st, "pr-"+prID, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
+	m.sending.RunOnHub(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
 			RepoPath: repoPath,
 			Number:   num,
 			Method:   "squash",
@@ -89,8 +89,8 @@ func (m *State) Do(st *state.AppState, prID string, action Action) {
 		failed = "Reopen failed"
 	}
 	var updated protocol.PullRequest
-	m.sending.Run(st, "pr-"+prID, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
+	m.sending.RunOnHub(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 			RepoPath: repoPath,
 			Number:   num,
 			Action:   string(action),
@@ -128,10 +128,26 @@ func (m *State) PostComment(st *state.AppState, prID string) {
 	}
 }
 
+// FileDraft names what is being written about one file, for Drafts and
+// Commenting.
+func FileDraft(prID, path string) string { return prID + "?" + path }
+
+// PostFileComment sends what is written about the file path.
+func (m *State) PostFileComment(st *state.AppState, prID, path string) {
+	draft := m.Drafts(FileDraft(prID, path)).Comment
+	if body := strings.TrimSpace(draft.Peek()); body != "" {
+		m.comment(st, prID, "comment-"+FileDraft(prID, path), body, path, func() { clearSent(draft, body) })
+	}
+}
+
 // comment posts body about a pull request, or about its file path.
 func (m *State) comment(st *state.AppState, prID, key, body, path string, sent func()) {
 	pr := Find(st, prID)
 	if pr == nil {
+		return
+	}
+	if path != "" && m.DiffFile(prID, path) == nil {
+		st.PushToast(state.ToastWarning, "Comment not sent", path+" is no longer part of this pull request. Your text is still there.")
 		return
 	}
 	num := pr.Number
@@ -140,8 +156,8 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 		return
 	}
 	var created protocol.PullComment
-	m.sending.Run(st, key, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
+	m.sending.RunOnHub(st, key, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
 			RepoPath: repoPath,
 			Number:   num,
 			Body:     body,
@@ -166,7 +182,7 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 		m.CommentsRev.Set(m.CommentsRev.Peek() + 1)
 		sent()
 		where := fmt.Sprintf("#%d", num)
-		if key != "comment-"+prID {
+		if path != "" {
 			where = path + " on " + where
 		}
 		st.PushToast(state.ToastSuccess, "Comment posted", where)
@@ -174,15 +190,16 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 }
 
 // SubmitReview sends the review that is written. One that is only a comment
-// is about the file path.
+// is about the file path, if there is one.
 func (m *State) SubmitReview(st *state.AppState, prID, path string) {
 	drafts := m.Drafts(prID)
 	body := strings.TrimSpace(drafts.Review.Peek())
 	ev := []string{"COMMENT", "APPROVE", "REQUEST_CHANGES"}[drafts.Event.Peek()]
-	if ev == "COMMENT" {
-		if body != "" {
-			m.comment(st, prID, "review-"+prID, body, path, func() { clearSent(drafts.Review, body) })
-		}
+	if ev == "COMMENT" && body == "" {
+		return
+	}
+	if ev == "COMMENT" && path != "" {
+		m.comment(st, prID, "review-"+prID, body, path, func() { clearSent(drafts.Review, body) })
 		return
 	}
 	pr := Find(st, prID)
@@ -195,8 +212,8 @@ func (m *State) SubmitReview(st *state.AppState, prID, path string) {
 		return
 	}
 	var rev protocol.PullReview
-	m.sending.Run(st, "review-"+prID, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPRReview, protocol.PRReviewParams{
+	m.sending.RunOnHub(st, "review-"+prID, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPRReview, protocol.PRReviewParams{
 			RepoPath: repoPath,
 			Number:   num,
 			Event:    ev,
@@ -237,15 +254,11 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 		Pull:          &protocol.PullHead{Repo: cur.RepoFullName, Number: cur.Number, Branch: cur.HeadBranch, Fork: cur.Fork},
 	}, thread.ProjectGit{})
 	var created protocol.Thread
-	hub, epoch := st.PinHub(), st.HubEpoch()
-	m.sending.Run(st, "thread-"+prID, func(ctx context.Context) error {
+	m.sending.RunOnHub(st, "thread-"+prID, func(ctx context.Context, hub state.Backend) error {
 		var err error
 		created, err = hub.CreateThread(ctx, params)
 		return err
 	}, func(err error) {
-		if epoch != st.HubEpoch() {
-			return
-		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Failed to start thread", err.Error())
 			return
@@ -293,11 +306,11 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 	var created protocol.PullRequest
 	var refreshed protocol.PRListResult
 	var refreshedOK bool
-	m.sending.Run(st, "create", func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
+	m.sending.RunOnHub(st, "create", func(ctx context.Context, hub state.Backend) error {
+		if err := hub.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
 			return err
 		}
-		if res, err := st.Backend.ListPulls(ctx, protocol.PRListParams{RepoPath: repoPath, Refresh: true}); err == nil {
+		if res, err := hub.ListPulls(ctx, protocol.PRListParams{RepoPath: repoPath, Refresh: true}); err == nil {
 			refreshed = res
 			refreshedOK = true
 		}

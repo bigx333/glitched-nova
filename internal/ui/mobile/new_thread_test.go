@@ -176,6 +176,7 @@ func TestPhoneShowsWhereANewThreadWorks(t *testing.T) {
 		{"not known", "proj-1", "New worktree · Ask for approval", protocol.GitBranchesResult{}, errors.New("timeout")},
 		{"no commit", "proj-1", "Current checkout · Ask for approval", protocol.GitBranchesResult{Current: "main"}, nil},
 		{"no Git", "proj-1", "Current checkout · Ask for approval", protocol.GitBranchesResult{}, errors.New("git for-each-ref (exit 128): fatal: not a git repository")},
+		{"a .git that leads nowhere", "proj-1", "Current checkout · Ask for approval", protocol.GitBranchesResult{}, errors.New("git for-each-ref (exit 128): fatal: gitfile does not point to a valid repository: /p/.git")},
 		{"no project", "", "Ask for approval", protocol.GitBranchesResult{}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

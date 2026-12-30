@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 type fakeCLILookup struct {
@@ -189,9 +190,7 @@ func makeFakeExec(t *testing.T, path string) string {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, path, "#!/bin/sh\n")
 	return path
 }
 
@@ -644,7 +643,7 @@ func TestServer_BackgroundCLIUpdateCheckerBroadcastsNeverAutoUpdates(t *testing.
 		CLILookup:                  lookup,
 		CLIHomeDir:                 home,
 		CLIUpdateCheckInitialDelay: 120 * time.Millisecond,
-		CLIUpdateCheckInterval:     5 * time.Second,
+		CLIUpdateCheckInterval:     500 * time.Millisecond, // The first check can be over before the test listens.
 		CLIRunUpdate: func(ctx context.Context, command, env []string) (string, error) {
 			runnerCalls.Add(1)
 			return "", nil

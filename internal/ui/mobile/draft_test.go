@@ -40,7 +40,7 @@ func typeDraft(tt *ui.Tester, sh *Shell, text string) {
 func TestPhoneKeepsADraftPerChat(t *testing.T) {
 	be, st, sh, tt, _ := pickPhone(t, "th-1", "beach.png")
 	st.Threads = append(st.Threads, protocol.Thread{ID: "th-other", Title: "Other", Status: protocol.ThreadStatusIdle, ProviderID: st.Threads[0].ProviderID, ModelID: st.Threads[0].ModelID})
-	sh.MessagesLoaded["th-other"] = true
+	messagesLoaded(st, sh, "th-other")
 	st.Touch(state.DomainThreads, state.DomainData)
 	typeDraft(tt, sh, "For the first")
 	pickFrom(t, tt, "Photos")
@@ -135,7 +135,7 @@ func TestPhoneDraftFollowsItsChat(t *testing.T) {
 	sh.openThread(st, "th-1")
 	wantDraft(t, tt, sh, "another chat meanwhile", "")
 	launched := protocol.Thread{ID: "th-paint", Title: "Paint", Status: protocol.ThreadStatusIdle}
-	sh.MessagesLoaded[launched.ID] = true
+	messagesLoaded(st, sh, launched.ID)
 	st.ApplyLaunch(protocol.Launch{ID: pending, Rev: 1, Status: protocol.LaunchDone, Thread: &launched})
 	tt.Frame()
 	sh.openThread(st, launched.ID)
@@ -171,18 +171,20 @@ func TestPhoneChatShowsThatItLoads(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	sh := NewShell()
 	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
-	sh.messagesStream = map[string]uint64{"th-1": st.ThreadStreamSeq("th-1")}
-	sh.MessagesLoading["th-1"] = 1
 	tt := newPhoneTester(st, sh)
-	if !tt.HasText("Loading messages…") || tt.HasText("What should we build?") {
-		t.Errorf("while it loads: %q", tt.Texts())
-	}
-	delete(sh.MessagesLoading, "th-1")
-	sh.MessagesLoaded["th-1"] = true
-	st.Touch(state.DomainMessages, state.DomainData)
+	loads := false
+	st.Backend = &slowLoadBackend{mockMobileBackend: &mockMobileBackend{}, meanwhile: func() {
+		loads = true
+		st.Touch(state.DomainMessages, state.DomainData)
+		tt.Frame()
+		if !tt.HasText("Loading messages…") || tt.HasText("What should we build?") {
+			t.Errorf("while it loads: %q", tt.Texts())
+		}
+	}}
+	sh.history(st, "th-1").Reload()
 	tt.Frame()
 	tt.Frame()
-	if tt.HasText("Loading messages…") || !tt.HasText("What should we build?") {
+	if !loads || tt.HasText("Loading messages…") || !tt.HasText("What should we build?") {
 		t.Errorf("an empty chat: %q", tt.Texts())
 	}
 }

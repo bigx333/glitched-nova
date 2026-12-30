@@ -91,11 +91,15 @@ type Store struct {
 	writeMu sync.Mutex
 	// deletedRemote are remote threads deleted since the start, with their host,
 	// guarded by writeMu, so that a copy still being made doesn't come back.
-	deletedRemote map[string]string
+	deletedRemote map[[2]string]bool
 	// closedReplicas holds {host, thread} pairs no longer copied; see CloseReplicas.
 	closedReplicas map[[2]string]bool
-	artifactMu     sync.Mutex
-	writer         *sqlite.DB
+	// removedSandboxes has the value of sandboxRemovals after each sandbox was
+	// removed, guarded by writeMu; see AddSandbox.
+	removedSandboxes map[[2]string]uint64
+	sandboxRemovals  atomic.Uint64
+	artifactMu       sync.Mutex
+	writer           *sqlite.DB
 
 	// readerMu guards reader lifecycle; readerPool holds idle ReadOnly connections.
 	readerMu   sync.RWMutex
@@ -166,6 +170,7 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 		busyTimeout: busyTimeout,
 		writer:      writer,
 	}
+	s.removedSandboxes = make(map[[2]string]uint64)
 
 	if err := s.migrate(ctx); err != nil {
 		return nil, fmt.Errorf("store: migrate: %w", err)

@@ -18,6 +18,7 @@ import (
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
@@ -75,33 +76,17 @@ type chatViewState struct {
 	MarkdownColors     theme.Overrides
 	MarkdownRev        *ui.Signal[int]
 	NotifPreviews      state.PlainPreviewCache
-	HistoryLoaded      bool
-	HistoryLoading     bool
-	CacheHistoryLoaded bool
-	HubCacheChecked    bool
-	HubCacheLoading    bool
-	HistoryHasMore     *ui.Signal[bool]
-	HistoryError       string
-	HistoryFailed      *ui.Signal[string] // why the messages can't be shown, once Nova gave up
-	HistoryStale       bool               // read them again once the reading under way is done
-	Closed             bool               // the view is gone: what it still reads may be older than what a new view of the thread read
-	HistoryRetryAfter  time.Time
-	HistoryFailures    int
+	History            *chat.History
 	OlderLoading       *ui.Signal[bool]
 	TocOpen            *ui.Signal[bool]
 	TocTab             *ui.Signal[string]
 	TocScrolledTo      string
-	LastConn           state.ConnectionStatus
 	VisualChrome       map[string]*visuals.ChromeState
 	VisualWidgetStates map[string]*visuals.WidgetState
 	VisualSpecs        map[string]*cachedWidgetSpec
 	VisualSpecRev      *ui.Signal[uint64]
 	VisualImages       *visuals.ImageCache
 }
-
-// historyRetryPause is how long a chat waits after its messages couldn't be
-// loaded for the first time. It doubles.
-var historyRetryPause = 2 * time.Second
 
 func newChatViewState() *chatViewState {
 	return &chatViewState{
@@ -120,8 +105,6 @@ func newChatViewState() *chatViewState {
 		EditDraft:          ui.NewSignal(""),
 		CopiedMsgID:        ui.NewSignal(""),
 		OpenAnnotation:     ui.NewSignal(""),
-		HistoryHasMore:     ui.NewSignal(false),
-		HistoryFailed:      ui.NewSignal(""),
 		OlderLoading:       ui.NewSignal(false),
 		TocOpen:            ui.NewSignal(false),
 		TocTab:             ui.NewSignal(""),
@@ -223,8 +206,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(canvasBgFn), mygostyle.Overflow(mygostyle.Clip))
 
 	ts := newChatViewState()
+	ts.History = chat.NewHistory(st, threadID)
 	ui.OnCleanup(func() {
-		ts.Closed = true
+		ts.History.Close()
 		if ts.VisualImages != nil {
 			ts.VisualImages.Close()
 		}
@@ -291,163 +275,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		}
 	})
 
-	// Lazily load persisted thread history (messages, turn items, pending requests,
-	// queued messages) from the daemon when opening a thread or reconnecting.
-	// Never query the daemon for client-side pending launch placeholder IDs.
-	isPending := state.IsPendingLaunchID(threadID)
-	var maybeLoadHistory func()
-	reloadHistory := func() {
-		ts.HistoryStale = ts.HistoryLoading
-		ts.HistoryLoaded = false
-		ts.HistoryError = ""
-		ts.HistoryFailures = 0
-		ts.HistoryRetryAfter = time.Time{}
-		maybeLoadHistory()
-	}
-	maybeLoadHistory = func() {
-		if st.Connection == state.ConnConnected && ts.LastConn != state.ConnConnected {
-			ts.HistoryLoaded = false
-			ts.HubCacheChecked = false
-			ts.HistoryError = ""
-			ts.HistoryFailures = 0
-			ts.HistoryRetryAfter = time.Time{}
-		}
-		ts.LastConn = st.Connection
-		if threadID == "" || isPending || st.Backend == nil {
-			return
-		}
-		cache, hasCache := st.Backend.(state.LocalHistoryCache)
-		var localCachedSeq int64
-		if hasCache && !ts.HistoryLoaded && !ts.CacheHistoryLoaded && len(st.ActiveMessages[threadID]) == 0 {
-			ts.CacheHistoryLoaded = true
-			if cached, ok := cache.LoadCachedMessages(protocol.MessageListParams{
-				ThreadID: threadID,
-				Limit:    200,
-			}); ok {
-				localCachedSeq = cached.HighSeq
-				if len(cached.Messages) > 0 || len(cached.TurnItems) > 0 || len(cached.Requests) > 0 || len(cached.Queue) > 0 || len(cached.ReplyActions) > 0 {
-					ts.HistoryHasMore.Set(cached.HasMore)
-					st.ApplyMessageList(threadID, cached)
-				}
-			}
-		}
-		if st.Connection != state.ConnConnected {
-			return
-		}
-		if st.ThreadBoatStatus(threadID).DeferReads {
-			if hasCache && !ts.HistoryLoaded && !ts.HubCacheChecked && !ts.HubCacheLoading {
-				ts.HubCacheLoading = true
-				tid := threadID
-				sinceSeq := localCachedSeq
-				var loaded protocol.MessageListResult
-				runBackend(st, func(ctx context.Context) error {
-					res, err := cache.FetchHubCachedMessages(ctx, protocol.MessageListParams{
-						ThreadID:  tid,
-						Limit:     200,
-						CacheOnly: true,
-						SinceSeq:  sinceSeq,
-					})
-					if err != nil {
-						return err
-					}
-					loaded = res
-					return nil
-				}, func(err error) {
-					if ts.Closed {
-						return
-					}
-					ts.HubCacheLoading = false
-					ts.HubCacheChecked = true
-					if err == nil && !ts.HistoryLoaded {
-						if loaded.Unchanged && len(st.ActiveMessages[tid]) > 0 {
-							if loaded.HasMore && len(st.ActiveMessages[tid]) <= 200 {
-								ts.HistoryHasMore.Set(true)
-							}
-						} else if len(loaded.Messages) > 0 || len(loaded.TurnItems) > 0 || len(loaded.Requests) > 0 || len(loaded.Queue) > 0 || len(loaded.ReplyActions) > 0 {
-							ts.HistoryHasMore.Set(loaded.HasMore)
-							st.ApplyMessageList(tid, loaded)
-						}
-					}
-				})
-			}
-			return
-		}
-		if ts.HistoryLoaded || ts.HistoryLoading || ts.HistoryFailures >= 3 ||
-			(!ts.HistoryRetryAfter.IsZero() && time.Now().Before(ts.HistoryRetryAfter)) {
-			return
-		}
-		ts.HistoryLoading = true
-		tid := threadID
-		var loaded protocol.MessageListResult
-		runBackend(st, func(ctx context.Context) error {
-			res, err := st.Backend.ListMessages(ctx, protocol.MessageListParams{
-				ThreadID: tid,
-				Limit:    200,
-			})
-			if err != nil {
-				return err
-			}
-			loaded = res
-			return nil
-		}, func(err error) {
-			if ts.Closed {
-				return
-			}
-			ts.HistoryLoading = false
-			if err == nil {
-				ts.HistoryLoaded = true
-				ts.HistoryError = ""
-				ts.HistoryFailures = 0
-				ts.HistoryRetryAfter = time.Time{}
-				ts.HistoryFailed.Set("")
-				if st.UpToDate(tid, loaded) {
-					if loaded.HasMore && len(st.ActiveMessages[tid]) <= 200 {
-						ts.HistoryHasMore.Set(true)
-					}
-				} else {
-					if msgs := st.ActiveMessages[tid]; !(loaded.HasMore && len(msgs) > 0 && len(loaded.Messages) > 0 && msgs[0].CreatedAt.Before(loaded.Messages[0].CreatedAt)) {
-						// Else older pages are here already, and know if there's more.
-						ts.HistoryHasMore.Set(loaded.HasMore)
-					}
-					st.ApplyMessageList(tid, loaded)
-				}
-				hydrateThreadVisualsAsync(st, tid)
-				if ts.HistoryStale {
-					reloadHistory()
-				}
-			} else if errors.Is(err, state.ErrBackendUnavailable) {
-				ts.HistoryLoaded = true
-			} else {
-				ts.HistoryFailures++
-				ts.HistoryError = err.Error()
-				backoff := min(historyRetryPause<<min(ts.HistoryFailures-1, 4), 30*time.Second)
-				ts.HistoryRetryAfter = time.Now().Add(backoff)
-				if ts.HistoryFailures >= 3 {
-					ts.HistoryLoaded = true
-					ts.HistoryFailed.Set(err.Error())
-				}
-			}
-		})
-	}
-	c.Post(maybeLoadHistory)
-	ui.Watch(func() uint64 {
-		return st.Track(state.DomainData, state.DomainNav, state.DomainThreads, state.DomainConnection)
-	}, func(_, _ uint64) {
-		maybeLoadHistory()
-	})
-	// Pieces of a reply that the hub sent while the link was down don't come
-	// again, so once events flow, or a piece turns out to be missing, the
-	// messages are read again. The hub stores text a moment after it sends it.
-	ui.Watch(func() [2]uint64 {
-		st.Track(state.DomainConnection, state.DomainThreads)
-		st.TrackThreadMessages(threadID)
-		return [2]uint64{st.TextGaps(threadID), st.ThreadStreamSeq(threadID)}
-	}, func(now, before [2]uint64) {
-		if isPending || now == before {
-			return
-		}
-		c.After(200*time.Millisecond, reloadHistory)
-	})
+	// Placeholders of threads that still start have nothing to load.
+	ts.History.OnLoaded = func() { hydrateThreadVisualsAsync(st, threadID) }
+	ts.History.Watch()
 
 	isRunningFn := func() bool {
 		st.Track(state.DomainThreads)
@@ -514,33 +344,14 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		})
 	}
 
-	compactThread := func() {
-		st.PushToast(state.ToastInfo, "Compacting the context", "The agent summarizes earlier turns. This may take a few minutes.")
-		runBackend(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodThreadCompact, protocol.ThreadCompactParams{
-				ThreadID: threadID,
-			}, nil)
-		}, func(err error) {
-			if err != nil {
-				st.PushToast(state.ToastError, "The context wasn't compacted", err.Error())
-				return
-			}
-			reloadHistory()
-			st.PushToast(state.ToastInfo, "Context compacted", "Earlier turns summarized.")
-		})
-	}
+	compactThread := func() { st.CompactThread(threadID, ts.History.Reload) }
 
 	forkCurrentThread := func() {
 		forkThread(st, threadID, "")
 	}
 
 	rollbackCurrentThread := func(checkpointID string) {
-		rollbackThread(st, threadID, checkpointID, func() {
-			ts.HistoryLoaded = false
-			ts.HistoryError = ""
-			ts.HistoryFailures = 0
-			ts.HistoryRetryAfter = time.Time{}
-		})
+		rollbackThread(st, threadID, checkpointID, ts.History.Reload)
 	}
 
 	root.Children(func() {
@@ -552,7 +363,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		renderThreadActionHeader(st, cs, threadID, forkCurrentThread, func() {
 			rollbackCurrentThread("")
 		})
-		renderBoatSleepBanner(st, threadID, func() bool { return len(entriesFn()) > 0 })
+		renderHistoryNotice(st, ts.History, threadID, func() bool { return len(entriesFn()) > 0 })
 
 		// 1. Timeline area (virtualized List + scroll-edge fade + right-edge message TOC rail + floating Jump to latest pill)
 		timelineWrap := ui.Row().Key("chat-tl-wrap-"+threadID).
@@ -570,42 +381,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						if th, ok := st.FindThread(threadID); ok && th != nil && th.Title != "" {
 							title = th.Title
 						}
-						st.Track(state.DomainData)
-						boat := st.ThreadBoatStatus(threadID)
-						if boat.DeferReads && boat.Detail != "" {
-							heading := boat.Label
-							if heading == "" {
-								heading = title
-							}
-							var wakeAction func()
-							if boat.CanWake || boat.CanConnect {
-								th, _ := st.FindThread(threadID)
-								hostID := ""
-								if th != nil {
-									hostID = th.HostID
-								}
-								btnLabel := "Wake machine"
-								if boat.CanConnect {
-									btnLabel = "Reconnect"
-								}
-								wakeAction = func() {
-									theme.Button("chat-empty-boat-wake-"+threadID, theme.ButtonSpec{
-										Variant: theme.ButtonSecondary,
-										Label:   btnLabel,
-									}).OnClick(func() {
-										WakeBoatHost(st, hostID)
-									})
-								}
-							}
-							theme.EmptyState(boat.Icon(), heading, boat.Detail, wakeAction)
-						} else if why := ts.HistoryFailed.Get(); why != "" {
-							theme.EmptyState("exclamationmark.triangle", "The messages couldn't be loaded", why, func() {
-								theme.Button("chat-history-retry-"+threadID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Try Again"}).
-									OnClick(func() {
-										ts.HistoryFailed.Set("")
-										reloadHistory()
-									})
-							})
+						st.Track(state.DomainData, state.DomainMessages, state.DomainConnection)
+						if n := ts.History.Notice(); n.Title != "" {
+							theme.EmptyState(n.Icon, n.Title, n.Detail, historyAction(st, ts.History, "chat-empty-history-"+threadID, n, theme.SizeDefault))
 						} else {
 							theme.EmptyState("bubble.left.and.bubble.right", title, "Send a prompt below or type / for commands and @ to reference files.", nil)
 						}
@@ -654,7 +432,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 								return
 							}
 						}
-						if ts.OlderLoading.Get() || !ts.HistoryLoaded {
+						if ts.OlderLoading.Get() || !ts.History.Loaded() {
 							return
 						}
 						more := ts.hasMore(st, threadID)

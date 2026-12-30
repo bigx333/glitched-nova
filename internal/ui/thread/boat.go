@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -89,37 +90,43 @@ func renderBoatHeaderStatus(st *state.AppState, threadID string) {
 	})
 }
 
-// renderBoatSleepBanner shows a compact status strip above loaded messages when
-// the thread's Boat VM is asleep, archiving, waking, or disconnected.
-func renderBoatSleepBanner(st *state.AppState, threadID string, hasEntries func() bool) {
-	if st == nil {
-		return
+// historyAction is the button that may bring the messages n says are missing,
+// or nil.
+func historyAction(st *state.AppState, h *chat.History, key string, n chat.Notice, size theme.Size) func() {
+	if n.Action == "" {
+		return nil
 	}
-	type bannerKey struct {
-		hostID string
-		status state.BoatStatus
-		show   bool
+	label := n.Action
+	if n.HostID == "" {
+		label = "Try Again"
 	}
-	ui.DynamicOn(func() bannerKey {
-		st.Track(state.DomainThreads, state.DomainData)
-		th, ok := st.FindThread(threadID)
-		if !ok || th == nil || th.HostID == "" {
-			return bannerKey{}
+	return func() {
+		theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: size, Label: label, Loading: n.Busy, Disabled: n.Busy}).OnClick(func() {
+			if n.HostID != "" {
+				WakeBoatHost(st, n.HostID)
+			} else {
+				h.TryAgain()
+			}
+		})
+	}
+}
+
+// renderHistoryNotice shows a compact strip above the rows of a chat while
+// messages may be missing, as when the thread's machine sleeps.
+func renderHistoryNotice(st *state.AppState, h *chat.History, threadID string, hasEntries func() bool) {
+	ui.DynamicOn(func() chat.Notice {
+		st.Track(state.DomainThreads, state.DomainData, state.DomainMessages, state.DomainConnection)
+		st.TrackThreadMessages(threadID)
+		if !hasEntries() {
+			return chat.Notice{}
 		}
-		status := st.BoatHostStatus(th.HostID)
-		return bannerKey{
-			hostID: th.HostID,
-			status: status,
-			show:   status.DeferReads && hasEntries(),
-		}
-	}, func(bk bannerKey) {
-		if !bk.show || bk.status.Label == "" {
+		return h.Notice()
+	}, func(n chat.Notice) {
+		if n.Title == "" {
 			return
 		}
-		status := bk.status
-		hostID := bk.hostID
 		iconColor := style.Palette.TextMuted
-		switch status.Tone {
+		switch n.Tone {
 		case theme.ToneWarning:
 			iconColor = style.Palette.Warning
 		case theme.ToneDanger:
@@ -127,26 +134,26 @@ func renderBoatSleepBanner(st *state.AppState, threadID string, hasEntries func(
 		case theme.ToneSuccess:
 			iconColor = style.Palette.Success
 		}
-		ui.Row().Key("chat-boat-banner-"+threadID).
+		ui.Row().Key("chat-history-notice-"+threadID).
 			Style(
 				style.Width(style.Fill),
 				style.Padding(theme.Space6, theme.Space16),
 				style.Align(style.Center),
 				style.Justify(style.SpaceBetween),
 				style.Gap(theme.Space8),
-				style.Background(func() style.Color { return theme.Current().Tone(status.Tone).Soft }),
+				style.Background(func() style.Color { return theme.Current().Tone(n.Tone).Soft }),
 				style.NoShrink(true),
 			).
 			Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-					theme.Icon(status.Icon(), 12, iconColor)
-					theme.SmallStrong.Apply(ui.Text(status.Label)).Style(
-						style.TextColor(func() style.Color { return theme.Current().Tone(status.Tone).Ink }),
+					theme.Icon(n.Icon, 12, iconColor)
+					theme.SmallStrong.Apply(ui.Text(n.Title)).Style(
+						style.TextColor(func() style.Color { return theme.Current().Tone(n.Tone).Ink }),
 						style.SingleLine(true),
 						style.NoShrink(true),
 					)
-					if status.Detail != "" {
-						theme.Small.Apply(ui.Text("· "+status.Detail)).Style(
+					if n.Detail != "" {
+						theme.Small.Apply(ui.Text("· "+n.Detail)).Style(
 							style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
 							style.SingleLine(true),
 							style.Grow(1),
@@ -154,18 +161,8 @@ func renderBoatSleepBanner(st *state.AppState, threadID string, hasEntries func(
 						)
 					}
 				})
-				if status.CanWake || status.CanConnect {
-					btnLabel := "Wake machine"
-					if status.CanConnect {
-						btnLabel = "Reconnect"
-					}
-					theme.Button("chat-boat-banner-wake-"+threadID, theme.ButtonSpec{
-						Variant: theme.ButtonSecondary,
-						Size:    theme.SizeCompact,
-						Label:   btnLabel,
-					}).OnClick(func() {
-						WakeBoatHost(st, hostID)
-					})
+				if act := historyAction(st, h, "chat-history-notice-action-"+threadID, n, theme.SizeCompact); act != nil {
+					act()
 				}
 			})
 	})

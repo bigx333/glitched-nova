@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,14 +11,13 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func openShell(t *testing.T, cli *client.Client, script string) *client.TerminalConn {
 	t.Helper()
 	program := filepath.Join(t.TempDir(), "shell")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, program, "#!/bin/sh\n"+script+"\n")
 	sess, err := cli.TerminalCreate(t.Context(), protocol.TerminalCreateParams{Cwd: t.TempDir(), Shell: program, Cols: 120, Rows: 32})
 	if err != nil {
 		t.Fatal(err)
@@ -96,5 +94,22 @@ func TestShellFloodSizeAndExitCode(t *testing.T) {
 	_ = other.Close()
 	if out := string(first[:n]) + string(readAll(t, conn)); !strings.Contains(out, "40 60") || !strings.Contains(out, "40 100") {
 		t.Fatalf("the sizes of two windows on one shell: %q", out)
+	}
+}
+
+// The daemon says on the stream that it has no such shell, not on the attach.
+func TestAttachToAShellThatIsNotThere(t *testing.T) {
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	conn, err := cli.OpenTerminalConn(t.Context(), client.TerminalConnOptions{TerminalID: "term_none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if readAll(t, conn); !conn.Missing() {
+		t.Error("the shell doesn't count as missing")
+	}
+	if there := openShell(t, cli, "exit 0"); len(readAll(t, there)) != 0 || there.Missing() {
+		t.Error("a shell that was there counts as missing")
 	}
 }

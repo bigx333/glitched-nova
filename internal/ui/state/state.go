@@ -226,6 +226,7 @@ type AppState struct {
 
 	winMu sync.RWMutex
 	win   *mygo.Window
+	cards *func() string // Of the chat on the screen, see ShowCards.
 
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
@@ -239,6 +240,10 @@ type AppState struct {
 	rosterGen atomic.Uint64
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
+	// See MachineAsk. The last two are the newest answers that show.
+	machineAsks, machineChanges atomic.Uint64
+	hostsShown, sandboxesShown  uint64
+	machinesSaved               chan struct{} // closed once the last ones are
 	// The place last gone to, not by Back or a tab, and how many before it.
 	visited string
 	visits  uint64
@@ -289,7 +294,7 @@ type AppState struct {
 	// settingPicks has the unanswered changes per thread (see
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
-	issueMoves   map[string]bool // the issues whose move is unanswered
+	issueEdits   map[issueOnHub]*issueEdits
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
@@ -326,6 +331,7 @@ type AppState struct {
 	Projects  []protocol.Project
 	Worktrees []protocol.Worktree
 	Threads   []protocol.Thread
+	Archived  ArchivedThreads
 	// Subagents holds the synced kind=subagent threads, kept apart from
 	// Threads so the top-level thread list never shows them.
 	Subagents []protocol.Thread
@@ -339,7 +345,7 @@ type AppState struct {
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
 	hostStreamSeq  map[string]uint64 // the same for hosts that are back, see ThreadStreamSeq
-	heldText       map[string][]textPiece // pieces of replies that wait, by message
+	heldText       map[string]*heldText // pieces of replies that wait, by message
 	textGaps       map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.
@@ -427,11 +433,11 @@ type AppState struct {
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
 	prefsSaveMu             sync.Mutex
-	pendingPrefs            *protocol.AppPreferences
-	pendingPrefsDone        []func(error)
+	pendingPrefs            []*prefsSave
 	prefsSeq                atomic.Uint64            // saves begun and ended
 	hubPrefs                *protocol.AppPreferences // what the hub has, as far as known
 	prefsSaving             bool
+	prefsAwaited            bool // See AwaitHubPreferences.
 	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
 	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
 	OnOpenWorkspaceFile func(threadID, path string, line int) string
@@ -439,6 +445,10 @@ type AppState struct {
 	// (its browser pages) can go: its id as RemoveThread drops it, or ""
 	// for every thread on a hub switch. Wiring, kept across hub switches.
 	OnThreadGone func(threadID string)
+
+	// EndSignIn ends the last sign-in at a sandbox provider, if it still runs.
+	// It was begun for the hub on screen, and ends with a switch.
+	EndSignIn func()
 	// BeforeCloseShell, when set, ends the shell of a tab that the user closes
 	// and then calls closeTab, or doesn't if they want to keep it.
 	BeforeCloseShell func(threadID, tabID string, closeTab func())
@@ -979,6 +989,7 @@ func (s *AppState) UpsertHost(h protocol.Host) {
 	if s == nil || h.ID == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	if idx := slices.IndexFunc(s.Hosts, func(c protocol.Host) bool { return c.ID == h.ID }); idx >= 0 {
 		s.Hosts[idx] = h
 		s.Touch(DomainData)
@@ -998,6 +1009,7 @@ func (s *AppState) RemoveHost(id string) {
 	if s == nil || id == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	s.Hosts = slices.DeleteFunc(s.Hosts, func(h protocol.Host) bool { return h.ID == id })
 	s.Touch(DomainData)
 }
@@ -1007,6 +1019,7 @@ func (s *AppState) UpsertSandbox(sb protocol.SandboxInstance) {
 	if s == nil || sb.ID == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	if idx := slices.IndexFunc(s.Sandboxes, func(c protocol.SandboxInstance) bool { return c.ID == sb.ID }); idx >= 0 {
 		s.Sandboxes[idx] = sb
 		s.Touch(DomainData)
@@ -1021,6 +1034,7 @@ func (s *AppState) RemoveSandbox(id string) {
 	if s == nil || id == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	s.Sandboxes = slices.DeleteFunc(s.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == id })
 	s.Touch(DomainData)
 }
@@ -1577,7 +1591,7 @@ func (s *AppState) UpsertWorktree(wt protocol.Worktree) {
 }
 
 // FindThread returns a pointer to the cached thread by ID (searching Threads,
-// Captains and Subagents).
+// Captains, Subagents and the archived threads).
 func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 	for i := range s.Threads {
 		if s.Threads[i].ID == id {
@@ -1592,6 +1606,11 @@ func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 	for i := range s.Subagents {
 		if s.Subagents[i].ID == id {
 			return &s.Subagents[i], true
+		}
+	}
+	for i := range s.Archived.List {
+		if s.Archived.List[i].ID == id {
+			return &s.Archived.List[i], true
 		}
 	}
 	return nil, false
@@ -1644,6 +1663,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == id })
 	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
 	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
+	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -2410,6 +2430,9 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			have[cur.ID] = true
 		}
 	}
+	if !res.HasMore && !res.Cached {
+		s.NoEarlierMessages(threadID)
+	}
 	merged = append(older, merged...)
 	sortMessagesByCreatedAt(merged)
 	sending, sendingQueue := s.stillSending(existing, s.QueuedMessages[threadID], res)
@@ -2628,6 +2651,9 @@ func (s *AppState) NoteEarlierMessages(threadID string) {
 	}
 }
 
+// NoEarlierMessages says that the hub has none from before the oldest one here.
+func (s *AppState) NoEarlierMessages(threadID string) { delete(s.earlierThan, threadID) }
+
 // UpToDate reports whether res, the latest page, changes nothing here.
 func (s *AppState) UpToDate(threadID string, res protocol.MessageListResult) bool {
 	return res.Unchanged && len(s.ActiveMessages[threadID]) > 0 && (s.afterCopy[threadID] == "" || len(res.Messages) == 0)
@@ -2792,6 +2818,12 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 	for i := range s.Subagents {
 		if s.Subagents[i].ID == threadID {
 			fn(&s.Subagents[i])
+			found = true
+		}
+	}
+	for i := range s.Archived.List {
+		if s.Archived.List[i].ID == threadID {
+			fn(&s.Archived.List[i])
 			found = true
 		}
 	}

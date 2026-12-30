@@ -278,6 +278,45 @@ func estimateContextUsage(st *state.AppState, threadID string) *protocol.Context
 	}
 }
 
+// ContextMeter is what a thread's context meter shows, with its colors.
+type ContextMeter struct {
+	contextMeterModel
+	Dot   style.Color // the pill's dot: faint until the window fills up
+	Ink   style.Color
+	meter style.Color // the used pill when no breakdown is known
+}
+
+// ContextMeterOf follows the context usage of a thread. The desktop and the
+// phone both draw it. width is that of the bar in its details.
+func ContextMeterOf(st *state.AppState, threadID string, width func() float32) func() ContextMeter {
+	c := ui.Current()
+	return func() ContextMeter {
+		var usage *protocol.ContextUsage
+		if st != nil {
+			st.Track(state.DomainThreads, state.DomainTheme)
+			st.TrackThreadMessages(threadID)
+			if th, ok := st.FindThread(threadID); ok {
+				usage = th.ContextUsage
+			}
+		}
+		p := threadPaletteCtx(c, st)
+		estimated := usage == nil
+		if estimated {
+			usage = estimateContextUsage(st, threadID)
+		}
+		s := ContextMeter{contextMeterModel: buildContextMeterModel(usage, estimated, width())}
+		s.Dot, s.Ink, s.meter = p.TextFaint, p.TextMuted, p.Accent
+		if s.Pct >= 85 {
+			t := p.Tone(theme.ToneDanger)
+			s.Dot, s.Ink, s.meter = t.Solid, t.Ink, t.Solid
+		} else if s.Pct >= 65 {
+			t := p.Tone(theme.ToneWarning)
+			s.Dot, s.Ink, s.meter = t.Solid, t.Ink, t.Solid
+		}
+		return s
+	}
+}
+
 // renderContextMeter renders the token-usage pill and its breakdown popover
 // with the Compact button.
 func renderContextMeter(st *state.AppState, cs *composerState, threadID string, onCompact func()) {
@@ -288,45 +327,8 @@ func renderContextMeter(st *state.AppState, cs *composerState, threadID string, 
 		}
 		return threadPaletteCtx(c, st)
 	}
-	type meterSnapshot struct {
-		contextMeterModel
-		dot   style.Color // pill dot: faint until the window fills up
-		fg    style.Color
-		meter style.Color // the used pill when no breakdown is known
-	}
-	snapFn := func() meterSnapshot {
-		if st != nil {
-			st.Track(state.DomainThreads)
-			st.TrackThreadMessages(threadID)
-		}
-		p := pFn()
-		var usage *protocol.ContextUsage
-		if st != nil {
-			if th, ok := st.FindThread(threadID); ok {
-				usage = th.ContextUsage
-			}
-		}
-		estimated := usage == nil
-		if estimated {
-			usage = estimateContextUsage(st, threadID)
-		}
-		s := meterSnapshot{contextMeterModel: buildContextMeterModel(usage, estimated, contextTrackWidth)}
-		s.dot, s.fg, s.meter = p.TextFaint, p.TextMuted, p.Accent
-		if s.Pct >= 85 {
-			t := p.Tone(theme.ToneDanger)
-			s.dot, s.fg, s.meter = t.Solid, t.Ink, t.Solid
-		} else if s.Pct >= 65 {
-			t := p.Tone(theme.ToneWarning)
-			s.dot, s.fg, s.meter = t.Solid, t.Ink, t.Solid
-		}
-		return s
-	}
-	colorFor := func(s meterSnapshot, p theme.Palette, id string) style.Color {
-		if id == contextUsedID {
-			return s.meter
-		}
-		return p.ContextSegmentColor(id)
-	}
+	width := func() float32 { return contextTrackWidth }
+	snapFn := ContextMeterOf(st, threadID, width)
 
 	anchor := theme.ButtonFrame("ctx-meter-"+threadID, theme.ButtonGhost, theme.SizeDefault, false).
 		Ref(&cs.ContextEl).
@@ -347,11 +349,12 @@ func renderContextMeter(st *state.AppState, cs *composerState, threadID string, 
 		cs.ShowContextPop.Set(!cs.ShowContextPop.Peek())
 	})
 	anchor.Children(func() {
-		theme.Dot(ui.Untrack(snapFn).dot).Style(style.Background(func() style.Color { return snapFn().dot }))
+		theme.Dot(ui.Untrack(snapFn).Dot).Style(style.Background(func() style.Color { return snapFn().Dot }))
 		theme.Tabular(theme.SmallStrong.Apply(ui.Text(func() string { return snapFn().ShortLabel }))).
-			Style(style.TextColor(func() style.Color { return snapFn().fg }), style.SingleLine(true))
+			Style(style.TextColor(func() style.Color { return snapFn().Ink }), style.SingleLine(true))
 	})
 
+	theme.CoverWhile(cs.ShowContextPop)
 	ui.Popover(anchor, cs.ShowContextPop, func(panel ui.Element) {
 		panel.Key("ctx-pop-" + threadID)
 		ui.Column().Style(style.Width(contextPopoverWidth), style.Padding(theme.Space16), style.Gap(theme.Space12)).Children(func() {
@@ -359,104 +362,10 @@ func renderContextMeter(st *state.AppState, cs *composerState, threadID string, 
 				theme.BodyStrong.Apply(ui.Text("Context")).
 					Style(style.TextColor(func() style.Color { return pFn().Text }))
 				theme.Tabular(theme.Small.Apply(ui.Text(func() string { return snapFn().HeaderValue }))).
-					Style(style.TextColor(func() style.Color { return snapFn().fg }))
+					Style(style.TextColor(func() style.Color { return snapFn().Ink }))
 			})
 
-			ui.Show(func() bool { return snapFn().LimitKnown }, func() {
-				ui.Column().Style(style.Width(contextTrackWidth), style.Height(contextTickHeight), style.Justify(style.Center)).Children(func() {
-					ui.Row().Style(
-						style.Width(contextTrackWidth),
-						style.Height(contextBarHeight),
-						style.Gap(func() float32 { return snapFn().BarGap }),
-					).
-						Role(ui.RoleMeter).
-						Label("Context used").
-						Value(func() string { return fmt.Sprintf("%.0f%%", snapFn().Pct) }).
-						Children(func() {
-							ui.Dynamic(func() {
-								s := snapFn()
-								p := pFn()
-								for _, seg := range s.BarSegments {
-									ui.Box().Style(
-										style.Width(seg.Width),
-										style.Height(style.Fill),
-										style.Radius(theme.PillRadius),
-										style.NoShrink(true),
-										style.Background(colorFor(s, p, seg.ID)),
-									)
-								}
-							})
-						})
-					ui.Show(func() bool { return snapFn().HasTick }, func() {
-						ui.Box().Key("ctx-compact-tick-"+threadID).
-							Style(
-								style.Position(style.Absolute),
-								style.Left(func() float32 {
-									return min(max(contextTrackWidth*snapFn().TickFrac-0.75, 0), contextTrackWidth-1.5)
-								}),
-								style.Top(0),
-								style.Width(1.5),
-								style.Height(contextTickHeight),
-								style.Radius(0.75),
-								style.Background(func() style.Color { return pFn().Text.Alpha(0.7) }),
-							).
-							PassThrough(true).
-							Role(ui.RoleImage).Label("Auto-compact threshold")
-					})
-				})
-			})
-
-			ui.Dynamic(func() {
-				s := snapFn()
-				p := pFn()
-				if s.Estimated {
-					theme.Label(theme.Small, "Estimated from visible messages", p.TextMuted)
-				}
-				if len(s.Rows) > 0 {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
-						for _, row := range s.Rows {
-							labelCol := p.Text
-							if row.IsFree {
-								labelCol = p.TextMuted
-							}
-							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-									ui.Box().Style(
-										style.Width(8),
-										style.Height(8),
-										style.Radius(theme.PillRadius),
-										style.NoShrink(true),
-										style.Background(colorFor(s, p, row.ID)),
-									)
-									theme.Label(theme.Small, row.Label, labelCol)
-								})
-								theme.Tabular(theme.Label(theme.Small, formatContextTokens(row.Tokens), p.TextMuted))
-							})
-						}
-					})
-				}
-				if s.CompactAtTokens > 0 {
-					ui.Row().Style(
-						style.Width(style.Fill),
-						style.Align(style.Center),
-						style.Justify(style.SpaceBetween),
-						style.Padding(theme.Space8, theme.Space12),
-						style.Radius(theme.RowRadius),
-						style.BorderWidth(theme.HairlineWidth),
-						style.BorderColor(p.Border),
-					).Children(func() {
-						theme.Label(theme.Small, "Compact at", p.TextSecondary)
-						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
-							theme.Tabular(theme.Label(theme.SmallStrong, formatContextTokens(s.CompactAtTokens), p.Text))
-							if s.LimitKnown {
-								theme.Tabular(theme.Label(theme.Small, "/ "+formatContextTokens(s.LimitTokens), p.TextMuted))
-							}
-						})
-					})
-				}
-			})
-
-			renderThreadUsageSection(st, threadID)
+			ContextDetails(st, threadID, width, snapFn)
 
 			theme.Divider()
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
@@ -470,4 +379,118 @@ func renderContextMeter(st *state.AppState, cs *composerState, threadID string, 
 			})
 		})
 	})
+}
+
+func (s ContextMeter) color(p theme.Palette, id string) style.Color {
+	if id == contextUsedID {
+		return s.meter
+	}
+	return p.ContextSegmentColor(id)
+}
+
+// ContextDetails renders the bar of a thread's context, its breakdown, and the
+// usage of the thread.
+func ContextDetails(st *state.AppState, threadID string, width func() float32, snapFn func() ContextMeter) {
+	c := ui.Current()
+	pFn := func() theme.Palette {
+		if st != nil {
+			st.Track(state.DomainTheme)
+		}
+		return threadPaletteCtx(c, st)
+	}
+	ui.Show(func() bool { return snapFn().LimitKnown }, func() {
+		ui.Column().Style(style.Width(width), style.Height(contextTickHeight), style.Justify(style.Center)).Children(func() {
+			ui.Row().Style(
+				style.Width(width),
+				style.Height(contextBarHeight),
+				style.Gap(func() float32 { return snapFn().BarGap }),
+			).
+				Role(ui.RoleMeter).
+				Label("Context used").
+				Value(func() string { return fmt.Sprintf("%.0f%%", snapFn().Pct) }).
+				Children(func() {
+					ui.Dynamic(func() {
+						s := snapFn()
+						p := pFn()
+						for _, seg := range s.BarSegments {
+							ui.Box().Style(
+								style.Width(seg.Width),
+								style.Height(style.Fill),
+								style.Radius(theme.PillRadius),
+								style.NoShrink(true),
+								style.Background(s.color(p, seg.ID)),
+							)
+						}
+					})
+				})
+			ui.Show(func() bool { return snapFn().HasTick }, func() {
+				ui.Box().Key("ctx-compact-tick-"+threadID).
+					Style(
+						style.Position(style.Absolute),
+						style.Left(func() float32 {
+							return min(max(width()*snapFn().TickFrac-0.75, 0), width()-1.5)
+						}),
+						style.Top(0),
+						style.Width(1.5),
+						style.Height(contextTickHeight),
+						style.Radius(0.75),
+						style.Background(func() style.Color { return pFn().Text.Alpha(0.7) }),
+					).
+					PassThrough(true).
+					Role(ui.RoleImage).Label("Auto-compact threshold")
+			})
+		})
+	})
+
+	ui.Dynamic(func() {
+		s := snapFn()
+		p := pFn()
+		if s.Estimated {
+			theme.Label(theme.Small, "Estimated from visible messages", p.TextMuted)
+		}
+		if len(s.Rows) > 0 {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
+				for _, row := range s.Rows {
+					labelCol := p.Text
+					if row.IsFree {
+						labelCol = p.TextMuted
+					}
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+							ui.Box().Style(
+								style.Width(8),
+								style.Height(8),
+								style.Radius(theme.PillRadius),
+								style.NoShrink(true),
+								style.Background(s.color(p, row.ID)),
+							)
+							theme.Label(theme.Small, row.Label, labelCol)
+						})
+						theme.Tabular(theme.Label(theme.Small, formatContextTokens(row.Tokens), p.TextMuted))
+					})
+				}
+			})
+		}
+		if s.CompactAtTokens > 0 {
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.Align(style.Center),
+				style.Justify(style.SpaceBetween),
+				style.Padding(theme.Space8, theme.Space12),
+				style.Radius(theme.RowRadius),
+				style.BorderWidth(theme.HairlineWidth),
+				style.BorderColor(p.Border),
+			).Children(func() {
+				theme.Label(theme.Small, "Compact at", p.TextSecondary)
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4)).Children(func() {
+					theme.Tabular(theme.Label(theme.SmallStrong, formatContextTokens(s.CompactAtTokens), p.Text))
+					if s.LimitKnown {
+						theme.Tabular(theme.Label(theme.Small, "/ "+formatContextTokens(s.LimitTokens), p.TextMuted))
+					}
+				})
+			})
+		}
+	})
+
+	renderThreadUsageSection(st, threadID)
 }

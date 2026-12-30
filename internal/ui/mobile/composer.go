@@ -170,7 +170,7 @@ func renderTouchComposer(
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		return canStop(st, threadID)
+		return st.CanStop(threadID)
 	}
 	canSteerFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -304,41 +304,47 @@ func renderTouchComposer(
 				_ = s.track()
 				return s.newThreadNote(st)
 			}
-			bar := ui.Row().Key("mobile-project-host-bar").
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
-				Role(ui.RoleButton).
-				Label(func() string {
-					if threadID == "" {
-						return "Project and host " + ctxTextFn() + " · " + noteFn()
-					}
-					return "Project and host " + ctxTextFn()
-				}).
-				OnClick(func() {
-					mygo.Haptics.Selection()
-					s.ProjectSheetOpen = true
-					s.projectSheetSig.Set(true)
-					s.touch()
-				})
-			PressFill(bar, theme.Palette{}).Children(func() {
-				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
-					ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
-					LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
-					if threadID == "" {
-						LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
-					}
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
+				bar := ui.Row().Key("mobile-project-host-bar").
+					Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
+					Role(ui.RoleButton).
+					Label(func() string {
+						if threadID == "" {
+							return "Project and host " + ctxTextFn() + " · " + noteFn()
+						}
+						return "Project and host " + ctxTextFn()
+					}).
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						s.ProjectSheetOpen = true
+						s.projectSheetSig.Set(true)
+						s.touch()
+					})
+				PressFill(bar, theme.Palette{}).Children(func() {
+					ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+						ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
+						LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+						if threadID == "" {
+							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+						}
+					})
+					ui.Show(func() bool {
+						_ = st.Track(state.DomainThreads)
+						_ = s.track()
+						return !fixedPlacement(st, threadID)
+					}, func() {
+						Label(Meta, "Change", mygostyle.Color{}).Style(
+							mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
+							mygostyle.SingleLine(true),
+							mygostyle.NoShrink(true),
+						)
+					})
+					theme.Icon("chevron.right", 11, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 				})
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads)
-					_ = s.track()
-					return !fixedPlacement(st, threadID)
-				}, func() {
-					Label(Meta, "Change", mygostyle.Color{}).Style(
-						mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
-						mygostyle.SingleLine(true),
-						mygostyle.NoShrink(true),
-					)
-				})
-				theme.Icon("chevron.right", 11, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+					return threadID != "" && st.PendingLaunch(threadID) == nil
+				}, func() { renderContextButton(st, s, threadID) })
 			})
 		})
 }
@@ -564,8 +570,8 @@ func renderWaitingMessages[T any](key string, items func() []T, title, note func
 	})
 }
 
-// stopGuard is how long a new Stop takes no tap, which may be meant for the
-// Send that was in its place.
+// stopGuard is how long a new Stop, or a new request card, takes no tap. It may
+// be meant for the Send or the card that was in its place.
 const stopGuard = 700 * time.Millisecond
 
 // renderActionButton is the composer's one round button: Stop while the agent
@@ -586,7 +592,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	stop := func() {
 		if ui.Untrack(workingFn) {
 			mygo.Haptics.Medium()
-			stopMobileThread(st, threadID)
+			st.StopThread(phoneRunCall(st), threadID)
 		}
 	}
 	submit := func(delivery string) {
@@ -892,30 +898,4 @@ func sendMobileMessage(
 func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
 	st.PostMessage(params, atts, isRunning, true)
 	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
-}
-
-// canStop reports whether threadID has a run to stop.
-func canStop(st *state.AppState, threadID string) bool {
-	th, ok := chatThread(st, threadID)
-	return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") &&
-		st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID)
-}
-
-func stopMobileThread(st *state.AppState, threadID string) {
-	if st == nil || st.Backend == nil || threadID == "" {
-		return
-	}
-	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
-		return hub.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Stop failed", err.Error())
-			return
-		}
-		if th, ok := chatThread(st, threadID); ok {
-			th.Status = protocol.ThreadStatusIdle
-			th.ActiveRunID = ""
-		}
-		st.Touch(state.DomainThreads, state.DomainData)
-	})
 }
