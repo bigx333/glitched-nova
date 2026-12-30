@@ -914,6 +914,25 @@ func TestMovedCaptains(t *testing.T) {
 	}
 }
 
+// Clearing the access of a Captain on a VM gives it the default, on the hub's
+// record too, and not full access as before a choice.
+func TestClearedAccessOfACaptainOnAVM(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	if _, err := f.hub.Store().UpdatePreferences(ctx, []byte(`{"defaultPermissions":"plan"}`)); err != nil {
+		t.Fatal(err)
+	}
+	none := protocol.PermissionMode("")
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &none}); err != nil {
+		t.Fatal(err)
+	}
+	th, err := f.vms[0].Store().GetThread(ctx, f.kirk.ID)
+	known, kerr := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID)
+	if err != nil || kerr != nil || th.PermissionMode != protocol.PermissionPlan || known.PermissionMode != protocol.PermissionPlan {
+		t.Errorf("the VM has %q, %v; the hub has %q, %v", th.PermissionMode, err, known.PermissionMode, kerr)
+	}
+}
+
 // claimOnOther has the second VM say that it has a thread of the first one too.
 func (f *vmCaptainFixture) claimOnOther(t *testing.T, th protocol.Thread, text string) {
 	t.Helper()

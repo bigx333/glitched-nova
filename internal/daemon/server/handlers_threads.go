@@ -1637,6 +1637,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
 				}
 			}
+			if p.PermissionMode != nil {
+				mode, err := hosts.AccessOf(ctx, protocol.Thread{PermissionMode: *p.PermissionMode}, s.store.GetPreferences)
+				if err != nil {
+					return nil, err
+				}
+				p.PermissionMode = &mode
+			}
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, p, &remote); err != nil {
 				return nil, err

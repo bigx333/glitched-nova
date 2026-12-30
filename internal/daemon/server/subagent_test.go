@@ -424,4 +424,14 @@ func TestADraftWithoutAnAccessStartsWithTheHubsDefault(t *testing.T) {
 	if err != nil || th.PermissionMode != plan {
 		t.Errorf("a new thread there: %+v, %v", th, err)
 	}
+
+	// Without an access again, it gets the default of the hub as well.
+	defaults(hub, asks)
+	none := protocol.PermissionMode("")
+	if got, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &none}); err != nil || got.PermissionMode != asks {
+		t.Errorf("cleared there: %+v, %v", got, err)
+	}
+	if got, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: parent.ID, PermissionMode: &none}); err != nil || got.PermissionMode != "" {
+		t.Errorf("cleared here: %+v, %v", got, err)
+	}
 }
