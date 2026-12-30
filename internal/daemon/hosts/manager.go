@@ -68,6 +68,9 @@ type Config struct {
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	SecretDelete   func(hostID string) error
+	// RenewToken may give a sandbox a new token. It returns the one to connect
+	// with, and what to call once that has worked.
+	RenewToken func(ctx context.Context, hostID string, cfg protocol.BootstrapConfig) (token string, connected func(context.Context))
 	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
@@ -921,6 +924,11 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		Scope:           protocol.ScopeFull,
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
+	tokenWorks := func(context.Context) {}
+	if host.Sandbox != nil && m.cfg.RenewToken != nil {
+		token, tokenWorks = m.cfg.RenewToken(ctx, host.ID, bootstrapCfg)
+		bootstrapCfg.Token = token
+	}
 
 	cli, err := client.New(client.Options{
 		StaticConfig: &bootstrapCfg,
@@ -968,6 +976,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		_ = cli.Close()
 		return cleanupOnFailure(fmt.Errorf("hosts: connect %s: %w", host.ID, err))
 	}
+	tokenWorks(ctx)
 
 	// 5. Subscribe to peer's realtime event stream synchronously before returning
 	// so callers immediately observe events from Peer B without startup races.

@@ -194,6 +194,8 @@ type Server struct {
 	lookupsMu   sync.Mutex
 	lookups     map[string]int // that run and don't say which hubs they passed
 	hostSecrets *hostSecretStore
+	renewalMu   sync.Mutex
+	remoteToken string // cfg.RemoteToken, until the hub renews it; guarded by mu
 
 	engine    *orchestrator.Engine
 	scheduler *orchestrator.Scheduler
@@ -534,6 +536,7 @@ func New(cfg Config) (*Server, error) {
 		sandboxes:                sbReg,
 		hostID:                   hostID,
 		hostSecrets:              hostSec,
+		remoteToken:              cfg.RemoteToken,
 		engine:                   engine,
 		scheduler:                sched,
 		autopilot:                autopilot,
@@ -601,6 +604,7 @@ func New(cfg Config) (*Server, error) {
 			EnterHost:       s.enterSandbox,
 			LocalStatus:     s.localHostStatus,
 			PeerSession:     s.servePoolRelay,
+			RenewToken:      s.renewSandboxToken,
 		})
 		if err != nil {
 			if ownsStore {
@@ -815,6 +819,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/pair/redeem", s.handlePairRedeem)
 	mux.HandleFunc("POST /api/ws-ticket", s.handleWSTicket)
 	mux.HandleFunc("GET /ws", s.handleWS)
+	mux.HandleFunc("POST "+remoteTokenPath, s.handleRemoteToken)
+	mux.HandleFunc("PUT "+remoteTokenPath, s.handleRemoteToken)
 	mux.HandleFunc("POST /api/attachments", s.handleAttachmentUpload)
 	mux.HandleFunc("GET /api/attachments/{id}", s.handleAttachmentDownload)
 	mux.HandleFunc("GET /api/visuals/{id}", s.handleVisualDownload)
@@ -1722,7 +1728,10 @@ func (s *Server) validateToken(ctx context.Context, headerOrToken string) (proto
 		return scope, true
 	}
 	// 2. Configured static RemoteToken.
-	if strings.TrimSpace(s.cfg.RemoteToken) != "" && lifecycle.ValidateRemoteToken(headerOrToken, s.cfg.RemoteToken) {
+	s.mu.RLock()
+	remoteToken := s.remoteToken
+	s.mu.RUnlock()
+	if lifecycle.ValidateRemoteToken(headerOrToken, remoteToken) {
 		return protocol.ScopeFull, true
 	}
 	// 3. Persisted hashed remote tokens in SQLite.

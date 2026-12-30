@@ -35,6 +35,7 @@ type hostSecretEntry struct {
 	Token        string            `json:"token,omitempty"`
 	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
 	TokenHeader  string            `json:"tokenHeader,omitempty"`
+	Renewal      string            `json:"renewal,omitempty"` // see token_renewal.go
 }
 
 // hostSecretStore persists paired remote host bearer tokens and edge headers
@@ -142,8 +143,16 @@ func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]st
 			extra[k] = v
 		}
 	}
+	token = strings.TrimSpace(token)
+	renewal := ""
+	if had := data[hostID]; had.Token == "" {
+		renewal = renewalDone
+	} else if had.Token == token {
+		renewal = had.Renewal
+	}
 	data[hostID] = hostSecretEntry{
-		Token:        strings.TrimSpace(token),
+		Token:        token,
+		Renewal:      renewal,
 		ExtraHeaders: extra,
 		TokenHeader:  strings.TrimSpace(tokenHeader),
 	}
