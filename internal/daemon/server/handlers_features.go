@@ -751,11 +751,15 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		s.skillsMu.Lock()
 		defer s.skillsMu.Unlock()
 		// Without a place for its copy, nothing is saved.
-		_, skillsRoot, err := s.skillCopyRoot(ctx, protocol.Skill{Scope: p.Scope, ProjectID: p.ProjectID})
+		base, skillsRoot, err := s.skillCopyRoot(ctx, protocol.Skill{Scope: p.Scope, ProjectID: p.ProjectID})
 		if err != nil {
 			return nil, err
 		}
-		if err := s.skillFolderFree(ctx, workspace.SkillCopyDir(skillsRoot, p.Name), p.ID); err != nil {
+		dir := workspace.SkillCopyDir(skillsRoot, p.Name)
+		if err := s.skillFolderFree(ctx, dir, p.ID); err != nil {
+			return nil, err
+		}
+		if err := workspace.MakeSkillDir(base, dir); err != nil {
 			return nil, err
 		}
 		sk, err := s.store.SaveSkill(ctx, p)
@@ -763,8 +767,13 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 			return nil, err
 		}
 		// Also materialize SKILL.md on disk for local inspection.
-		_, _ = workspace.SaveSkill(skillsRoot, sk)
+		if dir != "" {
+			_, err = workspace.SaveSkill(skillsRoot, sk)
+		}
 		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, sk.ID, protocol.HintScopes{ProjectID: sk.ProjectID})
+		if err != nil {
+			return nil, fmt.Errorf("the skill is saved in Nova, but not its file: %w", err)
+		}
 		return sk, nil
 
 	case protocol.MethodSkillDelete:
@@ -1045,7 +1054,7 @@ func (s *Server) resolveSkillScopeTargets(ctx context.Context, scope, projectID 
 
 // skillCopyRoot returns the folder where skill.save writes a skill's copy, and
 // the project or data directory that it is in. A project that can't be found, or
-// whose folder can't, is an error: another scope's folder isn't this skill's.
+// has no folder, is an error: another scope's folder isn't this skill's.
 func (s *Server) skillCopyRoot(ctx context.Context, sk protocol.Skill) (base, root string, err error) {
 	if sk.ProjectID == "" && sk.Scope != "project" {
 		base = filepath.Clean(s.cfg.DataDir)
@@ -1062,9 +1071,6 @@ func (s *Server) skillCopyRoot(ctx context.Context, sk protocol.Skill) (base, ro
 		return "", "", protocol.NewRPCError(protocol.ErrCodePrecondition, "the skill's project has no folder on the hub", false)
 	}
 	base = filepath.Clean(proj.RootPath)
-	if info, err := os.Stat(base); err != nil || !info.IsDir() {
-		return "", "", protocol.NewRPCError(protocol.ErrCodePrecondition, fmt.Sprintf("the folder of the skill's project, %s, isn't there", base), false)
-	}
 	return base, filepath.Join(base, ".agents", "skills"), nil
 }
 

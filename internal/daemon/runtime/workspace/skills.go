@@ -205,8 +205,25 @@ func ParseSkillFile(path, scope, projectID string) (protocol.Skill, error) {
 // skill. Only that says whose folder it is: a name or a path can lead to another.
 const skillMarker = ".nova-skill"
 
+// MakeSkillDir makes the folder dir of a skill, and those between base and it, but
+// never base: a project's folder that moved away doesn't come back. Links on the
+// way are followed. An empty dir is that of a skill without a copy.
+func MakeSkillDir(base, dir string) error {
+	if dir == "" || dir == base || dir == filepath.Dir(dir) {
+		return nil
+	}
+	if err := MakeSkillDir(base, filepath.Dir(dir)); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("skills: make the skill's folder: %w", err)
+	}
+	return nil
+}
+
 // SaveSkill writes a SKILL.md file under `<skillsRoot>/<slug>/SKILL.md` with
-// YAML frontmatter and Markdown content, and marks the folder as the skill's.
+// YAML frontmatter and Markdown content, and marks the folder as the skill's. It
+// has to be there, see MakeSkillDir.
 func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) {
 	if strings.TrimSpace(skillsRoot) == "" {
 		return protocol.Skill{}, errors.New("skills: skillsRoot is required")
@@ -216,9 +233,6 @@ func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) 
 		return protocol.Skill{}, errors.New("skills: skill name is required")
 	}
 	dir := filepath.Join(skillsRoot, slug)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return protocol.Skill{}, err
-	}
 
 	fmDoc := struct {
 		Name                   string   `yaml:"name"`
@@ -246,12 +260,12 @@ func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) 
 	buf.WriteByte('\n')
 
 	if skill.ID != "" {
-		if err := atomicWriteFile(filepath.Join(dir, skillMarker), []byte(skill.ID+"\n"), 0o644); err != nil {
+		if err := replaceFile(filepath.Join(dir, skillMarker), []byte(skill.ID+"\n"), 0o644); err != nil {
 			return protocol.Skill{}, err
 		}
 	}
 	skillPath := filepath.Join(dir, "SKILL.md")
-	if err := atomicWriteFile(skillPath, buf.Bytes(), 0o644); err != nil {
+	if err := replaceFile(skillPath, buf.Bytes(), 0o644); err != nil {
 		return protocol.Skill{}, err
 	}
 	scope := skill.Scope
@@ -367,10 +381,14 @@ func sanitizeSlug(s string) string {
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
+	return replaceFile(path, data, perm)
+}
+
+// replaceFile is atomicWriteFile in a folder that has to be there.
+func replaceFile(path string, data []byte, perm os.FileMode) error {
 	tmp, err := newReplacement(path)
 	if err != nil {
 		return err

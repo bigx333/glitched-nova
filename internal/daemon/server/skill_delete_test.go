@@ -443,6 +443,9 @@ func TestFoldersOfOlderHubs(t *testing.T) {
 		}
 		unmarked := sk
 		unmarked.ID = ""
+		if err := workspace.MakeSkillDir(f.data, workspace.SkillCopyDir(f.global(""), name)); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := workspace.SaveSkill(filepath.Join(f.data, "skills"), unmarked); err != nil {
 			t.Fatal(err)
 		}
@@ -581,5 +584,15 @@ func TestSkillSaveStaysInItsScope(t *testing.T) {
 	// Any other scope is still a change away.
 	if sk, err := cli.SkillSave(ctx, protocol.SkillSaveParams{ID: global.ID, Name: "tidy", Scope: " Drive "}); err != nil || sk.Scope != "drive" {
 		t.Errorf("to drive: %+v, %v", sk, err)
+	}
+	// If only the file can't be written, the error says what is saved.
+	if err := errors.Join(os.Remove(file), os.Mkdir(file, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.SkillSave(ctx, protocol.SkillSaveParams{ID: global.ID, Name: "tidy", Content: "new"}); err == nil || !strings.Contains(err.Error(), "saved in Nova, but not its file") {
+		t.Errorf("without its file: %v", err)
+	}
+	if sk, err := srv.Store().GetSkill(ctx, global.ID); err != nil || sk.Content != "new" {
+		t.Errorf("without its file: %+v, %v", sk, err)
 	}
 }

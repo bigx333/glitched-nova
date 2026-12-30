@@ -48,6 +48,9 @@ func TestParseAndSaveSkillDisableModelInvocation(t *testing.T) {
 		t.Fatalf("expected DisableModelInvocation=false by default, got %+v", entryParsed)
 	}
 
+	if err := MakeSkillDir(dir, SkillCopyDir(dir, "roundtrip-hidden")); err != nil {
+		t.Fatal(err)
+	}
 	saved, err := SaveSkill(dir, protocol.Skill{
 		Name:                   "roundtrip-hidden",
 		Description:            "hidden skill",
@@ -60,5 +63,30 @@ func TestParseAndSaveSkillDisableModelInvocation(t *testing.T) {
 	}
 	if !saved.DisableModelInvocation {
 		t.Fatalf("expected SaveSkill round-trip to preserve DisableModelInvocation=true, got %+v", saved)
+	}
+}
+
+// Saving never makes the folder of a project that has moved away (CAP-224).
+func TestSaveSkillLeavesAMovedProject(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "checkout")
+	skills := filepath.Join(root, ".agents", "skills")
+	dir := SkillCopyDir(skills, "tidy")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakeSkillDir(root, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+"-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SaveSkill(skills, protocol.Skill{ID: "a", Name: "tidy"}); err == nil {
+		t.Error("written to a project that moved away after its folder was made")
+	}
+	if err := MakeSkillDir(root, dir); err == nil {
+		t.Error("made a folder in a project that moved away")
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Errorf("the project is back: %v", err)
 	}
 }
