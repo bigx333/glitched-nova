@@ -176,7 +176,7 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 		switch {
 		case errors.Is(err, ErrBackendUnavailable) || IsPermanentRPCError(err):
 			// No client or permanent RPC error: nothing to retry until reconnect or manual refresh.
-			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, true
+			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, !errors.Is(err, ErrBackendUnavailable)
 		case err != nil:
 			// Not fetched: the next reload retries, polls after a back-off.
 			s.rateLimitsFailedAt = applied

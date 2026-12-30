@@ -1144,7 +1144,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			renderMobileCLIUpdateIcon(st, s)
 			renderHubStatusPill(st, s)
 		})
-		ui.Effect(func() { trailing.Set(row.Size().Get().Width) })
+		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
 
 	ui.Box().Key("mobile-tab-content").
