@@ -24,6 +24,7 @@ func TestDiffCommentBoxAddToChat(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		m.RenderPane(st, tid, tab, "side", true)
 	}, 1200, 760)
+	t.Cleanup(tt.Close)
 
 	// Across hunks: the heading lists each hunk's lines and the quote splits.
 	m.StartDiffComment(tid, tab.ID, "a.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 2, End: 5})
@@ -58,6 +59,7 @@ func TestDiffHeaderCommentOnDeletedFileQuotesOldSide(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		m.RenderPane(st, tid, tab, "side", true)
 	}, 1200, 760)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if err := tt.Click("Comment"); err != nil {
@@ -131,6 +133,7 @@ func TestDiffCommentHasRoomInANarrowPane(t *testing.T) {
 			theme.ApplySystemTheme(theme.Overrides{})
 			m.RenderPane(st, "t", tab, "side", true)
 		}, width, 760)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		m.StartDiffComment("t", tab.ID, "a.go", editor.DiffLineRange{Side: editor.DiffNew, Start: 0, End: 0})
 		for range 4 {

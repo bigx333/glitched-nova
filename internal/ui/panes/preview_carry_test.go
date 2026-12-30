@@ -60,6 +60,7 @@ func TestPreviewShowsAServerOnAnotherMachine(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, "t", tab, "leaf", true)
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	all := func() string { return strings.Join(tt.Texts(), "\n") }
 	waitUntil(t, tt, "the reason", func() bool {
 		return tt.HasText("Can't show port 3123 on builder") && tt.HasText("nothing answers at that port")

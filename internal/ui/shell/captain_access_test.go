@@ -43,6 +43,7 @@ func TestCaptainMenusChangeItsAccess(t *testing.T) {
 			st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Kirk", Status: protocol.ThreadStatusIdle})
 			st.ActiveMessages["cap-1"] = []protocol.Message{{ID: "m1", ThreadID: "cap-1", Role: protocol.RoleUser, Status: "complete", Text: "hello"}}
 			tt := ui.NewTester(func() { theme.ApplyTheme(true, style.Color{}); view(st) }, 1280, 820)
+			t.Cleanup(tt.Close)
 			pick := func(shown, next string) {
 				t.Helper()
 				if err := tt.RightClick("Kirk"); err != nil {

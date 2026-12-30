@@ -6,8 +6,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/protocol"
@@ -152,7 +156,13 @@ func TestSkillsOfNovaCanBeRemoved(t *testing.T) {
 		return sk.ID
 	}
 	save("global", "")
-	here, nowhere := save("project", proj.ID), save("project", bare.ID)
+	here := save("project", proj.ID)
+	// Older hubs saved this one, with its copy in the global one's folder.
+	old, err := srv.Store().SaveSkill(ctx, protocol.SkillSaveParams{Name: "both", Scope: "project", ProjectID: bare.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowhere := old.ID
 	global, inProject := filepath.Join(data, "skills", "both"), filepath.Join(project, ".agents", "skills", "both")
 	refused := func(why string) {
 		t.Helper()
@@ -215,5 +225,281 @@ func TestSkillsOfNovaCanBeRemoved(t *testing.T) {
 	}
 	if _, err := cli.SkillInstall(ctx, install); err != nil || !there(one) {
 		t.Errorf("installing again: %v", err)
+	}
+}
+
+type skillFolders struct {
+	t       *testing.T
+	srv     *server.Server
+	cli     *client.Client
+	data    string
+	project protocol.Project
+}
+
+func newSkillFolders(t *testing.T) *skillFolders {
+	t.Helper()
+	ctx := context.Background()
+	t.Setenv("HOME", t.TempDir())
+	f := &skillFolders{t: t, data: t.TempDir()}
+	var err error
+	if f.srv, err = server.New(server.Config{DataDir: f.data, ListenAddr: "127.0.0.1:0", SkipLock: true, SkipWriteFiles: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.srv.Shutdown(ctx) })
+	f.cli = newConnectedClient(t, f.srv, f.srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := f.cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "P", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.project = *proj
+	return f
+}
+
+func (f *skillFolders) global(slug string) string { return filepath.Join(f.data, "skills", slug) }
+
+func (f *skillFolders) save(p protocol.SkillSaveParams) *protocol.Skill {
+	f.t.Helper()
+	sk, err := f.cli.SkillSave(context.Background(), p)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return sk
+}
+
+// refused saves a skill that has to be refused, with nothing written.
+func (f *skillFolders) refused(why string, p protocol.SkillSaveParams, says string) {
+	f.t.Helper()
+	ctx := context.Background()
+	before, _ := f.srv.Store().ListSkills(ctx, protocol.SkillListParams{})
+	if _, err := f.cli.SkillSave(ctx, p); err == nil || !strings.Contains(err.Error(), says) {
+		f.t.Errorf("%s: %v", why, err)
+	}
+	if after, err := f.srv.Store().ListSkills(ctx, protocol.SkillListParams{}); err != nil || !reflect.DeepEqual(after, before) {
+		f.t.Errorf("%s: the database has %+v, %v", why, after, err)
+	}
+}
+
+func (f *skillFolders) write(file, text string) {
+	f.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *skillFolders) read(dir string) string {
+	f.t.Helper()
+	text, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	if err != nil {
+		f.t.Error(err)
+	}
+	return string(text)
+}
+
+// listed returns the skills in a list by name: those of a project, or all others.
+func (f *skillFolders) listed(projectID string) map[string]protocol.Skill {
+	f.t.Helper()
+	p := protocol.SkillListParams{ProjectID: projectID}
+	if projectID != "" {
+		p.Scope = "project"
+	}
+	res, err := f.cli.SkillList(context.Background(), p)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out := map[string]protocol.Skill{}
+	for _, sk := range res.Skills {
+		if other, twice := out[sk.Name]; twice {
+			f.t.Errorf("listed twice: %+v and %+v", other, sk)
+		}
+		out[sk.Name] = sk
+	}
+	return out
+}
+
+// remove removes a saved skill, and checks which folder moved: "" for none.
+func (f *skillFolders) remove(id, folder string) {
+	f.t.Helper()
+	res, err := f.cli.SkillDelete(context.Background(), id)
+	if err != nil {
+		f.t.Errorf("removing %s: %v", id, err)
+		return
+	}
+	if (res.MovedTo != "") != (folder != "") {
+		f.t.Errorf("%s: moved to %q, want %q moved", id, res.MovedTo, folder)
+	}
+	if folder != "" {
+		if _, err := os.Lstat(folder); err == nil {
+			f.t.Errorf("%s is still there", folder)
+		}
+	}
+}
+
+// A folder belongs to the skill that skill.save made it for. No other name, scope
+// or link lets a second one write there (CAP-186).
+func TestSavedSkillsDontShareAFolder(t *testing.T) {
+	f := newSkillFolders(t)
+	first := f.save(protocol.SkillSaveParams{Name: "Tidy up", Scope: "global", Content: "first"})
+	inProject := f.save(protocol.SkillSaveParams{Name: "Tidy up!", Scope: "project", ProjectID: f.project.ID, Content: "the project's"})
+	tidy := f.global("tidy-up")
+	before := f.read(tidy)
+	link := filepath.Join(t.TempDir(), "link")
+	elsewhere := t.TempDir()
+	for from, to := range map[string]string{link: f.project.RootPath, f.global("beta"): tidy, f.global("gamma"): elsewhere} {
+		if err := os.Symlink(to, from); err != nil {
+			t.Skip(err)
+		}
+	}
+	linked, err := f.cli.ProjectCreate(context.Background(), protocol.ProjectCreateParams{Name: "Linked", RootPath: link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for why, p := range map[string]protocol.SkillSaveParams{
+		"another name":           {Name: "tidy-up", Scope: "global"},
+		"the same name":          {Name: "Tidy up"},
+		"another scope":          {Name: "tidy.up", Scope: "drive"},
+		"over a project's link":  {Name: "tidy-up", Scope: "project", ProjectID: linked.ID},
+		"renamed to the other's": {ID: inProject.ID, Name: "tidy up", Scope: "global"},
+	} {
+		f.refused(why, p, `belongs to the skill "Tidy up`)
+	}
+	for _, name := range []string{"beta", "gamma"} {
+		f.refused("over the link "+name, protocol.SkillSaveParams{Name: name, Scope: "global"}, "is a link")
+	}
+	if files, err := os.ReadDir(elsewhere); err != nil || len(files) != 0 {
+		t.Errorf("behind the link: %v, %v", files, err)
+	}
+	if got := f.read(tidy); got != before {
+		t.Errorf("the first one's folder has %q", got)
+	}
+	f.save(protocol.SkillSaveParams{ID: first.ID, Name: "Tidy up", Scope: "drive", Content: "changed"})
+	if got := f.listed(""); len(got) != 2 || got["Tidy up"].Folder != tidy { // No copy as a third.
+		t.Errorf("listed %+v", got)
+	}
+	f.remove(first.ID, tidy)
+}
+
+// What is in the place of a skill's folder, but wasn't made for it, stays listed
+// and in place (CAP-186).
+func TestRemoveLeavesWhatIsNotTheSkills(t *testing.T) {
+	f := newSkillFolders(t)
+	ctx := context.Background()
+	own := filepath.Join(f.project.RootPath, ".agents", "skills", "release-notes")
+	f.write(filepath.Join(own, "SKILL.md"), "---\nname: Team release checklist\n---\nOurs\n")
+	same := filepath.Join(f.project.RootPath, ".agents", "skills", "same", "SKILL.md")
+	f.write(same, "---\nname: same\n---\n\nOurs too\n") // Just as skill.save writes it.
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("Imported")) }))
+	defer page.Close()
+	res, err := f.cli.SkillInstall(ctx, protocol.SkillInstallParams{SourceURL: page.URL + "/release-notes.md", Scope: "project", ProjectID: f.project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := f.listed(f.project.ID)
+	if _, ok := got["Team release checklist"]; !ok || got["release-notes"].Folder != "" || !got["release-notes"].Removable {
+		t.Errorf("listed %+v", got)
+	}
+	f.refused("over the team's", protocol.SkillSaveParams{Name: "Release notes", Scope: "project", ProjectID: f.project.ID}, own)
+	f.refused("the import over the team's", protocol.SkillSaveParams{ID: res.Skill.ID, Name: "release-notes", Scope: "project", ProjectID: f.project.ID}, own)
+	f.remove(res.Skill.ID, "")
+	if res, err = f.cli.SkillInstall(ctx, protocol.SkillInstallParams{SourceURL: same, Scope: "project", ProjectID: f.project.ID}); err != nil {
+		t.Fatal(err)
+	}
+	f.remove(res.Skill.ID, "")
+	f.read(filepath.Dir(same))
+	if text := f.read(own); !strings.Contains(text, "Ours") {
+		t.Errorf("the team's skill has %q", text)
+	}
+
+	// Also if it took the place of the skill's own folder.
+	saved := f.save(protocol.SkillSaveParams{Name: "swap", Scope: "global", Content: "Saved"})
+	if err := os.RemoveAll(f.global("swap")); err != nil {
+		t.Fatal(err)
+	}
+	f.write(filepath.Join(f.global("swap"), "SKILL.md"), "---\nname: Mine\n---\n")
+	if got := f.listed(""); got["Mine"].Name == "" || got["swap"].Folder != "" {
+		t.Errorf("listed %+v", got)
+	}
+	f.remove(saved.ID, "")
+	f.read(f.global("swap"))
+}
+
+// Older hubs didn't mark the folders, so they are nobody's: they stay listed and
+// in place. The next save of the skill marks its folder, if the skill's text is
+// still in it (CAP-186).
+func TestFoldersOfOlderHubs(t *testing.T) {
+	f := newSkillFolders(t)
+	ctx := context.Background()
+	old := func(name, content string) protocol.Skill {
+		t.Helper()
+		sk, err := f.srv.Store().SaveSkill(ctx, protocol.SkillSaveParams{Name: name, Description: "Mine: all ", Globs: []string{"*.go", "a, b"}, AlwaysApply: true, Scope: "global", Content: content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		unmarked := sk
+		unmarked.ID = ""
+		if _, err := workspace.SaveSkill(filepath.Join(f.data, "skills"), unmarked); err != nil {
+			t.Fatal(err)
+		}
+		return sk
+	}
+
+	left, kept := old("left", "a"), old("kept", "a\r\n\r\nb\n")
+	if got := f.listed(""); got["left"].Folder != "" || !got["left"].Removable {
+		t.Errorf("listed %+v", got)
+	}
+	f.remove(left.ID, "")
+	if got := f.listed(""); got["left"].SourcePath == "" || got["left"].Removable {
+		t.Errorf("its file is listed as %+v", got["left"])
+	}
+	f.refused("renamed to what is left", protocol.SkillSaveParams{ID: kept.ID, Name: "left", Scope: "global"}, f.global("left"))
+	f.save(protocol.SkillSaveParams{ID: kept.ID, Name: "kept", Scope: "drive", Content: "b"})
+	f.remove(kept.ID, f.global("kept"))
+
+	// Of two that share a folder, the one whose text is in it gets it.
+	one, two := old("Two words", "one"), old("two-words", "two")
+	f.refused("the one written over", protocol.SkillSaveParams{ID: one.ID, Name: "Two words", Scope: "global"}, "belongs to something else")
+	f.save(protocol.SkillSaveParams{ID: two.ID, Name: "two-words", Scope: "global", Content: "three"})
+	f.refused("the other of two", protocol.SkillSaveParams{ID: one.ID, Name: "Two words", Scope: "global"}, `belongs to the skill "two-words"`)
+	f.remove(one.ID, "")
+	f.remove(two.ID, f.global("two-words"))
+
+	// An import had no folder there either: what is in its place is another's.
+	imported, err := f.srv.Store().SaveSkill(ctx, protocol.SkillSaveParams{Name: "imported", Scope: "global", Content: "Imported"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const text = "---\nname: imported\n---\nOurs\n"
+	f.write(filepath.Join(f.global("imported"), "SKILL.md"), text)
+	f.refused("an older import", protocol.SkillSaveParams{ID: imported.ID, Name: "imported", Scope: "global", Content: "Ours"}, "belongs to something else")
+	f.remove(imported.ID, "")
+	if got := f.read(f.global("imported")); got != text {
+		t.Errorf("the other's skill has %q", got)
+	}
+}
+
+// A project's skills can be a link to a folder that is shared. Save goes there, as
+// ever, and Remove leaves the file (CAP-186).
+func TestSkillsInALinkedFolder(t *testing.T) {
+	f := newSkillFolders(t)
+	shared := t.TempDir()
+	if err := os.Mkdir(filepath.Join(f.project.RootPath, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(f.project.RootPath, ".agents", "skills")); err != nil {
+		t.Skip(err)
+	}
+	sk := f.save(protocol.SkillSaveParams{Name: "tidy", Scope: "project", ProjectID: f.project.ID, Content: "a"})
+	f.save(protocol.SkillSaveParams{ID: sk.ID, Name: "tidy", Scope: "project", ProjectID: f.project.ID, Content: "b"})
+	if got := f.listed(f.project.ID); got["tidy"].Folder != "" || !got["tidy"].Removable {
+		t.Errorf("listed %+v", got)
+	}
+	f.remove(sk.ID, "")
+	if text := f.read(filepath.Join(shared, "tidy")); !strings.Contains(text, "b") {
+		t.Errorf("the shared folder has %q", text)
 	}
 }

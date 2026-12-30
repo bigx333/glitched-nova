@@ -396,8 +396,9 @@ func (s *Session) Attach(t Target) {
 		}
 
 		wrappedConn := &shellReadinessConn{
-			conn:  conn,
-			ready: make(chan struct{}),
+			conn:   conn,
+			ready:  make(chan struct{}),
+			replay: newReplayFilter(),
 			onApplied: func(sawOut, bracketed bool) {
 				t.Post(func() {
 					s.mu.Lock()
@@ -487,6 +488,7 @@ func (s *Session) Attach(t Target) {
 			failed(sessionID, err)
 			return
 		}
+		wrappedConn.replay.use(term.Send)
 
 		t.Post(func() {
 			s.mu.Lock()

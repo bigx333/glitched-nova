@@ -150,6 +150,8 @@ func galleryScenes() []galleryScene {
 		{name: "chat-tools-expanded", setup: func(g *gallery) {
 			chatScrolledUp(80)(g)
 			g.clickPrefix("4 tool actions")
+			g.settle()
+			g.tt.Wheel(ui.Point{X: 550, Y: 400}, 0, 130, true, 0) // out from behind the request
 			g.clickPrefix("Thinking")
 		}},
 		{name: "chat-streaming", setup: openThread(galleryStreamThread)},
@@ -181,6 +183,18 @@ func galleryScenes() []galleryScene {
 		{name: "drive-mcp", setup: nav(state.Route{Kind: state.RouteDrive, Section: "mcp"})},
 		{name: "memory", setup: nav(state.Route{Kind: state.RouteMemory})},
 		{name: "explore", setup: nav(state.Route{Kind: state.RouteExplore})},
+		{name: "explore-skill-narrow", setup: func(g *gallery) {
+			g.st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "go-testing", Scope: "global", UpdateAvailable: true}}
+			g.st.Navigate(state.Route{Kind: state.RouteExplore})
+			g.pg.Explore.SelectedSkillID.Set("sk-1")
+			g.tt.Resize(1024, 700)
+		}},
+		{name: "explore-remove-skill", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RouteExplore})
+			g.pg.Explore.SelectedSkillID.Set("sk-1")
+			g.settle()
+			g.st.ConfirmRemoveSkill("sk-1", nil)
+		}},
 		{name: "settings-general", setup: nav(state.Route{Kind: state.RouteSettings, Section: "general"})},
 		{name: "settings-appearance", setup: nav(state.Route{Kind: state.RouteSettings, Section: "appearance"})},
 		{name: "settings-models", setup: nav(state.Route{Kind: state.RouteSettings, Section: "models"})},

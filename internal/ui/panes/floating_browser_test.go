@@ -143,8 +143,10 @@ func (r *browserRig) closeBrowserPane(t *testing.T, thread string) {
 // hostWindow is a window with the browser host at its root, as the app
 // has: the reap timer, with no window to dispatch to, posts its work to
 // it, which its frames run, on this goroutine.
-func (r *browserRig) hostWindow() *ui.Tester {
-	return ui.NewTester(func() { r.mgr.RenderBrowserHost(r.st) }, 100, 100)
+func (r *browserRig) hostWindow(t *testing.T) *ui.Tester {
+	tt := ui.NewTester(func() { r.mgr.RenderBrowserHost(r.st) }, 100, 100)
+	t.Cleanup(tt.Close)
+	return tt
 }
 
 // floating renders the window's float layer with thread routed.
@@ -157,6 +159,7 @@ func (r *browserRig) floating(t *testing.T, thread string) *ui.Tester {
 			r.mgr.RenderFloatingBrowser(r.st)
 		})
 	}, 1200, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return tt
 }
@@ -212,7 +215,7 @@ func TestDetachedPageGoesWhenLeaseExpires(t *testing.T) {
 	if r.page(0).isClosed() {
 		t.Fatal("closing the pane destroyed a leased page")
 	}
-	host := r.hostWindow()
+	host := r.hostWindow(t)
 	deadline := time.Now().Add(3 * time.Second)
 	for !r.page(0).isClosed() {
 		if time.Now().After(deadline) {
@@ -382,6 +385,7 @@ func TestArchivedThreadBrowserPagesClose(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		r.mgr.RenderBrowserHost(r.st)
 	}, 800, 600)
+	t.Cleanup(host.Close)
 	host.Frame()
 	if r.page(0).isClosed() {
 		t.Fatal("the host closed a live thread's page")
@@ -442,6 +446,7 @@ func TestScreenshotWarmsPageNeverShown(t *testing.T) {
 			r.mgr.RenderBrowserHost(r.st)
 		})
 	}, 800, 600)
+	t.Cleanup(tt.Close)
 	ctx := browsermcp.WithThread(context.Background(), threadA)
 	call := func(tool string, args map[string]any) func() (browsermcp.Reply, error) {
 		raw, _ := json.Marshal(args)
@@ -509,6 +514,7 @@ func TestArchivedThreadPaneKeepsOnePage(t *testing.T) {
 		})
 		r.mgr.RenderBrowserHost(r.st)
 	}, 1000, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	r.st.Threads[0].Archived = true
 	r.st.Touch(state.DomainThreads)
@@ -537,6 +543,7 @@ func TestBrowserWarmupTakesNoClicks(t *testing.T) {
 			r.mgr.RenderBrowserHost(r.st)
 		})
 	}, 1000, 700)
+	t.Cleanup(tt.Close)
 	ctx := browsermcp.WithThread(context.Background(), threadA)
 	navigate, _ := json.Marshal(map[string]any{"url": "http://localhost:3000"})
 	if _, err := loop.run(t, tt, func() (browsermcp.Reply, error) { return r.ab.Call(ctx, "browser_navigate", navigate) }); err != nil {
@@ -671,6 +678,7 @@ func TestArchivedThreadAgentKeepsWorking(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		r.mgr.RenderBrowserHost(r.st)
 	}, 800, 600)
+	t.Cleanup(host.Close)
 	r.mustCall(t, threadA, "browser_navigate", map[string]any{"url": "http://a.example/"})
 	r.closeBrowserPane(t, threadA)
 	host.Frame()
@@ -704,7 +712,7 @@ func TestDetachedPageGoesWhenItsLeaseIsPrunedSilently(t *testing.T) {
 	r.advance(6 * time.Minute)
 	// B's call prunes A's expired lease.
 	r.mustCall(t, threadB, "browser_navigate", map[string]any{"url": "http://b.example/"})
-	host := r.hostWindow()
+	host := r.hostWindow(t)
 	deadline := time.Now().Add(2 * time.Second)
 	for !r.page(0).isClosed() {
 		if time.Now().After(deadline) {
@@ -739,6 +747,7 @@ func TestFloatShowsOnlyAtWindowLevel(t *testing.T) {
 			})
 		})
 	}, 1200, 800)
+	t.Cleanup(tt.Close)
 	step := func(what string, change func(), want int) {
 		t.Helper()
 		before := r.page(0).showCount()
@@ -801,6 +810,7 @@ func (r *browserRig) chatRig(t *testing.T) (*ui.Tester, *int) {
 			r.mgr.RenderFloatingBrowser(r.st)
 		})
 	}, 1200, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame() // the chat's boxes, laid out, place the float
 	return tt, builds
@@ -1116,6 +1126,7 @@ func TestFloatShowsDesktopLayoutScaled(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		r.mgr.RenderPane(r.st, threadA, tab, leafID, true)
 	}, 900, 700)
+	t.Cleanup(pane.Close)
 	pane.Frame()
 	if z, _ := pg.zoomed(); z != 1 {
 		t.Fatalf("docked, the page's zoom = %v, want 1", z)
@@ -1200,6 +1211,7 @@ func TestOpeningBrowserPaneReShowsDetachedPage(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		r.mgr.RenderPane(r.st, threadA, tab, leafID, true)
 	}, 900, 700)
+	t.Cleanup(pane.Close)
 	pane.Frame()
 	if r.pageCount() != 1 || !pane.HasText("FakePage: http://localhost:3000") {
 		t.Fatalf("the new Browser pane opened %d pages, showing %q; want the detached page", r.pageCount(), pane.Texts())
@@ -1286,6 +1298,7 @@ func TestPopOutMovesPaneToFloat(t *testing.T) {
 			}
 		})
 	}, 900, 700)
+	t.Cleanup(pane.Close)
 	pane.Frame()
 	if err := pane.Click("Pop out to floating browser"); err != nil {
 		t.Fatal(err)
@@ -1389,6 +1402,7 @@ func (r *browserRig) windowRig(t *testing.T, dockH, paneW *ui.Signal[float32]) *
 			r.mgr.RenderFloatingBrowser(r.st)
 		})
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame() // the chat's boxes, laid out, place the float
 	return tt
@@ -1623,6 +1637,7 @@ func TestFloatReactiveHygiene(t *testing.T) {
 	dockH := ui.NewSignal(float32(160))
 	tt := r.chatViewRig(t, dockH)
 	host := ui.NewTester(func() { r.mgr.RenderBrowserHost(r.st) }, 400, 300)
+	t.Cleanup(host.Close)
 	drag(tt, barOf(findFloat(t, tt)), -200, -100)
 	grip, _ := tt.Find("Resize floating browser")
 	drag(tt, grip, 40, 40)
@@ -1673,6 +1688,7 @@ func TestUnplacedFloatFollowsChatMovedByPanes(t *testing.T) {
 			r.mgr.RenderFloatingBrowser(r.st)
 		})
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 	if f := findFloat(t, tt); f.Y+f.H != 700-160-12 {
@@ -1700,6 +1716,7 @@ func (r *browserRig) paneRig(t *testing.T, tab state.PaneTab, leafID string) *ui
 		theme.ApplyTheme(true, s.Color{})
 		r.mgr.RenderPane(r.st, threadA, tab, leafID, true)
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame() // the page is made after the first frame
 	return tt
@@ -2023,6 +2040,7 @@ func TestWarmHostSkipsPageOnScreen(t *testing.T) {
 		return func() (browsermcp.Reply, error) { return r.ab.Call(ctx, tool, raw) }
 	}
 	host := ui.NewTester(func() { r.mgr.RenderBrowserHost(r.st) }, 1000, 700)
+	t.Cleanup(host.Close)
 	if _, err := loop.run(t, host, call("browser_navigate", map[string]any{"url": "http://localhost:3000"})); err != nil {
 		t.Fatal(err)
 	}

@@ -196,6 +196,21 @@ func archivedScene(width float32) func(g *mobileGallery) {
 	}
 }
 
+// openedScene is a Captain's chat with its instructions and a summary open.
+func openedScene(w, h float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(w, h)
+		at := time.Now().Add(-time.Hour)
+		g.st.ActiveMessages[galChat] = []protocol.Message{
+			{ID: "boot", ThreadID: galChat, Role: protocol.RoleUser, Status: "complete", CreatedAt: at, Text: state.CaptainBootstrapPrefix + " for project `nova` on branch `main`.\n\nFollow your built-in Captain orchestration instructions:\n1. Briefly inspect the workspace and project layout.\n2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) and initialize them if needed.\n3. Introduce yourself concisely."},
+			{ID: "sum", ThreadID: galChat, Role: protocol.RoleSystem, Status: "complete", CreatedAt: at.Add(time.Minute), Text: "## Done so far\n\n- Merged **#12** and acme/nova#13\n- Changed `cmd/main.go`\n\n| Check | Result |\n| --- | --- |\n| Tests | pass |\n\n```sh\ngo test ./...\n```"},
+		}
+		g.sh.ensureMaps()
+		g.sh.ExpandedItems["captain-bootstrap-boot"], g.sh.ExpandedItems["summary-sum"] = true, true
+		openChat(galChat)(g)
+	}
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -1339,6 +1354,9 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},
 		{name: "chat", setup: openChat(galChat)},
+		{name: "chat-opened", setup: openedScene(390, 844)},
+		{name: "chat-opened-small", setup: openedScene(320, 844)},
+		{name: "chat-opened-large", setup: openedScene(430, 932)},
 		{name: "chat-archived", setup: archivedScene(galWidth)},
 		{name: "chat-archived-small", setup: archivedScene(320)},
 		{name: "chat-top", setup: chatAt("Tables in long chats")},
@@ -1605,6 +1623,15 @@ func mobileGalleryScenes() []mobileScene {
 		// Machines.
 		{name: "explore-skills", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreInstalled, "", nil)(g) }},
 		{name: "explore-skill", setup: exploreScene(exploreInstalled, exploreSkill+"s1", nil)},
+		{name: "explore-skill-remove", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			exploreScene(exploreInstalled, exploreSkill+"s1", func(g *mobileGallery) { g.st.ConfirmRemoveSkill("s1", nil) })(g)
+		}},
+		{name: "explore-skill-removed", setup: exploreScene(exploreInstalled, exploreSkill+"s1", func(g *mobileGallery) {
+			g.st.ConfirmRemoveSkill("s1", func() { g.sh.goBack(g.st) })
+			g.st.Modal.OnConfirm()
+			g.st.Modal = nil
+		})},
 		{name: "explore-directory", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreDirectory, "", nil)(g) }},
 		{name: "explore-offline", setup: exploreScene(exploreInstalled, "", func(g *mobileGallery) {
 			g.st.Connection, g.st.Skills = state.ConnReconnecting, nil

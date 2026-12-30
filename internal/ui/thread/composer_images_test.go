@@ -82,6 +82,7 @@ func imageComposerFixtureView(t *testing.T, images bool, before func(st *state.A
 		theme.ApplyTheme(ui.Untrack(c.Theme).Dark, s.Color{})
 		view(st)
 	}, 920, 760)
+	t.Cleanup(tt.Close)
 	return st, ub, tt, dir
 }
 

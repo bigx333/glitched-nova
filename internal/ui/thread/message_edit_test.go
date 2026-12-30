@@ -54,6 +54,7 @@ func TestEditingAMessageInTwoPanes(t *testing.T) {
 			})
 		})
 	}, 1600, 760)
+	t.Cleanup(tt.Close)
 	settle := func() {
 		for range 5 {
 			tt.Frame()

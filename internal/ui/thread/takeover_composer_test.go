@@ -36,6 +36,7 @@ func TestClarifyHotkeysYieldToFocusedComposer(t *testing.T) {
 			OnKey(func(ui.KeyEvent) bool { keyLeft = true; return false }).
 			Children(func() { thread.ChatView(st, tid) })
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	// An option picked, so the card's Enter would confirm it.
 	if err := tt.Click("Redis cluster"); err != nil {
 		t.Fatalf("pick option: %v", err)
@@ -95,6 +96,7 @@ func TestCmdEnterAllowsPermissionOverFocusedComposer(t *testing.T) {
 			theme.ApplyTheme(true, s.Color{})
 			thread.ChatView(st, tid)
 		}, 980, 900)
+		t.Cleanup(tt.Close)
 		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 			t.Fatalf("focus composer: %v", err)
 		}
@@ -134,6 +136,7 @@ func TestCmdEnterSendsWhenPermissionCardHidden(t *testing.T) {
 			theme.ApplyTheme(true, s.Color{})
 			thread.ChatView(st, tid)
 		}, 980, 900)
+		t.Cleanup(tt.Close)
 		if tc == "minimized" {
 			if err := tt.Click("Minimize"); err != nil {
 				t.Fatalf("minimize: %v", err)
@@ -171,6 +174,7 @@ func TestCmdEnterAllowsSwitchedPermissionCard(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	if err := tt.Click("Allow two"); err != nil {
 		t.Fatalf("switch card: %v", err)
 	}
@@ -198,6 +202,7 @@ func TestSendCardIsAllowedByItsButtonOnly(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if tt.HasText("Always allow") {
 		t.Error("it can be allowed for good")

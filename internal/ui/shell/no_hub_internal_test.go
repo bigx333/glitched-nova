@@ -63,7 +63,9 @@ func TestCloneSaysThatTheSetupIsNotSaved(t *testing.T) {
 	} {
 		st := state.NewAppState(cloneOnlyBackend{})
 		var ms *addProjectModalState
-		ui.NewTester(func() { ms = newAddProjectModalState(ui.Current(), st, "", false) }, 10, 10).Frame()
+		tt := ui.NewTester(func() { ms = newAddProjectModalState(ui.Current(), st, "", false) }, 10, 10)
+		t.Cleanup(tt.Close)
+		tt.Frame()
 		clone(st, ms)
 		if len(st.Toasts) == 0 || st.Toasts[0].Title != "Repository cloned" || st.Toasts[0].Kind != state.ToastWarning {
 			t.Errorf("%s: toasts %+v", name, st.Toasts)

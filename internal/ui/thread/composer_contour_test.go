@@ -45,6 +45,7 @@ func testComposerContour(t *testing.T, width float32, running bool, draft string
 			})
 		})
 	}, width, 500)
+	t.Cleanup(tt.Close)
 	cs.Draft.Set(draft)
 	for range 4 {
 		tt.Frame()
@@ -110,6 +111,7 @@ func TestComposerNotchShowsBackdrop(t *testing.T) {
 			})
 		})
 	}, 700, 300)
+	t.Cleanup(tt.Close)
 	for _, dark := range []bool{false, true} {
 		tt.SetDark(dark)
 		tt.Advance(time.Second)
@@ -161,6 +163,7 @@ func TestComposerEdgeMotion(t *testing.T) {
 				theme.ApplySystemTheme(theme.Overrides{})
 				renderComposer(st, cs, opts)
 			}, 700, 260)
+			t.Cleanup(tt.Close)
 			if tc.focus {
 				if err := tt.Click(submitTestPlaceholder); err != nil {
 					t.Fatal(err)

@@ -83,6 +83,7 @@ func renderAttachmentPane(t *testing.T, st *state.AppState, tab state.PaneTab, d
 	tt := ui.NewTester(func() {
 		mgr.RenderPane(st, "thread-att", tab, "side", true)
 	}, 1000, 700)
+	t.Cleanup(tt.Close)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()

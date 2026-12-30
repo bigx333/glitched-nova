@@ -78,6 +78,7 @@ func TestComposerPromptSuggestionRegularThreadTabEscapeAndClick(t *testing.T) {
 		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 760)
+	t.Cleanup(tt.Close)
 
 	// 1. Idle thread with active suggestion renders ghost placeholder + ⇥ Tab pill + Dismiss button.
 	if _, ok := tt.Find("Run the test suite"); !ok {
@@ -227,6 +228,7 @@ func TestComposerPromptSuggestionCaptainAndNeedsYouGuard(t *testing.T) {
 		thread.ChatView(st, capID)
 	}
 	tt := ui.NewTester(view, 980, 760)
+	t.Cleanup(tt.Close)
 
 	// 1. Captain shows ghost suggestion + ⇥ Tab button.
 	if _, ok := tt.Find("Check crew status"); !ok || !tt.HasText("⇥ Tab") {
@@ -303,6 +305,7 @@ func TestComposerPromptSuggestionGuardrailsAndDeltaRunStart(t *testing.T) {
 		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 760)
+	t.Cleanup(tt.Close)
 
 	if _, ok := tt.Find("Inspect failing logs"); !ok || !tt.HasText("⇥ Tab") {
 		t.Fatalf("expected initial suggestion visible; texts=%q", tt.Texts())
@@ -445,6 +448,7 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 760)
+	t.Cleanup(tt.Close)
 	// Pump extra frames to confirm hydration only runs once per thread/state key.
 	tt.Frame()
 	tt.Frame()
@@ -477,6 +481,7 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		thread.ChatView(stErr, tidErr)
 	}, 980, 760)
+	t.Cleanup(ttErr.Close)
 	ttErr.Frame()
 	ttErr.Frame()
 
@@ -514,6 +519,7 @@ func TestComposerPromptSuggestionLazyHydration(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		thread.ChatView(stOff, tidOff)
 	}, 980, 760)
+	t.Cleanup(ttOff.Close)
 	ttOff.Frame()
 
 	if got := mbOff.promptSuggestionCalls(); len(got) != 0 {

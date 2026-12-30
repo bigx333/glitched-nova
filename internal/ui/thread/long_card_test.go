@@ -47,6 +47,7 @@ func TestLongCardKeepsItsButtonsInView(t *testing.T) {
 				thread.ChatView(st, "t")
 			})
 		}, 900, 600)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		tt.Frame()
 		for _, button := range append(c.buttons, "Ask anything, / for commands, @ for context") {

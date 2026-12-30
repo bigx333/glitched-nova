@@ -121,6 +121,7 @@ func TestOverviewShowsSubagentCrewLive(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	t.Cleanup(tt.Close)
 	tt.SetDark(true)
 	tt.Frame()
 
@@ -194,6 +195,7 @@ func TestOverviewCrewErrorState(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	t.Cleanup(tt.Close)
 	tt.SetDark(true)
 	pump(tt, func() bool { return tt.HasText("Couldn't load crew: hub unreachable") })
 	if !tt.HasText("Couldn't load crew: hub unreachable") || tt.HasText("No crew threads assigned to this Captain yet.") {
@@ -216,6 +218,7 @@ func TestOverviewMixedCrewShowsLoadingUntilRosterArrives(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	t.Cleanup(tt.Close)
 	tt.SetDark(true)
 	tt.Frame()
 	if !tt.HasText("Docs polish") || !tt.HasText("Loading crew…") || tt.HasText("1") {
@@ -262,6 +265,7 @@ func TestOverviewSubagentsHidesArchivedChildren(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	t.Cleanup(tt.Close)
 	tt.SetDark(true)
 	pump(tt, func() bool { return tt.HasText("Live fetched task") })
 	if !tt.HasText("Live fetched task") {
@@ -296,6 +300,7 @@ func TestOverviewCrewCardClearsWaitingOnAnswer(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	t.Cleanup(tt.Close)
 	tt.SetDark(true)
 	pump(tt, func() bool { return tt.HasText(waiting.Title) && tt.HasText("waiting") })
 	if !tt.HasText("waiting") {
@@ -323,6 +328,7 @@ func TestOverviewSkipsItsOwnCrewFetchWhenTheSharedRosterExists(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	t.Cleanup(tt.Close)
 	tt.SetDark(true)
 	pump(tt, func() bool { return tt.HasText(crew.Title) })
 	for range 5 {

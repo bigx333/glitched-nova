@@ -25,6 +25,7 @@ func TestDeleteAndStopWithoutAHub(t *testing.T) {
 		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
 		ChatView(st, "th")
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	for _, run := range []string{"run", ""} { // "" until the hub has named it
 		st.Toasts = nil
 		th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, run

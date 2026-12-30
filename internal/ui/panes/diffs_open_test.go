@@ -51,11 +51,13 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 	}
 	tab := tabs()[0]
 	mount := func() *ui.Tester {
-		return ui.NewTester(func() {
+		tt := ui.NewTester(func() {
 			theme.ApplySystemTheme(theme.Overrides{})
 			mgr.RenderPane(st, tid, tab, "side", true)
 			ui.Button("Card of b.go").OnClick(func() { st.OpenDiffs(tid, "web/b.go") })
 		}, 1200, 760)
+		t.Cleanup(tt.Close)
+		return tt
 	}
 	tt := mount()
 	shows := func(desc, text, not string) {
@@ -164,6 +166,7 @@ func TestDiffFromTheChatRevertsOnlyWhatIsSure(t *testing.T) {
 				theme.ApplySystemTheme(theme.Overrides{})
 				mgr.RenderPane(st, tid, tab, "side", true)
 			}, 1200, 760)
+			t.Cleanup(tt.Close)
 		}
 		st.Notify()
 		waitUntil(t, tt, "the diff", func() bool { return len(bk.snapshotDiffs()) > n && tt.HasText("New text") })
@@ -205,6 +208,7 @@ func TestDiffFromTheChatWaitsForTheAnswer(t *testing.T) {
 		mgr.RenderPane(st, tid, tab, "side", true)
 		ui.Button("The card").OnClick(func() { st.OpenDiffs(tid, "a.txt") })
 	}, 1200, 760)
+	t.Cleanup(tt.Close)
 	offered := func() bool {
 		for y := float32(60); y < 400; y += 4 {
 			tt.MoveTo(ui.Point{X: 700, Y: y})
@@ -427,6 +431,7 @@ func TestDiffFromTheChatOfTheLastChange(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, tab, "side", true)
 	}, 1200, 760)
+	t.Cleanup(tt.Close)
 	waitUntil(t, tt, "that the file is gone", func() bool { return tt.HasText(gone) })
 	set := func(names ...string) {
 		t.Helper()
