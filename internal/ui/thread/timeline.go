@@ -321,28 +321,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}, nil)
 	entriesFn := entriesMemo.Get
 
-	stopActiveRun := func() {
-		runID, status := "", protocol.ThreadStatus("")
-		if th, ok := st.FindThread(threadID); ok && th != nil {
-			runID, status = th.ActiveRunID, th.Status
-			th.Status = protocol.ThreadStatusIdle
-			th.ActiveRunID = ""
-			st.Touch(state.DomainThreads)
-		}
-		runBackend(st, func(ctx context.Context) error {
-			return st.Backend.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
-		}, func(err error) {
-			if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
-				return
-			}
-			// It works on, and must not look stopped.
-			if th, ok := st.FindThread(threadID); ok && th != nil && th.ActiveRunID == "" && runID != "" {
-				th.Status, th.ActiveRunID = status, runID
-				st.Touch(state.DomainThreads)
-			}
-			st.PushToast(state.ToastError, "The thread couldn't be stopped", err.Error())
-		})
-	}
+	stopActiveRun := func() { st.StopThread(threadRunCall(st), threadID) }
 
 	compactThread := func() { st.CompactThread(threadID, ts.History.Reload) }
 
@@ -1899,7 +1878,7 @@ func deleteFailedThread(st *state.AppState, th *protocol.Thread, threadID string
 		runBackendWithTimeout(st, timeout, work, done)
 	}
 	st.DeleteThread(run, threadID, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+		if err != nil {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
 			return
 		}
@@ -3147,13 +3126,7 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 // sendUnsentAgain sends an unsent message once more, with what cs has now for
 // the model, permission and delivery.
 func sendUnsentAgain(st *state.AppState, cs *composerState, threadID, commandID string, isRunning bool) {
-	msg, ok := st.TakeUnsentMessage(threadID, commandID)
-	if !ok {
-		return
-	}
-	params := threadSendParams(st, cs, threadID, "")
-	params.CommandID, params.Text, params.AttachmentIDs = msg.CommandID, msg.Text, msg.AttachmentIDs()
-	st.PostMessage(params, msg.Attachments, isRunning, true)
+	st.SendUnsentAgain(threadSendParams(st, cs, threadID, ""), commandID, isRunning)
 }
 
 // threadSendParams is a message to threadID with cs's settings, still empty.

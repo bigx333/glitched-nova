@@ -30,6 +30,7 @@ type mobileKeepState struct {
 	DraftPermission protocol.PermissionMode
 	DraftHostID     string
 	DraftProjectID  string
+	DraftWork       mobile.WorkPick
 	Unsent          map[string][]state.UnsentMessage // by thread
 }
 
@@ -56,6 +57,7 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		DraftPermission: sh.DraftPermission,
 		DraftHostID:     sh.DraftHostID,
 		DraftProjectID:  sh.DraftProjectID,
+		DraftWork:       sh.DraftWork,
 		Unsent:          st.UnsentMessages,
 	})
 	if err != nil {
@@ -100,6 +102,7 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	sh.DraftPermission = saved.DraftPermission
 	sh.DraftHostID = saved.DraftHostID
 	sh.DraftProjectID = saved.DraftProjectID
+	sh.DraftWork = saved.DraftWork
 	st.UnsentMessages = saved.Unsent
 	sh.Sync()
 }

@@ -163,22 +163,17 @@ func renderTouchComposer(
 		if _, ok := checkLinks(st, threadID, hostID, linked, "The message stays here."); !ok {
 			return
 		}
-		msg, ok := st.TakeUnsentMessage(threadID, commandID)
-		if !ok {
-			return
-		}
-		s.postMessage(st, protocol.MessageSendParams{
-			CommandID:      msg.CommandID,
+		if st.SendUnsentAgain(protocol.MessageSendParams{
 			ThreadID:       threadID,
-			Text:           msg.Text,
-			AttachmentIDs:  msg.AttachmentIDs(),
 			Delivery:       st.BusyDelivery(st.CanSteer(threadID, provID, hostID)),
 			ProviderID:     provID,
 			ModelID:        modelID,
 			Effort:         effort,
 			Speed:          speed,
 			PermissionMode: perm,
-		}, msg.Attachments, isWorking)
+		}, commandID, isWorking) {
+			s.showLastMessage()
+		}
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -347,7 +342,7 @@ func renderTouchComposer(
 						ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
 						LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
 						if threadID == "" {
-							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.MaxLines(4))
 						}
 					})
 					ui.Show(func() bool {
@@ -367,6 +362,11 @@ func renderTouchComposer(
 					_ = st.Track(state.DomainThreads)
 					return threadID != "" && st.PendingLaunch(threadID) == nil
 				}, func() { renderContextButton(st, s, threadID) })
+				ui.Show(func() bool {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_ = s.track()
+					return threadID == "" && s.draftProject(st, s.newThreadParams(st)) != nil
+				}, func() { renderWorkButton(st, s) })
 			})
 		})
 }
@@ -870,6 +870,10 @@ func sendMobileMessage(
 		st.PushToast(state.ToastError, "Host unavailable", "Nothing was sent. Choose where to run this under Project & host.")
 		return
 	}
+	if threadID == "" && s.worktreeGone(st, s.newThreadParams(st)) {
+		st.PushToast(state.ToastWarning, "Not sent", "The worktree you chose is gone. Choose again with the branch button.")
+		return
+	}
 	links, ok := s.draftLinks(st, threadID, hostID)
 	if !ok || s.sendBlocked(st, providerID, hostID) {
 		return
@@ -920,9 +924,13 @@ func sendMobileMessage(
 	}, atts, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
 }
 
-// postMessage sends a message and goes to the end of the chat, as the desktop
-// does, so that it also shows to a user who scrolled up.
 func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
 	st.PostMessage(params, atts, isRunning, true)
+	s.showLastMessage()
+}
+
+// showLastMessage goes to the end of the chat, as the desktop does, so that a
+// message just sent also shows to a user who scrolled up.
+func (s *Shell) showLastMessage() {
 	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 }

@@ -8,7 +8,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -23,57 +22,6 @@ type diffCommentItem struct {
 	// FileLines are the file lines the view lines show, one range per hunk.
 	FileLines []fileLineRange
 	Body      string
-	// Sent is the message it went out with, if the hub didn't take that.
-	Sent *sentReview
-}
-
-// sentReview is a message of review comments. They are sent again as the same
-// message, in case the hub has it.
-type sentReview struct {
-	commandID, text string
-	comments        int
-}
-
-// sendReview sends comments as one message with text, and queues them again
-// if the hub doesn't take it. sent and done are as
-// in Sender.
-func (ds *DiffReview) sendReview(send Sender, text string, comments []diffCommentItem, sent, done func()) {
-	review := comments[0].Sent
-	if review == nil {
-		review = &sentReview{commandID: uuid.NewString(), text: text, comments: len(comments)}
-	}
-	comments = slices.Clone(comments)
-	for i := range comments {
-		comments[i].Sent = review
-	}
-	send(state.UnsentMessage{CommandID: review.commandID, Text: review.text}, func() { ds.requeue(comments) }, sent, done)
-}
-
-// reviewMessages splits queued comments into messages: those that were sent
-// together again as they were, and the others in one.
-func reviewMessages(queued []diffCommentItem) [][]diffCommentItem {
-	var messages [][]diffCommentItem
-	var fresh []diffCommentItem
-	again := make(map[*sentReview][]diffCommentItem)
-	for _, cm := range queued {
-		if cm.Sent != nil {
-			again[cm.Sent] = append(again[cm.Sent], cm)
-		}
-	}
-	for _, cm := range queued {
-		together := again[cm.Sent]
-		switch {
-		case cm.Sent == nil || len(together) != cm.Sent.comments:
-			cm.Sent = nil // Without the removed ones it is another message.
-			fresh = append(fresh, cm)
-		case together[0].ID == cm.ID:
-			messages = append(messages, together)
-		}
-	}
-	if len(fresh) > 0 {
-		messages = append(messages, fresh)
-	}
-	return messages
 }
 
 // fileLines is FileLines, or the view lines for an item made without them.
@@ -135,12 +83,12 @@ func normalizeDiffRange(start, end int) (int, int) {
 	return start, end
 }
 
-// Sender sends a message to the thread that a review is about: giveBack puts
-// the words back where they were written if the hub doesn't take them, sent
-// tells the user that they arrived, in place of the usual notice, and done
-// runs once the hub has answered or failed to, unless the user has changed
-// hubs. sent and done may be nil.
-type Sender func(msg state.UnsentMessage, giveBack, sent, done func())
+// Sender sends a message to the thread that a review is about. One that the hub
+// doesn't take waits with the thread's unsent messages, to be sent again as the
+// same one: the review doesn't get it back, where it would go with the pane, or
+// be sent in part though the hub may have it whole. failed runs then, and sent
+// tells the user that it arrived, in place of the usual notice. Both may be nil.
+type Sender func(msg state.UnsentMessage, sent, failed func())
 
 // DiffReview is what the user writes about lines of a thread's changes: the
 // comment being written, those queued for one review, and those sent. The
@@ -162,11 +110,6 @@ type DiffReview struct {
 	commentDraft   *ui.Signal[string]
 	commentFocus   bool // the draft's field takes the keyboard as it shows
 	queuedComments []diffCommentItem
-	// outbox has the messages of a review still to send, and sending the hub
-	// epoch of the run that sends them, or nil. Its end never comes when the
-	// user changes hubs.
-	outbox         [][]diffCommentItem
-	sending        *uint64
 	postedComments []diffCommentItem
 	commentsRev    *ui.Signal[uint64]
 	nextCommentSeq int
@@ -302,7 +245,7 @@ func (ds *DiffReview) SendDraft(send Sender) {
 	ds.postedComments = append(ds.postedComments, item)
 	ds.syncAnnotations(item.Path)
 	ds.bumpComments()
-	ds.sendReview(send, fmt.Sprintf("Review comment on `%s`:\n%s", item.lineRef(), item.Body), []diffCommentItem{item}, nil, nil)
+	send(state.UnsentMessage{Text: fmt.Sprintf("Review comment on `%s`:\n%s", item.lineRef(), item.Body)}, nil, func() { ds.unpost(item) })
 }
 
 // Clear drops the queued comments.
@@ -314,37 +257,30 @@ func (ds *DiffReview) Clear() {
 
 // SendAll sends the queued comments as one review.
 func (ds *DiffReview) SendAll(st *state.AppState, send Sender) {
-	if len(ds.queuedComments) == 0 {
+	review := ds.queuedComments
+	if len(review) == 0 {
 		return
 	}
-	// One after another, so they arrive in this order. Each stays
-	// queued until its turn, in case that never comes.
-	ds.outbox = reviewMessages(ds.queuedComments)
-	epoch := st.HubEpoch()
-	if ds.sending != nil && *ds.sending == epoch {
-		return // The run that sends them goes on with these.
-	}
-	ds.sending = &epoch
-	var next func()
-	next = func() {
-		var sent []diffCommentItem
-		for len(sent) == 0 {
-			if len(ds.outbox) == 0 {
-				ds.sending = nil
-				return
-			}
-			sent = ds.takeQueued(ds.outbox[0])
-			ds.outbox = ds.outbox[1:]
+	ds.queuedComments = nil
+	ds.postedComments = append(ds.postedComments, review...)
+	ds.syncAnnotations(ds.shown())
+	ds.bumpComments()
+	send(state.UnsentMessage{Text: formatBatchReviewComments(review)}, func() {
+		toastBody := fmt.Sprintf("%d inline comments sent to agent", len(review))
+		if len(review) == 1 {
+			toastBody = "1 inline comment sent to agent"
 		}
-		ds.sendReview(send, formatBatchReviewComments(sent), sent, func() {
-			toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))
-			if len(sent) == 1 {
-				toastBody = "1 inline comment sent to agent"
-			}
-			st.PushToast(state.ToastSuccess, "Review sent", toastBody)
-		}, next)
-	}
-	next()
+		st.PushToast(state.ToastSuccess, "Review sent", toastBody)
+	}, func() { ds.unpost(review...) })
+}
+
+// unpost takes comments off the lines, where they would say that they were sent.
+func (ds *DiffReview) unpost(comments ...diffCommentItem) {
+	ds.postedComments = slices.DeleteFunc(slices.Clone(ds.postedComments), func(p diffCommentItem) bool {
+		return slices.ContainsFunc(comments, func(c diffCommentItem) bool { return c.ID == p.ID })
+	})
+	ds.syncAnnotations(ds.shown())
+	ds.bumpComments()
 }
 
 func (ds *DiffReview) bumpComments() {
@@ -419,39 +355,6 @@ func (ds *DiffReview) syncAnnotations(filePath string) {
 	}
 	diffSt.Annotations = anns
 	diffSt.Refresh()
-}
-
-// requeue puts comments that the hub didn't take back in the review, to be
-// sent again.
-func (ds *DiffReview) requeue(comments []diffCommentItem) {
-	ds.postedComments = slices.DeleteFunc(ds.postedComments, func(p diffCommentItem) bool {
-		return slices.ContainsFunc(comments, func(c diffCommentItem) bool { return c.ID == p.ID })
-	})
-	ds.queuedComments = append(slices.Clone(comments), ds.queuedComments...)
-	ds.syncAnnotations(ds.shown())
-	ds.bumpComments()
-}
-
-// takeQueued moves the comments of a message from the queue to the posted
-// ones. The user may have removed some of them: the rest is a new message.
-func (ds *DiffReview) takeQueued(message []diffCommentItem) []diffCommentItem {
-	in := func(items []diffCommentItem) func(diffCommentItem) bool {
-		return func(c diffCommentItem) bool {
-			return slices.ContainsFunc(items, func(i diffCommentItem) bool { return i.ID == c.ID })
-		}
-	}
-	queued := in(ds.queuedComments)
-	taken := slices.DeleteFunc(slices.Clone(message), func(c diffCommentItem) bool { return !queued(c) })
-	if len(taken) != len(message) {
-		for i := range taken {
-			taken[i].Sent = nil
-		}
-	}
-	ds.queuedComments = slices.DeleteFunc(slices.Clone(ds.queuedComments), in(taken))
-	ds.postedComments = append(ds.postedComments, taken...)
-	ds.syncAnnotations(ds.shown())
-	ds.bumpComments()
-	return taken
 }
 
 func (ds *DiffReview) nextCommentID(prefix string) string {

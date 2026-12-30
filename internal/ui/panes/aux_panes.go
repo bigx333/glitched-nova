@@ -449,7 +449,7 @@ func (m *Manager) renderNestedThreadPane(st *state.AppState, parentThreadID stri
 							return
 						}
 						aux.draftMessage.Set("")
-						m.sendMessage(st, targetMemo.Peek(), state.UnsentMessage{Text: txt}, nil, nil, nil)
+						m.sendMessage(st, targetMemo.Peek(), state.UnsentMessage{Text: txt}, nil, nil)
 					}
 					inp := theme.Field(aux.draftMessage, theme.FieldSpec{}).
 						Placeholder("Message " + title + "...").
@@ -485,7 +485,7 @@ func (m *Manager) renderNestedUnsent(st *state.AppState, target func() string, k
 						paneButton("nested-again-"+msg.CommandID, theme.ButtonGhost, "", "Send again", false).OnClick(func() {
 							id := target()
 							if msg, ok := st.TakeUnsentMessage(id, msg.CommandID); ok {
-								m.sendMessage(st, id, msg, nil, nil, nil)
+								m.sendMessage(st, id, msg, nil, nil)
 							}
 						})
 						paneButton("nested-discard-"+msg.CommandID, theme.ButtonGhost, "", "Discard", false).OnClick(func() {

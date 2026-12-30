@@ -202,10 +202,25 @@ func (s *Store) MarkCrewReportShown(ctx context.Context, id string) error {
 	return err
 }
 
-// RetargetCrewReport gives an undelivered report to another thread.
-func (s *Store) RetargetCrewReport(ctx context.Context, id, targetID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = ?, payload_json = json_remove(payload_json, '$.shown') WHERE id = ? AND delivered_at IS NULL`, Args: []any{targetID, id}}})
+// RetargetCrewReport gives an undelivered report for fromID to another thread.
+func (s *Store) RetargetCrewReport(ctx context.Context, id, fromID, targetID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = ?1, payload_json = json_remove(payload_json, '$.shown') WHERE id = ?2 AND target_id = ?3 AND delivered_at IS NULL`, Args: []any{targetID, id, fromID}}})
 	return err
+}
+
+// ReturnCrewReport gives report id, which was for the thread fromID, to its
+// Captain instead, since the machine of fromID sent it back. It returns false if
+// there is no such report, or it was for another thread. If the Captain has it
+// already, there is nothing to do.
+func (s *Store) ReturnCrewReport(ctx context.Context, id, fromID, captainID string) (bool, error) {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE crew_inbox SET target_id = ?1, delivered_at = NULL, payload_json = json_set(json_remove(payload_json, '$.shown'), '$.captainId', ?1)
+			WHERE id = ?2 AND target_id = ?3`,
+		Args: []any{captainID, id, fromID}}}); err != nil {
+		return false, err
+	}
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM crew_inbox WHERE id = ? AND target_id = ?`, id, captainID)
+	return err == nil && len(rows.Values) > 0, err
 }
 
 // MarkCrewReportsDelivered notes that targetID has the reports, unless they are for another thread by now.
