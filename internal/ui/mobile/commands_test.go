@@ -26,7 +26,7 @@ func commandsPhone(t *testing.T, threadID string) (*mockMobileBackend, *state.Ap
 	}
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1", "th-2")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 640)
 	if threadID == "" {
 		sh.DraftProjectID = "proj-1"
@@ -225,7 +225,7 @@ func TestMobileOffersFitAboveTheKeyboard(t *testing.T) {
 	st := seededAppState(be, &mockMobileHubs{})
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 568)
 	tt.SetInsets(20, 0, 253, 0)
 	sh.openThread(st, "th-1")
@@ -250,7 +250,7 @@ func TestMobileOffersTakeOnlyTheRoomThatIsLeft(t *testing.T) {
 		for _, id := range []string{"q-1", "q-2"} {
 			st.QueuedMessages["th-1"] = append(st.QueuedMessages["th-1"], protocol.QueuedMessage{ID: id, ThreadID: "th-1", Text: "A follow-up"})
 		}
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		tt.Resize(320, height)
 		tt.SetInsets(20, 0, 253, 0)
 		sh.openThread(st, "th-1")
@@ -288,7 +288,7 @@ func TestMobileOffersShrinkForTheKeyboard(t *testing.T) {
 	for _, id := range []string{"q-1", "q-2"} {
 		st.QueuedMessages["th-1"] = append(st.QueuedMessages["th-1"], protocol.QueuedMessage{ID: id, ThreadID: "th-1", Text: "A follow-up"})
 	}
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, height)
 	tt.SetInsets(20, 0, 20, 0)
 	sh.openThread(st, "th-1")

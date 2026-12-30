@@ -32,7 +32,7 @@ func TestPhoneKeepsUnsentMessagesOutOfTheBox(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
 	messagesLoaded(st, sh, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 640)
 	tt.Frame()
 
@@ -92,7 +92,7 @@ func TestPhoneUnsentMessageStaysWithItsChat(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
 	messagesLoaded(st, sh, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	if !tt.HasText("Not sent (1)") {
 		t.Fatalf("texts=%q", tt.Texts())
 	}

@@ -29,7 +29,7 @@ func messagePhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *u
 	st.SetThreadStatus("th-1", protocol.ThreadStatusIdle)
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 640)
 	sh.openThread(st, "th-1")
 	advanceFrames(tt, time.Second)

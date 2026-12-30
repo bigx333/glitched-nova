@@ -600,6 +600,11 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		if len(res.Reports) > 0 {
 			break // Its last reports have to be stored first.
 		}
+		// Its machine may still be making it for a hub that is gone. A link from
+		// the future is from a clock that was wrong, so it says nothing.
+		if age := time.Since(l.CreatedAt); !l.Leaving && age >= 0 && age < crewCreateLimit {
+			continue
+		}
 		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.CaptainID == l.CaptainID {
 			if err := s.store.DropCrewLink(ctx, l); err != nil {
 				return nil, err

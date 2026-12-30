@@ -15,7 +15,7 @@ func TestPhoneBarsFollowTheTheme(t *testing.T) {
 	sh := NewShell()
 	var got []mygo.BarStyle
 	sh.setBars = func(s mygo.BarStyle) { got = append(got, s) }
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	last := func(want mygo.BarStyle) {
 		t.Helper()
 		if len(got) == 0 || got[len(got)-1] != want {
