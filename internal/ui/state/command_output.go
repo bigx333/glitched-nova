@@ -68,7 +68,8 @@ func (s *AppState) DropPartialOutput(key ItemKey) {
 }
 
 // keepCommandOutput keeps CommandOutputs from growing for as long as the app
-// runs: the oldest go, except those of threads that are at work or open.
+// runs: the oldest go, except what was printed live in threads that are at work
+// or open. What was loaded can be loaded again.
 func (s *AppState) keepCommandOutput(c ItemKey, out CommandOutput) {
 	if s.CommandOutputs == nil {
 		s.CommandOutputs = make(map[ItemKey]CommandOutput)
