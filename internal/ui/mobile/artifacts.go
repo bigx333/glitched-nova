@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -46,14 +47,9 @@ func renderArtifactsPage(st *state.AppState, s *Shell, threadID string) {
 					}
 				})
 				ui.Dynamic(func() {
-					items := list.Items.Get()
 					switch {
-					case len(items) > 0:
-						Group(func() {
-							for _, a := range items {
-								artifactRow(st, list, a, true)
-							}
-						})
+					case len(list.Items.Get()) > 0:
+						artifactRows(st, list, true)
 					case list.Loaded.Get():
 						EmptyState(theme.EmptyStateSpec{Icon: "photo", Title: "No artifacts", Body: "No screenshots, recordings or files yet."})
 					case list.Message.Get() == "" && !issuesOffline(st):
@@ -70,6 +66,35 @@ func renderArtifactsPage(st *state.AppState, s *Shell, threadID string) {
 				})
 			})
 		})
+}
+
+// artifactRows shows what list has, with the filter and paging that the
+// desktop's section has too.
+func artifactRows(st *state.AppState, list *artifacts.List, deletes bool) {
+	types := ui.NewMemoFunc(list.Types, slices.Equal)
+	ui.Column().Style(style.Width(style.Fill)).Children(func() {
+		ui.Show(func() bool { return len(types.Get()) > 0 }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(0, 0, LabelGap, 0), style.NoShrink(true)).Children(func() {
+				ui.Dynamic(func() {
+					all := types.Get()
+					segments := make([]Segment, len(all))
+					for i, c := range all {
+						segments[i] = Segment{Label: c.Type.String(), Count: fmt.Sprint(c.N), AccessLabel: fmt.Sprintf("%s artifacts, %d", c.Type, c.N)}
+					}
+					SegmentedToggle("artifacts-filter", func() int { return list.Chosen(all) }, segments, func(i int) { list.Choose(all, i) })
+				})
+			})
+		})
+		ui.Dynamic(func() {
+			v := list.View()
+			Group(func() {
+				for _, a := range v.Rows {
+					artifactRow(st, list, a, deletes)
+				}
+			})
+			renderPaging("artifacts", v.Left, v.Expanded, list.ShowMore, list.ShowLess)
+		})
+	})
 }
 
 // artifactRow is an artifact in a Group. Only its thread's page deletes it.
@@ -91,7 +116,7 @@ func artifactRow(st *state.AppState, list *artifacts.List, a protocol.ThreadArti
 				Button("artifact-delete-"+a.ID, ButtonSpec{
 					Variant: ButtonGhost, Compact: true, Icon: "trash", AccessLabel: "Delete " + a.FileName, Loading: loading.Peek(), Disabled: busy,
 				}).OnClick(func() {
-					st.Confirm(fmt.Sprintf("Delete %q?", a.FileName), "It is deleted from the hub.", "Delete", func() { list.Delete(a.ID) })
+					list.ConfirmDelete(st, a)
 				})
 			})
 		},

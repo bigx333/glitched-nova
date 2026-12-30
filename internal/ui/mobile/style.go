@@ -436,17 +436,29 @@ type segmentedThumb struct{ key string }
 // thumb is never the accent. key names the control, selected is the chosen
 // index, and onSelect runs for a new choice, after the selection haptic.
 func Segmented(key string, selected int, segments []Segment, onSelect func(int)) ui.Element {
-	return segmented(key, selected, segments, mygostyle.Basis(0), onSelect)
+	return segmented(key, selected, segments, mygostyle.Basis(0), false, onSelect)
 }
 
 // SegmentedFit is Segmented with segments as wide as what they hold and an
 // equal share of the rest, for labels and counts too long for equal widths on
 // a small phone.
 func SegmentedFit(key string, selected int, segments []Segment, onSelect func(int)) ui.Element {
-	return segmented(key, selected, segments, mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 4)), onSelect)
+	return segmented(key, selected, segments, mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 4)), false, onSelect)
 }
 
-func segmented(key string, selected int, segments []Segment, width mygostyle.Attr, onSelect func(int)) ui.Element {
+// SegmentedToggle is SegmentedFit for a filter that may have nothing chosen, -1:
+// a tap on the segment that is on calls onSelect with -1. It scrolls sideways
+// where it doesn't fit, so put it in a row of the screen's full width.
+func SegmentedToggle(key string, selected func() int, segments []Segment, onSelect func(int)) {
+	edgeScroll(ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)), 0, 0, func() {
+		ui.DynamicOn(selected, func(on int) {
+			segmented(key, on, segments, mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 10)), true, onSelect).
+				Style(mygostyle.Width(mygostyle.Auto), mygostyle.Grow(1))
+		})
+	})
+}
+
+func segmented(key string, selected int, segments []Segment, width mygostyle.Attr, toggle bool, onSelect func(int)) ui.Element {
 	const inset = (HitMin - CompactHeight) / 2
 	slide := !theme.ReduceMotion()
 	return ui.Row().Key(key).
@@ -484,11 +496,16 @@ func segmented(key string, selected int, segments []Segment, width mygostyle.Att
 					Label(nonEmpty(seg.AccessLabel, seg.Label)).
 					Checked(on).
 					OnClick(func() {
-						if !on {
-							mygo.Haptics.Selection()
-							if onSelect != nil {
-								onSelect(idx)
+						choice := idx
+						if on {
+							if !toggle {
+								return
 							}
+							choice = -1
+						}
+						mygo.Haptics.Selection()
+						if onSelect != nil {
+							onSelect(choice)
 						}
 					}).
 					Children(func() {

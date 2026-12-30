@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"glitched-nova/internal/ui/artifacts"
 	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/visuals"
@@ -58,6 +60,12 @@ func (b *captureBackend) Call(_ context.Context, method string, p, out any) erro
 		return state.ErrBackendUnavailable
 	}
 	return nil
+}
+
+func (b *captureBackend) has(name string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.items, func(a protocol.ThreadArtifact) bool { return a.FileName == name })
 }
 
 func awaitView(t *testing.T, tt *ui.Tester, label string, visible bool) {
@@ -145,6 +153,17 @@ func TestArtifactSectionLayoutAndActions(t *testing.T) {
 	click("Scan")
 	awaitView(t, tt, "output.txt", true)
 	click("Delete output.txt")
+	confirm := func(label string) {
+		t.Helper()
+		if st.Modal == nil || st.Modal.Title != `Delete "output.txt"?` || !st.Modal.Danger || label != st.Modal.ConfirmLabel {
+			t.Fatalf("asks %+v", st.Modal)
+		}
+		st.Modal.OnConfirm()
+	}
+	if !backend.has("output.txt") {
+		t.Fatal("deleted without asking")
+	}
+	confirm("Delete")
 	awaitView(t, tt, "output.txt", false)
 	backend.mu.Lock()
 	backend.items = nil
@@ -410,5 +429,166 @@ func TestOpeningStopsAtAHubSwitch(t *testing.T) {
 	}
 	if loading.Peek() || len(st.Toasts) != 0 {
 		t.Errorf("loading %v, toasts %+v", loading.Peek(), st.Toasts)
+	}
+}
+
+func named(names ...string) (out []protocol.ThreadArtifact) {
+	for _, n := range names {
+		out = append(out, protocol.ThreadArtifact{ID: n, ThreadID: "thread", Kind: protocol.ArtifactFile, FileName: n, SizeBytes: 1})
+	}
+	return out
+}
+
+// sectionTester shows the section with the app's dialog over it.
+func sectionTester(t *testing.T, backend *captureBackend, width float32) (*state.AppState, *ui.Tester, func(want ...string)) {
+	t.Helper()
+	st := state.NewAppState(backend)
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			artifacts.Section(st, "artifacts", protocol.ArtifactListParams{ThreadID: "thread"})
+		})
+		shell.GlobalModal(st)
+	}, width, 900)
+	return st, tt, func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, a := range tt.AccessAll() {
+			if name, ok := strings.CutPrefix(a.Name, "Open "); ok && a.Role == ui.RoleButton {
+				got = append(got, name)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("shows %q, want %q; %q", got, want, tt.Texts())
+		}
+	}
+}
+
+func TestArtifactFilter(t *testing.T) {
+	backend := &captureBackend{items: named("a.md", "b.zip", "c.md", "d.go")}
+	st, tt, rows := sectionTester(t, backend, 240)
+	awaitView(t, tt, "Open a.md", true)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+	}
+	reload := func(names ...string) {
+		t.Helper()
+		backend.mu.Lock()
+		backend.items = named(names...)
+		calls := backend.listCalls
+		backend.mu.Unlock()
+		st.ApplyHint(protocol.HintEvent{Table: protocol.TableThreadArtifacts, Scopes: protocol.HintScopes{ThreadID: "thread"}})
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			tt.Frame()
+			backend.mu.Lock()
+			done := backend.listCalls > calls
+			backend.mu.Unlock()
+			if done {
+				break
+			}
+		}
+		for range 20 {
+			time.Sleep(time.Millisecond)
+			tt.Frame()
+		}
+	}
+	rows("a.md", "b.zip", "c.md", "d.go")
+	if tt.HasText("Media 0") || tt.HasText("Docs 0") || tt.HasText("Other 0") || !tt.HasText("Binaries 1") {
+		t.Fatalf("offers %q", tt.Texts())
+	}
+	click("Markdown 2")
+	rows("a.md", "c.md")
+	if !tt.HasText("4") {
+		t.Errorf("the heading lost the total: %q", tt.Texts())
+	}
+	click("Code 1")
+	rows("d.go")
+	click("Code 1")
+	rows("a.md", "b.zip", "c.md", "d.go")
+
+	// The type chosen stays with a new file, and goes with its last one for good.
+	click("Code 1")
+	reload("a.md", "b.zip", "d.go", "e.go")
+	rows("d.go", "e.go")
+	reload("a.md", "b.zip")
+	rows("a.md", "b.zip")
+	reload("a.md", "b.zip", "d.go")
+	rows("a.md", "b.zip", "d.go")
+	// One type needs no filter.
+	click("Markdown 1")
+	reload("a.md", "c.md")
+	rows("a.md", "c.md")
+	if tt.HasText("Markdown 2") {
+		t.Errorf("filters one type: %q", tt.Texts())
+	}
+	if len(tt.Untracked()) != 0 || len(tt.StaticEffects()) != 0 {
+		t.Fatalf("untracked %v static %v", tt.Untracked(), tt.StaticEffects())
+	}
+}
+
+func TestArtifactPaging(t *testing.T) {
+	names := []string{"0.md", "1.md", "2.md", "3.md", "4.md", "5.md", "6.md"}
+	backend := &captureBackend{items: named(names...)}
+	_, tt, rows := sectionTester(t, backend, 420)
+	awaitView(t, tt, "Open 0.md", true)
+	rows(names...) // Two more than a page aren't worth a button.
+
+	names = append(names, "7.go")
+	backend = &captureBackend{items: named(names...)}
+	_, tt, rows = sectionTester(t, backend, 420)
+	awaitView(t, tt, "Open 0.md", true)
+	rows(names[:5]...)
+	for _, step := range []struct {
+		press string
+		want  []string
+	}{
+		{"Show more (3 left)", names}, {"Show less", names[:5]}, {"Show more (3 left)", names},
+		{"Markdown 7", names[:7]}, {"Markdown 7", names[:5]},
+	} {
+		if err := tt.Click(step.press); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		rows(step.want...)
+	}
+}
+
+// Nothing goes before the question has its yes, which Enter alone isn't.
+func TestArtifactDeleteAsks(t *testing.T) {
+	backend := &captureBackend{items: named("a.md")}
+	st, tt, _ := sectionTester(t, backend, 900)
+	awaitView(t, tt, "Open a.md", true)
+	for _, no := range []func(){
+		func() { _ = tt.Click("Cancel") },
+		func() { tt.Key(0, ui.KeyEnter) },
+		func() { tt.Key(0, ui.KeyEscape) },
+	} {
+		if err := tt.Click("Delete a.md"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		if !tt.HasText(`Delete "a.md"?`) || !tt.HasText("This deletes the copy that Nova saved. Nova knows of no other, and this can't be undone.") {
+			t.Fatalf("asks %q", tt.Texts())
+		}
+		no()
+		tt.Advance(time.Second)
+		if st.Modal != nil || !backend.has("a.md") {
+			t.Fatalf("modal %+v, still there %v", st.Modal, backend.has("a.md"))
+		}
+	}
+	if err := tt.Click("Delete a.md"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatal(err)
+	}
+	awaitView(t, tt, "Open a.md", false)
+	if backend.has("a.md") {
+		t.Fatal("it is still there")
 	}
 }

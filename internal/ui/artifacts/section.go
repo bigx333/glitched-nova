@@ -27,6 +27,9 @@ type List struct {
 	Reload func()
 	Scan   func() // looks for new files in the thread's folder
 	Delete func(id string)
+
+	only  *ui.Signal[Type] // the type that shows alone, or 0
+	extra *ui.Signal[int]  // rows shown past the first page
 }
 
 // OfPull asks for the artifacts of a pull request: those of its project's
@@ -50,7 +53,15 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 	l := &List{
 		Items:  ui.NewSignalFunc([]protocol.ThreadArtifact(nil), slices.Equal[[]protocol.ThreadArtifact]),
 		Loaded: ui.NewSignal(false), Busy: ui.NewSignal(false), Message: ui.NewSignal(""),
+		only: ui.NewSignal(Type(0)), extra: ui.NewSignal(0),
 	}
+	// Once the last file of the chosen type is gone, or none of another is left,
+	// everything shows, also when some come back.
+	ui.Watch(func() bool { return l.only.Get() != 0 && l.Chosen(l.Types()) < 0 }, func(gone, _ bool) {
+		if gone {
+			l.Choose(nil, -1)
+		}
+	})
 	epoch := st.HubEpoch()
 	var generation uint64
 	var cancelLoad context.CancelFunc
@@ -154,15 +165,19 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 	l := NewList(st, q)
 	thread := q.PRNumber == 0
-	ui.Dynamic(func() {
-		items := l.Items.Get()
-		msg := l.Message.Get()
-		if !thread && len(items) == 0 && msg == "" {
+	scroll := ui.NewScrollState()
+	types := ui.NewMemoFunc(l.Types, slices.Equal)
+	type head struct {
+		n   int
+		msg string
+	}
+	ui.DynamicOn(func() head { return head{len(l.Items.Get()), l.Message.Get()} }, func(h head) {
+		if !thread && h.n == 0 && h.msg == "" {
 			return
 		}
 		spec := theme.SectionLabelSpec{Title: "Artifacts"}
-		if len(items) > 0 {
-			spec.Count = fmt.Sprint(len(items))
+		if h.n > 0 {
+			spec.Count = fmt.Sprint(h.n)
 		}
 		if thread {
 			spec.Trailing = func() {
@@ -171,20 +186,59 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 		}
 		ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
 			theme.SectionLabel(spec)
-			if msg == "" && len(items) == 0 {
-				msg = "No screenshots, recordings or files yet."
+			if h.msg == "" && h.n == 0 {
+				h.msg = "No screenshots, recordings or files yet."
 			}
-			if msg != "" {
-				theme.Small.Apply(ui.Text(msg)).Style(s.Width(s.Fill), s.Padding(0, theme.Space8), s.TextColor(func() s.Color { return theme.Current().TextSecondary }))
+			if h.msg != "" {
+				theme.Small.Apply(ui.Text(h.msg)).Style(s.Width(s.Fill), s.Padding(0, theme.Space8), s.TextColor(func() s.Color { return theme.Current().TextSecondary }))
 			}
-			for _, a := range items {
-				var remove func()
-				if thread {
-					remove = func() { l.Delete(a.ID) }
+			ui.Dynamic(func() { filter(l, key, scroll, types.Get()) })
+			ui.Dynamic(func() {
+				v := l.View()
+				for _, a := range v.Rows {
+					var remove func()
+					if thread {
+						remove = func() { l.ConfirmDelete(st, a) }
+					}
+					row(st, key+"-"+a.ID, a, remove)
 				}
-				row(st, key+"-"+a.ID, a, remove)
-			}
+				paging(l, key, v)
+			})
 		})
+	})
+}
+
+// filter is the switch between the types, which looks as the crew's does. It
+// scrolls where it doesn't fit, with the bar below it.
+func filter(l *List, key string, scroll *ui.ScrollState, types []TypeCount) {
+	if len(types) == 0 {
+		return
+	}
+	items := make([]theme.SegmentedItem, len(types))
+	for i, c := range types {
+		items[i].Label = fmt.Sprintf("%s %d", c.Type, c.N)
+	}
+	chosen := ui.NewSignal(ui.Untrack(func() int { return l.Chosen(types) }))
+	ui.Watch(chosen.Get, func(i, _ int) { l.Choose(types, i) })
+	ui.ScrollView().Key(key+"-filter-scroll").TrackScroll(scroll).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 0, theme.Space8, theme.Space8)).Children(func() {
+		theme.SegmentedToggle(chosen, theme.SizeCompact, items...).Key(key + "-filter").Label("Filter artifacts")
+	})
+}
+
+func paging(l *List, key string, v View) {
+	if v.Left == 0 && !v.Expanded {
+		return
+	}
+	button := func(id, icon, label string, press func()) {
+		theme.Button(key+"-"+id, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Label: label}).OnClick(press)
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space4), s.Align(s.Center)).Children(func() {
+		if v.Left > 0 {
+			button("more", "chevron.down", fmt.Sprintf("Show more (%d left)", v.Left), l.ShowMore)
+		}
+		if v.Expanded {
+			button("less", "chevron.up", "Show less", l.ShowLess)
+		}
 	})
 }
 
