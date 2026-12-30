@@ -203,8 +203,12 @@ func (pg *messagePage) save(st *state.AppState, run state.RunCall, messageID str
 	text := pg.text.Peek()
 	chat.EditMessage(st, run, pg.thread, messageID, text, func(ok bool) {
 		pg.saving.Set(false)
-		if ok && pg.text.Peek() == text {
+		switch {
+		case ok && pg.text.Peek() == text:
 			pg.edited = false
+		case !ok && !pg.edited: // Cancel dropped what came after it.
+			pg.text.Set(text)
+			pg.edited = true
 		}
 	})
 }
