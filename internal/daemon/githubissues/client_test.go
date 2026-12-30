@@ -122,6 +122,34 @@ func TestNoIssueIsMissedOverPages(t *testing.T) {
 	}
 }
 
+func TestNoCommentIsMissedOverPages(t *testing.T) {
+	t.Parallel()
+	gh := fakegithub.New(t)
+	c := testClient(gh)
+	gh.Add("eve", "one", "")
+	for i := range 250 {
+		gh.Comment("eve", 1, fmt.Sprint(i))
+	}
+	seen := map[int64]bool{}
+	for at, more := (store.GitHubCursor{}), true; more; {
+		list, next, again, err := c.Comments(t.Context(), "o/r", at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range list {
+			seen[m.ID] = true
+		}
+		if at, more = next, again; more { // One that was read is deleted.
+			gh.Do(func() {
+				gh.Comments = slices.DeleteFunc(gh.Comments, func(m *fakegithub.Comment) bool { return m.ID == list[0].ID })
+			})
+		}
+	}
+	if len(seen) != 250 {
+		t.Fatalf("saw %d of 250", len(seen))
+	}
+}
+
 func TestRepoThatWasRenamed(t *testing.T) {
 	t.Parallel()
 	gh := fakegithub.New(t)

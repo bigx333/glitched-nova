@@ -231,24 +231,26 @@ func (c *Client) Repo(ctx context.Context, name, etag string) (r Repo, newTag st
 // Issues returns a page of the issues and pull requests that changed since at,
 // and where to go on. more means that there is another page.
 func (c *Client) Issues(ctx context.Context, repo string, at store.GitHubCursor) (list []Issue, next store.GitHubCursor, more bool, err error) {
-	return changes[Issue](ctx, c, "/repos/"+repo+"/issues?state=all&", at)
+	// By creation, GitHub's next page goes on after the last entry. By change, an
+	// entry that changes meanwhile would pull an unread one onto a read page.
+	return changes[Issue](ctx, c, "/repos/"+repo+"/issues?state=all&sort=created&", at, nil)
 }
 
-// Comments is Issues for the comments on all issues and pull requests.
+// Comments is Issues for the comments on all issues and pull requests, except
+// that a time goes on from the last entry: GitHub only counts pages here, so a
+// deleted comment would pull an unread one onto a read page.
 func (c *Client) Comments(ctx context.Context, repo string, at store.GitHubCursor) (list []Comment, next store.GitHubCursor, more bool, err error) {
-	return changes[Comment](ctx, c, "/repos/"+repo+"/issues/comments?", at)
+	return changes(ctx, c, "/repos/"+repo+"/issues/comments?sort=updated&", at, func(m Comment) time.Time { return m.UpdatedAt })
 }
 
-// changes reads the list in the order of creation. In the order of change, an
-// entry that changes meanwhile would move to the end and pull an unread one onto
-// a page that was read. What joins a page that was read is found next time, as
+// changes reads a page. What joins a page that was read is found next time, as
 // that goes on from when this list began.
-func changes[T any](ctx context.Context, c *Client, path string, at store.GitHubCursor) ([]T, store.GitHubCursor, bool, error) {
+func changes[T any](ctx context.Context, c *Client, path string, at store.GitHubCursor, changed func(T) time.Time) ([]T, store.GitHubCursor, bool, error) {
 	tag := at.ETag
 	if at.Next != "" {
 		path, tag = at.Next, ""
 	} else {
-		q := url.Values{"sort": {"created"}, "direction": {"asc"}, "per_page": {strconv.Itoa(pageSize)}}
+		q := url.Values{"direction": {"asc"}, "per_page": {strconv.Itoa(pageSize)}}
 		if !at.Since.IsZero() {
 			q.Set("since", at.Since.UTC().Format(time.RFC3339))
 		}
@@ -262,10 +264,12 @@ func changes[T any](ctx context.Context, c *Client, path string, at store.GitHub
 	if err := res.decode(&list); err != nil {
 		return nil, at, false, err
 	}
-	if at.Next == "" {
+	if at.Began.IsZero() {
 		at.Began = res.at
 	}
 	switch {
+	case res.next != "" && changed != nil && len(list) > 0 && changed(list[len(list)-1]).After(at.Since):
+		return list, store.GitHubCursor{Since: changed(list[len(list)-1]), Began: at.Began}, true, nil
 	case res.next != "":
 		return list, store.GitHubCursor{Since: at.Since, Next: res.next, Began: at.Began}, true, nil
 	case at.Next == "" && len(list) == 0:

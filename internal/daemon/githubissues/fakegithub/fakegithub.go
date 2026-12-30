@@ -367,13 +367,13 @@ func derefOr(s *string, or string) string {
 	return *s
 }
 
-// page lists in the order of creation, which is the only one that the sync uses.
 func page[T any](s *Server, w http.ResponseWriter, r *http.Request, all []T, changed func(T) time.Time) []T {
-	if r.URL.Query().Get("sort") != "created" || r.URL.Query().Get("direction") != "asc" {
-		panic("the fake GitHub only sorts by creation")
-	}
 	since, _ := time.Parse(time.RFC3339, r.URL.Query().Get("since"))
-	return cut(s, w, r, slices.DeleteFunc(slices.Clone(all), func(x T) bool { return changed(x).Before(since) }))
+	list := slices.DeleteFunc(slices.Clone(all), func(x T) bool { return changed(x).Before(since) })
+	if r.URL.Query().Get("sort") == "updated" {
+		slices.SortStableFunc(list, func(a, b T) int { return changed(a).Compare(changed(b)) })
+	}
+	return cut(s, w, r, list)
 }
 
 func cut[T any](s *Server, w http.ResponseWriter, r *http.Request, list []T) []T {
