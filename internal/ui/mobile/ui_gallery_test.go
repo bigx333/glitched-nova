@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"image/png"
@@ -531,7 +532,16 @@ func threadsScenes() []mobileScene {
 				}
 				g.st.Backend = hub
 				g.st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}, {ID: "f2", Name: "Things for later that nobody has looked at yet"}}
-				g.st.Tags = []protocol.Tag{{ID: "g1", Name: "phone"}}
+				g.st.Tags = []protocol.Tag{{ID: "g1", Name: "phone"}, {ID: "g2", Name: "waits for the next release", Color: "#e5484d"}}
+				for i := range hub.threads {
+					th := &hub.threads[i]
+					th.Code = fmt.Sprint("NOVA-", 100+i)
+					th.ModelID = cmp.Or(th.ModelID, "claude-opus-5-6")
+					if i%2 == 0 {
+						th.FolderID, th.Tags = "f1", []string{"phone", "waits for the next release", "later"}[:1+i%3]
+					}
+				}
+				g.st.Threads = slices.Clone(hub.threads[:len(g.st.Threads)])
 				g.tt.Resize(w, galHeight)
 				g.sh.openPage(threadsPage, "")
 				g.settle()
@@ -550,6 +560,7 @@ func threadsScenes() []mobileScene {
 		scene("projects", func(_ *mobileGallery, m *threadsUI) { m.Grouping.Set(threads.ByProject) })
 		scene("archived", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewArchived) })
 		scene("select", selected)
+		scene("captains", func(g *mobileGallery, _ *threadsUI) { g.tap("Agents"); g.sh.AgentsScroll.ScrollTo(0, 300) })
 		scene("more", func(g *mobileGallery, m *threadsUI) { selected(g, m); g.tap("More for selected") })
 		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("phone"); m.FolderFilter.Set("f2"); g.settle(); g.tap("Filter · 2") })
 		if w == galWidth {

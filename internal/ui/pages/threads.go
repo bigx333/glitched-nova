@@ -533,7 +533,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 						break
 					}
 					tagName := tg
-					ui.DynamicOn(func() s.Color { return threadTagColor(st, tagName, pal.Get()) }, func(c s.Color) {
+					ui.DynamicOn(func() s.Color { return threads.TagColor(st, tagName, pal.Get()) }, func(c s.Color) {
 						theme.DotChip(c, tagName)
 					})
 				}
@@ -543,7 +543,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 				}
 				if narrow {
 					if th.FolderID != "" {
-						where += " · " + folderName(st, th.FolderID)
+						where += " · " + threads.FolderName(st, th.FolderID)
 					}
 					recordMeta(where)
 					ui.Spacer()
@@ -558,7 +558,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 				ui.Row().Style(s.Width(colWhere), s.Justify(s.End), s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
 					recordMeta(where)
 					if th.FolderID != "" {
-						theme.Small.Apply(ui.Text("· "+folderName(st, th.FolderID))).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(colWhere/2), s.NoShrink(true))
+						theme.Small.Apply(ui.Text("· "+threads.FolderName(st, th.FolderID))).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(colWhere/2), s.NoShrink(true))
 					}
 				})
 				ui.Row().Style(s.Width(colDiff), s.Justify(s.End), s.NoShrink(true)).Children(func() {
@@ -574,15 +574,6 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 }
 
 // threadTagColor returns the tag's own color, or the info hue.
-func threadTagColor(st *state.AppState, name string, pal theme.Palette) s.Color {
-	for _, tg := range st.Tags {
-		if tg.Name == name || tg.ID == name {
-			return parseColorOr(tg.Color, pal.Info)
-		}
-	}
-	return pal.Info
-}
-
 func renderCheckToggle(key string, checked func() bool, onToggle func(), pal *ui.Memo[theme.Palette]) {
 	checkToggle(key, checked, onToggle, pal)
 }
@@ -646,5 +637,5 @@ func folderNameOrAll(st *state.AppState, id string) string {
 	if id == "" {
 		return ""
 	}
-	return folderName(st, id)
+	return threads.FolderName(st, id)
 }

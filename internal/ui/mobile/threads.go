@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -153,7 +154,7 @@ func renderThreadsPage(st *state.AppState, s *Shell) {
 			renderThreadsBar(st, m, picked.Peek)
 		})
 	})
-	ui.Watch(func() string { return strings.Join(picked.Get(), " ") }, func(_, _ string) {
+	ui.Watch(func() string { return strings.Join(slices.Sorted(slices.Values(picked.Get())), " ") }, func(_, _ string) {
 		// What the sheet offers is for the threads selected as it opened.
 		if pg := m.page.Peek(); pg != nil && pg.acts {
 			m.sheet.Set(false)
@@ -274,31 +275,82 @@ func renderListedThread(st *state.AppState, s *Shell, m *threadsUI, it listedIte
 			}
 			th, p, title := *found, theme.Current(), threadDisplayTitle(*found)
 			needsYou := !th.Archived && threadNeedsYou(st, th)
+			parts := rowParts{details: threadDetails(st, th), tags: th.Tags}
+			open := func() {
+				mygo.Haptics.Selection()
+				s.openThread(st, it.id)
+			}
 			toggle := func() {
 				mygo.Haptics.Selection()
 				m.Selected.Toggle(it.id)
 			}
 			if m.selecting.Get() {
 				on := m.Selected.Has(it.id)
-				threadRow(st, p, th, title, needsYou, nil, func() { pickMark(on) }).Checked(on).OnClick(toggle)
+				parts.lead = func() { pickMark(on) }
+				threadRow(st, p, th, title, needsYou, nil, parts).Checked(on).OnClick(toggle)
 				return
 			}
 			if !th.Archived {
-				renderThreadRow(st, s, p, th, title, needsYou, nil)
+				threadRow(st, p, th, title, needsYou, nil, parts).OnClick(open).OnLongPress(func() { s.openThreadMenu(st, it.id) })
 				return
 			}
 			// An archived thread has no menu.
 			threadRow(st, p, th, title, false, []rowAction{{"unarchive-" + it.id, "undo", chat.Unarchive + " " + title, func() {
 				mygo.Haptics.Selection()
 				st.BringBack(it.id)
-			}, st.BringingBack(it.id)}}, nil).OnClick(func() {
-				mygo.Haptics.Selection()
-				s.openThread(st, it.id)
-			}).OnLongPress(func() {
+			}, st.BringingBack(it.id)}}, parts).OnClick(open).OnLongPress(func() {
 				m.selecting.Set(true)
 				toggle()
 			})
 		})
+	})
+}
+
+// threadDetails says what the desktop's page has in columns: the code, the
+// folder and the model.
+func threadDetails(st *state.AppState, th protocol.Thread) string {
+	var parts []string
+	if th.Code != "" {
+		parts = append(parts, th.Code)
+	}
+	if th.FolderID != "" {
+		parts = append(parts, threads.FolderName(st, th.FolderID))
+	}
+	if th.ModelID != "" {
+		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// renderRowDetails draws the details and the first two tags, each on a line that
+// starts at the title.
+func renderRowDetails(st *state.AppState, parts rowParts) {
+	line := func() ui.Element {
+		return ui.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 0, IconRow+rowGap), style.Align(style.Center), style.Gap(10))
+	}
+	if parts.details != "" {
+		line().Children(func() {
+			Label(Meta, parts.details, style.Color{}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+		})
+	}
+	if len(parts.tags) == 0 {
+		return
+	}
+	line().Children(func() {
+		for i, name := range parts.tags[:min(len(parts.tags), 2)] {
+			tag := ui.Row().Style(style.Align(style.Center), style.Gap(5), style.Shrink(1), style.MinWidth(0))
+			if i == 0 && len(parts.tags) > 1 {
+				tag.Style(style.NoShrink(true), style.MaxWidth(style.Percent(50))) // the other gives way
+			}
+			tag.Children(func() {
+				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.NoShrink(true),
+					style.Background(func() style.Color { return threads.TagColor(st, name, theme.Current()) }))
+				Label(Meta, name, style.Color{}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+			})
+		}
+		if more := len(parts.tags) - 2; more > 0 {
+			theme.Tabular(Label(Meta, "+"+strconv.Itoa(more), style.Color{})).Style(style.NoShrink(true))
+		}
 	})
 }
 

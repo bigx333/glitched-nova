@@ -275,6 +275,23 @@ func TestPhoneThreadsSheetFollowsTheSelection(t *testing.T) {
 			t.Errorf("%s: the sheet stays open", name)
 		}
 	}
+
+	// Another order is the same selection.
+	st.Threads = phoneThreads(time.Now())[:3]
+	m.Search.Set("")
+	m.selecting.Set(true)
+	m.Selected.Add("t1")
+	m.Selected.Add("t2")
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "More for selected")
+	press(t, tt, "Move to folder")
+	st.Threads = []protocol.Thread{st.Threads[1], st.Threads[0], st.Threads[2]}
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, time.Second)
+	if !m.sheet.Peek() {
+		t.Error("the picker closes as the threads change places")
+	}
 	if len(hub.threads) != 5 {
 		t.Error("something was deleted")
 	}
@@ -324,5 +341,33 @@ func TestGroupRowCutsALongValue(t *testing.T) {
 	}
 	if title.W < 60 || arrow.X+arrow.W > 288-ScreenMargin+1 {
 		t.Errorf("title %+v, chevron %+v", title, arrow)
+	}
+}
+
+func TestPhoneThreadsRowsSayWhatTheDesktopsDo(t *testing.T) {
+	_, st, _, tt := threadsPhone(t)
+	st.Tags = append(st.Tags, protocol.Tag{ID: "g2", Name: "later"})
+	st.UpdateThreadCopies("t1", func(th *protocol.Thread) {
+		th.ModelID, th.Tags = "opus-9", []string{"phone", "later", "third", "fourth"}
+	})
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "NOVA-1 · Release · opus-9", "phone", "later", "+2", "NOVA-3")
+}
+
+func TestInboxSearchFindsTheBranch(t *testing.T) {
+	st := state.NewAppState(nil)
+	th := protocol.Thread{ID: "t1", Title: "Paste an image", Branch: "Fix/Clipboard"}
+	if !threadMatchesQuery(st, th, "clipboard") || threadMatchesQuery(st, th, "keyboard") {
+		t.Error("the branch isn't searched")
+	}
+}
+
+func TestCaptainRowCountsWorkingCrew(t *testing.T) {
+	st := state.NewAppState(nil)
+	captain := protocol.Thread{ID: "c", Kind: protocol.ThreadKindCaptain, CaptainMeta: &protocol.CaptainMeta{CrewIDs: []string{"a", "b", "far"}, Description: "Ships it"}}
+	st.Threads = []protocol.Thread{{ID: "a", CaptainID: "c", Status: protocol.ThreadStatusWorking}, {ID: "b", CaptainID: "c", Status: protocol.ThreadStatusIdle}}
+	if got := captainItem(st, captain).meta; got != "3 crew · 1 working · Ships it" {
+		t.Errorf("got %q", got)
 	}
 }
