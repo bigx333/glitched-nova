@@ -31,7 +31,7 @@ func TestInstaBoxMachineActions(t *testing.T) {
 		{ID: protocol.SandboxProviderBoat, Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 		{ID: provider, Name: "InstaBox", Credentials: protocol.SandboxCredentialStatus{Configured: true}, Capabilities: protocol.SandboxCapabilities{SupportsDesktopURL: true, SupportsBrowserURL: true, SupportsSnapshots: true, SupportsSSH: true, SupportsFork: true}},
 	}
-	st.Sandboxes = []protocol.SandboxInstance{{ID: "m_test", ProviderID: provider, Name: "studio", State: "running", HostID: "hub-test"}}
+	st.Sandboxes = []protocol.SandboxInstance{{ID: "m_test", ProviderID: provider, Name: "studio", State: "stopped", HostID: "hub-test"}}
 	pg := newTestPages()
 	pg.Settings.DevicesFetched = true
 	routes := pg.RouteRenderer()
@@ -51,8 +51,14 @@ func TestInstaBoxMachineActions(t *testing.T) {
 		tt.Frame()
 	}
 	click("Watch studio")
-	click("Desktop studio")
-	click("Browser studio")
+	if !bk.hasCall(protocol.MethodSandboxStart) || st.Sandboxes[0].State != "running" {
+		t.Fatal("watch left the crew machine stopped")
+	}
+	click("Desktop boat-api")
+	click("Browser boat-api")
+	if len(bk.callsFor(protocol.MethodSandboxStart)) != 1 {
+		t.Fatal("running machine was started again")
+	}
 	calls := bk.callsFor(protocol.MethodSandboxStreamURL)
 	if len(calls) != 3 {
 		t.Fatalf("stream calls %d", len(calls))
