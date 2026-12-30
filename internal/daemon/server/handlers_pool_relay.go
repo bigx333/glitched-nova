@@ -35,10 +35,7 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 	logged, refusal := false, ""
 	for ctx.Err() == nil {
 		started := time.Now()
-		err := s.servePoolRelayOnce(ctx, host.ID, cli, func() {
-			problem("")
-			ready()
-		})
+		err := s.servePoolRelayOnce(ctx, host.ID, cli, func() { problem(""); ready() })
 		if ctx.Err() != nil {
 			return
 		}
@@ -85,11 +82,7 @@ func (s *Server) servePoolRelayOnce(ctx context.Context, hostID string, cli *cli
 
 // asHub is what this novad says of itself to the machines that it is the hub of.
 func (s *Server) asHub() accountpool.RelayHub {
-	version := s.cfg.Version
-	if commit := sandbox.HubCommit(); len(commit) > 12 {
-		version = commit[:12]
-	}
-	return accountpool.RelayHub{Process: s.process, Version: version}
+	return accountpool.RelayHub{Process: s.process, Version: cmp.Or(sandbox.HubCommit(), s.cfg.Version)}
 }
 
 // handlePoolRelay accepts the pool owner's relay. Whoever holds it sees and
@@ -110,11 +103,11 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admission, err := s.pool.AdmitRelay(r.Context(), accountpool.RelayHubFrom(r.Header))
-	if refused, ok := errors.AsType[*accountpool.RelayRefusedError](err); ok {
-		refused.WriteTo(w)
+	if err != nil {
+		if refused, ok := errors.AsType[*accountpool.RelayRefusedError](err); ok {
+			refused.WriteTo(w)
+		}
 		return
-	} else if err != nil {
-		return // It hung up.
 	}
 	defer admission.Release()
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{

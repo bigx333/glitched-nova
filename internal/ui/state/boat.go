@@ -223,10 +223,8 @@ func (s *AppState) ThreadSandboxStatus(threadID string) BoatStatus {
 // SandboxProblem is what is wrong with a sandbox, or with its connection while
 // that is up.
 func (s *AppState) SandboxProblem(sb protocol.SandboxInstance) string {
-	if sb.LastError == "" && sb.HostID != "" {
-		if h, ok := s.HostByID(sb.HostID); ok && h.Status == protocol.HostStatusOnline {
-			return h.LastError
-		}
+	if h, ok := s.HostByID(sb.HostID); ok && sb.HostID != "" && sb.LastError == "" && h.Status == protocol.HostStatusOnline {
+		return h.LastError
 	}
 	return sb.LastError
 }

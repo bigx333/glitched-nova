@@ -36,7 +36,11 @@ func TestSandboxTellsAnOldHubFromAMissingOne(t *testing.T) {
 	near, far := net.Pipe()
 	attached := make(chan struct{})
 	go func() { _ = hub.ServeRelay(ctx, near, "sbx", func() { close(attached) }) }()
-	go func() { _ = s.pool.AttachRelay(ctx, far, accountpool.RelayAdmission{}) }()
+	go func() {
+		if adm, err := s.pool.AdmitRelay(ctx, accountpool.RelayHub{}); err == nil {
+			_ = s.pool.AttachRelay(ctx, far, adm)
+		}
+	}()
 	select {
 	case <-attached:
 	case <-time.After(5 * time.Second):

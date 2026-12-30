@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"sync"
 	"time"
@@ -27,7 +26,7 @@ const (
 
 // hubVersion is a release number or a commit. Nothing else goes into a log or an
 // error text: the far end can claim anything.
-var hubVersion = regexp.MustCompile(`^(\d{1,4}\.\d{1,4}\.\d{1,4}(-dev)?|[0-9a-f]{12})$`)
+var hubVersion = regexp.MustCompile(`^(\d{1,4}\.\d{1,4}\.\d{1,4}(-dev)?|[0-9a-f]{40})$`)
 
 // RelayHub names the novad that serves a relay as this machine's hub. It is
 // what that novad says of itself: it tells apart a copy of the hub's data or an
@@ -68,7 +67,7 @@ func (h RelayHub) String() string {
 	if h.Outdated() {
 		return "an older version that doesn't say which"
 	}
-	return "version " + cmp.Or(h.Version, "not known") + ", process " + h.Process[:8]
+	return "version " + cmp.Or(h.Version[:min(len(h.Version), 12)], "not known") + ", process " + h.Process[:8]
 }
 
 // SinceText is when the hub connected, for a message.
@@ -90,24 +89,23 @@ func (e *RelayRefusedError) Error() string {
 func (e *RelayRefusedError) WriteTo(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusConflict)
-	_ = json.NewEncoder(w).Encode(map[string]RelayHub{"holder": e.Holder})
+	_ = json.NewEncoder(w).Encode(e)
 }
 
 // RelayRefusal returns the *RelayRefusedError in the answer to a dial, or nil.
 func RelayRefusal(resp *http.Response) error {
-	var body struct{ Holder *RelayHub }
-	if resp == nil || resp.StatusCode != http.StatusConflict || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) != nil || body.Holder == nil {
+	var e RelayRefusedError
+	if resp.StatusCode != http.StatusConflict || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&e) != nil || e.Holder.Since.IsZero() {
 		return nil
 	}
-	return &RelayRefusedError{Holder: body.Holder.clean()}
+	return &RelayRefusedError{Holder: e.Holder.clean()}
 }
 
 // RelayAdmission is the right of a hub to attach. Until it has, or Release, no
 // other hub gets one.
 type RelayAdmission struct {
-	Attached func() // runs once the hub is attached
-	Release  func()
-	hub      RelayHub
+	Attached, Release func() // Attached runs once the hub is attached.
+	hub               RelayHub
 }
 
 // AdmitRelay decides whether hub may attach now. A hub that is connected and
@@ -117,7 +115,7 @@ func (s *Service) AdmitRelay(ctx context.Context, hub RelayHub) (RelayAdmission,
 	r := s.relay
 	for {
 		wire, holder := r.holder()
-		if wire != nil && !hub.replaces(holder) && wire.heard(ctx) {
+		if wire != nil && !hub.replaces(holder) && r.hears(ctx, wire) {
 			return RelayAdmission{}, r.refuse(hub, holder)
 		}
 		select {
@@ -127,29 +125,23 @@ func (s *Service) AdmitRelay(ctx context.Context, hub RelayHub) (RelayAdmission,
 		}
 		release := sync.OnceFunc(func() { <-r.admitted })
 		if now, _ := r.holder(); (now == nil || now == wire) && ctx.Err() == nil {
-			return RelayAdmission{hub: hub, Release: release}, nil
+			return RelayAdmission{hub: hub, Attached: func() {}, Release: release}, nil
 		}
 		release() // Another hub attached meanwhile. Look at that one.
 	}
 }
 
-// heard waits until something arrives from the far end, and reports whether it
-// did in time. It sends nothing itself, so nothing can hold it up.
-func (c *closeNotifyConn) heard(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, relayAliveTimeout)
-	defer cancel()
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for before := c.read.Load(); c.read.Load() == before; {
-		select {
-		case <-tick.C:
-		case <-c.done:
-			return false
-		case <-ctx.Done():
-			return false
+// hears waits until something arrives over wire, and reports whether it did in
+// time. It sends nothing itself, so nothing can hold it up.
+func (r *relayParent) hears(ctx context.Context, wire *closeNotifyConn) bool {
+	before, until := wire.read.Load(), time.Now().Add(relayAliveTimeout)
+	for now := wire; now == wire && ctx.Err() == nil && time.Now().Before(until); now, _ = r.holder() {
+		if wire.read.Load() != before {
+			return true
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	return true
+	return false
 }
 
 // RelayHub returns the hub that is connected now, if there is one.
@@ -171,14 +163,10 @@ func (r *relayParent) holder() (*closeNotifyConn, RelayHub) {
 // refuse logs that hub can't take holder's place, once.
 func (r *relayParent) refuse(hub, holder RelayHub) error {
 	r.mu.Lock()
-	pair := [2]string{hub.Process, holder.Process}
-	news := !r.refused[pair]
-	r.refused[pair] = true
-	r.mu.Unlock()
-	if news {
+	defer r.mu.Unlock()
+	if pair := [2]string{hub.Process, holder.Process}; !r.refused[pair] {
+		r.refused[pair] = true
 		r.log(fmt.Sprintf("refused another hub (%s): the one connected since %s is alive (%s)", hub, holder.SinceText(), holder))
 	}
 	return &RelayRefusedError{Holder: holder}
 }
-
-func logRelay(text string) { fmt.Fprintln(os.Stderr, "novad: "+text) }

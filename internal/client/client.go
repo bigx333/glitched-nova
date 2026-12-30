@@ -834,12 +834,11 @@ func (c *Client) DialPathWith(ctx context.Context, path string, header http.Head
 
 // DialRefusedError is a dial that was answered, but not with a WebSocket.
 type DialRefusedError struct {
+	error
 	Response *http.Response // with the start of its body
-	Err      error
 }
 
-func (e *DialRefusedError) Error() string { return e.Err.Error() }
-func (e *DialRefusedError) Unwrap() error { return e.Err }
+func (e *DialRefusedError) Unwrap() error { return e.error }
 
 // dialWS dials the daemon's WebSocket endpoint, or path on the same daemon
 // when path is not empty.
@@ -886,7 +885,7 @@ func (c *Client) dialWS(ctx context.Context, path string, header http.Header) (*
 	if err != nil {
 		err = fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err))
 		if resp != nil {
-			err = &DialRefusedError{Response: resp, Err: err}
+			err = &DialRefusedError{err, resp}
 		}
 		return nil, protocol.BootstrapConfig{}, err
 	}

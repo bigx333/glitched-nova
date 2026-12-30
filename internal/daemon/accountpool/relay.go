@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -195,7 +196,8 @@ type relayParent struct {
 }
 
 func newRelayParent(now func() int64) *relayParent {
-	r := &relayParent{wait: relayReattachWait, maxHeld: relayMaxHeldBytes, attached: make(chan struct{}), refused: map[[2]string]bool{}, admitted: make(chan struct{}, 1), log: logRelay}
+	r := &relayParent{wait: relayReattachWait, maxHeld: relayMaxHeldBytes, attached: make(chan struct{}), refused: map[[2]string]bool{}, admitted: make(chan struct{}, 1)}
+	r.log = func(text string) { fmt.Fprintln(os.Stderr, "novad: "+text) }
 	client := &http.Client{Transport: r}
 	r.pool = ParentPool{BaseURL: relayBaseURL, client: client}
 	r.avail = NewParentAvailability(r.pool, client, now)
@@ -425,12 +427,8 @@ func (s *Service) AttachRelay(ctx context.Context, conn net.Conn, adm RelayAdmis
 		return errRelayDetached
 	}
 	defer s.relay.detach(cc)
-	if adm.Release != nil {
-		adm.Release()
-	}
-	if adm.Attached != nil {
-		adm.Attached()
-	}
+	adm.Release()
+	adm.Attached()
 	s.relay.availability(ctx)
 	s.changed()
 

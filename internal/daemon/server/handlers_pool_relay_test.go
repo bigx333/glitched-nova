@@ -421,7 +421,7 @@ func TestSecondHubIsRefusedAndSaysWhy(t *testing.T) {
 	if !strings.Contains(text, "Another Nova is connected as this machine's hub since ") || !strings.Contains(text, "0.1.1") || strings.Contains(text, box.Tokens().Full) || strings.Contains(text, "://") {
 		t.Errorf("the second hub says %q", text)
 	}
-	if hub, _ := box.AccountPool().RelayHub(); !hub.Version == "0.1.1" {
+	if hub, _ := box.AccountPool().RelayHub(); hub.Version != "0.1.1" {
 		t.Errorf("the hub is %s", hub)
 	}
 	if err := first.Shutdown(ctx); err != nil {

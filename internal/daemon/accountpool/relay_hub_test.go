@@ -159,7 +159,7 @@ func TestDeadConnectionDoesNotKeepAHubOut(t *testing.T) {
 				t.Errorf("%v after %s", err, took)
 			}
 			r.holds(c.next)
-			if !r.box.svc.relay.wire.heard(t.Context()) {
+			if !r.box.svc.relay.hears(t.Context(), r.box.svc.relay.wire) {
 				t.Error("the new connection doesn't work")
 			}
 		})
@@ -258,7 +258,7 @@ func TestAdmissionEndsWithTheDial(t *testing.T) {
 
 func TestHubSaysOnlyWhatFitsALog(t *testing.T) {
 	t.Parallel()
-	hub := hubNamed("0123456789ab")
+	hub := hubNamed(strings.Repeat("0123456789", 4))
 	if got := RelayHubFrom(hub.Header()); got != hub {
 		t.Errorf("got %+v", got)
 	}
