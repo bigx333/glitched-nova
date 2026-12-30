@@ -355,7 +355,14 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		urlSecrets := git.URLSecrets(remoteURL)
 		s.emitSetupProgress(launchID, "clone_repo", "Cloning repository", fmt.Sprintf("Cloning %s…", git.RedactURL(remoteURL)), "running", "")
 		_, targetErr := os.Lstat(target)
-		if _, _, err := s.git.Run(git.Asked(ctx), "", git.PriorityInteractive, nil, args...); err != nil {
+		_, _, err = s.git.Run(git.Asked(ctx), "", git.PriorityInteractive, nil, args...)
+		if err == nil && p.NoTag && p.Branch != "" {
+			// Git takes a tag for --branch too, and then checks out no branch.
+			if _, headErr := s.git.RunText(ctx, target, git.PriorityInteractive, nil, "symbolic-ref", "HEAD"); headErr != nil {
+				err = fmt.Errorf("remote branch %s not found: %w", p.Branch, headErr)
+			}
+		}
+		if err != nil {
 			// A clone that was cut short leaves a folder that would be in the
 			// way of the next one.
 			if os.IsNotExist(targetErr) {

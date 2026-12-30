@@ -172,7 +172,7 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		}
 		params.Thread.HostID = protocol.CloudProviderHostPrefix + string(target.provider)
 		if p.WorktreeMode == "scratch" {
-			params.Thread.ProjectID, params.Crew.Project = "", nil
+			params.Thread.ProjectID, params.Thread.BaseBranch, params.Crew.Project = "", "", nil
 		}
 	}
 	threadID, err := s.launches.startCrew(params)
