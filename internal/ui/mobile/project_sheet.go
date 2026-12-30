@@ -64,11 +64,24 @@ func (s *Shell) resetProjectSheetCache() {
 }
 
 func renderProjectHostSheet(st *state.AppState, s *Shell) {
+	ui.Watch(s.projectSheetSig.Get, func(open, was bool) {
+		if was && !open {
+			s.projectSheetClosed()
+		}
+	})
 	Sheet(s.projectSheetSig, SheetSpec{
 		Detents: []float32{0.92},
-		Title:   "Project & host",
 		Label:   "Project and host",
 	}, func() {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, ScreenMargin, 16, ScreenMargin), mygostyle.NoShrink(true)).Children(func() {
+			LabelBind(SheetTitle, func() string {
+				_ = s.track()
+				if s.addingProject {
+					return "Add project"
+				}
+				return "Project & host"
+			}, mygostyle.Color{}).Role(ui.RoleHeading).Level(1)
+		})
 		ui.Show(func() bool {
 			_ = st.Track(state.DomainThreads)
 			_ = s.track()
@@ -177,6 +190,13 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 				}
 				return mode
 			}, func(mode int) {
+				if s.addingProject { // the page has the list of projects
+					renderSegmentedControl("mobile-proj-mode", mode-1, []string{"GitHub", "Browse", "Clone URL"}, func(idx int) {
+						s.ProjectSheetMode, s.ProjectActionStatus, s.ProjectActionIsErr = idx+1, "", false
+						s.touch()
+					})
+					return
+				}
 				renderSegmentedControl("mobile-proj-mode", mode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
 					s.ProjectSheetMode = idx
 					s.ProjectActionStatus = ""
@@ -1138,8 +1158,18 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	}
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
+	adding, shown := s.addingProject, s.picksBeforeAdding != nil
 	s.ProjectSheetOpen = false
 	s.projectSheetSig.Set(false)
+	if adding {
+		s.addingProject = false
+		if st.Touch(state.DomainData); shown {
+			s.openPage(projectsPage, proj.ID)
+		} else {
+			st.PushToast(state.ToastSuccess, "Project added", proj.Name)
+		}
+		return
+	}
 	if proj.ID == "" {
 		th = nil // Nothing to ask the hub for.
 	}

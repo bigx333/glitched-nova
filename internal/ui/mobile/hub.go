@@ -149,6 +149,8 @@ type hubForms struct {
 	ProjectBrowseRequestSeq    int
 	ProjectCheckoutsRequestSeq int
 	ProjectInspectRequestSeq   int
+	addingProject              bool // see addProject
+	picksBeforeAdding          *draftPicks
 
 	// The form of a new Captain.
 	NewCaptainInitialized bool

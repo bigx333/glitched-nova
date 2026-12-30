@@ -13,7 +13,7 @@ import (
 
 // The sections of the settings that are the desktop's code, in the phone's look.
 func init() {
-	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states", "import", "shortcuts"} {
 		registerPage(phonePage{
 			Key: settingsPage(slug), Title: state.SettingsSectionTitle(slug),
 			Render: func(st *state.AppState, s *Shell, _ string) { renderSharedSettings(st, s, slug) },
@@ -60,6 +60,11 @@ func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
 			s.DraftHostID = st.NormalizeLaunchHostID(hostID)
 			s.touch()
 		},
+		OpenProject: func(id string) {
+			mygo.Haptics.Selection()
+			s.openPage(projectsPage, id)
+		},
+		AddProject: func() { s.addProject() },
 		Notifications: func() {
 			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		},

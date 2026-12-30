@@ -1782,7 +1782,8 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 		})
 	})
 
-	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+	setBoxGap()
+	setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
 		setField(ss.ShortcutSearch).
 			Placeholder("Search shortcuts...").
 			Key("sc-search").
@@ -1822,17 +1823,18 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 		return true
 	})
 
+	setBoxGap()
 	setCard("sc-list-card", func() {
 		ui.For(filteredShortcuts.Get, func(sc protocol.ShortcutBinding) string { return sc.Action }, func(sc protocol.ShortcutBinding) {
 			act := sc.Action
 			setListItem("sc-row-" + act).
 				Style(style.Padding(theme.Space6, theme.Space16)).
 				Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-						theme.Label(theme.BodyStrong, sc.Label, style.Color{}).Style(style.SingleLine(true))
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), setBeside(180), style.Wrap(phoneKit() != nil)).Children(func() {
+						theme.Label(theme.BodyStrong, sc.Label, style.Color{}).Style(style.SingleLine(phoneKit() == nil))
 						theme.Small.Apply(ui.Text(sc.Category)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					})
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					setLineEnd(theme.Space6).Children(func() {
 						ui.Show(func() bool { return ss.RebindingAction.Get() == act }, func() {
 							setField(ss.RebindDraftKeys).
 								Key("sc-rebind-input-" + act).
@@ -2406,7 +2408,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 	})
 
 	setBox("imp-header-card").Children(func() {
-		setBoxHeader("Import Local CLI Sessions", "Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", func() {
+		setBoxHeader("Import Local CLI Sessions", phoneText("Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", "Looks through ~/.claude and ~/.codex on the hub and makes threads of what it finds there."), func() {
 			setButton("imp-scan", "magnifyingglass", "Scan Disk", false, func() {
 				scanImportCandidates(st, ss, true)
 			})
@@ -2521,13 +2523,13 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 		}, func() {
 			ui.Text(func() string {
 				if ss.ImportScanning.Get() {
-					return "Scanning local Claude Code and Codex session transcripts..."
+					return phoneText("Scanning local Claude Code and Codex session transcripts...", "Looking for Claude Code and Codex sessions on the hub…")
 				}
 				_ = ss.importRev.Get()
 				if ss.importProblem != "" {
 					return "Couldn't look for sessions: " + ss.importProblem
 				}
-				return "No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan."
+				return phoneText("No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan.", "The hub has no Claude Code or Codex sessions of its own. Tap Scan Disk to look again.")
 			}).Style(style.TextColor(func() style.Color {
 				if ss.ImportScanning.Get() {
 					return pal.Get().TextMuted
@@ -2544,11 +2546,11 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 					setListItem("imp-row-" + cid).
 						Children(func() {
 							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-								renderCheckToggle("imp-chk-"+cid, func() bool { return ss.ImportSelected.Has(cid) }, func() {
+								setCheck("imp-chk-"+cid, "Import "+item.Title, func() bool { return ss.ImportSelected.Has(cid) }, func() {
 									ss.ImportSelected.Toggle(cid)
 								}, pal)
 								ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
-									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(phoneKit() != nil)).Children(func() {
 										theme.BodyStrong.Apply(ui.Text(item.Title)).Style(style.TextColor(style.Palette.Text))
 										theme.NeutralChip(item.Source)
 										if item.AlreadyImport {
