@@ -71,6 +71,9 @@ func TestMessageActionsOnThePhone(t *testing.T) {
 	be, st, sh, tt := messagePhone(t)
 	do := func(text, action string) {
 		t.Helper()
+		st.Toasts = nil // The last notice may cover the message.
+		st.Touch(state.DomainToasts)
+		advanceFrames(tt, time.Second)
 		holdByLabel(t, tt, text)
 		press(t, tt, action)
 		if action != "Edit" && sh.anySheetOpen() {
@@ -95,7 +98,6 @@ func TestMessageActionsOnThePhone(t *testing.T) {
 	if got := be.asked(protocol.MethodThreadFork); len(got) != 1 || got[0].(protocol.ThreadForkParams).FromMessageID != "u1" {
 		t.Fatalf("forked %+v", got)
 	}
-	st.Toasts = nil
 }
 
 // A text that is being edited survives the sheet; Cancel and saving end it.
