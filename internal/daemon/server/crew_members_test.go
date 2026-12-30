@@ -229,6 +229,10 @@ func TestCorrectingCrewOnlyFromTheCaptainItSaw(t *testing.T) {
 		return c.CaptainID
 	}
 
+	const alone = "thr_alone" // The hub has no record of this one.
+	if _, err := vm.CreateCrewThread(ctx, alone, protocol.ThreadCreateParams{Title: "Alone", ProviderID: "mock"}, store.CrewCaptain{CaptainID: "thr_of_another_hub"}); err != nil {
+		t.Fatal(err)
+	}
 	foreign := put("Foreign", "thr_of_another_hub", true)
 	removed := put("Removed", gemini.ID, true) // Gemini has no crew there.
 	eventually(t, 10*time.Second, func() bool { return crewOn(removed) == "" }, "the hub didn't take the thread from a Captain without crew there")
@@ -253,7 +257,7 @@ func TestCorrectingCrewOnlyFromTheCaptainItSaw(t *testing.T) {
 	moved := put("Moved", gemini.ID, true) // Gemini has crew there now.
 	eventually(t, 10*time.Second, func() bool { l, err := hub.CrewLink(ctx, moved); return err == nil && l.CaptainID == gemini.ID }, "the hub didn't take over the move")
 	f.waitTold(t, "News of Moved") // It was with Apollo for the hub.
-	for id, want := range map[string]string{moved: gemini.ID, foreign: "thr_of_another_hub"} {
+	for id, want := range map[string]string{moved: gemini.ID, foreign: "thr_of_another_hub", alone: "thr_of_another_hub"} {
 		if got := crewOn(id); got != want {
 			t.Errorf("%s is with %q, want %q", id, got, want)
 		}
