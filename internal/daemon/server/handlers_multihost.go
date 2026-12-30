@@ -266,9 +266,15 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		}
 		if existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID}); gerr == nil {
 			if existing.Kind == protocol.HostKindSandbox {
-				if caps := s.activeCaptainsOnHost(ctx, existing.ID); len(caps) > 0 && !s.checkSandboxGone(ctx, existing) {
-					return nil, sandboxLinkedCaptainsConflictError(caps)
+				if err := s.errIfCaptainsLinked(ctx, existing, p.KeepChats); err != nil {
+					return nil, err
 				}
+			}
+			if p.KeepChats && existing.Sandbox != nil {
+				if err := s.removeSandboxOfOtherLogin(ctx, existing); err != nil {
+					return nil, err
+				}
+				return protocol.OKResult{OK: true}, nil
 			}
 			if p.DeleteSandbox && existing.Sandbox != nil && existing.Sandbox.SandboxID != "" {
 				if err := s.deleteSandboxKeepingChats(ctx, existing, p.Confirm, p.AllowHistoryLoss); err != nil {
@@ -541,7 +547,8 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					byID[sb.ID] = sb
 				}
 				for _, inst := range live {
-					if prev, ok := byID[inst.ID]; ok {
+					prev, known := byID[inst.ID]
+					if known {
 						delete(byID, inst.ID)
 						// A provider listing contains Boat's machine URL, not
 						// the authenticated novad endpoint. Reconcile managed
@@ -564,6 +571,12 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					}
 					if inst.HostID == "" {
 						inst.HostID = sandboxHostID(inst.ProviderID, inst.ID)
+					}
+					if _, removed := s.deletedMachine(inst.HostID); removed {
+						continue // It was taken out of Nova while another login was signed in.
+					}
+					if !known {
+						s.store.OpenReplicas(inst.HostID) // Its history may have been removed.
 					}
 					if saved, uerr := s.store.UpsertSandbox(ctx, inst); uerr == nil {
 						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
@@ -1019,12 +1032,20 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 		host := s.sandboxHost(ctx, providerID, sandboxID, hostID, existing.Name)
 		if _, gone := s.deletedMachine(hostID); hostID != "" && !gone {
-			if caps := s.activeCaptainsOnHost(ctx, hostID); len(caps) > 0 && !s.checkSandboxGone(ctx, host) {
-				return nil, sandboxLinkedCaptainsConflictError(caps)
+			if err := s.errIfCaptainsLinked(ctx, host, req.Method == protocol.MethodSandboxDeletePreview); err != nil {
+				return nil, err
 			}
 		}
 		if req.Method == protocol.MethodSandboxDeletePreview {
-			return s.copySandboxChats(ctx, host, nil), nil
+			gone := s.checkSandboxGone(ctx, host)
+			onlyRemove := gone || s.isOfOtherLogin(ctx, host)
+			preview := s.copySandboxChats(ctx, host, nil, true) // It may yet turn out to be gone.
+			if gone || preview.Copy == protocol.SandboxCopyGone { // The copy may find out first.
+				preview.OnlyRemove, preview.Copy = true, protocol.SandboxCopyGone
+			} else if preview.OnlyRemove = onlyRemove; onlyRemove {
+				_, preview.MadeWith, _ = s.store.SandboxLogin(ctx, sandboxID)
+			}
+			return preview, nil
 		}
 		if err := s.deleteSandboxKeepingChats(ctx, host, p.Confirm, p.AllowHistoryLoss); err != nil {
 			return nil, err
@@ -1457,7 +1478,9 @@ func (s *Server) waitForSandboxRunning(
 		switch state {
 		case sandbox.StateRunning:
 			return true, nil
-		case "failed", sandbox.StateError, sandbox.StateDeleted, "destroyed":
+		case sandbox.StateDeleted, "destroyed":
+			return false, fmt.Errorf("sandbox %s entered %s state: %w", cur.ID, state, sandbox.ErrSandboxNotFound)
+		case "failed", sandbox.StateError:
 			if msg := strings.TrimSpace(cur.LastError); msg != "" {
 				return false, fmt.Errorf("sandbox %s entered %s state: %s", cur.ID, state, msg)
 			}

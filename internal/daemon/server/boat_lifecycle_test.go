@@ -27,12 +27,13 @@ type gatedBoat struct {
 	lastStartTTL  atomic.Int32
 	keepAliveErr  atomic.Pointer[error]
 	via           string // the address to reach its machines at, if not their own
-	getErr        error  // of each look at a machine that starts
+	// look is what the provider says of a machine that starts.
+	look func() (protocol.SandboxInstance, error)
 }
 
 func (a *gatedBoat) Get(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
-	if a.getErr != nil {
-		return protocol.SandboxInstance{}, a.getErr
+	if a.look != nil {
+		return a.look()
 	}
 	return a.mockSandboxAdapter.Get(ctx, creds, id)
 }
@@ -81,7 +82,7 @@ func (a *gatedBoat) Start(ctx context.Context, creds map[string]string, id strin
 		return protocol.SandboxInstance{}, ctx.Err()
 	}
 	inst, err := a.mockSandboxAdapter.Start(ctx, creds, id)
-	if a.getErr != nil {
+	if a.look != nil {
 		inst.State = sandbox.StateStarting
 	}
 	return inst, err

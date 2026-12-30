@@ -96,8 +96,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 27 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (27, nil)", ver, err)
+	if err != nil || ver != 29 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (29, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -2260,4 +2260,62 @@ func TestUpdateRunStatusDoesNotClobberSupersedingRun(t *testing.T) {
 		t.Fatalf("thread after active runB updates = (status=%q, activeRunID=%q, needsAttention=%v), want (status=%q, activeRunID=\"\", needsAttention=false)",
 			got.Status, got.ActiveRunID, got.NeedsAttention, protocol.ThreadStatusIdle)
 	}
+}
+
+// A machine that is online gets what it could not be reached for. A thread
+// whose send failed waits for the user, and the count of sends with it.
+func TestWaitingMessagesFailAndWaitAgain(t *testing.T) {
+	ctx := t.Context()
+	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "waiting.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	add := func(id, thread string) {
+		t.Helper()
+		if err := s.AddWaitingMessage(ctx, store.WaitingMessage{HostID: "h", Params: protocol.MessageSendParams{ThreadID: thread, CommandID: id}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when, want string) {
+		t.Helper()
+		var got string
+		for _, id := range []string{"a1", "a2", "b1"} {
+			m, err := s.WaitingMessage(ctx, id)
+			if err != nil || m == nil {
+				t.Fatalf("%s: %s: %+v %v", when, id, m, err)
+			}
+			got += fmt.Sprintf("%s:%s:%d ", id, m.Shown.Error, m.Sends)
+		}
+		if strings.TrimSpace(got) != want {
+			t.Errorf("%s: %s, want %s", when, got, want)
+		}
+	}
+	do := func(threads []string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a1", "a")
+	add("a2", "a")
+	add("b1", "b")
+	do(nil, s.CountWaitingSend(ctx, "a1"))
+	do(s.FailWaitingMessages(ctx, "h", "a", "send"))
+	check("a send failed", "a1:send:1 a2:send:0 b1::0")
+	do(s.FailWaitingMessages(ctx, "h", "", "wake"))
+	check("not reached", "a1:send:1 a2:send:0 b1:wake:0")
+	do(s.RetryWaitingMessages(ctx, "h", ""))
+	check("online", "a1:send:1 a2:send:0 b1::0")
+	do(s.RetryWaitingMessages(ctx, "h", "b"))
+	check("retry of the other", "a1:send:1 a2:send:0 b1::0")
+	do(s.RetryWaitingMessages(ctx, "h", "a"))
+	check("retry", "a1::0 a2::0 b1::0")
+	do(nil, s.CountWaitingSend(ctx, "a1"))
+	do(s.FailWaitingMessages(ctx, "h", "", "wake"))
+	do(s.RetryWaitingMessages(ctx, "h", ""))
+	check("not reached after a send, then online", "a1::1 a2::0 b1::0")
+	do(s.FailWaitingMessages(ctx, "h", "a", "send"))
+	add("a1", "a")
+	check("sent again", "a1::0 a2::0 b1::0")
 }

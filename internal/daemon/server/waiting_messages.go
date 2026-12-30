@@ -43,39 +43,18 @@ var waitingPauses = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time
 var errMachineAsleep = errors.New("the machine is asleep")
 
 type waitingDelivery struct {
-	mu     sync.Mutex // also held while the messages' errors change
-	hosts  map[string]*hostDelivery
-	pauses []time.Duration
+	mu      sync.Mutex               // also held while messages fail or wait again
+	sending map[string]string        // the message on its way to each machine
+	news    map[string]chan struct{} // holds a value if a machine is worth another try now
+	pauses  []time.Duration
 }
 
-type hostDelivery struct {
-	sending string         // the message on its way
-	news    chan struct{}  // holds a value if the machine is worth another try
-	trying  bool           // to wake the machine and send a message
-	opened  *client.Client // the connection that came up meanwhile
-	broken  bool           // a thread's messages fail though the machine is there
-}
-
-// host returns the delivery to a machine. The caller holds mu.
-func (w *waitingDelivery) host(id string) *hostDelivery {
-	if w.hosts[id] == nil {
-		w.hosts[id] = &hostDelivery{}
-	}
-	return w.hosts[id]
-}
-
-// setTrying begins a try, which is for all news so far, or ends it. It returns
-// the connection that came up during the one that ends.
-func (w *waitingDelivery) setTrying(hostID string, trying bool) *client.Client {
+// newsOf returns the news of a machine, without what there was so far.
+func (w *waitingDelivery) newsOf(hostID string) <-chan struct{} {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	h := w.host(hostID)
-	opened := h.opened
-	if trying {
-		h.news = make(chan struct{}, 1)
-	}
-	h.trying, h.opened, h.sending = trying, nil, ""
-	return opened
+	w.news[hostID] = make(chan struct{}, 1)
+	return w.news[hostID]
 }
 
 // inSendOrder has run wait for the sends to the same thread that came before
@@ -138,7 +117,7 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 	}
 	if err == nil {
 		// The machine is there, so what failed before may work now.
-		_ = s.markWaiting(ctx, hostID, "", "", true)
+		_ = s.retryWaiting(ctx, hostID, "")
 	}
 	return res, err
 }
@@ -173,7 +152,7 @@ func (s *Server) keepMessage(ctx context.Context, hostID string, p protocol.Mess
 	if err := s.store.AddWaitingMessage(ctx, store.WaitingMessage{HostID: hostID, Params: p, Shown: qm}); err != nil {
 		return nil, err
 	}
-	_ = s.markWaiting(ctx, hostID, "", "", true) // It is kept, whatever becomes of this.
+	_ = s.retryWaiting(ctx, hostID, p.ThreadID) // It is kept, whatever becomes of this.
 	return &protocol.MessageSendResult{Queued: &qm}, nil
 }
 
@@ -195,87 +174,80 @@ func (s *Server) deliverWaiting(hostID string) {
 }
 
 func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) {
-	for failed := 0; ; {
+	defer s.waitingSent(hostID)
+	for wakes := 0; ; {
+		news := s.waiting.newsOf(hostID) // This try is for what there was.
 		if m, err := s.store.NextWaitingMessage(ctx, hostID); m == nil {
 			if err != nil && ctx.Err() == nil {
 				slog.Error("messages waiting for a machine", "host", hostID, "err", err)
 			}
 			return
 		}
-		s.waiting.setTrying(hostID, true)
-		m, cli, err := s.tryWaiting(ctx, hostID)
-		opened := s.waiting.setTrying(hostID, false)
+		err := s.wakeForWaiting(ctx, hostID)
+		var m *store.WaitingMessage
+		wakes++
+		if err == nil {
+			wakes = 0
+			news = s.waiting.newsOf(hostID) // The connection itself is none.
+			// Another one, if the user cancelled the first meanwhile.
+			if m = s.takeWaiting(ctx, hostID); m == nil {
+				return
+			}
+			sendCtx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
+			_, err = s.sendToHost(sendCtx, hostID, m.Params)
+			cancel()
+		}
 		if ctx.Err() != nil {
 			return // The hub stops. It goes on after the restart.
 		}
-		if opened != nil && (err == nil || opened != cli) { // It works, or wasn't tried.
-			_ = s.markWaiting(ctx, hostID, "", "", true)
+		var pause time.Duration
+		if err != nil {
+			pause, err = s.waitingFailed(ctx, hostID, m, wakes, err)
+		} else if err = s.store.DeleteWaitingMessage(ctx, m.Params.CommandID); err == nil {
+			s.waitingChanged(ctx, hostID, m.Params.ThreadID)
 		}
-		if err == nil {
-			if m == nil {
-				return
-			}
-			failed = 0
-			continue
-		}
-		reason, temporary := s.whyNotDelivered(ctx, err, m != nil)
-		slog.Warn("messages waiting for a machine", "host", hostID, "failed", failed+1, "temporary", temporary, "err", withoutURLSecrets(err.Error()))
-		if temporary && s.pauseDelivery(ctx, hostID, failed) {
-			failed++
-			continue
-		}
-		threadID := "" // None of them can get there.
-		if m != nil {
-			threadID = m.Params.ThreadID
-		}
-		if s.markWaiting(ctx, hostID, threadID, reason, false) != nil {
+		if err != nil {
+			slog.Error("messages waiting for a machine", "host", hostID, "err", err)
 			return
 		}
-		failed = 0
+		if pause == 0 {
+			wakes = 0
+			continue
+		}
+		timer := time.NewTimer(pause)
+		select {
+		case <-news:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
 	}
 }
 
-// tryWaiting wakes a machine and sends it the next message. It returns that,
-// or nil if it came to none, and the connection to the machine.
-func (s *Server) tryWaiting(ctx context.Context, hostID string) (*store.WaitingMessage, *client.Client, error) {
-	cli, err := s.wakeForWaiting(ctx, hostID)
-	if err != nil {
-		return nil, nil, err
-	}
-	m := s.takeWaiting(ctx, hostID) // Another one, if the user cancelled the first meanwhile.
-	if m == nil {
-		return nil, cli, nil
-	}
-	sendCtx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
-	defer cancel()
-	if _, err := s.sendToHost(sendCtx, hostID, m.Params); err != nil {
-		return m, cli, err
-	}
-	if err := s.store.DeleteWaitingMessage(ctx, m.Params.CommandID); err != nil {
-		slog.Error("messages waiting for a machine", "host", hostID, "err", err)
-		return nil, cli, nil
-	}
-	s.waitingChanged(ctx, hostID, m.Params.ThreadID)
-	return m, cli, nil
-}
-
-// pauseDelivery waits before the next try, and reports false if there have been
-// enough. News ends the pause, but adds no try.
-func (s *Server) pauseDelivery(ctx context.Context, hostID string, failed int) bool {
+// waitingFailed returns the pause before the next try after one that failed
+// with cause, or notes that there is none. m is the message, or nil if the
+// machine could not be woken, for the given time in a row.
+func (s *Server) waitingFailed(ctx context.Context, hostID string, m *store.WaitingMessage, wakes int, cause error) (time.Duration, error) {
+	reason, temporary := s.whyNotDelivered(ctx, cause, m != nil)
 	s.waiting.mu.Lock()
-	news := s.waiting.host(hostID).news
-	s.waiting.mu.Unlock()
-	if failed >= len(s.waiting.pauses) {
-		return false
+	defer s.waiting.mu.Unlock()
+	delete(s.waiting.sending, hostID)
+	tries, again, threadID := wakes, len(s.waiting.news[hostID]) > 0, ""
+	if m != nil {
+		now, err := s.store.WaitingMessage(ctx, m.Params.CommandID)
+		if now == nil {
+			return 0, err // The user cancelled it.
+		}
+		tries, again, threadID = now.Sends, now.Sends == 0, m.Params.ThreadID
 	}
-	timer := time.NewTimer(s.waiting.pauses[failed])
-	defer timer.Stop()
-	select {
-	case <-news:
-	case <-timer.C:
-	case <-ctx.Done():
+	slog.Warn("messages waiting for a machine", "host", hostID, "failed", tries, "temporary", temporary, "err", withoutURLSecrets(cause.Error()))
+	if temporary && tries > 0 && tries <= len(s.waiting.pauses) {
+		return s.waiting.pauses[tries-1], nil
 	}
-	return true
+	if again { // The user asked for it, or the machine came online, meanwhile.
+		return 0, nil
+	}
+	return 0, s.failWaitingLocked(ctx, hostID, threadID, reason)
 }
 
 // whyNotDelivered says in the user's words why a message could not be
@@ -338,20 +310,18 @@ func withoutURLSecrets(text string) string {
 	})
 }
 
-func (s *Server) wakeForWaiting(ctx context.Context, hostID string) (*client.Client, error) {
+func (s *Server) wakeForWaiting(ctx context.Context, hostID string) error {
 	ctx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
 	defer cancel()
 	if err := s.prepareMessageHost(ctx, hostID); err != nil {
-		return nil, err
+		return err
 	}
-	if _, err := s.hosts.Connect(ctx, hostID); err != nil {
-		return nil, err
-	}
-	return s.hosts.PeerClient(ctx, hostID)
+	_, err := s.hosts.Connect(ctx, hostID)
+	return err
 }
 
 // takeWaiting returns the next message for a machine. It can't be cancelled
-// until the try ends.
+// until waitingSent or waitingFailed.
 func (s *Server) takeWaiting(ctx context.Context, hostID string) *store.WaitingMessage {
 	s.waiting.mu.Lock()
 	defer s.waiting.mu.Unlock()
@@ -360,27 +330,48 @@ func (s *Server) takeWaiting(ctx context.Context, hostID string) *store.WaitingM
 		slog.Error("messages waiting for a machine", "host", hostID, "err", err)
 	}
 	if m != nil {
-		s.waiting.host(hostID).sending = m.Params.CommandID
+		if err := s.store.CountWaitingSend(ctx, m.Params.CommandID); err != nil {
+			slog.Error("messages waiting for a machine", "host", hostID, "err", err)
+			return nil
+		}
+		s.waiting.sending[hostID] = m.Params.CommandID
 	}
 	return m
 }
 
-// markWaiting notes why the messages for a machine, or those of one thread
-// there, could not be delivered. They stay until the machine is online again,
-// or the user retries, discards them, or sends another to that machine. "" is
-// that: it tries again. Unless force, news since the last try began comes first.
-func (s *Server) markWaiting(ctx context.Context, hostID, threadID, reason string, force bool) error {
+func (s *Server) waitingSent(hostID string) {
 	s.waiting.mu.Lock()
-	h := s.waiting.host(hostID)
-	if !force && len(h.news) > 0 {
-		s.waiting.mu.Unlock()
-		return nil
+	defer s.waiting.mu.Unlock()
+	delete(s.waiting.sending, hostID)
+}
+
+// failWaiting notes why the messages for a machine could not be delivered. They
+// stay until the machine is online again, or the user retries, discards them,
+// or sends another to that machine.
+func (s *Server) failWaiting(ctx context.Context, hostID, reason string) error {
+	s.waiting.mu.Lock()
+	defer s.waiting.mu.Unlock()
+	return s.failWaitingLocked(ctx, hostID, "", reason)
+}
+
+// failWaitingLocked is failWaiting, or, with a threadID, notes that sending to
+// this thread failed. Then only the user has its messages wait again.
+func (s *Server) failWaitingLocked(ctx context.Context, hostID, threadID, reason string) error {
+	threads, err := s.store.FailWaitingMessages(ctx, hostID, threadID, reason)
+	for _, id := range threads {
+		s.waitingChanged(ctx, hostID, id)
 	}
-	h.broken = threadID != ""
-	threads, err := s.store.SetWaitingMessagesError(ctx, hostID, threadID, reason)
-	again := reason == "" && len(threads) > 0
-	if again && len(h.news) < cap(h.news) {
-		h.news <- struct{}{}
+	return err
+}
+
+// retryWaiting has the messages for a machine that is online, or that the user
+// wants to reach, wait again. threadID is the thread that the user asks for:
+// for others, a send that failed is not repeated.
+func (s *Server) retryWaiting(ctx context.Context, hostID, threadID string) error {
+	s.waiting.mu.Lock()
+	threads, err := s.store.RetryWaitingMessages(ctx, hostID, threadID)
+	if news := s.waiting.news[hostID]; len(threads) > 0 && len(news) < cap(news) {
+		news <- struct{}{}
 	}
 	s.waiting.mu.Unlock()
 	if err != nil {
@@ -389,27 +380,10 @@ func (s *Server) markWaiting(ctx context.Context, hostID, threadID, reason strin
 	for _, id := range threads {
 		s.waitingChanged(ctx, hostID, id)
 	}
-	if again {
+	if len(threads) > 0 {
 		s.deliverWaiting(hostID)
 	}
 	return err
-}
-
-// machineOnline has the messages for a machine go out when a connection to it
-// comes up. If a delivery is trying, a first one may be its own: it decides.
-// If sending is what failed, a new connection doesn't help: the user decides.
-func (s *Server) machineOnline(hostID string, cli *client.Client, first bool) {
-	s.waiting.mu.Lock()
-	h := s.waiting.host(hostID)
-	own := first && h.trying
-	if own && !h.broken {
-		h.opened = cli
-	}
-	again := !own && !h.broken
-	s.waiting.mu.Unlock()
-	if again {
-		_ = s.markWaiting(s.bgCtx, hostID, "", "", true)
-	}
 }
 
 // handleWaitingMessageRPC cancels or retries a message that waits here. It
@@ -430,7 +404,7 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 		return nil, err != nil, err
 	}
 	m := list[i]
-	sending := s.waiting.host(m.HostID).sending == p.ItemID
+	sending := s.waiting.sending[m.HostID] == p.ItemID
 	if req.Method == protocol.MethodMessageQueueCancel && !sending {
 		err = s.store.DeleteWaitingMessage(ctx, p.ItemID)
 	}
@@ -445,7 +419,7 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 	if err := s.errIfMachineDeleted(m.HostID); err != nil {
 		return nil, true, err
 	}
-	if err := s.markWaiting(ctx, m.HostID, "", "", true); err != nil {
+	if err := s.retryWaiting(ctx, m.HostID, p.ThreadID); err != nil {
 		return nil, true, err
 	}
 	m.Shown.Error = ""

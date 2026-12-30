@@ -32,7 +32,8 @@ const (
 )
 
 const requestColumns = `id, thread_id, run_id, tool_call_id, kind, status, title, description,
-	tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json, created_at, resolved_at`
+	tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json, created_at, resolved_at,
+	reason, once_only`
 
 // RequestAnswerState returns the state of a card's answer.
 func (s *Store) RequestAnswerState(ctx context.Context, id string) (AnswerState, error) {

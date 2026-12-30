@@ -91,7 +91,7 @@ func (s *Server) deletedMachine(hostID string) (protocol.DeletedMachine, bool) {
 // errIfMachineDeleted is what every call to a deleted machine gets.
 func (s *Server) errIfMachineDeleted(hostID string) error {
 	if m, gone := s.deletedMachine(hostID); gone {
-		return protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("The machine %q was deleted. Its chats are kept for reading only.", m.Name), false)
+		return protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("The machine %q was deleted or removed from Nova. Its chats are kept for reading only.", m.Name), false)
 	}
 	return nil
 }
@@ -116,7 +116,7 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host) error 
 	s.deletedMu.Lock()
 	s.deletedMachines[h.ID] = m
 	s.deletedMu.Unlock()
-	if err := s.markWaiting(ctx, h.ID, "", "The machine was deleted. This message was not sent.", true); err != nil {
+	if err := s.failWaiting(ctx, h.ID, "The machine was deleted or removed from Nova. This message was not sent."); err != nil {
 		slog.Error("messages waiting for a deleted sandbox", "host", h.ID, "err", err)
 	}
 	s.releaseSubagentsOf(ctx, h.ID)
@@ -340,7 +340,7 @@ func (s *Server) keptThreadRPC(ctx context.Context, req protocol.Request, id, ho
 	case protocol.MethodMessageSend, protocol.MethodMessageSteer, protocol.MethodMessageEdit, protocol.MethodMessageRetry:
 		m, _ := s.deletedMachine(hostID)
 		return nil, protocol.NewRPCError(protocol.ErrCodeNotFound,
-			fmt.Sprintf("The machine %q was deleted. This message was not sent. The chat is kept for reading; start a new thread to continue.", m.Name), false)
+			fmt.Sprintf("The machine %q was deleted or removed from Nova. This message was not sent. The chat is kept for reading; start a new thread to continue.", m.Name), false)
 	}
 	return nil, s.errIfMachineDeleted(hostID)
 }

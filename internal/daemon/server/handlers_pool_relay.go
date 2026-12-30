@@ -30,12 +30,10 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 	}
 	backoff := poolRelayMinBackoff
 	logged := false
-	first := true // connection over cli
 	for ctx.Err() == nil {
 		started := time.Now()
 		err := s.servePoolRelayOnce(ctx, host.ID, cli, func() {
-			s.machineOnline(host.ID, cli, first)
-			first = false
+			_ = s.retryWaiting(s.bgCtx, host.ID, "") // The machine is online.
 			ready()
 		})
 		if ctx.Err() != nil {

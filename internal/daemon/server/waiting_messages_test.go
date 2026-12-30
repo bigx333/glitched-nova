@@ -402,16 +402,28 @@ func TestRetryDuringTheLastTry(t *testing.T) {
 	h.awaitArrived("hello", "and this")
 }
 
-// An account problem shows at once, not after the wait for the machine to start.
+// What won't pass shows at once, not after the wait for the machine to start.
 func TestProviderRefusesWhileTheMachineStarts(t *testing.T) {
 	t.Parallel()
-	h := newSleepyHub(t, protocol.SandboxProviderDocker)
-	h.sleep()
-	h.box.getErr = &sandbox.APIError{Provider: h.provider, StatusCode: http.StatusUnauthorized, Message: "no"}
-	h.send(protocol.MessageSendParams{Text: "hello"})
-	h.awaitWake()
-	h.box.finish <- nil
-	waitUntil(t, "the reason", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, "not signed in") })
+	for want, look := range map[string]func() (protocol.SandboxInstance, error){
+		"not signed in": func() (protocol.SandboxInstance, error) {
+			return protocol.SandboxInstance{}, &sandbox.APIError{StatusCode: http.StatusUnauthorized, Message: "no"}
+		},
+		"no longer exists": func() (protocol.SandboxInstance, error) {
+			return protocol.SandboxInstance{ID: "sbx-1", State: "destroyed"}, nil
+		},
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, protocol.SandboxProviderDocker)
+			h.sleep()
+			h.box.look = look
+			h.send(protocol.MessageSendParams{Text: "hello"})
+			h.awaitWake()
+			h.box.finish <- nil
+			waitUntil(t, "the reason", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, want) })
+		})
+	}
 }
 
 func TestWhyAMachineIsNotReached(t *testing.T) {
@@ -682,7 +694,8 @@ func TestConnectionEndsWhileSending(t *testing.T) {
 }
 
 // A message that breaks each connection doesn't hold up another thread's, and
-// the hub stops trying it, though the machine comes back each time.
+// the hub stops trying it, though the machine comes back each time, also after a
+// restart of the hub.
 func TestMessageThatBreaksTheConnection(t *testing.T) {
 	t.Parallel()
 	link := newSilentLink(t)
@@ -706,6 +719,12 @@ func TestMessageThatBreaksTheConnection(t *testing.T) {
 	})
 	files := link.files.Load()
 	time.Sleep(2500 * time.Millisecond) // The hub connects again after 1 second.
+	h.stopHub()
+	h.start()
+	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
 	if n := link.files.Load(); n != files || !strings.Contains(strings.Join(h.arrived(), "|"), "elsewhere") || len(h.arrived()) != 1 {
 		t.Fatalf("%d uploads, then %d, the agent got %q", files, n, h.arrived())
 	}
