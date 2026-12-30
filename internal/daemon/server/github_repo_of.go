@@ -19,6 +19,9 @@ import (
 
 const noSuchRemote = 2 // the exit code of git remote get-url
 
+// noFolder is where only the user's own Git config counts.
+const noFolder = string(filepath.Separator)
+
 // inEnglish has git say what git.IsNotRepo and whyNoOrigin look for.
 var inEnglish = map[string]string{"LC_ALL": "C"}
 
@@ -28,14 +31,14 @@ var inEnglish = map[string]string{"LC_ALL": "C"}
 func (s *Server) gitHubRepoOf(ctx context.Context, proj protocol.Project) (string, error) {
 	known := s.rewritten(ctx, knownAddress(proj))
 	if proj.RootPath == "" || s.isRemoteHost(proj.HostID) {
-		return s.gitHubRepoAt(ctx, known)
+		return s.gitHubRepoAt(ctx, noFolder, known)
 	}
 	origin, err := s.originOf(ctx, proj.RootPath)
 	if err == nil && origin == "" && known == "" {
 		origin, err = s.onlyRemoteOf(ctx, proj.RootPath)
 	}
 	if err == nil {
-		return s.gitHubRepoAt(ctx, cmp.Or(origin, known))
+		return s.gitHubRepoAt(ctx, proj.RootPath, cmp.Or(origin, known))
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -44,11 +47,7 @@ func (s *Server) gitHubRepoOf(ctx context.Context, proj protocol.Project) (strin
 		return "", several
 	}
 	failed := &githubissues.FolderError{Reason: s.whyNoOrigin(ctx, proj.RootPath, err), Err: err}
-	if known != "" {
-		if failed.Known, err = s.gitHubRepoAt(ctx, known); err != nil {
-			return "", err
-		}
-	}
+	failed.Known, _ = s.gitHubRepoAt(ctx, noFolder, known)
 	return "", failed
 }
 
@@ -79,15 +78,19 @@ func (s *Server) rewritten(ctx context.Context, address string) string {
 	if address == "" {
 		return ""
 	}
-	out, err := s.git.RunText(ctx, string(filepath.Separator), git.PriorityBackground, inEnglish, "ls-remote", "--get-url", "--", address)
+	out, err := s.git.RunText(ctx, noFolder, git.PriorityBackground, inEnglish, "ls-remote", "--get-url", "--", address)
 	if err != nil { // Without Git, the address is all there is.
 		return address
 	}
 	return out
 }
 
-func (s *Server) gitHubRepoAt(ctx context.Context, address string) (string, error) {
-	name, err := git.GitHubRepoAt(ctx, address)
+func (s *Server) gitHubRepoAt(ctx context.Context, dir, address string) (string, error) {
+	name, err := s.git.GitHubRepoAt(ctx, dir, address)
+	if errors.Is(err, git.ErrOwnSSH) {
+		return "", &githubissues.FolderError{Err: err, Reason: fmt.Sprintf(
+			"Nova can't tell whether %s is on GitHub, as Git on %s connects with an SSH command of its own. If it is, use an address with github.com in it for the project's remote, then check again.", git.RedactURL(address), s.machineName(ctx, ""))}
+	}
 	if err != nil && ctx.Err() == nil {
 		return "", &githubissues.FolderError{Err: err, Reason: fmt.Sprintf(
 			"Nova can't tell whether %s is on GitHub, as ssh doesn't work on %s. Repair that there, then check again.", git.RedactURL(address), s.machineName(ctx, ""))}

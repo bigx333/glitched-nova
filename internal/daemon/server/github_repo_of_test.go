@@ -247,6 +247,13 @@ func TestSyncRefusesACopyOnAnotherMachine(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Neither is one whose folder has another origin by now.
+	moved := t.TempDir()
+	gitRun(t, moved, "init", "-q")
+	gitRun(t, moved, "remote", "add", "origin", "https://github.com/fork/r.git")
+	if _, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "moved", RootPath: moved, RepoURL: here}); err != nil {
+		t.Fatal(err)
+	}
 	refused("Add the repository there first.")
 	dir := t.TempDir()
 	if _, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "Swarm", RootPath: dir, RepoURL: "git@github.com:o/r.git"}); err != nil {

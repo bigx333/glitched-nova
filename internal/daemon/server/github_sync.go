@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"glitched-nova/internal/daemon/githubissues"
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
 )
 
@@ -53,23 +54,25 @@ func (s *Server) refuseCopy(ctx context.Context, projectID, hostID string) error
 	if err == nil {
 		err = s.callLocal(ctx, protocol.MethodProjectGet, protocol.IDParams{ID: projectID}, &copied)
 	}
+	elsewhere := refuse(protocol.ErrCodeUnsupported, "This is the copy on %s. Only a project on %s can sync its issues with GitHub. Turn the sync on for that one.", there, hub)
 	if err != nil {
-		return refuse(protocol.ErrCodeUnsupported, "This is the copy on %s. Only a project on %s can sync its issues with GitHub. Turn the sync on for that one.", there, hub)
+		return elsewhere
 	}
-	// A fork begins with the same commit, so what a project is on GitHub comes first.
-	on := func(p protocol.Project) string {
-		name, _ := s.gitHubRepoAt(ctx, s.rewritten(ctx, knownAddress(p)))
-		return name
-	}
-	copiedOn := on(copied)
-	same := func(p protocol.Project) bool {
-		if name := on(p); name != "" && copiedOn != "" {
-			return strings.EqualFold(name, copiedOn)
-		}
-		return sameRepo(p, protocol.LaunchProject{RepoIdentity: copied.RepoIdentity, CloneURL: protocol.ProjectCloneURL(copied)})
+	// A fork begins with the same commit, so only the name on GitHub counts. The
+	// other machine's address isn't resolved with this one's config.
+	name, _ := git.NormalizeGitHubShorthand(knownAddress(copied))
+	if name == "" {
+		return elsewhere
 	}
 	for _, p := range own {
-		if !s.isRemoteHost(p.HostID) && same(p) {
+		if s.isRemoteHost(p.HostID) {
+			continue
+		}
+		on, err := s.gitHubRepoOf(ctx, p) // What the offer goes by.
+		if folder := (*githubissues.FolderError)(nil); errors.As(err, &folder) {
+			on = folder.Known
+		}
+		if strings.EqualFold(on, name) {
 			at := ""
 			if p.RootPath != "" {
 				at = ", the one in " + p.RootPath

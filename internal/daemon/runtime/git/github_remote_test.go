@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,6 +25,12 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_SSH_COMMAND", "")
+	t.Setenv("GIT_SSH", "")
+	r, dir := NewRunner(), t.TempDir()
+	if _, err := r.RunText(t.Context(), dir, PriorityBackground, nil, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
 	for address, want := range map[string]string{
 		"https://github.com/o/r.git":           "o/r",
 		"git@github.com:o/r.git":               "o/r",
@@ -45,11 +52,29 @@ esac
 		"/srv/o/r":                             "",
 		"":                                     "",
 	} {
-		if got, err := GitHubRepoAt(t.Context(), address); err != nil || got != want {
+		if got, err := r.GitHubRepoAt(t.Context(), dir, address); err != nil || got != want {
 			t.Errorf("%q: got %q, %v, want %q", address, got, err, want)
 		}
 	}
-	if got, err := GitHubRepoAt(t.Context(), "git@broken:o/r"); err == nil {
+	if got, err := r.GitHubRepoAt(t.Context(), dir, "git@broken:o/r"); err == nil {
 		t.Errorf("ssh failed, but it is %q", got)
+	}
+	// Git may connect with another config than the one that ssh reads.
+	const alias = "git@github.com-work:o/r"
+	for command, ok := range map[string]bool{"ssh -i ~/.ssh/work -o IdentitiesOnly=yes": true, "ssh -F ~/.ssh/company.conf": false, "/opt/connect": false} {
+		if _, err := r.RunText(t.Context(), dir, PriorityBackground, nil, "config", "core.sshCommand", command); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.GitHubRepoAt(t.Context(), dir, alias)
+		if ok && (err != nil || got != "o/r") || !ok && !errors.Is(err, ErrOwnSSH) {
+			t.Errorf("with %q: %q, %v", command, got, err)
+		}
+		if got, err := r.GitHubRepoAt(t.Context(), dir, "git@github.com:o/r"); err != nil || got != "o/r" {
+			t.Errorf("GitHub itself with %q: %q, %v", command, got, err)
+		}
+	}
+	t.Setenv("GIT_SSH_COMMAND", "ssh -F /other")
+	if _, err := r.GitHubRepoAt(t.Context(), t.TempDir(), alias); !errors.Is(err, ErrOwnSSH) {
+		t.Errorf("with GIT_SSH_COMMAND: %v", err)
 	}
 }
