@@ -649,9 +649,9 @@ func commentBar(key string, draft *ui.Signal[string], posting func() bool, post 
 }
 
 // textBox is a Field of several lines that grows with its text.
-func textBox(key string, value *ui.Signal[string], placeholder, label string, minLines, maxLines int) {
-	in := ui.TextArea(value).Lines(minLines, maxLines).Placeholder(placeholder).Key(key)
-	RowTitle.Apply(in).Style(
+func textBox(key string, value *ui.Signal[string], placeholder, label string, minLines, maxLines int) *ui.TextAreaElement {
+	in := ui.TextArea(value).Lines(minLines, maxLines).Placeholder(placeholder)
+	RowTitle.Apply(in.Key(key)).Style(
 		style.Width(style.Fill),
 		style.MinHeight(FieldHeight),
 		style.Padding(13, 14),
@@ -663,6 +663,7 @@ func textBox(key string, value *ui.Signal[string], placeholder, label string, mi
 		style.TextColor(func() style.Color { return theme.Current().Text }),
 		style.PlaceholderColor(func() style.Color { return theme.Current().TextMuted }),
 	).Label(label)
+	return in
 }
 
 // issueForm is a new issue, or the changes of one, while it is written.

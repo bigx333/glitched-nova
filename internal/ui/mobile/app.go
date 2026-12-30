@@ -1938,7 +1938,8 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
-		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen()
+		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
+		perHub(s, newSettingsUI).models.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {

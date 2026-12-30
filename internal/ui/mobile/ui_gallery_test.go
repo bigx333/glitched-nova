@@ -17,6 +17,7 @@ import (
 	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -71,6 +72,13 @@ func openSettings(slug string, y float32) func(*mobileGallery) {
 		g.sh.openPage(settingsPage(slug), "")
 		g.settle()
 		g.sh.scroll.ScrollTo(0, y)
+	}
+}
+
+func openFilledSettings(slug string, y float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		fillSettings(g.st)
+		openSettings(slug, y)(g)
 	}
 }
 
@@ -1024,6 +1032,32 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "settings-appearance-narrow", setup: func(g *mobileGallery) {
 			g.tt.Resize(320, 844)
 			openSettings("appearance", 5000)(g)
+		}},
+		{name: "settings-models", setup: openFilledSettings("models", 0)},
+		{name: "settings-models-end", setup: openFilledSettings("models", 900)},
+		{name: "settings-models-sheet", setup: func(g *mobileGallery) {
+			openFilledSettings("models", 0)(g)
+			perHub(g.sh, newSettingsUI).models.Set(true)
+		}},
+		{name: "settings-accounts", setup: openFilledSettings("accounts", 0)},
+		{name: "settings-accounts-list", setup: openFilledSettings("accounts", 780)},
+		{name: "settings-accounts-end", setup: openFilledSettings("accounts", 5000)},
+		{name: "settings-usage", setup: openFilledSettings("usage", 0)},
+		{name: "settings-usage-end", setup: openFilledSettings("usage", 5000)},
+		{name: "settings-instructions", setup: openFilledSettings("instructions", 0)},
+		{name: "settings-instructions-edit", setup: func(g *mobileGallery) {
+			perHub(g.sh, pages.NewPages).Settings.CaptainPromptMode.Set(1)
+			openFilledSettings("instructions", 380)(g)
+		}},
+		{name: "settings-profile", setup: openFilledSettings("profile", 0)},
+		{name: "settings-threads", setup: openFilledSettings("threads", 0)},
+		{name: "settings-git", setup: openFilledSettings("git", 0)},
+		{name: "settings-issue-states", setup: openFilledSettings("issue-states", 0)},
+		{name: "settings-issue-states-edit", setup: func(g *mobileGallery) {
+			ss := perHub(g.sh, pages.NewPages).Settings
+			ss.EditingStateID.Set(phoneIssueStates()[1].ID)
+			ss.EditingStateName.Set(phoneIssueStates()[1].Name)
+			openFilledSettings("issue-states", 5000)(g)
 		}},
 		{name: "settings-custom-theme", setup: func(g *mobileGallery) {
 			openSettings("appearance", 0)(g)
