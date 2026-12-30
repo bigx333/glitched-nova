@@ -27,6 +27,9 @@ type Setup struct {
 	Loading *ui.Signal[bool]
 	Running *ui.Signal[bool] // by this app
 	Err     *ui.Signal[string]
+
+	project string // that Info is of: a thread can move to another
+	asked   int    // counts Loads
 }
 
 func NewSetup() *Setup {
@@ -95,26 +98,45 @@ func (s *Setup) Follow(st *state.AppState, run state.RunCall, threadID string) {
 	})
 }
 
-// Load asks the hub for the setup.
-func (s *Setup) Load(st *state.AppState, run state.RunCall, threadID string) {
-	if s.Loading.Peek() || s.Running.Peek() {
+// of forgets what is known of another project than this one.
+func (s *Setup) of(project string) {
+	if s.project == project {
 		return
 	}
+	s.project = project
+	s.asked++
+	s.Info.Set(protocol.ProjectSetup{})
+	s.Loaded.Set(false)
+	s.Loading.Set(false)
+	s.Err.Set("")
+}
+
+// Load asks the hub for the setup.
+func (s *Setup) Load(st *state.AppState, run state.RunCall, threadID string) {
 	pr := projectForThread(st, threadID)
 	if pr == nil {
+		s.of("")
 		s.Loaded.Set(true)
+		return
+	}
+	s.of(pr.ID)
+	if s.Running.Peek() {
 		return
 	}
 	if pr.Setup != nil {
 		s.Info.Set(*pr.Setup)
 	}
-	id, hub, epoch := pr.ID, st.PinHub(), st.HubEpoch()
+	s.asked++
+	asked, id, hub, epoch := s.asked, pr.ID, st.PinHub(), st.HubEpoch()
 	s.Loading.Set(true)
 	s.Err.Set("")
 	var got protocol.ProjectSetup
 	run(setupLoadTimeout, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodProjectSetupGet, protocol.IDParams{ID: id}, &got)
 	}, func(err error) {
+		if s.asked != asked {
+			return // A newer question is on its way, or was answered.
+		}
 		s.Loading.Set(false)
 		if st.HubEpoch() != epoch {
 			s.Loaded.Set(false) // It is read again when its hub is back.
@@ -125,7 +147,7 @@ func (s *Setup) Load(st *state.AppState, run state.RunCall, threadID string) {
 		switch {
 		case s.Running.Peek() || errors.Is(err, state.ErrBackendUnavailable):
 		case errors.As(err, &refused) && refused.Code == protocol.ErrCodeNotFound:
-			// The project has no scripts.
+			s.Info.Set(protocol.ProjectSetup{}) // The project has no scripts.
 		case err != nil:
 			s.Err.Set(err.Error())
 		case got.ProjectID != "" || len(got.Hooks) > 0 || got.InstallScript != "" || got.LastLog != "":
@@ -147,6 +169,9 @@ func (s *Setup) Run(st *state.AppState, run state.RunCall, threadID string) {
 	if pr := projectForThread(st, threadID); pr != nil {
 		id = pr.ID
 	}
+	if s.project == "" {
+		s.project = id
+	}
 	params := protocol.ProjectSetupRunParams{ProjectID: id, WorktreePath: workspaceRootForThread(st, threadID)}
 	hub, epoch := st.PinHub(), st.HubEpoch()
 	s.Running.Set(true)
@@ -161,6 +186,10 @@ func (s *Setup) Run(st *state.AppState, run state.RunCall, threadID string) {
 		s.Running.Set(false)
 		if st.HubEpoch() != epoch {
 			s.Loaded.Set(false)
+			return
+		}
+		if s.project != id { // The thread has moved to another project.
+			s.Load(st, run, threadID)
 			return
 		}
 		if err != nil {

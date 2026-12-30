@@ -194,10 +194,10 @@ func renderSuggestedSetup(s *Shell, insp *protocol.ProjectInspectDirResult) {
 	})
 }
 
-// suggestedScripts are those to give the folder at rootPath as it is attached.
-func (s *Shell) suggestedScripts(rootPath string) (install, run string) {
-	insp := s.ProjectInspectResult
-	if insp == nil || cleanProjectPath(insp.Path) != cleanProjectPath(rootPath) || !perHub(s, newSetupUI).apply.Peek() {
+// suggestedScripts are those to give a folder as it is attached.
+func (s *Shell) suggestedScripts(rpcHostID, rootPath string) (install, run string) {
+	insp := s.inspection(rpcHostID, rootPath)
+	if insp == nil || !perHub(s, newSetupUI).apply.Peek() {
 		return "", ""
 	}
 	return insp.SuggestedInstallScript, insp.SuggestedRunScript

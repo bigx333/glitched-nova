@@ -1771,6 +1771,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 				Name:          strings.TrimSpace(name),
 				DefaultBranch: strings.TrimSpace(branch),
 			},
+			SetUp: true,
 		}, &cloneRes); err != nil {
 			return err
 		}
@@ -2074,6 +2075,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 				Name:          name,
 				DefaultBranch: branch,
 			},
+			SetUp: true,
 		}, &cloneRes); err != nil {
 			return err
 		}

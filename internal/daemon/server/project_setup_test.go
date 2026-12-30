@@ -1,7 +1,9 @@
 package server_test
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,6 +36,10 @@ func TestSetupRunOutlivesTheConnection(t *testing.T) {
 	waitFor(t, func() bool { _, err := os.Stat(filepath.Join(dir, "started")); return err == nil }, "the script")
 	_ = phone.Close()
 	<-answered
+	_, err = cli.ProjectSetupRun(t.Context(), protocol.ProjectSetupRunParams{ProjectID: proj.ID})
+	if refused := (*protocol.RPCError)(nil); !errors.As(err, &refused) || refused.Code != protocol.ErrCodeConflict {
+		t.Fatalf("a second run beside it: %v", err)
+	}
 	time.Sleep(100 * time.Millisecond) // for the hub to notice
 	if err := os.WriteFile(filepath.Join(dir, "go-on"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -59,5 +65,33 @@ func TestSetupRunsOnTheProjectsMachine(t *testing.T) {
 	got, err := app.ProjectSetupRun(t.Context(), protocol.ProjectSetupRunParams{ProjectID: proj.ID})
 	if err != nil || got.LastStatus != "succeeded" || !strings.Contains(got.LastLog, "here") {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+// The hub sets a clone up itself, for an app that may be gone by then.
+func TestCloneIsSetUpByTheHub(t *testing.T) {
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "go.mod"), []byte("module x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"}} {
+		if out, err := exec.Command("git", append([]string{"-C", src}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	for _, setUp := range []bool{true, false} {
+		res, err := cli.ProjectClone(t.Context(), protocol.ProjectCloneParams{RemoteURL: src, TargetDir: filepath.Join(t.TempDir(), "x"), CreateProject: &protocol.ProjectCreateParams{Name: "x"}, SetUp: setUp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		proj, err := cli.ProjectGet(t.Context(), res.Project.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if has := proj.Setup != nil && proj.Setup.InstallScript != ""; has != setUp || (res.Project.Setup != nil) != setUp {
+			t.Errorf("asked %v: project %+v, result %+v", setUp, proj.Setup, res.Project.Setup)
+		}
 	}
 }

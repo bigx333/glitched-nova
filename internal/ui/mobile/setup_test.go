@@ -153,7 +153,10 @@ func TestCloneOnThePhoneGetsSuggestedSetup(t *testing.T) {
 	} {
 		for _, old := range []bool{false, true} {
 			hub, st, sh, _ := setupPhone(t)
-			hub.cloneFunc = func(protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error) {
+			hub.cloneFunc = func(p protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error) {
+				if !p.SetUp {
+					t.Errorf("%s: the hub isn't asked to set it up", name)
+				}
 				res := protocol.ProjectCloneResult{Path: "/srv/app"}
 				if !old {
 					res.Project = &protocol.Project{ID: "new", Name: "app", RootPath: "/srv/app"}
@@ -189,8 +192,7 @@ func TestAttachedFolderGetsSuggestedSetupIfWanted(t *testing.T) {
 		tt.Resize(390, 2600)
 		advanceFrames(tt, 600*time.Millisecond)
 		sh.remotePathSig.Set("/srv/app")
-		inspectProjectDir(st, sh, "", "/srv/app")
-		tt.Frame()
+		advanceFrames(tt, 600*time.Millisecond)
 		if !tt.HasText("npm ci") || !tt.HasText("npm run dev") || !tt.HasText("Found package-lock.json") {
 			t.Fatalf("not suggested: %q", tt.Texts())
 		}
@@ -206,5 +208,38 @@ func TestAttachedFolderGetsSuggestedSetupIfWanted(t *testing.T) {
 		if (len(hub.saved) == 1) != wanted || slices.Contains(toastTitles(st), "Project added · Setup configured") != wanted {
 			t.Errorf("wanted %v: saved %+v, toasts %q", wanted, hub.saved, toastTitles(st))
 		}
+	}
+}
+
+// What is known of a folder is of one machine: the same path on another one is
+// another folder.
+func TestSuggestedSetupIsOfOneMachine(t *testing.T) {
+	_, st, sh, _ := setupPhone(t)
+	inspectProjectDir(st, sh, "vm-a", "/srv/app")
+	if in, _ := sh.suggestedScripts("vm-a", "/srv/app/"); in != "npm ci" {
+		t.Fatalf("on its machine: %q", in)
+	}
+	if in, run := sh.suggestedScripts("vm-b", "/srv/app"); in != "" || run != "" {
+		t.Fatalf("on another machine: %q, %q", in, run)
+	}
+}
+
+// A clone that ends after its sheet was dismissed is not for the next chat.
+func TestCloneOfADismissedSheetChoosesNothing(t *testing.T) {
+	_, st, sh, tt := setupPhone(t)
+	sh.ActiveTab, sh.ComposingNew = TabChat, true
+	sh.ProjectSheetOpen = true
+	sh.Sync()
+	advanceFrames(tt, 600*time.Millisecond)
+	session := sh.startProjectAction()
+	sh.projectSheetSig.Set(false)
+	advanceFrames(tt, 600*time.Millisecond)
+	was := sh.DraftProjectID
+	if !sh.endProjectAction(st, session, nil) {
+		t.Fatal("it failed")
+	}
+	upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New"}, session, true, state.ProjectSetupOutcome{})
+	if sh.DraftProjectID != was || !slices.Contains(toastTitles(st), "Repository cloned") {
+		t.Fatalf("project %q, toasts %q", sh.DraftProjectID, toastTitles(st))
 	}
 }

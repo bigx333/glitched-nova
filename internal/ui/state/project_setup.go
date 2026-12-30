@@ -49,10 +49,13 @@ func ApplyProjectSetup(ctx context.Context, hub Backend, proj *protocol.Project,
 }
 
 // SetUpClone saves the scripts that the hub suggests for a repository it has
-// just cloned.
+// just cloned, unless the hub did it with the clone.
 func SetUpClone(ctx context.Context, hub Backend, hostID, clonedPath string, proj *protocol.Project) ProjectSetupOutcome {
 	if hub == nil || proj == nil || proj.ID == "" || strings.TrimSpace(clonedPath) == "" {
 		return ProjectSetupOutcome{}
+	}
+	if proj.Setup != nil {
+		return ProjectSetupOutcome{Configured: true} // The hub did it: see ProjectCloneParams.SetUp.
 	}
 	askCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), setupCallTimeout)
 	defer cancel()

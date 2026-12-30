@@ -30,6 +30,7 @@ func (m *Manager) setupStateFor(key string) *Setup {
 // SetSetupInfo populates a PaneSetup tab directly (useful for tests and instant updates).
 func (m *Manager) SetSetupInfo(threadID, tabID string, setup protocol.ProjectSetup) {
 	ss := m.setupStateFor(paneKey(threadID, tabID))
+	ss.of(setup.ProjectID)
 	ss.Info.Set(setup)
 	ss.Loaded.Set(true)
 	ss.Loading.Set(false)
