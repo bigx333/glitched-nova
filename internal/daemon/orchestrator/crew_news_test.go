@@ -346,10 +346,13 @@ func TestQuestionWaitsForCrewWait(t *testing.T) {
 	if news := ask(); len(news) != 2 || news[0].ID == "" || steers() != 0 {
 		t.Errorf("crew_wait gets %+v, %d steers", news, steers())
 	}
-	waitUntil(t, 5*time.Second, func() bool { // The hub looks each second.
-		_ = w.eng.TellCrewNews(t.Context(), w.captain.ID)
-		return steers() == 1
-	}, "what crew_wait didn't take isn't steered")
+	if _, err := w.eng.CrewNews(t.Context(), w.captain.ID, nil, nil); err != nil { // The call is over.
+		t.Fatal(err)
+	}
+	if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil { // The hub does it each second.
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return steers() == 1 }, "what crew_wait didn't take isn't steered")
 }
 
 func TestNewsBeyondTheLimitComesInTheNextTurn(t *testing.T) {

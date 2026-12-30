@@ -31,11 +31,16 @@ type newsEntry struct {
 	from, state string
 	text        string
 	delivery    string
-	run         *CrewCompletionSummary
 	steered     bool // on its way to the agent
 }
 
 func (n newsEntry) urgent() bool { return n.state == "needs_you" || n.state == "failed" }
+
+// newsWait is the tool call in which a thread asks for news, and whose.
+type newsWait struct {
+	at   time.Time // for one that never says that it is over
+	from []string
+}
 
 func (e *Engine) noteFinalReport(from protocol.Thread, targetID, state string) {
 	if state == "final" && from.ActiveRunID != "" {
@@ -102,12 +107,15 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		e.EnableCaptainReactor().schedule(targetID) // What the user has in the queue goes first.
 		return nil
 	}
-	interrupt, size := false, 0
+	w, _ := e.newsWaits.Load(targetID)
+	wait, _ := w.(newsWait)
+	interrupt, size, canSteer := false, 0, busy && e.canSteer(targetID, nil)
 	var now []newsEntry
 	for _, n := range news {
-		at, ok := e.newsWaits.Load(targetID + n.from)
-		if busy && (ok && time.Since(at.(time.Time)) < time.Second || size > 0 && size+len(n.text) > maxNewsBytes) {
-			continue // crew_wait returns it, or the next tick has it.
+		awaited := time.Since(wait.at) < 30*time.Second && slices.Contains(wait.from, n.from)
+		steer := !n.steered && (n.delivery == "steer" || n.urgent() && n.delivery != "queue" && n.delivery != "interrupt")
+		if busy && (awaited || steer && (!canSteer || size > 0 && size+len(n.text) > maxNewsBytes)) {
+			continue // crew_wait returns it, or a later tick has it.
 		}
 		isNew := false
 		for _, id := range n.ids {
@@ -115,15 +123,15 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 			isNew = isNew || !told
 		}
 		interrupt = interrupt || isNew && n.delivery == "interrupt"
-		if isNew && !n.steered && (n.delivery == "steer" || n.delivery != "queue" && n.urgent()) {
+		if isNew && steer {
 			now, size = append(now, n), size+len(n.text)
 		}
 	}
 	if busy && !interrupt {
-		if len(now) == 0 || !e.canSteer(targetID, nil) {
+		if len(now) == 0 {
 			return nil
 		}
-		text, ids := newsText(target, now)
+		text, ids := newsText(now)
 		return e.steerNotificationLocked(ctx, target, text, nil, true, ids...)
 	} else if busy {
 		e.stopActiveSessionLocked(ctx, targetID, false)
@@ -219,8 +227,8 @@ func (e *Engine) unreadNewsLocked(ctx context.Context, target protocol.Thread) (
 		switch {
 		case p.Run != nil:
 			p.Run.CrewThreadID = r.ThreadID
-			n.run, n.state = p.Run, "final"
-			if n.text = formatRuns(target, []CrewCompletionSummary{*p.Run}); p.Run.Status == string(protocol.RunStatusFailed) {
+			n.state = "final"
+			if n.text = formatRun(target, *p.Run); p.Run.Status == string(protocol.RunStatusFailed) {
 				n.state = "failed"
 			} else {
 				key = ""
@@ -251,23 +259,14 @@ func (e *Engine) unreadNewsLocked(ctx context.Context, target protocol.Thread) (
 }
 
 // newsText is what the agent gets to read, and the IDs of the news in it.
-func newsText(target protocol.Thread, news []newsEntry) (string, []string) {
+func newsText(news []newsEntry) (string, []string) {
 	var texts, ids []string
-	var runs []CrewCompletionSummary
 	size := 0
 	for i, n := range news {
 		if size += len(n.text); i > 0 && size > maxNewsBytes {
 			break
 		}
-		ids = append(ids, n.ids...)
-		if n.run == nil {
-			texts, runs = append(texts, n.text), nil
-			continue
-		}
-		if runs = append(runs, *n.run); len(runs) > 1 {
-			texts = texts[:len(texts)-1]
-		}
-		texts = append(texts, formatRuns(target, runs))
+		texts, ids = append(texts, n.text), append(ids, n.ids...)
 	}
 	return strings.Join(texts, "\n\n---\n\n"), ids
 }
@@ -279,7 +278,7 @@ func (e *Engine) startNewsTurnLocked(ctx context.Context, threadID string, inter
 	if err != nil || target.Archived || target.ArchivedAt != nil || !interrupted && e.threadBusy(target) {
 		return false
 	}
-	text, ids := newsText(target, e.waitingNewsLocked(ctx, target))
+	text, ids := newsText(e.waitingNewsLocked(ctx, target))
 	if len(ids) == 0 {
 		return false
 	}
@@ -310,7 +309,7 @@ func (e *Engine) carryNews(ctx context.Context, thread protocol.Thread, p *turnS
 		return
 	}
 	defer e.threadLocks.Lock(thread.ID)()
-	if text, ids := newsText(thread, e.waitingNewsLocked(ctx, thread)); len(ids) > 0 {
+	if text, ids := newsText(e.waitingNewsLocked(ctx, thread)); len(ids) > 0 {
 		p.Text = text
 		e.newsRuns.Store(p.RunID, ids)
 	}
@@ -364,8 +363,8 @@ func (e *Engine) CrewNews(ctx context.Context, threadID string, from, read []str
 	for _, ids := range read {
 		e.markNewsRead(ctx, threadID, strings.Fields(ids))
 	}
-	for _, id := range from {
-		e.newsWaits.Store(threadID+id, time.Now())
+	if e.newsWaits.Delete(threadID); len(from) > 0 {
+		e.newsWaits.Store(threadID, newsWait{time.Now(), from})
 	}
 	news, err := e.unreadNewsLocked(ctx, target)
 	var out []protocol.CrewNews
@@ -435,9 +434,9 @@ func hearsOfCrew(t protocol.Thread) bool {
 	return t.Kind == protocol.ThreadKindCaptain || t.CaptainID != ""
 }
 
-func formatRuns(target protocol.Thread, runs []CrewCompletionSummary) string {
+func formatRun(target protocol.Thread, run CrewCompletionSummary) string {
 	if hearsOfCrew(target) {
-		return formatCrewWakePrompt(runs, startedCrew(target))
+		return formatCrewWakePrompt([]CrewCompletionSummary{run}, startedCrew(target))
 	}
-	return formatSubagentWakePrompt(runs)
+	return formatSubagentWakePrompt([]CrewCompletionSummary{run})
 }

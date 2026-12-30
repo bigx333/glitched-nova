@@ -291,7 +291,7 @@ type Engine struct {
 	toldNews     sync.Map // IDs of unread news that was signalled.
 	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
 	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
-	newsWaits    sync.Map // When a thread last asked for the news of another one.
+	newsWaits    sync.Map // By thread, the newsWait of its tool call.
 	finalReports sync.Map // By thread, the run it last reported as final in, and to whom. A later steer ends it.
 	turnEnds     sync.Map // By thread, how many of its turns are at their end (*atomic.Int32), see endTurn.
 	answerCollectGrace time.Duration

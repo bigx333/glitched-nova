@@ -514,7 +514,7 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 			read = append(read, n.ID)
 		}
 	}
-	if len(read) > 0 {
+	if news != nil { // Also without any, so that the hub knows that the call is over.
 		_, _ = s.client.CrewNews(ctx, protocol.CrewNewsParams{Read: read})
 	}
 	return nil
@@ -527,7 +527,7 @@ type newsKey struct{}
 func (s *Server) unreadNews(ctx context.Context, threadIDs ...string) []protocol.CrewNews {
 	res, _ := s.client.CrewNews(ctx, protocol.CrewNewsParams{ThreadIDs: threadIDs}) // An older novad has none.
 	if given, ok := ctx.Value(newsKey{}).(*[]protocol.CrewNews); ok {
-		*given = res.News // Of crew_wait, only the last answer goes out.
+		*given = append([]protocol.CrewNews{}, res.News...) // Of crew_wait, only the last answer goes out.
 	}
 	return res.News
 }
