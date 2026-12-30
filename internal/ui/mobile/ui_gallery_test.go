@@ -167,7 +167,11 @@ func galOffers(g *mobileGallery, draft string, w, h, keyboard float32) {
 	g.st.Skills = []protocol.Skill{{ID: "s1", Name: "Release notes", Description: "Write the notes of a release from its commits", Enabled: true}}
 	openChat(galChat)(g)
 	g.tt.Resize(w, h)
-	g.tt.SetInsets(47, 0, keyboard, 0)
+	top := float32(47)
+	if w < 375 {
+		top = 20 // The small phones have no notch.
+	}
+	g.tt.SetInsets(top, 0, keyboard, 0)
 	g.settle()
 	link := g.st.Threads[len(g.st.Threads)-1]
 	g.sh.linkThread(g.st, galChat, "", link.ID)
