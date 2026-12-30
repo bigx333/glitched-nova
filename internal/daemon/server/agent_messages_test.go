@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
@@ -99,6 +101,23 @@ func TestAgentIsToldWhatIsNotDelivered(t *testing.T) {
 				h.t.Fatal(err)
 			}
 		}, "The user cancelled it."},
+		"the hub could not say so at first": {func(h *sleepyHub, _, _ string) {
+			sql := func(text string) {
+				if _, err := h.hub.Store().WriteTx(h.t.Context(), []sqlite.Statement{{SQL: text}}); err != nil {
+					h.t.Fatal(err)
+				}
+			}
+			sql(`CREATE TRIGGER disk_full BEFORE INSERT ON turn_items BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+			h.box.finish <- &sandbox.APIError{Provider: h.provider, StatusCode: http.StatusPaymentRequired, Message: "no"}
+			waitUntil(h.t, "the failure", func() bool { q := h.waiting(); return len(q) == 1 && q[0].Error != "" })
+			time.Sleep(200 * time.Millisecond)
+			if len(h.waiting()) != 1 {
+				h.t.Error("it was dropped before its sender was told")
+			}
+			sql(`DROP TRIGGER disk_full`)
+			h.stopHub()
+			h.start()
+		}, "out of credits"},
 		"the hub stopped before it said so": {func(h *sleepyHub, _, id string) {
 			h.stopHub()
 			h.start()
@@ -159,6 +178,70 @@ func TestAgentMessageToADisabledMachine(t *testing.T) {
 	wantRefusal(t, "a machine that is turned off", err, protocol.ErrCodePrecondition, "turned off", "not sent")
 	if q := h.waiting(); len(q) != 0 {
 		t.Errorf("waiting: %+v", q)
+	}
+}
+
+// What fails halfway leaves no work behind, so it can be sent again.
+func TestNotificationAndItsReceiptAreOne(t *testing.T) {
+	t.Parallel()
+	for name, busy := range map[string]string{"starts a turn": "", "waits for the turn": "queue", "steers": "steer"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			agent := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true})
+			srv := startTestServer(t, agent)
+			ctx, cli := t.Context(), newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+			th, err := srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Painter", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if busy != "" {
+				if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "start"}); err != nil {
+					t.Fatal(err)
+				}
+				waitUntil(t, "the turn", func() bool { return len(agent.Sessions()) == 1 })
+			}
+			sql := func(text string) {
+				if _, err := srv.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tell := func() error {
+				return cli.CallWithCommandID(ctx, protocol.MethodThreadNotify, "n1", protocol.ThreadNotifyParams{ThreadID: th.ID, Summary: "Use more red", Delivery: busy}, nil)
+			}
+			work := func() (n int) {
+				queue, err := srv.Store().ListQueuedMessages(ctx, th.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range agent.Sessions() {
+					n += len(s.RecordedSteers())
+				}
+				if now, err := srv.Store().GetThread(ctx, th.ID); err != nil {
+					t.Fatal(err)
+				} else if busy == "" && now.ActiveRunID != "" {
+					n++
+				}
+				return n + len(queue)
+			}
+			sql(`CREATE TRIGGER crash BEFORE INSERT ON command_receipts WHEN NEW.command_id = 'n1' BEGIN SELECT RAISE(ABORT, 'crash'); END`)
+			if err := tell(); err == nil {
+				t.Fatal("it was taken without a receipt")
+			}
+			time.Sleep(100 * time.Millisecond)
+			if n := work(); n != 0 {
+				t.Errorf("%d are at work without a receipt", n)
+			}
+			sql(`DROP TRIGGER crash`)
+			for range 2 {
+				if err := tell(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitUntil(t, "the work", func() bool { return work() == 1 })
+			if n := told(t, cli, th.ID, "Use more red"); n != 1 {
+				t.Errorf("told %d times", n)
+			}
+		})
 	}
 }
 
@@ -249,6 +332,12 @@ func TestKeptSteerOfAnAgentLeavesTheTurnWhole(t *testing.T) {
 			if err != nil || th.Status != protocol.ThreadStatusWorking || running && th.ActiveRunID != was {
 				t.Errorf("the turn %q is now %q, %s, %v", was, th.ActiveRunID, th.Status, err)
 			}
+			if running {
+				waitUntil(t, "the steer", func() bool {
+					steers := h.agent.Sessions()[0].RecordedSteers()
+					return len(steers) == 1 && strings.Contains(steers[0].Text, "Use more red")
+				})
+			}
 			msgs, err := h.peer.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: h.thread})
 			answers, runs := 0, map[string]bool{}
 			for _, m := range msgs.Messages {
@@ -284,6 +373,31 @@ func TestAgentQueueIsNoWayAroundTheCheck(t *testing.T) {
 	h.checkAsleep()
 	if q := h.waiting(); len(q) != 0 {
 		t.Errorf("waiting: %+v", q)
+	}
+}
+
+func TestKeptMessageOfAnArchivedCaptainOnAVM(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+	f.waitKirkTold(t, "Painter")
+	if _, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.kirk.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	p := protocol.ThreadNotifyParams{ThreadID: painter.ID, FromThreadID: f.kirk.ID, Summary: "Use less blue"}
+	if err := f.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: painter.HostID, Agent: &store.AgentMessage{ThreadNotifyParams: p},
+		Params: protocol.MessageSendParams{ThreadID: painter.ID, CommandID: "late"}, Shown: protocol.QueuedMessage{ID: "late", ThreadID: painter.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: painter.ID, ItemID: "late"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 20*time.Second, func() bool {
+		waiting, err := f.hub.Store().WaitingMessages(ctx, painter.ID)
+		return err == nil && len(waiting) == 0
+	}, "it still waits")
+	if n := told(t, f.app, painter.ID, "Use less blue"); n != 0 {
+		t.Errorf("the painter was told %d times", n)
 	}
 }
 

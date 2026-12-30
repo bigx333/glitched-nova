@@ -97,7 +97,7 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 // placeForWaiting holds a place for the machine of an agent's message, which
 // the limit on crew VMs applies to, until done is called.
 func (s *Server) placeForWaiting(ctx context.Context, m *store.WaitingMessage) (done func(), limited bool, err error) {
-	if m.Agent == nil || m.Agent.Notice {
+	if m.Agent == nil {
 		return func() {}, false, nil
 	}
 	var refused *protocol.RPCError
@@ -107,7 +107,8 @@ func (s *Server) placeForWaiting(ctx context.Context, m *store.WaitingMessage) (
 	s.waiting.mu.Lock()
 	s.waiting.wakes[m.HostID]-- // That was no try.
 	s.waiting.mu.Unlock()
-	return nil, true, s.failSend(ctx, m, refused.Message)
+	defer s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
+	return nil, true, s.store.FailAgentMessage(ctx, m.Params.CommandID, refused.Message+whenOnline)
 }
 
 // sendKeptAgentMessage sends m if its sender still may.
@@ -131,6 +132,8 @@ func (s *Server) mayStillSend(ctx context.Context, from, to string) bool {
 		captainID = link.CaptainID
 	} else if _, err := s.store.RemoteCaptain(ctx, from); err != nil {
 		return false
+	} else if th, ok, err := s.store.GetRemoteThreadReplica(ctx, from); err != nil || ok && th.Archived {
+		return false
 	}
 	link, err := s.store.CrewLink(ctx, to)
 	return err == nil && link.CaptainID == captainID && !link.Leaving
@@ -144,19 +147,19 @@ func (s *Server) tellSenders(ctx context.Context, hostID string) {
 		slog.Error("messages waiting for a machine", "host", hostID, "err", err)
 	}
 	for _, m := range failed {
-		s.tellSender(ctx, m, m.Shown.Error)
-		if ctx.Err() != nil {
-			return
+		if s.tellSender(ctx, m, m.Shown.Error) != nil {
+			continue // It is told with the next one, or after a restart.
 		}
 		_ = s.store.DeleteWaitingMessage(ctx, m.Params.CommandID)
 		s.waitingChanged(ctx, hostID, m.Params.ThreadID)
 	}
 }
 
-// tellSender tells the agent that sent m why it isn't delivered.
-func (s *Server) tellSender(ctx context.Context, m store.WaitingMessage, reason string) {
+// tellSender tells the agent that sent m why it isn't delivered. An error means
+// that it may be told later.
+func (s *Server) tellSender(ctx context.Context, m store.WaitingMessage, reason string) error {
 	if m.Agent == nil || m.Agent.Notice || m.Agent.FromThreadID == "" {
-		return
+		return nil
 	}
 	title := m.Params.ThreadID
 	if th, ok, _ := s.store.GetRemoteThreadReplica(ctx, title); ok {
@@ -175,4 +178,8 @@ func (s *Server) tellSender(ctx context.Context, m store.WaitingMessage, reason 
 	if err != nil {
 		slog.Warn("tell the sender of a message", "thread", p.ThreadID, "err", err)
 	}
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+		return nil // It is deleted or archived.
+	}
+	return err
 }

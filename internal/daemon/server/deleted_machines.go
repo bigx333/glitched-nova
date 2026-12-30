@@ -433,11 +433,14 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	s.store.CloseReplicas(hostID, id)
 	s.freshSandboxes.Delete(hostID)
 	s.forgetRemoteThread(hostID, id)
-	waiting, _ := s.store.WaitingMessages(ctx, id)
+	waiting, err := s.store.WaitingMessages(ctx, id)
 	for _, m := range waiting {
-		if m.HostID == hostID {
-			s.tellSender(ctx, m, "The thread was deleted.")
+		if m.HostID == hostID && err == nil {
+			err = s.tellSender(ctx, m, "The thread was deleted.")
 		}
+	}
+	if err != nil {
+		return err
 	}
 	if err := s.store.DeleteWaitingMessagesOf(ctx, hostID, id); err != nil {
 		return err

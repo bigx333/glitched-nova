@@ -383,7 +383,10 @@ func (s *Server) waitingSent(hostID string) {
 
 // failSend is failWaiting for a send. An agent's message fails alone.
 func (s *Server) failSend(ctx context.Context, m *store.WaitingMessage, reason string) error {
-	if m.Agent != nil {
+	if m.Agent != nil && m.Agent.Notice {
+		defer s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
+		return s.store.DeleteWaitingMessage(ctx, m.Params.CommandID) // The sender is archived, or gone.
+	} else if m.Agent != nil {
 		return s.store.FailAgentMessage(ctx, m.Params.CommandID, reason)
 	}
 	return s.failWaiting(ctx, m.HostID, m.Params.ThreadID, reason)
@@ -443,7 +446,10 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 	}
 	m := list[i]
 	sending := s.waiting.sending[m.HostID] == p.ItemID
-	if req.Method == protocol.MethodMessageQueueCancel && !sending {
+	told := m.Agent != nil && !m.Agent.Notice
+	if req.Method == protocol.MethodMessageQueueCancel && !sending && told {
+		err = s.store.FailAgentMessage(ctx, p.ItemID, "The user cancelled it.")
+	} else if req.Method == protocol.MethodMessageQueueCancel && !sending {
 		err = s.store.DeleteWaitingMessage(ctx, p.ItemID)
 	}
 	s.waiting.mu.Unlock()
@@ -451,8 +457,8 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 		if sending {
 			return nil, true, refuse(protocol.ErrCodeConflict, "This message is being delivered now.")
 		}
-		if err == nil {
-			s.tellSender(ctx, m, "The user cancelled it.")
+		if told {
+			s.tellSenders(context.WithoutCancel(ctx), m.HostID)
 		}
 		s.waitingChanged(ctx, m.HostID, p.ThreadID)
 		return protocol.OKResult{OK: true}, true, err
