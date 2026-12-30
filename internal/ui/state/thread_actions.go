@@ -187,7 +187,10 @@ func (s *AppState) makeCaptain(hub Backend, run RunCall, threadID, hostID, title
 	})
 }
 
-// branchSwitch is a switch of a thread's branch that the hub hasn't answered yet.
+// branchSwitchOf is the thread whose branch is switched, and where it works.
+type branchSwitchOf struct{ threadID, folder string }
+
+// branchSwitch is a switch of a branch that the hub hasn't answered yet.
 type branchSwitch struct {
 	next   func() // sends the one that was asked for since, if any
 	stands string // the branch that the thread is on
@@ -195,20 +198,28 @@ type branchSwitch struct {
 
 // SwitchBranch checks branch out in folder, which the thread works in, and shows
 // it at once. The hub's Git refuses when that would overwrite uncommitted
-// changes. The hub gets one switch of a thread at a time, and of those asked for
-// meanwhile only the last, so that the answers come in the order of the
-// checkouts.
+// changes. The hub gets one switch of a thread in a folder at a time, and of those
+// asked for meanwhile only the last, so that the answers come in the order of the
+// checkouts. Once the thread works elsewhere, nothing more is sent, and its branch
+// there stays as it is.
 func (s *AppState) SwitchBranch(run RunCall, threadID, folder, branch string) {
 	cur, ok := s.KnownThread(threadID)
 	if !ok {
 		return
 	}
 	hub, run := s.OnHub(run)
-	was := cur.Branch
+	was, key := *cur, branchSwitchOf{threadID, folder}
+	moved := func(th *protocol.Thread) bool {
+		return th.WorktreePath != was.WorktreePath || th.ProjectID != was.ProjectID
+	}
 	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Branch = branch })
-	sw := s.branchSwitches[threadID]
+	sw := s.branchSwitches[key]
 	send := func() {
 		sw.next = nil
+		if now, ok := s.KnownThread(threadID); !ok || moved(now) {
+			delete(s.branchSwitches, key)
+			return
+		}
 		run(threadActionTimeout, func(ctx context.Context) error {
 			return hub.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{WorktreePath: folder, ThreadID: threadID, Branch: branch}, nil)
 		}, func(err error) {
@@ -221,9 +232,9 @@ func (s *AppState) SwitchBranch(run RunCall, threadID, folder, branch string) {
 				sw.next()
 				return
 			}
-			delete(s.branchSwitches, threadID)
+			delete(s.branchSwitches, key)
 			s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
-				if th.Branch == branch {
+				if th.Branch == branch && !moved(th) {
 					th.Branch = sw.stands
 				}
 			})
@@ -233,11 +244,11 @@ func (s *AppState) SwitchBranch(run RunCall, threadID, folder, branch string) {
 		sw.next = send
 		return
 	}
-	sw = &branchSwitch{stands: was}
+	sw = &branchSwitch{stands: was.Branch}
 	if s.branchSwitches == nil {
-		s.branchSwitches = make(map[string]*branchSwitch)
+		s.branchSwitches = make(map[branchSwitchOf]*branchSwitch)
 	}
-	s.branchSwitches[threadID] = sw
+	s.branchSwitches[key] = sw
 	send()
 }
 

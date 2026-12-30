@@ -356,7 +356,7 @@ type AppState struct {
 	CaptainRosters  map[string][]protocol.Thread
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
-	branchSwitches  map[string]*branchSwitch // by thread, while the hub has one
+	branchSwitches  map[branchSwitchOf]*branchSwitch // while the hub has one
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string

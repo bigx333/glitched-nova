@@ -195,6 +195,27 @@ func TestSwitchBranchShowsTheBranchThatStands(t *testing.T) {
 	}
 }
 
+// A switch that waits isn't sent once the thread has moved, and the late answer to
+// one doesn't change the branch in the new folder.
+func TestSwitchBranchEndsWithTheFolder(t *testing.T) {
+	var sent []string
+	s := NewAppState(checkoutHub{refuses: "new", sent: &sent})
+	s.UpsertThread(protocol.Thread{ID: "t", WorktreePath: "/old", Branch: "main"})
+	var answer []func()
+	run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		answer = append(answer, func() { done(work(context.Background())) })
+	}
+	s.SwitchBranch(run, "t", "/old", "a")
+	s.SwitchBranch(run, "t", "/old", "b")
+	s.UpsertThread(protocol.Thread{ID: "t", WorktreePath: "/new", Branch: "there"})
+	s.SwitchBranch(run, "t", "/new", "new")
+	answer[0]()
+	answer[1]()
+	if got := s.Threads[0].Branch; got != "there" || !slices.Equal(sent, []string{"a", "new"}) || len(s.branchSwitches) != 0 {
+		t.Errorf("shows %q, sent %q, left %v", got, sent, s.branchSwitches)
+	}
+}
+
 type movedHub struct{ BaseBackend }
 
 func (movedHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
