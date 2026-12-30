@@ -203,6 +203,7 @@ func TestDiffFromTheChatWaitsForTheAnswer(t *testing.T) {
 	tt := ui.NewTester(func() {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, tab, "side", true)
+		ui.Button("The card").OnClick(func() { st.OpenDiffs(tid, "a.txt") })
 	}, 1200, 760)
 	offered := func() bool {
 		for y := float32(60); y < 400; y += 4 {
@@ -229,8 +230,10 @@ func TestDiffFromTheChatWaitsForTheAnswer(t *testing.T) {
 		}
 	}
 	open := func() {
-		st.OpenDiffs(tid, "a.txt")
-		st.Notify()
+		t.Helper()
+		if err := tt.Click("The card"); err != nil {
+			t.Fatal(err)
+		}
 		advance(tt)
 	}
 	waitUntil(t, tt, "the first diff", func() bool { return tt.HasText("New text") })
@@ -327,8 +330,15 @@ func TestDiffFromTheChatWaitsForTheAnswer(t *testing.T) {
 	}
 	const gone = "This file isn't changed any more"
 	files := bk.diffFiles
+	// What a refresh from before the click brings is too old.
+	answer = hold(nil)
+	if err := tt.Click("Refresh diffs"); err != nil {
+		t.Fatal(err)
+	}
+	advance(tt)
 	set()
 	open()
+	answer()
 	waitUntil(t, tt, "that the file is gone", func() bool { return tt.HasText(gone) })
 	answer = hold(errors.New("git is stuck"))
 	if err := tt.Click("Uncommitted"); err != nil {
@@ -376,6 +386,30 @@ func TestDiffFromTheChatWaitsForTheAnswer(t *testing.T) {
 	st.Touch(state.DomainData)
 	st.Notify()
 	waitUntil(t, tt, "the file on the woken machine", func() bool { return tt.HasText("a.txt") && tt.HasText("New text") })
+
+	// Once awake, it is asked again though the call from before failed.
+	answer = hold(errors.New("git is stuck"))
+	if err := tt.Click("Refresh diffs"); err != nil {
+		t.Fatal(err)
+	}
+	advance(tt)
+	st.Hosts[0].Status, st.Hosts[0].Sandbox.SandboxState = protocol.HostStatusStopped, "stopped"
+	st.Touch(state.DomainData)
+	st.Notify()
+	advance(tt)
+	st.Hosts[0].Status, st.Hosts[0].Sandbox.SandboxState = protocol.HostStatusOnline, "running"
+	st.Touch(state.DomainData)
+	st.Notify()
+	advance(tt)
+	n = len(bk.snapshotDiffs())
+	bk.mu.Lock()
+	bk.diffErr = nil
+	bk.mu.Unlock()
+	answer()
+	waitUntil(t, tt, "the next answer", func() bool { return len(bk.snapshotDiffs()) > n && tt.HasText("New text") })
+	if tt.HasText("git is stuck") {
+		t.Errorf("the failure from before is shown; texts=%q", tt.Texts())
+	}
 }
 
 // The file that the chat opened stays the one asked for, also when it was the
