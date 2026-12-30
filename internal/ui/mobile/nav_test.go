@@ -329,6 +329,18 @@ func TestBackKeepsNewThreadsPicks(t *testing.T) {
 	}
 }
 
+// A chat without a project leaves none for the next new thread.
+func TestScratchChatLeavesNoProject(t *testing.T) {
+	st, sh, _ := navPhone(t)
+	th, _ := chatThread(st, "n2")
+	th.ProjectID = ""
+	sh.openThread(st, "n1")
+	sh.openThread(st, "n2")
+	if sh.startNewThread(st); sh.DraftProjectID != "" {
+		t.Fatalf("the new thread has project %q", sh.DraftProjectID)
+	}
+}
+
 func TestBackAfterRestart(t *testing.T) {
 	st, _, old := navPhone(t)
 	old.Close()

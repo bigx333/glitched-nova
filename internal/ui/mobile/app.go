@@ -2168,9 +2168,7 @@ func (s *Shell) takeSettings(st *state.AppState, threadID string) {
 		if th.HostID != "" {
 			s.DraftHostID = th.HostID
 		}
-		if th.ProjectID != "" {
-			s.DraftProjectID = th.ProjectID
-		}
+		s.DraftProjectID = th.ProjectID // none, for a chat without a project
 	}
 }
 

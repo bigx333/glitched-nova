@@ -26,7 +26,7 @@ func renderSharedSettings(st *state.AppState, s *Shell, slug string) {
 		Style(style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
 			// The gap before a group is its title's.
-			ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin)).Children(func() {
 				s.settingsPages().RenderPhoneSettings(st, slug, s.settingsKit())
 			})
 		})
