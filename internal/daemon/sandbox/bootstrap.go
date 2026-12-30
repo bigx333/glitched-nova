@@ -181,7 +181,8 @@ const stopOldNovad = `(pkill -f '[n]ovad daemon' 2>/dev/null || true); ` +
 // after its token was written, for example while it updates its database.
 func runningNovadProbe(port int) string {
 	return fmt.Sprintf(`{ for p in $(%s); do [ "/proc/$p/exe" -ef "%s" ] || continue; `+
-		`if curl -fsS -m 3 http://127.0.0.1:%[3]d/healthz >/dev/null 2>&1 || wget -q -T 3 -O /dev/null http://127.0.0.1:%[3]d/healthz 2>/dev/null; then echo %[4]s; `+
+		`ask="curl -fs -m 3 -o"; command -v curl >/dev/null 2>&1 || ask="timeout 3 wget -q -O"; `+ // wget alone would try for minutes
+		`if $ask /dev/null http://127.0.0.1:%[3]d/healthz 2>/dev/null; then echo %[4]s; `+
 		`elif [ -n "$(find "%[5]s/remote-token" -mmin -5 2>/dev/null)" ]; then echo %[6]s; fi; break; done; true; }`,
 		findNovad, remoteNovadPath, port, novadReady, remoteNovadData, novadStarting)
 }

@@ -161,9 +161,12 @@ func TestCommandsThatFindAndAwaitTheOldNovad(t *testing.T) {
 		out, err := cmd.Output()
 		return strings.TrimSpace(string(out)), err
 	}
-	var healthy atomic.Bool
+	var healthy, hangs atomic.Bool
 	healthy.Store(true)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hangs.Load() {
+			<-r.Context().Done()
+		}
 		if !healthy.Load() || r.URL.Path != "/healthz" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
@@ -182,7 +185,14 @@ func TestCommandsThatFindAndAwaitTheOldNovad(t *testing.T) {
 	stop := start()
 	probe("healthy", novadReady)
 	healthy.Store(false)
+	probe("not ready yet", novadStarting)
+	hangs.Store(true)
+	asked := time.Now()
 	probe("no answer yet", novadStarting)
+	if took := time.Since(asked); took > 10*time.Second { // the command has 15
+		t.Errorf("the question took %v", took)
+	}
+	hangs.Store(false)
 	old := time.Now().Add(-time.Hour)
 	if err := os.Chtimes(token, old, old); err != nil {
 		t.Fatal(err)
