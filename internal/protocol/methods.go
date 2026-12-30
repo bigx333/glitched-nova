@@ -2033,6 +2033,9 @@ type HostRemoveParams struct {
 	// it while the hub has copies of its chats.
 	Confirm          bool `json:"confirm,omitempty"`
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
+	// KeepChats removes a sandbox that its provider only shows to another login
+	// from Nova alone. Nothing is deleted at the provider.
+	KeepChats bool `json:"keepChats,omitempty"`
 }
 
 type HostTestParams struct {

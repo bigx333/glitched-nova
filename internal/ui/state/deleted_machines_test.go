@@ -19,6 +19,7 @@ type deletingBackend struct {
 	previewErr error
 	threads    []protocol.ThreadDeleteParams
 	sandboxes  []protocol.SandboxDeleteParams
+	removed    []protocol.HostRemoveParams
 }
 
 func (b *deletingBackend) DeleteThread(_ context.Context, p protocol.ThreadDeleteParams) error {
@@ -36,6 +37,9 @@ func (b *deletingBackend) Call(_ context.Context, method string, params, result 
 		return b.previewErr
 	case protocol.MethodSandboxDelete:
 		b.sandboxes = append(b.sandboxes, params.(protocol.SandboxDeleteParams))
+		return nil
+	case protocol.MethodHostRemove:
+		b.removed = append(b.removed, params.(protocol.HostRemoveParams))
 		return nil
 	}
 	return errors.New("unexpected " + method)
@@ -102,6 +106,32 @@ func TestDeleteSandboxSaysWhatIsLost(t *testing.T) {
 	st.DeleteSandbox(runNow, sb, "blue-box", func(error) {})
 	if asked := confirm(t, st); !strings.Contains(asked, "its chats") || strings.Contains(asked, "stay") {
 		t.Errorf("asked %q", asked)
+	}
+}
+
+func TestSandboxOfAnotherLoginIsOnlyRemovedFromNova(t *testing.T) {
+	be := &deletingBackend{preview: protocol.SandboxDeletePreview{Name: "blue-box", Copy: protocol.SandboxCopyFailed, KeptThreads: 2, OtherLogin: true}}
+	st := NewAppState(be)
+	sb := protocol.SandboxInstance{ID: "sb", HostID: "h"}
+	for madeWith, want := range map[string]string{"": "already gone there", "ann": "sign in as ann first"} {
+		be.preview.MadeWith, be.removed = madeWith, nil
+		st.DeleteSandbox(runNow, sb, "blue-box", func(err error) {
+			if err != nil {
+				t.Error(err)
+			}
+		})
+		if len(be.removed) != 0 {
+			t.Fatal("removed it without asking")
+		}
+		asked := confirm(t, st)
+		for _, w := range []string{`Remove "blue-box" from Nova?`, "isn't signed in to the account", want, "Nothing is deleted at boat.dev", "keeps running and may cost money", "2 chats stay in Nova", "no copy of"} {
+			if !strings.Contains(asked, w) {
+				t.Errorf("%q does not mention %q", asked, w)
+			}
+		}
+		if len(be.sandboxes) != 0 || len(be.removed) != 1 || be.removed[0] != (protocol.HostRemoveParams{ID: "h", KeepChats: true}) {
+			t.Errorf("deleted %+v, removed %+v", be.sandboxes, be.removed)
+		}
 	}
 }
 

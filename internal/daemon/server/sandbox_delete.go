@@ -292,6 +292,41 @@ func (s *Server) deleteSandboxKeepingChats(ctx context.Context, h protocol.Host,
 	return s.destroySandbox(ctx, h, nil, nil)
 }
 
+// removeSandboxOfOtherLogin takes a sandbox out of Nova that it can't delete,
+// as its provider only shows it to another login. Nothing is deleted there.
+func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host) error {
+	unlock := s.sandboxDeleteLocks.Lock(h.Sandbox.SandboxID)
+	defer unlock()
+	if !s.checkSandboxGone(ctx, h) && !s.isOfOtherLogin(ctx, h) {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("The sandbox %q was not removed: Nova can delete it, or can't ask its provider now.", h.Name), false)
+	}
+	s.copySandboxChats(ctx, h, nil) // As far as it can be reached.
+	return s.dropSandboxKeepingChats(context.WithoutCancel(ctx), h)
+}
+
+// isOfOtherLogin reports whether the provider shows the sandbox of h only to
+// another login, if it still exists.
+func (s *Server) isOfOtherLogin(ctx context.Context, h protocol.Host) bool {
+	if s.sandboxes == nil || h.Sandbox == nil || h.Sandbox.SandboxID == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	_, err := s.sandboxes.Get(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
+	return errors.Is(err, sandbox.ErrOtherLogin)
+}
+
+// errIfCaptainsLinked refuses to take away a machine that a Captain runs on.
+// One that is gone, or out of reach with another login, can't run any.
+func (s *Server) errIfCaptainsLinked(ctx context.Context, h protocol.Host, removeOnly bool) error {
+	caps := s.activeCaptainsOnHost(ctx, h.ID)
+	if len(caps) == 0 || s.checkSandboxGone(ctx, h) ||
+		(removeOnly && s.hosts.ConnectedPeerClient(h.ID) == nil && s.isOfOtherLogin(ctx, h)) {
+		return nil
+	}
+	return sandboxLinkedCaptainsConflictError(caps)
+}
+
 var errSetupInterrupted = errors.New("its setup or cleanup was interrupted or took too long, so others may work on it by now")
 
 // destroySandbox deletes a sandbox at its provider and keeps the hub's copy of
@@ -322,6 +357,13 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 			return err
 		}
 	}
+	return s.dropSandboxKeepingChats(ctx, h)
+}
+
+// dropSandboxKeepingChats removes the records of a sandbox, but not the hub's
+// copy of its chats.
+func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) error {
+	hostID, sandboxID := h.ID, h.Sandbox.SandboxID
 	if hostID != "" {
 		if err := s.keepDeletedMachine(ctx, h); err != nil {
 			return err // The host stays, so that the next look at it tries again.

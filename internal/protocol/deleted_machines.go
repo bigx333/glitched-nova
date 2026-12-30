@@ -51,6 +51,11 @@ type SandboxDeletePreview struct {
 	ShortenedThreads int `json:"shortenedThreads,omitempty"`
 	// WorkingThreads counts the chats with a turn running now.
 	WorkingThreads int `json:"workingThreads,omitempty"`
+	// OtherLogin is set if the login of the provider that is signed in can't
+	// delete the sandbox, nor say whether it still exists. MadeWith names the
+	// login that can, if known.
+	OtherLogin bool   `json:"otherLogin,omitempty"`
+	MadeWith   string `json:"madeWith,omitempty"`
 }
 
 // MayLoseMessages reports whether the sandbox may hold messages, or images and
@@ -89,6 +94,24 @@ func (p SandboxDeletePreview) Consequences() string {
 	}
 	if p.ShortenedThreads > 0 {
 		out = append(out, fmt.Sprintf("Of %s, only the newest messages are kept.", countChats(p.ShortenedThreads, "", "")))
+	}
+	return strings.Join(out, "\n\n")
+}
+
+// RemovalConsequences says what removing a sandbox of another login from Nova
+// does, and what it leaves.
+func (p SandboxDeletePreview) RemovalConsequences() string {
+	out := []string{"Nova can't delete this sandbox at boat.dev, because it isn't signed in to the account that made it, or the sandbox is already gone there."}
+	if p.MadeWith != "" {
+		out[0] = fmt.Sprintf("Nova can't delete this sandbox at boat.dev, because it isn't signed in to the account that made it. To delete it, sign in as %s first.", p.MadeWith)
+	}
+	out = append(out, "This only removes it from Nova. Nothing is deleted at boat.dev: if the machine still exists there, it keeps running and may cost money.")
+	kept := p.kept()
+	if p.MayLoseMessages() {
+		kept = strings.TrimSpace(kept + " Messages that Nova has no copy of stay only on the machine.")
+	}
+	if kept != "" {
+		out = append(out, kept)
 	}
 	return strings.Join(out, "\n\n")
 }

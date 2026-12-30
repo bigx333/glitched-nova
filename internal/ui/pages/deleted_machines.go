@@ -55,7 +55,7 @@ func keptChats(n int) string {
 
 func forgetDeletedMachine(st *state.AppState, m protocol.DeletedMachine) {
 	st.Confirm(fmt.Sprintf("Remove the history of %q?", m.Name),
-		"This deletes every chat kept from it, archived ones included. The machine no longer exists, so they can't be recovered.", "Remove History", func() {
+		"This deletes every chat kept from it, archived ones included. The machine is no longer in Nova, so they can't be recovered.", "Remove History", func() {
 			runRPC(st, func(ctx context.Context) error {
 				return st.Backend.Call(ctx, protocol.MethodHostForgetDeleted, protocol.IDParams{ID: m.HostID}, nil)
 			}, func(err error) {

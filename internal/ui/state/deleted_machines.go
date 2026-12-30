@@ -58,7 +58,7 @@ func (s *AppState) MachineDeleted(hostID, name string) {
 func deletedMachineStatus(m protocol.DeletedMachine) BoatStatus {
 	return BoatStatus{
 		Label:      machineDeletedLabel,
-		Detail:     fmt.Sprintf("%q no longer exists. This chat is kept for reading.", m.Name),
+		Detail:     fmt.Sprintf("%q was deleted or removed from Nova. This chat is kept for reading.", m.Name),
 		Tone:       theme.ToneDanger,
 		DeferReads: true,
 	}
@@ -110,24 +110,41 @@ func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDele
 }
 
 // DeleteSandbox has the hub copy the chats of a sandbox, says what deleting it
-// destroys, and deletes it if the user agrees.
+// destroys, and deletes it if the user agrees. One that another login of its
+// provider made can only be removed from Nova.
 func (s *AppState) DeleteSandbox(run RunCall, sb protocol.SandboxInstance, name string, done func(err error)) {
 	target := protocol.SandboxActionParams{ProviderID: sb.ProviderID, SandboxID: sb.ID, HostID: sb.HostID}
 	var preview protocol.SandboxDeletePreview
+	finish := func(toast string) func(error) {
+		return func(err error) {
+			if err == nil {
+				s.PushToast(ToastInfo, toast, name)
+			}
+			done(err)
+		}
+	}
 	run(SandboxDeleteTimeout, func(ctx context.Context) error {
 		return s.Backend.Call(ctx, protocol.MethodSandboxDeletePreview, target, &preview)
 	}, func(err error) {
 		var rpcErr *protocol.RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound {
 			// An older hub, which does not keep the chats either.
-			s.confirmSandboxDelete(run, target, name, "This can't be undone. Everything on the sandbox is lost: files, uncommitted and unpushed work, its chats, and any issues, memories, automations and Drive files kept there.", false, done)
+			s.confirmSandboxDelete(run, target, name, "This can't be undone. Everything on the sandbox is lost: files, uncommitted and unpushed work, its chats, and any issues, memories, automations and Drive files kept there.", false, finish("Sandbox deleted"))
 			return
 		}
 		if err != nil {
 			done(err)
 			return
 		}
-		s.confirmSandboxDelete(run, target, name, preview.Consequences(), preview.MayLoseMessages(), done)
+		if preview.OtherLogin {
+			s.Confirm(fmt.Sprintf("Remove %q from Nova?", name), preview.RemovalConsequences(), "Remove from Nova", func() {
+				run(SandboxDeleteTimeout, func(ctx context.Context) error {
+					return s.Backend.Call(ctx, protocol.MethodHostRemove, protocol.HostRemoveParams{ID: sb.HostID, KeepChats: true}, nil)
+				}, finish("Removed from Nova"))
+			})
+			return
+		}
+		s.confirmSandboxDelete(run, target, name, preview.Consequences(), preview.MayLoseMessages(), finish("Sandbox deleted"))
 	})
 }
 

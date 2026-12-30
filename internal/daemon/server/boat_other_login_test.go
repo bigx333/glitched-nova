@@ -332,3 +332,98 @@ func TestSharedBoatSandboxesWorkForOtherLogins(t *testing.T) {
 		t.Errorf("login = %q, want ann's again", account)
 	}
 }
+
+// remove takes the sandbox out of Nova as the app does.
+func (h *loginHub) remove() error {
+	return h.cli.Call(h.ctx, protocol.MethodHostRemove, protocol.HostRemoveParams{ID: h.hostID, KeepChats: true}, nil)
+}
+
+func (h *loginHub) preview() protocol.SandboxDeletePreview {
+	h.t.Helper()
+	p, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID, HostID: h.hostID})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return *p
+}
+
+func (h *loginHub) wantRemoved() {
+	h.t.Helper()
+	if _, err := h.hub.Store().GetHost(h.ctx, h.hostID); err == nil {
+		h.t.Error("the machine is still in Nova")
+	}
+	if _, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); err == nil {
+		h.t.Error("the sandbox is still in Nova")
+	}
+	if n := h.adapter.deleteCalls.Load(); n != 0 {
+		h.t.Errorf("the provider was asked to delete it %d times", n)
+	}
+}
+
+func TestRemoveOldSandboxThatBoatNoLongerHas(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 3)
+	if h.preview().OtherLogin { // This also copies the chat.
+		t.Fatal("ann can delete her own sandbox")
+	}
+	project, err := h.cli.ProjectCreate(h.ctx, protocol.ProjectCreateParams{HostID: h.hostID, Name: "Repo", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	captain, err := h.cli.CaptainCreate(h.ctx, protocol.CaptainCreateParams{HostID: h.hostID, ProjectID: project.ID, Title: "Atlas"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.Store().DeleteSetting(h.ctx, "sandbox.login."+h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	h.adapter.vanish(h.sbID)
+	if err := h.remove(); err == nil || !strings.Contains(err.Error(), "Atlas") {
+		t.Fatalf("removing a machine that a Captain runs on = %v", err)
+	}
+	_ = h.peer.Shutdown(h.ctx)
+	if _, err := h.cli.HostDisconnect(h.ctx, h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.preview(); !p.OtherLogin || p.MadeWith != "" || p.KeptThreads != 2 {
+		t.Fatalf("preview = %+v", p)
+	}
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	h.wantRemoved()
+	h.wantKept(th.ID, 3)
+	if _, err := h.cli.ThreadGet(h.ctx, captain.ID); err != nil {
+		t.Errorf("the Captain's chat is gone: %v", err)
+	}
+}
+
+func TestRemovedSandboxOfAnotherLoginStaysAway(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	if err := h.remove(); err == nil {
+		t.Fatal("removed a sandbox that ann can delete")
+	}
+	h.signIn("bob")
+	h.boat.offline.Store(true)
+	if err := h.remove(); err == nil {
+		t.Fatal("removed a sandbox while nobody knows who is signed in")
+	}
+	h.boat.offline.Store(false)
+	if p := h.preview(); !p.OtherLogin || p.MadeWith != "ann" {
+		t.Fatalf("preview = %+v", p)
+	}
+	h.say(th.ID, 2, 5) // The hub hasn't seen these when the user confirms.
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	h.wantRemoved()
+	h.wantKept(th.ID, 5)
+
+	h.signIn(boatMaker)
+	h.look()
+	h.wantRemoved()
+	h.wantKept(th.ID, 5)
+}
