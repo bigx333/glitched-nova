@@ -204,6 +204,21 @@ func TestPullCommentKeepsItsFile(t *testing.T) {
 			if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "Comment not sent" || draft.Peek() != "And this?" {
 				t.Errorf("toasts %+v, draft %q", st.Toasts, draft.Peek())
 			}
+			// Nor does it go to another file after a look at the list.
+			click("Overview")
+			st.Navigate(state.Route{Kind: state.RoutePulls})
+			tt.Frame()
+			click(st.Pulls[0].Title)
+			click("Diff (2)")
+			if !tt.HasText("File not changed any more") || len(bk.callsFor(protocol.MethodPRComment)) != 1 {
+				t.Errorf("opened again it is about another file; texts=%q", tt.Texts())
+			}
+			// With no file left it can still be read.
+			refresh()
+			if !tt.HasText("File not changed any more") || !tt.HasText("And this?") || tt.HasText("Viewed") {
+				t.Errorf("without files; texts=%q", tt.Texts())
+			}
+			refresh(file("a.go"))
 			click("a.go")
 			click("Submit Review")
 			if calls := bk.callsFor(protocol.MethodPRComment); len(calls) != 2 || calls[1].Params.(protocol.PRCommentParams).Path != "a.go" {

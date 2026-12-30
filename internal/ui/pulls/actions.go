@@ -146,7 +146,7 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 	if pr == nil {
 		return
 	}
-	if path != "" && !slices.ContainsFunc(m.DiffFiles[prID], func(f protocol.PullDiffFile) bool { return f.Path == path }) {
+	if path != "" && m.DiffFile(prID, path) == nil {
 		st.PushToast(state.ToastWarning, "Comment not sent", path+" is no longer part of this pull request. Your text is still there.")
 		return
 	}

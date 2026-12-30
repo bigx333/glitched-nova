@@ -26,9 +26,6 @@ const (
 	pullTabDiff     pullDetailTab = "diff"
 )
 
-// pullFile names a file that a pull request changes.
-type pullFile struct{ pull, path string }
-
 // pullsPageState is what the page shows of the pull requests.
 type pullsPageState struct {
 	*pulls.State
@@ -36,7 +33,6 @@ type pullsPageState struct {
 	SelectedPullID *ui.Signal[string]
 	DetailTab      *ui.Signal[pullDetailTab]
 	DiffLayout     *ui.Signal[int] // 0=Split, 1=Unified
-	SelectedFile   *ui.Signal[pullFile]
 	ChatPanelOpen  *ui.Signal[bool]
 	NewModalOpen   *ui.Signal[bool]
 
@@ -51,7 +47,6 @@ func newPullsPageState() pullsPageState {
 		SelectedPullID: ui.NewSignal(""),
 		DetailTab:      ui.NewSignal(pullTabOverview),
 		DiffLayout:     ui.NewSignal(0),
-		SelectedFile:   ui.NewSignal(pullFile{}),
 		ChatPanelOpen:  ui.NewSignal(false),
 		NewModalOpen:   ui.NewSignal(false),
 		ListScroll:     ui.NewScrollState(),
@@ -244,7 +239,9 @@ func renderPullRow(st *state.AppState, ps *pullsPageState, item protocol.PullReq
 	row.OnClick(func() {
 		ps.SelectedPullID.Set(item.ID)
 		ps.DetailTab.Set(pullTabOverview)
-		ps.SelectedFile.Set(pullFile{})
+		if d := ps.Drafts(item.ID); strings.TrimSpace(d.Review.Peek()) == "" {
+			d.File.Set("") // the first; what is written stays with its file
+		}
 		ps.FetchDetail(st, item, false)
 	})
 	row.Children(func() {
@@ -662,7 +659,13 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 
 	ui.Show(func() bool {
 		_ = ps.DiffRev.Get()
-		return len(ps.DiffFiles[prID]) == 0
+		if len(ps.DiffFiles[prID]) > 0 {
+			return false
+		}
+		// What is written about a file stays in view if no file is left.
+		d := ps.Drafts(prID)
+		orphan := d.File.Get() != "" && strings.TrimSpace(d.Review.Get()) != ""
+		return !orphan || !ps.DiffFetched[prID] || ps.DiffLoading[prID] || ps.DiffError[prID] != ""
 	}, func() {
 		ui.Column().Key("pr-diff-empty").Style(s.Grow(1), s.Width(s.Fill), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space8)).Children(func() {
 			theme.SectionLabel(theme.SectionLabelSpec{Title: "Changed Files", Trailing: func() {
@@ -702,32 +705,28 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 			path   string
 			layout int
 		}
+		chosen := ps.Drafts(prID).File
 		// The first file is chosen by name too, so that a refresh doesn't put
 		// another in its place.
 		ui.Watch(func() string {
 			_ = ps.DiffRev.Get()
-			if files := ps.DiffFiles[prID]; len(files) > 0 && ps.SelectedFile.Get().pull != prID {
+			if files := ps.DiffFiles[prID]; len(files) > 0 && chosen.Get() == "" {
 				return files[0].Path
 			}
 			return ""
 		}, func(first, _ string) {
 			if first != "" {
-				ps.SelectedFile.Set(pullFile{prID, first})
+				chosen.Set(first)
 			}
 		})
 		// currentFile is the chosen file. ok is false if the pull request
 		// doesn't change it any more; only its path is known then.
 		currentFile := func() (f protocol.PullDiffFile, ok bool) {
 			_ = ps.DiffRev.Get()
-			sel := ps.SelectedFile.Get()
-			if sel.pull != prID {
-				return f, false
+			if f := ps.DiffFile(prID, chosen.Get()); f != nil {
+				return *f, true
 			}
-			files := ps.DiffFiles[prID]
-			if i := slices.IndexFunc(files, func(f protocol.PullDiffFile) bool { return f.Path == sel.path }); i >= 0 {
-				return files[i], true
-			}
-			f.Path = sel.path
+			f.Path = chosen.Get()
 			return f, false
 		}
 
@@ -753,7 +752,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							for i := range files {
 								idx := i
 								f := files[idx]
-								isSel := func() bool { return ps.SelectedFile.Get() == pullFile{prID, f.Path} }
+								isSel := func() bool { return chosen.Get() == f.Path }
 								row := ui.Row().Key(fmt.Sprintf("pr-df-%d", idx)).
 									Style(
 										s.Width(s.Fill), s.Padding(0, theme.Space8), s.Align(s.Center), s.Gap(theme.Space8),
@@ -780,7 +779,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 										Style(s.Grow(1), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space6), s.Cursor(s.CursorPointer)).
 										Label(f.Path)
 									selBtn.OnClick(func() {
-										ps.SelectedFile.Set(pullFile{prID, f.Path})
+										chosen.Set(f.Path)
 									})
 									selBtn.Children(func() {
 										theme.Small.Apply(ui.Text(f.Path)).Style(
@@ -816,15 +815,17 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 								diffStat(cur.Additions, cur.Deletions)
 							}
 						})
-						renderCheckToggle("pr-cur-viewed", func() bool {
-							cur, _ := currentFile()
-							return cur.Viewed
-						}, func() {
-							if cur, ok := currentFile(); ok {
-								ps.ToggleViewed(st, prID, cur.Path)
-							}
-						}, pal)
-						theme.Small.Apply(ui.Text("Viewed")).Style(s.TextColor(s.Palette.TextMuted))
+						ui.Show(func() bool { _, ok := currentFile(); return ok }, func() {
+							renderCheckToggle("pr-cur-viewed", func() bool {
+								cur, _ := currentFile()
+								return cur.Viewed
+							}, func() {
+								if cur, ok := currentFile(); ok {
+									ps.ToggleViewed(st, prID, cur.Path)
+								}
+							}, pal)
+							theme.Small.Apply(ui.Text("Viewed")).Style(s.TextColor(s.Palette.TextMuted))
+						})
 					})
 				})
 				theme.Divider()
@@ -833,14 +834,14 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 					ui.DynamicOn(func() diffKey {
 						return diffKey{
 							rev:    ps.DiffRev.Get(),
-							path:   ps.SelectedFile.Get().path,
+							path:   chosen.Get(),
 							layout: ps.DiffLayout.Get(),
 						}
 					}, func(k diffKey) {
 						cur, ok := currentFile()
 						if !ok {
-							if cur.Path != "" && len(ps.DiffFiles[prID]) > 0 {
-								theme.EmptyState("doc.text", "File not changed any more", cur.Path+" is no longer part of this pull request. Choose another file.", nil)
+							if cur.Path != "" {
+								theme.EmptyState("doc.text", "File not changed any more", cur.Path+" is no longer part of this pull request. What you wrote about it is kept.", nil)
 							}
 							return
 						}
@@ -872,7 +873,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							Key("pr-rev-draft").
 							Style(s.Grow(1))
 						primaryActionButton("pr-rev-submit", "checkmark", "Submit Review", func() {
-							ps.SubmitReview(st, prID, ps.SelectedFile.Peek().path)
+							ps.SubmitReview(st, prID, chosen.Peek())
 						}).Disabled(ps.Reviewing(prID))
 					})
 				})
