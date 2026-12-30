@@ -18,15 +18,17 @@ import (
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
 // sendProxy stands before a novad. onSend answers a message in its place, unless
 // it returns nil. The first lost answers to messages end the connection instead.
 type sendProxy struct {
-	onSend func(id uint64) *protocol.Response
-	lost   atomic.Int32
-	sends  atomic.Int32
+	onSend    func(id uint64) *protocol.Response
+	onArchive func() // before an archiving goes on
+	lost      atomic.Int32
+	sends     atomic.Int32
 }
 
 func (p *sendProxy) start(t *testing.T, novad *server.Server) string {
@@ -84,6 +86,8 @@ func (p *sendProxy) start(t *testing.T, novad *server.Server) string {
 							}
 						}
 						send.Store(req.ID)
+					} else if req.Method == protocol.MethodThreadArchive && p.onArchive != nil {
+						p.onArchive()
 					}
 					if back.Write(ctx, kind, line) != nil {
 						return
@@ -278,5 +282,124 @@ func TestFailedMoveKeepsTheNewNameOfTheThread(t *testing.T) {
 	there, err := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{})
 	if err != nil || len(there.Threads) != 1 || there.Threads[0].Title != "Empty: My name" {
 		t.Errorf("threads there: %+v, %v", there.Threads, err)
+	}
+}
+
+// addEdge pairs the peer with the hub again, through the proxy.
+func (e *moveEnv) addEdge(t *testing.T, proxy *sendProxy) string {
+	t.Helper()
+	edge := proxy.start(t, e.peer)
+	h, err := e.cli.HostAdd(t.Context(), protocol.HostAddParams{Name: "Edge", Transport: protocol.HostTransportDirect, HTTPURL: edge, WSURL: "ws" + strings.TrimPrefix(edge, "http") + "/ws", Token: e.peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h.ID
+}
+
+func TestOneMoveAtATime(t *testing.T) {
+	e := newMoveEnv(t)
+	arrived, goOn := make(chan struct{}, 9), make(chan struct{})
+	edge := e.addEdge(t, &sendProxy{onSend: func(id uint64) *protocol.Response {
+		arrived <- struct{}{}
+		<-goOn
+		res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeForbidden, "not today", false))
+		return &res
+	}})
+	move := protocol.ThreadMoveHostParams{ThreadID: e.thread.ID, TargetHostID: edge, TargetProjectID: e.target.ID, ArchiveSource: true}
+	first := make(chan error, 1)
+	go func() {
+		first <- e.cli.Call(t.Context(), protocol.MethodThreadMoveHost, move, nil)
+	}()
+	<-arrived
+	_, err := e.hubMove(t, move)
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeConflict || rpcErr.Message != "This thread is already being moved to Edge." {
+		t.Errorf("the second move: %v", err)
+	}
+	if there, err := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{}); err != nil || len(there.Threads) != 1 {
+		t.Errorf("%d new threads, %v", len(there.Threads), err)
+	}
+	close(goOn)
+	if err := <-first; err == nil || !strings.Contains(err.Error(), "not today") {
+		t.Errorf("the first move: %v", err)
+	}
+	// It has ended, though it failed.
+	if _, err := e.hubMove(t, move); err == nil || !strings.Contains(err.Error(), "not today") {
+		t.Errorf("a move after it: %v", err)
+	}
+}
+
+// A message that comes to the old thread after the last look at it stops the
+// archiving, on the machine that has the thread.
+func TestMoveKeepsAThreadThatGotAMessageAtTheEnd(t *testing.T) {
+	for name, late := range map[string]bool{"nothing came": false, "a message came": true, "the hub keeps one": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newMoveEnv(t)
+			ctx := t.Context()
+			away, err := e.peer.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Away", ProviderID: "mock", ModelID: "mock-fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			archived := false
+			edge := e.addEdge(t, &sendProxy{onArchive: func() {
+				archived = true
+				if name == "a message came" {
+					say(t, e.peer.Store(), away.ID, "one more thing")
+				}
+			}})
+			if _, err := e.cli.HostConnect(ctx, edge); err != nil {
+				t.Fatal(err)
+			}
+			if name == "the hub keeps one" {
+				archived = true // It doesn't even ask.
+				if err := e.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: edge, Params: protocol.MessageSendParams{CommandID: "w", ThreadID: away.ID, Text: "later"}, Shown: protocol.QueuedMessage{ID: "w", ThreadID: away.ID, Text: "later"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: away.ID, TargetHostID: "local", WorktreeMode: "scratch", ArchiveSource: true})
+			if err != nil || !archived || late != (len(res.Warnings) == 1 && strings.Contains(res.Warnings[0], "the old thread stays active")) {
+				t.Errorf("moved: %q, %v; asked to archive: %v", res.Warnings, err, archived)
+			}
+			if old, err := e.peer.Store().GetThread(ctx, away.ID); err != nil || old.Archived == late {
+				t.Errorf("the old thread is archived: %v, %v", old.Archived, err)
+			}
+		})
+	}
+}
+
+// A thread with something to do isn't archived either.
+func TestArchiveIfLast(t *testing.T) {
+	e := newMoveEnv(t)
+	st, ctx := e.hub.Store(), t.Context()
+	for name, c := range map[string]struct {
+		change func(id string) error
+		last   string
+		want   bool
+	}{
+		"nothing came": {want: true},
+		"a message": {change: func(id string) error {
+			_, err := st.CreateMessage(ctx, protocol.Message{ThreadID: id, Role: protocol.RoleUser, Text: "wait"})
+			return err
+		}},
+		"a queued message": {change: func(id string) error {
+			_, err := st.EnqueueMessage(ctx, protocol.QueuedMessage{ThreadID: id, Text: "then this"})
+			return err
+		}},
+		"a turn": {change: func(id string) error {
+			return st.UpdateThreadRuntimeState(ctx, id, protocol.ThreadStatusWorking, "run", false)
+		}},
+		"another last message": {last: "msg"},
+	} {
+		th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: name, ProviderID: "mock", ModelID: "mock-fast"})
+		if err == nil && c.change != nil {
+			err = c.change(th.ID)
+		}
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		_, err = e.cli.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: th.ID, Value: true, IfLastMessage: &c.last})
+		if now, gerr := st.GetThread(ctx, th.ID); gerr != nil || now.Archived != c.want || (err == nil) != c.want {
+			t.Errorf("%s: archived %v, %v, %v", name, now.Archived, err, gerr)
+		}
 	}
 }

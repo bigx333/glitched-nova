@@ -1945,11 +1945,21 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err != nil {
 				return nil, err
 			}
+			if p.IfLastMessage != nil { // Before it ends the subagents.
+				if err := s.engine.CheckLast(ctx, p.ID, *p.IfLastMessage); err != nil {
+					return nil, err
+				}
+			}
 			if err := s.cleanupSubagents(ctx, target, nil); err != nil {
 				return nil, err
 			}
 		}
-		th, err := s.store.SetThreadArchived(ctx, p.ID, p.Value)
+		var th protocol.Thread
+		if p.Value && p.IfLastMessage != nil {
+			th, err = s.engine.ArchiveIfLast(ctx, p.ID, *p.IfLastMessage)
+		} else {
+			th, err = s.store.SetThreadArchived(ctx, p.ID, p.Value)
+		}
 		if err != nil {
 			return nil, err
 		}

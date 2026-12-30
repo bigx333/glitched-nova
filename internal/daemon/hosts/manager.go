@@ -133,6 +133,8 @@ type Manager struct {
 	unpinnedAutoIDs map[string]bool
 	memHosts        map[string]protocol.Host // fallback only when cfg.Store == nil
 
+	moves sync.Map // {machine, thread} that a move leaves, to the name of the machine it goes to
+
 	hostLocksMu sync.Mutex
 	hostLocks   map[string]chan struct{} // holds one value while locked
 }
