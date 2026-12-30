@@ -1278,7 +1278,7 @@ func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, c
 		st.PushToast(state.ToastSuccess, "Project added", created.Name)
 		return
 	}
-	selectProjectFromSheet(st, s, th, created)
+	s.pickProject(st, th, created)
 }
 
 func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
