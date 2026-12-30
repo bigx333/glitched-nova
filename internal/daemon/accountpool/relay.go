@@ -423,7 +423,9 @@ func (s *Service) AttachRelay(ctx context.Context, conn net.Conn, adm RelayAdmis
 	host := strings.TrimSuffix(strings.TrimPrefix(relayBaseURL, "http://"), RoutePrefix)
 	setup := time.AfterFunc(relaySetupTimeout, func() { _ = c.Close() }) // It writes, and holds the place.
 	cc, err := tr.NewClientConn(ctx, "http", host+":80")
-	setup.Stop()
+	if !setup.Stop() && err == nil {
+		err = os.ErrDeadlineExceeded // The timer has closed c, or is about to.
+	}
 	if err != nil {
 		return err
 	}
