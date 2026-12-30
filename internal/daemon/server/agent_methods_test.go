@@ -65,9 +65,9 @@ func TestAgentMethodsAreClassified(t *testing.T) {
 		}
 	}
 
-	// What acts on another thread is held to the rule for it by actsOn. The crew
-	// has rules of its own (holdCrewAdd), and an issue only links to its threads.
-	apart := []string{protocol.MethodCaptainCrewAdd, protocol.MethodCaptainCrewRemove, protocol.MethodIssueCreate, protocol.MethodIssueUpdate}
+	// What acts on another thread is held to the rule for it by actsOn. Leaving
+	// the crew needs only the Captain, and an issue only links to its threads.
+	apart := []string{protocol.MethodCaptainCrewRemove, protocol.MethodIssueCreate, protocol.MethodIssueUpdate}
 	for _, m := range all {
 		if want := m == protocol.MethodThreadNotify || slices.Contains(agentMethods["another"], m) && !slices.Contains(apart, m); server.ActsOn(m) != want {
 			t.Errorf("%s is in actsOn: %v, want %v", m, !want, want)

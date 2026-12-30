@@ -201,9 +201,10 @@ func TestAgentStopsOnlyWhatWasLookedUp(t *testing.T) {
 		protocol.MethodMessageSend: func(id string) any {
 			return protocol.MessageSendParams{ThreadID: id, Text: "Hi"}
 		},
-		protocol.MethodThreadNotify: func(id string) any { return protocol.ThreadNotifyParams{ThreadID: id, Summary: "Hi"} },
-		protocol.MethodThreadUpdate: func(id string) any { return map[string]string{"id": id, "title": "Mine"} },
-		protocol.MethodThreadCreate: func(id string) any { return protocol.ThreadCreateParams{CaptainID: id, Title: "New"} },
+		protocol.MethodThreadNotify:   func(id string) any { return protocol.ThreadNotifyParams{ThreadID: id, Summary: "Hi"} },
+		protocol.MethodThreadUpdate:   func(id string) any { return map[string]string{"id": id, "title": "Mine"} },
+		protocol.MethodThreadCreate:   func(id string) any { return protocol.ThreadCreateParams{ParentThreadID: id, Title: "New"} },
+		protocol.MethodCaptainCrewAdd: func(id string) any { return protocol.CaptainCrewParams{ThreadID: id} },
 		protocol.MethodSubagentDraft: func(id string) any {
 			return protocol.SubagentDraftParams{ParentThreadID: id, Title: "New", Prompt: "Hi"}
 		},
@@ -224,7 +225,12 @@ func TestAgentStopsOnlyWhatWasLookedUp(t *testing.T) {
 			}
 			own := create(e.srv, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionSupervised})
 			free := create(peer, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionFullAccess})
-			raw, err := protocol.MarshalParams(params(free.ID))
+			p := params(free.ID)
+			if add, ok := p.(protocol.CaptainCrewParams); ok {
+				add.CaptainID = own.ID // Into any other crew, it is refused whatever the thread is.
+				p = add
+			}
+			raw, err := protocol.MarshalParams(p)
 			if err != nil {
 				t.Fatal(err)
 			}

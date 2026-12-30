@@ -195,7 +195,7 @@ func TestCrewStartsUnderNoCopyOfCrew(t *testing.T) {
 	f := newCrewFixture(t, 1)
 	close(f.adapter.gate)
 	painter := f.spawn(t, crewParams("Painter"))
-	own := createOn(t, f.hub, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionFullAccess})
+	own := createOn(t, f.hub, protocol.ThreadCreateParams{CaptainID: f.captain.ID, PermissionMode: protocol.PermissionFullAccess})
 	stranger := createOn(t, f.hub, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionSupervised})
 	agent := f.agent(t, own.ID)
 	start := func(parentID, hostID string) (*protocol.Thread, error) {

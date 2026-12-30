@@ -1360,6 +1360,11 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
+		Version:    36,
+		Name:       "crew_links_replaces",
+		Statements: []string{`ALTER TABLE crew_links ADD COLUMN replaces TEXT NOT NULL DEFAULT ''`},
+	},
+	{
 		Version: 37,
 		Name:    "push_notifications",
 		Statements: []string{
