@@ -337,6 +337,7 @@ func TestWhatElseThePauseCovers(t *testing.T) {
 	if _, err := b.mgr.Connect(hosts.Unasked(t.Context()), b.id); err != nil {
 		t.Errorf("the machine that is connected: %v", err)
 	}
+	runs, _ := b.tunnels.Get(b.id)
 	other := *h.SSH
 	other.IdentityFile = "/keys/other"
 	if _, err := b.tunnels.Open(t.Context(), "probe", other); err == nil {
@@ -345,6 +346,9 @@ func TestWhatElseThePauseCovers(t *testing.T) {
 	before, _ := b.ssh(t)
 	if _, err := b.tunnels.Open(hosts.Unasked(t.Context()), b.id, other); err == nil {
 		t.Error("a tunnel for other settings was used")
+	}
+	if tunnel, ok := b.tunnels.Get(b.id); !ok || tunnel.PID != runs.PID {
+		t.Error("the tunnel that runs was closed")
 	}
 	if after, _ := b.ssh(t); after != before {
 		t.Error("the tunnel for other settings let the background ask")

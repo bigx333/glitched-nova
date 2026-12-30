@@ -193,9 +193,8 @@ func Unasked(ctx context.Context) context.Context {
 }
 
 // pausing returns the last failure with cfg if the caller has to wait after it.
+// It needs mu.
 func (m *SSHTunnelManager) pausing(ctx context.Context, cfg protocol.HostSSHConfig) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	f := m.failed[cfg]
 	if ctx.Value(unaskedKey{}) != nil && (f.refused || m.now().Before(f.until)) {
 		return f.err
@@ -321,12 +320,19 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(m.ctx, cancel)()
-	if existing, ok := m.tunnels[hostID]; ok {
+	existing, ok := m.tunnels[hostID]
+	if ok {
 		if _, gone := os.Stat(existing.info.Socket); gone == nil && existing.isAlive() && sameSSHConfig(existing.cfg, cfg) {
 			info := existing.info
 			m.mu.Unlock()
 			return info, nil
 		}
+	}
+	if err := m.pausing(ctx, asGiven); err != nil {
+		m.mu.Unlock()
+		return TunnelInfo{}, err
+	}
+	if ok {
 		delete(m.tunnels, hostID)
 		m.mu.Unlock()
 		_ = existing.stop()
@@ -334,9 +340,6 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		m.mu.Unlock()
 	}
 
-	if err := m.pausing(ctx, asGiven); err != nil {
-		return TunnelInfo{}, err
-	}
 	stderrBuf := newCappedBuffer(maxSSHStderrBytes)
 	defer func() { m.tried(ctx, asGiven, err, stderrBuf.String()) }()
 	socket, host, err := newSocket(cfg.Target)

@@ -873,7 +873,10 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	existingPeer := m.peers[hostID]
 	m.mu.RUnlock()
 	if _, open := m.sshTunnels.Get(host.ID); !open && host.SSH != nil && host.Transport == protocol.HostTransportSSH {
-		if err := m.sshTunnels.pausing(ctx, *host.SSH); err != nil {
+		m.sshTunnels.mu.Lock()
+		err := m.sshTunnels.pausing(ctx, *host.SSH)
+		m.sshTunnels.mu.Unlock()
+		if err != nil {
 			return protocol.Host{}, err // The try that failed noted it.
 		}
 	}
