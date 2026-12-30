@@ -219,7 +219,11 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 		st.MemoryTopics = []protocol.MemoryTopic{{ID: "other", File: "other.md", Title: "Of the next hub"}}
 		st.Notify()
 	}
-	hub.hold = toNext
+	hub.hold = func() {
+		toNext()
+		advanceFrames(tt, 300*time.Millisecond)
+		toNext() // and to yet another before the first one answers
+	}
 	toasts := len(st.Toasts)
 	press(t, tt, "Save")
 	hub.hold = nil

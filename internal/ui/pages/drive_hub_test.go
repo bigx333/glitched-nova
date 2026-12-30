@@ -44,3 +44,42 @@ func TestDrivePageIsOfItsHub(t *testing.T) {
 		t.Errorf("back on a: dialog %v, unsaved %q", pg.Drive.NewVolModal.Peek(), pg.Drive.ModifiedIn(""))
 	}
 }
+
+// Unsaved edits of a file that is gone stay in sight, and saving makes it anew,
+// but doesn't replace one that is there again.
+func TestDriveDraftOfAFileThatIsGone(t *testing.T) {
+	bk, st, pg, tt := newUnsavedEnv(t)
+	openDriveFile(tt, st, pg, "b.md")
+	typeInDrive(tt, pg, "mine")
+	delete(bk.files, "b.md")
+	i := slices.IndexFunc(st.DriveVolumes, func(v protocol.DriveVolume) bool { return v.ID == "vol-user-1" })
+	st.DriveVolumes[i].CurrentVersion++
+	st.Touch(state.DomainData)
+	tt.Frame()
+	openDriveFile(tt, st, pg, "a.md")
+	wantText := func(want string, shown bool) {
+		t.Helper()
+		if tt.HasText(want) != shown {
+			t.Errorf("%q shown %v, want %v; %q", want, !shown, shown, tt.Texts())
+		}
+	}
+	wantText("Not there any more", true)
+	openDriveFile(tt, st, pg, "b.md")
+	pg.Drive.FetchFile(st, "vol-user-1", "b.md", true) // It says that there is none.
+	tt.Frame()
+	if got := pg.Drive.EditorState.Buffer.String(); got != "mine" {
+		t.Fatalf("shows %q", got)
+	}
+	bk.files["b.md"] = "theirs"
+	click(t, tt, "Save Version")
+	if st.Modal == nil || bk.files["b.md"] != "theirs" {
+		t.Fatalf("replaced a new file: %q", bk.files)
+	}
+	st.Modal = nil
+	delete(bk.files, "b.md")
+	click(t, tt, "Save Version")
+	if bk.files["b.md"] != "mine" {
+		t.Fatalf("saved %q", bk.files)
+	}
+	wantText("Not there any more", false)
+}

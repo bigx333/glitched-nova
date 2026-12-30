@@ -21,6 +21,7 @@ type fakeHub struct {
 	fail    error
 	calls   int
 	during  func(method string) // while a call is answered
+	text    string              // of every file, and its digest
 }
 
 func (h *fakeHub) Call(_ context.Context, method string, _, result any) error {
@@ -42,6 +43,11 @@ func (h *fakeHub) Call(_ context.Context, method string, _, result any) error {
 	case protocol.MethodDriveRestore:
 		h.version++
 		answer = h.volume()
+	case protocol.MethodDriveRead:
+		answer = protocol.FileContent{Content: h.text, SHA256: h.text}
+	case protocol.MethodDriveWrite:
+		h.version++
+		answer = protocol.DriveEntry{Path: "1.md", SHA256: "saved"}
 	case protocol.MethodDriveSyncMount:
 		answer = protocol.DriveSyncMountResult{Path: "/drive", Mounted: true}
 	}
@@ -88,8 +94,8 @@ func follow(t *testing.T, hub *fakeHub) (*state.AppState, *State, func()) {
 func (ds *State) check(t *testing.T, st *state.AppState, hub *fakeHub) {
 	t.Helper()
 	vol, _ := VolumeByID(st, "vol")
-	if n, v := len(ds.Entries["vol"]), len(ds.Versions["vol"]); n != hub.version || v != hub.version || vol.CurrentVersion != hub.version || vol.FileCount != hub.version || ds.TreeLoading["vol"] {
-		t.Errorf("%d files, %d versions, volume %+v, loading %v; the hub is at %d", n, v, vol, ds.TreeLoading["vol"], hub.version)
+	if n, v := len(ds.Entries["vol"]), len(ds.Versions["vol"]); n != hub.version || v != hub.version || vol.CurrentVersion != hub.version || vol.FileCount != hub.version || ds.Loading(st, "vol") {
+		t.Errorf("%d files, %d versions, volume %+v, loading %v; the hub is at %d", n, v, vol, ds.Loading(st, "vol"), hub.version)
 	}
 }
 
@@ -236,5 +242,93 @@ func TestMountIsAskedForOnANewConnection(t *testing.T) {
 	tt.Frame()
 	if hub.calls != calls {
 		t.Error("a known path is asked for again")
+	}
+}
+
+// What the first hub was asked is asked again back on it, as its answer was
+// dropped on the next one.
+func TestReadsBeginAgainBackOnTheirHub(t *testing.T) {
+	hub := &fakeHub{version: 2, text: "text"}
+	st, ds, show := follow(t, hub)
+	ds.SelectedPath.Set("1.md")
+	key := ReadKey("vol", "1.md")
+	leave := func(method, held string, times int) {
+		if method != held {
+			return
+		}
+		hub.during = nil
+		for range times {
+			st.ResetForHubSwitch()
+		}
+		st.DriveVolumes = []protocol.DriveVolume{hub.volume()}
+	}
+	for _, held := range []string{protocol.MethodDriveTree, protocol.MethodDriveRead} {
+		hub.during = func(method string) { leave(method, held, 2) }
+		show()
+		st.Touch(state.DomainData, state.DomainConnection)
+		show()
+		ds.check(t, st, hub)
+		if ds.Contents["vol"]["1.md"] != "text" || ds.Loading(st, key) {
+			t.Errorf("%s: the file is %q, loading %v", held, ds.Contents["vol"]["1.md"], ds.Loading(st, key))
+		}
+		hub.version++ // to be read again in the next round
+		hub.text = "text"
+		delete(ds.Contents, "vol")
+		hub.write(st)
+	}
+}
+
+// What was read before the file changed doesn't take the place of the change.
+func TestLateReadDoesNotCount(t *testing.T) {
+	key := ReadKey("vol", "1.md")
+	for name, tc := range map[string]struct {
+		change func(*fakeHub, *state.AppState, *State)
+		want   string
+	}{
+		"a save": {func(_ *fakeHub, st *state.AppState, ds *State) {
+			ds.Write(st, "vol", "1.md", "saved", "", nil, nil, nil)
+		}, "saved"},
+		"another client": {func(hub *fakeHub, st *state.AppState, _ *State) {
+			hub.text = "new"
+			hub.write(st)
+		}, "new"},
+		"a restore": {func(hub *fakeHub, st *state.AppState, ds *State) {
+			hub.text = "older"
+			ds.Restore(st, &protocol.DriveVolume{ID: "vol"}, 1, nil)
+		}, "older"},
+	} {
+		hub := &fakeHub{version: 1, text: "old"}
+		st, ds, show := follow(t, hub)
+		show()
+		hub.during = func(string) { hub.during = nil; tc.change(hub, st, ds) }
+		ds.FetchFile(st, "vol", "1.md", false)
+		ds.FetchFile(st, "vol", "1.md", false) // as it is shown again
+		if name == "a save" {
+			hub.text = "saved"
+		}
+		if got := ds.Contents["vol"]["1.md"]; got == "old" && name == "a save" || got != tc.want && name != "a save" || ds.Loading(st, key) {
+			t.Errorf("%s: shows %q, loading %v", name, got, ds.Loading(st, key))
+		}
+	}
+}
+
+// A volume that couldn't be read is read once it is shown again, if the
+// connection was made anew while another one was.
+func TestFailedVolumeIsReadWhenShownAgain(t *testing.T) {
+	hub := &fakeHub{version: 2, fail: errors.New("away")}
+	st, ds, _ := follow(t, hub)
+	active := ui.NewSignal("vol")
+	tt := ui.NewTester(func() { ds.Follow(st, active.Get) }, 100, 100)
+	tt.Frame()
+	active.Set("")
+	tt.Frame()
+	hub.fail = nil
+	st.NoteEventStreamStarted()
+	tt.Frame()
+	active.Set("vol")
+	tt.Frame()
+	ds.check(t, st, hub)
+	if ds.Trouble["vol"] != "" {
+		t.Errorf("still %q", ds.Trouble["vol"])
 	}
 }

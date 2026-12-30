@@ -460,9 +460,9 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID *ui.Memo[string], pal *ui.Memo[theme.Palette]) {
 	treeModel := ui.NewMemoFunc(func() drive.Tree {
 		st.Track(state.DomainData)
-		_ = ds.TreeRev.Get()
+		_, _, _ = ds.TreeRev.Get(), ds.ReadRev.Get(), ds.SaveRev.Get()
 		vid := activeVolID.Get()
-		return drive.BuildTree(ds.Entries[vid])
+		return drive.BuildTree(ds.Listed(vid))
 	}, func(a, b drive.Tree) bool {
 		return slices.Equal(a.Roots, b.Roots) && a.FirstFile == b.FirstFile && maps.Equal(a.IsDir, b.IsDir) && maps.EqualFunc(a.Children, b.Children, slices.Equal[[]string])
 	})
@@ -534,7 +534,7 @@ func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID 
 				ui.Column().Key("drv-tree-empty").Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space12, theme.Space8), style.Gap(theme.Space6)).Children(func() {
 					ui.Text(func() string {
 						_ = ds.TreeRev.Get()
-						if ds.TreeLoading[activeVolID.Get()] {
+						if ds.Loading(st, activeVolID.Get()) {
 							return "Loading files..."
 						}
 						return "No files in this volume yet."
@@ -575,6 +575,12 @@ func renderDriveTreeSidebar(st *state.AppState, ds *drivePageState, activeVolID 
 									}),
 									style.SingleLine(true),
 								)
+								ui.Show(func() bool {
+									_ = ds.TreeRev.Get()
+									return !isDir && ds.Gone(activeVolID.Get(), nodePath)
+								}, func() {
+									theme.TonalChip(theme.ToneWarning, "Not there any more")
+								})
 							})
 					},
 				).Expanded(ds.Outline).
@@ -627,10 +633,7 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 		if t.vid == "" || t.path == "" {
 			return
 		}
-		k := drive.ReadKey(t.vid, t.path)
-		if !ds.ReadFetched[k] && !ds.ReadLoading[k] {
-			ds.FetchFile(st, t.vid, t.path, false)
-		}
+		ds.FetchFile(st, t.vid, t.path, false)
 	})
 
 	// Markdown and Mermaid files have a rendered preview.
@@ -651,14 +654,14 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 	}
 	// Why the selected file can't be edited, or "".
 	problem := func() string {
-		_ = ds.ReadRev.Get()
-		return ds.Problems[drive.ReadKey(activeVolID.Get(), ds.SelectedPath.Get())]
+		_, _ = ds.ReadRev.Get(), ds.TreeRev.Get()
+		return ds.Problem(activeVolID.Get(), ds.SelectedPath.Get())
 	}
 	save := func() {
 		vid := activeVolID.Peek()
 		curPath := ds.SelectedPath.Peek()
 		of := ds.Open[drive.ReadKey(vid, curPath)]
-		if vid == "" || curPath == "" || of == nil || ds.Problems[drive.ReadKey(vid, curPath)] != "" {
+		if vid == "" || curPath == "" || of == nil || ds.Problem(vid, curPath) != "" {
 			return
 		}
 		// What is typed while the file is being saved isn't in it.
@@ -673,6 +676,9 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 		var base *string
 		if of.Base != "" {
 			base = &of.Base
+		}
+		if ds.Gone(vid, curPath) {
+			base = new(string) // Only if it is still gone.
 		}
 		ds.Write(st, vid, curPath, text, "Updated "+curPath, base, saved, func() {
 			st.Modal = &state.ModalState{

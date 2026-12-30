@@ -47,14 +47,21 @@ func parseDriveAt(id string) driveAt {
 // driveUI is what the Drive page holds.
 type driveUI struct {
 	*drive.State
-	history    *ui.Signal[bool] // a volume shows its versions, not its files
-	refreshing *ui.Signal[bool]
-	newSheet   *ui.Signal[bool]
-	newName    *ui.Signal[string]
+	history  *ui.Signal[bool]            // a volume shows its versions, not its files
+	pulled   map[string]*ui.Signal[bool] // by volume: its list was pulled down, and is being read
+	newSheet *ui.Signal[bool]
+	newName  *ui.Signal[string]
 }
 
 func newDriveUI() *driveUI {
-	return &driveUI{State: drive.New(), history: ui.NewSignal(false), refreshing: ui.NewSignal(false), newSheet: ui.NewSignal(false), newName: ui.NewSignal("")}
+	return &driveUI{State: drive.New(), history: ui.NewSignal(false), pulled: make(map[string]*ui.Signal[bool]), newSheet: ui.NewSignal(false), newName: ui.NewSignal("")}
+}
+
+func (ds *driveUI) pulledOf(volume string) *ui.Signal[bool] {
+	if ds.pulled[volume] == nil {
+		ds.pulled[volume] = ui.NewSignal(false)
+	}
+	return ds.pulled[volume]
 }
 
 // openDriveLink opens the volume and the folder that dest links to.
@@ -152,7 +159,7 @@ func renderDriveVolumes(st *state.AppState, s *Shell, ds *driveUI) {
 				ui.Dynamic(func() { renderDriveMountRow(st, s, mount) })
 			})
 			ui.Show(func() bool { return len(rows.Get()) > 0 }, func() {
-				renderDriveRows(st, s, ds, rows, nil)
+				renderDriveRows(st, s, ds, rows, nil, nil)
 			}, func() {
 				ui.Dynamic(func() {
 					if issuesOffline(st) {
@@ -222,12 +229,13 @@ func renderDriveVolume(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 		}
 		return folderRows(c, ds.Entries[at.volume], at)
 	}, slices.Equal)
+	pulled := ds.pulledOf(at.volume)
 	refresh := func() {
 		ds.FetchVolume(st, at.volume, true)
-		ds.refreshing.Set(ds.TreeLoading[at.volume])
+		pulled.Set(ds.Loading(st, at.volume))
 	}
 	ui.Watch(ds.TreeRev.Get, func(_, _ int) { // counts the loads that are done
-		ds.refreshing.Set(ds.refreshing.Peek() && ds.TreeLoading[at.volume])
+		pulled.Set(pulled.Peek() && ds.Loading(st, at.volume))
 	})
 	ui.Column().Key("mobile-drive-volume").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 4, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
@@ -249,9 +257,9 @@ func renderDriveVolume(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 		})
 		renderDriveOffline(st, func() bool { return len(rows.Get()) > 0 })
 		ui.Show(func() bool { return len(rows.Get()) > 0 }, func() {
-			renderDriveRows(st, s, ds, rows, refresh)
+			renderDriveRows(st, s, ds, rows, pulled, refresh)
 		}, func() {
-			ui.ScrollView().Key("mobile-drive-empty").PullToRefresh(ds.refreshing, refresh).Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+			ui.ScrollView().Key("mobile-drive-empty").PullToRefresh(pulled, refresh).Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 				ui.Dynamic(func() { renderVolumeEmpty(st, ds, at, volume(), refresh) })
 			})
 		})
@@ -309,14 +317,14 @@ func versionRows(c *ui.Context, volume string, versions []protocol.DriveVersion,
 	return endRows(out)
 }
 
-func renderDriveRows(st *state.AppState, s *Shell, ds *driveUI, rows *ui.Memo[[]driveRow], refresh func()) {
+func renderDriveRows(st *state.AppState, s *Shell, ds *driveUI, rows *ui.Memo[[]driveRow], pulled *ui.Signal[bool], refresh func()) {
 	ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 		list := ui.List(rows.Get, func(r driveRow) string { return r.key }, func(r driveRow, _ ui.ListRow) {
 			renderDriveRow(st, s, ds, r)
 		}).Key("mobile-drive-scroll").TrackScroll(s.screenScroll(st)).
 			Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8, ScreenMargin, 96, ScreenMargin))
 		if refresh != nil {
-			list.PullToRefresh(ds.refreshing, refresh)
+			list.PullToRefresh(pulled, refresh)
 		}
 	})
 }

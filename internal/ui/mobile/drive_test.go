@@ -246,11 +246,14 @@ func TestPhoneDriveRefreshEnds(t *testing.T) {
 	sh.openPage(drivePage, "one")
 	advanceFrames(tt, 300*time.Millisecond)
 	ds := perHub(sh, newDriveUI)
-	ds.refreshing.Set(true) // as while a load that nothing has told of is on its way
+	ds.pulledOf("one").Set(true) // as while a load that nothing has told of is on its way
 	advanceFrames(tt, 300*time.Millisecond)
 	ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
 	advanceFrames(tt, 300*time.Millisecond)
-	if ds.refreshing.Peek() {
+	if ds.pulledOf("one").Peek() {
 		t.Error("it is read for ever")
+	}
+	if ds.pulledOf("one").Set(true); ds.pulledOf("two").Peek() {
+		t.Error("another volume says that it is read, too")
 	}
 }
