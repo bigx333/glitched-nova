@@ -38,7 +38,7 @@ type State struct {
 	Search        *ui.Signal[string]
 	ProjectFilter *ui.Signal[string] // "" or projectID
 	Provider      *ui.Signal[string] // "" or providerID
-	TagFilter     *ui.Signal[string] // "" or tag name/id
+	TagFilter     *ui.Signal[string] // "" or tagID
 	FolderFilter  *ui.Signal[string] // "" or folderID
 	Grouping      *ui.Signal[int]    // Flat, ByProject or ByFolder
 	Selected      *ui.Set[string]
@@ -69,6 +69,17 @@ func (m *State) ClearFilters() {
 	}
 }
 
+// Providers are those to filter by: what the hub has, and what threads used.
+func Providers(st *state.AppState) []protocol.ProviderInfo {
+	out := slices.Clone(st.Providers)
+	for _, th := range st.Threads {
+		if th.ProviderID != "" && !slices.ContainsFunc(out, func(p protocol.ProviderInfo) bool { return p.ID == th.ProviderID }) {
+			out = append(out, protocol.ProviderInfo{ID: th.ProviderID, Name: th.ProviderID})
+		}
+	}
+	return out
+}
+
 // KeepFilters clears a filter once what it filters by is gone, for as long as
 // the page is built.
 func (m *State) KeepFilters(st *state.AppState) {
@@ -78,8 +89,8 @@ func (m *State) KeepFilters(st *state.AppState) {
 	state.FilterGoesWith(st, m.FolderFilter, func(id string) bool {
 		return slices.ContainsFunc(st.Folders, func(f protocol.Folder) bool { return f.ID == id })
 	})
-	state.FilterGoesWith(st, m.TagFilter, func(name string) bool {
-		return slices.ContainsFunc(st.Tags, func(tg protocol.Tag) bool { return tg.Name == name })
+	state.FilterGoesWith(st, m.TagFilter, func(id string) bool {
+		return slices.ContainsFunc(st.Tags, func(tg protocol.Tag) bool { return tg.ID == id })
 	})
 }
 
@@ -154,10 +165,31 @@ func (m *State) Shown(st *state.AppState) []protocol.Thread {
 		if tagFilter != "" && !slices.Contains(th.Tags, tagFilter) {
 			continue
 		}
-		if !state.MatchesQuery(search, th.Title, th.Code, th.Branch, th.ModelID, strings.Join(th.Tags, " ")) {
+		if !state.MatchesQuery(search, th.Title, th.Code, th.Branch, th.ModelID, strings.Join(TagNames(TagsOf(st, th)), " ")) {
 			continue
 		}
 		out = append(out, th)
+	}
+	return out
+}
+
+// TagsOf returns the tags of a thread, which has only their IDs. It leaves out
+// those that the hub no longer lists.
+func TagsOf(st *state.AppState, th protocol.Thread) []protocol.Tag {
+	var out []protocol.Tag
+	for _, id := range th.Tags {
+		if i := slices.IndexFunc(st.Tags, func(tg protocol.Tag) bool { return tg.ID == id }); i >= 0 {
+			out = append(out, st.Tags[i])
+		}
+	}
+	return out
+}
+
+// TagNames returns what tags are called.
+func TagNames(tags []protocol.Tag) []string {
+	out := make([]string, len(tags))
+	for i, tg := range tags {
+		out[i] = tg.Name
 	}
 	return out
 }

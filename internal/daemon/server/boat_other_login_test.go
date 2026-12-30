@@ -141,7 +141,7 @@ func newLoginHub(t *testing.T) *loginHub {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
 	h := &loginHub{sandboxHub: &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestSandbox(t)}}
-	h.adapter = newMockSandboxAdapter(protocol.SandboxProviderBoat, h.peer)
+	h.adapter = newMockSandboxAdapter(t, protocol.SandboxProviderBoat, h.peer)
 	h.boat = &boatWithLogins{mockSandboxAdapter: h.adapter, t: t}
 	h.boat.shared.Store("")
 	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})

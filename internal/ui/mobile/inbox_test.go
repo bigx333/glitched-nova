@@ -1,0 +1,246 @@
+package mobile
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+func settledShown(tt *ui.Tester) (rows int) {
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "Settled thread ") && !strings.Contains(s, ",") {
+			rows++
+		}
+	}
+	return rows
+}
+
+// A long list makes only the rows in view, and they follow their threads.
+func TestInboxMakesTheRowsInView(t *testing.T) {
+	st, sh, tt := settledPhone(500)
+	defer tt.Close()
+	wantTexts(t, tt, "Settled thread 0", "Settled, 500, expanded")
+	if n := settledShown(tt); n < 5 || n > 40 {
+		t.Fatalf("%d rows are made", n)
+	}
+	sh.InboxScroll.ScrollTo(0, 1e6)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Settled thread 499")
+	wantNoTexts(t, tt, "Settled thread 0")
+
+	st.Threads[499].Title = "Renamed on the desktop"
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 100*time.Millisecond)
+	wantTexts(t, tt, "Renamed on the desktop")
+	wantNoTexts(t, tt, "Settled thread 499")
+
+	// Reopened elsewhere, it leaves this list for the Inbox.
+	st.Threads[499].Settled, st.Threads[499].Disposition = false, protocol.DispositionOpen
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 100*time.Millisecond)
+	wantNoTexts(t, tt, "Renamed on the desktop")
+	wantTexts(t, tt, "Settled thread 498")
+	if n := countActivityBuckets(st, "", tt.Now()); n.settled != 499 || n.inbox != 1 {
+		t.Errorf("counts: %+v", n)
+	}
+	press(t, tt, "Filter Inbox")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Renamed on the desktop")
+	if y := sh.InboxScroll.Y(); y != 0 {
+		t.Errorf("a list of one is scrolled by %v", y)
+	}
+}
+
+// After an empty list the next one starts at its top, and folding a group far
+// down leaves something to see.
+func TestInboxScrollAfterEmptyAndFolded(t *testing.T) {
+	_, sh, tt := settledPhone(500)
+	defer tt.Close()
+	sh.InboxScroll.ScrollTo(0, 5000)
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Filter Snoozed")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "No snoozed threads.")
+	press(t, tt, "Filter Settled")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Settled thread 0")
+	if y := sh.InboxScroll.Y(); y != 0 {
+		t.Errorf("the list starts at %v", y)
+	}
+
+	press(t, tt, "Settled, 500, expanded")
+	advanceFrames(tt, 300*time.Millisecond)
+	if n := settledShown(tt); n != 0 {
+		t.Errorf("a folded group shows %d rows", n)
+	}
+	press(t, tt, "Settled, 500, collapsed")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Settled thread 0")
+}
+
+// The rows of a group are one card: only its ends are round.
+func TestInboxItems(t *testing.T) {
+	st := groupedPhone(groupedThreads())
+	sh := NewShell()
+	perHub(sh, newGroupsUI).folded["pinned"] = true
+	var got []string
+	for _, it := range newInboxView(st, sh, time.Now()).items {
+		s := it.key
+		for _, f := range []struct {
+			on   bool
+			name string
+		}{{it.first, " first"}, {it.last, " last"}} {
+			if f.on {
+				s += f.name
+			}
+		}
+		got = append(got, s)
+	}
+	want := []string{
+		"group-needs-you first", "thread-asks first last", "group-pinned",
+		"group-bucket-inbox", "thread-new first", "thread-first", "thread-second last",
+		"group-automations", "thread-auto first last",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// Far down the list a row still swipes aside.
+func TestInboxSwipe(t *testing.T) {
+	st, sh, tt := settledPhone(500)
+	defer tt.Close()
+	drag := func(label string, dx float32) {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("no %q; texts=%q", label, tt.Texts())
+		}
+		at := func(i float32) ui.Point { return ui.Point{X: r.X + 20 + dx*i/10, Y: r.Y + r.H/2} }
+		tt.FingerDown(at(0))
+		tt.Frame()
+		for i := range 10 {
+			tt.FingerMove(at(float32(i + 1)))
+			tt.Advance(16 * time.Millisecond)
+		}
+		tt.FingerUp(at(10))
+	}
+	hub := st.Backend.(*mockMobileBackend)
+
+	sh.InboxScroll.ScrollTo(0, 5000)
+	advanceFrames(tt, 300*time.Millisecond)
+	var title string
+	for _, s := range tt.Texts() {
+		if r, ok := tt.Find(s); ok && strings.HasPrefix(s, "Settled thread ") && !strings.Contains(s, ",") && r.Y > 350 && r.Y < 600 {
+			title = s
+			break
+		}
+	}
+	drag(title, 200)
+	advanceFrames(tt, time.Second)
+	press(t, tt, "Back to inbox")
+	if len(hub.updated) != 1 || *hub.updated[0].Disposition != protocol.DispositionOpen || "s"+strings.TrimPrefix(title, "Settled thread ") != hub.updated[0].ID {
+		t.Errorf("%q sent %+v", title, hub.updated)
+	}
+}
+
+// What starts to need the user shows at once if the list is at its top, and
+// moves nothing if it isn't.
+func TestInboxShowsWhatComesFirst(t *testing.T) {
+	st, sh, tt := settledPhone(500)
+	defer tt.Close()
+	for i := range st.Threads {
+		st.Threads[i].Settled, st.Threads[i].Disposition = false, protocol.DispositionOpen
+	}
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 100*time.Millisecond)
+	press(t, tt, "Filter Inbox")
+	wantTexts(t, tt, "Settled thread 0")
+
+	st.Threads[400].NeedsAttention = true
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Settled thread 400")
+	if y := sh.InboxScroll.Y(); y != 0 {
+		t.Errorf("what needs the user is %v above", y)
+	}
+
+	sh.InboxScroll.ScrollTo(0, 5000)
+	advanceFrames(tt, 300*time.Millisecond)
+	var title string
+	var was ui.Rect
+	for _, s := range tt.Texts() {
+		if r, ok := tt.Find(s); ok && strings.HasPrefix(s, "Settled thread ") && !strings.Contains(s, ",") && r.Y > 350 && r.Y < 600 {
+			title, was = s, r
+			break
+		}
+	}
+	st.Threads[401].NeedsAttention = true
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	if r, ok := tt.Find(title); !ok || r.Y < was.Y-1 || r.Y > was.Y+1 {
+		t.Errorf("%q went from %v to %v", title, was, r)
+	}
+}
+
+// A screen reader stops at a thread once.
+func TestInboxRowsReadOnce(t *testing.T) {
+	_, _, tt := settledPhone(5)
+	defer tt.Close()
+	n := 0
+	for _, a := range tt.AccessAll() {
+		if strings.Contains(a.Name, "Settled thread 3, ") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("a thread is read %d times", n)
+	}
+}
+
+// Another list opens about as many rows down as this one, whatever groups they
+// share.
+func TestInboxKeepsTheOffsetBetweenLists(t *testing.T) {
+	st, sh, tt := settledPhone(200)
+	defer tt.Close()
+	// Of nova 60 are settled and 15 work, of site 60 are settled and 65 work.
+	of := [2]int{}
+	for i := range st.Threads {
+		th := &st.Threads[i]
+		p := i % 2
+		of[p]++
+		th.ProjectID = []string{"p0", "p1"}[p]
+		if of[p] > 60 {
+			th.Settled, th.Disposition, th.Status = false, protocol.DispositionOpen, protocol.ThreadStatusWorking
+			if p == 0 && of[p] > 75 {
+				th.ProjectID = "p1"
+			}
+		}
+	}
+	st.Sidebar.ThreadGrouping = state.GroupProjects
+	st.Touch(state.DomainThreads, state.DomainSidebar)
+	advanceFrames(tt, 300*time.Millisecond)
+	// To where the second group starts, its heading the first row in view.
+	top, _ := tt.Find("nova, 60, expanded")
+	for range 400 {
+		if r, ok := tt.Find("site, 60, expanded"); ok && r.Y < top.Y {
+			break
+		}
+		sh.InboxScroll.ScrollTo(0, sh.InboxScroll.Y()+20)
+		advanceFrames(tt, 20*time.Millisecond)
+	}
+	was := sh.InboxScroll.Y()
+	if was < 3000 {
+		t.Fatalf("the second group is at %v", was)
+	}
+	press(t, tt, "Filter Working")
+	if y := sh.InboxScroll.Y(); y < was*0.8 || y > was*1.2 {
+		t.Errorf("the other list is at %v, this one was at %v", y, was)
+	}
+}

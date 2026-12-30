@@ -67,27 +67,6 @@ func inboxGroups(st *state.AppState, bucket string, items []protocol.Thread) []s
 	return out
 }
 
-// threadGroupSection draws a group under a heading that folds it.
-func threadGroupSection(s *Shell, g state.ThreadGroup, row func(protocol.Thread)) {
-	key, count := "inbox-sec-"+g.Key, fmt.Sprint(len(g.Threads))
-	rows := func() {
-		for _, th := range g.Threads {
-			row(th)
-		}
-	}
-	if g.Key == needsYouGroup {
-		groupSection(key, g.Title, count, rows)
-		return
-	}
-	folded := s.groupFolded(g.Key)
-	ui.Column().Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-		foldHeading(s, key+"-head", g.Key, g.Title, count)
-		if !folded {
-			Group(rows)
-		}
-	})
-}
-
 func (s *Shell) groupFolded(group string) bool {
 	_ = s.track()
 	return perHub(s, newGroupsUI).folded[group]

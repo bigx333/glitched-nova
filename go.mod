@@ -30,4 +30,4 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 )
 
-replace github.com/egoist/mygo => github.com/bigx333/mygo v0.10.1-0.20261229001939-dff763b06a70
+replace github.com/egoist/mygo => github.com/bigx333/mygo v0.10.1-glitched.1

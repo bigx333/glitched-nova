@@ -423,9 +423,7 @@ func TestMorePageTitlesFit(t *testing.T) {
 // notOnPhone are the desktop's routes and settings sections that the phone
 // lacks, each with the reason. A new one on the desktop fails the test below
 // until it is on the phone or here.
-var notOnPhone = map[string]string{
-	"threads": "not built yet",
-}
+var notOnPhone = map[string]string{}
 
 // onPhone are the routes of the desktop that are no page of More on the phone.
 var onPhone = map[string]string{

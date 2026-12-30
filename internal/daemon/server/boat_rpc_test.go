@@ -338,7 +338,7 @@ func TestServer_BoatForkBootstrapsAndStartReusesHealthyDaemon(t *testing.T) {
 
 	peerSrc := startTestServer(t)
 
-	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peerSrc)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peerSrc)
 
 	hubDir := t.TempDir()
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{

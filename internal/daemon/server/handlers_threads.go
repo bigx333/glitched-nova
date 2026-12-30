@@ -1602,9 +1602,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				ThreadID:       th.ID,
 				Text:           p.InitialPrompt,
 				AttachmentIDs:  p.AttachmentIDs,
-				ProviderID:     th.ProviderID,
-				ModelID:        th.ModelID,
-				Effort:         th.Effort,
 				PermissionMode: th.PermissionMode,
 			})
 			if fresh, ferr := s.store.GetThread(ctx, th.ID); ferr == nil {
@@ -3278,10 +3275,6 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				_, sendErr := s.engine.SendMessage(startCtx, "", protocol.MessageSendParams{
 					ThreadID:       captain.ID,
 					Text:           bootstrapPrompt,
-					ProviderID:     captain.ProviderID,
-					ModelID:        captain.ModelID,
-					Effort:         captain.Effort,
-					Speed:          captain.Speed,
 					PermissionMode: captain.PermissionMode,
 				})
 				if sendErr != nil {
