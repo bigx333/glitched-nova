@@ -1679,22 +1679,23 @@ func (s *Server) resolveSandboxTarget(
 		// Docker takes a container's name or a short ID too, but the hub's records,
 		// host IDs and locks go by the full ID.
 		usual := sandboxHostID(providerID, sandboxID)
-		h, herr := s.store.GetHost(ctx, firstString(hostID, usual))
+		h, herr := s.store.GetHost(ctx, usual)
+		of := protocol.Host{ID: usual, Sandbox: &protocol.HostSandboxMeta{ProviderID: providerID, SandboxID: sandboxID}}
+		onlyHost := hostID == "" && herr == nil && store.SameMachine(h, of)
 		inst, err := s.sandboxes.Get(ctx, providerID, sandboxID)
+		gone := isSandboxNotFound(err) || (err == nil && inst.ID == "")
 		switch {
-		case isSandboxNotFound(err) || (err == nil && inst.ID == ""):
-			of := protocol.Host{ID: usual, Sandbox: &protocol.HostSandboxMeta{ProviderID: providerID, SandboxID: sandboxID}}
-			if hostID == "" && herr == nil && store.SameMachine(h, of) {
-				return s.resolveSandboxTarget(ctx, providerID, sandboxID, usual) // Only its host is left.
-			}
+		case gone && !onlyHost:
 			// Not to be asked for again: another container can take the name.
 			return "", "", protocol.SandboxInstance{}, sandbox.ErrSandboxNotFound
-		case err != nil:
+		case err != nil && !gone:
 			return "", "", protocol.SandboxInstance{}, err
-		case inst.ID != sandboxID:
+		case !gone && inst.ID != sandboxID:
 			return s.resolveSandboxTarget(ctx, providerID, inst.ID, hostID)
-		case hostID != "" && (hostID != usual || !errors.Is(herr, store.ErrNotFound)):
-			return "", "", protocol.SandboxInstance{}, refuse(protocol.ErrCodeNotFound, "The sandbox %s is not on the machine %q.", sandboxID, hostID)
+		case onlyHost:
+			return s.resolveSandboxTarget(ctx, providerID, sandboxID, usual)
+		case (hostID != "" && hostID != usual) || !errors.Is(herr, store.ErrNotFound): // Of another machine.
+			return "", "", protocol.SandboxInstance{}, refuse(protocol.ErrCodeNotFound, "The sandbox %s is not on the machine %q.", sandboxID, firstString(hostID, usual))
 		}
 	}
 	// Not the caller's host ID, which could be another machine's.

@@ -130,11 +130,12 @@ func TestContainerIsNotTakenForAnotherHost(t *testing.T) {
 	}
 	// The ID that Nova would give its host can be another machine's by now.
 	taken := protocol.Host{ID: "sbx_docker_" + full, Name: "workshop", Kind: protocol.HostKindMachine}
-	if _, err := h.hub.Store().UpsertHost(h.ctx, taken); err != nil {
+	before, err := h.hub.Store().UpsertHost(h.ctx, taken)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"web", "c0ffee", full} {
-		for _, hostID := range []string{h.hostID, "unknown", taken.ID} {
+		for _, hostID := range []string{h.hostID, "unknown", taken.ID, ""} {
 			for _, method := range []string{protocol.MethodSandboxDelete, protocol.MethodSandboxStart, protocol.MethodSandboxStop} {
 				if err := call(method, id, hostID); err == nil {
 					t.Errorf("%s of %s for the host %s was accepted", method, id, hostID)
@@ -144,6 +145,9 @@ func TestContainerIsNotTakenForAnotherHost(t *testing.T) {
 	}
 	if n := h.adapter.deleteCalls.Load() + h.adapter.startCalls.Load() + h.adapter.stopCalls.Load(); n != 0 {
 		t.Errorf("%d calls reached the container", n)
+	}
+	if got, err := h.hub.Store().GetHost(h.ctx, taken.ID); err != nil || got.Kind != taken.Kind || got.Status != before.Status {
+		t.Errorf("the other machine changed: %+v, %v", got, err)
 	}
 	if err := h.hub.Store().DeleteHost(h.ctx, taken.ID); err != nil {
 		t.Fatal(err)
@@ -180,6 +184,21 @@ func TestUnknownContainerNameIsAskedForOnce(t *testing.T) {
 				t.Errorf("made a host for the name: %+v", host)
 			}
 		})
+	}
+}
+
+// A container of which the hub has only the host keeps that host.
+func TestContainerWithOnlyAHostStops(t *testing.T) {
+	t.Parallel()
+	h := dockerWithNames(t, "sbx-1")
+	if _, err := h.hub.Store().WriteTx(h.ctx, []sqlite.Statement{{SQL: `DELETE FROM sandbox_instances`}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.SandboxStop(h.ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderDocker, SandboxID: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	if sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); err != nil || sb.HostID != h.hostID {
+		t.Errorf("after the stop: %+v, %v", sb, err)
 	}
 }
 
