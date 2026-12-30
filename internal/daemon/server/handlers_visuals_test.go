@@ -172,7 +172,7 @@ func TestServer_VisualArtifacts_RPCAndHTTP(t *testing.T) {
 
 	// 3. Cross-thread overwrite is rejected with ErrCodeConflict.
 	var conflictRes protocol.VisualPublishResult
-	err = agentCli.Call(ctx, protocol.MethodVisualPublish, protocol.VisualPublishParams{
+	err = newAgentClient(t, srv, th2.ID).Call(ctx, protocol.MethodVisualPublish, protocol.VisualPublishParams{
 		ID:            pubHTML1.Artifact.ID,
 		ThreadID:      th2.ID,
 		Kind:          protocol.VisualKindHTML,
