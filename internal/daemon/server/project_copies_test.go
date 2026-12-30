@@ -332,7 +332,7 @@ func TestThreadsKeptOfAMachineNameTheHubsProject(t *testing.T) {
 	ctx, st := t.Context(), f.hub.Store()
 	c := f.copyOf(t, f.kirk.HostID)
 	sqlOn(t, st, `DELETE FROM project_copies`)
-	kept := `{"providerId":"boat","cachedThreads":[{"id":"t","title":"` + c.CopyID + `","projectId":"` + c.CopyID + `"}],"cachedProjects":[{"id":"` + c.CopyID + `"}]}`
+	kept := `{"providerId":"boat","cachedThreads":[{"id":"t","title":"` + c.CopyID + `","projectId":"` + c.CopyID + `"}],"cachedProjects":[{"id":"` + c.CopyID + `"},{"id":"own","name":"Its own"}]}`
 	sqlOn(t, st, `UPDATE hosts SET sandbox_json = ? WHERE id = ?`, kept, c.HostID)
 	sqlOn(t, st, `INSERT INTO remote_threads_replica (thread_id, host_id, thread_json, updated_at) VALUES ('kept', ?, ?, 1)`, c.HostID, `{"id":"kept","title":"`+c.CopyID+`","projectId":"`+c.CopyID+`"}`)
 	if err := st.LinkProjectCopy(ctx, c); err != nil {
@@ -342,7 +342,7 @@ func TestThreadsKeptOfAMachineNameTheHubsProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if th := h.Sandbox.CachedThreads[0]; th.ProjectID != c.ProjectID || th.Title != c.CopyID || h.Sandbox.CachedProjects[0].ID != c.ProjectID {
+	if th := h.Sandbox.CachedThreads[0]; th.ProjectID != c.ProjectID || th.Title != c.CopyID || len(h.Sandbox.CachedProjects) != 1 || h.Sandbox.CachedProjects[0].Name != "Its own" {
 		t.Errorf("kept %+v and %+v", th, h.Sandbox.CachedProjects)
 	}
 	replicas := must[[]protocol.Thread](t, "replicas")(st.ListRemoteThreadReplicas(ctx, c.HostID))

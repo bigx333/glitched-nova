@@ -23,18 +23,24 @@ type ProjectCopy struct {
 // names the hub's project too. It fails if the machine has another copy of the project,
 // or the copy is of another project.
 func (s *Store) LinkProjectCopy(ctx context.Context, c ProjectCopy) error {
-	stmts := []sqlite.Statement{{
+	was, is := `"projectId":"`+c.CopyID+`"`, `"projectId":"`+c.ProjectID+`"`
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `INSERT INTO project_copies (host_id, copy_id, project_id, root_path, created_at) SELECT ?1, ?2, ?3, ?4, ?5
 			WHERE NOT EXISTS (SELECT 1 FROM project_copies WHERE host_id = ?1 AND copy_id = ?2 AND project_id = ?3)`,
 		Args: []any{c.HostID, c.CopyID, c.ProjectID, c.RootPath, timeToInt64(nowUTC())},
-	}}
-	for _, field := range []string{`"projectId":"`, `"id":"`} {
-		was, is := field+c.CopyID+`"`, field+c.ProjectID+`"`
-		stmts = append(stmts,
-			sqlite.Statement{SQL: `UPDATE hosts SET sandbox_json = replace(sandbox_json, ?, ?) WHERE id = ?`, Args: []any{was, is, c.HostID}},
-			sqlite.Statement{SQL: `UPDATE remote_threads_replica SET thread_json = replace(thread_json, ?, ?) WHERE host_id = ?`, Args: []any{was, is, c.HostID}})
-	}
-	_, err := s.WriteTx(ctx, stmts)
+	}, {
+		// Of the machine's projects, only its own are kept for when it sleeps.
+		SQL: `UPDATE hosts SET sandbox_json = json_set(sandbox_json, '$.cachedProjects',
+				(SELECT json_group_array(json(value)) FROM json_each(sandbox_json, '$.cachedProjects') WHERE json_extract(value, '$.id') <> ?2))
+			WHERE id = ?1 AND json_valid(sandbox_json) AND json_type(sandbox_json, '$.cachedProjects') = 'array'`,
+		Args: []any{c.HostID, c.CopyID},
+	}, {
+		SQL:  `UPDATE hosts SET sandbox_json = replace(sandbox_json, ?, ?) WHERE id = ?`,
+		Args: []any{was, is, c.HostID},
+	}, {
+		SQL:  `UPDATE remote_threads_replica SET thread_json = replace(thread_json, ?, ?) WHERE host_id = ?`,
+		Args: []any{was, is, c.HostID},
+	}})
 	return err
 }
 

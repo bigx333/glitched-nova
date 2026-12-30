@@ -6,7 +6,10 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/store"
@@ -92,5 +95,79 @@ func changeWhileConnecting(t *testing.T, saved bool, stage string) {
 	}
 	if saved && len(h.Sandbox.CachedProjects) != 1 {
 		t.Error("the sandbox's projects are gone")
+	}
+}
+
+// A copy that is recorded while the connection is made is known to it from the start.
+func TestConnectKnowsACopyRecordedMeanwhile(t *testing.T) {
+	ctx := t.Context()
+	novad := startTestDaemon(t, "box")
+	there, err := novad.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "app", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := url.Parse(novad.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, during := httputil.NewSingleHostReverseProxy(target), func() {}
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "" {
+			during()
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(edge.Close)
+	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	here, err := db.CreateProject(ctx, protocol.ProjectCreateParams{Name: "app", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", Store: db, SecretLookup: func(string) (string, map[string]string, string, error) {
+		return novad.Tokens().Full, nil, "", nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	if _, err := mgr.AddHost(ctx, protocol.HostAddParams{ID: "box", Name: "Box", HTTPURL: edge.URL}); err != nil {
+		t.Fatal(err)
+	}
+	rename := func(from, to string) {
+		if _, err := db.WriteTx(ctx, []sqlite.Statement{{SQL: "ALTER TABLE " + from + " RENAME TO " + to}}); err != nil {
+			t.Error(err)
+		}
+	}
+	rename("project_copies", "unreadable")
+	if _, err := mgr.Connect(ctx, "box"); err == nil {
+		t.Fatal("connected without knowing the copies")
+	}
+	rename("unreadable", "project_copies")
+	var once sync.Once
+	during = func() {
+		once.Do(func() {
+			err := db.LinkProjectCopy(ctx, store.ProjectCopy{HostID: "box", CopyID: there.ID, ProjectID: here.ID})
+			if err == nil {
+				err = mgr.ProjectCopiesChanged(ctx, "box")
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			rename("project_copies", "unreadable") // Nothing may depend on another read.
+		})
+	}
+	if _, err := mgr.Connect(ctx, "box"); err != nil {
+		t.Fatal(err)
+	}
+	cli, err := mgr.PeerClient(ctx, "box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cli.ProjectGet(ctx, here.ID); err != nil || got.ID != here.ID {
+		t.Errorf("the machine's copy is %+v, %v", got, err)
 	}
 }

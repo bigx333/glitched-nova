@@ -89,8 +89,11 @@ func TestCopiesRecordedAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pc := &peerConn{hostID: h.ID}
-	m := &Manager{cfg: Config{Store: db}, peers: map[string]*peerConn{h.ID: pc}}
+	m := &Manager{cfg: Config{Store: db}}
+	ids, err := m.readProjectIDs(ctx, h.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const each = 8
 	for round := range 15 {
 		var wg sync.WaitGroup
@@ -109,7 +112,7 @@ func TestCopiesRecordedAtOnce(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		if got, want := len(pc.projectIDs.Load().in), (round+1)*each; got != want {
+		if got, want := len(ids.now.Load().in), (round+1)*each; got != want {
 			t.Fatalf("the connection knows %d of %d copies", got, want)
 		}
 	}

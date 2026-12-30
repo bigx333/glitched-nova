@@ -5,12 +5,21 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // projectIDs are what a machine calls the hub's projects that it has copies of. The
 // connection swaps them, so that the hub sees each project under one ID, and the
 // machine sees its own.
-type projectIDs struct{ in, out idSwaps }
+// They belong to the machine, not to one connection, so that a connection that is
+// being made uses a copy that is recorded meanwhile.
+type projectIDs struct {
+	mu  sync.Mutex // held from the read of the copies until they are used
+	now atomic.Pointer[projectIDSwaps]
+}
+
+type projectIDSwaps struct{ in, out idSwaps }
 
 type idSwaps []idSwap
 
@@ -62,32 +71,29 @@ func isProjectID(before, after []byte) bool {
 	return false
 }
 
-func (m *Manager) readProjectIDs(ctx context.Context, pc *peerConn) error {
-	pc.projectIDsMu.Lock()
-	defer pc.projectIDsMu.Unlock()
-	ids := &projectIDs{}
+func (m *Manager) readProjectIDs(ctx context.Context, hostID string) (*projectIDs, error) {
+	v, _ := m.projectIDs.LoadOrStore(hostID, &projectIDs{})
+	ids := v.(*projectIDs)
+	ids.mu.Lock()
+	defer ids.mu.Unlock()
+	swaps := &projectIDSwaps{}
 	if m.cfg.Store != nil {
-		copies, err := m.cfg.Store.ProjectCopiesOn(ctx, pc.hostID)
+		copies, err := m.cfg.Store.ProjectCopiesOn(ctx, hostID)
 		if err != nil {
-			return fmt.Errorf("hosts: read the projects of %s: %w", pc.hostID, err)
+			return nil, fmt.Errorf("hosts: read the projects of %s: %w", hostID, err)
 		}
 		for _, c := range copies {
 			theirs, ours := []byte(`"`+c.CopyID+`"`), []byte(`"`+c.ProjectID+`"`)
-			ids.in, ids.out = append(ids.in, idSwap{theirs, ours}), append(ids.out, idSwap{ours, theirs})
+			swaps.in, swaps.out = append(swaps.in, idSwap{theirs, ours}), append(swaps.out, idSwap{ours, theirs})
 		}
 	}
-	pc.projectIDs.Store(ids)
-	return nil
+	ids.now.Store(swaps)
+	return ids, nil
 }
 
 // ProjectCopiesChanged has the connection to a machine use the copies that are
-// recorded now.
+// recorded now, also if it is still being made.
 func (m *Manager) ProjectCopiesChanged(ctx context.Context, hostID string) error {
-	m.mu.RLock()
-	pc := m.peers[strings.TrimSpace(hostID)]
-	m.mu.RUnlock()
-	if pc == nil {
-		return nil
-	}
-	return m.readProjectIDs(ctx, pc)
+	_, err := m.readProjectIDs(ctx, strings.TrimSpace(hostID))
+	return err
 }

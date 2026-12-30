@@ -177,7 +177,7 @@ func (s *Server) keepSandboxProjects(ctx context.Context, h protocol.Host, proje
 	}
 	var kept []protocol.Project
 	for _, p := range projects {
-		if slices.ContainsFunc(copies, func(c store.ProjectCopy) bool { return c.ProjectID == p.ID }) {
+		if slices.ContainsFunc(copies, func(c store.ProjectCopy) bool { return p.ID == c.ProjectID || p.ID == c.CopyID }) {
 			continue // The hub's list has it, with this place.
 		}
 		kept = append(kept, protocol.Project{ID: p.ID, HostID: h.ID, Name: p.Name, RootPath: p.RootPath, RepoIdentity: p.RepoIdentity, DefaultBranch: p.DefaultBranch})

@@ -127,9 +127,6 @@ type peerConn struct {
 	lastSeenAt      *time.Time
 	activeRuns      int
 	activeTerminals int
-
-	projectIDsMu sync.Mutex // held from the read of the copies until they are used
-	projectIDs   atomic.Pointer[projectIDs]
 }
 
 // Manager coordinates multi-host peer connections, SSH tunnels, sandbox auto-wake,
@@ -153,6 +150,7 @@ type Manager struct {
 	pinnedHostIDs   map[string]string
 	unpinnedAutoIDs map[string]bool
 	memHosts        map[string]protocol.Host // fallback only when cfg.Store == nil
+	projectIDs      sync.Map                 // host ID to *projectIDs
 
 	hostLocksMu sync.Mutex
 	hostLocks   map[string]chan struct{} // holds one value while locked
@@ -981,7 +979,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
 
-	if err := m.readProjectIDs(ctx, pc); err != nil {
+	ids, err := m.readProjectIDs(ctx, hostID)
+	if err != nil {
 		peerCancel()
 		return cleanupOnFailure(err)
 	}
@@ -1007,8 +1006,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			return cfg, err
 		},
 		HTTPClient: m.httpClient,
-		Incoming:   func(b []byte) []byte { return pc.projectIDs.Load().in.swap(b) },
-		Outgoing:   func(b []byte) []byte { return pc.projectIDs.Load().out.swap(b) },
+		Incoming:   func(b []byte) []byte { return ids.now.Load().in.swap(b) },
+		Outgoing:   func(b []byte) []byte { return ids.now.Load().out.swap(b) },
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -1148,7 +1147,6 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	m.peers[host.ID] = pc
 	m.mu.Unlock()
-	_ = m.readProjectIDs(ctx, pc) // A copy can have been recorded meanwhile.
 
 	m.emitHostHint(protocol.HintUpdate, saved.ID)
 	m.emitThreadsHint(host.ID)
