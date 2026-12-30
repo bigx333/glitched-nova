@@ -134,6 +134,8 @@ func TestDraftsOutliveAHubSwitch(t *testing.T) {
 	sh.draftTextSig.Set("For the chat")
 	tt.Frame()
 	sh.issues.talk.Drafts("i1").Comment.Set("For the issue")
+	perHub(sh, newPullsUI).Drafts("pr1").Review.Set("For the review")
+	perHub(sh, newPullsUI).Drafts("pr1").Event.Set(1)
 
 	other := vps
 	other.ID = "hub-2"
@@ -152,6 +154,9 @@ func TestDraftsOutliveAHubSwitch(t *testing.T) {
 	}
 	if got := sh.issues.talk.Drafts("i1").Comment.Peek(); got != "For the issue" {
 		t.Errorf("the issue has %q", got)
+	}
+	if d := perHub(sh, newPullsUI).Drafts("pr1"); d.Review.Peek() != "For the review" || d.Event.Peek() != 0 {
+		t.Errorf("the review has %q and says %d", d.Review.Peek(), d.Event.Peek())
 	}
 }
 
