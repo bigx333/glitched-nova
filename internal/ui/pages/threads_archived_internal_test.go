@@ -228,6 +228,9 @@ func TestArchivedThreadsThatCannotLoadSaySo(t *testing.T) {
 	if !tt.HasText("Couldn't load the archived threads") || !tt.HasText(errNo.Error()) {
 		t.Fatalf("texts %q", tt.Texts())
 	}
+	if tt.HasText("This list may be out of date. " + errNo.Error()) {
+		t.Error("the note about the rows shows without any")
+	}
 	hub.down = nil
 	if err := tt.Click("Try Again"); err != nil {
 		t.Fatal(err)
