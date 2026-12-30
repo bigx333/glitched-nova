@@ -373,3 +373,41 @@ func TestPhonePullGuideAndChat(t *testing.T) {
 		t.Fatalf("thread %q, sheet %v; texts=%q", sh.ActiveThreadID, sh.pulls.chat.Peek(), tt.Texts())
 	}
 }
+
+// A project whose folder is gone is named, but it is no error.
+func TestPhonePullsOfAMissingFolder(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	hub.fail = errors.New(protocol.ProjectFolderMissing + ": /srv/shop")
+	pulls.Refresh(st, time.Now())
+	advanceFrames(tt, 300*time.Millisecond)
+	want := "Not listed, as the project's folder is missing: " + st.Projects[0].Name
+	if got := pulls.ListStateOf(st); got.Problem != "" || !strings.HasPrefix(got.Missing, want) {
+		t.Fatalf("the lists are %+v", got)
+	}
+	if tt.HasText("Some pull requests were not refreshed") || !strings.Contains(strings.Join(tt.Texts(), "\n"), want) {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	st.Pulls = nil
+	st.Touch(state.DomainData)
+	sh.pulls.Filter.Set(pulls.FilterAll)
+	advanceFrames(tt, 300*time.Millisecond)
+	if !tt.HasText("No pull requests") || !strings.Contains(strings.Join(tt.Texts(), "\n"), want) {
+		t.Fatalf("the empty list doesn't say why; texts=%q", tt.Texts())
+	}
+}
+
+// A review is written in Markdown, as a comment is.
+func TestPhoneReviewIsMarkdown(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	hub.pulls[0].Reviews[0].Body = "Please cover the **light** theme."
+	hub.pulls[0].Mergeable = "CONFLICTING"
+	st.Pulls = append([]protocol.PullRequest(nil), hub.pulls...)
+	st.Touch(state.DomainData)
+	sh.openPage(pullsPage, "acme/capy-swarm#41")
+	advanceFrames(tt, 300*time.Millisecond)
+	showInPull(t, tt, sh, "With main")
+	showInPull(t, tt, sh, "octocat")
+	if texts := strings.Join(tt.Texts(), "\n"); strings.Contains(texts, "**light**") || !strings.Contains(texts, "light") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+}

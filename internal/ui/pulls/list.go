@@ -1,7 +1,9 @@
 package pulls
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -98,12 +100,18 @@ func Refresh(st *state.AppState, now time.Time) {
 	})
 }
 
+// folderMissing reports whether a project's list failed because its folder is
+// gone. Asking again doesn't help then, so it is told apart from a failure.
+func folderMissing(err error) bool {
+	return err != nil && strings.Contains(err.Error(), protocol.ProjectFolderMissing)
+}
+
 // listProblem says which projects' lists failed and why. A project that
-// isn't on GitHub has none, which is no failure.
+// isn't on GitHub, or whose folder is gone, has none, which is no failure.
 func listProblem(st *state.AppState, failed map[string]error) string {
 	var out []string
 	for _, pr := range st.Projects {
-		if err := failed[pr.ID]; err != nil && !strings.Contains(err.Error(), "no GitHub repository") {
+		if err := failed[pr.ID]; err != nil && !strings.Contains(err.Error(), "no GitHub repository") && !folderMissing(err) {
 			out = append(out, pr.Name+": "+err.Error())
 		}
 	}
@@ -115,17 +123,27 @@ type ListState struct {
 	Loading bool // a project has no list yet
 	Asking  bool // a list is on its way
 	Problem string
+	Missing string // names the projects whose folder is gone, or ""
 }
 
 // ListStateOf sums up the lists of all projects.
 func ListStateOf(st *state.AppState) ListState {
 	var ls ListState
 	failed := make(map[string]error)
+	var missing []string
 	for _, id := range listedProjects(st) {
 		sync := st.ProjectPullsSync(id)
 		ls.Loading = ls.Loading || (sync.Loading && sync.FetchedAt.IsZero())
 		ls.Asking = ls.Asking || sync.Loading
 		failed[id] = sync.Err
+	}
+	for _, pr := range st.Projects {
+		if folderMissing(failed[pr.ID]) {
+			missing = append(missing, pr.Name)
+		}
+	}
+	if len(missing) > 0 {
+		ls.Missing = "Not listed, as the project's folder is missing: " + strings.Join(missing, ", ")
 	}
 	ls.Problem = listProblem(st, failed)
 	return ls
@@ -208,28 +226,72 @@ func StateLabel(pr protocol.PullRequest) string {
 	return "Open"
 }
 
-// SummarizeChecks counts the checks that passed and failed.
+// checkState says how a CI check stands: passed, failed, still to come or,
+// for one that was skipped or called off, neither.
+func checkState(chk protocol.PullCheck) theme.Tone {
+	switch strings.ToLower(chk.Conclusion) {
+	case "success":
+		return theme.ToneSuccess
+	case "failure", "timed_out", "action_required", "startup_failure":
+		return theme.ToneDanger
+	case "", "pending":
+		return theme.ToneWarning
+	}
+	return theme.ToneNeutral
+}
+
+// SummarizeChecks counts the checks that are fine and those that failed.
 func SummarizeChecks(checks []protocol.PullCheck) (passed, failed int) {
 	for _, chk := range checks {
-		switch strings.ToLower(chk.Conclusion) {
-		case "success", "neutral", "skipped":
+		switch checkState(chk) {
+		case theme.ToneSuccess, theme.ToneNeutral:
 			passed++
-		case "failure", "timed_out", "action_required":
+		case theme.ToneDanger:
 			failed++
 		}
 	}
 	return passed, failed
 }
 
+// ChecksBadge sums up a pull request's checks: failed ones first, then whether
+// some still run. The label is "" without checks.
+func ChecksBadge(checks []protocol.PullCheck) (label string, tone theme.Tone, icon string) {
+	passed, failed := SummarizeChecks(checks)
+	switch {
+	case len(checks) == 0:
+		return "", theme.ToneNeutral, ""
+	case failed > 0:
+		return fmt.Sprintf("%d failed", failed), theme.ToneDanger, ""
+	case passed < len(checks):
+		return fmt.Sprintf("%d/%d", passed, len(checks)), theme.ToneWarning, "clock"
+	}
+	return fmt.Sprintf("%d/%d", passed, len(checks)), theme.ToneSuccess, "checkmark"
+}
+
 // CheckTone returns the tone and icon of a CI check.
 func CheckTone(chk protocol.PullCheck) (theme.Tone, string) {
-	switch strings.ToLower(chk.Conclusion) {
-	case "success":
-		return theme.ToneSuccess, "checkmark"
-	case "failure":
-		return theme.ToneDanger, "xmark"
+	tone := checkState(chk)
+	switch tone {
+	case theme.ToneSuccess:
+		return tone, "checkmark"
+	case theme.ToneDanger:
+		return tone, "xmark"
+	case theme.ToneWarning:
+		return tone, "clock"
 	}
-	return theme.ToneWarning, "clock"
+	return tone, "minus"
+}
+
+// Conflicts says whether a pull request can be merged as far as its content
+// goes, or "" if GitHub doesn't say.
+func Conflicts(pr *protocol.PullRequest) string {
+	switch strings.ToUpper(pr.Mergeable) {
+	case "MERGEABLE":
+		return "None"
+	case "CONFLICTING":
+		return "With " + cmp.Or(pr.BaseBranch, "the base branch")
+	}
+	return ""
 }
 
 // Group is the pull requests of one state.

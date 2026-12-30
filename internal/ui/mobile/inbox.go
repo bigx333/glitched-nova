@@ -578,6 +578,7 @@ func setDisposition(st *state.AppState, threadID, failed string, to protocol.Thr
 }
 
 func archiveThread(st *state.AppState, threadID string) {
+	st.PushToast(state.ToastSuccess, "Archived", "")
 	st.ArchiveThread(phoneRunCall(st), threadID)
 }
 

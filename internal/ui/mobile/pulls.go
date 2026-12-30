@@ -1,7 +1,7 @@
 package mobile
 
 import (
-	"fmt"
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,7 +98,8 @@ type pullItem struct {
 	meta        string
 	where       string
 	checks      string
-	failed      bool
+	checksTone  theme.Tone
+	checksIcon  string
 	first, last bool // of its state
 }
 
@@ -117,11 +118,7 @@ func pullItems(st *state.AppState, ps *pullsUI, c *ui.Context) []pullItem {
 			}
 			it.meta = strings.Join(meta, " · ")
 			it.where = pr.RepoFullName + " · " + pr.HeadBranch + " → " + pr.BaseBranch
-			if passed, failed := pulls.SummarizeChecks(pr.Checks); failed > 0 {
-				it.checks, it.failed = fmt.Sprintf("%d failed", failed), true
-			} else if len(pr.Checks) > 0 {
-				it.checks = fmt.Sprintf("%d/%d", passed, len(pr.Checks))
-			}
+			it.checks, it.checksTone, it.checksIcon = pulls.ChecksBadge(pr.Checks)
 			out = append(out, it)
 		}
 	}
@@ -183,6 +180,8 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 					Notice(theme.ToneWarning, "Not connected to the hub. This list may be out of date.")
 				} else if why := lists.Get().Problem; why != "" {
 					Notice(theme.ToneDanger, "Some lists couldn't be loaded. "+why)
+				} else if missing := lists.Get().Missing; missing != "" {
+					Label(Meta, missing, style.Color{}).Style(style.Padding(0, 4))
 				}
 			})
 		})
@@ -232,7 +231,7 @@ func renderPullsEmpty(st *state.AppState, ps *pullsUI, ls pulls.ListState, refre
 			})
 		}})
 	default:
-		EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "No pull requests", Body: "They come from the gh CLI on the hub's machine, for each project there.", Action: again})
+		EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "No pull requests", Body: cmp.Or(ls.Missing, "They come from the gh CLI on the hub's machine, for each project there."), Action: again})
 	}
 }
 
@@ -291,10 +290,8 @@ func renderPullRow(it pullItem, open func()) {
 				Label(RowTitle, it.title, style.Color{}).Style(style.MaxLines(2))
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 					theme.Tabular(Label(Meta, it.meta, style.Color{})).Style(style.SingleLine(true), style.Shrink(1))
-					if it.failed {
-						Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneDanger, Label: it.checks})
-					} else if it.checks != "" {
-						Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneSuccess, Icon: "checkmark", Label: it.checks})
+					if it.checks != "" {
+						Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: it.checksTone, Icon: it.checksIcon, Label: it.checks})
 					}
 				})
 				Label(Meta, it.where, style.Color{}).Style(style.SingleLine(true))

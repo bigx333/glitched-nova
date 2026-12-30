@@ -170,7 +170,7 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 	archive := threadMenuRows(st, sh, st.Threads[0])
 	archive[len(archive)-1].do()
 	advanceFrames(tt, time.Second)
-	if !slices.Equal(be.archived, []string{"th-1"}) || sh.ActiveThreadID != "" {
+	if !slices.Equal(be.archived, []string{"th-1"}) || sh.ActiveThreadID != "" || !tt.HasText("Archived") {
 		t.Fatalf("archived %q, still on %q", be.archived, sh.ActiveThreadID)
 	}
 }

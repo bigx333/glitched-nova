@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +49,15 @@ func TestPRListUnknownProjectFailsWithoutRunningGH(t *testing.T) {
 	}
 	if _, statErr := os.Stat(ran); statErr == nil {
 		t.Fatal("gh ran without the project's repository path")
+	}
+
+	gone := filepath.Join(t.TempDir(), "gone")
+	_, err = cli.PRList(ctx, protocol.PRListParams{RepoPath: gone})
+	if err == nil || !strings.Contains(err.Error(), protocol.ProjectFolderMissing+": "+gone) {
+		t.Fatalf("pr.list for a missing folder: err = %v", err)
+	}
+	if _, statErr := os.Stat(ran); statErr == nil {
+		t.Fatal("gh ran for a missing folder")
 	}
 
 	cloudProj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{

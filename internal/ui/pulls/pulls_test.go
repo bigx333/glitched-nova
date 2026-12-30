@@ -6,6 +6,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 func TestPullRepoNames(t *testing.T) {
@@ -49,5 +50,42 @@ func TestAnswerOfTheLastHubIsDropped(t *testing.T) {
 	}
 	if m.Busy("a/b#1")() {
 		t.Fatal("it stays busy")
+	}
+}
+
+func TestChecks(t *testing.T) {
+	list := func(conclusions ...string) (out []protocol.PullCheck) {
+		for _, c := range conclusions {
+			out = append(out, protocol.PullCheck{Conclusion: c})
+		}
+		return out
+	}
+	for _, c := range []struct {
+		checks []protocol.PullCheck
+		label  string
+		tone   theme.Tone
+		icon   string
+	}{
+		{nil, "", theme.ToneNeutral, ""},
+		{list("SUCCESS", "skipped", "neutral", "cancelled"), "4/4", theme.ToneSuccess, "checkmark"},
+		{list("success", ""), "1/2", theme.ToneWarning, "clock"},
+		{list("success", "", "startup_failure", "TIMED_OUT"), "2 failed", theme.ToneDanger, ""},
+	} {
+		if label, tone, icon := ChecksBadge(c.checks); label != c.label || tone != c.tone || icon != c.icon {
+			t.Errorf("%v: %q %v %q", c.checks, label, tone, icon)
+		}
+	}
+	for conclusion, want := range map[string]string{"success": "checkmark", "timed_out": "xmark", "": "clock", "skipped": "minus"} {
+		if _, icon := CheckTone(protocol.PullCheck{Conclusion: conclusion}); icon != want {
+			t.Errorf("a check that is %q has %q", conclusion, icon)
+		}
+	}
+}
+
+func TestConflicts(t *testing.T) {
+	for mergeable, want := range map[string]string{"MERGEABLE": "None", "CONFLICTING": "With main", "UNKNOWN": "", "": ""} {
+		if got := Conflicts(&protocol.PullRequest{Mergeable: mergeable, BaseBranch: "main"}); got != want {
+			t.Errorf("%q: %q", mergeable, got)
+		}
 	}
 }
