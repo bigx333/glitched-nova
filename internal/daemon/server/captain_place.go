@@ -73,17 +73,23 @@ func (pl *placements) place(hostID string, crew bool, check func() error) (done 
 func (pl *placements) arriving(hostID string, crew bool) bool {
 	pl.mu.Lock()
 	defer pl.mu.Unlock()
-	return slices.ContainsFunc(pl.arrivals[hostID], func(a *arrival) bool { return a.crew == crew && time.Since(a.since) < captainMakeLimit })
+	return slices.ContainsFunc(pl.arrivals[hostID], func(a *arrival) bool { return a.crew == crew && stillMade(a.since) })
 }
+
+// stillMade reports whether a thread placed at since may still be on its way.
+func stillMade(since time.Time) bool { return time.Since(since) < captainMakeLimit }
 
 // captainNote is what a VM asked for a Captain that it makes on its own. After
 // it said that this is over there is no done.
-type captainNote struct{ done func() }
+type captainNote struct {
+	since time.Time // no later than its arrival
+	done  func()
+}
 
 // hold calls done at letGo of key or after captainMakeLimit. A key that is held
 // already stays as it is, and one that was let go before is refused.
-func (pl *placements) hold(key string, done func()) error {
-	note := &captainNote{done}
+func (pl *placements) hold(key string, since time.Time, done func()) error {
+	note := &captainNote{since, done}
 	if old, seen := pl.onVMs.LoadOrStore(key, note); seen {
 		done()
 		if old.(*captainNote).done == nil {
@@ -101,7 +107,7 @@ func (pl *placements) hold(key string, done func()) error {
 
 func (pl *placements) holds(key string) bool {
 	note, seen := pl.onVMs.Load(key)
-	return seen && note.(*captainNote).done != nil
+	return seen && note.(*captainNote).done != nil && stillMade(note.(*captainNote).since)
 }
 
 // letGo can come before hold, if the VM didn't wait for the answer.
@@ -169,6 +175,7 @@ func (s *Server) answerCaptainAsk(ctx context.Context, hostID string, ask captai
 		s.placements.letGo(ask.key(hostID))
 		return nil, nil
 	}
+	since := time.Now()
 	done, err := s.placeCaptain(ctx, hostID, "")
 	if err == nil {
 		err = s.enterSandbox(ctx, hostID, "hub.captain.create")
@@ -177,5 +184,5 @@ func (s *Server) answerCaptainAsk(ctx context.Context, hostID string, ask captai
 		done()
 		return nil, err
 	}
-	return nil, s.placements.hold(ask.key(hostID), done)
+	return nil, s.placements.hold(ask.key(hostID), since, done)
 }

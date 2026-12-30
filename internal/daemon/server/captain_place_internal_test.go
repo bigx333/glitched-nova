@@ -18,7 +18,7 @@ func TestCaptainNotesWithOneID(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := pl.hold("vm ask", done); (err != nil) != refused {
+			if err := pl.hold("vm ask", time.Now(), done); (err != nil) != refused {
 				t.Errorf("asked %s: %v", when, err)
 			}
 			pl.mu.Lock()
@@ -50,8 +50,33 @@ func TestCaptainNotesWithOneID(t *testing.T) {
 
 		pl.letGo("vm early")
 		done, err := pl.place("vm", false, func() error { return nil })
-		if err != nil || pl.hold("vm early", done) == nil || pl.arriving("vm", false) {
+		if err != nil || pl.hold("vm early", time.Now(), done) == nil || pl.arriving("vm", false) {
 			t.Error("a question whose end came first has a note")
+		}
+	})
+}
+
+// Crew may come once a Captain takes too long. Its note counts no longer than that,
+// also while it waits to be cleaned up.
+func TestCaptainNoteEndsWithItsPlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pl := newPlacements()
+		since := time.Now()
+		done, err := pl.place("vm", false, func() error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute) // as while the hub wakes the VM
+		if err := pl.hold("vm ask", since, done); err != nil {
+			t.Fatal(err)
+		}
+		for _, at := range []time.Duration{captainMakeLimit - time.Second, captainMakeLimit, captainMakeLimit + time.Second, captainMakeLimit + 2*time.Minute} {
+			time.Sleep(time.Until(since.Add(at)))
+			synctest.Wait()
+			want := at < captainMakeLimit
+			if held, blocks := pl.holds("vm ask"), pl.arriving("vm", false); held != want || blocks != want {
+				t.Errorf("after %v: held %v, crew kept off %v, want %v", at, held, blocks, want)
+			}
 		}
 	})
 }
