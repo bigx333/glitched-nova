@@ -18,6 +18,7 @@ type ArchivedCrew struct {
 	// crew only become archived by leaving it, so nothing else needs a fetch.
 	members, asked string
 	loading        bool
+	outdated       bool // a thread was deleted or brought back during the fetch
 }
 
 // ArchivedCrewOf returns what is known of the Captain's archived crew.
@@ -82,7 +83,7 @@ func (s *AppState) removeReadCopies(id string) {
 		return slices.DeleteFunc(list, func(t protocol.Thread) bool { return t.ID == id })
 	}
 	for _, crew := range s.archivedCrew {
-		crew.List = without(crew.List)
+		crew.List, crew.outdated = without(crew.List), true
 	}
 	for of, read := range s.crewReads {
 		read.Children, read.Crew = without(read.Children), without(read.Crew)
@@ -114,8 +115,7 @@ func (s *AppState) LoadArchivedCrew(captainID, members string, fresh bool) {
 	if th, _ := s.FindThread(captainID); th != nil && th.HostID != "" {
 		params.HostID = th.HostID
 	}
-	a.loading, a.asked = true, members
-	removed := s.ThreadsRemoved()
+	a.loading, a.outdated, a.asked = true, false, members
 	hub, run := s.OnHub(s.RunAsync)
 	var res protocol.ThreadListResult
 	run(15*time.Second, func(ctx context.Context) error {
@@ -124,8 +124,8 @@ func (s *AppState) LoadArchivedCrew(captainID, members string, fresh bool) {
 		a.loading, a.Err = false, ""
 		if err != nil {
 			a.Err = err.Error()
-		} else if s.ThreadsRemoved() != removed {
-			a.asked = "" // It may still have the one that is gone.
+		} else if a.outdated {
+			a.asked = ""
 		} else {
 			a.List = slices.DeleteFunc(res.Threads, func(t protocol.Thread) bool { return !t.Archived })
 		}
