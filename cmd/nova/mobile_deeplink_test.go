@@ -17,6 +17,7 @@ import (
 )
 
 type stubMobileHubController struct {
+	during       func() // happens while the app connects
 	mu           sync.Mutex
 	addCalls     []state.HubConnectParams
 	addResult    state.HubProfileView
@@ -42,6 +43,9 @@ func (s *stubMobileHubController) AddAndConnectHub(_ context.Context, params sta
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.addCalls = append(s.addCalls, params)
+	if s.during != nil {
+		s.during()
+	}
 	if s.addErr != nil {
 		return state.HubProfileView{}, s.addErr
 	}
@@ -196,6 +200,13 @@ func TestAPairingLinkIsConfirmed(t *testing.T) {
 	frames(200 * time.Millisecond)
 	warns("mine.example.com")
 
+	// Nothing changes while the app connects.
+	ctrl.during = func() {
+		applyMobileDeepLink("nova://pair?url=https%3A%2F%2Fevil.example.com&code=NOVA-9999-9999", st, sh)
+		if sh.HubURL != "https://mine.example.com" || sh.HubPairingCode != "NOVA-0000-0000" || len(st.Toasts) != 1 {
+			t.Errorf("a link during a connect leaves %q and %q, toasts %+v", sh.HubURL, sh.HubPairingCode, st.Toasts)
+		}
+	}
 	at = connectButton(t, tt)
 	tt.FingerDown(at)
 	tt.Frame()
@@ -205,12 +216,6 @@ func TestAPairingLinkIsConfirmed(t *testing.T) {
 		t.Fatalf("Connect made the calls %+v", calls)
 	}
 
-	// Nothing changes while the app connects.
-	sh.HubConnectBusy, sh.HubURL = true, "https://mine.example.com"
-	applyMobileDeepLink("nova://pair?url=https%3A%2F%2Fevil.example.com&code=NOVA-0000-0000", st, sh)
-	if sh.HubURL != "https://mine.example.com" || len(st.Toasts) != 1 {
-		t.Errorf("a link during a connect leaves %q, toasts %+v", sh.HubURL, st.Toasts)
-	}
 }
 
 // A link that names no hub, or one in a way that could mislead, fills in

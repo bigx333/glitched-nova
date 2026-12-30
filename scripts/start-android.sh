@@ -734,8 +734,8 @@ send_pair_intent() {
 }
 
 # A link never pairs by itself: it fills in the form, and Connect is to be
-# tapped. This taps it for a hub on this computer, once the form says that
-# Connect leads there. Should another link change the form after that, Connect
+# tapped. This taps it for a hub on this computer, once the form has its address
+# and its code, and says that Connect leads there. Should another link change the form after that, Connect
 # takes no tap for a moment.
 tap_connect() {
   local serial="$1"
@@ -753,6 +753,10 @@ tap_connect() {
     # The only such line: a hub's name could read like one too.
     offers="$(grep -F "A link filled this in." <<<"${screen}" || true)"
     if [[ "${offers}" == *$'\n'* || "${offers}" != *"\"A link filled this in. Tap Connect only if you know the hub at ${host}.\""* ]]; then
+      continue
+    fi
+    # Another app doesn't know the code of this hub.
+    if [[ "${screen}" != *" text=\"${TARGET_HUB_URL}\""* || "${screen}" != *" text=\"${PAIR_CODE}\""* ]]; then
       continue
     fi
     button="$(grep -E '(text|content-desc)="Connect"' <<<"${screen}" | grep -F 'enabled="true"' \
