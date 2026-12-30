@@ -118,7 +118,7 @@ func TestChildThreadsAskForNoCredentials(t *testing.T) {
 	// Its machine would take the card, but the hub can't look up whose child it is.
 	at := startTestServer(t)
 	connectTo(t, e.srv, at)
-	far, err := at.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Far", ParentThreadID: "thr_parent", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	far, err := at.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Far", Kind: protocol.ThreadKindSubagent, ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
 	if err != nil {
 		t.Fatal(err)
 	}
