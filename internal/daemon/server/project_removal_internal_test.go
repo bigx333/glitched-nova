@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os/exec"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,6 +96,8 @@ func TestProjectRemovalDoesNotFailWithItsSync(t *testing.T) {
 
 	// GitHub takes longer to answer a write than the client waits.
 	asked, answer := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(release)
 	gh.Do(func() {
 		gh.CutOff = func(*http.Request) bool {
 			select {
@@ -122,7 +125,7 @@ func TestProjectRemovalDoesNotFailWithItsSync(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("the removal waits for GitHub")
 	}
-	close(answer)
+	release()
 	<-done
 
 	// The answer of the write isn't lost, and nothing goes out after it.

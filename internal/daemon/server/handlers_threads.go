@@ -195,11 +195,10 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if hostID := s.resolveProjectHost(ctx, p.ID); hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectDelete, p)
 		}
-		if err := s.store.DeleteProject(ctx, p.ID, false); err != nil {
+		if err := s.issueSync.Archive(ctx, p.ID); err != nil {
 			return nil, err
 		}
-		// It is gone now, so nothing from here on may fail or wait.
-		s.issueSync.Archived(p.ID)
+		// It is gone now, also for a client that has left.
 		s.engine.EmitHint(context.WithoutCancel(ctx), protocol.TableProjects, protocol.HintDelete, p.ID, protocol.HintScopes{ProjectID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 

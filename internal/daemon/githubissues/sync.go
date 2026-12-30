@@ -123,14 +123,18 @@ func (y *Syncer) Stop(ctx context.Context, projectID string) error {
 	return nil
 }
 
-// Archived ends what is on its way for a project whose sync the store turned
-// off as it archived it. Unlike Stop it can't fail and doesn't wait: a write to
-// GitHub that is on its way still stores its answer, and Start waits for that.
-func (y *Syncer) Archived(projectID string) {
+// Archive archives a project, which turns its sync off with it. An error means
+// that neither happened. Unlike Stop it doesn't wait for a write to GitHub that is
+// on its way: that still stores its answer, and Start waits for it.
+func (y *Syncer) Archive(ctx context.Context, projectID string) error {
 	y.turn.Lock()
-	y.stops[projectID]++
-	y.turn.Unlock()
+	defer y.turn.Unlock()
+	if err := y.store.DeleteProject(ctx, projectID, false); err != nil {
+		return err
+	}
+	y.stops[projectID]++ // for a Start that is on its way
 	y.end(projectID)
+	return nil
 }
 
 // drain ends a run over a project and waits for it.
