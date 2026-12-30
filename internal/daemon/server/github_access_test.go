@@ -81,13 +81,13 @@ exit 1
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := &sandboxgithub.Setup{DataDir: g.boxDir, Novad: exe}
-	if err := setup.Prepare(os.LookupEnv); err != nil {
+	setup := &sandboxgithub.Setup{DataDir: g.boxDir, Novad: exe, Machine: os.DevNull}
+	if err := setup.Prepare(); err != nil {
 		t.Fatal(err)
 	}
 	g.box = startGitEnvServer(t, server.Config{DataDir: g.boxDir, SandboxGitHub: setup})
 	home := t.TempDir()
-	base := map[string]string{"HOME": home, "PATH": bin + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+	base := map[string]string{"HOME": home, "PATH": bin + ":" + os.Getenv("PATH"), "GIT_TERMINAL_PROMPT": "0"}
 	for k, v := range setup.Env(func(k string) string { return base[k] }) {
 		base[k] = v
 	}
@@ -282,7 +282,7 @@ func TestUnmanagedHostGetsNoGitHubLogin(t *testing.T) {
 	exe, _ := os.Executable()
 	dir := t.TempDir()
 	setup := &sandboxgithub.Setup{DataDir: dir, Novad: exe}
-	if err := setup.Prepare(os.LookupEnv); err != nil {
+	if err := setup.Prepare(); err != nil {
 		t.Fatal(err)
 	}
 	other := startGitEnvServer(t, server.Config{DataDir: dir, SandboxGitHub: setup})

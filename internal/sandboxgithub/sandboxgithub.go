@@ -10,10 +10,10 @@ package sandboxgithub
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -60,6 +60,7 @@ func (r Reply) GoString() string { return r.String() }
 type Setup struct {
 	DataDir string // Of the sandbox's novad.
 	Novad   string // Absolute path of the novad binary.
+	Machine string // The machine's own system config of git. Empty means the usual one.
 }
 
 func (s Setup) dir() string       { return filepath.Join(s.DataDir, "github") }
@@ -68,7 +69,8 @@ func (s Setup) ghPath() string    { return filepath.Join(s.binDir(), "gh") }
 func (s Setup) gitConfig() string { return filepath.Join(s.dir(), "gitconfig") }
 
 // The hub's name and address are at git's system level, which the settings of
-// the user and of a repository go before.
+// the user and of a repository go before. systemConfig is made once, since
+// "git config --system" writes to it too. Only Nova writes identity.
 func (s Setup) identity() string     { return filepath.Join(s.dir(), "nova-identity") }
 func (s Setup) systemConfig() string { return filepath.Join(s.dir(), "gitconfig-system") }
 
@@ -81,7 +83,7 @@ func IsIdentity(origin string) bool {
 // Install prepares the files and changes the environment of this process, which
 // agents, terminals and novad's own git inherit.
 func (s Setup) Install() error {
-	if err := s.Prepare(os.LookupEnv); err != nil {
+	if err := s.Prepare(); err != nil {
 		return err
 	}
 	for k, v := range s.Env(os.Getenv) {
@@ -92,9 +94,8 @@ func (s Setup) Install() error {
 	return nil
 }
 
-// Prepare writes the wrapper and a first git config. lookup reads the
-// environment that Env adds to.
-func (s Setup) Prepare(lookup func(string) (string, bool)) error {
+// Prepare writes the wrapper and a first git config.
+func (s Setup) Prepare() error {
 	if err := os.MkdirAll(s.binDir(), 0o755); err != nil {
 		return err
 	}
@@ -103,21 +104,15 @@ func (s Setup) Prepare(lookup func(string) (string, bool)) error {
 	if err := writeFile(s.ghPath(), wrapper, 0o755); err != nil {
 		return err
 	}
-	if err := s.writeSystemConfig(lookup); err != nil {
-		return err
-	}
-	old, err := os.ReadFile(s.gitConfig())
-	if rest, user, ok := strings.Cut(string(old), "[user]\n"); ok {
-		// An older novad wrote the identity here. The hub may be away for long.
-		if err := writeFile(s.identity(), "[user]\n"+user, 0o644); err != nil {
-			return err
-		}
-		if err := writeFile(s.gitConfig(), rest, 0o644); err != nil {
+	if _, err := os.Stat(s.systemConfig()); err != nil {
+		text := fmt.Sprintf("[include]\n\tpath = %s\n\tpath = %s\n", gitQuote(s.identity()), gitQuote(cmp.Or(s.Machine, "/etc/gitconfig")))
+		if err := writeFile(s.systemConfig(), text, 0o644); err != nil {
 			return err
 		}
 	}
-	if err != nil {
-		// Until the hub says more, explain what is missing.
+	if old, err := os.ReadFile(s.gitConfig()); err != nil || strings.Contains(string(old), "[user]") {
+		// Until the hub says more, explain what is missing. An older novad had
+		// the identity here, where it went before everyone's.
 		if err := s.WriteGitConfig(Reply{Access: protocol.SandboxGitHubAccess{State: protocol.GitHubAccessDisconnected}}); err != nil {
 			return err
 		}
@@ -125,44 +120,23 @@ func (s Setup) Prepare(lookup func(string) (string, bool)) error {
 	return nil
 }
 
-// writeSystemConfig writes what git reads in place of the machine's own system
-// config: the hub's identity, and then that config.
-func (s Setup) writeSystemConfig(lookup func(string) (string, bool)) error {
-	machine, set := lookup("GIT_CONFIG_SYSTEM")
-	if machine == s.systemConfig() {
-		if _, err := os.Stat(machine); err == nil {
-			return nil // From a novad before this one, which knew the machine's.
-		}
-		set = false
-	}
-	if !set {
-		machine = "/etc/gitconfig"
-	}
-	want := "# Written by Nova.\n[include]\n\tpath = " + gitQuote(s.identity()) + "\n"
-	off, _ := lookup("GIT_CONFIG_NOSYSTEM")
-	if machine != "" && slices.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(off)) {
-		want += "\tpath = " + gitQuote(machine) + "\n"
-	}
-	// Git adds an include to the last such section.
-	const end = "# Below is what \"git config --system\" added.\n[include]\n"
-	old, _ := os.ReadFile(s.systemConfig())
-	_, added, _ := strings.Cut(string(old), end)
-	return writeFile(s.systemConfig(), want+end+added, 0o644)
-}
-
 // Env is what Install adds to the environment that getenv reads.
 func (s Setup) Env(getenv func(string) string) map[string]string {
 	n, _ := strconv.Atoi(getenv("GIT_CONFIG_COUNT"))
-	return map[string]string{
+	env := map[string]string{
 		"PATH":                                s.binDir() + string(os.PathListSeparator) + getenv("PATH"),
 		"GIT_CONFIG_COUNT":                    strconv.Itoa(n + 1),
 		"GIT_CONFIG_KEY_" + strconv.Itoa(n):   "include.path",
 		"GIT_CONFIG_VALUE_" + strconv.Itoa(n): s.gitConfig(),
-		"GIT_CONFIG_SYSTEM":                   s.systemConfig(),
-		"GIT_CONFIG_NOSYSTEM":                 "0", // Else git doesn't read that one either.
 		// The profile of a login shell may set PATH anew. Bash keeps functions.
 		"BASH_FUNC_gh%%": "() { " + shellQuote(s.ghPath()) + ` "$@"; }`,
 	}
+	// A machine with rules of its own for the system config keeps them, and
+	// goes without the hub's identity.
+	if getenv("GIT_CONFIG_NOSYSTEM") == "" && getenv("GIT_CONFIG_SYSTEM") == "" {
+		env["GIT_CONFIG_SYSTEM"] = s.systemConfig()
+	}
+	return env
 }
 
 func (s Setup) command(name string) string {
