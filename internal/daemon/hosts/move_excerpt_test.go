@@ -78,6 +78,15 @@ func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
 			},
 			has: []string{"    ```\n\n**user:**\n\nIs it done?"},
 		},
+		"a huge message with a long fence": {
+			write: func(t *testing.T, st *store.Store, id string) {
+				fence := strings.Repeat("~", 17)
+				say(t, st, id, fence+"\n"+strings.Repeat("code\n", 4000)+fence+"\n"+strings.Repeat("prose\n", 1700))
+				say(t, st, id, "Is it done?")
+			},
+			has:    []string{"**user:**\n\n_(This message is left out here. All of it is in the old thread.)_\n\n**user:**\n\nIs it done?"},
+			hasNot: []string{"~~~", "prose"}, left: "part of a long message",
+		},
 		"only a picture": {
 			write: func(t *testing.T, st *store.Store, id string) { say(t, st, id, "", "plan.png") },
 			has:   []string{"only in the old thread: plan.png"}, left: "attachments",

@@ -1382,7 +1382,7 @@ func conversationExcerpt(messages []protocol.Message) (excerpt string, earlier, 
 			}
 			text, shortened = shortenMiddle(text, limit), true
 		}
-		if fence := openFence(text); fence != "" { // The next message isn't part of it.
+		if fence := openFence(text); fence != "" && len(fence) <= maxFence { // The next message isn't part of it.
 			text += "\n" + fence
 		}
 		entries = append(entries, who+text)
@@ -1415,17 +1415,20 @@ func shortenMiddle(text string, limit int) string {
 	half := (limit - len(cut) - 2*(maxFence+1)) / 2
 	start, rest := text[:half], text[:len(text)-half]
 	end := strings.ToValidUTF8(text[len(rest):], "")
-	if fence := openFence(start); fence != "" {
-		start += "\n" + fence
+	atStart, atEnd := openFence(start), openFence(rest)
+	if max(len(atStart), len(atEnd)) > maxFence { // It can't be closed in the room there is.
+		return "_(This message is left out here. All of it is in the old thread.)_"
 	}
-	if fence := openFence(rest); fence != "" {
-		end = fence + "\n" + end
+	if atStart != "" {
+		start += "\n" + atStart
+	}
+	if atEnd != "" {
+		end = atEnd + "\n" + end
 	}
 	return strings.ToValidUTF8(start, "") + cut + end
 }
 
-// maxFence is the longest fence that openFence knows, so that closing one takes
-// little room.
+// maxFence is the longest fence that is closed, so that it takes little room.
 const maxFence = 16
 
 // openFence returns the fence of the Markdown code block that text ends in.
@@ -1442,7 +1445,7 @@ func openFence(text string) string {
 		}
 		run := line[:len(line)-len(info)]
 		switch {
-		case len(run) < 3 || len(run) > maxFence:
+		case len(run) < 3:
 		case open == "" && !strings.Contains(info, "`"):
 			open = run
 		case open != "" && info == "" && strings.HasPrefix(run, open):
