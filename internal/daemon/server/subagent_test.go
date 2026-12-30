@@ -322,6 +322,9 @@ func TestSubagentPeerDeactivationAndColdCacheOwnerFailClosed(t *testing.T) {
 		th, _ := peer1.Store().GetThread(ctx, nestedLocal.Thread.ID)
 		return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
 	}, "nested local did not settle")
+	// Only its machine says what it may do, so the hub takes it to be everything.
+	_, err = newAgentClient(t, hub, root.ID).SubagentMessage(ctx, protocol.SubagentMessageParams{ParentThreadID: localChild.Thread.ID, Ref: nestedLocal.Thread.ID, Message: "go on"})
+	wantRefusal(t, "to a subagent below one elsewhere", err, protocol.ErrCodeForbidden, "may do more than you")
 
 	nestedRemote, err := p1Client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: remoteDraft.Thread.ID, Title: "NestedRemote", Prompt: "remote", HostID: host2.ID, ProviderID: provider.MockDriverID})
 	if err != nil {
