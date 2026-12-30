@@ -77,7 +77,7 @@ func (st *viewState) syncTable(r *blockRow, j int, base spanStyle) {
 			if !ok || built && (cw.rev != cb.Revision() || cw.end != cb.End || cb.Healed() || !cr.para.fading) {
 				// As wide as what the cell shows: its spans, code in its
 				// own font, and its objects.
-				cw = cellWidth{cb.Revision(), cb.End, st.measure(&cr.para, s)}
+				cw = cellWidth{cb.Revision(), cb.End, st.measure(&cr.para, s, rb.Header)}
 				ts.cells[cr] = cw
 			}
 			k := cells.n
@@ -98,8 +98,9 @@ func (st *viewState) syncTable(r *blockRow, j int, base spanStyle) {
 	}
 }
 
-// measure returns the width of paragraph p in base style s, on one line.
-func (st *viewState) measure(p *para, s spanStyle) float32 {
+// measure returns the width of paragraph p in base style s, on one line, as a
+// header if it is one.
+func (st *viewState) measure(p *para, s spanStyle, header bool) float32 {
 	th := &st.th
 	spans := p.spans
 	if len(p.objects) > 0 {
@@ -111,7 +112,11 @@ func (st *viewState) measure(p *para, s spanStyle) float32 {
 			}
 		}
 	}
-	l := st.c.ShapeRichText(spans, style.Of(style.Font(th.Font), style.FontSize(th.FontSize), style.FontWeight(s.weight)), 0)
+	text := style.Of(style.Font(th.Font), style.FontSize(th.FontSize), style.FontWeight(s.weight))
+	if header {
+		text = style.Of(text, th.headerText())
+	}
+	l := st.c.ShapeRichText(spans, text, 0)
 	return l.Width
 }
 
@@ -172,8 +177,7 @@ func (st *viewState) table(r *blockRow) {
 							}
 							s := style.TextAlign(align)
 							if header {
-								cap := theme.Caption.Spec()
-								s = style.Of(s, style.FontSize(cap.Size), style.FontWeight(style.Weight(cap.Weight)), style.LetterSpacing(cap.Tracking), style.TextColor(th.Muted))
+								s = style.Of(s, th.headerText())
 							}
 							st.text(cell, s)
 						})
@@ -190,6 +194,13 @@ func (th *Theme) tableHeader(s spanStyle) spanStyle {
 	cap := theme.Caption.Spec()
 	s.weight, s.size, s.color = style.Weight(cap.Weight), cap.Size, th.Muted
 	return s
+}
+
+// headerText is the same for all of a cell, with the room between letters that
+// a span doesn't have.
+func (th *Theme) headerText() style.Attr {
+	cap := theme.Caption.Spec()
+	return style.Of(style.FontSize(cap.Size), style.FontWeight(style.Weight(cap.Weight)), style.LetterSpacing(cap.Tracking), style.TextColor(th.Muted))
 }
 
 // spansText returns the text of spans.

@@ -163,9 +163,12 @@ func attachSidebarReorderTarget(st *state.AppState, row ui.Element, target sideb
 			moveThreadToFolder(st, drag.ThreadID, target.folderID)
 		}
 		groupIDs := reorderGroupIDs(st, target, time.Now())
-		if st.ReorderSidebarThread(groupIDs, drag.ThreadID, target.threadID, dropEdge, target.isCaptain, filing) {
-			persistShellLayoutPrefs(st)
+		if st.Sidebar.Mode == state.SidebarModeActivity && !target.isCaptain {
+			groupIDs = st.WithHiddenSiblings(groupIDs, false) // a section has only some of a project or folder
 		}
+		st.MoveSidebarThread(groupIDs, drag.ThreadID, target.threadID, dropEdge, target.isCaptain, filing, func(err error) {
+			st.PushToast(state.ToastError, "Order not changed", err.Error())
+		})
 	})
 }
 

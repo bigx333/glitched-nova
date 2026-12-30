@@ -81,8 +81,8 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 	s.contextSheet.Set(false)
 	s.contents.open.Set(false)
 	s.workSheet.Set(false)
-	s.gitQuestion++ // The answer is of this hub.
-	s.gitAsked = projectFolder{}
+	s.gitLookup.forget() // The answer is of this hub.
+	s.captainGit.forget()
 	s.threadMenu.open.Set(false)
 	s.message.leaveHub()
 	s.tool.leaveHub()
@@ -182,6 +182,7 @@ type hubForms struct {
 	NewCaptainEffort      protocol.ReasoningEffort
 	NewCaptainSpeed       protocol.ModelSpeed
 	NewCaptainPermission  protocol.PermissionMode
+	NewCaptainWork        WorkPick
 	NewCaptainBusy        bool
 	NewCaptainError       string
 	NewCaptainHostProvs   map[string]bool

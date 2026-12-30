@@ -565,7 +565,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if link, err := s.store.CrewLink(ctx, p.ThreadID); err == nil && link.CaptainID == captainID && !s.isRemoteHost(link.HostID) {
 			s.sendCrewRules(ctx, p.ThreadID, link.HostID)
 		}
-		ctx = withRPCScope(ctx, protocol.ScopeAgent) // No more rights than the thread has.
+		ctx = withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), call.ThreadID) // No more rights than the thread has.
 		return pass(p.ThreadID, p)
 	case protocol.MethodThreadNotify:
 		p, err := decodeParams[protocol.ThreadNotifyParams](call.Params)

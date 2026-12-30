@@ -152,6 +152,7 @@ type Manager struct {
 	pinnedHostIDs   map[string]string
 	unpinnedAutoIDs map[string]bool
 	memHosts        map[string]protocol.Host // fallback only when cfg.Store == nil
+	projectIDs      sync.Map                 // host ID to *projectIDs
 
 	hostLocksMu sync.Mutex
 	hostLocks   map[string]chan struct{} // holds one value while locked
@@ -980,6 +981,11 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
 
+	ids, err := m.readProjectIDs(ctx, host.ID)
+	if err != nil {
+		peerCancel()
+		return cleanupOnFailure(err)
+	}
 	pc.first, pc.known = bootstrapCfg, strings.TrimSpace(health.HostID) != ""
 
 	var connected atomic.Bool
@@ -1002,6 +1008,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			return cfg, err
 		},
 		HTTPClient: m.httpClient,
+		Incoming:   func(b []byte) []byte { return ids.now.Load().in.swap(b) },
+		Outgoing:   func(b []byte) []byte { return ids.now.Load().out.swap(b) },
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {

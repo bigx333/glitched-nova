@@ -31,9 +31,28 @@ func (s *AppState) OnHub(run RunCall) (Backend, RunCall) {
 	}
 }
 
-// KnownThread is FindThread that finds crew known only from a Captain's roster
-// as well.
+// CanRetry reports whether a message of a thread can be answered again: a retry
+// stops what the agent does, also one that is on its way.
+func (s *AppState) CanRetry(threadID string) bool {
+	_ = s.Track(DomainThreads)
+	if s.Retries.Has(threadID)() {
+		return false
+	}
+	th, ok := s.KnownThread(threadID)
+	return !ok || !th.AtWork() && th.Status != protocol.ThreadStatusWaiting
+}
+
+// KnownThread is FindThread that finds threads known only from a Captain's
+// roster, or from what a page asked the hub for, as well. The latest counts.
 func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
+	if th := s.readOne(id); th != nil {
+		return th, true
+	}
+	return s.listedThread(id)
+}
+
+// listedThread finds a thread in the lists and the rosters.
+func (s *AppState) listedThread(id string) (*protocol.Thread, bool) {
 	if th, ok := s.FindThread(id); ok {
 		return th, true
 	}

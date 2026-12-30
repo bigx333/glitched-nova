@@ -28,8 +28,15 @@ type WorkPick struct {
 
 // pickedWork adds what was picked for the project of p to it.
 func (s *Shell) pickedWork(st *state.AppState, p protocol.ThreadCreateParams) protocol.ThreadCreateParams {
-	pick := s.DraftWork
-	if s.DraftSettingsOf != "" || p.ProjectID == "" || pick.ProjectID != p.ProjectID || !st.SameHost(pick.HostID, p.HostID) {
+	if s.DraftSettingsOf != "" {
+		return p
+	}
+	return s.DraftWork.on(st, p)
+}
+
+// on adds the pick to p if it was made for the project of p.
+func (pick WorkPick) on(st *state.AppState, p protocol.ThreadCreateParams) protocol.ThreadCreateParams {
+	if p.ProjectID == "" || pick.ProjectID != p.ProjectID || !st.SameHost(pick.HostID, p.HostID) {
 		return p
 	}
 	p.BaseBranch = pick.Branch
@@ -44,11 +51,38 @@ func (s *Shell) pickWork(st *state.AppState, edit func(*WorkPick)) {
 	if s.DraftSettingsOf != "" {
 		s.forgetPicks()
 	}
+	s.newChatWork(st).change(st, s, edit)
+}
+
+// workStart is something new whose worktree and branch can be picked.
+type workStart struct {
+	p    protocol.ThreadCreateParams // it would start with now
+	proj *protocol.Project           // that it works in, or nil
+	pick *WorkPick
+	git  *gitLookup
+	now  func(*state.AppState) protocol.ThreadCreateParams // p, once more
+	edit func(st *state.AppState, edit func(*WorkPick))
+}
+
+func (s *Shell) newChatWork(st *state.AppState) workStart {
 	p := s.newThreadParams(st)
-	if s.DraftWork.ProjectID != p.ProjectID || !st.SameHost(s.DraftWork.HostID, p.HostID) {
-		s.DraftWork = WorkPick{HostID: p.HostID, ProjectID: p.ProjectID}
+	return workStart{p, s.draftProject(st, p), &s.DraftWork, &s.gitLookup, s.newThreadParams, s.pickWork}
+}
+
+// shownWork is what the sheet of the worktree and branch is about: the new
+// Captain while its sheet is open, and else the new chat.
+func (s *Shell) shownWork(st *state.AppState) workStart {
+	if s.NewCaptainSheetOpen {
+		return s.newCaptainWork(st)
 	}
-	edit(&s.DraftWork)
+	return s.newChatWork(st)
+}
+
+func (w workStart) change(st *state.AppState, s *Shell, edit func(*WorkPick)) {
+	if w.pick.ProjectID != w.p.ProjectID || !st.SameHost(w.pick.HostID, w.p.HostID) {
+		*w.pick = WorkPick{HostID: w.p.HostID, ProjectID: w.p.ProjectID}
+	}
+	edit(w.pick)
 	s.touch()
 }
 
@@ -57,13 +91,17 @@ func worktreesFor(st *state.AppState, p protocol.ThreadCreateParams) []protocol.
 	return slices.DeleteFunc(st.WorktreesForProject(p.ProjectID), func(wt protocol.Worktree) bool { return !st.SameHost(wt.HostID, p.HostID) })
 }
 
-// worktreeGone reports whether the worktree that was picked for the new chat p
-// was archived or deleted since. Its folder may still be there, or another
-// worktree in its place. The pick stays until the user opens the sheet, so that
-// nothing starts elsewhere unseen.
 func (s *Shell) worktreeGone(st *state.AppState, p protocol.ThreadCreateParams) bool {
-	return p.WorktreeMode == "existing_worktree" && !slices.ContainsFunc(worktreesFor(st, p), func(wt protocol.Worktree) bool {
-		return wt.Path == p.WorktreePath && (s.DraftWork.Created == 0 || s.DraftWork.Created == wt.CreatedAt.UnixNano())
+	return workStart{p: p, pick: &s.DraftWork}.gone(st)
+}
+
+// gone reports whether the worktree that was picked was archived or deleted
+// since. Its folder may still be there, or another worktree in its place. The
+// pick stays until the user opens the sheet, so that nothing starts elsewhere
+// unseen.
+func (w workStart) gone(st *state.AppState) bool {
+	return w.p.WorktreeMode == "existing_worktree" && !slices.ContainsFunc(worktreesFor(st, w.p), func(wt protocol.Worktree) bool {
+		return wt.Path == w.p.WorktreePath && (w.pick.Created == 0 || w.pick.Created == wt.CreatedAt.UnixNano())
 	})
 }
 
@@ -72,6 +110,10 @@ func (s *Shell) draftProject(st *state.AppState, p protocol.ThreadCreateParams) 
 	if s.currentChatThreadID(st) != "" || p.ProjectID == "" {
 		return nil
 	}
+	return projectOf(st, p)
+}
+
+func projectOf(st *state.AppState, p protocol.ThreadCreateParams) *protocol.Project {
 	projects := st.ProjectsForHost(p.HostID)
 	if i := slices.IndexFunc(projects, func(pr protocol.Project) bool { return pr.ID == p.ProjectID }); i >= 0 {
 		return &projects[i]
@@ -79,11 +121,11 @@ func (s *Shell) draftProject(st *state.AppState, p protocol.ThreadCreateParams) 
 	return nil
 }
 
-// workPlace says where in its project the new chat p works. The branch is only
-// named when it was picked.
-func (s *Shell) workPlace(st *state.AppState, p protocol.ThreadCreateParams) string {
-	from := ""
-	if picked := s.pickedWork(st, protocol.ThreadCreateParams{HostID: p.HostID, ProjectID: p.ProjectID}).BaseBranch; picked != "" {
+// place says where in its project it works. The branch is only named when it was
+// picked.
+func (w workStart) place(st *state.AppState) string {
+	p, from := w.p, ""
+	if w.pick.on(st, protocol.ThreadCreateParams{HostID: p.HostID, ProjectID: p.ProjectID}).BaseBranch != "" {
 		from = "from " + p.BaseBranch
 	}
 	switch {
@@ -91,7 +133,7 @@ func (s *Shell) workPlace(st *state.AppState, p protocol.ThreadCreateParams) str
 		return strings.TrimSpace("New sandbox " + from)
 	case p.WorktreeMode == "worktree":
 		return strings.TrimSpace("New worktree " + from)
-	case s.worktreeGone(st, p):
+	case w.gone(st):
 		return "The worktree is gone"
 	case p.WorktreeMode == "existing_worktree":
 		for _, wt := range worktreesFor(st, p) {
@@ -108,16 +150,18 @@ func renderWorkButton(st *state.AppState, s *Shell) {
 	workButton(func() string {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = s.track()
-		return s.workPlace(st, s.newThreadParams(st))
-	}, func() {
-		p := s.newThreadParams(st)
-		if s.worktreeGone(st, p) {
-			s.pickWork(st, func(w *WorkPick) { w.Mode, w.Path, w.Created = "", "", 0 })
-		}
-		s.askProjectGit(st, folderOf(st, p.HostID, p.ProjectID)) // there may be new branches
-		s.workSearch.Set("")
-		s.workSheet.Set(true)
-	})
+		return s.newChatWork(st).place(st)
+	}, func() { s.openWorkSheet(st) })
+}
+
+func (s *Shell) openWorkSheet(st *state.AppState) {
+	w := s.shownWork(st)
+	if w.gone(st) {
+		w.edit(st, func(w *WorkPick) { w.Mode, w.Path, w.Created = "", "", 0 })
+	}
+	w.git.ask(st, s, folderOf(st, w.p.HostID, w.p.ProjectID), w.now) // there may be new branches
+	s.workSearch.Set("")
+	s.workSheet.Set(true)
 }
 
 func workButton(place func() string, open func()) {
@@ -141,15 +185,13 @@ const workRowsShown = 40
 // renderWorkSheet lets a new chat work in a new worktree, the checkout or a
 // worktree that is there, and picks the branch that something new starts from.
 func renderWorkSheet(st *state.AppState, s *Shell) {
-	shown := func() (protocol.ThreadCreateParams, *protocol.Project) {
+	shown := func() workStart {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		_ = s.track()
-		p := s.newThreadParams(st)
-		return p, s.draftProject(st, p)
+		return s.shownWork(st)
 	}
 	ui.Watch(func() bool {
-		_, proj := shown()
-		return s.workSheet.Get() && proj == nil // another chat was opened
+		return s.workSheet.Get() && shown().proj == nil // another chat was opened
 	}, func(gone, _ bool) {
 		if gone {
 			s.workSheet.Set(false)
@@ -157,15 +199,15 @@ func renderWorkSheet(st *state.AppState, s *Shell) {
 	})
 	Sheet(s.workSheet, SheetSpec{Detents: []float32{0.78}, Title: "Worktree and branch"}, func() {
 		workSheetBody(s.workSearch, func() int {
-			p, proj := shown()
-			if proj == nil {
+			w := shown()
+			if w.proj == nil {
 				return 0
 			}
-			primary, worktree := thread.BaseBranchMenuGroups(st, proj, s.gitOf(st, p).Branches, p.BaseBranch)
-			return len(worktreesFor(st, p)) + len(primary) + len(worktree)
+			primary, worktree := thread.BaseBranchMenuGroups(st, w.proj, w.git.of(st, w.p).Branches, w.p.BaseBranch)
+			return len(worktreesFor(st, w.p)) + len(primary) + len(worktree)
 		}, func(l *workList) {
-			if p, proj := shown(); proj != nil {
-				s.renderWorkChoices(st, p, proj, l)
+			if w := shown(); w.proj != nil {
+				renderWorkChoices(st, w, l)
 			}
 		})
 	})
@@ -272,15 +314,16 @@ func (l *workList) branches(key, title string, names []string, note func(branch 
 	})
 }
 
-func (s *Shell) renderWorkChoices(st *state.AppState, p protocol.ThreadCreateParams, proj *protocol.Project, l *workList) {
-	git, cloud := s.gitOf(st, p), st.IsCloudProviderHost(p.HostID)
+func renderWorkChoices(st *state.AppState, start workStart, l *workList) {
+	p, proj := start.p, start.proj
+	git, cloud := start.git.of(st, p), st.IsCloudProviderHost(p.HostID)
 	if !cloud {
 		path := ""
 		if p.WorktreeMode == "existing_worktree" {
 			path = p.WorktreePath
 		}
 		l.folders(!git.OneFolder, worktreesFor(st, p), p.WorktreeMode, path, func(mode string, wt protocol.Worktree) {
-			s.pickWork(st, func(w *WorkPick) {
+			start.edit(st, func(w *WorkPick) {
 				w.Mode, w.Path, w.Created = mode, wt.Path, 0
 				if wt.Path != "" {
 					w.Created = wt.CreatedAt.UnixNano()
@@ -291,7 +334,7 @@ func (s *Shell) renderWorkChoices(st *state.AppState, p protocol.ThreadCreatePar
 	if cloud || p.WorktreeMode == "worktree" {
 		primary, worktree := thread.BaseBranchMenuGroups(st, proj, git.Branches, p.BaseBranch)
 		note := func(b string) string { return thread.BranchNote(proj, git.Branches, b) }
-		pick := func(b string) { s.pickWork(st, func(w *WorkPick) { w.Branch = b }) }
+		pick := func(b string) { start.edit(st, func(w *WorkPick) { w.Branch = b }) }
 		l.branches("work-branches", "Base branch", primary, note, p.BaseBranch, pick)
 		l.branches("work-worktree-branches", "Worktree branches", worktree, note, p.BaseBranch, pick)
 	}

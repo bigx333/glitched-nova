@@ -110,6 +110,9 @@ type Options struct {
 	// Defaults to "Authorization" (formatted as "Bearer <token>").
 	// Set to "X-Nova-Token" when traversing edge proxies that consume Authorization.
 	TokenHeader string
+	// Incoming and Outgoing may change each message, which is JSON as
+	// encoding/json writes it.
+	Incoming, Outgoing func([]byte) []byte
 }
 
 type pendingOp struct {
@@ -966,6 +969,9 @@ func (c *Client) readLoop(conn *websocket.Conn, connCtx context.Context, errCh c
 }
 
 func (c *Client) dispatchPayload(data []byte, connCtx context.Context) {
+	if c.opts.Incoming != nil {
+		data = c.opts.Incoming(data)
+	}
 	lines := bytes.Split(data, []byte("\n"))
 	for _, line := range lines {
 		line = bytes.TrimSpace(line)
@@ -1161,6 +1167,9 @@ func (c *Client) enqueue(v any) (*outbox, *outMessage, error) {
 	payload, err := json.Marshal(v)
 	if err != nil {
 		return nil, nil, err
+	}
+	if c.opts.Outgoing != nil {
+		payload = c.opts.Outgoing(payload)
 	}
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
