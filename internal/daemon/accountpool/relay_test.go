@@ -369,3 +369,41 @@ func TestClaudeAccountKeys(t *testing.T) {
 		t.Error("no login has no key")
 	}
 }
+
+// A daemon that stops doesn't wait for requests that wait for its hub. Claude
+// Code drops a request that is silent for 304 seconds.
+func TestStopEndsRequestsThatWaitForTheHub(t *testing.T) {
+	if relayReattachWait > 280*time.Second {
+		t.Errorf("a request may wait %s", relayReattachWait)
+	}
+	owner := newFixture(t, nil, nil)
+	child := newRelayChild(t)
+	child.svc.hub.drainTimeout = time.Minute
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-owner")
+	drop := connectRelay(t, owner, child)
+	child.svc.CanServe(child.ctx, protocol.PoolProviderClaude)
+	drop()
+	status := make(chan int, 1)
+	go func() {
+		resp := child.post(protocol.PoolProviderClaude, claudeBody("s"), nil)
+		resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	for {
+		child.svc.hub.mu.Lock()
+		waiting := child.svc.hub.inFlightTotalLocked()
+		child.svc.hub.mu.Unlock()
+		if waiting > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	began := time.Now()
+	child.svc.Stop(child.ctx)
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("the stop took %s", took)
+	}
+	if got := <-status; got != http.StatusBadGateway {
+		t.Errorf("the request ended with %d", got)
+	}
+}

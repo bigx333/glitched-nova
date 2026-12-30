@@ -25,10 +25,14 @@ const (
 
 	relayBaseURL        = "http://nova-hub.relay" + RoutePrefix
 	relayAvailTTLMS     = int64(2 * 1000)
-	relayReattachWait   = 30 * time.Second
 	relayPingInterval   = 20 * time.Second
 	relayPingTimeout    = 15 * time.Second
 	relayMaxConcurrency = 1000
+
+	// relayReattachWait is how long a model request waits for a hub that is
+	// away. Claude Code drops a request that stays silent for 304 seconds, so
+	// this leaves the model some time to begin its answer.
+	relayReattachWait = 4*time.Minute + 30*time.Second
 )
 
 var (
@@ -194,8 +198,8 @@ func (r *relayParent) used() bool {
 	return r.everUsed
 }
 
-// RoundTrip sends req over the live relay, waiting briefly for the pool owner
-// to reconnect when there is none.
+// RoundTrip sends req over the live relay, waiting for the pool owner to
+// reconnect when there is none.
 func (r *relayParent) RoundTrip(req *http.Request) (*http.Response, error) {
 	return r.roundTrip(req, r.wait)
 }
