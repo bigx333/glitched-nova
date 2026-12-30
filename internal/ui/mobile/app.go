@@ -1605,20 +1605,18 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 	}
 
 	s.HubConnectBusy = true
-	st.HubSwitching = true
+	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
 	s.HubStatusIsErr = false
 	s.touch()
 	st.Touch(state.DomainConnection)
 
-	var added state.HubProfileView
 	runHub(st, func(ctx context.Context) error {
-		var err error
-		added, err = st.Hubs.AddAndConnectHub(ctx, params)
+		_, err := st.Hubs.AddAndConnectHub(ctx, params)
 		return err
 	}, func(err error) {
 		s.HubConnectBusy = false
-		st.HubSwitching = false
+		ended()
 		if err != nil {
 			s.HubStatusMsg = err.Error()
 			s.HubStatusIsErr = true
@@ -1628,16 +1626,6 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 			return
 		}
 		mygo.Haptics.Success()
-		if added.Kind == "" {
-			added.Kind = "remote"
-		}
-		if added.Address == "" {
-			added.Address = params.Address
-		}
-		added.Active = true
-		st.ActiveHub = added
-		st.Connection = state.ConnConnected
-		st.ConnectionError = ""
 		s.HubURL = ""
 		s.HubPairingCode = ""
 		s.HubToken = ""
@@ -1659,18 +1647,19 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 }
 
 func switchHub(st *state.AppState, s *Shell, hubID string) {
-	if st == nil || st.Hubs == nil || st.HubSwitching || hubID == "" {
-		return
+	if st == nil || st.Hubs == nil || st.HubSwitching || s.HubConnectBusy || hubID == "" {
+		return // HubConnectBusy: a new hub is being paired, and will be the one in use.
 	}
-	st.HubSwitching = true
+	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
 	s.HubStatusIsErr = false
 	s.touch()
-	st.Touch(state.DomainConnection)
 	runHub(st, func(ctx context.Context) error {
 		return st.Hubs.SwitchHub(ctx, hubID)
 	}, func(err error) {
-		st.HubSwitching = false
+		if !ended() {
+			return
+		}
 		if err != nil {
 			s.HubStatusMsg = err.Error()
 			s.HubStatusIsErr = true
@@ -1681,13 +1670,6 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 			return
 		}
 		mygo.Haptics.Success()
-		st.Connection = state.ConnConnected
-		for i := range st.SavedHubs {
-			st.SavedHubs[i].Active = st.SavedHubs[i].ID == hubID
-			if st.SavedHubs[i].Active {
-				st.ActiveHub = st.SavedHubs[i]
-			}
-		}
 		s.ActiveThreadID = ""
 		s.ComposingNew = false
 		s.LastThreadID = ""

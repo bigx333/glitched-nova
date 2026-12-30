@@ -217,8 +217,7 @@ func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.S
 	sh.HubStatusMsg = "Pairing with hub…"
 	sh.HubStatusIsErr = false
 	sh.Sync()
-	st.HubSwitching = true
-	st.Touch(state.DomainConnection)
+	ended := st.AskForHubSwitch()
 
 	hubs := st.Hubs
 	dispatch := mobileAutoPairDispatch
@@ -228,23 +227,13 @@ func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.S
 		dispatch(st, func() {
 			defer sh.Sync()
 			sh.HubConnectBusy = false
-			st.HubSwitching = false
+			ended()
 			if err != nil {
 				sh.HubStatusMsg = err.Error()
 				sh.HubStatusIsErr = true
 				st.PushToast(state.ToastError, "Hub pairing failed", err.Error())
 				return
 			}
-			if added.Kind == "" {
-				added.Kind = "remote"
-			}
-			if added.Address == "" {
-				added.Address = params.Address
-			}
-			added.Active = true
-			st.ActiveHub = added
-			st.Connection = state.ConnConnected
-			st.ConnectionError = ""
 			sh.HubURL = ""
 			sh.HubPairingCode = ""
 			sh.HubToken = ""
@@ -260,7 +249,7 @@ func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.S
 				label = params.Name
 			}
 			if label == "" {
-				label = added.Address
+				label = params.Address
 			}
 			st.PushToast(state.ToastSuccess, "Connected to hub", label)
 			st.RefreshHubs()
