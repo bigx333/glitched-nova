@@ -100,3 +100,14 @@ func TestWriteThatIsGivenUpInTheQueue(t *testing.T) {
 		t.Errorf("%d locks are left", len(writing.held))
 	}
 }
+
+// The apps tell a folder that is gone from a file that is gone by this text.
+func TestMissingRootIsNamed(t *testing.T) {
+	root := t.TempDir()
+	for dir, want := range map[string]bool{root: false, filepath.Join(root, "gone"): true} {
+		_, err := NewFS().ReadFile(context.Background(), dir, "a.md", 0)
+		if !errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "workspace fs: resolve root") != want {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
+}

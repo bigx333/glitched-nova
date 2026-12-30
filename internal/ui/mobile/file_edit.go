@@ -99,15 +99,20 @@ func (f *openFile) keep() {
 	f.rev.Set(f.rev.Peek() + 1)
 }
 
+func openFileErr(err error) string {
+	if panes.IsFolderMissing(err) {
+		return "The folder that this file was in isn't there any more."
+	}
+	return panes.FileErrText(err)
+}
+
 // took takes over what was read of a file. What the user has changed stays, with
 // the version it began from, so that saving notices the other one.
 func (f *openFile) took(file panes.ThreadFile, err error) {
 	d := f.hold()
 	if err != nil {
-		f.failed.Set(panes.FileErrText(err))
-		if panes.IsFolderMissing(err) {
-			f.failed.Set("The folder that this file was in isn't there any more.")
-		} else if d != nil && panes.IsMissing(err) {
+		f.failed.Set(openFileErr(err))
+		if d != nil && panes.IsMissing(err) && !panes.IsFolderMissing(err) {
 			if d.gone = true; d.Modified() {
 				f.failed.Set("This file isn't there any more. Save makes it anew.")
 			}
@@ -151,7 +156,7 @@ func (u *filesUI) write(st *state.AppState, key, failed string, work func(contex
 		case res.Taken():
 			taken()
 		case err != nil:
-			st.PushToast(state.ToastError, failed, panes.FileErrText(err))
+			st.PushToast(state.ToastError, failed, openFileErr(err))
 		default:
 			done(res)
 		}

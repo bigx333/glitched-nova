@@ -3,6 +3,7 @@ package mobile
 import (
 	"cmp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,7 +223,7 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 	press(t, tt, "Reload file")
 	wantTexts(t, tt, "The folder that this file was in isn't there any more.")
 	press(t, tt, "Save")
-	if d := unsavedFile(sh, name); d == nil || d.Buffer.String() != "kept" {
+	if d, last := unsavedFile(sh, name), st.Toasts[len(st.Toasts)-1]; d == nil || d.Buffer.String() != "kept" || !strings.HasPrefix(last.Body, "The folder") {
 		t.Errorf("the text is gone: %+v", d)
 	}
 	hub.err = nil
