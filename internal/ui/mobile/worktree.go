@@ -22,6 +22,7 @@ type WorkPick struct {
 	HostID, ProjectID string
 	Mode              string // as ThreadCreateParams.WorktreeMode
 	Path              string // of an existing worktree
+	Created           int64  // when that was made, in Unix nanoseconds; 0 if it isn't known
 	Branch            string // that a new worktree or a sandbox starts from
 }
 
@@ -57,10 +58,13 @@ func worktreesFor(st *state.AppState, p protocol.ThreadCreateParams) []protocol.
 }
 
 // worktreeGone reports whether the worktree that was picked for the new chat p
-// was archived or deleted since. Its folder may still be there. The pick stays
-// until the user opens the sheet, so that nothing starts elsewhere unseen.
-func worktreeGone(st *state.AppState, p protocol.ThreadCreateParams) bool {
-	return p.WorktreeMode == "existing_worktree" && !slices.ContainsFunc(worktreesFor(st, p), func(wt protocol.Worktree) bool { return wt.Path == p.WorktreePath })
+// was archived or deleted since. Its folder may still be there, or another
+// worktree in its place. The pick stays until the user opens the sheet, so that
+// nothing starts elsewhere unseen.
+func (s *Shell) worktreeGone(st *state.AppState, p protocol.ThreadCreateParams) bool {
+	return p.WorktreeMode == "existing_worktree" && !slices.ContainsFunc(worktreesFor(st, p), func(wt protocol.Worktree) bool {
+		return wt.Path == p.WorktreePath && (s.DraftWork.Created == 0 || s.DraftWork.Created == wt.CreatedAt.UnixNano())
+	})
 }
 
 // draftProject is the project that the new chat works in, or nil.
@@ -87,13 +91,14 @@ func (s *Shell) workPlace(st *state.AppState, p protocol.ThreadCreateParams) str
 		return strings.TrimSpace("New sandbox " + from)
 	case p.WorktreeMode == "worktree":
 		return strings.TrimSpace("New worktree " + from)
+	case s.worktreeGone(st, p):
+		return "The worktree is gone"
 	case p.WorktreeMode == "existing_worktree":
 		for _, wt := range worktreesFor(st, p) {
 			if wt.Path == p.WorktreePath {
 				return thread.WorktreeShortName(wt)
 			}
 		}
-		return "The worktree is gone"
 	}
 	return "Current checkout"
 }
@@ -111,8 +116,8 @@ func renderWorkButton(st *state.AppState, s *Shell) {
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			p := s.newThreadParams(st)
-			if worktreeGone(st, p) {
-				s.pickWork(st, func(w *WorkPick) { w.Mode, w.Path = "", "" })
+			if s.worktreeGone(st, p) {
+				s.pickWork(st, func(w *WorkPick) { w.Mode, w.Path, w.Created = "", "", 0 })
 			}
 			s.askProjectGit(st, folderOf(st, p.HostID, p.ProjectID)) // there may be new branches
 			s.workSearch.Set("")
@@ -215,7 +220,7 @@ func (s *Shell) renderWorkChoices(st *state.AppState, p protocol.ThreadCreatePar
 			if query == "" {
 				section("work-modes", "Work in", len(modes), func(i int) {
 					m := modes[i]
-					choice("work-"+m.mode, m.icon, m.title, m.note, p.WorktreeMode == m.mode, func(w *WorkPick) { w.Mode, w.Path = m.mode, "" })
+					choice("work-"+m.mode, m.icon, m.title, m.note, p.WorktreeMode == m.mode, func(w *WorkPick) { w.Mode, w.Path, w.Created = m.mode, "", 0 })
 				})
 			}
 			wts := slices.DeleteFunc(worktreesFor(st, p), func(wt protocol.Worktree) bool { return !found(thread.WorktreeShortName(wt), wt.Branch, wt.Path) })
@@ -229,7 +234,7 @@ func (s *Shell) renderWorkChoices(st *state.AppState, p protocol.ThreadCreatePar
 					note = "Uncommitted changes · " + note
 				}
 				choice("work-wt-"+cmp.Or(wt.ID, wt.Path), "folder", thread.WorktreeShortName(wt), note, p.WorktreeMode == "existing_worktree" && p.WorktreePath == wt.Path,
-					func(w *WorkPick) { w.Mode, w.Path = "existing_worktree", wt.Path })
+					func(w *WorkPick) { w.Mode, w.Path, w.Created = "existing_worktree", wt.Path, wt.CreatedAt.UnixNano() })
 			})
 		}
 		if cloud || p.WorktreeMode == "worktree" {

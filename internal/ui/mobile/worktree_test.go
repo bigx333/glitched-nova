@@ -323,3 +323,29 @@ func TestPhoneDoesNotStartInAWorktreeThatIsGone(t *testing.T) {
 		t.Errorf("started in %s %q", p.WorktreeMode, p.WorktreePath)
 	}
 }
+
+// Someone deletes the worktree and makes another one of its name.
+func TestPhoneDoesNotStartInAWorktreeThatWasReplaced(t *testing.T) {
+	hub, st, sh, tt := workPhone(t)
+	made := time.Date(2026, 12, 30, 6, 0, 0, 5, time.UTC)
+	st.Worktrees[0].CreatedAt = made
+	openWork(t, tt)
+	press(t, tt, "fix, glitched-nova/fix\n/w/fix")
+	sh.workSheet.Set(false)
+	advanceFrames(tt, time.Second)
+	if sh.worktreeGone(st, sh.newThreadParams(st)) {
+		t.Fatal("the picked worktree counts as gone")
+	}
+	st.Worktrees[0].Branch, st.Worktrees[0].CreatedAt = "glitched-nova/other", made.Add(time.Minute)
+	st.Touch(state.DomainData)
+	sendOnPhone(t, tt, sh)
+	if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || !tt.HasText("The worktree is gone · Ask for approval") {
+		t.Errorf("%d threads started, draft %q, texts %q", len(hub.created), sh.DraftText, tt.Texts())
+	}
+	sh.DraftWork.Created = 0 // as from a pick without a time
+	sh.touch()
+	sendOnPhone(t, tt, sh)
+	if p := hub.started(t); p.WorktreePath != "/w/fix" {
+		t.Errorf("started in %q", p.WorktreePath)
+	}
+}

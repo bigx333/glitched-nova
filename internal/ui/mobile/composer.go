@@ -875,7 +875,7 @@ func sendMobileMessage(
 		st.PushToast(state.ToastError, "Host unavailable", "Nothing was sent. Choose where to run this under Project & host.")
 		return
 	}
-	if threadID == "" && worktreeGone(st, s.newThreadParams(st)) {
+	if threadID == "" && s.worktreeGone(st, s.newThreadParams(st)) {
 		st.PushToast(state.ToastWarning, "Not sent", "The worktree you chose is gone. Choose again with the branch button.")
 		return
 	}
