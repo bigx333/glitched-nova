@@ -8,7 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +29,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -47,6 +52,8 @@ type mockSandboxAdapter struct {
 	deletedIDs       []string
 	lastCreateParams protocol.SandboxCreateParams
 	nextSeq          int
+	stagedTokens     map[string]string // by sandbox
+	activeTokens     map[string]string // their records in novad's store
 }
 
 // stubNovadBinary writes a fake novad binary so BootstrapNovad uploads it
@@ -66,6 +73,8 @@ func newMockSandboxAdapter(providerID protocol.SandboxProviderID, target *server
 		targetServer:   target,
 		sandboxTargets: make(map[string]*server.Server),
 		sandboxes:      make(map[string]protocol.SandboxInstance),
+		stagedTokens:   make(map[string]string),
+		activeTokens:   make(map[string]string),
 	}
 }
 
@@ -187,8 +196,8 @@ func (m *mockSandboxAdapter) Create(_ context.Context, _ map[string]string, para
 		UpdatedAt:  now,
 	}
 	if target != nil {
-		inst.HTTPURL = target.URL()
-		inst.WSURL = target.WSURL()
+		ep := edgeEndpoint(target.URL())
+		inst.HTTPURL, inst.WSURL = ep.HTTPURL, ep.WSURL
 	}
 	m.sandboxes[id] = inst
 	return inst, nil
@@ -270,16 +279,15 @@ func (m *mockSandboxAdapter) Exec(ctx context.Context, _ map[string]string, id s
 		return protocol.SandboxExecResult{}, sandbox.ErrSandboxNotFound
 	}
 	if token := params.Env[lifecycle.EnvRemoteToken]; token != "" {
-		if target != nil { // It takes the token from now on, as a novad that was started with it.
-			if _, known, err := target.Store().ValidateRemoteToken(ctx, token); err != nil {
-				return protocol.SandboxExecResult{}, err
-			} else if !known {
-				if _, err := target.Store().CreateRemoteToken(ctx, "bootstrap", token, protocol.ScopeFull); err != nil {
-					return protocol.SandboxExecResult{}, err
-				}
-			}
-		}
+		m.mu.Lock()
+		m.stagedTokens[id] = token
+		m.mu.Unlock()
 		return protocol.SandboxExecResult{Stdout: "nova-token-staged\n"}, nil // as the command that writes it
+	}
+	if strings.Contains(params.Command, `nohup "$NOVAD_BIN" daemon`) && target != nil {
+		if err := m.startWithStagedToken(ctx, id, target.Store()); err != nil {
+			return protocol.SandboxExecResult{}, err
+		}
 	}
 	if strings.Contains(params.Command, ".result") {
 		return protocol.SandboxExecResult{Stdout: "replaced"}, nil // as the new novad
@@ -301,14 +309,55 @@ func (m *mockSandboxAdapter) Endpoint(_ context.Context, _ map[string]string, id
 	if target == nil {
 		return sandbox.EndpointInfo{}, errors.New("no target server configured")
 	}
+	return edgeEndpoint(target.URL()), nil
+}
+
+// startWithStagedToken makes the sandbox's novad take its staged token instead
+// of the one before, as a launch does. Sandboxes can share one novad here.
+func (m *mockSandboxAdapter) startWithStagedToken(ctx context.Context, id string, novad *store.Store) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, active, err := novad.ValidateRemoteToken(ctx, m.stagedTokens[id]); err != nil || active {
+		return err
+	}
+	if old := m.activeTokens[id]; old != "" {
+		if err := novad.RevokeRemoteToken(ctx, old); err != nil {
+			return err
+		}
+	}
+	rec, err := novad.CreateRemoteToken(ctx, "bootstrap", m.stagedTokens[id], protocol.ScopeFull)
+	m.activeTokens[id] = rec.ID
+	return err
+}
+
+// edges are the running proxies of edgeEndpoint, by the address behind them.
+var edges sync.Map
+
+// edgeEndpoint is the address of novad behind the provider's proxy. That lets
+// only requests with its own cookie through, which is no login for novad.
+func edgeEndpoint(novadURL string) sandbox.EndpointInfo {
+	const cookie = "_port_auth=made-up"
+	start := sync.OnceValue(func() string {
+		target, err := url.Parse(novadURL)
+		if err != nil {
+			panic(err)
+		}
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		proxy.ErrorLog = log.New(io.Discard, "", 0)
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Cookie") != cookie {
+				http.Error(w, "the provider wants its cookie", http.StatusUnauthorized)
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		})).URL
+	})
+	running, _ := edges.LoadOrStore(novadURL, start)
+	edge := running.(func() string)()
 	return sandbox.EndpointInfo{
-		Transport: sandbox.EndpointDirect,
-		HTTPURL:   target.URL(),
-		WSURL:     target.WSURL(),
-		Headers: map[string]string{
-			"X-Nova-Token": target.Tokens().Full,
-		},
-	}, nil
+		Transport: sandbox.EndpointDirect, HTTPURL: edge, WSURL: "ws" + strings.TrimPrefix(edge, "http") + "/ws",
+		Headers: map[string]string{"Cookie": cookie},
+	}
 }
 
 func (m *mockSandboxAdapter) Fork(_ context.Context, _ map[string]string, id, name string) (protocol.SandboxInstance, error) {

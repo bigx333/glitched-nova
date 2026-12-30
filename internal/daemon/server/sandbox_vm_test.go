@@ -11,12 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/captaintest"
-	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -37,6 +37,7 @@ type sandboxVM struct {
 
 	cmd   *exec.Cmd
 	stdin io.WriteCloser
+	out   *bufio.Reader
 }
 
 // vmInfo is what the daemon process tells the test that started it.
@@ -97,11 +98,11 @@ func startSandboxVM(t *testing.T, providers vmProviders) *sandboxVM {
 	// Killing it ends its output, and with that the reads below.
 	late := time.AfterFunc(vmPatience, func() { _ = vm.cmd.Process.Kill() })
 	defer late.Stop()
-	out := bufio.NewReader(stdout)
-	line, _ := out.ReadString('\n')
+	vm.out = bufio.NewReader(stdout)
+	line, _ := vm.out.ReadString('\n')
 	if err := json.Unmarshal([]byte(line), &vm.info); err != nil {
 		_ = vm.cmd.Process.Kill()
-		rest, _ := io.ReadAll(out)
+		rest, _ := io.ReadAll(vm.out)
 		t.Fatalf("the sandbox daemon did not start: %s%s", line, rest)
 	}
 	vm.cli = newClientAt(t, vm.info.HTTPURL, vm.info.WSURL, vm.info.Token, protocol.ScopeFull)
@@ -168,11 +169,15 @@ func TestSandboxVMProcess(t *testing.T) {
 	}
 	// The test kills this process. If the test itself dies, its end of the pipe
 	// closes, and the daemon must not stay behind.
-	// Each line until then is a token to take, as if a bootstrap had started it.
+	// Each line until then is a launch by the hub's bootstrap, with a token. The
+	// answer, once novad takes it, is a line too: what went wrong, if anything.
+	launches := newMockSandboxAdapter("", nil)
 	for lines := bufio.NewScanner(os.Stdin); lines.Scan(); {
-		if _, err := srv.Store().CreateRemoteToken(context.Background(), "bootstrap", lines.Text(), protocol.ScopeFull); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+		launches.stagedTokens["vm"] = lines.Text()
+		if err := launches.startWithStagedToken(context.Background(), "vm", srv.Store()); err != nil {
+			fmt.Print(err)
 		}
+		fmt.Println()
 	}
 	os.Exit(0)
 }
@@ -188,7 +193,8 @@ func (p *vmProvider) Create(ctx context.Context, creds map[string]string, params
 	if err != nil {
 		return inst, err
 	}
-	inst.HTTPURL, inst.WSURL = p.vm.info.HTTPURL, p.vm.info.WSURL
+	ep := edgeEndpoint(p.vm.info.HTTPURL)
+	inst.HTTPURL, inst.WSURL = ep.HTTPURL, ep.WSURL
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.sandboxes[inst.ID] = inst
@@ -196,10 +202,16 @@ func (p *vmProvider) Create(ctx context.Context, creds map[string]string, params
 }
 
 func (p *vmProvider) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
-	if token := params.Env[lifecycle.EnvRemoteToken]; token != "" {
-		if _, err := fmt.Fprintln(p.vm.stdin, token); err != nil {
+	if strings.Contains(params.Command, `nohup "$NOVAD_BIN" daemon`) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if _, err := fmt.Fprintln(p.vm.stdin, p.stagedTokens[id]); err != nil {
 			return protocol.SandboxExecResult{}, err
 		}
+		if answer, err := p.vm.out.ReadString('\n'); err != nil || answer != "\n" {
+			return protocol.SandboxExecResult{}, fmt.Errorf("the launch failed: %s%w", answer, err)
+		}
+		return protocol.SandboxExecResult{}, nil
 	}
 	return p.mockSandboxAdapter.Exec(ctx, creds, id, params)
 }
@@ -208,10 +220,7 @@ func (p *vmProvider) Endpoint(ctx context.Context, creds map[string]string, id s
 	if _, err := p.Get(ctx, creds, id); err != nil {
 		return sandbox.EndpointInfo{}, err
 	}
-	return sandbox.EndpointInfo{
-		Transport: sandbox.EndpointDirect, HTTPURL: p.vm.info.HTTPURL, WSURL: p.vm.info.WSURL,
-		Headers: map[string]string{"X-Nova-Token": p.vm.info.Token},
-	}, nil
+	return edgeEndpoint(p.vm.info.HTTPURL), nil
 }
 
 // hubWithVM is a hub in the test's own process, connected to one sandbox.

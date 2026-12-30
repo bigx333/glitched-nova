@@ -268,6 +268,8 @@ func (h *tokenHub) sleep() {
 // renewed checks the end of every way: one new token, on both sides.
 func (h *tokenHub) renewed() {
 	h.t.Helper()
+	// If the connection was open when novad was replaced, it needs a moment.
+	waitUntil(h.t, "the renewal", func() bool { return h.saved().Next == "" })
 	got := h.saved()
 	if !got.Renewed || got.Next != "" || got.Token == h.old || !h.box.accepts(got.Token) {
 		h.t.Errorf("not renewed: marked %v, pending %v, new %v, accepted %v", got.Renewed, got.Next != "", got.Token != h.old, h.box.accepts(got.Token))
