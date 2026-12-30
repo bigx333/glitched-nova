@@ -2276,6 +2276,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 	var (
 		threadsRes  protocol.ThreadListResult
 		projectsRes protocol.ProjectListResult
+		projectsRead uint64
 		captainsRes protocol.CaptainListResult
 		provRes     protocol.ProviderListResult
 		sbProvRes   protocol.SandboxProvidersResult
@@ -2291,6 +2292,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 		if r, err := hub.ListThreads(ctx, protocol.ThreadListParams{Limit: 500}); err == nil {
 			threadsRes, gotThreads = r, true
 		}
+		projectsRead = st.StartProjectRead()
 		if r, err := hub.ListProjects(ctx, protocol.ProjectListParams{}); err == nil {
 			projectsRes, gotProjects = r, true
 		}
@@ -2314,7 +2316,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
-			st.Projects, st.ProjectsListed = projectsRes.Projects, true
+			st.ShowProjects(projectsRead, projectsRes)
 		}
 		if gotCaptains {
 			st.Captains = captainsRes.Captains

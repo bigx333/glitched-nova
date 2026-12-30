@@ -2123,6 +2123,10 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 
 	m.Separator()
 	m.Submenu("Move to Project", func(m *ui.Menu) {
+		names := st.UnansweredNames()
+		if len(st.Projects) == 0 && names != "" {
+			m.Item(names + " didn't answer").Subtitle("Projects there don't show. Try again").OnClick(func() { st.ReadProjects(shellRunCall(st)) })
+		}
 		for _, pr := range st.Projects {
 			proj := pr
 			m.Submenu(proj.Name, func(sub *ui.Menu) {
@@ -2145,7 +2149,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 			m.Item("Scratch (no project)").Radio(th.ProjectID == "").OnClick(func() {
 				st.MoveThreadToProject(shellRunCall(st), threadID, "", "scratch", "", "", nil)
 			})
-		} else if len(st.Projects) == 0 {
+		} else if len(st.Projects) == 0 && names == "" {
 			m.Item("No projects").Disabled(true)
 		}
 	})

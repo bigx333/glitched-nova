@@ -167,6 +167,7 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				}
 				eventually("new title", func() bool { return tt.HasText("Renamed") })
 			}
+			st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{}}) // as if it had been away
 			if tc.anew {
 				if _, err := onHub.HostDisconnect(ctx, host.ID); err != nil {
 					t.Fatal(err)
@@ -178,6 +179,29 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				proxy.drop()
 			}
 			eventually("second reply", func() bool { return tt.HasText("Second reply") })
+			eventually("answer about the projects", func() bool { return st.ProjectsKnown(host.ID) })
 		})
+	}
+}
+
+// Connecting a machine may show it as online before the list of hosts does.
+func TestProjectsOfAMachineTheUserConnected(t *testing.T) {
+	st := state.NewAppState(nil)
+	r := &cdcRefresher{state: st, pending: make(map[string]protocol.HintEvent), wakeCh: make(chan struct{}, 1)}
+	list := func(status protocol.HostStatus) (asks bool) {
+		clear(r.pending)
+		r.showHosts(st.AskMachines(), &protocol.HostListResult{Hosts: []protocol.Host{{ID: "hub", IsLocal: true, Status: protocol.HostStatusOnline}, {ID: "b", Status: status}}})
+		_, asks = r.pending[protocol.TableProjects]
+		return asks
+	}
+	if list(protocol.HostStatusOffline) {
+		t.Error("asks for the projects with nobody new online")
+	}
+	st.Hosts = []protocol.Host{{ID: "b", Status: protocol.HostStatusOnline}}
+	if !list(protocol.HostStatusOnline) {
+		t.Error("doesn't ask for the projects of the machine")
+	}
+	if list(protocol.HostStatusOnline) {
+		t.Error("asks again without a change")
 	}
 }
