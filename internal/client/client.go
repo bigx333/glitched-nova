@@ -285,7 +285,7 @@ func (c *Client) ProbeOrReconnect(ctx context.Context) error {
 	}
 	started := c.started
 	state := c.state
-	conn := c.conn
+	conn, out := c.conn, c.outbox
 	c.connMu.Unlock()
 
 	if !started {
@@ -296,7 +296,7 @@ func (c *Client) ProbeOrReconnect(ctx context.Context) error {
 		pingCtx, cancel := context.WithTimeout(ctx, c.opts.PingTimeout)
 		err := conn.Ping(pingCtx)
 		cancel()
-		if err == nil {
+		if err == nil && out.ctx.Err() == nil { // or else it was given up, and closes in a moment
 			return nil
 		}
 		// Ping failed: tear down broken socket so the supervisor reconnects immediately.

@@ -91,6 +91,7 @@ func connectOver(t *testing.T, srv *mockDaemon, line *testLine, stall time.Durat
 		}}},
 		InitialBackoff:    10 * time.Millisecond,
 		WriteStallTimeout: stall,
+		PingTimeout:       time.Minute, // the same holds for a pong
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -312,5 +313,27 @@ func TestDropAfterTheConnectionBroke(t *testing.T) {
 	}
 	if o.drop(&outMessage{sent: make(chan error, 1)}) {
 		t.Error("one that is going out never went out")
+	}
+}
+
+// A connection that was given up sends nothing any more, but its WebSocket may
+// answer a ping until it is closed a moment later.
+func TestProbeReplacesAConnectionThatWasGivenUp(t *testing.T) {
+	t.Parallel()
+	srv := newMockDaemon(t, "t")
+	c := connectOver(t, srv, &testLine{}, time.Minute)
+	given, giveUp := context.WithCancel(t.Context())
+	giveUp()
+	c.connMu.Lock() // The WebSocket doesn't hear of it, as if that took long.
+	c.outbox = &outbox{conn: c.conn, ctx: given, cancel: giveUp, stall: time.Minute}
+	c.connMu.Unlock()
+	if err := within(t, "reconnecting", func() error { return c.ProbeOrReconnect(t.Context()) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.DaemonInfo(t.Context()); err != nil {
+		t.Errorf("a call after the probe: %v", err)
+	}
+	if n := srv.dialCount.Load(); n != 2 {
+		t.Errorf("connected %d times, want 2", n)
 	}
 }
