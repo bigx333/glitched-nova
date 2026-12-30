@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"glitched-nova/internal/daemon/lifecycle"
@@ -70,7 +71,10 @@ func newFakeNovad(t *testing.T, r Reply) *fakeNovad {
 		t.Fatal(err)
 	}
 	f := &fakeNovad{Setup: Setup{DataDir: filepath.Join(t.TempDir(), "it's data"), Novad: exe, Machine: filepath.Join(t.TempDir(), "machine")}}
-	if err := f.Prepare(); err != nil {
+	syscall.ForkLock.RLock() // It writes a program, as testscript.Write does.
+	err = f.Prepare()
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	tokens, err := lifecycle.RotateTokens(f.DataDir)
