@@ -102,7 +102,7 @@ Usage:
        [--hub URL] [--hub-pair CODE] [--hub-token-env E] [--hub-token-file F]
   nova daemon [--data-dir D] [--listen ADDR] [--port P] [--dev]   Run local novad server in foreground
               [--remote-token-file F] [--remote-token-env E]
-  nova hub    <list|add|use|remove> [flags]                       Manage saved local & remote VPS hubs
+  nova hub    <list|add|use|remove> [flags]                       Manage saved local & remote hubs
   nova pair   [--data-dir D] [--ttl 10m] [--dev] [--json]         Generate a one-time pairing code
   nova mcp         [--data-dir D] --thread T [--project P] [--dev] Run stdio MCP JSON-RPC 2.0 server
   nova browser-mcp -dir D [-thread T]                              Run stdio MCP bridge for Nova browser pane
@@ -775,8 +775,8 @@ func runHubAddCLI(args []string, stdout, stderr io.Writer) error {
 	)
 	fs.StringVar(&dataDir, "data-dir", "", "Override Nova data directory")
 	fs.BoolVar(&dev, "dev", false, "Use isolated development data directory (~/.glitched-nova-dev)")
-	fs.StringVar(&address, "address", "", "Remote VPS hub URL (e.g. https://vps.tailnet:3773)")
-	fs.StringVar(&pairCode, "pair", "", "One-time pairing code generated on the VPS (NOVA-XXXX-XXXX)")
+	fs.StringVar(&address, "address", "", "Remote hub URL (e.g. https://my-hub.tailnet:3773)")
+	fs.StringVar(&pairCode, "pair", "", "One-time pairing code generated on the hub (NOVA-XXXX-XXXX)")
 	fs.StringVar(&tokenEnv, "token-env", "", "Environment variable containing remote hub bearer token")
 	fs.StringVar(&tokenFile, "token-file", "", "Path to 0600 file containing remote hub bearer token")
 	fs.StringVar(&tokenHeader, "token-header", "", "Custom HTTP header for remote hub token")

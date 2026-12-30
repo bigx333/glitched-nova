@@ -37,9 +37,11 @@ type followUpTurn struct {
 	// may answer them inside the follow-up or as turns of their own.
 	extraSteers []string
 	// finish publishes the run's end (RunEnd, run-end hooks and, with drain,
-	// the queue drain) if the follow-up never comes. Nil when the run had
+	// the queue drain) if the follow-up never comes. If it came and ended
+	// without output, outcome and errMsg are its own: after an "error" the run
+	// has failed, after "interrupted" it was interrupted. Nil when the run had
 	// already finished before the steer was written.
-	finish func(drain bool)
+	finish func(outcome, errMsg string, drain bool)
 	// wait is the run held for background work that this turn goes on with.
 	wait  *waitingRun
 	timer *time.Timer
@@ -125,7 +127,7 @@ func (e *Engine) disarmSteer(as *activeSession, steerID string) <-chan struct{} 
 	}
 	fu.dequeued = dequeued
 	as.mu.Unlock()
-	fu.finish(true)
+	fu.finish("settled", "", true)
 	return dequeued
 }
 
@@ -177,6 +179,7 @@ const defaultProviderTurnWatchdog = 10 * time.Minute
 // steer only inferred as answered, it reopens the steer's run instead.
 func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 	epoch := e.noteTurnBegins(as.threadID)
+	as.turnBeginsLocked()
 	fu := &followUpTurn{started: true, stopEpoch: epoch}
 	if as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
 		fu.runID = as.lastSettledRunID
@@ -193,7 +196,7 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 		takeFollowUpLocked(as)
 		as.mu.Unlock()
 		if fu.finish != nil {
-			fu.finish(true)
+			fu.finish("settled", "", true)
 			return
 		}
 		e.drainAfterProviderTurn(as, fu.stopEpoch)
@@ -215,13 +218,17 @@ func takeFollowUpLocked(as *activeSession) *followUpTurn {
 }
 
 // finishFollowUp disarms the session's follow-up and finishes its run,
-// draining the queue only when drain is set.
+// draining the queue only when drain is set. A follow-up turn that had started
+// when the user stopped it was interrupted, though it said nothing yet.
 func (e *Engine) finishFollowUp(as *activeSession, drain bool) {
 	as.mu.Lock()
-	fu := takeFollowUpLocked(as)
+	fu, outcome := takeFollowUpLocked(as), "settled"
+	if fu != nil && fu.started && as.stop != stopNothing {
+		outcome = "interrupted"
+	}
 	as.mu.Unlock()
 	if fu != nil && fu.finish != nil {
-		fu.finish(drain)
+		fu.finish(outcome, "", drain)
 	}
 }
 
@@ -246,7 +253,7 @@ func (e *Engine) expireFollowUp(as *activeSession, fu *followUpTurn) {
 	drain := !as.closed && !e.closed.Load()
 	as.mu.Unlock()
 	if fu.finish != nil {
-		fu.finish(drain)
+		fu.finish("settled", "", drain)
 	}
 }
 
@@ -589,7 +596,7 @@ func (e *Engine) finishFollowUpIfArmed(as *activeSession, fu *followUpTurn, drai
 	}
 	as.mu.Unlock()
 	if armed && fu.finish != nil {
-		fu.finish(drain)
+		fu.finish("settled", "", drain)
 	}
 }
 

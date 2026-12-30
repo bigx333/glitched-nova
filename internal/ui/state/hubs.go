@@ -110,7 +110,7 @@ func (s *AppState) IsLocalMacHost(hostID string) bool {
 }
 
 // ActiveHubLabel returns a concise label for the active hub ("Local" for the
-// local machine daemon, or the remote hub's Name / Hostname / "Remote VPS").
+// local machine daemon, or the remote hub's Name / Hostname / "Remote hub").
 func (s *AppState) ActiveHubLabel() string {
 	if !s.IsRemoteHub() {
 		return "Local"
@@ -121,7 +121,7 @@ func (s *AppState) ActiveHubLabel() string {
 	if host := strings.TrimSpace(s.ActiveHub.Hostname); host != "" {
 		return host
 	}
-	return "Remote VPS"
+	return "Remote hub"
 }
 
 // SetActiveHub sets the hub in use, or what is known of it. Another ID begins
@@ -134,10 +134,13 @@ func (s *AppState) SetActiveHub(hub HubProfileView) {
 	s.ActiveHub = hub
 }
 
-// beginHubEpoch makes the reads under way obsolete, and forgets what they were
-// compared with.
+// beginHubEpoch makes the calls under way obsolete, and forgets what reads were
+// compared with and the edits that saves would have ended.
 func (s *AppState) beginHubEpoch() {
 	s.hubEpoch.Add(1)
+	for _, e := range s.messageEdits { // Views on screen keep theirs.
+		e.drop()
+	}
 	s.messageSourcesMu.Lock()
 	s.messageSources = nil
 	s.messageSourcesMu.Unlock()
@@ -212,7 +215,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.QueuedMessages = make(map[string][]protocol.QueuedMessage)
 	s.PromptSuggestions = make(map[string]protocol.PromptSuggestionDelta)
 	s.DismissedPromptSuggestions = make(map[string]string)
-	s.CommandOutputs = make(map[string]string)
+	s.CommandOutputs = make(map[ItemKey]CommandOutput)
 	s.commandOrder = nil
 	s.heldText, s.textGaps = nil, nil
 	s.PreviewURLs = make(map[string]string)
@@ -228,6 +231,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.Captains = nil
 	s.UnrecordedCaptains = nil
 	s.CaptainRosters = nil
+	s.branchSwitches = nil
 	s.rosterApplied = nil
 	s.rosterListed = nil
 	s.rosterFloor = s.rosterGen.Load()
@@ -270,6 +274,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.todoEdits, s.todoErrors = nil, nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false
+	s.ProjectsListed, s.projectsAnswered, s.readingProjects = false, nil, 0
 	s.ProvidersLoading = false
 	s.CLIUpdates = nil
 	s.CLIUpdatesLoading = false

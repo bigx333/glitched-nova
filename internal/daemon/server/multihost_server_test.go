@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -278,6 +279,9 @@ func (m *mockSandboxAdapter) Exec(_ context.Context, _ map[string]string, id str
 	}
 	if params.Env[lifecycle.EnvRemoteToken] != "" {
 		return protocol.SandboxExecResult{Stdout: "nova-token-staged\n"}, nil // as the command that writes it
+	}
+	if strings.Contains(params.Command, ".result") {
+		return protocol.SandboxExecResult{Stdout: "replaced"}, nil // as the new novad
 	}
 	return protocol.SandboxExecResult{
 		ExitCode: 0,
@@ -651,6 +655,9 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	}
 	if len(allProjs.Projects) < 2 {
 		t.Fatalf("expected >=2 aggregated projects, got %d: %+v", len(allProjs.Projects), allProjs.Projects)
+	}
+	if !slices.Equal(allProjs.Answered, []string{peerB.HostID()}) {
+		t.Fatalf("Peer B answered, but the hub names %q", allProjs.Answered)
 	}
 
 	// Aggregated provider.list returns providers from BOTH local and Peer B!

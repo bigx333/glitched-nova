@@ -162,6 +162,9 @@ func TestPairingWaitsForForgetHost(t *testing.T) {
 	mgr, err = hosts.NewManager(hosts.Config{
 		Store:      db,
 		SecretSave: func(string, string, map[string]string, string) error { close(saved); return nil },
+		SecretSaveToken: func(string, string) (func() (bool, error), error) {
+			return nil, errors.New("not used")
+		},
 		SecretDelete: func(string) error {
 			go func() {
 				_, _, err := mgr.PairRedeem(ctx, srv.URL, "NOVA-ABCD-EFGH", "next")
@@ -197,15 +200,19 @@ func TestForgetHostDeletesNoRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	mgr, err := hosts.NewManager(hosts.Config{Store: db, SecretDelete: func(string) error {
-		_, err := db.UpsertHost(ctx, protocol.Host{ID: "h", Name: "next"})
-		return err
+	// ForgetHost reports the disconnect after it found no record.
+	mgr, err := hosts.NewManager(hosts.Config{Store: db, EventSink: func(protocol.RealtimeEvent) {
+		if _, err := db.UpsertHost(ctx, protocol.Host{ID: "h", Name: "next"}); err != nil {
+			t.Error(err)
+		}
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	mgr.ForgetHost(ctx, "h")
+	if !mgr.ForgetHost(ctx, "h") {
+		t.Error("the next machine came too early for this test")
+	}
 	if _, err := db.GetHost(ctx, "h"); err != nil {
 		t.Errorf("the next machine: %v", err)
 	}

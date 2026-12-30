@@ -481,7 +481,7 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 		}
 	}()
 	ctx = context.WithValue(ctx, newsKey{}, &news)
-	result, err := tool.handler(ctx, args)
+	result, err := tool.call(ctx, args)
 	if err != nil {
 		var argErr *invalidArgsError
 		if errors.As(err, &argErr) {

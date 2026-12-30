@@ -25,6 +25,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	novaclient "glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
 )
@@ -227,14 +230,16 @@ func bootstrapNovad(
 	// 3. Probe remote sandbox for matching .novad-version + executable novad
 	// (+ libSqlitecore.so when bundled). Skip upload completely on cache hit.
 	probeCmd := buildVersionProbeCommand(fingerprint, sqlitePath != "")
-	installed := false
-	probeRes, probeErr := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-		Command:        probeCmd,
-		TimeoutSeconds: 15,
-	})
-	if probeErr == nil && probeRes.ExitCode == 0 {
-		installed = true
+	probeRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{Command: probeCmd, TimeoutSeconds: 15})
+	if err == nil && (probeRes.TimedOut || probeRes.ExitCode != 0 && probeRes.ExitCode != 1) {
+		err = fmt.Errorf("no clear answer (exit %d): %s", probeRes.ExitCode, strings.TrimSpace(probeRes.Stderr))
 	}
+	if err != nil {
+		err = fmt.Errorf("check the novad inside sandbox: %w", err) // An install could replace a good one.
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+		return EndpointInfo{}, err
+	}
+	installed := probeRes.ExitCode == 0
 
 	if !installed {
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Uploading novad + SQLite runtime…", "running")
@@ -262,13 +267,16 @@ func bootstrapNovad(
 	// the sibling libSqlitecore.so.
 	ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Starting novad daemon…", "running")
 	// The token is staged first, by a command that is waited for and confirms
-	// it: a detached one can't say that it failed. It becomes the active one only
-	// after the old novad is stopped.
+	// it: a detached one can't say that it failed. The new novad makes it the
+	// active one after it has stopped the old one, or keeps that one if it takes
+	// this token (see takeOver in cmd/novad). Each attempt has a file of its own,
+	// and removes what is left of those that must have ended.
+	staged := remoteNovadData + "/novad-starts/" + uuid.NewString()
 	tokenRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
 		Command: fmt.Sprintf(`umask 077 && mkdir -p %[2]s && chmod 700 %[2]s && `+
 			`{ [ -n "$%[1]s" ] || { echo "%[1]s did not reach the sandbox" | tee -a %[2]s/novad.log >&2; exit 1; }; } && `+
-			`printf '%%s' "$%[1]s" > %[2]s/remote-token.new && chmod 600 %[2]s/remote-token.new && echo %[3]s`,
-			lifecycle.EnvRemoteToken, remoteNovadData, tokenStaged),
+			`mkdir -p %[2]s/novad-starts && { find %[2]s/novad-starts -type f ! -name '%[5]s*' -mmin +10 -exec rm -f {} + || :; } && printf '%%s' "$%[1]s" > %[4]s && chmod 600 %[4]s && echo %[3]s`,
+			lifecycle.EnvRemoteToken, remoteNovadData, tokenStaged, staged, lifecycle.LockFileName),
 		Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
 		TimeoutSeconds: 15,
 	})
@@ -288,18 +296,15 @@ func bootstrapNovad(
 			`{ (umask 077; %s); NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
 			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
 			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
-			`(pkill -f '[n]ovad daemon' 2>/dev/null || true); mv -f %s/remote-token.new %s/remote-token 2>>%s/novad.log || exit 1; `+
-			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null & }`,
+			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token --take-over %s >>%s/novad.log 2>&1 </dev/null & }`,
 		remoteNovadLaunchPath,
 		hostAuthSyncShellSnippet,
 		remoteNovadPath,
 		remoteNovadPath,
 		remoteNovadData,
-		remoteNovadData,
-		remoteNovadData,
-		remoteNovadData,
 		shellQuote(listenAddr),
 		remoteNovadData,
+		staged,
 		remoteNovadData,
 	)
 	execEnv := make(map[string]string, len(launchEnv))
@@ -316,11 +321,33 @@ func bootstrapNovad(
 	})
 	if err != nil {
 		err = fmt.Errorf("start novad inside sandbox: %w", err)
+	} else if startRes.TimedOut || startRes.ExitCode != 0 {
+		err = fmt.Errorf("start novad failed (exit %d, timed out: %v): %s", startRes.ExitCode, startRes.TimedOut, strings.TrimSpace(startRes.Stderr))
+	}
+	if err != nil {
+		// No novad removes the token then. One that did start changes nothing
+		// without it, and says so.
+		rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		_, _ = adapter.Exec(rmCtx, creds, inst.ID, protocol.SandboxExecParams{Command: "rm -f " + staged, TimeoutSeconds: 15})
+		cancel()
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
 		return EndpointInfo{}, err
 	}
-	if startRes.ExitCode != 0 {
-		err = fmt.Errorf("start novad failed (exit %d): %s", startRes.ExitCode, strings.TrimSpace(startRes.Stderr))
+
+	// The result comes once a novad that takes the token listens. Until then, the
+	// old one may answer below although it is about to be stopped.
+	result, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+		Command:        fmt.Sprintf(`f=%s.result; i=0; while [ ! -e "$f" ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done; cat "$f" && rm -f "$f"`, staged),
+		TimeoutSeconds: 100,
+	})
+	if out := strings.TrimSpace(result.Stdout); err == nil && (result.TimedOut || result.ExitCode != 0 || out != "kept" && out != "replaced") {
+		if out == "" {
+			out = "no result; novad.log tail: " + readRemoteNovadLogTail(ctx, adapter, creds, inst.ID)
+		}
+		err = errors.New(out)
+	}
+	if err != nil {
+		err = fmt.Errorf("start novad inside sandbox: %w", err)
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
 		return EndpointInfo{}, err
 	}
@@ -1069,7 +1096,7 @@ func waitForNovadHealth(
 	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := novaclient.StayOnHub(&http.Client{Timeout: 5 * time.Second})
 	var lastErr error
 
 	for {
@@ -1084,10 +1111,11 @@ func waitForNovadHealth(
 			lastErr = mergeProbeErr(deadlineCtx, lastErr, err)
 		} else {
 			res, err := adapter.Exec(deadlineCtx, creds, sandboxID, protocol.SandboxExecParams{
-				Command: fmt.Sprintf(
-					`curl -fsS http://127.0.0.1:%d/healthz 2>/dev/null || wget -qO- http://127.0.0.1:%d/healthz`,
-					port, port,
-				),
+				// Another start can have replaced novad and its token meanwhile. The
+				// file says which one it uses, so the token isn't sent to the port.
+				Command: fmt.Sprintf(`[ "$(cat %s/remote-token)" = "$%s" ] || { echo "novad has another token" >&2; exit 1; }; `+
+					`curl -fsS http://127.0.0.1:%[3]d/healthz 2>/dev/null || wget -qO- http://127.0.0.1:%[3]d/healthz`, remoteNovadData, lifecycle.EnvRemoteToken, port),
+				Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
 				TimeoutSeconds: 5,
 			})
 			if err == nil && res.ExitCode == 0 && healthBodyReady([]byte(res.Stdout)) {
@@ -1213,11 +1241,7 @@ func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method,
 
 	resp, err := client.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			ue.URL = redactURLForError(ue.URL)
-		}
-		return 0, nil, err
+		return 0, nil, novaclient.HubRequestError(err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

@@ -286,8 +286,8 @@ func TestRealtimeEventProjection(t *testing.T) {
 			CommandOutput: &protocol.CommandOutputDelta{ItemID: "item-1", Chunk: "PASS\n"},
 		},
 	})
-	if len(st.TurnItemsFor("th-1")) != 1 || st.CommandOutputs["item-1"] != "PASS\n" {
-		t.Fatalf("unexpected tool/command state: items=%+v out=%q", st.TurnItemsFor("th-1"), st.CommandOutputs["item-1"])
+	if len(st.TurnItemsFor("th-1")) != 1 || st.CommandOutputs[state.ItemKey{ThreadID: "th-1", ItemID: "item-1"}].Text != "PASS\n" {
+		t.Fatalf("unexpected tool/command state: items=%+v out=%q", st.TurnItemsFor("th-1"), st.CommandOutputs[state.ItemKey{ThreadID: "th-1", ItemID: "item-1"}].Text)
 	}
 
 	// Runtime request sets NeedsAttention + ThreadStatusWaiting
@@ -545,7 +545,7 @@ func TestAppStateRemoteHubAndResetForHubSwitch(t *testing.T) {
 		t.Fatalf("expected hostname fallback vps-01, got %q", st.ActiveHubLabel())
 	}
 	st.ActiveHub.Hostname = ""
-	if st.ActiveHubLabel() != "Remote VPS" {
+	if st.ActiveHubLabel() != "Remote hub" {
 		t.Fatalf("expected default fallback Remote VPS, got %q", st.ActiveHubLabel())
 	}
 
@@ -558,7 +558,7 @@ func TestAppStateRemoteHubAndResetForHubSwitch(t *testing.T) {
 	st.ActiveTurnItems["th-old"] = []protocol.TurnItem{{ID: "ti1"}}
 	st.ActiveRequests["th-old"] = []protocol.RuntimeRequest{{ID: "req1", Status: protocol.RequestStatusPending}}
 	st.QueuedMessages["th-old"] = []protocol.QueuedMessage{{ID: "q1"}}
-	st.CommandOutputs["ti1"] = "out"
+	st.CommandOutputs[state.ItemKey{ThreadID: "t1", ItemID: "ti1"}] = state.CommandOutput{Text: "out"}
 	st.Hosts = []protocol.Host{{ID: "h1", Name: "host"}}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat}}
 	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb1"}}

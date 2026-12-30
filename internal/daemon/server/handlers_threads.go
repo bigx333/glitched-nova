@@ -56,12 +56,15 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				projects[i].HostID = hosts.LocalHostIDAlias
 			}
 		}
+		var answered []string
 		if strings.TrimSpace(p.HostID) == "" {
+			answered = []string{}
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				var remote protocol.ProjectListResult
 				rp := p
 				rp.HostID = hosts.LocalHostIDAlias
 				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodProjectList, rp, &remote); perr == nil {
+					answered = append(answered, h.ID)
 					for i := range remote.Projects {
 						remote.Projects[i].HostID = h.ID
 						s.rememberRemoteProject(remote.Projects[i].ID, h.ID)
@@ -73,7 +76,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				}
 			}
 		}
-		return protocol.ProjectListResult{Projects: projects}, nil
+		return protocol.ProjectListResult{Projects: projects, Answered: answered}, nil
 
 	case protocol.MethodProjectGet:
 		p, err := decodeParams[protocol.IDParams](req.Params)
@@ -532,6 +535,9 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveProjectHost(ctx, p.ProjectID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectSetupRun, p)
+		}
 		setup, err := s.store.GetProjectSetup(ctx, p.ProjectID)
 		if err != nil {
 			return nil, err
@@ -542,6 +548,18 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				cwd = proj.RootPath
 			}
 		}
+		// An app that lost its connection doesn't know that its run goes on.
+		folder, err := filepath.Abs(cwd)
+		if err != nil {
+			return nil, err
+		}
+		if real, err := filepath.EvalSymlinks(folder); err == nil {
+			folder = real
+		}
+		if _, busy := s.setupRuns.LoadOrStore(folder, true); busy {
+			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "setup is already running in this folder", false)
+		}
+		defer s.setupRuns.Delete(folder)
 		now := time.Now().UTC()
 		_ = s.store.UpdateProjectSetupRunStatus(ctx, p.ProjectID, "running", "", now)
 
@@ -596,6 +614,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		doneAt := time.Now().UTC()
+		ctx = context.WithoutCancel(ctx) // A run that was canceled has ended too.
 		_ = s.store.UpdateProjectSetupRunStatus(ctx, p.ProjectID, status, logBuf.String(), doneAt)
 		s.engine.EmitHint(ctx, protocol.TableProjectSetups, protocol.HintUpdate, p.ProjectID, protocol.HintScopes{ProjectID: p.ProjectID})
 		return s.store.GetProjectSetup(ctx, p.ProjectID)
@@ -2244,7 +2263,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		} else {
 			_, err = move("")
 		}
-		if err != nil {
+		if err != nil && res.TargetThread.ID == "" {
 			return nil, err
 		}
 		if s.isRemoteHost(res.TargetHostID) && res.TargetThread.ID != "" {
@@ -2256,6 +2275,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ProjectID: res.TargetThread.ProjectID,
 			ThreadID:  res.TargetThread.ID,
 		})
+		if err != nil {
+			return nil, err // The new thread is there without the conversation.
+		}
 		if p.ArchiveSource && res.SourceThreadID != "" {
 			s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, res.SourceThreadID, protocol.HintScopes{
 				HostID:   res.SourceHostID,
