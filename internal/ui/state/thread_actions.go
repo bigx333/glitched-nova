@@ -1,0 +1,509 @@
+package state
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+// What the thread menus of the desktop and the phone do.
+
+const threadActionTimeout = 20 * time.Second
+
+// OnHub binds what the user asks for now to the hub on screen. After a switch
+// to another one, calls to the returned backend fail, and the returned run
+// drops their results.
+func (s *AppState) OnHub(run RunCall) (Backend, RunCall) {
+	epoch := s.HubEpoch()
+	return s.PinHub(), func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		run(timeout, work, func(err error) {
+			if s.HubEpoch() == epoch {
+				done(err)
+			}
+		})
+	}
+}
+
+// anyThread is FindThread that finds crew known only from a Captain's roster
+// as well.
+func (s *AppState) anyThread(id string) (*protocol.Thread, bool) {
+	if th, ok := s.FindThread(id); ok {
+		return th, true
+	}
+	for _, roster := range s.CaptainRosters {
+		for i := range roster {
+			if roster[i].ID == id {
+				return &roster[i], true
+			}
+		}
+	}
+	return nil, false
+}
+
+// TryThreadChange shows a change of a thread at once and has the hub make
+// it. When the hub refuses, undo takes back what still stands as tried, and
+// the reason shows under failed.
+func (s *AppState) TryThreadChange(run RunCall, threadID, failed string, change func(*protocol.Thread), undo func(cur *protocol.Thread, tried, was protocol.Thread), call func(ctx context.Context, hub Backend) error) {
+	hub, run := s.OnHub(run)
+	cur, ok := s.anyThread(threadID)
+	if !ok {
+		return
+	}
+	was := *cur
+	s.UpdateThreadCopies(threadID, change)
+	tried := was
+	change(&tried)
+	run(threadActionTimeout, func(ctx context.Context) error { return call(ctx, hub) }, func(err error) {
+		if err == nil {
+			return
+		}
+		s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { undo(th, tried, was) })
+		s.PushToast(ToastError, failed, err.Error())
+	})
+}
+
+// ArchiveThread archives a thread.
+func (s *AppState) ArchiveThread(run RunCall, threadID string) {
+	s.TryThreadChange(run, threadID, "Failed to archive thread", func(th *protocol.Thread) { th.Archived = true }, func(cur *protocol.Thread, tried, was protocol.Thread) {
+		Back(&cur.Archived, tried.Archived, was.Archived)
+	}, func(ctx context.Context, hub Backend) error {
+		return hub.ArchiveThread(ctx, threadID, true)
+	})
+}
+
+// PinThread pins a thread, or unpins it.
+func (s *AppState) PinThread(run RunCall, threadID string, pinned bool) {
+	s.TryThreadChange(run, threadID, "Failed to pin or unpin thread", func(th *protocol.Thread) { th.Pinned = pinned }, func(cur *protocol.Thread, tried, was protocol.Thread) {
+		Back(&cur.Pinned, tried.Pinned, was.Pinned)
+	}, func(ctx context.Context, hub Backend) error {
+		return hub.PinThread(ctx, threadID, pinned)
+	})
+}
+
+// DemoteCaptain makes a Captain a thread once the hub has.
+func (s *AppState) DemoteCaptain(run RunCall, captainID string) {
+	hub, run := s.OnHub(run)
+	run(threadActionTimeout, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
+	}, func(err error) {
+		if err != nil {
+			s.PushToast(ToastError, "Failed to demote Captain", err.Error())
+			return
+		}
+		s.UpdateThreadCopies(captainID, func(th *protocol.Thread) { th.Kind, th.CaptainMeta = protocol.ThreadKindThread, nil })
+		s.Captains = slices.DeleteFunc(s.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
+		s.Touch(DomainThreads)
+		s.PushToast(ToastInfo, "Captain demoted", "Converted back to a standard thread")
+	})
+}
+
+// ConfirmMakeCaptain asks whether a thread becomes a Captain, and makes it one.
+func (s *AppState) ConfirmMakeCaptain(run RunCall, threadID string) {
+	cur, ok := s.anyThread(threadID)
+	if !ok || !s.CanMakeCaptain(*cur) {
+		return
+	}
+	hub, run := s.OnHub(run)
+	th := *cur // What the dialog shows, whatever changes meanwhile.
+	title := th.Title
+	if title == "" {
+		title = "Untitled"
+	}
+	// The hub refuses if the thread is on another machine than the one named here.
+	body := fmt.Sprintf("It stays on %s and can start crew on other machines. It gets full access: it runs commands and changes files without asking. You can change that later in its menu.", s.HostDisplayName(th.HostID))
+	if th.CaptainID != "" {
+		body += " It stops being crew of its current Captain."
+	}
+	s.Modal = &ModalState{
+		Kind:         "confirm",
+		Title:        fmt.Sprintf("Make %q a Captain?", title),
+		Body:         body,
+		ConfirmLabel: "Make Captain",
+		TargetID:     threadID,
+		OnConfirm:    func() { s.makeCaptain(hub, run, threadID, th.HostID, title) },
+	}
+	s.Touch(DomainModal)
+}
+
+func (s *AppState) makeCaptain(hub Backend, run RunCall, threadID, hostID, title string) {
+	var made protocol.Thread
+	run(time.Minute, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodCaptainPromoteThread, protocol.CaptainPromoteThreadParams{ThreadID: threadID, HostID: hostID}, &made)
+	}, func(err error) {
+		if err != nil {
+			s.PushToast(ToastError, fmt.Sprintf("%q is not a Captain on the hub", title), err.Error())
+			return
+		}
+		s.UnrecordedCaptains = slices.DeleteFunc(slices.Clone(s.UnrecordedCaptains), func(id string) bool { return id == threadID })
+		if made.ID == threadID {
+			s.UpsertThread(made)
+		}
+		s.PushToast(ToastSuccess, "Captain ready", fmt.Sprintf("%q can now start crew on other machines.", title))
+	})
+}
+
+// MoveThreadToProject moves a thread to a project, or to none.
+func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, baseBranch string) {
+	if s == nil || threadID == "" {
+		return
+	}
+	hub, run := s.OnHub(run)
+	pid := strings.TrimSpace(projectID)
+	md := strings.TrimSpace(mode)
+	bb := strings.TrimSpace(baseBranch)
+
+	params := protocol.ThreadUpdateParams{
+		ID:           threadID,
+		ProjectID:    &pid,
+		WorktreeMode: &md,
+	}
+	if bb != "" {
+		params.BaseBranch = &bb
+	}
+
+	var (
+		updated      protocol.Thread
+		refreshedWTs []protocol.Worktree
+		refreshed    bool
+	)
+	run(threadActionTimeout, func(ctx context.Context) error {
+		th, err := hub.UpdateThread(ctx, params)
+		if err != nil {
+			return err
+		}
+		updated = th
+		var wtRes protocol.WorktreeListResult
+		if werr := hub.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &wtRes); werr == nil {
+			refreshedWTs = wtRes.Worktrees
+			refreshed = true
+		}
+		return nil
+	}, func(err error) {
+		if err != nil {
+			s.PushToast(ToastError, "Failed to move thread", err.Error())
+			return
+		}
+		if updated.ID == "" {
+			updated.ID = threadID
+		}
+		if prev, ok := s.FindThread(threadID); ok {
+			if updated.Title == "" {
+				updated.Title = prev.Title
+			}
+			if updated.Kind == "" {
+				updated.Kind = prev.Kind
+			}
+			if updated.Status == "" {
+				updated.Status = prev.Status
+			}
+			if updated.ProjectID == "" && pid != "" {
+				updated.ProjectID = pid
+			}
+			if updated.WorktreeMode == "" && md != "" {
+				updated.WorktreeMode = md
+			}
+		}
+		s.UpsertThread(updated)
+		if refreshed {
+			s.Worktrees = refreshedWTs
+			s.Touch(DomainData)
+		}
+		dest := "Scratch"
+		if updated.ProjectID != "" {
+			dest = updated.ProjectID
+			if i := slices.IndexFunc(s.Projects, func(pr protocol.Project) bool { return pr.ID == dest && pr.Name != "" }); i >= 0 {
+				dest = s.Projects[i].Name
+			}
+		}
+		s.PushToast(ToastSuccess, "Thread moved", dest)
+	})
+}
+
+// MoveTargetHosts are the machines that a thread can move to.
+func (s *AppState) MoveTargetHosts(th protocol.Thread) []protocol.Host {
+	if s == nil {
+		return nil
+	}
+	currentHostID := th.HostID
+	curRemote := s.IsRemoteHost(currentHostID)
+	out := make([]protocol.Host, 0, len(s.Hosts)+1)
+	hasLocal := false
+	for _, h := range s.Hosts {
+		if h.IsLocal || h.Kind == protocol.HostKindLocal || h.ID == "local" {
+			hasLocal = true
+			if curRemote {
+				out = append(out, h)
+			}
+			continue
+		}
+		if _, gone := s.DeletedMachine(h.ID); gone || h.ID == "" || h.ID == currentHostID {
+			continue
+		}
+		if h.Kind == protocol.HostKindSandbox {
+			if h.Status != protocol.HostStatusError {
+				out = append(out, h)
+			}
+			continue
+		}
+		if h.Status == protocol.HostStatusOnline || h.Status == protocol.HostStatusConnecting {
+			out = append(out, h)
+		}
+	}
+	if curRemote && !hasLocal {
+		out = append([]protocol.Host{{
+			ID:        "local",
+			Name:      "Local Mac",
+			Kind:      protocol.HostKindLocal,
+			Transport: protocol.HostTransportLocal,
+			Status:    protocol.HostStatusOnline,
+			IsLocal:   true,
+			Enabled:   true,
+		}}, out...)
+	}
+	if th.Kind == protocol.ThreadKindCaptain {
+		out = slices.DeleteFunc(out, func(h protocol.Host) bool { return !s.CaptainCanMoveTo(h.ID) })
+	}
+	return out
+}
+
+// MoveTargetLabel names h in the menu that moves a thread. A remote hub
+// calls its own machine local, so it goes by the app's name for the hub.
+func (s *AppState) MoveTargetLabel(h protocol.Host) (name, subtitle string) {
+	if place := s.HostPlace(h.ID); place.Hub {
+		return place.Label, place.Title
+	}
+	return cmp.Or(h.Name, s.HostDisplayName(h.ID)), moveTargetSubtitle(h)
+}
+
+func moveTargetSubtitle(h protocol.Host) string {
+	if h.IsLocal || h.Kind == protocol.HostKindLocal {
+		return "This computer"
+	}
+	parts := make([]string, 0, 2)
+	if h.Sandbox != nil && h.Sandbox.ProviderID != "" {
+		parts = append(parts, SandboxProviderShortName(h.Sandbox.ProviderID))
+	}
+	if h.Status != "" {
+		parts = append(parts, string(h.Status))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// MoveThreadToHost moves a thread to another machine and has open show it
+// there. Where follow is set and says no, as the user has gone elsewhere, the
+// notice of the move offers to open it instead.
+func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, open func(threadID string), follow func() bool) {
+	if s == nil || threadID == "" || targetHostID == "" {
+		return
+	}
+	params := protocol.ThreadMoveHostParams{
+		ThreadID:          threadID,
+		TargetHostID:      targetHostID,
+		IncludeDirtyPatch: true,
+		ArchiveSource:     true,
+	}
+	var res protocol.ThreadMoveHostResult
+	hub, run := s.OnHub(run)
+	run(threadActionTimeout, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodThreadMoveHost, params, &res)
+	}, func(err error) {
+		if err != nil {
+			s.PushToast(ToastError, "Failed to move thread", err.Error())
+			return
+		}
+		// A warning may be that the old thread could not be archived. The hub
+		// announces what became of it.
+		if len(res.Warnings) == 0 {
+			s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Archived = true })
+		}
+		var offer func()
+		if res.TargetThread.ID != "" {
+			if res.TargetThread.HostID == "" && s.IsRemoteHost(targetHostID) {
+				res.TargetThread.HostID = targetHostID
+			}
+			s.UpsertThread(res.TargetThread)
+			if follow == nil || follow() {
+				open(res.TargetThread.ID)
+			} else {
+				epoch := s.HubEpoch()
+				offer = func() {
+					if s.HubEpoch() == epoch { // The notice outlives a switch.
+						open(res.TargetThread.ID)
+					}
+				}
+			}
+		}
+		dest := s.HostDisplayName(targetHostID)
+		if place := s.HostPlace(targetHostID); place.Hub {
+			dest = place.Label
+		}
+		body := "Moved to " + dest
+		if len(res.Warnings) > 0 {
+			body += " · Warning: " + strings.Join(res.Warnings, "; ")
+		}
+		if offer != nil {
+			s.PushToastAction(ToastSuccess, "Thread moved", body, "Open", offer)
+			return
+		}
+		s.PushToast(ToastSuccess, "Thread moved", body)
+	})
+}
+
+// DeleteCaptain deletes a Captain. gone, if set, runs once it is.
+func (s *AppState) DeleteCaptain(run RunCall, captainID, title string, gone func()) {
+	if s == nil || captainID == "" {
+		return
+	}
+	if IsPendingLaunchID(captainID) {
+		s.DismissPendingLaunch(captainID)
+		return
+	}
+	s.PushToast(ToastInfo, "Deleting Captain", title)
+	// Another client may make it a thread before the user answers about its sandbox.
+	still := func() bool {
+		th, ok := s.anyThread(captainID)
+		if ok && th.Kind == protocol.ThreadKindCaptain {
+			return true
+		}
+		s.PushToast(ToastInfo, "The thread has changed", "Nothing was done.")
+		return false
+	}
+	hub, run := s.OnHub(run)
+	s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: captainID}, still, func(err error) {
+		if err != nil {
+			s.PushToast(ToastError, "Failed to delete Captain", err.Error())
+			return
+		}
+		s.dropDeletedCaptain(captainID, title)
+		if gone != nil {
+			gone()
+		}
+	})
+}
+
+// dropDeletedCaptain takes a Captain that the hub has deleted out of the
+// window, with its crew and its sandbox when nothing else is on that.
+func (s *AppState) dropDeletedCaptain(captainID, title string) {
+	hostID := ""
+	if th, ok := s.FindThread(captainID); ok {
+		hostID = strings.TrimSpace(th.HostID)
+	}
+	isSandboxHost := false
+	if _, gone := s.DeletedMachine(hostID); hostID != "" && !gone {
+		if h, ok := s.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
+			isSandboxHost = true
+		} else {
+			for _, sb := range s.Sandboxes {
+				if sb.HostID == hostID {
+					isSandboxHost = true
+					break
+				}
+			}
+		}
+	}
+
+	if isSandboxHost {
+		var childIDs []string
+		for _, th := range s.Threads {
+			if th.ID != "" && th.ID != captainID && th.HostID == hostID && (th.CaptainID == captainID || th.ParentThreadID == captainID) {
+				childIDs = append(childIDs, th.ID)
+			}
+		}
+		for _, cid := range childIDs {
+			s.RemoveThread(cid)
+		}
+	}
+	s.RemoveThread(captainID)
+
+	prunedSandbox := false
+	if isSandboxHost && hostID != "" {
+		hasRemaining := false
+		for _, th := range s.Threads {
+			if !th.Archived && th.HostID == hostID {
+				hasRemaining = true
+				break
+			}
+		}
+		if !hasRemaining {
+			for _, cp := range s.Captains {
+				if !cp.Archived && cp.HostID == hostID {
+					hasRemaining = true
+					break
+				}
+			}
+		}
+		if !hasRemaining {
+			name := s.HostDisplayName(hostID)
+			s.MachineDeleted(hostID, name)
+			for _, sb := range slices.Clone(s.Sandboxes) {
+				if sb.HostID == hostID {
+					s.RemoveSandbox(sb.ID)
+				}
+			}
+			prunedSandbox = true
+		}
+	}
+
+	toastTitle := "Captain deleted"
+	if prunedSandbox {
+		toastTitle = "Captain and linked sandbox deleted"
+	}
+	s.PushToast(ToastInfo, toastTitle, title)
+}
+
+// RetryCaptain runs a Captain that failed again.
+func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
+	if s == nil || capThread.ID == "" {
+		return
+	}
+	captainID := capThread.ID
+	if pl := s.PendingLaunch(captainID); pl != nil && pl.RetryFn != nil {
+		pl.RetryFn()
+		return
+	}
+	hub, run := s.OnHub(run)
+	delete(s.ThreadErrors, captainID)
+	s.SetThreadStatus(captainID, protocol.ThreadStatusWorking)
+	s.PushToast(ToastInfo, "Retrying Captain", capThread.Title)
+
+	onDone := func(err error) {
+		if err != nil && !errors.Is(err, ErrBackendUnavailable) {
+			s.SetThreadStatus(captainID, protocol.ThreadStatusError)
+			s.PushToast(ToastError, "Retry failed", err.Error())
+		}
+	}
+	timeout, send := s.MessageTimeout(captainID, 15*time.Second), run
+	run = func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		s.AfterAccessPick(captainID, func(Backend) { send(timeout, work, done) })
+	}
+	if msgID := s.LastUserMessageID(captainID); msgID != "" {
+		run(timeout, func(ctx context.Context) error {
+			return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
+				ThreadID:  captainID,
+				MessageID: msgID,
+			}, nil)
+		}, onDone)
+		return
+	}
+	// It names no access or model: the hub goes by what the Captain has.
+	params := protocol.MessageSendParams{
+		ThreadID:   captainID,
+		Text:       "Retry starting this Captain session and report your status.",
+		ProviderID: capThread.ProviderID,
+		Effort:     capThread.Effort,
+		Speed:      capThread.Speed,
+	}
+	run(timeout, func(ctx context.Context) error {
+		_, err := hub.SendMessage(ctx, params)
+		if errors.Is(err, ErrBackendUnavailable) {
+			return hub.Call(ctx, protocol.MethodMessageSend, params, nil)
+		}
+		return err
+	}, onDone)
+}

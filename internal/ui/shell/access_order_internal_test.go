@@ -40,6 +40,8 @@ func TestTurnsStartAfterAnAccessChange(t *testing.T) {
 			retryCaptainThread(st, protocol.Thread{ID: "t"})
 		},
 		"retry without a message": func(st *state.AppState) { retryCaptainThread(st, protocol.Thread{ID: "t"}) },
+		"retry a waiting message": func(st *state.AppState) { st.RetryWaiting("t", "q") },
+		"send now":                func(st *state.AppState) { st.SendQueuedNow("t", protocol.QueuedMessage{ID: "q"}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			hub := &orderedHub{}

@@ -1331,21 +1331,22 @@ func (e *Engine) turnHasSettingsOf(thread protocol.Thread, p protocol.MessageSen
 		(p.ProviderID == "" || as.providerID == p.ProviderID && as.modelID == p.ModelID && as.effort == p.Effort && as.speed == p.Speed)
 }
 
-// cappedAccess is mode, or the thread's access if that allows less by now.
+// cappedAccess is mode, or the thread's access if that allows less by now. One
+// that Nova doesn't know counts as Plan.
 func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protocol.PermissionMode) protocol.PermissionMode {
 	th, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
-		return mode
+		return mode.OrPlan()
 	}
 	now := th.PermissionMode
 	if now == "" {
 		prefs, _ := e.store.GetPreferences(ctx)
 		now = cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised)
 	}
-	if now.AllowsLess(mode) {
-		return now
+	if mode == "" || now.AllowsLess(mode) {
+		mode = now
 	}
-	return mode
+	return mode.OrPlan()
 }
 
 // hasMoreAccess reports whether a session runs with more access than its
@@ -1354,7 +1355,7 @@ func (e *Engine) hasMoreAccess(as *activeSession) bool {
 	as.mu.Lock()
 	mode := as.permissionMode
 	as.mu.Unlock()
-	return e.cappedAccess(context.Background(), as.threadID, mode) != mode
+	return e.cappedAccess(context.Background(), as.threadID, mode).AllowsLess(mode)
 }
 
 // canSteer reports whether a message can be steered into the thread's live
@@ -3168,6 +3169,17 @@ func (e *Engine) dispatchTurnToSession(
 		}
 	}
 
+	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
+
+	// Links come from this message only, never from agent notifications or a handoff's older ones.
+	turnText := p.Text
+	if !p.Notification {
+		turnText = e.appendLinkedThreadContext(ctx, thread.ID, p.Text)
+	}
+	if p.carried != "" {
+		turnText = p.carried + "\n\n---\n\n" + turnText
+	}
+
 	// Serialize final Stop check with activeRunID/BeginTurn registration under
 	// threadLocks so StopThread either cancels before dispatch (including
 	// Drive mount and fresh-session retries) or observes an interruptible turn.
@@ -3182,11 +3194,15 @@ func (e *Engine) dispatchTurnToSession(
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return
 	}
-	if mode := e.cappedAccess(ctx, thread.ID, protocol.PermissionMode(p.Permission)); string(mode) != p.Permission {
-		// The thread's access was lowered since the turn was stored. From here
-		// on, that is for the next turn.
-		p.Permission = string(mode)
-		e.turnModes.Store(p.RunID, mode)
+	// The turn takes its access here. If the user lowers it later, that is as if
+	// the turn were already running.
+	as.mu.Lock()
+	has := as.permissionMode
+	as.mu.Unlock()
+	mode := e.cappedAccess(ctx, thread.ID, has)
+	p.Permission = string(mode)
+	e.turnModes.Store(p.RunID, mode)
+	if mode.AllowsLess(has) {
 		unlockThread()
 		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), mode, sessionAttempt{runID: p.RunID})
 		if err != nil {
@@ -3271,16 +3287,6 @@ func (e *Engine) dispatchTurnToSession(
 	e.ClearPromptSuggestion(thread.ID)
 	_ = e.store.UpdateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
-	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
-
-	// Links come from this message only, never from agent notifications or a handoff's older ones.
-	turnText := p.Text
-	if !p.Notification {
-		turnText = e.appendLinkedThreadContext(ctx, thread.ID, p.Text)
-	}
-	if p.carried != "" {
-		turnText = p.carried + "\n\n---\n\n" + turnText
-	}
 	if shouldBuildHandoff {
 		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
 			if strings.TrimSpace(turnText) != "" {
@@ -3691,6 +3697,7 @@ func (e *Engine) ensureSessionAttempt(
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 
+	perm = e.cappedAccess(ctx, thread.ID, perm)
 	// Another message may start its turn while a run tries again.
 	retryID, unlockRetry := attempt.runID, func() {}
 	if retryID != "" {

@@ -319,14 +319,68 @@ func composerScenes() []mobileScene {
 				}
 			}})
 		}
-		out = append(out, mobileScene{name: fmt.Sprintf("composer-working-project-%.0f", w), setup: func(g *mobileGallery) {
-			g.tt.Resize(w, 640)
-			openChat(galWorking)(g)
-			g.sh.projectSheetSig.Set(true)
-			g.settle()
-		}})
 	}
 	return append(out, attachmentScenes()...)
+}
+
+// threadMenuScenes are the menu of a thread, on a small phone too.
+func threadMenuScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, 390} {
+		scene := func(name, id string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("menu-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.tt.Resize(w, 640)
+				openChat(id)(g)
+				if then != nil {
+					then(g)
+				}
+			}})
+		}
+		open := func(g *mobileGallery) { g.tap("Thread menu") }
+		tap := func(labels ...string) func(*mobileGallery) {
+			return func(g *mobileGallery) {
+				open(g)
+				for _, l := range labels {
+					g.settle() // the sheet slides up
+					g.tap(l)
+				}
+			}
+		}
+		scene("bar", galWorking, nil)
+		scene("bar-captain", galCaptain, nil)
+		scene("bar-tab", galWorking, func(g *mobileGallery) {
+			g.sh.ActiveThreadID, g.sh.ActiveTab = "", TabChat
+			g.sh.Sync()
+			g.settle()
+		})
+		scene("working", galWorking, open)
+		scene("captain", galCaptain, open)
+		scene("rename", galWorking, tap("Rename…"))
+		for tab, name := range map[int]string{TabInbox: "inbox", TabAgents: "agents"} {
+			scene("pinned-"+name, galWorking, func(g *mobileGallery) {
+				for i := range g.st.Threads {
+					g.st.Threads[i].Pinned = i%2 == 0
+				}
+				g.sh.ActiveThreadID, g.sh.ActiveTab = "", tab
+				g.st.Touch(state.DomainThreads)
+				g.sh.Sync()
+				g.settle()
+			})
+		}
+		scene("rename-keyboard", galWorking, func(g *mobileGallery) {
+			tap("Rename…")(g)
+			g.tt.SetInsets(47, 0, 336, 0)
+			g.settle()
+		})
+		scene("project", galWorking, tap("Move to Project"))
+		scene("host", galWorking, tap("Move to Machine / Sandbox"))
+		scene("delete", galCaptain, tap("Delete"))
+		scene("moved", galWorking, func(g *mobileGallery) {
+			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker", "Open", func() {})
+			g.settle()
+		})
+	}
+	return out
 }
 
 // attachmentScenes show picked files in the composer, on a phone whose
@@ -400,7 +454,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(composerScenes(), []mobileScene{
+	return append(append(composerScenes(), threadMenuScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {

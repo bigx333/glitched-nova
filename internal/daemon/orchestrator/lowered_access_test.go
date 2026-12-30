@@ -246,3 +246,31 @@ func TestNoSteerIntoASessionWithMoreAccess(t *testing.T) {
 		})
 	}
 }
+
+// Agents take a mode that they don't know for one that asks, which allows more
+// than Plan.
+func TestAnUnknownStoredAccessCountsAsPlan(t *testing.T) {
+	for stored, want := range map[protocol.PermissionMode]protocol.PermissionMode{"what": protocol.PermissionPlan, "ask": protocol.PermissionSupervised} {
+		e := newQueueEnv(t, openTestStore(t), endsSoon)
+		e.start()
+		e.access(stored)
+		e.send(protocol.MessageSendParams{Text: "next", Delivery: "interrupt"})
+		e.waitFor(firstTurn, "next model-0 low  "+string(want))
+	}
+}
+
+func TestCompactionHasNoMoreThanTheThreadsAccess(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	e.start()
+	stale, err := e.st.GetThread(t.Context(), e.thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.access(protocol.PermissionPlan)
+	var got protocol.PermissionMode
+	e.adapter.starting = func(req provider.SessionRequest) { got = req.PermissionMode }
+	calledOff := func() bool { return false }
+	if _, err := e.eng.compactConversation(t.Context(), e.adapter, stale, "s", "model-0", "", true, calledOff); err != nil || got != protocol.PermissionPlan {
+		t.Errorf("it was started with %q, %v", got, err)
+	}
+}

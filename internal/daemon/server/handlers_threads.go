@@ -2425,6 +2425,11 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		if err != nil {
 			return nil, err
 		}
+		if _, mode, known := serverPermissionModeRank(p.PermissionMode); !known {
+			return nil, fmt.Errorf("%w: invalid permissionMode %q", store.ErrInvalidInput, p.PermissionMode)
+		} else if !isUnsetMode(p.PermissionMode) {
+			p.PermissionMode = mode
+		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if th, ok := s.launches.crewThread(p.ThreadID); ok {
 			if th.LastError != "" {

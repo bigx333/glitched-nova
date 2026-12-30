@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/daemon/provider"
@@ -25,5 +26,21 @@ func TestAnAgentsChangeFromAHubKeepsALowerAccess(t *testing.T) {
 		if err != nil || got.PermissionMode != c.want {
 			t.Errorf("changed to %q (for an agent %v): %+v, %v", c.mode, c.forAgent, got, err)
 		}
+	}
+}
+
+func TestAMessageWithAnUnknownAccessIsRefused(t *testing.T) {
+	srv := startTestServer(t, provider.NewMockAdapter())
+	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	th, err := user.ThreadCreate(t.Context(), protocol.ThreadCreateParams{WorktreeMode: "scratch", Title: "T", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = user.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", PermissionMode: "what"})
+	if err == nil || !strings.Contains(err.Error(), `invalid permissionMode "what"`) {
+		t.Errorf("answer: %v", err)
+	}
+	if got, err := user.ThreadGet(t.Context(), th.ID); err != nil || got.PermissionMode != protocol.PermissionPlan {
+		t.Errorf("the thread has %+v, %v", got, err)
 	}
 }

@@ -371,7 +371,8 @@ func TestProjectCloneTakesNoOptions(t *testing.T) {
 // Lowering a thread's mode doesn't change the turn it is running.
 func TestAgentCannotSteerATurnWithMoreRights(t *testing.T) {
 	ctx := t.Context()
-	srv := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}))
+	adapter := provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	srv := startTestServer(t, adapter)
 	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	thread := func(mode protocol.PermissionMode) *protocol.Thread {
 		th, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: mode, WorktreeMode: "scratch"})
@@ -384,6 +385,10 @@ func TestAgentCannotSteerATurnWithMoreRights(t *testing.T) {
 	if _, err := user.MessageSend(ctx, protocol.MessageSendParams{ThreadID: free.ID, Text: "go"}); err != nil {
 		t.Fatal(err)
 	}
+	waitUntil(t, "the turn to run", func() bool {
+		all := adapter.Sessions()
+		return len(all) == 1 && len(all[0].SentTurns()) == 1
+	})
 	lower := protocol.PermissionMode("ask") // Another name of Supervised.
 	if _, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: free.ID, PermissionMode: &lower}); err != nil {
 		t.Fatal(err)

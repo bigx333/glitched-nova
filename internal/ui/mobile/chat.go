@@ -2453,12 +2453,6 @@ func renderTouchComposer(
 					}
 					return "Project and host " + ctxTextFn()
 				}).
-				Description(func() string {
-					if workingFn() {
-						return "Has Stop run while the agent works"
-					}
-					return ""
-				}).
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					s.ProjectSheetOpen = true
@@ -3051,8 +3045,8 @@ func stopMobileThread(st *state.AppState, threadID string) {
 	if st == nil || st.Backend == nil || threadID == "" {
 		return
 	}
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Stop failed", err.Error())
@@ -3402,23 +3396,6 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 		Title:   "Project & host",
 		Label:   "Project and host",
 	}, func() {
-		// Stop, also for who can't hold Send, as with a screen reader.
-		ui.Show(func() bool {
-			_ = st.Track(state.DomainThreads, state.DomainData)
-			_ = s.track()
-			return canStop(st, s.currentChatThreadID(st))
-		}, func() {
-			sheetInset().Style(mygostyle.Margin(0, 0, 12, 0)).Children(func() {
-				Group(func() {
-					GroupRow("mobile-sheet-stop", GroupRowSpec{Leading: func() { IconTile("stop.fill", nil) }, Title: "Stop run"}).OnClick(func() {
-						mygo.Haptics.Medium()
-						s.ProjectSheetOpen = false
-						s.projectSheetSig.Set(false)
-						stopMobileThread(st, s.currentChatThreadID(st))
-					})
-				})
-			})
-		})
 		ui.Show(func() bool {
 			_ = st.Track(state.DomainThreads)
 			_ = s.track()

@@ -97,9 +97,9 @@ func (s *AppState) RetryWaiting(threadID, itemID string) {
 	}
 	s.QueuedMessages[threadID] = queue
 	s.Touch(DomainMessages, DomainData)
-	epoch, backend := s.HubEpoch(), s.PinHub()
-	s.RunBackend(20*time.Second, func(ctx context.Context) error {
-		return backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: threadID, ItemID: itemID}, nil)
+	epoch := s.HubEpoch()
+	s.RunAfterAccessPick(threadID, 20*time.Second, func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: threadID, ItemID: itemID}, nil)
 	}, func(err error) {
 		if err == nil || epoch != s.HubEpoch() {
 			return
