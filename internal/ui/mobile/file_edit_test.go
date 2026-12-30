@@ -248,6 +248,41 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 	}
 }
 
+// A file that is open when its thread moves is saved where it was, and says so.
+func TestThreadsFileIsLeftBehind(t *testing.T) {
+	const name, left = "docs/plan.md", "This thread has moved. This file is still in its old folder."
+	hub, st, sh, tt := filesPhone(t)
+	hub.crew = map[string]string{"docs/crew.md": "text"}
+	addCrew(st)
+	was := st.Threads[0]
+	move := func(host, folder string) {
+		st.Threads[0].HostID, st.Threads[0].WorktreePath = host, folder
+		st.Touch(state.DomainThreads)
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	f := openThreadFile(tt, sh, name)
+	from := f.from
+	wantNoTexts(t, tt, left)
+	for _, to := range [][2]string{{"host-2", was.WorktreePath}, {was.HostID, "/srv/wt/moved"}} {
+		move(to[0], to[1])
+		wantTexts(t, tt, left)
+	}
+	typeIn(tt, f, "mine")
+	press(t, tt, "Save")
+	if w := hub.writes[0]; [2]string{w.HostID, w.RootPath} != from {
+		t.Errorf("wrote %+v", w)
+	}
+	wantTexts(t, tt, left)
+	move(was.HostID, was.WorktreePath)
+	wantNoTexts(t, tt, left)
+
+	// A crew thread's file is where that thread has it.
+	openThreadFile(tt, sh, "docs/crew.md")
+	move("host-2", "/srv/wt/moved")
+	wantTexts(t, tt, "From crew worktree: Crew")
+	wantNoTexts(t, tt, left)
+}
+
 // addCrew gives the thread a crew thread with a folder of its own.
 func addCrew(st *state.AppState) {
 	st.Threads = append(st.Threads, protocol.Thread{ID: "crew-1", ParentThreadID: "th-1", Title: "Crew", HostID: st.Threads[0].HostID, WorktreePath: crewFolder})

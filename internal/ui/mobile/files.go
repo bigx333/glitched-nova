@@ -177,6 +177,14 @@ func (f *openFile) place(st *state.AppState) (host, root string) {
 	return panes.ThreadFolder(st, f.at.thread)
 }
 
+// leftBehind reports whether a file of the thread is still open where the thread
+// has moved away from.
+func (f *openFile) leftBehind(st *state.AppState) bool {
+	_, _ = st.Track(state.DomainThreads, state.DomainData), f.rev.Get()
+	host, root := panes.ThreadFolder(st, f.at.thread)
+	return f.placed && f.crew == "" && root != "" && f.from != [2]string{host, root}
+}
+
 // follow reads the item from its place. What came, or still comes, from another
 // one doesn't count.
 func (f *openFile) follow(st *state.AppState) {
@@ -569,6 +577,11 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 				}
 			})
 			fileProblem(st, f)
+			ui.DynamicOn(func() bool { return f.leftBehind(st) }, func(left bool) {
+				if left {
+					Notice(theme.ToneWarning, "This thread has moved. This file is still in its old folder.")
+				}
+			})
 			ui.DynamicOn(func() [3]string {
 				_ = f.rev.Get()
 				cut := ""

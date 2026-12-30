@@ -553,6 +553,16 @@ func fileScenes() []mobileScene {
 			delete(h.files, "docs/plan.md")
 			g.tap("Reload file")
 		})
+		scene("moved", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			g.settle()
+			for i := range g.st.Threads {
+				if g.st.Threads[i].ID == galWorking {
+					g.st.Threads[i].WorktreePath = "/srv/wt/moved"
+				}
+			}
+			g.st.Touch(state.DomainThreads)
+		})
 		scene("unsaved", func(g *mobileGallery, h *filesHub) {
 			edited(g, h, "docs/plan.md")
 			edited(g, h, "go.mod")
