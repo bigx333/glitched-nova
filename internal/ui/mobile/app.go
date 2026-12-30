@@ -168,7 +168,6 @@ type Shell struct {
 	trail      []visited       // the places before at, the last one last
 	replaced   *draftPicks     // by openThread, until followPlace notes them
 
-
 	// Agents & Machines state.
 	AgentsScroll   *ui.ScrollState
 	crewList       state.CrewList
