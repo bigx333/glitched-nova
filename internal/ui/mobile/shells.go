@@ -59,6 +59,7 @@ type shellsUI struct {
 	ending  map[string]bool        // by ID, until the hub says that they have ended
 	started int
 	shown   int // how often the page is on the screen
+	menu    *ui.Signal[bool]
 }
 
 // phoneShell is a shell that was opened here. It stays attached while others
@@ -89,7 +90,7 @@ func newPhoneShell(id string, p terminals.Place) *phoneShell {
 func newShellsUI() *shellsUI {
 	return &shellsUI{
 		list:    ui.NewSignalFunc[[]protocol.TerminalSession](nil, nil),
-		loading: ui.NewSignal(false), problem: ui.NewSignal(""),
+		loading: ui.NewSignal(false), problem: ui.NewSignal(""), menu: ui.NewSignal(false),
 		open: make(map[string]*phoneShell), ending: make(map[string]bool),
 	}
 }
@@ -565,6 +566,7 @@ func (sh *phoneShell) keepAttached(st *state.AppState, s *Shell, u *shellsUI) {
 
 func renderShell(st *state.AppState, s *Shell, u *shellsUI, item string, sh *phoneShell) {
 	sh.keepAttached(st, s, u)
+	renderShellMenu(st, s, u, item, sh)
 	ui.Watch(sh.ID.Get, func(id, _ string) {
 		if id != "" && !sh.found {
 			u.load(st) // for its place and name
@@ -640,6 +642,7 @@ func renderShellBar(st *state.AppState, s *Shell, u *shellsUI, item string, sh *
 		navIconButton("mobile-shell-close", "End shell", func() {
 			theme.Icon("xmark", IconNav, style.Palette.Text)
 		}).OnClick(func() { s.endShell(st, u, item, sh.ID.Peek(), sh.machine()) })
+		renderShellMenuButton(u, sh)
 	})
 }
 

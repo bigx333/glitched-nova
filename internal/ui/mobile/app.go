@@ -2158,7 +2158,7 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newSettingsUI).models.Peek() ||
 		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek() ||
-		perHub(s, newFilesUI).sheet.Peek()
+		perHub(s, newFilesUI).sheet.Peek() || perHub(s, newShellsUI).menu.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
