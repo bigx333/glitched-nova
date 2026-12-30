@@ -96,6 +96,7 @@ func (r *Runner) CheckoutIdentity(ctx context.Context, dir string) (protocol.Che
 	branch, _ := r.RunText(ctx, topLevel, PriorityInteractive, nil, "symbolic-ref", "--short", "HEAD")
 	headSHA, _ := r.RunText(ctx, topLevel, PriorityInteractive, nil, "rev-parse", "--verify", "HEAD")
 	remoteURL, _ := r.RunText(ctx, topLevel, PriorityInteractive, nil, "config", "--get", "remote.origin.url")
+	remoteURL = protocol.WithoutLogin(remoteURL)
 	defaultBranch := r.detectDefaultBranch(ctx, topLevel)
 
 	porcelain, _, _ := r.Run(ctx, topLevel, PriorityInteractive, nil, "status", "--porcelain=v1", "-z")

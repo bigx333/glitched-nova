@@ -330,7 +330,7 @@ func TestProjectClone_ScrubsEmbeddedURLPassword(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected clone to fail")
 			}
-			if strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[REDACTED]") {
+			if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "user") || !strings.Contains(err.Error(), "-- https://github.com/Ayvu-io/ayvu.git ") {
 				t.Errorf("clone error must redact the URL password: %v", err)
 			}
 			deadline := time.Now().Add(3 * time.Second)

@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -26,10 +28,25 @@ type CrewLink struct {
 	Starting       bool // the thread may not exist yet
 	Archived       bool
 	Leaving        bool // no longer crew, but its machine may not know yet
+	// Replaces is empty once the thread's machine agrees that it is in this crew.
+	// Until then the hub only wants it there. It has the Captains that the thread
+	// may be taken from, as a JSON list in which "" is none, or anyCaptain.
+	Replaces string
 	// ByHub is set for a thread that the hub had made there. Of others, only
 	// machines say where they are, so they don't act for their Captain on the hub.
 	ByHub     bool
 	CreatedAt time.Time
+}
+
+const anyCaptain = "*"
+
+// Active reports whether the thread is in the crew, which gives it its rights.
+func (l CrewLink) Active() bool { return !l.Leaving && l.Replaces == "" }
+
+// From returns the Captains in Replaces, or nil for any.
+func (l CrewLink) From() (from []string) {
+	_ = json.Unmarshal([]byte(l.Replaces), &from)
+	return from
 }
 
 // CrewCaptain is what a crew thread's machine knows about a Captain elsewhere.
@@ -71,6 +88,42 @@ func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
 	return err
 }
 
+// WantCrewLink notes that the hub wants the thread of l in that crew, whatever it
+// wanted before. If only a free thread may be taken, it returns ErrConflict for
+// one in the crew of another Captain.
+func (s *Store) WantCrewLink(ctx context.Context, l CrewLink, free bool) error {
+	l.Replaces = anyCaptain
+	if free {
+		from, _ := json.Marshal([]string{"", l.CaptainID})
+		l.Replaces = string(from)
+	}
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, title, archived, replaces, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+			ON CONFLICT(thread_id) DO UPDATE SET by_hub = by_hub AND host_id = ?2, host_id = ?2, captain_id = ?3, title = ?4, archived = ?5, starting = 0, leaving = 0,
+			parent_thread_id = CASE WHEN captain_id = ?3 THEN parent_thread_id ELSE '' END,
+			replaces = CASE WHEN ?8 AND leaving THEN json_insert(?6, '$[#]', captain_id) WHEN ?8 AND host_id = ?2 THEN replaces ELSE ?6 END
+			WHERE NOT ?8 OR leaving OR captain_id = ?3`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.Title, boolToInt(l.Archived), l.Replaces, nowUTC().UnixNano(), boolToInt(free)},
+	}})
+	if err == nil && res[0].Changes == 0 {
+		err = fmt.Errorf("%w: the thread is in another crew", ErrConflict)
+	}
+	return err
+}
+
+// AgreeCrewLink notes that the thread's machine has it in the crew of l. It returns
+// ErrConflict if the hub no longer wants it there.
+func (s *Store) AgreeCrewLink(ctx context.Context, l CrewLink) error {
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE crew_links SET replaces = '' WHERE thread_id = ? AND host_id = ? AND captain_id = ? AND leaving = 0`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID},
+	}})
+	if err == nil && res[0].Changes == 0 {
+		err = fmt.Errorf("%w: the thread was taken out of the crew meanwhile", ErrConflict)
+	}
+	return err
+}
+
 // PlaceCrewLink stores a link unless the thread has one, on whatever machine. It
 // returns the link that stands, and whether it is this one.
 func (s *Store) PlaceCrewLink(ctx context.Context, l CrewLink) (there CrewLink, placed bool, err error) {
@@ -104,7 +157,7 @@ func (s *Store) AddCrewLink(ctx context.Context, l CrewLink) error {
 	return err
 }
 
-const selectCrewLinks = `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at, by_hub
+const selectCrewLinks = `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at, by_hub, replaces
 		FROM crew_links `
 
 func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]CrewLink, error) {
@@ -119,7 +172,7 @@ func scanCrewLinks(rows sqlite.Rows) []CrewLink {
 	out := make([]CrewLink, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		l := CrewLink{ThreadID: asString(r[0]), HostID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]),
-			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7]), ByHub: asBool(r[9])}
+			Title: asString(r[4]), Starting: asBool(r[5]), Archived: asBool(r[6]), Leaving: asBool(r[7]), ByHub: asBool(r[9]), Replaces: asString(r[10])}
 		if at := asTimePtr(r[8]); at != nil {
 			l.CreatedAt = *at
 		}
@@ -130,19 +183,21 @@ func scanCrewLinks(rows sqlite.Rows) []CrewLink {
 
 // CrewLinks returns the links of all crew that run on other machines.
 func (s *Store) CrewLinks(ctx context.Context) ([]CrewLink, error) {
-	return s.crewLinks(ctx, "WHERE leaving = 0")
+	return s.crewLinks(ctx, "WHERE leaving = 0 AND replaces = ''")
 }
 
 func (s *Store) CrewLinksOf(ctx context.Context, captainID string) ([]CrewLink, error) {
-	return s.crewLinks(ctx, "WHERE leaving = 0 AND captain_id = ?", captainID)
+	return s.crewLinks(ctx, "WHERE leaving = 0 AND replaces = '' AND captain_id = ?", captainID)
 }
 
+// CrewLinksOn also returns the links that the machine hasn't agreed to yet: it may
+// have the crew by now.
 func (s *Store) CrewLinksOn(ctx context.Context, hostID string) ([]CrewLink, error) {
 	return s.crewLinks(ctx, "WHERE leaving = 0 AND host_id = ?", hostID)
 }
 
 func (s *Store) CrewLink(ctx context.Context, threadID string) (CrewLink, error) {
-	links, err := s.crewLinks(ctx, "WHERE leaving = 0 AND thread_id = ?", threadID)
+	links, err := s.crewLinks(ctx, "WHERE leaving = 0 AND replaces = '' AND thread_id = ?", threadID)
 	if err == nil && len(links) == 0 {
 		err = ErrNotFound
 	}
@@ -152,7 +207,7 @@ func (s *Store) CrewLink(ctx context.Context, threadID string) (CrewLink, error)
 	return links[0], nil
 }
 
-// LastCrewLink is CrewLink that also returns the link of a thread that is leaving.
+// LastCrewLink is CrewLink that also returns a link that isn't active.
 func (s *Store) LastCrewLink(ctx context.Context, threadID string) (CrewLink, error) {
 	links, err := s.crewLinks(ctx, "WHERE thread_id = ?", threadID)
 	if err != nil || len(links) == 0 {
@@ -167,7 +222,7 @@ func (s *Store) AllCrewLinks(ctx context.Context) ([]CrewLink, error) { return s
 // LeaveCrewLink ends a link. It is kept until the thread's machine knows. A
 // thread that has moved to another Captain meanwhile stays there.
 func (s *Store) LeaveCrewLink(ctx context.Context, threadID, captainID string) error {
-	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET leaving = 1 WHERE thread_id = ? AND captain_id = ?`, Args: []any{threadID, captainID}}})
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET leaving = 1, replaces = '' WHERE thread_id = ? AND captain_id = ?`, Args: []any{threadID, captainID}}})
 	if err == nil && res[0].Changes == 0 {
 		err = ErrNotFound
 	}
@@ -196,8 +251,8 @@ func (s *Store) SettleCrewLinks(ctx context.Context) error {
 // l was read.
 func (s *Store) DropCrewLink(ctx context.Context, l CrewLink) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL:  `DELETE FROM crew_links WHERE thread_id = ? AND host_id = ? AND captain_id = ? AND leaving = ? AND starting = 0`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, boolToInt(l.Leaving)},
+		SQL:  `DELETE FROM crew_links WHERE thread_id = ? AND host_id = ? AND captain_id = ? AND leaving = ? AND replaces = ? AND starting = 0`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, boolToInt(l.Leaving), l.Replaces},
 	}})
 	return err
 }
@@ -522,24 +577,58 @@ func dropCrewCaptain(threadID string) sqlite.Statement {
 	return sqlite.Statement{SQL: `DELETE FROM crew_captains WHERE thread_id = ?`, Args: []any{threadID}}
 }
 
-// JoinCrew gives a thread a Captain on another machine. Its reports that the hub
-// doesn't have yet go to that one.
-func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain) error {
-	if threadID == "" || c.CaptainID == "" {
+// JoinCrew gives a thread a Captain that can be on another machine, under the
+// condition of setCaptain. Its reports that the hub doesn't have yet go to that one.
+func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain, from ...string) error {
+	if c.CaptainID == "" {
 		return ErrInvalidInput
 	}
-	res, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ?`, Args: []any{nowUTC().UnixNano(), threadID}},
-		{
-			SQL:  `UPDATE crew_outbox SET target_id = ? WHERE thread_id = ?`,
-			Args: []any{c.CaptainID, threadID},
-		},
-		setCrewCaptain(threadID, c),
-	})
-	if err == nil && res[0].Changes == 0 {
-		err = ErrNotFound
+	return s.setCaptain(ctx, threadID, c.CaptainID, &c, from)
+}
+
+// setCaptain is the only write that changes whose crew a thread is in: that of
+// captainID, or nobody's if that is empty. With from, it returns ErrConflict
+// unless the thread's Captain is one of these now. There "" stands for none, and
+// a Captain is its own. elsewhere describes a Captain without a row here.
+func (s *Store) setCaptain(ctx context.Context, threadID, captainID string, elsewhere *CrewCaptain, from []string) error {
+	if threadID == "" || threadID == captainID {
+		return fmt.Errorf("%w: a thread and another one as its Captain are required", ErrInvalidInput)
 	}
-	return err
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT CASE WHEN kind = 'captain' THEN id ELSE COALESCE(captain_id, (SELECT c.captain_id FROM crew_captains c WHERE c.thread_id = t.id), '') END,
+			(SELECT COUNT(*) FROM threads WHERE id = ?) FROM threads t WHERE id = ?`, captainID, threadID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		if len(from) > 0 && !slices.Contains(from, asString(rows.Values[0][0])) {
+			return fmt.Errorf("%w: the thread is a Captain or in another crew", ErrConflict)
+		}
+		if asBool(rows.Values[0][1]) {
+			elsewhere = nil
+		} else if elsewhere == nil {
+			if elsewhere, err = captainElsewhere(ctx, writer, captainID); err != nil {
+				return err
+			}
+		}
+		here := captainID
+		var stmts []sqlite.Statement
+		if captainID == "" {
+			stmts = append(stmts, freeCrew(`id = ?`, threadID))
+		}
+		if elsewhere != nil {
+			here = ""
+			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE crew_outbox SET target_id = ? WHERE thread_id = ?`, Args: []any{captainID, threadID}}, setCrewCaptain(threadID, *elsewhere))
+		} else {
+			stmts = append(stmts, dropCrewCaptain(threadID))
+		}
+		_, err = writer.Transaction(ctx, append(stmts, sqlite.Statement{
+			SQL: `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ?`, Args: []any{nullString(here), nowUTC().UnixNano(), threadID},
+		}))
+		return err
+	})
 }
 
 // UpdateCrewCaptain stores what the hub says now about a Captain with crew here.
@@ -551,6 +640,9 @@ func (s *Store) UpdateCrewCaptain(ctx context.Context, c CrewCaptain) error {
 	return err
 }
 
+// CrewNewsLimit is how many reports a machine hands over at once.
+const CrewNewsLimit = 100
+
 // CrewNews returns the threads here whose Captain is on another machine, and the
 // reports that the hub doesn't have yet. It is one statement, so a thread that
 // joins, moves or leaves meanwhile can't have its report in one and not fit the
@@ -561,8 +653,8 @@ func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) 
 			FROM crew_captains c JOIN threads t ON t.id = c.thread_id
 		UNION ALL
 		SELECT 1, id, thread_id, target_id, payload_json, 0, created_at
-			FROM (SELECT * FROM crew_outbox ORDER BY created_at, id LIMIT 100)
-		ORDER BY 1, at, 2`)
+			FROM (SELECT * FROM crew_outbox ORDER BY created_at, id LIMIT ?)
+		ORDER BY 1, at, 2`, CrewNewsLimit)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -376,6 +376,7 @@ func TestCrewStartFails(t *testing.T) {
 
 	p := crewParams("Painter")
 	p.BaseBranch = "only-here"
+	f.onRemote(t, "tag", "only-here") // Not a branch.
 	res, err := agent.CaptainCrewStart(t.Context(), p)
 	if err != nil {
 		t.Fatal(err)
@@ -1168,7 +1169,7 @@ func TestJoiningWithoutAnAnswerKeepsReports(t *testing.T) {
 		INSERT INTO crew_outbox (id, thread_id, target_id, payload_json, created_at) VALUES ('eager', NEW.thread_id, NEW.captain_id, '{"message":{"summary":"Already at work"}}', 1); END`}}); err != nil {
 		t.Fatal(err)
 	}
-	const broken = `WHEN NEW.leaving = 0 BEGIN SELECT RAISE(ABORT, 'broken'); END`
+	const broken = `WHEN NEW.leaving = 0 AND NEW.replaces = '' BEGIN SELECT RAISE(ABORT, 'broken'); END`
 	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{
 		{SQL: `CREATE TRIGGER broken_insert BEFORE INSERT ON crew_links ` + broken}, {SQL: `CREATE TRIGGER broken_update BEFORE UPDATE ON crew_links ` + broken},
 	}); err != nil {
@@ -1177,12 +1178,15 @@ func TestJoiningWithoutAnAnswerKeepsReports(t *testing.T) {
 	if _, err := f.app.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: other.ID, ThreadID: guest.ID}); err == nil {
 		t.Fatal("adding the thread worked")
 	}
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER broken_insert`}, {SQL: `DROP TRIGGER broken_update`}}); err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, 10*time.Second, func() bool { return told(t, f.app, other.ID, "Already at work") == 1 }, "the report was lost")
 	eventually(t, 10*time.Second, func() bool {
-		_, err := f.vms[0].Store().CrewCaptain(ctx, guest.ID)
-		links, lerr := f.hub.Store().AllCrewLinks(ctx)
-		return errors.Is(err, store.ErrNotFound) && lerr == nil && len(links) == 1 && links[0].ThreadID == painter.ID
-	}, "the thread stayed crew after the error")
+		c, _ := f.vms[0].Store().CrewCaptain(ctx, guest.ID)
+		link, err := f.hub.Store().CrewLink(ctx, guest.ID)
+		return err == nil && link.CaptainID == other.ID && c.CaptainID == other.ID
+	}, "the thread didn't join after the error")
 }
 
 // A machine that is slow to let a thread join doesn't hold up the collections

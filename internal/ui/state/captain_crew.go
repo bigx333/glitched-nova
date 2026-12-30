@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"glitched-nova/internal/notice"
 	"glitched-nova/internal/protocol"
 )
 
@@ -157,6 +158,15 @@ func (s *AppState) CaptainCrew(captain protocol.Thread) (crew []protocol.Thread,
 	return ResolveCaptainCrew(captain, s.CaptainRosters[captain.ID], s.Threads)
 }
 
+// CrewNeedsYouLabel is the Captain row subtitle while crew, not the Captain
+// itself, wait on the user.
+func CrewNeedsYouLabel(n int) string {
+	if n == 1 {
+		return "Crew needs you"
+	}
+	return fmt.Sprintf("%d crew need you", n)
+}
+
 // AllCrew returns the crew of every Captain and all other threads that work
 // for one, as subagents, each once. Archived ones are left out. A thread's
 // data is taken from the cache before the rosters, as in ResolveCaptainCrew.
@@ -184,10 +194,7 @@ func (s *AppState) AllCrew() []protocol.Thread {
 				continue
 			}
 			seen[t.ID] = true // an archived one too: no older copy brings it back
-			if t.Archived || t.ArchivedAt != nil || t.Kind == protocol.ThreadKindCaptain {
-				continue
-			}
-			if member[t.ID] || t.Kind == protocol.ThreadKindSubagent || t.ParentThreadID != "" || t.CaptainID != "" {
+			if !t.Archived && t.ArchivedAt == nil && notice.IsCrew(*t, member[t.ID]) {
 				crew = append(crew, *t)
 			}
 		}
@@ -200,12 +207,19 @@ func (s *AppState) AllCrew() []protocol.Thread {
 	return crew
 }
 
-// QuietRunEnd reports whether the user gets neither a sound nor a system
-// notification for the end of a run: crew that merely finished, which its
-// Captain hears of.
-func (s *AppState) QuietRunEnd(threadID string, status protocol.RunStatus) bool {
-	return status == protocol.RunStatusCompleted &&
+// TellsRunEnd returns the title of the notification for the end of a run. ok is
+// false if the user gets neither that nor a sound.
+func (s *AppState) TellsRunEnd(threadID string, status protocol.RunStatus) (title string, ok bool) {
+	// Only for a completed run does it matter whether it is crew.
+	crew := status == protocol.RunStatusCompleted &&
 		slices.ContainsFunc(s.AllCrew(), func(th protocol.Thread) bool { return th.ID == threadID })
+	return notice.RunEnd(status, crew)
+}
+
+// QuietRunEnd reports whether a run that completed is no news for the user.
+func (s *AppState) QuietRunEnd(threadID string, status protocol.RunStatus) bool {
+	_, tells := s.TellsRunEnd(threadID, status)
+	return status == protocol.RunStatusCompleted && !tells
 }
 
 // ApplyCaptainRosters stores crew rosters fetched at generation gen
@@ -240,6 +254,7 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 		// An older fetch only updates Captains the newest one still lists.
 		if gen >= s.rosterApplied[id] && s.rosterListed[id] {
 			next[id] = r
+			s.noteListed(r)
 			s.rosterApplied[id] = gen
 			for _, t := range r {
 				if s.requestsChangedAt[t.ID] > reqsToken {

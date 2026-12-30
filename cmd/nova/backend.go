@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/notice"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -144,33 +145,6 @@ func (b *clientBackend) prefsLoaded(cli *client.Client) bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return cli != nil && b.prefsClient == cli
-}
-
-// retryHydratePrefs retries SettingsGet in the background if initial Hydrate
-// missed it so UpdateSettings does not remain gated for the rest of the session.
-func (b *clientBackend) retryHydratePrefs(st *state.AppState, cli *client.Client) {
-	backoff := time.Second
-	for range 5 {
-		time.Sleep(backoff)
-		if b.Client() != cli || b.prefsLoaded(cli) {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		asked := st.PreferencesSeq()
-		res, err := cli.SettingsGet(ctx)
-		cancel()
-		if err == nil && res != nil {
-			b.dispatchUI(st, func() {
-				if b.Client() != cli {
-					return
-				}
-				st.ApplyHubPreferences(*res, asked)
-				b.markPrefsLoaded(cli)
-			})
-			return
-		}
-		backoff = min(backoff*2, 16*time.Second)
-	}
 }
 
 // Client returns the currently attached RPC client (may be nil).
@@ -477,11 +451,10 @@ func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache
 		st.Worktrees = ws.Worktrees
 	}
 	if len(ws.Subagents) > 0 {
-		st.Subagents = ws.Subagents
+		st.ShowSubagents(ws.Subagents)
 	}
 	if len(ws.Threads) > 0 {
-		st.Threads = ws.Threads
-		st.ThreadsSeq++
+		st.ShowThreads(ws.Threads)
 		syncOpenTabTitles(st)
 	}
 	if len(ws.Folders) > 0 {
@@ -491,7 +464,7 @@ func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache
 		st.Tags = ws.Tags
 	}
 	if len(ws.Captains) > 0 {
-		st.Captains = ws.Captains
+		st.ShowCaptains(ws.Captains)
 	}
 	if len(ws.Hosts) > 0 {
 		st.SetHosts(protocol.HostListResult{Hosts: ws.Hosts, Deleted: ws.DeletedMachines})
@@ -1207,7 +1180,8 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 	}
 	raw, err := json.Marshal(struct {
 		protocol.AppPreferences
-		WorktreeFolder *string `json:"worktreeFolder,omitempty"` // left out: SetWorktreeFolder
+		WorktreeFolder     *string   `json:"worktreeFolder,omitempty"`     // left out: SetWorktreeFolder
+		SidebarThreadOrder *[]string `json:"sidebarThreadOrder,omitempty"` // left out: MoveSidebarThread
 	}{AppPreferences: prefs})
 	if err != nil {
 		return protocol.AppPreferences{}, fmt.Errorf("marshal preferences: %w", err)
@@ -1668,7 +1642,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		return nil
 	})
 
-	fetch(false, "", func(c context.Context) error {
+	fetch(false, protocol.TablePreferences, func(c context.Context) error {
 		res, err := cli.SettingsGet(c)
 		if err != nil {
 			return err
@@ -1797,11 +1771,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Worktrees = snap.worktrees
 		}
 		if snap.hasSubagents {
-			st.Subagents = snap.subagents
+			st.ShowSubagents(snap.subagents)
 		}
 		if snap.hasThreads {
-			st.Threads = snap.threads
-			st.ThreadsSeq++
+			st.ShowThreads(snap.threads)
 			syncOpenTabTitles(st)
 		}
 		if snap.hasFolders {
@@ -1811,7 +1784,8 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Tags = snap.tags
 		}
 		if snap.hasCaptains {
-			st.Captains, st.UnrecordedCaptains = snap.captains, snap.unrecorded
+			st.ShowCaptains(snap.captains)
+			st.UnrecordedCaptains = snap.unrecorded
 		}
 		if snap.hasStates {
 			st.SetIssueStates(snap.issueStates)
@@ -1850,11 +1824,13 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.hasThemes {
 			st.CustomThemes = snap.customThemes
 		}
-		if snap.prefs != nil {
-			st.ApplyHubPreferences(*snap.prefs, prefsAsked)
+		if snap.prefs != nil && b.prefsLoaded(cli) && !st.HubPreferencesAwaited() {
+			b.RefreshPreferences() // The refresher read them already, maybe after this did.
+		} else if snap.prefs != nil {
+			if !st.ApplyHubPreferences(*snap.prefs, prefsAsked) {
+				b.RefreshPreferences() // Saved meanwhile: this may be from before.
+			}
 			b.markPrefsLoaded(cli)
-		} else {
-			go b.retryHydratePrefs(st, cli)
 		}
 		if snap.daemonInfo != nil {
 			info := *snap.daemonInfo
@@ -2071,7 +2047,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	b.notifyUser(st, req.ThreadID, req.Key(), "Nova needs your input", requestText(req), st.CardOnScreen() == req.Key())
+	b.notifyUser(st, req.ThreadID, req.Key(), notice.NeedsInput, requestText(req), st.CardOnScreen() == req.Key())
 }
 
 // requestText says in a notification what a request asks for, but not with the
@@ -2260,20 +2236,13 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 }
 
 func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
-	title := "Turn completed"
-	body := "Your agent finished its run."
-	if st.QuietRunEnd(threadID, status) {
+	title, ok := st.TellsRunEnd(threadID, status)
+	if !ok {
 		return
 	}
-	switch status {
-	case protocol.RunStatusCompleted:
-	case protocol.RunStatusFailed:
-		title = "Run failed"
-		if errText != "" {
-			body = errText
-		}
-	default:
-		return
+	body := "Your agent finished its run."
+	if status == protocol.RunStatusFailed && errText != "" {
+		body = errText
 	}
 	b.mu.RLock()
 	phone := b.phone
@@ -3309,6 +3278,13 @@ func (b *clientBackend) refreshThreads() {
 	}
 }
 
+// RefreshPreferences reads the hub's preferences again, as a hint from the hub
+// does. The refresher reads and applies them one at a time, so an older answer
+// never follows a newer one.
+func (b *clientBackend) RefreshPreferences() {
+	b.askFor(protocol.HintEvent{Table: protocol.TablePreferences, Op: protocol.HintUpdate})
+}
+
 func (r *cdcRefresher) stop() {
 	r.cancel()
 	r.wg.Wait()
@@ -3675,8 +3651,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			threads := res.Threads
 			r.noteTurnEnds(cli, threads)
 			r.dispatchCDC(protocol.TableThreads, func() {
-				r.state.Threads = threads
-				r.state.ThreadsSeq++
+				r.state.ShowThreads(threads)
 				tabChanged := syncOpenTabTitles(r.state)
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
@@ -3690,7 +3665,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			subagents := subs.Threads
 			r.noteTurnEnds(cli, subagents)
 			r.dispatchCDC("subagents", func() {
-				r.state.Subagents = subagents
+				r.state.ShowSubagents(subagents)
 				r.state.Touch(state.DomainThreads)
 			})
 		}
@@ -3702,7 +3677,8 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			captains := caps.Captains
 			r.noteTurnEnds(cli, captains)
 			r.dispatchCDC("captains", func() {
-				r.state.Captains, r.state.UnrecordedCaptains = captains, caps.Unrecorded
+				r.state.ShowCaptains(captains)
+				r.state.UnrecordedCaptains = caps.Unrecorded
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 			})

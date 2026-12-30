@@ -800,7 +800,11 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 				clarifyThreads[r.ThreadID] = true
 				continue
 			}
-			_ = e.store.DismissRuntimeRequest(ctx, r.ID)
+			state := store.AnswerLost
+			if r.ToolName == protocol.ToolCrossThreadSend {
+				state = store.AnswerNone
+			}
+			_ = e.store.DismissRuntimeRequestAs(ctx, r.ID, state)
 		}
 		for tid := range clarifyThreads {
 			_ = e.store.UpdateThreadRuntimeState(ctx, tid, protocol.ThreadStatusWaiting, "", true)
@@ -930,14 +934,10 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	// Wait for session pumps and effect workers with context bound.
+	// Wait for effect workers and all session pumps with context bound: one
+	// whose session has ended leaves e.sessions before it stores the run's end.
 	done := make(chan struct{})
 	go func() {
-		for _, s := range active {
-			if s.pumpDone != nil {
-				<-s.pumpDone
-			}
-		}
 		e.workersWG.Wait()
 		close(done)
 	}()
@@ -1321,17 +1321,8 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		case "queue":
 			return enqueue()
 		case "interrupt":
-			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
-			if thread.Subagent != nil {
-				e.bumpThreadStopEpoch(thread.ID)
-				if thread.ActiveRunID != "" {
-					// A cold-starting subagent run has no active session turn to settle;
-					// mark it interrupted before committing its replacement run.
-					now := e.nowFn()
-					if err := e.store.UpdateRunStatus(ctx, thread.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
-						return protocol.MessageSendResult{}, err
-					}
-				}
+			if err := e.interruptAndAwaitSettleLocked(ctx, thread); err != nil {
+				return protocol.MessageSendResult{}, err
 			}
 			// Fall through to start a fresh turn.
 		default: // "steer" or "auto"
@@ -2013,6 +2004,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if strings.TrimSpace(p.ID) == "" {
 		return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: request id is required", store.ErrInvalidInput)
 	}
+	if commandID != "" {
+		defer e.commandLocks.Lock(commandID)() // An answer on another thread may have the same one.
+	}
 	existing, unlock, err := e.lockRequest(ctx, p.ID)
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
@@ -2021,10 +2015,16 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if p.ThreadID != "" && p.ThreadID != existing.ThreadID {
 		return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: request %s is not of thread %s", store.ErrNotFound, p.ID, p.ThreadID)
 	}
-	if existing.Status != protocol.RequestStatusPending {
-		return existing, false, nil
+	command, late := "request.resolve "+existing.ID, false
+	if rec, err := e.receiptOf(ctx, commandID, existing.ThreadID, command); err != nil || rec != nil {
+		return existing, rec != nil, err // This very answer, sent again.
 	}
-	if err := checkRequiredEnv(existing, p.Resolution); err != nil {
+	if existing.Status != protocol.RequestStatusPending {
+		if late, err = e.store.TakesLateAnswer(ctx, existing.ID); err != nil || !late {
+			return existing, false, err
+		}
+	}
+	if err := checkEnv(existing, p.Resolution); err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
 	if p.Resolution, err = e.checkSendAnswer(existing, p.Resolution); err != nil {
@@ -2040,18 +2040,15 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	resCopy := p.Resolution
 
 	// If env_request provides env values, validate names & optional git-ignored
-	// envFile BEFORE marking resolved, persist into the private 0600 Vault, and
-	// strip raw values before writing SQLite/events/effects.
+	// envFile BEFORE marking resolved, and persist into the private 0600 Vault.
 	if existing.Kind == protocol.RequestKindEnvRequest {
+		resCopy = CredentialsAnswer(existing, p.Resolution)
 		if len(p.Resolution.EnvValues) > 0 {
-			savedKeys := make([]string, 0, len(p.Resolution.EnvValues))
 			for k := range p.Resolution.EnvValues {
 				if !secrets.ValidEnvName(k) {
-					return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: invalid environment variable name %q", store.ErrInvalidInput, k)
+					return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: invalid environment variable name", store.ErrInvalidInput)
 				}
-				savedKeys = append(savedKeys, k)
 			}
-			sort.Strings(savedKeys)
 
 			var dotenvCwd string
 			if existing.EnvFile != "" {
@@ -2085,7 +2082,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 					}
 				}
 			} else {
-				for _, k := range savedKeys {
+				for k := range p.Resolution.EnvValues {
 					_, _ = e.store.SetEnvVar(ctx, protocol.ProjectEnvSetParams{
 						Scope:   scope,
 						ScopeID: scopeID,
@@ -2104,11 +2101,10 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				resCopy.EnvFilePath = writtenPath
 			}
 
-			resCopy.SavedKeys = savedKeys
 			if e.vault != nil {
 				resCopy.EnvScriptPath = e.vault.EnvScriptPath(existing.ThreadID)
-				secretFiles := make(map[string]string, len(savedKeys))
-				for _, k := range savedKeys {
+				secretFiles := make(map[string]string, len(resCopy.SavedKeys))
+				for _, k := range resCopy.SavedKeys {
 					if fp := e.vault.FilePath(existing.ThreadID, k); fp != "" {
 						secretFiles[k] = fp
 					}
@@ -2118,23 +2114,14 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				}
 			}
 		}
-
-		// CRITICAL REDACTION: never store or broadcast raw secret values in
-		// runtime_requests, WebSocket deltas, durable effects, or LLM results.
-		if resCopy.Note != "" {
-			if len(p.Resolution.EnvValues) > 0 {
-				resCopy.Note = secrets.Redact(resCopy.Note, p.Resolution.EnvValues)
-			}
-			if rv := e.redactValues(existing.ThreadID); len(rv) > 0 {
-				resCopy.Note = secrets.Redact(resCopy.Note, rv)
-			}
-		}
-		resCopy.EnvValues = nil
 	}
 
 	answerState, err := e.answerStateFor(ctx, thread, existing)
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
+	}
+	if late {
+		answerState = store.AnswerOwed // The turn that asked is gone.
 	}
 	now := e.nowFn()
 	resJSON, _ := json.Marshal(resCopy)
@@ -2178,9 +2165,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		Resolution: resCopy,
 	})
 
-	_, err = e.commitAndPublish(ctx, store.CommitRequest{
+	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
-		CommandType: "request.resolve",
+		CommandType: command,
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
 			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
@@ -2225,6 +2212,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		e.hub.PublishHint(threadHint)
 		e.hub.PublishDelta(delta)
 	})
+	if err == nil && commit.Duplicate { // It changed nothing, so nobody may hear of the answer.
+		err = fmt.Errorf("%w: command ID was used for another call", store.ErrInvalidInput)
+	}
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
@@ -2260,10 +2250,14 @@ func (e *Engine) lockRequest(ctx context.Context, id string) (protocol.RuntimeRe
 	return req, unlock, nil
 }
 
-// checkRequiredEnv refuses an answer without a value for a required field. The
-// request then goes on waiting, instead of telling the agent that it was saved.
-func checkRequiredEnv(req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) error {
+// checkEnv refuses an answer without a value for a required field. The request
+// then goes on waiting, instead of telling the agent that it was saved. Only an
+// answer to a credentials card may have values: that of another card is stored.
+func checkEnv(req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) error {
 	if req.Kind != protocol.RequestKindEnvRequest {
+		if len(res.EnvValues) > 0 {
+			return fmt.Errorf("%w: only a credentials request takes values", store.ErrInvalidInput)
+		}
 		return nil
 	}
 	switch strings.ToLower(strings.TrimSpace(res.Decision)) {
@@ -2941,7 +2935,6 @@ func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protoc
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	_ = e.store.AddCaptainCrew(ctx, captain.ID, child.ID)
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, child.ID, protocol.HintScopes{
 		ProjectID:    child.ProjectID,
 		ThreadID:     child.ID,
@@ -3528,7 +3521,7 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 	e.removeSession(context.Background(), as)
 	e.syncKeepAwake()
 
-	go e.retryTurnWithSession(as, retry, next)
+	e.workersWG.Go(func() { e.retryTurnWithSession(as, retry, next) })
 	return true
 }
 
@@ -3939,14 +3932,20 @@ func (e *Engine) ensureSessionAttempt(
 		}
 	}
 	e.sessionsMu.Lock()
+	if e.closed.Load() { // Shutdown has the sessions that it ends.
+		e.sessionsMu.Unlock()
+		ctrl.Cancel()
+		_ = sess.Close()
+		return nil, errRunRefused
+	}
 	// Read as the session becomes the thread's: outdatePromptSuggestions comes
 	// before the old session is removed, so this one is either removed as well
 	// or has the new epoch.
 	as.promptSugEpoch = e.promptSuggestionEpoch(thread.ID)
 	e.sessions[thread.ID] = as
+	e.workersWG.Go(func() { e.pumpSessionEvents(as) })
 	e.sessionsMu.Unlock()
 
-	go e.pumpSessionEvents(as)
 	return as, nil
 }
 
@@ -5273,7 +5272,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
 		if err == nil && current.Status == protocol.RequestStatusPending {
-			_ = e.store.DismissRuntimeRequest(ctx, rq.ID)
+			_ = e.closeUnanswered(ctx, rq.ID)
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
 			e.hub.PublishDelta(protocol.DeltaEvent{
@@ -6016,6 +6015,8 @@ func (e *Engine) stopLateSession(ctx context.Context, p turnInterruptEffectPaylo
 	}
 }
 
+// stopActiveSessionLocked doesn't wait for the turn's end. To start another turn,
+// use interruptAndAwaitSettleLocked.
 func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, teardown bool) {
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
@@ -6068,11 +6069,27 @@ const interruptSettleTimeout = 15 * time.Second
 // result) settle the new run instead, leaving the old run stuck "running" and
 // the new one failed. If the provider never ends the turn, the session is torn
 // down so the next turn starts on a fresh one.
-func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, threadID string) {
-	e.sessionsMu.Lock()
-	as := e.sessions[threadID]
-	e.sessionsMu.Unlock()
+//
+// Whoever stops a turn to start another uses this, for any thread: after
+// stopActiveSessionLocked alone, no turn may be started.
+func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, thread protocol.Thread) error {
+	e.stopAndAwaitSettleLocked(ctx, thread.ID)
+	if thread.Subagent == nil {
+		return nil
+	}
+	e.bumpThreadStopEpoch(thread.ID)
+	if thread.ActiveRunID == "" {
+		return nil
+	}
+	// A cold-starting subagent run has no active session turn to settle;
+	// mark it interrupted before committing its replacement run.
+	now := e.nowFn()
+	return e.store.UpdateRunStatus(ctx, thread.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now)
+}
 
+// stopAndAwaitSettleLocked is only for interruptAndAwaitSettleLocked.
+func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) {
+	as := e.session(threadID)
 	e.stopActiveSessionLocked(ctx, threadID, false)
 	if as == nil {
 		return

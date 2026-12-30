@@ -183,6 +183,30 @@ func subagentsScene(width float32, open bool) func(*mobileGallery) {
 	})
 }
 
+// orderScene has the sheet that orders the settled threads, with a finger that
+// drags one if asked to.
+func orderScene(width float32, drag string) func(*mobileGallery) {
+	return groupsScene(width, state.GroupFlat, func(g *mobileGallery) {
+		for _, th := range g.st.Threads {
+			if at, ok := groupToOrder(g.st, th); ok && at.bucket == bucketSettled {
+				o := perHub(g.sh, newOrderUI)
+				o.group.Set(at)
+				o.open.Set(true)
+				g.settle()
+				if drag != "" {
+					r, _ := g.tt.Find(at.rows(g.st)[0].title)
+					p := ui.Point{X: r.X + 20, Y: r.Y + r.H/2}
+					g.tt.FingerDown(p)
+					advanceFrames(g.tt, 700*time.Millisecond)
+					g.tt.FingerMove(ui.Point{X: p.X, Y: p.Y + 60})
+					g.tt.FingerMove(ui.Point{X: p.X, Y: p.Y + 80})
+				}
+				return
+			}
+		}
+	})
+}
+
 func inboxSearch(q string) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.SearchQuery = q }
 }
@@ -839,6 +863,32 @@ func openGalIssue(g *mobileGallery) {
 	g.settle()
 }
 
+// openCrew shows the crew page of a thread, with threads of every kind on it.
+func openCrew(width float32, threadID, tap string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, 844)
+		now := time.Now()
+		sub := func(id, title, parent string, kind protocol.ThreadKind, status protocol.ThreadStatus) protocol.Thread {
+			return protocol.Thread{ID: id, Title: title, ParentThreadID: parent, Kind: kind, Status: status, ProviderID: "codex", ModelID: "gpt-5-codex", HostID: "local", ProjectID: "proj-nova", UpdatedAt: now}
+		}
+		gone := sub("th-gal-gone", "Compare the two signing services", galCaptain, protocol.ThreadKindSubagent, protocol.ThreadStatusIdle)
+		gone.CaptainID, gone.Archived = galCaptain, true
+		g.be.archivedCrew = []protocol.Thread{gone}
+		for _, root := range []string{galCaptain, galWorking} {
+			g.st.UpsertThread(sub("sub1"+root, "Review the change to the release script", root, protocol.ThreadKindSubagent, protocol.ThreadStatusWorking))
+			g.st.UpsertThread(sub("sub2"+root, "Run the slow tests", "sub1"+root, protocol.ThreadKindSubagent, protocol.ThreadStatusIdle))
+			g.st.UpsertThread(sub("sub3"+root, "Read the logs of the last three runs on the small machine", "sub2"+root, protocol.ThreadKindSubagent, protocol.ThreadStatusWaiting))
+			g.st.UpsertThread(sub("side"+root, "Why is the build slow?", root, protocol.ThreadKindSideThread, protocol.ThreadStatusIdle))
+		}
+		g.st.CaptainRosters = map[string][]protocol.Thread{galCaptain: slices.DeleteFunc(slices.Clone(g.st.Threads), func(t protocol.Thread) bool { return t.CaptainID != galCaptain }), "cap-gal-docs": {}}
+		g.sh.openPage(crewPage, threadID)
+		g.settle()
+		if tap != "" {
+			g.tap(tap)
+		}
+	}
+}
+
 // agentsCrew shows the crew on the Agents tab: some twenty of them, of whom a
 // few work and one needs the user, or nobody.
 func agentsCrew(width float32, atWork bool) func(*mobileGallery) {
@@ -1219,6 +1269,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "inbox-subagents", setup: subagentsScene(320, false)},
 		{name: "inbox-subagents-open", setup: subagentsScene(320, true)},
 		{name: "inbox-subagents-wide", setup: subagentsScene(430, true)},
+		{name: "inbox-order", setup: orderScene(320, "")},
+		{name: "inbox-order-wide", setup: orderScene(430, "")},
+		{name: "inbox-order-drag", setup: orderScene(320, "drag")},
 		{name: "inbox-groups-flat", setup: groupsScene(320, state.GroupFlat, nil)},
 		{name: "inbox-groups-projects", setup: groupsScene(320, state.GroupProjects, nil)},
 		{name: "inbox-groups-projects-wide", setup: groupsScene(galWidth, state.GroupProjects, nil)},
@@ -1556,6 +1609,24 @@ func mobileGalleryScenes() []mobileScene {
 			seedGalPlaces(g.st)
 			g.sh.ActivityBucket = bucketWorking
 		}},
+		{name: "agents-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 844)
+			g.sh.ActiveTab = TabAgents
+			g.settle()
+			g.sh.AgentsScroll.ScrollTo(0, 800)
+		}},
+		{name: "agents-390", setup: func(g *mobileGallery) {
+			g.sh.ActiveTab = TabAgents
+			g.settle()
+			g.sh.AgentsScroll.ScrollTo(0, 800)
+		}},
+		{name: "crew-390", setup: openCrew(galWidth, galCaptain, "")},
+		{name: "crew-320", setup: openCrew(320, galCaptain, "")},
+		{name: "crew-done-390", setup: openCrew(galWidth, galCaptain, "Done crew, 2")},
+		{name: "crew-done-320", setup: openCrew(320, galCaptain, "Done crew, 2")},
+		{name: "crew-thread-390", setup: openCrew(galWidth, galWorking, "")},
+		{name: "crew-thread-320", setup: openCrew(320, galWorking, "")},
+		{name: "crew-empty", setup: openCrew(320, "cap-gal-docs", "")},
 		{name: "agents-empty", fixture: galEmpty, setup: openTab(TabAgents)},
 		{name: "agents-setup-progress", setup: func(g *mobileGallery) {
 			pendingLaunch(false)(g)
@@ -1749,6 +1820,11 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 640)
 			g.tt.SetInsets(47, 0, 300, 0)
 		})},
+		{name: "shell-menu", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			perHub(g.sh, newShellsUI).menu.Set(true)
+		})},
+		{name: "shell-small", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) { g.tt.Resize(320, 640) })},
 		{name: "shell-ctrl", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
 			perHub(g.sh, newShellsUI).open[listedShell+"term_a"].HoldCtrl(true)
 		})},
@@ -1773,6 +1849,16 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.openThread(g.st, th)
 		}},
 		{name: "shell-gone", setup: shellScene(listedShell+"term_x", nil)},
+		{name: "preview", setup: previewScene("", nil)},
+		{name: "preview-keyboard", setup: previewScene("", func(g *mobileGallery, hub *previewHub) {
+			hub.ports = nil
+			g.tt.SetInsets(47, 0, 300, 0)
+			perHub(g.sh, newPreviewUI).typed.Set("3000")
+		})},
+		{name: "preview-connecting", setup: previewScene("?3000", func(_ *mobileGallery, hub *previewHub) { hub.gate = make(chan struct{}) })},
+		{name: "preview-failed", setup: previewScene("?3000", func(_ *mobileGallery, hub *previewHub) {
+			hub.fail = errors.New("nothing answers at that port, or the machine can't be reached")
+		})},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
 		{name: "settings-general", setup: openSettings("general", 0)},

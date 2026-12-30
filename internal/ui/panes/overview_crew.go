@@ -1,12 +1,10 @@
 package panes
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -29,14 +27,6 @@ type crewListState struct {
 	state.CrewList // its Archived is the Captain's, which no roster carries
 	// filterScroll is how far the filter is scrolled where it does not fit.
 	filterScroll *ui.ScrollState
-
-	// archivedFor is the membership the archived crew were fetched for since
-	// the card was opened and members the current one: crew only become
-	// archived by leaving the roster, so nothing else needs a fetch.
-	members         string
-	archivedFor     string
-	archivedLoading bool
-	archivedErr     string
 }
 
 func newCrewListState() crewListState {
@@ -103,10 +93,9 @@ func (a crewView) foot() crewFoot {
 }
 
 func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
-	c := ui.Current()
 	list := &os.crewList
-	list.Restart()        // shown again
-	list.archivedFor = "" // crew may have come and gone meanwhile
+	list.Restart() // shown again
+	fresh := true  // archived crew may have come and gone meanwhile
 	hovered := ui.NewSignal(false)
 
 	view := ui.NewMemoFunc(func() crewView {
@@ -125,12 +114,14 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 		// covers a Captain the shared sync hasn't reached yet.
 		roster, shared := st.CaptainRosters[threadID]
 		if !shared {
-			roster = os.crew
+			_, roster = st.CrewReadOf(threadID)
 		}
 		crew := mergeCaptainCrew(threadID, crewIDs, roster, st.Threads)
+		archived := st.ArchivedCrewOf(threadID)
+		list.Archived = archived.List
 		v := crewView{CrewView: list.View(st, crew, hovered.Get())}
-		if v.Filter == state.CrewDone {
-			v.archivedErr = list.archivedErr
+		if v.Filter == state.CrewDone || !v.ShowFilter {
+			v.archivedErr = archived.Err
 		}
 		v.err = os.crewErr
 		// Still waiting on the first roster fetch while the Captain reports more
@@ -148,17 +139,23 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 	}, crewView.equal)
 
 	type fetchKey struct {
-		members string
-		asleep  bool
+		members  string
+		deferred bool
+		done     bool   // whether archived crew are listed now
+		seq      uint64 // of the hub's threads
 	}
 	ui.Watch(func() fetchKey {
 		_ = st.Track(state.DomainData)
-		return fetchKey{view.Get().members, st.ThreadBoatStatus(threadID).DeferReads}
-	}, func(k, _ fetchKey) {
-		list.members = k.members
-		if !k.asleep {
-			m.fetchArchivedCrew(c, st, threadID, os)
+		_ = st.Track(state.DomainConnection)
+		_ = st.Track(state.DomainThreads)
+		v := view.Get()
+		return fetchKey{v.members, st.ReadsDeferred(threadID), v.Filter == state.CrewDone || !v.ShowFilter, st.ThreadsSeq}
+	}, func(k, was fetchKey) {
+		if k.done && (!was.done || k.seq != was.seq) {
+			fresh = true // One may be back that no list has.
 		}
+		st.LoadArchivedCrew(threadID, k.members, fresh)
+		fresh = k.deferred || fresh && k.members == ""
 	})
 
 	// Bring the filter chosen into view, by the arrows too.
@@ -186,7 +183,7 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 				})
 			})
 		ui.DynamicOn(func() crewFoot { return view.Get().foot() }, func(f crewFoot) {
-			m.renderCrewFoot(c, st, threadID, os, key, f)
+			renderCrewFoot(st, threadID, os, key, f)
 		})
 	})
 }
@@ -283,7 +280,7 @@ func renderCrewRow(st *state.AppState, threadID, leafID, key string, r state.Cre
 }
 
 // renderCrewFoot draws what follows the rows: that there are none, and paging.
-func (m *Manager) renderCrewFoot(c *ui.Context, st *state.AppState, threadID string, os *overviewPaneState, key string, f crewFoot) {
+func renderCrewFoot(st *state.AppState, threadID string, os *overviewPaneState, key string, f crewFoot) {
 	note := func(text string) {
 		theme.Label(theme.Small, text, style.Color{}).Style(style.Padding(0, theme.Space8))
 	}
@@ -297,8 +294,7 @@ func (m *Manager) renderCrewFoot(c *ui.Context, st *state.AppState, threadID str
 	switch {
 	case f.archivedErr != "":
 		crewErrorRow("ov-crew-archived-retry-"+key, "Couldn't load archived crew: "+f.archivedErr, func() {
-			os.crewList.archivedFor = ""
-			m.fetchArchivedCrew(c, st, threadID, os)
+			st.ReloadArchivedCrew(threadID)
 		})
 	case f.empty:
 		note("No crew threads assigned to this Captain yet.")
@@ -320,37 +316,4 @@ func (m *Manager) renderCrewFoot(c *ui.Context, st *state.AppState, threadID str
 			button("less", "chevron.up", "Show less", list.ShowLess)
 		}
 	})
-}
-
-// fetchArchivedCrew fetches the Captain's archived crew once for each
-// membership of its crew.
-func (m *Manager) fetchArchivedCrew(c *ui.Context, st *state.AppState, threadID string, os *overviewPaneState) {
-	list := &os.crewList
-	if list.members == "" || list.members == list.archivedFor || list.archivedLoading || st.Backend == nil {
-		return
-	}
-	params := protocol.ThreadListParams{HostID: "local", CaptainID: threadID, IncludeArchived: true, IncludeSubagent: true}
-	if th, _ := st.FindThread(threadID); th != nil && th.HostID != "" {
-		params.HostID = th.HostID
-	}
-	list.archivedLoading = true
-	list.archivedFor = list.members
-	backend := st.Backend
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		var res protocol.ThreadListResult
-		err := backend.Call(ctx, protocol.MethodThreadList, params, &res)
-		m.postUICtx(c, st, func() {
-			list.archivedLoading = false
-			list.archivedErr = ""
-			if err != nil {
-				list.archivedErr = err.Error()
-			} else {
-				list.Archived = slices.DeleteFunc(res.Threads, func(t protocol.Thread) bool { return !t.Archived })
-			}
-			os.crewRev.Set(os.crewRev.Peek() + 1)
-			m.fetchArchivedCrew(c, st, threadID, os) // the crew may have changed meanwhile
-		})
-	}()
 }

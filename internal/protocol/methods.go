@@ -545,7 +545,9 @@ type ProjectCloneParams struct {
 	TargetDir string `json:"targetDir,omitempty"`
 	BaseDir   string `json:"baseDir,omitempty"`
 	Branch    string `json:"branch,omitempty"`
-	LaunchID  string `json:"launchId,omitempty"`
+	// NoTag makes the clone fail if Branch is a tag, as if it weren't there.
+	NoTag    bool   `json:"noTag,omitempty"`
+	LaunchID string `json:"launchId,omitempty"`
 	// CreateProject also registers the clone as a project, so a client that
 	// goes away meanwhile does not leave a clone without one. The hub fills in
 	// the host and path, and the name, URL and branch when they are empty.
@@ -928,6 +930,11 @@ type MessageListParams struct {
 	Limit     int    `json:"limit,omitempty"`
 	CacheOnly bool   `json:"cacheOnly,omitempty"`
 	SinceSeq  int64  `json:"sinceSeq,omitempty"`
+	// ItemsByPage has each page bring only its own turn items. A client that
+	// doesn't ask for it expects those of the whole thread with every page.
+	ItemsByPage bool `json:"itemsByPage,omitempty"`
+	// AllTurnItems is for the store: the client didn't ask for ItemsByPage.
+	AllTurnItems bool `json:"-"`
 }
 
 type MessageListResult struct {
@@ -938,6 +945,7 @@ type MessageListResult struct {
 	// ReplyActions holds every reply action of the thread, including ones
 	// whose reply is outside this page or not yet flushed.
 	ReplyActions []ReplyAction `json:"replyActions,omitempty"`
+	ActiveRunID  string        `json:"activeRunId,omitempty"`
 	HasMore      bool          `json:"hasMore"`
 	HighSeq      int64         `json:"highSeq"`
 	Cached       bool          `json:"cached,omitempty"`
@@ -1090,6 +1098,8 @@ type RequestResolveResult struct {
 	// AlreadyAnswered is set when the request was closed before this answer came,
 	// which then does nothing.
 	AlreadyAnswered bool `json:"alreadyAnswered,omitempty"`
+	// Answered is set when this answer counts. An older novad sets neither.
+	Answered bool `json:"answered,omitempty"`
 }
 
 // --- folder.* ---

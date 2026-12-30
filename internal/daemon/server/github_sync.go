@@ -53,7 +53,7 @@ func (s *Server) refuseCopy(ctx context.Context, projectID, hostID string) error
 	if err == nil {
 		err = s.callLocal(ctx, protocol.MethodProjectGet, protocol.IDParams{ID: projectID}, &copied)
 	}
-	elsewhere := refuse(protocol.ErrCodeUnsupported, "This is the copy on %s. Only a project on %s can sync its issues with GitHub. Turn the sync on for that one.", there, hub)
+	elsewhere := refuse(protocol.ErrCodeUnsupported, "This project is on %s. Only a project on %s can sync its issues with GitHub. Turn the sync on for the one there, or add the repository there first.", there, hub)
 	if err != nil {
 		return elsewhere
 	}
@@ -62,6 +62,7 @@ func (s *Server) refuseCopy(ctx context.Context, projectID, hostID string) error
 	if name == "" {
 		return elsewhere
 	}
+	unsure := false
 	for _, p := range own {
 		if s.isRemoteHost(p.HostID) {
 			continue
@@ -70,6 +71,7 @@ func (s *Server) refuseCopy(ctx context.Context, projectID, hostID string) error
 		if folder := (*githubissues.FolderError)(nil); errors.As(err, &folder) {
 			on = folder.Known
 		}
+		unsure = unsure || err != nil && on == ""
 		if strings.EqualFold(on, name) {
 			at := ""
 			if p.RootPath != "" {
@@ -78,7 +80,10 @@ func (s *Server) refuseCopy(ctx context.Context, projectID, hostID string) error
 			return refuse(protocol.ErrCodeUnsupported, "This is the copy on %s. Turn the sync on for %s on %s%s.", there, p.Name, hub, at)
 		}
 	}
-	return refuse(protocol.ErrCodeUnsupported, "This is the copy on %s. Only a project on %s can sync its issues with GitHub. Add the repository there first.", there, hub)
+	if unsure {
+		return elsewhere
+	}
+	return refuse(protocol.ErrCodeUnsupported, "This project is only on %s. Only a project on %s can sync its issues with GitHub. Add the repository there first.", there, hub)
 }
 
 // syncError keeps the words that are meant for the user.

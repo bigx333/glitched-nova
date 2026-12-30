@@ -124,6 +124,15 @@ func (s *Server) askHub(ctx context.Context, wait time.Duration, path string, bo
 	return resp.StatusCode, raw, err
 }
 
+// hubTooOld adds to text, which says that the hub is too old for something, that
+// the older novad that is connected may not be the hub that the user knows.
+func (s *Server) hubTooOld(text string) string {
+	if hub, connected := s.pool.RelayHub(); connected && hub.Outdated() {
+		text += " The Nova connected as this machine's hub since " + hub.SinceText() + " is an older version. If the hub is up to date, another novad may be running with a copy of its data."
+	}
+	return text
+}
+
 // refuseCrewHere keeps new crew off a sandbox that their Captain runs on.
 func (s *Server) refuseCrewHere(ctx context.Context, captainID string) error {
 	if captainID == "" || !s.onManagedSandbox() {
@@ -240,6 +249,7 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 				return nil, true, err
 			}
 			call.Project = launchProject(project)
+			call.Project.CloneURL = s.cloneAddress(ctx, project) // The hub may not have the project.
 		}
 		inheritModel(&start, own)
 		start.Effort = cmp.Or(start.Effort, own.Effort)
@@ -304,7 +314,7 @@ func (s *Server) callHubAt(ctx context.Context, path string, call any) (json.Raw
 	case status == http.StatusForbidden:
 		return nil, errNotManaged
 	case status == http.StatusNotFound:
-		return nil, refuse(protocol.ErrCodeUnsupported, "The Nova hub runs an older version that can't run crew for a Captain on a VM. Update it first.")
+		return nil, refuse(protocol.ErrCodeUnsupported, "%s", s.hubTooOld("The Nova hub runs an older version that can't run crew for a Captain on a VM. Update it first."))
 	case status != http.StatusOK || json.Unmarshal(raw, &reply) != nil:
 		return nil, hubAway()
 	case reply.Error != nil:

@@ -820,7 +820,9 @@ func (s *Server) handlePortsRPC(ctx context.Context, req protocol.Request) (any,
 			return nil, err
 		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
-			p.HostID = ""
+			if p.HostID != "" {
+				p.HostID = hosts.LocalHostIDAlias // its own ports, wherever it thinks that the thread is
+			}
 			var remote protocol.PortsListResult
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodPortsList, p, &remote); err != nil {
 				return nil, err

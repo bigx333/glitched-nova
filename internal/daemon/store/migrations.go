@@ -1350,6 +1350,20 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_project_copies_project ON project_copies(project_id)`,
 		},
 	},
+	{
+		Version: 35,
+		Name:    "turn_items_page_indexes",
+		Statements: []string{
+			`CREATE INDEX IF NOT EXISTS idx_turn_items_thread_message ON turn_items(thread_id, message_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_turn_items_thread_created ON turn_items(thread_id, created_at ASC, ordinal ASC)`,
+			`ALTER TABLE remote_threads_replica ADD COLUMN active_run_id TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		Version:    36,
+		Name:       "crew_links_replaces",
+		Statements: []string{`ALTER TABLE crew_links ADD COLUMN replaces TEXT NOT NULL DEFAULT ''`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

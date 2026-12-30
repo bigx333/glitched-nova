@@ -135,13 +135,6 @@ func (s *Server) accessToSend(ctx context.Context, asked protocol.PermissionMode
 	return mode, err
 }
 
-// sameCrew reports whether own may direct target since both work in one crew, of
-// which either may be the Captain. Of a thread elsewhere only the ID is needed.
-func (s *Server) sameCrew(ctx context.Context, own, target protocol.Thread) bool {
-	mine := s.crewCaptainOf(ctx, own)
-	return mine != "" && (mine == target.ID || mine == s.crewCaptainOf(ctx, target))
-}
-
 // crewCaptainOf is the Captain in whose crew t works, or t if it is one. Only
 // here is it decided which record counts: the hub's link if there is one, which
 // gives no rights once the thread leaves. Its machine may not know of that yet,
@@ -152,7 +145,7 @@ func (s *Server) crewCaptainOf(ctx context.Context, t protocol.Thread, on ...str
 		return t.ID
 	}
 	link, err := s.store.LastCrewLink(ctx, t.ID)
-	if err == nil && !link.Leaving && (len(on) == 0 || s.remoteID(link.HostID) == on[0]) {
+	if err == nil && link.Active() && (len(on) == 0 || s.remoteID(link.HostID) == on[0]) {
 		return link.CaptainID
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return ""
@@ -192,64 +185,6 @@ func (s *Server) remoteCeiling(ctx context.Context, threadID string, mode protoc
 type heldElsewhere struct{ error }
 
 func (e heldElsewhere) Unwrap() error { return e.error }
-
-// mayDrive refuses an agent's call that would have a thread with more rights
-// work for it, unless both are in one crew. advice completes "ask the user to
-// … themselves".
-func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
-	targetID = strings.TrimSpace(targetID)
-	own := s.agentSelf(ctx)
-	if targetID == "" || targetID == own.ID {
-		return nil
-	}
-	target, err := s.store.GetThread(ctx, targetID)
-	if th, ok := s.launches.crewThread(targetID); ok { // Not started yet.
-		target, err = th, nil
-	}
-	target.ID = targetID
-	if s.sameCrew(ctx, own, target) {
-		return nil
-	}
-	held := forbidden("thread %q may do more than you; ask the user to %s themselves", targetID, advice)
-	mode := protocol.PermissionMode("")
-	switch {
-	case err == nil && !s.isRemoteHost(target.HostID):
-		mode = s.drivenPermissionMode(ctx, target)
-	case err != nil && !errors.Is(err, store.ErrNotFound):
-		return held
-	default:
-		hostID := s.resolveThreadHost(ctx, targetID)
-		if hostID == "" {
-			if err != nil {
-				return nil // The handler reports the missing thread.
-			}
-			// A remote subagent that is still a draft lives here.
-			mode = s.effectivePermissionMode(ctx, target)
-			break
-		}
-		if _, gone := s.deletedMachine(hostID); gone {
-			return nil // It can't do anything; the handler says why.
-		}
-		held = heldElsewhere{held}
-		if mode = s.recordedMode(ctx, targetID); mode != protocol.PermissionFullAccess {
-			// A turn may still run with more. Only for that its machine's word counts.
-			_, _ = s.hosts.Connect(ctx, hostID)
-			var there protocol.Thread
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: targetID}, &there); err != nil {
-				return held
-			}
-			if mode = higherPermissionMode(higherPermissionMode(mode, there.PermissionMode), there.LivePermissionMode); isUnsetMode(there.PermissionMode) {
-				mode = protocol.PermissionFullAccess // Its default, which only that machine knows.
-			}
-		}
-	}
-	top, _, ok := serverPermissionModeRank(s.agentCeiling(ctx))
-	want, _, known := serverPermissionModeRank(mode)
-	if !ok || !known || want > top {
-		return held
-	}
-	return nil
-}
 
 // agentCaller is the agent that makes a call. ID is empty if it proved none.
 type agentCaller struct {
@@ -384,6 +319,16 @@ func (by agentCaller) mayManage(t callTarget, advice string) error {
 	return by.mayDrive(t, advice)
 }
 
+// mayAdd is mayDrive for adding t to the agent's crew. Sharing a crew is what lets
+// threads direct each other. An agent takes none out of another crew, which the
+// write itself makes sure of as well.
+func (by agentCaller) mayAdd(t callTarget, advice string) error {
+	if t.CaptainID != "" && t.CaptainID != by.CaptainID {
+		return fmt.Errorf("%w: the thread is in another crew", store.ErrConflict)
+	}
+	return by.mayDrive(t, advice)
+}
+
 // actsOn are the methods in which an agent has another thread do something, with
 // the parameters that name it and the rule for that.
 var actsOn = map[string]struct {
@@ -391,12 +336,13 @@ var actsOn = map[string]struct {
 	rule   func(agentCaller, callTarget, string) error
 	advice string
 }{
-	protocol.MethodThreadArchive: {[]string{"id"}, agentCaller.mayEnd, "archive it"},
-	protocol.MethodThreadStop:    {[]string{"threadId"}, agentCaller.mayEnd, "stop it"},
-	protocol.MethodSubagentStop:  {[]string{"parentThreadId"}, agentCaller.mayEnd, "stop its subagents"},
-	protocol.MethodMessageSend:   {[]string{"threadId"}, agentCaller.mayReport, "send it there"},
-	protocol.MethodThreadNotify:  {[]string{"threadId"}, agentCaller.mayReport, "send it there"},
-	protocol.MethodThreadUpdate:  {[]string{"id"}, agentCaller.mayDrive, "change it"},
+	protocol.MethodThreadArchive:  {[]string{"id"}, agentCaller.mayEnd, "archive it"},
+	protocol.MethodThreadStop:     {[]string{"threadId"}, agentCaller.mayEnd, "stop it"},
+	protocol.MethodSubagentStop:   {[]string{"parentThreadId"}, agentCaller.mayEnd, "stop its subagents"},
+	protocol.MethodMessageSend:    {[]string{"threadId"}, agentCaller.mayReport, "send it there"},
+	protocol.MethodThreadNotify:   {[]string{"threadId"}, agentCaller.mayReport, "send it there"},
+	protocol.MethodThreadUpdate:   {[]string{"id"}, agentCaller.mayDrive, "change it"},
+	protocol.MethodCaptainCrewAdd: {[]string{"threadId"}, agentCaller.mayAdd, "add it to the crew"},
 	// A child reports to its parent and shares its Captain's crew, so naming a
 	// thread with more rights would be a way to have that one work.
 	protocol.MethodThreadCreate:    {[]string{"parentThreadId", "captainId"}, agentCaller.mayStart, "start it there"},
@@ -427,6 +373,11 @@ func (s *Server) resolveTargets(ctx context.Context, req protocol.Request) (cont
 		found = append(found, s.resolveTarget(ctx, ids[name], first))
 	}
 	return context.WithValue(ctx, callTargetsKey{}, found), func() error {
+		// All that a crew may do comes with being in it.
+		joins := req.Method == protocol.MethodCaptainCrewAdd || req.Method == protocol.MethodThreadCreate && p.CaptainID != ""
+		if joins && (by.CaptainID == "" || p.CaptainID != by.CaptainID) {
+			return errNotOwnCrew
+		}
 		for _, t := range found {
 			if err := call.rule(by, t, call.advice); err != nil {
 				return err
@@ -590,8 +541,12 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request, mayAct 
 			p.RunID = msg.RunID
 		}
 		held = p
-	case protocol.MethodCaptainCrewAdd:
-		return req, s.holdCrewAdd(ctx, req)
+	case protocol.MethodCaptainCrewRemove:
+		p, err := decodeParams[protocol.CaptainCrewParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		return req, s.isOwnCrew(ctx, p.CaptainID)
 	default:
 		return req, nil
 	}
@@ -606,22 +561,15 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request, mayAct 
 	return req, nil
 }
 
-// holdCrewAdd lets an agent add threads to its own Captain's crew only, and
-// none with more rights: sharing a crew is what lets threads direct each other.
-func (s *Server) holdCrewAdd(ctx context.Context, req protocol.Request) error {
-	p, err := decodeParams[protocol.CaptainCrewParams](req.Params)
-	if err != nil {
-		return err
+var errNotOwnCrew = forbidden("an agent may only change its own Captain's crew")
+
+// isOwnCrew refuses an agent's call that would change the crew of another Captain
+// than its own, or itself.
+func (s *Server) isOwnCrew(ctx context.Context, captainID string) error {
+	if mine := s.crewCaptainOf(ctx, s.agentSelf(ctx)); mine == "" || captainID != mine {
+		return errNotOwnCrew
 	}
-	own := s.agentSelf(ctx)
-	mine := own.CaptainID
-	if own.Kind == protocol.ThreadKindCaptain {
-		mine = own.ID
-	}
-	if mine == "" || p.CaptainID != mine {
-		return forbidden("an agent may only add a thread to its own Captain's crew")
-	}
-	return s.mayDrive(ctx, p.ThreadID, "add it to the crew")
+	return nil
 }
 
 // --- Automations ---

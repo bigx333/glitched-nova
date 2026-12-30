@@ -89,6 +89,7 @@ func readLinkedCrew(st *state.AppState, threadID string) (crew *ui.Signal[linked
 				return
 			}
 			cancel()
+			st.NoteCrewRead(threadID, now)
 			if now.ChildrenErr != nil {
 				now.Children = was.read.Children
 			}
@@ -118,7 +119,7 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 	_ = st.Track(state.DomainData, state.DomainThreads)
 	var rows []linkedItem
 	open, closed := 0, 0
-	for _, lp := range st.LinkedPulls(threadID, crew.read.Children, crew.read.Crew) {
+	for _, lp := range st.LinkedPulls(threadID, st.AsRead(crew.read.Children), st.AsRead(crew.read.Crew)) {
 		if state.OpenPull(lp.PR.State) {
 			open++
 		} else if closed++; !showClosed {

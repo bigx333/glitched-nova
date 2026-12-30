@@ -906,14 +906,11 @@ func (m *Manager) loadListeningPorts(c *ui.Context, st *state.AppState, ps *serv
 	worktree := workspaceRootForThread(st, threadID)
 
 	go func() {
-		var res protocol.PortsListResult
+		var ports []protocol.ListeningPort
 		var loadErr error
 		if backend != nil {
-			err := backend.Call(context.Background(), protocol.MethodPortsList, protocol.PortsListParams{
-				WorktreePath: worktree,
-				ThreadID:     threadID,
-			}, &res)
-			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			var err error
+			if ports, err = preview.Ports(context.Background(), backend, "", threadID, worktree); err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 				loadErr = err
 			}
 		}
@@ -924,10 +921,10 @@ func (m *Manager) loadListeningPorts(c *ui.Context, st *state.AppState, ps *serv
 				ps.errMsg.Set(loadErr.Error())
 				return
 			}
-			ps.ports.Set(res.Ports) // also when the last server has stopped
-			if len(res.Ports) > 0 {
+			ps.ports.Set(ports) // also when the last server has stopped
+			if len(ports) > 0 {
 				if ps.activePort.Peek() == 0 && ps.activeURL.Peek() == "" {
-					ps.selectPort(st, res.Ports[0].Port, res.Ports[0].URL)
+					ps.selectPort(st, ports[0].Port, ports[0].URL)
 				}
 			}
 		})
@@ -1096,8 +1093,7 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 				}, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.SingleLine(true))
 
 				connectManual := func() {
-					raw := strings.TrimSpace(strings.TrimPrefix(ps.manualPort.Peek(), ":"))
-					if port, err := strconv.Atoi(raw); err == nil && port > 0 && port <= 65535 {
+					if port := preview.TypedPort(ps.manualPort.Peek()); port > 0 {
 						ps.selectPort(st, port, "")
 						ps.manualPort.Set("")
 					}
@@ -1144,12 +1140,8 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 						}
 						for _, lp := range ports {
 							item := lp
-							label := fmt.Sprintf(":%d", item.Port)
-							if item.Command != "" {
-								label = fmt.Sprintf(":%d %s", item.Port, item.Command)
-							}
 							isSel := activePort == item.Port
-							compactButton(fmt.Sprintf("prev-port-%s-%d", key, item.Port), "", label, isSel).
+							compactButton(fmt.Sprintf("prev-port-%s-%d", key, item.Port), "", preview.PortLabel(item), isSel).
 								OnClick(func() {
 									ps.selectPort(st, item.Port, item.URL)
 								})

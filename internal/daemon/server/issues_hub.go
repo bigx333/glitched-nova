@@ -78,7 +78,7 @@ func (s *Server) askHubForIssues(ctx context.Context, path string, body []byte) 
 	case err == nil && status == http.StatusForbidden:
 		return nil, errNotManaged
 	case err == nil && status == http.StatusNotFound:
-		return nil, refuse(protocol.ErrCodeUnsupported, "The Nova hub keeps the issues, but it runs an older version that can't share them with a VM. Update it first.")
+		return nil, refuse(protocol.ErrCodeUnsupported, "%s", s.hubTooOld("The Nova hub keeps the issues, but it runs an older version that can't share them with a VM. Update it first."))
 	case err != nil || status != http.StatusOK || json.Unmarshal(raw, &reply) != nil:
 		return nil, errHubSilent
 	case reply.Error != nil:
@@ -88,7 +88,7 @@ func (s *Server) askHubForIssues(ctx context.Context, path string, body []byte) 
 }
 
 func launchProject(p protocol.Project) *protocol.LaunchProject {
-	return &protocol.LaunchProject{Name: p.Name, CloneURL: protocol.ProjectCloneURL(p), RepoIdentity: p.RepoIdentity}
+	return &protocol.LaunchProject{Name: p.Name, CloneURL: protocol.ProjectCloneURL(p), RepoIdentity: p.RepoIdentity, DefaultBranch: p.DefaultBranch}
 }
 
 // exportIssues returns a page of the issues that are only on this machine. It
@@ -155,7 +155,7 @@ func (s *Server) exportIssues(ctx context.Context, skip int) (store.IssueExport,
 		}
 		if p, err := s.store.GetProject(ctx, iss.ProjectID); err == nil {
 			if there := launchProject(p); len(there.RepoIdentity)+len(there.CloneURL) <= 2*store.MaxIssueName {
-				there.Name = "" // The hub goes by the repo.
+				there.Name, there.DefaultBranch = "", "" // The hub goes by the repo.
 				out.Projects[p.ID] = *there
 			}
 		}
@@ -176,7 +176,7 @@ func (s *Server) issueCaptains(ctx context.Context, hostID string) ([]string, er
 	}
 	links, err := s.store.CrewLinksOn(ctx, hostID)
 	for _, l := range links {
-		if l.ByHub {
+		if l.ByHub && l.Active() {
 			ids = append(ids, l.CaptainID)
 		}
 	}

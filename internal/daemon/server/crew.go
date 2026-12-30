@@ -79,6 +79,7 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 			parent := s.agentSelf(ctx)
 			if known, perr := s.store.GetProject(ctx, firstString(p.ProjectID, parent.ProjectID)); perr == nil {
 				project = launchProject(known)
+				project.CloneURL = s.cloneAddress(ctx, known)
 			}
 			inheritModel(&p, parent)
 			return s.startCrew(ctx, p, captain, s.effectivePermissionMode(ctx, captain), project)
@@ -158,7 +159,9 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	}
 	if project != nil {
 		params.ProjectName = project.Name
-		if target.provider != "" && p.WorktreeMode != "scratch" && project.CloneURL == "" {
+		if target.provider == "" {
+			project.CloneURL = protocol.WithoutLogin(project.CloneURL) // Only compared there.
+		} else if p.WorktreeMode != "scratch" && project.CloneURL == "" {
 			return nil, noRemote(project.Name)
 		}
 	}
@@ -169,7 +172,7 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		}
 		params.Thread.HostID = protocol.CloudProviderHostPrefix + string(target.provider)
 		if p.WorktreeMode == "scratch" {
-			params.Thread.ProjectID, params.Crew.Project = "", nil
+			params.Thread.ProjectID, params.Thread.BaseBranch, params.Crew.Project = "", "", nil
 		}
 	}
 	threadID, err := s.launches.startCrew(params)
@@ -340,7 +343,7 @@ func (s *Server) crewMachines(ctx context.Context, captain protocol.Thread) ([]p
 func crewOn(links []store.CrewLink, hostID, captainID string) (own, others bool) {
 	for _, l := range links {
 		if l.HostID == hostID && !l.Archived {
-			own, others = own || l.CaptainID == captainID, others || l.CaptainID != captainID
+			own, others = own || l.Active() && l.CaptainID == captainID, others || l.CaptainID != captainID
 		}
 	}
 	return own, others
@@ -864,7 +867,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		// The project of the hub. That machine has its own ID for it.
 		create.Params.ProjectID, create.ProjectName, create.RepoIdentity, create.CloneURL = "", project.Name, project.RepoIdentity, protocol.ProjectCloneURL(project)
 	} else if c.Project != nil && t.ProjectID == "" {
-		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, c.Project.RepoIdentity, c.Project.CloneURL
+		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, protocol.WithoutLogin(c.Project.RepoIdentity), protocol.WithoutLogin(c.Project.CloneURL)
 	}
 	if c.ShareWith != "" && !c.OwnProject {
 		create.ProjectName, create.Params.ProjectID = "", ""
@@ -883,7 +886,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		if err != nil {
 			return err
 		}
-		if there.HostID != hostID || there.CaptainID != c.CaptainID || there.Leaving {
+		if there.HostID != hostID || there.CaptainID != c.CaptainID || !there.Active() {
 			return s.unsettledStart(ctx, there)
 		}
 		placed = ours
@@ -993,14 +996,16 @@ func (s *Server) dropStoppedCrew(threadID string) {
 
 // tellCaptainOfFailedStart stores the news that a crew thread won't start.
 func (s *Server) tellCaptainOfFailedStart(l protocol.Launch, p protocol.LaunchStartParams) {
-	text := "Starting this crew thread failed: " + l.Error + "\nIt can be retried in the app, or started again with crew_spawn."
+	s.tellCaptainOfFailure(fmt.Sprintf("launch:%s@%d", l.ID, l.Rev), store.CrewLink{ThreadID: p.Crew.ThreadID, CaptainID: p.Crew.CaptainID, Title: p.Title},
+		"Starting this crew thread failed: "+l.Error+"\nIt can be retried in the app, or started again with crew_spawn.", l.UpdatedAt)
+}
+
+func (s *Server) tellCaptainOfFailure(id string, l store.CrewLink, text string, at time.Time) {
 	raw, err := json.Marshal(orchestrator.CrewReportPayload{Message: &protocol.ThreadNotifyParams{
-		FromTitle: p.Title, State: "failed", Status: string(protocol.RunStatusFailed), Summary: text,
+		FromTitle: l.Title, State: "failed", Status: string(protocol.RunStatusFailed), Summary: text,
 	}})
 	if err != nil {
 		return
 	}
-	_ = s.store.ReceiveCrewReports(context.Background(), []store.CrewReport{{
-		ID: fmt.Sprintf("launch:%s@%d", l.ID, l.Rev), ThreadID: p.Crew.ThreadID, TargetID: p.Crew.CaptainID, Payload: raw, CreatedAt: l.UpdatedAt,
-	}})
+	_ = s.store.ReceiveCrewReports(context.Background(), []store.CrewReport{{ID: id, ThreadID: l.ThreadID, TargetID: l.CaptainID, Payload: raw, CreatedAt: at}})
 }
