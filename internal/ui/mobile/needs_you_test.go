@@ -33,12 +33,14 @@ func needsYouState() *state.AppState {
 	st.Threads = []protocol.Thread{
 		{ID: "failed", Title: "Failed thread", Status: protocol.ThreadStatusError, NeedsAttention: true, AttentionReason: "Provider exited", UpdatedAt: ago(30)},
 		{ID: "crew", Kind: protocol.ThreadKindSubagent, CaptainID: "cap-card", HostID: "host-boat-1", Title: "Crew thread", Status: protocol.ThreadStatusWaiting, UpdatedAt: ago(20)},
+		{ID: "crew-alone", Kind: protocol.ThreadKindSubagent, CaptainID: "cap-gone", HostID: "host-boat-1", Title: "Crew without Captain", Status: protocol.ThreadStatusWaiting, UpdatedAt: ago(20)},
 		{ID: "snoozed", Title: "Snoozed thread", Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &later, UpdatedAt: ago(10)},
 		{ID: "failed-seen", Title: "Seen failure", Status: protocol.ThreadStatusError, UpdatedAt: ago(5)},
 		{ID: "working", Title: "Working thread", Status: protocol.ThreadStatusWorking, UpdatedAt: ago(2)},
 	}
 	st.ActiveRequests["cap-card"] = needsYouAsk("cap-card", protocol.RequestKindClarify, "Ship the release?", "Ship it")
 	st.ActiveRequests["crew"] = needsYouAsk("crew", protocol.RequestKindPermission, "Run shell command", "")
+	st.ActiveRequests["crew-alone"] = needsYouAsk("crew-alone", protocol.RequestKindPermission, "Delete a folder", "")
 	st.ActiveRequests["snoozed"] = needsYouAsk("snoozed", protocol.RequestKindClarify, "Which index?", "Composite")
 	return st
 }
@@ -131,7 +133,7 @@ func TestNeedsYouOpensThreadsWithTheirCard(t *testing.T) {
 	}
 
 	// Next goes round in the order of the list.
-	for _, want := range []string{"snoozed", "crew", "failed", "cap-card"} {
+	for _, want := range []string{"snoozed", "crew-alone", "failed", "cap-card"} {
 		tapByLabel(t, tt, "Jump to next thread")
 		advanceFrames(tt, 300*time.Millisecond)
 		if sh.ActiveThreadID != want {
@@ -172,8 +174,23 @@ func TestInboxHasTheCaptainsThatNeedYou(t *testing.T) {
 	if !tt.HasText("Release Captain") || tt.HasText("Idle Captain") {
 		t.Fatalf("want only the Captain with a card; texts=%q", tt.Texts())
 	}
+	// The Captain stands for its crew thread, which is with those at work.
+	if tt.HasText("Crew thread") || !tt.HasText("Crew without Captain") {
+		t.Fatalf("want the crew thread only if no Captain stands for it; texts=%q", tt.Texts())
+	}
+	if b, _ := classifyMobileThreadBucket(st, st.Threads[1], time.Now()); b != bucketWorking {
+		t.Fatalf("the crew thread is in %q", b)
+	}
 	if _, ok := tt.Find("Settle Release Captain"); ok {
 		t.Fatal("a Captain can be settled from the Inbox")
+	}
+	// Of a crew thread without a Captain, maybe only a list of crew is loaded.
+	st.CaptainRosters = map[string][]protocol.Thread{"cap-gone": {st.Threads[2]}}
+	st.Threads = slices.Delete(st.Threads, 2, 3)
+	st.Notify()
+	tt.Frame()
+	if !tt.HasText("Crew without Captain") {
+		t.Fatalf("the Inbox lost the crew thread; texts=%q", tt.Texts())
 	}
 	answerAll(st)
 	st.Notify()

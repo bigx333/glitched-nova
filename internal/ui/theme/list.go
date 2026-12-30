@@ -35,7 +35,7 @@ func StyleListRow(el ui.Element, p Palette, spec ListRowSpec) ui.Element {
 	attrs := []s.Attr{
 		s.Height(h),
 		s.Radius(RowRadius),
-		HoverFade,
+		RowFade,
 	}
 	if spec.Selected {
 		if live {

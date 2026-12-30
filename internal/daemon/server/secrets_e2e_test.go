@@ -298,7 +298,7 @@ func TestSecrets_ZeroExposureEndToEnd(t *testing.T) {
 					},
 				})
 				if res != nil {
-					resolvedReq = *res
+					resolvedReq = res.RuntimeRequest
 				}
 				resolveErrCh <- serr
 				return

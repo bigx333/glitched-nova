@@ -248,7 +248,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		})
 	}
 	applyRequestedComposerFocus := func() {
-		if cs.Editor.Valid() && st.ConsumeComposerFocus(threadID) && len(st.PendingRequestsFor(threadID)) == 0 {
+		if cs.Editor.Valid() && st.ConsumeComposerFocus(threadID) && len(st.RequestsShownIn(threadID)) == 0 {
 			cs.Editor.Focus()
 		}
 	}
@@ -593,7 +593,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 										Variant: theme.ButtonSecondary,
 										Label:   btnLabel,
 									}).OnClick(func() {
-										wakeBoatHost(st, hostID)
+										WakeBoatHost(st, hostID)
 									})
 								}
 							}
@@ -2304,32 +2304,14 @@ func renderAgentMessage(
 				if m == nil {
 					return
 				}
-				var refChips []protocol.ContentPart
-				for _, pt := range m.Parts {
-					if pt.Path != "" || pt.Type == "drive_ref" || pt.Type == "diff_ref" || pt.Type == "mention" {
-						refChips = append(refChips, pt)
-					}
-				}
+				refChips := MessageFiles(*m)
 				if len(refChips) == 0 {
 					return
 				}
 				p := pFn()
 				ui.Row().Key("amsg-chips-"+msgID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
-					for i, pt := range refChips {
-						part := pt
-						lbl := part.Path
-						if lbl == "" {
-							lbl = part.Filename
-						}
-						if lbl == "" {
-							lbl = part.Text
-						}
-						icon := "doc.text"
-						if part.Type == "drive_ref" {
-							icon = "externaldrive"
-						} else if part.Type == "diff_ref" {
-							icon = "doc.on.doc"
-						}
+					for i, ref := range refChips {
+						part, lbl := ref.Part, ref.Label
 						chip := theme.ButtonFrame(fmt.Sprintf("amsg-chip-%s-%d", msgID, i), theme.ButtonSecondary, theme.SizeCompact, false).
 							Label(lbl)
 						chip.OnClick(func() {
@@ -2348,7 +2330,7 @@ func renderAgentMessage(
 							}
 						})
 						chip.Children(func() {
-							theme.Icon(icon, 12, p.TextMuted)
+							theme.Icon(ref.Icon, 12, p.TextMuted)
 							theme.Label(theme.Mono, lbl, p.TextSecondary).Style(mygostyle.SingleLine(true))
 						})
 					}
@@ -2381,7 +2363,7 @@ func renderAgentMessage(
 						}
 					})
 				})
-				renderRelativeTime("amsg-time-"+msgID, func() time.Time { return agentMessageTime(msgFn()) }, pFn)
+				renderRelativeTime("amsg-time-"+msgID, func() time.Time { return AgentMessageTime(msgFn()) }, pFn)
 
 				ui.Show(func() bool {
 					m := msgFn()
@@ -2415,60 +2397,13 @@ func renderAgentMessage(
 		})
 }
 
-// agentMessageTime is when m settled, or zero while it still streams.
-func agentMessageTime(m *protocol.Message) time.Time {
-	if m == nil || m.Status == "streaming" {
-		return time.Time{}
-	}
-	if m.UpdatedAt.IsZero() {
-		return m.CreatedAt
-	}
-	return m.UpdatedAt
-}
-
-// untilRelativeChange is how long state.FormatRelativeAgo(now, ts) keeps its
-// current text.
-func untilRelativeChange(now, ts time.Time) time.Duration {
-	d := now.Sub(ts)
-	unit := 24 * time.Hour
-	switch {
-	case d < time.Minute:
-		return time.Minute - d
-	case d < time.Hour:
-		unit = time.Minute
-	case d < 24*time.Hour:
-		unit = time.Hour
-	}
-	return unit - d%unit
-}
-
 // renderRelativeTime shows how long ago atFn was, with the exact local time in
 // its tooltip, and nothing while atFn is zero. The label updates in place, so
 // a tick does not dismiss an open tooltip.
 func renderRelativeTime(key string, atFn func() time.Time, pFn func() theme.Palette) {
-	c := ui.Current()
 	ui.Show(func() bool { return !atFn().IsZero() }, func() {
-		tick := ui.NewSignal(0)
-		type wake struct {
-			at     int64
-			tick   int
-			active bool
-		}
-		// Timers can stall while the machine sleeps, so the window becoming
-		// active refreshes the label too.
-		wakeFn := func() wake {
-			return wake{at: atFn().UnixNano(), tick: tick.Get(), active: c.WindowActive().Get()}
-		}
-		ui.Watch(wakeFn, func(cur, _ wake) {
-			ui.OnCleanup(c.After(untilRelativeChange(c.Now(), time.Unix(0, cur.at)), func() {
-				tick.Update(func(v int) int { return v + 1 })
-			}))
-		})
-		theme.Tabular(theme.Readout.Apply(ui.Text(func() string {
-			_ = wakeFn()
-			return state.FormatRelativeAgo(c.Now(), atFn())
-		}))).Key(key).
-			Tooltip(func() string { return atFn().Local().Format("Mon, Jan 2, 2006 at 15:04:05") }).
+		theme.Tabular(theme.Readout.Apply(ui.Text(RelativeTime(atFn)))).Key(key).
+			Tooltip(func() string { return ExactTime(atFn()) }).
 			Style(
 				mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }),
 				mygostyle.Padding(0, theme.Space6, 0, 0),
@@ -3459,9 +3394,9 @@ func threadSendParams(st *state.AppState, cs *composerState, threadID, busyDeliv
 	return params
 }
 
-// pendingSteerNote is shown under a steered message the agent has not taken
+// PendingSteerNote is shown under a steered message the agent has not taken
 // yet: providers such as Claude hold a steer until the current tool call ends.
-const pendingSteerNote = "Waiting for the agent's current step to finish"
+const PendingSteerNote = "Waiting for the agent's current step to finish"
 
 // renderPendingSteer marks a steered message the provider has not taken yet
 // and offers to interrupt the running turn to deliver it now.
@@ -3470,21 +3405,21 @@ func renderPendingSteer(st *state.AppState, threadID, msgID string) {
 		Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6)).
 		Children(func() {
 			theme.Icon("clock", 12, mygostyle.Palette.TextMuted)
-			theme.Label(theme.Small, pendingSteerNote, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
+			theme.Label(theme.Small, PendingSteerNote, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
 			theme.Button("umsg-steer-interrupt-"+msgID, theme.ButtonSpec{
 				Variant: theme.ButtonDangerCharged,
 				Size:    theme.SizeCompact,
 				Icon:    "bolt",
 				Label:   "Interrupt now",
 			}).OnClick(func() {
-				interruptPendingSteer(st, threadID, msgID)
+				InterruptPendingSteer(st, threadID, msgID)
 			})
 		})
 }
 
-// interruptPendingSteer interrupts the running turn and delivers the pending
+// InterruptPendingSteer interrupts the running turn and delivers the pending
 // steered message msgID as the next turn.
-func interruptPendingSteer(st *state.AppState, threadID, msgID string) {
+func InterruptPendingSteer(st *state.AppState, threadID, msgID string) {
 	if st == nil || threadID == "" || msgID == "" {
 		return
 	}

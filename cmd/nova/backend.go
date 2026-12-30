@@ -857,7 +857,7 @@ func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageList
 			cached.HasMore = cached.HasMore || res.HasMore
 			cached.HighSeq = res.HighSeq
 			cached.Unchanged = true
-			cached.Cached = false
+			cached.Cached = res.Cached // the hub may have only a copy too
 			return cached, nil
 		}
 	}
@@ -884,7 +884,10 @@ func (b *clientBackend) ResolveRequest(ctx context.Context, p protocol.RequestRe
 	if err != nil {
 		return err
 	}
-	_, err = cli.RequestResolve(ctx, p)
+	res, err := cli.RequestResolve(ctx, p)
+	if err == nil && res.AlreadyAnswered {
+		return state.ErrAlreadyAnswered
+	}
 	return err
 }
 
@@ -1934,7 +1937,7 @@ func pendingRequestIDs(st *state.AppState) map[string]bool {
 	ids := make(map[string]bool)
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
-			ids[req.ID] = true
+			ids[req.Key()] = true
 		}
 	}
 	return ids
@@ -1955,7 +1958,7 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 	}
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
-			if !known[req.ID] {
+			if !known[req.Key()] {
 				b.tellOfRequest(st, req, nil)
 			}
 		}
@@ -1980,7 +1983,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
+	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.Key())
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -3832,4 +3835,12 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
+}
+
+func hubCacheKey(id, address string) string {
+	id = strings.TrimSpace(id)
+	if id == "adhoc-remote" && strings.TrimSpace(address) != "" {
+		return strings.TrimSpace(address)
+	}
+	return id
 }

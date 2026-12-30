@@ -915,7 +915,7 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 	}
 
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start codex app-server: %w", err)
+		return nil, launchError("start codex app-server", cmd.Dir, err)
 	}
 	ctrl.TrackProcess(cmd.Process.Pid)
 
@@ -1159,19 +1159,24 @@ func (s *codexSession) call(ctx context.Context, method string, params any) (jso
 		s.rpcMu.Lock()
 		delete(s.pendingRPC, id)
 		s.rpcMu.Unlock()
-		return nil, err
+		return nil, explainQuit(err, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 
 	select {
 	case resp := <-ch:
-		return resp.Result, resp.Err
+		return resp.Result, explainQuit(resp.Err, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	case <-ctx.Done():
 		s.rpcMu.Lock()
 		delete(s.pendingRPC, id)
 		s.rpcMu.Unlock()
-		return nil, ctx.Err()
+		return nil, explainQuit(ctx.Err(), method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	case <-s.done:
-		return nil, ErrSessionClosed
+		select {
+		case resp := <-ch: // It answered before it quit.
+			return resp.Result, explainQuit(resp.Err, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
+		default:
+		}
+		return nil, explainQuit(ErrSessionClosed, method == "initialize", s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 }
 
@@ -1432,7 +1437,7 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.stateMu.Lock()
 	if s.closed {
 		s.stateMu.Unlock()
-		return ErrSessionClosed
+		return explainQuit(ErrSessionClosed, false, s.cmd, s.ctrl, s.done, s.stderrBuf)
 	}
 	runID := strings.TrimSpace(input.RunID)
 	if runID == "" {
@@ -1799,9 +1804,7 @@ func (s *codexSession) closeInternal(killGroup bool) error {
 	}
 
 	if !alreadyClosed {
-		s.writeMu.Lock()
-		_ = s.stdin.Close()
-		s.writeMu.Unlock()
+		_ = s.stdin.Close() // Without writeMu: it ends a write to an agent that reads no more.
 	}
 
 	if killGroup {
@@ -1816,8 +1819,7 @@ func (s *codexSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 		if s.stopHeartbeat != nil {
 			s.stopHeartbeat()
 		}
-		waitErr := s.cmd.Wait()
-		<-stderrDone
+		waitErr := reap(s.cmd, s.ctrl, stderrDone)
 		s.ctrl.MarkProcessExited()
 		if s.adapter != nil {
 			s.adapter.rateLimits.removeSession(s)
@@ -1910,7 +1912,7 @@ func (s *codexSession) settleOnExit(waitErr error) {
 		return
 	}
 
-	stderrText := s.stderrBuf.String()
+	stderrText := s.ctrl.clean(s.stderrBuf)
 	switch {
 	case s.ctrl.Context().Err() != nil:
 		s.emit(AgentEvent{

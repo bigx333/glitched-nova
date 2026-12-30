@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 
 	"glitched-nova/internal/protocol"
@@ -22,6 +23,7 @@ type mobileKeepState struct {
 	DraftChat       string
 	Drafts          map[string]string
 	DraftFiles      []mobile.DraftFile
+	DraftSettingsOf *string // nil when an older app saved it
 	DraftProviderID string
 	DraftModelID    string
 	DraftEffort     protocol.ReasoningEffort
@@ -47,6 +49,7 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		DraftChat:       sh.DraftChat,
 		Drafts:          sh.Drafts,
 		DraftFiles:      sh.DraftFiles(),
+		DraftSettingsOf: &sh.DraftSettingsOf,
 		DraftProviderID: sh.DraftProviderID,
 		DraftModelID:    sh.DraftModelID,
 		DraftEffort:     sh.DraftEffort,
@@ -86,12 +89,15 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	sh.LastThreadID = saved.LastThreadID
 	sh.DraftText, sh.DraftChat, sh.Drafts = saved.DraftText, saved.DraftChat, saved.Drafts
 	sh.RestoreDraftFiles(saved.DraftFiles)
+	if saved.DraftSettingsOf != nil {
+		sh.DraftSettingsOf = *saved.DraftSettingsOf
+	} else if !saved.ComposingNew {
+		sh.DraftSettingsOf = cmp.Or(saved.ActiveThreadID, saved.LastThreadID)
+	}
 	sh.DraftProviderID = saved.DraftProviderID
 	sh.DraftModelID = saved.DraftModelID
 	sh.DraftEffort = saved.DraftEffort
-	if saved.DraftPermission != "" {
-		sh.DraftPermission = saved.DraftPermission
-	}
+	sh.DraftPermission = saved.DraftPermission
 	sh.DraftHostID = saved.DraftHostID
 	sh.DraftProjectID = saved.DraftProjectID
 	st.UnsentMessages = saved.Unsent

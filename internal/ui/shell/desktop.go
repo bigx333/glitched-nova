@@ -236,8 +236,13 @@ func threadHasActiveRun(th protocol.Thread) bool {
 	return th.AtWork()
 }
 
-func threadNeedsAttention(st *state.AppState, th protocol.Thread) bool {
-	return st.NeedsYou(th)
+// attentionIDs are the threads of the Needs you list.
+func attentionIDs(st *state.AppState) map[string]bool {
+	ids := make(map[string]bool)
+	for _, th := range st.AttentionThreads() {
+		ids[th.ID] = true
+	}
+	return ids
 }
 
 func activeRunThreadIDs(st *state.AppState) []string {
@@ -259,13 +264,7 @@ func ActiveRunCount(st *state.AppState) int {
 // AttentionThreadCount returns the number of non-archived threads currently
 // waiting on user input, approval, or another pending request.
 func AttentionThreadCount(st *state.AppState) int {
-	count := 0
-	for _, th := range collectNonArchivedThreads(st) {
-		if threadNeedsAttention(st, th) {
-			count++
-		}
-	}
-	return count
+	return len(st.AttentionThreads())
 }
 
 // TrayBadgeForState determines the menu bar badge state for the current AppState:
@@ -452,6 +451,12 @@ func overNRGBA(src, dst color.NRGBA) color.NRGBA {
 
 func prioritizeTrayThreads(st *state.AppState, limit int) []protocol.Thread {
 	threads := collectNonArchivedThreads(st)
+	needsYou := attentionIDs(st)
+	for _, th := range st.AttentionThreads() {
+		if !slices.ContainsFunc(threads, func(t protocol.Thread) bool { return t.ID == th.ID }) {
+			threads = append(threads, th)
+		}
+	}
 	if len(threads) == 0 || limit <= 0 {
 		return nil
 	}
@@ -465,7 +470,7 @@ func prioritizeTrayThreads(st *state.AppState, limit int) []protocol.Thread {
 	for i, th := range threads {
 		prio := 2
 		switch {
-		case threadNeedsAttention(st, th):
+		case needsYou[th.ID]:
 			prio = 0
 		case threadHasActiveRun(th):
 			prio = 1
@@ -527,6 +532,7 @@ func BuildTrayMenu(
 	}
 
 	topThreads := prioritizeTrayThreads(st, maxTrayThreads)
+	needsYou := attentionIDs(st)
 	if len(topThreads) > 0 {
 		items = append(items, mygo.Separator())
 		for _, th := range topThreads {
@@ -546,7 +552,7 @@ func BuildTrayMenu(
 				},
 			}
 			switch {
-			case threadNeedsAttention(st, th):
+			case needsYou[th.ID]:
 				item.Badge = "Needs you"
 				item.BadgeShape = mygo.BadgeShapePill
 				item.BadgeColor = "#F59E0B"

@@ -665,7 +665,7 @@ func renderPaneTab(
 			s.Radius(theme.ControlRadius),
 			s.BorderWidth(theme.HairlineWidth),
 			s.NoShrink(true),
-			theme.HoverFade,
+			theme.RowFade,
 			ui.LiveOpacity(func() float32 {
 				if tabDragging.Get() {
 					return 0.42
@@ -778,7 +778,7 @@ func renderPaneTab(
 						}
 						return s.Transparent
 					}),
-					theme.HoverFade,
+					theme.RowFade,
 				).
 				Label("Close " + t.Title).
 				OnHover(func(in bool) {

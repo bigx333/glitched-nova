@@ -926,7 +926,7 @@ func sidebarGroupHeader(key, title string, count int, showCount, collapsed bool)
 			style.Cursor(style.CursorPointer),
 			style.Background(style.Transparent),
 			style.Hover(style.Background(p.Hover)),
-			theme.HoverFade,
+			theme.RowFade,
 		).
 		Label(title).
 		OnHover(func(in bool) { hovered.Set(in) })
@@ -1117,14 +1117,14 @@ func renderSidebarCaptainsHeader(st *state.AppState, collapsible bool) {
 					Icon:    "plus",
 					Tooltip: "New Captain",
 					Active:  st.ShowNewCaptainModal,
-				}).OnClick(func() {
+				}).Style(theme.RowFade).OnClick(func() {
 					st.OpenNewCaptainModal()
 				})
 			})
 	} else {
 		theme.SectionLabel(theme.SectionLabelSpec{Title: "Captains", Trailing: func() {
 			theme.Button("sb-new-captain", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "plus", Tooltip: "New Captain", Active: st.ShowNewCaptainModal}).
-				OnClick(func() { st.OpenNewCaptainModal() })
+				Style(theme.RowFade).OnClick(func() { st.OpenNewCaptainModal() })
 		}})
 	}
 
@@ -1329,13 +1329,13 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	dragSidebarThread(row, DragSidebarThread{ThreadID: capThread.ID, GroupKey: captainsGroupKey, FolderID: capThread.FolderID, IsCaptain: true}, dragging)
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
-	captainNeedsYou := st.NeedsYou(capThread)
-	needsAttention := captainNeedsYou || len(crewNeedYou) > 0
+	captainNeedsYou := st.NeedsYouItself(capThread)
+	needsAttention := len(crewNeedYou) > 0 || st.NeedsYou(capThread)
 	attentionLabel := ""
 	if captainNeedsYou {
 		attentionLabel = st.AttentionLabel(capThread)
 	} else if needsAttention {
-		attentionLabel = crewNeedsYouLabel(len(crewNeedYou))
+		attentionLabel = crewNeedsYouLabel(max(len(crewNeedYou), 1)) // or a thread that crew started
 	}
 	if isError {
 		tipDetail := errMsg
@@ -1343,7 +1343,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			tipDetail = "Captain run failed."
 		}
 		row.Tooltip(tipDetail + "\n" + state.ErrorRecoveryHint(errMsg))
-	} else if captainNeedsYou {
+	} else if captainNeedsYou || needsAttention && len(crewNeedYou) == 0 {
 		row.Tooltip(st.AttentionTooltip(capThread))
 	} else if needsAttention {
 		row.Tooltip(crewNeedsYouTooltip(st, crewNeedYou))
@@ -1503,7 +1503,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 				Size:    theme.SizeCompact,
 				Icon:    "trash",
 				Tooltip: "Delete " + title,
-			})
+			}).Style(theme.RowFade)
 			delBtn.OnClick(func() {
 				deleteCaptainThread(st, captainID, title)
 			})
@@ -1879,6 +1879,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
 		row.Tooltip(st.AttentionTooltip(th))
+	} else if tip := st.ThreadErrorTooltip(th); tip != "" {
+		row.Tooltip(tip)
 	}
 
 	titleColor := p.TextSecondary
@@ -1917,6 +1919,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					Icon:    "ellipsis",
 					Tooltip: "Thread actions",
 				}).Style(
+					theme.RowFade,
 					style.Width(20),
 					style.Height(16),
 					style.Position(style.Absolute),
@@ -2585,7 +2588,7 @@ func renderActivitySection(st *state.AppState, act *sidebarActivityState, spec a
 					style.Cursor(style.CursorPointer),
 					style.Background(style.Transparent),
 					style.Hover(style.Background(p.Hover)),
-					theme.HoverFade,
+					theme.RowFade,
 				).
 				Label(spec.title)
 			hdr.OnClick(func() {
@@ -2706,6 +2709,8 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
 		row.Tooltip(st.AttentionTooltip(th))
+	} else if tip := st.ThreadErrorTooltip(th); tip != "" {
+		row.Tooltip(tip)
 	}
 
 	confirmation, ink := fx.confirmation(p)
@@ -2889,7 +2894,7 @@ func renderActivityRowQuickActions(st *state.AppState, act *sidebarActivityState
 						}
 						return style.Transparent
 					}),
-					theme.HoverFade,
+					theme.RowFade,
 				).
 				Tooltip("Back to inbox").
 				Label("Back to inbox").
@@ -2944,7 +2949,7 @@ func renderActivityRowQuickActions(st *state.AppState, act *sidebarActivityState
 						}
 						return style.Transparent
 					}),
-					theme.HoverFade,
+					theme.RowFade,
 				).
 				Tooltip("Snooze").
 				Label("Snooze").
@@ -2981,7 +2986,7 @@ func renderActivityRowQuickActions(st *state.AppState, act *sidebarActivityState
 						}
 						return style.Transparent
 					}),
-					theme.HoverFade,
+					theme.RowFade,
 				).
 				Tooltip("Mark settled").
 				Label("Mark settled").

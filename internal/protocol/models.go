@@ -660,10 +660,29 @@ type RuntimeRequest struct {
 	EnvFile     string                    `json:"envFile,omitempty"`
 	Questions   []ClarifyQuestion         `json:"questions,omitempty"`
 	EnvFields   []EnvRequestField         `json:"envFields,omitempty"`
-	Resolution  *RuntimeRequestResolution `json:"resolution,omitempty"`
+	// Reason is why the agent program asks, in its own words. OnceOnly says
+	// that it takes a yes for this one call only, not "always".
+	Reason     string                    `json:"reason,omitempty"`
+	OnceOnly   bool                      `json:"onceOnly,omitempty"`
+	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
 }
+
+// CountedRequestID reports whether an agent counted up to id, as Codex and ACP
+// agents do in each process, so that others have it too.
+func CountedRequestID(id string) bool {
+	for _, prefix := range []string{"codex_req_", "acp_req_"} {
+		if n, ok := strings.CutPrefix(id, prefix); ok && len(n) < 20 { // no UUID
+			return true
+		}
+	}
+	return false
+}
+
+// Key tells a request from those of all other threads. Two machines may give
+// theirs the same ID.
+func (r RuntimeRequest) Key() string { return r.ThreadID + "/" + r.ID }
 
 // QueuedMessageModeNotification identifies internal Captain wake/completion
 // notifications queued behind an active run rather than user follow-ups.

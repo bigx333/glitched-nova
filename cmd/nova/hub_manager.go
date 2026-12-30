@@ -130,14 +130,6 @@ func newHubManager(opts hubManagerOptions) *HubManager {
 	}
 }
 
-func hubCacheKey(id, address string) string {
-	id = strings.TrimSpace(id)
-	if id == "adhoc-remote" && strings.TrimSpace(address) != "" {
-		return strings.TrimSpace(address)
-	}
-	return id
-}
-
 func (m *HubManager) providerCachePath() string {
 	if m == nil {
 		return ""
