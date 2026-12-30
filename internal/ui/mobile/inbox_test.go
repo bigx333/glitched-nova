@@ -244,3 +244,62 @@ func TestInboxKeepsTheOffsetBetweenLists(t *testing.T) {
 		t.Errorf("the other list is at %v, this one was at %v", y, was)
 	}
 }
+
+// The subagents of a thread are folded away under it, and a tap shows them.
+func TestInboxNestsSubagents(t *testing.T) {
+	st, sh, tt := settledPhone(3)
+	defer tt.Close()
+	sub := func(id, parent string, status protocol.SubagentStatus, th protocol.ThreadStatus) {
+		st.UpsertThread(protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: parent, Title: "Helper " + id, Status: th,
+			Subagent: &protocol.SubagentSummary{Path: id, Status: status, Placement: protocol.SubagentPlacementShared}})
+	}
+	sub("1", "s0", protocol.SubagentStatusWorking, protocol.ThreadStatusWorking)
+	sub("1.1", "1", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+	sub("2", "s0", protocol.SubagentStatusIdle, protocol.ThreadStatusIdle)
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Settled, 3, expanded")
+	wantNoTexts(t, tt, "Helper")
+	press(t, tt, "Settled thread 0, 3 subagents · 1 working, collapsed")
+	wantTexts(t, tt, "Helper 1", "1 · working · shared", "Helper 1.1", "1.1 · done · shared", "Helper 2")
+	one, nested, next := findRect(t, tt, "Helper 1"), findRect(t, tt, "Helper 1.1"), findRect(t, tt, "Settled thread 1")
+	if nested.X <= one.X || nested.Y <= one.Y || next.Y <= nested.Y {
+		t.Errorf("one %+v, nested %+v, next thread %+v", one, nested, next)
+	}
+
+	// What they do shows at once, also folded.
+	sub("1", "s0", protocol.SubagentStatusWaiting, protocol.ThreadStatusWaiting)
+	sub("2", "s0", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "2 · done · shared")
+	press(t, tt, "Settled thread 0, 3 subagents · 1 Needs you, expanded")
+	wantNoTexts(t, tt, "Helper")
+	press(t, tt, "Settled thread 0, 3 subagents · 1 Needs you, collapsed")
+	press(t, tt, "Helper 2, 2 · done · shared, Remote hub · Prod VPS")
+	if got := sh.ActiveThreadID; got != "2" {
+		t.Errorf("open: %q", got)
+	}
+}
+
+// The card of a group is round at its last row, also below subagents.
+func TestInboxCardEndsAfterSubagents(t *testing.T) {
+	st, sh, tt := settledPhone(2)
+	defer tt.Close()
+	st.UpsertThread(protocol.Thread{ID: "x", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s1", Title: "Helper"})
+	last := func() (out []string) {
+		for _, it := range newInboxView(st, sh, tt.Now()).items {
+			if it.last {
+				out = append(out, it.key)
+			}
+		}
+		return out
+	}
+	if got := last(); !slices.Equal(got, []string{"subagents-s1"}) {
+		t.Errorf("folded: %q", got)
+	}
+	perHub(sh, newGroupsUI).subagents["s1"] = true
+	if got := last(); !slices.Equal(got, []string{"subagent-x"}) {
+		t.Errorf("open: %q", got)
+	}
+}

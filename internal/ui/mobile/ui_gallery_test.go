@@ -161,6 +161,28 @@ func groupsScene(width float32, by state.ThreadGrouping, then func(*mobileGaller
 	}
 }
 
+// subagentsScene has subagents under two threads of the Inbox.
+func subagentsScene(width float32, open bool) func(*mobileGallery) {
+	return groupsScene(width, state.GroupFlat, func(g *mobileGallery) {
+		first := newInboxView(g.st, g.sh, g.tt.Now()).items[1].id
+		second := newInboxView(g.st, g.sh, g.tt.Now()).items[2].id
+		sub := func(id, parent, title string, status protocol.SubagentStatus, ts protocol.ThreadStatus) {
+			g.st.UpsertThread(protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: parent, Title: title, Status: ts, HostID: g.st.Threads[0].HostID,
+				CreatedAt: g.tt.Now().Add(time.Duration(len(g.st.Subagents)) * time.Second), Subagent: &protocol.SubagentSummary{Path: id, Status: status, Placement: protocol.SubagentPlacementFresh}})
+		}
+		sub("1", first, "Read how the desktop's sidebar nests its rows, and list what differs", protocol.SubagentStatusWorking, protocol.ThreadStatusWorking)
+		sub("1.1", "1", "Measure the rows", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+		sub("1.1.1", "1.1", "Compare the two palettes in dark", protocol.SubagentStatusFailed, protocol.ThreadStatusError)
+		sub("2", first, "Pick a color", protocol.SubagentStatusWaiting, protocol.ThreadStatusWaiting)
+		sub("3", second, "Look for more", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+		if open {
+			perHub(g.sh, newGroupsUI).subagents[first] = true
+		}
+		g.st.Touch(state.DomainThreads)
+		g.sh.touch()
+	})
+}
+
 func inboxSearch(q string) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.SearchQuery = q }
 }
@@ -1122,6 +1144,9 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Inbox.
 		{name: "inbox"},
+		{name: "inbox-subagents", setup: subagentsScene(320, false)},
+		{name: "inbox-subagents-open", setup: subagentsScene(320, true)},
+		{name: "inbox-subagents-wide", setup: subagentsScene(430, true)},
 		{name: "inbox-groups-flat", setup: groupsScene(320, state.GroupFlat, nil)},
 		{name: "inbox-groups-projects", setup: groupsScene(320, state.GroupProjects, nil)},
 		{name: "inbox-groups-projects-wide", setup: groupsScene(galWidth, state.GroupProjects, nil)},

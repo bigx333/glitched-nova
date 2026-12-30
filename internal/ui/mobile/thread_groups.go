@@ -134,10 +134,12 @@ type groupsUI struct {
 	choosing *ui.Signal[bool] // the sheet with the groupings is open
 	saving   state.InFlight
 	folded   map[string]bool // by ThreadGroup.Key
+	// The threads whose subagents show in the Inbox.
+	subagents map[string]bool
 }
 
 func newGroupsUI() *groupsUI {
-	return &groupsUI{choosing: ui.NewSignal(false), folded: map[string]bool{}}
+	return &groupsUI{choosing: ui.NewSignal(false), folded: map[string]bool{}, subagents: map[string]bool{}}
 }
 
 // renderGroupingSheet chooses how threads are grouped, here and in the

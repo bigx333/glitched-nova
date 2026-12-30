@@ -110,8 +110,8 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 	})
 }
 
-// inboxItem is a row of the Inbox: a group's heading, a thread, or what an empty
-// list says.
+// inboxItem is a row of the Inbox: a group's heading, a thread, its subagents,
+// or what an empty list says.
 type inboxItem struct {
 	key    string
 	bucket string
@@ -119,6 +119,10 @@ type inboxItem struct {
 	// Of a heading.
 	group, title, count string
 	first, last         bool // thread of its group, or first heading
+	// Of the line that counts the subagents of a thread, and of each of them.
+	under          string // the thread
+	depth          int
+	open, needsYou bool
 }
 
 // inboxView is the open list of the Inbox.
@@ -134,6 +138,8 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 		return inboxView{items: []inboxItem{{key: "empty-" + bucket, bucket: bucket}}}
 	}
 	v := inboxView{threads: make(map[string]protocol.Thread, len(shown))}
+	subagents := st.SubagentsByParent()
+	childrenOf := func(id string) []protocol.Thread { return subagents[id] }
 	for i, g := range inboxGroups(st, bucket, shown) {
 		v.items = append(v.items, inboxItem{key: "group-" + g.Key, bucket: bucket, group: g.Key, title: g.Title, count: fmt.Sprint(len(g.Threads)), first: i == 0})
 		if g.Key != needsYouGroup && s.groupFolded(g.Key) {
@@ -141,8 +147,10 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 		}
 		for i, th := range g.Threads {
 			v.threads[th.ID] = th
-			v.items = append(v.items, inboxItem{key: "thread-" + th.ID, bucket: bucket, id: th.ID, first: i == 0, last: i == len(g.Threads)-1})
+			v.items = append(v.items, inboxItem{key: "thread-" + th.ID, bucket: bucket, id: th.ID, first: i == 0})
+			v.addSubagents(st, s, bucket, th, childrenOf)
 		}
+		v.items[len(v.items)-1].last = true
 	}
 	return v
 }
@@ -164,6 +172,18 @@ func renderInboxList(st *state.AppState, s *Shell) {
 		// Else a screen reader stops at it too, and reads what a row covers.
 		row.Element().Role(ui.RoleNone)
 		switch {
+		case it.under != "":
+			cardRow(ui.Column(), false, it.last).Children(func() {
+				if it.id == "" {
+					renderSubagentsLine(s, it)
+					return
+				}
+				ui.Dynamic(func() {
+					if sub, ok := view.Get().threads[it.id]; ok {
+						renderSubagentRow(st, s, sub, it.depth)
+					}
+				})
+			})
 		case it.id != "":
 			cardRow(ui.Column(), it.first, it.last).Children(func() {
 				ui.Dynamic(func() {
