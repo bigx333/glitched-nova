@@ -537,7 +537,7 @@ func TestSettingsCallsStayWithTheirHub(t *testing.T) {
 func TestBoatSignInEndsWithTheHub(t *testing.T) {
 	st := state.NewAppState(&hookBackend{call: func(_ string, _, result any) error {
 		if r, ok := result.(*protocol.SandboxOAuthStatusResult); ok {
-			r.FlowID, r.AuthURL = 1, "https://boat.dev/sign-in"
+			r.FlowID, r.AuthURL, r.UserCode = 1, "https://boat.dev/sign-in", "012345"
 		}
 		return nil
 	}})
