@@ -60,6 +60,27 @@ func TestOnlyTheUserAnswersCrewRequests(t *testing.T) {
 	}, "the answer didn't reach the crew thread's session once")
 }
 
+// An older app offers "Always allow" on a check that takes a yes for once only.
+func TestAlwaysCountsOnceForACheck(t *testing.T) {
+	mock := provider.NewMockAdapter(provider.MockTurnScript{Requests: []provider.MockRequestScript{{ID: "check", Kind: protocol.RequestKindPermission, Title: "Allow Bash", ToolName: "Bash", Reason: "Can't read this command.", OnceOnly: true}}})
+	f := newCrewFixture(t, 2, mock)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	f.spawn(t, crewParams("Painter"))
+	eventually(t, 20*time.Second, func() bool {
+		res, err := f.app.RequestList(ctx, protocol.RequestListParams{Status: protocol.RequestStatusPending})
+		return err == nil && len(res.Requests) == 1 && res.Requests[0].OnceOnly && res.Requests[0].Reason == "Can't read this command."
+	}, "the app never saw the check with its reason")
+	res, err := f.app.RequestResolve(ctx, protocol.RequestResolveParams{ID: "check", Resolution: protocol.RuntimeRequestResolution{Decision: "always", RulePattern: "Bash"}})
+	if err != nil || res.Resolution == nil || res.Resolution.Decision != "allow" || res.Resolution.RulePattern != "" {
+		t.Fatalf("answer = %+v, %v", res, err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		got := mock.Sessions()[0].RecordedResolutions()
+		return len(got) == 1 && got[0].Resolution["decision"] == "allow"
+	}, "the agent didn't get a single yes")
+}
+
 // Two machines may use the same request ID.
 func TestAnswerReachesTheThreadThatAsks(t *testing.T) {
 	ask := func() *provider.MockAdapter {

@@ -60,6 +60,20 @@ func TestMobileCaptainShowsCrewRequests(t *testing.T) {
 	}
 }
 
+func TestMobilePermissionCardForOnceOnly(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Threads = append(st.Threads, protocol.Thread{ID: "m-once", Title: "Painter"})
+	st.ActiveRequests["m-once"] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: "m-once", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow Bash", ToolName: "Bash", Command: "x", Reason: "Can't read this command.", OnceOnly: true}}
+	sh := NewShell()
+	sh.MessagesLoaded["m-once"] = true
+	tt := newPhoneTester(st, sh)
+	sh.openThread(st, "m-once")
+	tt.Frame()
+	if !tt.HasText("Why it asks: Can't read this command.") || tt.HasText("Always allow") || !tt.HasText("Allow once") || !tt.HasText("Deny") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+}
+
 // Codex counts its requests, so two machines can use the same ID.
 func TestMobileTellsRequestsWithTheSameIDApart(t *testing.T) {
 	be := &mockMobileBackend{}

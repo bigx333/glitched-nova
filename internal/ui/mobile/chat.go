@@ -1453,6 +1453,9 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 					Label(Mono, summary, p.Text)
 				})
 		}
+		if req.Reason != "" {
+			Label(Body, state.RequestReason(req), p.Text)
+		}
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 			Button("perm-allow-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Allow once"}).
@@ -1463,7 +1466,7 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 				})
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 				// A message to another thread is allowed that once only.
-				if req.ToolName != protocol.ToolCrossThreadSend {
+				if req.ToolName != protocol.ToolCrossThreadSend && !req.OnceOnly {
 					Button("perm-always-"+reqID, ButtonSpec{Label: "Always allow"}).
 						Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 						OnClick(func() {
