@@ -1,7 +1,6 @@
 package panes
 
 import (
-	"fmt"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -329,20 +328,7 @@ func renderShellFindBar(sh *shellPaneState, key string) {
 				Style(style.Grow(1))
 
 			theme.Tabular(dynLabel(theme.Small, func() string {
-				status := sh.Search.Get()
-				if t := sh.Term.Get(); t != nil {
-					status = t.SearchStatus()
-				}
-				switch {
-				case status.Total > 0:
-					return fmt.Sprintf("%d of %d", status.Selected, status.Total)
-				case status.Searching:
-					return "Searching..."
-				case sh.findQuery.Get() != "":
-					return "No matches"
-				default:
-					return "0/0"
-				}
+				return sh.SearchLabel(sh.findQuery.Get())
 			}, func(p theme.Palette) style.Color { return p.TextMuted })).Style(style.SingleLine(true), style.Padding(0, theme.Space4))
 
 			paneIconButton("shell-find-prev-"+key, "chevron.left", "Previous match", false).

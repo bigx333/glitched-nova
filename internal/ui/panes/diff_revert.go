@@ -21,7 +21,7 @@ import (
 // offerRevert shows Revert on the changes of a file's diff that can be taken
 // back in the file: uncommitted ones, whose lines are in the folder.
 func (m *Manager) offerRevert(ds *diffsPaneState, st *state.AppState, cur *editor.DiffState, threadID string, f protocol.DiffFile) {
-	cur.HunkActions = st != nil && ds.CanRevert(f, false)
+	cur.HunkActions = st != nil && ds.CanRevert(f, ds.ask.Peek().name != "")
 	cur.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 		theme.PopoverSurface(bar, theme.Current())
 		n, gone, back := a.Index, a.Hunk.NewEnd-a.Hunk.NewStart, a.Hunk.OldEnd-a.Hunk.OldStart

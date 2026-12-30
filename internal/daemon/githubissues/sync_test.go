@@ -234,6 +234,14 @@ func TestProblemsAreShownAndGoAway(t *testing.T) {
 		t.Errorf("%+v", g)
 	}
 	r.repoErr = nil
+	r.gh.Do(func() {
+		r.gh.Fail = func(*http.Request) (int, map[string]string, string) { return http.StatusBadGateway, nil, "" }
+	})
+	r.sync()
+	if g := r.state(); g.Progress.Problem != "GitHub couldn't be reached. Nova tries again by itself." {
+		t.Errorf("%+v", g)
+	}
+	r.gh.Do(func() { r.gh.Fail = nil })
 	for want, set := range map[string]func(on bool){
 		"turned off": func(on bool) { r.gh.HasIssues = !on },
 		"not write":  func(on bool) { r.gh.ReadOnly = on },
