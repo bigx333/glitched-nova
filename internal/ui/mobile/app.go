@@ -1885,6 +1885,7 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.CacheMessagesLoaded = make(map[string]bool)
 		s.HubCacheChecked = make(map[string]bool)
 		s.HubCacheLoading = make(map[string]bool)
+		s.messagesError = make(map[string]string)
 		s.MessagesRetryAfter = make(map[string]time.Time)
 		s.MessagesFailures = make(map[string]int)
 		s.PromptSuggestionLoaded = make(map[string]bool)

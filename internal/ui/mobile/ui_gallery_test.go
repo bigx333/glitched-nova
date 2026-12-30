@@ -115,6 +115,17 @@ func (g *mobileGallery) showTodos(id string, todos []protocol.TodoItem, open boo
 	g.sh.TodoSheetOpen = open
 }
 
+// messageKindsScene is a chat of every kind of message, scrolled to y.
+func messageKindsScene(y float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		addKinds(g.st, g.tt.Now(), messageKinds()...)
+		g.sh.MessagesLoaded[kindsThread] = true
+		openChat(kindsThread)(g)
+		g.settle()
+		g.sh.ChatScroll.ScrollTo(0, y)
+	}
+}
+
 // chatAt opens the long markdown chat and scrolls the first text that starts
 // with prefix to just under the header.
 func chatAt(prefix string) func(*mobileGallery) {
@@ -401,6 +412,17 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-top", setup: chatAt("Tables in long chats")},
 		{name: "chat-code", setup: chatAt("Code")},
 		{name: "chat-table", setup: chatAt("Results")},
+		{name: "chat-kinds", setup: messageKindsScene(0)},
+		{name: "chat-kinds-end", setup: messageKindsScene(math.MaxFloat32)},
+		{name: "chat-load-failed", setup: func(g *mobileGallery) {
+			g.sh.messagesError[galChat] = "the machine is not answering"
+			g.st.ActiveMessages[galChat] = nil
+			openChat(galChat)(g)
+		}},
+		{name: "chat-newer-failed", setup: func(g *mobileGallery) {
+			g.sh.messagesError[galChat] = "the machine is not answering"
+			openChat(galChat)(g)
+		}},
 		{name: "chat-working", setup: openChat(galWorking)},
 		{name: "chat-background", setup: func(g *mobileGallery) {
 			seedBackground(g)

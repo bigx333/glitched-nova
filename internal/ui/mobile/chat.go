@@ -115,7 +115,9 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			}
 			hydrateMobileThreadVisuals(st, threadID)
 		} else if errors.Is(err, state.ErrBackendUnavailable) {
+			// It loads again by itself once the hub is back.
 			s.MessagesLoaded[threadID] = true
+			s.messagesError[threadID] = "The app isn't connected to the hub."
 		} else {
 			s.messagesError[threadID] = err.Error()
 			failures := s.MessagesFailures[threadID] + 1
@@ -651,52 +653,100 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 	}).Key("mobile-setup-card-" + pl.ID)
 }
 
+// historyProblem is why a chat may lack messages.
+type historyProblem struct {
+	boat   state.BoatStatus // of a machine that messages can't be read from now
+	failed string           // why the last load failed
+}
+
+func (s *Shell) historyProblem(st *state.AppState, threadID string) historyProblem {
+	_ = st.Track(state.DomainThreads, state.DomainData, state.DomainMessages, state.DomainConnection)
+	if _, ok := chatThread(st, threadID); !ok || state.IsPendingLaunchID(threadID) {
+		return historyProblem{}
+	}
+	if boat := st.ThreadBoatStatus(threadID); boat.DeferReads {
+		return historyProblem{boat: boat}
+	}
+	return historyProblem{failed: s.messagesError[threadID]}
+}
+
+// action is the button that may solve p, or nil.
+func (p historyProblem) action(st *state.AppState, s *Shell, threadID string, compact bool) func() {
+	key, label, do := "mobile-chat-reload", "Try again", func() {
+		ensureThreadMessages(st, s, threadID, true)
+		st.Touch(state.DomainMessages)
+	}
+	if p.boat.DeferReads {
+		if !p.boat.CanWake && !p.boat.CanConnect {
+			return nil
+		}
+		key, label, do = "mobile-chat-wake", "Wake machine", func() {
+			if th, ok := chatThread(st, threadID); ok {
+				thread.WakeBoatHost(st, th.HostID)
+			}
+		}
+		if p.boat.CanConnect {
+			label = "Reconnect"
+		}
+	}
+	return func() {
+		Button(key, ButtonSpec{Variant: ButtonTonal, Compact: compact, Label: label}).OnClick(func() {
+			mygo.Haptics.Light()
+			do()
+		})
+	}
+}
+
 // renderNoMessages shows a chat without messages: why they aren't here if the
 // thread may have some, and otherwise the greeting of a new chat.
 func renderNoMessages(st *state.AppState, s *Shell, threadID string) {
-	type reason struct {
-		boat   state.BoatStatus
-		failed string
-	}
-	ui.DynamicOn(func() reason {
-		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainMessages)
-		if _, ok := st.FindThread(threadID); !ok || state.IsPendingLaunchID(threadID) {
-			return reason{}
-		}
-		if boat := st.ThreadBoatStatus(threadID); boat.DeferReads {
-			return reason{boat: boat}
-		}
-		return reason{failed: s.messagesError[threadID]}
-	}, func(r reason) {
+	ui.DynamicOn(func() historyProblem { return s.historyProblem(st, threadID) }, func(p historyProblem) {
 		switch {
-		case r.boat.DeferReads:
-			var act func()
-			if r.boat.CanWake || r.boat.CanConnect {
-				label := "Wake machine"
-				if r.boat.CanConnect {
-					label = "Reconnect"
-				}
-				act = func() {
-					Button("mobile-chat-wake", ButtonSpec{Variant: ButtonTonal, Label: label}).OnClick(func() {
-						mygo.Haptics.Light()
-						if th, ok := st.FindThread(threadID); ok {
-							thread.WakeBoatHost(st, th.HostID)
-						}
-					})
-				}
-			}
-			EmptyState(theme.EmptyStateSpec{Icon: r.boat.Icon(), Title: r.boat.Label, Body: r.boat.Detail, Action: act})
-		case r.failed != "":
-			EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "The messages couldn't be loaded", Body: r.failed, Action: func() {
-				Button("mobile-chat-reload", ButtonSpec{Variant: ButtonTonal, Label: "Try again"}).OnClick(func() {
-					mygo.Haptics.Light()
-					ensureThreadMessages(st, s, threadID, true)
-					st.Touch(state.DomainMessages)
-				})
-			}})
+		case p.boat.DeferReads:
+			EmptyState(theme.EmptyStateSpec{Icon: p.boat.Icon(), Title: p.boat.Label, Body: p.boat.Detail, Action: p.action(st, s, threadID, false)})
+		case p.failed != "":
+			EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "The messages couldn't be loaded", Body: p.failed, Action: p.action(st, s, threadID, false)})
 		default:
 			renderChatEmpty(st, s, threadID)
 		}
+	})
+}
+
+// renderHistoryNotice says over a chat that shows something why newer messages
+// may be missing. Without the hub it says nothing: the connection comes back by
+// itself, and the chat then loads.
+func renderHistoryNotice(st *state.AppState, s *Shell, threadID string) {
+	ui.DynamicOn(func() historyProblem {
+		p := s.historyProblem(st, threadID)
+		if st.Connection != state.ConnConnected {
+			return historyProblem{}
+		}
+		return p
+	}, func(p historyProblem) {
+		icon, title, detail := "exclamationmark.triangle", "Newer messages couldn't be loaded", p.failed
+		if p.boat.DeferReads {
+			icon, title, detail = p.boat.Icon(), p.boat.Label, p.boat.Detail
+		} else if p.failed == "" {
+			return
+		}
+		ui.Row().Key("mobile-history-notice-"+threadID).
+			Style(
+				mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(6, ScreenMargin),
+				mygostyle.Align(mygostyle.Center), mygostyle.Gap(10), mygostyle.NoShrink(true),
+				mygostyle.Background(func() mygostyle.Color { return theme.Current().Tone(theme.ToneWarning).Soft }),
+			).
+			Children(func() {
+				theme.Icon(icon, 16, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+					Label(MetaStrong, title, mygostyle.Color{})
+					if detail != "" {
+						Label(Meta, detail, mygostyle.Color{}).Style(mygostyle.MaxLines(2))
+					}
+				})
+				if act := p.action(st, s, threadID, true); act != nil {
+					act()
+				}
+			})
 	})
 }
 
@@ -837,35 +887,39 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 }
 
 // renderMessageFoot says under a message which model wrote it, if one did, and
-// how long ago. A tap shows the exact time instead. It shows nothing until at
-// is set.
+// how long ago, once at is set. A tap on the time shows the exact one instead.
 func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string, modelID func() string, at func() time.Time) {
-	ui.Show(func() bool { return !at().IsZero() }, func() {
-		exact := ui.NewSignal(false)
-		ago := thread.RelativeTime(at)
-		when := func() string {
-			if exact.Get() {
-				return thread.ExactTime(at())
-			}
-			return ago()
-		}
-		ui.ButtonBase().Key("m-time-"+key).
-			Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.AlignSelf(align), mygostyle.MinHeight(messageFootHeight), mygostyle.HitSlop((HitMin-messageFootHeight)/2, 0), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).
-			Label(func() string { return "Sent " + when() }).
-			OnClick(func() {
-				mygo.Haptics.Selection()
-				exact.Set(!exact.Peek())
-			}).
-			Children(func() {
-				ui.Dynamic(func() {
-					_ = st.Track(state.DomainData)
-					if id := modelID(); id != "" {
-						Label(MetaStrong, thread.ModelName(st, id), mygostyle.Color{}).
-							Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
-					}
-				})
-				theme.Tabular(LabelBind(Meta, when, mygostyle.Color{})).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+	timed := func() bool { return !at().IsZero() }
+	ui.Show(func() bool { return timed() || modelID() != "" }, func() {
+		ui.Row().Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.AlignSelf(align), mygostyle.MinHeight(messageFootHeight), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainData)
+				if id := modelID(); id != "" {
+					Label(MetaStrong, thread.ModelName(st, id), mygostyle.Color{}).
+						Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+				}
 			})
+			ui.Show(timed, func() {
+				exact := ui.NewSignal(false)
+				ago := thread.RelativeTime(at)
+				when := func() string {
+					if exact.Get() {
+						return thread.ExactTime(at())
+					}
+					return ago()
+				}
+				ui.ButtonBase().Key("m-time-"+key).
+					Style(mygostyle.MinHeight(messageFootHeight), mygostyle.MinWidth(HitMin), mygostyle.Justify(align), mygostyle.HitSlop((HitMin-messageFootHeight)/2, 0), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).
+					Label(func() string { return "Sent " + when() }).
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						exact.Set(!exact.Peek())
+					}).
+					Children(func() {
+						theme.Tabular(LabelBind(Meta, when, mygostyle.Color{})).Style(mygostyle.SingleLine(true))
+					})
+			})
+		})
 	})
 }
 
@@ -885,11 +939,11 @@ func renderPendingSteer(st *state.AppState, threadID, msgID string) {
 	})
 }
 
-// renderMobileSummary is the line that the agent's context was compacted at,
-// which a tap opens to the summary.
+// renderMobileSummary is the line of a compaction or a move to another machine,
+// which a tap opens to what the agent was told.
 func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 	ui.Column().Key("sum-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
-		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle, func() string { return msgFn().Text })
+		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle(ui.Untrack(msgFn)), func() string { return msgFn().Text })
 	})
 }
 

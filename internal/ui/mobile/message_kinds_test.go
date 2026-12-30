@@ -3,9 +3,6 @@ package mobile
 import (
 	"context"
 	"errors"
-	"image/png"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -83,6 +80,8 @@ func messageKinds() []messageKind {
 		{"agent error", addMessage(protocol.Message{Role: agent, Text: "It broke", Status: "error"}), []string{"It broke"}},
 		{"compaction", addMessage(protocol.Message{Role: system, Text: "A long summary"}), []string{"Context compacted"}},
 		{"compaction by the agent", addMessage(protocol.Message{Role: agent, Text: "A long summary", Parts: []protocol.ContentPart{{Type: "compact"}}}), []string{"Context compacted"}},
+		{"moved from another machine", addMessage(protocol.Message{Role: system, Text: "## Thread Handoff Context\n- **Branch:** `main`"}), []string{"Moved from another machine"}},
+		{"agent still writing", addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5", Status: "streaming"}), []string{"Answered text", "Claude Sonnet 4.5"}},
 		{"failed crew report", addItem(crewReport("failed", "Crew failed: Build")), []string{"Crew failed: Build", "Failed", "What the crew says"}},
 		{"crew needs you", addItem(crewReport("needs_you", "Agent update: Build")), []string{"Agent update: Build", "Needs you", "What the crew says"}},
 		{"message to an agent", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "message_agent", Title: "message_agent"}), []string{"1 tool action"}},
@@ -102,6 +101,12 @@ func messageKinds() []messageKind {
 func kindsState(now time.Time, kinds ...messageKind) *state.AppState {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.Backend = state.BaseBackend{} // has no other messages
+	addKinds(st, now, kinds...)
+	return st
+}
+
+// addKinds adds the chat of kindsState to st.
+func addKinds(st *state.AppState, now time.Time, kinds ...messageKind) {
 	st.UpsertThread(protocol.Thread{ID: kindsThread, Title: "Every kind", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, ProviderID: "claude", ModelID: "claude-sonnet-4-5", UpdatedAt: now})
 	for i, k := range kinds {
 		n := len(st.ActiveMessages[kindsThread])
@@ -115,7 +120,6 @@ func kindsState(now time.Time, kinds ...messageKind) *state.AppState {
 			}
 		}
 	}
-	return st
 }
 
 func desktopKinds(t *testing.T, h float32, kinds ...messageKind) *ui.Tester {
@@ -169,28 +173,6 @@ func TestPhoneShowsEveryMessageKind(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestDrawEveryMessageKind writes a chat of every kind, as both apps draw it,
-// to the directory in NOVA_MESSAGE_KINDS.
-func TestDrawEveryMessageKind(t *testing.T) {
-	dir := os.Getenv("NOVA_MESSAGE_KINDS")
-	if dir == "" {
-		t.Skip("NOVA_MESSAGE_KINDS is not set")
-	}
-	kinds := slices.DeleteFunc(messageKinds(), func(k messageKind) bool { return k.name == "waiting for the machine" || k.name == "queued" })
-	for name, open := range map[string]func(*testing.T, float32, ...messageKind) *ui.Tester{"desktop": desktopKinds, "phone": phoneKinds} {
-		tt := open(t, 2600, kinds...)
-		f, err := os.Create(filepath.Join(dir, name+".png"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := png.Encode(f, tt.Image()); err != nil {
-			t.Fatal(err)
-		}
-		f.Close()
-		tt.Close()
 	}
 }
 
@@ -288,5 +270,94 @@ func TestPhoneOffersToWakeForMessages(t *testing.T) {
 	}
 	if tt.HasText("What should we build?") {
 		t.Error("the chat greets like a new one")
+	}
+}
+
+// Without the hub, a chat that has no copy on the phone says so, and loads once
+// the hub is back.
+func TestPhoneSaysThatTheHubIsAway(t *testing.T) {
+	be := &brokenHistoryBackend{&mockMobileBackend{messages: map[string][]protocol.Message{
+		"th-1": {{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}},
+	}}, state.ErrBackendUnavailable}
+	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = be
+	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
+	sh := NewShell()
+	sh.openThread(st, "th-1")
+	tt := newPhoneTester(st, sh)
+	defer tt.Close()
+	for _, want := range []string{"The messages couldn't be loaded", "The app isn't connected to the hub.", "Try again"} {
+		if !tt.HasText(want) {
+			t.Fatalf("the chat lacks %q; texts=%q", want, tt.Texts())
+		}
+	}
+	be.err = nil
+	st.NoteEventStreamStarted()
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("It was here") || tt.HasText("Try again") {
+		t.Fatalf("after the hub is back: %q", tt.Texts())
+	}
+}
+
+// A chat that shows something still says why newer messages may be missing.
+func TestPhoneNoticeOverMessages(t *testing.T) {
+	be := &brokenHistoryBackend{&mockMobileBackend{messages: map[string][]protocol.Message{}}, errors.New("the machine is not answering")}
+	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = be
+	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run"
+	sh := NewShell()
+	sh.openThread(st, "th-1")
+	tt := newPhoneTester(st, sh)
+	defer tt.Close()
+	for _, want := range []string{"Newer messages couldn't be loaded", "the machine is not answering", "Try again"} {
+		if !tt.HasText(want) {
+			t.Fatalf("a working chat lacks %q; texts=%q", want, tt.Texts())
+		}
+	}
+	st.Connection = state.ConnReconnecting
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	if tt.HasText("Newer messages couldn't be loaded") {
+		t.Error("the notice stays while the app reconnects")
+	}
+	st.Connection = state.ConnConnected
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	be.err = nil
+	tapByLabel(t, tt, "Try again")
+	tt.Frame()
+	if tt.HasText("Try again") {
+		t.Error("the notice stays after the messages loaded")
+	}
+}
+
+// Crew that only a Captain's roster holds gets the same notice, and its machine
+// can be woken.
+func TestPhoneWakesCrewFromTheRoster(t *testing.T) {
+	for _, withMessages := range []bool{false, true} {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.CaptainRosters = map[string][]protocol.Thread{"cap": {{ID: "crew-9", Title: "Far crew", Kind: protocol.ThreadKindCrew, HostID: "host-boat-1", Status: protocol.ThreadStatusIdle}}}
+		st.Sandboxes[0].State = "stopped"
+		if withMessages {
+			st.ActiveMessages["crew-9"] = []protocol.Message{{ID: "m", ThreadID: "crew-9", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}}
+		}
+		sh := NewShell()
+		sh.openThread(st, "crew-9")
+		tt := newPhoneTester(st, sh)
+		if _, ok := st.FindThread("crew-9"); ok {
+			t.Fatal("the thread is in the cache")
+		}
+		if !tt.HasText("Wake machine") || tt.HasText("What should we build?") || tt.HasText("It was here") != withMessages {
+			t.Fatalf("messages %v: %q", withMessages, tt.Texts())
+		}
+		tapByLabel(t, tt, "Wake machine")
+		be.mu.Lock()
+		if !slices.ContainsFunc(be.rpcCalls, func(c rpcCallRecord) bool { return c.Method == protocol.MethodHostConnect }) {
+			t.Errorf("messages %v: a tap on Wake machine doesn't connect", withMessages)
+		}
+		be.mu.Unlock()
+		tt.Close()
 	}
 }

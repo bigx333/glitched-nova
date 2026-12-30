@@ -14,8 +14,14 @@ import (
 	"glitched-nova/internal/visual"
 )
 
-// SummaryTitle names a KindSummaryCard, which shows its text once opened.
-const SummaryTitle = "Context compacted"
+// SummaryTitle names the KindSummaryCard of m, which shows its text once opened.
+func SummaryTitle(m protocol.Message) string {
+	// The hub writes this one as a thread moves to another machine.
+	if strings.HasPrefix(m.Text, "## Thread Handoff Context") {
+		return "Moved from another machine"
+	}
+	return "Context compacted"
+}
 
 // Kind says what an Entry shows.
 type Kind uint8
@@ -305,7 +311,7 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				Key:        "summary-" + m.ID,
 				Kind:       KindSummaryCard,
 				MessageIdx: i,
-				Title:      SummaryTitle,
+				Title:      SummaryTitle(m),
 				Detail:     m.Text,
 			})
 		case KindCaptainBootstrap:
