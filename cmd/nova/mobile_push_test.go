@@ -51,6 +51,7 @@ type pushedPhone struct {
 	noGoogle   atomic.Bool
 	hubs       atomic.Pointer[map[string]pushHub]
 	address    atomic.Pointer[string]
+	saved      map[string]pushedQuestion
 }
 
 func newPushedPhone(t *testing.T, hubs map[string]*server.Server, active string) *pushedPhone {
@@ -67,6 +68,7 @@ func newPushedPhone(t *testing.T, hubs map[string]*server.Server, active string)
 		},
 		remove:      func(id string) { p.notes <- phoneNote{id: id} },
 		saveOpen:    func(map[string]string) {},
+		savePushed:  func(pushed map[string]pushedQuestion) { p.saved = pushed },
 		save:        func(bool) {},
 		keepRunning: func(string) func() { p.held.Add(1); return func() { p.held.Add(-1) } },
 		dispatch:    p.ui.run,
@@ -291,7 +293,7 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 
 	// While Google refuses, the app shows them itself. The hub's test is a success.
 	google.Refuse(400, "", "")
-	ask()
+	refused := ask()
 	within(t, "the hub notes the refusal", func() bool {
 		phones, err := hub.Store().PushPhones(ctx)
 		return err == nil && len(phones) == 1 && phones[0].Problem != ""
@@ -320,10 +322,22 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	}
 	resume()
 	sends(false)
-	p.ui.eventually(t, "the app knows what the hub has sent", func() bool { return p.n.pushed[question].thread == th.ID })
+	p.ui.eventually(t, "the app knows what the hub has sent", func() bool { return p.n.pushed[question].Thread == th.ID })
 	if n := len(phonesOf(t, hub)); n != 0 {
 		t.Errorf("the hub still has %d phones, and would send with a new key", n)
 	}
+	// The app starts again, and only then are the questions answered.
+	p.ui.run(func() {
+		p.n.pushed = p.saved
+		p.n.start(true, true)
+	})
+	answer(refused)
+	answer(own)
+	gone := []string{p.note(t, "one is gone").id, p.note(t, "both are gone").id}
+	if slices.Sort(gone); !slices.Equal(gone, []string{link, question}) {
+		t.Errorf("after all answers %q are gone", gone)
+	}
+	p.ui.eventually(t, "nothing is saved any more", func() bool { return len(p.saved) == 0 })
 	if err := app.Call(ctx, protocol.MethodPushSetKeys, google.Keys(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +569,8 @@ func TestPushedQuestionsWaitForTheList(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub.ID = "h"
 	var removed []string
-	n := &phoneNotifier{st: st, remove: func(id string) { removed = append(removed, id) }}
+	n := &phoneNotifier{st: st, remove: func(id string) { removed = append(removed, id) }, dispatch: func(fn func()) { fn() },
+		savePushed: func(map[string]pushedQuestion) {}}
 	pass := func(listed bool) int {
 		n.forgetPushed(func(string) bool { return listed })
 		if n.posted != nil {
@@ -567,9 +582,9 @@ func TestPushedQuestionsWaitForTheList(t *testing.T) {
 		st.ActiveRequests["t"] = []protocol.RuntimeRequest{{ID: "1", ThreadID: "t", Status: status}}
 	}
 	set(protocol.RequestStatusResolved)
-	n.expect("t", "h", true)
-	n.expect("t", "h", false)
-	n.expect("t", "another", false)
+	n.expect("h", true, "t")
+	n.expect("h", false, "t")
+	n.expect("another", false, "t")
 	if pass(false) != 0 {
 		t.Error("removed, although the hub may have asked again")
 	}

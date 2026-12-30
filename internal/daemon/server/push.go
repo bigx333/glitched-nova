@@ -27,6 +27,7 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 	var asked []string
 	switch req.Method {
 	case protocol.MethodPushStatus:
+		asked, err = s.store.AskedOnPush(ctx, phone.PhoneID)
 	case protocol.MethodPushSetKeys:
 		var p protocol.PushSetKeysParams
 		if protocol.UnmarshalParams(req.Params, &p) != nil {
@@ -44,9 +45,7 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 			asked, err = s.store.AskedOnPush(ctx, p.PhoneID)
 		}
 	case protocol.MethodPushUnregister:
-		if asked, err = s.store.AskedOnPush(ctx, phone.PhoneID); err == nil {
-			err = s.store.RemovePushPhone(ctx, phone.PhoneID, "")
-		}
+		err = s.store.RemovePushPhone(ctx, phone.PhoneID, "")
 	case protocol.MethodPushTest:
 		err = s.push.Test(ctx, phone.PhoneID)
 	case protocol.MethodPushSignOut:

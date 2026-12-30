@@ -23,6 +23,7 @@ import (
 const (
 	phonePushIDKey   = "phone.push.id"
 	phonePushHubsKey = "phone.push.hubs"
+	phonePushedKey   = "phone.push.questions"
 
 	phonePushTestLink = "nova://settings/notifications" // what a tap on the hub's test opens
 )
@@ -125,9 +126,7 @@ func (p *phonePush) serve(n *phoneNotifier, m *MobileHubManager, b *clientBacken
 			return
 		}
 		n.dispatch(func() {
-			for _, id := range threads {
-				n.expect(id, hub, true)
-			}
+			n.expect(hub, true, threads...)
 			// Some may have an answer by now.
 			b.askFor(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
 		})
@@ -176,13 +175,16 @@ func (p *phonePush) leaveForgotten(ctx context.Context, hub forgottenHub) {
 	p.dropHub(hub.id)
 }
 
+// leave has a hub forget this phone. Before that, the app asks what it may still
+// have to remove, as the hub forgets that too.
 func (p *phonePush) leave(ctx context.Context, hub string, call pushCall) error {
 	var status protocol.PushStatus
-	err := call(ctx, protocol.MethodPushUnregister, protocol.PushPhoneParams{PhoneID: p.id}, &status)
-	if err == nil {
-		p.asked(hub, status.Asked)
+	me := protocol.PushPhoneParams{PhoneID: p.id}
+	if err := call(ctx, protocol.MethodPushStatus, me, &status); err != nil {
+		return err
 	}
-	return err
+	p.asked(hub, status.Asked)
+	return call(ctx, protocol.MethodPushUnregister, me, nil)
 }
 
 func (p *phonePush) setHub(hub string, now pushHub) {
@@ -442,36 +444,61 @@ func (n *phoneNotifier) arrived(m pushedMessage) {
 
 // pushedQuestion is a thread whose question a hub has sent to this phone.
 type pushedQuestion struct {
-	thread string
-	relist bool // The app may not know of its latest question yet.
+	Thread string `json:"thread"`
+	relist bool   // The app may not know of its latest question yet.
 }
 
-// expect notes that the phone may show a question of a thread from a hub.
-func (n *phoneNotifier) expect(thread, hub string, relist bool) {
+// expect notes that the phone may show questions of a hub's threads.
+func (n *phoneNotifier) expect(hub string, relist bool, threads ...string) {
+	was := maps.Clone(n.pushed)
 	if n.pushed == nil {
 		n.pushed = make(map[string]pushedQuestion)
 	}
-	id := notice.PushLink(thread, hub, true)
-	n.pushed[id] = pushedQuestion{thread, relist || n.pushed[id].relist}
+	for _, thread := range threads {
+		id := notice.PushLink(thread, hub, true)
+		n.pushed[id] = pushedQuestion{thread, relist || n.pushed[id].relist}
+	}
+	if len(n.pushed) != len(was) {
+		n.savePushed(maps.Clone(n.pushed))
+	}
 }
 
 // forgetPushed removes the hub's notifications of threads that ask nothing any
 // more, as forgetAnswered does with the app's own.
 func (n *phoneNotifier) forgetPushed(listed func(threadID string) bool) {
+	asks := func(thread string) bool {
+		return slices.ContainsFunc(n.st.ActiveRequests[thread], func(r protocol.RuntimeRequest) bool { return r.Status == protocol.RequestStatusPending })
+	}
+	var over []string
 	for id, q := range n.pushed {
-		if id != notice.PushLink(q.thread, n.st.ActiveHub.ID, true) {
+		if id != notice.PushLink(q.Thread, n.st.ActiveHub.ID, true) {
 			continue // Of another hub.
 		}
-		if listed(q.thread) {
+		if listed(q.Thread) {
 			q.relist = false
 			n.pushed[id] = q
-		} else if q.relist || len(n.st.ActiveRequests[q.thread]) == 0 {
+		} else if q.relist || len(n.st.ActiveRequests[q.Thread]) == 0 {
 			continue
 		}
-		if slices.ContainsFunc(n.st.ActiveRequests[q.thread], func(r protocol.RuntimeRequest) bool { return r.Status == protocol.RequestStatusPending }) {
-			continue
+		if !asks(q.Thread) {
+			over = append(over, id)
 		}
-		delete(n.pushed, id)
-		n.post(func() { n.remove(id) })
 	}
+	if len(over) == 0 {
+		return
+	}
+	n.post(func() {
+		for _, id := range over {
+			n.remove(id)
+		}
+		// Forgotten only now: the system may end the app before they are gone.
+		n.dispatch(func() {
+			for _, id := range over {
+				if q := n.pushed[id]; !q.relist && !asks(q.Thread) { // It hasn't asked again.
+					delete(n.pushed, id)
+				}
+			}
+			n.savePushed(maps.Clone(n.pushed))
+		})
+	})
 }

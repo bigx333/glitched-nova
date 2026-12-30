@@ -163,6 +163,12 @@ func main() {
 					log.Printf("nova mobile: save the hubs that send notifications: %v", err)
 				}
 			}
+			notifier.savePushed = func(pushed map[string]pushedQuestion) {
+				if err := preferences.Set(phonePushedKey, pushed); err != nil {
+					log.Printf("nova mobile: save the questions of hubs: %v", err)
+				}
+			}
+			preferences.Get(phonePushedKey, &notifier.pushed)
 			pusher.serve(notifier, hubMgr, backend)
 			onPushArrived(notifier.arrived)
 			go pusher.run(bgCtx)

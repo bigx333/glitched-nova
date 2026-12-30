@@ -50,8 +50,10 @@ type phoneNotifier struct {
 	// their requests. It is saved, as they stay when the system ends the app.
 	open     map[string]string
 	saveOpen func(map[string]string)
-	pushed   map[string]pushedQuestion // By notification. The hub names them again.
-	posted   chan struct{}             // Closed once the last one is shown or removed.
+	// pushed has the same for those of the hubs, by notification.
+	pushed     map[string]pushedQuestion
+	savePushed func(map[string]pushedQuestion)
+	posted     chan struct{} // Closed once the last one is shown or removed.
 
 	want     bool // What the user chose.
 	chosen   bool // The user used the switch, or was asked.
@@ -78,6 +80,10 @@ func (n *phoneNotifier) tellPush() {
 // start connects the shell, with what the user chose before, if anything.
 func (n *phoneNotifier) start(want, chosen bool) {
 	n.want, n.chosen = want, chosen
+	for id, q := range n.pushed { // Much may have changed since it was saved.
+		q.relist = true
+		n.pushed[id] = q
+	}
 	n.sh.OnNotifications = n.set
 	n.st.OnMessageAccepted = n.offer
 	n.tellPush()
@@ -213,7 +219,7 @@ func (n *phoneNotifier) resume() {
 func (n *phoneNotifier) tell(threadID, request, title, subtitle, body string) {
 	if hub := n.st.ActiveHub.ID; n.push.sends(hub) {
 		if request != "" {
-			n.expect(threadID, hub, false)
+			n.expect(hub, false, threadID)
 		}
 		return
 	}
