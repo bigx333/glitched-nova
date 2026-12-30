@@ -903,7 +903,7 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-new-large", setup: newChatScene(430, 932)},
 		{name: "chat-new-setup-small", setup: func(g *mobileGallery) {
 			newChatScene(320, 640)(g)
-			g.st.Projects = nil
+			g.st.Projects, g.st.ProjectsListed = nil, true
 			g.st.Touch(state.DomainData)
 		}},
 		{name: "work-sheet", setup: workScene(390, 844, "")},
