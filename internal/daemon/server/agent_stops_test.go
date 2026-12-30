@@ -198,6 +198,18 @@ func TestAgentStopsOnlyWhatWasLookedUp(t *testing.T) {
 		protocol.MethodThreadArchive: func(id string) any { return protocol.ThreadToggleParams{ID: id, Value: true} },
 		protocol.MethodThreadStop:    func(id string) any { return protocol.ThreadStopParams{ThreadID: id} },
 		protocol.MethodSubagentStop:  func(id string) any { return protocol.SubagentStopParams{ParentThreadID: id} },
+		protocol.MethodMessageSend: func(id string) any {
+			return protocol.MessageSendParams{ThreadID: id, Text: "Hi"}
+		},
+		protocol.MethodThreadNotify:   func(id string) any { return protocol.ThreadNotifyParams{ThreadID: id, Summary: "Hi"} },
+		protocol.MethodThreadUpdate:   func(id string) any { return map[string]string{"id": id, "title": "Mine"} },
+		protocol.MethodThreadCreate:   func(id string) any { return protocol.ThreadCreateParams{ParentThreadID: id, Title: "New"} },
+		protocol.MethodCaptainCrewAdd: func(id string) any { return protocol.CaptainCrewParams{ThreadID: id} },
+		protocol.MethodSubagentDraft: func(id string) any {
+			return protocol.SubagentDraftParams{ParentThreadID: id, Title: "New", Prompt: "Hi"}
+		},
+		protocol.MethodSubagentStart:   func(id string) any { return protocol.SubagentStartParams{ParentThreadID: id, Ref: "x"} },
+		protocol.MethodSubagentMessage: func(id string) any { return protocol.SubagentMessageParams{ParentThreadID: id, Ref: "x", Text: "Hi"} },
 	} {
 		t.Run(method, func(t *testing.T) {
 			ctx := t.Context()
@@ -213,32 +225,43 @@ func TestAgentStopsOnlyWhatWasLookedUp(t *testing.T) {
 			}
 			own := create(e.srv, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionSupervised})
 			free := create(peer, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionFullAccess})
-			raw, err := protocol.MarshalParams(params(free.ID))
+			p := params(free.ID)
+			if add, ok := p.(protocol.CaptainCrewParams); ok {
+				add.CaptainID = own.ID // Into any other crew, it is refused whatever the thread is.
+				p = add
+			}
+			raw, err := protocol.MarshalParams(p)
 			if err != nil {
 				t.Fatal(err)
 			}
 			call := func() (check, carryOut func() error) {
-				return e.srv.ResolveAgentEnd(ctx, own.ID, protocol.Request{Method: method, Params: raw})
+				return e.srv.ResolveTargets(ctx, own.ID, protocol.Request{Method: method, Params: raw})
 			}
 
+			notFound := func(err error) bool {
+				if method == protocol.MethodThreadCreate {
+					return err != nil && strings.Contains(err.Error(), "not found")
+				}
+				return errors.Is(err, store.ErrNotFound)
+			}
 			check, carryOut := call()
 			app := connectTo(t, e.srv, peer)
 			if _, err := app.ThreadGet(ctx, free.ID); err != nil {
 				t.Fatalf("the thread isn't found now: %v", err)
 			}
-			if err := check(); !errors.Is(err, store.ErrNotFound) {
+			if err := check(); !notFound(err) {
 				t.Errorf("the check of an unknown thread = %v", err)
 			}
-			if err := carryOut(); !errors.Is(err, store.ErrNotFound) {
+			if err := carryOut(); !notFound(err) {
 				t.Errorf("the call = %v", err)
 			}
 
 			check, _ = call()
 			create(e.srv, protocol.ThreadCreateParams{ID: free.ID, Kind: protocol.ThreadKindSubagent, ParentThreadID: own.ID, CaptainID: own.ID})
-			if err := check(); err == nil || !strings.Contains(err.Error(), "may do more than you") {
+			if err := check(); err == nil || !strings.Contains(err.Error(), "may do more than you") && !strings.Contains(err.Error(), "on another host") {
 				t.Errorf("the check after a copy turned up here = %v", err)
 			}
-			if th, err := peer.Store().GetThread(ctx, free.ID); err != nil || th.Archived {
+			if th, err := peer.Store().GetThread(ctx, free.ID); err != nil || th.Archived || th.Title != free.Title {
 				t.Errorf("the thread = %+v, %v", th, err)
 			}
 		})

@@ -107,9 +107,9 @@ func (s *Server) threadOnRecord(ctx context.Context, threadID string) (string, e
 
 // crewOnRecord is threadOnRecord for Captains and their crew only.
 func (s *Server) crewOnRecord(ctx context.Context, threadID string) (string, error) {
-	if link, err := s.store.CrewLink(ctx, threadID); err == nil {
+	if link, err := s.store.LastCrewLink(ctx, threadID); err == nil && !link.Leaving {
 		return link.HostID, nil
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
 	if captain, err := s.store.RemoteCaptain(ctx, threadID); err == nil {

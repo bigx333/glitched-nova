@@ -104,14 +104,29 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	admission, err := s.pool.AdmitRelay(r.Context(), accountpool.RelayHubFrom(r.Header))
+	ctx, done, ok := s.whileSignedIn(context.WithoutCancel(r.Context()), who)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	defer done()
+	waiting, stop := context.WithCancel(r.Context())
+	defer stop()
+	defer context.AfterFunc(ctx, stop)()
+	admission, err := s.pool.AdmitRelay(waiting, accountpool.RelayHubFrom(r.Header))
+	if err == nil {
+		defer admission.Release()
+	}
+	if ctx.Err() != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	if err != nil {
 		if refused, ok := errors.AsType[*accountpool.RelayRefusedError](err); ok {
 			refused.WriteTo(w)
 		}
 		return
 	}
-	defer admission.Release()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(poolRelayUpgradeLimit)) // Until the upgrade is done.
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Origin was explicitly validated above.
@@ -119,8 +134,6 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
-	defer cancel()
 	admission.Attached = func() { go s.greetHub(ctx) }
 	_ = s.pool.AttachRelay(ctx, accountpool.RelayConn(ctx, ws), admission)
 }

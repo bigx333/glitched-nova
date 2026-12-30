@@ -153,6 +153,8 @@ const (
 	MethodPushRegister   = "push.register"
 	MethodPushUnregister = "push.unregister"
 	MethodPushPresence   = "push.presence"
+	MethodPushTest       = "push.test"
+	MethodPushSignOut    = "push.signOut"
 
 	// request.* (interactive takeovers: clarify, permission, env_request)
 	MethodRequestList    = "request.list"

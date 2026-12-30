@@ -63,6 +63,21 @@ const LimitResumePrompt = limitResumePrompt
 // CollectCrew asks a machine for news of its crew, as the hub does every second.
 func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
 
+// SettleCrewOn does what the hub does with the answer of a machine that has these
+// reports and no crew. An older Nova doesn't say which threads have more.
+func (s *Server) SettleCrewOn(ctx context.Context, hostID string, reports []store.CrewReport, waiting []string) error {
+	before, err := s.crewLinksByThread(ctx, hostID)
+	if err == nil {
+		_, err = s.syncCrewLinks(ctx, hostID, crewCollectResponse{Reports: reports, Waiting: waiting}, before)
+	}
+	return err
+}
+
+// TellSender tells the agent that sent m why it isn't delivered.
+func (s *Server) TellSender(ctx context.Context, m store.WaitingMessage, reason string) error {
+	return s.tellSender(ctx, m, reason)
+}
+
 // ClaimThread asks the hub for the crew of threadID, as a machine that lies
 // about which thread asks.
 func (s *Server) ClaimThread(ctx context.Context, threadID string) error {
@@ -321,14 +336,23 @@ func (s *Server) WaitingForCollection(hostID string) int {
 	return s.subagentPeerLocks.Waiting("crew:" + hostID)
 }
 
-// ResolveAgentEnd finds the thread of an agent's call as if it had just come in.
-// It returns the check, and the function that carries the call out.
-func (s *Server) ResolveAgentEnd(ctx context.Context, agentThreadID string, req protocol.Request) (check, carryOut func() error) {
-	ctx, check = s.resolveAgentEnd(withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), agentThreadID), req)
+// ResolveTargets finds the threads of an agent's call as if it had just come in.
+// It returns the check, and the function that carries out what that let through.
+func (s *Server) ResolveTargets(ctx context.Context, agentThreadID string, req protocol.Request) (check, carryOut func() error) {
+	ctx, mayAct := s.resolveTargets(withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), agentThreadID), req)
+	check = func() (err error) {
+		req, err = s.holdAgentRPC(ctx, req, mayAct)
+		return err
+	}
 	return check, func() error {
 		_, err := s.dispatchRPC(ctx, req)
 		return err
 	}
+}
+
+func ActsOn(method string) bool {
+	_, ok := actsOn[method]
+	return ok
 }
 
 // ForgetAnswer is what follows the delivery of the answer commandID.

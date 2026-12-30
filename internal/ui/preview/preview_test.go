@@ -63,9 +63,25 @@ func TestMachineShowsOnlyWhatWasAskedForLast(t *testing.T) {
 	}
 }
 
+// A link leads to its very page.
+func TestMachineShowsThePageOfALink(t *testing.T) {
+	ui := make(chan func(), 1)
+	m := &preview.Machine{Post: func(fn func()) { ui <- fn }}
+	open := func(context.Context, string, int) (preview.Server, error) {
+		return preview.Server{URL: func(p url.URL) string { p.Host = "here"; return p.String() }}, nil
+	}
+	var shown string
+	m.Show(open, 3000, "http://localhost:3000/a%2Fb/c?q=1&r=%20#/d%2Fe", func(address string, _ error) { shown = address })
+	(<-ui)()
+	if want := "http://here/a%2Fb/c?q=1&r=%20#/d%2Fe"; shown != want {
+		t.Errorf("shown %s, want %s", shown, want)
+	}
+}
+
 func TestLoopbackPort(t *testing.T) {
 	for raw, want := range map[string]int{
 		"http://localhost:3000/a": 3000, "http://app.localhost": 80, "https://127.0.0.1/": 443, "http://[::]:8080": 8080,
+		"http://localhost.:3000": 3000, "http://localhost:99999999999999999999": 0, "http://localhost:0": 0, "https://localhost:70000": 0,
 		"http://example.com:3000": 0, "http://192.168.1.2:3000": 0, "file:///etc": 0, "": 0,
 	} {
 		if got := preview.LoopbackPort(raw); got != want {

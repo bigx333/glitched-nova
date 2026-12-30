@@ -294,7 +294,7 @@ func TestPhoneLinkToAnIssueByItsCode(t *testing.T) {
 
 // What a link opens only reads from the hub.
 func TestPhoneLinksOnlyRead(t *testing.T) {
-	reads := []string{"automation.runs", "drive.read", "drive.tree", "drive.versions", "host.list", "issue.comments", "pool.status", "pr.checks", "pr.comments", "pr.get", "provider.rateLimits", "sandbox.githubAccess", "sandbox.list", "sandbox.providers"}
+	reads := []string{"automation.runs", "drive.read", "drive.tree", "drive.versions", "host.list", "issue.comments", "pool.status", "pr.checks", "pr.comments", "pr.get", "provider.rateLimits", "push.status", "sandbox.githubAccess", "sandbox.list", "sandbox.providers"}
 	for _, link := range []string{"nova://issue/i-1", "nova://issues", "nova://pulls", "nova://pull/p-1", "nova://drive", "nova://drive/one/a.md", "nova://automations", "nova://automation/a-1", "nova://memory", "nova://skills", "nova://mcp", "nova://threads",
 		"nova://settings/general", "nova://settings/appearance", "nova://settings/profile", "nova://settings/notifications", "nova://settings/models", "nova://settings/accounts", "nova://settings/devices", "nova://settings/instructions", "nova://settings/threads", "nova://settings/git", "nova://settings/issue-states", "nova://settings/usage", "nova://settings/projects"} {
 		be := &mockMobileBackend{}
