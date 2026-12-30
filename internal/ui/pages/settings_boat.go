@@ -32,8 +32,7 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 		if kit != nil {
 			kit.OpenBoat()
 		}
-		clientConfigured.Set(ss.BoatOAuthClientID.Peek() != "")
-		if !connected() && !clientConfigured.Peek() && ss.BoatChallenge.Peek() == nil {
+		if !connected() && ss.BoatChallenge.Peek() == nil {
 			// A hub with an OAuth client can skip the agent code entirely.
 			// A failed lookup must never block the normal email path.
 			pinned, epoch := pinBackendCall(st.Backend), st.HubEpoch()
@@ -41,8 +40,8 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 			runRPC(st, func(ctx context.Context) error {
 				return pinned(ctx, protocol.MethodSandboxOAuthStatus, protocol.SandboxOAuthStatusParams{ProviderID: boatID}, &status)
 			}, func(err error) {
-				if err == nil && epoch == st.HubEpoch() && status.ClientConfigured {
-					clientConfigured.Set(true)
+				if err == nil && epoch == st.HubEpoch() {
+					clientConfigured.Set(status.ClientConfigured)
 				}
 			})
 		}
@@ -328,7 +327,7 @@ func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, connected bo
 	saved := sandboxCredStatus(st, boatID)
 	org := ui.NewSignal(saved.Org)
 	baseURL := ui.NewSignal(saved.BaseURL)
-	clientID := ui.NewSignal(ss.BoatOAuthClientID.Peek())
+	clientID := ui.NewSignal("")
 	field := func(value *ui.Signal[string], key, label, access string) {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
 			setFieldLabel(label)
@@ -339,7 +338,11 @@ func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, connected bo
 	field(baseURL, "sb-url-boat", "Custom base URL", "boat.dev base URL")
 	if !connected {
 		field(clientID, "sb-boat-oauth-client-id", "OAuth client ID", "Boat OAuth Client ID")
-		boatDescription("All fields are optional. A client ID enables browser sign-in without a code.")
+		if ui.Untrack(configured.Get) {
+			boatDescription("All fields are optional. This hub has a client ID, which stays unless you enter another one.")
+		} else {
+			boatDescription("All fields are optional. A client ID enables browser sign-in without a code.")
+		}
 	} else {
 		boatDescription("Changing the server address may require signing in again.")
 	}
@@ -372,8 +375,7 @@ func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, connected bo
 					return
 				}
 				status.Org = nonEmpty(status.Org, params.Extra["org"])
-				ss.BoatOAuthClientID.Set(params.Extra["oauth_client_id"])
-				if ss.BoatOAuthClientID.Peek() != "" {
+				if params.Extra["oauth_client_id"] != "" {
 					configured.Set(true)
 				}
 				ss.BoatOAuthStatusErr.Set("")

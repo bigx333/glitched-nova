@@ -221,14 +221,17 @@ func TestMachineThatWaitsForItsCodeIsReachable(t *testing.T) {
 
 // boatPhone shows the account of boat.dev, signed in or not. The hub can sign
 // in without a code.
-func boatPhone(t *testing.T, connected bool) (*state.AppState, *Shell, *ui.Tester, *mockMobileBackend) {
+func boatPhone(t *testing.T, connected bool, before ...func(*state.AppState)) (*state.AppState, *Shell, *ui.Tester, *mockMobileBackend) {
 	t.Helper()
 	st, sh, tt := navPhone(t)
 	be := &mockMobileBackend{}
-	st.Backend = &boatHub{be}
+	st.Backend = &boatHub{mockMobileBackend: be}
 	fillMachines(st)
 	if !connected {
 		st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{}
+	}
+	for _, f := range before {
+		f(st)
 	}
 	tt.Resize(390, 6000)
 	sh.OpenMachines()
@@ -245,7 +248,10 @@ func boatPhone(t *testing.T, connected bool) (*state.AppState, *Shell, *ui.Teste
 	return st, sh, tt, be
 }
 
-type boatHub struct{ *mockMobileBackend }
+type boatHub struct {
+	*mockMobileBackend
+	stays bool // signed out when settings are saved
+}
 
 func (h *boatHub) Call(ctx context.Context, method string, params, result any) error {
 	err := h.mockMobileBackend.Call(ctx, method, params, result)
@@ -256,6 +262,9 @@ func (h *boatHub) Call(ctx context.Context, method string, params, result any) e
 			out.UserCode, out.VerificationURI, out.FlowID = "482910", "https://boat.dev/claim", 1
 		}
 	case *protocol.SandboxCredentialStatus:
+		if h.stays {
+			break
+		}
 		*out = protocol.SandboxCredentialStatus{Configured: true, AccountEmail: "dev@example.com", MaskedHint: "dev@example.com"}
 	}
 	return err
@@ -325,13 +334,40 @@ func TestBoatAccountOnThePhone(t *testing.T) {
 	if p, _ := hub.last(protocol.MethodSandboxSetCredentials).(protocol.SandboxSetCredentialsParams); p.Extra["oauth_client_id"] != "client-1" {
 		t.Fatalf("saved %+v", p)
 	}
+
+	// Another app can have replaced the client since: the phone sends it once.
+	st, _, tt, _ = boatPhone(t, false)
+	hub = st.Backend.(*boatHub)
+	hub.stays = true
+	save := func(client string) {
+		tapByLabel(t, tt, "Advanced")
+		tt.Frame()
+		if client != "" {
+			typeIn(t, tt, "Boat OAuth Client ID", client)
+		}
+		tapByLabel(t, tt, "Save boat.dev settings")
+		tt.Frame()
+	}
+	save("client-1")
+	save("")
+	if p, _ := hub.last(protocol.MethodSandboxSetCredentials).(protocol.SandboxSetCredentialsParams); p.Extra["oauth_client_id"] != "" {
+		t.Fatalf("saved again: %+v", p)
+	}
+	tapByLabel(t, tt, "Sign in without a code instead")
+	tt.Frame()
+	tapByLabel(t, tt, "Continue in browser")
+	tt.Frame()
+	if p, _ := hub.last(protocol.MethodSandboxOAuthStart).(protocol.SandboxOAuthStartParams); p.Mode != "pkce" || p.ClientID != "" {
+		t.Fatalf("started %+v", p)
+	}
 }
 
 // The code needs no answer to the phone, so it is what the phone offers first.
 func TestBoatSignInOnThePhone(t *testing.T) {
-	st, sh, tt, _ := boatPhone(t, false)
+	st, sh, tt, _ := boatPhone(t, false, func(st *state.AppState) {
+		st.SandboxProviders[0].Credentials.BaseURL = "https://saved-before.example.com"
+	})
 	hub := st.Backend.(*boatHub)
-	st.SandboxProviders[0].Credentials.BaseURL = "https://saved-before.example.com"
 	if !tt.HasText("Get code") || !tt.HasText("Sign in without a code instead") {
 		t.Fatalf("not both ways: %q", tt.Texts())
 	}

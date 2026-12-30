@@ -29,7 +29,7 @@ func (ss *settingsPageState) syncBoatSignIn(st *state.AppState) {
 		ss.boatOAuthEpoch = epoch
 		ss.endBoatSignIn("")
 		ss.BoatOAuthEmail.Set("")
-		ss.BoatOAuthClientID.Set("")
+		ss.boatClient.Set(false)
 		return
 	}
 	if ss.BoatChallenge.Peek() == nil {
@@ -58,12 +58,10 @@ func (ss *settingsPageState) startBoatSignIn(st *state.AppState, browser bool) {
 	if ss.BoatOAuthBusy.Peek() || ss.BoatChallenge.Peek() != nil {
 		return
 	}
-	// The hub knows the address and the organization. What this app last heard of
-	// them can be older than what another one has saved.
+	// The hub knows the address, the organization and the OAuth client. What this
+	// app last heard of them can be older than what another one has saved.
 	params := protocol.SandboxOAuthStartParams{ProviderID: boatID}
-	if browser {
-		params.ClientID = strings.TrimSpace(ss.BoatOAuthClientID.Peek())
-	} else {
+	if !browser {
 		params.Email = strings.TrimSpace(ss.BoatOAuthEmail.Peek())
 		if !boatauth.ValidEmail(params.Email) {
 			ss.BoatOAuthStatusErr.Set("Enter a valid boat.dev email address.")
