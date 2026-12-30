@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // A comment on a file or a line becomes one on GitHub too, or none, and those
@@ -26,7 +27,7 @@ case "$*" in
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
 `
-	writeScript(t, gh, script)
+	testscript.Write(t, gh, script)
 	client, ctx := NewPullsClient(NewRunner(), WithGHBinary(gh)), context.Background()
 	took := func() string {
 		b, _ := os.ReadFile(log)

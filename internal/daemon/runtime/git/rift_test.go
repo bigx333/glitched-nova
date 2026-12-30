@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 type fakeRiftFixture struct {
@@ -90,7 +91,7 @@ case "$cmd" in
 esac
 `, logPath, listPath)
 
-	writeScript(t, binPath, script)
+	testscript.Write(t, binPath, script)
 	return fakeRiftFixture{
 		binPath:  binPath,
 		logPath:  logPath,

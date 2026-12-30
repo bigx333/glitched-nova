@@ -21,7 +21,7 @@ import (
 // offerRevert shows Revert on the changes of a file's diff that can be taken
 // back in the file: uncommitted ones, whose lines are in the folder.
 func (m *Manager) offerRevert(ds *diffsPaneState, st *state.AppState, cur *editor.DiffState, threadID string, f protocol.DiffFile) {
-	cur.HunkActions = st != nil && ds.scope == protocol.DiffScopeUncommitted && f.Patch != "" && !f.Binary && !f.Truncated
+	cur.HunkActions = st != nil && ds.Scope == protocol.DiffScopeUncommitted && f.Patch != "" && !f.Binary && !f.Truncated
 	cur.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 		theme.PopoverSurface(bar, theme.Current())
 		n, gone, back := a.Index, a.Hunk.NewEnd-a.Hunk.NewStart, a.Hunk.OldEnd-a.Hunk.OldStart
@@ -103,7 +103,7 @@ func (m *Manager) revertChange(ds *diffsPaneState, st *state.AppState, backend s
 				back := protocol.GitRevertParams{HostID: p.HostID, WorktreePath: p.WorktreePath, ThreadID: p.ThreadID, Path: p.Path, Undo: res.Undo}
 				st.PushToastAction(state.ToastSuccess, "Change reverted", body, "Undo", func() { m.revertChange(ds, st, backend, back) })
 			}
-			m.loadDiffs(nil, st, ds, p.ThreadID)
+			ds.Load(st, m.runCall(nil, st), p.ThreadID)
 		})
 	}()
 }
