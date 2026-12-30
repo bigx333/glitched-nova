@@ -72,11 +72,7 @@ func (d *diffsUI) sheetOpen() bool {
 func (d *diffsUI) onlyDrafts() any {
 	next := newDiffsUI()
 	for id, ch := range d.threads {
-		kept := next.of(id)
-		kept.CommitMsg.Set(ch.CommitMsg.Peek())
-		kept.PRTitle.Set(ch.PRTitle.Peek())
-		kept.PRBody.Set(ch.PRBody.Peek())
-		kept.PRDraft.Set(ch.PRDraft.Peek())
+		next.threads[id] = ch.OnlyDrafts()
 	}
 	return next
 }
@@ -85,13 +81,17 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 	d := perHub(s, newDiffsUI)
 	threadID, file, one := strings.Cut(id, "?")
 	ch := d.of(threadID)
-	load := func() { ch.Load(st, phoneRunCall(st), threadID) }
 	asleep := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		return issuesOffline(st) || st.ThreadBoatStatus(threadID).DeferReads
 	}
+	load := func() {
+		if !ui.Untrack(asleep) {
+			ch.Load(st, phoneRunCall(st), threadID)
+		}
+	}
 	// An agent changes files while the list is away.
-	if !ui.Untrack(asleep) && (!one || !ch.Loaded.Peek()) {
+	if !one || !ch.Loaded.Peek() {
 		load()
 	}
 	ui.Watch(asleep, func(now, _ bool) {
@@ -113,7 +113,7 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 	refresh := func() { load(); pulling.Set(ch.Loading.Peek()) }
 
 	ui.Column().Key("mobile-diffs").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		renderDiffsHead(ch, d)
+		renderDiffsHead(st, ch, d, threadID, asleep)
 		ui.Show(func() bool { return len(files.Get()) > 0 }, func() {
 			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 				ui.List(files.Get, func(r diffsRow) string { return r.path }, func(r diffsRow, _ ui.ListRow) {
@@ -136,8 +136,8 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 		}
 	})
 	renderDiffsScopeSheet(d.sheets[diffsScope], ch, load)
-	renderDiffsCommitSheet(st, d.sheets[diffsCommit], ch, threadID)
-	renderDiffsPRSheet(st, d.sheets[diffsPR], ch, threadID)
+	renderDiffsCommitSheet(st, d.sheets[diffsCommit], ch, threadID, asleep)
+	renderDiffsPRSheet(st, d.sheets[diffsPR], ch, threadID, asleep)
 }
 
 type diffsRow struct {
@@ -156,7 +156,7 @@ func diffsRows(files []protocol.DiffFile) []diffsRow {
 
 // renderDiffsHead says which changes these are and how many, and what went
 // wrong.
-func renderDiffsHead(ch *panes.Changes, d *diffsUI) {
+func renderDiffsHead(st *state.AppState, ch *panes.Changes, d *diffsUI, threadID string, asleep func() bool) {
 	ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
 		ui.Dynamic(func() {
 			_ = ch.Rev.Get()
@@ -189,13 +189,19 @@ func renderDiffsHead(ch *panes.Changes, d *diffsUI) {
 		})
 		ui.DynamicOn(func() string {
 			_ = ch.Rev.Get()
-			if len(ch.Files) == 0 {
-				return "" // The empty state says it.
+			switch why := ch.Err.Get(); {
+			case len(ch.Files) == 0: // The empty state says it.
+			case issuesOffline(st):
+				return "Not connected to the hub. These are the changes as last seen."
+			case asleep():
+				return "The thread's machine: " + st.ThreadBoatStatus(threadID).Label + ". These are the changes as last seen."
+			case why != "":
+				return "The changes were not refreshed. " + why
 			}
-			return ch.Err.Get()
+			return ""
 		}, func(why string) {
 			if why != "" {
-				Notice(theme.ToneDanger, "The changes were not refreshed. "+why)
+				Notice(theme.ToneWarning, why)
 			}
 		})
 	})
@@ -247,34 +253,53 @@ func renderDiffsBar(st *state.AppState, d *diffsUI, ch *panes.Changes, threadID 
 	})
 }
 
+// diffsChoice is something the page can show.
+type diffsChoice struct {
+	title, value    string
+	scope           protocol.DiffScope
+	turn            int
+	on, first, last bool
+}
+
+func diffsChoices(ch *panes.Changes) []diffsChoice {
+	out := []diffsChoice{
+		{title: "Uncommitted changes", scope: protocol.DiffScopeUncommitted, turn: -1, first: true},
+		{title: "PR Preview", scope: protocol.DiffScopePRPreview, turn: -1},
+	}
+	for i, t := range slices.Backward(ch.Turns) {
+		out = append(out, diffsChoice{
+			title: fmt.Sprintf("Turn #%d", t.TurnIndex), value: fmt.Sprintf("+%d −%d", t.Stats.Additions, t.Stats.Deletions),
+			scope: protocol.DiffScopeTurn, turn: i,
+		})
+	}
+	for i := range out {
+		out[i].on = out[i].scope == ch.Scope && out[i].turn == ch.TurnIdx
+	}
+	out[len(out)-1].last = true
+	return out
+}
+
 func renderDiffsScopeSheet(open *ui.Signal[bool], ch *panes.Changes, load func()) {
 	Sheet(open, SheetSpec{Detents: []float32{0.6}, Label: "Changes shown"}, func() {
 		sheetInset().Style(style.Padding(0, ScreenMargin, 8, ScreenMargin)).Children(func() {
 			Label(SheetTitle, "Changes shown", style.Color{}).Role(ui.RoleHeading).Level(1)
 		})
-		ui.ScrollView().Key("mobile-diffs-scope-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
-			sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-				ui.Dynamic(func() {
-					_ = ch.Rev.Get()
-					row := func(key, title, value string, scope protocol.DiffScope, turn int) {
-						on := ch.Scope == scope && (scope != protocol.DiffScopeTurn || ch.TurnIdx == turn)
-						GroupRow("diffs-scope-"+key, GroupRowSpec{Title: title, Value: value, Checked: on}).OnClick(func() {
-							mygo.Haptics.Selection()
-							open.Set(false)
-							ch.Show(scope, turn)
-							load()
-						})
+		choices := ui.NewMemoFunc(func() []diffsChoice { _ = ch.Rev.Get(); return diffsChoices(ch) }, slices.Equal)
+		ui.List(choices.Get, func(c diffsChoice) string { return c.title }, func(c diffsChoice, _ ui.ListRow) {
+			ui.Dynamic(func() { // of the colors
+				cardRow(ui.Column(), c.first, c.last).Children(func() {
+					if !c.first {
+						theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin))
 					}
-					Group(func() {
-						row("uncommitted", "Uncommitted changes", "", protocol.DiffScopeUncommitted, -1)
-						row("pr", "PR Preview", "", protocol.DiffScopePRPreview, -1)
-						for i, t := range slices.Backward(ch.Turns) {
-							row(fmt.Sprint("turn-", i), fmt.Sprintf("Turn #%d", t.TurnIndex), fmt.Sprintf("+%d −%d", t.Stats.Additions, t.Stats.Deletions), protocol.DiffScopeTurn, i)
-						}
+					GroupRow("diffs-scope-"+c.title, GroupRowSpec{Title: c.title, Value: c.value, Checked: c.on}).OnClick(func() {
+						mygo.Haptics.Selection()
+						open.Set(false)
+						ch.Show(c.scope, c.turn)
+						load()
 					})
 				})
 			})
-		})
+		}).Key("mobile-diffs-scope-list").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin))
 	})
 }
 
@@ -287,10 +312,10 @@ func diffsSheetHead(title string, buttons func()) {
 	})
 }
 
-func renderDiffsCommitSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Changes, threadID string) {
+func renderDiffsCommitSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Changes, threadID string, asleep func() bool) {
 	Sheet(open, SheetSpec{Detents: []float32{0.7}, Label: "Commit"}, func() {
 		diffsSheetHead("Commit", func() {
-			off := ch.Busy.Get() || strings.TrimSpace(ch.CommitMsg.Get()) == ""
+			off := asleep() || ch.Busy.Get() || strings.TrimSpace(ch.CommitMsg.Get()) == ""
 			button := func(key, title, access string, v ButtonVariant, push bool) {
 				Button("mobile-diffs-commit-"+key, ButtonSpec{Variant: v, Compact: true, Label: title, AccessLabel: access, Disabled: off}).OnClick(func() {
 					mygo.Haptics.Light()
@@ -311,10 +336,10 @@ func renderDiffsCommitSheet(st *state.AppState, open *ui.Signal[bool], ch *panes
 	})
 }
 
-func renderDiffsPRSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Changes, threadID string) {
+func renderDiffsPRSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Changes, threadID string, asleep func() bool) {
 	Sheet(open, SheetSpec{Detents: []float32{0.8}, Label: "Open PR"}, func() {
 		diffsSheetHead("Open PR", func() {
-			Button("mobile-diffs-pr-create", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Create PR", Disabled: ch.Busy.Get() || strings.TrimSpace(ch.PRTitle.Get()) == ""}).OnClick(func() {
+			Button("mobile-diffs-pr-create", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Create PR", Disabled: asleep() || ch.Busy.Get() || strings.TrimSpace(ch.PRTitle.Get()) == ""}).OnClick(func() {
 				mygo.Haptics.Light()
 				open.Set(false)
 				ch.CreatePR(st, phoneRunCall(st), threadID, func() {})

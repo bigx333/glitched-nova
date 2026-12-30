@@ -21,6 +21,7 @@ type diffsHub struct {
 	asked []protocol.GitDiffParams
 	done  []any
 	fail  map[string]error // by method
+	turns int              // how many, 2 if 0
 }
 
 func (h *diffsHub) Call(ctx context.Context, method string, params, result any) error {
@@ -39,9 +40,11 @@ func (h *diffsHub) Call(ctx context.Context, method string, params, result any) 
 		return nil
 	}
 	if method == protocol.MethodGitTurns {
-		return copyJSON(protocol.GitTurnsResult{Turns: []protocol.TurnDiff{
-			{TurnIndex: 1, FromSHA: "a", ToSHA: "b"}, {TurnIndex: 2, FromSHA: "b", ToSHA: "c"},
-		}}, result)
+		turns := []protocol.TurnDiff{{TurnIndex: 1, FromSHA: "a", ToSHA: "b"}, {TurnIndex: 2, FromSHA: "b", ToSHA: "c"}}
+		for i := 3; i <= h.turns; i++ {
+			turns = append(turns, protocol.TurnDiff{TurnIndex: i, FromSHA: "c", ToSHA: "d"})
+		}
+		return copyJSON(protocol.GitTurnsResult{Turns: turns}, result)
 	}
 	return h.mockMobileBackend.Call(ctx, method, params, result)
 }
@@ -157,4 +160,141 @@ func TestPhoneDiffsOfAnotherHub(t *testing.T) {
 		t.Errorf("%d files, message %q", len(ch.Files), ch.CommitMsg.Peek())
 	}
 	wantNoTexts(t, tt, "README.md")
+}
+
+// Files are never shown as those of another choice.
+func TestPhoneDiffsOfAFailedChoice(t *testing.T) {
+	hub, _, sh, tt := diffsPhone(t)
+	sh.openPage(diffsPage, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "README.md")
+	hub.fail[protocol.MethodGitDiff] = errors.New("no such commit")
+	press(t, tt, "Changes shown: Uncommitted")
+	press(t, tt, "Turn #1")
+	wantTexts(t, tt, "Turn #1", "Couldn't load the changes", "no such commit")
+	wantNoTexts(t, tt, "README.md")
+}
+
+func TestPhoneDiffsManyTurns(t *testing.T) {
+	hub, _, sh, tt := diffsPhone(t)
+	hub.turns = 500
+	sh.openPage(diffsPage, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Changes shown: Uncommitted")
+	wantTexts(t, tt, "Turn #500")
+	rows := 0
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "Turn #") {
+			rows++
+		}
+	}
+	if rows > 40 {
+		t.Errorf("%d rows are built", rows)
+	}
+}
+
+// What was read stays while the hub is away, but nothing can be sent.
+func TestPhoneDiffsOffline(t *testing.T) {
+	hub, st, sh, tt := diffsPhone(t)
+	sh.openPage(diffsPage, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	d := perHub(sh, newDiffsUI)
+	d.of("th-1").CommitMsg.Set("Keep the place")
+	press(t, tt, "Commit")
+	asked := len(hub.asked)
+	st.Connection = state.ConnDisconnected
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "README.md", "Not connected to the hub. These are the changes as last seen.")
+	_ = tt.Click("Submit commit") // It may say that it is off.
+	advanceFrames(tt, 300*time.Millisecond)
+	if len(hub.done) != 0 || len(hub.asked) != asked {
+		t.Fatalf("the hub was asked for %+v and %d diffs", hub.done, len(hub.asked)-asked)
+	}
+}
+
+// What comes of a push to one hub isn't told on the next.
+func TestPhoneDiffsLateAnswer(t *testing.T) {
+	for _, fails := range []error{nil, errors.New("rejected")} {
+		_, st, sh, _ := diffsPhone(t)
+		ch := perHub(sh, newDiffsUI).of("th-1")
+		var answer func(error)
+		later := func(_ time.Duration, _ func(context.Context) error, done func(error)) { answer = done }
+		for _, call := range []func(){
+			func() { ch.Push(st, later, "th-1") },
+			func() { ch.CommitMsg.Set("x"); ch.Commit(st, later, "th-1", true, func() {}) },
+			func() { ch.PRTitle.Set("x"); ch.CreatePR(st, later, "th-1", func() {}) },
+		} {
+			call()
+			st.ResetForHubSwitch()
+			st.Toasts = nil
+			answer(fails)
+			if len(st.Toasts) != 0 {
+				t.Errorf("the next hub's user reads %+v", st.Toasts)
+			}
+			if ch.Busy.Peek() {
+				t.Error("still busy")
+			}
+		}
+	}
+}
+
+func TestPhoneDiffsDraftsAreWritten(t *testing.T) {
+	_, st, sh, _ := diffsPhone(t)
+	d := perHub(sh, newDiffsUI)
+	d.of("th-1").SuggestPRTitle(st, "th-1")
+	if d.of("th-1").PRTitle.Peek() == "" {
+		t.Fatal("no title is suggested")
+	}
+	if got := d.onlyDrafts().(*diffsUI).of("th-1").PRTitle.Peek(); got != "" {
+		t.Errorf("a suggestion is kept as a draft: %q", got)
+	}
+	d.of("th-1").PRTitle.Set("Mine")
+	if got := d.onlyDrafts().(*diffsUI).of("th-1").PRTitle.Peek(); got != "Mine" {
+		t.Errorf("the title written is %q", got)
+	}
+}
+
+// On the smallest phone too, the keyboard leaves what one writes in view.
+func TestSheetsAboveTheKeyboard(t *testing.T) {
+	const keyboard, height, firstLine = 336, 568, 32
+	diffs := func(name string) func(t *testing.T) *ui.Tester {
+		return func(t *testing.T) *ui.Tester {
+			_, _, sh, tt := diffsPhone(t)
+			sh.openPage(diffsPage, "th-1")
+			advanceFrames(tt, 300*time.Millisecond)
+			perHub(sh, newDiffsUI).sheets[name].Set(true)
+			return tt
+		}
+	}
+	pull := func(sheet func(*pullsUI) *ui.Signal[bool]) func(t *testing.T) *ui.Tester {
+		return func(t *testing.T) *ui.Tester {
+			hub, _, sh, tt := pullsPhone(t)
+			sh.openPage(pullsPage, hub.pulls[0].ID)
+			advanceFrames(tt, 300*time.Millisecond)
+			sheet(perHub(sh, newPullsUI)).Set(true)
+			return tt
+		}
+	}
+	for _, tc := range []struct {
+		field string
+		open  func(t *testing.T) *ui.Tester
+	}{
+		{"Commit message", diffs(diffsCommit)},
+		{"PR description", diffs(diffsPR)},
+		{"Prompt", pull(func(ps *pullsUI) *ui.Signal[bool] { return ps.chat })},
+	} {
+		tt := tc.open(t)
+		tt.Resize(320, height)
+		advanceFrames(tt, 500*time.Millisecond)
+		if err := tt.Focus(tc.field); err != nil {
+			t.Fatal(err)
+		}
+		tt.SetInsets(20, 0, keyboard, 0)
+		advanceFrames(tt, 600*time.Millisecond)
+		b, ok := tt.Find(tc.field)
+		if !ok || b.Y < 20 || b.Y+firstLine > height-keyboard {
+			t.Errorf("%s is at %+v, the keyboard from %d", tc.field, b, height-keyboard)
+		}
+	}
 }
