@@ -46,7 +46,7 @@ func renderContextSheet(st *state.AppState, s *Shell) {
 			meter := thread.ContextMeterOf(st, threadID, width)
 			ui.ScrollView().Key("mobile-context-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0)).Children(func() {
 				sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin), style.Gap(12)).Children(func() {
-					theme.Tabular(LabelBind(BodyStrong, func() string { return meter().HeaderValue }, style.Color{})).
+					theme.Tabular(LabelBind(MetaStrong, func() string { return meter().HeaderValue }, style.Color{})).
 						Style(style.TextColor(func() style.Color { return meter().Ink }))
 					thread.ContextDetails(st, threadID, width, meter)
 					Button("mobile-context-compact", ButtonSpec{Label: "Compact"}).Style(style.Width(style.Fill)).OnClick(func() {
