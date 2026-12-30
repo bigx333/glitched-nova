@@ -22,15 +22,19 @@ func (s *Store) ModelMarks(ctx context.Context) ([]protocol.ProviderSetModelFlag
 		return nil, err
 	}
 	var marks []protocol.ProviderSetModelFlagsParams
-	return marks, json.Unmarshal(raw, &marks)
+	if err := json.Unmarshal(raw, &marks); err != nil {
+		return nil, err // It can have read some of them.
+	}
+	return marks, nil
 }
 
-// MarkModel saves the marks that are set in p, and leaves the other as it was.
+// MarkModel saves the marks that are set in p, leaves the other as it was, and
+// returns the marks of all models.
 // Calls must not overlap; the provider registry makes them one at a time.
-func (s *Store) MarkModel(ctx context.Context, p protocol.ProviderSetModelFlagsParams) error {
+func (s *Store) MarkModel(ctx context.Context, p protocol.ProviderSetModelFlagsParams) ([]protocol.ProviderSetModelFlagsParams, error) {
 	marks, err := s.ModelMarks(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	i := slices.IndexFunc(marks, func(m protocol.ProviderSetModelFlagsParams) bool {
 		return m.ProviderID == p.ProviderID && m.ModelID == p.ModelID
@@ -47,7 +51,7 @@ func (s *Store) MarkModel(ctx context.Context, p protocol.ProviderSetModelFlagsP
 	}
 	raw, err := json.Marshal(marks)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.SetSettingRaw(ctx, modelMarksKey, raw)
+	return marks, s.SetSettingRaw(ctx, modelMarksKey, raw)
 }

@@ -1884,7 +1884,9 @@ func TestMockAdapterAndRegistry(t *testing.T) {
 	}
 
 	// A change that can't be saved isn't made, so that the caller hears of it.
-	reg.KeepModelFlags(nil, func(protocol.ProviderSetModelFlagsParams) error { return errors.New("disk full") })
+	reg.KeepModelFlags(nil, func(protocol.ProviderSetModelFlagsParams) ([]protocol.ProviderSetModelFlagsParams, error) {
+		return nil, errors.New("disk full")
+	})
 	if err := reg.SetModelFlags(MockDriverID, "mock-sonnet", &tr, &f); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("SetModelFlags without a place to save: %v", err)
 	}

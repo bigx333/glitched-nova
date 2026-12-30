@@ -390,7 +390,7 @@ func New(cfg Config) (*Server, error) {
 		if err != nil {
 			slog.Error("load the favorite and hidden models", "err", err)
 		}
-		reg.KeepModelFlags(marks, func(p protocol.ProviderSetModelFlagsParams) error {
+		reg.KeepModelFlags(marks, func(p protocol.ProviderSetModelFlagsParams) ([]protocol.ProviderSetModelFlagsParams, error) {
 			return st.MarkModel(context.Background(), p)
 		})
 	}
