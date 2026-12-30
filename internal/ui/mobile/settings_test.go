@@ -51,6 +51,11 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 				}
 				tapByLabel(t, tt, "Replace key")
 				tt.Frame()
+				for _, l := range []string{"google-services.json", "Key of the service account (JSON)", "Save key"} {
+					if _, ok := tt.Find(l); !ok {
+						t.Errorf("%q isn't in the form", l)
+					}
+				}
 			}
 			if slug == "accounts" {
 				open := []string{"Show advanced pool settings", "Add API key", "Remove Work"}

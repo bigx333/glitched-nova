@@ -49,7 +49,7 @@ func (s *Service) Status(ctx context.Context) (protocol.PushStatus, error) {
 	out := protocol.PushStatus{Phones: []protocol.PushPhone{}}
 	k, err := s.keys.get()
 	if err != nil {
-		return out, err
+		out.KeyProblem = err.Error()
 	}
 	if k != nil {
 		firebase := k.Firebase
@@ -224,17 +224,6 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 	return s.store.RetryPush(ctx, p, s.now().Add(pause))
 }
 
-// Phone returns a phone that is registered.
-func (s *Service) Phone(ctx context.Context, id string) (store.PushPhone, error) {
-	phones, err := s.store.PushPhones(ctx)
-	for _, p := range phones {
-		if p.ID == id {
-			return p, nil
-		}
-	}
-	return store.PushPhone{}, cmp.Or(err, fail("This phone isn't in the list any more."))
-}
-
 // Test sends a notification to a phone at once, also if the app is in front.
 func (s *Service) Test(ctx context.Context, phoneID string) error {
 	k, err := s.keys.get()
@@ -244,7 +233,10 @@ func (s *Service) Test(ctx context.Context, phoneID string) error {
 	if k == nil {
 		return fail("The hub has no key for notifications yet.")
 	}
-	p, err := s.Phone(ctx, phoneID)
+	p, err := s.store.PushPhone(ctx, phoneID)
+	if errors.Is(err, store.ErrNotFound) {
+		return fail("This phone isn't in the list any more.")
+	}
 	if err != nil {
 		return err
 	}

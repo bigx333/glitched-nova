@@ -15,6 +15,8 @@ import (
 
 	"github.com/coder/websocket"
 
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/push/fakegoogle"
 	"glitched-nova/internal/daemon/server"
@@ -241,7 +243,7 @@ func TestTheHubPushesToPhones(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go func() { _, _ = io.Copy(c, c) }()
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
 		}
 	}()
 	phone = newConnectedClient(t, hub, "phone-login", protocol.ScopeFull)
@@ -250,12 +252,28 @@ func TestTheHubPushesToPhones(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tunnel.CloseNow()
+	relay, err := phone.DialPathWith(ctx, accountpool.RelayPath, accountpool.RelayHub{Process: "phone"}.Header())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.CloseNow()
+	if _, err := hub.Store().CreateRemoteToken(ctx, "Fold", "other-login", protocol.ScopeFull); err != nil {
+		t.Fatal(err)
+	}
+	fold := newConnectedClient(t, hub, "other-login", protocol.ScopeFull)
 	unused := ticket()
 	call(protocol.MethodPushTest, protocol.PushPhoneParams{PhoneID: "pixel"})
 	if got := google.Take(); len(got) != 1 || !strings.Contains(got[0], "Notifications from your hub work") {
 		t.Errorf("the test: %q", got)
 	}
-	if s := call(protocol.MethodPushSignOut, protocol.PushPhoneParams{PhoneID: "pixel"}); len(s.Phones) != 0 {
+	// The user agreed to something else: a phone without a sign-in of its own.
+	if err := app.Call(ctx, protocol.MethodPushSignOut, protocol.PushSignOutParams{PhoneID: "pixel"}, nil); err == nil || !strings.Contains(err.Error(), "signed in again") {
+		t.Errorf("a phone that signed in another way: %v", err)
+	}
+	if holds, err := hub.Store().RemoteTokenHolds(ctx, paired.ID); err != nil || !holds {
+		t.Errorf("the token holds: %v, %v", holds, err)
+	}
+	if s := call(protocol.MethodPushSignOut, protocol.PushSignOutParams{PhoneID: "pixel", SignInID: paired.ID}); len(s.Phones) != 0 {
 		t.Errorf("after the sign-out: %+v", s)
 	}
 	soon, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -263,16 +281,25 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	if _, _, err := tunnel.Read(soon); err == nil || soon.Err() != nil {
 		t.Errorf("the tunnel is still open: %v", err)
 	}
+	for { // It may have been asked for something.
+		if _, _, err := relay.Read(soon); err != nil {
+			break
+		}
+	}
+	if soon.Err() != nil {
+		t.Error("the relay is still open")
+	}
 	if err := phone.Call(soon, protocol.MethodPushStatus, nil, nil); err == nil {
 		t.Error("the phone can still call the hub")
 	}
 	if conn, _, err := websocket.Dial(ctx, hub.WSURL()+"?ticket="+unused, nil); err == nil {
-		if _, _, err := conn.Read(soon); err == nil || soon.Err() != nil {
-			t.Errorf("a ticket from before still works: %v", err)
-		}
+		_ = conn.CloseNow()
+		t.Error("a ticket from before still works")
 	}
-	if err := app.Call(ctx, protocol.MethodPushStatus, nil, nil); err != nil {
-		t.Errorf("another client was signed out: %v", err)
+	for name, other := range map[string]*client.Client{"the hub's own app": app, "another phone": fold} {
+		if err := other.Call(ctx, protocol.MethodPushStatus, nil, nil); err != nil {
+			t.Errorf("%s was signed out: %v", name, err)
+		}
 	}
 	if holds, err := hub.Store().RemoteTokenHolds(ctx, paired.ID); err != nil || holds {
 		t.Errorf("the token holds: %v, %v", holds, err)

@@ -104,6 +104,12 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	ctx, done, ok := s.whileSignedIn(context.WithoutCancel(r.Context()), who)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	defer done()
 	admission, err := s.pool.AdmitRelay(r.Context(), accountpool.RelayHubFrom(r.Header))
 	if err != nil {
 		if refused, ok := errors.AsType[*accountpool.RelayRefusedError](err); ok {
@@ -119,8 +125,6 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
-	defer cancel()
 	admission.Attached = func() { go s.greetHub(ctx) }
 	_ = s.pool.AttachRelay(ctx, accountpool.RelayConn(ctx, ws), admission)
 }

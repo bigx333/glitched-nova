@@ -28,6 +28,8 @@ func (h *pushHub) Call(ctx context.Context, method string, params, result any) e
 	}
 	if p, ok := params.(protocol.PushPhoneParams); ok {
 		h.calls = append(h.calls, method+" "+p.PhoneID)
+	} else if p, ok := params.(protocol.PushSignOutParams); ok {
+		h.calls = append(h.calls, method+" "+p.PhoneID+" "+p.SignInID)
 	} else if method != protocol.MethodPushStatus {
 		h.calls = append(h.calls, method)
 	}
@@ -47,7 +49,7 @@ func (h *pushHub) Call(ctx context.Context, method string, params, result any) e
 func TestPushSettings(t *testing.T) {
 	bk, st, _, _ := newProjectSettingsTest(t, nil)
 	hub := &pushHub{projectSettingsBackend: bk, status: protocol.PushStatus{Phones: []protocol.PushPhone{
-		{ID: "p1", Name: "Pixel", Paired: true, SeenAt: time.Now().Add(-2 * time.Hour), Problem: "Google can't take notifications right now."},
+		{ID: "p1", Name: "Pixel", SignInID: "token-1", SeenAt: time.Now().Add(-2 * time.Hour), Problem: "Google can't take notifications right now."},
 		{ID: "p2", Name: "Fold", SeenAt: time.Now()},
 	}}}
 	st.Backend = hub
@@ -129,7 +131,7 @@ func TestPushSettings(t *testing.T) {
 	}
 	st.Modal.OnConfirm()
 	frames()
-	asked("push.signOut p1")
+	asked("push.signOut p1 token-1")
 	if shows("Pixel") {
 		t.Error("the phone is still in the list")
 	}

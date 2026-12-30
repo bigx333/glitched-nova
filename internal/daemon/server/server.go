@@ -181,12 +181,15 @@ type signInConns struct {
 	end map[string]map[*context.CancelFunc]struct{}
 }
 
-// whileSignedIn returns a context that ends once the token of a client is
-// revoked, which it may be already. The caller calls done at the end.
-func (s *Server) whileSignedIn(ctx context.Context, who signIn) (_ context.Context, done func()) {
+// whileSignedIn lets a client in that opens a connection, unless its token is
+// revoked. That can be so since it was checked, and a ticket isn't checked
+// before. The context ends once the token is revoked, and the caller calls done
+// at the end. Whatever stays open with a client's token has to come through here,
+// before it is accepted.
+func (s *Server) whileSignedIn(ctx context.Context, who signIn) (_ context.Context, done func(), ok bool) {
 	ctx, cancel := context.WithCancel(ctx)
 	if who.tokenID == "" {
-		return ctx, cancel
+		return ctx, cancel, true
 	}
 	c := &s.signInConns
 	c.mu.Lock()
@@ -198,11 +201,7 @@ func (s *Server) whileSignedIn(ctx context.Context, who signIn) (_ context.Conte
 	}
 	c.end[who.tokenID][&cancel] = struct{}{}
 	c.mu.Unlock()
-	// Only now: signOut revokes first, and then ends what it finds here.
-	if holds, err := s.store.RemoteTokenHolds(ctx, who.tokenID); err != nil || !holds {
-		cancel()
-	}
-	return ctx, func() {
+	done = func() {
 		cancel()
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -210,21 +209,23 @@ func (s *Server) whileSignedIn(ctx context.Context, who signIn) (_ context.Conte
 			delete(c.end, who.tokenID)
 		}
 	}
+	// Only now: a token is revoked first, and then endSignIn ends what it finds.
+	if holds, err := s.store.RemoteTokenHolds(ctx, who.tokenID); err != nil || !holds {
+		done()
+		return ctx, func() {}, false
+	}
+	return ctx, done, true
 }
 
-// signOut revokes a remote token and ends its connections, a moment later as the
-// client may have asked for that itself and gets an answer.
-func (s *Server) signOut(ctx context.Context, tokenID string) error {
-	if err := s.store.RevokeRemoteToken(ctx, tokenID); err != nil {
-		return err
-	}
+// endSignIn ends the connections of a remote token that was revoked, a moment
+// later as the client may have asked for that itself and gets an answer.
+func (s *Server) endSignIn(tokenID string) {
 	c := &s.signInConns
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for cancel := range c.end[tokenID] {
 		time.AfterFunc(300*time.Millisecond, *cancel)
 	}
-	return nil
 }
 
 type wsTicket struct {
@@ -1809,6 +1810,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	signedIn, done, ok := s.whileSignedIn(context.Background(), who)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	defer done()
 
 	acceptOpts := &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Origin was explicitly validated above.
@@ -1825,9 +1832,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	wc := newWSConn(s, conn, who.scope)
 	wc.tokenID = who.tokenID
-	signedIn, done := s.whileSignedIn(context.Background(), who)
-	defer done()
-	defer context.AfterFunc(signedIn, wc.closeNow)()
+	defer context.AfterFunc(signedIn, func() { wc.closeWith("signed out") })()
 	if who.scope == protocol.ScopeAgent {
 		wc.agentThread = lifecycle.VerifyAgentThreadProof(r.Header.Get(lifecycle.AgentThreadHeader), s.Tokens().Full)
 	}
@@ -2188,9 +2193,11 @@ func newWSConn(s *Server, conn *websocket.Conn, scope protocol.Scope) *wsConn {
 	}
 }
 
-func (c *wsConn) closeNow() {
+func (c *wsConn) closeNow() { c.closeWith("server shutting down") }
+
+func (c *wsConn) closeWith(reason string) {
 	c.cancel()
-	_ = c.conn.Close(websocket.StatusGoingAway, "server shutting down")
+	_ = c.conn.Close(websocket.StatusGoingAway, reason)
 }
 
 func (c *wsConn) cleanup() {

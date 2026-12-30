@@ -16,9 +16,10 @@ type PushFirebase struct {
 
 // PushStatus says whether the hub can send notifications, and to which phones.
 type PushStatus struct {
-	Firebase *PushFirebase `json:"firebase,omitempty"` // nil without keys
-	KeyID    string        `json:"keyId,omitempty"`    // names the secret key, which never leaves the hub
-	Phones   []PushPhone   `json:"phones"`
+	Firebase   *PushFirebase `json:"firebase,omitempty"`   // nil without keys
+	KeyID      string        `json:"keyId,omitempty"`      // names the secret key, which never leaves the hub
+	KeyProblem string        `json:"keyProblem,omitempty"` // why the hub can't use the keys that it has
+	Phones     []PushPhone   `json:"phones"`
 }
 
 // PushPhone is a phone that the hub sends notifications to.
@@ -28,9 +29,17 @@ type PushPhone struct {
 	System  string    `json:"system"`
 	SeenAt  time.Time `json:"seenAt"`
 	Problem string    `json:"problem,omitempty"` // why the last one didn't get there
-	// Paired is set if the phone has a sign-in of its own, which push.signOut
-	// ends. Otherwise it knows the hub's own token, and can come back.
-	Paired bool `json:"paired"`
+	// SignInID names the remote token that the phone was paired with, which
+	// push.signOut revokes. Without one it knows the hub's own token, and can
+	// come back.
+	SignInID string `json:"signInId,omitempty"`
+}
+
+// PushSignOutParams names a phone as the user saw it. The hub refuses if it has
+// signed in another way since then.
+type PushSignOutParams struct {
+	PhoneID  string `json:"phoneId"`
+	SignInID string `json:"signInId,omitempty"`
 }
 
 // PushSetKeysParams has the contents of the two files that Firebase gives out.

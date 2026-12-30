@@ -106,7 +106,7 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		return copyJSON(protocol.PushStatus{
 			Firebase: &protocol.PushFirebase{ProjectID: "a-firebase-project-with-a-long-name"}, KeyID: "0123456789abcdef0123456789abcdef01234567",
 			Phones: []protocol.PushPhone{
-				{ID: "p1", Name: "Pixel 11 Pro Fold of the living room", Paired: true, SeenAt: time.Now().Add(-2 * time.Hour), Problem: "Google can't take notifications right now."},
+				{ID: "p1", Name: "Pixel 11 Pro Fold of the living room", SignInID: "token-1", SeenAt: time.Now().Add(-2 * time.Hour), Problem: "Google can't take notifications right now."},
 				{ID: "p2", Name: "Fold", SeenAt: time.Now()},
 			},
 		}, result)

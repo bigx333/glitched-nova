@@ -14,12 +14,14 @@ import (
 )
 
 // pushSettings is what the hub said about notifications that it sends to phones.
+// It lasts as long as the card, which is made anew for another hub.
 type pushSettings struct {
 	rev     *ui.Signal[int]
 	status  *protocol.PushStatus // nil until it is known
 	problem string
-	busy    bool
-	asked   int // an older answer than the last one says nothing
+	busy    bool // one call at a time, as every answer replaces the status
+	gone    bool // the card
+	tell    func(string)
 
 	open              *ui.Signal[bool] // the form for the key
 	services, account *ui.Signal[string]
@@ -30,6 +32,12 @@ func newPushSettings() *pushSettings {
 }
 
 func (f *pushSettings) bump() { f.rev.Set(f.rev.Peek() + 1) }
+
+func (f *pushSettings) fail(problem string) {
+	f.problem = problem
+	f.tell(problem)
+	f.bump()
+}
 
 // close ends the form. The key doesn't stay in it.
 func (f *pushSettings) close() {
@@ -42,15 +50,16 @@ func (f *pushSettings) close() {
 
 // call asks the hub, whose every answer has all there is to show.
 func (f *pushSettings) call(st *state.AppState, method string, params any, done func()) {
-	f.asked++
-	asked := f.asked
+	if f.busy || f.gone {
+		return
+	}
 	f.busy, f.problem = true, ""
 	f.bump()
 	var status protocol.PushStatus
 	hubRPC(st, time.Minute, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, method, params, &status)
 	}, func(err error) {
-		if asked != f.asked {
+		if f.gone {
 			return
 		}
 		f.busy = false
@@ -61,13 +70,12 @@ func (f *pushSettings) call(st *state.AppState, method string, params any, done 
 				done()
 			}
 		case strings.Contains(err.Error(), "unknown RPC method"):
-			f.problem = "The hub runs an older version of Nova, which can't send notifications to phones. Update it first."
+			f.fail("The hub runs an older version of Nova, which can't send notifications to phones. Update it first.")
 		default:
-			problem := hubSays(err)
 			if method != protocol.MethodPushStatus {
 				f.load(st) // It may have changed the list nevertheless.
 			}
-			f.problem = problem
+			f.fail(hubSays(err))
 		}
 		f.bump()
 	})
@@ -79,12 +87,8 @@ func (f *pushSettings) load(st *state.AppState) {
 
 func (f *pushSettings) save(st *state.AppState) {
 	p := protocol.PushSetKeysParams{GoogleServices: strings.TrimSpace(f.services.Peek()), ServiceAccount: strings.TrimSpace(f.account.Peek())}
-	if f.busy {
-		return
-	}
 	if p.GoogleServices == "" || p.ServiceAccount == "" {
-		f.problem = "Paste the contents of both files."
-		f.bump()
+		f.fail("Paste the contents of both files.")
 		return
 	}
 	f.call(st, protocol.MethodPushSetKeys, p, f.close)
@@ -98,22 +102,27 @@ func (f *pushSettings) test(st *state.AppState, phone protocol.PushPhone) {
 
 func (f *pushSettings) remove(st *state.AppState, phone protocol.PushPhone) {
 	title, body := "Remove "+phone.Name+"?", "It gets no more notifications from this hub."
-	if phone.Paired {
+	if phone.SignInID != "" {
 		title = "Sign " + phone.Name + " out?"
 		body += " It is also signed out of the hub at once, and has to be paired again to connect."
 	} else {
 		body += " It signed in with the hub's own token, so it stays signed in and is listed again the next time it connects."
 	}
 	st.Confirm(title, body, "Remove", func() {
-		f.call(st, protocol.MethodPushSignOut, protocol.PushPhoneParams{PhoneID: phone.ID}, nil)
+		f.call(st, protocol.MethodPushSignOut, protocol.PushSignOutParams{PhoneID: phone.ID, SignInID: phone.SignInID}, nil)
 	})
 }
 
 // renderPushCard builds the settings of the notifications that the hub sends to
 // phones: its key, what they say, and the phones.
-func renderPushCard(st *state.AppState, f *pushSettings, q func() string, pal *ui.Memo[theme.Palette]) {
+func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
+	f := newPushSettings()
+	f.tell = ui.Current().Announce
 	f.load(st)
-	ui.OnCleanup(f.close)
+	ui.OnCleanup(func() {
+		f.close()
+		f.gone = true
+	})
 	line := func(text string, ink func(theme.Palette) style.Color) {
 		theme.Label(theme.Small, text, style.Color{}).Style(style.Width(style.Fill), style.TextColor(func() style.Color { return ink(pal.Get()) }))
 	}
@@ -124,13 +133,17 @@ func renderPushCard(st *state.AppState, f *pushSettings, q func() string, pal *u
 	}
 
 	setGroupTitle("Notifications sent to phones", func() {
-		setButton("push-refresh", "arrow.clockwise", "Refresh", false, func() { f.load(st) })
+		ui.DynamicOn(f.rev.Get, func(int) {
+			setSpecButton("push-refresh", theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "arrow.clockwise", Label: "Refresh", Disabled: f.busy}).OnClick(func() { f.load(st) })
+		})
 	})
 	setCard("push-card", func() {
 		ui.DynamicOn(f.rev.Get, func(int) {
 			ui.Column().Style(style.Width(style.Fill)).Children(func() {
-				desc, action, ready := "The hub sends them through your own Firebase project, also while the app on the phone is closed.", "Set up", f.status != nil && f.status.Firebase != nil
-				if ready {
+				desc, action, ready := "The hub sends them through your own Firebase project, also while the app on the phone is closed.", "Set up", f.status != nil && (f.status.Firebase != nil || f.status.KeyProblem != "")
+				if ready && f.status.KeyProblem != "" {
+					desc, action = f.status.KeyProblem, "Replace key"
+				} else if ready {
 					desc, action = "Sent through the Firebase project "+f.status.Firebase.ProjectID+", with the key "+f.status.KeyID+". The key stays on the hub.", "Replace key"
 				}
 				settingRowItem("push-key", "Firebase key", desc, "push notifications phone firebase key android", q, pal, func() {
@@ -140,7 +153,7 @@ func renderPushCard(st *state.AppState, f *pushSettings, q func() string, pal *u
 					setActions().Children(func() {
 						setButton("push-key-open", "", action, false, func() { f.open.Set(true) })
 						if ready {
-							setButton("push-key-remove", "", "Remove key", true, func() {
+							setSpecButton("push-key-remove", theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Remove key", Disabled: f.busy}).OnClick(func() {
 								st.Confirm("Remove the Firebase key?", "The hub deletes it and sends no more notifications to phones.", "Remove key", func() {
 									f.call(st, protocol.MethodPushRemoveKeys, struct{}{}, f.close)
 								})

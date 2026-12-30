@@ -54,11 +54,15 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 	case protocol.MethodPushTest:
 		err = s.push.Test(ctx, phone.PhoneID)
 	case protocol.MethodPushSignOut:
-		var p store.PushPhone
-		if p, err = s.push.Phone(ctx, phone.PhoneID); err == nil && p.TokenID != "" {
-			err = s.signOut(ctx, p.TokenID)
-		} else if err == nil {
-			err = s.store.RemovePushPhone(ctx, p.ID, "")
+		var p protocol.PushSignOutParams
+		if p, err = decodeParams[protocol.PushSignOutParams](req.Params); err == nil {
+			err = s.store.SignOutPushPhone(ctx, p.PhoneID, p.SignInID)
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, refuse(protocol.ErrCodePrecondition, "This phone has signed in again or left since the list was read. Look at it again.")
+		}
+		if err == nil {
+			s.endSignIn(p.SignInID)
 		}
 	}
 	if known, ok := errors.AsType[*push.Error](err); ok {
