@@ -171,6 +171,7 @@ func New(opts Options) (*Client, error) {
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second}
 	}
+	opts.HTTPClient = StayOnHub(opts.HTTPClient)
 	if opts.InitialBackoff <= 0 {
 		opts.InitialBackoff = DefaultInitialBackoff
 	}
@@ -854,7 +855,7 @@ func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, prot
 		HTTPHeader: headers,
 	})
 	if err != nil {
-		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", cfg.WSURL, err)
+		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", cfg.WSURL, PlainRedirectError(err))
 	}
 	conn.SetReadLimit(c.opts.ReadLimit)
 	return conn, cfg, nil

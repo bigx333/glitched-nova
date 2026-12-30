@@ -714,7 +714,7 @@ func ValidateNoTLSDowngrade(pinnedAddr, candidateAddr string) error {
 }
 
 // ProbeHub sends an unauthenticated GET {httpBase}/healthz request, verifies valid JSON
-// and a non-empty hostId, enforces no TLS downgrade on redirects, and checks expectedHostID
+// and a non-empty hostId, follows redirects only as StayOnHub does, and checks expectedHostID
 // when non-empty.
 func ProbeHub(ctx context.Context, httpClient *http.Client, address, expectedHostID string) (protocol.HealthStatus, error) {
 	if ctx == nil {
@@ -724,7 +724,6 @@ func ProbeHub(ctx context.Context, httpClient *http.Client, address, expectedHos
 	if err != nil {
 		return protocol.HealthStatus{}, err
 	}
-	tlsRequired := strings.HasPrefix(httpBase, "https://")
 
 	endpoint, err := appendHubURLPath(httpBase, "/healthz")
 	if err != nil {
@@ -735,10 +734,9 @@ func ProbeHub(ctx context.Context, httpClient *http.Client, address, expectedHos
 		return protocol.HealthStatus{}, err
 	}
 
-	cli := hubHTTPClient(httpClient, tlsRequired)
-	resp, err := cli.Do(req)
+	resp, err := StayOnHub(httpClient).Do(req)
 	if err != nil {
-		return protocol.HealthStatus{}, err
+		return protocol.HealthStatus{}, PlainRedirectError(err)
 	}
 	defer resp.Body.Close()
 
@@ -786,7 +784,6 @@ func RedeemPairingCode(ctx context.Context, httpClient *http.Client, address, co
 	if err != nil {
 		return protocol.HostPairRedeemResult{}, protocol.HealthStatus{}, err
 	}
-	tlsRequired := strings.HasPrefix(httpBase, "https://")
 
 	health, err := ProbeHub(ctx, httpClient, httpBase, "")
 	if err != nil {
@@ -811,10 +808,9 @@ func RedeemPairingCode(ctx context.Context, httpClient *http.Client, address, co
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	cli := hubHTTPClient(httpClient, tlsRequired)
-	resp, err := cli.Do(req)
+	resp, err := StayOnHub(httpClient).Do(req)
 	if err != nil {
-		return protocol.HostPairRedeemResult{}, health, err
+		return protocol.HostPairRedeemResult{}, health, PlainRedirectError(err)
 	}
 	defer resp.Body.Close()
 
@@ -923,10 +919,9 @@ func TestHubAuth(ctx context.Context, httpClient *http.Client, address, token, t
 		pinnedHostID = health.HostID
 	}
 
-	tlsRequired := strings.HasPrefix(httpBase, "https://")
 	cli, err := New(Options{
 		Bootstrap:   RemoteBootstrap(httpBase, token, tokenHeader, pinnedHostID, httpClient),
-		HTTPClient:  hubHTTPClient(httpClient, tlsRequired),
+		HTTPClient:  httpClient,
 		TokenHeader: strings.TrimSpace(tokenHeader),
 		DialTimeout: defaultHubTimeout,
 	})
@@ -947,30 +942,6 @@ func TestHubAuth(ctx context.Context, httpClient *http.Client, address, token, t
 		return health, *info, fmt.Errorf("%w: expected %q, daemon.info returned %q", ErrHubIdentityMismatch, pinnedHostID, info.HostID)
 	}
 	return health, *info, nil
-}
-
-func hubHTTPClient(base *http.Client, tlsRequired bool) *http.Client {
-	if base == nil {
-		base = &http.Client{Timeout: defaultHubTimeout}
-	}
-	cp := *base
-	origCheck := base.CheckRedirect
-	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if tlsRequired && !strings.EqualFold(req.URL.Scheme, "https") {
-			return ErrHubTLSDowngrade
-		}
-		if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-			return ErrHubTLSDowngrade
-		}
-		if origCheck != nil {
-			return origCheck(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
-	}
-	return &cp
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
