@@ -20,7 +20,7 @@ func openThreadFile(tt *ui.Tester, sh *Shell, name string) *openFile {
 	return sh.openedFiles[sh.Page.ID]
 }
 
-func typeIn(tt *ui.Tester, f *openFile, text string) {
+func typeInFile(tt *ui.Tester, f *openFile, text string) {
 	f.code.Buffer.Set(text)
 	advanceFrames(tt, 200*time.Millisecond)
 }
@@ -39,7 +39,7 @@ func TestEditAThreadsFile(t *testing.T) {
 	hub.files["go.mod"] = "module capy\r\n"
 	f := openThreadFile(tt, sh, "go.mod")
 	wantNoTexts(t, tt, "Discard")
-	typeIn(tt, f, f.code.Buffer.String()+"go 1.27\n")
+	typeInFile(tt, f, f.code.Buffer.String()+"go 1.27\n")
 
 	// The text is there after a look elsewhere, and the file is easy to find.
 	sh.openFiles("th-1")
@@ -68,7 +68,7 @@ func TestEditAThreadsFile(t *testing.T) {
 	}
 	wantNoTexts(t, tt, "Discard")
 
-	typeIn(tt, f, "a mistake")
+	typeInFile(tt, f, "a mistake")
 	press(t, tt, "Discard")
 	st.Modal.OnConfirm()
 	advanceFrames(tt, 200*time.Millisecond)
@@ -83,7 +83,7 @@ func TestThreadsFileHasChanged(t *testing.T) {
 	begin := func(t *testing.T) (*filesHub, *state.AppState, *Shell, *ui.Tester, *openFile) {
 		hub, st, sh, tt := filesPhone(t)
 		f := openThreadFile(tt, sh, name)
-		typeIn(tt, f, "mine")
+		typeInFile(tt, f, "mine")
 		hub.files[name] = "theirs"
 		press(t, tt, "Reload file") // the text stays, and with it what it began from
 		press(t, tt, "Save")
@@ -145,7 +145,7 @@ func TestThreadsFileIsGone(t *testing.T) {
 	for _, again := range []bool{false, true} {
 		hub, st, sh, tt := filesPhone(t)
 		f := openThreadFile(tt, sh, name)
-		typeIn(tt, f, "mine")
+		typeInFile(tt, f, "mine")
 		delete(hub.files, name)
 		press(t, tt, "Reload file")
 		wantTexts(t, tt, "This file isn't there any more. Save makes it anew.")
@@ -176,7 +176,7 @@ func TestThreadsFileStaysOnItsHub(t *testing.T) {
 		advanceFrames(tt, 200*time.Millisecond)
 	}
 	f := openThreadFile(tt, sh, "go.mod")
-	typeIn(tt, f, "sent")
+	typeInFile(tt, f, "sent")
 	toasts := len(st.Toasts)
 	hub.saving = func() {
 		f.code.Buffer.Set("sent, and typed on")
@@ -206,7 +206,7 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 	press(t, tt, "Reload file")
 	wantTexts(t, tt, "From crew worktree: Crew")
 	for i, text := range []string{"mine", "mine again"} {
-		typeIn(tt, f, text)
+		typeInFile(tt, f, text)
 		press(t, tt, "Reload file")
 		press(t, tt, "Save")
 		if w := hub.writes[i]; w.RootPath != crewFolder || w.HostID != f.from[0] || hub.crew[name] != text || hub.files[name] != "text" {
@@ -220,7 +220,7 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 	}
 
 	// The text stays if that folder is gone. Opened anew, the thread's own is found.
-	typeIn(tt, f, "kept")
+	typeInFile(tt, f, "kept")
 	hub.err = &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "workspace fs: resolve root: no such file"}
 	press(t, tt, "Reload file")
 	wantTexts(t, tt, "The folder that this file was in isn't there any more.")
@@ -243,7 +243,7 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 	if f.code.Buffer.String() != "mine again" || f.code.ReadOnly || sh.openedFiles[sh.Page.ID] != f {
 		t.Fatalf("shows %q", f.code.Buffer.String())
 	}
-	typeIn(tt, f, "mine at last")
+	typeInFile(tt, f, "mine at last")
 	press(t, tt, "Save")
 	if hub.crew[name] != "mine at last" || hub.files[name] != "text" {
 		t.Errorf("the crew has %q, and the thread %q", hub.crew[name], hub.files[name])
@@ -269,7 +269,7 @@ func TestThreadsFileIsLeftBehind(t *testing.T) {
 		move(to[0], to[1])
 		wantTexts(t, tt, left)
 	}
-	typeIn(tt, f, "mine")
+	typeInFile(tt, f, "mine")
 	press(t, tt, "Save")
 	if w := hub.writes[0]; [2]string{w.HostID, w.RootPath} != from {
 		t.Errorf("wrote %+v", w)
@@ -296,14 +296,14 @@ func TestTwoFilesOfOnePath(t *testing.T) {
 	sh.openFile("th-1", name, 2)
 	advanceFrames(tt, 200*time.Millisecond)
 	own := sh.openedFiles[sh.Page.ID]
-	typeIn(tt, own, "edited in the thread")
+	typeInFile(tt, own, "edited in the thread")
 	sh.goBack(st)
 	advanceFrames(tt, 200*time.Millisecond)
 	if sh.openedFiles[sh.Page.ID] != crews || crews.code.Buffer.String() != "the crew's" || crews.code.ReadOnly {
 		t.Fatalf("back on the crew's file it shows %q", crews.code.Buffer.String())
 	}
 	wantNoTexts(t, tt, "Discard")
-	typeIn(tt, crews, "edited in the crew's")
+	typeInFile(tt, crews, "edited in the crew's")
 
 	// Each is in the list, and opens from there.
 	for _, tc := range []struct{ dir, text string }{{"docs", "edited in the thread"}, {"crew-1/docs", "edited in the crew's"}} {
@@ -370,7 +370,7 @@ func TestUnsavedFilesAreAlwaysListed(t *testing.T) {
 		"This thread is gone": func(_ *filesHub, st *state.AppState) { st.Threads = st.Threads[1:] },
 	} {
 		hub, st, sh, tt := filesPhone(t)
-		typeIn(tt, openThreadFile(tt, sh, "docs/plan.md"), "kept")
+		typeInFile(tt, openThreadFile(tt, sh, "docs/plan.md"), "kept")
 		breaks(hub, st)
 		st.Touch(state.DomainThreads, state.DomainData)
 		sh.openFiles("th-1")
@@ -401,14 +401,14 @@ func TestCopyThatIsOpenAlready(t *testing.T) {
 	} {
 		hub, st, sh, tt := filesPhone(t)
 		f := openThreadFile(tt, sh, name)
-		typeIn(tt, f, "mine")
+		typeInFile(tt, f, "mine")
 		hub.files[name] = "theirs"
 		press(t, tt, "Save")
 		var c *openFile
 		hub.saving = func() {
 			f.code.Buffer.Set(tc.first)
 			if c = openThreadFile(tt, sh, second); tc.copy != "" {
-				typeIn(tt, c, tc.copy)
+				typeInFile(tt, c, tc.copy)
 			}
 		}
 		st.Modal.OnAlt()
@@ -434,7 +434,7 @@ func TestCopyBesideACrewFile(t *testing.T) {
 		hub.crew = map[string]string{name: "text"}
 		addCrew(st)
 		f := openThreadFile(tt, sh, name)
-		typeIn(tt, f, "mine")
+		typeInFile(tt, f, "mine")
 		hub.crew[name], hub.files[name], hub.files[second] = "theirs", "the thread's", "mine"
 		press(t, tt, "Save")
 		if typed != "" {
@@ -458,7 +458,7 @@ func TestCopyWhileTheThreadMoves(t *testing.T) {
 	hub, st, sh, tt := filesPhone(t)
 	f := openThreadFile(tt, sh, name)
 	from := f.from
-	typeIn(tt, f, "mine")
+	typeInFile(tt, f, "mine")
 	hub.files[name] = "theirs"
 	press(t, tt, "Save")
 	hub.crew = map[string]string{name: "the other machine's", second: "the other machine's"}

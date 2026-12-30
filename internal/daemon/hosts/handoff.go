@@ -210,6 +210,11 @@ func MoveThreadToHost(
 	// Its own, not one that an earlier thread of this title left there.
 	worktreeName := uuid.NewString()[:8] + "-" + srcThread.Title
 
+	// What a move that failed left on the other machine, for the apps' lists.
+	failed := func(th protocol.Thread) protocol.ThreadMoveHostResult {
+		return protocol.ThreadMoveHostResult{TargetThread: th, TargetHostID: targetHostID}
+	}
+
 	// 6. Create destination thread, transfer todos, apply dirty patch, and transfer messages/preamble.
 	var (
 		targetThread       protocol.Thread
@@ -289,7 +294,7 @@ func MoveThreadToHost(
 			Status:   "complete",
 			Text:     preamble,
 		}); merr != nil {
-			warnings = append(warnings, fmt.Sprintf("failed to record handoff preamble message: %v", merr))
+			return failed(targetThread), notMoved(ctx, localStore, nil, targetThread, "Incomplete", merr)
 		}
 		for _, msg := range srcMessages {
 			if _, merr := localStore.CreateMessage(ctx, protocol.Message{
@@ -301,7 +306,7 @@ func MoveThreadToHost(
 				Parts:     msg.Parts,
 				ModelID:   msg.ModelID,
 			}); merr != nil {
-				warnings = append(warnings, fmt.Sprintf("failed to copy message %s: %v", msg.ID, merr))
+				return failed(targetThread), notMoved(ctx, localStore, nil, targetThread, "Incomplete", merr)
 			}
 		}
 	} else {
@@ -320,6 +325,9 @@ func MoveThreadToHost(
 			BaseBranch:     baseBranch,
 		}
 		created, cerr := targetClient.ThreadCreate(ctx, createParams)
+		if cerr != nil && !refused(cerr) {
+			return protocol.ThreadMoveHostResult{}, fmt.Errorf("the old thread stays active. It isn't known whether the other machine made the new one, so there may be an empty one there: %w", cerr)
+		}
 		if cerr != nil {
 			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: create remote target thread on %s: %w", targetHostID, cerr)
 		}
@@ -345,17 +353,16 @@ func MoveThreadToHost(
 		}
 
 		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
-		if strings.TrimSpace(preamble) != "" {
-			if _, sendErr := targetClient.MessageSend(ctx, protocol.MessageSendParams{
-				ThreadID:       targetThread.ID,
-				Text:           preamble,
-				ProviderID:     providerID,
-				ModelID:        modelID,
-				Effort:         srcThread.Effort,
-				PermissionMode: srcThread.PermissionMode,
-			}); sendErr != nil {
-				warnings = append(warnings, fmt.Sprintf("handoff context message send warning: %v", sendErr))
-			}
+		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, targetThread, protocol.MessageSendParams{
+			CommandID:      uuid.NewString(),
+			ThreadID:       targetThread.ID,
+			Text:           preamble,
+			ProviderID:     providerID,
+			ModelID:        modelID,
+			Effort:         srcThread.Effort,
+			PermissionMode: srcThread.PermissionMode,
+		}); err != nil {
+			return failed(targetThread), err
 		}
 
 		if fresh, ferr := targetClient.ThreadGet(ctx, targetThread.ID); ferr == nil && fresh != nil {
@@ -367,9 +374,12 @@ func MoveThreadToHost(
 	targetThread.MovedFromHostID = srcHostID
 	targetThread.MovedFromThreadID = srcThread.ID
 
-	// 7. Archive source thread ONLY after destination thread is durably created.
+	// 7. Archive source thread ONLY after destination thread has the conversation.
 	if params.ArchiveSource {
-		if srcClient != nil {
+		now, lerr := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
+		if lerr != nil || lastMessageID(now) != lastMessageID(srcMessages) {
+			warnings = append(warnings, "the old thread stays active, because it may have new messages that didn't go along")
+		} else if srcClient != nil {
 			if _, aerr := srcClient.ThreadArchive(ctx, protocol.ThreadToggleParams{
 				ID:    srcThread.ID,
 				Value: true,
@@ -392,6 +402,101 @@ func MoveThreadToHost(
 		PatchApplied:       patchApplied,
 		Warnings:           warnings,
 	}, nil
+}
+
+// How long a move waits for the answer to the message with the conversation, and
+// before it asks again. Tests shorten them.
+var (
+	conversationAnswer = 20 * time.Second
+	conversationPause  = time.Second
+)
+
+// sendConversation sends the first message of the new thread th, which carries
+// the conversation. It returns an error unless the message is in the thread. If
+// no clear answer comes, it sends the message again: a machine takes a command
+// ID once.
+func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *client.Client, th protocol.Thread, p protocol.MessageSendParams) (*client.Client, error) {
+	unclear := func(why string) error {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "the old thread stays active, but there is a new one on the other machine now too: "+why+". Look at the new one before you go on, and archive the one that you don't need", false)
+	}
+	for try := 1; ; try++ {
+		sending, cancel := context.WithTimeout(ctx, conversationAnswer)
+		res, err := cli.MessageSend(sending, p)
+		cancel()
+		if err == nil && (res == nil || res.Message == nil && res.Queued == nil) {
+			err = errors.New("the answer was empty")
+		}
+		switch {
+		case err == nil && res.Message != nil:
+			return cli, nil
+		case err == nil:
+			return cli, unclear("that machine took the conversation but hasn't put it in the new thread yet")
+		case refused(err) && try == 1:
+			return cli, notMoved(ctx, nil, cli, th, "Empty", err)
+		case refused(err) || ctx.Err() != nil || try == 3: // An earlier try may have arrived.
+			return cli, unclear(fmt.Sprintf("it isn't known whether the conversation arrived (%v)", err))
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(conversationPause):
+		}
+		if again, err := mgr.PeerClient(ctx, hostID); err == nil && again != nil {
+			cli = again
+		}
+	}
+}
+
+// refused says that a machine turned a request down before it did anything. After
+// any other error it may be done.
+func refused(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Retryable {
+		return false
+	}
+	switch rpcErr.Code {
+	case protocol.ErrCodeInvalidRequest, protocol.ErrCodeUnauthorized, protocol.ErrCodeForbidden,
+		protocol.ErrCodeNotFound, protocol.ErrCodePrecondition, protocol.ErrCodeUnsupported:
+		return true
+	}
+	return false
+}
+
+// notMoved marks the new thread, which the conversation didn't reach, in its
+// title and returns the error of the move. It doesn't delete the thread: the
+// user may have written in it already.
+func notMoved(ctx context.Context, localStore *store.Store, cli *client.Client, th protocol.Thread, mark string, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	get, update := localStore.GetThread, localStore.UpdateThread
+	if cli != nil {
+		get = func(ctx context.Context, id string) (protocol.Thread, error) {
+			now, err := cli.ThreadGet(ctx, id)
+			if err != nil {
+				return protocol.Thread{}, err
+			}
+			return *now, nil
+		}
+		update = func(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+			_, err := cli.ThreadUpdate(ctx, p)
+			return protocol.Thread{}, err
+		}
+	}
+	named := fmt.Sprintf("(%s) may still have the same name", th.ID)
+	if now, err := get(ctx, th.ID); err == nil { // The user may have renamed it.
+		title := mark + ": " + now.Title
+		if _, err := update(ctx, protocol.ThreadUpdateParams{ID: th.ID, Title: &title}); err == nil {
+			named = fmt.Sprintf("is now called %q", title)
+		}
+	}
+	// A conflict, because a Captain made this way is still there.
+	return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("the conversation didn't arrive, so the old thread stays active. The new one %s, and you can archive it: %v", named, cause), false)
+}
+
+func lastMessageID(msgs []protocol.Message) string {
+	if len(msgs) == 0 {
+		return ""
+	}
+	return msgs[len(msgs)-1].ID
 }
 
 // LocalRuns stops threads of this machine and tells whether they run.

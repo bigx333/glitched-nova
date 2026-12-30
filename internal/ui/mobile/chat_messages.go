@@ -3,7 +3,6 @@ package mobile
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -95,6 +94,17 @@ func (s *Shell) markdownView(view func(*markdown.Options)) {
 		return
 	}
 	ui.DynamicOn(s.markdownRev.Get, func(int) { view(&s.MarkdownOpts) })
+}
+
+// messageMarkdown is markdownView for a message in the chat, whose text can't
+// be selected: holding it opens what the message offers.
+func (s *Shell) messageMarkdown(view func(*markdown.Options)) {
+	s.markdownView(func(o *markdown.Options) {
+		view(&markdown.Options{
+			Theme: o.Theme, WrapCode: o.WrapCode, CodeBlock: o.CodeBlock, Code: o.Code,
+			InlineLink: o.InlineLink, CodeLink: o.CodeLink, OnLink: o.OnLink, ShareSelection: true,
+		})
+	})
 }
 
 // mobileMarkdownTheme is chat prose on the phone: the Prose step, headings on
@@ -442,13 +452,27 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 		}
 		return "Running on " + hostLabel
 	}
+	window := ui.Current().Size()
+	// On a short phone the suggestions would start below the fold.
+	short := func() bool { return threadID == "" && window.Get().Height < 700 }
+	size := func(tall, small float32) func() float32 {
+		return func() float32 {
+			if short() {
+				return small
+			}
+			return tall
+		}
+	}
 	ui.Column().Key("mobile-chat-empty").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(38, 0, 24, 0), mygostyle.Gap(8)).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.PaddingTop(size(38, 0)), mygostyle.PaddingBottom(size(24, 16)), mygostyle.Gap(8)).
 		Children(func() {
-			theme.Wave("mobile-new-wave", s.draftTextSig.Get, nil).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(528), mygostyle.Height(136), mygostyle.NoShrink(true))
+			theme.Wave("mobile-new-wave", s.draftTextSig.Get, nil).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(528), mygostyle.Height(size(136, 64)), mygostyle.NoShrink(true))
 			Label(LargeTitle, "What should we build?", mygostyle.Color{}).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.Balance(true))
 			LabelBind(Body, subtitleFn, mygostyle.Palette.TextMuted).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.MaxLines(2))
 		})
+	if threadID == "" {
+		renderSuggestions(st, s)
+	}
 }
 
 func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
@@ -480,6 +504,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string, msgFn func() protocol.Message) {
 	p := ui.Untrack(theme.Current)
 	ui.Column().Key("u-"+key).
+		OnLongPress(func() { s.openMessage(st, threadID, key) }).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.End)).
 		Children(func() {
 			renderSentAttachments(st, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
@@ -494,13 +519,18 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 					mygostyle.BorderWidth(theme.HairlineWidth),
 					mygostyle.BorderColor(func() mygostyle.Color { p := theme.Current(); return p.Border.Mix(p.Accent.Alpha(0.38), 0.55) }),
 				).Children(func() {
-					s.markdownView(func(o *markdown.Options) {
+					s.messageMarkdown(func(o *markdown.Options) {
 						markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-" + key)
 					})
 				})
 			})
 			ui.Show(func() bool { return msgFn().SteerPending }, func() { renderPendingSteer(st, threadID, ui.Untrack(msgFn).ID) })
-			renderMessageFoot(st, mygostyle.End, key, func() string { return "" }, func() time.Time { return msgFn().CreatedAt })
+			renderMessageFoot(st, mygostyle.End, key, func() string {
+				if version, of := chat.Version(msgFn()); of > 1 {
+					return fmt.Sprintf("%d/%d", version, of)
+				}
+				return ""
+			}, func() time.Time { return msgFn().CreatedAt })
 		})
 }
 
@@ -514,13 +544,14 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 		return m.Status != "streaming" || m.Text == mounted
 	}
 	ui.Column().Key("a-"+key).
+		OnLongPress(func() { s.openMessage(st, threadID, key) }).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
 		Children(func() {
 			ui.Show(func() bool { return strings.TrimSpace(msgFn().Reasoning) != "" }, func() {
 				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() string { return msgFn().Reasoning })
 			})
 			ui.Show(func() bool { return strings.TrimSpace(src()) != "" }, func() {
-				s.markdownView(func(o *markdown.Options) {
+				s.messageMarkdown(func(o *markdown.Options) {
 					markdown.Stream(src, done, o).Key("md-" + key)
 				})
 			})
@@ -541,23 +572,28 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 			ui.Show(func() bool { return msgFn().Status == "aborted" }, func() {
 				Label(Meta, "Stopped.", mygostyle.Color{})
 			})
-			renderMessageFoot(st, mygostyle.Start, key, func() string { return msgFn().ModelID }, func() time.Time {
+			renderMessageFoot(st, mygostyle.Start, key, func() string {
+				if id := msgFn().ModelID; id != "" {
+					return thread.ModelName(st, id)
+				}
+				return ""
+			}, func() time.Time {
 				m := msgFn()
 				return thread.AgentMessageTime(&m)
 			})
 		})
 }
 
-// renderMessageFoot says under a message which model wrote it, if one did, and
-// how long ago, once at is set. A tap on the time shows the exact one instead.
-func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string, modelID func() string, at func() time.Time) {
+// renderMessageFoot says under a message about, which is the model that wrote it
+// or the version that shows, and how long ago, once at is set. A tap on the time shows the exact one instead.
+func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string, about func() string, at func() time.Time) {
 	timed := func() bool { return !at().IsZero() }
-	ui.Show(func() bool { return timed() || modelID() != "" }, func() {
+	ui.Show(func() bool { return timed() || about() != "" }, func() {
 		ui.Row().Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.AlignSelf(align), mygostyle.MinHeight(messageFootHeight), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainData)
-				if id := modelID(); id != "" {
-					Label(MetaStrong, thread.ModelName(st, id), mygostyle.Color{}).
+				if text := about(); text != "" {
+					Label(MetaStrong, text, mygostyle.Color{}).
 						Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 				}
 			})
@@ -768,6 +804,14 @@ func renderMobileErrorBanner(
 						Label(Meta, hint, p.TextMuted)
 					})
 
+					if state.ErrorNeedsModelsSettings(errMsg) {
+						Button("mobile-err-models-"+threadID, ButtonSpec{Variant: ButtonTonal, Icon: "gearshape", Label: "Models & Providers"}).
+							Style(mygostyle.Width(mygostyle.Fill)).
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								s.openPage(settingsPage("models"), "")
+							})
+					}
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 						Button("mobile-err-retry-"+threadID, ButtonSpec{Label: "Retry"}).
 							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
@@ -776,7 +820,7 @@ func renderMobileErrorBanner(
 								retryMobileThread(st, s, th, threadID)
 							})
 						Button("mobile-err-delete-"+threadID, ButtonSpec{Variant: ButtonDanger, Label: deleteLabel}).
-							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+							Style(mygostyle.NoShrink(true)).
 							OnClick(func() {
 								mygo.Haptics.Warning()
 								deleteMobileThread(st, s, th, threadID)
@@ -790,29 +834,13 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 	if st == nil || st.Backend == nil || threadID == "" {
 		return
 	}
-	delete(st.ThreadErrors, threadID)
-	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
-	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
-	st.Touch(state.DomainThreads, state.DomainToasts)
-
 	if msgID := st.LastUserMessageID(threadID); msgID != "" {
-		runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
-				ThreadID:  threadID,
-				MessageID: msgID,
-			}, nil)
-		}, func(err error) {
-			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-				st.PushToast(state.ToastError, "Retry failed", err.Error())
-			}
-		})
+		chat.RetryMessage(st, phoneRunCall(st), threadID, msgID)
 		return
 	}
-
 	provID, modelID, effort, speed, perm, _, _ := activeComposerConfig(st, s, th)
 	prompt := "Retry starting this session and report your status."
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
-		perm = "" // The hub goes by what the Captain has.
 		prompt = "Retry starting this Captain session and report your status."
 	}
 	params := protocol.MessageSendParams{
@@ -824,17 +852,7 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 		Speed:          speed,
 		PermissionMode: perm,
 	}
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
-		_, err := st.Backend.SendMessage(ctx, params)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
-		}
-		return err
-	}, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-			st.PushToast(state.ToastError, "Retry failed", err.Error())
-		}
-	})
+	st.PostMessage(params, nil, false, false)
 }
 
 // listTab is the tab that lists a thread or a Captain.
@@ -1046,15 +1064,6 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 			}
 			mygo.Haptics.Selection()
 			s.openVisualSheet(st, threadID, vis)
-			artifactURL := vis.FileURL
-			if artifactURL == "" && s != nil {
-				artifactURL = s.VisualSheetURL
-			}
-			// A file of the hub's machine isn't here; the sheet shows its page.
-			isHubFile := strings.HasPrefix(strings.ToLower(artifactURL), "file:") && st.IsRemoteHub()
-			if st != nil && artifactURL != "" && !isHubFile {
-				st.OpenVisualArtifact(threadID, artifactURL, vis.Title)
-			}
 		})
 	})
 }
