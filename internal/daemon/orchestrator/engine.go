@@ -292,6 +292,7 @@ type Engine struct {
 	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
 	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
 	finalReports sync.Map // By thread, its last finalReport. A later steer ends it.
+	turnEnds     sync.Map // By thread, how many of its turns are at their end (*atomic.Int32), see endTurn.
 	answerCollectGrace time.Duration
 }
 
@@ -4912,6 +4913,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		// Settling until the run's end is published, so an interrupt waiting
 		// on this turn doesn't start the next one before it.
 		as.settling = true
+		defer e.endTurn(as.threadID)()
 		as.mu.Unlock()
 		if fu.wait != nil && outcome == "error" {
 			fu.finish = func(bool) { e.endWait(as, fu.wait, protocol.RunStatusFailed, errMsg, true) }
@@ -4972,6 +4974,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	as.turnEnded = true
 	as.idleSince = now
 	as.settling = true
+	defer e.endTurn(as.threadID)()
 	as.resumeRetry = nil
 	as.lastSettledRunID = ""
 	if outcome == "settled" || outcome == "completed" || outcome == "" {
@@ -5459,9 +5462,11 @@ func (e *Engine) runFinished() {
 // on its own goroutine: callers include the session's event pump and holders
 // of the thread lock.
 func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStopEpoch uint64, managedSubagent bool, done func(drained bool)) {
+	drained := e.endTurn(threadID)
 	go func() {
 		ctx := context.Background()
 		defer e.threadLocks.Lock(threadID)()
+		defer drained()
 		var next *protocol.QueuedMessage
 		told := false
 		if !e.closed.Load() {

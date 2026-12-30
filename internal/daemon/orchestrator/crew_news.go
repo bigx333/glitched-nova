@@ -7,6 +7,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 
@@ -108,15 +109,22 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		} else if p.Run != nil && p.Run.Status == string(protocol.RunStatusFailed) {
 			delivery[r.ID] = "auto"
 		}
-		e.toldNews.Store(r.ID, true)
 	}
 
 	target, err := e.store.GetThread(ctx, targetID)
 	if err != nil {
 		return err
 	}
+	busy := e.threadBusy(target)
+	if n, ok := e.turnEnds.Load(targetID); ok && !busy && n.(*atomic.Int32).Load() > 0 {
+		e.EnableCaptainReactor().schedule(targetID, false) // What the user has in the queue goes first.
+		return nil
+	}
+	for _, r := range rows {
+		e.toldNews.Store(r.ID, true)
+	}
 	interrupt := false
-	if e.threadBusy(target) {
+	if busy {
 		var now []newsEntry
 		for _, n := range e.unreadNewsLocked(ctx, target) {
 			how, isNew := delivery[n.ids[len(n.ids)-1]]
@@ -136,6 +144,14 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 	}
 	e.startNewsTurnLocked(ctx, targetID, interrupt)
 	return nil
+}
+
+// endTurn notes that a turn of the thread is over and its queue still untouched,
+// until the returned function is called.
+func (e *Engine) endTurn(threadID string) func() {
+	n, _ := e.turnEnds.LoadOrStore(threadID, new(atomic.Int32))
+	n.(*atomic.Int32).Add(1)
+	return func() { n.(*atomic.Int32).Add(-1) }
 }
 
 // showNewsLocked makes the cards of rows that have none.
