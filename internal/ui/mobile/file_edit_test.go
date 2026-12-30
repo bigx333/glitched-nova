@@ -208,6 +208,10 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 	if w := hub.writes[1]; w.RootPath != "/srv/wt/moved" || w.HostID != "host-2" || w.ExpectedSHA != digest("mine") || st.Modal == nil {
 		t.Errorf("wrote %+v", w)
 	}
+	st.Modal = nil
+	press(t, tt, "Reload file") // now it is read there
+	wantTexts(t, tt, "Discard")
+	wantNoTexts(t, tt, "From crew worktree: Crew")
 }
 
 // The copy of Keep Both can be opened before the hub answers that it made it.
