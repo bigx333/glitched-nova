@@ -197,6 +197,7 @@ type Shell struct {
 	UserMarkdown      state.UserMarkdownCache
 	EnvDrafts         map[string]*string
 	EnvRevealed       map[string]bool
+	takeoverHub       uint64 // the hub (HubEpoch) that all these are of
 
 	// Inbox search, activity bucket, snooze target, scroll, and pull-to-refresh.
 	SearchQuery          string

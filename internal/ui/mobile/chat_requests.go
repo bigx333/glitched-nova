@@ -86,6 +86,20 @@ func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req prot
 // takeovers returns the requests that threadID's chat shows, and the place of the
 // one whose card it draws, which then stays that one.
 func (s *Shell) takeovers(st *state.AppState, threadID string) (reqs []protocol.RuntimeRequest, at int) {
+	if hub := st.HubEpoch(); hub != s.takeoverHub {
+		// Another hub can have the same IDs, as after a restored backup.
+		s.takeoverHub = hub
+		clear(s.EnvDrafts)
+		clear(s.envDraftSigs)
+		clear(s.EnvRevealed)
+		clear(s.ClarifyStep)
+		clear(s.ClarifySelected)
+		clear(s.ClarifyUseOther)
+		clear(s.ClarifyOther)
+		clear(s.clarifyOtherSigs)
+		clear(s.TakeoverShown)
+		clear(s.TakeoverMinimized)
+	}
 	reqs = st.RequestsShownIn(threadID)
 	if len(reqs) == 0 {
 		delete(s.TakeoverShown, threadID)
@@ -102,6 +116,21 @@ func (s *Shell) turnTakeover(st *state.AppState, threadID, reqID string, by int)
 	if n := len(reqs); n > 0 {
 		i := slices.IndexFunc(reqs, func(r protocol.RuntimeRequest) bool { return r.Key() == reqID })
 		s.TakeoverShown[threadID] = reqs[((i+by)%n+n)%n].Key()
+	}
+}
+
+// newCardGuard is for the answers of a card that is about to be drawn. They
+// take no tap at first: it can be the second one on the card before, whose
+// buttons were in the same place.
+func newCardGuard() func(answer func()) func() {
+	ready := false
+	ui.OnCleanup(ui.Current().After(stopGuard, func() { ready = true }))
+	return func(answer func()) func() {
+		return func() {
+			if ready {
+				answer()
+			}
+		}
 	}
 }
 
@@ -184,15 +213,16 @@ func mobileTakeoverMinimizeButton(s *Shell, p theme.Palette, threadID, reqID str
 func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	title := nonEmpty(req.Title, "Permission required")
 	reqID := req.Key()
+	guard := newCardGuard()
 	answer := func(decision string) func() {
-		return func() {
+		return guard(func() {
 			if decision == "deny" {
 				mygo.Haptics.Warning()
 			} else {
 				mygo.Haptics.Selection()
 			}
 			st.AnswerPermission(req, decision)
-		}
+		})
 	}
 
 	takeoverCard(st, s, "perm-card-"+req.Key(), p, threadID, req, func() {
@@ -610,14 +640,10 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 			if req.Description != "" {
 				Label(Body, req.Description, p.TextSecondary)
 			}
-			note := "Values are never exposed to the model."
-			if crew {
-				note = state.CrewSecretNote
+			Label(Meta, "Values are never exposed to the model.", p.TextMuted)
+			if note := state.SecretNote(req, crew); note != "" {
+				Label(Meta, note, p.TextSecondary)
 			}
-			if req.EnvFile != "" {
-				note += " Also written to git-ignored " + req.EnvFile + " in the thread's folder."
-			}
-			Label(Meta, note, p.TextMuted)
 		})
 
 		for _, field := range req.EnvFields {
@@ -707,12 +733,13 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 				delete(s.EnvRevealed, dKey)
 			}
 		}
+		guard := newCardGuard()
 		save := func(scope protocol.EnvVarScope) func() {
-			return func() {
+			return guard(func() {
 				mygo.Haptics.Success()
 				st.AnswerSecrets(req, scope, func(f protocol.EnvRequestField) string { return draft(f).Peek() })
 				forget()
-			}
+			})
 		}
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 			Button("env-save-thread-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Save to Thread"}).
@@ -728,11 +755,11 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 				}
 				Button("env-later-"+reqID, ButtonSpec{Variant: ButtonGhost, Label: "Later"}).
 					Style(mygostyle.Grow(1)).
-					OnClick(func() {
+					OnClick(guard(func() {
 						mygo.Haptics.Selection()
 						st.ResolveRequest(req, protocol.RuntimeRequestResolution{Decision: "later"})
 						forget()
-					})
+					}))
 			})
 		})
 	})

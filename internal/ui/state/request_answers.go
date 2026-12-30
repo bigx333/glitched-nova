@@ -107,8 +107,9 @@ func (s *AppState) ResolveRequest(req protocol.RuntimeRequest, res protocol.Runt
 	}
 	answer := s.AnswerParams(req.ThreadID, req.ID, res)
 	takeBack := s.AnswerRequest(req.ThreadID, req.ID, status, res)
-	s.RunBackend(0, func(ctx context.Context) error {
-		return s.Backend.ResolveRequest(ctx, answer)
+	hub, run := s.OnHub(s.RunBackend) // Another hub must not get it: it can hold a secret.
+	run(0, func(ctx context.Context) error {
+		return hub.ResolveRequest(ctx, answer)
 	}, func(err error) { s.AnswerDone(err, takeBack) })
 }
 
@@ -145,6 +146,18 @@ func (s *AppState) AnswerSecrets(req protocol.RuntimeRequest, scope protocol.Env
 // CrewSecretNote says on a crew thread's card in its Captain's chat where a
 // secret goes.
 const CrewSecretNote = "The value goes to this crew thread only."
+
+// SecretNote says where the values that req asks for go, besides the thread or
+// the project that its button names. crew is set in the chat of its Captain.
+func SecretNote(req protocol.RuntimeRequest, crew bool) string {
+	switch {
+	case req.EnvFile != "":
+		return "Also written to the git-ignored file " + req.EnvFile + " in the thread's folder. Other threads that work in that folder can read it."
+	case crew:
+		return CrewSecretNote
+	}
+	return ""
+}
 
 // RequestReason is the line of a permission card that says why the agent
 // program asks.

@@ -995,8 +995,9 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			if req.Description != "" {
 				theme.Label(theme.Body, req.Description, p.TextSecondary)
 			}
-			if crew {
-				theme.Label(theme.Small, state.CrewSecretNote, p.TextMuted)
+			note := state.SecretNote(req, crew)
+			if note != "" && req.EnvFile == "" {
+				theme.Label(theme.Small, note, p.TextMuted)
 			}
 			if req.EnvFile != "" {
 				ui.Row().Key("env-file-note-"+req.Key()).
@@ -1010,7 +1011,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 					).
 					Children(func() {
 						theme.Icon("doc.text", 12, p.InfoInk)
-						theme.Label(theme.Small, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile), p.InfoInk)
+						theme.Label(theme.Small, note, p.InfoInk).Style(s.Grow(1), s.Basis(0))
 					})
 			}
 

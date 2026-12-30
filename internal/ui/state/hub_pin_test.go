@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -35,6 +36,10 @@ func (h *twoHubs) reach(what string) error {
 	}
 	real.got = append(real.got, real.active+" "+what)
 	return nil
+}
+
+func (h *twoHubs) ResolveRequest(_ context.Context, p protocol.RequestResolveParams) error {
+	return h.reach("answer " + p.ID)
 }
 
 func (h *twoHubs) SendMessage(_ context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
@@ -158,5 +163,32 @@ func TestLaunchThatItsHubHasIsNotShownAsFailed(t *testing.T) {
 func TestPinHubWithoutABackend(t *testing.T) {
 	if _, err := NewAppState(nil).PinHub().SendMessage(t.Context(), protocol.MessageSendParams{}); !errors.Is(err, ErrBackendUnavailable) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// An answer can hold a secret, which only the hub on screen may get.
+func TestAnswerStaysOnItsHub(t *testing.T) {
+	for _, switches := range []bool{false, true} {
+		hub := &twoHubs{active: "a"}
+		st := NewAppState(hub)
+		st.ActiveHub.ID = "a"
+		req := protocol.RuntimeRequest{ID: "r", ThreadID: "t", Kind: protocol.RequestKindEnvRequest, Status: protocol.RequestStatusPending, EnvFields: []protocol.EnvRequestField{{Key: "K"}}}
+		st.ActiveRequests["t"] = []protocol.RuntimeRequest{req}
+		want := []string{"a answer r"}
+		if switches {
+			want = nil
+			hub.onSwitch = func() {
+				hub.active, st.ActiveHub.ID = "b", "b"
+				st.ResetForHubSwitch()
+				st.ActiveRequests["t"] = []protocol.RuntimeRequest{req}
+			}
+		}
+		st.AnswerSecrets(req, protocol.EnvScopeThread, func(protocol.EnvRequestField) string { return "secret" })
+		if !slices.Equal(hub.got, want) {
+			t.Errorf("switched %v: the hubs got %q", switches, hub.got)
+		}
+		if n := len(st.PendingRequestsFor("t")); switches && (n != 1 || len(st.Toasts) != 0) {
+			t.Errorf("the other hub has %d requests and says %+v", n, st.Toasts)
+		}
 	}
 }

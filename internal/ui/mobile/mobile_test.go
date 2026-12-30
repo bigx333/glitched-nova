@@ -825,7 +825,9 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	tt := newPhoneTester(st, sh)
 
 	// 1. Resolve Permission takeover card with "Allow once".
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Allow once")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 
 	// 2. Toggle reveal on masked EnvRequest input, populate secret, and tap "Save to Project".
 	tapByLabel(t, tt, "Show OPENAI_API_KEY")

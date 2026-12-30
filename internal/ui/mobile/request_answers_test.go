@@ -1,9 +1,12 @@
 package mobile
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 // A permission card shows all that the request says, and each button gives the
@@ -38,6 +41,7 @@ func TestMobilePermissionCardAnswers(t *testing.T) {
 			if at := findRect(t, tt, button); at.H < HitMin || at.X < 0 || at.X+at.W > 320 {
 				t.Errorf("%s at %+v is too small or outside", button, at)
 			}
+			advanceFrames(tt, stopGuard+50*time.Millisecond)
 			tapByLabel(t, tt, button)
 			tt.Frame()
 			be.mu.Lock()
@@ -77,6 +81,7 @@ func TestMobileSecretsGoToTheThreadOrTheProject(t *testing.T) {
 		if at := findRect(t, tt, button); at.H < HitMin || at.X < 0 || at.X+at.W > 320 {
 			t.Errorf("%s at %+v is too small or outside", button, at)
 		}
+		advanceFrames(tt, stopGuard+50*time.Millisecond)
 		tapByLabel(t, tt, button)
 		tt.Frame()
 		be.mu.Lock()
@@ -84,5 +89,84 @@ func TestMobileSecretsGoToTheThreadOrTheProject(t *testing.T) {
 			t.Errorf("%s answers %+v", button, be.resolved)
 		}
 		be.mu.Unlock()
+	}
+}
+
+// The second tap of a double tap comes when the next card is in the place of
+// the one that the first tap answered.
+func TestMobileDoubleTapAnswersOneCard(t *testing.T) {
+	for kind, button := range map[protocol.RuntimeRequestKind]string{protocol.RequestKindPermission: "Allow once", protocol.RequestKindEnvRequest: "Save to Thread"} {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		for _, id := range []string{"r1", "r2", "r3"} {
+			st.ActiveRequests["th-1"] = append(st.ActiveRequests["th-1"], protocol.RuntimeRequest{ID: id, ThreadID: "th-1", Kind: kind, Status: protocol.RequestStatusPending, Title: "Card", Command: "make",
+				EnvFields: []protocol.EnvRequestField{{Key: "REGION"}}})
+		}
+		sh := NewShell()
+		sh.MessagesLoaded["th-1"] = true
+		tt := newPhoneTester(st, sh)
+		sh.openThread(st, "th-1")
+		tt.Frame()
+		advanceFrames(tt, stopGuard+50*time.Millisecond)
+		answers := func() int {
+			be.mu.Lock()
+			defer be.mu.Unlock()
+			return len(be.resolved)
+		}
+		at := findRect(t, tt, button)
+		tapRect(tt, at)
+		advanceFrames(tt, 150*time.Millisecond)
+		tapRect(tt, at)
+		tt.Frame()
+		if n := answers(); n != 1 {
+			t.Errorf("%s: a double tap gave %d answers", kind, n)
+		}
+		advanceFrames(tt, stopGuard)
+		tapRect(tt, findRect(t, tt, button))
+		tt.Frame()
+		if n := answers(); n != 2 {
+			t.Errorf("%s: %d answers after a tap on the next card", kind, n)
+		}
+	}
+}
+
+// Two hubs can have the same thread and request, as after a restored backup.
+func TestMobileSecretStaysOnItsHub(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	th := st.Threads[0]
+	ask := func() {
+		st.Threads = []protocol.Thread{th}
+		st.ActiveRequests["th-1"] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: "th-1", Kind: protocol.RequestKindEnvRequest, Status: protocol.RequestStatusPending, Title: "Keys",
+			EnvFile: ".env.local", EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true, Secret: true}}}}
+		st.Touch(state.DomainThreads, state.DomainData)
+	}
+	ask()
+	sh := NewShell()
+	sh.MessagesLoaded["th-1"] = true
+	tt := newPhoneTester(st, sh)
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "file .env.local in the thread's folder. Other threads that work in that folder can read it.") {
+		t.Errorf("the card doesn't say who can read the file; texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Show API_KEY")
+	sh.envDraftSig("th-1/r1:API_KEY", "").Set("of-hub-a")
+	tt.Frame()
+
+	st.ResetForHubSwitch()
+	ask() // in the same frame
+	tt.Frame()
+	tt.Frame()
+	if got := sh.envDraftSig("th-1/r1:API_KEY", "").Peek(); got != "" || sh.EnvRevealed["th-1/r1:API_KEY"] {
+		t.Errorf("the other hub's card has %q, revealed %v", got, sh.EnvRevealed["th-1/r1:API_KEY"])
+	}
+	if a, ok := tt.AccessNamed("Save to Thread"); ok && !a.Disabled {
+		t.Error("the other hub's card can be saved")
+	}
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "of-hub-a") {
+			t.Error("the other hub's card shows the secret")
+		}
 	}
 }
