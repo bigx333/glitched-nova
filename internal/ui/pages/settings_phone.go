@@ -63,7 +63,6 @@ var phoneNotes = map[string]string{
 	"app-code-font":          desktopOnly,
 	"app-diff-layout":        desktopOnly,
 	"th-subagents":           "Only for the desktop app; the phone has no tabs.",
-	"git-sign":               "Only for the desktop app; the phone doesn't commit.",
 	"notif-sys":              "This switch is for this phone alone.",
 	"app-bg":                 "The phone shows only Aurora; the others are for the desktop app.",
 }
