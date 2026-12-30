@@ -4,6 +4,8 @@
 package notice
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 
 	"glitched-nova/internal/protocol"
@@ -54,4 +56,11 @@ func PushLink(threadID, hub string, asks bool) string {
 	}
 	link.RawQuery = url.Values{"hub": {hub}, "push": {about}}.Encode()
 	return link.String()
+}
+
+// AppleID is the ID that a notification with a PushLink has on an iPhone, where
+// Apple allows 64 bytes.
+func AppleID(link string) string {
+	sum := sha256.Sum256([]byte(link))
+	return hex.EncodeToString(sum[:16])
 }

@@ -56,6 +56,13 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 						t.Errorf("%q isn't in the form", l)
 					}
 				}
+				tapByLabel(t, tt, "Replace key: Apple key")
+				tt.Frame()
+				for _, l := range []string{"Send a test to iPhone", "Contents of the .p8 file", "Key ID", "Team ID", "Save Apple key"} {
+					if _, ok := tt.Find(l); !ok {
+						t.Errorf("%q isn't there for the Apple key", l)
+					}
+				}
 			}
 			if slug == "accounts" {
 				open := []string{"Show advanced pool settings", "Add API key", "Remove Work"}

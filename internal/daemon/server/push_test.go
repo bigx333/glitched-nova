@@ -60,7 +60,7 @@ func TestTheHubPushesToPhones(t *testing.T) {
 		return s
 	}
 	agent := newConnectedClient(t, hub, hub.Tokens().Agent, protocol.ScopeAgent)
-	for _, m := range []string{protocol.MethodPushStatus, protocol.MethodPushSetKeys, protocol.MethodPushRegister} {
+	for _, m := range []string{protocol.MethodPushStatus, protocol.MethodPushSetKeys, protocol.MethodPushSetAppleKey, protocol.MethodPushRegister} {
 		if err := agent.Call(ctx, m, google.Keys(), nil); err == nil {
 			t.Errorf("an agent can call %s", m)
 		}
