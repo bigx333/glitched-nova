@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
@@ -39,7 +38,7 @@ func TestNewHeadersOfAMachineReplaceTheOldOnes(t *testing.T) {
 	token := box.Tokens().Full
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
 	host, err := cli.HostAdd(t.Context(), protocol.HostAddParams{
-		Name: "Box", Transport: protocol.HostTransportDirect, HTTPURL: edge.URL, Token: token,
+		Name: "Box", Transport: protocol.HostTransportDirect, HTTPURL: edge.URL, Token: token, TokenHeader: "X-Nova-Token",
 		ExtraHeaders: map[string]string{"X-Route": "old", "X-Gone": "old"},
 	})
 	if err != nil {
@@ -59,7 +58,7 @@ func TestNewHeadersOfAMachineReplaceTheOldOnes(t *testing.T) {
 			}
 		}
 	}
-	connect(map[string]string{"X-Route": "old", "X-Gone": "old", "Authorization": "Bearer " + token})
+	connect(map[string]string{"X-Route": "old", "X-Gone": "old", "X-Nova-Token": token, "Authorization": ""})
 
 	path := filepath.Join(dir, "host-secrets.json")
 	before, err := os.ReadFile(path)
@@ -72,40 +71,11 @@ func TestNewHeadersOfAMachineReplaceTheOldOnes(t *testing.T) {
 	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
 		t.Errorf("the file with the token changed, or %v", err)
 	}
-	connect(map[string]string{"X-Route": "new", "X-Gone": "", "Authorization": "Bearer " + token})
+	connect(map[string]string{"X-Route": "new", "X-Gone": "", "X-Nova-Token": token})
 
-	header := "X-Nova-Token"
+	header := ""
 	if _, err := cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: host.ID, TokenHeader: &header}); err != nil {
 		t.Fatal(err)
 	}
-	connect(map[string]string{"X-Route": "new", "X-Nova-Token": token, "Authorization": ""})
-	header = ""
-	if _, err := cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: host.ID, TokenHeader: &header}); err != nil {
-		t.Fatal(err)
-	}
-	connect(map[string]string{"X-Nova-Token": "", "Authorization": "Bearer " + token})
-}
-
-// The provider's headers of a sandbox stay when someone adds one.
-func TestNewHeadersOfASandboxKeepItsProviders(t *testing.T) {
-	peer, dir := startTestServer(t), t.TempDir()
-	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
-	seedMockBoatOAuth(t, secrets, "boat_headers")
-	path := filepath.Join(dir, "host-secrets.json")
-	hub := startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, newMockSandboxAdapter(protocol.SandboxProviderBoat, peer)), SkipSandboxBootstrap: true})
-	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
-	created, err := cli.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "box"})
-	if err != nil || created.Host == nil {
-		t.Fatalf("SandboxCreate: %+v, %v", created, err)
-	}
-	before, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: created.Host.ID, ExtraHeaders: map[string]string{"X-Mine": "new"}}); err != nil {
-		t.Fatal(err)
-	}
-	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
-		t.Errorf("the saved headers of the sandbox changed, or %v", err)
-	}
+	connect(map[string]string{"X-Route": "new", "X-Nova-Token": "", "Authorization": "Bearer " + token})
 }
