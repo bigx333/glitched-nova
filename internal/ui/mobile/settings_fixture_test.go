@@ -10,9 +10,10 @@ import (
 
 func ptr[T any](v T) *T { return &v }
 
-// fillSettings gives the hub everything that Models, Account pool and Usage show.
+// fillSettings gives the hub everything that the settings show.
 func fillSettings(st *state.AppState) {
 	st.SetProviders(galProviders())
+	st.IssueStates = phoneIssueStates()
 	now := time.Now()
 	in := func(d time.Duration) *int64 { return ptr(now.Add(d).UnixMilli()) }
 	const claude, codex = protocol.PoolProviderClaude, protocol.PoolProviderCodex

@@ -13,7 +13,7 @@ import (
 
 // The sections of the settings that are the desktop's code, in the phone's look.
 func init() {
-	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states"} {
 		registerPage(phonePage{
 			Key: settingsPage(slug), Title: state.SettingsSectionTitle(slug),
 			Render: func(st *state.AppState, s *Shell, _ string) { renderSharedSettings(st, s, slug) },
@@ -45,6 +45,7 @@ func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
 		Row:    kitRow,
 		Button: kitButton,
 		Field:  kitField,
+		Area:   func(value *ui.Signal[string]) *ui.TextAreaElement { return textBox("", value, "", "", 5, 14) },
 		Switch: kitSwitch,
 		Choice: kitChoice,
 		Model: func(current func() (string, string), choose func(string, string)) {

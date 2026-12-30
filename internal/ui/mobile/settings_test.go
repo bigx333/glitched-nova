@@ -16,7 +16,7 @@ import (
 // The desktop's settings fit a phone: nothing is cut at its sides, and what
 // one taps is large enough.
 func TestSharedSettingsFitThePhone(t *testing.T) {
-	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states"} {
 		st, sh, tt := navPhone(t)
 		fillSettings(st)
 		st.Preferences.BackgroundMode = theme.BgEffectImage
@@ -25,6 +25,10 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 		if slug == "appearance" {
 			tapByLabel(t, tt, "Custom")
 		}
+		ss := perHub(sh, pages.NewPages).Settings
+		ss.CaptainPromptMode.Set(1)
+		ss.CrewPromptMode.Set(1)
+		ss.EditingStateID.Set(st.IssueStates[1].ID)
 		if slug == "accounts" {
 			open := []string{"Show advanced pool settings", "Add API key", "Remove Work"}
 			tt.Resize(390, 6000)
@@ -55,7 +59,7 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 					}
 				}
 			}
-			if seen < 5 && slug != "usage" || seen == 0 {
+			if few := slug == "usage" || slug == "threads"; seen < 5 && !few || seen == 0 {
 				t.Fatalf("%s: only %d controls found", slug, seen)
 			}
 		}

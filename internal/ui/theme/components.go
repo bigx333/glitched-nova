@@ -31,6 +31,7 @@ func initFallbacks() {
 			"chevron.up":                         parse(`<polyline points="3.5 10 8 5.5 12.5 10"/>`),
 			"key":                                parse(`<circle cx="5.5" cy="10.5" r="3"/><path d="M7.7 8.3L13 3M10.5 5.5l2 2M12 4l1.5 1.5"/>`),
 			"safari":                             parse(`<circle cx="8" cy="8" r="5.5"/><polygon points="10.8 5.2 9 9 5.2 10.8 7 7"/>`),
+			"arrow.counterclockwise":             parse(`<path d="M3.5 8a4.5 4.5 0 1 0 1.6-3.4L3 6.3"/><polyline points="3 3 3 6.3 6.3 6.3"/>`),
 			"arrow.down.circle":                  parse(`<circle cx="8" cy="8" r="5.5"/><path d="M8 5v5.5M5.8 8.5L8 10.7l2.2-2.2"/>`),
 			"arrow.triangle.2.circlepath":        parse(`<path d="M3 7a5 5 0 0 1 9-2l1 1M13 9a5 5 0 0 1-9 2l-1-1"/><polyline points="13 3 13 6 10 6"/><polyline points="3 13 3 10 6 10"/>`),
 			"person.crop.circle.badge.plus":      parse(`<path d="M8.5 13.4A5.5 5.5 0 1 1 13.4 8"/><circle cx="8" cy="6.5" r="1.8"/><path d="M4.5 12a4 4 0 0 1 4.5-2.3M12.5 10.5v4M10.5 12.5h4"/>`),

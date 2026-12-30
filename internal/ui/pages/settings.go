@@ -1791,8 +1791,8 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 						ui.Show(func() bool { return ss.RebindingAction.Get() == act }, func() {
 							setField(ss.RebindDraftKeys).
-								Key("sc-rebind-input-"+act).
-								Label("Keys for "+sc.Label).
+								Key("sc-rebind-input-" + act).
+								Label("Keys for " + sc.Label).
 								Style(style.Width(120))
 							setPrimaryButton("sc-rebind-save-"+act, "checkmark", "Set", func() {
 								if len(st.Preferences.Shortcuts) == 0 {
@@ -1845,7 +1845,7 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Label(label).Children(func() {
 								shortcutKeycaps(keys)
 								if ignored != "" {
-									theme.Small.Apply(ui.Text(ignored + " ignored")).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+									theme.Small.Apply(ui.Text(ignored+" ignored")).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 								}
 							})
 							setAction("sc-rebind-"+act, theme.ButtonGhost, "", "Rebind", func() {
@@ -2552,6 +2552,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 
 	globalInstSig := prefStringSignal(st, func() string { return st.Preferences.GlobalInstructions })
 
+	setBoxGap()
 	setBox("inst-editor-card").Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 			theme.BodyStrong.Apply(ui.Text("Global Instructions (AGENTS.md / CLAUDE.md)")).Style(style.TextColor(style.Palette.Text))
@@ -2560,11 +2561,11 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 				savePrefsSaying(st, state.ToastSuccess, "Instructions saved", "Loaded before first message in every thread")
 			})
 		})
-		ui.TextArea(globalInstSig).
+		setTextArea(globalInstSig, 150).
 			Placeholder("Write global workspace instructions...").
 			OnChange(func() { st.Preferences.GlobalInstructions = globalInstSig.Peek() }).
 			Key("inst-body").
-			Style(style.Width(style.Fill), style.Height(150))
+			Label("Global instructions")
 		theme.Divider()
 		setFieldLabel("Live Context Preview")
 		markdown.View(func() string {
@@ -2619,42 +2620,44 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 				theme.Small.Apply(ui.Text("System prompt injected for persistent Captain orchestration threads.")).
 					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 			})
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
-				theme.Segmented(ss.CaptainPromptMode, "Preview", "Edit").
+			setLineEnd(theme.Space6).Style(style.NoShrink(true)).Children(func() {
+				setSegmented(ss.CaptainPromptMode, "Preview", "Edit").
 					Key("inst-captain-mode").
 					Label("Captain prompt view mode")
-				setButton("inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
-					st.Preferences.CaptainPrompt = ""
-					ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
-					savePrefsSaying(st, state.ToastInfo, "Captain prompt reset", "Restored built-in Captain orchestration prompt")
-				}).Label("Reset Captain prompt to default")
-				setAction("inst-captain-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-					trimmed := strings.TrimSpace(ss.CaptainPromptDraft.Peek())
-					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCaptainRolePrompt) {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					setButton("inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 						st.Preferences.CaptainPrompt = ""
 						ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
-					} else {
-						st.Preferences.CaptainPrompt = trimmed
-					}
-					savePrefsSaying(st, state.ToastSuccess, "Captain prompt saved", "Applied to Captain threads")
-				}).Label("Save Captain prompt")
+						savePrefsSaying(st, state.ToastInfo, "Captain prompt reset", "Restored built-in Captain orchestration prompt")
+					}).Label("Reset Captain prompt to default")
+					setAction("inst-captain-save", theme.ButtonSecondary, "checkmark", "Save", func() {
+						trimmed := strings.TrimSpace(ss.CaptainPromptDraft.Peek())
+						if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCaptainRolePrompt) {
+							st.Preferences.CaptainPrompt = ""
+							ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
+						} else {
+							st.Preferences.CaptainPrompt = trimmed
+						}
+						savePrefsSaying(st, state.ToastSuccess, "Captain prompt saved", "Applied to Captain threads")
+					}).Label("Save Captain prompt")
+				})
 			})
 		})
 		const captainEmptyNote = "_No custom Captain prompt set. Leave blank to restore the built-in Captain orchestration prompt._"
 		ui.Show(func() bool { return ss.CaptainPromptMode.Get() == 0 }, func() {
 			renderPromptPreviewBox("inst-captain-preview-box", "inst-captain-preview-md", ss.CaptainPromptDraft.Get, captainEmptyNote)
 		}, func() {
-			ui.TextArea(ss.CaptainPromptDraft).
+			setTextArea(ss.CaptainPromptDraft, 180).
 				Placeholder("Captain orchestration prompt...").
 				Key("inst-captain-body").
-				Label("Captain prompt").
-				Style(style.Width(style.Fill), style.Height(180))
+				Label("Captain prompt")
 			theme.Divider()
 			setFieldLabel("Live Preview")
 			renderPromptPreviewBox("inst-captain-live-preview-box", "inst-captain-live-preview-md", ss.CaptainPromptDraft.Get, captainEmptyNote)
 		})
 	})
 
+	setBoxGap()
 	// Crew prompt editor
 	setBox("inst-crew-prompt-card").Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
@@ -2675,36 +2678,37 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 				theme.Small.Apply(ui.Text("System prompt injected for Crew worker threads spawned by a Captain.")).
 					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 			})
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
-				theme.Segmented(ss.CrewPromptMode, "Preview", "Edit").
+			setLineEnd(theme.Space6).Style(style.NoShrink(true)).Children(func() {
+				setSegmented(ss.CrewPromptMode, "Preview", "Edit").
 					Key("inst-crew-mode").
 					Label("Crew prompt view mode")
-				setButton("inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
-					st.Preferences.CrewPrompt = ""
-					ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
-					savePrefsSaying(st, state.ToastInfo, "Crew prompt reset", "Restored built-in Crew worker prompt")
-				}).Label("Reset Crew prompt to default")
-				setAction("inst-crew-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-					trimmed := strings.TrimSpace(ss.CrewPromptDraft.Peek())
-					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCrewRolePrompt) {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					setButton("inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 						st.Preferences.CrewPrompt = ""
 						ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
-					} else {
-						st.Preferences.CrewPrompt = trimmed
-					}
-					savePrefsSaying(st, state.ToastSuccess, "Crew prompt saved", "Applied to Crew threads")
-				}).Label("Save Crew prompt")
+						savePrefsSaying(st, state.ToastInfo, "Crew prompt reset", "Restored built-in Crew worker prompt")
+					}).Label("Reset Crew prompt to default")
+					setAction("inst-crew-save", theme.ButtonSecondary, "checkmark", "Save", func() {
+						trimmed := strings.TrimSpace(ss.CrewPromptDraft.Peek())
+						if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCrewRolePrompt) {
+							st.Preferences.CrewPrompt = ""
+							ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
+						} else {
+							st.Preferences.CrewPrompt = trimmed
+						}
+						savePrefsSaying(st, state.ToastSuccess, "Crew prompt saved", "Applied to Crew threads")
+					}).Label("Save Crew prompt")
+				})
 			})
 		})
 		const crewEmptyNote = "_No custom Crew prompt set. Leave blank to restore the built-in Crew worker prompt._"
 		ui.Show(func() bool { return ss.CrewPromptMode.Get() == 0 }, func() {
 			renderPromptPreviewBox("inst-crew-preview-box", "inst-crew-preview-md", ss.CrewPromptDraft.Get, crewEmptyNote)
 		}, func() {
-			ui.TextArea(ss.CrewPromptDraft).
+			setTextArea(ss.CrewPromptDraft, 140).
 				Placeholder("Crew worker prompt...").
 				Key("inst-crew-body").
-				Label("Crew prompt").
-				Style(style.Width(style.Fill), style.Height(140))
+				Label("Crew prompt")
 			theme.Divider()
 			setFieldLabel("Live Preview")
 			renderPromptPreviewBox("inst-crew-live-preview-box", "inst-crew-live-preview-md", ss.CrewPromptDraft.Get, crewEmptyNote)
@@ -2744,6 +2748,7 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 			})
 		})
 	})
+	setBoxGap()
 	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 		setPrimaryButton("set-git-save", "checkmark", "Save Git Settings", func() {
 			prefix := strings.TrimSpace(branchSig.Peek())
@@ -2763,6 +2768,7 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 	ss := p.Settings
 	prefixSig := prefStringSignal(st, func() string { return st.Preferences.IssuePrefix })
 
+	setBoxGap()
 	settingRowCard("iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, pal, func() {
 		setField(prefixSig).
 			Placeholder("CAP").
@@ -2777,6 +2783,7 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 		})
 	})
 
+	setBoxGap()
 	setBox("iss-states-crud").Children(func() {
 		setBoxHeader("Kanban Workflow States", "", nil)
 		ui.Show(func() bool {
@@ -2796,11 +2803,11 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 						col := state.IssueStateColor(pal.Get(), stDef)
 						setListItem("set-ist-" + sid).
 							Children(func() {
-								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(phoneKit() != nil)).Children(func() {
 									theme.Dot(col)
 									ui.Show(func() bool { return ss.EditingStateID.Get() == sid }, func() {
 										setField(ss.EditingStateName).
-											Key("ist-edit-in-"+sid).
+											Key("ist-edit-in-" + sid).
 											Style(style.Width(160))
 										setAction("ist-edit-save-"+sid, theme.ButtonSecondary, "checkmark", "Save", func() {
 											newName := strings.TrimSpace(ss.EditingStateName.Peek())
@@ -2848,17 +2855,16 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 									if idx > 0 {
 										setAction("ist-up-"+sid, theme.ButtonGhost, "", "↑", func() {
 											swapIssueStates(st, idx, idx-1)
-										})
+										}).Label("Move " + stDef.Name + " up")
 									}
 									if idx < n-1 {
 										setAction("ist-dn-"+sid, theme.ButtonGhost, "", "↓", func() {
 											swapIssueStates(st, idx, idx+1)
-										})
+										}).Label("Move " + stDef.Name + " down")
 									}
 									if n > 1 {
 										delID := sid
-										theme.IconButton("xmark", "Delete state", false).
-											Key("ist-del-" + delID).
+										setIconButton("ist-del-"+delID, "xmark", "Delete state").
 											OnClick(func() {
 												hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 													return hub.Call(ctx, protocol.MethodIssueStateDelete, protocol.IDParams{ID: delID}, nil)
@@ -2880,12 +2886,12 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 			})
 
 			// Add new state row
-			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+			setLine(theme.Space8).Children(func() {
 				setField(ss.NewStateName).
 					Placeholder("New state name (e.g. In Review)").
 					Key("ist-new-name").
 					Style(style.Grow(1))
-				theme.Segmented(ss.NewStateCat, "Backlog", "Unstarted", "Started", "Done", "Canceled").
+				setSegmented(ss.NewStateCat, "Backlog", "Unstarted", "Started", "Done", "Canceled").
 					Key("ist-new-cat").
 					Label("Category")
 				setPrimaryButton("ist-new-add", "plus", "Add State", func() {

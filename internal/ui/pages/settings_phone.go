@@ -23,6 +23,7 @@ type PhoneKit struct {
 	Row    func(key, title, desc string, control func())
 	Button func(key any, spec theme.ButtonSpec) ui.Element
 	Field  func(value *ui.Signal[string], spec theme.FieldSpec) *ui.TextInputElement
+	Area   func(value *ui.Signal[string]) *ui.TextAreaElement // grows with its text
 	Switch func(on *ui.Signal[bool]) ui.Element
 	// Choice is one of labels, all visible. It calls SetChanged on its
 	// element after pick.
@@ -54,6 +55,8 @@ var phoneNotes = map[string]string{
 	"gen-prompt-suggestions": "On the phone, tap the suggestion to fill it in.",
 	"app-code-font":          desktopOnly,
 	"app-diff-layout":        desktopOnly,
+	"th-subagents":           "Only for the desktop app; the phone has no tabs.",
+	"git-sign":               "Only for the desktop app; the phone doesn't commit.",
 	"notif-sys":              "This switch is for this phone alone.",
 	"app-bg":                 "The phone shows only Aurora; the others are for the desktop app.",
 }
@@ -128,6 +131,23 @@ func setFieldOf(value *ui.Signal[string], spec theme.FieldSpec) *ui.TextInputEle
 		return k.Field(value, spec)
 	}
 	return theme.Field(value, spec)
+}
+
+// setTextArea builds a text field of several lines, height high on the desktop.
+func setTextArea(value *ui.Signal[string], height float32) *ui.TextAreaElement {
+	if k := phoneKit(); k != nil {
+		return k.Area(value)
+	}
+	in := ui.TextArea(value)
+	in.Style(s.Width(s.Fill), s.Height(height))
+	return in
+}
+
+func setIconButton(key, icon, label string) ui.Element {
+	if k := phoneKit(); k != nil {
+		return k.Button(key, theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: icon, Tooltip: label})
+	}
+	return theme.IconButton(icon, label, false).Key(key)
 }
 
 func setSwitch(on *ui.Signal[bool]) ui.Element {
