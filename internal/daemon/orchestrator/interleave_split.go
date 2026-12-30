@@ -128,7 +128,7 @@ func (e *Engine) splitAfterInterleavedItem(ctx context.Context, as *activeSessio
 		textSnap = secrets.Redact(textSnap, redactVals)
 		reasonSnap = secrets.Redact(reasonSnap, redactVals)
 	}
-	e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
+	_ = e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
 	stored()
 	e.hub.PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaTextDelta,

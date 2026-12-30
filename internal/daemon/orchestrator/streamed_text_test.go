@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -141,5 +142,32 @@ func TestForkHasTheWholeReply(t *testing.T) {
 			}
 			t.Errorf("the fork has:%s", describeMessages(list.Messages))
 		})
+	}
+}
+
+// A caller that gives up doesn't lose the text: a session that goes stores it
+// all the same, and otherwise the next write has it.
+func TestCallerThatGivesUpLosesNoText(t *testing.T) {
+	_, eng, as, th, _ := startUnackedSteerThread(t)
+	as.mu.Lock()
+	msgID := as.activeMessageID
+	as.mu.Unlock()
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	stored := func(want string) {
+		t.Helper()
+		if msg, err := eng.store.GetMessage(t.Context(), msgID); err != nil || msg.Text != want {
+			t.Errorf("stored %q (%v), want %q", msg.Text, err, want)
+		}
+	}
+	addReplyText(as, " One.")
+	eng.flushStreamedText(gone, as)
+	eng.flushStreamedText(t.Context(), as)
+	stored("Before steer. One.")
+	addReplyText(as, " Two.")
+	eng.removeSession(gone, as)
+	stored("Before steer. One. Two.")
+	if eng.hasLiveSession(th.ID) {
+		t.Error("the session is still there")
 	}
 }

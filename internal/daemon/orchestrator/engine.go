@@ -3545,8 +3545,11 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 }
 
 // removeSession takes as off its thread, if the thread still has it. Its last
-// text is stored first, while a fork still finds the session.
+// text is stored first, while a fork still finds the session, and also if the
+// caller gives up: as is removed in any case.
 func (e *Engine) removeSession(ctx context.Context, as *activeSession) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	e.flushStreamedText(ctx, as)
 	e.sessionsMu.Lock()
 	defer e.sessionsMu.Unlock()
@@ -4076,7 +4079,11 @@ func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession) {
 	}
 	as.mu.Unlock()
 	if unsaved {
-		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil)
+		if err := e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil); err != nil {
+			as.mu.Lock()
+			as.unsavedText = true
+			as.mu.Unlock()
+		}
 	}
 }
 
@@ -5236,7 +5243,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		})
 	}
 	if msgID != "" && errorMsgHintOp != protocol.HintInsert {
-		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
+		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
 	}
 	stored()
 
@@ -6462,11 +6469,11 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusInterrupted, "")
 }
 
-func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) {
+func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) error {
 	if e.beforeTextWrite != nil {
 		e.beforeTextWrite()
 	}
-	_, _ = e.store.UpdateMessage(ctx, protocol.Message{
+	_, err := e.store.UpdateMessage(ctx, protocol.Message{
 		ID:        msgID,
 		ThreadID:  threadID,
 		RunID:     runID,
@@ -6478,6 +6485,7 @@ func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msg
 		Usage:     usage,
 		UpdatedAt: e.nowFn(),
 	})
+	return err
 }
 
 // HasActiveRun reports whether threadID currently has an active in-flight run.
