@@ -2044,8 +2044,7 @@ func renderTouchComposer(
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
-		return isWorking && !isPending && !st.StartingTurn(threadID)
+		return canStop(st, threadID)
 	}
 	canSteerFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2133,16 +2132,13 @@ func renderTouchComposer(
 					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 				).Label("Message")
 
-				// Control row: the attach button, then the model, speed and
-				// access chips in one row that scrolls sideways, up to the notch.
-				// While the agent works, Stop covers its end, for which the row
-				// always has room, so that no chip moves as Stop comes and goes.
+				// Control row: the model, speed and access chips in one row that
+				// scrolls sideways, then the attach button beside the notch.
 				ui.Row().Key("mobile-composer-controls").
 					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, composerNotchSize-9+6, 0, 0)).
 					Children(func() {
-						renderAttachButton(st, s, threadID)
 						chips := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Margin(0, 0, 0, -6)).Key("mobile-composer-chips")
-						edgeScrollUnder(chips, 0, 6, HitMin, workingFn, func() {
+						edgeScroll(chips, 0, 6, func() {
 							ui.Dynamic(func() {
 								_ = st.Track(state.DomainThreads, state.DomainData)
 								_ = s.track()
@@ -2150,19 +2146,16 @@ func renderTouchComposer(
 								renderComposerChips(st, s, theme.Current(), provID, modelID, hostID, effort, speed, perm, isCaptain)
 							})
 						})
-						ui.Show(workingFn, func() {
-							ui.Box().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Right(composerNotchSize-9+6), mygostyle.Top(0)).
-								Children(func() { renderStopButton(st, threadID) })
-						})
+						renderAttachButton(st, s, threadID)
 					})
 
-				// Send, in the notch of the card's corner. It follows Settings ->
-				// "Messages sent while the agent is working"; holding it offers
-				// the other way for one message.
+				// Send or Stop, in the notch of the card's corner. Send follows
+				// Settings -> "Messages sent while the agent is working"; holding
+				// it offers the other way for one message, and Stop.
 				ui.Box().Key("mobile-composer-action").
 					Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Right(composerHitInset), mygostyle.Bottom(composerHitInset)).
 					Children(func() {
-						renderSendButton(st, s, threadID, otherDeliveryFn, send)
+						renderActionButton(st, s, threadID, workingFn, otherDeliveryFn, send)
 					})
 			})
 
@@ -2184,6 +2177,12 @@ func renderTouchComposer(
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
 				Role(ui.RoleButton).
 				Label(func() string { return "Project and host " + ctxTextFn() }).
+				Description(func() string {
+					if workingFn() {
+						return "Has Stop run while the agent works"
+					}
+					return ""
+				}).
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					s.ProjectSheetOpen = true
@@ -2435,40 +2434,30 @@ func renderWaitingMessages[T any](key string, items func() []T, title, note func
 	})
 }
 
-// renderStopButton is the danger-tinted circle that stops a run: 36 points in
-// a 44-point hit area.
-func renderStopButton(st *state.AppState, threadID string) {
-	stop, pressed := composerCircle("mobile-stop-btn")
-	stop.Label("Stop run").OnClick(func() {
-		mygo.Haptics.Medium()
-		stopMobileThread(st, threadID)
-	})
-	stop.Draw(func(pt *ui.Painter, r ui.Rect) {
-		cur := theme.Current()
-		fill := cur.Danger.Alpha(0.16)
-		if pressed.Peek() {
-			fill = cur.Danger.Alpha(0.26)
-		}
-		cx, cy := fillComposerCircle(pt, r, theme.Over(fill, cur.Card))
-		pt.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, cur.DangerInk, 3)
-	})
-	ui.Effect(func() {
-		_ = pressed.Get()
-		_ = st.Track(state.DomainTheme)
-		stop.Repaint()
-	})
-}
+// stopGuard is how long a new Stop takes no tap, which may be meant for the
+// Send that was in its place.
+const stopGuard = 700 * time.Millisecond
 
-// renderSendButton is the accent circle that sends the draft, raised and
-// faint while there is nothing to send. Held, it offers otherFn's delivery
-// where there is one. send gets the delivery, or "" for the usual one.
-func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn func() string, send func(delivery string)) {
+// renderActionButton is the composer's one round button: Stop while the agent
+// works and nothing is drafted, else Send, faint while there is nothing to
+// send. Send, held while the agent works, offers otherFn's delivery, where
+// there is one, and Stop. send gets the delivery, or "" for the usual one.
+func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn func() bool, otherFn func() string, send func(delivery string)) {
 	c := ui.Current()
+	draftedFn := func() bool {
+		_ = s.track()
+		return strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0
+	}
 	canSendFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		_ = s.track()
-		return st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) &&
-			(strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0)
+		return draftedFn() && st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID)
+	}
+	stopFn := func() bool { return !draftedFn() && workingFn() }
+	stop := func() {
+		if ui.Untrack(workingFn) {
+			mygo.Haptics.Medium()
+			stopMobileThread(st, threadID)
+		}
 	}
 	submit := func(delivery string) {
 		if ui.Untrack(canSendFn) {
@@ -2478,35 +2467,112 @@ func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn fun
 			send(delivery)
 		}
 	}
-	btn, pressed := composerCircle("mobile-send-btn")
-	btn.Label("Send message").
-		Description(func() string {
-			if other := otherFn(); other != "" {
-				return "Hold to " + strings.ToLower(deliveryTitle(other)) + " instead"
+
+	stopReady := false
+	guard := func() {}
+	ui.OnCleanup(func() { guard() })
+	ui.Watch(stopFn, func(on, _ bool) {
+		guard()
+		stopReady = false
+		if on {
+			guard = c.After(stopGuard, func() { stopReady = true })
+		}
+	})
+	// face is what a tap does now.
+	face := func() string {
+		switch {
+		case !ui.Untrack(stopFn):
+			return "send"
+		case stopReady:
+			return "stop"
+		}
+		return "wait"
+	}
+
+	pressed := ui.NewSignal(false)
+	pressedOn, presses := "", 0 // the face under the finger as it came down
+	btn := ui.ButtonBase().Key("mobile-action-btn").Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true))
+	btn.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				pressedOn = face()
+				presses++
+				pressed.Set(true)
 			}
-			return ""
+		case ui.PointerRelease, ui.PointerCancel:
+			pressed.Set(false)
+			// Not every press ends in a click, which would come right away.
+			n := presses
+			c.Post(func() {
+				if n == presses {
+					pressedOn = ""
+				}
+			})
+		}
+	})
+	btn.Label(func() string {
+		if stopFn() {
+			return "Stop run"
+		}
+		return "Send message"
+	}).
+		Description(func() string {
+			other := otherFn()
+			switch {
+			case !workingFn() || !draftedFn():
+				return ""
+			case other == "":
+				return "Hold to stop the run"
+			}
+			return "Hold to " + strings.ToLower(deliveryTitle(other)) + " instead, or to stop the run"
 		}).
-		Disabled(func() bool { return !canSendFn() }).
+		Disabled(func() bool { return !stopFn() && !canSendFn() }).
 		DimDisabled(false).
-		OnClick(func() { submit("") })
+		OnClick(func() {
+			// A tap on a button that changed under the finger does nothing.
+			now := face()
+			if cmp.Or(pressedOn, now) != now {
+				return
+			}
+			switch now {
+			case "stop":
+				stop()
+			case "send":
+				submit("")
+			}
+		})
 	btn.Draw(func(pt *ui.Painter, r ui.Rect) {
 		cur := theme.Current()
+		stopping, down := ui.Untrack(stopFn), pressed.Peek()
 		off := disabledFace(cur)
 		fill, ink := off.fill, off.ink
-		if ui.Untrack(canSendFn) {
+		switch {
+		case stopping && down:
+			fill = cur.Danger.Alpha(0.26)
+		case stopping:
+			fill = cur.Danger.Alpha(0.16)
+		case ui.Untrack(canSendFn):
 			fill, ink = cur.Accent, cur.AccentText
-			if pressed.Peek() {
+			if down {
 				fill = cur.AccentPressed
 			}
 		}
-		cx, cy := fillComposerCircle(pt, r, theme.Over(fill, cur.Card))
+		// The face is opaque, as it sits outside the card.
+		const size = CompactHeight
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, theme.Over(fill, cur.Card), size/2)
+		if stopping {
+			pt.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, cur.DangerInk, 3)
+			return
+		}
 		var path ui.Path
 		path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
 		path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
 		pt.StrokePath(&path, 2, ink)
 	})
 	ui.Effect(func() {
-		_ = canSendFn()
+		_, _ = stopFn(), canSendFn()
 		_ = pressed.Get()
 		_ = st.Track(state.DomainTheme)
 		btn.Repaint()
@@ -2517,7 +2583,7 @@ func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn fun
 	ui.Effect(func() {
 		other, down := otherFn(), pressed.Get()
 		switch {
-		case other != "":
+		case workingFn() && draftedFn():
 			btn.OnLongPress(func() {
 				held.Set(other)
 				open.Set(true)
@@ -2529,7 +2595,7 @@ func renderSendButton(st *state.AppState, s *Shell, threadID string, otherFn fun
 			btn.OnLongPress(nil)
 		}
 	})
-	renderDeliverySheet(open, held, submit)
+	renderHoldSheet(open, held, submit, stop)
 }
 
 // deliveryTitle names a way to send a message while the agent works.
@@ -2540,17 +2606,20 @@ func deliveryTitle(delivery string) string {
 	return "Queue the message"
 }
 
-// renderDeliverySheet offers to send the draft by delivery, for this message
-// only.
-func renderDeliverySheet(open *ui.Signal[bool], delivery *ui.Signal[string], submit func(delivery string)) {
+// renderHoldSheet offers to send the draft by delivery, if there is one, for
+// this message only, and to stop the agent.
+func renderHoldSheet(open *ui.Signal[bool], delivery *ui.Signal[string], submit func(delivery string), stop func()) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
-	const height = 20 + 48 + RowHeightTwoLine + sheetScrollBottom
 	Sheet(open, SheetSpec{
 		DetentsFunc: func() []float32 {
+			height := 20 + 48 + RowHeight + sheetScrollBottom
+			if delivery.Get() != "" {
+				height += RowHeightTwoLine
+			}
 			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
 		},
-		Title: "Send this message",
+		Title: "While the agent works",
 	}, func() {
 		sheetInset().Style(mygostyle.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
 			ui.DynamicOn(delivery.Get, func(d string) {
@@ -2559,45 +2628,24 @@ func renderDeliverySheet(open *ui.Signal[bool], delivery *ui.Signal[string], sub
 					icon, subtitle = "bolt", "Send it into the current turn"
 				}
 				Group(func() {
-					GroupRow("mobile-send-"+d, GroupRowSpec{
-						Leading:  func() { IconTile(icon, nil) },
-						Title:    deliveryTitle(d),
-						Subtitle: subtitle,
-					}).OnClick(func() {
+					if d != "" {
+						GroupRow("mobile-send-"+d, GroupRowSpec{
+							Leading:  func() { IconTile(icon, nil) },
+							Title:    deliveryTitle(d),
+							Subtitle: subtitle,
+						}).OnClick(func() {
+							open.Set(false)
+							submit(d)
+						})
+					}
+					GroupRow("mobile-hold-stop", GroupRowSpec{Leading: func() { IconTile("stop.fill", nil) }, Title: "Stop run"}).OnClick(func() {
 						open.Set(false)
-						submit(d)
+						stop()
 					})
 				})
 			})
 		})
 	})
-}
-
-// composerCircle is a round button of the composer, 36 points in a 44-point
-// hit area, for the caller to draw, and whether a finger is on it.
-func composerCircle(key string) (ui.Element, *ui.Signal[bool]) {
-	pressed := ui.NewSignal(false)
-	btn := ui.ButtonBase().Key(key).Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true))
-	btn.OnPointer(func(ev ui.PointerEvent) {
-		switch ev.Kind {
-		case ui.PointerPress:
-			if ev.Button == 0 {
-				pressed.Set(true)
-			}
-		case ui.PointerRelease, ui.PointerCancel:
-			pressed.Set(false)
-		}
-	})
-	return btn, pressed
-}
-
-// fillComposerCircle fills a composerCircle's face in r, and returns its
-// center. fill is opaque, as Send sits outside the card.
-func fillComposerCircle(pt *ui.Painter, r ui.Rect, fill mygostyle.Color) (cx, cy float32) {
-	const size = CompactHeight
-	cx, cy = r.X+r.W/2, r.Y+r.H/2
-	pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, fill, size/2)
-	return cx, cy
 }
 
 func renderMobilePromptSuggestionPill(
@@ -2713,6 +2761,13 @@ func sendMobileMessage(
 func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
 	st.PostMessage(params, atts, isRunning, true)
 	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+}
+
+// canStop reports whether threadID has a run to stop.
+func canStop(st *state.AppState, threadID string) bool {
+	th, ok := chatThread(st, threadID)
+	return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") &&
+		st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID)
 }
 
 func stopMobileThread(st *state.AppState, threadID string) {
@@ -3069,6 +3124,23 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 		Title:   "Project & host",
 		Label:   "Project and host",
 	}, func() {
+		// Stop, also for who can't hold Send, as with a screen reader.
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			return canStop(st, s.currentChatThreadID(st))
+		}, func() {
+			sheetInset().Style(mygostyle.Margin(0, 0, 12, 0)).Children(func() {
+				Group(func() {
+					GroupRow("mobile-sheet-stop", GroupRowSpec{Leading: func() { IconTile("stop.fill", nil) }, Title: "Stop run"}).OnClick(func() {
+						mygo.Haptics.Medium()
+						s.ProjectSheetOpen = false
+						s.projectSheetSig.Set(false)
+						stopMobileThread(st, s.currentChatThreadID(st))
+					})
+				})
+			})
+		})
 		ui.Show(func() bool {
 			_ = st.Track(state.DomainThreads)
 			_ = s.track()
