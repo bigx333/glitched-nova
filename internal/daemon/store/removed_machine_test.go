@@ -615,3 +615,45 @@ func TestDeleteSandboxLeavesTheOneOfAnotherProvider(t *testing.T) {
 		t.Errorf("the login stays after the last machine: %q, %v", account, err)
 	}
 }
+
+// The record of a sandbox goes with its host, but not with another host of the
+// same sandbox, and work that began before doesn't bring it back.
+func TestDeleteHostTakesItsSandboxRecord(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	sb := protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderBoat, HostID: "h"}
+	if _, err := s.AddSandbox(ctx, sb, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"h", "twin"} {
+		if _, err := s.UpsertHost(ctx, protocol.Host{ID: id, Name: id, Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: "sb"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := s.SandboxRemovals()
+	if err := s.DeleteHost(ctx, "twin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetSandbox(ctx, "sb"); err != nil {
+		t.Errorf("the record went with another host: %v", err)
+	}
+	if err := s.DeleteHost(ctx, "h"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetSandbox(ctx, "sb"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the record stayed: %+v, %v", got, err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, since); !errors.Is(err, ErrNotFound) {
+		t.Errorf("older work brought it back: %v", err)
+	}
+	if err := s.DeleteHost(ctx, "h"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted twice: %v", err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); err != nil {
+		t.Errorf("found again: %v", err)
+	}
+}

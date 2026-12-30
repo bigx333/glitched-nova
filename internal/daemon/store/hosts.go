@@ -250,9 +250,13 @@ func (s *Store) SetSandboxProjects(ctx context.Context, hostID string, projects 
 
 // DeleteHost permanently removes a host record by ID.
 func (s *Store) DeleteHost(ctx context.Context, id string) error {
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `DELETE FROM hosts WHERE id = ?`, Args: []any{strings.TrimSpace(id)}},
-	})
+	del := sqlite.Statement{SQL: `DELETE FROM hosts WHERE id = ?`, Args: []any{strings.TrimSpace(id)}}
+	if h, err := s.GetHost(ctx, id); err == nil && h.Sandbox != nil {
+		// The record of the sandbox goes too. It would vouch for the next host with this ID.
+		_, err := s.deleteSandbox(ctx, h, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, h.ID), del)
+		return err
+	}
+	results, err := s.WriteTx(ctx, []sqlite.Statement{del})
 	if err != nil {
 		return err
 	}
