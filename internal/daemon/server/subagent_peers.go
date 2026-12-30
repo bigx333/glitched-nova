@@ -254,7 +254,7 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 			_, _ = s.store.SetPeerActive(bg, t.ID, false)
 			s.engine.ReleaseSubagentAncestors(bg, t.ParentThreadID, t.ActiveRunID)
 		}
-		return r, err
+		return peerSubagentResponse{}, err
 	}
 	if r.Thread.ID != t.ID || r.Thread.ParentThreadID != t.ParentThreadID || r.Thread.Subagent == nil || r.Thread.Subagent.Path != t.Subagent.Path {
 		return peerSubagentResponse{}, errors.New("peer returned an unrelated subagent")
