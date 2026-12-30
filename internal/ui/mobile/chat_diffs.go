@@ -44,14 +44,14 @@ func renderDiffCard(st *state.AppState, s *Shell, threadID string, e timeline.En
 					mygo.Haptics.Selection()
 					s.openDiffFromChat(st, threadID, open)
 				}), theme.Palette{}).Children(func() {
-				theme.Icon("doc.on.doc", theme.IconControl, theme.Current().TextMuted).Style(style.NoShrink(true))
+				theme.Icon("doc.on.doc", theme.IconControl, theme.Roles.TextMuted).Style(style.NoShrink(true))
 				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 					Label(RowTitle, name, style.Color{}).Style(style.MaxLines(2))
 					if folder != "" {
 						Label(Meta, folder, style.Color{}).Style(style.MaxLines(2))
 					}
 				})
-				theme.Icon("chevron.right", 12, theme.Current().TextFaint).Style(style.NoShrink(true))
+				theme.Icon("chevron.right", 12, theme.Roles.TextFaint).Style(style.NoShrink(true))
 			})
 		})
 	}

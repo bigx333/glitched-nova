@@ -176,8 +176,8 @@ func renderContentsEarlier(st *state.AppState, v *chatView) {
 			if why != "" {
 				spec.Label = "Try again"
 				ui.Column().Style(style.Width(style.Fill)).Children(func() {
-					Label(Meta, "Earlier messages couldn't be loaded", theme.Current().Text)
-					Label(Meta, why, theme.Current().TextSecondary).Style(style.MaxLines(3))
+					Label(Meta, "Earlier messages couldn't be loaded", theme.Roles.Text)
+					Label(Meta, why, theme.Roles.TextSecondary).Style(style.MaxLines(3))
 				})
 			}
 			if v.earlier.loading() {

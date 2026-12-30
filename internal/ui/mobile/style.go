@@ -913,13 +913,12 @@ func StatusGlyph(s Status) ui.Element {
 // ink of tone. Danger and warning show a warning triangle, success a check.
 // Use it for a form error, a row warning, a result. It is never pure red.
 func Notice(tone theme.Tone, text string) ui.Element {
-	t := ui.Untrack(theme.Current).Tone(tone)
 	name := "exclamationmark.triangle"
 	if tone == theme.ToneSuccess {
 		name = "checkmark"
 	}
 	return ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
-		theme.Icon(name, 14, t.Ink).Style(mygostyle.NoShrink(true), mygostyle.Margin(2, 0, 0, 0))
+		theme.Icon(name, 14, theme.ToneInk(tone)).Style(mygostyle.NoShrink(true), mygostyle.Margin(2, 0, 0, 0))
 		Label(Meta, text, mygostyle.Color{}).Style(
 			mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Tone(tone).Ink }),
 			mygostyle.Grow(1),

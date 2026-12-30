@@ -640,7 +640,7 @@ func renderIssueDescription(s *Shell, issue func() *protocol.Issue) {
 	})
 	ui.DynamicOn(desc.Get, func(text string) {
 		if text == "" {
-			Label(Body, "No description.", theme.Current().TextMuted)
+			Label(Body, "No description.", theme.Roles.TextMuted)
 			return
 		}
 		s.markdownView(func(o *markdown.Options) {

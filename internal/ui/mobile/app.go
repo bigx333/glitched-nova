@@ -2111,18 +2111,18 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 						if !whole {
 							ui.Column().Style(style.Gap(1)).Children(func() {
 								if latest.Title != "" {
-									Label(Body, latest.Title, p.Text).Style(style.MaxLines(1))
+									Label(Body, latest.Title, theme.Roles.Text).Style(style.MaxLines(1))
 								}
 								if latest.Body != "" {
-									Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
+									Label(Meta, latest.Body, theme.Roles.TextSecondary).Style(style.MaxLines(2))
 								}
 							})
 							return
 						}
 						ui.ScrollView().Key("mobile-toast-whole").Style(style.Width(style.Fill), style.NoShrink(true), style.MaxHeight(0.4*c.Size().Peek().Height)).Children(func() {
 							ui.Column().Style(style.Gap(1)).Children(func() {
-								Label(Body, latest.Title, p.Text)
-								Label(Meta, latest.Body, p.TextSecondary)
+								Label(Body, latest.Title, theme.Roles.Text)
+								Label(Meta, latest.Body, theme.Roles.TextSecondary)
 							})
 						})
 					})
@@ -2670,7 +2670,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 			Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 14, ScreenMargin+leadingSlot+rowGap-4), style.Gap(8)).
 			Children(func() {
 				if u.Manual != "" {
-					Label(Meta, u.Manual, p.TextMuted).Style(style.Padding(0, 0, 0, 4))
+					Label(Meta, u.Manual, theme.Roles.TextMuted).Style(style.Padding(0, 0, 0, 4))
 				}
 				if cmd := state.ManualCLICommand(u); u.Manual != "" && cmd != "" {
 					ui.Row().
@@ -2684,7 +2684,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 							style.Background(func() style.Color { return theme.Current().CodeBg }),
 						).
 						Children(func() {
-							Label(Mono, cmd, p.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(8, 0))
+							Label(Mono, cmd, theme.Roles.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(8, 0))
 							Button("cli-copy-"+key, ButtonSpec{
 								Variant:     ButtonGhost,
 								Compact:     true,

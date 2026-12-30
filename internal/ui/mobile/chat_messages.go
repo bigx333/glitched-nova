@@ -267,14 +267,14 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 		RowSeparator(0)
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(14, ScreenMargin), mygostyle.Gap(10)).Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(rowGap)).Children(func() {
-				status, ink := StatusRunning, p.Text
+				status, ink := StatusRunning, theme.Roles.Text
 				if pl.Failed {
-					status, ink = StatusFailed, p.DangerInk
+					status, ink = StatusFailed, theme.Roles.DangerInk
 				}
 				StatusGlyph(status)
 				Label(RowTitle, title, ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 				if elapsed != "" {
-					theme.Tabular(Label(Meta, elapsed, p.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+					theme.Tabular(Label(Meta, elapsed, theme.Roles.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				}
 			})
 			if len(chips) > 0 {
@@ -297,20 +297,20 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 					ui.Row().Key("mobile-setup-step-"+pl.ID+"-"+stItem.Key).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(44), mygostyle.Padding(10, ScreenMargin), mygostyle.Align(mygostyle.Center), mygostyle.Gap(rowGap)).
 						Children(func() {
-							status, ink := StatusIdle, p.TextFaint
+							status, ink := StatusIdle, theme.Roles.TextFaint
 							switch stItem.Status {
 							case state.LaunchStepRunning:
-								status, ink = StatusRunning, p.Text
+								status, ink = StatusRunning, theme.Roles.Text
 							case state.LaunchStepDone:
-								status, ink = StatusSettled, p.TextSecondary
+								status, ink = StatusSettled, theme.Roles.TextSecondary
 							case state.LaunchStepError:
-								status, ink = StatusFailed, p.DangerInk
+								status, ink = StatusFailed, theme.Roles.DangerInk
 							}
 							StatusGlyph(status)
 							ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
 								Label(Body, stItem.Label, ink)
 								if detail := strings.TrimSpace(stItem.Detail); detail != "" {
-									Label(Meta, detail, p.TextMuted)
+									Label(Meta, detail, theme.Roles.TextMuted)
 								}
 							})
 						})
@@ -330,8 +330,8 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 			RowSeparator(0)
 			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(14, ScreenMargin), mygostyle.Gap(12)).Children(func() {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
-					Label(Body, errText, p.Text)
-					Label(Meta, state.ErrorRecoveryHint(errText), p.TextSecondary)
+					Label(Body, errText, theme.Roles.Text)
+					Label(Meta, state.ErrorRecoveryHint(errText), theme.Roles.TextSecondary)
 				})
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 					if retryFn != nil {
@@ -694,7 +694,6 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
 		Children(func() {
 			ui.DynamicOn(isOpen, func(open bool) {
-				p := ui.Untrack(theme.Current)
 				toggleText := "✦ Captain initialized · Show instructions ▸"
 				action, chevron := "Show instructions", "chevron.right"
 				if open {
@@ -702,10 +701,10 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 					action, chevron = "Hide instructions", "chevron.down"
 				}
 				ButtonFrame("mob-cap-boot-toggle-"+key, ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: toggleText}, func(mygostyle.Color) {
-					theme.Icon("sparkles", 14, p.AccentInk)
-					Label(MetaStrong, "Captain initialized", p.TextSecondary).Style(mygostyle.SingleLine(true))
-					Label(Meta, action, p.TextMuted).Style(mygostyle.SingleLine(true))
-					theme.Icon(chevron, 11, p.TextFaint)
+					theme.Icon("sparkles", 14, theme.Roles.AccentInk)
+					Label(MetaStrong, "Captain initialized", theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true))
+					Label(Meta, action, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true))
+					theme.Icon(chevron, 11, theme.Roles.TextFaint)
 				}).OnClick(func() {
 					mygo.Haptics.Selection()
 					if s != nil {
@@ -756,10 +755,10 @@ func renderMobileErrorBubble(st *state.AppState, p theme.Palette, threadID, key 
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Gap(6)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(6)).Children(func() {
-				theme.Icon("exclamationmark.triangle", 14, p.DangerInk).Style(mygostyle.NoShrink(true))
-				Label(MetaStrong, "Run ended with an error.", p.DangerInk)
+				theme.Icon("exclamationmark.triangle", 14, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
+				Label(MetaStrong, "Run ended with an error.", theme.Roles.DangerInk)
 			})
-			Label(Body, detail, p.TextSecondary)
+			Label(Body, detail, theme.Roles.TextSecondary)
 			if msg.ID != "" {
 				Button("err-retry-"+key, ButtonSpec{Label: "Retry"}).OnClick(func() {
 					mygo.Haptics.Selection()
@@ -803,11 +802,11 @@ func renderMobileErrorBanner(
 				Children(func() {
 					ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
 						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
-							theme.Icon("exclamationmark.triangle", 16, p.DangerInk).Style(mygostyle.NoShrink(true))
-							Label(RowTitle, title, p.DangerInk).Style(mygostyle.SingleLine(true))
+							theme.Icon("exclamationmark.triangle", 16, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
+							Label(RowTitle, title, theme.Roles.DangerInk).Style(mygostyle.SingleLine(true))
 						})
-						Label(Body, detail, p.TextSecondary)
-						Label(Meta, hint, p.TextMuted)
+						Label(Body, detail, theme.Roles.TextSecondary)
+						Label(Meta, hint, theme.Roles.TextMuted)
 					})
 
 					if state.ErrorNeedsModelsSettings(errMsg) {
@@ -960,13 +959,13 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 			).Children(func() {
 				ui.Icon(mobileNotifBellSVG).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.TextColor(tc.Ink))
 			})
-			Label(RowTitle, data.Title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			Label(RowTitle, data.Title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: tone, Label: data.StatusLabel})
 			chev := "chevron.right"
 			if expanded {
 				chev = "chevron.down"
 			}
-			theme.Icon(chev, 12, p.TextFaint).Style(mygostyle.NoShrink(true))
+			theme.Icon(chev, 12, theme.Roles.TextFaint).Style(mygostyle.NoShrink(true))
 		})
 
 		bodyInset := float32(14 + leadingSlot + rowGap)
@@ -978,7 +977,7 @@ func renderMobileNotificationCard(st *state.AppState, s *Shell, p theme.Palette,
 				}
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 14, 12, bodyInset), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
 					if data.Preview != "" {
-						Label(Meta, previews.Text(key, data.Preview), p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+						Label(Meta, previews.Text(key, data.Preview), theme.Roles.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 					}
 					crewPlaceMark(st, data.FromThreadID)
 				})
@@ -1042,18 +1041,18 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 					mygostyle.NoShrink(true),
 				).
 				Children(func() {
-					theme.Icon("sparkles", 18, p.AccentInk)
+					theme.Icon("sparkles", 18, theme.Roles.AccentInk)
 				})
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(4)).Children(func() {
 				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(6)).Children(func() {
-					Label(Caption, "Interactive Visual", p.AccentInk).Style(mygostyle.SingleLine(true))
+					Label(Caption, "Interactive Visual", theme.Roles.AccentInk).Style(mygostyle.SingleLine(true))
 					if vis.Version > 1 {
 						Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: fmt.Sprintf("v%d", vis.Version)})
 					}
 				})
-				Label(RowTitle, vis.Title, p.Text).Style(mygostyle.MaxLines(2))
+				Label(RowTitle, vis.Title, theme.Roles.Text).Style(mygostyle.MaxLines(2))
 				if vis.Description != "" {
-					Label(Meta, vis.Description, p.TextMuted).Style(mygostyle.MaxLines(2))
+					Label(Meta, vis.Description, theme.Roles.TextMuted).Style(mygostyle.MaxLines(2))
 				}
 			})
 		})
