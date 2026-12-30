@@ -320,10 +320,17 @@ func TestPhoneNoticeOverMessages(t *testing.T) {
 	sh.openThread(st, "th-1")
 	tt := newPhoneTester(st, sh)
 	defer tt.Close()
-	for _, want := range []string{"Newer messages couldn't be loaded", "the machine is not answering", "Try again"} {
+	for _, want := range []string{"The messages couldn't be loaded", "the machine is not answering", "Try again"} {
 		if !tt.HasText(want) {
 			t.Fatalf("a working chat lacks %q; texts=%q", want, tt.Texts())
 		}
+	}
+	st.ActiveMessages["th-1"] = []protocol.Message{{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}}
+	st.TouchThreadMessages("th-1")
+	st.Touch(state.DomainMessages)
+	tt.Frame()
+	if !tt.HasText("Newer messages couldn't be loaded") {
+		t.Fatalf("a chat with messages: %q", tt.Texts())
 	}
 	st.Connection = state.ConnReconnecting
 	st.Touch(state.DomainConnection)
