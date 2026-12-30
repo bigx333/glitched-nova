@@ -137,7 +137,7 @@ func TestInboxSwipe(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	var title string
 	for _, s := range tt.Texts() {
-		if r, ok := tt.Find(s); ok && strings.HasPrefix(s, "Settled thread ") && r.Y > 350 && r.Y < 600 {
+		if r, ok := tt.Find(s); ok && strings.HasPrefix(s, "Settled thread ") && !strings.Contains(s, ",") && r.Y > 350 && r.Y < 600 {
 			title = s
 			break
 		}
@@ -145,7 +145,61 @@ func TestInboxSwipe(t *testing.T) {
 	drag(title, 200)
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Back to inbox")
-	if len(hub.updated) != 1 || *hub.updated[0].Disposition != protocol.DispositionOpen || !strings.HasPrefix(title, "Settled thread "+strings.TrimPrefix(hub.updated[0].ID, "s")) {
+	if len(hub.updated) != 1 || *hub.updated[0].Disposition != protocol.DispositionOpen || "s"+strings.TrimPrefix(title, "Settled thread ") != hub.updated[0].ID {
 		t.Errorf("%q sent %+v", title, hub.updated)
+	}
+}
+
+// What starts to need the user shows at once if the list is at its top, and
+// moves nothing if it isn't.
+func TestInboxShowsWhatComesFirst(t *testing.T) {
+	st, sh, tt := settledPhone(500)
+	defer tt.Close()
+	for i := range st.Threads {
+		st.Threads[i].Settled, st.Threads[i].Disposition = false, protocol.DispositionOpen
+	}
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 100*time.Millisecond)
+	press(t, tt, "Filter Inbox")
+	wantTexts(t, tt, "Settled thread 0")
+
+	st.Threads[400].NeedsAttention = true
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Settled thread 400")
+	if y := sh.InboxScroll.Y(); y != 0 {
+		t.Errorf("what needs the user is %v above", y)
+	}
+
+	sh.InboxScroll.ScrollTo(0, 5000)
+	advanceFrames(tt, 300*time.Millisecond)
+	var title string
+	var was ui.Rect
+	for _, s := range tt.Texts() {
+		if r, ok := tt.Find(s); ok && strings.HasPrefix(s, "Settled thread ") && !strings.Contains(s, ",") && r.Y > 350 && r.Y < 600 {
+			title, was = s, r
+			break
+		}
+	}
+	st.Threads[401].NeedsAttention = true
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	if r, ok := tt.Find(title); !ok || r.Y < was.Y-1 || r.Y > was.Y+1 {
+		t.Errorf("%q went from %v to %v", title, was, r)
+	}
+}
+
+// A screen reader stops at a thread once.
+func TestInboxRowsReadOnce(t *testing.T) {
+	_, _, tt := settledPhone(5)
+	defer tt.Close()
+	n := 0
+	for _, a := range tt.AccessAll() {
+		if strings.Contains(a.Name, "Settled thread 3, ") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("a thread is read %d times", n)
 	}
 }

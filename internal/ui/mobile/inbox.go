@@ -158,7 +158,9 @@ func renderInboxList(st *state.AppState, s *Shell) {
 	}, func(_, _ inboxView) bool { return false }) // A row shows more than its thread.
 	items := ui.NewMemoFunc(func() []inboxItem { return view.Get().items }, slices.Equal)
 
-	ui.List(items.Get, func(it inboxItem) string { return it.key }, func(it inboxItem, _ ui.ListRow) {
+	ui.List(items.Get, func(it inboxItem) string { return it.key }, func(it inboxItem, row ui.ListRow) {
+		// Else a screen reader stops at it too, and reads what a row covers.
+		row.Element().Role(ui.RoleNone)
 		switch {
 		case it.id != "":
 			cardRow(ui.Column(), it.first, it.last).Children(func() {
@@ -189,7 +191,10 @@ func renderInboxList(st *state.AppState, s *Shell) {
 				})
 			})
 		}
-	}).EstimatedRowHeight(RowHeightTwoLine).Key("mobile-inbox-scroll").
+	}).EstimatedRowHeight(RowHeightTwoLine).
+		// At the top, what comes first shows. Further down, the rows in view stay.
+		KeepOffset(func() bool { return s.InboxScroll.Y() <= 0 }).
+		Key("mobile-inbox-scroll").
 		TrackScroll(s.InboxScroll).
 		PullToRefresh(s.Refreshing, func() { refreshAll(st, s) }).
 		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 96, ScreenMargin))
