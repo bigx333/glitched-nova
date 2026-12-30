@@ -22,8 +22,8 @@ func TestDrivePageIsOfItsHub(t *testing.T) {
 	was := pg.Drive.State
 
 	use := func(id string) {
-		st.ResetForHubSwitch()
-		st.ActiveHub.ID, st.DriveVolumes = id, volumes
+		st.SwitchToHub(state.HubProfileView{ID: id})
+		st.DriveVolumes = volumes
 		st.Navigate(state.Route{Kind: state.RouteDrive})
 		tt.Frame()
 		tt.Frame()
@@ -59,8 +59,8 @@ func TestDriveChangesStayOnTheirHub(t *testing.T) {
 	pg.OnBrowseFile = func(cb func(string)) { pick = cb }
 	click(t, tt, "Upload")
 	volumes := st.DriveVolumes
-	st.ResetForHubSwitch()
-	st.ActiveHub.ID, st.DriveVolumes = "b", volumes
+	st.SwitchToHub(state.HubProfileView{ID: "b"})
+	st.DriveVolumes = volumes
 	pick(file)
 	if n := len(bk.callsFor(protocol.MethodDriveWrite)); n != 0 {
 		t.Errorf("%d files uploaded to the other hub", n)

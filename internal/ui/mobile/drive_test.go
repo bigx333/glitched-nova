@@ -267,8 +267,7 @@ func TestPhoneDriveOfAnotherHub(t *testing.T) {
 		was, toasts := perHub(sh, newDriveUI), len(st.Toasts)
 		hub.hold = func(method string) {
 			if method == tc.method {
-				st.ResetForHubSwitch()
-				st.ActiveHub.ID = "next"
+				st.SwitchToHub(state.HubProfileView{ID: "next"})
 				st.Connection = state.ConnConnected
 				st.DriveVolumes = []protocol.DriveVolume{{ID: "other", Scope: protocol.DriveScopeUser, Name: "Of the next hub"}}
 				st.Notify()
@@ -496,8 +495,7 @@ func TestPhoneDriveKeepsDraftsOfItsHub(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	volumes := st.DriveVolumes
 	use := func(id string) {
-		st.ResetForHubSwitch()
-		st.ActiveHub.ID = id
+		st.SwitchToHub(state.HubProfileView{ID: id})
 		st.DriveVolumes = volumes
 		st.Notify()
 	}
