@@ -170,6 +170,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
+		renderHistoryNotice(st, s, threadID)
 		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
 				row := ui.Untrack(rows.Get).byKey[k]
@@ -239,7 +240,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 							theme.Spinner(IconTab, theme.Current().TextMuted)
 							Label(Body, "Loading messages…", mygostyle.Color{})
 						})
-					}, func() { renderChatEmpty(st, s, threadID) })
+					}, func() { renderNoMessages(st, s, threadID) })
 				})
 			})
 	})

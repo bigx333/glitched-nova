@@ -28,6 +28,12 @@ var (
 var (
 	// HoverFade fades background, border, and text colors on hover and press.
 	HoverFade = ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: MotionFast, Ease: EaseOut}})
+	// RowFade is HoverFade for rows, and the controls in them, of lists that
+	// are made anew while the pointer rests on them, as each update of an agent
+	// at work does to the sidebar. Hover shows at once and only fades away: a
+	// row made under the pointer would otherwise fade in from nothing each
+	// time, which flickers.
+	RowFade = s.Of(HoverFade, s.Hover(ui.Animate(nil)))
 	// PressFade is HoverFade plus shadows and pose, for controls that lift or scale on hover and press.
 	PressFade = ui.Animate(&ui.Transition{Colors: true, Shadow: true, Pose: true, Animation: ui.Animation{Duration: MotionFast, Ease: EaseOut}})
 	// SlideTransition moves and resizes a thumb or indicator to its new place.

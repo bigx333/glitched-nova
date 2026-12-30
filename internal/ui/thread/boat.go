@@ -21,7 +21,9 @@ func boatStatusChip(key string, status state.BoatStatus) ui.Element {
 	}).Key(key).Tooltip(status.Detail)
 }
 
-func wakeBoatHost(st *state.AppState, hostID string) {
+// WakeBoatHost wakes hostID, or connects to it if it is awake, and says why if
+// that fails.
+func WakeBoatHost(st *state.AppState, hostID string) {
 	if st == nil || st.Backend == nil || hostID == "" || st.IsBoatWaking(hostID) {
 		return
 	}
@@ -65,7 +67,7 @@ func renderBoatStatus(st *state.AppState, hostID string) {
 		theme.Button("boat-wake-"+hostID, theme.ButtonSpec{
 			Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: label, Tooltip: tip,
 		}).OnClick(func() {
-			wakeBoatHost(st, hostID)
+			WakeBoatHost(st, hostID)
 		})
 	})
 }
@@ -162,7 +164,7 @@ func renderBoatSleepBanner(st *state.AppState, threadID string, hasEntries func(
 						Size:    theme.SizeCompact,
 						Label:   btnLabel,
 					}).OnClick(func() {
-						wakeBoatHost(st, hostID)
+						WakeBoatHost(st, hostID)
 					})
 				}
 			})

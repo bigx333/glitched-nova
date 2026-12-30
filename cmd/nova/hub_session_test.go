@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -509,5 +510,29 @@ func TestClosingTheWindowAsksWhileItIsStillThere(t *testing.T) {
 	e = &mygo.CloseEvent{}
 	if g.windowClose(e); e.DefaultPrevented() {
 		t.Fatal("asks again after the user agreed")
+	}
+}
+
+// A hub that can't reach a thread's machine says that its answer is a copy, also
+// as it has nothing newer than the app, which then shows its own copy.
+func TestCopyOfTheHubStaysACopy(t *testing.T) {
+	hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+		switch {
+		case method != protocol.MethodMessageList:
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnsupported, method, false)
+		case n == 1:
+			return protocol.MessageListResult{Messages: []protocol.Message{{ID: "m", ThreadID: "t", Role: protocol.RoleUser, Text: "hello", CreatedAt: time.Now()}}, HighSeq: 7}, nil
+		}
+		return protocol.MessageListResult{HighSeq: 7, Unchanged: true, Cached: n == 2}, nil
+	})
+	b, _, _ := hub.dial(t)
+	b.SetClientCachePath(filepath.Join(t.TempDir(), client.ClientCacheFileName))
+	b.SetActiveHubKey("hub")
+	defer b.CloseClientCache()
+	for i, want := range []bool{false, true, false} {
+		res, err := b.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: "t", Limit: 200})
+		if err != nil || len(res.Messages) != 1 || res.Cached != want {
+			t.Fatalf("answer %d: %d messages, cached %v, %v; want 1, %v", i+1, len(res.Messages), res.Cached, err, want)
+		}
 	}
 }
