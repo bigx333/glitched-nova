@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	mygostyle "github.com/egoist/mygo/style"
@@ -176,7 +177,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 				row := ui.Untrack(rows.Get).byKey[k]
 				if row.call.title != "" {
 					call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
-					ui.Dynamic(func() { renderToolCall(theme.Current(), k, call.Get()) })
+					ui.Dynamic(func() { renderToolCall(st, s, theme.Current(), threadID, k, call.Get()) })
 					return
 				}
 				// The gap above a row is its own: the calls of a group have none.
@@ -379,7 +380,7 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 		head := ui.Row().Key("m-hdr-"+key).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(6, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
 			Role(ui.RoleButton).
-			Label(func() string { return clusterLabel(statsFn()) }).
+			Label(func() string { return statsFn().Label() }).
 			Expanded(isOpen).
 			OnClick(func() {
 				mygo.Haptics.Selection()
@@ -406,7 +407,7 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 				default:
 					StatusGlyph(StatusSettled)
 				}
-				Label(MetaStrong, clusterLine(stats), ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				Label(MetaStrong, stats.Label(), ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			})
 			ui.DynamicOn(isOpen, func(open bool) {
 				chev := "chevron.right"
@@ -419,69 +420,74 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 	})
 }
 
-// clusterLine is the line for a cluster, short enough for the narrowest phone.
-// It tells of failures also while other calls run, which the glyph shows.
-func clusterLine(s timeline.ClusterStats) string {
-	if s.Failed == 0 {
-		return s.Label()
-	}
-	return timeline.ClusterStats{Total: s.Total, Failed: s.Failed}.Label()
-}
-
-// clusterLabel is clusterLine for assistive technology, which hears no glyph.
-func clusterLabel(s timeline.ClusterStats) string {
-	if s.Failed > 0 && s.Running > 0 {
-		return fmt.Sprintf("%s · %d running", clusterLine(s), s.Running)
-	}
-	return clusterLine(s)
-}
-
-// toolCall is what the phone shows of a tool call.
+// toolCall is what the phone's chat shows of a tool call.
 type toolCall struct {
-	title, detail, err string
-	phase              protocol.TurnItemPhase
-	last               bool // in its group
+	id, title, detail, err string
+	failure, took          string
+	phase                  protocol.TurnItemPhase
+	last                   bool // in its group
+	more                   bool // a tap shows it
 }
 
 func newToolCall(it protocol.TurnItem) toolCall {
-	title := nonEmpty(it.Title, nonEmpty(it.ToolName, nonEmpty(string(it.Kind), "Tool")))
-	if state.IsVisualPreviewTool(it.ToolName) {
-		title = "Previewed visual"
-		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-			title = "Previewing visual"
-		}
+	call := toolCall{id: it.ID, title: timeline.ToolTitle(it), detail: it.InputSummary, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
+	if it.DurationMs > 0 {
+		call.took = timeline.FormatDuration(it.DurationMs)
 	}
-	return toolCall{title: title, detail: it.InputSummary, err: it.Error, phase: it.Phase}
+	call.more = it.ID != "" && (it.Kind == protocol.TurnItemCommand || it.InputSummary != "" || it.Error != "" ||
+		it.OutputPreview != "" || it.JournalLength > 0 || len(it.TouchedPaths) > 0)
+	return call
+}
+
+// label names the button of a call.
+func (c toolCall) label() string {
+	parts := slices.DeleteFunc([]string{c.title, c.detail, c.failure, c.took}, func(s string) bool { return s == "" })
+	return strings.Join(parts, ", ")
 }
 
 // renderToolCall is one tool call of an open group: a status glyph, the title,
-// the argument in mono on a second line, and why it failed.
-func renderToolCall(p theme.Palette, key string, call toolCall) {
+// how it failed and how long it took, the argument in mono on a second line, and
+// why it failed. A tap shows all of it (toolSheet).
+func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key string, call toolCall) {
 	cardSlice(ui.Column().Key("m-"+key), func() bool { return false }, func() bool { return call.last }).Children(func() {
 		theme.Divider().Style(mygostyle.Margin(0, 0, 0, ScreenMargin+IconRow+rowGap))
-		ui.Row().
-			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(10, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
-			Children(func() {
-				switch call.phase {
-				case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
-					StatusGlyph(StatusRunning)
-				case protocol.TurnPhaseDone:
-					StatusGlyph(StatusSettled)
-				case protocol.TurnPhaseFailed:
-					failedGlyph(p)
-				default:
-					StatusGlyph(StatusIdle)
-				}
-				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-					Label(MetaStrong, call.title, p.Text).Style(mygostyle.SingleLine(true))
-					if call.detail != "" {
-						Label(Mono, call.detail, p.TextMuted).Style(mygostyle.SingleLine(true))
+		row := ui.Row().
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(10, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center))
+		if call.more {
+			PressFill(row, theme.Palette{}).Key("m-more-" + key).Role(ui.RoleButton).Label(call.label()).OnClick(func() {
+				mygo.Haptics.Selection()
+				s.openToolCall(threadID, call.id)
+			})
+		}
+		row.Children(func() {
+			switch call.phase {
+			case protocol.TurnPhaseRunning, protocol.TurnPhaseForming:
+				StatusGlyph(StatusRunning)
+			case protocol.TurnPhaseDone:
+				StatusGlyph(StatusSettled)
+			case protocol.TurnPhaseFailed:
+				failedGlyph(p)
+			default:
+				StatusGlyph(StatusIdle)
+			}
+			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
+					Label(MetaStrong, call.title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					if call.failure != "" {
+						Label(MetaStrong, call.failure, p.DangerInk).Style(mygostyle.NoShrink(true))
 					}
-					if call.err != "" {
-						Label(Mono, call.err, p.DangerInk).Style(mygostyle.MaxLines(3))
+					if call.took != "" {
+						theme.Tabular(Label(Meta, call.took, p.TextMuted)).Style(mygostyle.NoShrink(true))
 					}
 				})
+				if call.detail != "" {
+					Label(Mono, call.detail, p.TextMuted).Style(mygostyle.SingleLine(true))
+				}
+				if call.err != "" {
+					Label(Mono, call.err, p.DangerInk).Style(mygostyle.MaxLines(3))
+				}
 			})
+		})
 	})
 }
 

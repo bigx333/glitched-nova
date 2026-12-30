@@ -803,6 +803,19 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			g.tap("6 tool actions · 1 failed · 1 running")
 		}},
+		{name: "chat-tool-call", setup: func(g *mobileGallery) {
+			openChat(galWorking)(g)
+			g.settle()
+			g.tap("6 tool actions · 1 failed · 1 running")
+			g.settle()
+			items := g.st.ActiveTurnItems[galWorking]
+			i := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == "gt-3" })
+			items[i].DurationMs, items[i].InputSummary = 12400, "go test -count=1 -run TestPulls ./internal/ui/pages/"
+			items[i].TouchedPaths = []string{"internal/ui/pages/pulls_test.go"}
+			items[i].OutputPreview = "--- FAIL: TestPullsQueueOrder (0.02s)\n    pulls_test.go:88: queue is [41 40], want [40 41]\nFAIL\tglitched-nova/internal/ui/pages\t3.412s"
+			g.sh.openToolCall(galWorking, "gt-3")
+			g.st.Touch(state.DomainData)
+		}},
 		{name: "chat-error", setup: openChat(galFailed)},
 		{name: "chat-setup-progress", setup: pendingLaunch(false)},
 		{name: "chat-setup-failed", setup: pendingLaunch(true)},
