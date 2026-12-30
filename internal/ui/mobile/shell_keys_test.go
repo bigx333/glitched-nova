@@ -111,6 +111,20 @@ func TestPhoneCtrlGoesWithItsLink(t *testing.T) {
 	p.sent("c")
 }
 
+// A link that takes no keys any more is replaced, though it still shows output.
+func TestPhoneShellThatTakesNoKeys(t *testing.T) {
+	p, sh := openShellPhone(t)
+	p.hub.see(func() { p.hub.conns["term_a"].deaf = true; p.hub.opened = nil })
+	sh.Term.Peek().Send([]byte("lost"))
+	p.wait("a new link", func() bool {
+		return p.typed("term_a") == "" && func() (n int) { p.hub.see(func() { n = len(p.hub.opened) }); return }() == 1
+	})
+	p.shows("term_a")
+	sh.Term.Peek().Send([]byte("ls"))
+	p.sent("ls")
+	p.openedOnly("term_a")
+}
+
 func TestPhoneFindsTextInAShell(t *testing.T) {
 	p, sh := openShellPhone(t)
 	p.hub.conns["term_a"].out <- "apple\r\npear\r\napple\r\n"

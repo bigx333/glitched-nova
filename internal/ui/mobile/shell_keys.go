@@ -28,7 +28,7 @@ func renderShellKeys(sh *phoneShell) {
 		ui.DynamicOn(sh.Ctrl.Get, func(held bool) {
 			ChoiceChip("mobile-shell-key-ctrl", ChoiceChipSpec{Label: "Ctrl", Selected: held}).OnClick(func() {
 				mygo.Haptics.Selection()
-				sh.HoldCtrl(!held)
+				sh.ToggleCtrl()
 			})
 		})
 		key("left", "", "arrow.left", "Left", typed(terminals.KeyLeft))

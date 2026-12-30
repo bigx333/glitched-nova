@@ -37,6 +37,7 @@ func TestHeldCtrlGoesToTheNextKey(t *testing.T) {
 		{"F5", []string{hold, "\x1b[15~", "d"}, "\x1b[15~ d", 1},
 		{"F1", []string{hold, "\x1bOP", "d"}, "\x1bOP d", 1},
 		{"Alt+x", []string{hold, "\x1bx", "d"}, "\x1bx d", 1},
+		{"Alt+Shift+P", []string{hold, "\x1bP", "d"}, "\x1bP d", 1},
 		{"what was typed before", []string{"d", hold, "c"}, "d \x03", 1},
 		{"let go", []string{hold, release, "c"}, "c", 0},
 		{"the terminal's answers", []string{hold, "\x1b[?1;2c", "\x1b[I", "\x1b[O", "\x1b[12;40R", "\x1b[0n", "\x1b]11;rgb:0/0/0\x1b\\", "\x1b[<0;1;1M", "c"},

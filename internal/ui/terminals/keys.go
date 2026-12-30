@@ -40,7 +40,7 @@ func (s *Session) Press(k Key) {
 // shell needs Target.ScreenKeys.
 func (s *Session) HoldCtrl(on bool) {
 	t := s.Term.Peek()
-	if t == nil || s.keys == nil || s.Ctrl.Peek() == on {
+	if t == nil || s.keys == nil || s.holdsCtrl() == on {
 		return
 	}
 	s.Ctrl.Set(on)
@@ -50,6 +50,14 @@ func (s *Session) HoldCtrl(on bool) {
 		n = s.holds
 	}
 	t.Send(strconv.AppendInt([]byte(s.keys.mark), int64(n), 10))
+}
+
+// ToggleCtrl holds Ctrl, or lets go of it.
+func (s *Session) ToggleCtrl() { s.HoldCtrl(!s.holdsCtrl()) }
+
+// holdsCtrl is Ctrl, which may not have heard yet that a key used it.
+func (s *Session) holdsCtrl() bool {
+	return s.Ctrl.Peek() && s.keys != nil && s.keys.spent.Load() != int64(s.holds)
 }
 
 // PasteText types text into the shell as a paste, which Ctrl doesn't change.
@@ -66,6 +74,7 @@ func (s *Session) PasteText(text string) {
 type shellKeys struct {
 	appCursor atomic.Bool    // the program wants the arrows as a full-screen one does
 	used      func(hold int) // the held Ctrl went to a key
+	spent     atomic.Int64   // the last hold that did
 	mark      string         // begins a mark; nobody else knows it
 	hold      int            // the number of the hold, or 0
 
@@ -100,8 +109,11 @@ func (k *shellKeys) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// run sends what was typed to the shell, until that fails or stop.
-func (k *shellKeys) run(shell io.Writer) {
+// run sends what was typed to the shell until that fails or stop. It closes the
+// shell's link then: one that takes no keys is of no use, and the view of a
+// closed one can attach again.
+func (k *shellKeys) run(shell io.WriteCloser) {
+	defer func() { _ = shell.Close() }()
 	for {
 		k.mu.Lock()
 		for len(k.queue) == 0 && k.err == nil {
@@ -112,7 +124,10 @@ func (k *shellKeys) run(shell io.Writer) {
 			return
 		}
 		p := k.queue[0]
-		k.queue = k.queue[1:]
+		k.queue[0] = nil
+		if k.queue = k.queue[1:]; len(k.queue) == 0 {
+			k.queue = nil
+		}
 		k.mu.Unlock()
 		if _, err := shell.Write(p); err != nil {
 			k.stop(err)
@@ -131,13 +146,14 @@ func (k *shellKeys) stop(err error) {
 
 // escapeKey matches the keys that begin with Esc. What else does is the
 // terminal's answer to a program, or the mouse.
-var escapeKey = regexp.MustCompile(`^\x1b(O.|\[[0-9;:]*[~A-FHPQSZu]|[^\[\]OPX^_])$`)
+var escapeKey = regexp.MustCompile(`^\x1b(O.|\[[0-9;:]*[~A-FHPQSZu]|.)$`)
 
 // typed returns what p is with Ctrl, if it is held and p is a key.
 func (k *shellKeys) typed(p []byte) []byte {
 	if k.hold == 0 || len(p) == 0 || p[0] == 0x1b && len(p) > 1 && !escapeKey.Match(p) {
 		return p
 	}
+	k.spent.Store(int64(k.hold))
 	k.used(k.hold)
 	k.hold = 0
 	switch c := p[0]; {
