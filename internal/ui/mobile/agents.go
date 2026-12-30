@@ -494,14 +494,25 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 
 	s.NewCaptainProviderID, s.NewCaptainModelID = listedMobileModel(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID)
 
-	if s.NewCaptainEffort == "" {
-		s.NewCaptainEffort = protocol.EffortMedium
-	}
 	s.NewCaptainPermission = protocol.PermissionFullAccess
-	if s.NewCaptainSpeed != protocol.ModelSpeedStandard {
-		if mod, ok := findMobileModelInfo(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID); !ok || !modelSupportsSpeed(mod, s.NewCaptainSpeed) {
-			s.NewCaptainSpeed = protocol.ModelSpeedStandard
+	s.fitCaptainModel(st)
+}
+
+// fitCaptainModel replaces an effort and a speed that the chosen model doesn't
+// have, so that the sheet shows what it launches.
+func (s *Shell) fitCaptainModel(st *state.AppState) {
+	efforts := thread.EffortChoices(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID)
+	has := func(e protocol.ReasoningEffort) bool {
+		return slices.ContainsFunc(efforts, func(c thread.EffortChoice) bool { return c.ID == e })
+	}
+	if !has(s.NewCaptainEffort) {
+		s.NewCaptainEffort = protocol.EffortMedium
+		if len(efforts) > 0 && !has(protocol.EffortMedium) {
+			s.NewCaptainEffort = efforts[0].ID
 		}
+	}
+	if mod, ok := findMobileModelInfo(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID); !ok || !modelSupportsSpeed(mod, s.NewCaptainSpeed) {
+		s.NewCaptainSpeed = protocol.ModelSpeedStandard
 	}
 }
 
@@ -534,11 +545,7 @@ func selectMobileCaptainHost(st *state.AppState, s *Shell, hostID string) {
 		s.NewCaptainProjectID = ""
 	}
 	s.NewCaptainProviderID, s.NewCaptainModelID = listedMobileModel(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID)
-	if s.NewCaptainSpeed != protocol.ModelSpeedStandard {
-		if mod, ok := findMobileModelInfo(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID); !ok || !modelSupportsSpeed(mod, s.NewCaptainSpeed) {
-			s.NewCaptainSpeed = protocol.ModelSpeedStandard
-		}
-	}
+	s.fitCaptainModel(st)
 
 	s.loadHostProviders(st, s.NewCaptainHostID)
 	s.touch()
@@ -726,9 +733,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 										mygo.Haptics.Selection()
 										s.NewCaptainProviderID = mod.ProviderID
 										s.NewCaptainModelID = mod.ID
-										if s.NewCaptainSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, s.NewCaptainSpeed) {
-											s.NewCaptainSpeed = protocol.ModelSpeedStandard
-										}
+										s.fitCaptainModel(st)
 										s.touch()
 									})
 								}

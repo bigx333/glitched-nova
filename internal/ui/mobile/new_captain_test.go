@@ -146,14 +146,25 @@ func TestNewCaptainWorktreeGone(t *testing.T) {
 	if !tt.HasText("The worktree is gone") {
 		t.Errorf("texts=%q", tt.Texts())
 	}
-	for _, a := range tt.AccessAll() {
-		if a.Name == "Launch Captain" && !a.Disabled {
-			t.Error("it can be launched")
-		}
+	if a, ok := tt.AccessByRole(ui.RoleButton, "Launch Captain"); !ok || !a.Disabled {
+		t.Errorf("Launch Captain is there: %v, and can be pressed", ok)
 	}
 	press(t, tt, "Worktree and branch, The worktree is gone")
 	advanceFrames(tt, time.Second)
 	if p := sh.newCaptainParams(st); p.WorktreeMode != "worktree" {
 		t.Errorf("then it works in a %q", p.WorktreeMode)
+	}
+}
+
+// The sheet launches what it shows: another model may lack the effort and speed.
+func TestNewCaptainFitsItsModel(t *testing.T) {
+	hub, st, sh, tt := captainPhone(t)
+	press(t, tt, "Fast")
+	sh.NewCaptainEffort = "none-such"
+	advanceFrames(tt, time.Second)
+	press(t, tt, "Model X, "+mobileModelRowSubtitle(st, "", protocol.ModelInfo{ID: "x", ProviderID: "codex"}))
+	advanceFrames(tt, time.Second)
+	if got := launchedCaptain(t, hub, tt); got.ModelID != "x" || got.Effort != protocol.EffortMedium || got.Speed != protocol.ModelSpeedStandard {
+		t.Errorf("launched %q with effort %q and speed %q", got.ModelID, got.Effort, got.Speed)
 	}
 }
