@@ -1,0 +1,241 @@
+package mobile
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/thread"
+)
+
+// threadWorkUI is the sheet that switches the branch and the worktree of a
+// thread. Unlike the one of a new chat, it does what is tapped at once.
+type threadWorkUI struct {
+	sheet  *ui.Signal[bool]
+	search *ui.Signal[string]
+	git    *ui.Signal[*threadGit] // replaced, never changed
+	thread string                 // that it was opened for
+}
+
+// threadGit is what Git says of the folder of a thread.
+type threadGit struct {
+	folder projectFolder
+	asking bool
+	thread.ProjectGit
+}
+
+func newThreadWorkUI() *threadWorkUI {
+	return &threadWorkUI{sheet: ui.NewSignal(false), search: ui.NewSignal(""), git: ui.NewSignal(&threadGit{})}
+}
+
+// threadWork is where a thread works.
+type threadWork struct {
+	th     protocol.Thread
+	folder projectFolder
+	proj   *protocol.Project // nil if there is none, or the thread stays where it is
+	asleep bool              // its machine, so that Git isn't asked
+}
+
+// threadWorkOf returns ok if the thread has a branch or a worktree to switch.
+func threadWorkOf(st *state.AppState, threadID string) (w threadWork, ok bool) {
+	th, ok := chatThread(st, threadID)
+	if !ok || th.Archived || st.PendingLaunch(threadID) != nil || state.IsPendingLaunchID(threadID) {
+		return w, false
+	}
+	host, root := panes.ThreadFolder(st, threadID)
+	if st.SameHost(host, "") {
+		host = "" // which has several names
+	}
+	w = threadWork{th: *th, folder: projectFolder{st.ActiveHub.ID, host, root}, asleep: st.BoatHostStatus(host).DeferReads}
+	if i := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == th.ProjectID }); i >= 0 && !fixedPlacement(st, threadID) {
+		w.proj = &st.Projects[i]
+	}
+	return w, root != "" && (th.ProjectID != "" || th.Branch != "")
+}
+
+// place names the folder and the branch.
+func (w threadWork) place() string {
+	at := "Current checkout"
+	if w.th.WorktreeMode == "worktree" || w.th.WorktreeMode == "existing_worktree" {
+		at = thread.WorktreeShortName(protocol.Worktree{Path: w.folder.root})
+	}
+	if w.th.ProjectID == "" {
+		at = ""
+	}
+	return strings.Trim(at+" · "+w.th.Branch, " ·")
+}
+
+func (u *threadWorkUI) ask(st *state.AppState, folder projectFolder) {
+	git := *u.git.Peek()
+	if git.folder != folder {
+		git = threadGit{folder: folder}
+	}
+	git.asking = true
+	u.git.Set(&git)
+	var answer thread.ProjectGit
+	runOnHubWithTimeout(st, 5*time.Second, func(ctx context.Context, hub state.Backend) error {
+		answer = thread.LookUpProjectGit(ctx, hub, folder.host, folder.root)
+		return nil
+	}, func(error) {
+		git := *u.git.Peek()
+		if git.folder != folder {
+			return
+		}
+		git.asking = false
+		if answer.Known || answer.OneFolder || !git.Known {
+			git.ProjectGit = answer // Otherwise the last one is better than nothing.
+		}
+		u.git.Set(&git)
+	})
+}
+
+// renderThreadWorkButton opens the sheet for the chat's thread.
+func renderThreadWorkButton(st *state.AppState, s *Shell, threadID string) {
+	workButton(func() string { return threadWorkPlace(st, threadID) }, func() {
+		w, ok := threadWorkOf(st, threadID)
+		if !ok {
+			return
+		}
+		u := perHub(s, newThreadWorkUI)
+		u.thread = threadID
+		if !w.asleep {
+			u.ask(st, w.folder)
+		}
+		u.search.Set("")
+		u.sheet.Set(true)
+	})
+}
+
+func threadWorkPlace(st *state.AppState, threadID string) string {
+	_ = st.Track(state.DomainThreads, state.DomainData)
+	w, ok := threadWorkOf(st, threadID)
+	if !ok {
+		return ""
+	}
+	return w.place()
+}
+
+func renderThreadWorkSheet(st *state.AppState, s *Shell) {
+	u := perHub(s, newThreadWorkUI)
+	shown := func() (threadWork, bool) {
+		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+		_ = s.track()
+		if s.currentChatThreadID(st) != u.thread {
+			return threadWork{}, false
+		}
+		return threadWorkOf(st, u.thread)
+	}
+	// It closes when another chat opens or the thread goes. When the thread moves
+	// meanwhile, Git is asked about its new folder.
+	ui.Watch(func() projectFolder {
+		if !u.sheet.Get() {
+			return projectFolder{}
+		}
+		if w, ok := shown(); ok {
+			return w.folder
+		}
+		return projectFolder{hub: "gone"}
+	}, func(now, _ projectFolder) {
+		if !u.sheet.Peek() {
+			return
+		}
+		w, ok := shown()
+		switch {
+		case !ok:
+			u.sheet.Set(false)
+		case !w.asleep && u.git.Peek().folder != now:
+			u.ask(st, now)
+		}
+	})
+	Sheet(u.sheet, SheetSpec{Detents: []float32{0.78}, Title: "Worktree and branch"}, func() {
+		git := func(w threadWork) threadGit {
+			if g := u.git.Get(); g.folder == w.folder {
+				return *g
+			}
+			return threadGit{}
+		}
+		worktrees := func(w threadWork) []protocol.Worktree {
+			if w.proj == nil {
+				return nil
+			}
+			return worktreesFor(st, protocol.ThreadCreateParams{HostID: w.folder.host, ProjectID: w.proj.ID})
+		}
+		workSheetBody(u.search, func() int {
+			w, ok := shown()
+			if !ok {
+				return 0
+			}
+			return len(worktrees(w)) + len(thread.BranchChoices(w.th.Branch, git(w).Branches))
+		}, func(l *workList) {
+			if w, ok := shown(); ok {
+				renderThreadWorkChoices(st, u, w, git(w), worktrees(w), l)
+			}
+		})
+	})
+}
+
+func renderThreadWorkChoices(st *state.AppState, u *threadWorkUI, w threadWork, git threadGit, wts []protocol.Worktree, l *workList) {
+	// act does what was tapped, for the thread as it is then.
+	act := func(do func(run state.RunCall)) {
+		u.sheet.Set(false)
+		do(phoneRunCall(st))
+	}
+	current := cmp.Or(w.th.Branch, git.Branches.Current)
+	branches := thread.BranchChoices(current, git.Branches)
+	note := func(b string) string {
+		if w.proj != nil && b == w.proj.DefaultBranch {
+			return "default"
+		}
+		return ""
+	}
+	l.branches("work-branches", "Branch", branches, note, current, func(b string) {
+		act(func(run state.RunCall) { st.SwitchBranch(run, w.th.ID, w.folder.root, b) })
+	})
+	if why := missingBranches(w, git); why != "" && l.query == "" {
+		l.listed = true
+		Label(Meta, why, style.Color{}).Style(style.Padding(0, 4))
+	}
+	if w.proj == nil {
+		return
+	}
+	mode, path := w.th.WorktreeMode, ""
+	if mode == "worktree" || mode == "existing_worktree" {
+		path = w.folder.root
+	}
+	// The hub gives a thread one worktree of its own.
+	l.folders(mode != "worktree" && !git.OneFolder, wts, mode, path, func(to string, wt protocol.Worktree) {
+		act(func(run state.RunCall) {
+			if to == mode && wt.Path == "" || wt.Path != "" && wt.Path == path {
+				return // It works there already.
+			}
+			base := w.proj.DefaultBranch
+			if wt.Path != "" {
+				base = wt.Branch
+			}
+			st.MoveThreadToProject(run, w.th.ID, w.proj.ID, to, wt.Path, base, nil)
+		})
+	})
+}
+
+// missingBranches says why the sheet doesn't list all branches of the folder.
+func missingBranches(w threadWork, git threadGit) string {
+	switch {
+	case git.Known && !git.OneFolder:
+		return ""
+	case w.asleep:
+		return "The machine is asleep, so its branches can't be listed."
+	case git.asking:
+		return "Loading branches…"
+	case git.OneFolder:
+		return "The folder has no Git repository, or one without a commit."
+	}
+	return "The branches couldn't be loaded."
+}

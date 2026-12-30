@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -186,20 +187,38 @@ func (s *AppState) makeCaptain(hub Backend, run RunCall, threadID, hostID, title
 	})
 }
 
-// MoveThreadToProject moves a thread to a project, or to none.
-func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, baseBranch string) {
+// SwitchBranch checks branch out in folder, which the thread works in. The hub's
+// Git refuses when that would overwrite uncommitted changes.
+func (s *AppState) SwitchBranch(run RunCall, threadID, folder, branch string) {
+	s.TryThreadChange(run, threadID, "Could not switch to "+branch, func(th *protocol.Thread) { th.Branch = branch }, func(cur *protocol.Thread, tried, was protocol.Thread) {
+		if cur.Branch == tried.Branch {
+			cur.Branch = was.Branch
+		}
+	}, func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{WorktreePath: folder, ThreadID: threadID, Branch: branch}, nil)
+	})
+}
+
+// MoveThreadToProject has the thread work in a project, or in none if projectID
+// is "". The mode is that of ThreadUpdateParams, and worktreePath the folder of
+// an existing worktree. The function moved, if any, is told of the success.
+func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, worktreePath, baseBranch string, moved func()) {
 	if s == nil || threadID == "" {
 		return
 	}
 	hub, run := s.OnHub(run)
 	pid := strings.TrimSpace(projectID)
 	md := strings.TrimSpace(mode)
+	wp := strings.TrimSpace(worktreePath)
 	bb := strings.TrimSpace(baseBranch)
 
 	params := protocol.ThreadUpdateParams{
 		ID:           threadID,
 		ProjectID:    &pid,
 		WorktreeMode: &md,
+	}
+	if wp != "" {
+		params.WorktreePath = &wp
 	}
 	if bb != "" {
 		params.BaseBranch = &bb
@@ -224,12 +243,13 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, b
 		return nil
 	}, func(err error) {
 		if err != nil {
-			s.PushToast(ToastError, "Failed to move thread", err.Error())
+			s.PushToast(ToastError, "Workspace update failed", err.Error())
 			return
 		}
 		if updated.ID == "" {
 			updated.ID = threadID
 		}
+		// Preserve cached fields if a minimal test backend returned only ID.
 		if prev, ok := s.FindThread(threadID); ok {
 			if updated.Title == "" {
 				updated.Title = prev.Title
@@ -246,20 +266,44 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, b
 			if updated.WorktreeMode == "" && md != "" {
 				updated.WorktreeMode = md
 			}
+			if updated.WorktreePath == "" && wp != "" {
+				updated.WorktreePath = wp
+			}
+			if updated.Branch == "" && bb != "" {
+				updated.Branch = bb
+			}
 		}
 		s.UpsertThread(updated)
 		if refreshed {
 			s.Worktrees = refreshedWTs
 			s.Touch(DomainData)
 		}
-		dest := "Scratch"
+		if moved != nil {
+			moved()
+		}
+		summary := "Moved to Scratch workspace"
 		if updated.ProjectID != "" {
-			dest = updated.ProjectID
-			if i := slices.IndexFunc(s.Projects, func(pr protocol.Project) bool { return pr.ID == dest && pr.Name != "" }); i >= 0 {
-				dest = s.Projects[i].Name
+			projName := updated.ProjectID
+			for _, pr := range s.Projects {
+				if pr.ID == updated.ProjectID {
+					projName = pr.Name
+					break
+				}
+			}
+			switch updated.WorktreeMode {
+			case "checkout":
+				summary = "Checkout · " + projName
+			case "existing_worktree", "worktree":
+				if updated.WorktreePath != "" {
+					summary = "Worktree · " + filepath.Base(updated.WorktreePath)
+				} else {
+					summary = "Worktree · " + projName
+				}
+			default:
+				summary = projName
 			}
 		}
-		s.PushToast(ToastSuccess, "Thread moved", dest)
+		s.PushToast(ToastSuccess, "Workspace updated", summary)
 	})
 }
 

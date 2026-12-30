@@ -902,6 +902,10 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "work-sheet", setup: workScene(390, 844, "")},
 		{name: "work-sheet-small", setup: workScene(320, 640, "")},
 		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
+		{name: "thread-work", setup: threadWorkScene(390, 844, true)},
+		{name: "thread-work-large", setup: threadWorkScene(430, 932, true)},
+		{name: "thread-work-small", setup: threadWorkScene(320, 640, true)},
+		{name: "thread-work-chat-small", setup: threadWorkScene(320, 640, false)},
 		{name: "work-picked-small", setup: func(g *mobileGallery) {
 			workScene(320, 640, "")(g)
 			g.sh.pickWork(g.st, func(w *WorkPick) { w.Branch = "feature/a-long-name-for-a-branch" })

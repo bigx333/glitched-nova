@@ -105,23 +105,29 @@ func (s *Shell) workPlace(st *state.AppState, p protocol.ThreadCreateParams) str
 
 // renderWorkButton opens the choice of the worktree and branch of a new chat.
 func renderWorkButton(st *state.AppState, s *Shell) {
+	workButton(func() string {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = s.track()
+		return s.workPlace(st, s.newThreadParams(st))
+	}, func() {
+		p := s.newThreadParams(st)
+		if s.worktreeGone(st, p) {
+			s.pickWork(st, func(w *WorkPick) { w.Mode, w.Path, w.Created = "", "", 0 })
+		}
+		s.askProjectGit(st, folderOf(st, p.HostID, p.ProjectID)) // there may be new branches
+		s.workSearch.Set("")
+		s.workSheet.Set(true)
+	})
+}
+
+func workButton(place func() string, open func()) {
 	btn := ui.Row().Key("mobile-work-btn").
 		Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center), style.Radius(RadiusControl), style.NoShrink(true)).
 		Role(ui.RoleButton).
-		Label(func() string {
-			_ = st.Track(state.DomainThreads, state.DomainData)
-			_ = s.track()
-			return "Worktree and branch " + s.workPlace(st, s.newThreadParams(st))
-		}).
+		Label(func() string { return "Worktree and branch " + place() }).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			p := s.newThreadParams(st)
-			if s.worktreeGone(st, p) {
-				s.pickWork(st, func(w *WorkPick) { w.Mode, w.Path, w.Created = "", "", 0 })
-			}
-			s.askProjectGit(st, folderOf(st, p.HostID, p.ProjectID)) // there may be new branches
-			s.workSearch.Set("")
-			s.workSheet.Set(true)
+			open()
 		})
 	PressFill(btn, theme.Palette{}).Children(func() {
 		theme.Icon("arrow.triangle.branch", IconRow, style.Palette.TextMuted)
@@ -150,24 +156,37 @@ func renderWorkSheet(st *state.AppState, s *Shell) {
 		}
 	})
 	Sheet(s.workSheet, SheetSpec{Detents: []float32{0.78}, Title: "Worktree and branch"}, func() {
-		ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.Gap(12)).Children(func() {
-			ui.Show(func() bool {
-				p, proj := shown()
-				if proj == nil {
-					return false
-				}
-				primary, worktree := thread.BaseBranchMenuGroups(st, proj, s.gitOf(st, p).Branches, p.BaseBranch)
-				return len(worktreesFor(st, p))+len(primary)+len(worktree) > 8
-			}, func() {
-				sheetInset().Children(func() {
-					searchField("mobile-work-search", s.workSearch, "Search worktrees and branches…", "Search worktrees and branches")
-				})
+		workSheetBody(s.workSearch, func() int {
+			p, proj := shown()
+			if proj == nil {
+				return 0
+			}
+			primary, worktree := thread.BaseBranchMenuGroups(st, proj, s.gitOf(st, p).Branches, p.BaseBranch)
+			return len(worktreesFor(st, p)) + len(primary) + len(worktree)
+		}, func(l *workList) {
+			if p, proj := shown(); proj != nil {
+				s.renderWorkChoices(st, p, proj, l)
+			}
+		})
+	})
+}
+
+// workSheetBody lists the choices, with a search field if there are many.
+func workSheetBody(search *ui.Signal[string], count func() int, choices func(l *workList)) {
+	ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.Gap(12)).Children(func() {
+		ui.Show(func() bool { return count() > 8 }, func() {
+			sheetInset().Children(func() {
+				searchField("mobile-work-search", search, "Search worktrees and branches…", "Search worktrees and branches")
 			})
-			ui.ScrollView().Key("mobile-work-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0)).Children(func() {
-				sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-					ui.Dynamic(func() {
-						if p, proj := shown(); proj != nil {
-							s.renderWorkChoices(st, p, proj, strings.ToLower(strings.TrimSpace(s.workSearch.Get())))
+		})
+		ui.ScrollView().Key("mobile-work-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0)).Children(func() {
+			sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
+				ui.Dynamic(func() {
+					l := &workList{query: strings.ToLower(strings.TrimSpace(search.Get()))}
+					ui.Column().Style(style.Width(style.Fill), style.Gap(20)).Children(func() {
+						choices(l)
+						if !l.listed {
+							Label(Body, "Nothing found", style.Color{}).Style(style.Padding(12, 4))
 						}
 					})
 				})
@@ -176,81 +195,104 @@ func renderWorkSheet(st *state.AppState, s *Shell) {
 	})
 }
 
-func (s *Shell) renderWorkChoices(st *state.AppState, p protocol.ThreadCreateParams, proj *protocol.Project, query string) {
-	git, cloud := s.gitOf(st, p), st.IsCloudProviderHost(p.HostID)
-	found := func(texts ...string) bool { return strings.Contains(strings.ToLower(strings.Join(texts, "\n")), query) }
-	listed := false
-	section := func(key, title string, count int, row func(i int)) {
-		if count == 0 {
-			return
-		}
-		listed = true
-		groupSection(key, title, "", func() {
-			for i := range min(count, workRowsShown) {
-				row(i)
-			}
-			if more := count - workRowsShown; more > 0 {
-				GroupRow(key+"-more", GroupRowSpec{Title: strconv.Itoa(more) + " more", Subtitle: "Search to find them", Static: true})
-			}
-		})
-	}
-	choice := func(key, icon, title, subtitle string, checked bool, edit func(*WorkPick)) {
-		label := title
-		if subtitle != "" {
-			label += ", " + subtitle
-		}
-		if checked {
-			label += ", selected"
-		}
-		GroupRow(key, GroupRowSpec{Leading: func() { IconTile(icon, nil) }, Title: title, Subtitle: subtitle, Checked: checked, AccessLabel: label}).OnClick(func() {
-			mygo.Haptics.Selection()
-			s.pickWork(st, edit)
-		})
-	}
+// workList is what the sheet lists for a search.
+type workList struct {
+	query  string
+	listed bool // whether there was anything
+}
 
-	ui.Column().Style(style.Width(style.Fill), style.Gap(20)).Children(func() {
-		if !cloud {
-			modes := []struct{ mode, icon, title, note string }{
-				{"worktree", "arrow.triangle.branch", "New worktree", "Isolated git worktree on a new branch"},
-				{"checkout", "folder", "Current checkout", "Edit directly in the project's active working tree"},
-			}
-			if git.OneFolder {
-				modes = modes[1:]
-			}
-			if query == "" {
-				section("work-modes", "Work in", len(modes), func(i int) {
-					m := modes[i]
-					choice("work-"+m.mode, m.icon, m.title, m.note, p.WorktreeMode == m.mode, func(w *WorkPick) { w.Mode, w.Path, w.Created = m.mode, "", 0 })
-				})
-			}
-			wts := slices.DeleteFunc(worktreesFor(st, p), func(wt protocol.Worktree) bool { return !found(thread.WorktreeShortName(wt), wt.Branch, wt.Path) })
-			section("work-worktrees", "Existing worktrees", len(wts), func(i int) {
-				wt := wts[i]
-				note := wt.Path
-				if wt.Branch != "" {
-					note = wt.Branch + "\n" + note
-				}
-				if wt.Dirty {
-					note = "Uncommitted changes · " + note
-				}
-				choice("work-wt-"+cmp.Or(wt.ID, wt.Path), "folder", thread.WorktreeShortName(wt), note, p.WorktreeMode == "existing_worktree" && p.WorktreePath == wt.Path,
-					func(w *WorkPick) { w.Mode, w.Path, w.Created = "existing_worktree", wt.Path, wt.CreatedAt.UnixNano() })
-			})
+func (l *workList) found(texts ...string) bool {
+	return strings.Contains(strings.ToLower(strings.Join(texts, "\n")), l.query)
+}
+
+func (l *workList) section(key, title string, count int, row func(i int)) {
+	if count == 0 {
+		return
+	}
+	l.listed = true
+	groupSection(key, title, "", func() {
+		for i := range min(count, workRowsShown) {
+			row(i)
 		}
-		if cloud || p.WorktreeMode == "worktree" {
-			primary, worktree := thread.BaseBranchMenuGroups(st, proj, git.Branches, p.BaseBranch)
-			branches := func(key, title string, names []string) {
-				names = slices.DeleteFunc(names, func(b string) bool { return !found(b) })
-				section(key, title, len(names), func(i int) {
-					b := names[i]
-					choice("work-branch-"+b, "arrow.triangle.pull", b, thread.BranchNote(proj, git.Branches, b), b == p.BaseBranch, func(w *WorkPick) { w.Branch = b })
-				})
-			}
-			branches("work-branches", "Base branch", primary)
-			branches("work-worktree-branches", "Worktree branches", worktree)
-		}
-		if !listed {
-			Label(Body, "Nothing found", style.Color{}).Style(style.Padding(12, 4))
+		if more := count - workRowsShown; more > 0 {
+			GroupRow(key+"-more", GroupRowSpec{Title: strconv.Itoa(more) + " more", Subtitle: "Search to find them", Static: true})
 		}
 	})
+}
+
+func workChoice(key, icon, title, subtitle string, checked bool, pick func()) {
+	label := title
+	if subtitle != "" {
+		label += ", " + subtitle
+	}
+	if checked {
+		label += ", selected"
+	}
+	GroupRow(key, GroupRowSpec{Leading: func() { IconTile(icon, nil) }, Title: title, Wrap: true, Subtitle: subtitle, Checked: checked, AccessLabel: label}).OnClick(func() {
+		mygo.Haptics.Selection()
+		pick()
+	})
+}
+
+// folders lists the ways to work in a project: in a new worktree unless that is
+// left out, in the checkout and in the worktrees wts.
+func (l *workList) folders(newWorktree bool, wts []protocol.Worktree, mode, path string, pick func(mode string, wt protocol.Worktree)) {
+	modes := []struct{ mode, icon, title, note string }{
+		{"worktree", "arrow.triangle.branch", "New worktree", "Isolated git worktree on a new branch"},
+		{"checkout", "folder", "Current checkout", "Edit directly in the project's active working tree"},
+	}
+	if !newWorktree {
+		modes = modes[1:]
+	}
+	if l.query == "" {
+		l.section("work-modes", "Work in", len(modes), func(i int) {
+			m := modes[i]
+			workChoice("work-"+m.mode, m.icon, m.title, m.note, mode == m.mode, func() { pick(m.mode, protocol.Worktree{}) })
+		})
+	}
+	wts = slices.DeleteFunc(wts, func(wt protocol.Worktree) bool { return !l.found(thread.WorktreeShortName(wt), wt.Branch, wt.Path) })
+	l.section("work-worktrees", "Existing worktrees", len(wts), func(i int) {
+		wt := wts[i]
+		note := wt.Path
+		if wt.Branch != "" {
+			note = wt.Branch + "\n" + note
+		}
+		if wt.Dirty {
+			note = "Uncommitted changes · " + note
+		}
+		workChoice("work-wt-"+cmp.Or(wt.ID, wt.Path), "folder", thread.WorktreeShortName(wt), note, path != "" && path == wt.Path, func() { pick("existing_worktree", wt) })
+	})
+}
+
+func (l *workList) branches(key, title string, names []string, note func(branch string) string, current string, pick func(branch string)) {
+	names = slices.DeleteFunc(names, func(b string) bool { return !l.found(b) })
+	l.section(key, title, len(names), func(i int) {
+		b := names[i]
+		workChoice("work-branch-"+b, "arrow.triangle.pull", b, note(b), b == current, func() { pick(b) })
+	})
+}
+
+func (s *Shell) renderWorkChoices(st *state.AppState, p protocol.ThreadCreateParams, proj *protocol.Project, l *workList) {
+	git, cloud := s.gitOf(st, p), st.IsCloudProviderHost(p.HostID)
+	if !cloud {
+		path := ""
+		if p.WorktreeMode == "existing_worktree" {
+			path = p.WorktreePath
+		}
+		l.folders(!git.OneFolder, worktreesFor(st, p), p.WorktreeMode, path, func(mode string, wt protocol.Worktree) {
+			s.pickWork(st, func(w *WorkPick) {
+				w.Mode, w.Path, w.Created = mode, wt.Path, 0
+				if wt.Path != "" {
+					w.Created = wt.CreatedAt.UnixNano()
+				}
+			})
+		})
+	}
+	if cloud || p.WorktreeMode == "worktree" {
+		primary, worktree := thread.BaseBranchMenuGroups(st, proj, git.Branches, p.BaseBranch)
+		note := func(b string) string { return thread.BranchNote(proj, git.Branches, b) }
+		pick := func(b string) { s.pickWork(st, func(w *WorkPick) { w.Branch = b }) }
+		l.branches("work-branches", "Base branch", primary, note, p.BaseBranch, pick)
+		l.branches("work-worktree-branches", "Worktree branches", worktree, note, p.BaseBranch, pick)
+	}
 }

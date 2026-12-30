@@ -2129,12 +2129,12 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				sub.Item("New worktree").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "worktree").
 					OnClick(func() {
-						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "worktree", proj.DefaultBranch)
+						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "worktree", "", proj.DefaultBranch, nil)
 					})
 				sub.Item("Current checkout").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "checkout").
 					OnClick(func() {
-						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "checkout", proj.DefaultBranch)
+						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "checkout", "", proj.DefaultBranch, nil)
 					})
 			})
 		}
@@ -2143,7 +2143,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				m.Separator()
 			}
 			m.Item("Scratch (no project)").Radio(th.ProjectID == "").OnClick(func() {
-				st.MoveThreadToProject(shellRunCall(st), threadID, "", "scratch", "")
+				st.MoveThreadToProject(shellRunCall(st), threadID, "", "scratch", "", "", nil)
 			})
 		} else if len(st.Projects) == 0 {
 			m.Item("No projects").Disabled(true)

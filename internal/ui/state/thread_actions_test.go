@@ -57,7 +57,7 @@ func TestThreadActionsStayOnTheirHub(t *testing.T) {
 		"demote":  func(s *AppState, run RunCall) { s.DemoteCaptain(run, "t") },
 		"delete":  func(s *AppState, run RunCall) { s.DeleteCaptain(run, "t", "T", func() { t.Error("told of a delete") }) },
 		"retry":   func(s *AppState, run RunCall) { s.RetryCaptain(run, protocol.Thread{ID: "t"}) },
-		"project": func(s *AppState, run RunCall) { s.MoveThreadToProject(run, "t", "p", "checkout", "") },
+		"project": func(s *AppState, run RunCall) { s.MoveThreadToProject(run, "t", "p", "checkout", "", "", nil) },
 		"machine": func(s *AppState, run RunCall) {
 			s.MoveThreadToHost(run, "t", "h", func(string) { t.Error("opened a thread") }, nil)
 		},

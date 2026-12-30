@@ -219,14 +219,14 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 		pg.rows = append(pg.rows, threadMenuRow{key: "project-" + pr.ID, title: pr.Name, icon: "folder", checked: in, more: func() *threadMenuPage {
 			mode := func(key, title string) threadMenuRow {
 				return threadMenuRow{key: "mode-" + key, title: title, icon: "folder", checked: in && th.WorktreeMode == key, do: func() {
-					st.MoveThreadToProject(run, th.ID, pr.ID, key, pr.DefaultBranch)
+					st.MoveThreadToProject(run, th.ID, pr.ID, key, "", pr.DefaultBranch, nil)
 				}}
 			}
 			return &threadMenuPage{title: pr.Name, rows: []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}}
 		}})
 	}
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
-		st.MoveThreadToProject(run, th.ID, "", "scratch", "")
+		st.MoveThreadToProject(run, th.ID, "", "scratch", "", "", nil)
 	}})
 	return pg
 }
