@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -89,12 +90,13 @@ func TestRefusedChangesAreUndone(t *testing.T) {
 func TestRefusedChangeLeavesNewerOnes(t *testing.T) {
 	st := state.NewAppState(deaf{})
 	st.ActiveMessages[tid] = []protocol.Message{{ID: "m", Role: protocol.RoleUser, Text: "a", Status: "queued"}}
+	var answers []bool
 	refuse := func(meanwhile func(m *protocol.Message)) string {
 		gaps := st.TextGaps(tid)
 		EditMessage(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
 			meanwhile(&st.ActiveMessages[tid][0])
 			done(work(context.Background()))
-		}, tid, "m", "b", func() { t.Error("counts as saved") })
+		}, tid, "m", "b", func(ok bool) { answers = append(answers, ok) })
 		if st.TextGaps(tid) == gaps {
 			t.Error("the messages aren't read again")
 		}
@@ -106,6 +108,9 @@ func TestRefusedChangeLeavesNewerOnes(t *testing.T) {
 	if got := refuse(func(m *protocol.Message) { m.Text, m.UpdatedAt = "newer", time.Now().Add(time.Second) }); got != "newer" {
 		t.Errorf("shows %q in place of what is newer", got)
 	}
+	if !slices.Equal(answers, []bool{false, false}) {
+		t.Errorf("told %v of whether the hub took them", answers)
+	}
 }
 
 // The hub doesn't know a message that is being sent.
@@ -114,11 +119,12 @@ func TestNothingIsAskedOfAMessageBeingSent(t *testing.T) {
 	id := "unsaved-user-1"
 	st.ActiveMessages[tid] = []protocol.Message{{ID: id, Role: protocol.RoleUser, Text: "a", VersionCount: 2}}
 	run := func(time.Duration, func(context.Context) error, func(error)) { t.Error("the hub is asked") }
-	EditMessage(st, run, tid, id, "b", nil)
+	told := false
+	EditMessage(st, run, tid, id, "b", func(ok bool) { told = !ok })
 	SwitchVersion(st, run, tid, id, 1)
 	RetryMessage(st, run, tid, id)
 	ForkThread(st, run, tid, id, nil, nil)
-	if st.ActiveMessages[tid][0].Text != "a" || len(st.Toasts) == 0 {
+	if !told || st.ActiveMessages[tid][0].Text != "a" || len(st.Toasts) == 0 {
 		t.Errorf("%+v, toasts %+v", st.ActiveMessages[tid], st.Toasts)
 	}
 }
