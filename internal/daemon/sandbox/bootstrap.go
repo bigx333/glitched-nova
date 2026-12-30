@@ -288,12 +288,13 @@ func bootstrapNovad(
 			`{ (umask 077; %s); NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
 			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
 			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
-			`(pkill -f '[n]ovad daemon' 2>/dev/null || true); mv -f %s/remote-token.new %s/remote-token; `+
+			`(pkill -f '[n]ovad daemon' 2>/dev/null || true); mv -f %s/remote-token.new %s/remote-token 2>>%s/novad.log || exit 1; `+
 			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null & }`,
 		remoteNovadLaunchPath,
 		hostAuthSyncShellSnippet,
 		remoteNovadPath,
 		remoteNovadPath,
+		remoteNovadData,
 		remoteNovadData,
 		remoteNovadData,
 		remoteNovadData,
@@ -1148,7 +1149,7 @@ func readRemoteNovadLogTail(ctx context.Context, adapter Adapter, creds map[stri
 }
 
 func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo) error {
-	status, body, err := getFromNovad(ctx, client, ep, "/healthz", "")
+	status, body, err := askNovad(ctx, client, ep, http.MethodGet, "/healthz", "")
 	if err != nil {
 		return err
 	}
@@ -1161,19 +1162,25 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 	return nil
 }
 
-// probeRemoteToken asks for an attachment that doesn't exist. The old novad,
-// which may answer until it is stopped, refuses the new token.
+// probeRemoteToken asks for a ticket, which only a novad that accepts the token
+// gives: not the old one, nor a page of the provider's proxy.
 func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) error {
 	direct := *client
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	status, _, err := getFromNovad(ctx, &direct, ep, "/api/attachments/none", remoteToken)
-	if err == nil && status != http.StatusNotFound && status != http.StatusOK {
-		err = fmt.Errorf("novad did not accept its new token (status %d)", status)
+	status, body, err := askNovad(ctx, &direct, ep, http.MethodPost, "/api/ws-ticket", remoteToken)
+	if err != nil {
+		return err
 	}
-	return err
+	var reply struct {
+		Ticket string `json:"ticket"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &reply) != nil || reply.Ticket == "" {
+		return fmt.Errorf("novad did not accept its new token (status %d)", status)
+	}
+	return nil
 }
 
-func getFromNovad(ctx context.Context, client *http.Client, ep EndpointInfo, path, remoteToken string) (int, []byte, error) {
+func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method, path, remoteToken string) (int, []byte, error) {
 	u, err := url.Parse(ep.HTTPURL)
 	if err != nil {
 		return 0, nil, fmt.Errorf("invalid endpoint HTTPURL: %w", err)
@@ -1187,7 +1194,7 @@ func getFromNovad(ctx context.Context, client *http.Client, ep EndpointInfo, pat
 	}
 	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
 		return 0, nil, err
 	}

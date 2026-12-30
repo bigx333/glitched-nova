@@ -961,6 +961,9 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		if givesTicket(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true, Version: "0.1.0-test"})
 	}))
@@ -1359,6 +1362,9 @@ func TestBootstrapNovadCacheHitSkipsUploadAndArchProbe(t *testing.T) {
 	})
 
 	healthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if givesTicket(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true})
 	}))
@@ -2880,7 +2886,9 @@ func TestSetupProgressReportingDockerBoatAndBootstrap(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true})
 			return
 		}
-		http.NotFound(w, r)
+		if !givesTicket(w, r) {
+			http.NotFound(w, r)
+		}
 	}))
 	defer healthSrv.Close()
 
@@ -2967,6 +2975,9 @@ func TestBoatBootstrapNovadWithRedirectingTokenProxy(t *testing.T) {
 		}
 		if r.URL.Path == "/healthz" {
 			healthOK.Add(1)
+		}
+		if givesTicket(w, r) {
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ready":true}`))
@@ -3112,12 +3123,24 @@ func TestBoatExecSendsEnvApartFromTheCommand(t *testing.T) {
 	}
 }
 
+// givesTicket answers as a novad that accepts the token.
+func givesTicket(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodPost || r.URL.Path != "/api/ws-ticket" || r.Header.Get("Authorization") == "" {
+		return false
+	}
+	_, _ = w.Write([]byte(`{"ticket":"t"}`))
+	return true
+}
+
 func newReadyHealthServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	origInterval := BootstrapPollInterval
 	BootstrapPollInterval = 10 * time.Millisecond
 	t.Cleanup(func() { BootstrapPollInterval = origInterval })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if givesTicket(w, r) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true, Version: "0.1.0-test"})
 	}))
@@ -3210,10 +3233,12 @@ func TestBootstrapWaitsForANovadWithTheNewToken(t *testing.T) {
 		switch {
 		case r.URL.Path == "/healthz":
 			_, _ = w.Write([]byte(`{"ready":true}`))
-		case r.Header.Get("Authorization") != "Bearer remote_tok" || asked.Add(1) < 3:
+		case r.Header.Get("Authorization") != "Bearer remote_tok" || asked.Add(1) == 1:
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case asked.Load() == 2: // a page of the proxy
+			_, _ = w.Write([]byte("<html>starting</html>"))
 		default:
-			http.NotFound(w, r)
+			givesTicket(w, r)
 		}
 	}))
 	defer srv.Close()
@@ -3331,6 +3356,9 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".glitched-nova", "remote-token")); err == nil {
 		t.Error("the token's file changed before the launch")
+	}
+	if _, err := run(strings.ReplaceAll(command, "remote-token.new", "missing")); err == nil {
+		t.Error("novad is launched although its token didn't become the active one")
 	}
 	if out, err := run(command); err != nil {
 		t.Fatalf("%v: %s", err, out)

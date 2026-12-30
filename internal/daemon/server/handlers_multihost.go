@@ -885,7 +885,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
 					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr), true)
 				}
-				remoteTok, terr := lifecycle.GenerateToken()
+				remoteTok, terr := s.sandboxToken(inst.HostID)
 				if terr != nil {
 					inst.LastError = terr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
@@ -1376,6 +1376,17 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
 
+// sandboxToken is the token for a sandbox's novad: the one that the hub has, as
+// a start that fails halfway could leave the two with different ones.
+func (s *Server) sandboxToken(hostID string) (string, error) {
+	if s.hostSecrets != nil {
+		if tok, _, _, err := s.hostSecrets.Lookup(hostID); err == nil && strings.TrimSpace(tok) != "" {
+			return strings.TrimSpace(tok), nil
+		}
+	}
+	return lifecycle.GenerateToken()
+}
+
 // sandboxBootstrapEnv tells the novad of a managed sandbox to ask this hub for
 // the GitHub login when git or gh needs it. The login itself is not passed: it
 // would outlive a sign-out, and the preference being turned off.
@@ -1854,18 +1865,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		if cerr != nil {
 			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr)
 		}
-		var remoteTok string
-		if s.hostSecrets != nil {
-			if tok, _, _, lerr := s.hostSecrets.Lookup(host.ID); lerr == nil && strings.TrimSpace(tok) != "" {
-				remoteTok = strings.TrimSpace(tok)
-			}
-		}
-		if remoteTok == "" {
-			generated, terr := lifecycle.GenerateToken()
-			if terr != nil {
-				return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
-			}
-			remoteTok = generated
+		remoteTok, terr := s.sandboxToken(host.ID)
+		if terr != nil {
+			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
 		}
 		bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 		if berr != nil {
