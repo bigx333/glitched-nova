@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -135,7 +136,7 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	hide("true")
 
 	// The phone hears which threads have asked, to remove what has an answer.
-	if got := call(protocol.MethodPushRegister, me).Asked; len(got) != 4 || got[0] != other.ID {
+	if got := call(protocol.MethodPushRegister, me).Asked; len(got) != 4 || !slices.Contains(got, other.ID) {
 		t.Errorf("the phone hears of questions in %q", got)
 	}
 	_ = phone.Close()

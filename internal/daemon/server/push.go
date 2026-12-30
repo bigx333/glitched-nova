@@ -44,7 +44,9 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 			asked, err = s.store.AskedOnPush(ctx, p.PhoneID)
 		}
 	case protocol.MethodPushUnregister:
-		err = s.store.RemovePushPhone(ctx, phone.PhoneID, "")
+		if asked, err = s.store.AskedOnPush(ctx, phone.PhoneID); err == nil {
+			err = s.store.RemovePushPhone(ctx, phone.PhoneID, "")
+		}
 	case protocol.MethodPushTest:
 		err = s.push.Test(ctx, phone.PhoneID)
 	case protocol.MethodPushSignOut:

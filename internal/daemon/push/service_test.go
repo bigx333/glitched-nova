@@ -160,15 +160,24 @@ func TestItTriesAgain(t *testing.T) {
 		t.Errorf("the problem is still %q", p.Problem)
 	}
 
-	// A newer one of the thread takes its place, and none comes after an hour.
+	// A newer one of the same kind and thread takes its place, as on the phone,
+	// and none comes after an hour.
 	f.google.Refuse(500, "", "")
 	f.ask(t, "r2")
 	f.sent(t, "refused")
 	f.google.Refuse(0, "", "")
-	f.end(t, "run", protocol.RunStatusFailed)
-	f.sent(t, "a newer one", "Run failed")
+	f.ask(t, "r3")
+	f.sent(t, "a newer one", "Nova needs your input")
 	f.clock = f.clock.Add(time.Minute)
 	f.sent(t, "the older one")
+	f.google.Refuse(500, "", "")
+	f.ask(t, "r4")
+	f.sent(t, "refused")
+	f.google.Refuse(0, "", "")
+	f.end(t, "run", protocol.RunStatusFailed)
+	f.sent(t, "one of the other kind", "Run failed")
+	f.clock = f.clock.Add(time.Minute)
+	f.sent(t, "the question still", "Nova needs your input")
 	f.lost = context.DeadlineExceeded
 	f.end(t, "late", protocol.RunStatusCompleted)
 	for range 12 {

@@ -170,14 +170,19 @@ func (p *phonePush) leaveForgotten(ctx context.Context, hub forgottenHub) {
 	if _, ok := p.hubs[hub.id]; !ok {
 		return // It never sent any.
 	}
-	if err := p.within(ctx, func(ctx context.Context) error { return p.leave(ctx, hub.call) }); err != nil {
+	if err := p.within(ctx, func(ctx context.Context) error { return p.leave(ctx, hub.id, hub.call) }); err != nil {
 		log.Printf("nova mobile: a forgotten hub may still send notifications: %v", err)
 	}
 	p.dropHub(hub.id)
 }
 
-func (p *phonePush) leave(ctx context.Context, call pushCall) error {
-	return call(ctx, protocol.MethodPushUnregister, protocol.PushPhoneParams{PhoneID: p.id}, nil)
+func (p *phonePush) leave(ctx context.Context, hub string, call pushCall) error {
+	var status protocol.PushStatus
+	err := call(ctx, protocol.MethodPushUnregister, protocol.PushPhoneParams{PhoneID: p.id}, &status)
+	if err == nil {
+		p.asked(hub, status.Asked)
+	}
+	return err
 }
 
 func (p *phonePush) setHub(hub string, now pushHub) {
@@ -272,7 +277,7 @@ func (p *phonePush) callSaved(ctx context.Context, hub string, link *pushLink, f
 // next change, also after the app was started again.
 func (p *phonePush) leaveAll(ctx context.Context, link *pushLink) {
 	for hub := range maps.Clone(p.hubs) {
-		if err := p.callSaved(ctx, hub, link, p.leave); err != nil && !errors.Is(err, client.ErrHubNotFound) {
+		if err := p.callSaved(ctx, hub, link, func(ctx context.Context, call pushCall) error { return p.leave(ctx, hub, call) }); err != nil && !errors.Is(err, client.ErrHubNotFound) {
 			log.Printf("nova mobile: a hub still sends notifications: %v", err)
 			continue
 		}
@@ -289,6 +294,10 @@ func (p *phonePush) join(ctx context.Context, want pushWant) error {
 	if _, answered := errors.AsType[*protocol.RPCError](err); err != nil && (!answered || worthAskingAgain(err)) {
 		return err
 	}
+	if err != nil { // It is older, or doesn't let this phone.
+		p.dropHub(hub)
+		return nil
+	}
 	if status.Firebase != nil && p.firebase == nil {
 		if err := p.configure(ctx, *status.Firebase); err != nil {
 			return phoneError{err}
@@ -296,21 +305,26 @@ func (p *phonePush) join(ctx context.Context, want pushWant) error {
 		p.firebase = status.Firebase
 	}
 	if !p.fits(status) {
-		if _, ok := p.hubs[hub]; ok && err == nil { // Otherwise it is older, or doesn't let this phone.
-			if err := p.leave(ctx, call); err != nil {
-				return err
-			}
-		}
-		p.dropHub(hub)
-		if status.Firebase != nil {
-			return phoneError{errors.New("another Firebase project is in use until the app is started again")}
-		}
-		return nil
+		return p.quit(ctx, hub, call, status)
 	}
 	if err := p.locate(ctx, want); err != nil {
 		return err
 	}
 	return p.enroll(ctx, hub, call)
+}
+
+// quit leaves a hub that can't send to the phone's address.
+func (p *phonePush) quit(ctx context.Context, hub string, call pushCall, status protocol.PushStatus) error {
+	if _, ok := p.hubs[hub]; ok {
+		if err := p.leave(ctx, hub, call); err != nil {
+			return err
+		}
+		p.dropHub(hub)
+	}
+	if status.Firebase != nil {
+		return phoneError{errors.New("another Firebase project is in use until the app is started again")}
+	}
+	return nil
 }
 
 // fits reports whether the phone's address is of the hub's Firebase project.
@@ -372,7 +386,10 @@ func (p *phonePush) enroll(ctx context.Context, hub string, call pushCall) error
 	}, &status); err != nil {
 		return err
 	}
-	sends := p.fits(status) && slices.ContainsFunc(status.Phones, func(ph protocol.PushPhone) bool { return ph.ID == p.id && ph.Problem == "" })
+	if !p.fits(status) { // It has changed since the phone asked.
+		return p.quit(ctx, hub, call, status)
+	}
+	sends := slices.ContainsFunc(status.Phones, func(ph protocol.PushPhone) bool { return ph.ID == p.id && ph.Problem == "" })
 	p.setHub(hub, pushHub{Project: p.firebase.ProjectID, Address: hashOf(p.address), Sends: sends})
 	p.asked(hub, status.Asked)
 	return nil
@@ -404,20 +421,20 @@ func (n *phoneNotifier) arrived(m pushedMessage) {
 		if err != nil || m.Title == "" || !n.active() {
 			return
 		}
+		hub, thread := u.Query().Get("hub"), strings.TrimPrefix(u.Path, "/")
+		asks := m.Link == notice.PushLink(thread, hub, true)
 		if m.Link == "" {
 			m.Link = phonePushTestLink
-		} else if hub, thread := u.Query().Get("hub"), strings.TrimPrefix(u.Path, "/"); hub == n.st.ActiveHub.ID {
-			asks := m.Link == notice.PushLink(thread, hub, true)
-			if asks {
-				n.expect(thread, hub, false)
-			}
-			if !n.push.sends(hub) || !n.hidden && (asks && strings.HasPrefix(n.st.CardOnScreen(), thread+"/") || !asks && n.sh.OnScreenThreadID(n.st) == thread) {
-				return
-			}
+		} else if hub == n.st.ActiveHub.ID && !n.hidden &&
+			(asks && strings.HasPrefix(n.st.CardOnScreen(), thread+"/") || !asks && n.sh.OnScreenThreadID(n.st) == thread) {
+			return
 		}
 		n.post(func() {
 			if err := n.show(m.Link, m.Title, "", m.Body); err != nil {
 				log.Printf("nova mobile: notification: %v", err)
+			}
+			if asks { // It may have an answer by now.
+				n.push.asked(hub, []string{thread})
 			}
 		})
 	})

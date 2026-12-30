@@ -90,10 +90,9 @@ func (s *Store) SignOutPushPhone(ctx context.Context, id, tokenID string) error 
 	})
 }
 
-// AskedOnPush returns the threads whose questions may have been sent to a phone,
-// the latest first. Android shows at most 50 notifications of an app.
+// AskedOnPush returns the threads whose questions may have been sent to a phone.
 func (s *Store) AskedOnPush(ctx context.Context, id string) (threads []string, err error) {
-	rows, err := s.readQuery(ctx, `SELECT thread_id FROM push_outbox WHERE phone_id = ? AND request_id != '' GROUP BY thread_id ORDER BY MAX(id) DESC LIMIT 50`, id)
+	rows, err := s.readQuery(ctx, `SELECT DISTINCT thread_id FROM push_outbox WHERE phone_id = ? AND request_id != '' ORDER BY thread_id`, id)
 	for _, r := range rows.Values {
 		threads = append(threads, asString(r[0]))
 	}
@@ -196,13 +195,13 @@ func (s *Store) RetryPush(ctx context.Context, p Push, next time.Time) error {
 		timeToInt64(next), p.ID, p.Phone.ID, p.Phone.Token)
 }
 
-// EndPush is done with a notification. If it was sent, so are the older ones of
-// that thread: the phone shows only the newest, and an older one would replace
-// it.
+// EndPush is done with a notification. If it was sent, so are the older ones that
+// have its notice.PushLink: the phone shows only the newest, and an older one
+// would replace it.
 func (s *Store) EndPush(ctx context.Context, p Push, sent bool) error {
 	return s.pushWrite(ctx, `UPDATE push_outbox SET done_at = ? WHERE done_at IS NULL AND
-		(id = ? OR ? AND phone_id = ? AND thread_id = ? AND id < ?)`+sameAddress,
-		timeToInt64(nowUTC()), p.ID, sent, p.Phone.ID, p.ThreadID, p.ID, p.Phone.ID, p.Phone.Token)
+		(id = ? OR ? AND phone_id = ? AND thread_id = ? AND (request_id = '') = ? AND id < ?)`+sameAddress,
+		timeToInt64(nowUTC()), p.ID, sent, p.Phone.ID, p.ThreadID, p.RequestID == "", p.ID, p.Phone.ID, p.Phone.Token)
 }
 
 // SweepPushes forgets the phones that weren't here since then, and older

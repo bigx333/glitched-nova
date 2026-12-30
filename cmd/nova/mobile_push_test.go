@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/push/fakegoogle"
@@ -258,6 +260,20 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	}
 	p.quiet(t, "while the hub sends")
 
+	// One that comes too late goes again, as the hub's list has no such question.
+	other, err := app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Other", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := pushedMessage{Link: notice.PushLink(other.ID, id, true), Title: "Nova needs your input"}
+	p.n.arrived(late)
+	if n := p.note(t, "a late one"); n.id != late.Link || n.title != late.Title {
+		t.Errorf("a late one: %+v", n)
+	}
+	if n := p.note(t, "a late one again"); n != (phoneNote{id: late.Link}) {
+		t.Errorf("a late one stays: %+v", n)
+	}
+
 	// The question's goes once nothing waits any more, and that of a run stays.
 	answer(first)
 	p.quiet(t, "while the thread asks something else")
@@ -297,12 +313,14 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	resume()
 	sends(true)
 
-	// The key goes, so all is as before.
+	// The key goes, so all is as before. The hub says once more what it has sent.
+	p.ui.run(func() { clear(p.n.pushed) })
 	if err := app.Call(ctx, protocol.MethodPushRemoveKeys, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	resume()
 	sends(false)
+	p.ui.eventually(t, "the app knows what the hub has sent", func() bool { return p.n.pushed[question].thread == th.ID })
 	if n := len(phonesOf(t, hub)); n != 0 {
 		t.Errorf("the hub still has %d phones, and would send with a new key", n)
 	}
@@ -342,8 +360,12 @@ func TestPhoneLeavesAllHubs(t *testing.T) {
 	within(t, "both know it", func() bool { return p.n.push.sends(hostOf(b)) && len(phonesOf(t, a)) == 1 })
 
 	// What the other hub sends while the app is in front, only the app can show.
-	// It shows none about the thread on screen.
-	p.ui.run(func() { p.n.sh.ActiveThreadID = "t" })
+	// It shows none about the thread or the question on screen.
+	p.ui.run(func() {
+		p.n.sh.ActiveThreadID = "t"
+		ui.NewTester(func() { p.st.ShowCards(func() string { return "t2/1" }) }, 100, 100)
+	})
+	p.n.arrived(pushedMessage{Link: notice.PushLink("t2", hostOf(b), true), Title: "Nova needs your input"})
 	p.n.arrived(pushedMessage{Link: notice.PushLink("t", hostOf(b), false), Title: "Turn completed"})
 	p.n.arrived(pushedMessage{Link: notice.PushLink("t", hostOf(a), false), Title: "Run failed"})
 	p.n.arrived(pushedMessage{Title: "Notifications from your hub work"})
@@ -479,9 +501,11 @@ func TestTheHubSaysWhetherItSends(t *testing.T) {
 
 	// The project changes while the phone registers, and then for good.
 	hub.during = func() { hub.project = "another" }
-	if p.step(t, visit); p.sends("a") {
-		t.Error("the app relies on an address of the project before")
+	if p.step(t, visit); p.sends("a") || hub.address != "" {
+		t.Errorf("an address of the project before: the app relies on it, or the hub has %q", hub.address)
 	}
+	hub.during, hub.address = nil, "one"
+	p.hubs["a"] = pushHub{Project: "p", Address: "?", Sends: true}
 	var why string
 	p.problem = func(s string) { why = s }
 	if p.step(t, visit); p.sends("a") || hub.address != "" || !strings.Contains(why, "started again") {

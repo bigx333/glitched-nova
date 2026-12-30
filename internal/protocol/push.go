@@ -20,7 +20,7 @@ type PushStatus struct {
 	KeyID      string        `json:"keyId,omitempty"`      // names the secret key, which never leaves the hub
 	KeyProblem string        `json:"keyProblem,omitempty"` // why the hub can't use the keys that it has
 	Phones     []PushPhone   `json:"phones"`
-	// Asked answers push.register: the threads whose questions may have been sent
+	// Asked answers push.register and push.unregister: the threads whose questions may have been sent
 	// to that phone.
 	Asked []string `json:"asked,omitempty"`
 }
