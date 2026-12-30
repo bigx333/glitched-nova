@@ -115,3 +115,20 @@ func TestArchivedNotice(t *testing.T) {
 	list()
 	shows(false, "in the lists again")
 }
+
+// What another app did meanwhile is newer than the hub's answer to Unarchive.
+func TestUnarchiveAnsweredLate(t *testing.T) {
+	for name, meanwhile := range map[string]func(*state.AppState){
+		"archived again": func(st *state.AppState) { st.Threads = nil; st.ThreadsSeq++ },
+		"deleted":        func(st *state.AppState) { st.RemoveThread(tid) },
+	} {
+		h := &archiveHub{th: protocol.Thread{ID: tid, Archived: true}}
+		st := state.NewAppState(h)
+		st.NoteArchived(h.th)
+		h.during = func() { meanwhile(st) }
+		st.BringBack(tid)
+		if st.ThreadListed(tid) {
+			t.Errorf("%s: the thread is back in the lists", name)
+		}
+	}
+}

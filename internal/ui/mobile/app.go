@@ -2256,10 +2256,14 @@ func (s *Shell) startNewThread(st *state.AppState) {
 	s.touch()
 }
 
+// chatTabThreadID is the thread of the Chat tab, or "" for a new chat. While its
+// chat is on the screen it stays, also if the hub's lists leave it out, as they do
+// once it is archived.
 func (s *Shell) chatTabThreadID(st *state.AppState) string {
-	if s.LastThreadID != "" {
-		if _, ok := chatThread(st, s.LastThreadID); ok {
-			return s.LastThreadID
+	if id := s.LastThreadID; id != "" {
+		shown := s.at.tab == TabChat && s.at.root() && s.at.last == id && !state.IsPendingLaunchID(id)
+		if _, ok := chatThread(st, id); ok || shown {
+			return id
 		}
 	}
 	return ""

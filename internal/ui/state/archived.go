@@ -20,7 +20,8 @@ type ArchivedThreads struct {
 	// failedAt is ThreadsSeq as the load that failed last began.
 	failedAt uint64
 
-	back InFlight // threads that are brought back
+	back    InFlight // threads that are brought back
+	removed int      // counts threads that were deleted
 }
 
 // ArchivedStale reports whether threads have changed since the hub was asked
@@ -109,24 +110,27 @@ func (s *AppState) BringingBack(id string) bool { return s.Archived.back.Has(id)
 // BringBack takes a thread out of the archive. It is there again once the hub has
 // done it.
 func (s *AppState) BringBack(id string) {
-	known, ok := s.KnownThread(id)
-	if !ok {
-		return
-	}
-	th := *known
+	var th protocol.Thread
+	var known error
+	seq, removed := s.ThreadsSeq, s.Archived.removed
 	s.Archived.back.RunOnHub(s, id, func(ctx context.Context, hub Backend) error {
-		return hub.ArchiveThread(ctx, id, false)
+		if err := hub.ArchiveThread(ctx, id, false); err != nil {
+			return err
+		}
+		th, known = hub.GetThread(ctx, id)
+		return nil
 	}, func(err error) {
-		if err != nil {
+		switch {
+		case err != nil:
 			s.PushToast(ToastError, "Not unarchived", err.Error())
-			return
+		case known != nil || th.ID != id || seq != s.ThreadsSeq || removed != s.Archived.removed:
+			// The hub has sent its lists since, or is about to. They are newer.
+			s.Touch(DomainThreads)
+		case th.Archived:
+			s.NoteArchived(th) // again, by someone else
+		default:
+			s.NoteArchived(th)
+			s.UpsertThread(th)
 		}
-		if now, ok := s.KnownThread(id); ok {
-			th = *now // It can have changed since.
-		}
-		th.Archived, th.ArchivedAt = false, nil
-		s.UpdateThreadCopies(id, func(cur *protocol.Thread) { cur.Archived, cur.ArchivedAt = false, nil })
-		s.NoteArchived(th)
-		s.UpsertThread(th)
 	})
 }

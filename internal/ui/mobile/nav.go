@@ -165,6 +165,9 @@ func (s *Shell) forgetThread(st *state.AppState, id string) {
 	if id == "" {
 		return
 	}
+	if s.LastThreadID == id {
+		s.LastThreadID = ""
+	}
 	s.followPlace(st)
 	shown := s.at.shows(id)
 	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return st.LaunchedThread(v.thread) == id || v.shows(id) })
