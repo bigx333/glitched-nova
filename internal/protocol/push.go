@@ -5,6 +5,9 @@ import "time"
 // PushSystemAndroid is a phone that Google's Firebase Cloud Messaging reaches.
 const PushSystemAndroid = "android"
 
+// PushSystemIOS is an iPhone, which Apple's Push Notification service reaches.
+const PushSystemIOS = "ios"
+
 // PushFirebase is what the Android app needs to get an address for
 // notifications. It is part of every such app, and no secret.
 type PushFirebase struct {
@@ -14,10 +17,17 @@ type PushFirebase struct {
 	SenderID  string `json:"senderId"`
 }
 
+// PushApple names the hub's Apple key. The key itself never leaves the hub.
+type PushApple struct {
+	KeyID  string `json:"keyId"`
+	TeamID string `json:"teamId"`
+}
+
 // PushStatus says whether the hub can send notifications, and to which phones.
 type PushStatus struct {
 	Firebase   *PushFirebase `json:"firebase,omitempty"`   // nil without keys
 	KeyID      string        `json:"keyId,omitempty"`      // names the secret key, which never leaves the hub
+	Apple      *PushApple    `json:"apple,omitempty"`      // nil without a key for iPhones
 	KeyProblem string        `json:"keyProblem,omitempty"` // why the hub can't use the keys that it has
 	Phones     []PushPhone   `json:"phones"`
 	// Asked answers push.register, and push.status for a phone: the threads whose questions may have been sent
@@ -49,6 +59,20 @@ type PushSignOutParams struct {
 type PushSetKeysParams struct {
 	GoogleServices string `json:"googleServices"` // google-services.json
 	ServiceAccount string `json:"serviceAccount"` // the service account's key, a secret
+	// Apple is the key for iPhones, which is saved instead if it is there.
+	Apple *PushAppleKey `json:"apple,omitempty"`
+}
+
+// PushAppleKey is a key for the Apple Push Notification service.
+type PushAppleKey struct {
+	TeamID     string `json:"teamId"`
+	KeyID      string `json:"keyId"`
+	PrivateKey string `json:"privateKey"` // the .p8 file, a secret
+}
+
+// PushRemoveKeysParams names the system whose key goes. "" is Android.
+type PushRemoveKeysParams struct {
+	System string `json:"system,omitempty"`
 }
 
 // PushRegisterParams tells the hub where to send a phone's notifications. A

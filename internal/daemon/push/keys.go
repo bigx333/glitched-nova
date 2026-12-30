@@ -1,8 +1,10 @@
 // Package push sends notifications from the hub to the user's phones, straight
-// to Google, also while the app is closed. They hold no text of a chat.
+// to Google or Apple, also while the app is closed. They hold no text of a chat.
 package push
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
@@ -11,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -21,8 +24,8 @@ import (
 
 const (
 	keysFile = "push-secrets.json"
-	// androidPackage is the app that google-services.json has to be for.
-	androidPackage = "dev.glitched.nova"
+	// appID is the app, for Google and for Apple.
+	appID = "dev.glitched.nova"
 )
 
 // Error is a failure in words for the user. It never holds a key or an address.
@@ -78,12 +81,12 @@ func readKeys(p protocol.PushSetKeysParams) (*keys, error) {
 	}
 	k := &keys{KeyID: account.KeyID, ClientEmail: account.Email, PrivateKey: account.PrivateKey}
 	for _, c := range app.Clients {
-		if c.Info.Android.Package == androidPackage && c.Info.AppID != "" && len(c.APIKeys) > 0 {
+		if c.Info.Android.Package == appID && c.Info.AppID != "" && len(c.APIKeys) > 0 {
 			k.Firebase = protocol.PushFirebase{ProjectID: app.Project.ID, AppID: c.Info.AppID, APIKey: c.APIKeys[0].Key, SenderID: app.Project.Number}
 		}
 	}
 	if k.Firebase.APIKey == "" {
-		return nil, fail("The Firebase project has no Android app with the package name %s. Add it there and download google-services.json again.", androidPackage)
+		return nil, fail("The Firebase project has no Android app with the package name %s. Add it there and download google-services.json again.", appID)
 	}
 	return k, k.parse()
 }
@@ -101,56 +104,134 @@ func (k *keys) parse() error {
 	return nil
 }
 
+// appleKey is what the hub needs to send to iPhones.
+type appleKey struct {
+	TeamID     string `json:"teamId"`
+	KeyID      string `json:"keyId"`
+	PrivateKey string `json:"privateKey"`
+
+	ec *ecdsa.PrivateKey
+}
+
+var appleIDs = regexp.MustCompile(`^[A-Z0-9]{10}$`)
+
+func readAppleKey(p protocol.PushAppleKey) (*appleKey, error) {
+	k := &appleKey{TeamID: strings.TrimSpace(p.TeamID), KeyID: strings.TrimSpace(p.KeyID), PrivateKey: p.PrivateKey}
+	if !appleIDs.MatchString(k.KeyID) || !appleIDs.MatchString(k.TeamID) {
+		return nil, fail("The key ID and the team ID have 10 capital letters and digits each.")
+	}
+	return k, k.parse()
+}
+
+func (k *appleKey) parse() error {
+	if block, _ := pem.Decode([]byte(k.PrivateKey)); block != nil {
+		if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+			k.ec, _ = key.(*ecdsa.PrivateKey)
+		}
+	}
+	if k.ec == nil || k.ec.Curve != elliptic.P256() {
+		return fail("This isn't the .p8 file of an Apple key.")
+	}
+	return nil
+}
+
+// keySet has the keys of the hub, or nil for one that it doesn't have.
+type keySet struct {
+	google *keys
+	apple  *appleKey
+}
+
+// of returns the key for a phone's system, or nil.
+func (s keySet) of(system string) any {
+	switch {
+	case system == protocol.PushSystemIOS && s.apple != nil:
+		return s.apple
+	case system == protocol.PushSystemAndroid && s.google != nil:
+		return s.google
+	}
+	return nil
+}
+
+// savedKeys is keySet in the file. Google's was there first.
+type savedKeys struct {
+	keys
+	Apple *appleKey `json:"apple,omitempty"`
+}
+
+func (s *savedKeys) parse() (set keySet, err error) {
+	if s.keys != (keys{}) {
+		set.google, err = &s.keys, s.keys.parse()
+	}
+	if s.Apple != nil && err == nil {
+		set.apple, err = s.Apple, s.Apple.parse()
+	}
+	return set, err
+}
+
 // keyFile holds the keys, in a file that only the hub's user can read.
 type keyFile struct {
 	path string
 
 	mu     sync.Mutex
 	loaded bool
-	keys   *keys
+	keys   keySet
 }
 
 func newKeyFile(dataDir string) *keyFile {
 	return &keyFile{path: filepath.Join(dataDir, keysFile)}
 }
 
-// get returns the keys, or nil if there are none.
-func (f *keyFile) get() (*keys, error) {
+// get returns the keys that there are.
+func (f *keyFile) get() (keySet, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.load()
+}
+
+func (f *keyFile) load() (keySet, error) {
 	if f.loaded {
 		return f.keys, nil
 	}
 	raw, err := os.ReadFile(f.path)
 	if errors.Is(err, os.ErrNotExist) {
 		f.loaded = true
-		return nil, nil
+		return keySet{}, nil
 	}
-	k := &keys{}
-	if err != nil || json.Unmarshal(raw, k) != nil || k.parse() != nil {
-		return nil, fail("The hub can't read its key for notifications. Enter it again.")
+	var saved savedKeys
+	if err == nil {
+		err = json.Unmarshal(raw, &saved)
 	}
-	f.loaded, f.keys = true, k
-	return k, nil
+	set, wrong := saved.parse()
+	if err != nil || wrong != nil || set == (keySet{}) {
+		return keySet{}, fail("The hub can't read its key for notifications. Enter it again.")
+	}
+	f.loaded, f.keys = true, set
+	return set, nil
 }
 
-// set saves the keys, or deletes them if k is nil.
-func (f *keyFile) set(k *keys) error {
+// change saves what fn makes of the keys. Those that can't be read are gone then.
+func (f *keyFile) change(fn func(*keySet)) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	set, _ := f.load()
+	fn(&set)
 	var err error
-	if k == nil {
+	if set == (keySet{}) {
 		if err = os.Remove(f.path); errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
 	} else {
+		saved := savedKeys{Apple: set.apple}
+		if set.google != nil {
+			saved.keys = *set.google
+		}
 		var raw []byte
-		if raw, err = json.Marshal(k); err == nil {
+		if raw, err = json.Marshal(saved); err == nil {
 			err = lifecycle.WriteFileAtomic(f.path, slices.Concat(raw, []byte("\n")), 0o600)
 		}
 	}
 	if err == nil {
-		f.loaded, f.keys = true, k
+		f.loaded, f.keys = true, set
 	}
 	return err
 }

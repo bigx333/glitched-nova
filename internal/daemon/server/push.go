@@ -35,7 +35,12 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 		}
 		err = s.push.SetKeys(p)
 	case protocol.MethodPushRemoveKeys:
-		err = s.push.RemoveKeys()
+		var p protocol.PushRemoveKeysParams
+		if p, err = decodeParams[protocol.PushRemoveKeysParams](req.Params); err == nil && p.System == protocol.PushSystemIOS {
+			err = s.push.RemoveAppleKey()
+		} else if err == nil {
+			err = s.push.RemoveKeys()
+		}
 	case protocol.MethodPushRegister:
 		var p protocol.PushRegisterParams
 		if p, err = decodeParams[protocol.PushRegisterParams](req.Params); err == nil && wc != nil {

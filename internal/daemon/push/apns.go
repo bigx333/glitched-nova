@@ -1,0 +1,183 @@
+package push
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"glitched-nova/internal/notice"
+)
+
+const (
+	appleServer     = "https://api.push.apple.com"
+	appleTestServer = "https://api.sandbox.push.apple.com" // for apps that Xcode installed
+	// appleLogin is how long a login is used. Apple takes none that is older than
+	// an hour, and no new one within 20 minutes.
+	appleLogin = 40 * time.Minute
+)
+
+// apns sends through the Apple Push Notification service.
+type apns struct {
+	servers [2]string // others in tests
+	tls     *tls.Config
+	now     func() time.Time
+
+	mu     sync.Mutex
+	forKey *appleKey
+	http   *http.Client // Apple ties a connection to the key that it began with.
+	login  string
+	since  time.Time
+	test   map[string]bool // the addresses that belong to the test server
+}
+
+func newAPNs() *apns {
+	return &apns{servers: [2]string{appleServer, appleTestServer}, now: time.Now}
+}
+
+// begin returns what a request with a key needs.
+func (a *apns) begin(k *appleKey) (*http.Client, string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.forKey != k {
+		if a.http != nil {
+			a.http.CloseIdleConnections()
+		}
+		a.forKey, a.login, a.test = k, "", make(map[string]bool)
+		a.http = &http.Client{
+			Timeout:       20 * time.Second,
+			Transport:     &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: a.tls, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // It would take the login along.
+		}
+	}
+	now := a.now()
+	if a.login == "" || now.Sub(a.since) >= appleLogin {
+		head, _ := json.Marshal(map[string]string{"alg": "ES256", "kid": k.KeyID})
+		claims, _ := json.Marshal(map[string]any{"iss": k.TeamID, "iat": now.Unix()})
+		b64 := base64.RawURLEncoding.EncodeToString
+		signed := b64(head) + "." + b64(claims)
+		sum := sha256.Sum256([]byte(signed))
+		r, s, err := ecdsa.Sign(rand.Reader, k.ec, sum[:])
+		if err != nil {
+			return nil, "", err
+		}
+		sig := make([]byte, 64)
+		r.FillBytes(sig[:32])
+		s.FillBytes(sig[32:])
+		a.login, a.since = signed+"."+b64(sig), now
+	}
+	return a.http, a.login, nil
+}
+
+// send delivers to the server that the phone's app belongs to. Only trying
+// tells which one that is. A key may be for one of them only.
+func (a *apns) send(ctx context.Context, k *appleKey, m message) error {
+	client, login, err := a.begin(k)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	first := 0
+	if a.test[m.to] {
+		first = 1
+	}
+	a.mu.Unlock()
+	status, reason, err := a.post(ctx, client, login, a.servers[first], m)
+	if err != nil {
+		return err
+	}
+	if other := 1 - first; reason == "BadDeviceToken" || reason == "BadEnvironmentKeyIdInToken" {
+		was := reason
+		if status, reason, err = a.post(ctx, client, login, a.servers[other], m); err != nil {
+			return err
+		}
+		switch {
+		case status == http.StatusOK:
+			a.mu.Lock()
+			if a.forKey == k {
+				a.test[m.to] = other == 1
+			}
+			a.mu.Unlock()
+		case reason != was && (reason == "BadDeviceToken" || reason == "BadEnvironmentKeyIdInToken"):
+			return &sendError{text: "The hub's Apple key and the app on this phone don't belong together: one is for Apple's test server (Sandbox), the other for Production. Create a key for the other one."}
+		}
+	}
+	if status == http.StatusOK {
+		return nil
+	}
+	return a.refused(k, status, reason)
+}
+
+func (a *apns) post(ctx context.Context, client *http.Client, login, server string, m message) (status int, reason string, err error) {
+	alert := map[string]string{"title": m.title}
+	if m.body != "" {
+		alert["body"] = short(m.body, 200) // Apple takes 4 KB at most.
+	}
+	body, err := json.Marshal(map[string]any{"aps": map[string]any{"alert": alert, "sound": "default"}, "link": m.link})
+	if err != nil {
+		return 0, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/3/device/"+m.to, bytes.NewReader(body))
+	if err != nil {
+		return 0, "", err
+	}
+	for name, v := range map[string]string{
+		"Authorization": "bearer " + login, "Content-Type": "application/json",
+		"Apns-Topic": appID, "Apns-Push-Type": "alert", "Apns-Priority": "10",
+		"Apns-Expiration": strconv.FormatInt(a.now().Add(m.ttl).Unix(), 10),
+	} {
+		req.Header.Set(name, v)
+	}
+	if m.link != "" {
+		req.Header.Set("Apns-Collapse-Id", notice.AppleID(m.link))
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return 0, "", &sendError{text: "The hub can't reach Apple."}
+	}
+	defer res.Body.Close()
+	var reply struct{ Reason string }
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<16))
+	if err != nil && res.StatusCode != http.StatusOK {
+		return 0, "", &sendError{text: "The hub can't reach Apple."}
+	}
+	_ = json.Unmarshal(raw, &reply)
+	return res.StatusCode, reply.Reason, nil
+}
+
+// refused reads why Apple didn't take a notification.
+func (a *apns) refused(k *appleKey, status int, reason string) error {
+	switch {
+	case status == http.StatusGone, reason == "BadDeviceToken":
+		return &sendError{text: "The phone no longer takes notifications from this hub. Open the app on it once.", gone: true}
+	case reason == "DeviceTokenNotForTopic":
+		return &sendError{text: "The app on this phone isn't " + appID + ", which the hub sends to.", final: true}
+	case reason == "BadTopic", reason == "TopicDisallowed", reason == "Forbidden":
+		return &sendError{text: "The hub's Apple key may not send to the app " + appID + ".", final: reason == "Forbidden"}
+	case status == http.StatusForbidden:
+		a.mu.Lock()
+		if a.forKey == k {
+			a.http.CloseIdleConnections()
+			if reason == "ExpiredProviderToken" {
+				a.login = ""
+			}
+		}
+		a.mu.Unlock()
+		return &sendError{text: "Apple didn't accept the hub's key. It may have been revoked, the key ID or team ID may be wrong, or the hub's clock."}
+	case status == http.StatusTooManyRequests, reason == "Shutdown":
+		return &sendError{text: "Apple can't take notifications right now."}
+	case status >= 500:
+		return &sendError{text: "Apple can't take notifications right now.", after: 15 * time.Minute} // as Apple asks
+	}
+	return &sendError{text: "Apple refused the notification (" + cmp.Or(reason, strconv.Itoa(status)) + ").", final: true}
+}

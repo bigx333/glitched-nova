@@ -38,7 +38,7 @@ type sendError struct {
 	text  string        // for the user
 	gone  bool          // the phone doesn't have that address any more
 	final bool          // another try won't help
-	after time.Duration // Google asks to wait that long
+	after time.Duration // Google or Apple asks to wait that long
 }
 
 func (e *sendError) Error() string { return e.text }

@@ -40,7 +40,15 @@ func (h *pushHub) Call(ctx context.Context, method string, params, result any) e
 	switch p, _ := params.(protocol.PushSetKeysParams); method {
 	case protocol.MethodPushSetKeys:
 		h.keys = p
+		if p.Apple != nil {
+			h.status.Apple = &protocol.PushApple{KeyID: p.Apple.KeyID, TeamID: p.Apple.TeamID}
+			break
+		}
 		h.status.Firebase, h.status.KeyID = &protocol.PushFirebase{ProjectID: "my-nova"}, "key-1"
+	case protocol.MethodPushRemoveKeys:
+		if params.(protocol.PushRemoveKeysParams).System == protocol.PushSystemIOS {
+			h.status.Apple = nil
+		}
 	case protocol.MethodPushSignOut:
 		h.status.Phones = h.status.Phones[1:]
 	}
@@ -150,5 +158,75 @@ func TestPushSettings(t *testing.T) {
 	click("Show the thread's title")
 	if !st.Preferences.PushHideTitles {
 		t.Error("the title stays on")
+	}
+}
+
+func TestAppleKeySettings(t *testing.T) {
+	bk, st, _, _ := newProjectSettingsTest(t, nil)
+	hub := &pushHub{projectSettingsBackend: bk, status: protocol.PushStatus{Phones: []protocol.PushPhone{
+		{ID: "p1", Name: "iPhone", System: protocol.PushSystemIOS}, {ID: "p2", Name: "Pixel", System: protocol.PushSystemAndroid},
+	}}}
+	st.Backend = hub
+	pg := pages.NewPages()
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
+		pg.RenderSettings(st, "notifications")
+	}, 1024, 1600)
+	t.Cleanup(tt.Close)
+	frames := func() { tt.Frame(); tt.Frame() }
+	frames()
+	click := func(what string) {
+		t.Helper()
+		if err := tt.Click(what); err != nil {
+			t.Fatalf("click %q: %v; texts=%q", what, err, tt.Texts())
+		}
+		frames()
+	}
+	shows := func(part string) bool {
+		return slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, part) })
+	}
+	click("Set up: Apple key")
+	for _, field := range []struct{ label, text string }{{"Contents of the .p8 file", "{secret}"}, {"Key ID", " ABC123DEFG "}} {
+		click(field.label)
+		tt.Type(field.text)
+		frames()
+	}
+	click("Save Apple key")
+	if len(hub.calls) > 0 || !shows("Fill in the key, its ID and the team ID.") {
+		t.Fatalf("without the team ID the hub was asked %q; texts=%q", hub.calls, tt.Texts())
+	}
+	click("Team ID")
+	tt.Type("DEF123GHIJ")
+	frames()
+	click("Save Apple key")
+	if want := (protocol.PushAppleKey{KeyID: "ABC123DEFG", TeamID: "DEF123GHIJ", PrivateKey: "{secret}"}); hub.keys.Apple == nil || *hub.keys.Apple != want {
+		t.Fatalf("the hub got %+v", hub.keys.Apple)
+	}
+	if !shows("with the key ABC123DEFG of the team DEF123GHIJ") || shows("Contents of the .p8 file") {
+		t.Errorf("after it is saved: %q", tt.Texts())
+	}
+	click("Replace key: Apple key")
+	if shows("{secret}") || shows("DEF123GHIJ") && !shows("of the team DEF123GHIJ") {
+		t.Error("the key is still in the form")
+	}
+	click("Cancel")
+
+	// Only phones that the hub has a key for can be tested.
+	if tt.Click("Send a test to Pixel") == nil {
+		t.Error("a test for Android with only Apple's key")
+	}
+	hub.calls = nil
+	click("Send a test to iPhone")
+	if !slices.Equal(hub.calls, []string{"push.test p1"}) {
+		t.Errorf("the hub was asked %q", hub.calls)
+	}
+	click("Remove the Apple key")
+	if m := st.Modal; m == nil || !strings.Contains(m.Body, "to iPhones") {
+		t.Fatalf("it asks %+v", m)
+	}
+	st.Modal.OnConfirm()
+	frames()
+	if shows("ABC123DEFG") {
+		t.Error("the key is still there")
 	}
 }

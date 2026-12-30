@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"regexp"
+	"slices"
 	"time"
 
 	"glitched-nova/internal/daemon/store"
@@ -31,12 +33,13 @@ type Service struct {
 	hooks Hooks
 	keys  *keyFile
 	fcm   *fcm
+	apns  *apns
 	now   func() time.Time
 	kick  chan struct{}
 }
 
 func New(st *store.Store, dataDir string, hooks Hooks) *Service {
-	return &Service{store: st, hooks: hooks, keys: newKeyFile(dataDir), fcm: newFCM(), now: time.Now, kick: make(chan struct{}, 1)}
+	return &Service{store: st, hooks: hooks, keys: newKeyFile(dataDir), fcm: newFCM(), apns: newAPNs(), now: time.Now, kick: make(chan struct{}, 1)}
 }
 
 // UseGoogle has the service send to another server, for tests.
@@ -48,9 +51,12 @@ func (s *Service) Status(ctx context.Context) (protocol.PushStatus, error) {
 	if err != nil {
 		out.KeyProblem = err.Error()
 	}
-	if k != nil {
-		firebase := k.Firebase
-		out.Firebase, out.KeyID = &firebase, k.KeyID
+	if k.google != nil {
+		firebase := k.google.Firebase
+		out.Firebase, out.KeyID = &firebase, k.google.KeyID
+	}
+	if k.apple != nil {
+		out.Apple = &protocol.PushApple{KeyID: k.apple.KeyID, TeamID: k.apple.TeamID}
 	}
 	phones, err := s.store.PushPhones(ctx)
 	for _, p := range phones {
@@ -59,15 +65,32 @@ func (s *Service) Status(ctx context.Context) (protocol.PushStatus, error) {
 	return out, err
 }
 
+// SetKeys saves the key for one system.
 func (s *Service) SetKeys(p protocol.PushSetKeysParams) error {
+	if p.Apple != nil {
+		k, err := readAppleKey(*p.Apple)
+		if err != nil {
+			return err
+		}
+		return s.keys.change(func(set *keySet) { set.apple = k })
+	}
 	k, err := readKeys(p)
 	if err != nil {
 		return err
 	}
-	return s.keys.set(k)
+	return s.keys.change(func(set *keySet) { set.google = k })
 }
 
-func (s *Service) RemoveKeys() error { return s.keys.set(nil) }
+// RemoveKeys deletes Google's key.
+func (s *Service) RemoveKeys() error {
+	return s.keys.change(func(set *keySet) { set.google = nil })
+}
+
+func (s *Service) RemoveAppleKey() error {
+	return s.keys.change(func(set *keySet) { set.apple = nil })
+}
+
+var appleAddress = regexp.MustCompile(`^[0-9a-fA-F]{16,512}$`)
 
 // Register notes where a phone gets its notifications. tokenID is the remote
 // token that it signed in with, if any.
@@ -75,8 +98,10 @@ func (s *Service) Register(ctx context.Context, p protocol.PushRegisterParams, t
 	switch {
 	case p.PhoneID == "" || p.Token == "":
 		return fail("The phone gave no address for notifications.")
-	case p.System != protocol.PushSystemAndroid:
-		return fail("This hub can only send notifications to Android phones.")
+	case p.System == protocol.PushSystemIOS && !appleAddress.MatchString(p.Token):
+		return fail("The phone gave an address that Apple doesn't use.")
+	case p.System != protocol.PushSystemAndroid && p.System != protocol.PushSystemIOS:
+		return fail("This hub can only send notifications to Android phones and iPhones.")
 	}
 	return s.store.RegisterPushPhone(ctx, store.PushPhone{
 		PushPhone: protocol.PushPhone{ID: p.PhoneID, Name: cmp.Or(short(p.Name, 80), "Phone"), System: p.System},
@@ -87,11 +112,11 @@ func (s *Service) Register(ctx context.Context, p protocol.PushRegisterParams, t
 // Active reports whether there is anyone to send to.
 func (s *Service) Active(ctx context.Context) bool {
 	k, _ := s.keys.get()
-	if k == nil {
+	if k == (keySet{}) {
 		return false
 	}
 	phones, err := s.store.PushPhones(ctx)
-	return err == nil && len(phones) > 0
+	return err == nil && slices.ContainsFunc(phones, func(p store.PushPhone) bool { return k.of(p.System) != nil })
 }
 
 // Asked is called for a request on a machine that waits for the user, also if
@@ -168,16 +193,32 @@ func (s *Service) sendDue(ctx context.Context) time.Time {
 	}
 }
 
+// key returns the one for a phone, or nil.
+func (s *Service) key(p store.PushPhone) any {
+	k, _ := s.keys.get()
+	return k.of(p.System)
+}
+
+// sender does what takes time before anything can be sent with a key.
+func (s *Service) sender(ctx context.Context, key any) (send func(message) error, err error) {
+	if k, ok := key.(*appleKey); ok {
+		return func(m message) error { return s.apns.send(ctx, k, m) }, nil
+	}
+	k := key.(*keys)
+	access, err := s.fcm.login(ctx, k)
+	return func(m message) error { return s.fcm.send(ctx, k, access, m) }, err
+}
+
 // deliver sends one notification, or settles what becomes of it. An error means
 // that the hub couldn't even write that down.
 func (s *Service) deliver(ctx context.Context, p store.Push) error {
-	k, _ := s.keys.get()
+	k := s.key(p.Phone)
 	left := func() time.Duration { return p.At.Add(keepFor).Sub(s.now()) }
 	if left() <= 0 || k == nil {
 		return s.store.EndPush(ctx, p, false)
 	}
 	// First what takes time, as all of this may change meanwhile.
-	access, err := s.fcm.login(ctx, k)
+	send, err := s.sender(ctx, k)
 	var title, body string
 	if err == nil {
 		var tell bool
@@ -189,17 +230,16 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 		if left() <= 0 {
 			return s.store.EndPush(ctx, p, false)
 		}
-		now, _ := s.keys.get()
-		if stands, err := s.store.PushStands(ctx, p); err != nil || !stands || now != k {
+		if stands, err := s.store.PushStands(ctx, p); err != nil || !stands || s.key(p.Phone) != k {
 			return err // It is looked at again if it is still due.
 		}
-		err = s.fcm.send(ctx, k, access, message{to: p.Phone.Token, title: title, body: body, link: notice.PushLink(p.ThreadID, p.Phone.HubRef, p.RequestID != ""), ttl: left()})
+		err = send(message{to: p.Phone.Token, title: title, body: body, link: notice.PushLink(p.ThreadID, p.Phone.HubRef, p.RequestID != ""), ttl: left()})
 	}
 	if ctx.Err() != nil {
 		return ctx.Err() // The hub stops, and tries again when it is back.
 	}
-	if now, _ := s.keys.get(); err != nil && now != k {
-		return nil // Google refused the old key. It goes again with the new one.
+	if err != nil && s.key(p.Phone) != k {
+		return nil // Google or Apple refused the old key. It goes again with the new one.
 	}
 	if err == nil {
 		return errors.Join(s.store.EndPush(ctx, p, true), s.store.SetPushProblem(ctx, p.Phone, ""))
@@ -223,12 +263,8 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 
 // Test sends a notification to a phone at once, also if the app is in front.
 func (s *Service) Test(ctx context.Context, phoneID string) error {
-	k, err := s.keys.get()
-	if err != nil {
+	if _, err := s.keys.get(); err != nil {
 		return err
-	}
-	if k == nil {
-		return fail("The hub has no key for notifications yet.")
 	}
 	p, err := s.store.PushPhone(ctx, phoneID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -237,9 +273,13 @@ func (s *Service) Test(ctx context.Context, phoneID string) error {
 	if err != nil {
 		return err
 	}
-	access, err := s.fcm.login(ctx, k)
+	k := s.key(p)
+	if k == nil {
+		return fail("The hub has no key for notifications to this phone yet.")
+	}
+	send, err := s.sender(ctx, k)
 	if err == nil {
-		err = s.fcm.send(ctx, k, access, message{to: p.Token, title: "Notifications from your hub work", ttl: time.Minute})
+		err = send(message{to: p.Token, title: "Notifications from your hub work", ttl: time.Minute})
 	}
 	refused, _ := errors.AsType[*sendError](err)
 	switch {

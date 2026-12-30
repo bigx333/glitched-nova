@@ -23,12 +23,15 @@ type pushSettings struct {
 	gone    bool // the card
 	tell    func(string)
 
-	open              *ui.Signal[bool] // the form for the key
+	open              *ui.Signal[bool] // the form for Google's key
 	services, account *ui.Signal[string]
+	openApple         *ui.Signal[bool] // and for Apple's
+	p8, keyID, teamID *ui.Signal[string]
 }
 
 func newPushSettings() *pushSettings {
-	return &pushSettings{rev: ui.NewSignal(0), open: ui.NewSignal(false), services: ui.NewSignal(""), account: ui.NewSignal("")}
+	return &pushSettings{rev: ui.NewSignal(0), open: ui.NewSignal(false), services: ui.NewSignal(""), account: ui.NewSignal(""),
+		openApple: ui.NewSignal(false), p8: ui.NewSignal(""), keyID: ui.NewSignal(""), teamID: ui.NewSignal("")}
 }
 
 func (f *pushSettings) bump() { f.rev.Set(f.rev.Peek() + 1) }
@@ -39,11 +42,13 @@ func (f *pushSettings) fail(problem string) {
 	f.bump()
 }
 
-// close ends the form. The key doesn't stay in it.
+// close ends the forms. No key stays in them.
 func (f *pushSettings) close() {
-	f.services.Set("")
-	f.account.Set("")
+	for _, field := range []*ui.Signal[string]{f.services, f.account, f.p8, f.keyID, f.teamID} {
+		field.Set("")
+	}
 	f.open.Set(false)
+	f.openApple.Set(false)
 	f.problem = ""
 	f.bump()
 }
@@ -95,9 +100,28 @@ func (f *pushSettings) save(st *state.AppState) {
 	f.call(st, protocol.MethodPushSetKeys, p, f.close)
 }
 
+func (f *pushSettings) saveApple(st *state.AppState) {
+	k := protocol.PushAppleKey{TeamID: strings.TrimSpace(f.teamID.Peek()), KeyID: strings.TrimSpace(f.keyID.Peek()), PrivateKey: strings.TrimSpace(f.p8.Peek())}
+	if k.TeamID == "" || k.KeyID == "" || k.PrivateKey == "" {
+		f.fail("Fill in the key, its ID and the team ID.")
+		return
+	}
+	f.call(st, protocol.MethodPushSetKeys, protocol.PushSetKeysParams{Apple: &k}, f.close)
+}
+
+// server is who takes the notifications for a phone, and ready whether the hub
+// has a key for that.
+func (f *pushSettings) server(phone protocol.PushPhone) (name string, ready bool) {
+	if phone.System == protocol.PushSystemIOS {
+		return "Apple", f.status.Apple != nil
+	}
+	return "Google", f.status.Firebase != nil
+}
+
 func (f *pushSettings) test(st *state.AppState, phone protocol.PushPhone) {
+	server, _ := f.server(phone)
 	f.call(st, protocol.MethodPushTest, protocol.PushPhoneParams{PhoneID: phone.ID}, func() {
-		st.PushToast(state.ToastSuccess, "Test sent", "Google took it for "+phone.Name+".")
+		st.PushToast(state.ToastSuccess, "Test sent", server+" took it for "+phone.Name+".")
 	})
 }
 
@@ -144,7 +168,7 @@ func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Pale
 	setCard("push-card", func() {
 		ui.DynamicOn(f.rev.Get, func(int) {
 			ui.Column().Style(style.Width(style.Fill)).Children(func() {
-				desc, action, ready := "The hub sends them through your own Firebase project, also while the app on the phone is closed.", "Set up", f.status != nil && (f.status.Firebase != nil || f.status.KeyProblem != "")
+				desc, action, ready := "For Android phones: the hub sends them through your own Firebase project, also while the app on the phone is closed.", "Set up", f.status != nil && (f.status.Firebase != nil || f.status.KeyProblem != "")
 				if ready && f.status.KeyProblem != "" {
 					desc, action = f.status.KeyProblem, "Replace key"
 				} else if ready {
@@ -158,8 +182,29 @@ func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Pale
 						setButton("push-key-open", "", action, false, func() { f.open.Set(true) })
 						if ready {
 							setSpecButton("push-key-remove", theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Remove key", Disabled: f.busy}).OnClick(func() {
-								st.Confirm("Remove the Firebase key?", "The hub deletes it and sends no more notifications to phones.", "Remove key", func() {
+								st.Confirm("Remove the Firebase key?", "The hub deletes it and sends no more notifications to Android phones.", "Remove key", func() {
 									f.call(st, protocol.MethodPushRemoveKeys, struct{}{}, f.close)
+								})
+							})
+						}
+					})
+				})
+				apple := f.status != nil && f.status.Apple != nil
+				appleDesc, appleAction := "For iPhones: the hub sends them through Apple. The key needs a paid Apple developer account.", "Set up"
+				if apple {
+					appleDesc, appleAction = "Sent through Apple, with the key "+f.status.Apple.KeyID+" of the team "+f.status.Apple.TeamID+". The key stays on the hub.", "Replace key"
+				}
+				hairlineH()
+				settingRowItem("push-apple", "Apple key", appleDesc, "push notifications phone iphone apple apns key ios", q, pal, func() {
+					if f.status == nil {
+						return
+					}
+					setActions().Children(func() {
+						setSpecButton("push-apple-open", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: appleAction}).Label(appleAction + ": Apple key").OnClick(func() { f.openApple.Set(true) })
+						if apple {
+							setSpecButton("push-apple-remove", theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Remove key", Disabled: f.busy}).Label("Remove the Apple key").OnClick(func() {
+								st.Confirm("Remove the Apple key?", "The hub deletes it and sends no more notifications to iPhones.", "Remove key", func() {
+									f.call(st, protocol.MethodPushRemoveKeys, protocol.PushRemoveKeysParams{System: protocol.PushSystemIOS}, f.close)
 								})
 							})
 						}
@@ -170,24 +215,38 @@ func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Pale
 				}
 			})
 		})
+		field := func(label string, control func()) {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
+				setFieldLabel(label)
+				control()
+			})
+		}
+		area := func(value *ui.Signal[string], key, label string) {
+			field(label, func() { setTextArea(value, 96).Key(key).Label(label) })
+		}
+		buttons := func(key, label string, save func()) {
+			ui.DynamicOn(f.rev.Get, func(int) {
+				setLine(theme.Space8).Children(func() {
+					setSpecButton(key+"-save", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: label, Loading: f.busy, Disabled: f.busy}).OnClick(save)
+					setAction(key+"-cancel", theme.ButtonGhost, "", "Cancel", f.close)
+				})
+			})
+		}
 		ui.Show(f.open.Get, func() {
 			inset(func() {
 				line("Paste the contents of two files from the Firebase console. The service account needs only the role Firebase Cloud Messaging API Admin.", quiet)
-				area := func(value *ui.Signal[string], key, label string) {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
-						setFieldLabel(label)
-						setTextArea(value, 96).Key(key).Label(label)
-					})
-				}
 				area(f.services, "push-services", "google-services.json")
 				area(f.account, "push-account", "Key of the service account (JSON)")
-				ui.DynamicOn(f.rev.Get, func(int) {
-					setLine(theme.Space8).Children(func() {
-						setSpecButton("push-save", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save key", Loading: f.busy, Disabled: f.busy}).
-							OnClick(func() { f.save(st) })
-						setAction("push-cancel", theme.ButtonGhost, "", "Cancel", f.close)
-					})
-				})
+				buttons("push", "Save key", func() { f.save(st) })
+			})
+		})
+		ui.Show(f.openApple.Get, func() {
+			inset(func() {
+				line("Create a key for the Apple Push Notifications service in your Apple developer account, for Production. An app that Xcode installs directly needs one for Sandbox.", quiet)
+				area(f.p8, "push-p8", "Contents of the .p8 file")
+				field("Key ID", func() { setMonoField(f.keyID).Key("push-key-id").Label("Key ID") })
+				field("Team ID", func() { setMonoField(f.teamID).Key("push-team-id").Label("Team ID") })
+				buttons("push-apple", "Save Apple key", func() { f.saveApple(st) })
 			})
 		})
 		settingRowItem("push-titles", "Show the thread's title", "Notifications sent to phones name the thread. Its title then goes through the servers of Google or Apple, and may show on a locked phone. Text from a chat is never sent.", "push notifications phone title privacy", q, pal, func() {
@@ -225,7 +284,7 @@ func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Pale
 					}
 					settingRowItem("push-phone-"+phone.ID, phone.Name, desc, "push notifications phone remove test", q, pal, func() {
 						setActions().Children(func() {
-							if f.status.Firebase != nil {
+							if _, ready := f.server(phone); ready {
 								setSpecButton("push-test-"+phone.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Send a test", Disabled: f.busy}).
 									Label("Send a test to " + phone.Name).OnClick(func() { f.test(st, phone) })
 							}
