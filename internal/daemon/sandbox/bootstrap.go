@@ -1196,8 +1196,12 @@ func getFromNovad(ctx context.Context, client *http.Client, ep EndpointInfo, pat
 			req.Header.Set(k, v)
 		}
 	}
-	if remoteToken != "" {
-		req.Header.Set("X-Nova-Token", remoteToken)
+	if remoteToken != "" { // as the hub connects afterwards
+		if ep.TokenHeader != "" {
+			req.Header.Set(ep.TokenHeader, remoteToken)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+remoteToken)
+		}
 	}
 
 	resp, err := client.Do(req)

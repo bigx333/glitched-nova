@@ -3210,7 +3210,7 @@ func TestBootstrapWaitsForANovadWithTheNewToken(t *testing.T) {
 		switch {
 		case r.URL.Path == "/healthz":
 			_, _ = w.Write([]byte(`{"ready":true}`))
-		case r.Header.Get("X-Nova-Token") != "remote_tok" || asked.Add(1) < 3:
+		case r.Header.Get("Authorization") != "Bearer remote_tok" || asked.Add(1) < 3:
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		default:
 			http.NotFound(w, r)
