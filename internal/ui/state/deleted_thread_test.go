@@ -61,6 +61,20 @@ func TestListedThreadIsNotDeleted(t *testing.T) {
 	}
 }
 
+// A list from before the deletion doesn't open the way for a read from then.
+func TestLateListAndReadBringNothingBack(t *testing.T) {
+	s := NewAppState(nil)
+	kid := []protocol.Thread{{ID: "kid", Kind: protocol.ThreadKindSubagent}}
+	s.ShowSubagents(kid)
+	s.RemoveThread("kid")
+	s.ShowSubagents(kid)
+	s.ShowSubagents(nil)
+	s.NoteCrewRead("parent", CrewRead{Children: kid})
+	if children, _ := s.CrewReadOf("parent"); len(children) != 0 {
+		t.Errorf("the deleted child is back: %+v", children)
+	}
+}
+
 // A launch that the hub lists again shows its placeholder again.
 func TestLaunchThatIsListedAgainShows(t *testing.T) {
 	s := NewAppState(nil)
