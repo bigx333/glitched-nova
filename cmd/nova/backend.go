@@ -869,6 +869,14 @@ func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageList
 	b.saveCachedMessagesForHub(hubKey, req, *res)
 	if res.Unchanged && injectedSinceSeq {
 		if cached, ok := b.loadCachedMessagesForHub(hubKey, p); ok {
+			if cached.HasMore && !res.HasMore && !res.Cached {
+				// The copy lacks messages, or has them all without knowing it.
+				req.SinceSeq = 0
+				if whole, err := cli.MessageList(ctx, req); err == nil && whole != nil {
+					b.saveCachedMessagesForHub(hubKey, req, *whole)
+					return *whole, nil
+				}
+			}
 			cached.HasMore = cached.HasMore || res.HasMore
 			cached.HighSeq = res.HighSeq
 			cached.Unchanged = true

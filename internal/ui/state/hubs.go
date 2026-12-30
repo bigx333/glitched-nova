@@ -179,6 +179,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.sendingMessages = nil
 	s.earlierThan = nil
 	s.afterCopy = nil
+	s.newestPage = nil
 	s.ActiveTurnItems = make(map[string][]protocol.TurnItem)
 	s.ActiveRequests = make(map[string][]protocol.RuntimeRequest)
 	s.QueuedMessages = make(map[string][]protocol.QueuedMessage)

@@ -148,6 +148,11 @@ func TestLoadsAgainWhenSomeMayBeMissing(t *testing.T) {
 	if h.asked != 3 {
 		t.Errorf("asked %d times, want 3", h.asked)
 	}
+	st.UpsertThread(protocol.Thread{ID: tid, HostID: "other box", Status: protocol.ThreadStatusIdle})
+	hist.Ensure()
+	if h.asked != 4 {
+		t.Errorf("asked %d times, want the thread's new machine to be asked too", h.asked)
+	}
 }
 
 // A load from before the event stream started again ends last. It must not

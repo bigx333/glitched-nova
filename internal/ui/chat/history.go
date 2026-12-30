@@ -75,7 +75,10 @@ const (
 )
 
 // missed changes when messages that were loaded before may be missing some.
-type missed struct{ stream, gaps uint64 }
+type missed struct {
+	host         string
+	stream, gaps uint64
+}
 
 // NewHistory returns the history of a thread. It loads nothing yet.
 func NewHistory(st *state.AppState, threadID string) *History {
@@ -83,7 +86,8 @@ func NewHistory(st *state.AppState, threadID string) *History {
 }
 
 func missedOf(st *state.AppState, threadID string) missed {
-	return missed{st.ThreadStreamSeq(threadID), st.TextGaps(threadID)}
+	host, _ := st.ThreadHost(threadID)
+	return missed{host, st.ThreadStreamSeq(threadID), st.TextGaps(threadID)}
 }
 
 // Watch loads the messages now and whenever that is due, as long as the view

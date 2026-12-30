@@ -2361,6 +2361,48 @@ func TestCompletePageHasNoEarlierMessages(t *testing.T) {
 	}
 }
 
+// The read of a chat that opens may end after a newer one that an event asked for.
+func TestOlderPageDoesNotWin(t *testing.T) {
+	page := func(seq int64, texts ...string) protocol.MessageListResult {
+		res := protocol.MessageListResult{HighSeq: seq}
+		for i, text := range texts {
+			res.Messages = append(res.Messages, protocol.Message{ID: text, ThreadID: "t", Role: protocol.RoleAssistant, Status: "complete", Text: text, CreatedAt: time.Unix(int64(i), 0)})
+		}
+		return res
+	}
+	hostIsBack := func(st *state.AppState) {
+		st.ApplyHint(protocol.HintEvent{HostIsBack: true, Scopes: protocol.HintScopes{HostID: "box"}})
+	}
+	copied := page(3, "old")
+	copied.Cached = true
+	for name, c := range map[string]struct {
+		meanwhile func(*state.AppState)
+		then      protocol.MessageListResult
+		want      string
+	}{
+		"older":              {nil, page(8, "old"), "new"},
+		"as new":             {nil, page(9, "old"), "old"},
+		"without a number":   {nil, page(0, "old"), "old"},
+		"a copy":             {nil, copied, "old"},
+		"another machine":    {func(st *state.AppState) { st.UpsertThread(protocol.Thread{ID: "t", HostID: "other"}) }, page(2, "old"), "old"},
+		"machine is back":    {hostIsBack, page(2, "old"), "old"},
+		"hub started again":  {(*state.AppState).NoteEventStreamStarted, page(2, "old"), "old"},
+		"another hub":        {(*state.AppState).ResetForHubSwitch, page(2, "old"), "old"},
+		"back, but then old": {func(st *state.AppState) { hostIsBack(st); st.ApplyMessageList("t", page(5, "new")) }, page(4, "old"), "new"},
+	} {
+		st := state.NewAppState(nil)
+		st.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
+		st.ApplyMessageList("t", page(9, "new"))
+		if c.meanwhile != nil {
+			c.meanwhile(st)
+		}
+		st.ApplyMessageList("t", c.then)
+		if got := st.ActiveMessages["t"]; len(got) != 1 || got[0].Text != c.want {
+			t.Errorf("%s: %+v, want %q", name, got, c.want)
+		}
+	}
+}
+
 func TestApplyMessageListPreservesLoadedOlderMessagesWhenHasMore(t *testing.T) {
 	st := state.NewAppState(nil)
 	base := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)

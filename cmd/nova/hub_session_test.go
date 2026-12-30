@@ -627,3 +627,34 @@ func TestCopyOfTheHubStaysACopy(t *testing.T) {
 		t.Fatalf("without the hub: cached %v, own copy %v, %v; want the app's own", res.Cached, res.OwnCopy, err)
 	}
 }
+
+// The hub says that the chat has no earlier messages, but the app's copy has it
+// that there are more. The copy may lack them, so the app reads all again, once.
+func TestCopyThatLacksMessagesIsReadAgain(t *testing.T) {
+	msg := func(i int) protocol.Message {
+		return protocol.Message{ID: fmt.Sprint("m", i), ThreadID: "t", Role: protocol.RoleUser, Text: "hello", CreatedAt: time.Unix(int64(i), 0)}
+	}
+	hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+		switch {
+		case method != protocol.MethodMessageList:
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnsupported, method, false)
+		case n == 1:
+			return protocol.MessageListResult{Messages: []protocol.Message{msg(2)}, HasMore: true, HighSeq: 7}, nil
+		case n == 3:
+			return protocol.MessageListResult{Messages: []protocol.Message{msg(1), msg(2)}, HighSeq: 7}, nil
+		case n > 4:
+			t.Errorf("read %d times, want 4", n)
+		}
+		return protocol.MessageListResult{HighSeq: 7, Unchanged: true}, nil
+	})
+	b, _, _ := hub.dial(t)
+	b.SetClientCachePath(filepath.Join(t.TempDir(), client.ClientCacheFileName))
+	b.SetActiveHubKey("hub")
+	defer b.CloseClientCache()
+	for i, want := range []int{1, 2, 2} {
+		res, err := b.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: "t", Limit: 200})
+		if err != nil || len(res.Messages) != want || res.HasMore != (i == 0) {
+			t.Fatalf("answer %d: %d messages, more %v, %v; want %d", i+1, len(res.Messages), res.HasMore, err, want)
+		}
+	}
+}
