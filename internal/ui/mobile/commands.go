@@ -181,10 +181,10 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, chatHeight
 	area := ui.Column().Key("mobile-draft-offers-area").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 12), mygostyle.MinHeight(0))
 	rows := func() float32 { return (chatHeight() + area.Size().Get().Height - gap) / HitMin }
 	area.Children(func() {
-		ui.DynamicOn(func() int { return min(int(2*rows()), 3) }, func(halves int) { // 3 or more is enough to scroll
+		ui.DynamicOn(func() bool { return rows() >= 1 }, func(fits bool) {
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainThreads, state.DomainData)
-				if list := offers(); halves >= min(2*len(list), 3) && len(list) > 0 {
+				if list := offers(); fits && len(list) > 0 {
 					renderOfferList(list, gap, rows)
 				}
 			})
@@ -194,8 +194,8 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, chatHeight
 
 func renderOfferList(list []draftOffer, gap float32, rows func() float32) {
 	pop := ui.ScrollView().Key("mobile-draft-offers").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Margin(0, 0, gap, 0), mygostyle.MinHeight(0), mygostyle.MaxHeight(func() mygostyle.Length {
-		// Half a row is cut off to show that there are more.
-		return mygostyle.Px((min(max(float32(math.Floor(float64(rows()-0.5))), 1), 5) + 0.5) * HitMin)
+		// A row is cut off to show that there are more, in half if there is room.
+		return mygostyle.Px(min(max(float32(math.Floor(float64(rows()-0.5)))+0.5, 1.5), rows(), 5.5) * HitMin)
 	}))
 	theme.PopoverSurface(pop, ui.Untrack(theme.Current)).Style(mygostyle.Radius(RadiusControl)).Children(func() {
 		for _, o := range list {
