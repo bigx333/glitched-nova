@@ -164,6 +164,12 @@ func BootstrapNovadWithEnv(
 // tokenStaged is how the command that writes novad's token confirms it.
 const tokenStaged = "nova-token-staged"
 
+// The good results of takeOver in cmd/novad.
+const (
+	startKept     = "kept"
+	startReplaced = "replaced"
+)
+
 func bootstrapNovad(
 	ctx context.Context,
 	adapter Adapter,
@@ -269,14 +275,12 @@ func bootstrapNovad(
 	// it: a detached one can't say that it failed. The new novad makes it the
 	// active one after it has stopped the old one, or keeps that one if it takes
 	// this token (see takeOver in cmd/novad). Each attempt has a file of its own.
-	stagedDir := remoteNovadData + "/remote-token.new"
-	staged := stagedDir + "/" + uuid.NewString()
+	staged := remoteNovadData + "/novad-starts/" + uuid.NewString()
 	tokenRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
 		Command: fmt.Sprintf(`umask 077 && mkdir -p %[2]s && chmod 700 %[2]s && `+
 			`{ [ -n "$%[1]s" ] || { echo "%[1]s did not reach the sandbox" | tee -a %[2]s/novad.log >&2; exit 1; }; } && `+
-			`{ [ -d %[4]s ] || rm -f %[4]s; } && mkdir -p %[4]s && `+ // a file, for older hubs
-			`printf '%%s' "$%[1]s" > %[5]s && chmod 600 %[5]s && echo %[3]s`,
-			lifecycle.EnvRemoteToken, remoteNovadData, tokenStaged, stagedDir, staged),
+			`mkdir -p %[2]s/novad-starts && printf '%%s' "$%[1]s" > %[4]s && chmod 600 %[4]s && echo %[3]s`,
+			lifecycle.EnvRemoteToken, remoteNovadData, tokenStaged, staged),
 		Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
 		TimeoutSeconds: 15,
 	})
@@ -330,12 +334,23 @@ func bootstrapNovad(
 		return EndpointInfo{}, err
 	}
 
-	// Until the new novad has decided, which removes that file, the old one may
-	// answer below although it is about to be stopped.
-	_, _ = adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-		Command:        fmt.Sprintf(`i=0; while [ -e %s ] && [ $i -lt 200 ]; do i=$((i+1)); sleep 0.2; done`, staged),
-		TimeoutSeconds: 60,
+	// Until the new novad has decided, the old one may answer below although it
+	// is about to be stopped.
+	result, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+		Command:        fmt.Sprintf(`f=%s.result; i=0; while [ ! -e "$f" ] && [ $i -lt 300 ]; do i=$((i+1)); sleep 0.2; done; cat "$f" && rm -f "$f"`, staged),
+		TimeoutSeconds: 75,
 	})
+	if out := strings.TrimSpace(result.Stdout); err == nil && out != startKept && out != startReplaced {
+		if out == "" {
+			out = "no result; novad.log tail: " + readRemoteNovadLogTail(ctx, adapter, creds, inst.ID)
+		}
+		err = errors.New(out)
+	}
+	if err != nil {
+		err = fmt.Errorf("start novad inside sandbox: %w", err)
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+		return EndpointInfo{}, err
+	}
 
 	// 6. Resolve sandbox endpoint (loopback port, provider HTTPS/WSS proxy, or SSH tunnel).
 	ep, err := adapter.Endpoint(ctx, creds, inst.ID, port)

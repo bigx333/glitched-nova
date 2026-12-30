@@ -222,9 +222,10 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	var startLock *lifecycle.InstanceLock
 	if df.newTokenFile != "" {
-		kept, err := takeOver(context.Background(), df.dataDir, df.listen, df.newTokenFile, df.remoteTokenFile)
-		if err != nil || kept != 0 {
+		startLock, err = takeOver(context.Background(), df.dataDir, df.listen, df.newTokenFile, df.remoteTokenFile)
+		if err != nil || startLock == nil {
 			return err
 		}
 		if log, ok := stdout.(*os.File); ok {
@@ -296,6 +297,7 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		}
 		return err
 	}
+	_ = startLock.Unlock()
 
 	fmt.Fprintf(stdout, "novad %s listening on %s (hostId=%s, dataDir=%s, pid=%d)\n",
 		appVersion, srv.URL(), hostID, paths.DataDir, os.Getpid())

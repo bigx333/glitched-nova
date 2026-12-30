@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -21,7 +22,9 @@ import (
 )
 
 // envTestNovad makes the test binary a novad: "real", or one that answers a
-// request for a ticket with the status before the token that it takes.
+// request for a ticket with the status before the token that it takes. After the
+// status, "?" is for one without the data directory's lock, and "!" for one that
+// doesn't stop. With "starts" as its token, it is one that is still starting.
 const envTestNovad = "NOVAD_TEST_RUN_AS"
 
 func TestMain(m *testing.M) {
@@ -40,6 +43,15 @@ func actAsNovad(as string) {
 	signal.Notify(stop, syscall.SIGTERM)
 	other, token, _ := strings.Cut(as, " ")
 	df, _ := parseDaemonFlags(os.Args[2:], os.Stderr, os.Stderr)
+	locked := df.dataDir
+	if strings.HasPrefix(token, "starts") {
+		locked = filepath.Join(df.dataDir, "novad-starts")
+	}
+	if !strings.HasSuffix(other, "?") { // hasn't locked anything yet
+		if _, err := lifecycle.AcquireLock(locked); err != nil {
+			panic(err)
+		}
+	}
 	ln, err := net.Listen("tcp", df.listen)
 	if err != nil {
 		panic(err)
@@ -116,44 +128,45 @@ func needsProc(t *testing.T) (exe, otherVersion string) {
 
 func TestTakeOver(t *testing.T) {
 	exe, otherVersion := needsProc(t)
-	origStop := oldNovadStopTimeout
-	oldNovadStopTimeout = 2 * time.Second
-	t.Cleanup(func() { oldNovadStopTimeout = origStop })
+	origStop, origStart := oldNovadStopTimeout, otherStartTimeout
+	oldNovadStopTimeout, otherStartTimeout = 300*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { oldNovadStopTimeout, otherStartTimeout = origStop, origStart })
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1") // is never asked
 	const token = "the-hubs-token"
+	takingOver := []string{"daemon", "--data-dir", "{dir}", "--listen", "{addr}", "--take-over", "x"}
 
 	for _, tc := range []struct {
 		name, exe, as string
 		args          []string // {dir} and {addr} are replaced
-		active        string   // the token of the last start
-		age           time.Duration
-		keep          bool // and this novad doesn't start
-		leave         bool // it isn't the novad of this data directory
-		fail          bool
+		lockedFor     time.Duration // the lock of the one that is starting
+		result        string        // "replaced", if it is empty
+		leave         bool          // it isn't the novad of this data directory
 	}{
-		{name: "takes the token", as: "401 " + token, active: "another", age: time.Hour, keep: true},
-		{name: "written differently", as: "401 " + token, args: []string{"daemon", "--listen={addr}", "--data-dir={dir}/"}, active: token, keep: true},
-		{name: "refuses the token", as: "401 old", active: "old"},
-		{name: "refuses it with 403", as: "403 old", active: token},
-		{name: "starting with this token", as: "503 x", active: token, keep: true},
-		{name: "starting with another token", as: "503 x", active: "old"},
-		{name: "gives no answer for long", as: "503 x", active: token, age: time.Hour},
-		{name: "another version", exe: otherVersion, as: "401 " + token, active: token},
-		{name: "another data directory", as: "401 " + token, args: []string{"daemon", "--data-dir", "{dir}2", "--listen", "{addr}"}, active: token, leave: true},
-		{name: "not a daemon", as: "401 " + token, args: []string{"status", "--listen", "{addr}", "--data-dir", "{dir}"}, active: token, leave: true},
-		{name: "doesn't stop", as: "401! old", active: "old", fail: true},
+		{name: "takes the token", as: "401 " + token, result: "kept"},
+		{name: "written differently", as: "401 " + token, args: []string{"daemon", "--listen={addr}", "--data-dir={dir}/"}, result: "kept"},
+		{name: "itself took over", as: "401 " + token, args: takingOver, result: "kept"},
+		{name: "refuses the token", as: "401 old"},
+		{name: "itself took over and refuses it", as: "401 old", args: takingOver},
+		{name: "refuses it with 403", as: "403 old"},
+		{name: "doesn't answer well", as: "503 x"},
+		{name: "has no lock yet", as: "401? old"},
+		{name: "another version", exe: otherVersion, as: "401 " + token},
+		{name: "waits to take over", as: "401? old", args: takingOver, leave: true},
+		{name: "another data directory", as: "401 " + token, args: []string{"daemon", "--data-dir", "{dir}2", "--listen", "{addr}"}, leave: true},
+		{name: "not a daemon", as: "401? " + token, args: []string{"status", "--listen", "{addr}", "--data-dir", "{dir}"}, leave: true},
+		{name: "doesn't stop", as: "401! old", result: "failed: the old novad (pid {pid}) did not stop within 300ms, so no new one was started", leave: true},
+		{name: "is starting", as: "503 starts", args: takingOver, result: "failed: another start of novad is under way: daemon lock already held (pid {pid})", leave: true},
+		{name: "hangs while it starts", as: "503 starts", args: takingOver, lockedFor: time.Hour},
+		{name: "under another program", as: "401 old", args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}"}, result: "failed: {dir} is in use by process {pid}", leave: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
-			active, staged := filepath.Join(dir, "remote-token"), filepath.Join(dir, "remote-token.new", "1")
-			for file, tok := range map[string]string{active: tc.active, staged: token} {
+			active, starts := filepath.Join(dir, "remote-token"), filepath.Join(dir, "novad-starts")
+			staged := filepath.Join(starts, "1")
+			for file, tok := range map[string]string{active: "old", staged: token} {
 				if err := lifecycle.WriteRemoteToken(file, tok); err != nil {
 					t.Fatal(err)
 				}
-			}
-			started := time.Now().Add(-tc.age)
-			if err := os.Chtimes(active, started, started); err != nil {
-				t.Fatal(err)
 			}
 			if tc.exe == "" {
 				tc.exe = exe
@@ -176,16 +189,28 @@ func TestTakeOver(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = shell.Process.Kill(); _ = shell.Wait() })
 
-			kept, err := takeOver(context.Background(), dir, addr, staged, active)
-			if (err != nil) != tc.fail {
-				t.Fatalf("error %v", err)
+			if tc.lockedFor > 0 {
+				at := time.Now().Add(-tc.lockedFor)
+				if err := os.Chtimes(filepath.Join(starts, lifecycle.LockFileName), at, at); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if (kept == old.Process.Pid) != tc.keep || kept != 0 && !tc.keep {
-				t.Errorf("kept %d, the old one is %d", kept, old.Process.Pid)
+
+			lock, err := takeOver(context.Background(), dir, addr, staged, active)
+			result := strings.NewReplacer("{pid}", fmt.Sprint(old.Process.Pid), "{dir}", dir).Replace(cmp.Or(tc.result, "replaced"))
+			if got, _ := os.ReadFile(staged + ".result"); string(got) != result {
+				t.Errorf("the hub reads %q, want %q", got, result)
 			}
-			want := token
-			if tc.keep || tc.fail {
-				want = tc.active
+			if (err != nil) != strings.HasPrefix(result, "failed") || (lock != nil) != (result == "replaced") {
+				t.Errorf("lock %v, error %v", lock, err)
+			}
+			if held, _, _ := lifecycle.IsLockHeld(starts); held != (lock != nil || tc.name == "is starting") {
+				t.Errorf("other starts have to wait: %v", held)
+			}
+			_ = lock.Unlock()
+			want := "old"
+			if result == "replaced" {
+				want = token
 			}
 			if got, _ := lifecycle.ReadToken(active); got != want {
 				t.Errorf("the active token is %q, want %q", got, want)
@@ -193,17 +218,11 @@ func TestTakeOver(t *testing.T) {
 			if _, err := os.Stat(staged); !os.IsNotExist(err) {
 				t.Errorf("the token of this attempt is still there: %v", err)
 			}
-			if tc.fail {
-				if !strings.Contains(err.Error(), "did not stop within") {
-					t.Errorf("got %v", err)
-				}
-				return
-			}
 			alive := func(cmd *exec.Cmd) bool {
 				exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid))
 				return err == nil && exe != ""
 			}
-			if alive(old) != (tc.keep || tc.leave) {
+			if alive(old) != (tc.leave || result == "kept") {
 				t.Errorf("the old one runs: %v", alive(old))
 			}
 			if !alive(shell) {
@@ -221,14 +240,14 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 	t.Cleanup(func() {
 		pids, _ := novadsOf(dir)
 		for _, pid := range pids {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+			_ = pid.Kill()
 		}
 	})
 	n := 0
 	start := func(token string) (wait func()) {
 		t.Helper()
 		n++
-		staged := filepath.Join(dir, "remote-token.new", fmt.Sprint(n))
+		staged := filepath.Join(dir, "novad-starts", fmt.Sprint(n))
 		if err := lifecycle.WriteRemoteToken(staged, token); err != nil {
 			t.Fatal(err)
 		}
@@ -251,7 +270,7 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 		return func() {
 			t.Helper()
 			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-				if takes, _ := askNovad(t.Context(), addr, token); takes {
+				if askNovad(t.Context(), addr, token) {
 					return
 				}
 				if time.Now().After(deadline) {
@@ -265,7 +284,7 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 			pids, err := novadsOf(dir)
 			if err == nil && len(pids) == 1 {
-				return pids[0]
+				return pids[0].Pid
 			}
 			if time.Now().After(deadline) {
 				t.Fatalf("novads %v, %v", pids, err)
@@ -284,7 +303,7 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 	if second == first {
 		t.Error("a start with another token kept the old novad")
 	}
-	if takes, answered := askNovad(t.Context(), addr, "first"); takes || !answered {
+	if askNovad(t.Context(), addr, "first") {
 		t.Error("the old token still works")
 	}
 	// Two starts at the same time, with a token that the running one doesn't take.
@@ -295,5 +314,17 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 	if got := one(); slices.Contains([]int{first, second}, got) {
 		t.Errorf("%d still runs", got)
 	}
-	waits[0]()
+	// Each start left its result, and no token.
+	files, _ := filepath.Glob(filepath.Join(dir, "novad-starts", "*"))
+	var names []string
+	for _, f := range files {
+		result, _ := os.ReadFile(f)
+		names = append(names, filepath.Base(f)+" "+strings.TrimSpace(string(result)))
+	}
+	slices.Sort(names)
+	want := []string{"1.result replaced", "2.result kept", "3.result replaced", "4.result replaced", "5.result kept"}
+	other := []string{want[0], want[1], want[2], "4.result kept", "5.result replaced"}
+	if names = slices.DeleteFunc(names, func(n string) bool { return strings.HasPrefix(n, lifecycle.LockFileName) }); !slices.Equal(names, want) && !slices.Equal(names, other) {
+		t.Errorf("got %q", names)
+	}
 }

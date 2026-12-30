@@ -3,6 +3,7 @@ package sandbox
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -827,6 +828,7 @@ type mockBootstrapAdapter struct {
 	uploadCount     int
 	versionMatch    bool
 	unameArchStdout string
+	startResult     string // of the new novad; replaced, if it is empty
 }
 
 func (m *mockBootstrapAdapter) ID() protocol.SandboxProviderID { return protocol.SandboxProviderBoat }
@@ -877,6 +879,9 @@ func (m *mockBootstrapAdapter) Exec(_ context.Context, _ map[string]string, _ st
 	}
 	if params.Env[lifecycle.EnvRemoteToken] != "" {
 		return protocol.SandboxExecResult{Stdout: tokenStaged + "\n"}, nil
+	}
+	if strings.Contains(params.Command, ".result") {
+		return protocol.SandboxExecResult{Stdout: cmp.Or(m.startResult, startReplaced)}, nil
 	}
 	return protocol.SandboxExecResult{ExitCode: 0}, nil
 }
@@ -1226,7 +1231,7 @@ func TestBootstrapNovadTimeoutIncludesLogTailAndStopsStaleDaemon(t *testing.T) {
 	// The new novad stops the old one: see TestTakeOver in cmd/novad.
 	stopsOld := false
 	for _, call := range mock.execCalls {
-		if call.Detached && strings.Contains(call.Command, " --take-over "+remoteNovadData+"/remote-token.new/") {
+		if call.Detached && strings.Contains(call.Command, " --take-over "+remoteNovadData+"/novad-starts/") {
 			stopsOld = true
 		}
 	}
@@ -3356,7 +3361,7 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".glitched-nova", "remote-token")); err == nil {
 		t.Error("the token's file changed before the launch")
 	}
-	staged, _ := filepath.Glob(filepath.Join(dir, ".glitched-nova", "remote-token.new", "*"))
+	staged, _ := filepath.Glob(filepath.Join(dir, ".glitched-nova", "novad-starts", "*"))
 	if len(staged) != 1 || !strings.Contains(command, " --take-over $HOME"+strings.TrimPrefix(staged[0], dir)+" ") {
 		t.Fatalf("novad doesn't get the token's file %v: %s", staged, command)
 	}
@@ -3444,7 +3449,7 @@ func TestBootstrapAsksForHealthOnlyOnceTheNewNovadHasDecided(t *testing.T) {
 		mock.mu.Lock()
 		defer mock.mu.Unlock()
 		last := mock.execCalls[len(mock.execCalls)-1]
-		if last.Detached || !strings.Contains(last.Command, "while [ -e "+remoteNovadData+"/remote-token.new/") {
+		if last.Detached || !strings.Contains(last.Command, "f="+remoteNovadData+"/novad-starts/") {
 			early.Store(true)
 		}
 		_, _ = w.Write([]byte(`{"ok":true,"ticket":"t"}`))
@@ -3461,6 +3466,32 @@ func TestBootstrapAsksForHealthOnlyOnceTheNewNovadHasDecided(t *testing.T) {
 	}
 	if early.Load() {
 		t.Errorf("asked before the decision: %+v", mock.execCalls)
+	}
+}
+
+// The old novad answers well in each case, and must not count for the new one.
+func TestBootstrapReportsWhyNoNovadStarted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"ticket":"t"}`))
+	}))
+	defer srv.Close()
+	bin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inst := protocol.SandboxInstance{ID: "bx_result", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	for result, want := range map[string]string{
+		"kept\n":                      "",
+		"replaced\n":                  "",
+		"failed: it did not stop":     "it did not stop",
+		"\n":                          "no result; novad.log tail: flag provided",
+		"cat: no such file or folder": "no such file",
+	} {
+		mock := &mockBootstrapAdapter{startResult: result, endpoint: EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: srv.URL}}
+		_, err := BootstrapNovad(t.Context(), &mockLogTailBootstrapAdapter{mock, "flag provided"}, nil, inst, bin, "tok", DefaultNovadPort)
+		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v", result, err)
+		}
 	}
 }
 
