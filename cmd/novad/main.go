@@ -122,6 +122,7 @@ Daemon flags:
   --port P                Listen port (default 28480 prod / 28481 dev; 0 for ephemeral)
   --remote-token-file F   Read static bearer token from 0600 file
   --remote-token-env E    Environment variable name for static bearer token (default NOVA_REMOTE_TOKEN)
+  --take-over F           For a hub: replace a daemon that doesn't take the token in F
   --dev                   Run in isolated development mode (~/.glitched-nova-dev, port 28481)
 `, appVersion, protocol.ProtocolVersion, runtime.GOOS, runtime.GOARCH)
 }
@@ -159,6 +160,7 @@ type daemonFlags struct {
 	port            int
 	remoteTokenFile string
 	remoteTokenEnv  string
+	newTokenFile    string
 	dev             bool
 }
 
@@ -171,6 +173,7 @@ func parseDaemonFlags(args []string, stdout, stderr io.Writer) (daemonFlags, err
 	fs.IntVar(&df.port, "port", -1, "Listen port (0 for ephemeral)")
 	fs.StringVar(&df.remoteTokenFile, "remote-token-file", "", "Path to 0600 file containing static remote bearer token")
 	fs.StringVar(&df.remoteTokenEnv, "remote-token-env", lifecycle.EnvRemoteToken, "Env var containing static remote bearer token")
+	fs.StringVar(&df.newTokenFile, "take-over", "", "Replace the running daemon, unless it takes the token in this file, which becomes the --remote-token-file")
 	fs.BoolVar(&df.dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 28481)")
 
 	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
@@ -217,6 +220,18 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	df, err := parseDaemonFlags(args, stdout, stderr)
 	if err != nil {
 		return err
+	}
+
+	if df.newTokenFile != "" {
+		if kept, err := takeOver(context.Background(), df.dataDir, df.listen, df.newTokenFile, df.remoteTokenFile); err != nil {
+			return err
+		} else if kept != 0 {
+			fmt.Fprintf(stdout, "novad (pid %d) already runs with this version and token, and goes on\n", kept)
+			return nil
+		}
+		if log, ok := stdout.(*os.File); ok {
+			_ = log.Truncate(0) // The log is that of one run.
+		}
 	}
 
 	paths, listenAddr, tokens, err := resolveDaemonStartup(df)

@@ -187,7 +187,7 @@ var Files = []Entry{
 	note(Machine, "ipc-token", "access to this daemon"),
 	note(Machine, "ipc-token-agent", "access to this daemon"),
 	note(Machine, "remote-token", "access to this daemon"),
-	note(Machine, "remote-token.new", "the next remote-token, until the sandbox bootstrap has stopped the old daemon"),
+	note(Machine, "remote-token.new", "the next remote-token of each sandbox bootstrap, until the old daemon has stopped"),
 	note(Machine, "host-secrets.json", "how the hub signs in to its hosts"),
 	note(Machine, "sandbox-secrets.json", "the hub's sandbox provider login, which a sandbox never gets"),
 	note(Machine, "sandbox-auth", "the Antigravity login of this computer's Docker sandboxes"),
