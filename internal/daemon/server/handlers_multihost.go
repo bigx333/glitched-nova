@@ -37,6 +37,11 @@ type hostSecretEntry struct {
 	Token        string            `json:"token,omitempty"`
 	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
 	TokenHeader  string            `json:"tokenHeader,omitempty"`
+	// Renewed says that Token was never part of a command. Before #382 every
+	// sandbox's token was in its start command, which providers record.
+	Renewed bool `json:"renewed,omitempty"`
+	// Next replaces Token once the sandbox accepts it. Until then it may have either.
+	Next string `json:"next,omitempty"`
 }
 
 // hostSecretStore persists paired remote host bearer tokens and edge headers
@@ -150,6 +155,13 @@ func (hs *hostSecretStore) updateLocked(hostID string, change func(*hostSecretEn
 	return hs.writeLocked(data)
 }
 
+// setToken changes the token to one that was in no command of a sandbox.
+func (e *hostSecretEntry) setToken(token string) {
+	if token = strings.TrimSpace(token); token != e.Token {
+		e.Token, e.Renewed = token, token != ""
+	}
+}
+
 // updateToken is update for a change of the token. It counts the ones that were
 // written, and returns the number of this one.
 func (hs *hostSecretStore) updateToken(hostID string, change func(*hostSecretEntry)) (uint64, error) {
@@ -167,7 +179,7 @@ func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]st
 		return nil
 	}
 	_, err := hs.updateToken(hostID, func(e *hostSecretEntry) {
-		e.Token = strings.TrimSpace(token)
+		e.setToken(token)
 		e.ExtraHeaders, e.TokenHeader = maps.Clone(extraHeaders), strings.TrimSpace(tokenHeader)
 	})
 	return err
@@ -177,9 +189,10 @@ func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]st
 // back, unless one was saved since, even the same, and says whether it did.
 func (hs *hostSecretStore) saveToken(hostID, token string) (undo func() (bool, error), err error) {
 	hostID = strings.TrimSpace(hostID)
-	var old string
+	var old hostSecretEntry
 	mine, err := hs.updateToken(hostID, func(e *hostSecretEntry) {
-		old, e.Token = e.Token, strings.TrimSpace(token)
+		old = *e
+		e.setToken(token)
 	})
 	return func() (bool, error) {
 		hs.mu.Lock()
@@ -192,9 +205,9 @@ func (hs *hostSecretStore) saveToken(hostID, token string) (undo func() (bool, e
 			return false, err
 		}
 		entry := data[hostID]
-		entry.Token = old
+		entry.Token, entry.Renewed = old.Token, old.Renewed
 		data[hostID] = entry
-		if old == "" && len(entry.ExtraHeaders) == 0 && entry.TokenHeader == "" {
+		if entry.Token == "" && entry.Next == "" && len(entry.ExtraHeaders) == 0 && entry.TokenHeader == "" {
 			delete(data, hostID)
 		}
 		err = hs.writeLocked(data)
@@ -216,6 +229,70 @@ func (hs *hostSecretStore) saveEndpoint(hostID string, extraHeaders map[string]s
 	return hs.update(hostID, func(e *hostSecretEntry) {
 		e.ExtraHeaders, e.TokenHeader = maps.Clone(extraHeaders), strings.TrimSpace(tokenHeader)
 	})
+}
+
+// bootstrapToken is the token that a bootstrap gives to a sandbox: a new one, on
+// disk before this returns, if the saved one was in a command or there is none.
+// All bootstraps get the same from then on, so a slow one brings no old one back.
+func (hs *hostSecretStore) bootstrapToken(hostID string) (string, error) {
+	fresh, err := lifecycle.GenerateToken()
+	if err != nil {
+		return "", err
+	}
+	var token string
+	err = hs.update(hostID, func(e *hostSecretEntry) {
+		if e.Next == "" && (e.Token == "" || !e.Renewed) {
+			e.Next = fresh
+		}
+		token = cmp.Or(e.Next, e.Token)
+	})
+	return token, err
+}
+
+// pending returns the saved token and the one that is to replace it, if any.
+func (hs *hostSecretStore) pending(hostID string) (saved, next string, err error) {
+	hs.mu.RLock()
+	defer hs.mu.RUnlock()
+	data, err := hs.readLocked()
+	entry := data[strings.TrimSpace(hostID)]
+	return entry.Token, entry.Next, err
+}
+
+// promote drops the old token, as the sandbox has accepted next.
+func (hs *hostSecretStore) promote(hostID, next string) error {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	promoted := false
+	err := hs.updateLocked(strings.TrimSpace(hostID), func(e *hostSecretEntry) {
+		if promoted = e.Next == next; promoted {
+			e.Token, e.Next, e.Renewed = next, "", true
+		}
+	})
+	if promoted && err == nil {
+		hs.tokenSaved(strings.TrimSpace(hostID))
+	}
+	return err
+}
+
+// settleSandboxToken finds out which token a sandbox has while its new one is
+// pending, and returns that. It returns "" if none is pending.
+func (s *Server) settleSandboxToken(ctx context.Context, hostID, httpURL string, headers map[string]string, tokenHeader string) (string, error) {
+	saved, next, err := s.hostSecrets.pending(hostID)
+	if err != nil || next == "" {
+		return "", err
+	}
+	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
+	accepted, err := sandbox.AcceptsToken(ctx, ep, next)
+	if err != nil {
+		return "", err
+	}
+	if accepted {
+		return next, s.hostSecrets.promote(hostID, next)
+	}
+	if accepted, err = sandbox.AcceptsToken(ctx, ep, saved); err == nil && !accepted {
+		err = hosts.ErrTokenRefused
+	}
+	return saved, err
 }
 
 func (hs *hostSecretStore) Delete(hostID string) error {
@@ -311,6 +388,9 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		p, err := decodeParams[protocol.HostAddParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if p.Sandbox != nil {
+			p.Sandbox.ForkedFrom = "" // Only sandbox.fork says so.
 		}
 		h, err := s.hosts.AddHost(ctx, p)
 		if err != nil {
@@ -796,7 +876,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", cerr.Error())
 				return handleCreateFailure(inst, cerr, fmt.Sprintf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr))
 			}
-			remoteTok, terr := lifecycle.GenerateToken()
+			remoteTok, terr := s.newSandboxToken(ctx, inst.HostID)
 			if terr != nil {
 				s.emitSetupProgress(p.LaunchID, "bootstrap_novad", "Setting up sandbox daemon", "", "error", terr.Error())
 				return handleCreateFailure(inst, terr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, terr))
@@ -805,15 +885,17 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if berr != nil {
 				return handleCreateFailure(inst, berr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, berr))
 			}
+			if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+				return handleCreateFailure(inst, serr, fmt.Sprintf("sandbox %s started, but failed to save its address: %v", inst.ID, serr))
+			}
 			ep = &bootEP
 			hasToken = true
-			_ = s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
 		}
 		if ep == nil {
 			if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, inst.ProviderID, inst.ID, sandbox.DefaultNovadPort); eperr == nil {
 				ep = &resolvedEP
 				if len(resolvedEP.Headers) > 0 || resolvedEP.TokenHeader != "" {
-					_ = s.hostSecrets.Save(inst.HostID, "", resolvedEP.Headers, resolvedEP.TokenHeader)
+					_ = s.hostSecrets.saveEndpoint(inst.HostID, resolvedEP.Headers, resolvedEP.TokenHeader)
 				}
 			}
 		}
@@ -953,21 +1035,19 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		alreadyHealthy := false
 		if existing.State == sandbox.StateRunning && inst.State == sandbox.StateRunning &&
 			inst.HostID != "" && s.hosts != nil {
-			if tok, _, _, lerr := s.hostSecrets.Lookup(inst.HostID); lerr == nil && tok != "" {
-				probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
-				_, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
-				probeCancel()
-				if herr == nil {
-					alreadyHealthy = true
-					hasToken = true
-					// Preserve the saved novad proxy URLs instead of overwriting them
-					// with the provider's machine URL returned by Start/Get.
-					if existing.HTTPURL != "" {
-						inst.HTTPURL = existing.HTTPURL
-					}
-					if existing.WSURL != "" {
-						inst.WSURL = existing.WSURL
-					}
+			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+			_, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
+			probeCancel()
+			if herr == nil && !s.lockedOut(ctx, inst.HostID) {
+				alreadyHealthy = true
+				hasToken = true
+				// Preserve the saved novad proxy URLs instead of overwriting them
+				// with the provider's machine URL returned by Start/Get.
+				if existing.HTTPURL != "" {
+					inst.HTTPURL = existing.HTTPURL
+				}
+				if existing.WSURL != "" {
+					inst.WSURL = existing.WSURL
 				}
 			}
 		}
@@ -979,7 +1059,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
 					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr), true)
 				}
-				remoteTok, terr := s.sandboxToken(inst.HostID)
+				remoteTok, terr := s.hostSecrets.bootstrapToken(inst.HostID)
 				if terr != nil {
 					inst.LastError = terr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
@@ -993,10 +1073,10 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				}
 				ep = &bootEP
 				hasToken = true
-				if serr := s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+				if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
 					inst.LastError = serr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
-					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to save its token: %v", inst.ID, serr), true)
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to save its address: %v", inst.ID, serr), true)
 				}
 			}
 		}
@@ -1004,7 +1084,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, providerID, sandboxID, sandbox.DefaultNovadPort); eperr == nil {
 				ep = &resolvedEP
 				if len(resolvedEP.Headers) > 0 || resolvedEP.TokenHeader != "" {
-					_ = s.hostSecrets.Save(inst.HostID, "", resolvedEP.Headers, resolvedEP.TokenHeader)
+					_ = s.hostSecrets.saveEndpoint(inst.HostID, resolvedEP.Headers, resolvedEP.TokenHeader)
 				}
 			}
 		}
@@ -1016,9 +1096,10 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		// Release sandboxLifecycleLocks BEFORE calling s.hosts.Connect so we never
 		// hold sandboxLifecycleLocks while acquiring hosts.Manager's outer lockHost.
 		releaseLifecycle()
+		var connectErr error
 		if hasToken && savedSB.HostID != "" && s.hosts != nil {
 			connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			_, _ = s.hosts.Connect(connectCtx, savedSB.HostID)
+			_, connectErr = s.hosts.Connect(connectCtx, savedSB.HostID)
 			cancel()
 		}
 		if savedSB.HostID != "" {
@@ -1027,6 +1108,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if providerID == protocol.SandboxProviderBoat && renewedBoatTTL && boatTTL > 0 {
 				s.markSandboxActivityRenewed(savedSB.HostID, now, boatTTL)
 			}
+		}
+		if connectErr != nil {
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s runs, but the hub can't connect to it: %v", savedSB.ID, connectErr), true)
 		}
 		return savedSB, nil
 
@@ -1193,10 +1277,10 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				deleteFailedFork()
 				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to resolve credentials: %v", inst.ID, cerr), true)
 			}
-			remoteTok, terr := lifecycle.GenerateToken()
+			remoteTok, terr := s.newSandboxToken(ctx, inst.HostID)
 			if terr != nil {
 				deleteFailedFork()
-				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to generate host token: %v", inst.ID, terr), true)
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to save its token: %v", inst.ID, terr), true)
 			}
 			bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 			if berr != nil {
@@ -1210,9 +1294,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if bootEP.WSURL != "" {
 				inst.WSURL = bootEP.WSURL
 			}
-			if serr := s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+			if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
 				deleteFailedFork()
-				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to persist host token: %v", inst.ID, serr), true)
+				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to save its address: %v", inst.ID, serr), true)
 			}
 			hasToken = true
 		} else {
@@ -1233,8 +1317,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					if ep != nil && ep.TokenHeader != "" {
 						th = ep.TokenHeader
 					}
-					_ = s.hostSecrets.Save(inst.HostID, tok, eh, th)
-					hasToken = true
+					hasToken = s.hostSecrets.Save(inst.HostID, tok, eh, th) == nil
 				}
 			}
 		}
@@ -1243,6 +1326,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		savedSB.ForkedFrom = cmp.Or(existing.HostID, sandboxHostID(providerID, sandboxID))
 		savedHost := s.syncSandboxHostRecord(ctx, savedSB, ep, false, 0, hasToken)
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 		if savedHost != nil {
@@ -1484,20 +1568,36 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
 
-// sandboxToken is the token for a sandbox's novad: the one that the hub has, as
-// a start that fails halfway could leave the two with different ones. If the
-// hub can't read its tokens, that is an error, as it couldn't save a new one.
-func (s *Server) sandboxToken(hostID string) (string, error) {
-	if s.hostSecrets != nil {
-		tok, _, _, err := s.hostSecrets.Lookup(hostID)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("read the hub's saved tokens: %w", err)
+// lockedOut reports whether a sandbox's novad refuses every token that the hub
+// has for it. An unclear answer is no reason to restart a novad that runs well.
+func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
+	saved, next, err := s.hostSecrets.pending(hostID)
+	if err != nil {
+		return true // The bootstrap reports it before it changes anything.
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	httpURL, headers, tokenHeader, err := s.hosts.VerifiedEndpoint(ctx, hostID)
+	if err != nil {
+		return false
+	}
+	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
+	// The saved one first: a late start can replace it with next, but not back.
+	for _, token := range []string{saved, next} {
+		if token == "" {
+			continue // Asking without a login says nothing about the other token.
 		}
-		if tok = strings.TrimSpace(tok); tok != "" {
-			return tok, nil
+		if accepted, err := sandbox.AcceptsToken(ctx, ep, token); err != nil || accepted {
+			return false
 		}
 	}
-	return lifecycle.GenerateToken()
+	return true
+}
+
+// newSandboxToken is bootstrapToken for a sandbox that has no host record yet.
+func (s *Server) newSandboxToken(ctx context.Context, hostID string) (token string, err error) {
+	s.hosts.WithHostLock(ctx, hostID, func(func()) { token, err = s.hostSecrets.bootstrapToken(hostID) })
+	return token, err
 }
 
 // sandboxBootstrapEnv tells the novad of a managed sandbox to ask this hub for
@@ -1871,6 +1971,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	if sb.SnapshotID != "" {
 		meta.SnapshotID = sb.SnapshotID
 	}
+	meta.ForkedFrom = cmp.Or(sb.ForkedFrom, meta.ForkedFrom)
 	if sb.DesktopURL != "" {
 		meta.DesktopURL = sb.DesktopURL
 	}
@@ -1980,7 +2081,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
 		cancel()
-		if err == nil && health.Ready {
+		if err == nil && health.Ready && !s.lockedOut(ctx, host.ID) {
 			return func(*protocol.Host) {}, nil
 		}
 	}
@@ -2022,7 +2123,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		if cerr != nil {
 			return nil, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %w", inst.ID, cerr)
 		}
-		remoteTok, terr := s.sandboxToken(host.ID)
+		remoteTok, terr := s.hostSecrets.bootstrapToken(host.ID)
 		if terr != nil {
 			return nil, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
 		}
@@ -2032,10 +2133,8 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		}
 		ep = bootEP
 		hasEP = true
-		if s.hostSecrets != nil {
-			if serr := s.hostSecrets.Save(host.ID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
-				return nil, fmt.Errorf("sandbox %s started, but failed to save its token: %w", inst.ID, serr)
-			}
+		if serr := s.hostSecrets.saveEndpoint(host.ID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+			return nil, fmt.Errorf("sandbox %s started, but failed to save its address: %w", inst.ID, serr)
 		}
 	}
 	if !hasEP {
@@ -3118,8 +3217,9 @@ func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protoco
 				continue
 			}
 			th.HostID = h.ID
-			s.rememberRemoteThreadInfo(th, h.ID)
-			out = append(out, th)
+			if s.rememberRemoteThreadInfo(th, h.ID) {
+				out = append(out, th)
+			}
 		}
 	}
 	return append(out, s.keptThreads(ctx)...)
@@ -3165,38 +3265,6 @@ func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 	return s.notAskedYet(ctx, out)
 }
 
-func (s *Server) rememberRemoteThread(threadID, hostID string) {
-	if threadID == "" || !s.isRemoteHost(hostID) {
-		return
-	}
-	s.remoteIndexMu.Lock()
-	s.remoteThreads[threadID] = hostID
-	if meta, ok := s.remoteThreadMeta[threadID]; ok {
-		meta.HostID = hostID
-		s.remoteThreadMeta[threadID] = meta
-	}
-	s.remoteIndexMu.Unlock()
-}
-
-func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) {
-	if th.ID == "" || !s.isRemoteHost(hostID) {
-		return
-	}
-	s.remoteIndexMu.Lock()
-	s.remoteThreads[th.ID] = hostID
-	// Some proxy replies only include the fields changed by the RPC.
-	prev := s.remoteThreadMeta[th.ID]
-	if th.Kind == "" {
-		th.Kind = prev.Kind
-	}
-	if strings.TrimSpace(th.Title) == "" {
-		th.Title = prev.Title
-	}
-	th.HostID = hostID
-	s.remoteThreadMeta[th.ID] = th
-	s.remoteIndexMu.Unlock()
-}
-
 func (s *Server) isRemoteCaptainCached(threadID string) bool {
 	if threadID == "" {
 		return false
@@ -3218,6 +3286,8 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 		delete(s.remoteThreads, threadID)
 		delete(s.remoteThreadMeta, threadID)
 	}
+	delete(s.disputedThreads, threadID)
+	delete(s.threadRoutes, threadID)
 	for id, owner := range s.remoteVisuals {
 		if owner.threadID == threadID && owner.hostID == hostID {
 			delete(s.remoteVisuals, id)
@@ -3245,6 +3315,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 			delete(s.remoteThreads, id)
 		}
 	}
+	maps.DeleteFunc(s.threadRoutes, func(_, way string) bool { return way == hostID })
 	for id, meta := range s.remoteThreadMeta {
 		if meta.HostID == hostID {
 			delete(s.remoteThreadMeta, id)
@@ -3395,25 +3466,26 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	if captain, err := s.store.RemoteCaptain(ctx, threadID); err == nil {
 		return captain.HostID
 	}
-	if cached := s.knownRoute(ctx, s.remoteThreads, threadID); cached != "" {
-		return cached
+	s.remoteIndexMu.RLock()
+	owner := s.remoteThreads[threadID]
+	s.remoteIndexMu.RUnlock()
+	if owner == "" {
+		var err error
+		if owner, err = s.store.RecordedThreadHost(ctx, threadID); err != nil {
+			return ""
+		}
+		if owner != "" {
+			s.rememberRemoteThread(threadID, owner)
+		}
 	}
-	if hostID := s.deletedThreadHost(ctx, threadID); hostID != "" {
+	if owner != "" {
+		return s.unlessPassed(ctx, owner)
+	}
+	if way := s.knownRoute(ctx, s.threadRoutes, threadID); way != "" {
+		return way
+	}
+	if hostID := s.findThread(ctx, threadID); hostID != "" {
 		return hostID
-	}
-	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
-		if err != nil || cli == nil {
-			continue
-		}
-		if th, err := cli.ThreadGet(ctx, threadID); err == nil {
-			if th != nil {
-				s.rememberRemoteThreadInfo(*th, h.ID)
-			} else {
-				s.rememberRemoteThread(threadID, h.ID)
-			}
-			return h.ID
-		}
 	}
 	for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
 		if th.ID == threadID && th.HostID != "" {
@@ -3680,7 +3752,7 @@ func isActiveRemoteRealtimeDelta(kind protocol.DeltaKind) bool {
 }
 
 func isActiveRemoteRealtimeHint(hint *protocol.HintEvent) bool {
-	if hint == nil || hint.Op == protocol.HintDelete {
+	if hint == nil || hint.Op == protocol.HintDelete || hint.HostIsBack { // The hub sends that one itself.
 		return false
 	}
 	switch hint.Table {
@@ -3805,6 +3877,12 @@ func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, p
 		s.touchSandboxActivityForMethod(hostID, method)
 		if err := emit(raw); err != nil {
 			return err
+		}
+		// The host stops when too much is unacknowledged, and the viewer
+		// acknowledges to the hub alone. emit waits for the viewer. An error
+		// means that the host is gone; what it sent before is still to come.
+		if hasOutputWindow(method) {
+			_ = stream.Ack(1)
 		}
 	}
 }

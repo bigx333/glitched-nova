@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -53,6 +54,14 @@ func (f *issueSyncForm) close() {
 // taken back, so the form stays until the answer.
 func (f *issueSyncForm) starting() bool { return f.busy && f.offer != nil }
 
+// hubSays is err in the hub's words, without the code in front.
+func hubSays(err error) string {
+	if refused := (*protocol.RPCError)(nil); errors.As(err, &refused) && refused.Message != "" {
+		return refused.Message
+	}
+	return err.Error()
+}
+
 // open asks the hub what would go over. It turns nothing on.
 func (f *issueSyncForm) open(st *state.AppState, pid string) {
 	f.close()
@@ -71,7 +80,7 @@ func (f *issueSyncForm) open(st *state.AppState, pid string) {
 		if f.busy = false; err != nil && strings.Contains(err.Error(), "unknown RPC method") {
 			f.problem = "The hub runs an older version of Nova, which can't sync issues. Update it first."
 		} else if err != nil {
-			f.problem = err.Error()
+			f.problem = hubSays(err)
 		} else {
 			f.offer = &offer
 		}
@@ -102,7 +111,7 @@ func (f *issueSyncForm) start(st *state.AppState, pid string) {
 			f.close()
 			return
 		}
-		f.busy, f.offer, f.problem = false, nil, err.Error()
+		f.busy, f.offer, f.problem = false, nil, hubSays(err)
 		f.bump()
 		askIssueSync(st, pid, latest)
 	})
@@ -120,7 +129,7 @@ func (f *issueSyncForm) stop(st *state.AppState, pid string) {
 	}, func(err error) {
 		f.stopping.Set("")
 		if err != nil {
-			st.PushToast(state.ToastError, "The sync with GitHub may still be on", err.Error())
+			st.PushToast(state.ToastError, "The sync with GitHub may still be on", hubSays(err))
 			askIssueSync(st, pid, latest)
 			return
 		}

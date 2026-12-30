@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,6 +86,7 @@ func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
 	if hostID, known := s.knownThreadHost(ctx, threadID); known {
 		return hostID
 	}
+	found := ""
 	for _, h := range s.onlineRemoteHosts(ctx) {
 		peer := s.connectedVisualPeer(h.ID)
 		if peer == nil {
@@ -95,14 +98,15 @@ func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
 		if err != nil {
 			continue
 		}
-		for _, th := range own.Threads {
-			if th.ID == threadID {
-				s.rememberRemoteThread(threadID, h.ID)
-				return h.ID
+		if slices.ContainsFunc(own.Threads, func(th protocol.Thread) bool { return th.ID == threadID }) {
+			if found != "" {
+				return "" // Nobody knows whose it is.
 			}
+			found = h.ID
 		}
 	}
-	return ""
+	s.rememberRemoteThread(threadID, found)
+	return found
 }
 
 // knownThreadHost is visualThreadHost without asking anyone. The kept history
@@ -123,7 +127,7 @@ func (s *Server) threadHostBesides(ctx context.Context, threadID, gone string) (
 		}
 	}
 	s.remoteIndexMu.RLock()
-	hostID = s.remoteThreads[threadID]
+	hostID = cmp.Or(s.remoteThreads[threadID], s.threadRoutes[threadID])
 	s.remoteIndexMu.RUnlock()
 	if hostID == gone || hostID == "" {
 		hostID, _, _ = s.store.LookupRemoteThreadHistoryCacheHost(ctx, threadID)

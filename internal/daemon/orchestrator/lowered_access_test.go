@@ -11,44 +11,45 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// The user lowers the access after a new turn was asked for and before it is
-// stored: it waits for the turn before it to stop.
-func TestStartingTurnKeepsTheAccessTheUserLowered(t *testing.T) {
-	const full, asks = protocol.PermissionFullAccess, protocol.PermissionSupervised
-	send := func(p protocol.MessageSendParams) func(*queueEnv) error {
-		return func(e *queueEnv) error {
-			p.ThreadID, p.Text, p.Delivery = e.thread, "next", "interrupt"
-			_, err := e.eng.SendMessage(e.Context(), "", p)
-			return err
-		}
+// The user changes the access after a new turn was asked for and before it is
+// stored: it waits for the turn before it to stop. A Captain is raised like that
+// if it is made as its crew's report wakes the thread.
+func TestStartingTurnKeepsTheAccessTheUserSet(t *testing.T) {
+	const full, edits, asks = protocol.PermissionFullAccess, protocol.PermissionAutoEdit, protocol.PermissionSupervised
+	send := func(e *queueEnv, named protocol.PermissionMode) error {
+		_, err := e.eng.SendMessage(e.Context(), "", protocol.MessageSendParams{ThreadID: e.thread, Text: "next", Delivery: "interrupt", PermissionMode: named})
+		return err
 	}
-	for name, start := range map[string]func(*queueEnv) error{
-		"send":                 send(protocol.MessageSendParams{}),
-		"send with its access": send(protocol.MessageSendParams{PermissionMode: full}),
-		"notification": func(e *queueEnv) error {
+	for name, start := range map[string]func(e *queueEnv, was protocol.PermissionMode) error{
+		"send":                 func(e *queueEnv, _ protocol.PermissionMode) error { return send(e, "") },
+		"send with its access": send,
+		"notification": func(e *queueEnv, _ protocol.PermissionMode) error {
 			_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "next", nil, "interrupt", queuedMessageModeNotification)
 			return err
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			e := newQueueEnv(t, openTestStore(t), provider.MockTurnScript{TextChunks: []string{"a"}, WaitUntilStopped: true, StopDelay: 400 * time.Millisecond})
-			e.start()
-			lowered := make(chan struct{})
-			go func() {
-				defer close(lowered)
-				for e.adapter.Sessions()[0].StopCount() == 0 && t.Context().Err() == nil {
-					time.Sleep(5 * time.Millisecond)
+		for change, access := range map[string]struct{ was, set protocol.PermissionMode }{"lowered": {full, asks}, "raised": {edits, full}} {
+			t.Run(name+", "+change, func(t *testing.T) {
+				e := newQueueEnv(t, openTestStore(t), provider.MockTurnScript{TextChunks: []string{"a"}, WaitUntilStopped: true, StopDelay: 400 * time.Millisecond})
+				e.start()
+				e.access(access.was)
+				changed := make(chan struct{})
+				go func() {
+					defer close(changed)
+					for e.adapter.Sessions()[0].StopCount() == 0 && t.Context().Err() == nil {
+						time.Sleep(5 * time.Millisecond)
+					}
+					e.access(access.set)
+				}()
+				if err := start(e, access.was); err != nil {
+					t.Fatal(err)
 				}
-				e.access(asks)
-			}()
-			if err := start(e); err != nil {
-				t.Fatal(err)
-			}
-			<-lowered
-			if got := e.settings(); got != "model-0 low  "+string(asks) {
-				t.Errorf("the thread has %s", got)
-			}
-		})
+				<-changed
+				if got := e.settings(); got != "model-0 low  "+string(access.set) {
+					t.Errorf("the thread has %s", got)
+				}
+			})
+		}
 	}
 }
 

@@ -30,7 +30,7 @@ func newChatPhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *u
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	sh.startNewThread(st)
 	sh.DraftProjectID = "proj-1"
-	return be, st, sh, newPhoneTester(st, sh)
+	return be, st, sh, newPhoneTester(t, st, sh)
 }
 
 func starterRow(s thread.HomeStarter) string { return s.Title + ", " + s.Hint }

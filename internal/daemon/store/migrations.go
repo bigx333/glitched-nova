@@ -1322,6 +1322,18 @@ var schemaMigrations = []Migration{
 			`ALTER TABLE runtime_requests ADD COLUMN raw_input INTEGER NOT NULL DEFAULT 0`,
 		},
 	},
+	{
+		Version:    32,
+		Name:       "deleted_machines_confirmed",
+		Statements: []string{`ALTER TABLE deleted_machines ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`},
+	},
+	{
+		Version: 33,
+		Name:    "access_before_plan",
+		Statements: []string{
+			`ALTER TABLE threads ADD COLUMN access_before_plan TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

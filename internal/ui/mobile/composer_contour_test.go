@@ -31,7 +31,7 @@ func TestComposerContourClearsControls(t *testing.T) {
 			sh := NewShell()
 			sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
 			messagesLoaded(st, sh, "th-1")
-			tt := newPhoneTester(st, sh)
+			tt := newPhoneTester(t, st, sh)
 			tt.Resize(tc.width, 800)
 			tt.Frame()
 			tt.Frame()

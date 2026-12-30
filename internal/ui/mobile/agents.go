@@ -50,7 +50,8 @@ type agentsView struct {
 }
 
 type agentsCrewHead struct {
-	counts     [4]int // by state.CrewGroup
+	total      int
+	counts     [3]int
 	showFilter bool
 	filter     state.CrewGroup
 }
@@ -67,7 +68,7 @@ func (a agentsView) equal(b agentsView) bool {
 }
 
 func (a agentsView) empty() bool {
-	return len(a.runs)+len(a.captains)+a.head.counts[state.CrewAll] == 0
+	return len(a.runs)+len(a.captains)+a.head.total == 0
 }
 
 func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
@@ -99,11 +100,8 @@ func crewHeadAndFoot(cv state.CrewView) (agentsCrewHead, agentsCrewFoot) {
 	foot := agentsCrewFoot{left: cv.Left, expanded: cv.Expanded}
 	if cv.NoMatch {
 		foot.none = "No " + strings.ToLower(cv.Filter.String()) + " crew."
-		if cv.Filter == state.CrewAll {
-			foot.none = "No current crew."
-		}
 	}
-	return agentsCrewHead{cv.Counts, cv.ShowFilter, cv.Filter}, foot
+	return agentsCrewHead{cv.Total, cv.Counts, cv.ShowFilter, cv.Filter}, foot
 }
 
 // renderCrewList draws a CrewList: its filter, the rows and the paging.
@@ -170,7 +168,7 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 	})
 	captains := func() []agentItem { return view.Get().captains }
 	section("agents-sec-captains", "Captains", func() int { return len(captains()) }, func() { rows("captain", captains) })
-	section("agents-sec-crew", "Crew & subagents", func() int { return view.Get().head.counts[state.CrewAll] }, func() {
+	section("agents-sec-crew", "Crew & subagents", func() int { return view.Get().head.total }, func() {
 		crew := func() []agentItem { return view.Get().crew }
 		renderCrewList(list, func() agentsCrewHead { return view.Get().head }, func() agentsCrewFoot { return view.Get().foot }, crew, func() { rows("crew", crew) })
 	})
@@ -210,21 +208,27 @@ func renderCrewPaging(list *state.CrewList, f agentsCrewFoot) {
 	if f.none != "" {
 		Label(Meta, f.none, style.Color{}).Style(style.Padding(12, 4))
 	}
-	if f.left == 0 && !f.expanded {
+	renderPaging("agents-crew", f.left, f.expanded, list.ShowMore, list.ShowLess)
+}
+
+// renderPaging ends a long list with "Show more" for the rows left and "Show
+// less" once it is expanded.
+func renderPaging(key string, left int, expanded bool, more, less func()) {
+	if left == 0 && !expanded {
 		return
 	}
 	button := func(id, label string, press func()) {
-		Button("agents-crew-"+id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label}).OnClick(func() {
+		Button(key+"-"+id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label}).OnClick(func() {
 			mygo.Haptics.Selection()
 			press()
 		})
 	}
 	ui.Row().Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
-		if f.left > 0 {
-			button("more", fmt.Sprintf("Show more (%d left)", f.left), list.ShowMore)
+		if left > 0 {
+			button("more", fmt.Sprintf("Show more (%d left)", left), more)
 		}
-		if f.expanded {
-			button("less", "Show less", list.ShowLess)
+		if expanded {
+			button("less", "Show less", less)
 		}
 	})
 }
@@ -372,16 +376,17 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 	it.color = meta.Color
 
 	var parts []string
+	// The crew first: a long description is cut.
+	count, working, needYou := st.CaptainCrewStats(th)
+	if count > 0 {
+		parts = append(parts, state.CrewSummary(count, working))
+	}
 	if desc := strings.TrimSpace(meta.Description); desc != "" {
 		parts = append(parts, desc)
 	} else if th.ModelID != "" {
 		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
 	}
-	count, working, needYou := st.CaptainCrewStats(th)
-	it.hasCrew = true // Archived ones aren't counted.
-	if count > 0 {
-		parts = slices.Insert(parts, 0, state.CrewSubtitle(count, working))
-	}
+	it.hasCrew = true // even without any: archived ones may be there
 	it.meta = launchStepOr(st, th.ID, strings.Join(parts, " · "))
 	it.status, it.statusText = agentStatus(st, th)
 

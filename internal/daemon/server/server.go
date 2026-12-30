@@ -209,6 +209,9 @@ type Server struct {
 	remoteIndexMu      sync.RWMutex
 	remoteThreads      map[string]string
 	remoteThreadMeta   map[string]protocol.Thread
+	threadRoutes       map[string]string
+	disputedThreads    map[string][]string // the machines that have one, see findThread
+	threadRecordMu     sync.Mutex          // no thread is put on record and disputed at once
 	remoteProjects     map[string]string
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
@@ -218,7 +221,7 @@ type Server struct {
 	remoteSubagentOwners map[string]string
 
 	remoteHistorySyncMu sync.Mutex
-	remoteHistorySync   map[string]*remoteHistorySyncState
+	remoteHistorySync   map[remoteHistorySyncKey]*remoteHistorySyncState
 
 	prBodyMu    sync.Mutex
 	prBodyLocks map[string]*sync.Mutex
@@ -557,6 +560,8 @@ func New(cfg Config) (*Server, error) {
 		lookups:                  make(map[string]int),
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
+		threadRoutes:             make(map[string]string),
+		disputedThreads:          make(map[string][]string),
 		remoteProjects:           make(map[string]string),
 		remoteTerms:              make(map[string]string),
 		remoteReqs:               make(map[string]string),
@@ -565,7 +570,7 @@ func New(cfg Config) (*Server, error) {
 		remoteVisuals:            make(map[string]remoteVisualOwner),
 		visualCopies:             make(map[visualCopyJob]bool),
 		remoteSubagentOwners:     make(map[string]string),
-		remoteHistorySync:        make(map[string]*remoteHistorySyncState),
+		remoteHistorySync:        make(map[remoteHistorySyncKey]*remoteHistorySyncState),
 		prBodyLocks:              make(map[string]*sync.Mutex),
 		tickets:                  make(map[string]wsTicket),
 		conns:                    make(map[*wsConn]struct{}),
@@ -620,6 +625,7 @@ func New(cfg Config) (*Server, error) {
 			SecretSave:      hostSec.Save,
 			SecretSaveToken: hostSec.saveToken,
 			SecretDelete:    hostSec.Delete,
+			SettleToken:     s.settleSandboxToken,
 			SandboxWaker:    s.wakeSandboxHost,
 			SandboxFailure:  whyHostFailed,
 			HostDeleted:     s.errIfMachineDeleted,
@@ -763,6 +769,14 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 		s.mu.Unlock()
 		return fmt.Errorf("crash recovery: %w", err)
+	}
+	if err := s.store.SettleCrewLinks(ctx); err != nil {
+		if s.lock != nil {
+			_ = s.lock.Unlock()
+			s.lock = nil
+		}
+		s.mu.Unlock()
+		return fmt.Errorf("settle the starts of crew from before: %w", err)
 	}
 
 	// Rotate or install dual IPC tokens.
@@ -1939,6 +1953,10 @@ func (s *Server) closeTerminalLanes() {
 
 // --- Credit-Windowed Output Flow Control (T3 Code withOutputWindow) ---
 
+// hasOutputWindow says whether the reader of a stream of method has to
+// acknowledge every item.
+func hasOutputWindow(method string) bool { return method == protocol.MethodTerminalAttach }
+
 type outputWindow struct {
 	maxChunks int
 	maxBytes  int
@@ -2194,10 +2212,16 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	reqCtx, looked := c.server.withRequestVia(reqCtx, req)
 	var res any
 	var err error
+	done := false
 	if c.scope != protocol.ScopeFull {
 		req, err = c.server.holdAgentRPC(reqCtx, req)
+		if errors.As(err, new(heldElsewhere)) {
+			if r, ok, herr := c.server.viaHub(reqCtx, req); ok {
+				res, err, done = r, herr, true
+			}
+		}
 	}
-	if err == nil {
+	if err == nil && !done {
 		res, err = c.server.dispatchRPC(reqCtx, req)
 	}
 	looked()
@@ -2228,7 +2252,7 @@ func noteSubscribed(ctx context.Context) {
 func (c *wsConn) startStream(req protocol.Request) {
 	streamCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(c.ctx, c.scope), c.agentThread))
 	var win *outputWindow
-	if req.Method == protocol.MethodTerminalAttach {
+	if hasOutputWindow(req.Method) {
 		win = newOutputWindow(PTYWindowMaxChunks, PTYWindowMaxBytes)
 	}
 	c.streamsMu.Lock()

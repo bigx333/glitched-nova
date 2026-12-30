@@ -45,8 +45,8 @@ func (a *gatedBoat) Create(ctx context.Context, creds map[string]string, params 
 
 func (a *gatedBoat) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
 	ep, err := a.mockSandboxAdapter.Endpoint(ctx, creds, id, port)
-	if a.via != "" {
-		own := a.targetServer.Addr()
+	if a.via != "" && err == nil {
+		own := strings.TrimPrefix(ep.HTTPURL, "http://")
 		ep.HTTPURL, ep.WSURL = strings.Replace(ep.HTTPURL, own, a.via, 1), strings.Replace(ep.WSURL, own, a.via, 1)
 	}
 	return ep, err
@@ -102,7 +102,7 @@ func TestBoatMessageWake(t *testing.T) {
 	defer cancel()
 	peer := startTestServer(t)
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -330,7 +330,7 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	defer cancel()
 	peer := startTestServer(t)
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -437,7 +437,12 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 
 	// Agent-scoped ThreadUpdate permission check on a sleeping Boat VM must wake it first
 	// and pass the effective TTL (300s for 5-min global pref) into resume.
-	agentCli := newConnectedClient(t, hub, hub.Tokens().Agent, protocol.ScopeAgent)
+	// The agent may do as much as any thread, so it isn't refused for what the VM's may do.
+	own, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "asks", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-model", PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentCli := newAgentClient(t, hub, own.ID)
 	mode := protocol.PermissionSupervised
 	boat.finish <- nil
 	if _, err := agentCli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &mode}); err != nil {
@@ -632,7 +637,7 @@ func TestBoatStaysAwakeForBackgroundWork(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}

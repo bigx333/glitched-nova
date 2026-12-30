@@ -71,7 +71,7 @@ func TestCrewOfOneCaptain(t *testing.T) {
 				t.Errorf("the Captain's row doesn't count who works; texts=%q", a.tt.Texts())
 			}
 			a.tap("Crew of Release Captain")
-			a.wantRows("all", "busy calm done helper deep")
+			a.wantRows("working", "busy helper deep")
 			a.tap("Done crew, 2")
 			a.wantRows("done", "done gone helper deep")
 			if name := rowNamed(t, a.tt, "gone"); !a.tt.HasExactText("Archived") || !strings.HasSuffix(name, ", Archived") {
@@ -179,7 +179,9 @@ func TestCrewPageReadsAgainWhenTheMachineIsBack(t *testing.T) {
 		time.Sleep(4 * time.Millisecond)
 		a.settle()
 	}
-	a.wantRows("back", "unlisted helper deep")
+	a.wantRows("back", "helper deep")
+	a.tap("Idle crew, 1")
+	a.wantRows("idle", "unlisted helper deep")
 	for _, method := range []string{protocol.MethodThreadChildren, protocol.MethodThreadList, protocol.MethodCaptainCrewList} {
 		if n := crewCalls(be, method); n != 1 {
 			t.Errorf("%d calls of %s once back", n, method)
@@ -199,7 +201,7 @@ func TestCrewPageReadsAgainWhenTheMachineIsBack(t *testing.T) {
 		time.Sleep(4 * time.Millisecond)
 		a.settle()
 	}
-	a.tap("All crew, 0")
+	a.tap("Idle crew, 0")
 	a.wantRows("left", "helper deep late")
 	a.st.RemoveThread("late")
 	a.settle()

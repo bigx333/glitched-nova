@@ -3495,15 +3495,33 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 	if r.pending == nil {
 		r.pending = make(map[string]protocol.HintEvent)
 	}
-	r.pending[key] = h
-	for _, rec := range r.records {
-		rec.hints[key] = h
+	keep := func(key string, h protocol.HintEvent) {
+		r.pending[key] = h
+		for _, rec := range r.records {
+			rec.hints[key] = h
+		}
+	}
+	keep(key, h)
+	if changesThreads(h) { // now, as the next hint of its table takes its place
+		keep(protocol.TableThreads, protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate})
 	}
 	r.mu.Unlock()
 	r.wake()
 	if h.HostIsBack {
 		r.askAll()
 	}
+}
+
+// changesThreads reports whether h is about the folder or the tags that threads
+// have, which come with the threads.
+func changesThreads(h protocol.HintEvent) bool {
+	switch h.Table {
+	case protocol.TableFolderItems, protocol.TableThreadTags:
+		return true
+	case protocol.TableFolders, protocol.TableTags:
+		return h.Op == protocol.HintDelete
+	}
+	return false
 }
 
 // askAll reads again what a host is asked for that is back: the open requests

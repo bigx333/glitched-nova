@@ -134,6 +134,17 @@ func decodeParams[T any](raw json.RawMessage) (T, error) {
 
 // dispatchRPC routes every unary RPC method across all 26 namespaces.
 func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, error) {
+	if err := s.refuseDisputed(ctx, req, true); err != nil {
+		return nil, err
+	}
+	res, err := s.routeRPC(ctx, req)
+	if refused := s.refuseDisputed(ctx, req, false); refused != nil {
+		return nil, refused
+	}
+	return res, err
+}
+
+func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error) {
 	if res, ok, err := s.viaHub(ctx, req); ok {
 		return res, err
 	}
@@ -884,6 +895,9 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 			s.onSandboxAutoSleepChanged(ctx, prevPrefs, prefs)
 			if prevPrefs.SandboxGitCredentialsEnabled() != prefs.SandboxGitCredentialsEnabled() {
 				s.github.preferenceChanged(prefs.SandboxGitCredentialsEnabled())
+			}
+			if prevPrefs.DefaultPermissions != prefs.DefaultPermissions { // It is in every thread.
+				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", protocol.HintScopes{})
 			}
 		}
 		s.sandboxPrefMu.Unlock()

@@ -265,6 +265,16 @@ func galleryScenes() []galleryScene {
 		{name: "crew-places-narrow", setup: crewPlaces(860)},
 		{name: "crew-list", setup: crewList(1440)},
 		{name: "crew-list-narrow", setup: crewList(860)},
+		{name: "crew-list-nobody-works", setup: func(g *gallery) {
+			crewList(1440)(g)
+			g.st.CaptainRosters = nil
+			for i := range g.st.Threads {
+				if th := &g.st.Threads[i]; th.CaptainID == placesCaptain {
+					th.Status, th.ActiveRunID, th.NeedsAttention = protocol.ThreadStatusIdle, "", false
+				}
+			}
+			g.st.Touch(state.DomainThreads)
+		}},
 	}
 }
 

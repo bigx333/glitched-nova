@@ -64,6 +64,17 @@ type BootstrapConfig struct {
 	Daemon          DaemonInfo        `json:"daemon"`
 }
 
+// IsNovadLogin reports whether a request header is for a login at novad, which
+// takes its token in tokenHeader. Without a header of its own for that, it is in
+// Authorization, which otherwise belongs to a proxy in front of novad.
+func IsNovadLogin(header, tokenHeader string) bool {
+	header, tokenHeader = strings.TrimSpace(header), strings.TrimSpace(tokenHeader)
+	if tokenHeader == "" {
+		tokenHeader = "Authorization"
+	}
+	return strings.EqualFold(header, tokenHeader) || strings.EqualFold(header, "X-Nova-Token")
+}
+
 // --- Projects, Worktrees & Environment ---
 
 // Project represents a local repository/workspace collection managed by Nova.
@@ -433,6 +444,11 @@ type Thread struct {
 	Effort          ReasoningEffort   `json:"effort,omitempty"`
 	Speed           ModelSpeed        `json:"speed,omitempty"`
 	PermissionMode  PermissionMode    `json:"permissionMode,omitempty"`
+	// DefaultAccess is what the thread's machine takes a blank PermissionMode for.
+	DefaultAccess PermissionMode `json:"defaultAccess,omitempty"`
+	// PlanEntry tells one time in plan mode from the next, for LeavePlan. It is
+	// blank if the thread's machine doesn't know what the thread had before.
+	PlanEntry string `json:"planEntry,omitempty"`
 	// LivePermissionMode is what the running turn was started with. Only thread.get gives it.
 	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
 	WorktreePath    string          `json:"worktreePath,omitempty"`
@@ -1888,6 +1904,7 @@ type HostSandboxMeta struct {
 	Size           string            `json:"size,omitempty"`
 	Image          string            `json:"image,omitempty"`
 	SnapshotID     string            `json:"snapshotId,omitempty"`
+	ForkedFrom     string            `json:"forkedFrom,omitempty"` // the host that the hub made it from
 	DesktopURL     string            `json:"desktopUrl,omitempty"`
 	AutoStopIdleMs       int64             `json:"autoStopIdleMs,omitempty"`
 	AutoStopIdleExplicit bool              `json:"autoStopIdleExplicit,omitempty"`
@@ -2048,6 +2065,7 @@ type SandboxInstance struct {
 	Size         string            `json:"size,omitempty"`
 	Image        string            `json:"image,omitempty"`
 	SnapshotID   string            `json:"snapshotId,omitempty"`
+	ForkedFrom   string            `json:"-"` // kept in HostSandboxMeta
 	Platform     string            `json:"platform,omitempty"`
 	Arch         string            `json:"arch,omitempty"`
 	WorkDir      string            `json:"workDir,omitempty"`

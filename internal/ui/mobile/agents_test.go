@@ -97,12 +97,14 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	}
 
 	const above = "alone Release Captain "
-	a.wantRows("all", above+"needs w-new w-old sub far i-new i-old done")
+	a.wantRows("opened", above+"needs w-new w-old sub far")
+	if !a.tt.HasExactText("8") || a.tt.HasText("All crew") {
+		t.Errorf("the heading counts all, whom the filter no longer offers; texts=%q", a.tt.Texts())
+	}
 	for _, f := range []struct{ tab, want string }{
-		{"Working crew, 4", "needs w-new w-old sub far"},
-		{"Idle crew, 3", "needs i-new i-old"},
+		{"Idle crew, 2", "needs i-new i-old"},
 		{"Done crew, 1", "needs done"},
-		{"All crew, 8", "needs w-new w-old sub far i-new i-old done"},
+		{"Working crew, 5", "needs w-new w-old sub far"},
 	} {
 		tapByLabel(t, a.tt, f.tab)
 		a.settle()
@@ -142,6 +144,12 @@ func TestAgentsTabPagesCrew(t *testing.T) {
 			t.Errorf("%d rows, want %d", got, want)
 		}
 	}
+	count(0)
+	if !a.tt.HasText("No working crew.") {
+		t.Errorf("nobody works, and the list doesn't say so; texts=%q", a.tt.Texts())
+	}
+	tapByLabel(t, a.tt, "Idle crew, 40")
+	a.settle()
 	count(8)
 
 	// All that need the user show, on any page.
@@ -237,12 +245,12 @@ func TestAgentsTabFitsASmallPhone(t *testing.T) {
 		crew = append(crew, th)
 	}
 	a := openAgentsTab(t, 320, crew...)
-	tapByLabel(t, a.tt, "Show more (472 left)")
+	tapByLabel(t, a.tt, "Show more (152 left)")
 	a.settle()
 
 	var end float32
 	words := map[string]float32{}
-	for _, name := range []string{"All crew, 480", "Working crew, 160", "Idle crew, 160", "Done crew, 160"} {
+	for _, name := range []string{"Working crew, 160", "Idle crew, 160", "Done crew, 160"} {
 		tab, ok := a.tt.AccessByRole(ui.RoleTab, name)
 		if !ok {
 			t.Fatalf("no tab %q", name)
@@ -258,7 +266,7 @@ func TestAgentsTabFitsASmallPhone(t *testing.T) {
 		}
 		words[word] = text.W
 	}
-	for _, name := range []string{"Show more (452 left)", "Show less"} {
+	for _, name := range []string{"Show more (132 left)", "Show less"} {
 		b, ok := a.tt.AccessByRole(ui.RoleButton, name)
 		if !ok || b.Bounds.H < HitMin || b.Bounds.W < HitMin || b.Bounds.X+b.Bounds.W > 320-ScreenMargin+0.5 {
 			t.Errorf("%s: %+v", name, b.Bounds)

@@ -31,6 +31,7 @@ type refusal struct {
 }
 
 type mockMobileBackend struct {
+	afterPlan protocol.PermissionMode // what a thread gets back
 	state.BaseBackend
 
 	mu                sync.Mutex
@@ -344,6 +345,9 @@ func (m *mockMobileBackend) UpdateThread(_ context.Context, p protocol.ThreadUpd
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.updated = append(m.updated, p)
+	if p.LeavePlan != nil {
+		return protocol.Thread{ID: p.ID, PermissionMode: m.afterPlan}, nil
+	}
 	return protocol.Thread{ID: p.ID}, nil
 }
 
@@ -520,10 +524,13 @@ func tapByLabel(t *testing.T, tt *ui.Tester, label string) {
 	tapRect(tt, r)
 }
 
-func newPhoneTester(st *state.AppState, s *Shell) *ui.Tester {
+// newPhoneTester is a phone showing s, closed as t ends: the app's own signals
+// would keep it to the end of the process.
+func newPhoneTester(t testing.TB, st *state.AppState, s *Shell) *ui.Tester {
 	tt := ui.NewTester(func() {
 		RootView(st, s)
 	}, 390, 844)
+	t.Cleanup(tt.Close)
 	tt.SetInsets(47, 0, 34, 0)
 	tt.Frame()
 	tt.Frame()
@@ -620,7 +627,7 @@ func TestOnboardingHubPairingFlow(t *testing.T) {
 	st.Connection = state.ConnDisconnected
 
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	if _, ok := tt.Find("Connect to Glitched Nova"); !ok {
 		t.Fatalf("expected onboarding heading 'Connect to Glitched Nova'")
@@ -656,7 +663,7 @@ func TestFourTabNavigation(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	if sh.ActiveTab != TabInbox {
 		t.Fatalf("expected initial tab TabInbox, got %d", sh.ActiveTab)
@@ -694,7 +701,7 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 		{ID: "m-1", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", Text: "Ready on VPS."},
 	}
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// Open thread from Inbox via finger tap.
 	r, ok := tt.Find("Deploy mobile shell, capy-swarm · Prod VPS · just now")
@@ -808,7 +815,7 @@ func TestMobileBoatChatWake(t *testing.T) {
 	th.HostID = h.ID
 	sh := NewShell()
 	sh.ActiveTab, sh.ActiveThreadID, sh.LastThreadID = TabChat, th.ID, th.ID
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 	if _, ok := tt.Find("Project and host Sleeping · build"); !ok || be.listMessagesCalls != 0 {
 		t.Fatalf("sleeping chat made %d history calls, texts %q", be.listMessagesCalls, tt.Texts())
@@ -821,7 +828,7 @@ func TestMobileBoatChatWake(t *testing.T) {
 		sh2 := NewShell()
 		sh2.ActiveTab, sh2.ActiveThreadID, sh2.LastThreadID, sh2.DraftText = TabChat, th.ID, th.ID, "A second message"
 		sh2.Sync()
-		tt2 := newPhoneTester(st, sh2)
+		tt2 := newPhoneTester(t, st, sh2)
 		defer tt2.Close()
 		if send, ok := tt2.AccessByRole(ui.RoleButton, "Send message"); !ok || !send.Disabled || tt2.HasText("Stop run") {
 			t.Errorf("while waking: Send found %v, disabled %v; texts %q", ok, send.Disabled, tt2.Texts())
@@ -891,7 +898,7 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	sh.LastThreadID = "th-1"
 	messagesLoaded(st, sh, "th-1")
 
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// 1. Resolve Permission takeover card with "Allow once".
 	advanceFrames(tt, stopGuard+50*time.Millisecond)
@@ -953,7 +960,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// Tap Stop on running boat.dev sandbox.
 	tapByLabel(t, tt, "Stop boat-worker")
@@ -1061,7 +1068,7 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 	sh.LastThreadID = "th-1"
 	messagesLoaded(st, sh, "th-1")
 
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// Select "Android" option and confirm clarifying answer.
 	tapByLabel(t, tt, "Android")
@@ -1113,11 +1120,11 @@ func countText(tt *ui.Tester, text string) (n int) {
 	return n
 }
 
+// Plan is a switch beside the three modes, not a fourth one.
 func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	// The sheet has no Plan, but a thread that has it says so.
 	st.Threads[0].PermissionMode = protocol.PermissionPlan
 
 	sh := NewShell()
@@ -1125,7 +1132,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	sh.LastThreadID = "th-1"
 	messagesLoaded(st, sh, "th-1")
 
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	if _, ok := tt.Find("Access Plan"); !ok {
 		t.Fatalf("expected the Plan thread to show 'Access Plan'; texts=%q", tt.Texts())
@@ -1204,7 +1211,7 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	sh.LastThreadID = "th-1"
 	messagesLoaded(st, sh, "th-1")
 
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// Open model sheet on Anthropic model that supports Fast + Superfast.
 	tapByLabel(t, tt, "Model Claude Opus 4.6")
@@ -1301,7 +1308,7 @@ func TestMobileActivityBucketsSnoozeSettleAndCaptainsUntouched(t *testing.T) {
 	}
 
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// Inbox shows normal open thread, NOT working thread and NOT Captain.
 	if !tt.HasText("Review PR") {
@@ -1389,7 +1396,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	sh.openPage(settingsPage("appearance"), "")
 	tt.Frame()
@@ -1521,7 +1528,7 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 	st := seededAppState(be, hubs)
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// Zero Promote UI on Agents tab.
 	if tt.HasText("Promote") || tt.HasText("Promote Thread") {
@@ -1662,6 +1669,7 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	tt := ui.NewTester(func() {
 		RootView(st, sh)
 	}, 393, 852)
+	t.Cleanup(tt.Close)
 
 	// Open New Captain sheet with 1 configured sandbox provider -> shows single "Cloud" pill.
 	tapByLabel(t, tt, "New Captain")
@@ -1729,7 +1737,7 @@ func TestMobileNewCaptainRequiresProject(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tapByLabel(t, tt, "New Captain")
 	advanceFrames(tt, 600*time.Millisecond)
 
@@ -1824,7 +1832,7 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	sh.ProjectSheetOpen = true
 	sh.DraftHostID = "host-boat-1" // stale sandbox host should normalize cleanly
 
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	advanceFrames(tt, 600*time.Millisecond)
 
 	// 1. Mobile Chat Project & Host sheet hides HostKindSandbox (boat-worker) and keeps Local, Cloud, and dev-vps.
@@ -1844,7 +1852,7 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	// 2. Failed mobile cloud CaptainCreate triggers sandbox.delete cleanup, uses 4m timeout, and does not leak into AppState.
 	shCap := NewShell()
 	shCap.ActiveTab = TabAgents
-	ttCap := newPhoneTester(st, shCap)
+	ttCap := newPhoneTester(t, st, shCap)
 	tapByLabel(t, ttCap, "New Captain")
 	if !shCap.NewCaptainSheetOpen {
 		t.Fatalf("expected NewCaptainSheetOpen=true")
@@ -1962,6 +1970,7 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 	tt := ui.NewTester(func() {
 		RootView(st, sh)
 	}, 390, 844)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if !st.ProvidersLoaded || st.ProvidersLoading {
@@ -2021,7 +2030,7 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	// tapping Docker keeps Gemini, Claude, and Codex all selectable with no local-only note.
 	shCap := NewShell()
 	shCap.ActiveTab = TabAgents
-	ttCap := newPhoneTester(st, shCap)
+	ttCap := newPhoneTester(t, st, shCap)
 	tapByLabel(t, ttCap, "New Captain")
 	advanceFrames(ttCap, 600*time.Millisecond)
 	if shCap.NewCaptainProviderID != "antigravity" {
@@ -2052,7 +2061,7 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	shChat.ProjectSheetOpen = true
 	shChat.DraftProviderID = "antigravity"
 	shChat.DraftModelID = "gemini-2.5-pro"
-	ttChat := newPhoneTester(st, shChat)
+	ttChat := newPhoneTester(t, st, shChat)
 	advanceFrames(ttChat, 600*time.Millisecond)
 
 	tapByLabel(t, ttChat, "Host Docker")
@@ -2101,7 +2110,7 @@ func TestMobileChatRendersErrorMessagesVisibly(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID = tid
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 
 	for _, want := range []string{
@@ -2139,7 +2148,7 @@ func TestMobileCaptainErrorRowAndActionableChatBanner(t *testing.T) {
 	// 1. Mobile Agents tab shows errored Captain with "Error · <detail>" subtitle.
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 
 	if !tt.HasText("Error · boat sandbox healthz unreachable") {
@@ -2253,7 +2262,7 @@ func TestMobileSetupProgressCardAndImmediatePendingLaunch(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 
 	// Agents tab shows active step subtitle on pending Captain row.
@@ -2420,7 +2429,7 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
 	messagesLoaded(st, sh, capThread.ID)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// 1. Mobile Agents tab Captain row displays the active pending request title.
 	if !tt.HasText("Deploy Captain") || !tt.HasText("Approve canary rollout") {
@@ -2526,7 +2535,7 @@ func TestMobileNotificationCardRendersMarkdownSummary(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
 	messagesLoaded(st, sh, capThread.ID)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.openThread(st, capThread.ID)
 	tt.Frame()
 
@@ -2621,7 +2630,7 @@ func TestMobileProjectSheetGitHubSearchDuplicateAndCloneWithBaseDir(t *testing.T
 	sh.ActiveTab = TabChat
 	sh.ComposingNew = true
 	sh.ProjectSheetOpen = true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	advanceFrames(tt, 600*time.Millisecond)
 
 	// 1. Switch to GitHub tab -> auto-loads recent repos (Query="", Limit=25).
@@ -2742,7 +2751,7 @@ func TestMobileProjectSheetGitHubUnauthenticatedAndCloudAdd(t *testing.T) {
 	sh.ComposingNew = true
 	sh.ProjectSheetOpen = true
 	sh.ProjectSheetMode = 1
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	advanceFrames(tt, 600*time.Millisecond)
 
 	// 1. Unauthenticated gh shows friendly error hint and button jumping to Clone URL tab.
@@ -2850,7 +2859,7 @@ func TestMobileProjectSheetBrowseDiscoverDirsInspectAndInitGit(t *testing.T) {
 	sh.ComposingNew = true
 	sh.ProjectSheetOpen = true
 	sh.ProjectSheetMode = 2
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	advanceFrames(tt, 600*time.Millisecond)
 
 	// 1. Discovered repositories shows unlinked nova-api and hides already-linked capy-swarm.
@@ -2945,7 +2954,7 @@ func TestMobileProjectSheetCloneURLShorthandAndDuplicateGuard(t *testing.T) {
 	sh.ComposingNew = true
 	sh.ProjectSheetOpen = true
 	sh.ProjectSheetMode = 3
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	advanceFrames(tt, 600*time.Millisecond)
 
 	// 1. Duplicate owner/repo shorthand detects already-linked project and selects it without cloning.
@@ -3018,7 +3027,7 @@ func TestMobilePromptSuggestionPillRegularThreadAndCaptain(t *testing.T) {
 	sh.ActiveThreadID = "th-1"
 	messagesLoaded(st, sh, "th-1")
 	messagesLoaded(st, sh, "cap-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// 1. Regular idle thread shows 1-tap suggestion pill with >=44px touch targets.
 	acceptLabel := "Use suggested prompt: Run the unit tests"
@@ -3122,7 +3131,7 @@ func TestMobilePromptSuggestionPillGuards(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
 	messagesLoaded(st, sh, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	pillLabel := "Use suggested prompt: Check CI logs"
 	if _, found := tt.Find(pillLabel); !found {
@@ -3231,7 +3240,7 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 	messagesLoaded(st, sh, "th-1")
 	messagesLoaded(st, sh, "cap-1")
 	sh.ActiveThreadID = "th-1"
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 	tt.Frame()
 
@@ -3351,7 +3360,7 @@ func TestMobileCaptainTimelineCollapsesBootstrapPrompt(t *testing.T) {
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID = capID
 	messagesLoaded(st, sh, capID)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 
 	// Collapsed by default.
@@ -3415,7 +3424,7 @@ func TestMobileSandboxesLinkedCaptainRow(t *testing.T) {
 	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 
 	if !tt.HasText("Linked to Captain Atlas Captain") {
@@ -3479,7 +3488,7 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 	messagesLoaded(st, sh, capID)
 	sh.openThread(st, "th-1")
 
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 
 	// 1. Tapping [Crew Worker](nova://thread/th-2) opens th-2 in mobile chat.
@@ -3545,7 +3554,7 @@ func TestMobileUserMessageRendersMarkdown(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
 	messagesLoaded(st, sh, th.ID)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.openThread(st, th.ID)
 	tt.Frame()
 
@@ -3590,7 +3599,7 @@ func TestMobileEnsureThreadMessagesErrorBackoff(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveThreadID = tid
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	for range 10 {
 		tt.Frame()
@@ -3682,7 +3691,7 @@ func TestMobileReactiveHygieneAndComposerScrollPreservation(t *testing.T) {
 	messagesLoaded(st, sh, "th-1")
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// Walk through main tabs so all major sections are exercised for reactive hygiene.
 	for _, tab := range []string{"Chat", "Agents", "More", "Inbox"} {
@@ -3764,7 +3773,7 @@ func TestMobileMachinesUnifiedListDedupesAndSwitchesHub(t *testing.T) {
 	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	for _, want := range []string{"Machines", "Prod VPS", "Hub · Connected", "Build box", "tail-peer", "ssh-runner", "Error", "Add machine"} {
 		if !tt.HasText(want) {
@@ -3795,7 +3804,7 @@ func TestMobileMachinesUnifiedListDedupesAndSwitchesHub(t *testing.T) {
 	sh2.OpenMachines()
 	sh2.MachinesFetched = true
 	sh2.HubsFetched = true
-	tt2 := newPhoneTester(st, sh2)
+	tt2 := newPhoneTester(t, st, sh2)
 	tapByLabel(t, tt2, "Use Build box as Hub")
 	if len(hubs.switched) != 1 || hubs.switched[0] != "hub-box" {
 		t.Fatalf("expected SwitchHub(hub-box), got %+v", hubs.switched)
@@ -3883,7 +3892,7 @@ func TestMobileOnboardingAutoDiscoversTailscaleHubs(t *testing.T) {
 	st.Connection = state.ConnDisconnected
 	sh := NewShell()
 	sh.HubsFetched = true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 
 	if hubs.scanCount != 1 {
@@ -3995,7 +4004,7 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(390, 3000) // the providers are at the end of the page
 	tt.Frame()
 

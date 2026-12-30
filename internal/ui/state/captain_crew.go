@@ -3,9 +3,42 @@ package state
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"glitched-nova/internal/protocol"
 )
+
+// What a chat says at its end whose agent works, or waits for the user.
+const (
+	WorkingTitle    = "Thinking…"
+	WaitingForTitle = "Waiting for you"
+)
+
+// WaitsForUser reports whether the agent of th goes on only once the user has
+// answered. The cards of clarify_questions and request_credentials can stay
+// open while it works on: they stop its run only as long as such a call runs.
+// The hub doesn't say which call made a card, so another one counts for the
+// moment that it takes.
+func (s *AppState) WaitsForUser(th *protocol.Thread) bool {
+	pending := s.PendingRequestsFor(th.ID)
+	if th.ActiveRunID == "" || len(pending) == 0 {
+		return th.Status == protocol.ThreadStatusWaiting || len(pending) > 0
+	}
+	return slices.ContainsFunc(pending, func(r protocol.RuntimeRequest) bool {
+		if r.ToolName != "clarify_questions" && r.ToolName != "request_credentials" {
+			return true
+		}
+		return slices.ContainsFunc(s.ActiveTurnItems[th.ID], func(it protocol.TurnItem) bool {
+			if it.Phase != protocol.TurnPhaseForming && it.Phase != protocol.TurnPhaseRunning {
+				return false
+			}
+			// tool_call calls another tool, which its input names. Codex says
+			// only the name of tool_call itself.
+			return hasSuffixASCIIFold(it.ToolName, r.ToolName) ||
+				hasSuffixASCIIFold(it.ToolName, "tool_call") && (strings.Contains(it.InputSummary, r.ToolName) || it.InputSummary == it.ToolName)
+		})
+	})
+}
 
 // What a thread says whose agent waits for its own work in the background.
 const (
@@ -32,17 +65,17 @@ func CrewWorking(t protocol.Thread) bool {
 type CrewGroup int
 
 const (
-	CrewAll  CrewGroup = iota // every member but the archived
-	CrewBusy                  // CrewWorking
-	CrewIdle                  // neither working nor done, as waiting or failed
+	CrewBusy CrewGroup = iota // CrewWorking
+	CrewIdle                  // neither working nor done, as failed
 	CrewDone                  // settled or archived
 )
 
 func (g CrewGroup) String() string {
-	return [...]string{"All", "Working", "Idle", "Done"}[g]
+	return [...]string{"Working", "Idle", "Done"}[g]
 }
 
-// CrewGroupOf returns the group t is in. New work on a settled thread reopens
+// CrewGroupOf returns the group that t is in by its state. A CrewList has those
+// that need the user in CrewBusy as well. New work on a settled thread reopens
 // it; a flag left behind on one that is working does not make it done.
 func CrewGroupOf(t protocol.Thread) CrewGroup {
 	switch {
@@ -124,22 +157,6 @@ func (s *AppState) CaptainCrew(captain protocol.Thread) (crew []protocol.Thread,
 	return ResolveCaptainCrew(captain, s.CaptainRosters[captain.ID], s.Threads)
 }
 
-// CaptainCrewStats counts a Captain's crew, how many of them are working and
-// which of them need the user, using the same resolution as the Overview
-// "Captain crew" card.
-func (s *AppState) CaptainCrewStats(captain protocol.Thread) (crewCount, workingCrew int, needYou []protocol.Thread) {
-	crew, unresolved := s.CaptainCrew(captain)
-	for _, th := range crew {
-		if CrewWorking(th) {
-			workingCrew++
-		}
-		if s.NeedsYou(th) {
-			needYou = append(needYou, th)
-		}
-	}
-	return len(crew) + unresolved, workingCrew, needYou
-}
-
 // CrewNeedsYouLabel is the Captain row subtitle while crew, not the Captain
 // itself, wait on the user.
 func CrewNeedsYouLabel(n int) string {
@@ -147,15 +164,6 @@ func CrewNeedsYouLabel(n int) string {
 		return "Crew needs you"
 	}
 	return fmt.Sprintf("%d crew need you", n)
-}
-
-// CrewSubtitle is the Captain row's crew line: "3 crew", or
-// "3 crew · 1 working" while any crew member is working.
-func CrewSubtitle(crewCount, workingCrew int) string {
-	if workingCrew > 0 {
-		return fmt.Sprintf("%d crew · %d working", crewCount, workingCrew)
-	}
-	return fmt.Sprintf("%d crew", crewCount)
 }
 
 // AllCrew returns the crew of every Captain and all other threads that work
@@ -266,3 +274,28 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 
 // NextRosterGen returns a new roster fetch generation. Safe from any goroutine.
 func (s *AppState) NextRosterGen() uint64 { return s.rosterGen.Add(1) }
+
+// CaptainCrewStats counts a Captain's crew, how many of them are working and
+// which of them need the user, using the same resolution as the Overview
+// "Captain crew" card.
+func (s *AppState) CaptainCrewStats(captain protocol.Thread) (crewCount, workingCrew int, needYou []protocol.Thread) {
+	crew, unresolved := s.CaptainCrew(captain)
+	for _, th := range crew {
+		if CrewWorking(th) {
+			workingCrew++
+		}
+		if s.NeedsYou(th) {
+			needYou = append(needYou, th)
+		}
+	}
+	return len(crew) + unresolved, workingCrew, needYou
+}
+
+// CrewSummary is the crew line of a Captain's row: "3 crew", or
+// "3 crew · 1 working" while any crew member is working.
+func CrewSummary(crewCount, workingCrew int) string {
+	if workingCrew > 0 {
+		return fmt.Sprintf("%d crew · %d working", crewCount, workingCrew)
+	}
+	return fmt.Sprintf("%d crew", crewCount)
+}

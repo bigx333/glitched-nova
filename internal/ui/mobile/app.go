@@ -100,6 +100,7 @@ type Shell struct {
 	DraftSpeed              protocol.ModelSpeed
 	SpeedChangedAt          time.Time
 	DraftPermission         protocol.PermissionMode
+	draftBeforePlan         protocol.PermissionMode // of a new chat in plan mode
 	DraftHostID             string
 	DraftProjectID          string
 	DraftWork               WorkPick
@@ -112,6 +113,7 @@ type Shell struct {
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's
 	chatHold                func()          // see holdChat
+	chatView                *chatView       // of the chat on screen, once it has messages
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
 	// markdownDark and markdownColors record the appearance and custom colors
@@ -220,6 +222,7 @@ type Shell struct {
 	workSheet          *ui.Signal[bool]
 	workSearch         *ui.Signal[string]
 	contextOf          *ui.Signal[contextTarget]
+	contents           *chatContents
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
@@ -431,6 +434,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.contextSheet == nil {
 		s.contextSheet = ui.NewSignal(false)
 		s.contextOf = ui.NewSignal(contextTarget{})
+	}
+	if s.contents == nil {
+		s.contents = newChatContents()
 	}
 	if s.accessSheetSig == nil {
 		s.accessSheetSig = ui.NewSignal(s.AccessSheetOpen)
@@ -848,6 +854,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
+		renderContentsSheet(st, s)
 		renderWorkSheet(st, s)
 		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)
@@ -1935,14 +1942,15 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 }
 
 // toastPlace says where a toast floats: above the tab bar, clear of the
-// floating button if the screen has one. On a chat screen the composer is there, so
-// the toast floats under the nav bar instead.
+// floating button if the screen has one. On a chat screen the composer is there,
+// and on the Threads page the actions for the selected threads, so the toast
+// floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
 	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == "" ||
 		s.ActiveTab == TabMore && s.Page.Key == filesPage && !parseFileAt(s.Page.ID).file
 	switch {
-	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
+	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && (s.Page.Key == diffsPage || s.Page.Key == threadsPage) || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
 	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || onFiles || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage}, s.Page.Key):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
@@ -2132,6 +2140,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.contextSheet != nil && s.contextSheet.Peek() ||
+		s.contents != nil && s.contents.open.Peek() ||
 		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newThreadWorkUI).sheet.Peek() ||

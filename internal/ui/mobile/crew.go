@@ -152,7 +152,7 @@ func newCrewPageView(st *state.AppState, list *state.CrewList, ch *threadChildre
 		}
 	}
 	roots, below := state.ThreadSubagents(threadID, crewIDs, roster, slices.Concat(st.Threads, st.Subagents), children)
-	for _, r := range state.SubagentRows(roots, below) {
+	for _, r := range state.SubagentTree(threadID, below) {
 		it := crewItem(st, state.CrewRow{Thread: r.Thread, NeedsYou: st.NeedsYou(r.Thread)})
 		it.depth = r.Depth
 		v.subs = append(v.subs, it)
@@ -224,7 +224,7 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 	ui.ScrollView().Key("mobile-crew-scroll").TrackScroll(scroll).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin), style.Gap(GroupGap)).Children(func() {
 			ui.Show(func() bool { return info().captain }, func() {
-				section("crew-sec-crew", "Crew", func() int { v := info(); return v.head.counts[state.CrewAll] + v.missing }, func() {
+				section("crew-sec-crew", "Crew", func() int { v := info(); return v.head.total + v.missing }, func() {
 					crew := func() []agentItem { return view.Get().crew }
 					renderCrewList(list, func() agentsCrewHead { return info().head }, func() agentsCrewFoot { return info().foot }, crew, func() { agentRows(st, s, "crew", crew) })
 					type rest struct {

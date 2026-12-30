@@ -23,6 +23,7 @@ const (
 	rowSetup        = "setup"
 	rowThinking     = "thinking"
 	rowBackground   = "background"
+	rowNeedsYou     = "needs-you"
 )
 
 // chatRow is one row of the phone's chat: a message, work from the timeline
@@ -47,13 +48,15 @@ func (r *chatRows) add(key string, row chatRow) {
 	r.byKey[key] = row
 }
 
+func messageRowKey(messageID string) string { return "m-" + messageID }
+
 // buildChatRows returns the rows of a thread's chat, its groups of tool calls
 // closed. It keeps opened, the calls of the open groups, as calls join a group
 // or leave it to show as visuals.
 func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) chatRows {
 	rows := chatRows{byKey: map[string]chatRow{}}
 	add := rows.add
-	th, ok := chatThread(st, threadID)
+	th, _ := chatThread(st, threadID)
 	msgs := st.MessagesFor(threadID)
 	var left []protocol.TurnItem // the calls of an open group just before, which show as visuals now
 	for _, e := range timeline.Build(st, threadID, th) {
@@ -79,28 +82,27 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 			}
 			// One key for a message whatever it shows, so that one that ends
 			// in an error stays the same row.
-			add("m-"+key, chatRow{msgKey: key})
+			add(messageRowKey(key), chatRow{msgKey: key})
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
 		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
-			if len(e.Items) > 0 { // a subagent; rowThinking stands for the agent itself
+			if len(e.Items) > 0 { // a subagent
 				add(e.Key, chatRow{entry: e})
+			} else {
+				add(rowThinking, chatRow{})
 			}
+		case timeline.KindBackgroundMarker:
+			add(rowBackground, chatRow{})
+		case timeline.KindNeedsYouMarker:
+			add(rowNeedsYou, chatRow{})
+		case timeline.KindReplyActions: // of a reply that isn't loaded
+			add(rowReplyActions, chatRow{})
+		case timeline.KindSetupProgress:
+			add(rowSetup, chatRow{})
 		}
-	}
-	// Reply actions whose reply isn't loaded still show.
-	if len(st.UnattachedReplyActionsFor(threadID)) > 0 {
-		add(rowReplyActions, chatRow{})
-	}
-	if st.PendingLaunch(threadID) != nil {
-		add(rowSetup, chatRow{})
-	} else if ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") {
-		add(rowThinking, chatRow{})
-	} else if ok && th.Status == protocol.ThreadStatusBackground {
-		add(rowBackground, chatRow{})
 	}
 	return rows
 }
@@ -183,7 +185,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 	chat.Jump{
 		Thread:  threadID,
 		History: func() *chat.History { return s.history(st, threadID) },
-		Row:     func(messageID string) int { return slices.Index(keys(), "m-"+messageID) },
+		Row:     func(messageID string) int { return slices.Index(keys(), messageRowKey(messageID)) },
 		List:    shown.Get,
 	}.Watch(st)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
@@ -212,7 +214,14 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 						})
 						return
 					case rowThinking:
-						renderThinkingRow()
+						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
+							theme.WorkingSign(state.WorkingTitle, "", typeScale[Meta].Size)
+						})
+						return
+					case rowNeedsYou:
+						ui.Row().Key("mobile-needs-you").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
+							theme.WaitingSign(state.WaitingForTitle, typeScale[Meta].Size)
+						})
 						return
 					case rowBackground:
 						renderBackgroundRow(func() { st.StopThread(phoneRunCall(st), threadID) })
@@ -243,16 +252,30 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
-			loading, older := renderEarlierMessages(st, threadID, list.Visible)
+			earlier := renderEarlierMessages(st, threadID, list.Visible)
+			view := &chatView{threadID: threadID, visible: list.Visible, atEnd: list.AtEnd, keys: keys, earlier: earlier}
+			s.chatView = view
 			shown.Set(&chat.JumpList{
 				Show: func(row int) {
 					list.HoldPlace()
 					list.ScrollTo(row, mygostyle.Start)
 				},
-				Loading: loading,
-				Older:   older,
+				Loading: earlier.loading,
+				Older:   earlier.load,
 			})
-			ui.OnCleanup(func() { shown.Set(nil) })
+			ui.OnCleanup(func() {
+				shown.Set(nil)
+				view.gone = true
+				if s.chatView == view {
+					s.chatView = nil
+				}
+				// Another list of the same chat may have come first.
+				if s.contents.view.Peek() == view {
+					s.contents.open.Set(false)
+					s.contents.view.Set(nil)
+					s.contents.at = nil
+				}
+			})
 			renderJumpToLatest(list.AtEnd, func() {
 				st.ClearPendingMessageJump(threadID)
 				list.ScrollToEnd()
@@ -304,10 +327,18 @@ func renderJumpToLatest(atEnd func() bool, jump func()) {
 // load.
 const earlierFrom = 3
 
+// earlierMessages loads what came before the messages of a chat. failed is why
+// that didn't work, or "".
+type earlierMessages struct {
+	loading func() bool
+	failed  func() string
+	load    func()
+}
+
 // renderEarlierMessages loads the earlier messages of a chat as the user nears
 // its start, and says over its top that they load, or why they can't. It returns
 // whether they load, and what loads them for a link to a message.
-func renderEarlierMessages(st *state.AppState, threadID string, visible func() (first, last int)) (isLoading func() bool, older func()) {
+func renderEarlierMessages(st *state.AppState, threadID string, visible func() (first, last int)) earlierMessages {
 	loading, failed, near := ui.NewSignal(false), ui.NewSignal(""), ui.NewSignal(false)
 	source := 0 // counts changes of where messages come from
 	load := func() {
@@ -371,7 +402,7 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			})
 		})
 	})
-	return loading.Get, load
+	return earlierMessages{loading: loading.Get, failed: failed.Get, load: load}
 }
 
 // renderWorkRow draws the work that is not collapsed: cards and visuals.
@@ -398,9 +429,8 @@ func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID strin
 			renderMobileWidgetVisual(st, s, p, threadID, key, e.Visual)
 		}
 	case timeline.KindWaitingMarker:
-		ui.Row().Key("m-wait-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
-			StatusGlyph(StatusRunning)
-			Label(Meta, e.Title, p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+		ui.Row().Key("m-wait-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
+			theme.WorkingSign(e.Title, e.Detail, typeScale[Meta].Size)
 		})
 	}
 }

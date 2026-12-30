@@ -446,7 +446,7 @@ func renderOverviewSubagents(st *state.AppState, threadID, leafID string, os *ov
 		var rows func()
 		if len(roots) > 0 {
 			rows = func() {
-				for _, r := range state.SubagentRows(roots, childrenOf) {
+				for _, r := range state.SubagentTree(threadID, childrenOf) {
 					ch := r.Thread
 					row := overviewRow(fmt.Sprintf("ov-sub-%s-%s", key, ch.ID), float32(r.Depth)*theme.Space16)
 					row.OnClick(func() {

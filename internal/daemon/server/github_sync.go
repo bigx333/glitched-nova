@@ -3,11 +3,9 @@ package server
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 
 	"glitched-nova/internal/daemon/githubissues"
-	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
 )
 
@@ -20,21 +18,21 @@ func (s *Server) handleGitHubSyncRPC(ctx context.Context, req protocol.Request) 
 	if s.onManagedSandbox() {
 		return nil, refuse(protocol.ErrCodeUnsupported, "Only the Nova hub syncs issues with GitHub.")
 	}
-	if s.resolveProjectHost(ctx, p.ProjectID) != "" {
-		return nil, refuse(protocol.ErrCodeUnsupported, "This project is on another machine. Only projects on the hub can sync their issues with GitHub.")
+	if hostID := s.resolveProjectHost(ctx, p.ProjectID); hostID != "" {
+		return nil, s.refuseCopy(ctx, p.ProjectID, hostID)
 	}
 	proj, err := s.store.GetProject(ctx, p.ProjectID)
 	if err != nil {
 		return nil, err
+	}
+	if s.isRemoteHost(proj.HostID) && req.Method != protocol.MethodProjectGitHubSyncStop {
+		return nil, s.refuseCopy(ctx, proj.ID, proj.HostID)
 	}
 	switch req.Method {
 	case protocol.MethodProjectGitHubSyncOffer:
 		offer, err := s.issueSync.Offer(ctx, proj)
 		return offer, syncError(err)
 	case protocol.MethodProjectGitHubSyncStart:
-		if s.isRemoteHost(proj.HostID) {
-			return nil, refuse(protocol.ErrCodeUnsupported, "This project is on another machine. Only projects on the hub can sync their issues with GitHub.")
-		}
 		err = s.issueSync.Start(ctx, p)
 	default:
 		err = s.issueSync.Stop(ctx, proj.ID)
@@ -46,11 +44,52 @@ func (s *Server) handleGitHubSyncRPC(ctx context.Context, req protocol.Request) 
 	return s.store.GetProject(ctx, proj.ID)
 }
 
+// refuseCopy names the hub's own project for the repository of one on another
+// machine.
+func (s *Server) refuseCopy(ctx context.Context, projectID, hostID string) error {
+	there, hub := s.machineName(ctx, hostID), s.machineName(ctx, "")
+	var copied protocol.Project
+	own, err := s.store.ListProjects(ctx, false)
+	if err == nil {
+		err = s.callLocal(ctx, protocol.MethodProjectGet, protocol.IDParams{ID: projectID}, &copied)
+	}
+	elsewhere := refuse(protocol.ErrCodeUnsupported, "This is the copy on %s. Only a project on %s can sync its issues with GitHub. Turn the sync on for that one.", there, hub)
+	if err != nil {
+		return elsewhere
+	}
+	// A fork begins with the same commit, so only the name on GitHub counts.
+	name := knownGitHubRepo(copied)
+	if name == "" {
+		return elsewhere
+	}
+	for _, p := range own {
+		if s.isRemoteHost(p.HostID) {
+			continue
+		}
+		on, err := s.gitHubRepoOf(ctx, p) // What the offer goes by.
+		if folder := (*githubissues.FolderError)(nil); errors.As(err, &folder) {
+			on = folder.Known
+		}
+		if strings.EqualFold(on, name) {
+			at := ""
+			if p.RootPath != "" {
+				at = ", the one in " + p.RootPath
+			}
+			return refuse(protocol.ErrCodeUnsupported, "This is the copy on %s. Turn the sync on for %s on %s%s.", there, p.Name, hub, at)
+		}
+	}
+	return refuse(protocol.ErrCodeUnsupported, "This is the copy on %s. Only a project on %s can sync its issues with GitHub. Add the repository there first.", there, hub)
+}
+
 // syncError keeps the words that are meant for the user.
 func syncError(err error) error {
 	var known *githubissues.Error
 	if errors.As(err, &known) {
-		return refuse(protocol.ErrCodePrecondition, "%s", known.Message)
+		text := known.Message
+		if known.Problem == githubissues.Unreachable || known.Problem == githubissues.RateLimited {
+			text += " Try again later."
+		}
+		return refuse(protocol.ErrCodePrecondition, "%s", text)
 	}
 	return err
 }
@@ -71,28 +110,4 @@ func (s *Server) sendIssuesSoon(h protocol.HintEvent) {
 	if h.Table == protocol.TableIssues || h.Table == protocol.TableIssueComments {
 		s.issueSync.Kick()
 	}
-}
-
-const noSuchRemote = 2 // the exit code of git remote get-url
-
-// gitHubRepoOf returns the owner/name of a project's repository on GitHub, or ""
-// if it has none. A folder counts as what its origin is now.
-func (s *Server) gitHubRepoOf(ctx context.Context, proj protocol.Project) (string, error) {
-	url := protocol.ProjectCloneURL(proj)
-	if proj.RootPath != "" {
-		if _, err := os.Stat(proj.RootPath); err != nil {
-			return "", err
-		}
-		out, err := s.git.RunText(ctx, proj.RootPath, git.PriorityBackground, nil, "remote", "get-url", "origin")
-		var failed *git.GitError
-		if err != nil && !git.IsNotRepo(err) && !(errors.As(err, &failed) && failed.ExitCode == noSuchRemote) {
-			return "", err
-		}
-		url = strings.TrimSpace(out)
-	}
-	if !strings.Contains(url, ":") { // A folder can look like owner/name.
-		return "", nil
-	}
-	name, _ := git.NormalizeGitHubShorthand(url)
-	return name, nil
 }
