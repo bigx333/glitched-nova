@@ -66,6 +66,8 @@ type Config struct {
 	// new ones arrive again.
 	EventsMissed   func(hostID string)
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
+	// SecretSave, SecretSaveToken and SecretDelete run under a lock, and in an
+	// update under the store's too. They must not call the store or the manager.
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	// SecretSaveToken changes the token and keeps the headers saved with it. undo
 	// brings the old one back, unless a token was saved since, and says whether it
