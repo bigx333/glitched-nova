@@ -238,20 +238,6 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	return rows
 }
 
-// threadEntries are threadMenuRows and what only "Project & host" leads to: a
-// Captain's menu has no projects, as on the desktop.
-func threadEntries(st *state.AppState, s *Shell, th protocol.Thread) []threadMenuRow {
-	rows := threadMenuRows(st, s, th)
-	if th.Kind == protocol.ThreadKindCaptain {
-		rows = append(rows, moveToProjectRow(st, th))
-	}
-	return rows
-}
-
-func moveToProjectRow(st *state.AppState, th protocol.Thread) threadMenuRow {
-	return threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }}
-}
-
 func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 	run := phoneRunCall(st)
 	pg := &threadMenuPage{title: "Move to Project"}
@@ -270,6 +256,20 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 		st.MoveThreadToProject(run, th.ID, "", "scratch", "")
 	}})
 	return pg
+}
+
+// threadEntries are threadMenuRows and what only "Project & host" leads to: a
+// Captain's menu has no projects, as on the desktop.
+func threadEntries(st *state.AppState, s *Shell, th protocol.Thread) []threadMenuRow {
+	rows := threadMenuRows(st, s, th)
+	if th.Kind == protocol.ThreadKindCaptain {
+		rows = append(rows, moveToProjectRow(st, th))
+	}
+	return rows
+}
+
+func moveToProjectRow(st *state.AppState, th protocol.Thread) threadMenuRow {
+	return threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }}
 }
 
 func renderThreadMenu(st *state.AppState, s *Shell) {

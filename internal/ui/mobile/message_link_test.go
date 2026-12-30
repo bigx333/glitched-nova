@@ -28,6 +28,7 @@ func TestPhoneLinkToAMessage(t *testing.T) {
 		if st.PendingMessageJumpFor(toolsThread) != "" || len(st.Toasts) != 0 {
 			t.Errorf("message %d is still looked for, or there are toasts: %+v", message, st.Toasts)
 		}
+		wantTexts(t, tt, "Jump to latest")
 		// What comes now doesn't move it.
 		changeChat(st, tt, func() {
 			m := protocol.Message{ID: "new", ThreadID: toolsThread, Role: protocol.RoleAssistant, Status: "complete", Text: "Something new", CreatedAt: time.Now()}

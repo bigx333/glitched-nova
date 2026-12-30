@@ -248,6 +248,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				Loading: loading,
 				Older:   older,
 			}.Watch(st)
+			renderJumpToLatest(list.AtEnd, list.ScrollToEnd)
 		})
 	}, func() {
 		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
@@ -266,6 +267,24 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 					}, func() { renderNoMessages(st, s, threadID) })
 				})
 			})
+	})
+}
+
+// renderJumpToLatest leads to the end of the chat while something else shows.
+func renderJumpToLatest(atEnd func() bool, jump func()) {
+	ui.Show(func() bool { return !atEnd() }, func() {
+		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(8), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Justify(mygostyle.Center)).PassThrough(true).Children(func() {
+			tappable("mobile-jump-latest", CompactHeight, func(face ui.Element, _ *ui.Signal[bool]) {
+				theme.PopoverSurface(face, ui.Untrack(theme.Current))
+				face.Style(mygostyle.Padding(0, 14), mygostyle.Gap(6), mygostyle.Radius(theme.PillRadius)).Children(func() {
+					theme.Icon("arrow.down", 13, mygostyle.Color{}).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }))
+					Label(MetaStrong, "Jump to latest", mygostyle.Color{}).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }), mygostyle.SingleLine(true))
+				})
+			}).Label("Jump to latest").Style(theme.Enter(theme.EnterPop)).OnClick(func() {
+				mygo.Haptics.Selection()
+				jump()
+			})
+		})
 	})
 }
 
