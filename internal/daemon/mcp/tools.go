@@ -1,11 +1,14 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"mime"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -296,6 +299,7 @@ func (s *Server) registerDefaultTools() {
 			"title":           strSchema("Title for the spawned crew/child thread."),
 			"prompt":          strSchema("Optional initial prompt to immediately send to the spawned thread via message.send."),
 			"initialPrompt":   strSchema("Alias for prompt."),
+			"attachments":     strArraySchema("Files to attach to the prompt: paths inside the workspace, at most 63 MB each. They are copied to the machine that the thread runs on. If one can't be, the call or the start fails."),
 			"kind":            enumSchema("string", "Spawned thread kind. Defaults to 'subagent'.", "subagent", "thread", "side_thread"),
 			"project_id":      strSchema("Project ID. Defaults to the current thread's project."),
 			"projectId":       strSchema("Alias for project_id."),
@@ -325,6 +329,7 @@ func (s *Server) registerDefaultTools() {
 			"thread_id":       strSchema("Target crew thread ID."),
 			"threadId":        strSchema("Alias for thread_id."),
 			"text":            strSchema("Message or steering instruction to send."),
+			"attachments":     strArraySchema("Files to attach: paths inside the workspace, at most 63 MB each. They are copied to the machine that the thread runs on. If one can't be, the call or the start fails."),
 			"delivery":        enumSchema("string", "Delivery mode when the crew thread is busy. Defaults to 'auto'.", "auto", "queue", "steer", "interrupt"),
 			"provider_id":     strSchema("Optional provider ID override."),
 			"providerId":      strSchema("Alias for provider_id."),
@@ -1390,27 +1395,28 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 // away. Otherwise the hub tries to connect to it when it is for crew.
 func (s *Server) spawnCrew(ctx context.Context, raw json.RawMessage, needOnline bool) (any, error) {
 	args, err := decodeToolArgs[struct {
-		Title          string `json:"title"`
-		Prompt         string `json:"prompt"`
-		InitialPrompt  string `json:"initialPrompt"`
-		Kind           string `json:"kind"`
-		ProjectIDSnake string `json:"project_id"`
-		ProjectID      string `json:"projectId"`
-		HostIDSnake    string `json:"host_id"`
-		HostID         string `json:"hostId"`
-		ShareWithSnake string `json:"share_with"`
-		ShareWith      string `json:"shareWith"`
-		ProviderSnake  string `json:"provider_id"`
-		ProviderID     string `json:"providerId"`
-		ModelSnake     string `json:"model_id"`
-		ModelID        string `json:"modelId"`
-		Effort         string `json:"effort"`
-		PermSnake      string `json:"permission_mode"`
-		PermissionMode string `json:"permissionMode"`
-		Worktree       string `json:"worktree"`
-		WorktreeMode   string `json:"worktreeMode"`
-		BaseBranchSnk  string `json:"base_branch"`
-		BaseBranch     string `json:"baseBranch"`
+		Title          string   `json:"title"`
+		Prompt         string   `json:"prompt"`
+		InitialPrompt  string   `json:"initialPrompt"`
+		Attachments    []string `json:"attachments"`
+		Kind           string   `json:"kind"`
+		ProjectIDSnake string   `json:"project_id"`
+		ProjectID      string   `json:"projectId"`
+		HostIDSnake    string   `json:"host_id"`
+		HostID         string   `json:"hostId"`
+		ShareWithSnake string   `json:"share_with"`
+		ShareWith      string   `json:"shareWith"`
+		ProviderSnake  string   `json:"provider_id"`
+		ProviderID     string   `json:"providerId"`
+		ModelSnake     string   `json:"model_id"`
+		ModelID        string   `json:"modelId"`
+		Effort         string   `json:"effort"`
+		PermSnake      string   `json:"permission_mode"`
+		PermissionMode string   `json:"permissionMode"`
+		Worktree       string   `json:"worktree"`
+		WorktreeMode   string   `json:"worktreeMode"`
+		BaseBranchSnk  string   `json:"base_branch"`
+		BaseBranch     string   `json:"baseBranch"`
 	}](raw)
 	if err != nil {
 		return nil, err
@@ -1483,7 +1489,14 @@ func (s *Server) spawnCrew(ctx context.Context, raw json.RawMessage, needOnline 
 		modelID = current.ModelID
 	}
 
+	if len(args.Attachments) > 0 && (captainID == "" || prompt == "") {
+		return nil, errInvalidArgs("attachments go with the prompt of a Captain's crew")
+	}
 	if captainID != "" {
+		attachments, err := s.uploadFiles(ctx, args.Attachments)
+		if err != nil {
+			return nil, err
+		}
 		s.flushCaptainDrive(ctx, current)
 		res, err := s.client.CaptainCrewStart(ctx, protocol.CrewStartParams{
 			ID:             "crew_" + uuid.NewString(),
@@ -1492,6 +1505,7 @@ func (s *Server) spawnCrew(ctx context.Context, raw json.RawMessage, needOnline 
 			Kind:           kind,
 			Title:          title,
 			Prompt:         prompt,
+			AttachmentIDs:  attachments,
 			ProjectID:      firstNonEmptyStr(args.ProjectIDSnake, args.ProjectID),
 			ProviderID:     providerID,
 			ModelID:        modelID,
@@ -1584,19 +1598,39 @@ func (s *Server) spawnCrew(ctx context.Context, raw json.RawMessage, needOnline 
 	}, nil
 }
 
+// uploadFiles stores files of the workspace as attachments on this thread's own
+// daemon, which passes them on.
+func (s *Server) uploadFiles(ctx context.Context, paths []string) ([]string, error) {
+	var ids []string
+	for _, path := range paths {
+		data, realPath, err := s.readWorkspaceFile(ctx, path, protocol.MaxAttachmentBytes-(1<<20), "attachment") // The upload adds to it.
+		if err != nil {
+			return nil, err
+		}
+		name := filepath.Base(realPath)
+		att, err := s.client.UploadAttachment(ctx, s.threadID, name, mime.TypeByExtension(filepath.Ext(name)), bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("attach %s: %w", path, err)
+		}
+		ids = append(ids, att.ID)
+	}
+	return ids, nil
+}
+
 func (s *Server) handleCrewMessage(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
-		ThreadIDSnake  string `json:"thread_id"`
-		ThreadID       string `json:"threadId"`
-		Text           string `json:"text"`
-		Delivery       string `json:"delivery"`
-		ProviderSnake  string `json:"provider_id"`
-		ProviderID     string `json:"providerId"`
-		ModelSnake     string `json:"model_id"`
-		ModelID        string `json:"modelId"`
-		Effort         string `json:"effort"`
-		PermSnake      string `json:"permission_mode"`
-		PermissionMode string `json:"permissionMode"`
+		ThreadIDSnake  string   `json:"thread_id"`
+		ThreadID       string   `json:"threadId"`
+		Text           string   `json:"text"`
+		Attachments    []string `json:"attachments"`
+		Delivery       string   `json:"delivery"`
+		ProviderSnake  string   `json:"provider_id"`
+		ProviderID     string   `json:"providerId"`
+		ModelSnake     string   `json:"model_id"`
+		ModelID        string   `json:"modelId"`
+		Effort         string   `json:"effort"`
+		PermSnake      string   `json:"permission_mode"`
+		PermissionMode string   `json:"permissionMode"`
 	}](raw)
 	if err != nil {
 		return nil, err
@@ -1632,10 +1666,15 @@ func (s *Server) handleCrewMessage(ctx context.Context, raw json.RawMessage) (an
 		return nil, err
 	}
 
+	attachments, err := s.uploadFiles(ctx, args.Attachments)
+	if err != nil {
+		return nil, err
+	}
 	s.flushCaptainDrive(ctx, current)
 	return s.client.MessageSend(ctx, protocol.MessageSendParams{
 		ThreadID:       targetID,
 		Text:           args.Text,
+		AttachmentIDs:  attachments,
 		Delivery:       delivery,
 		ProviderID:     firstNonEmptyStr(args.ProviderSnake, args.ProviderID),
 		ModelID:        firstNonEmptyStr(args.ModelSnake, args.ModelID),
