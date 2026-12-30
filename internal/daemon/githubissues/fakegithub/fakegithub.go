@@ -373,7 +373,10 @@ func derefOr(s *string, or string) string {
 
 func page[T any](s *Server, w http.ResponseWriter, r *http.Request, all []T, changed func(T) time.Time) []T {
 	since, _ := time.Parse(time.RFC3339, r.URL.Query().Get("since"))
-	list := slices.DeleteFunc(slices.Clone(all), func(x T) bool { return changed(x).Before(since) })
+	list := slices.DeleteFunc(slices.Clone(all), func(x T) bool {
+		i, isIssue := any(x).(*Issue)
+		return changed(x).Before(since) || (isIssue && r.URL.Query().Get("state") == "open" && i.State != "open")
+	})
 	if r.URL.Query().Get("sort") == "updated" {
 		slices.SortStableFunc(list, func(a, b T) int { return changed(a).Compare(changed(b)) })
 	}

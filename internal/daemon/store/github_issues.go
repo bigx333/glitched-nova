@@ -309,3 +309,14 @@ func hydrateIssueGitHub(ctx context.Context, db *sqlite.DB, iss *protocol.Issue)
 	}
 	return nil
 }
+
+// hydrateProjectGitHub sets the sync of a project that has or had one.
+func hydrateProjectGitHub(ctx context.Context, db *sqlite.DB, p *protocol.Project) error {
+	rows, err := db.Query(ctx, `SELECT `+githubSyncCols+` FROM github_issue_sync WHERE project_id = ?`, p.ID)
+	if err != nil || len(rows.Values) == 0 {
+		return err
+	}
+	g, err := scanGitHubSync(rows.Values[0])
+	p.GitHubIssues = &protocol.GitHubIssueSync{Enabled: g.Enabled, Repo: g.RepoName, Account: g.Account, Problem: g.Progress.Problem}
+	return err
+}

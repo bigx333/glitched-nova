@@ -285,6 +285,12 @@ func changes[T any](ctx context.Context, c *Client, path string, at store.GitHub
 	return list, store.GitHubCursor{Since: at.Began.Add(-readAgain)}, false, nil
 }
 
+// OpenIssues returns a page, from 1, of the open issues and pull requests.
+func (c *Client) OpenIssues(ctx context.Context, repo string, page int) (list []Issue, more bool, err error) {
+	list, err = ask[[]Issue](ctx, c, http.MethodGet, fmt.Sprintf("/repos/%s/issues?state=open&per_page=%d&page=%d", repo, pageSize, page), nil)
+	return list, len(list) >= pageSize, err
+}
+
 // NewestIssuesBy returns a page, from 1, of what an account opened, newest first.
 func (c *Client) NewestIssuesBy(ctx context.Context, repo, login string, page int) (list []Issue, more bool, err error) {
 	list, err = ask[[]Issue](ctx, c, http.MethodGet, fmt.Sprintf("/repos/%s/issues?state=all&creator=%s&sort=created&direction=desc&per_page=%d&page=%d", repo, url.QueryEscape(login), pageSize, page), nil)

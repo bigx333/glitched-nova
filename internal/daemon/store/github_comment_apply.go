@@ -35,6 +35,22 @@ type GitHubCommentToSend struct {
 	Link    *GitHubCommentLink
 }
 
+const mayGoOut = `NOT EXISTS (SELECT 1 FROM github_comment_links o WHERE o.comment_id = c.id AND (o.only_here = 1 OR o.github_id > 0 OR (o.tried_at > 0 AND o.problem = '' AND o.repo_id <> i.repo_id)))`
+
+// GitHubCommentCounts returns how many comments each issue has that would go to a
+// repository with it.
+func (s *Store) GitHubCommentCounts(ctx context.Context, repoID int64) (map[string]int, error) {
+	rows, err := s.readQuery(ctx, `SELECT c.issue_id, COUNT(*) FROM issue_comments c, (SELECT ? AS repo_id) i WHERE `+mayGoOut+` GROUP BY c.issue_id`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, r := range rows.Values {
+		out[asString(r[0])] = asInt(r[1])
+	}
+	return out, nil
+}
+
 // GitHubCommentsToSend returns the comments that a repository doesn't have on
 // issues that it has, oldest first. Those that are in another repository,
 // or may be, stay there, as others can have written in them.
@@ -43,7 +59,7 @@ func (s *Store) GitHubCommentsToSend(ctx context.Context, repoID int64) ([]GitHu
 		FROM issue_comments c
 		JOIN github_issue_links i ON i.issue_id = c.issue_id AND i.repo_id = ? AND i.number > 0 AND i.gone = 0
 		LEFT JOIN github_comment_links l ON l.comment_id = c.id AND l.repo_id = i.repo_id
-		WHERE COALESCE(l.github_id, 0) = 0 AND NOT EXISTS (SELECT 1 FROM github_comment_links o WHERE o.comment_id = c.id AND (o.only_here = 1 OR o.github_id > 0 OR (o.tried_at > 0 AND o.problem = '' AND o.repo_id <> i.repo_id)))
+		WHERE COALESCE(l.github_id, 0) = 0 AND `+mayGoOut+`
 		ORDER BY c.created_at, c.id`, repoID)
 	if err != nil {
 		return nil, err

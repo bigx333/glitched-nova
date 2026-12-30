@@ -81,6 +81,8 @@ type Project struct {
 	LogoPath      string        `json:"logoPath,omitempty"`
 	Repos         []ProjectRepo `json:"repos,omitempty"`
 	Setup         *ProjectSetup `json:"setup,omitempty"`
+	// GitHubIssues is nil if the sync was never on.
+	GitHubIssues  *GitHubIssueSync `json:"githubIssues,omitempty"`
 	ArchivedAt    *time.Time    `json:"archivedAt,omitempty"`
 	LastTouchedAt *time.Time    `json:"lastTouchedAt,omitempty"`
 	CreatedAt     time.Time     `json:"createdAt"`

@@ -51,6 +51,8 @@ type Syncer struct {
 	kick    chan struct{}
 	writes  []time.Time     // of the last hour
 	colored map[string]bool // labels that need not be sent, by repository and name
+	turn    sync.Mutex      // held while a sync is turned on or off
+	stops   map[string]int  // how often, by project
 	mu      sync.Mutex
 	project string // that is syncing now
 	cancel  context.CancelFunc
@@ -65,6 +67,8 @@ type Hooks struct {
 	// Changed is called after a change to a project's sync, or to one of its
 	// issues if issueID isn't empty.
 	Changed func(projectID, issueID string)
+	// Off reports that this daemon must not sync, as it isn't the hub.
+	Off func() bool
 	// Sleep waits, for tests to replace.
 	Sleep func(context.Context, time.Duration)
 }
@@ -78,7 +82,7 @@ func NewSyncer(st *store.Store, gh *Client, hooks Hooks) *Syncer {
 			}
 		}
 	}
-	return &Syncer{store: st, gh: gh, hooks: hooks, kick: make(chan struct{}, 1), colored: map[string]bool{}}
+	return &Syncer{store: st, gh: gh, hooks: hooks, kick: make(chan struct{}, 1), colored: map[string]bool{}, stops: map[string]int{}}
 }
 
 // Kick has changes here go out soon.
@@ -108,9 +112,19 @@ func (y *Syncer) Run(ctx context.Context) {
 // Stop turns the sync of a project off, and returns when nothing more happens. A
 // write that is on its way ends first, so that its answer isn't lost.
 func (y *Syncer) Stop(ctx context.Context, projectID string) error {
-	if err := y.store.StopGitHubSync(ctx, projectID); err != nil {
+	y.turn.Lock()
+	y.stops[projectID]++ // for a Start that is on its way
+	err := y.store.StopGitHubSync(ctx, projectID)
+	y.turn.Unlock()
+	if err != nil {
 		return err
 	}
+	y.drain(projectID)
+	return nil
+}
+
+// drain ends a run over a project and waits for it.
+func (y *Syncer) drain(projectID string) {
 	y.mu.Lock()
 	running, cancel, ended := y.project == projectID, y.cancel, y.ended
 	y.mu.Unlock()
@@ -118,11 +132,13 @@ func (y *Syncer) Stop(ctx context.Context, projectID string) error {
 		cancel()
 		<-ended
 	}
-	return nil
 }
 
 // SyncAll syncs each project once, and reports whether there is more to do.
 func (y *Syncer) SyncAll(ctx context.Context) (more bool) {
+	if y.hooks.Off != nil && y.hooks.Off() {
+		return false
+	}
 	syncs, err := y.store.EnabledGitHubSyncs(ctx)
 	if err != nil {
 		slog.Warn("the GitHub issue syncs could not be read", "err", err)
@@ -256,10 +272,9 @@ func (p *pass) mayRun(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	name, err := p.hooks.RepoOf(ctx, proj)
+	name, err := p.repoOf(ctx, proj)
 	if err != nil {
-		slog.Warn("the GitHub repository of a project can't be told", "project", proj.ID, "err", err)
-		return false, &Error{Problem: Unreachable, Message: "Nova can't tell now which repository the project belongs to. It tries again by itself."}
+		return false, err
 	}
 	if name == "" {
 		p.stop = "Sync stopped because the project has no repository on GitHub any more."
