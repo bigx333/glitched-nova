@@ -1037,6 +1037,7 @@ type IssueComment struct {
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	Notice    string    `json:"notice,omitempty"` // see Issue
 }
 
 // Issue is a local issue card supporting List and Kanban Board views.
@@ -1062,6 +1063,9 @@ type Issue struct {
 	ArchivedAt      *time.Time      `json:"archivedAt,omitempty"`
 	CreatedAt       time.Time       `json:"createdAt"`
 	UpdatedAt       time.Time       `json:"updatedAt"`
+	// Notice says that a change still waits on a sandbox for the hub. The rest
+	// is then only what was asked for.
+	Notice string `json:"notice,omitempty"`
 }
 
 // --- Pull Requests (`gh` CLI Backed) ---
