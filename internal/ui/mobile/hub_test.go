@@ -412,3 +412,19 @@ func TestPhoneLateEndOfASwitch(t *testing.T) {
 		}
 	}
 }
+
+// The switch to B may end while C is being paired. Until C is there, no other
+// hub can be chosen.
+func TestPhoneNoSwitchWhilePairing(t *testing.T) {
+	hubs := &mockMobileHubs{}
+	st, sh := seededAppState(&mockMobileBackend{}, hubs), NewShell()
+	sh.HubConnectBusy = true // as submitHubConnect and a pairing link set it
+	hubs.use(state.HubProfileView{ID: "B"})
+	if switchHub(st, sh, "A"); len(hubs.switched) != 0 || st.ActiveHub.ID != "B" {
+		t.Fatalf("switched to %v, the hub is %q", hubs.switched, st.ActiveHub.ID)
+	}
+	sh.HubConnectBusy = false
+	if switchHub(st, sh, "A"); len(hubs.switched) != 1 {
+		t.Fatal("no switch once it is paired")
+	}
+}

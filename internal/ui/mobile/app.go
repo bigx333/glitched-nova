@@ -1672,8 +1672,8 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 }
 
 func switchHub(st *state.AppState, s *Shell, hubID string) {
-	if st == nil || st.Hubs == nil || st.HubSwitching || hubID == "" {
-		return
+	if st == nil || st.Hubs == nil || st.HubSwitching || s.HubConnectBusy || hubID == "" {
+		return // HubConnectBusy: a new hub is being paired, and will be the one in use.
 	}
 	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
