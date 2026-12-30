@@ -192,6 +192,27 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 	if queue == nil {
 		queue = []protocol.QueuedMessage{}
 	}
+	if onlyAdd && p.BeforeID == "" {
+		rows, err := s.readQuery(ctx, `SELECT queue_json FROM remote_threads_replica WHERE thread_id = ?`, threadID)
+		if err != nil {
+			return err
+		}
+		var had []protocol.QueuedMessage
+		if len(rows.Values) > 0 {
+			if err := json.Unmarshal([]byte(asString(rows.Values[0][0])), &had); err != nil {
+				return fmt.Errorf("read replica queue: %w", err)
+			}
+		}
+		for _, q := range had {
+			listed := slices.ContainsFunc(queue, func(o protocol.QueuedMessage) bool { return o.ID == q.ID })
+			sent := q.Text != "" && slices.ContainsFunc(res.Messages, func(m protocol.Message) bool {
+				return m.Role == protocol.RoleUser && m.Text == q.Text && !m.CreatedAt.Before(q.CreatedAt)
+			})
+			if !listed && !sent {
+				queue = append(queue, q)
+			}
+		}
+	}
 	replyActions := res.ReplyActions
 	if replyActions == nil {
 		replyActions = []protocol.ReplyAction{}
@@ -751,10 +772,17 @@ func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID str
 		return err
 	}
 	defer s.writeMu.Unlock()
-	if s.deletedRemote == nil {
-		s.deletedRemote = make(map[string]bool)
+	host, err := s.writer.Query(ctx, `SELECT host_id FROM remote_threads_replica WHERE thread_id = ?`, threadID)
+	if err != nil {
+		return err
 	}
-	s.deletedRemote[threadID] = true
+	if s.deletedRemote == nil {
+		s.deletedRemote = make(map[string]string)
+	}
+	s.deletedRemote[threadID] = ""
+	if len(host.Values) > 0 {
+		s.deletedRemote[threadID] = asString(host.Values[0][0])
+	}
 	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ?`, threadID)
 	if err != nil {
 		return err

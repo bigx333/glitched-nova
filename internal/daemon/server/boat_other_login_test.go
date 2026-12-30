@@ -520,3 +520,36 @@ func TestSandboxThatComesBackIsCopiedAgain(t *testing.T) {
 		t.Fatalf("copies = %+v, %v", kept, err)
 	}
 }
+
+func TestSandboxThatVanishesWhileItIsDeleted(t *testing.T) {
+	t.Parallel()
+	for _, during := range []string{"preview", "delete"} {
+		t.Run(during, func(t *testing.T) {
+			t.Parallel()
+			h := newLoginHub(t)
+			th := h.thread("Chat", 2)
+			h.preview()
+			_ = h.peer.Shutdown(h.ctx)
+			if during == "preview" {
+				// The checks before the copy still see it.
+				third := func() { h.adapter.vanish(h.sbID) }
+				second := func() { h.boat.asked.Store(&third) }
+				first := func() { h.boat.asked.Store(&second) }
+				h.boat.asked.Store(&first)
+				if p := h.preview(); !p.OnlyRemove || p.Copy != protocol.SandboxCopyGone || p.KeptThreads != 1 {
+					t.Fatalf("preview = %+v", p)
+				}
+				if err := h.remove(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				h.adapter.vanish(h.sbID)
+				if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.wantRemoved()
+			h.wantKept(th.ID, 2)
+		})
+	}
+}

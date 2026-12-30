@@ -74,11 +74,12 @@ func (s *Store) CloseReplicas(hostID, threadID string) {
 	s.closedReplicas[[2]string{hostID, threadID}] = true
 }
 
-// OpenReplicas lets the threads of a host be copied again.
+// OpenReplicas lets the threads of a host, and their visuals, be copied again.
 func (s *Store) OpenReplicas(hostID string) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	maps.DeleteFunc(s.closedReplicas, func(k [2]string, _ bool) bool { return k[0] == hostID })
+	maps.DeleteFunc(s.deletedRemote, func(_, host string) bool { return host == hostID })
 }
 
 // replicaClosed reports whether CloseReplicas covers a thread. The caller holds writeMu.

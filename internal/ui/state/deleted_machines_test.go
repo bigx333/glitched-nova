@@ -124,7 +124,7 @@ func TestSandboxOfAnotherLoginIsOnlyRemovedFromNova(t *testing.T) {
 			t.Fatal("removed it without asking")
 		}
 		asked := confirm(t, st)
-		for _, w := range []string{`Remove "blue-box" from Nova?`, "isn't signed in to the account", want, "Nothing is deleted at boat.dev", "keeps running and may cost money", "2 chats stay in Nova", "no copy of", "Of 1 chat, only the newest messages are kept", "Files and images that are only on the machine stay there"} {
+		for _, w := range []string{`Remove "blue-box" from Nova?`, "isn't signed in to the account", want, "Nothing is deleted at boat.dev", "keeps running and may cost money", "2 chats stay in Nova", "no copy of", "Of 1 chat, only the newest messages are kept", "Files, images and issue changes that are only on the machine stay there"} {
 			if !strings.Contains(asked, w) {
 				t.Errorf("%q does not mention %q", asked, w)
 			}

@@ -357,15 +357,20 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 	if err := s.collectLastNews(ctx, hostID); err != nil {
 		slog.Warn("collect the last reports from a sandbox", "sandbox", sandboxID, "err", err)
 	}
+	getCtx, cancelGet := context.WithTimeout(ctx, 8*time.Second)
+	_, getErr := s.sandboxes.Get(getCtx, h.Sandbox.ProviderID, sandboxID)
+	cancelGet()
 	if mayDelete != nil && !mayDelete() {
 		s.noteDeleteFailed(ctx, h, errSetupInterrupted)
 		return errSetupInterrupted
 	}
-	delCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if err := s.sandboxes.Delete(delCtx, h.Sandbox.ProviderID, sandboxID); err != nil && !isSandboxNotFound(err) {
-		s.noteDeleteFailed(ctx, h, err)
-		return err
+	if !isSandboxNotFound(getErr) { // Or else it is gone already.
+		delCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if err := s.sandboxes.Delete(delCtx, h.Sandbox.ProviderID, sandboxID); err != nil && !isSandboxNotFound(err) {
+			s.noteDeleteFailed(ctx, h, err)
+			return err
+		}
 	}
 	for _, id := range leaving {
 		if err := s.forgetThreadOf(ctx, hostID, id); err != nil {

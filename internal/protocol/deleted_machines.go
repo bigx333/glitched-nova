@@ -116,7 +116,7 @@ func (p SandboxDeletePreview) RemovalConsequences() string {
 	if p.ShortenedThreads > 0 {
 		kept += fmt.Sprintf(" Of %s, only the newest messages are kept.", countChats(p.ShortenedThreads, "", ""))
 	}
-	out = append(out, strings.TrimSpace(kept+" Files and images that are only on the machine stay there."))
+	out = append(out, strings.TrimSpace(kept+" Files, images and issue changes that are only on the machine stay there."))
 	return strings.Join(out, "\n\n")
 }
 
