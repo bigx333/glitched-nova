@@ -349,6 +349,9 @@ func (c *Client) RedialNow(ctx context.Context) error {
 	case c.state == StateConnected:
 		c.connMu.Unlock()
 		return nil
+	case c.state != StateReconnecting: // Nobody dials again.
+		c.connMu.Unlock()
+		return ErrNotConnected
 	}
 	c.redialed = append(c.redialed, result)
 	c.connMu.Unlock()
@@ -1150,6 +1153,9 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 		}
 
 		errCh := c.installConn(conn, cfg)
+		if c.isClosed() {
+			return nil, false
+		}
 		if cb := c.opts.OnReconnect; cb != nil {
 			cb()
 		}

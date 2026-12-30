@@ -596,6 +596,97 @@ func TestClientAutoReconnectWithRotatedToken(t *testing.T) {
 	}
 }
 
+// The pause between two dials is an hour here, so only RedialNow ends one.
+func TestRedialNow(t *testing.T) {
+	srv := newMockDaemon(t, "token")
+	refused := errors.New("made-up reason")
+	began, result := make(chan struct{}), make(chan error)
+	var gated atomic.Bool
+	c, err := New(Options{
+		Bootstrap: func(ctx context.Context) (protocol.BootstrapConfig, error) {
+			if !gated.Load() {
+				return srv.bootstrap(), nil
+			}
+			select {
+			case began <- struct{}{}:
+			case <-ctx.Done():
+				return protocol.BootstrapConfig{}, ctx.Err()
+			}
+			return srv.bootstrap(), <-result
+		},
+		InitialBackoff: time.Hour, MaxBackoff: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := c.RedialNow(ctx); !errors.Is(err, ErrNotConnected) {
+		t.Errorf("without a connection before: %v", err)
+	}
+	if err := c.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RedialNow(ctx); err != nil {
+		t.Errorf("while it is connected: %v", err)
+	}
+	dial := func(what string) {
+		t.Helper()
+		select {
+		case <-began:
+		case <-ctx.Done():
+			t.Fatal("no dial ", what)
+		}
+	}
+	redial := func(ctx context.Context) chan error {
+		done := make(chan error, 1)
+		go func() { done <- c.RedialNow(ctx) }()
+		return done
+	}
+	asked := func(n int) {
+		t.Helper()
+		for waiting := 0; waiting != n; time.Sleep(time.Millisecond) {
+			if ctx.Err() != nil {
+				t.Fatal("nobody waits")
+			}
+			c.connMu.Lock()
+			waiting = len(c.redialed)
+			c.connMu.Unlock()
+		}
+	}
+
+	if _, err := c.DaemonInfo(ctx); err != nil { // The server has the connection by now.
+		t.Fatal(err)
+	}
+	gated.Store(true)
+	srv.closeAllConns()
+	dial("after the loss")
+	// One that asks while a dial runs hears of the next one if that fails.
+	first := redial(ctx)
+	asked(1)
+	result <- errors.New("from before")
+	dial("without the pause")
+	gone, leave := context.WithCancel(ctx)
+	second := redial(gone)
+	asked(1)
+	leave()
+	if err := <-second; !errors.Is(err, context.Canceled) {
+		t.Errorf("one that left got %v", err)
+	}
+	result <- refused
+	if err := <-first; !errors.Is(err, refused) {
+		t.Errorf("the reason is %v", err)
+	}
+	dial("for the one that left") // It had asked for it.
+	third := redial(ctx)
+	asked(1)
+	result <- nil
+	if err := <-third; err != nil || c.State() != StateConnected {
+		t.Errorf("the running dial succeeded, but %v, %s", err, c.State())
+	}
+}
+
 func TestClientAttachmentsHTTP(t *testing.T) {
 	srv := newMockDaemon(t, "token-att")
 	c, err := New(Options{Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {

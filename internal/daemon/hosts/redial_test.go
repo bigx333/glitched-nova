@@ -530,34 +530,9 @@ func TestPeerRedialsAfterAFailedConnect(t *testing.T) {
 	}
 }
 
-// A request doesn't wait for the pause between two redials to end, and gets the
-// connection that comes back.
-func TestConnectHastensTheRedial(t *testing.T) {
-	b := newMovingBox(t, false)
-	var failed atomic.Int32
-	down := func(w http.ResponseWriter, _ *http.Request) bool {
-		failed.Add(1)
-		w.WriteHeader(http.StatusBadGateway)
-		return true
-	}
-	b.old.front.Store(&down)
-	b.old.drop()
-	b.wait("a long pause", func() bool { return failed.Load() >= 4 }) // of 3 seconds at least
-	b.old.front.Store(nil)
-	began, dials := time.Now(), b.old.dials.Load()
-	if got, err := b.mgr.PeerClient(t.Context(), "box"); err != nil || got != b.peer {
-		t.Fatalf("not the connection that redials: %v", err)
-	}
-	if took := time.Since(began); took > 2*time.Second || b.old.dials.Load() != dials+1 {
-		t.Errorf("it took %v and %d dials", took, b.old.dials.Load()-dials)
-	}
-	if h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: "box"}); err != nil || h.Status != protocol.HostStatusOnline {
-		t.Errorf("the machine shows %s, %v", h.Status, err)
-	}
-}
-
-// The end of the caller's time doesn't end the redials.
-func TestPeerRedialsAfterTheCallerGaveUp(t *testing.T) {
+// A request to a machine whose connection redials gets that one, once it is back.
+// The end of a caller's time doesn't end the redials.
+func TestConnectWaitsForTheRedial(t *testing.T) {
 	b := newMovingBox(t, false)
 	release := make(chan struct{})
 	slow := func(_ http.ResponseWriter, req *http.Request) bool {
@@ -575,6 +550,13 @@ func TestPeerRedialsAfterTheCallerGaveUp(t *testing.T) {
 	if _, err := b.mgr.PeerClient(ctx, "box"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the caller got %v", err)
 	}
-	close(release)
-	b.wait("the connection", b.connected)
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := b.mgr.PeerClient(gone, "box"); !errors.Is(err, context.Canceled) {
+		t.Errorf("the caller that left got %v", err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { close(release) })
+	if got, err := b.mgr.PeerClient(t.Context(), "box"); err != nil || got != b.peer || !b.connected() {
+		t.Errorf("not the connection that redials: %v", err)
+	}
 }
