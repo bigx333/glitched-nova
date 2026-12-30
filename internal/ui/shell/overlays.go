@@ -68,16 +68,26 @@ func ToastStack(st *state.AppState) {
 	// Keep the pass-through toast viewport mounted even when empty so the first
 	// toast animates in and the last toast animates out cleanly. It is as high
 	// as the window, so a toast that goes keeps its place on the way out.
-	ui.Overlay(func() {
-		ui.Column().Key("nova-toast-stack").
-			Style(s.Position(s.Absolute), s.Right(18), s.Top(18), s.Bottom(18), s.Width(340), s.Gap(8), s.Justify(s.End)).
-			PassThrough(true).
-			Children(func() {
-				ui.For(toasts, func(t state.Toast) string { return t.ID }, func(t state.Toast) {
-					renderToastCard(st, t)
-				})
-			})
+	//
+	// MyGo keeps the layer of its toast viewport above all others, also above a
+	// dialog that opens later. The viewport's own column, for Context.Toast,
+	// stays empty. The layer outlives this component, so shown empties it.
+	shown := ui.NewSignal(true)
+	ui.OnCleanup(func() { shown.Set(false) })
+	ui.ToastViewport(func(ui.Element) {
+		ui.Show(shown.Get, func() { toastColumn(st, toasts) })
 	})
+}
+
+func toastColumn(st *state.AppState, toasts *ui.Memo[[]state.Toast]) {
+	ui.Column().Key("nova-toast-stack").
+		Style(s.Position(s.Absolute), s.Right(18), s.Top(18), s.Bottom(18), s.Width(340), s.Gap(8), s.Justify(s.End)).
+		PassThrough(true).
+		Children(func() {
+			ui.For(toasts, func(t state.Toast) string { return t.ID }, func(t state.Toast) {
+				renderToastCard(st, t)
+			})
+		})
 }
 
 func renderToastCard(st *state.AppState, t state.Toast) {
@@ -87,7 +97,11 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 	fg, icon := toastVisuals(p, t.Kind)
 
 	card := theme.PopoverSurface(ui.Row().Key("toast-"+t.ID), theme.Palette{}).
-		Style(s.Width(s.Fill), s.Padding(10, theme.Space12), s.Align(s.Start), s.Gap(10))
+		Style(s.Width(s.Fill), s.Padding(10, theme.Space12), s.Align(s.Start), s.Gap(10)).
+		// A press anywhere on it stays with it: it neither closes a dialog
+		// under it nor takes the focus from there.
+		OnHover(func(bool) {}).
+		KeepFocus()
 
 	if !reduceMotion {
 		card.Style(
@@ -124,8 +138,10 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 			}
 		})
 
-		theme.IconButton("xmark", "Dismiss", false).
+		// Without a tooltip, which would open under the toasts.
+		theme.IconButton("xmark", "", false).
 			Key("toast-close-" + t.ID).
+			Label("Dismiss").
 			OnClick(func() {
 				st.DismissToast(t.ID)
 			})
