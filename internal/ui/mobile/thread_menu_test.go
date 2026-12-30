@@ -372,7 +372,7 @@ func TestThreadMenuChecksTheChoice(t *testing.T) {
 	}
 	be, st, _, tt := open("Move to Machine / Sandbox")
 	st.Hosts[1].Status = protocol.HostStatusError
-	st.Hosts = append(st.Hosts, protocol.Host{ID: "h2", Name: "other", Kind: protocol.HostKindSandbox})
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "h2", Name: "other", Kind: protocol.HostKindSandbox, Enabled: true})
 	tapByLabel(t, tt, "boat-worker")
 	if len(be.rpcCalls) != 0 || st.Toasts[0].Title != "The thread has changed" {
 		t.Fatalf("calls %+v, toasts %+v", be.rpcCalls, st.Toasts)

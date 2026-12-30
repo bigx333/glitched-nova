@@ -164,6 +164,14 @@ func inboxSearch(q string) func(*mobileGallery) {
 }
 
 // openChat pushes a thread's chat screen and scrolls it to the latest message.
+func archivedScene(width float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		g.st.UpdateThreadCopies(galChat, func(th *protocol.Thread) { th.Archived = true })
+		openChat(galChat)(g)
+	}
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -251,6 +259,37 @@ func withSheet(id string, open func(*Shell)) func(*mobileGallery) {
 		openChat(id)(g)
 		g.settle()
 		open(g.sh)
+	}
+}
+
+// galContents opens the contents of a long chat, of which not all is loaded.
+func galContents(width, height float32, role thread.ContentsRole, earlier ...func(*earlierMessages)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		at := time.Now().Add(-5 * time.Hour)
+		var msgs []protocol.Message
+		for i, ask := range []string{
+			"Find out why the sync stops after an hour",
+			"The logs are in the same folder as last time. Look at the ones from Tuesday first, then compare them with those of the machine that works, and tell me what differs",
+			"Yes, do that",
+			"Add a test for it",
+			"https://example.com/a/very/long/address/without/any/space/in/it/that/does/not/fit/on/a/line",
+			"Now the same for the other one",
+			"Ship it",
+		} {
+			msgs = append(msgs,
+				protocol.Message{ID: fmt.Sprint("ask-", i), ThreadID: galChat, Role: protocol.RoleUser, Status: "complete", Text: ask, CreatedAt: at.Add(time.Duration(i) * time.Minute)},
+				protocol.Message{ID: fmt.Sprint("reply-", i), ThreadID: galChat, RunID: fmt.Sprint(i), Role: protocol.RoleAssistant, Status: "complete", Text: "Done with this part. " + strings.Repeat("The rest follows from what the logs say. ", i+1), CreatedAt: at.Add(time.Duration(i)*time.Minute + time.Second)})
+		}
+		g.st.ActiveMessages[galChat] = msgs
+		g.st.NoteEarlierMessages(galChat)
+		g.tt.Resize(width, height)
+		openChat(galChat)(g)
+		g.settle()
+		for _, change := range earlier {
+			change(&g.sh.chatView.earlier)
+		}
+		g.sh.openContents(g.st, g.sh.chatView)
+		g.sh.contents.role.Set(role)
 	}
 }
 
@@ -1148,6 +1187,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-new-unanswered-small", setup: unansweredScene(320, 640, false)},
 		{name: "chat-new-unanswered-large", setup: unansweredScene(430, 932, false)},
 		{name: "projects-unanswered-small", setup: unansweredScene(320, 640, true)},
+		{name: "projects-disabled", setup: disabledScene(390, 844)},
+		{name: "projects-disabled-small", setup: disabledScene(320, 640)},
+		{name: "projects-disabled-large", setup: disabledScene(430, 932)},
 		{name: "work-sheet", setup: workScene(390, 844, "")},
 		{name: "work-sheet-small", setup: workScene(320, 640, "")},
 		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
@@ -1168,6 +1210,8 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},
 		{name: "chat", setup: openChat(galChat)},
+		{name: "chat-archived", setup: archivedScene(galWidth)},
+		{name: "chat-archived-small", setup: archivedScene(320)},
 		{name: "chat-top", setup: chatAt("Tables in long chats")},
 		{name: "chat-code", setup: chatAt("Code")},
 		{name: "chat-table", setup: chatAt("Results")},
@@ -1323,6 +1367,16 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 640)
 		}},
 
+		{name: "contents-sheet", setup: galContents(390, 844, thread.ContentsUser)},
+		{name: "contents-sheet-small", setup: galContents(320, 640, thread.ContentsUser)},
+		{name: "contents-sheet-agent-small", setup: galContents(320, 640, thread.ContentsAgent)},
+		{name: "contents-sheet-failed-small", setup: galContents(320, 640, thread.ContentsUser, func(e *earlierMessages) {
+			e.failed = state.ErrOlderMessagesOffline.Error
+		})},
+		{name: "contents-sheet-loading-small", setup: galContents(320, 640, thread.ContentsUser, func(e *earlierMessages) {
+			e.loading = func() bool { return true }
+		})},
+
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
@@ -1426,6 +1480,27 @@ func mobileGalleryScenes() []mobileScene {
 			perHub(g.sh, newAutomationsUI).models.Set(true)
 		})},
 		{name: "issues", setup: issuesScene(galIssues(4), nil)},
+		{name: "issues-board", setup: issuesScene(galLabeled(12), func(g *mobileGallery) { g.sh.ShowIssuesBoard(true) })},
+		{name: "issues-board-320", setup: issuesScene(galLabeled(12), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.st.Issues[1].Assignee = "Release Captain with a long name"
+			g.sh.ShowIssuesBoard(true)
+		})},
+		{name: "issues-board-picking-320", setup: issuesScene(galLabeled(12), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.ShowIssuesBoard(true)
+			g.sh.issues.picking.start("i1")
+		})},
+		{name: "issues-board-empty-column", setup: issuesScene(galLabeled(1), func(g *mobileGallery) {
+			g.st.Connection = state.ConnReconnecting
+			g.sh.issues.board.column.Set("done")
+			g.sh.ShowIssuesBoard(true)
+		})},
+		{name: "issues-board-move", setup: issuesScene(galLabeled(12), func(g *mobileGallery) {
+			g.sh.ShowIssuesBoard(true)
+			g.settle()
+			g.tap("Move " + g.st.Issues[1].Code)
+		})},
 		{name: "issues-long", setup: issuesScene(galIssues(40), func(g *mobileGallery) {
 			g.sh.issues.project.Set("proj-nova")
 		})},
@@ -2043,8 +2118,6 @@ func unansweredScene(w, h float32, sheet bool) func(g *mobileGallery) {
 	return func(g *mobileGallery) {
 		newChatScene(w, h)(g)
 		id := "host-gal-gpu"
-		h, _ := g.st.HostByID(id)
-		h.Enabled = true
 		g.st.ShowProjects(g.st.StartProjectRead(), protocol.ProjectListResult{Projects: g.st.ProjectsForHost(""), Answered: []string{}})
 		g.sh.DraftHostID, g.sh.DraftProjectID = id, ""
 		if sheet {
@@ -2052,6 +2125,16 @@ func unansweredScene(w, h float32, sheet bool) func(g *mobileGallery) {
 			g.sh.projectSheetSig.Set(true)
 		}
 		g.st.Touch(state.DomainData)
+	}
+}
+
+// disabledScene is that sheet once the picked machine was disabled.
+func disabledScene(w, h float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		unansweredScene(w, h, true)(g)
+		h, _ := g.st.HostByID("host-gal-gpu")
+		h.Enabled = false
+		g.st.UpsertHost(*h)
 	}
 }
 

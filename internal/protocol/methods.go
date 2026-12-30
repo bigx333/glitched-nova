@@ -770,6 +770,9 @@ type ThreadUpdateParams struct {
 type ThreadToggleParams struct {
 	ID    string `json:"id"`
 	Value bool   `json:"value"`
+	// IfLastMessage has thread.archive refuse with a conflict if the thread has
+	// a newer message than this one, or work to do. Older daemons ignore it.
+	IfLastMessage *string `json:"ifLastMessage,omitempty"`
 }
 
 type ThreadMarkReadParams struct {

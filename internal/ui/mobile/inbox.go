@@ -745,13 +745,6 @@ func projectNameByID(st *state.AppState, projectID string) string {
 	if st == nil || projectID == "" {
 		return ""
 	}
-	for _, pr := range st.Projects {
-		if pr.ID == projectID {
-			if strings.TrimSpace(pr.Name) != "" {
-				return strings.TrimSpace(pr.Name)
-			}
-			return pr.RootPath
-		}
-	}
-	return ""
+	pr, _ := st.KnownProject(projectID)
+	return nonEmpty(strings.TrimSpace(pr.Name), pr.RootPath)
 }

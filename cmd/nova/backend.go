@@ -3518,7 +3518,7 @@ func (r *cdcRefresher) askAll() {
 func (r *cdcRefresher) showHosts(machines state.MachineAsk, res *protocol.HostListResult) {
 	online, back := make(map[string]bool), false
 	for _, h := range res.Hosts {
-		if !h.IsLocal && h.Status == protocol.HostStatusOnline {
+		if !h.IsLocal && h.Enabled && h.Status == protocol.HostStatusOnline {
 			online[h.ID] = true
 			back = back || !r.online[h.ID]
 		}

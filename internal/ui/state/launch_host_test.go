@@ -8,7 +8,7 @@ import (
 
 func TestLaunchHostOf(t *testing.T) {
 	st := NewAppState(nil)
-	st.Hosts = []protocol.Host{{ID: "box", Kind: protocol.HostKindMachine}}
+	st.Hosts = []protocol.Host{{ID: "box", Kind: protocol.HostKindMachine, Enabled: true}}
 	st.Projects = []protocol.Project{{ID: "near", RootPath: "/near"}, {ID: "bare"}, {ID: "far", HostID: "box", RootPath: "/far"}, {ID: "farbare", HostID: "box", RootPath: " "}}
 	cloud := CloudProviderHostID("e2b")
 	for _, tc := range []struct {

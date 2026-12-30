@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/issueboard"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -582,7 +583,7 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 					return
 				}
 				if n := len(iss.LinkedThreadIDs); n > 0 {
-					linkedThreadsMark(n)
+					issueboard.Threads(n, deskCard)
 				}
 				if narrow {
 					ui.Spacer()
@@ -601,7 +602,7 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 					ui.Spacer()
 				}
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).Children(func() {
-					issueLabelChips(st, iss.LabelIDs)
+					issueboard.Labels(st, iss.LabelIDs, theme.Chip)
 				})
 				if narrow {
 					ui.Spacer()
@@ -618,24 +619,19 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 	})
 }
 
-// linkedThreadsMark shows how many threads work on an issue.
-func linkedThreadsMark(n int) {
-	ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Tooltip(fmt.Sprintf("%d linked threads", n)).Children(func() {
-		theme.Icon("bubble.left.and.bubble.right", 12, style.Palette.TextMuted)
-		theme.Tabular(theme.Small.Apply(ui.Textf("%d", n))).Style(style.TextColor(style.Palette.TextMuted))
-	})
-}
-
-// issueLabelChips draws an issue's labels as dot chips, at most two then +n.
-func issueLabelChips(st *state.AppState, ids []string) {
-	fallback := ui.Untrack(theme.Current).Info
-	var names []string
-	var hues []style.Color
-	for _, lb := range st.IssueLabelsOf(ids) {
-		names = append(names, lb.Name)
-		hues = append(hues, parseColorOr(lb.Color, fallback))
-	}
-	dotChips(names, hues)
+// deskCard is the look of an issue's card and of its parts in the list.
+var deskCard = issueboard.Look{
+	Code: func(text string) ui.Element {
+		return theme.Tabular(theme.Readout.Apply(ui.Text(text))).Style(style.TextColor(style.Palette.TextMuted))
+	},
+	Title: func(text string) ui.Element {
+		return theme.BodyStrong.Apply(ui.Text(text)).Style(style.TextColor(style.Palette.Text))
+	},
+	Meta: func(text string) ui.Element {
+		return theme.Small.Apply(ui.Text(text)).Style(style.TextColor(style.Palette.TextMuted))
+	},
+	Chip: theme.Chip,
+	Icon: 12,
 }
 
 // priorityCell is the fixed-width priority column: icon and Small text.
@@ -672,13 +668,7 @@ func renderIssuesBoard(st *state.AppState, is *issuesPageState, states *ui.Memo[
 		board.Children(func() {
 			ui.For(states, func(s protocol.IssueState) string { return s.ID }, func(stDef protocol.IssueState) {
 				colIssues := ui.NewMemoFunc(func() []protocol.Issue {
-					var out []protocol.Issue
-					for _, iss := range filtered.Get() {
-						if iss.StateID == stDef.ID {
-							out = append(out, iss)
-						}
-					}
-					return out
+					return issueboard.Column(filtered.Get(), stDef.ID)
 				}, nil)
 
 				dragOver := ui.NewSignal(false)
@@ -801,29 +791,7 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 		openIssue(st, is, iss)
 	})
 
-	card.Children(func() {
-		ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Height(theme.SizeCompact.Height()), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-				theme.Tabular(theme.Readout.Apply(ui.Text(iss.Code))).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
-				ui.Box().Style(style.Grow(1))
-				icon, col := state.IssuePriorityGlyph(p, iss.Priority)
-				theme.Icon(icon, 12, col).Tooltip(state.IssuePriorityLabel(iss.Priority))
-			})
-			theme.BodyStrong.Apply(ui.Text(iss.Title)).Style(style.TextColor(style.Palette.Text), style.LineHeight(1.35), style.Width(style.Fill))
-			if len(iss.LabelIDs) > 0 || iss.Assignee != "" || len(iss.LinkedThreadIDs) > 0 {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space6), style.Margin(theme.Space2, 0, 0, 0)).Children(func() {
-					issueLabelChips(st, iss.LabelIDs)
-					ui.Box().Style(style.Grow(1))
-					if n := len(iss.LinkedThreadIDs); n > 0 {
-						linkedThreadsMark(n)
-					}
-					if iss.Assignee != "" {
-						recordMeta(iss.Assignee)
-					}
-				})
-			}
-		})
-	})
+	card.Children(func() { issueboard.Card(st, iss, deskCard) })
 }
 
 func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui.Memo[[]protocol.IssueState], pal *ui.Memo[theme.Palette]) {
@@ -935,7 +903,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								st.Track(state.DomainData)
 								cur := findIssue()
 								if cur != nil {
-									issueLabelChips(st, cur.LabelIDs)
+									issueboard.Labels(st, cur.LabelIDs, theme.Chip)
 								}
 								if len(st.IssueLabels) > 0 {
 									renderFilterMenu("iss-pick-labels", "Labels", func() bool { return false }, func(m *ui.Menu) {
@@ -1255,7 +1223,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 			})
 			primaryActionButton("new-iss-submit", "plus", "Create Issue", func() {
 				title := strings.TrimSpace(is.NewTitle.Peek())
-				if title == "" {
+				if title == "" || st.RefuseGoneProject(is.NewProject.Peek()) {
 					return
 				}
 				params := protocol.IssueCreateParams{
