@@ -270,6 +270,16 @@ func (c *PullsClient) resolveRepoFullName(ctx context.Context, repoPath string) 
 	return ""
 }
 
+// currentName returns the name that a repository on GitHub has now. GitHub
+// forwards requests for its former ones.
+func (c *PullsClient) currentName(ctx context.Context, repo string) (string, error) {
+	if !ValidPRRepo(repo) {
+		return "", fmt.Errorf("%w: repository %q", ErrInvalidGitArg, repo)
+	}
+	out, err := c.runGHWithEnv(ctx, "", noEnterpriseEnv, "api", "--hostname", "github.com", "repos/"+repo, "--jq", ".full_name")
+	return strings.TrimSpace(string(out)), err
+}
+
 func repoFromPRURL(rawURL string) string {
 	trimmed := strings.TrimSpace(rawURL)
 	for _, prefix := range []string{"https://github.com/", "http://github.com/"} {
