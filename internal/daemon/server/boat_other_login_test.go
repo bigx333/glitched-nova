@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,7 @@ type boatWithLogins struct {
 	offline atomic.Bool
 	unshare atomic.Bool            // during the next start
 	asked   atomic.Pointer[func()] // runs once, when next asked about a sandbox
+	listed  atomic.Pointer[func()] // runs once, when the next list is on its way back
 }
 
 const boatMaker = "ann"
@@ -51,6 +53,9 @@ func (b *boatWithLogins) List(ctx context.Context, creds map[string]string) ([]p
 	items, err := b.mockSandboxAdapter.List(ctx, creds)
 	for i := range items {
 		items[i].ProviderMeta = map[string]string{"access": b.access(creds)}
+	}
+	if f := b.listed.Swap(nil); f != nil {
+		(*f)()
 	}
 	return items, err
 }
@@ -570,4 +575,54 @@ func TestPreviewDropsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.wantKept(th.ID, 3)
+}
+
+func TestDeletedSandboxStaysGoneAfterAnOlderList(t *testing.T) {
+	t.Parallel()
+	for _, chats := range []int{0, 1} {
+		t.Run(fmt.Sprintf("chats=%d", chats), func(t *testing.T) {
+			t.Parallel()
+			h := newLoginHub(t)
+			for range chats {
+				h.thread("Chat", 1)
+			}
+			del := func() {
+				if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+					t.Error(err)
+				}
+			}
+			h.boat.listed.Store(&del)
+			if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat, Refresh: true}); err != nil {
+				t.Fatal(err)
+			}
+			if h.adapter.deleteCalls.Load() != 1 {
+				t.Fatal("the list didn't cross the delete")
+			}
+			if sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); err == nil {
+				t.Errorf("the deleted sandbox is back: %+v", sb)
+			}
+			if host, err := h.hub.Store().GetHost(h.ctx, h.hostID); err == nil {
+				t.Errorf("the host of the deleted sandbox is back: %+v", host)
+			}
+		})
+	}
+}
+
+// A look at a sandbox can wait for the host to be removed, and then still find
+// the record of the sandbox.
+func TestLookAtASandboxDoesNotBringItsHostBack(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	host, err := h.hub.Store().GetHost(h.ctx, h.hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.adapter.vanish(h.sbID)
+	if err := h.hub.Store().DeleteHost(h.ctx, h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.ReconcileBoatStateForTest(h.ctx, host)
+	if host, err := h.hub.Store().GetHost(h.ctx, h.hostID); err == nil {
+		t.Errorf("the host is back: %+v", host)
+	}
 }

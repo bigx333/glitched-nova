@@ -10,6 +10,7 @@ import (
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -39,6 +40,9 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		if s.sandboxLifecycleLocks != nil {
 			unlock := s.sandboxLifecycleLocks.Lock(id)
 			defer unlock()
+		}
+		if _, err := s.store.GetHost(ctx, h.ID); errors.Is(err, store.ErrNotFound) {
+			return // It was deleted while this waited; the record of the sandbox goes next.
 		}
 		stored, err := s.store.GetSandbox(ctx, id)
 		if err != nil || stored.HostID != h.ID || stored.ProviderID != protocol.SandboxProviderBoat {
@@ -101,6 +105,23 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, scope)
 	})
 	return state
+}
+
+// saveListedSandbox stores a sandbox as its provider listed it. The list can be
+// older than a delete, so one that was known must still be, and none may be
+// about to go.
+func (s *Server) saveListedSandbox(ctx context.Context, inst protocol.SandboxInstance, known bool) {
+	unlock, ok := s.sandboxDeleteLocks.TryLock(inst.ID)
+	if !ok {
+		return
+	}
+	defer unlock()
+	if _, err := s.store.GetSandbox(ctx, inst.ID); known && errors.Is(err, store.ErrNotFound) {
+		return
+	}
+	if saved, err := s.store.UpsertSandbox(ctx, inst); err == nil {
+		s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
+	}
 }
 
 func updateBoatDetails(stored *protocol.SandboxInstance, live protocol.SandboxInstance) {

@@ -578,9 +578,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					if !known {
 						s.store.OpenReplicas(inst.HostID) // Its history may have been removed.
 					}
-					if saved, uerr := s.store.UpsertSandbox(ctx, inst); uerr == nil {
-						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
-					}
+					s.saveListedSandbox(ctx, inst, known)
 				}
 				// Providers can omit deleted machines from the list. Confirm each
 				// absence explicitly before treating the machine as deleted.
