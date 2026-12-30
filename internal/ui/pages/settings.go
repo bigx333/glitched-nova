@@ -1089,7 +1089,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
 							setFieldLabel("Accent")
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-								ui.ColorWell(ss.CustomThemeAccentCol).
+								setColorWell(ss.CustomThemeAccentCol).
 									Key("ct-accent-well").
 									Label("Accent color").
 									OnChange(func() {
@@ -1111,7 +1111,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
 							setFieldLabel("Background")
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-								ui.ColorWell(ss.CustomThemeBgCol).
+								setColorWell(ss.CustomThemeBgCol).
 									Key("ct-bg-well").
 									Label("Background color").
 									OnChange(func() {
@@ -1133,7 +1133,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
 							setFieldLabel("Surface")
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-								ui.ColorWell(ss.CustomThemeSurfaceCol).
+								setColorWell(ss.CustomThemeSurfaceCol).
 									Key("ct-surface-well").
 									Label("Surface color").
 									OnChange(func() {

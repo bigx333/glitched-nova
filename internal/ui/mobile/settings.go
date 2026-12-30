@@ -97,10 +97,13 @@ func kitButton(key any, spec theme.ButtonSpec) ui.Element {
 	})
 }
 
+// kitField has an edge in dark mode too: it stands on a card of its own color.
 func kitField(value *ui.Signal[string], spec theme.FieldSpec) *ui.TextInputElement {
 	var in *ui.TextInputElement
-	ui.Column().Style(style.Width(style.Fill), style.Shrink(1), style.MinWidth(0)).Children(func() {
-		in = Field(nil, value, FieldSpec{Mono: spec.Mono})
+	ui.Column().Style(
+		style.Width(style.Fill), style.Shrink(1), style.MinWidth(0),
+	).Children(func() {
+		in = Field(nil, value, FieldSpec{Mono: spec.Mono, OnCard: true})
 	})
 	return in
 }

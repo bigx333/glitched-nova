@@ -127,6 +127,15 @@ func setSwitch(on *ui.Signal[bool]) ui.Element {
 	return ui.Switch(on, "")
 }
 
+// setColorWell builds a color, which a phone needs as high as its fields.
+func setColorWell(color *ui.Signal[s.Color]) ui.Element {
+	well := ui.ColorWell(color)
+	if phoneKit() != nil {
+		well.Style(s.Width(52), s.Height(44), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true))
+	}
+	return well
+}
+
 // setSegmented builds a choice of one of labels, by its index.
 func setSegmented(selected *ui.Signal[int], labels ...string) ui.Element {
 	if k := phoneKit(); k != nil {

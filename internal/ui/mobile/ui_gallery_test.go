@@ -708,6 +708,16 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 844)
 			openSettings("appearance", 5000)(g)
 		}},
+		{name: "settings-custom-theme", setup: func(g *mobileGallery) {
+			openSettings("appearance", 0)(g)
+			_ = g.tt.Click("Custom")
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 420)
+		}},
+		{name: "settings-background-image", setup: func(g *mobileGallery) {
+			g.st.Preferences.BackgroundMode = theme.BgEffectImage
+			openSettings("appearance", 5000)(g)
+		}},
 		{name: "machines-hub", setup: func(g *mobileGallery) {
 			g.sh.OpenMachines()
 			g.settle()
