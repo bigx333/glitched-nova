@@ -215,6 +215,8 @@ type Shell struct {
 
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
+	contextSheet       *ui.Signal[bool]
+	contextOf          *ui.Signal[contextTarget]
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
@@ -432,6 +434,10 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.modelSheetSig == nil {
 		s.modelSheetSig = ui.NewSignal(s.ModelSheetOpen)
+	}
+	if s.contextSheet == nil {
+		s.contextSheet = ui.NewSignal(false)
+		s.contextOf = ui.NewSignal(contextTarget{})
 	}
 	if s.accessSheetSig == nil {
 		s.accessSheetSig = ui.NewSignal(s.AccessSheetOpen)
@@ -842,6 +848,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	hub(func() {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
+		renderContextSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
 		renderNewSandboxSheet(st, s)
@@ -1923,6 +1930,7 @@ func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.contextSheet != nil && s.contextSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||

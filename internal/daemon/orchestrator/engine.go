@@ -2467,6 +2467,9 @@ func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protoco
 		Timestamp: now,
 	}
 	hintRaw, _ := json.Marshal(hint)
+	usageHint := hint // The thread itself has how full the context is.
+	usageHint.Table, usageHint.Op, usageHint.EntityID = protocol.TableThreads, protocol.HintUpdate, thread.ID
+	usageHintRaw, _ := json.Marshal(usageHint)
 
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
@@ -2488,12 +2491,14 @@ func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protoco
 		},
 		Events: []store.EventInput{
 			{ThreadID: thread.ID, EventType: string(protocol.RealtimeHint), Payload: hintRaw, OccurredAt: now},
+			{ThreadID: thread.ID, EventType: string(protocol.RealtimeHint), Payload: usageHintRaw, OccurredAt: now},
 		},
 	}, func(events []store.StoredEvent) {
-		if len(events) > 0 {
-			hint.Seq = events[0].Seq
+		if len(events) > 1 {
+			hint.Seq, usageHint.Seq = events[0].Seq, events[1].Seq
 		}
 		e.hub.PublishHint(hint)
+		e.hub.PublishHint(usageHint)
 	})
 	return err
 }
