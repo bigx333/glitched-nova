@@ -660,7 +660,7 @@ func TestRemovedWhileLoading(t *testing.T) {
 			}
 			setBox(st, "running", protocol.HostStatusOnline, "")
 			st.UpsertThread(protocol.Thread{ID: tid, HostID: "box", Status: protocol.ThreadStatusIdle})
-			h.answers = []answer{{res: page(false, "a", "b")}}
+			h.answers, h.during = []answer{{res: page(false, "a", "b")}}, nil
 			hist.Ensure()
 			wantShown(t, st, "a", "b")
 		})
