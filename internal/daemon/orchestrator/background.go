@@ -164,8 +164,12 @@ func (e *Engine) waitBehind(as *activeSession, fu *followUpTurn, w *waitingRun) 
 			w.dequeued = func() { close(dequeued) }
 		}
 		as.mu.Unlock()
-		if outcome == "error" {
+		switch outcome {
+		case "error":
 			e.endWait(as, w, protocol.RunStatusFailed, errMsg, drain)
+			return
+		case "interrupted":
+			e.endWait(as, w, protocol.RunStatusInterrupted, "", drain)
 			return
 		}
 		if drain && more {

@@ -39,8 +39,8 @@ type followUpTurn struct {
 	// finish publishes the run's end (RunEnd, run-end hooks and, with drain,
 	// the queue drain) if the follow-up never comes. If it came and ended
 	// without output, outcome and errMsg are its own: after an "error" the run
-	// has failed. Nil when the run had already finished before the steer was
-	// written.
+	// has failed, after "interrupted" it was interrupted. Nil when the run had
+	// already finished before the steer was written.
 	finish func(outcome, errMsg string, drain bool)
 	// wait is the run held for background work that this turn goes on with.
 	wait  *waitingRun
@@ -218,13 +218,17 @@ func takeFollowUpLocked(as *activeSession) *followUpTurn {
 }
 
 // finishFollowUp disarms the session's follow-up and finishes its run,
-// draining the queue only when drain is set.
+// draining the queue only when drain is set. A follow-up turn that had started
+// when the user stopped it was interrupted, though it said nothing yet.
 func (e *Engine) finishFollowUp(as *activeSession, drain bool) {
 	as.mu.Lock()
-	fu := takeFollowUpLocked(as)
+	fu, outcome := takeFollowUpLocked(as), "settled"
+	if fu != nil && fu.started && as.stop != stopNothing {
+		outcome = "interrupted"
+	}
 	as.mu.Unlock()
 	if fu != nil && fu.finish != nil {
-		fu.finish("settled", "", drain)
+		fu.finish(outcome, "", drain)
 	}
 }
 

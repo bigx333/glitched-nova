@@ -1836,11 +1836,10 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	// After it, as a thread that waits no more may hear from its subagents.
 	e.cancelSubagentWake(p.ThreadID)
-	e.stopWait(e.session(p.ThreadID))
-	e.finishThreadFollowUp(p.ThreadID)
 
 	// Before all that ends the turn, which may also end by itself meanwhile.
 	unmark := e.session(p.ThreadID).markStop(p.Teardown)
+	e.stopWait(e.session(p.ThreadID))
 	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
 
 	now := e.nowFn()
@@ -1870,6 +1869,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		unmark()
 		return err
 	}
+	e.finishThreadFollowUp(p.ThreadID)
 	if stoppedPrepRunID != "" {
 		e.EmitHint(ctx, protocol.TablePRAutopilot, protocol.HintUpdate, p.ThreadID, protocol.HintScopes{ThreadID: p.ThreadID})
 	}
@@ -5457,8 +5457,11 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	if fu != nil {
 		finish := func(outcome, said string, drain bool) {
 			ctx := context.Background()
-			if outcome == "error" { // The run was stored as completed.
+			if outcome == "error" || outcome == "interrupted" { // The run was stored as completed.
 				now, runStatus, errMsg = e.nowFn(), protocol.RunStatusFailed, said
+				if outcome == "interrupted" {
+					outcome, runStatus = "aborted", protocol.RunStatusInterrupted
+				}
 				_ = e.store.UpdateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
 				journalDone(outcome)
 				runEndDelta.Timestamp, runEndDelta.RunEnd.Status, runEndDelta.RunEnd.Error = now, runStatus, errMsg
