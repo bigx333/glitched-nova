@@ -22,7 +22,7 @@ up() { # dir, hub version, machine version
     curl -fsS "http://127.0.0.1:$3/healthz" >/dev/null || { echo "FAIL the $2 did not start"; tail -5 "$1/$2/novad.log"; return 1; }
   done
 }
-down() { local p; p=$(jobs -p); [ -z "$p" ] || kill $p 2>/dev/null; wait; }
+down() { local p; p=$(jobs -p); [ -z "$p" ] || kill $p 2>/dev/null; wait 2>/dev/null; }
 same() { diff "$1" "$2" >"$2.diff" && echo "ok   $3: the app sees the same" || { echo "FAIL $3: the app sees something else"; head -${LINES_SHOWN:-12} "$2.diff"; }; }
 db() { echo "--- $3"; for w in hub machine; do echo "[$w]"; python3 "$here/dbdiff.py" "$1/$w/data/nova.sqlite" "$2/$w/data/nova.sqlite" || echo "FAIL $3: rows are lost ($w)"; done; }
 copy() { mkdir -p "$2"; cp -a "$1/hub" "$1/machine" "$2/"; }

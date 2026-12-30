@@ -274,7 +274,7 @@ func captain(dir string) {
 	}
 	defer func() { _ = st.Close() }()
 	project := ""
-	for _, p := range must(st.ListProjects(ctx, protocol.ProjectListParams{})) {
+	for _, p := range must(st.ListProjects(ctx, false)) {
 		if strings.HasSuffix(p.RootPath, "/alpha") {
 			project = p.ID
 		}
