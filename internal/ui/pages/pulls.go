@@ -11,7 +11,6 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/artifacts"
-	"glitched-nova/internal/ui/diffpatch"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/prcontrols"
 	"glitched-nova/internal/ui/pulls"
@@ -835,33 +834,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 						cur := files[idx]
 						// A DiffState per mount: DynamicOn makes this view before
 						// the old one's cleanup clears the DiffState it was given.
-						d := &editor.DiffState{
-							Old:        editor.NewBuffer(cur.OldContent),
-							New:        editor.NewBuffer(cur.NewContent),
-							Font:       editor.Font{Family: "monospace", Size: max(st.Preferences.CodeFontSize, 12)},
-							LineHeight: 1.45,
-							Wrap:       true,
-						}
-						if lang := editor.LanguageFor(cur.Path); lang != nil {
-							d.Old.SetLanguage(lang)
-							d.New.SetLanguage(lang)
-						}
-						if cur.Patch != "" {
-							parsed, err := diffpatch.Parse(cur.Patch)
-							if err != nil || len(parsed) == 0 {
-								wrapped := fmt.Sprintf("--- a/%s\n+++ b/%s\n%s", cur.Path, cur.Path, cur.Patch)
-								parsed, err = diffpatch.Parse(wrapped)
-							}
-							if err == nil && len(parsed) > 0 {
-								if cur.OldContent != "" || cur.NewContent != "" {
-									_ = d.SetPatchFiles(parsed[0], cur.OldContent, cur.NewContent)
-								} else {
-									d.SetPatch(parsed[0])
-								}
-							} else if cur.OldContent == "" && cur.NewContent == "" {
-								d.New = editor.NewBuffer(cur.Patch)
-							}
-						}
+						d := pulls.DiffOf(cur, max(st.Preferences.CodeFontSize, 12))
 						if k.layout == 1 {
 							d.Layout = editor.DiffUnified
 						} else {

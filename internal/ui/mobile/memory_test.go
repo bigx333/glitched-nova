@@ -102,7 +102,7 @@ func TestPhoneMemoryList(t *testing.T) {
 	press(t, tt, "Show Project, 1")
 	wantTexts(t, tt, "Release steps")
 	wantNoTexts(t, tt, "Old habits", "Go and MyGo coding style")
-	sh.memory.Search.Set("zebra")
+	perHub(sh, newMemoryUI).Search.Set("zebra")
 	advanceFrames(tt, 300*time.Millisecond)
 	press(t, tt, "Show all topics")
 	wantTexts(t, tt, "Old habits", "Go and MyGo coding style")
@@ -119,7 +119,7 @@ func TestPhoneMemoryTopicIsEdited(t *testing.T) {
 	open("m1")
 	wantTexts(t, tt, "Memory topic", "m1.md", "User")
 	wantNoTexts(t, tt, "Discard")
-	d := sh.memory.Draft(st, st.MemoryTopics[0])
+	d := perHub(sh, newMemoryUI).Draft(st, st.MemoryTopics[0])
 	d.Body.Set("# Mine")
 	advanceFrames(tt, 300*time.Millisecond)
 
@@ -157,12 +157,12 @@ func TestPhoneMemoryTopicIsEdited(t *testing.T) {
 	}
 
 	open("m1")
-	sh.memory.Draft(st, theirs).Title.Set("Gone soon")
+	perHub(sh, newMemoryUI).Draft(st, theirs).Title.Set("Gone soon")
 	advanceFrames(tt, 300*time.Millisecond)
 	press(t, tt, "Discard")
 	tapByLabel(t, tt, "Discard")
 	advanceFrames(tt, time.Second)
-	if sh.memory.Edited(st, "m1") {
+	if perHub(sh, newMemoryUI).Edited(st, "m1") {
 		t.Error("the edit was not discarded")
 	}
 }
@@ -209,9 +209,9 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 	made := sh.Page.ID
 	sh.openPage(memoryPage, "m1")
 	advanceFrames(tt, 300*time.Millisecond)
-	sh.memory.Draft(st, st.MemoryTopics[slices.IndexFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == "m1" })]).Body.Set("mine")
+	perHub(sh, newMemoryUI).Draft(st, st.MemoryTopics[slices.IndexFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == "m1" })]).Body.Set("mine")
 	advanceFrames(tt, 300*time.Millisecond)
-	was, first := sh.memory, st.ActiveHub.ID
+	was, first := perHub(sh, newMemoryUI), st.ActiveHub.ID
 	toNext := func() {
 		st.ResetForHubSwitch()
 		st.ActiveHub.ID = "next"
@@ -230,14 +230,14 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 	sh.openPage(memoryPage, "")
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Of the next hub")
-	if sh.memory == was || slices.ContainsFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == made }) {
+	if perHub(sh, newMemoryUI) == was || slices.ContainsFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == made }) {
 		t.Error("the next hub has a topic that was being made on the last one")
 	}
-	if sh.memory.Edited(st, "m1") {
+	if perHub(sh, newMemoryUI).Edited(st, "m1") {
 		t.Error("the next hub has an edit of the last one")
 	}
 	st.ActiveHub.ID = first
-	if !sh.memory.Edited(st, "m1") || !sh.memory.Edited(st, made) {
+	if !perHub(sh, newMemoryUI).Edited(st, "m1") || !perHub(sh, newMemoryUI).Edited(st, made) {
 		t.Error("what was typed is gone")
 	}
 }
@@ -247,7 +247,7 @@ func TestPhoneMemoryTopicIsRemovedMeanwhile(t *testing.T) {
 	hub, st, sh, tt := memoryPhone(t)
 	sh.openPage(memoryPage, "m1")
 	advanceFrames(tt, 300*time.Millisecond)
-	sh.memory.Draft(st, st.MemoryTopics[0]).Body.Set("mine")
+	perHub(sh, newMemoryUI).Draft(st, st.MemoryTopics[0]).Body.Set("mine")
 	delete(hub.topics, "m1")
 	st.MemoryTopics = phoneTopics(time.Now(), "one")[1:]
 	st.Notify()
@@ -257,7 +257,7 @@ func TestPhoneMemoryTopicIsRemovedMeanwhile(t *testing.T) {
 	if hub.topics["m1"].Body != "mine" {
 		t.Fatalf("saved %+v; %q", hub.topics["m1"], tt.Texts())
 	}
-	sh.memory.Draft(st, *memory.Find(st, "m1")).Body.Set("mine again")
+	perHub(sh, newMemoryUI).Draft(st, *memory.Find(st, "m1")).Body.Set("mine again")
 	delete(hub.topics, "m1")
 	st.MemoryTopics = phoneTopics(time.Now(), "one")[1:]
 	st.Notify()

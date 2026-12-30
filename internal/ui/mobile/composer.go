@@ -564,8 +564,8 @@ func renderWaitingMessages[T any](key string, items func() []T, title, note func
 	})
 }
 
-// stopGuard is how long a new Stop takes no tap, which may be meant for the
-// Send that was in its place.
+// stopGuard is how long a new Stop, or a new request card, takes no tap. It may
+// be meant for the Send or the card that was in its place.
 const stopGuard = 700 * time.Millisecond
 
 // renderActionButton is the composer's one round button: Stop while the agent

@@ -27,23 +27,12 @@ func init() {
 }
 
 // memoryUI is what the Memory page holds.
-type memoryUI struct {
-	*memory.State
-	hubEpoch uint64
-}
+type memoryUI struct{ *memory.State }
 
-// memoryFor returns the page's state for the hub in use. What is being written
-// outlives a switch to another one.
-func (s *Shell) memoryFor(st *state.AppState) *memoryUI {
-	epoch := st.HubEpoch()
-	if s.memory == nil {
-		s.memory = &memoryUI{State: memory.New(), hubEpoch: epoch}
-	}
-	if s.memory.hubEpoch != epoch {
-		s.memory = &memoryUI{State: s.memory.OnlyDrafts(), hubEpoch: epoch}
-	}
-	return s.memory
-}
+func newMemoryUI() *memoryUI { return &memoryUI{memory.New()} }
+
+// onlyDrafts also has what is on its way of them: see memory.State.OnlyDrafts.
+func (ms *memoryUI) onlyDrafts() any { return &memoryUI{ms.OnlyDrafts()} }
 
 // openMemoryLink opens the page if dest links to it.
 func (s *Shell) openMemoryLink(dest string) bool {
@@ -57,18 +46,13 @@ func (s *Shell) openMemoryLink(dest string) bool {
 }
 
 func renderMemoryPage(st *state.AppState, s *Shell, id string) {
-	ui.DynamicOn(func() uint64 {
-		_ = st.Track(state.DomainConnection, state.DomainData)
-		return st.HubEpoch()
-	}, func(uint64) {
-		ms := s.memoryFor(st)
-		ui.Watch(func() uint64 { return st.Track(state.DomainData) }, func(_, _ uint64) { ms.Keep(st) })
-		if id != "" {
-			renderMemoryTopic(st, s, ms, id)
-		} else {
-			renderMemoryList(st, s, ms)
-		}
-	})
+	ms := perHub(s, newMemoryUI)
+	ui.Watch(func() uint64 { return st.Track(state.DomainData) }, func(_, _ uint64) { ms.Keep(st) })
+	if id != "" {
+		renderMemoryTopic(st, s, ms, id)
+	} else {
+		renderMemoryList(st, s, ms)
+	}
 }
 
 // memoryRow is a topic in the list.

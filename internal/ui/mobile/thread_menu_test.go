@@ -18,7 +18,7 @@ func menuPhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *ui.T
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 	tt.Resize(320, 640)
 	tt.Frame()
@@ -54,12 +54,12 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "rename pin copy snooze reopen project host archive"},
-		"captain": {captain, "stop rename copy demote archive delete"},
+		"idle":    {th, "files artifacts rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop files artifacts rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "files artifacts rename pin copy snooze reopen project host archive"},
+		"captain": {captain, "stop artifacts rename copy demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
-			"retry rename copy demote archive delete"},
+			"retry artifacts rename copy demote archive delete"},
 	} {
 		st.UpsertThread(c.th)
 		if got := menuKeys(threadMenuRows(st, NewShell(), c.th)); got != c.want {
@@ -178,7 +178,7 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 // Delete asks first.
 func TestThreadMenuDeletesACaptain(t *testing.T) {
 	_, st, sh, tt := menuPhone(t)
-	sh.MessagesLoaded["cap-1"] = true
+	messagesLoaded(st, sh, "cap-1")
 	sh.openThread(st, "cap-1")
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")

@@ -32,7 +32,7 @@ func TestMobileChatMarkdownFollowsAppearance(t *testing.T) {
 		CreatedAt: now, UpdatedAt: now,
 	}}
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	sh.openThread(st, "th-1")
 	tt := newPhoneTester(st, sh)
 	tt.Advance(time.Second)

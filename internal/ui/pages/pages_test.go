@@ -1346,6 +1346,19 @@ func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
 		t.Fatalf("Settings/devices: want 1 %q field, got %d", label, len(fields))
 	}
 
+	// What is typed is nobody's setting until Save.
+	was := st.Preferences.CloneFolder
+	all := tt.AccessAll()
+	i := slices.IndexFunc(all, func(a ui.AccessInfo) bool { return a.Role == ui.RoleTextField && a.Name == "~/Projects" })
+	if i < 0 {
+		t.Fatal("Settings/devices has no clone folder field")
+	}
+	tt.ClickAt(all[i].Bounds.Center())
+	tt.Type("/tmp/src")
+	tt.Frame()
+	if got := st.Preferences.CloneFolder; got != was {
+		t.Fatalf("Preferences.CloneFolder = %q while typing, want %q", got, was)
+	}
 	tt.ClickAt(fields[0].Bounds.Center())
 	tt.Type("/tmp/nova-wt")
 	tt.Frame()
@@ -1364,6 +1377,9 @@ func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
 	tt.Frame()
 	if got := st.Preferences.WorktreeFolder; got != "/tmp/nova-wt" {
 		t.Fatalf("Preferences.WorktreeFolder = %q, want %q", got, "/tmp/nova-wt")
+	}
+	if got := st.Preferences.CloneFolder; !strings.Contains(got, "/tmp/src") {
+		t.Fatalf("Preferences.CloneFolder = %q after Save", got)
 	}
 	assertReactiveHygiene(t, tt)
 }
