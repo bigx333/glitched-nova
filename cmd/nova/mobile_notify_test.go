@@ -178,6 +178,7 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 	// The app starts again, first on another hub.
 	f.n.open = map[string]string{idA: "a/2", idB: "b/2"}
 	set("b", "2", protocol.RequestStatusPending)
+	b.noteRequest("b/2", true)
 	delete(st.ActiveRequests, "a")
 	st.ActiveHub.ID = "hub-2"
 	f.n.forgetAnswered(func(string) bool { return true })

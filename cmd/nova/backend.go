@@ -2064,8 +2064,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 // command, input or message that it is about: anyone sees a locked phone.
 func requestText(req protocol.RuntimeRequest) string {
 	title, what := req.Title, req.Description
-	switch req.Kind {
-	case protocol.RequestKindPermission:
+	if req.Kind == protocol.RequestKindPermission {
 		command := strings.Join(strings.Fields(req.Command), " ")
 		private := func(text string) bool { // Some agents have only that to say.
 			text = strings.TrimRight(strings.Join(strings.Fields(text), " "), ".…")
@@ -2077,11 +2076,8 @@ func requestText(req protocol.RuntimeRequest) string {
 		if private(what) || req.ToolName == protocol.ToolCrossThreadSend {
 			what = ""
 		}
-	case protocol.RequestKindEnvRequest:
-	default:
-		if what == "" && len(req.Questions) > 0 {
-			what = req.Questions[0].Prompt
-		}
+	} else if what == "" && len(req.Questions) > 0 && req.Kind != protocol.RequestKindEnvRequest {
+		what = req.Questions[0].Prompt
 	}
 	switch {
 	case title == "" && what == "":
