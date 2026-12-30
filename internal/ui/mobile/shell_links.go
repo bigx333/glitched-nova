@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/net/idna"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
@@ -72,11 +73,23 @@ func openShellFile(st *state.AppState, threadID, link string) bool {
 // phoneOpens says whether the phone can open a web address. Those of the
 // machine itself are of the shell's, not of the phone.
 func phoneOpens(link string) bool {
+	link = strings.TrimSpace(link)
+	// Browsers take a path that is none for Go.
+	if scheme, rest, ok := strings.Cut(link, "://"); ok {
+		if i := strings.IndexAny(rest, `/\?#`); i >= 0 {
+			rest = rest[:i]
+		}
+		link = scheme + "://" + rest
+	}
 	at, err := url.Parse(link)
 	if err != nil || !state.IsWebLink(link) {
 		return false
 	}
-	host := strings.TrimSuffix(strings.ToLower(at.Hostname()), ".")
+	host := at.Hostname()
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii // Browsers read ｌｏｃａｌｈｏｓｔ and 127。0。0。1 so too.
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	ip := net.ParseIP(host)
 	switch {
 	case strings.EqualFold(at.Scheme, "mailto"):
@@ -91,9 +104,25 @@ func phoneOpens(link string) bool {
 	return ip == nil || !ip.IsLoopback() && !ip.IsUnspecified()
 }
 
+// shellServer says whether the Preview of a shell's thread can show a link in the
+// shell.
+func shellServer(st *state.AppState, sh *phoneShell, link string) bool {
+	at := sh.place
+	if _, ok := chatThread(st, at.ThreadID); !ok {
+		return false
+	}
+	if !st.IsRemoteHost(at.HostID) {
+		at.HostID = ""
+	}
+	if threadFolderOf(st, at.ThreadID).hostID != at.HostID {
+		return false // The thread has moved since.
+	}
+	return serverLink(link) > 0
+}
+
 // renderShellLink shows a button over the output while the word that is held
 // there is of a link: a finger has no Ctrl to click it with.
-func renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.Terminal) {
+func (s *Shell) renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.Terminal) {
 	c := ui.Current()
 	type link struct {
 		to, label string
@@ -104,6 +133,8 @@ func renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.Terminal) {
 		l := link{to: to}
 		if phoneOpens(to) {
 			l.label = "Open link"
+		} else if shellServer(st, sh, to) {
+			l.label = "Open in Preview"
 		} else if _, _, ok := shellFile(to); ok && sh.place.ThreadID != "" {
 			l.label = "Open file"
 		}
@@ -121,7 +152,9 @@ func renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.Terminal) {
 		}
 		ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), edge, style.Justify(style.Center)).Children(func() {
 			Button("mobile-shell-link", ButtonSpec{Label: l.label, Compact: true, AccessLabel: l.label + " " + l.to}).OnClick(func() {
-				if !openShellFile(st, sh.place.ThreadID, l.to) {
+				if shellServer(st, sh, l.to) {
+					s.openServerLink(st, sh.place.ThreadID, l.to)
+				} else if !openShellFile(st, sh.place.ThreadID, l.to) && phoneOpens(l.to) {
 					c.OpenURL(l.to)
 				}
 			})
