@@ -216,8 +216,8 @@ func (r *Runner) remoteOf(ctx context.Context, dir, repo string) (string, error)
 // it into another one; if that is a mirror elsewhere, the address itself counts.
 func (r *Runner) githubRepo(ctx context.Context, dir, remote string) string {
 	used, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", remote)
-	set, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get-all", "remote."+remote+".url")
-	set, _, _ = strings.Cut(set, "\n")
+	set, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "-z", "--get-all", "remote."+remote+".url")
+	set, _, _ = strings.Cut(set, "\x00")
 	for _, url := range []string{used, set} {
 		if repo, ok := NormalizeGitHubShorthand(url); ok && strings.Contains(url, ":") { // A folder can look like a short name.
 			return repo
@@ -241,10 +241,13 @@ func (m *WorktreeManager) RemoteOf(ctx context.Context, repo string, dirs ...str
 		out, _ := m.runner.RunText(ctx, dir, PriorityInteractive, nil, "remote")
 		for _, name := range strings.Fields(out) {
 			p := place{dir, name, m.runner.githubRepo(ctx, dir, name)}
+			if p.repo == "" {
+				continue
+			}
 			if strings.EqualFold(p.repo, repo) {
 				return dir, name, nil
 			}
-			if p.repo != "" {
+			if !slices.ContainsFunc(places, func(o place) bool { return strings.EqualFold(o.repo, p.repo) }) {
 				places = append(places, p)
 			}
 		}

@@ -205,7 +205,12 @@ esac
 	f.git(second, "remote", "set-url", "--add", "both", "https://github.com/org/new.git")
 	f.git(second, "remote", "add", "turned", "https://github.com/org/old.git")
 	f.git(second, "config", "url.https://github.com/org/unrelated.insteadOf", "https://github.com/org/old")
+	f.git(second, "config", "remote.empty.url", "")
+	f.git(second, "config", "--add", "remote.empty.url", "https://github.com/org/new.git")
 	f.git(f.repo, "remote", "remove", "folder")
+	if dir, name, err := f.m.RemoteOf(context.Background(), "", f.repo, second); err == nil {
+		t.Errorf("no repository is at %q in %s", name, dir)
+	}
 	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err == nil {
 		t.Errorf("the repository is at %q in %s", name, dir)
 	}
@@ -215,7 +220,7 @@ esac
 	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err != nil || dir != second || name != "turned" {
 		t.Errorf("the mirror is at %q in %s (%v)", name, dir, err)
 	}
-	for _, name := range []string{"up", "both", "turned"} {
+	for _, name := range []string{"up", "both", "turned", "empty"} {
 		f.git(second, "remote", "remove", name)
 	}
 	f.git(f.repo, "remote", "add", "folder", "https://github.com/org/old.git")
@@ -223,6 +228,11 @@ esac
 		t.Errorf("the renamed repository is at %q in %s (%v)", name, dir, err)
 	}
 	f.git(f.repo, "remote", "set-url", "folder", "https://github.com/org/offline.git")
+	f.git(f.repo, "remote", "add", "later", "git@github.com:Org/Offline.git")
+	asked()
 	_, err = remote("org/new")
 	f.refused(err, "error connecting")
+	if got := asked(); strings.Count(strings.ToLower(got), "org/offline") != 1 {
+		t.Errorf("GitHub was asked more than once about one repository: %s", got)
+	}
 }
