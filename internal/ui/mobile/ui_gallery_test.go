@@ -375,6 +375,10 @@ func threadMenuScenes() []mobileScene {
 		scene("project", galWorking, tap("Move to Project"))
 		scene("host", galWorking, tap("Move to Machine / Sandbox"))
 		scene("delete", galCaptain, tap("Delete"))
+		scene("moved", galWorking, func(g *mobileGallery) {
+			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker", "Open", func() {})
+			g.settle()
+		})
 	}
 	return out
 }
