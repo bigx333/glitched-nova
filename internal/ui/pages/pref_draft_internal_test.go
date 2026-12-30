@@ -69,6 +69,7 @@ func TestPrefDraftWhileSaving(t *testing.T) {
 				d.prefDraft = newPrefDraft(d.st, func() string { return d.st.Preferences.WorktreeFolder })
 				ui.TextInput(d.Signal)
 			}, 200, 100)
+			t.Cleanup(d.tt.Close)
 			d.tt.Frame()
 			run(d)
 		})
@@ -137,6 +138,7 @@ func TestSaveTwiceOfARefusedFolder(t *testing.T) {
 		clone = newPrefDraft(st, func() string { return st.Preferences.CloneFolder })
 		worktree = newPrefDraft(st, func() string { return st.Preferences.WorktreeFolder })
 	}, 200, 100)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	asked := 0
 	hub.asked = func() {

@@ -326,6 +326,45 @@ func TestPhonePullRequestsInText(t *testing.T) {
 	wantTexts(t, tt, "Slower end")
 }
 
+// So they do in a summary and in a Captain's instructions, once opened.
+func TestPhoneLinksInWhatOpens(t *testing.T) {
+	for _, tc := range []struct {
+		row, shut string
+		msg       protocol.Message
+	}{
+		{"Context compacted", "Context compacted", protocol.Message{Role: protocol.RoleSystem, Text: "## Done so far\n\n- Merged **#12**, see `cmd/main.go`"}},
+		{"✦ Captain initialized · Show instructions ▸", "✦ Captain initialized · Hide instructions ▾",
+			protocol.Message{Role: protocol.RoleUser, Text: state.CaptainBootstrapPrefix + ".\n\n## Done so far\nFirst line\nMerged **#12**"}},
+	} {
+		st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+		st.Projects[0].RepoIdentity = "remote:acme/swarm"
+		msg := tc.msg
+		msg.ID, msg.ThreadID, msg.Status, msg.CreatedAt = "m1", "th-1", "complete", time.Unix(1, 0)
+		st.ActiveMessages["th-1"] = []protocol.Message{msg}
+		sh := NewShell()
+		messagesLoaded(st, sh, "th-1")
+		sh.openThread(st, "th-1")
+		tt := newPhoneTester(t, st, sh)
+		wantNoTexts(t, tt, "Done so far")
+		tapByLabel(t, tt, tc.row)
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, "Done so far")
+		wantNoTexts(t, tt, "## Done", "**")
+		clickLink(t, tt, "#12")
+		advanceFrames(tt, 300*time.Millisecond)
+		if want := (PageRef{pullsPage, "acme/swarm#12"}); sh.Page != want {
+			t.Fatalf("%s: #12 led to %+v", tc.row, sh.Page)
+		}
+		back(tt)
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, "Done so far") // It is still open.
+		tapByLabel(t, tt, tc.shut)
+		advanceFrames(tt, 300*time.Millisecond)
+		wantNoTexts(t, tt, "Done so far")
+		tt.Close()
+	}
+}
+
 func clickLink(t *testing.T, tt *ui.Tester, name string) {
 	t.Helper()
 	a, ok := tt.AccessByRole(ui.RoleLink, name)

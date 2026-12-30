@@ -79,6 +79,7 @@ func newHistoryChat(t *testing.T, b *pagedBackend) (*state.AppState, func() *ui.
 			theme.ApplyTheme(false, style.Color{})
 			thread.ChatView(st, "t")
 		}, 500, 3000)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		return tt
 	}
@@ -242,6 +243,7 @@ func TestOldLoadDoesNotOverwriteNewerMessages(t *testing.T) {
 		theme.ApplyTheme(false, style.Color{})
 		ui.Show(open.Get, func() { thread.ChatView(st, "t") })
 	}, 500, 3000)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	var load context.Context
 	select {

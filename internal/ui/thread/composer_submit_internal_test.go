@@ -50,6 +50,7 @@ func composerSubmitFixture(t *testing.T) (*state.AppState, *composerState, *ui.T
 			OnSubmit:  func(text string) { sent = append(sent, text) },
 		})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	return st, cs, tt, &sent
 }
 
@@ -306,6 +307,7 @@ func TestComposerSendDropsCardScreenshotsWithoutImageSupport(t *testing.T) {
 			OnSubmit:  func(string) { sentAtts = append(sentAtts, cs.Attachments.Peek()) },
 		})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	shot := composerAttachment{ID: "a1", Filename: "browser-annotation-1.png", MimeType: "image/png"}
 	card := composerAttachment{ID: "a2", Filename: "browser-annotation-1" + protocol.AnnotationFileSuffix, MimeType: protocol.AnnotationMIME,
 		Card: &annotate.Card{Comment: "Make it red", Image: "browser-annotation-1.png"}}

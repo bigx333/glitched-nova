@@ -2854,9 +2854,9 @@ func (s *Server) sandboxActivityTime(hostID string, updatedAt, createdAt time.Ti
 	return time.Time{}
 }
 
-func (s *Server) sandboxIdleReaperLoop(ctx context.Context) {
-	defer s.serveWG.Done()
-
+// sandboxLoop runs pass now and then until ctx ends. Each loop is on its own:
+// what holds one up, such as a machine that takes long to stop, holds up no other.
+func (s *Server) sandboxLoop(ctx context.Context, pass func(ctx context.Context, now time.Time)) {
 	interval := s.cfg.SandboxIdleCheckInterval
 	if interval <= 0 {
 		interval = defaultSandboxIdleCheckInterval
@@ -2869,7 +2869,7 @@ func (s *Server) sandboxIdleReaperLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			s.reapIdleSandboxesOnce(ctx, now.UTC())
+			pass(ctx, now.UTC())
 		}
 	}
 }
@@ -2927,7 +2927,6 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			if sbState != sandbox.StateRunning || h.Status == protocol.HostStatusStopped {
 				continue
 			}
-			// Only live work or recent explicit activity should extend Boat's TTL.
 			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
 			health, herr := s.hosts.ProbeHostHealth(probeCtx, h.ID)
 			probeCancel()
@@ -2936,34 +2935,6 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			}
 
 			liveBusy := herr == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0)
-			ttl := sandbox.DefaultBoatTTLSeconds
-			if threshold > 0 {
-				ttl = max(int(threshold/time.Second), 1)
-			}
-			lastExplicit := s.explicitSandboxActivityTime(h.ID)
-			lastRenewal := s.sandboxRenewed(h.ID)
-			raisedAt := s.sandboxPrefRaisedTime()
-			unrenewedUser := !lastExplicit.IsZero() && lastExplicit.After(lastRenewal.at)
-			ttlGrew := lastRenewal.ttl > 0 && ttl > lastRenewal.ttl
-			prefRaised := !explicitAutoStop && !raisedAt.IsZero() && raisedAt.After(lastRenewal.at)
-			keepAwakeOff := autoSleepDisabled && (lastRenewal.at.IsZero() || now.Sub(lastRenewal.at) >= time.Duration(max(ttl/2, 30))*time.Second)
-			if liveBusy || unrenewedUser || ttlGrew || prefRaised || keepAwakeOff {
-				kaCtx, kaCancel := context.WithTimeout(ctx, 10*time.Second)
-				kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID, ttl)
-				kaCancel()
-				if kerr == nil {
-					mark := lastExplicit
-					if (liveBusy || keepAwakeOff || ttlGrew || prefRaised) && now.After(mark) {
-						mark = now
-					}
-					if prefRaised && raisedAt.After(mark) {
-						mark = raisedAt
-					}
-					if !mark.IsZero() {
-						s.markSandboxActivityRenewed(h.ID, mark, ttl)
-					}
-				}
-			}
 			if liveBusy {
 				s.touchSandboxBusy(h.ID, now)
 				continue

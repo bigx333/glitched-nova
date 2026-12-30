@@ -80,6 +80,7 @@ func TestSidebarActivityModeBucketingAndCaptainsUntouched(t *testing.T) {
 	tt = ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	now := time.Unix(1_000_000, 0)
 	past := now.Add(-15 * time.Minute)
@@ -187,6 +188,7 @@ func TestSidebarActivityInboxZeroEmptyMessage(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	if !tt.HasText("Captains") || !tt.HasText("Ops Captain") {
 		t.Fatalf("expected Captains untouched even at inbox zero; texts=%q", tt.Texts())
@@ -254,6 +256,7 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 		clock = ui.Current()
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	// 1. Hover over the Inbox row -> quick actions appear; open Snooze popover and verify the three local wake times.
 	rowRect, ok := tt.Find("Triage alert")
@@ -377,6 +380,7 @@ func TestWindBackgroundToggleReseedWakeAndHeadlessSafety(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 	assertValidShellImage(t, tt.Image())
 
 	// Enable WindBackground in Light mode, interact with pointer hover/click, Reseed, Wake, switch routes.
@@ -470,6 +474,7 @@ func TestCLIUpdateIndicatorHoverPopoverBusyWhenIdleCopyAndDismiss(t *testing.T) 
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	if tt.HasText("Update all") || tt.HasText("3 outdated CLIs across your connected servers") || tt.HasText("Dismiss") {
 		t.Fatalf("expected no popup open before clicking indicator; texts=%q", tt.Texts())
@@ -620,6 +625,7 @@ func TestToastStackEnterExitAnimationAndReduceMotion(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	// Push toast -> enters cleanly and animates across frames without panic.
 	id := st.PushToast(state.ToastSuccess, "Saved changes", "All settings persisted")
@@ -659,6 +665,7 @@ func TestSidebarSettingsAndDisplayOptions(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	// 1. Both appearances keep the Settings (⌘,) button in the sidebar.
 	for _, dark := range []bool{false, true} {
@@ -701,6 +708,7 @@ func TestAppTopBarLiveThemeSwitch(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	// Measure max text luminance inside the top-bar "Issues" heading rect.
 	titlePeakLum := func() float64 {

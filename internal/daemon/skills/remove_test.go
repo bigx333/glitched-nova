@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -78,7 +79,7 @@ func TestRemoveMovesOnlyWhatWasInstalled(t *testing.T) {
 	must(WriteLockFile(lock, lf))
 
 	failed := errors.New("disk full")
-	if to, err := reg.MoveAway(filepath.Dir(agents), dir, func() error { return failed }); to != "" || !errors.Is(err, failed) {
+	if to, err := reg.MoveAway(filepath.Dir(agents), dir, func(string) error { return failed }); to != "" || !errors.Is(err, failed) {
 		t.Errorf("a failure after the move: %q, %v", to, err)
 	}
 	if !reg.Installed(sk) {
@@ -95,6 +96,23 @@ func TestRemoveMovesOnlyWhatWasInstalled(t *testing.T) {
 		t.Errorf("into a link: moved to %q, %v", to, err)
 	}
 	must(os.Remove(removed))
+
+	// Something new in the old place keeps the folder from moving back.
+	blocked := filepath.Join(filepath.Dir(dir), "blocked")
+	must(os.Mkdir(blocked, 0o755))
+	place := ""
+	_, err = reg.MoveAway(filepath.Dir(agents), blocked, func(to string) error {
+		place = to
+		must(os.MkdirAll(filepath.Join(blocked, "new"), 0o755))
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "it changed", true)
+	})
+	var shown *protocol.RPCError // The app would show only this one.
+	if err == nil || errors.As(err, &shown) || !strings.Contains(err.Error(), "it changed") || !strings.Contains(err.Error(), "is now in "+place) {
+		t.Errorf("can't move back: %v", err)
+	}
+	if _, err := os.Stat(place); err != nil {
+		t.Error(err)
+	}
 
 	to, err := reg.Remove(sk)
 	must(err)

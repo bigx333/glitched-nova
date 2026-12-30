@@ -129,19 +129,19 @@ func (r *replayRing) replayAfter(afterSeq int64) (events []protocol.TerminalEven
 	return out, gap
 }
 
-// snapshotBytes concatenates all buffered raw data bytes in sequence order,
-// along with the highest sequence number represented.
-func (r *replayRing) snapshotBytes() (data []byte, lastSeq int64) {
-	if len(r.entries) == 0 {
-		return nil, r.lastSeq()
-	}
-	out := make([]byte, 0, r.totalBytes)
+// snapshot returns the buffered output up to seq in one piece, and the events
+// with output after it.
+func (r *replayRing) snapshot(seq int64) (data []byte, rest []protocol.TerminalEvent) {
 	for _, e := range r.entries {
-		if e.event.Kind == protocol.TerminalEventData && e.event.DataBase64 != "" {
+		switch {
+		case e.event.Kind != protocol.TerminalEventData || e.event.DataBase64 == "":
+		case e.event.Seq > seq:
+			rest = append(rest, e.event)
+		default:
 			if b, err := base64.StdEncoding.DecodeString(e.event.DataBase64); err == nil {
-				out = append(out, b...)
+				data = append(data, b...)
 			}
 		}
 	}
-	return out, r.lastSeq()
+	return data, rest
 }

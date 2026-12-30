@@ -147,6 +147,7 @@ func TestUnsavedDriveFileStaysWhenItsThreadMoves(t *testing.T) {
 	t.Cleanup(mgr.Close)
 	tab := state.PaneTab{ID: "drive", Kind: state.PaneDriveFile, Title: "a.md", Path: "a.md", ResourceID: "vol"}
 	tt := ui.NewTester(func() { mgr.RenderPane(st, "thr-1", tab, "side", true) }, 900, 600)
+	t.Cleanup(tt.Close)
 	buffer := func() *editor.Buffer { return panes.FileBufferForTest(mgr, "thr-1", "drive") }
 	waitUntil(t, tt, "the file", func() bool { return buffer().String() == "in Drive" })
 	mine := buffer()

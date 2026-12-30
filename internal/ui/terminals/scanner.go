@@ -118,6 +118,7 @@ type shellReadinessConn struct {
 	notifyPending bool
 	onApplied     func(sawOutput, bracketedPaste bool)
 	keys          *shellKeys // nil without Target.ScreenKeys
+	replay        *replayFilter
 
 	// Reading waits for the first size, if there is ready: what the shell sent
 	// before would be drawn 80 columns wide, and be garbled in a narrower view.
@@ -155,7 +156,15 @@ func (w *shellReadinessConn) Read(p []byte) (int, error) {
 			w.onApplied(w.sawOutput, w.scanner.bracketedPaste)
 		}
 	}
+	if w.replay != nil {
+		w.replay.reads(false) // the terminal is done with the last output
+	}
 	n, err := w.conn.Read(p)
+	if n > 0 && w.replay != nil {
+		if c, ok := w.conn.(interface{ Shown() bool }); ok {
+			w.replay.reads(c.Shown())
+		}
+	}
 	if n > 0 {
 		prevSaw := w.sawOutput
 		prevBracketed := w.scanner.bracketedPaste
@@ -172,6 +181,9 @@ func (w *shellReadinessConn) Read(p []byte) (int, error) {
 }
 
 func (w *shellReadinessConn) Write(p []byte) (int, error) {
+	if w.replay != nil && w.replay.drops(p) {
+		return len(p), nil
+	}
 	if w.keys != nil {
 		return w.keys.Write(p)
 	}
@@ -180,6 +192,9 @@ func (w *shellReadinessConn) Write(p []byte) (int, error) {
 
 func (w *shellReadinessConn) Close() error {
 	w.begin()
+	if w.replay != nil {
+		w.replay.use(nil)
+	}
 	if w.keys != nil {
 		w.keys.stop(io.ErrClosedPipe)
 	}

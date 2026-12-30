@@ -21,12 +21,13 @@ func daemonIssueStates() []protocol.IssueState {
 	}
 }
 
-func newIssuesStateTester(st *state.AppState) (*pages.Pages, *ui.Tester) {
+func newIssuesStateTester(t *testing.T, st *state.AppState) (*pages.Pages, *ui.Tester) {
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 	return pg, tt
 }
 
@@ -54,7 +55,7 @@ func TestIssuesCreateBeforeHydrationSendsEmptyStateID(t *testing.T) {
 	bk := newRecordingBackend()
 	st := seedPagesTestStateWithBackend(bk)
 	st.IssueStates = nil
-	pg, tt := newIssuesStateTester(st)
+	pg, tt := newIssuesStateTester(t, st)
 
 	st.Navigate(state.Route{Kind: state.RouteIssues})
 	tt.Frame()
@@ -77,7 +78,7 @@ func TestIssuesCreateAfterHydrationSendsDaemonDefaultStateID(t *testing.T) {
 	bk := newRecordingBackend()
 	st := seedPagesTestStateWithBackend(bk)
 	st.IssueStates = nil
-	pg, tt := newIssuesStateTester(st)
+	pg, tt := newIssuesStateTester(t, st)
 
 	st.Navigate(state.Route{Kind: state.RouteIssues})
 	tt.Frame()
@@ -96,7 +97,7 @@ func TestIssuesRemovedStateResetsModalAndFilter(t *testing.T) {
 	bk := newRecordingBackend()
 	st := seedPagesTestStateWithBackend(bk)
 	st.IssueStates = daemonIssueStates()
-	pg, tt := newIssuesStateTester(st)
+	pg, tt := newIssuesStateTester(t, st)
 
 	st.Navigate(state.Route{Kind: state.RouteIssues})
 	pg.Issues.NewStateID.Set("state_done")
@@ -141,7 +142,7 @@ func TestIssuesSettingsStatesBeforeHydrationShowsLoading(t *testing.T) {
 	bk := newRecordingBackend()
 	st := seedPagesTestStateWithBackend(bk)
 	st.IssueStates = nil
-	_, tt := newIssuesStateTester(st)
+	_, tt := newIssuesStateTester(t, st)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "issue-states"})
 	tt.Frame()

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -119,14 +120,29 @@ func portOf(addr string) string {
 	return port
 }
 
+// freeAddr is an address for a process that is about to start. Until then,
+// another test could get its port by asking for any, or by connecting to
+// something. The system takes the ports for that from a range, so this one is
+// from below it, if possible. It is free on every address of this machine.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	first := 0
+	if ports, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range"); err == nil {
+		_, _ = fmt.Sscan(string(ports), &first)
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	const tries = 100
+	for try := range tries + 1 {
+		port := 0
+		if first > 12000 && try < tries {
+			port = first - 1 - rand.IntN(10000)
+		}
+		if ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port)); err == nil {
+			defer ln.Close()
+			return net.JoinHostPort("127.0.0.1", portOf(ln.Addr().String()))
+		}
+	}
+	t.Fatal("no free port")
+	return ""
 }
 
 // needsProc also returns this test binary, and a copy that differs in a byte

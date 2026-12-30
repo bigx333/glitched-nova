@@ -49,6 +49,7 @@ func TestThreadMenusHaveThePhonesEntries(t *testing.T) {
 	st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Ada", Status: protocol.ThreadStatusWorking, ActiveRunID: "r1"})
 	st.UpsertThread(protocol.Thread{ID: "th", Title: "Plain thread", Status: protocol.ThreadStatusWorking, ActiveRunID: "r2"})
 	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	open := func(title string) []string {
 		t.Helper()

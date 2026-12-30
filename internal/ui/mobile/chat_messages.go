@@ -565,7 +565,9 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
 		Children(func() {
 			ui.Show(func() bool { return strings.TrimSpace(msgFn().Reasoning) != "" }, func() {
-				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() string { return msgFn().Reasoning })
+				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() {
+					LabelBind(Body, func() string { return msgFn().Reasoning }, mygostyle.Color{})
+				})
 			})
 			ui.Show(func() bool { return strings.TrimSpace(src()) != "" }, func() {
 				s.messageMarkdown(false, func(o *markdown.Options) {
@@ -658,12 +660,16 @@ func renderPendingSteer(st *state.AppState, threadID, msgID string) {
 // which a tap opens to what the agent was told.
 func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 	ui.Column().Key("sum-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
-		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle(ui.Untrack(msgFn)), func() string { return msgFn().Text })
+		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle(ui.Untrack(msgFn)), func() {
+			s.messageMarkdown(false, func(o *markdown.Options) {
+				markdown.View(func() string { return msgFn().Text }, o).Key("sum-md-" + key)
+			})
+		})
 	})
 }
 
-// renderDisclosure is a quiet line that a tap opens to text.
-func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, text func() string) {
+// renderDisclosure is a quiet line that a tap opens to body.
+func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, body func()) {
 	isOpen := func() bool {
 		_ = s.track()
 		return s.ExpandedItems[key]
@@ -693,7 +699,7 @@ func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, te
 			mygostyle.Width(mygostyle.Fill), mygostyle.Padding(2, 0, 2, 12),
 			mygostyle.BorderColor(func() mygostyle.Color { return theme.Current().Border }),
 			mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
-		).Children(func() { LabelBind(Body, text, mygostyle.Color{}) })
+		).Children(body)
 	})
 }
 
@@ -748,10 +754,9 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 					well := ui.Column().Key("mob-cap-boot-body-"+key).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Radius(RadiusGroup))
 					CardFill(well, theme.Current()).Children(func() {
-						Label(Meta, body, mygostyle.Color{}).Style(
-							mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
-							mygostyle.LineHeight(1.45),
-						)
+						s.messageMarkdown(false, func(o *markdown.Options) {
+							markdown.View(s.UserMarkdown.Text(key, body), o).Key("mob-cap-boot-md-" + key)
+						})
 					})
 				}
 			})
