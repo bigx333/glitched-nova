@@ -424,9 +424,8 @@ func TestMorePageTitlesFit(t *testing.T) {
 // lacks, each with the reason. A new one on the desktop fails the test below
 // until it is on the phone or here.
 var notOnPhone = map[string]string{
-	"threads":           "not built yet",
-	"drive":             "not built yet; has Artifacts, MCP and Skills too",
-	"explore":           "not built yet",
+	"threads": "not built yet",
+	"drive":   "not built yet; its Skills and MCP Servers are under Explore",
 
 	"settings/profile":      "not built yet",
 	"settings/shortcuts":    "not built yet",
@@ -443,12 +442,12 @@ var notOnPhone = map[string]string{
 
 // onPhone are the routes of the desktop that are no page of More on the phone.
 var onPhone = map[string]string{
-	"new":          "a new chat",
-	"thread":       "a chat",
-	"issues":       "the Issues tab",
-	"issue_detail": "the Issues tab",
-	"pull_detail":  "an item of the Pull requests page",
-	"settings":     "More itself",
+	"new":               "a new chat",
+	"thread":            "a chat",
+	"issues":            "the Issues tab",
+	"issue_detail":      "the Issues tab",
+	"pull_detail":       "an item of the Pull requests page",
+	"settings":          "More itself",
 	"automation_detail": "an item of the automations page",
 }
 

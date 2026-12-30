@@ -3058,7 +3058,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 		setGroupTitle("Activity", nil)
 		ui.Row().Key("usage-kpis").Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
 			renderUsageKPI("kpi-runs", "Total Runs", fmt.Sprintf("%d", usage.TotalRuns), "Local CLI turns", pal)
-			renderUsageKPI("kpi-tokens", "Total Tokens", formatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", formatCompactNumber(usage.InputTokens), formatCompactNumber(usage.OutputTokens)), pal)
+			renderUsageKPI("kpi-tokens", "Total Tokens", FormatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", FormatCompactNumber(usage.InputTokens), FormatCompactNumber(usage.OutputTokens)), pal)
 			costSub := "Local BYOK / CLI estimate"
 			if usage.UnpricedRuns > 0 {
 				costSub = fmt.Sprintf("Excludes %d unpriced runs (e.g. Codex)", usage.UnpricedRuns)
@@ -3094,14 +3094,14 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 					ui.DynamicOn(ss.SelectedDayIdx.Get, func(idx int) {
 						if idx >= 0 && idx < len(days) {
 							sel := days[idx]
-							theme.NeutralChip(fmt.Sprintf("%s: %s tokens (%s)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), formatUsageCost(sel.EstimatedCostUSD, sel.Runs, sel.UnpricedRuns)))
+							theme.NeutralChip(fmt.Sprintf("%s: %s tokens (%s)", nonEmpty(sel.Label, sel.Key), FormatCompactNumber(sel.TotalTokens), formatUsageCost(sel.EstimatedCostUSD, sel.Runs, sel.UnpricedRuns)))
 						}
 					})
 				})
 
 				xBand := chart.NewBand(labels...).Padding(0.30, 0.15)
 				yLinear := chart.NewLinear(0, maxTokens).Nice(4)
-				yLinear.Format = func(v float64) string { return formatCompactNumber(int64(v)) }
+				yLinear.Format = func(v float64) string { return FormatCompactNumber(int64(v)) }
 
 				xs := make([]float32, len(days))
 				for i := range days {
@@ -3129,7 +3129,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 						Index: ss.SelectedDayIdx,
 						Xs:    func() []float32 { return xs },
 						Describe: func(i int) string {
-							return fmt.Sprintf("%s: %s tokens", labels[i], formatCompactNumber(int64(tokenVals[i])))
+							return fmt.Sprintf("%s: %s tokens", labels[i], FormatCompactNumber(int64(tokenVals[i])))
 						},
 					})
 					for i, v := range tokenVals {
@@ -3212,7 +3212,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 								Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 							ui.Row().Style(style.Gap(theme.Space16), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								usageCell(fmt.Sprintf("%d runs", bm.Runs), func() style.Color { return pal.Get().TextMuted }, 72)
-								usageCell(formatCompactNumber(bm.TotalTokens)+" tok", func() style.Color { return pal.Get().TextSecondary }, 88)
+								usageCell(FormatCompactNumber(bm.TotalTokens)+" tok", func() style.Color { return pal.Get().TextSecondary }, 88)
 								usageCell(formatUsageCost(bm.EstimatedCostUSD, bm.Runs, bm.UnpricedRuns), func() style.Color { return pal.Get().Text }, 72)
 							})
 						})
