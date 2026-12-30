@@ -2,6 +2,11 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -16,6 +21,7 @@ type wakingAdapter struct {
 	*mockSandboxAdapter
 	during func()
 	silent atomic.Bool // its novad does not answer
+	hubDir string
 }
 
 func (a *wakingAdapter) Start(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
@@ -98,11 +104,49 @@ func TestWakeWithoutSetupStillNeedsOne(t *testing.T) {
 	}
 }
 
+// A new token goes to the file with the hub's tokens. What the provider wants
+// sent along stays there, also when the sandbox wakes.
+func TestSandboxTokenAndHeadersAreSavedApart(t *testing.T) {
+	_, cli, adapter, made := stoppedSandbox(t)
+	token := "made-up"
+	saved := func() (e struct {
+		Token        string
+		ExtraHeaders map[string]string
+	}) {
+		raw, err := os.ReadFile(filepath.Join(adapter.hubDir, "host-secrets.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := map[string]json.RawMessage{}
+		if err := errors.Join(json.Unmarshal(raw, &all), json.Unmarshal(all[made.Host.ID], &e)); err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	before := saved()
+	if len(before.ExtraHeaders) == 0 {
+		t.Fatal("the provider has no headers")
+	}
+	adapter.during = func() {
+		if _, err := cli.HostUpdate(t.Context(), protocol.HostUpdateParams{ID: made.Host.ID, Token: &token, ExtraHeaders: map[string]string{"X-Mine": "new"}}); err != nil {
+			t.Error(err)
+		}
+		if e := saved(); e.Token != token || !maps.Equal(e.ExtraHeaders, before.ExtraHeaders) {
+			t.Errorf("after the update: token changed %t, headers %v", e.Token == token, e.ExtraHeaders)
+		}
+	}
+	_, _ = cli.HostConnect(t.Context(), made.Host.ID) // novad may refuse the token
+	if e := saved(); e.Token != token || !maps.Equal(e.ExtraHeaders, before.ExtraHeaders) {
+		t.Errorf("after the wake: token kept %t, headers %v", e.Token == token, e.ExtraHeaders)
+	}
+}
+
 func stoppedSandbox(t *testing.T) (*server.Server, *client.Client, *wakingAdapter, *protocol.SandboxCreateResult) {
 	t.Helper()
 	box := startTestServer(t)
 	adapter := &wakingAdapter{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderDocker, box)}
 	dir := t.TempDir()
+	adapter.hubDir = dir
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
 	hub := startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, adapter), SkipSandboxBootstrap: true})
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
