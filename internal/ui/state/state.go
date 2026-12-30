@@ -220,6 +220,7 @@ type AppState struct {
 	Sound         *theme.SoundPlayer
 	VisualRuntime *visuals.Runtime
 	unsaved map[string]func() []string // See TrackUnsaved.
+	messageEdits map[string]*MessageEdits // by thread
 	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
@@ -1683,6 +1684,10 @@ func (s *AppState) RemoveThread(id string) {
 		delete(s.heldText, m.ID)
 	}
 	delete(s.textGaps, id)
+	if e := s.messageEdits[id]; e != nil {
+		e.drop()
+		delete(s.messageEdits, id)
+	}
 	s.endMessageReads(id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)
