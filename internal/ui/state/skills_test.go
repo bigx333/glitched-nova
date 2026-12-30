@@ -31,3 +31,19 @@ func TestSkillChangesOneAtATimeAndPerHub(t *testing.T) {
 		t.Fatalf("the last hub's refusal: %+v, toasts %+v", s.Skills[0], s.Toasts)
 	}
 }
+
+// A list that the hub made before a skill was changed doesn't undo the change.
+func TestOldSkillListKeepsNewerChanges(t *testing.T) {
+	s := NewAppState(&BaseBackend{})
+	s.Skills = []protocol.Skill{{ID: "a", Content: "old"}, {ID: "b", Enabled: true}}
+	list := []protocol.Skill{{ID: "a", Content: "new"}, {ID: "b"}, {ID: "c"}}
+	s.takeSkills(list, func(sk protocol.Skill) bool { return sk.ID == "a" })
+	if len(s.Skills) != 3 || s.Skills[0].Content != "new" || !s.Skills[1].Enabled {
+		t.Fatalf("%+v", s.Skills)
+	}
+	// The list knows more of an installed skill than the answer, such as that it is off.
+	s.installed(&protocol.SkillInstallResult{Skill: protocol.Skill{ID: "d", Enabled: true}}, []protocol.Skill{{ID: "b"}, {ID: "d"}})
+	if len(s.Skills) != 4 || s.Skills[3].Enabled || !s.Skills[1].Enabled {
+		t.Fatalf("%+v", s.Skills)
+	}
+}

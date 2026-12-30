@@ -199,3 +199,40 @@ func TestMCPTemplateIsAddedOnce(t *testing.T) {
 		t.Fatalf("added %d", added)
 	}
 }
+
+// A saved server clears the form, but not the next one typed meanwhile, and a
+// draft doesn't go along to another hub.
+func TestMCPDraftIsKeptWhileItIsTyped(t *testing.T) {
+	var pg *Pages
+	next := ""
+	st, pages, tt := newHookEnv(t, &hookBackend{call: func(method string, _, result any) error {
+		if method == protocol.MethodMCPUpsert {
+			result.(*protocol.MCPServer).ID = "s"
+			if next != "" {
+				pg.Explore.MCPDraftName.Set(next)
+			}
+		}
+		return nil
+	}})
+	pg = pages
+	drive := state.Route{Kind: state.RouteDrive, Section: "mcp"}
+	st.Navigate(drive)
+	frames(tt)
+	for _, next = range []string{"", "second"} {
+		pg.Explore.MCPDraftName.Set("first")
+		pg.Explore.MCPDraftCommand.Set("npx")
+		frames(tt)
+		if err := tt.Click("Add MCP Server"); err != nil {
+			t.Fatal(err)
+		}
+		if got := pg.Explore.MCPDraftName.Peek(); got != next {
+			t.Fatalf("the form has %q, want %q", got, next)
+		}
+	}
+	st.ResetForHubSwitch()
+	st.Navigate(drive)
+	frames(tt)
+	if got := pg.Explore.MCPDraftName.Peek(); got != "" {
+		t.Fatalf("another hub's form has %q", got)
+	}
+}

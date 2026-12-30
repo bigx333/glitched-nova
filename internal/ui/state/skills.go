@@ -115,7 +115,6 @@ func (s *AppState) InstallSkill(item protocol.SkillRegistryItem, scope, busyKey 
 	}
 	var instRes *protocol.SkillInstallResult
 	var listRes protocol.SkillListResult
-	var listOK bool
 	s.askHub(func(ctx context.Context, hub Backend) error {
 		var err error
 		instRes, err = hub.SkillInstall(ctx, params)
@@ -124,7 +123,6 @@ func (s *AppState) InstallSkill(item protocol.SkillRegistryItem, scope, busyKey 
 		}
 		if lr, lerr := hub.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
-			listOK = true
 		}
 		return nil
 	}, func(err error) {
@@ -134,11 +132,7 @@ func (s *AppState) InstallSkill(item protocol.SkillRegistryItem, scope, busyKey 
 			s.PushToast(ToastError, "Install skill failed", err.Error())
 			return
 		}
-		if listOK && len(listRes.Skills) > 0 {
-			s.Skills = listRes.Skills
-		} else if instRes != nil && instRes.Skill.ID != "" {
-			s.upsertSkill(instRes.Skill)
-		}
+		s.installed(instRes, listRes.Skills)
 		for i := range s.SkillRegistryResults {
 			if s.SkillRegistryResults[i].ID == item.ID && s.SkillRegistryResults[i].SkillID == item.SkillID {
 				s.SkillRegistryResults[i].Installed = true
@@ -183,7 +177,6 @@ func (s *AppState) InstallSkillFrom(rawInput, scope string) {
 	s.Touch(DomainData)
 	var instRes *protocol.SkillInstallResult
 	var listRes protocol.SkillListResult
-	var listOK bool
 	s.askHub(func(ctx context.Context, hub Backend) error {
 		var err error
 		instRes, err = hub.SkillInstall(ctx, params)
@@ -192,7 +185,6 @@ func (s *AppState) InstallSkillFrom(rawInput, scope string) {
 		}
 		if lr, lerr := hub.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
-			listOK = true
 		}
 		return nil
 	}, func(err error) {
@@ -202,11 +194,7 @@ func (s *AppState) InstallSkillFrom(rawInput, scope string) {
 			s.PushToast(ToastError, "Install skill failed", err.Error())
 			return
 		}
-		if listOK && len(listRes.Skills) > 0 {
-			s.Skills = listRes.Skills
-		} else if instRes != nil && instRes.Skill.ID != "" {
-			s.upsertSkill(instRes.Skill)
-		}
+		s.installed(instRes, listRes.Skills)
 		s.Touch(DomainData)
 		installedName := raw
 		if instRes != nil && instRes.Skill.Name != "" {
@@ -261,6 +249,10 @@ func (s *AppState) SkillBusy(id string) bool {
 // SkillsUpdating reports whether all skills are being updated.
 func (s *AppState) SkillsUpdating() bool { return s.SkillUpdateBusy[allSkills] }
 
+// SkillsBusy reports whether any skill is being changed or updated. Updating
+// all of them waits until then.
+func (s *AppState) SkillsBusy() bool { return len(s.SkillUpdateBusy) > 0 }
+
 // changeSkill marks a skill as being changed. It reports false if it is already,
 // or there is no hub to ask.
 func (s *AppState) changeSkill(id string) bool {
@@ -276,7 +268,7 @@ func (s *AppState) changeSkill(id string) bool {
 
 // UpdateAllSkills updates every skill that has a newer version.
 func (s *AppState) UpdateAllSkills() {
-	if names := OutdatedSkills(s.SkillUpdates); len(names) > 0 && len(s.SkillUpdateBusy) == 0 {
+	if names := OutdatedSkills(s.SkillUpdates); len(names) > 0 && !s.SkillsBusy() {
 		s.updateSkills(names, "", "", allSkills)
 	}
 }
@@ -295,7 +287,6 @@ func (s *AppState) updateSkills(names []string, scope, projectID, busyKey string
 	s.Touch(DomainData)
 	var res *protocol.SkillUpdateResult
 	var listRes protocol.SkillListResult
-	var listOK bool
 	s.askHub(func(ctx context.Context, hub Backend) error {
 		var err error
 		res, err = hub.SkillUpdate(ctx, protocol.SkillUpdateParams{
@@ -308,7 +299,6 @@ func (s *AppState) updateSkills(names []string, scope, projectID, busyKey string
 		}
 		if lr, lerr := hub.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
-			listOK = true
 		}
 		return nil
 	}, func(err error) {
@@ -318,9 +308,7 @@ func (s *AppState) updateSkills(names []string, scope, projectID, busyKey string
 			s.PushToast(ToastError, "Skill update failed", err.Error())
 			return
 		}
-		if listOK && len(listRes.Skills) > 0 {
-			s.Skills = listRes.Skills
-		}
+		s.takeSkills(listRes.Skills, func(sk protocol.Skill) bool { return busyKey == allSkills || sk.ID == busyKey })
 		updatedSet := make(map[string]bool, len(names))
 		done := names // The daemon may say nothing at all.
 		if res != nil && len(res.Updated)+len(res.UpToDate)+len(res.Errors) > 0 {
@@ -346,6 +334,25 @@ func (s *AppState) updateSkills(names []string, scope, projectID, busyKey string
 		count := len(updatedSet)
 		s.PushToast(ToastSuccess, "Skills updated", fmt.Sprintf("Updated %d skill(s)", count))
 	})
+}
+
+// takeSkills takes the skills of a list that are new here, or that were asked
+// for. The others may have been changed since the hub made the list.
+func (s *AppState) takeSkills(list []protocol.Skill, asked func(protocol.Skill) bool) {
+	for _, sk := range list {
+		known := slices.ContainsFunc(s.Skills, func(x protocol.Skill) bool { return x.ID == sk.ID })
+		if !known || asked(sk) && !s.SkillBusy(sk.ID) {
+			s.upsertSkill(sk)
+		}
+	}
+}
+
+// installed adds the skill that was installed, as the list has it if it does.
+func (s *AppState) installed(res *protocol.SkillInstallResult, list []protocol.Skill) {
+	if res != nil && res.Skill.ID != "" {
+		list = append([]protocol.Skill{res.Skill}, list...)
+	}
+	s.takeSkills(list, func(sk protocol.Skill) bool { return res != nil && sk.ID == res.Skill.ID })
 }
 
 func (s *AppState) upsertSkill(sk protocol.Skill) {

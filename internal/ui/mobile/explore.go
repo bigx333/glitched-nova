@@ -152,7 +152,7 @@ func renderInstalledSkills(st *state.AppState, s *Shell, es *exploreUI) {
 					checking, updating := st.SkillUpdateCheckLoading, st.SkillsUpdating()
 					Button("mobile-skills-check", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Check", AccessLabel: "Check updates", Loading: checking, Disabled: checking}).OnClick(st.CheckSkillUpdates)
 					if len(names) > 0 {
-						Button("mobile-skills-update-all", ButtonSpec{Compact: true, Label: "Update all", Loading: updating, Disabled: len(st.SkillUpdateBusy) > 0}).OnClick(st.UpdateAllSkills)
+						Button("mobile-skills-update-all", ButtonSpec{Compact: true, Label: "Update all", Loading: updating, Disabled: st.SkillsBusy()}).OnClick(st.UpdateAllSkills)
 					}
 				})
 			})

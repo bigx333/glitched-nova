@@ -43,6 +43,13 @@ type explorePageState struct {
 	sending state.InFlight
 }
 
+func (es *explorePageState) mcpDraft() state.MCPDraft {
+	return state.MCPDraft{
+		Name: es.MCPDraftName.Peek(), Transport: es.MCPDraftTransport.Peek(),
+		Command: es.MCPDraftCommand.Peek(), Args: es.MCPDraftArgs.Peek(), URL: es.MCPDraftURL.Peek(),
+	}
+}
+
 func newExplorePageState() explorePageState {
 	return explorePageState{
 		SkillsSubTab:      ui.NewSignal(0),
@@ -158,8 +165,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 				ui.DynamicOn(func() string {
 					st.Track(state.DomainData)
 					names := outdatedNames.Get()
-					busy := st.SkillsUpdating()
-					return fmt.Sprintf("%d:%t", len(names), busy)
+					return fmt.Sprintf("%d:%t:%t", len(names), st.SkillsUpdating(), st.SkillsBusy())
 				}, func(_ string) {
 					names := outdatedNames.Peek()
 					updAllLbl := fmt.Sprintf("Update all (%d)", len(names))
@@ -169,7 +175,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 					updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
 						st.UpdateAllSkills()
 					}).Label("Update all")
-					if st.SkillsUpdating() {
+					if st.SkillsBusy() {
 						updAllBtn.Disabled(true)
 					}
 				})
@@ -710,11 +716,9 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 				primaryActionButton("mcp-add-btn", "plus", "Add MCP Server", func() {
-					st.AddMCPServer(&es.sending, state.MCPDraft{
-						Name: es.MCPDraftName.Peek(), Transport: es.MCPDraftTransport.Peek(),
-						Command: es.MCPDraftCommand.Peek(), Args: es.MCPDraftArgs.Peek(), URL: es.MCPDraftURL.Peek(),
-					}, func(err error) {
-						if err != nil {
+					sent := es.mcpDraft()
+					st.AddMCPServer(&es.sending, sent, func(err error) {
+						if err != nil || es.mcpDraft() != sent { // the next one is being typed
 							return
 						}
 						es.MCPDraftName.Set("")

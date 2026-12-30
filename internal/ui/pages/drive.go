@@ -345,6 +345,7 @@ func writeDriveFile(st *state.AppState, ds *drivePageState, volID, cleanPath, co
 // skills.sh directory), and MCP Servers (custom local servers + starter templates).
 func (p *Pages) RenderDrive(st *state.AppState, route state.Route) ui.Element {
 	p.ensureMarkdownLinks(st)
+	p.forHub(st)
 	ds := &p.Drive
 	ensureDriveMaps(ds)
 	pal := pagePalette(st)
