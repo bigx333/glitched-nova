@@ -49,7 +49,7 @@ func TestPhoneRestartsAShell(t *testing.T) {
 	}
 	p.hub.see(func() {
 		at := slices.IndexFunc(p.hub.shells, func(t protocol.TerminalSession) bool { return t.ID == id })
-		if n := p.hub.shells[at]; n.ThreadID != was.ThreadID || n.Cwd != was.Root {
+		if n := p.hub.shells[at]; n.HostID != "local" || n.ThreadID != was.ThreadID || n.Cwd != was.Root {
 			t.Errorf("the new shell is %+v, want it at %+v", n, was)
 		}
 	})
