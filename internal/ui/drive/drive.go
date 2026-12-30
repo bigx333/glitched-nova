@@ -504,7 +504,11 @@ func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVe
 		}
 		delete(ds.Contents, vid)
 		prefix := vid + "\x00"
-		ds.forgetReads(vid)
+		for k := range ds.ReadFetched {
+			if strings.HasPrefix(k, prefix) {
+				delete(ds.ReadFetched, k)
+			}
+		}
 		for k, of := range ds.Open {
 			text, ok := lose[k]
 			if strings.HasPrefix(k, prefix) && (!of.Buffer.Modified() || ok && text == of.Buffer.String()) {
