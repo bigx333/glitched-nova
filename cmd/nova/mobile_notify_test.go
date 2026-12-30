@@ -255,9 +255,11 @@ func TestPhoneRemovesAnAnsweredRequestOnceItsHostIsBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			ui.eventually(t, "the thread's list", func() bool { return st.ActiveRequests["th"] != nil })
-			if len(f.notes) > 0 {
-				t.Fatalf("removed %+v, which may still be open", <-f.notes)
-			}
+			ui.run(func() {
+				if f.n.posted != nil {
+					t.Error("removed what may still be open")
+				}
+			})
 			online.Store(true)
 			if err := back(r); err != nil {
 				t.Fatal(err)
