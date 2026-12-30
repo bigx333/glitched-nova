@@ -129,7 +129,6 @@ func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, tex
 		return
 	}
 	was := *m
-	was.Versions = slices.Clone(m.Versions)
 	now := time.Now()
 	if len(m.Versions) == 0 {
 		m.Versions = []protocol.MessageVersion{{VersionID: "v1", Index: 1, Text: m.Text, CreatedAt: m.CreatedAt}}
