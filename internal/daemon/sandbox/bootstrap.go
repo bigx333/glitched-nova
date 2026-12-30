@@ -334,13 +334,13 @@ func bootstrapNovad(
 		return EndpointInfo{}, err
 	}
 
-	// Until the new novad has decided, the old one may answer below although it
-	// is about to be stopped.
+	// The result comes once a novad that takes the token listens. Until then, the
+	// old one may answer below although it is about to be stopped.
 	result, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
-		Command:        fmt.Sprintf(`f=%s.result; i=0; while [ ! -e "$f" ] && [ $i -lt 300 ]; do i=$((i+1)); sleep 0.2; done; cat "$f" && rm -f "$f"`, staged),
-		TimeoutSeconds: 75,
+		Command:        fmt.Sprintf(`f=%s.result; i=0; while [ ! -e "$f" ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done; cat "$f" && rm -f "$f"`, staged),
+		TimeoutSeconds: 100,
 	})
-	if out := strings.TrimSpace(result.Stdout); err == nil && out != startKept && out != startReplaced {
+	if out := strings.TrimSpace(result.Stdout); err == nil && (result.TimedOut || result.ExitCode != 0 || out != startKept && out != startReplaced) {
 		if out == "" {
 			out = "no result; novad.log tail: " + readRemoteNovadLogTail(ctx, adapter, creds, inst.ID)
 		}

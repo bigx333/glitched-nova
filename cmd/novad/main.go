@@ -221,18 +221,14 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-
-	var startLock *lifecycle.InstanceLock
 	if df.newTokenFile != "" {
-		startLock, err = takeOver(context.Background(), df.dataDir, df.listen, df.newTokenFile, df.remoteTokenFile)
-		if err != nil || startLock == nil {
-			return err
-		}
-		if log, ok := stdout.(*os.File); ok {
-			_ = log.Truncate(0) // The log is that of one run.
-		}
+		return takeOverAndServe(df, stdout, stderr)
 	}
+	return serve(df, stdout, stderr, func() {})
+}
 
+// serve runs the daemon until it is stopped. It calls started once it listens.
+func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
 	paths, listenAddr, tokens, err := resolveDaemonStartup(df)
 	if err != nil {
 		return err
@@ -297,7 +293,7 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		}
 		return err
 	}
-	_ = startLock.Unlock()
+	started()
 
 	fmt.Fprintf(stdout, "novad %s listening on %s (hostId=%s, dataDir=%s, pid=%d)\n",
 		appVersion, srv.URL(), hostID, paths.DataDir, os.Getpid())

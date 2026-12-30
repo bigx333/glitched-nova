@@ -829,6 +829,7 @@ type mockBootstrapAdapter struct {
 	uploadCount     int
 	versionMatch    bool
 	unameArchStdout string
+	startExit       int    // of the command that reads startResult
 	startResult     string // of the new novad; replaced, if it is empty
 }
 
@@ -882,7 +883,7 @@ func (m *mockBootstrapAdapter) Exec(_ context.Context, _ map[string]string, _ st
 		return protocol.SandboxExecResult{Stdout: tokenStaged + "\n"}, nil
 	}
 	if strings.Contains(params.Command, ".result") {
-		return protocol.SandboxExecResult{Stdout: cmp.Or(m.startResult, startReplaced)}, nil
+		return protocol.SandboxExecResult{Stdout: cmp.Or(m.startResult, startReplaced), ExitCode: m.startExit, TimedOut: m.startExit == 124}, nil
 	}
 	return protocol.SandboxExecResult{ExitCode: 0}, nil
 }
@@ -3490,6 +3491,12 @@ func TestBootstrapReportsWhyNoNovadStarted(t *testing.T) {
 		_, err := BootstrapNovad(t.Context(), &mockLogTailBootstrapAdapter{mock, "flag provided"}, nil, inst, bin, "tok", DefaultNovadPort)
 		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got %v", result, err)
+		}
+	}
+	for _, exit := range []int{1, 124} {
+		mock := &mockBootstrapAdapter{startExit: exit, endpoint: EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: srv.URL}}
+		if _, err := BootstrapNovad(t.Context(), mock, nil, inst, bin, "tok", DefaultNovadPort); err == nil {
+			t.Errorf("a result that was read with exit %d counts", exit)
 		}
 	}
 }

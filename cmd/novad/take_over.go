@@ -17,124 +17,116 @@ import (
 	"glitched-nova/internal/daemon/lifecycle"
 )
 
+// The hub waits for the result longer than for all three.
 var (
-	oldNovadStopTimeout = 15 * time.Second // novad gives its own shutdown 10
-	otherStartTimeout   = 20 * time.Second // the hub waits for the result longer than for all three
+	otherStartTimeout   = 20 * time.Second
 	askNovadTimeout     = 10 * time.Second
+	oldNovadStopTimeout = 15 * time.Second // novad gives its own shutdown 10
 )
 
-// A start that takes longer than this hangs. A long one updates the database.
-const novadStartTime = 5 * time.Minute
+// takeOverAndServe tells the hub how it went: "kept", "replaced" or "failed: "
+// and why. Until this novad listens, the lock makes other starts wait.
+func takeOverAndServe(df daemonFlags, stdout, stderr io.Writer) error {
+	reported := false
+	report := func(result string) {
+		reported = true
+		_ = os.Remove(df.newTokenFile)
+		_ = lifecycle.WriteFileAtomic(df.newTokenFile+".result", []byte(result), 0o600) // None is a failure for the hub.
+	}
+	kept, lock, err := takeOver(context.Background(), df.dataDir, df.listen, df.newTokenFile, df.remoteTokenFile)
+	defer lock.Unlock()
+	if kept {
+		report("kept")
+		return nil
+	}
+	if err == nil {
+		if log, ok := stdout.(*os.File); ok {
+			_ = log.Truncate(0) // The log is that of one run.
+		}
+		err = serve(df, stdout, stderr, func() { report("replaced"); _ = lock.Unlock() })
+	}
+	if err != nil && !reported {
+		report("failed: " + err.Error())
+	}
+	return err
+}
 
 // takeOver decides what happens to the novad that already runs for dataDir when
 // a hub sets up its sandbox again. One of this version that takes the hub's
-// token is kept: takeOver returns no lock, and this novad must not start. Any
-// other one is stopped, and then the token in newTokenFile becomes that of
-// tokenFile. The lock is to be held until this novad listens: until then,
-// another start waits. The hub reads the result beside newTokenFile: "kept",
-// "replaced" or "failed: " and why.
-func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile string) (lock *lifecycle.InstanceLock, err error) {
-	defer func() {
-		result := "replaced"
-		if err != nil {
-			_ = lock.Unlock()
-			lock, result = nil, "failed: "+err.Error()
-		} else if lock == nil {
-			result = "kept"
-		}
-		_ = os.Remove(newTokenFile)
-		_ = lifecycle.WriteFileAtomic(newTokenFile+".result", []byte(result), 0o600) // The hub takes none for a failure.
-	}()
+// token is kept, and this novad must not start. One that refuses it, or is of
+// another version, is stopped, and then the token in newTokenFile becomes that
+// of tokenFile. If its answer isn't clear, nothing changes: it may be busy with
+// the user's work.
+func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile string) (kept bool, lock *lifecycle.InstanceLock, err error) {
 	token, err := lifecycle.ReadToken(newTokenFile)
 	if err != nil {
-		return nil, fmt.Errorf("read the new remote token: %w", err)
+		return false, nil, fmt.Errorf("read the new remote token: %w", err)
 	}
-	lock, err = lockStarts(filepath.Dir(newTokenFile), dataDir)
+	lock, err = lockWithin(otherStartTimeout, filepath.Dir(newTokenFile))
 	if err != nil {
-		return nil, fmt.Errorf("another start of novad is under way: %w", err)
+		return false, nil, fmt.Errorf("Nova on this sandbox is still starting. Try again later, or stop and start the sandbox if that doesn't help: %w", err)
 	}
 	old, err := novadsOf(dataDir)
 	if err != nil {
-		return lock, fmt.Errorf("look for a running novad: %w", err)
+		return false, lock, fmt.Errorf("look for a running novad: %w", err)
 	}
 	for _, p := range old {
-		if runsThisVersion(p.Pid) && askNovad(ctx, listenAddr, token) {
-			return nil, lock.Unlock()
+		if !runsThisVersion(p.Pid) {
+			continue
+		}
+		switch askNovad(ctx, listenAddr, token) {
+		case http.StatusOK:
+			return true, lock, nil
+		case http.StatusUnauthorized, http.StatusForbidden:
+		default:
+			return false, lock, errors.New("Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it.")
 		}
 	}
 	for _, p := range old {
-		if err := stopNovad(p, dataDir); err != nil {
-			return lock, err
+		// p is the process that was found, not a later one with the same ID.
+		// Only where Linux has no pidfds, that could change after this check.
+		if ok, _ := isNovadOf(p.Pid, dataDir); ok {
+			_ = p.Signal(syscall.SIGTERM) // If that fails, the lock isn't released.
 		}
 	}
-	// Also a moment after its end, the old one can still hold this lock.
-	data, err := lifecycle.AcquireLock(dataDir)
+	data, err := lockWithin(oldNovadStopTimeout, dataDir)
 	if err != nil {
-		return lock, fmt.Errorf("%s is in use: %w", dataDir, err)
+		return false, lock, fmt.Errorf("the old novad did not stop within %v, so no new one was started: %w", oldNovadStopTimeout, err)
 	}
 	_ = data.Unlock()
 	if err := lifecycle.WriteRemoteToken(tokenFile, token); err != nil {
-		return lock, err
+		return false, lock, err
 	}
 	dir, err := os.Open(filepath.Dir(tokenFile))
 	if err != nil {
-		return lock, err
+		return false, lock, err
 	}
 	defer dir.Close()
-	return lock, dir.Sync() // or a loss of power could bring the old token back
+	return false, lock, dir.Sync() // or a loss of power could bring the old token back
 }
 
-// lockStarts lets one start at a time go on. It stops one that hangs.
-func lockStarts(dir, dataDir string) (*lifecycle.InstanceLock, error) {
-	lock, err := lifecycle.AcquireLockWithRetry(dir, int(otherStartTimeout/lifecycle.DefaultLockRetryInterval), lifecycle.DefaultLockRetryInterval)
-	if !errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
-		return lock, err
-	}
-	info, statErr := os.Stat(filepath.Join(dir, lifecycle.LockFileName)) // written when it was locked
-	_, pid, _ := lifecycle.IsLockHeld(dir)
-	if statErr != nil || time.Since(info.ModTime()) < novadStartTime || pid <= 1 {
-		return nil, err
-	}
-	p, _ := os.FindProcess(pid)
-	if err := stopNovad(p, dataDir); err != nil {
-		return nil, err
-	}
-	return lifecycle.AcquireLock(dir)
-}
-
-// stopNovad signals the process that p was opened for, not a later one with the
-// same ID (where Linux has pidfds), if it is a novad for dataDir.
-func stopNovad(p *os.Process, dataDir string) error {
-	if ok, _ := isNovadOf(p.Pid, dataDir); ok {
-		_ = p.Signal(syscall.SIGTERM) // If that fails, it doesn't stop in time.
-	}
-	for deadline := time.Now().Add(oldNovadStopTimeout); ; time.Sleep(20 * time.Millisecond) {
-		if ok, _ := isNovadOf(p.Pid, dataDir); !ok {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the old novad (pid %d) did not stop within %v, so no new one was started", p.Pid, oldNovadStopTimeout)
-		}
-	}
+func lockWithin(d time.Duration, dir string) (*lifecycle.InstanceLock, error) {
+	return lifecycle.AcquireLockWithRetry(dir, int(d/lifecycle.DefaultLockRetryInterval), lifecycle.DefaultLockRetryInterval)
 }
 
 // askNovad asks the novad at listenAddr for a ticket, from inside the machine
 // and without a proxy: only novad itself can accept or refuse the token then.
-func askNovad(ctx context.Context, listenAddr, token string) bool {
+// It returns the status of the answer, or 0 if there is none.
+func askNovad(ctx context.Context, listenAddr, token string) int {
 	_, port, _ := net.SplitHostPort(listenAddr)
 	ctx, cancel := context.WithTimeout(ctx, askNovadTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+port+"/api/ws-ticket", nil)
 	if err != nil {
-		return false
+		return 0
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(req)
 	if err != nil {
-		return false
+		return 0
 	}
 	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	return resp.StatusCode
 }
 
 // novadsOf returns the other novads that serve dataDir, without the ones that
