@@ -227,6 +227,7 @@ func attachmentSendTime(atts []protocol.Attachment) time.Duration {
 
 // PostMessage shows a message at once, as sent or as queued, and sends it.
 // params.Delivery, "steer" or "queue", says how it reaches a running turn.
+// Its access is not the caller's to say.
 // If the hub doesn't take it, giveBack keeps it with the thread's unsent
 // messages. One of those is sent again under its own params.CommandID, so that
 // the hub doesn't store it twice.
@@ -290,11 +291,9 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		}
 	}
 
-	if th, ok := s.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-		// The composer doesn't show a Captain's access, so a message must not
-		// change it: the hub goes by what the Captain has.
-		params.PermissionMode = ""
-	}
+	// The hub goes by the access the thread has: what is shown here may be old.
+	// Only a change that it has not answered goes along.
+	params.PermissionMode = s.waitingAccess(threadID)
 
 	epoch, hub, hubID := s.HubEpoch(), s.PinHub(), s.ActiveHub.ID
 	// The hub answers once the thread's host has the attachments.

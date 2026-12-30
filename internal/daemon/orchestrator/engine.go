@@ -1401,7 +1401,7 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 	}
 	var settingsJSON []byte
 	if p.ProviderID != "" || p.PermissionMode != "" {
-		qm.Settings = &protocol.QueuedSettings{ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, Speed: p.Speed, PermissionMode: p.PermissionMode}
+		qm.Settings = &protocol.QueuedSettings{ProviderID: p.ProviderID, ModelID: p.ModelID, Effort: p.Effort, Speed: p.Speed, PermissionMode: cmp.Or(p.PermissionMode, thread.PermissionMode)}
 		settingsJSON, _ = json.Marshal(qm.Settings)
 	}
 
@@ -3297,6 +3297,7 @@ func (e *Engine) dispatchTurnToSession(
 			e.evictAndCloseSession(as)
 			e.syncKeepAwake()
 
+			e.capAccess(ctx, &p)
 			freshAS, startErr := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), next)
 			if startErr == nil {
 				e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, p, assistantMsgID, turnID, true)
@@ -3392,6 +3393,7 @@ func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeR
 		return
 	}
 	next.runID = retry.payload.RunID
+	e.capAccess(ctx, &retry.payload)
 	freshAS, err := e.ensureSessionAttempt(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission), next)
 	if err != nil {
 		e.startFailed(ctx, thread, retry.payload, retry.assistantMsgID, err)

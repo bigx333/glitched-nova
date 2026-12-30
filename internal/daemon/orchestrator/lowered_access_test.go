@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -116,5 +118,88 @@ func TestAccessLoweredAsATurnStarts(t *testing.T) {
 				t.Errorf("the turn is taken for %q, the thread has %q", begun, th.PermissionMode)
 			}
 		})
+	}
+}
+
+// The session that takes the place of one that couldn't resume is started with
+// the lowered access from the outset.
+func TestAnotherSessionForATurnStartsWithTheLoweredAccess(t *testing.T) {
+	const full, plan = protocol.PermissionFullAccess, protocol.PermissionPlan
+	for _, chosen := range []bool{false, true} {
+		want := map[bool]protocol.PermissionMode{false: plan, true: full}[chosen]
+		t.Run(fmt.Sprintf("refused at once, chosen %v", chosen), func(t *testing.T) {
+			e := newQueueEnv(t, openTestStore(t), endsSoon)
+			e.start()
+			var asked []protocol.PermissionMode
+			e.adapter.starting = func(req provider.SessionRequest) { asked = append(asked, req.PermissionMode) }
+			e.adapter.refuses = func(provider.SessionRequest) bool { return len(asked) == 1 }
+			e.adapter.sending = func() { e.access(plan) }
+			p := protocol.MessageSendParams{Text: "next", ModelID: "model-1", Delivery: "interrupt"}
+			if chosen {
+				p.PermissionMode = full
+			}
+			e.send(p)
+			e.waitFor(firstTurn, "next model-1 low  "+string(want))
+			if !slices.Equal(asked, []protocol.PermissionMode{full, want}) {
+				t.Errorf("the sessions were started with %q", asked)
+			}
+		})
+		t.Run(fmt.Sprintf("refused later, chosen %v", chosen), func(t *testing.T) {
+			e := newQueueEnv(t, openTestStore(t), runsOn)
+			e.start()
+			as := e.eng.liveSession(e.thread)
+			as.mu.Lock()
+			runID := as.activeRunID
+			as.mu.Unlock()
+			e.eng.sessionsMu.Lock()
+			delete(e.eng.sessions, e.thread) // As tryResumeFallback does.
+			e.eng.sessionsMu.Unlock()
+			e.access(plan)
+			var asked []protocol.PermissionMode
+			e.adapter.starting = func(req provider.SessionRequest) { asked = append(asked, req.PermissionMode) }
+			e.eng.retryTurnWithSession(nil, resumeRetryState{turnID: "turn", payload: turnStartEffectPayload{
+				ThreadID: e.thread, RunID: runID, Text: "first", ProviderID: provider.MockDriverID, ModelID: "model-0", RunOrdinal: 1,
+				Permission: string(full), ChosenAccess: chosen,
+			}}, sessionAttempt{fresh: true})
+			if !slices.Equal(asked, []protocol.PermissionMode{want}) {
+				t.Errorf("the sessions were started with %q", asked)
+			}
+		})
+	}
+}
+
+// An app names no access with an ordinary message. A queued one still runs
+// with no more than the thread had when it was sent.
+func TestQueuedMessageKeepsTheAccessItWasSentUnder(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	e.start()
+	e.access(protocol.PermissionPlan)
+	e.queue(protocol.MessageSendParams{Text: "next", ModelID: "model-0", Effort: protocol.EffortLow})
+	e.access(protocol.PermissionFullAccess)
+	e.waitFor(firstTurn, "next model-0 low  plan")
+}
+
+func TestRevisedDraftKeepsTheAccessTheUserLowered(t *testing.T) {
+	const full, asks, plan = protocol.PermissionFullAccess, protocol.PermissionSupervised, protocol.PermissionPlan
+	e, root := subagentFixture(t)
+	d, err := e.DraftSubagent(t.Context(), protocol.SubagentDraftParams{ParentThreadID: root.ID, Prompt: "ship"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := asks
+	if _, err := e.store.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: d.Thread.ID, PermissionMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ revised, want protocol.PermissionMode }{{full, asks}, {"", asks}, {plan, plan}, {asks, plan}} {
+		res, err := e.DraftSubagent(t.Context(), protocol.SubagentDraftParams{ParentThreadID: root.ID, Ref: d.Thread.ID, Title: "To " + string(c.revised), PermissionMode: c.revised})
+		if err != nil || res.Thread.PermissionMode != c.want || res.Thread.Title != "To "+string(c.revised) {
+			t.Errorf("revised to %q it is %q with %q, %v", c.revised, res.Thread.Title, res.Thread.PermissionMode, err)
+		}
+	}
+	// The user lowers it while a revision that names no access is under way.
+	stale := d.Thread
+	stale.PermissionMode = ""
+	if got, err := e.store.ReviseSubagentDraft(t.Context(), stale, "ship"); err != nil || got.PermissionMode != plan {
+		t.Errorf("the draft has %q, %v", got.PermissionMode, err)
 	}
 }

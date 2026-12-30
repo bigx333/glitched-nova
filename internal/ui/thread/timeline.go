@@ -3450,7 +3450,6 @@ func threadSendParams(st *state.AppState, cs *composerState, threadID, busyDeliv
 		Delivery: cmp.Or(busyDelivery, busyDeliveryFor(st, cs, threadID)),
 	}
 	if cs != nil {
-		params.PermissionMode = cs.PermissionMode.Peek()
 		params.ProviderID = cs.ProviderID.Peek()
 		params.ModelID = cs.ModelID.Peek()
 		params.Effort = cs.Effort.Peek()

@@ -184,3 +184,48 @@ func TestThreadSpeedIgnoresTheComposersModel(t *testing.T) {
 		t.Errorf("%d changes sent, the thread is at %s", len(be.sent), th.Speed)
 	}
 }
+
+type accessHub struct {
+	heldBackend
+	sent chan protocol.MessageSendParams
+}
+
+func (b *accessHub) SendMessage(_ context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	b.sent <- p
+	return protocol.MessageSendResult{}, nil
+}
+
+// A message names an access only while the hub has not answered the user's
+// change to it. What is shown may be older than another app's change.
+func TestMessageTakesAnUnansweredAccessAlong(t *testing.T) {
+	const full, asks, plan = protocol.PermissionFullAccess, protocol.PermissionSupervised, protocol.PermissionPlan
+	for _, answer := range []error{nil, errors.New("refused")} {
+		be := &accessHub{heldBackend{asked: make(chan protocol.ThreadUpdateParams, 3), answer: make(chan error)}, make(chan protocol.MessageSendParams, 1)}
+		st := state.NewAppState(be)
+		applied := make(chan func(), 3)
+		st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
+		st.UpsertThread(protocol.Thread{ID: "t", PermissionMode: full})
+		wantSent := func(when string, want protocol.PermissionMode) {
+			t.Helper()
+			st.PostMessage(protocol.MessageSendParams{ThreadID: "t", Text: "hi", PermissionMode: full}, nil, false, true)
+			if p := <-be.sent; p.PermissionMode != want {
+				t.Errorf("%s (%v): the message says %q, want %q", when, answer, p.PermissionMode, want)
+			}
+		}
+		wantSent("before a change", "")
+		for _, mode := range []protocol.PermissionMode{plan, asks} {
+			st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &mode}, func(func(*protocol.Thread)) {})
+		}
+		wantSent("while both wait", asks)
+		for range 2 {
+			<-be.asked
+			be.answer <- answer
+			(<-applied)()
+		}
+		wantSent("after the answers", "")
+		want := map[bool]protocol.PermissionMode{true: asks, false: full}[answer == nil]
+		if th, _ := st.FindThread("t"); th.PermissionMode != want || (answer != nil) != (len(st.Toasts) == 2) {
+			t.Errorf("shown %q with %d toasts after %v", th.PermissionMode, len(st.Toasts), answer)
+		}
+	}
+}

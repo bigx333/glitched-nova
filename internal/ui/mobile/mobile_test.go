@@ -8,6 +8,7 @@ import (
 	"path"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -686,9 +687,17 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 		t.Fatalf("expected 1 SendMessage call, got %d", len(sent))
 	}
 	if sent[0].ThreadID != "th-1" || sent[0].Text != "Ship Android APK build" ||
-		sent[0].ModelID != "gpt-5-codex" || sent[0].Effort != protocol.EffortHigh ||
-		sent[0].PermissionMode != protocol.PermissionFullAccess {
+		sent[0].ModelID != "gpt-5-codex" || sent[0].Effort != protocol.EffortHigh {
 		t.Fatalf("unexpected SendMessage params: %+v", sent[0])
+	}
+	// The hub has the access from the picker, so the message doesn't name it.
+	be.mu.Lock()
+	picked := slices.ContainsFunc(be.updated, func(p protocol.ThreadUpdateParams) bool {
+		return p.ID == "th-1" && p.PermissionMode != nil && *p.PermissionMode == protocol.PermissionFullAccess
+	})
+	be.mu.Unlock()
+	if !picked || sent[0].PermissionMode != "" {
+		t.Fatalf("access: the hub was told %v, the message says %q", picked, sent[0].PermissionMode)
 	}
 
 	// Tap Back button to return cleanly to Inbox.

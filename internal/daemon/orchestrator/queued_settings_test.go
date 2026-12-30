@@ -31,11 +31,19 @@ type startAdapter struct {
 	starting func(provider.SessionRequest)
 	// refuses, if set, says whether the session doesn't take its turn.
 	refuses func(provider.SessionRequest) bool
+	// sending, if set, is called as such a session is given its turn.
+	sending func()
 }
 
-type brokenSession struct{ provider.Session }
+type brokenSession struct {
+	provider.Session
+	sending func()
+}
 
-func (brokenSession) SendTurn(context.Context, provider.TurnInput) error {
+func (s brokenSession) SendTurn(context.Context, provider.TurnInput) error {
+	if s.sending != nil {
+		s.sending()
+	}
 	return errors.New("the connection is gone")
 }
 
@@ -45,7 +53,7 @@ func (a *startAdapter) StartSession(ctx context.Context, req provider.SessionReq
 	}
 	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
 	if err == nil && a.refuses != nil && a.refuses(req) {
-		return brokenSession{s}, nil
+		return brokenSession{s, a.sending}, nil
 	}
 	return s, err
 }

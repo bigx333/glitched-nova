@@ -140,12 +140,27 @@ func (s *Store) CreateSubagentDraft(ctx context.Context, p protocol.ThreadCreate
 	return s.createThread(ctx, p, &SubagentState{ParentThreadID: p.ParentThreadID, Prompt: p.InitialPrompt}, nil)
 }
 
+// ReviseSubagentDraft changes a draft for an agent. Its access can only be
+// lowered, as the user may have done, and stays as it is if t names none.
 func (s *Store) ReviseSubagentDraft(ctx context.Context, t protocol.Thread, prompt string) (protocol.Thread, error) {
 	now := nowUTC().UnixNano()
-	res, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE subagent_states SET prompt=?,updated_at=? WHERE thread_id=? AND started_at IS NULL`, Args: []any{prompt, now, t.ID}},
-		{SQL: `UPDATE threads SET title=?,provider_id=?,model_id=?,effort=?,permission_mode=?,updated_at=? WHERE id=? AND changes()=1`,
-			Args: []any{t.Title, t.ProviderID, t.ModelID, string(t.Effort), string(t.PermissionMode), now, t.ID}},
+	var res []sqlite.Result
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT permission_mode FROM threads WHERE id=?`, t.ID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) > 0 {
+			if has := protocol.PermissionMode(asString(rows.Values[0][0])); t.PermissionMode == "" || has != "" && has.AllowsLess(t.PermissionMode) {
+				t.PermissionMode = has
+			}
+		}
+		res, err = writer.Transaction(ctx, []sqlite.Statement{
+			{SQL: `UPDATE subagent_states SET prompt=?,updated_at=? WHERE thread_id=? AND started_at IS NULL`, Args: []any{prompt, now, t.ID}},
+			{SQL: `UPDATE threads SET title=?,provider_id=?,model_id=?,effort=?,permission_mode=?,updated_at=? WHERE id=? AND changes()=1`,
+				Args: []any{t.Title, t.ProviderID, t.ModelID, string(t.Effort), string(t.PermissionMode), now, t.ID}},
+		})
+		return err
 	})
 	if err != nil {
 		return protocol.Thread{}, err

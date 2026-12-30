@@ -90,6 +90,19 @@ func (f *settingPicks) last(set threadSetting) (string, bool) {
 	return "", false
 }
 
+// waitingAccess is the access picked last for a thread, if the hub has not
+// answered it yet.
+func (s *AppState) waitingAccess(threadID string) (mode protocol.PermissionMode) {
+	if f := s.settingPicks[threadID]; f != nil {
+		for _, w := range f.waiting {
+			if w.params.PermissionMode != nil {
+				mode = *w.params.PermissionMode
+			}
+		}
+	}
+	return mode
+}
+
 // ChangeThreadSettings shows the settings in p at once, in every copy of the
 // thread and in view, and sends them to the hub. Changes of a thread are sent
 // one after another, so the last one accepted is what the hub has. Each answer

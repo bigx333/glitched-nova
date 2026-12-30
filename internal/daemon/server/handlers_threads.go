@@ -1647,7 +1647,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if cerr != nil {
 				return nil, cerr
 			}
-			p.PermissionMode = &normMode
+			p.PermissionMode, p.KeepLowerAccess = &normMode, true
 		}
 		if workspaceChangeRequested {
 			targetProjectID := existing.ProjectID
