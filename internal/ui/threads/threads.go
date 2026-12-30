@@ -197,18 +197,20 @@ func TagNames(tags []protocol.Tag) []string {
 }
 
 // archived returns the archived threads: those the hub listed as such, and
-// those archived since that are still in the main list.
+// those archived since that are still in the main list. Crew are in the Done list
+// of their Captain instead.
 func archived(st *state.AppState) []protocol.Thread {
+	crew := func(th protocol.Thread) bool { return th.CaptainID != "" || th.Kind == protocol.ThreadKindSubagent }
 	inMain := make(map[string]bool, len(st.Threads))
 	var out []protocol.Thread
 	for _, th := range st.Threads {
 		inMain[th.ID] = true
-		if th.Archived {
+		if th.Archived && !crew(th) {
 			out = append(out, th)
 		}
 	}
 	for _, th := range st.Archived.List {
-		if th.Archived && !inMain[th.ID] {
+		if th.Archived && !crew(th) && !inMain[th.ID] {
 			out = append(out, th)
 		}
 	}

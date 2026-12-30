@@ -156,6 +156,32 @@ func (s *Server) crewCaptainOf(ctx context.Context, t protocol.Thread, on ...str
 	return t.CaptainID
 }
 
+// crewByRecord returns a function that gives the threads that other machines list
+// the Captain that crewCaptainOf says, and keeps those of captainID if it is set.
+// A machine can be asleep and not know yet that a thread has left its crew.
+func (s *Server) crewByRecord(ctx context.Context, captainID string) (func([]protocol.Thread) []protocol.Thread, error) {
+	all, err := s.store.AllCrewLinks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	links := make(map[string]store.CrewLink, len(all))
+	for _, l := range all {
+		links[l.ThreadID] = l
+	}
+	return func(threads []protocol.Thread) []protocol.Thread {
+		for i := range threads {
+			th := &threads[i]
+			if l, ok := links[th.ID]; ok && th.Kind != protocol.ThreadKindCaptain {
+				th.CaptainID = ""
+				if l.Active() && s.remoteID(l.HostID) == th.HostID {
+					th.CaptainID = l.CaptainID
+				}
+			}
+		}
+		return slices.DeleteFunc(threads, func(th protocol.Thread) bool { return captainID != "" && th.CaptainID != captainID })
+	}, nil
+}
+
 // recordedMode is the most that a thread on another machine may do, by what the
 // hub knows itself. That machine could say anything.
 func (s *Server) recordedMode(ctx context.Context, threadID string) protocol.PermissionMode {

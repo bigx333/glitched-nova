@@ -157,6 +157,11 @@ func renderArchivedNotice(st *state.AppState, s *Shell, threadID string) {
 							st.BringBack(threadID)
 						})
 					})
+					Button("mobile-archived-delete-"+threadID, ButtonSpec{Variant: ButtonGhost, Tone: theme.ToneDanger, Compact: true, Icon: "trash", AccessLabel: chat.Delete}).OnClick(func() {
+						mygo.Haptics.Selection()
+						th, _ := st.KnownThread(threadID)
+						chat.ConfirmDelete(st, th, func() { deleteMobileThread(st, s, th, threadID) })
+					})
 				})
 		})
 	})

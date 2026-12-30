@@ -168,9 +168,6 @@ const defaultThreadsElsewhereTimeout = 5 * time.Second
 func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListParams) []hostThreads {
 	p.HostID = hosts.LocalHostIDAlias
 	remotes := s.onlineRemoteHosts(ctx)
-	if len(remotes) == 0 {
-		return nil
-	}
 	timeout := s.threadsElsewhereTimeout
 	if timeout <= 0 {
 		timeout = defaultThreadsElsewhereTimeout
@@ -184,7 +181,11 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 			callCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			l := s.askedForThreads(h.ID, p)
-			if err := s.proxyTypedRPC(callCtx, h.ID, protocol.MethodThreadList, p, &l.ThreadListResult); err != nil {
+			cli, err := s.hosts.NoWakePeerClient(callCtx, h.ID)
+			if err == nil && cli != nil {
+				err = cli.Call(callCtx, protocol.MethodThreadList, p, &l.ThreadListResult)
+			}
+			if err != nil {
 				if !client.IsTransportOrUnavailableError(err) {
 					return
 				}
@@ -213,6 +214,17 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 			}
 		}
 		lists = append(lists, l)
+	}
+	if p.CaptainID != "" && s.hosts != nil { // Crew stay in sight while their machine is away.
+		all, _ := s.hosts.ListHosts(ctx, protocol.HostListParams{})
+		for _, h := range all {
+			// Of a sandbox, cachedThreadsForStoppedSandboxes has them.
+			if !h.IsLocal && h.Enabled && h.Kind != protocol.HostKindSandbox && h.Status != protocol.HostStatusOnline {
+				l := s.askedForThreads(h.ID, p)
+				l.remembered = true
+				lists = append(lists, l)
+			}
+		}
 	}
 	// The answers first: they may say that a remembered thread is elsewhere now.
 	for _, remembered := range []bool{false, true} {

@@ -32,7 +32,7 @@ func (b *archiveBackend) Call(_ context.Context, method string, params, result a
 	if b.fail.Load() {
 		return state.ErrBackendUnavailable
 	}
-	if p := params.(protocol.ThreadListParams); p.CaptainID != "thr_cap" || !p.IncludeArchived || !p.IncludeSubagent || p.HostID == "" {
+	if p := params.(protocol.ThreadListParams); p.CaptainID != "thr_cap" || !p.IncludeArchived || !p.IncludeSubagent || p.HostID != "" {
 		return fmt.Errorf("unexpected params %+v", p)
 	}
 	result.(*protocol.ThreadListResult).Threads = slices.Clone(b.archived)
