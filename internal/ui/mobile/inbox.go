@@ -456,6 +456,11 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 						th = found
 					}
 				}
+				// The thread may be gone or a Captain by the time of the tap.
+				menuHasSnooze := func() bool {
+					_, ok := s.threadMenuEntry(st, tid, threadMenuRow{key: "snooze", title: "Snooze"})
+					return ok
+				}
 				now := c.Now()
 				presets := []struct {
 					key, title, icon string
@@ -479,7 +484,9 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 							GroupRow(preset.key, GroupRowSpec{Leading: func() { theme.Icon(preset.icon, 18, p.AccentInk) }, Title: preset.title, Value: when, AccessLabel: preset.title + ", " + when}).
 								OnClick(func() {
 									mygo.Haptics.Selection()
-									snoozeMobileThread(st, tid, preset.at, preset.title+" · "+when)
+									if menuHasSnooze() {
+										snoozeMobileThread(st, tid, preset.at, preset.title+" · "+when)
+									}
 									s.SnoozeSheetOpen = false
 									s.snoozeSheetSig.Set(false)
 									s.touch()
@@ -494,7 +501,9 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 								Subtitle: "Return this thread to your inbox now",
 							}).OnClick(func() {
 								mygo.Haptics.Selection()
-								reopenMobileThread(st, tid)
+								if menuHasSnooze() {
+									reopenMobileThread(st, tid)
+								}
 								s.SnoozeSheetOpen = false
 								s.snoozeSheetSig.Set(false)
 								s.touch()
@@ -507,7 +516,9 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 							Subtitle: "Mark done and move out of your inbox",
 						}).OnClick(func() {
 							mygo.Haptics.Success()
-							settleMobileThread(st, tid)
+							if menuHasSnooze() {
+								settleMobileThread(st, tid)
+							}
 							s.SnoozeSheetOpen = false
 							s.snoozeSheetSig.Set(false)
 							s.touch()
@@ -619,6 +630,9 @@ func archiveThread(st *state.AppState, threadID string) {
 func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time.Time) (string, bool) {
 	if th.Archived || th.ArchivedAt != nil {
 		return "", false
+	}
+	if st.CaptainStandsFor(th.ID) {
+		return bucketWorking, true
 	}
 	// Of the Captains, inboxThreads has only those that need the user.
 	if st.IsCaptain(th) || threadNeedsYou(st, th) {

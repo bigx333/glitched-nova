@@ -268,6 +268,9 @@ func (b *clientBackend) ensureClientCacheForHub(hubKey string) *client.ClientCac
 	if b == nil || !client.ShouldUseClientCache(hubKey) {
 		return nil
 	}
+	if b.pinnedTo != nil {
+		return b.pinnedTo.ensureClientCacheForHub(hubKey)
+	}
 	b.mu.RLock()
 	cache := b.clientCache
 	path := b.clientCachePath
@@ -304,6 +307,13 @@ func (b *clientBackend) activeHubKeySnapshot() string {
 func (b *clientBackend) readyWithHubKey() (*client.Client, string, error) {
 	if b == nil {
 		return nil, "", state.ErrBackendUnavailable
+	}
+	if b.pinnedTo != nil {
+		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
+		if hubKey != "" && hubKey != b.activeHubKey { // "" without a hub manager
+			return nil, hubKey, fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
+		}
+		return cli, hubKey, err
 	}
 	b.mu.RLock()
 	cli := b.client
@@ -622,23 +632,8 @@ func (b *clientBackend) notifyUser(title, subtitle, body, group string) {
 }
 
 func (b *clientBackend) ready() (*client.Client, error) {
-	if b == nil {
-		return nil, state.ErrBackendUnavailable
-	}
-	if b.pinnedTo != nil {
-		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
-		if hubKey != "" && hubKey != b.activeHubKey { // "" without a hub manager
-			return nil, fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
-		}
-		return cli, err
-	}
-	b.mu.RLock()
-	cli := b.client
-	b.mu.RUnlock()
-	if cli == nil {
-		return nil, state.ErrBackendUnavailable
-	}
-	return cli, nil
+	cli, _, err := b.readyWithHubKey()
+	return cli, err
 }
 
 // --- state.Backend implementation ---
@@ -884,7 +879,10 @@ func (b *clientBackend) ResolveRequest(ctx context.Context, p protocol.RequestRe
 	if err != nil {
 		return err
 	}
-	_, err = cli.RequestResolve(ctx, p)
+	res, err := cli.RequestResolve(ctx, p)
+	if err == nil && res.AlreadyAnswered {
+		return state.ErrAlreadyAnswered
+	}
 	return err
 }
 
@@ -1934,7 +1932,7 @@ func pendingRequestIDs(st *state.AppState) map[string]bool {
 	ids := make(map[string]bool)
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
-			ids[req.ID] = true
+			ids[req.Key()] = true
 		}
 	}
 	return ids
@@ -1955,7 +1953,7 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 	}
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
-			if !known[req.ID] {
+			if !known[req.Key()] {
 				b.tellOfRequest(st, req, nil)
 			}
 		}
@@ -1980,7 +1978,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
+	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.Key())
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.

@@ -317,10 +317,7 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 			s.PushToast(ToastError, "Failed to move thread", err.Error())
 			return
 		}
-		if src, ok := s.FindThread(threadID); ok {
-			src.Archived = true
-			s.Touch(DomainThreads)
-		}
+		s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Archived = true })
 		var offer func()
 		if res.TargetThread.ID != "" {
 			if res.TargetThread.HostID == "" && s.IsRemoteHost(targetHostID) {
@@ -330,7 +327,12 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 			if follow == nil || follow() {
 				open(res.TargetThread.ID)
 			} else {
-				offer = func() { open(res.TargetThread.ID) }
+				epoch := s.HubEpoch()
+				offer = func() {
+					if s.HubEpoch() == epoch { // The notice outlives a switch.
+						open(res.TargetThread.ID)
+					}
+				}
 			}
 		}
 		dest := s.HostDisplayName(targetHostID)
@@ -359,7 +361,17 @@ func (s *AppState) DeleteCaptain(run RunCall, captainID, title string, gone func
 		return
 	}
 	s.PushToast(ToastInfo, "Deleting Captain", title)
-	s.DeleteThread(run, captainID, func(err error) {
+	// Another client may make it a thread before the user answers about its sandbox.
+	still := func() bool {
+		th, ok := s.anyThread(captainID)
+		if ok && th.Kind == protocol.ThreadKindCaptain {
+			return true
+		}
+		s.PushToast(ToastInfo, "The thread has changed", "Nothing was done.")
+		return false
+	}
+	hub, run := s.OnHub(run)
+	s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: captainID}, still, func(err error) {
 		if err != nil {
 			s.PushToast(ToastError, "Failed to delete Captain", err.Error())
 			return

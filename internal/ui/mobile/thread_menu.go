@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,8 +27,8 @@ type threadMenu struct {
 // stay as they are while it shows, so that none moves under the finger. What
 // a tap does goes by the thread as it is then (threadMenuEntry).
 type threadMenuPage struct {
-	thread string         // its ID
-	entry  *threadMenuRow // of the menu that opened this page
+	thread string          // its ID
+	path   []threadMenuRow // the entries that led here
 	title  string
 	rows   []threadMenuRow
 	back   *threadMenuPage
@@ -56,15 +57,23 @@ func runOnHub(st *state.AppState, call func(ctx context.Context, hub state.Backe
 	run(15*time.Second, func(ctx context.Context) error { return call(ctx, hub) }, onDone)
 }
 
-// threadMenuEntry returns the entry was of a thread's menu as it would be now.
-// If the thread no longer has it, the user learns that nothing was done.
-func (s *Shell) threadMenuEntry(st *state.AppState, threadID string, was threadMenuRow) (threadMenuRow, bool) {
+// threadMenuEntry returns the entry of a thread's menu that path leads to, as
+// it would be now. If there is none any more, the user learns that nothing was
+// done.
+func (s *Shell) threadMenuEntry(st *state.AppState, threadID string, path ...threadMenuRow) (threadMenuRow, bool) {
+	var rows []threadMenuRow
 	if th, ok := chatThread(st, threadID); ok && !th.Archived {
-		for _, r := range threadMenuRows(st, s, *th) {
-			if r.key == was.key && r.title == was.title {
-				return r, true
-			}
+		rows = threadMenuRows(st, s, *th)
+	}
+	for i, was := range path {
+		at := slices.IndexFunc(rows, func(r threadMenuRow) bool { return r.key == was.key && r.title == was.title })
+		if at < 0 {
+			break
 		}
+		if i == len(path)-1 {
+			return rows[at], true
+		}
+		rows = rows[at].more().rows
 	}
 	st.PushToast(state.ToastInfo, "The thread has changed", "Nothing was done.")
 	return threadMenuRow{}, false
@@ -175,7 +184,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 						busy bool
 					}
 					here := func() screen {
-						return screen{s.ActiveTab, s.currentChatThreadID(st), s.ComposingNew || s.anySheetOpen()}
+						chat := s.currentChatThreadID(st)
+						writing := chat != "" && (strings.TrimSpace(s.DraftText) != "" || len(s.shownFiles()) > 0)
+						return screen{s.ActiveTab, chat, writing || s.ComposingNew || s.anySheetOpen() || st.Modal != nil}
 					}
 					// The menu is still on its way out.
 					was := here()
@@ -291,21 +302,15 @@ func renderThreadMenuPage(st *state.AppState, s *Shell, pg *threadMenuPage) {
 						Leading: func() { IconTile(r.icon, r.svg) }, Title: r.title, Subtitle: r.subtitle, Checked: r.checked, Chevron: r.more != nil,
 					}).OnClick(func() {
 						mygo.Haptics.Selection()
-						entry := pg.entry
-						if entry == nil {
-							entry = &r
-						}
-						now, ok := s.threadMenuEntry(st, pg.thread, *entry)
+						path := append(slices.Clone(pg.path), r)
+						now, ok := s.threadMenuEntry(st, pg.thread, path...)
 						if !ok {
 							m.open.Set(false)
 							return
 						}
-						if pg.entry != nil {
-							now = r
-						}
 						if now.more != nil {
 							next := now.more()
-							next.back, next.thread, next.entry = pg, pg.thread, entry
+							next.back, next.thread, next.path = pg, pg.thread, path
 							m.page.Set(next)
 							return
 						}
@@ -329,7 +334,7 @@ func renderThreadRename(st *state.AppState, s *Shell, pg *threadMenuPage) {
 		if title.Peek() == th.Title {
 			return
 		}
-		if _, ok := s.threadMenuEntry(st, pg.thread, *pg.entry); ok {
+		if _, ok := s.threadMenuEntry(st, pg.thread, pg.path...); ok {
 			st.RenameThread(th.ID, title.Peek())
 		}
 	}

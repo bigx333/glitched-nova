@@ -333,16 +333,15 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			ui.DynamicOn(func() takeoverKey {
 				_ = st.Track(state.DomainThreads, state.DomainData)
 				_ = s.track()
-				pendingReqs := st.PendingRequestsFor(threadID)
+				pendingReqs := st.RequestsShownIn(threadID)
 				if len(pendingReqs) == 0 {
+					delete(s.TakeoverShown, threadID)
 					return takeoverKey{}
 				}
-				activeIdx := s.ClarifyActiveIdx[threadID]
-				if activeIdx < 0 || activeIdx >= len(pendingReqs) {
-					activeIdx = 0
-				}
+				activeIdx := max(slices.IndexFunc(pendingReqs, func(r protocol.RuntimeRequest) bool { return r.Key() == s.TakeoverShown[threadID] }), 0)
+				s.TakeoverShown[threadID] = pendingReqs[activeIdx].Key()
 				return takeoverKey{
-					reqID:     pendingReqs[activeIdx].ID,
+					reqID:     pendingReqs[activeIdx].Key(),
 					kind:      pendingReqs[activeIdx].Kind,
 					minimized: s.TakeoverMinimized[threadID],
 					activeIdx: activeIdx,
@@ -352,7 +351,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				if tk.reqID == "" {
 					return
 				}
-				pendingReqs := st.PendingRequestsFor(threadID)
+				pendingReqs := st.RequestsShownIn(threadID)
 				if tk.activeIdx < 0 || tk.activeIdx >= len(pendingReqs) {
 					return
 				}
@@ -367,7 +366,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, 12, 30, 12), mygostyle.Gap(10)).
 						Children(func() {
 							if tk.minimized {
-								renderMobileTakeoverBar(s, p, threadID, req, tk.activeIdx, tk.total)
+								renderMobileTakeoverBar(st, s, p, threadID, req, tk.activeIdx, tk.total)
 								return
 							}
 							renderTakeoverCard(st, s, p, threadID, req, tk.activeIdx, tk.total)
@@ -1480,6 +1479,20 @@ func renderBackgroundRow(stop func()) {
 // --- Touch-Native Interactive Takeover Cards ---
 
 func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
+	if pendingCount > 1 && req.Kind != protocol.RequestKindClarify { // whose card has its own
+		turn := func(by int) func() {
+			return func() {
+				mygo.Haptics.Selection()
+				s.turnTakeover(st, threadID, req.Key(), by)
+				s.touch()
+			}
+		}
+		ui.Row().Key("m-takeover-turn-"+req.Key()).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, 4, 0, 16)).Children(func() {
+			Label(MetaStrong, fmt.Sprintf("Needs you %d/%d", pendingIdx+1, pendingCount), p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
+			mobileTakeoverIconButton("m-takeover-prev-"+req.Key(), "Previous", mobileChevronUpSVG, turn(-1))
+			mobileTakeoverIconButton("m-takeover-next-"+req.Key(), "Next", mobileChevronDnSVG, turn(1))
+		})
+	}
 	switch req.Kind {
 	case protocol.RequestKindPermission:
 		renderPermissionTakeover(st, s, p, threadID, req)
@@ -1492,7 +1505,10 @@ func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID 
 
 // takeoverCard draws the frame of a takeover: the Popover surface, radius 16,
 // its shadow, and the amber bar on the left edge that says it needs you.
-func takeoverCard(key string, p theme.Palette, content func()) {
+//
+// In another chat than that of the thread that asks, it first says which thread
+// that is and where it runs.
+func takeoverCard(st *state.AppState, s *Shell, key string, p theme.Palette, threadID string, req protocol.RuntimeRequest, content func()) {
 	card := ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 12, 14, 16), mygostyle.Gap(12))
 	theme.PopoverSurface(card, p).Style(mygostyle.Radius(takeoverRadius), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
 		ui.Box().Style(
@@ -1503,8 +1519,38 @@ func takeoverCard(key string, p theme.Palette, content func()) {
 			mygostyle.Width(3),
 			mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
 		).PassThrough(true)
+		renderRequestOrigin(st, s, threadID, req)
 		content()
 	})
+}
+
+// renderRequestOrigin names the crew thread that asks, as a link to it, and its
+// machine.
+func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req protocol.RuntimeRequest) {
+	if req.ThreadID == threadID {
+		return
+	}
+	ui.Dynamic(func() {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		title, place, _ := st.RequestOrigin(threadID, req)
+		p := theme.Current()
+		ui.Column().Key("m-req-origin-" + req.Key()).Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+			ButtonFrame("m-req-origin-open-"+req.Key(), ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: "Open thread " + title}, func(mygostyle.Color) {
+				Label(Meta, "Crew thread", p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				Label(MetaStrong, title, p.TextLink).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+			}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -12), mygostyle.Shrink(1)).OnClick(func() { s.openThread(st, req.ThreadID) })
+			Label(Meta, "Runs on "+place.NamedLabel(), p.TextSecondary)
+		})
+	})
+}
+
+// turnTakeover shows the card by places after the one of reqID.
+func (s *Shell) turnTakeover(st *state.AppState, threadID, reqID string, by int) {
+	reqs := st.RequestsShownIn(threadID)
+	if n := len(reqs); n > 0 {
+		i := slices.IndexFunc(reqs, func(r protocol.RuntimeRequest) bool { return r.Key() == reqID })
+		s.TakeoverShown[threadID] = reqs[((i+by)%n+n)%n].Key()
+	}
 }
 
 const takeoverRadius float32 = 16
@@ -1516,13 +1562,16 @@ func takeoverTitle(text string) ui.Element {
 
 // renderMobileTakeoverBar is the minimized takeover: "● Needs you i/N · <title>".
 // Tapping it or Expand restores the card with its drafts intact.
-func renderMobileTakeoverBar(s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, idx, total int) {
+func renderMobileTakeoverBar(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, idx, total int) {
 	expand := func() {
 		mygo.Haptics.Selection()
 		delete(s.TakeoverMinimized, threadID)
 		s.touch()
 	}
 	title := mobileTakeoverTitle(req)
+	if who, _, crew := st.RequestOrigin(threadID, req); crew {
+		title = who + " · " + title
+	}
 	bar := ui.Row().Key("m-takeover-bar-"+threadID).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.Padding(0, 4, 0, 16), mygostyle.Align(mygostyle.Center), mygostyle.Gap(6))
 	theme.PopoverSurface(bar, p).Style(mygostyle.Radius(theme.PillRadius)).Children(func() {
@@ -1583,20 +1632,20 @@ func mobileTakeoverMinimizeButton(s *Shell, p theme.Palette, threadID, reqID str
 func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	title := nonEmpty(req.Title, "Permission required")
 	summary := nonEmpty(req.Command, nonEmpty(req.Description, req.TargetPath))
-	reqID := req.ID
+	reqID := req.Key()
 	resolve := func(decision string) {
-		resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+		resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 			Decision: decision,
 		})
 	}
 
-	takeoverCard("perm-card-"+req.ID, p, func() {
+	takeoverCard(st, s, "perm-card-"+req.Key(), p, threadID, req, func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 			takeoverTitle(title).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			if req.ToolName != "" && req.ToolName != protocol.ToolCrossThreadSend {
 				Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: req.ToolName})
 			}
-			mobileTakeoverMinimizeButton(s, p, threadID, req.ID)
+			mobileTakeoverMinimizeButton(s, p, threadID, req.Key())
 		})
 
 		if summary != "" {
@@ -1654,7 +1703,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 		}
 	}
 
-	reqID := req.ID
+	reqID := req.Key()
 
 	ui.DynamicOn(func() int {
 		_ = s.track()
@@ -1710,7 +1759,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				if step > 0 {
 					s.ClarifyStep[reqID] = step - 1
 				} else if pendingCount > 1 {
-					s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
+					s.turnTakeover(st, threadID, reqID, -1)
 				} else {
 					s.ClarifyStep[reqID] = len(questions) - 1
 				}
@@ -1720,7 +1769,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				if step < len(questions)-1 {
 					s.ClarifyStep[reqID] = step + 1
 				} else if pendingCount > 1 {
-					s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
+					s.turnTakeover(st, threadID, reqID, 1)
 				} else {
 					s.ClarifyStep[reqID] = 0
 				}
@@ -1730,11 +1779,11 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 			counterIdx = pendingIdx + 1
 			counterTotal = pendingCount
 			onPrev = func() {
-				s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
+				s.turnTakeover(st, threadID, reqID, -1)
 				s.touch()
 			}
 			onNext = func() {
-				s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
+				s.turnTakeover(st, threadID, reqID, 1)
 				s.touch()
 			}
 		}
@@ -1744,7 +1793,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 
 		dismissClarify := func() {
 			mygo.Haptics.Selection()
-			resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+			resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
 				Decision: "dismiss",
 			})
 		}
@@ -1791,7 +1840,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				delete(s.ClarifyUseOther, dk)
 			}
 			delete(s.ClarifyStep, reqID)
-			resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+			resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 				Decision: "confirm",
 				Answers:  answers,
 			})
@@ -1851,9 +1900,9 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 			})
 		}
 
-		takeoverCard("clarify-card-"+req.ID, p, func() {
+		takeoverCard(st, s, "clarify-card-"+req.Key(), p, threadID, req, func() {
 			// 1. Header: "Needs you" + "1/N" | ^ / v cyclers, minimize, close
-			ui.Row().Key("m-clarify-hdr-"+req.ID).
+			ui.Row().Key("m-clarify-hdr-"+req.Key()).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(4), mygostyle.Margin(-4, 0, -4, 0)).
 				Children(func() {
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(6), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
@@ -1868,17 +1917,17 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 						theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", counterIdx, counterTotal), p.TextFaint)).Style(mygostyle.SingleLine(true))
 					})
 					if counterTotal > 1 {
-						mobileTakeoverIconButton("m-clarify-prev-"+req.ID, "Previous", mobileChevronUpSVG, func() {
+						mobileTakeoverIconButton("m-clarify-prev-"+req.Key(), "Previous", mobileChevronUpSVG, func() {
 							mygo.Haptics.Selection()
 							onPrev()
 						})
-						mobileTakeoverIconButton("m-clarify-next-"+req.ID, "Next", mobileChevronDnSVG, func() {
+						mobileTakeoverIconButton("m-clarify-next-"+req.Key(), "Next", mobileChevronDnSVG, func() {
 							mygo.Haptics.Selection()
 							onNext()
 						})
 					}
-					mobileTakeoverMinimizeButton(s, p, threadID, req.ID)
-					Button("m-clarify-close-"+req.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Close"}).
+					mobileTakeoverMinimizeButton(s, p, threadID, req.Key())
+					Button("m-clarify-close-"+req.Key(), ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Close"}).
 						OnClick(dismissClarify)
 				})
 
@@ -1983,21 +2032,28 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 	title := nonEmpty(req.Title, "Credentials needed")
 	envFile := nonEmpty(req.EnvFile, ".env")
 
-	takeoverCard("env-card-"+req.ID, p, func() {
+	takeoverCard(st, s, "env-card-"+req.Key(), p, threadID, req, func() {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 				takeoverTitle(title).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-				mobileTakeoverMinimizeButton(s, p, threadID, req.ID)
+				mobileTakeoverMinimizeButton(s, p, threadID, req.Key())
 			})
 			if req.Description != "" {
 				Label(Body, req.Description, p.TextSecondary)
 			}
-			Label(Meta, fmt.Sprintf("Saved to git-ignored %s. Values are never exposed to the model.", envFile), p.TextMuted)
+			note := fmt.Sprintf("Saved to git-ignored %s. Values are never exposed to the model.", envFile)
+			if req.ThreadID != threadID {
+				note = state.CrewSecretNote
+				if req.EnvFile != "" {
+					note += " Also written to git-ignored " + req.EnvFile + " in its folder."
+				}
+			}
+			Label(Meta, note, p.TextMuted)
 		})
 
 		for _, field := range req.EnvFields {
 			f := field
-			dKey := req.ID + ":" + f.Key
+			dKey := req.Key() + ":" + f.Key
 			valPtr := s.envDraftPtr(dKey, f.DefaultVal)
 			valSig := s.envDraftSig(dKey, f.DefaultVal)
 
@@ -2068,7 +2124,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 		}
 
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
-			reqID := req.ID
+			reqID := req.Key()
 			Button("env-save-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Save secrets"}).
 				Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 				Disabled(func() bool {
@@ -2100,11 +2156,11 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 						delete(s.envDraftSigs, dKey)
 						delete(s.EnvRevealed, dKey)
 					}
-					scope := s.EnvScopes[reqID]
-					if scope == "" {
-						scope = protocol.EnvScopeProject
+					scope := protocol.EnvScopeProject
+					if req.ThreadID != threadID { // a crew thread's alone
+						scope = protocol.EnvScopeThread
 					}
-					resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+					resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 						Decision:    "submit",
 						EnvValues:   vals,
 						EnvScope:    scope,
@@ -2121,7 +2177,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 						delete(s.envDraftSigs, dKey)
 						delete(s.EnvRevealed, dKey)
 					}
-					resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+					resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
 						Decision: "later",
 					})
 				})
@@ -2138,15 +2194,11 @@ func resolveMobileRequest(
 	if st == nil || reqID == "" {
 		return
 	}
+	answer := st.AnswerParams(threadID, reqID, res)
 	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
 	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, Resolution: res})
-	}, func(err error) {
-		if err != nil {
-			takeBack()
-			st.TellAnswerLost()
-		}
-	})
+		return st.Backend.ResolveRequest(ctx, answer)
+	}, func(err error) { st.AnswerDone(err, takeBack) })
 }
 
 // --- Glitched Touch Composer ---
@@ -2222,6 +2274,10 @@ func renderTouchComposer(
 		isPending = st.PendingLaunch(threadID) != nil
 		isWorking = th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 		return provID, modelID, effort, speed, perm, hostID, projID, th, isCaptain, isPending, isWorking
+	}
+
+	if threadID == "" {
+		s.watchNewThread(st)
 	}
 
 	send := func(busyDelivery string) {
@@ -2381,10 +2437,20 @@ func renderTouchComposer(
 				}
 				return hostName + " · Scratch workspace"
 			}
+			noteFn := func() string {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				return s.newThreadNote(st)
+			}
 			bar := ui.Row().Key("mobile-project-host-bar").
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
 				Role(ui.RoleButton).
-				Label(func() string { return "Project and host " + ctxTextFn() }).
+				Label(func() string {
+					if threadID == "" {
+						return "Project and host " + ctxTextFn() + " · " + noteFn()
+					}
+					return "Project and host " + ctxTextFn()
+				}).
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					s.ProjectSheetOpen = true
@@ -2392,13 +2458,13 @@ func renderTouchComposer(
 					s.touch()
 				})
 			PressFill(bar, theme.Palette{}).Children(func() {
-				LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(
-					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }),
-					mygostyle.SingleLine(true),
-					mygostyle.Grow(1),
-					mygostyle.Basis(0),
-					mygostyle.MinWidth(0),
-				)
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+					ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
+					LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+					if threadID == "" {
+						LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+					}
+				})
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads)
 					_ = s.track()
@@ -2652,7 +2718,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	}
 	canSendFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		return draftedFn() && st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID)
+		return draftedFn() && st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && (threadID != "" || !s.checkingProject(st))
 	}
 	stopFn := func() bool { return !draftedFn() && workingFn() }
 	stop := func() {
@@ -2930,7 +2996,8 @@ func sendMobileMessage(
 		if title == "" {
 			title = "New thread"
 		}
-		params := protocol.ThreadCreateParams{
+		// It has no title: another thread of that title would share its worktree.
+		params := s.completeNewThread(st, protocol.ThreadCreateParams{
 			HostID:         launchHostID,
 			ProjectID:      projectID,
 			ProviderID:     providerID,
@@ -2940,7 +3007,7 @@ func sendMobileMessage(
 			PermissionMode: perm,
 			InitialPrompt:  text,
 			AttachmentIDs:  attachmentIDs(atts),
-		}
+		})
 		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
 		return
 	}
@@ -3077,7 +3144,7 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 					ui.Dynamic(func() {
 						_ = st.Track(state.DomainThreads, state.DomainData)
 						_ = s.track()
-						curProv, curModel, _, _, hostID, th := configOf()
+						curProv, curModel, _, _, hostID, _ := configOf()
 						models := availableModels(st, hostID, s.ModelProviderFilter)
 						Group(func() {
 							for _, m := range models {
@@ -3089,7 +3156,7 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 									Checked:  mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv),
 								}).OnClick(func() {
 									mygo.Haptics.Selection()
-									nextSpeed := s.DraftSpeed
+									_, _, _, nextSpeed, _, th := configOf()
 									if nextSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, nextSpeed) {
 										nextSpeed = protocol.ModelSpeedStandard
 									}
@@ -3200,13 +3267,13 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_ = s.track()
 					curP := theme.Current()
-					threadID := s.currentChatThreadID(st)
-					var th *protocol.Thread
-					if threadID != "" {
-						if found, ok := chatThread(st, threadID); ok {
-							th = found
+					shown := func() *protocol.Thread {
+						if found, ok := chatThread(st, s.currentChatThreadID(st)); ok {
+							return found
 						}
+						return nil
 					}
+					th := shown()
 					_, _, _, _, curPerm, _, _ := activeComposerConfig(st, s, th)
 					if th != nil && th.Kind == protocol.ThreadKindCaptain {
 						curPerm = st.CaptainAccess(th)
@@ -3230,6 +3297,7 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 								mygo.Haptics.Selection()
 								s.AccessSheetOpen = false
 								s.accessSheetSig.Set(false)
+								th := shown()
 								if th != nil && th.Kind == protocol.ThreadKindCaptain {
 									// Not in the draft, which the next new chat starts with.
 									st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &o.mode}, func(func(*protocol.Thread)) {})
@@ -4157,7 +4225,9 @@ func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID,
 		s.DraftHostID = hostID
 		s.ProjectActionStatus = ""
 		s.ProjectActionIsErr = false
-		s.DraftProviderID, s.DraftModelID = listedMobileModel(st, hostID, s.DraftProviderID, s.DraftModelID)
+		if s.DraftProviderID != "" || s.DraftModelID != "" {
+			s.DraftProviderID, s.DraftModelID = listedMobileModel(st, hostID, s.DraftProviderID, s.DraftModelID)
+		}
 		s.touch()
 	})
 }
@@ -4927,6 +4997,9 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 // is nil, which the hub gets with its first message.
 func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p protocol.ThreadUpdateParams) {
 	if st == nil || th == nil {
+		if s.DraftSettingsOf != "" && s.ActiveThreadID == "" {
+			s.forgetPicks()
+		}
 		s.editDraftSettings(func(t *protocol.Thread) { state.ApplyThreadSettings(t, p) })
 	} else {
 		p.ID = th.ID
@@ -4977,6 +5050,10 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	perm = s.DraftPermission
 	hostID = s.DraftHostID
 	projID = s.DraftProjectID
+	if th == nil && st != nil && s.currentChatThreadID(st) == "" {
+		p := s.newThreadParams(st)
+		provID, modelID, effort, speed, perm = p.ProviderID, p.ModelID, p.Effort, p.Speed, p.PermissionMode
+	}
 
 	if th != nil {
 		if th.ProviderID != "" {

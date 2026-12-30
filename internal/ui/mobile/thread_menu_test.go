@@ -262,32 +262,110 @@ func TestThreadMenuEndsWithItsHub(t *testing.T) {
 }
 
 // The thread opens on its new machine if the user stayed where they asked for
-// the move, else a notice offers it.
+// the move and is not writing there, else a notice offers it.
 func TestThreadMenuFollowsAMoveOnlyFromTheSamePlace(t *testing.T) {
-	for _, left := range []bool{false, true} {
+	for name, c := range map[string]struct {
+		inChat, follows bool
+		meanwhile       func(*state.AppState, *Shell)
+	}{
+		"stayed in the list": {false, true, func(*state.AppState, *Shell) {}},
+		"stayed in the chat": {true, true, func(*state.AppState, *Shell) {}},
+		"another tab":        {false, false, func(_ *state.AppState, sh *Shell) { sh.ActiveTab = TabIssues }},
+		"a reply":            {true, false, func(_ *state.AppState, sh *Shell) { sh.DraftText = "Wait" }},
+		"a question":         {true, false, func(st *state.AppState, _ *Shell) { st.Confirm("Sure?", "", "Yes", func() {}) }},
+	} {
 		be, st, sh, tt := menuPhone(t)
-		moved := protocol.Thread{ID: "th-2", Title: "Deploy mobile shell", HostID: "host-boat-1"}
+		if c.inChat {
+			sh.openThread(st, "th-1")
+		}
 		be.moveHost = func() protocol.ThreadMoveHostResult {
-			if left {
-				sh.ActiveTab = TabIssues
-			}
-			return protocol.ThreadMoveHostResult{TargetThread: moved}
+			c.meanwhile(st, sh)
+			return protocol.ThreadMoveHostResult{TargetThread: protocol.Thread{ID: "th-2", Title: "Deploy mobile shell", HostID: "host-boat-1"}}
 		}
 		sh.openThreadMenu(st, "th-1")
 		advanceFrames(tt, time.Second)
 		press(t, tt, "Move to Machine / Sandbox")
 		tapByLabel(t, tt, "boat-worker")
-		if got := sh.ActiveThreadID; (got == "th-2") == left {
-			t.Fatalf("left %v: on %q", left, got)
+		if got := sh.ActiveThreadID; (got == "th-2") != c.follows {
+			t.Fatalf("%s: on %q", name, got)
 		}
-		toast := st.Toasts[len(st.Toasts)-1]
-		if (toast.ActionLabel == "Open") != left {
-			t.Fatalf("left %v: toast %+v", left, toast)
+		if st.Modal != nil {
+			st.Modal = nil
+			st.Touch(state.DomainModal)
 		}
-		if left {
-			if toast.OnAction(); sh.ActiveThreadID != "th-2" {
-				t.Fatal("Open must open it")
+		advanceFrames(tt, time.Second)
+		if _, ok := tt.Find("Open"); ok == c.follows {
+			t.Fatalf("%s: the notice offers to open it: %v", name, ok)
+		}
+		if !c.follows {
+			if tapByLabel(t, tt, "Open"); sh.ActiveThreadID != "th-2" || len(st.Toasts) != 0 {
+				t.Fatalf("%s: Open led to %q, toasts %+v", name, sh.ActiveThreadID, st.Toasts)
 			}
+		}
+	}
+}
+
+// The notice of a move outlives a switch to another hub; its button then opens
+// nothing.
+func TestMoveNoticeStaysWithItsHub(t *testing.T) {
+	be, st, _, _ := menuPhone(t)
+	be.moveHost = func() protocol.ThreadMoveHostResult {
+		return protocol.ThreadMoveHostResult{TargetThread: protocol.Thread{ID: "th-2"}}
+	}
+	st.MoveThreadToHost(phoneRunCall(st), "th-1", "host-boat-1", func(id string) { t.Error("opened", id) }, func() bool { return false })
+	st.ResetForHubSwitch()
+	st.Toasts[0].OnAction()
+}
+
+// A choice on a second page goes by what is there at the tap.
+func TestThreadMenuChecksTheChoice(t *testing.T) {
+	open := func(taps ...string) (*mockMobileBackend, *state.AppState, *Shell, *ui.Tester) {
+		be, st, sh, tt := menuPhone(t)
+		sh.openThreadMenu(st, "th-1")
+		advanceFrames(tt, time.Second)
+		for _, l := range taps {
+			press(t, tt, l)
+		}
+		return be, st, sh, tt
+	}
+	be, st, _, tt := open("Move to Machine / Sandbox")
+	st.Hosts[1].Status = protocol.HostStatusError
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "h2", Name: "other", Kind: protocol.HostKindSandbox})
+	tapByLabel(t, tt, "boat-worker")
+	if len(be.rpcCalls) != 0 || st.Toasts[0].Title != "The thread has changed" {
+		t.Fatalf("calls %+v, toasts %+v", be.rpcCalls, st.Toasts)
+	}
+	be, st, _, tt = open("Move to Project", "capy-swarm")
+	st.Projects[0].DefaultBranch = "trunk"
+	tapByLabel(t, tt, "New worktree")
+	if len(be.updated) != 1 || *be.updated[0].BaseBranch != "trunk" {
+		t.Fatalf("sent %+v", be.updated)
+	}
+	be, st, sh, tt := open("Move to Project", "capy-swarm")
+	st.Projects = nil
+	tapByLabel(t, tt, "New worktree")
+	if len(be.updated) != 0 || sh.threadMenu.open.Peek() {
+		t.Fatalf("sent %+v", be.updated)
+	}
+}
+
+// The Snooze sheet leaves a thread alone that became a Captain meanwhile.
+func TestSnoozeSheetChecksTheThread(t *testing.T) {
+	for _, prefix := range []string{"Later today", "Settle"} {
+		be, st, sh, tt := menuPhone(t)
+		tt.Resize(390, 844)
+		sh.openThreadMenu(st, "th-1")
+		advanceFrames(tt, time.Second)
+		press(t, tt, "Snooze")
+		st.Threads[0].Kind = protocol.ThreadKindCaptain
+		all := tt.AccessAll()
+		i := slices.IndexFunc(all, func(a ui.AccessInfo) bool { return strings.HasPrefix(a.Name, prefix+", ") })
+		if i < 0 {
+			t.Fatalf("no %q", prefix)
+		}
+		press(t, tt, all[i].Name)
+		if len(be.updated) != 0 || sh.anySheetOpen() || st.Toasts[0].Title != "The thread has changed" {
+			t.Fatalf("%s: sent %+v, toasts %+v", prefix, be.updated, st.Toasts)
 		}
 	}
 }

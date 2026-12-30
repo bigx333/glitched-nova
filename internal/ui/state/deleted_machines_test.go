@@ -141,3 +141,21 @@ func TestThreadsOfADeletedMachineAreMarked(t *testing.T) {
 		t.Errorf("left: %+v %+v", st.Threads, st.DeletedMachines)
 	}
 }
+
+// A Captain that another client made a thread while the question about its
+// sandbox was open is not deleted.
+func TestDeleteCaptainChecksAgainAfterTheSandboxQuestion(t *testing.T) {
+	for _, demoted := range []bool{false, true} {
+		be := &deletingBackend{preview: protocol.SandboxDeletePreview{Name: "blue-box"}}
+		st := NewAppState(be)
+		st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain})
+		st.DeleteCaptain(runNow, "cap", "Cap", nil)
+		if demoted {
+			st.UpdateThreadCopies("cap", func(th *protocol.Thread) { th.Kind = protocol.ThreadKindThread })
+		}
+		st.Modal.OnConfirm()
+		if got := len(be.threads) == 2; got == demoted {
+			t.Fatalf("demoted %v: calls %+v", demoted, be.threads)
+		}
+	}
+}

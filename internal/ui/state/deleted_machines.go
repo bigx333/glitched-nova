@@ -71,10 +71,12 @@ type RunCall func(timeout time.Duration, work func(ctx context.Context) error, d
 // refuses, and the user is asked first. done isn't called when they decline.
 func (s *AppState) DeleteThread(run RunCall, id string, done func(err error)) {
 	hub, run := s.OnHub(run)
-	s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: id}, done)
+	s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: id}, nil, done)
 }
 
-func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDeleteParams, done func(err error)) {
+// deleteThread asks again if a sandbox goes too. still, if set, says whether
+// the thread is to be deleted when the user has answered.
+func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDeleteParams, still func() bool, done func(err error)) {
 	run(SandboxDeleteTimeout, func(ctx context.Context) error {
 		err := hub.DeleteThread(ctx, p)
 		if errors.Is(err, ErrBackendUnavailable) {
@@ -84,7 +86,10 @@ func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDelet
 	}, func(err error) {
 		if ask := protocol.SandboxDeletesToConfirm(err); len(ask) > 0 {
 			s.ConfirmSandboxDeletes("this thread", ask, func(allowLoss bool) {
-				s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: p.ID, DeleteSandbox: true, AllowHistoryLoss: allowLoss}, done)
+				if still != nil && !still() {
+					return
+				}
+				s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: p.ID, DeleteSandbox: true, AllowHistoryLoss: allowLoss}, still, done)
 			})
 			return
 		}

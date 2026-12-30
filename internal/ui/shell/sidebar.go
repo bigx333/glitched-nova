@@ -983,13 +983,13 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	dragSidebarThread(row, DragSidebarThread{ThreadID: capThread.ID, GroupKey: captainsGroupKey, FolderID: capThread.FolderID, IsCaptain: true}, dragging)
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
-	captainNeedsYou := st.NeedsYou(capThread)
-	needsAttention := captainNeedsYou || len(crewNeedYou) > 0
+	captainNeedsYou := st.NeedsYouItself(capThread)
+	needsAttention := len(crewNeedYou) > 0 || st.NeedsYou(capThread)
 	attentionLabel := ""
 	if captainNeedsYou {
 		attentionLabel = st.AttentionLabel(capThread)
 	} else if needsAttention {
-		attentionLabel = crewNeedsYouLabel(len(crewNeedYou))
+		attentionLabel = crewNeedsYouLabel(max(len(crewNeedYou), 1)) // or a thread that crew started
 	}
 	if isError {
 		tipDetail := errMsg
@@ -997,7 +997,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			tipDetail = "Captain run failed."
 		}
 		row.Tooltip(tipDetail + "\n" + state.ErrorRecoveryHint(errMsg))
-	} else if captainNeedsYou {
+	} else if captainNeedsYou || needsAttention && len(crewNeedYou) == 0 {
 		row.Tooltip(st.AttentionTooltip(capThread))
 	} else if needsAttention {
 		row.Tooltip(crewNeedsYouTooltip(st, crewNeedYou))
@@ -1533,6 +1533,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
 		row.Tooltip(st.AttentionTooltip(th))
+	} else if tip := st.ThreadErrorTooltip(th); tip != "" {
+		row.Tooltip(tip)
 	}
 
 	titleColor := p.TextSecondary
@@ -2353,6 +2355,8 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
 	if needsAttention {
 		row.Tooltip(st.AttentionTooltip(th))
+	} else if tip := st.ThreadErrorTooltip(th); tip != "" {
+		row.Tooltip(tip)
 	}
 
 	confirmation, ink := fx.confirmation(p)

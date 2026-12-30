@@ -1004,8 +1004,21 @@ type RequestCollectResult struct {
 }
 
 type RequestResolveParams struct {
-	ID         string                   `json:"id"`
+	ID string `json:"id"`
+	// ThreadID is the thread that asks and HostID its machine, as the app knows
+	// them. Machines may use the same ID, so the answer is refused if they don't
+	// fit it. Older apps send neither.
+	ThreadID   string                   `json:"threadId,omitempty"`
+	HostID     string                   `json:"hostId,omitempty"`
 	Resolution RuntimeRequestResolution `json:"resolution"`
+}
+
+// RequestResolveResult is the request as it is now.
+type RequestResolveResult struct {
+	RuntimeRequest
+	// AlreadyAnswered is set when the request was closed before this answer came,
+	// which then does nothing.
+	AlreadyAnswered bool `json:"alreadyAnswered,omitempty"`
 }
 
 // --- folder.* ---
