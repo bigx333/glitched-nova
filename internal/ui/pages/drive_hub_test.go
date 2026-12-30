@@ -76,6 +76,8 @@ func TestDriveDraftOfAFileThatIsGone(t *testing.T) {
 		t.Fatalf("replaced a new file: %q", bk.files)
 	}
 	st.Modal = nil
+	st.Touch(state.DomainModal)
+	tt.Frame()
 	delete(bk.files, "b.md")
 	click(t, tt, "Save Version")
 	if bk.files["b.md"] != "mine" {

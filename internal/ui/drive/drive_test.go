@@ -24,7 +24,7 @@ type fakeHub struct {
 	text    string              // of every file, and its digest
 }
 
-func (h *fakeHub) Call(_ context.Context, method string, _, result any) error {
+func (h *fakeHub) Call(_ context.Context, method string, params, result any) error {
 	h.calls++
 	var answer any
 	switch method {
@@ -47,7 +47,8 @@ func (h *fakeHub) Call(_ context.Context, method string, _, result any) error {
 		answer = protocol.FileContent{Content: h.text, SHA256: h.text}
 	case protocol.MethodDriveWrite:
 		h.version++
-		answer = protocol.DriveEntry{Path: "1.md", SHA256: "saved"}
+		h.text = params.(protocol.DriveWriteParams).Content
+		answer = protocol.DriveEntry{Path: "1.md", SHA256: h.text}
 	case protocol.MethodDriveSyncMount:
 		answer = protocol.DriveSyncMountResult{Path: "/drive", Mounted: true}
 	}
@@ -303,10 +304,7 @@ func TestLateReadDoesNotCount(t *testing.T) {
 		hub.during = func(string) { hub.during = nil; tc.change(hub, st, ds) }
 		ds.FetchFile(st, "vol", "1.md", false)
 		ds.FetchFile(st, "vol", "1.md", false) // as it is shown again
-		if name == "a save" {
-			hub.text = "saved"
-		}
-		if got := ds.Contents["vol"]["1.md"]; got == "old" && name == "a save" || got != tc.want && name != "a save" || ds.Loading(st, key) {
+		if got := ds.Contents["vol"]["1.md"]; got != tc.want || ds.Loading(st, key) {
 			t.Errorf("%s: shows %q, loading %v", name, got, ds.Loading(st, key))
 		}
 	}
