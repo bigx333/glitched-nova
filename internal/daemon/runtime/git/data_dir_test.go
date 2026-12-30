@@ -544,21 +544,30 @@ func TestDataDirIsNotPushedWithOtherParents(t *testing.T) {
 func TestDataDirIsNotPushedByAnotherName(t *testing.T) {
 	ctx := context.Background()
 	d, clean, secret := newPushRepo(t)
+	d.git("update-ref", "refs/heads/HEAD", secret)
 	for _, src := range []string{"HEAD", "@", clean} {
 		if err := d.run.Push(ctx, d.top, "", src+":refs/heads/fine", false); err != nil {
 			t.Errorf("push of %s: %v", src, err)
 		}
-		branch := "refs/heads/" + strings.Replace(src, "@", "HEAD", 1)
-		d.git("update-ref", branch, secret)
-		d.wantRefused("push of "+src, d.run.Push(ctx, d.top, "", src+":refs/heads/out", false))
-		d.git("update-ref", "-d", branch)
+	}
+	d.git("update-ref", "refs/heads/"+clean, secret)
+	d.wantRefused("push of an ID", d.run.Push(ctx, d.top, "", "main~0:refs/heads/out", false))
+	d.wantRefused("push of a branch like an ID", d.run.Push(ctx, d.top, "", clean+":refs/heads/out", false))
+	d.git("update-ref", "refs/heads/refs/heads/main", secret)
+	if err := d.run.Push(ctx, d.top, "", "main:refs/heads/out", false); err == nil {
+		t.Error("git took a name that two branches have")
+	}
+	for _, name := range []string{"HEAD", clean, "refs/heads/main"} {
+		d.git("update-ref", "-d", "refs/heads/"+name)
 	}
 	// A submodule's commit that is in this repository.
 	d.git("update-index", "--add", "--cacheinfo", "160000,"+secret+",link")
 	d.git("commit", "-q", "-m", "link")
 	d.wantRefused("push of a link", d.run.Push(ctx, d.top, "", "HEAD:link:refs/heads/out", false))
-	d.git("config", "remote.origin.push", secret+":refs/heads/out")
-	d.wantRefused("push of what the remote's setting names", d.run.Push(ctx, d.top, "", "", false))
+	for _, spec := range []string{secret + ":refs/heads/out", "HEAD:link:refs/heads/out"} {
+		d.git("config", "remote.origin.push", spec)
+		d.wantRefused("push by the setting "+spec, d.run.Push(ctx, d.top, "", "", false))
+	}
 	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine" {
 		t.Errorf("sent %q", got)
 	}

@@ -416,7 +416,10 @@ func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote,
 	}
 	var env map[string]string
 	if rel != "" { // The check goes by what is stored, so the push has to, too.
-		ref, env = r.lookedUp(ctx, dir, ref), storedHistory
+		if ref, err = r.plainPush(ctx, dir, ref); err != nil {
+			return err
+		}
+		env = storedHistory
 	}
 	if err := r.RefusePush(ctx, dir, remote, ref); err != nil {
 		return err

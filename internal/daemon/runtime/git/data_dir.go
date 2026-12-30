@@ -478,61 +478,55 @@ func (r *Runner) pushSubmodules(ctx context.Context, dir string) ([]string, erro
 	return nil, nil
 }
 
-// lookedUp returns ref with the object that its source stands for, if that is an
-// expression such as HEAD~1. Replacements and grafts can change what it stands
-// for, and the push goes without them. A name stays: git goes by it to choose
-// the remote branch and the upstream.
-func (r *Runner) lookedUp(ctx context.Context, dir, ref string) string {
-	src := pushSource(ref)
-	if !strings.ContainsAny(src, "~^:") && !strings.Contains(src, "@{") {
-		return ref
+// plainPush returns ref with a source that means one thing only, to git push and
+// to the check: the full name of a branch or tag, by which git chooses the
+// remote branch and the upstream, or else the ID of the object. It refuses what
+// it can't name so.
+func (r *Runner) plainPush(ctx context.Context, dir, ref string) (string, error) {
+	src, to, hasTo := strings.Cut(strings.TrimPrefix(ref, "+"), ":")
+	if src == "" {
+		return ref, nil // All branches, or one to delete.
 	}
-	id, err := r.ResolveRev(ctx, dir, src)
-	if err != nil {
-		return ref // The check says what is wrong with it.
+	if strings.Contains(to, ":") {
+		return "", fmt.Errorf("%w: %q can't be checked, so nothing was pushed", ErrDataDir, ref)
 	}
-	return strings.Replace(ref, src, id, 1)
+	plain := r.plainRef(ctx, dir, src)
+	if plain == "" {
+		id, err := r.ResolveRev(ctx, dir, src)
+		if err != nil {
+			return "", fmt.Errorf("%w: only commits can be pushed where it is in the repository: %w", ErrDataDir, err)
+		}
+		// git push would prefer a branch that is called like the ID.
+		like, err := r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "refs/"+id, "refs/heads/"+id, "refs/tags/"+id, "refs/remotes/"+id)
+		if err != nil || like != "" {
+			return "", errors.Join(fmt.Errorf("%w: %q can't be checked, so nothing was pushed", ErrDataDir, ref), err)
+		}
+		plain = id
+	}
+	if hasTo {
+		plain += ":" + to
+	}
+	if strings.HasPrefix(ref, "+") {
+		plain = "+" + plain
+	}
+	return plain, nil
 }
 
-// pushSource returns what a refspec takes the commits from. git splits it at
-// the last colon.
-func pushSource(ref string) string {
-	ref = strings.TrimPrefix(ref, "+")
-	if i := strings.LastIndex(ref, ":"); i >= 0 {
-		return ref[:i]
+// plainRef returns the full name of the branch or tag src, or "" if it is none.
+func (r *Runner) plainRef(ctx context.Context, dir, src string) string {
+	if src == "HEAD" || src == "@" {
+		name, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--quiet", "HEAD")
+		return name
 	}
-	return ref
-}
-
-// pushSources returns all that git push could take src for. Before HEAD or the
-// ID of a commit, it takes a branch that is called so.
-func (r *Runner) pushSources(ctx context.Context, dir, src string) ([]string, error) {
-	if src == "@" {
-		src = "HEAD"
-	}
-	names := []string{src, "refs/" + src, "refs/tags/" + src, "refs/heads/" + src, "refs/remotes/" + src, "refs/remotes/" + src + "/HEAD"}
-	out, err := r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "--format=%(objectname) %(refname)")
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for _, line := range strings.Split(out, "\n") {
-		if id, name, _ := strings.Cut(line, " "); slices.Contains(names, name) {
-			ids = append(ids, id)
+	for _, name := range []string{"refs/heads/" + src, "refs/tags/" + src, src} {
+		if !strings.HasPrefix(name, "refs/") {
+			continue
+		}
+		if _, err := r.RunText(ctx, dir, PriorityInteractive, nil, "show-ref", "--verify", "--quiet", name); err == nil {
+			return name
 		}
 	}
-	id, err := r.RunText(ctx, dir, PriorityInteractive, storedHistory, "rev-parse", "--verify", "--end-of-options", src)
-	if err == nil {
-		ids = append(ids, id)
-	} else if len(ids) == 0 {
-		return nil, err
-	}
-	for _, id := range ids {
-		if _, err := r.RunText(ctx, dir, PriorityInteractive, storedHistory, "rev-parse", "--verify", "--end-of-options", id+"^{commit}"); err != nil {
-			return nil, err
-		}
-	}
-	return ids, nil
+	return ""
 }
 
 // RefusePush refuses to push ref from dir, or what git would push if it is "",
@@ -543,36 +537,32 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 		return err
 	}
 	ref = strings.TrimPrefix(ref, "+")
-	var named, srcs []string
-	switch src := pushSource(ref); {
+	src, _, _ := strings.Cut(ref, ":")
+	switch {
 	case src != "":
-		named = []string{src}
 	case strings.HasPrefix(ref, ":") && ref != ":":
 		return nil // It deletes a branch.
 	default:
-		named = []string{"HEAD"}
+		src = "HEAD"
 		mode, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "push.default")
 		refs, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get-all", "remote."+remote+".push")
 		mirror, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "remote."+remote+".mirror")
 		if ref == ":" || mode == "matching" || refs != "" || mirror != "" {
-			srcs, named = []string{"--all"}, nil
-			for _, spec := range strings.Split(refs, "\n") { // They can name a commit that no branch has.
-				if src := pushSource(spec); src != "" && src[0] != '^' && !strings.Contains(src, "*") {
-					named = append(named, src)
-				}
+			src = "--all"
+		}
+		for _, spec := range strings.Split(refs, "\n") {
+			from, to, _ := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
+			all := from == "" || from[0] == '^' || strings.Contains(from, "*")
+			if strings.Contains(to, ":") || !all && r.plainRef(ctx, dir, from) == "" {
+				return fmt.Errorf("%w: %q in the settings of %s can't be checked, so nothing was pushed", ErrDataDir, spec, remote)
 			}
 		}
 	}
-	kinds := ""
-	if len(srcs) > 0 {
+	kinds := "commit"
+	if src == "--all" {
 		kinds, err = r.RunText(ctx, dir, PriorityInteractive, nil, "for-each-ref", "--format=%(objecttype)%(*objecttype)")
-	}
-	for _, src := range named {
-		if err == nil {
-			var ids []string
-			ids, err = r.pushSources(ctx, dir, src)
-			srcs = append(srcs, ids...)
-		}
+	} else {
+		_, err = r.commitOf(ctx, dir, src)
 	}
 	if err != nil {
 		return fmt.Errorf("%w: only commits can be pushed where it is in the repository: %w", ErrDataDir, err)
@@ -585,13 +575,13 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 	// Git LFS sends its files on its own, whatever the remote has. It goes by the
 	// history that git shows, and a push by the one that is stored.
 	for _, env := range []map[string]string{nil, storedHistory} {
-		if err := r.refuseLFS(ctx, dir, env, rel, srcs); err != nil {
+		if err := r.refuseLFS(ctx, dir, env, rel, src); err != nil {
 			return err
 		}
 	}
 	list := func(has string) (string, error) {
 		out, _, err := r.RunWithStdin(ctx, dir, PriorityInteractive, storedHistory, strings.NewReader(has),
-			slices.Concat([]string{"rev-list", "--full-history", "--max-count=1", "--ignore-missing", "--stdin"}, srcs, []string{"--", onlyDataDir(rel)})...)
+			"rev-list", "--full-history", "--max-count=1", "--ignore-missing", "--stdin", src, "--", onlyDataDir(rel))
 		return strings.TrimSpace(string(out)), err
 	}
 	out, err := list("")
@@ -629,14 +619,14 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 // another history than the one it sends.
 var storedHistory = map[string]string{"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": os.DevNull}
 
-// refuseLFS refuses a push of srcs if a file of the data folder in its history
+// refuseLFS refuses a push of src if a file of the data folder in its history
 // is stored with Git LFS. In git, such a file is a small text with its hash.
-func (r *Runner) refuseLFS(ctx context.Context, dir string, env map[string]string, rel string, srcs []string) error {
+func (r *Runner) refuseLFS(ctx context.Context, dir string, env map[string]string, rel, src string) error {
 	run := func(stdin string, args ...string) (string, error) {
 		out, _, err := r.RunWithStdin(ctx, dir, PriorityInteractive, env, strings.NewReader(stdin), args...)
 		return string(out), err
 	}
-	commits, err := run("", slices.Concat([]string{"rev-list", "--full-history"}, srcs, []string{"--", onlyDataDir(rel)})...)
+	commits, err := run("", "rev-list", "--full-history", src, "--", onlyDataDir(rel))
 	if err != nil || commits == "" {
 		return err
 	}
