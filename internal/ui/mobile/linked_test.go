@@ -358,6 +358,12 @@ func TestPhoneCaptainsMove(t *testing.T) {
 	if strings.Contains(menuKeys(rows()), "project") {
 		t.Error("a Captain is offered projects that there are none of")
 	}
+	// Machines that didn't answer may have some: the menu can ask again.
+	st.Hosts = []protocol.Host{{ID: "attic", Name: "Attic", Kind: protocol.HostKindMachine, Enabled: true}}
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"other"}})
+	if got := menuKeys(entry("project").rows); got != "unanswered" {
+		t.Errorf("without an answer a Captain is offered %q", got)
+	}
 }
 
 type crewHub struct {

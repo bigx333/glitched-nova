@@ -102,7 +102,7 @@ func (s *Shell) messageMarkdown(view func(*markdown.Options)) {
 	s.markdownView(func(o *markdown.Options) {
 		view(&markdown.Options{
 			Theme: o.Theme, WrapCode: o.WrapCode, CodeBlock: o.CodeBlock, Code: o.Code,
-			InlineLink: o.InlineLink, CodeLink: o.CodeLink, OnLink: o.OnLink, ShareSelection: true,
+			InlineLink: o.InlineLink, CodeLink: o.CodeLink, OnLink: o.OnLink, Resolve: o.Resolve, ShareSelection: true,
 		})
 	})
 }

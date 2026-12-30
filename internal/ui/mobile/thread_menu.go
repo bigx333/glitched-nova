@@ -201,7 +201,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			rows = append(rows, threadMenuRow{key: "settle", title: "Mark settled", svg: theme.GlitchedSVG("check-circle"), do: func() { settleMobileThread(st, id) }})
 		}
 	}
-	if !captain || len(st.Projects) > 0 {
+	if !captain || len(st.Projects) > 0 || st.UnansweredNames() != "" {
 		rows = append(rows, threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }})
 	}
 	if len(st.Folders) > 0 {
@@ -276,6 +276,9 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 			}
 			return &threadMenuPage{title: pr.Name, rows: rows}
 		}})
+	}
+	if names := st.UnansweredNames(); names != "" && len(st.Projects) == 0 {
+		pg.rows = append(pg.rows, threadMenuRow{key: "unanswered", title: names + " didn't answer", subtitle: "Projects there don't show. Try again", icon: "arrow.clockwise", do: func() { st.ReadProjects(run) }})
 	}
 	if th.Kind == protocol.ThreadKindCaptain {
 		return pg // a Captain needs a project, as on the desktop

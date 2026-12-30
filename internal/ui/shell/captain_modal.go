@@ -184,7 +184,7 @@ func NewCaptainDialog(st *state.AppState) {
 							return "Choose a sandbox to launch a Captain"
 						}
 						if missingProject.Get() {
-							return "Select or add a project to launch a Captain"
+							return st.NoProjects(ms.Launch.HostID, "Select or add a project to launch a Captain")
 						}
 						return ""
 					}).
@@ -214,7 +214,7 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState, launching *ui.S
 	title := strings.TrimSpace(ms.Title)
 	projID := strings.TrimSpace(cfg.ProjectID)
 	if projID == "" {
-		st.PushToast(state.ToastWarning, "Project required", "Select or add a project to launch a Captain.")
+		st.PushToast(state.ToastWarning, "Project required", st.NoProjects(cfg.HostID, "Select or add a project to launch a Captain."))
 		return
 	}
 	wtMode := strings.TrimSpace(cfg.RunOn)

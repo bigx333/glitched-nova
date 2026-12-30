@@ -16,6 +16,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // --- Project & Host Bottom Sheet ---
@@ -301,9 +302,9 @@ func (s *Shell) moveFromSheet(st *state.AppState, threadID string, path ...strin
 }
 
 // pickProject puts the thread th in a project, or the next new one if th is
-// nil. As in its menu, a thread first asks for the folder to work in.
+// nil. As on the desktop, a thread first asks for the folder to work in.
 func (s *Shell) pickProject(st *state.AppState, th *protocol.Thread, proj protocol.Project) {
-	if th == nil || th.Kind == protocol.ThreadKindCaptain { // whose menu has no projects, but the desktop's composer
+	if th == nil {
 		selectProjectFromSheet(st, s, th, proj)
 		return
 	}
@@ -336,6 +337,9 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 							s.closeProjectSheet()
 							st.Touch(state.DomainThreads, state.DomainData)
 						})
+					}
+					if step, ok := thread.UnansweredStep(st, curHostID, phoneRunCall(st)); ok && len(projects) == 0 {
+						renderStep(step)
 					}
 					for _, proj := range projects {
 						pr := proj
