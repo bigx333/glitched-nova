@@ -595,6 +595,16 @@ func currentHomeBranchState(st *state.AppState, cs *composerState) homeBranchSta
 	return resolveHomeBranchState(st, cs, proj, selectedHomeWorktree(st, cs), fetched, ok)
 }
 
+// launchBranch is the branch to send with a launch. For a sandbox it is only
+// one that the user picked, which has to be on the Git remote. Without one, the
+// hub finds a default branch that is there.
+func launchBranch(st *state.AppState, cs *composerState) string {
+	if st.IsCloudProviderHost(cs.HostID.Get()) && !cs.UserPickedBranch {
+		return ""
+	}
+	return currentHomeBranchState(st, cs).Branch
+}
+
 func homeActiveProject(st *state.AppState, cs *composerState) *protocol.Project {
 	hostProjects := st.ProjectsForHost(cs.HostID.Get())
 	pid := cs.ProjectID.Get()
@@ -1201,6 +1211,7 @@ func renderHomeBranchControl(st *state.AppState, cs *composerState, keyPrefix st
 				m.Item(b).Subtitle(BranchNote(sn.activeProject, sn.fetchedBranches, b)).Radio(b == sn.branchState.Branch).OnClick(func() {
 					cs.Branch.Set(b)
 					cs.UserPickedBranch = true
+					cs.BranchRev.Update(func(n uint64) uint64 { return n + 1 }) // The pick may be the branch shown already.
 				})
 			}
 			m.Item("Base branch").Disabled(true)
@@ -1226,7 +1237,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	}
 	wtMode := cs.RunOn.Peek()
 	wtPath := strings.TrimSpace(cs.WorktreePath.Peek())
-	baseBranch := currentHomeBranchState(st, cs).Branch
+	baseBranch := launchBranch(st, cs)
 	projID := cs.ProjectID.Peek()
 	attIDs, atts := messageAttachments("", cs.Attachments.Peek())
 	links, body := protocol.SplitMessageLinkedThreads(prompt)
@@ -1257,6 +1268,9 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		InitialPrompt:  prompt,
 		AttachmentIDs:  attIDs,
 	}, ProjectGit{})
+	if st.IsCloudProviderHost(params.HostID) {
+		params.BaseBranch = baseBranch
+	}
 
 	projName := ""
 	for _, pr := range st.Projects {

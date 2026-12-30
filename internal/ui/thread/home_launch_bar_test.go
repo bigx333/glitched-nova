@@ -375,3 +375,55 @@ func TestHomeHasNothingToScroll(t *testing.T) {
 		}
 	}
 }
+
+// The hub has to know whether a sandbox's branch was picked: one that was must
+// be on the Git remote.
+func TestSandboxGetsOnlyAPickedBranch(t *testing.T) {
+	for _, pick := range []string{"", "main", "develop"} {
+		t.Run("picked "+pick, func(t *testing.T) {
+			mb := &mockBackend{branchesRes: protocol.GitBranchesResult{Current: "develop", Branches: []string{"develop", "main"}}}
+			st := newLaunchBarState(t, mb)
+			st.Projects[0].RepoIdentity = "https://github.com/org/repo.git"
+			st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
+			choose := func(tt *ui.Tester) {
+				t.Helper()
+				if pick == "" {
+					mustAccess(t, tt, "Base branch: main")
+					return
+				}
+				if err := tt.Click("Base branch: main"); err != nil {
+					t.Fatal(err)
+				}
+				if err := chooseMenuItem(tt, pick); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+
+			cfg := &thread.LaunchConfig{HostID: "cloud:boat", ProjectID: "proj-1", Captain: true}
+			captain := ui.NewTester(func() {
+				theme.ApplyTheme(true, s.Color{})
+				thread.RenderLaunchPickers(st, "captain-new", cfg, protocol.PermissionFullAccess)
+			}, 900, 300)
+			t.Cleanup(captain.Close)
+			choose(captain)
+			if cfg.HostID != "cloud:boat" || cfg.Branch != pick {
+				t.Errorf("a Captain on %q gets %q", cfg.HostID, cfg.Branch)
+			}
+
+			home := newHomeTester(t, st)
+			if err := home.Click("Host: Local Mac"); err != nil {
+				t.Fatal(err)
+			}
+			if err := chooseMenuItem(home, "Cloud"); err != nil {
+				t.Fatal(err)
+			}
+			home.Frame()
+			choose(home)
+			startHomeThread(t, home, "Ship it")
+			if len(mb.createdThreads) != 1 || mb.createdThreads[0].HostID != "cloud:boat" || mb.createdThreads[0].BaseBranch != pick {
+				t.Errorf("a thread gets %+v", mb.createdThreads)
+			}
+		})
+	}
+}

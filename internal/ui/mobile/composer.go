@@ -933,6 +933,9 @@ func sendMobileMessage(
 			InitialPrompt:  text,
 			AttachmentIDs:  attachmentIDs(atts),
 		})
+		if st.IsCloudProviderHost(params.HostID) { // As thread.launchBranch.
+			params.BaseBranch = s.pickedWork(st, protocol.ThreadCreateParams{HostID: params.HostID, ProjectID: params.ProjectID}).BaseBranch
+		}
 		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
 		return
 	}

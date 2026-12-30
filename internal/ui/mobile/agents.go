@@ -748,7 +748,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	wtMode := "worktree"
 	branch := ""
 	for _, pr := range st.ProjectsForHost(hostID) {
-		if pr.ID == projID {
+		if pr.ID == projID && !st.IsCloudProviderHost(hostID) { // As thread.launchBranch.
 			branch = pr.DefaultBranch
 			break
 		}

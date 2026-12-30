@@ -598,6 +598,10 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 
 	var clone protocol.ProjectCloneResult
 	var cloneErr error
+	picked := branch != "" // The apps send none if the user didn't pick one.
+	if !picked && p.Crew == nil {
+		branch = strings.TrimSpace(project.DefaultBranch)
+	}
 	if cloneURL != "" {
 		req := protocol.ProjectCloneParams{
 			HostID: hostID, RemoteURL: cloneURL, Branch: branch, LaunchID: p.ID,
@@ -605,12 +609,15 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 		}
 		cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone)
 		if cloneErr != nil && branch != "" && isMissingRemoteBranch(cloneErr) {
-			if p.Crew != nil {
+			if picked {
 				return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Branch %q isn't on the Git remote. Push it first.", branch)
 			}
-			// The branch may exist only on the hub. Use the remote's default.
+			// The project's default may exist only on the hub. Use the remote's.
+			detail := fmt.Sprintf("Branch %q isn't on the Git remote, using the remote's default", branch)
 			req.Branch, req.CreateProject.DefaultBranch, branch = "", "", ""
-			cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone)
+			if cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone); cloneErr == nil {
+				s.emitSetupProgress(p.ID, protocol.LaunchStepClone, "", detail, "done", "")
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
