@@ -2013,6 +2013,10 @@ func renderTouchComposer(
 		return provID, modelID, effort, speed, perm, hostID, projID, th, isCaptain, isPending, isWorking
 	}
 
+	if threadID == "" {
+		s.watchProjectGit(st)
+	}
+
 	send := func(busyDelivery string) {
 		provID, modelID, effort, speed, perm, hostID, projID, _, _, _, _ := configOf()
 		sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID, busyDelivery)
@@ -2177,10 +2181,20 @@ func renderTouchComposer(
 				}
 				return hostName + " · Scratch workspace"
 			}
+			noteFn := func() string {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				return s.newThreadNote(st)
+			}
 			bar := ui.Row().Key("mobile-project-host-bar").
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
 				Role(ui.RoleButton).
-				Label(func() string { return "Project and host " + ctxTextFn() }).
+				Label(func() string {
+					if threadID == "" {
+						return "Project and host " + ctxTextFn() + " · " + noteFn()
+					}
+					return "Project and host " + ctxTextFn()
+				}).
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					s.ProjectSheetOpen = true
@@ -2188,13 +2202,13 @@ func renderTouchComposer(
 					s.touch()
 				})
 			PressFill(bar, theme.Palette{}).Children(func() {
-				LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(
-					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }),
-					mygostyle.SingleLine(true),
-					mygostyle.Grow(1),
-					mygostyle.Basis(0),
-					mygostyle.MinWidth(0),
-				)
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+					ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
+					LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+					if threadID == "" {
+						LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+					}
+				})
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads)
 					_ = s.track()
@@ -2677,7 +2691,8 @@ func sendMobileMessage(
 		if title == "" {
 			title = "New thread"
 		}
-		params := protocol.ThreadCreateParams{
+		// It has no title: another thread of that title would share its worktree.
+		params := s.completeNewThread(st, protocol.ThreadCreateParams{
 			HostID:         launchHostID,
 			ProjectID:      projectID,
 			ProviderID:     providerID,
@@ -2687,7 +2702,7 @@ func sendMobileMessage(
 			PermissionMode: perm,
 			InitialPrompt:  text,
 			AttachmentIDs:  attachmentIDs(atts),
-		}
+		})
 		s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
 		return
 	}
@@ -2817,7 +2832,7 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 					ui.Dynamic(func() {
 						_ = st.Track(state.DomainThreads, state.DomainData)
 						_ = s.track()
-						curProv, curModel, _, _, hostID, th := configOf()
+						curProv, curModel, _, _, hostID, _ := configOf()
 						models := availableModels(st, hostID, s.ModelProviderFilter)
 						Group(func() {
 							for _, m := range models {
@@ -2829,7 +2844,7 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 									Checked:  mod.ID == curModel && (curProv == "" || mod.ProviderID == curProv),
 								}).OnClick(func() {
 									mygo.Haptics.Selection()
-									nextSpeed := s.DraftSpeed
+									_, _, _, nextSpeed, _, th := configOf()
 									if nextSpeed != protocol.ModelSpeedStandard && !modelSupportsSpeed(mod, nextSpeed) {
 										nextSpeed = protocol.ModelSpeedStandard
 									}
@@ -2940,13 +2955,13 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_ = s.track()
 					curP := theme.Current()
-					threadID := s.currentChatThreadID(st)
-					var th *protocol.Thread
-					if threadID != "" {
-						if found, ok := chatThread(st, threadID); ok {
-							th = found
+					shown := func() *protocol.Thread {
+						if found, ok := chatThread(st, s.currentChatThreadID(st)); ok {
+							return found
 						}
+						return nil
 					}
+					th := shown()
 					_, _, _, _, curPerm, _, _ := activeComposerConfig(st, s, th)
 					if th != nil && th.Kind == protocol.ThreadKindCaptain {
 						curPerm = st.CaptainAccess(th)
@@ -2970,6 +2985,7 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 								mygo.Haptics.Selection()
 								s.AccessSheetOpen = false
 								s.accessSheetSig.Set(false)
+								th := shown()
 								if th != nil && th.Kind == protocol.ThreadKindCaptain {
 									// Not in the draft, which the next new chat starts with.
 									st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &o.mode}, func(func(*protocol.Thread)) {})
@@ -3897,7 +3913,9 @@ func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID,
 		s.DraftHostID = hostID
 		s.ProjectActionStatus = ""
 		s.ProjectActionIsErr = false
-		s.DraftProviderID, s.DraftModelID = listedMobileModel(st, hostID, s.DraftProviderID, s.DraftModelID)
+		if s.DraftProviderID != "" || s.DraftModelID != "" {
+			s.DraftProviderID, s.DraftModelID = listedMobileModel(st, hostID, s.DraftProviderID, s.DraftModelID)
+		}
 		s.touch()
 	})
 }
@@ -4667,6 +4685,9 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 // is nil, which the hub gets with its first message.
 func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p protocol.ThreadUpdateParams) {
 	if st == nil || th == nil {
+		if s.DraftSettingsOf != "" && s.ActiveThreadID == "" {
+			s.forgetPicks()
+		}
 		s.editDraftSettings(func(t *protocol.Thread) { state.ApplyThreadSettings(t, p) })
 	} else {
 		p.ID = th.ID
@@ -4717,6 +4738,10 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	perm = s.DraftPermission
 	hostID = s.DraftHostID
 	projID = s.DraftProjectID
+	if th == nil && st != nil && s.currentChatThreadID(st) == "" {
+		p := s.newThreadParams(st)
+		provID, modelID, effort, speed, perm = p.ProviderID, p.ModelID, p.Effort, p.Speed, p.PermissionMode
+	}
 
 	if th != nil {
 		if th.ProviderID != "" {

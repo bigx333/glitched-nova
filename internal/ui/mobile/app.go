@@ -24,6 +24,7 @@ import (
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/visuals"
 )
 
@@ -85,6 +86,7 @@ type Shell struct {
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs
 	pickFiles               func(photos bool) ([]string, error) // returns copies for the caller to delete
+	DraftSettingsOf         string                              // whose settings follow; without a thread they are a new chat's picks
 	DraftProviderID         string
 	DraftModelID            string
 	DraftEffort             protocol.ReasoningEffort
@@ -93,6 +95,8 @@ type Shell struct {
 	DraftPermission         protocol.PermissionMode
 	DraftHostID             string
 	DraftProjectID          string
+	gitFolder               projectFolder // that projectGit is of
+	projectGit              thread.ProjectGit
 	ModelProviderFilter     string
 	MessagesLoaded          map[string]bool
 	CacheMessagesLoaded     map[string]bool
@@ -301,7 +305,6 @@ type Shell struct {
 func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
-		DraftPermission:         protocol.PermissionSupervised,
 		pickFiles:               pickFiles,
 		MessagesLoaded:          make(map[string]bool),
 		CacheMessagesLoaded:     make(map[string]bool),
@@ -408,9 +411,6 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.SandboxBusy == nil {
 		s.SandboxBusy = make(map[string]bool)
-	}
-	if s.DraftPermission == "" {
-		s.DraftPermission = protocol.PermissionSupervised
 	}
 	if s.NewSandboxProvider == "" {
 		s.NewSandboxProvider = protocol.SandboxProviderBoat
@@ -2139,6 +2139,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
+	s.DraftSettingsOf = threadID
 	if th, ok := chatThread(st, threadID); ok {
 		if th.ProviderID != "" {
 			s.DraftProviderID, s.DraftModelID = th.ProviderID, ""
@@ -2171,13 +2172,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 func (s *Shell) startNewThread(st *state.AppState) {
 	s.ActiveThreadID = ""
 	s.ComposingNew = true
-	s.DraftSpeed = protocol.ModelSpeedStandard
-	if s.DraftProviderID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
-		s.DraftProviderID = st.Preferences.DefaultProviderID
-	}
-	if s.DraftModelID == "" && st != nil && s.DraftProviderID == st.Preferences.DefaultProviderID {
-		s.DraftModelID = st.Preferences.DefaultModelID
-	}
+	s.forgetPicks()
 	s.touch()
 }
 
