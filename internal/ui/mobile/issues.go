@@ -94,13 +94,14 @@ type issueGroup struct {
 }
 
 type issuesView struct {
-	waiting bool // The hub has not sent its issues yet.
-	any     bool // There are issues, also if none pass the filters.
+	waiting bool   // The hub has not sent its issues yet.
+	problem string // Why it couldn't, if it is known.
+	any     bool   // There are issues, also if none pass the filters.
 	groups  []issueGroup
 }
 
 func (v issuesView) equal(o issuesView) bool {
-	return v.waiting == o.waiting && v.any == o.any && slices.EqualFunc(v.groups, o.groups, func(a, b issueGroup) bool {
+	return v.waiting == o.waiting && v.problem == o.problem && v.any == o.any && slices.EqualFunc(v.groups, o.groups, func(a, b issueGroup) bool {
 		return a.state == b.state && a.total == b.total && slices.Equal(a.rows, b.rows)
 	})
 }
@@ -113,7 +114,9 @@ func newIssuesView(st *state.AppState, is *issuesUI) issuesView {
 	states := st.OrderedIssueStates()
 	all := state.IssueFilter{Priority: state.AnyIssuePriority}
 	v := issuesView{any: len(all.Of(st.Issues)) > 0}
-	v.waiting = states == nil || !v.any && !st.IssuesListed()
+	if v.waiting = states == nil || !v.any && !st.IssuesListed(); v.waiting {
+		v.problem = st.IssuesProblem()
+	}
 	all.Query, all.ProjectID = is.search.Get(), is.project.Get()
 	all.StateID, all.LabelID, all.Priority = is.filters.state.Get(), is.filters.label.Get(), is.filters.priority.Get()
 	issues := all.Of(st.Issues)
@@ -269,9 +272,13 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	case v.waiting && issuesOffline(st):
 		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."})
 		return
+	case v.problem != "":
+		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Couldn't load the issues", Body: v.problem, Action: func() {
+			Button("mobile-issues-again", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Try again"}).OnClick(func() { refreshIssues(st, is) })
+		}})
+		return
 	case v.waiting:
 		loadingState("Loading issues…")
-
 		return
 	case !v.any:
 		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No issues yet", Body: "Create one to track work, or ask an agent to.", Action: func() {
@@ -394,6 +401,7 @@ func readIssues(st *state.AppState, done func()) {
 	}
 	asked, had := rev(), applied()
 	call, epoch := st.PinHub().Call, st.HubEpoch()
+	st.IssuesAsked()
 	runBackend(st, func(ctx context.Context) error {
 		return call(ctx, protocol.MethodIssueList, protocol.IssueListParams{}, &res)
 	}, func(err error) {
@@ -402,14 +410,19 @@ func readIssues(st *state.AppState, done func()) {
 		}
 		done()
 		if err != nil {
-			st.PushToast(state.ToastError, "Issues not refreshed", err.Error())
+			st.IssuesFailed(err)
+			if st.IssuesListed() { // else the page says it
+				st.PushToast(state.ToastError, "Issues not refreshed", st.IssuesProblem())
+			}
+			st.Touch(state.DomainData)
 			return
 		}
-		if rev() != asked || applied() != had {
+		newer := rev() != asked || applied() != had
+		if newer && st.IssuesListed() {
 			return
 		}
-		st.SetIssues(res.Issues)
-		if len(res.States) > 0 {
+		st.ShowIssueList(&res)
+		if len(res.States) > 0 && !newer {
 			st.IssueStates, st.IssueLabels = res.States, res.Labels
 		}
 		st.Touch(state.DomainData)

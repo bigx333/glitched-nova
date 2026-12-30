@@ -886,7 +886,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	}
 	bg := context.WithoutCancel(ctx)
 	if err != nil {
-		if unknownMethod(err) {
+		if protocol.UnknownMethod(err) {
 			err = refuse(protocol.ErrCodeUnsupported, "%s runs an older version of Nova that can't run crew for another machine. Update it first.", s.machineName(ctx, hostID))
 		}
 		if isDefinitivePeerRejection(err) {
@@ -918,11 +918,6 @@ func (s *Server) dropStoppedCrew(threadID string) {
 			log.Printf("crew thread %s: delete it after its start was stopped: %v", threadID, err)
 		}
 	})
-}
-
-func unknownMethod(err error) bool {
-	var rpcErr *protocol.RPCError
-	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound && strings.Contains(rpcErr.Message, "unknown RPC method")
 }
 
 // tellCaptainOfFailedStart stores the news that a crew thread won't start.

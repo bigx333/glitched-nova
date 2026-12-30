@@ -1,6 +1,7 @@
 package state
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -49,10 +50,14 @@ func TestIssuesListedKnowsAnEmptyListFromNone(t *testing.T) {
 	if st.IssueStates = []protocol.IssueState{{ID: "todo"}}; st.IssuesListed() {
 		t.Error("a list of states counts as one of issues")
 	}
-	if st.SetIssues(nil); !st.IssuesListed() {
+	if st.IssuesFailed(errors.New("busy")); st.IssuesListed() || st.IssuesProblem() != "busy" {
+		t.Errorf("after a failure: listed %v, problem %q", st.IssuesListed(), st.IssuesProblem())
+	}
+	if st.SetIssues(nil); !st.IssuesListed() || st.IssuesProblem() != "" {
 		t.Error("an empty list doesn't count")
 	}
-	if st.SwitchToHub(HubProfileView{ID: "other", Name: "Other"}); st.IssuesListed() {
+	st.IssuesFailed(errors.New("busy"))
+	if st.SwitchToHub(HubProfileView{ID: "other", Name: "Other"}); st.IssuesListed() || st.IssuesProblem() != "" {
 		t.Error("the list of the last hub counts on this one")
 	}
 }

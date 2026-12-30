@@ -478,10 +478,14 @@ func renderIssuesList(st *state.AppState, is *issuesPageState, states *ui.Memo[[
 // renderIssuesEmpty explains an empty tracker, or a search that matched
 // nothing.
 func renderIssuesEmpty(st *state.AppState, is *issuesPageState) {
-	ui.DynamicOn(func() bool {
+	type what struct {
+		live, listed bool
+		problem      string
+	}
+	ui.DynamicOn(func() what {
 		st.Track(state.DomainData)
-		return hasLiveIssues(st.Issues)
-	}, func(live bool) {
+		return what{hasLiveIssues(st.Issues), st.IssuesListed(), st.IssuesProblem()}
+	}, func(now what) {
 		newIssue := func() {
 			primaryActionButton("iss-empty-new", "plus", "New Issue", func() {
 				is.NewModalOpen.Set(true)
@@ -497,7 +501,13 @@ func renderIssuesEmpty(st *state.AppState, is *issuesPageState) {
 				{Keys: []string{"⌘", "N"}, Text: "Start a thread for the work right away"},
 			},
 		}
-		if live {
+		if !now.live && !now.listed {
+			spec = theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "Loading issues…", Action: newIssue}
+			if now.problem != "" {
+				spec.Icon, spec.Title, spec.Body = "exclamationmark.triangle", "Couldn't load the issues", now.problem
+			}
+		}
+		if now.live {
 			spec.Icon = "magnifyingglass"
 			spec.Title = "No issues match"
 			spec.Body = "Nothing matches the search and filters. Clear them to see every issue."
