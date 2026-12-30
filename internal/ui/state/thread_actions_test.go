@@ -2,6 +2,9 @@ package state
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,7 +60,8 @@ func TestThreadActionsStayOnTheirHub(t *testing.T) {
 		"demote":  func(s *AppState, run RunCall) { s.DemoteCaptain(run, "t") },
 		"delete":  func(s *AppState, run RunCall) { s.DeleteCaptain(run, "t", "T", func() { t.Error("told of a delete") }) },
 		"retry":   func(s *AppState, run RunCall) { s.RetryCaptain(run, protocol.Thread{ID: "t"}) },
-		"project": func(s *AppState, run RunCall) { s.MoveThreadToProject(run, "t", "p", "checkout", "") },
+		"branch":  func(s *AppState, run RunCall) { s.SwitchBranch(run, "t", "/w", "b") },
+		"project": func(s *AppState, run RunCall) { s.MoveThreadToProject(run, "t", "p", "checkout", "", "", nil) },
 		"machine": func(s *AppState, run RunCall) {
 			s.MoveThreadToHost(run, "t", "h", func(string) { t.Error("opened a thread") }, nil)
 		},
@@ -145,5 +149,111 @@ func TestStopLeavesALaterRun(t *testing.T) {
 		if th := s.Threads[0]; th.ActiveRunID != want || s.CanStop("t") != (want != "") {
 			t.Errorf("later run %q: %s, run %q", later, th.Status, th.ActiveRunID)
 		}
+	}
+}
+
+type checkoutHub struct {
+	BaseBackend
+	refuses string
+	sent    *[]string
+}
+
+func (h checkoutHub) Call(_ context.Context, _ string, params, _ any) error {
+	b := params.(protocol.GitCheckoutParams).Branch
+	*h.sent = append(*h.sent, b)
+	if strings.Contains(h.refuses, b) {
+		return errors.New("local changes")
+	}
+	return nil
+}
+
+// The hub gets one switch at a time, and the last one asked for meanwhile. What
+// Git refuses doesn't stay on screen.
+func TestSwitchBranchShowsTheBranchThatStands(t *testing.T) {
+	for refuses, want := range map[string]string{"": "c", "a": "c", "c": "a", "a c": "main"} {
+		var sent []string
+		s := NewAppState(checkoutHub{refuses: refuses, sent: &sent})
+		s.UpsertThread(protocol.Thread{ID: "t", Branch: "main"})
+		var answer []func()
+		run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+			answer = append(answer, func() { done(work(context.Background())) })
+		}
+		for _, b := range []string{"a", "b", "c"} {
+			s.SwitchBranch(run, "t", "/w", b)
+			if s.Threads[0].Branch != b || len(answer) != 1 {
+				t.Errorf("shows %q for %q, %d sent", s.Threads[0].Branch, b, len(answer))
+			}
+		}
+		answer[0]()
+		if s.Threads[0].Branch != "c" {
+			t.Errorf("shows %q while the hub works on c", s.Threads[0].Branch)
+		}
+		answer[1]()
+		if got := s.Threads[0].Branch; got != want || !slices.Equal(sent, []string{"a", "c"}) || len(s.branchSwitches) != 0 {
+			t.Errorf("refused %q: shows %q, want %q; sent %q, left %v", refuses, got, want, sent, s.branchSwitches)
+		}
+	}
+}
+
+// A switch that waits isn't sent once the thread has moved, and the late answer to
+// one doesn't change the branch in the new folder.
+func TestSwitchBranchEndsWithTheFolder(t *testing.T) {
+	var sent []string
+	s := NewAppState(checkoutHub{refuses: "new", sent: &sent})
+	s.UpsertThread(protocol.Thread{ID: "t", WorktreePath: "/old", Branch: "main"})
+	var answer []func()
+	run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		answer = append(answer, func() { done(work(context.Background())) })
+	}
+	s.SwitchBranch(run, "t", "/old", "a")
+	s.SwitchBranch(run, "t", "/old", "b")
+	s.UpsertThread(protocol.Thread{ID: "t", WorktreePath: "/new", Branch: "there"})
+	s.SwitchBranch(run, "t", "/new", "new")
+	answer[0]()
+	answer[1]()
+	if got := s.Threads[0].Branch; got != "there" || !slices.Equal(sent, []string{"a", "new"}) || len(s.branchSwitches) != 0 {
+		t.Errorf("shows %q, sent %q, left %v", got, sent, s.branchSwitches)
+	}
+}
+
+func TestSwitchBranchEndsWithAMoveToAnotherMachine(t *testing.T) {
+	for name, move := range map[string]func(*protocol.Thread){
+		"archived":     func(th *protocol.Thread) { th.Archived = true },
+		"another host": func(th *protocol.Thread) { th.HostID = "box" },
+	} {
+		var sent []string
+		s := NewAppState(checkoutHub{sent: &sent})
+		s.UpsertThread(protocol.Thread{ID: "t", WorktreePath: "/w", Branch: "main"})
+		var answer func()
+		run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+			answer = func() { done(work(context.Background())) }
+		}
+		s.SwitchBranch(run, "t", "/w", "a")
+		s.SwitchBranch(run, "t", "/w", "b")
+		s.UpdateThreadCopies("t", move)
+		answer()
+		if !slices.Equal(sent, []string{"a"}) || len(s.branchSwitches) != 0 {
+			t.Errorf("%s: sent %q, left %v", name, sent, s.branchSwitches)
+		}
+	}
+}
+
+type movedHub struct{ BaseBackend }
+
+func (movedHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	return protocol.Thread{ID: p.ID, WorktreePath: *p.WorktreePath, UpdatedAt: time.Unix(1, 0)}, nil
+}
+
+// The answer to a move leaves a later one alone.
+func TestLateMoveKeepsTheNewerPlace(t *testing.T) {
+	s := NewAppState(movedHub{})
+	s.UpsertThread(protocol.Thread{ID: "t"})
+	s.MoveThreadToProject(func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		err := work(context.Background())
+		s.UpsertThread(protocol.Thread{ID: "t", WorktreePath: "/later", UpdatedAt: time.Unix(2, 0)})
+		done(err)
+	}, "t", "p", "existing_worktree", "/first", "", nil)
+	if got := s.Threads[0].WorktreePath; got != "/later" {
+		t.Errorf("shows %q", got)
 	}
 }
