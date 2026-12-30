@@ -51,9 +51,7 @@ func TestArchivedCrewElsewhereIsListedAndDeleted(t *testing.T) {
 		wantOK(t, when, err)
 		var got []string
 		for _, th := range res.Threads {
-			if th.Archived && th.CaptainID == f.captain.ID {
-				got = append(got, th.ID)
-			}
+			got = append(got, th.ID)
 		}
 		slices.Sort(got)
 		slices.Sort(want)
@@ -84,6 +82,9 @@ func TestArchivedCrewElsewhereIsListedAndDeleted(t *testing.T) {
 	createOn(t, f.hub, protocol.ThreadCreateParams{ID: painter.ID})
 	createOn(t, f.hub, protocol.ThreadCreateParams{ID: tester.ID, CaptainID: f.captain.ID, Kind: protocol.ThreadKindSubagent})
 	archived("with copies here", builder.ID, painter.ID)
+	if th, err := f.app.ThreadGet(ctx, tester.ID); err != nil || th.Title != tester.Title {
+		t.Errorf("the thread that left is %+v, %v, want the one on its VM", th, err)
+	}
 
 	del := protocol.ThreadDeleteParams{ID: painter.ID}
 	wantRefusal(t, "deleting it with its VM", f.app.Call(ctx, protocol.MethodThreadDelete, del, nil), protocol.ErrCodeConflict, "would also delete the sandbox")
@@ -96,6 +97,8 @@ func TestArchivedCrewElsewhereIsListedAndDeleted(t *testing.T) {
 	if _, err := f.hub.Store().GetThread(ctx, painter.ID); err != nil {
 		t.Errorf("the thread here went too: %v", err)
 	}
+	wantOK(t, "taking the last out of the crew", f.hub.Store().LeaveCrewLink(ctx, builder.ID, f.captain.ID)) // Its machine wasn't told.
+	archived("after the last has left")
 }
 
 // A sandbox can stop just after the hub looked up which machines are online.

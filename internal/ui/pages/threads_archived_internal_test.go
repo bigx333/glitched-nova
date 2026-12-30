@@ -259,7 +259,7 @@ func TestArchivedCrewIsNotAmongTheUsersThreads(t *testing.T) {
 			t.Errorf("%s: known %v, among the user's threads %v", th.Code, ok, tt.HasText(th.Code))
 		}
 	}
-	if n := threads.Count(st).Archived; n != 0 || !tt.HasText("No threads yet") {
+	if n := threads.Count(st).Archived; n != 0 || tt.HasText("No threads match") {
 		t.Errorf("%d archived threads; shown: %q", n, tt.Texts())
 	}
 }
