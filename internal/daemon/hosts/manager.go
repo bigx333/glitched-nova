@@ -308,7 +308,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		}
 		if params.Transport != "" && h.Transport != params.Transport {
 			h.Transport = params.Transport
-			if saved, serr := m.saveHost(ctx, h); serr == nil {
+			if saved, serr := m.updateHost(ctx, h); serr == nil {
 				h = m.enrichHost(saved)
 			}
 		}
@@ -420,6 +420,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		return protocol.Host{}, errors.New("hosts: cannot register host with reserved local ID")
 	}
 
+	defer m.lockHost(h.ID)() // ForgetHost may be at work on the last one with this ID.
 	saved, err := m.saveHost(ctx, h)
 	if err != nil {
 		return protocol.Host{}, err
@@ -510,7 +511,7 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 		}
 	}
 
-	saved, err := m.saveHost(ctx, existing)
+	saved, err := m.updateHost(ctx, existing)
 	if err != nil {
 		return protocol.Host{}, err
 	}
@@ -533,7 +534,26 @@ func (m *Manager) RemoveHost(ctx context.Context, id string) error {
 	// between would save the host again.
 	unlock := m.lockHost(id)
 	defer unlock()
+	m.cleanUpLocked(ctx, id)
+	if err := m.deleteHost(ctx, id); err != nil {
+		return err
+	}
+	m.emitHostHint(protocol.HintDelete, id)
+	return nil
+}
 
+// ForgetHost drops the connection and the secrets of a host whose record is gone.
+// It returns false and leaves them if another machine has that ID by now.
+func (m *Manager) ForgetHost(ctx context.Context, id string) bool {
+	defer m.lockHost(id)()
+	if _, err := m.loadHost(ctx, id); !errors.Is(err, ErrHostNotFound) {
+		return false
+	}
+	m.cleanUpLocked(ctx, id)
+	return true
+}
+
+func (m *Manager) cleanUpLocked(ctx context.Context, id string) {
 	m.disconnectLocked(ctx, id)
 	_ = m.deleteSecret(id)
 
@@ -541,12 +561,6 @@ func (m *Manager) RemoveHost(ctx context.Context, id string) error {
 	delete(m.pinnedHostIDs, id)
 	delete(m.unpinnedAutoIDs, id)
 	m.mu.Unlock()
-
-	if err := m.deleteHost(ctx, id); err != nil {
-		return err
-	}
-	m.emitHostHint(protocol.HintDelete, id)
-	return nil
 }
 
 // TestHost probes a persisted or candidate remote host:
@@ -847,7 +861,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		woken.Enabled = host.Enabled
 		woken.LastError = ""
 		host = woken
-		if saved, serr := m.saveHost(ctx, host); serr == nil {
+		if saved, serr := m.updateHost(ctx, host); serr == nil {
 			host = saved
 		}
 	}
@@ -1019,7 +1033,13 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	pc.activeTerminals = health.ActiveTerminals
 	pc.mu.Unlock()
 
-	saved, err := m.saveHost(ctx, host)
+	saved, err := m.updateHost(ctx, host)
+	if errors.Is(err, store.ErrNotFound) { // Its sandbox was deleted meanwhile.
+		_ = initialStream.Cancel()
+		peerCancel()
+		_ = cli.Close()
+		return cleanupOnFailure(fmt.Errorf("%w: %s", ErrHostNotFound, host.ID))
+	}
 	if err != nil {
 		saved = host
 	}
@@ -1614,6 +1634,7 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 		LastSeenAt:      &now,
 	}
 
+	defer m.lockHost(h.ID)() // As in AddHost.
 	saved, err := m.saveHost(ctx, h)
 	if err != nil {
 		return protocol.Host{}, "", err
@@ -1929,6 +1950,14 @@ func (m *Manager) loadHosts(ctx context.Context, includeDisabled bool) ([]protoc
 		out = append(out, h)
 	}
 	return out, nil
+}
+
+// updateHost is saveHost for a host that is known. One that was removed stays so.
+func (m *Manager) updateHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {
+	if m.cfg.Store != nil {
+		return m.cfg.Store.UpdateHost(ctx, h)
+	}
+	return m.saveHost(ctx, h)
 }
 
 func (m *Manager) saveHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {

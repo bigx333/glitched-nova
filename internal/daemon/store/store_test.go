@@ -1892,7 +1892,7 @@ func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
 	if err != nil || len(allSB) != 2 {
 		t.Fatalf("ListSandboxes('') = (%d, %v), want 2", len(allSB), err)
 	}
-	if err := s.DeleteSandbox(ctx, "ctr_202"); err != nil {
+	if err := s.DeleteSandbox(ctx, protocol.Host{Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "ctr_202"}}); err != nil {
 		t.Fatalf("DeleteSandbox: %v", err)
 	}
 	if _, err := s.GetSandbox(ctx, "ctr_202"); !errors.Is(err, ErrNotFound) {

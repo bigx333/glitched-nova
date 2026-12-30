@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/protocol"
 )
 
@@ -70,5 +72,169 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 	}
 	if err := save("deleted"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a visual of a thread deleted elsewhere: %v", err)
+	}
+}
+
+func TestLateSavesDontBringASandboxBack(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	sb := protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderBoat, HostID: "h", Name: "blue-box", State: "running"}
+	host := protocol.Host{ID: "h", Name: "blue-box", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb"}}
+	before := s.SandboxRemovals()
+	add := func(since uint64) error {
+		_, err := s.AddSandbox(ctx, sb, since)
+		return err
+	}
+	saves := map[string]func() error{
+		"UpdateSandbox":   func() error { _, err := s.UpdateSandbox(ctx, sb); return err },
+		"SaveSandboxHost": func() error { _, err := s.SaveSandboxHost(ctx, host, "sb"); return err },
+		"UpdateHost":      func() error { _, err := s.UpdateHost(ctx, host); return err },
+	}
+	if err := add(before); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"SaveSandboxHost", "UpdateHost", "UpdateSandbox"} {
+		if err := saves[name](); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if err := s.DeleteSandbox(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetHost(ctx, "h"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the host didn't go with its sandbox: %v", err)
+	}
+	for name, save := range saves {
+		if err := save(); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s after the delete: %v", name, err)
+		}
+	}
+	if err := add(before); !errors.Is(err, ErrNotFound) {
+		t.Errorf("AddSandbox by older work: %v", err)
+	}
+	if err := add(s.SandboxRemovals()); err != nil {
+		t.Errorf("AddSandbox by newer work: %v", err)
+	}
+
+	// host.add makes the host of a sandbox without a record of the sandbox.
+	host.ID, host.Sandbox.SandboxID, sb = "h2", "sb2", protocol.SandboxInstance{ID: "sb2", ProviderID: sb.ProviderID, HostID: "h2", Name: "red-box"}
+	if _, err := s.UpsertHost(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	if err := saves["UpdateSandbox"](); err != nil {
+		t.Errorf("a sandbox that only has a host: %v", err)
+	}
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM sandbox_instances WHERE id = 'sb2'`}}); err != nil {
+		t.Fatal(err)
+	}
+	// Another machine has a host of the same sandbox. It has nothing to do with this one.
+	twin := host
+	twin.ID = "h3"
+	if _, err := s.UpsertHost(ctx, twin); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSandbox(ctx, host); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleting one that only has a host: %v", err)
+	}
+	if err := saves["UpdateSandbox"](); !errors.Is(err, ErrNotFound) {
+		t.Errorf("UpdateSandbox after that: %v", err)
+	}
+	if _, err := s.GetHost(ctx, "h2"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("its host stays: %v", err)
+	}
+	if _, err := s.GetHost(ctx, "h3"); err != nil {
+		t.Errorf("the other host of that sandbox: %v", err)
+	}
+	other := sb
+	other.HostID, other.ProviderID = "h3", protocol.SandboxProviderDocker
+	if _, err := s.UpdateSandbox(ctx, other); !errors.Is(err, ErrNotFound) {
+		t.Errorf("UpdateSandbox for a sandbox of another provider: %v", err)
+	}
+	// With a record, the host on it stays too when another one is removed.
+	other = sb
+	other.HostID = "h3"
+	if _, err := s.UpsertSandbox(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSandbox(ctx, host); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
+	}
+	if _, err := s.GetHost(ctx, "h3"); err != nil {
+		t.Errorf("the host on the record: %v", err)
+	}
+	if _, err := s.GetSandbox(ctx, "sb2"); err != nil {
+		t.Errorf("the record: %v", err)
+	}
+}
+
+// Two providers can use the same sandbox ID.
+func TestDeleteSandboxLeavesTheOneOfAnotherProvider(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	machine := func(id string, provider protocol.SandboxProviderID) protocol.Host {
+		h, err := s.UpsertHost(ctx, protocol.Host{ID: id, Name: id, Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: provider, SandboxID: "same"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	boat, docker := machine("boat", protocol.SandboxProviderBoat), machine("docker", protocol.SandboxProviderDocker)
+	sb := protocol.SandboxInstance{ID: "same", ProviderID: protocol.SandboxProviderBoat, HostID: "boat", Name: "blue-box"}
+	if _, err := s.UpsertSandbox(ctx, sb); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetSandboxLogin(ctx, "same", "id-ann", "ann"); err != nil {
+		t.Fatal(err)
+	}
+	before := s.SandboxRemovals()
+	if err := s.DeleteSandbox(ctx, docker); !errors.Is(err, ErrNotFound) {
+		t.Error(err)
+	}
+	if _, err := s.GetHost(ctx, "docker"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the Docker host stays: %v", err)
+	}
+	if _, err := s.GetHost(ctx, "boat"); err != nil {
+		t.Errorf("the Boat host: %v", err)
+	}
+	if account, _, err := s.SandboxLogin(ctx, "same"); account != "id-ann" || err != nil {
+		t.Errorf("the login of the Boat sandbox = %q, %v", account, err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, before); err != nil {
+		t.Errorf("the Boat sandbox counts as removed: %v", err)
+	}
+	// The same host ID isn't enough either.
+	if err := s.DeleteSandbox(ctx, protocol.Host{ID: "boat", Sandbox: docker.Sandbox}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a delete for another provider took the record: %v", err)
+	}
+	// The record or the host alone still needs the login.
+	for _, part := range []string{`DELETE FROM hosts WHERE id = 'boat'`, `DELETE FROM sandbox_instances`} {
+		machine("boat", protocol.SandboxProviderBoat)
+		if _, err := s.UpsertSandbox(ctx, sb); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: part}}); err != nil {
+			t.Fatal(err)
+		}
+		_ = s.DeleteSandbox(ctx, docker)
+		if account, _, err := s.SandboxLogin(ctx, "same"); account != "id-ann" || err != nil {
+			t.Errorf("the login after %s = %q, %v", part, account, err)
+		}
+	}
+	if _, err := s.UpsertSandbox(ctx, sb); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSandbox(ctx, boat); err != nil {
+		t.Error(err)
+	}
+	if account, _, err := s.SandboxLogin(ctx, "same"); account != "" || err != nil {
+		t.Errorf("the login stays after the last machine: %q, %v", account, err)
 	}
 }
