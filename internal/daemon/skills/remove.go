@@ -51,11 +51,24 @@ func (r *Registry) moveAway(base, dir string, then func() error) (string, error)
 	if strings.TrimSpace(r.DataDir) == "" {
 		return "", fmt.Errorf("%w: dataDir is required to remove a skill", ErrInvalidSource)
 	}
-	removed := filepath.Join(r.DataDir, "removed-skills")
+	data := filepath.Clean(r.DataDir)
+	removed := filepath.Join(data, "removed-skills")
 	if err := os.MkdirAll(removed, 0o700); err != nil {
 		return "", err
 	}
-	to := filepath.Join(removed, time.Now().UTC().Format("20060102-150405.000000000")+"-"+filepath.Base(dir))
+	if err := realBelow(data, removed); err != nil {
+		return "", err
+	}
+	place, err := "", os.ErrExist
+	for errors.Is(err, os.ErrExist) {
+		place = filepath.Join(removed, time.Now().UTC().Format("20060102-150405.000000000"))
+		err = os.Mkdir(place, 0o700)
+	}
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(place) // Fails if the skill is in there.
+	to := filepath.Join(place, filepath.Base(dir))
 	if err := os.Rename(dir, to); err != nil {
 		return "", fmt.Errorf("skills: %s can't be moved to %s, which has to be on the same disk: %w", dir, removed, err)
 	}

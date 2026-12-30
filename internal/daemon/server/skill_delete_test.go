@@ -129,12 +129,56 @@ func TestSkillsOfNovaCanBeRemoved(t *testing.T) {
 		if _, listed := find(name); listed || there(folder) {
 			t.Errorf("%s is still there: listed %v", name, listed)
 		}
-		if moved, err := os.ReadFile(filepath.Join(res.MovedTo, "SKILL.md")); err != nil || string(moved) != string(text) || filepath.Dir(res.MovedTo) != filepath.Join(data, "removed-skills") {
+		if moved, err := os.ReadFile(filepath.Join(res.MovedTo, "SKILL.md")); err != nil || string(moved) != string(text) || filepath.Dir(filepath.Dir(res.MovedTo)) != filepath.Join(data, "removed-skills") {
 			t.Errorf("%s: moved to %q with %q, %v", name, res.MovedTo, moved, err)
 		}
 		if name == "one" && !there(filepath.Join(res.MovedTo, "notes.md")) {
 			t.Error("the user's notes are lost")
 		}
+	}
+
+	// A project's saved skill never takes the global one of the same name, also
+	// not when its project has no folder or is gone.
+	bare, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "No folder", RepoURL: "https://github.com/acme/tools"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(scope, projectID string) string {
+		t.Helper()
+		sk, err := cli.SkillSave(ctx, protocol.SkillSaveParams{Name: "both", Scope: scope, ProjectID: projectID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sk.ID
+	}
+	save("global", "")
+	here, nowhere := save("project", proj.ID), save("project", bare.ID)
+	global, inProject := filepath.Join(data, "skills", "both"), filepath.Join(project, ".agents", "skills", "both")
+	refused := func(why string) {
+		t.Helper()
+		if res, err := cli.SkillDelete(ctx, nowhere); err == nil || !there(global) {
+			t.Errorf("%s: %+v, %v", why, res, err)
+		}
+		if _, err := srv.Store().GetSkill(ctx, nowhere); err != nil {
+			t.Errorf("%s: %v", why, err)
+		}
+		res, err := cli.SkillList(ctx, protocol.SkillListParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sk := range res.Skills {
+			if sk.ID == nowhere && (sk.Removable || sk.Folder != "") {
+				t.Errorf("%s: listed as %+v", why, sk)
+			}
+		}
+	}
+	refused("the project has no folder")
+	if err := srv.Store().DeleteProject(ctx, bare.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	refused("the project is gone")
+	if _, err := cli.SkillDelete(ctx, here); err != nil || !there(global) || there(inProject) {
+		t.Errorf("the project's: %v", err)
 	}
 
 	// A saved skill without a copy has only its row.

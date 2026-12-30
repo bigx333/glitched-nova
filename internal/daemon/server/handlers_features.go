@@ -707,8 +707,9 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		for i := range dbSkills {
 			sk := &dbSkills[i]
 			if sk.SourcePath == "" {
-				_, root := s.skillCopyRoot(ctx, sk.ProjectID)
-				sk.Removable, sk.Folder = true, workspace.SkillCopyDir(root, sk.Name)
+				if _, root, rerr := s.skillCopyRoot(ctx, *sk); rerr == nil {
+					sk.Removable, sk.Folder = true, workspace.SkillCopyDir(root, sk.Name)
+				}
 			} else if s.skillRegistry.Installed(*sk) {
 				sk.Removable, sk.Folder = true, filepath.Dir(sk.SourcePath)
 			}
@@ -734,7 +735,10 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 			return nil, err
 		}
 		// Also materialize SKILL.md on disk under dataDir/skills for local inspection.
-		_, skillsRoot := s.skillCopyRoot(ctx, p.ProjectID)
+		_, skillsRoot, err := s.skillCopyRoot(ctx, sk)
+		if err != nil {
+			skillsRoot = filepath.Join(s.cfg.DataDir, "skills")
+		}
 		_, _ = workspace.SaveSkill(skillsRoot, sk)
 		s.engine.EmitHint(ctx, protocol.TableSkills, protocol.HintUpdate, sk.ID, protocol.HintScopes{ProjectID: sk.ProjectID})
 		return sk, nil
@@ -750,7 +754,10 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		sk, err := s.store.GetSkill(ctx, p.ID)
 		if err == nil {
 			deleteRow := func() error { return s.store.DeleteSkill(ctx, p.ID) }
-			base, root := s.skillCopyRoot(ctx, sk.ProjectID)
+			base, root, rerr := s.skillCopyRoot(ctx, sk)
+			if rerr != nil {
+				return nil, rerr
+			}
 			if dir := workspace.SkillCopyDir(root, sk.Name); dir != "" {
 				res.MovedTo, err = s.skillRegistry.MoveAway(base, dir, deleteRow)
 			} else {
@@ -1013,16 +1020,22 @@ func (s *Server) resolveSkillScopeTargets(ctx context.Context, scope, projectID 
 }
 
 // skillCopyRoot returns the folder where skill.save writes a skill's copy, and
-// the project or data directory that it is in.
-func (s *Server) skillCopyRoot(ctx context.Context, projectID string) (base, root string) {
-	if projectID != "" {
-		if proj, err := s.store.GetProject(ctx, projectID); err == nil && proj.RootPath != "" {
-			base = filepath.Clean(proj.RootPath)
-			return base, filepath.Join(base, ".agents", "skills")
-		}
+// the project or data directory that it is in. A project that can't be found, or
+// has no folder, is an error: another scope's folder isn't this skill's.
+func (s *Server) skillCopyRoot(ctx context.Context, sk protocol.Skill) (base, root string, err error) {
+	if sk.ProjectID == "" && sk.Scope != "project" {
+		base = filepath.Clean(s.cfg.DataDir)
+		return base, filepath.Join(base, "skills"), nil
 	}
-	base = filepath.Clean(s.cfg.DataDir)
-	return base, filepath.Join(base, "skills")
+	proj, err := s.store.GetProject(ctx, sk.ProjectID) // Without an ID, it was deleted.
+	if err != nil {
+		return "", "", fmt.Errorf("the skill's project: %w", err)
+	}
+	if strings.TrimSpace(proj.RootPath) == "" {
+		return "", "", protocol.NewRPCError(protocol.ErrCodePrecondition, "the skill's project has no folder on the hub", false)
+	}
+	base = filepath.Clean(proj.RootPath)
+	return base, filepath.Join(base, ".agents", "skills"), nil
 }
 
 // skillOnDisk finds a skill by the ID that skill.list gives one on disk.

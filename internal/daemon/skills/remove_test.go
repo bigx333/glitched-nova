@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -85,10 +84,21 @@ func TestRemoveMovesOnlyWhatWasInstalled(t *testing.T) {
 	if !reg.Installed(sk) {
 		t.Fatal("the folder didn't come back after a failure")
 	}
+	removed := filepath.Join(reg.DataDir, "removed-skills")
+	if left, err := os.ReadDir(removed); err != nil || len(left) != 0 {
+		t.Errorf("left after a failure: %v, %v", left, err)
+	}
+	// A link there could lead back to where skills are looked for.
+	must(os.Remove(removed))
+	must(os.Symlink(filepath.Dir(dir), removed))
+	if to, err := reg.Remove(sk); !errors.Is(err, ErrPathTraversal) || !reg.Installed(sk) {
+		t.Errorf("into a link: moved to %q, %v", to, err)
+	}
+	must(os.Remove(removed))
 
 	to, err := reg.Remove(sk)
 	must(err)
-	if filepath.Dir(to) != filepath.Join(reg.DataDir, "removed-skills") || !strings.HasSuffix(to, "-test-skill") {
+	if filepath.Dir(filepath.Dir(to)) != removed || filepath.Base(to) != "test-skill" {
 		t.Errorf("moved to %s", to)
 	}
 	for _, file := range []string{"SKILL.md", "references/guide.md", "notes.md"} {
