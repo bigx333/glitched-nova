@@ -625,8 +625,9 @@ func TestKeepBothWithTheCopyOpenAlready(t *testing.T) {
 	for _, tc := range []struct{ first, copy, wantFirst, wantCopy string }{
 		{"mine", "typed in the copy", "", "typed in the copy"},
 		{"mine, and more", "typed in the copy", "mine, and more", "typed in the copy"},
-		{"mine, and more", "mine", "", "mine, and more"},
+		{"mine, and more", "mine", "mine, and more", ""},
 		{"mine", "mine", "", ""},
+		{"mine, and more", "", "mine, and more", ""}, // it isn't open
 	} {
 		hub, st, ds, of, to := conflict(t)
 		first, second := ReadKey("vol", "1.md"), ReadKey("vol", "1-2.md")
@@ -635,8 +636,10 @@ func TestKeepBothWithTheCopyOpenAlready(t *testing.T) {
 			if method == protocol.MethodDriveWrite {
 				hub.during = nil
 				of.Buffer.Set(tc.first)
-				ds.Open[second] = c
-				c.Buffer.Set(tc.copy)
+				if tc.copy != "" {
+					ds.Open[second] = c
+					c.Buffer.Set(tc.copy)
+				}
 			}
 		}
 		st.Modal.OnAlt()
@@ -646,11 +649,30 @@ func TestKeepBothWithTheCopyOpenAlready(t *testing.T) {
 			}
 			return ""
 		}
-		if text("1.md") != tc.wantFirst || text("1-2.md") != tc.wantCopy || ds.Open[second] != c {
+		if text("1.md") != tc.wantFirst || text("1-2.md") != tc.wantCopy || (ds.Open[second] == c) != (tc.copy != "") {
 			t.Errorf("%+v: unsaved are %q and %q; the copy that was open still is: %v", tc, text("1.md"), text("1-2.md"), ds.Open[second] == c)
 		}
 		if moves := tc.wantFirst == ""; moves != (*to == "1-2.md") || moves != (ds.Open[first] == nil) {
 			t.Errorf("%+v: went to %q", tc, *to)
 		}
+	}
+}
+
+// A file that is gone by the time of Keep Both is made anew, and is edited on.
+func TestKeepBothOfAFileThatIsGone(t *testing.T) {
+	hub, st, ds, of, to := conflict(t)
+	ds.Entries["vol"] = nil
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			of.Buffer.Set("mine, and more")
+		}
+	}
+	st.Modal.OnAlt()
+	if hub.writes[len(hub.writes)-1].Path != "1.md" || *to != "1.md" || ds.Modified("vol", "1.md") != of || of.Buffer.String() != "mine, and more" {
+		t.Errorf("wrote %+v, went to %q", hub.writes, *to)
+	}
+	if of.Buffer.Set("mine"); of.Modified() {
+		t.Error("the saved text is unsaved")
 	}
 }
