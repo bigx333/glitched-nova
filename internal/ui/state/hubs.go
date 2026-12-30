@@ -238,7 +238,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.resetRateLimits()
 	s.resetRenames()
 	s.settingPicks = nil
-	s.issueEdits = nil
+	s.keepUnansweredIssueEdits()
 	s.todoEdits, s.todoErrors = nil, nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false

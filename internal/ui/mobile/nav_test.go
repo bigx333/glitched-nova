@@ -243,7 +243,7 @@ func TestThreadMenuLeadsBack(t *testing.T) {
 	}
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
-	press(t, tt, "Move to Machine / Sandbox")
+	pressRow(t, tt, "Move to Machine / Sandbox")
 	tapByLabel(t, tt, "boat-worker")
 	advanceFrames(tt, time.Second) // the sheet goes down
 	if sh.ActiveThreadID != "th-2" {

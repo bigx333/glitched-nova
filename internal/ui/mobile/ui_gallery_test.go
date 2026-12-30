@@ -399,6 +399,66 @@ func pullScenes() []mobileScene {
 	return out
 }
 
+// diffsScenes are what a thread changed.
+func diffsScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name, file string, then func(*mobileGallery, *diffsHub, *diffsUI)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("diffs-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				hub := &diffsHub{mockMobileBackend: g.be, files: phoneDiffFiles(), fail: make(map[string]error)}
+				g.st.Backend = hub
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(diffsPage, galChat+file)
+				g.settle()
+				if then != nil {
+					then(g, hub, perHub(g.sh, newDiffsUI))
+				}
+			}})
+		}
+		sheet := func(name string, keyboard float32) func(*mobileGallery, *diffsHub, *diffsUI) {
+			return func(g *mobileGallery, _ *diffsHub, d *diffsUI) {
+				d.sheets[name].Set(true)
+				g.tt.SetInsets(47, 0, keyboard, 0)
+			}
+		}
+		scene("list", "", nil)
+		scene("file", "?"+phoneDiffFiles()[0].Path, nil)
+		queued := func(g *mobileGallery, _ *diffsHub, d *diffsUI) {
+			r, name := d.review(galChat), phoneDiffFiles()[0].Path
+			for _, text := range []string{"The list should keep its place when the hub changes too, not only when the user comes back.", "Name it."} {
+				r.StartAtTop(name)
+				r.Draft().Set(text)
+				r.Queue()
+			}
+		}
+		scene("queued", "?"+phoneDiffFiles()[0].Path, queued)
+		scene("queued-list", "", queued)
+		scene("unfinished", "?"+phoneDiffFiles()[0].Path, func(g *mobileGallery, h *diffsHub, d *diffsUI) {
+			queued(g, h, d)
+			d.review(galChat).StartAtTop(phoneDiffFiles()[0].Path)
+			d.review(galChat).Draft().Set("Half a thought")
+		})
+		scene("comment", "?"+phoneDiffFiles()[0].Path, func(g *mobileGallery, h *diffsHub, d *diffsUI) {
+			d.review(galChat).StartAtTop(phoneDiffFiles()[0].Path)
+			sheet(diffsNote, 336)(g, h, d)
+		})
+		scene("commit", "", sheet(diffsCommit, 336))
+		scene("pr", "", sheet(diffsPR, 336))
+		if w != galWidth {
+			continue
+		}
+		scene("scope", "", sheet(diffsScope, 34))
+		scene("failed", "", func(_ *mobileGallery, _ *diffsHub, d *diffsUI) {
+			d.of(galChat).ActionErr.Set("Committed 0123456, push failed: remote rejected (protected branch)")
+		})
+		scene("none", "", func(g *mobileGallery, hub *diffsHub, d *diffsUI) {
+			hub.files = nil
+			d.of(galChat).Load(g.st, phoneRunCall(g.st), galChat)
+		})
+	}
+	return out
+}
+
 func exploreScene(tab int, id string, then func(*mobileGallery)) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.st.Backend = &exploreHub{mockMobileBackend: g.be}
@@ -650,7 +710,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), fileScenes()...), memoryScenes()...), []mobileScene{
+	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), memoryScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -975,6 +1035,16 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.issues.filters.open.Set(true)
 		})},
 		{name: "issues-filtered", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.sh.issues.filters.label.Set("bug") })},
+		{name: "issues-picking-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.issues.picking.start("i1")
+		})},
+		{name: "issues-picking-sheet-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.issues.picking.start("i1")
+			g.sh.issues.picking.sheet.Set(true)
+		})},
+		{name: "issues-picking", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.sh.issues.picking.start("i1") })},
 		{name: "issue-new", setup: issuesScene(galIssues(2), func(g *mobileGallery) { openIssueForm(g.st, g.sh.issues, "") })},
 		{name: "issue-edit-keyboard", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
 			g.tt.Resize(320, 640)
