@@ -123,15 +123,37 @@ func (y *Syncer) Stop(ctx context.Context, projectID string) error {
 	return nil
 }
 
+// Archive archives a project, which turns its sync off with it. An error means
+// that neither happened. Unlike Stop it doesn't wait for a write to GitHub that is
+// on its way: that still stores its answer, and Start waits for it.
+func (y *Syncer) Archive(ctx context.Context, projectID string) error {
+	y.turn.Lock()
+	defer y.turn.Unlock()
+	if err := y.store.DeleteProject(ctx, projectID, false); err != nil {
+		return err
+	}
+	y.stops[projectID]++ // for a Start that is on its way
+	y.end(projectID)
+	return nil
+}
+
 // drain ends a run over a project and waits for it.
 func (y *Syncer) drain(projectID string) {
-	y.mu.Lock()
-	running, cancel, ended := y.project == projectID, y.cancel, y.ended
-	y.mu.Unlock()
-	if running {
-		cancel()
+	if ended := y.end(projectID); ended != nil {
 		<-ended
 	}
+}
+
+// end cancels a run over a project. The channel closes when it is done, and is
+// nil if there is none.
+func (y *Syncer) end(projectID string) (ended <-chan struct{}) {
+	y.mu.Lock()
+	defer y.mu.Unlock()
+	if y.project != projectID {
+		return nil
+	}
+	y.cancel()
+	return y.ended
 }
 
 // SyncAll syncs each project once, and reports whether there is more to do.

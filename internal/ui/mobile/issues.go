@@ -262,15 +262,20 @@ func renderIssueProjects(st *state.AppState, is *issuesUI) {
 	})
 }
 
+// renderIssuesWaiting says that the hub has not sent its issues yet.
+func renderIssuesWaiting(st *state.AppState) {
+	if issuesOffline(st) {
+		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."})
+		return
+	}
+	loadingState("Loading issues…")
+}
+
 func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	is := s.issues
 	switch {
-	case v.waiting && issuesOffline(st):
-		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."})
-		return
 	case v.waiting:
-		loadingState("Loading issues…")
-
+		renderIssuesWaiting(st)
 		return
 	case !v.any:
 		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No issues yet", Body: "Create one to track work, or ask an agent to.", Action: func() {
@@ -440,7 +445,7 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		return "Issue"
 	}, func() {
 		backButton(st, s, "mobile-issue-back")
-	}, func() {
+	}, func(func() float32) {
 		ui.Show(func() bool { return issue() != nil }, func() {
 			navIconButton("mobile-issue-edit", "Edit issue", func() {
 				theme.Icon("square.and.pencil", IconNav, style.Palette.Text)
@@ -504,7 +509,14 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 			})
 		renderCommentBox(st, is, id)
 	}, func() {
-		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "This issue is gone", Body: "It was deleted or archived."})
+		ui.Dynamic(func() { // A link can come before the issues.
+			_ = st.Track(state.DomainData, state.DomainConnection)
+			if st.OrderedIssueStates() == nil {
+				renderIssuesWaiting(st)
+				return
+			}
+			EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "This issue is gone", Body: "It was deleted or archived."})
+		})
 	})
 }
 

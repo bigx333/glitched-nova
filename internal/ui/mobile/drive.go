@@ -86,22 +86,6 @@ func (ds *driveUI) pulledOf(volume string) *ui.Signal[bool] {
 	return ds.pulled[volume]
 }
 
-// openDriveLink opens the volume or the file that dest links to.
-func (s *Shell) openDriveLink(dest string) bool {
-	route, ok := state.ParseNovaEntityRoute(dest)
-	if !ok || route.Kind != state.RouteDrive || route.Section != "" {
-		return false
-	}
-	mygo.Haptics.Selection()
-	at := driveAt{volume: route.ID}
-	if at.volume != "" {
-		at.file = strings.Trim(route.SubPath, "/")
-	}
-	perHub(s, newDriveUI).history.Set(false)
-	s.openPage(drivePage, at.id())
-	return true
-}
-
 func renderDrivePage(st *state.AppState, s *Shell, id string) {
 	ds := perHub(s, newDriveUI)
 	switch at := parseDriveAt(id); {
