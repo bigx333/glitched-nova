@@ -35,8 +35,8 @@ func toolPhone(t *testing.T, change func(*protocol.TurnItem)) (*outputHub, *stat
 	st, sh, tt := toolsChat(t, 320, 1, false)
 	hub := &outputHub{mockMobileBackend: st.Backend.(*mockMobileBackend), output: "all of it"}
 	st.Backend = hub
-	changeChat(st, tt, func() { change(&st.ActiveTurnItems[toolsThread][0]) })
 	tapByLabel(t, tt, "6 tool actions · 1 failed")
+	changeChat(st, tt, func() { change(&st.ActiveTurnItems[toolsThread][0]) })
 	advanceFrames(tt, time.Second)
 	return hub, st, sh, tt
 }
