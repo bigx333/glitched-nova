@@ -69,32 +69,82 @@ func TestLateAnswerAboutAnArchivedThread(t *testing.T) {
 }
 
 // Pages, menus and chats show the latest of what a page read and the lists say.
-func TestLatestOfReadAndListedThread(t *testing.T) {
-	st, now := NewAppState(nil), time.Now()
-	thread := func(title string, archived bool, at time.Duration) protocol.Thread {
-		return protocol.Thread{ID: "one", Title: title, Archived: archived, UpdatedAt: now.Add(at)}
+// Whatever answer a thread comes in, its record has it, also when no page looks
+// before a list leaves the thread out again.
+func TestEveryAppliedAnswerReachesTheRecord(t *testing.T) {
+	now := time.Now()
+	thread := func(title string, at time.Duration) protocol.Thread {
+		return protocol.Thread{ID: "one", Title: title, CaptainID: "cap", UpdatedAt: now.Add(at)}
 	}
-	check := func(want string) {
-		t.Helper()
-		children, _ := st.CrewReadOf("parent")
-		th, _ := st.KnownThread("one")
-		if len(children) != 1 || children[0].Title != want || th == nil || th.Title != want {
-			t.Errorf("want %q: the page has %+v, the chat %+v", want, children, th)
-		}
+	list := func(th protocol.Thread) []protocol.Thread { return []protocol.Thread{th, {ID: "other"}} }
+	for name, apply := range map[string]func(*AppState, protocol.Thread){
+		"threads":   func(st *AppState, th protocol.Thread) { st.ShowThreads(list(th)); st.ShowThreads(nil) },
+		"subagents": func(st *AppState, th protocol.Thread) { st.ShowSubagents(list(th)); st.ShowSubagents(nil) },
+		"captains":  func(st *AppState, th protocol.Thread) { st.ShowCaptains(list(th)); st.ShowCaptains(nil) },
+		"one":       func(st *AppState, th protocol.Thread) { st.UpsertThread(th); st.ShowThreads(nil) },
+		"rosters": func(st *AppState, th protocol.Thread) {
+			caps := []protocol.Thread{{ID: "cap"}}
+			for _, roster := range [][]protocol.Thread{list(th), {}} {
+				st.ApplyCaptainRosters(caps, map[string][]protocol.Thread{"cap": roster}, st.NextRosterGen(), st.RequestsSeq())
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := NewAppState(nil)
+			st.NoteCrewRead("parent", CrewRead{Children: []protocol.Thread{thread("read", 0)}})
+			for _, step := range []struct {
+				th   protocol.Thread
+				want string
+			}{
+				{thread("behind", -time.Minute), "read"},
+				{thread("same time, applied later", 0), "same time, applied later"},
+				{thread("newer", time.Minute), "newer"},
+			} {
+				apply(st, step.th)
+				children, _ := st.CrewReadOf("parent")
+				th, _ := st.KnownThread("one")
+				if len(children) != 1 || children[0].Title != step.want || th == nil || th.Title != step.want {
+					t.Errorf("want %q: the page has %+v, the chat %+v", step.want, children, th)
+				}
+				if st.ThreadListed("one") {
+					t.Error("no list has it")
+				}
+			}
+			if st.read.byID["other"] != nil {
+				t.Error("a record of a thread that no page read")
+			}
+			st.ForgetThread("one")
+			apply(st, thread("late", time.Hour))
+			if children, _ := st.CrewReadOf("parent"); len(children) != 0 {
+				t.Errorf("a deleted thread is back: %+v", children)
+			}
+		})
 	}
-	st.NoteCrewRead("parent", CrewRead{Children: []protocol.Thread{thread("read", true, 0)}})
-	check("read")
-	if st.ThreadListed("one") {
-		t.Error("no list has it")
+}
+
+func TestShowThreadsCountsTheLists(t *testing.T) {
+	st := NewAppState(nil)
+	st.ShowThreads([]protocol.Thread{{ID: "one"}})
+	st.ShowSubagents(nil)
+	st.ShowCaptains(nil)
+	if st.ThreadsSeq != 1 || !st.ThreadListed("one") {
+		t.Errorf("ThreadsSeq = %d, listed = %v", st.ThreadsSeq, st.ThreadListed("one"))
 	}
-	st.UpsertThread(thread("listed", false, time.Minute))
-	check("listed")
-	st.Threads = nil // It is one of too many.
-	check("listed")
-	st.UpsertThread(thread("behind", false, -time.Minute))
-	check("listed")
-	if !st.ThreadListed("one") {
-		t.Error("a list has it")
+}
+
+// The status and the branch that the hub sends between two lists show in the
+// record too, which still takes the next answer.
+func TestLiveChangesReachTheRecord(t *testing.T) {
+	st, at := NewAppState(nil), time.Now().Add(-time.Hour)
+	th := protocol.Thread{ID: "one", WorktreePath: "/w", LastError: "broke", Status: protocol.ThreadStatusError, UpdatedAt: at}
+	st.NoteCrewRead("parent", CrewRead{Children: []protocol.Thread{th}})
+	st.SetThreadStatus("one", protocol.ThreadStatusWorking)
+	if got, _ := st.KnownThread("one"); got.Status != protocol.ThreadStatusWorking || got.LastError != "" {
+		t.Errorf("the record has %+v", got)
+	}
+	st.ShowThreads([]protocol.Thread{{ID: "one", Title: "next", UpdatedAt: at.Add(time.Second)}})
+	if got, _ := st.KnownThread("one"); got.Title != "next" {
+		t.Errorf("the next answer didn't count: %+v", got)
 	}
 }
 

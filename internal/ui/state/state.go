@@ -1706,6 +1706,7 @@ func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 // UpsertThread inserts or updates a thread in the local cache and refreshes
 // open tab titles. A subagent goes to Subagents, never Threads.
 func (s *AppState) UpsertThread(th protocol.Thread) {
+	s.noteListed(th)
 	if th.Kind == protocol.ThreadKindSubagent {
 		if idx := slices.IndexFunc(s.Subagents, func(c protocol.Thread) bool { return c.ID == th.ID }); idx >= 0 {
 			s.Subagents[idx] = th
@@ -1747,12 +1748,7 @@ func (s *AppState) RemoveThread(id string) {
 		return
 	}
 	delete(s.PendingLaunches, id)
-	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == id })
-	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
-	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
-	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
-	s.Archived.removed++
-	s.forgetRead(id)
+	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -2047,6 +2043,12 @@ func (s *AppState) SetThreadStatus(threadID string, status protocol.ThreadStatus
 				s.Captains[i].LastError = ""
 			}
 			s.Captains[i].UpdatedAt = now
+		}
+	}
+	if th := s.read.byID[threadID]; th != nil {
+		th.Status = status // It keeps the hub's UpdatedAt, or no answer would count.
+		if clearErr {
+			th.LastError = ""
 		}
 	}
 	s.Touch(DomainThreads)
@@ -3990,16 +3992,22 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		gc := d.GitChange
-		for i := range s.Threads {
-			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.SameHost(s.Threads[i].HostID, d.HostID) {
+		show := func(th *protocol.Thread) {
+			if th.WorktreePath != "" && th.WorktreePath == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
 				if gc.Branch != "" {
-					s.Threads[i].Branch = gc.Branch
+					th.Branch = gc.Branch
 				}
 				if gc.DiffStat != nil {
 					ds := *gc.DiffStat
-					s.Threads[i].DiffStat = &ds
+					th.DiffStat = &ds
 				}
 			}
+		}
+		for i := range s.Threads {
+			show(&s.Threads[i])
+		}
+		for _, th := range s.read.byID {
+			show(th)
 		}
 		if s.OnGitChange != nil {
 			s.OnGitChange(*gc)

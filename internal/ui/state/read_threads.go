@@ -18,7 +18,7 @@ type readThreads struct {
 
 type crewIDs struct{ children, crew []string }
 
-// noteRead records threads and returns their IDs. The newer record of a thread
+// noteRead records threads and returns their IDs. What is newer of a thread
 // stays, and a deleted thread stays deleted.
 func (s *AppState) noteRead(threads ...protocol.Thread) []string {
 	if s.read.byID == nil {
@@ -29,28 +29,73 @@ func (s *AppState) noteRead(threads ...protocol.Thread) []string {
 		if !slices.Contains(ids, t.ID) {
 			ids = append(ids, t.ID)
 		}
-		if was := s.read.byID[t.ID]; !s.read.deleted[t.ID] && (was == nil || !was.UpdatedAt.After(t.UpdatedAt)) {
-			s.read.byID[t.ID] = &t
+		if s.read.deleted[t.ID] {
+			continue
 		}
+		was := s.read.byID[t.ID]
+		if was == nil {
+			was, _ = s.listedThread(t.ID) // A list may have got a newer one meanwhile.
+		}
+		if was == nil || !was.UpdatedAt.After(t.UpdatedAt) {
+			was = &t
+		}
+		cp := *was
+		s.read.byID[t.ID] = &cp
 	}
 	return ids
 }
 
-// readOne returns the record of a thread, or nil. It takes over what the lists
-// say that isn't older, as they may leave the thread out again.
-func (s *AppState) readOne(id string) *protocol.Thread {
-	th := s.read.byID[id]
-	if listed, ok := s.listedThread(id); ok && th != nil && !th.UpdatedAt.After(listed.UpdatedAt) {
-		*th = *listed
+// noteListed updates the records there are by what a list, or a single answer,
+// says of these threads. Every place that applies one calls it, as the lists may
+// leave a thread out again. Of two answers with the same UpdatedAt, the one
+// applied later counts, as it does for the lists themselves.
+func (s *AppState) noteListed(threads ...protocol.Thread) {
+	if len(s.read.byID) == 0 {
+		return
 	}
-	return th
+	for i := range threads {
+		if was := s.read.byID[threads[i].ID]; was != nil && !was.UpdatedAt.After(threads[i].UpdatedAt) {
+			*was = threads[i]
+		}
+	}
+}
+
+// ShowThreads replaces the list of threads by a new one of the hub.
+func (s *AppState) ShowThreads(threads []protocol.Thread) {
+	s.Threads = threads
+	s.ThreadsSeq++
+	s.noteListed(threads...)
+}
+
+// ShowSubagents replaces the list of subagents by a new one of the hub.
+func (s *AppState) ShowSubagents(subagents []protocol.Thread) {
+	s.Subagents = subagents
+	s.noteListed(subagents...)
+}
+
+// ShowCaptains replaces the list of Captains by a new one of the hub.
+func (s *AppState) ShowCaptains(captains []protocol.Thread) {
+	s.Captains = captains
+	s.noteListed(captains...)
+}
+
+// ForgetThread takes a deleted thread out of the lists and the records. No late
+// answer to a page brings it back.
+func (s *AppState) ForgetThread(id string) {
+	isIt := func(th protocol.Thread) bool { return th.ID == id }
+	s.Threads = slices.DeleteFunc(s.Threads, isIt)
+	s.Captains = slices.DeleteFunc(s.Captains, isIt)
+	s.Subagents = slices.DeleteFunc(s.Subagents, isIt)
+	s.Archived.List = slices.DeleteFunc(s.Archived.List, isIt)
+	s.Archived.removed++
+	s.forgetRead(id)
 }
 
 // readOf returns the records of ids.
 func (s *AppState) readOf(ids []string) []protocol.Thread {
 	var out []protocol.Thread
 	for _, id := range ids {
-		if t := s.readOne(id); t != nil {
+		if t := s.read.byID[id]; t != nil {
 			out = append(out, *t)
 		}
 	}

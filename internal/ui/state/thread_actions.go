@@ -45,7 +45,7 @@ func (s *AppState) CanRetry(threadID string) bool {
 // KnownThread is FindThread that finds threads known only from a Captain's
 // roster, or from what a page asked the hub for, as well. The latest counts.
 func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
-	if th := s.readOne(id); th != nil {
+	if th := s.read.byID[id]; th != nil {
 		return th, true
 	}
 	return s.listedThread(id)

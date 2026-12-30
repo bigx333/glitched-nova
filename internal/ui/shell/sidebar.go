@@ -1726,6 +1726,12 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 		})
 }
 
+func setDisposition(st *state.AppState, threadID string, to protocol.ThreadDisposition, until *time.Time) {
+	st.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+		th.Disposition, th.Settled, th.SnoozedUntil = to, to == protocol.DispositionSettled, until
+	})
+}
+
 func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string, opt snoozeOption, from activityCategory, now time.Time) {
 	if st == nil || threadID == "" {
 		return
@@ -1735,19 +1741,8 @@ func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string
 	title := ""
 	if cur, ok := st.FindThread(threadID); ok {
 		title = cur.Title
-		u := until
-		cur.Disposition = protocol.DispositionSnoozed
-		cur.SnoozedUntil = &u
-		cur.Settled = false
 	}
-	for i := range st.Threads {
-		if st.Threads[i].ID == threadID {
-			u := until
-			st.Threads[i].Disposition = protocol.DispositionSnoozed
-			st.Threads[i].SnoozedUntil = &u
-			st.Threads[i].Settled = false
-		}
-	}
+	setDisposition(st, threadID, protocol.DispositionSnoozed, &until)
 	st.Touch(state.DomainThreads)
 	if act != nil {
 		act.snoozeFor.Set("")
@@ -1811,17 +1806,8 @@ func settleThread(st *state.AppState, act *sidebarActivityState, threadID string
 	title := ""
 	if cur, ok := st.FindThread(threadID); ok {
 		title = cur.Title
-		cur.Disposition = protocol.DispositionSettled
-		cur.Settled = true
-		cur.SnoozedUntil = nil
 	}
-	for i := range st.Threads {
-		if st.Threads[i].ID == threadID {
-			st.Threads[i].Disposition = protocol.DispositionSettled
-			st.Threads[i].Settled = true
-			st.Threads[i].SnoozedUntil = nil
-		}
-	}
+	setDisposition(st, threadID, protocol.DispositionSettled, nil)
 	st.Touch(state.DomainThreads)
 	if act != nil {
 		if act.snoozeFor.Peek() == threadID {
@@ -1881,18 +1867,7 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string
 		return
 	}
 	takeBack := rememberDisposition(st, threadID)
-	if cur, ok := st.FindThread(threadID); ok {
-		cur.Disposition = protocol.DispositionOpen
-		cur.Settled = false
-		cur.SnoozedUntil = nil
-	}
-	for i := range st.Threads {
-		if st.Threads[i].ID == threadID {
-			st.Threads[i].Disposition = protocol.DispositionOpen
-			st.Threads[i].Settled = false
-			st.Threads[i].SnoozedUntil = nil
-		}
-	}
+	setDisposition(st, threadID, protocol.DispositionOpen, nil)
 	st.Touch(state.DomainThreads)
 	if act != nil {
 		if act.snoozeFor.Peek() == threadID {
