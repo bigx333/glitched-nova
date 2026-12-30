@@ -2785,8 +2785,13 @@ func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
 			t.Errorf("ErrorNeedsModelsSettings(%q) = true, want false", msg)
 		}
 	}
-	if hint := state.ErrorRecoveryHint("Git could not clone the repository: write error: No space left on device."); !containsSubstring(hint, "disk is full") {
-		t.Errorf("a full disk got %q", hint)
+	for _, reason := range []string{"No space left on device", "Disk quota exceeded"} {
+		if hint := state.ErrorRecoveryHint("Git could not clone the repository: write error: " + reason + "."); !containsSubstring(hint, "disk is full") {
+			t.Errorf("%s got %q", reason, hint)
+		}
+		if hint := state.ErrorRecoveryHint("write the file: " + reason); !containsSubstring(hint, "Retry the last turn") {
+			t.Errorf("%s without a clone got %q", reason, hint)
+		}
 	}
 	if hint := state.ErrorRecoveryHint("clone repository: dial tcp 127.0.0.1:28480: connection refused"); !containsSubstring(hint, "Sandbox or host could not be reached") {
 		t.Errorf("transport failure wrapped as clone repository got %q, want reachability hint", hint)

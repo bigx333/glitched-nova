@@ -3,6 +3,8 @@ package server_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -415,6 +417,10 @@ func TestLaunchFailsWhenTheCloneFails(t *testing.T) {
 		"no login":      {"Cloning into 'app'...\nfatal: could not read Username for 'https://example.com': terminal prompts disabled", "could not read Username for 'https://example.com': terminal prompts disabled"},
 		"no access":     {"remote: Repository not found.\nfatal: repository '" + address + "/' not found", "Repository not found"},
 		"ssh":           {"git@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.", "git@example.com: Permission denied (publickey)"},
+		"ssh timeout":   {"Cloning into 'app'...\nssh: connect to host example.com port 22: Connection timed out\r\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.", "connect to host example.com port 22: Connection timed out"},
+		"ssh closed":    {"Warning: Permanently added 'example.com' (ED25519) to the list of known hosts.\nConnection closed by 192.0.2.1 port 22\nfatal: Could not read from remote repository.", "Connection closed by 192.0.2.1 port 22"},
+		"only generic":  {"fatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.", "Could not read from remote repository"},
+		"token":         {"fatal: unable to access 'https://example.com/acme/app.git?private_token=s3cret%2Bquery#s3cret-part/': Failed to connect to example.com port 443", "unable to access 'https://example.com/acme/app.git': Failed to connect to example.com port 443"},
 		"network":       {"fatal: unable to access '" + address + "/': Could not resolve host: example.com", "unable to access 'https://example.com/acme/app.git/': Could not resolve host: example.com"},
 		"wrong address": {"fatal: repository '" + address + "/' not found", "repository 'https://example.com/acme/app.git/' not found"},
 		"full disk":     {"fatal: write error: No space left on device\nfatal: fetch-pack: invalid index-pack output", "write error: No space left on device"},
@@ -470,6 +476,31 @@ func TestLaunchFailsWhenTheCloneFails(t *testing.T) {
 				t.Errorf("retried as %+v", l.Thread)
 			}
 		})
+	}
+}
+
+// A token in the query of a project's address stays out of all that a clone says.
+func TestCloneShowsNoQuery(t *testing.T) {
+	f := newLaunchFixture(t)
+	close(f.adapter.gate)
+	cli := f.client(t)
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close() // Nothing listens there any more.
+	address := closed.URL + "/acme/app.git"
+	proj, err := cli.ProjectCreate(t.Context(), protocol.ProjectCreateParams{Name: "app", RootPath: t.TempDir(), RepoURL: address + "?private_token=s3cret-query#s3cret-part"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress := collectSetupProgress(t, t.Context(), f.hub, cli)
+	startLaunch(t, cli, protocol.LaunchStartParams{ID: "pending-1", Thread: boatThread(proj.ID, "")})
+	l := waitLaunch(t, cli, "pending-1", protocol.LaunchFailed)
+	said := fmt.Sprintf("%+v %+v", l, progress())
+	if strings.Contains(said, "s3cret") || !strings.Contains(said, "Cloning "+address+"…") || !strings.Contains(l.Error, "'"+address+"'") {
+		t.Errorf("the clone says %s", said)
+	}
+	_, err = cli.ProjectClone(t.Context(), protocol.ProjectCloneParams{RemoteURL: address + "?private_token=s3cret-query", TargetDir: filepath.Join(t.TempDir(), "app")})
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("the clone on the hub says %v", err)
 	}
 }
 

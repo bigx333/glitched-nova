@@ -2170,7 +2170,7 @@ func errorMatchesAny(lower string, needles ...string) bool {
 func ErrorRecoveryHint(errMsg string) string {
 	lower := strings.ToLower(strings.TrimSpace(errMsg))
 	switch {
-	case errorMatchesAny(lower, "no space left on device"):
+	case strings.Contains(lower, "git could not clone") && errorMatchesAny(lower, "no space left on device", "disk quota exceeded"):
 		return "The disk is full. Free some space or use a machine with a larger disk, then retry."
 	case isGitCloneError(lower):
 		return "Could not clone the repository. Check your Git access (run gh auth login for GitHub) and repository URL, then retry."

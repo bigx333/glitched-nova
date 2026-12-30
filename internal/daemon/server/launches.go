@@ -734,16 +734,13 @@ func branchNotPushed(branch string) error {
 }
 
 var (
-	gitSaid     = regexp.MustCompile(`(?s)^git .*?\(exit -?\d+\): (.*)`)
-	addressUser = regexp.MustCompile(`://[^\s']*@`)
-	// What git, ssh and the Git host say about the cause. Git's own last line
-	// is often only "Could not read from remote repository".
-	cloneCause = regexp.MustCompile(`(?i)no space left|quota exceeded|permission denied|host key verification failed|could not resolve|repository not found|access denied`)
+	gitSaid = regexp.MustCompile(`(?s)^git .*?\(exit -?\d+\): (.*)`)
+	// What git, ssh and the Git host say about the cause.
+	cloneCause = regexp.MustCompile(`(?i)^ssh: |no space left|quota exceeded|permission denied|host key verification failed|could not resolve|repository not found|access denied`)
 )
 
 // cloneFailure says in one sentence why git could not clone, without the
-// command and without a login in an address. Errors of others, such
-// as a lost connection, are kept whole.
+// command. Errors of others, such as a lost connection, are kept whole.
 func cloneFailure(err error) *protocol.RPCError {
 	rpcErr := *mapRPCError(err)
 	m := gitSaid.FindStringSubmatch(rpcErr.Message)
@@ -753,20 +750,30 @@ func cloneFailure(err error) *protocol.RPCError {
 	}
 	reason := "git gave no reason"
 	lines := strings.Split(m[1], "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+	// Git says only this when ssh ends. Its own words stand before.
+	lines = slices.DeleteFunc(lines, func(l string) bool {
+		return l == "" || strings.HasPrefix(l, "Cloning into ") || strings.HasPrefix(l, "Warning: ")
+	})
+	if i := slices.Index(lines, "fatal: Could not read from remote repository."); i > 0 {
+		lines = lines[:i]
+	}
 	for _, tells := range []func(string) bool{
 		cloneCause.MatchString,
 		func(l string) bool { return strings.HasPrefix(l, "fatal: ") || strings.HasPrefix(l, "error: ") },
-		func(l string) bool { return l != "" && !strings.HasPrefix(l, "Cloning into ") }, // Such as "signal: killed".
+		func(string) bool { return true }, // Such as "signal: killed".
 	} {
 		i := slices.IndexFunc(lines, tells)
 		if i < 0 {
 			continue
 		}
-		reason = strings.TrimSpace(lines[i])
-		for _, prefix := range []string{"remote: ", "fatal: ", "error: ", "ERROR: "} {
+		reason = lines[i]
+		for _, prefix := range []string{"remote: ", "fatal: ", "error: ", "ERROR: ", "ssh: "} {
 			reason = strings.TrimPrefix(reason, prefix)
 		}
-		reason = strings.TrimRight(addressUser.ReplaceAllString(reason, "://"), ".")
+		reason = strings.TrimRight(withoutURLSecrets(reason), ".")
 		break
 	}
 	rpcErr.Message = "Git could not clone the repository: " + reason + "."
