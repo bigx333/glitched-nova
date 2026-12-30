@@ -190,6 +190,7 @@ type MobileHubManager struct {
 	state        *state.AppState
 	httpClient   *http.Client
 	discoverHook func(client.HubDiscoverOptions) client.HubDiscoverOptions
+	push         *phonePush // nil if hubs can't send to this phone
 
 	opMu        sync.Mutex
 	connMu      sync.Mutex
@@ -558,8 +559,16 @@ func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
 		wasActive = true
 	}
 
+	forgotten := forgottenHub{id: hubID}
+	var dialErr error
+	if m.push != nil {
+		forgotten.call, forgotten.done, dialErr = m.dialForPush(hubID) // while its token is known
+	}
 	if err := m.store.Delete(hubID); err != nil {
 		return err
+	}
+	if m.push != nil && dialErr == nil {
+		defer m.push.forget(forgotten) // once it is no longer in use
 	}
 	if m.backend != nil {
 		m.backend.RemoveHubCache(hubID)
@@ -858,13 +867,23 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 
 	connCtx, connCancel := context.WithCancel(parentCtx)
 
-	cli, err := client.New(client.Options{
+	hubID := target.ID
+	var cli *client.Client
+	cli, err = client.New(client.Options{
 		Bootstrap:   bootstrap,
 		HTTPClient:  m.httpClient,
 		TokenHeader: tokenHeader,
 		OnStateChange: func(cs client.State) {
 			if connCtx.Err() != nil || m.state == nil {
 				return
+			}
+			if cs == client.StateConnected {
+				m.connMu.Lock()
+				if connCtx.Err() == nil { // stopActiveConnectionLocked has the same lock
+					link := &pushLink{hub: hubID, call: cli.Call}
+					m.push.change(func(w *pushWant) { w.link = link })
+				}
+				m.connMu.Unlock()
 			}
 			m.dispatchUI(func() {
 				if connCtx.Err() != nil {
@@ -890,6 +909,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 
 	if err := cli.Connect(ctx); err != nil {
 		connCancel()
+		m.push.change(func(w *pushWant) { w.link = nil })
 		_ = cli.Close()
 		if parentCtx.Err() != nil {
 			m.clearSwitchingOnUI()
@@ -939,6 +959,33 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 	return nil
 }
 
+// dialForPush calls a saved hub on a connection of its own, made with the first
+// call.
+func (m *MobileHubManager) dialForPush(hubID string) (call pushCall, done func(), err error) {
+	target, ok, err := m.store.Get(hubID)
+	if err != nil || !ok {
+		return nil, nil, cmp.Or(err, client.ErrHubNotFound)
+	}
+	token, err := m.store.TokenFor(hubID)
+	if err != nil {
+		return nil, nil, err
+	}
+	header := strings.TrimSpace(target.TokenHeader)
+	cli, err := client.New(client.Options{
+		Bootstrap:  client.RemoteBootstrap(target.Address, token, header, target.HostID, m.httpClient),
+		HTTPClient: m.httpClient, TokenHeader: header,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return func(ctx context.Context, method string, params, result any) error {
+		if err := cli.Connect(ctx); err != nil {
+			return err
+		}
+		return cli.Call(ctx, method, params, result)
+	}, func() { _ = cli.Close() }, nil
+}
+
 func (m *MobileHubManager) stopActiveConnectionLocked() {
 	m.connMu.Lock()
 	prevCancel := m.connCancel
@@ -947,13 +994,14 @@ func (m *MobileHubManager) stopActiveConnectionLocked() {
 	m.connCancel = nil
 	m.streamDone = nil
 	m.activeCli = nil
+	if prevCancel != nil {
+		prevCancel()
+	}
+	m.push.change(func(w *pushWant) { w.link = nil })
 	m.connMu.Unlock()
 
 	if m.backend != nil {
 		m.backend.SetClient(nil)
-	}
-	if prevCancel != nil {
-		prevCancel()
 	}
 	if prevCli != nil {
 		_ = prevCli.Close()

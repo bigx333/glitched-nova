@@ -284,7 +284,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		return s.handleReplyActionPress(ctx, req)
 
 	case protocol.MethodPushStatus, protocol.MethodPushSetKeys, protocol.MethodPushRemoveKeys, protocol.MethodPushRegister,
-		protocol.MethodPushUnregister, protocol.MethodPushPresence, protocol.MethodPushTest, protocol.MethodPushSignOut:
+		protocol.MethodPushUnregister, protocol.MethodPushTest, protocol.MethodPushSignOut:
 		return s.handlePushRPC(ctx, req)
 
 	// --- 6. request.* ---

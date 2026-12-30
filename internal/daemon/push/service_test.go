@@ -21,7 +21,6 @@ type fixture struct {
 	st     *store.Store
 	dir    string
 	clock  time.Time
-	front  string
 	lost   error  // the hub can't look a thread up
 	during func() // runs as the hub looks one up
 }
@@ -45,7 +44,6 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) restart() *Service {
 	s := New(f.st, f.dir, Hooks{
-		InFront: func(_ context.Context, id string) bool { return id == f.front },
 		Text: func(_ context.Context, ev store.PushEvent) (string, string, bool, error) {
 			if f.during != nil {
 				f.during()
@@ -112,7 +110,7 @@ func TestEachEventIsSentOnce(t *testing.T) {
 	f := newFixture(t)
 	f.ask(t, "r1")
 	f.ask(t, "r1")
-	f.sent(t, "a question", `{"message":{"android":{"notification":{"tag":"nova://thread/th?hub=hub+1"},"priority":"HIGH","ttl":"3600s"},"data":{"link":"nova://thread/th?hub=hub+1"},"notification":{"title":"Nova needs your input"},"token":"address"}}`)
+	f.sent(t, "a question", `{"message":{"android":{"notification":{"channel_id":"mygo","icon":"mygo_notification","tag":"nova://thread/th?hub=hub+1\u0026push=question"},"priority":"HIGH","ttl":"3600s"},"data":{"link":"nova://thread/th?hub=hub+1\u0026push=question"},"notification":{"title":"Nova needs your input"},"token":"address"}}`)
 	f.Service = f.restart()
 	f.ask(t, "r1")
 	f.end(t, "run1", protocol.RunStatusCompleted)
@@ -133,11 +131,6 @@ func TestEachEventIsSentOnce(t *testing.T) {
 
 func TestWhatNeedsNoPush(t *testing.T) {
 	f := newFixture(t)
-	f.front = "phone"
-	f.ask(t, "seen")
-	f.sent(t, "in front")
-	f.front = ""
-	f.sent(t, "in the background again")
 	f.Answered(t.Context(), f.ask(t, "answered"))
 	f.sent(t, "answered")
 	f.Asked(t.Context(), "", protocol.RuntimeRequest{ID: "before", ThreadID: "th"}, f.clock.Add(-time.Minute))
@@ -167,15 +160,24 @@ func TestItTriesAgain(t *testing.T) {
 		t.Errorf("the problem is still %q", p.Problem)
 	}
 
-	// A newer one of the thread takes its place, and none comes after an hour.
+	// A newer one of the same kind and thread takes its place, as on the phone,
+	// and none comes after an hour.
 	f.google.Refuse(500, "", "")
 	f.ask(t, "r2")
 	f.sent(t, "refused")
 	f.google.Refuse(0, "", "")
-	f.end(t, "run", protocol.RunStatusFailed)
-	f.sent(t, "a newer one", "Run failed")
+	f.ask(t, "r3")
+	f.sent(t, "a newer one", "Nova needs your input")
 	f.clock = f.clock.Add(time.Minute)
 	f.sent(t, "the older one")
+	f.google.Refuse(500, "", "")
+	f.ask(t, "r4")
+	f.sent(t, "refused")
+	f.google.Refuse(0, "", "")
+	f.end(t, "run", protocol.RunStatusFailed)
+	f.sent(t, "one of the other kind", "Run failed")
+	f.clock = f.clock.Add(time.Minute)
+	f.sent(t, "the question still", "Nova needs your input")
 	f.lost = context.DeadlineExceeded
 	f.end(t, "late", protocol.RunStatusCompleted)
 	for range 12 {
@@ -214,10 +216,6 @@ func TestChangesWhileItSends(t *testing.T) {
 	}
 	f.ask(t, "new key")
 	f.sent(t, "a new key", "Nova needs your input")
-	f.during = func() { f.front = "phone" }
-	f.ask(t, "seen")
-	f.sent(t, "in front meanwhile")
-	f.front = ""
 	f.during = func() { f.clock = f.clock.Add(time.Hour) }
 	f.ask(t, "late")
 	f.sent(t, "too late meanwhile")

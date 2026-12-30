@@ -152,7 +152,6 @@ const (
 	MethodPushRemoveKeys = "push.removeKeys"
 	MethodPushRegister   = "push.register"
 	MethodPushUnregister = "push.unregister"
-	MethodPushPresence   = "push.presence"
 	MethodPushTest       = "push.test"
 	MethodPushSignOut    = "push.signOut"
 

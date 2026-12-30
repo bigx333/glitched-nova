@@ -24,8 +24,10 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 		return nil, err
 	}
 	wc, _ := ctx.Value(wsConnContextKey{}).(*wsConn)
+	var asked []string
 	switch req.Method {
 	case protocol.MethodPushStatus:
+		asked, err = s.store.AskedOnPush(ctx, phone.PhoneID)
 	case protocol.MethodPushSetKeys:
 		var p protocol.PushSetKeysParams
 		if protocol.UnmarshalParams(req.Params, &p) != nil {
@@ -39,18 +41,11 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 		if p, err = decodeParams[protocol.PushRegisterParams](req.Params); err == nil && wc != nil {
 			err = s.push.Register(ctx, p, wc.tokenID)
 		}
+		if err == nil {
+			asked, err = s.store.AskedOnPush(ctx, p.PhoneID)
+		}
 	case protocol.MethodPushUnregister:
 		err = s.store.RemovePushPhone(ctx, phone.PhoneID, "")
-	case protocol.MethodPushPresence:
-		var p protocol.PushPresenceParams
-		if p, err = decodeParams[protocol.PushPresenceParams](req.Params); err == nil && wc != nil {
-			front := ""
-			if p.InFront {
-				front = p.PhoneID
-			}
-			wc.phoneInFront.Store(&front)
-			err = s.store.SeePushPhone(ctx, p.PhoneID)
-		}
 	case protocol.MethodPushTest:
 		err = s.push.Test(ctx, phone.PhoneID)
 	case protocol.MethodPushSignOut:
@@ -73,6 +68,7 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 	}
 	s.followForPush() // before the answer, so that a phone misses nothing after it
 	status, err := s.push.Status(ctx)
+	status.Asked = asked
 	if known, ok := errors.AsType[*push.Error](err); ok {
 		return nil, refuse(protocol.ErrCodePrecondition, "%s", known.Message)
 	}
@@ -84,35 +80,6 @@ const pushLookupTimeout = 5 * time.Second
 
 // wsConnContextKey holds the connection that a call came on.
 type wsConnContextKey struct{}
-
-// phoneInFront reports whether the app is in front on a phone. A phone that
-// went offline can't say that it left, so it has to answer now.
-func (s *Server) phoneInFront(ctx context.Context, phoneID string) bool {
-	in := func(c *wsConn) bool {
-		front := c.phoneInFront.Load()
-		return front != nil && *front == phoneID
-	}
-	s.connsMu.Lock()
-	var conns []*wsConn
-	for c := range s.conns {
-		if in(c) {
-			conns = append(conns, c)
-		}
-	}
-	s.connsMu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	answers := make(chan bool, len(conns))
-	for _, c := range conns {
-		go func() { answers <- c.conn.Ping(ctx) == nil && in(c) }()
-	}
-	for range conns {
-		if <-answers {
-			return true
-		}
-	}
-	return false
-}
 
 // followForPush has the phones told of what happens from now on here and on the
 // connected machines, if there is a key and a phone.

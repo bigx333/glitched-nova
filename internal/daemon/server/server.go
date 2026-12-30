@@ -695,7 +695,7 @@ func New(cfg Config) (*Server, error) {
 		issuesClient = githubissues.NewClient(pullsClient)
 	}
 	s.issueSync = githubissues.NewSyncer(st, issuesClient, githubissues.Hooks{RepoOf: s.gitHubRepoOf, Changed: s.gitHubSyncChanged, Off: s.onManagedSandbox})
-	s.push = push.New(st, cfg.DataDir, push.Hooks{InFront: s.phoneInFront, Text: s.pushText})
+	s.push = push.New(st, cfg.DataDir, push.Hooks{Text: s.pushText})
 	if cfg.PushGoogle != "" {
 		s.push.UseGoogle(cfg.PushGoogle)
 	}
@@ -2163,7 +2163,6 @@ type wsConn struct {
 	agentThread  string // The thread an agent proved to work for, or "".
 	companionSrv *http.Server
 	tokenID      string                 // see signIn
-	phoneInFront atomic.Pointer[string] // the phone that this is and that shows the app now
 
 	ctx    context.Context
 	cancel context.CancelFunc

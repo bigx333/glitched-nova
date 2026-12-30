@@ -197,6 +197,16 @@ func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Pale
 				st.Preferences.PushHideTitles = !v
 			})
 		})
+		ui.DynamicOn(func() string {
+			st.Track(state.DomainData)
+			return st.PhonePushProblem
+		}, func(why string) {
+			if why != "" {
+				inset(func() {
+					line("Google can't reach this phone, so only the app itself can notify you: "+strings.TrimSuffix(why, ".")+".", warning)
+				})
+			}
+		})
 		ui.DynamicOn(f.rev.Get, func(int) {
 			if f.status == nil {
 				return
