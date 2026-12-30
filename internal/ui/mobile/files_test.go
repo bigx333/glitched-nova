@@ -381,6 +381,7 @@ func TestTableTooLarge(t *testing.T) {
 	for name, text := range map[string]string{
 		"wide.csv":  strings.Repeat("a,", 100_000) + "a\n1\n",
 		"long.csv":  "a,b\n" + strings.Repeat("1,2\n", 6000),
+		"short.csv": "a\n" + strings.Repeat("1\n", 200_000) + "\"", // stops before the error at its end
 		"heavy.csv": "a,b\n1," + strings.Repeat("x", 600<<10) + "\n",
 	} {
 		hub.files[name] = text

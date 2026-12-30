@@ -3,6 +3,7 @@ package panes
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -136,14 +137,24 @@ func ReadTable(path, content string) (t *Table, tooLarge bool) {
 		return nil, true
 	}
 	t = &Table{filePaneState{path: path, contentRev: ui.NewSignal(uint64(0)), csvSort: ui.NewSignal(ui.SortOrder{})}}
-	t.fs.parseCSV(content)
-	if len(t.fs.csvHeaders) > tableMaxColumns || len(t.fs.csvRows) > tableMaxRows {
-		return nil, true
+	for r := t.fs.csvReader(content); ; {
+		record, err := r.Read()
+		switch {
+		case err == io.EOF && t.fs.csvHeaders != nil:
+			return t, false
+		case err != nil:
+			return nil, false
+		case t.fs.csvHeaders == nil:
+			if len(record) > tableMaxColumns {
+				return nil, true
+			}
+			t.fs.csvHeaders = record
+		case len(t.fs.csvRows) == tableMaxRows:
+			return nil, true
+		default:
+			t.fs.csvRows = append(t.fs.csvRows, record)
+		}
 	}
-	if len(t.fs.csvHeaders) == 0 {
-		return nil, false
-	}
-	return t, false
 }
 
 // View builds the table, which keeps its order between views.

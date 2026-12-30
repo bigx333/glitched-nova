@@ -189,6 +189,9 @@ func (s *AppState) ResetForHubSwitch() {
 	s.heldText, s.textGaps = nil, nil
 	s.PreviewURLs = make(map[string]string)
 	s.VisualArtifacts = make(map[string]protocol.VisualArtifact)
+	if rt := s.VisualRuntime; rt != nil && rt.Lightbox != nil {
+		rt.Lightbox.Close()
+	}
 	s.VisualSidePaneIDs = make(map[string]string)
 	s.VisualSidePaneExternalURLs = make(map[string]string)
 	s.PendingFileLines = make(map[string]int)

@@ -911,13 +911,17 @@ func (fs *filePaneState) applyLoadedText(path, content, diffBase, sha string) {
 	fs.contentRev.Set(fs.contentRev.Peek() + 1)
 }
 
-func (fs *filePaneState) parseCSV(content string) {
+func (fs *filePaneState) csvReader(content string) *csv.Reader {
 	r := csv.NewReader(strings.NewReader(content))
 	r.FieldsPerRecord = -1
 	if strings.HasSuffix(strings.ToLower(fs.path), ".tsv") {
 		r.Comma = '\t'
 	}
-	records, err := r.ReadAll()
+	return r
+}
+
+func (fs *filePaneState) parseCSV(content string) {
+	records, err := fs.csvReader(content).ReadAll()
 	if err != nil || len(records) == 0 {
 		fs.csvHeaders = nil
 		fs.csvRows = nil

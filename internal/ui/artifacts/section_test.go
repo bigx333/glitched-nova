@@ -29,12 +29,16 @@ type captureBackend struct {
 	state.BaseBackend
 	mu        sync.Mutex
 	data      []byte
+	hold      chan struct{} // a download waits for it
 	items     []protocol.ThreadArtifact
 	lastQuery protocol.ArtifactListParams
 	listCalls int
 }
 
 func (b *captureBackend) DownloadArtifact(_ context.Context, _, _ string) ([]byte, error) {
+	if b.hold != nil {
+		<-b.hold
+	}
 	return b.data, nil
 }
 
@@ -357,5 +361,54 @@ func TestArtifactsStayWithTheirHub(t *testing.T) {
 	defer backend.mu.Unlock()
 	if !slices.Equal(deleted, []string{"second"}) {
 		t.Fatalf("deleted on %q", deleted)
+	}
+}
+
+// What was opened on one hub doesn't show or start an app once another is chosen.
+func TestOpeningStopsAtAHubSwitch(t *testing.T) {
+	data := []byte("content")
+	shot := protocol.ThreadArtifact{ID: "1", Kind: protocol.ArtifactScreenshot, FileName: "shot.png", SizeBytes: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+	backend := &captureBackend{data: data, hold: make(chan struct{})}
+	st := state.NewAppState(hubBackend{captureBackend: backend})
+	st.ActiveHub.ID = "first"
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+	t.Cleanup(rt.Close)
+	st.VisualRuntime = rt
+	loading := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		rt.AttachFactory(nil, ui.Current().Post)
+		ui.Button("Recording").OnClick(func() {
+			// Its size is wrong, which the user would be told.
+			artifacts.Open(t.Context(), st, protocol.ThreadArtifact{Kind: protocol.ArtifactRecording, FileName: "demo.mov"}, loading)
+		})
+		ui.Button("Screenshot").OnClick(func() { artifacts.Open(t.Context(), st, shot, loading) })
+		rt.RenderLightbox()
+	}, 900, 700)
+	for _, label := range []string{"Recording", "Screenshot"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	awaitView(t, tt, "Close lightbox", true)
+	if !loading.Peek() {
+		t.Fatal("the recording isn't on its way")
+	}
+	load := rt.Lightbox.Images.Peek()[0].Load()
+
+	st.ResetForHubSwitch()
+	st.ActiveHub.ID = "second"
+	close(backend.hold)
+	if rt.Lightbox.Open.Peek() {
+		t.Error("the first hub's screenshot stays open")
+	}
+	if _, err := load(t.Context()); err == nil {
+		t.Error("the first hub's screenshot still loads")
+	}
+	for end := time.Now().Add(3 * time.Second); loading.Peek() && time.Now().Before(end); tt.Frame() {
+		runtime.Gosched()
+	}
+	if loading.Peek() || len(st.Toasts) != 0 {
+		t.Errorf("loading %v, toasts %+v", loading.Peek(), st.Toasts)
 	}
 }
