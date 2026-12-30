@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"glitched-nova/internal/protocol"
 )
 
@@ -67,12 +69,21 @@ func (c *lineConn) Close() error {
 	return c.Conn.Close()
 }
 
+// connectOver connects to srv over line. Only the first connection has the limit
+// stall: one that replaces it has the product's, as a busy computer can take
+// longer than a short one for any write.
 func connectOver(t *testing.T, srv *mockDaemon, line *testLine, stall time.Duration) *Client {
 	t.Helper()
 	line.waiting = make(chan struct{}, 1)
-	cfg := srv.bootstrap()
+	var c *Client
+	dials := 0
 	c, err := New(Options{
-		StaticConfig: &cfg,
+		Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {
+			if dials++; dials > 1 {
+				c.opts.WriteStallTimeout = DefaultWriteStallTimeout
+			}
+			return srv.bootstrap(), nil
+		},
 		HTTPClient: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
 			if err != nil {
@@ -82,6 +93,7 @@ func connectOver(t *testing.T, srv *mockDaemon, line *testLine, stall time.Durat
 		}}},
 		InitialBackoff:    10 * time.Millisecond,
 		WriteStallTimeout: stall,
+		PingTimeout:       time.Minute, // the same holds for a pong
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -304,4 +316,79 @@ func TestDropAfterTheConnectionBroke(t *testing.T) {
 	if o.drop(&outMessage{sent: make(chan error, 1)}) {
 		t.Error("one that is going out never went out")
 	}
+}
+
+// giveUp ends what c sends on conn, which needs c.connMu. The WebSocket doesn't
+// hear of it, as if that took long.
+func giveUp(c *Client, conn *websocket.Conn) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.conn, c.outbox = conn, &outbox{conn: conn, ctx: ctx, cancel: cancel, stall: time.Minute}
+}
+
+// watchedContext calls looked each time that something is about to wait for it.
+type watchedContext struct {
+	context.Context
+	looked func()
+}
+
+func (w watchedContext) Done() <-chan struct{} { w.looked(); return w.Context.Done() }
+
+// A connection that was given up sends nothing any more, but its WebSocket may
+// answer a ping until it is closed a moment later.
+func TestProbeWaitsForAConnectionThatSends(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T) (c *Client, first *websocket.Conn, probed func(ctx context.Context)) {
+		srv := newMockDaemon(t, "t")
+		c = connectOver(t, srv, &testLine{}, time.Minute)
+		c.connMu.Lock()
+		defer c.connMu.Unlock()
+		return c, c.conn, func(ctx context.Context) {
+			t.Helper()
+			if err := within(t, "reconnecting", func() error { return c.ProbeOrReconnect(ctx) }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.DaemonInfo(t.Context()); err != nil {
+				t.Errorf("a call after the probe: %v", err)
+			}
+			if n := srv.dialCount.Load(); n != 2 {
+				t.Errorf("connected %d times, want 2", n)
+			}
+		}
+	}
+	t.Run("given up before", func(t *testing.T) {
+		c, first, probed := start(t)
+		c.connMu.Lock()
+		giveUp(c, first)
+		c.connMu.Unlock()
+		probed(t.Context())
+	})
+	t.Run("taken down during the ping", func(t *testing.T) {
+		c, _, probed := start(t)
+		probed(watchedContext{t.Context(), sync.OnceFunc(func() {
+			c.connMu.Lock()
+			defer c.connMu.Unlock()
+			c.conn = nil
+		})})
+	})
+	t.Run("the next one is given up too", func(t *testing.T) {
+		c, next, probed := start(t)
+		c.connMu.Lock()
+		c.conn, c.state = nil, StateReconnecting
+		c.connMu.Unlock()
+		looks := 0
+		probed(watchedContext{t.Context(), func() {
+			switch looks++; looks {
+			case 1: // It waits for a connection, and gets one that is given up at once.
+				c.connMu.Lock()
+				defer c.connMu.Unlock()
+				giveUp(c, next)
+				c.state = StateConnected
+				close(c.connectedCh)
+				c.connectedCh = make(chan struct{})
+			case 2: // It goes on waiting, until that one closes.
+				_ = next.CloseNow()
+			}
+		}})
+	})
 }
