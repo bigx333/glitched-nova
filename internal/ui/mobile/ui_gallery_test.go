@@ -254,7 +254,7 @@ func withSheet(id string, open func(*Shell)) func(*mobileGallery) {
 }
 
 // galContents opens the contents of a long chat, of which not all is loaded.
-func galContents(width, height float32, role thread.ContentsRole) func(*mobileGallery) {
+func galContents(width, height float32, role thread.ContentsRole, earlier ...func(*earlierMessages)) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		at := time.Now().Add(-5 * time.Hour)
 		var msgs []protocol.Message
@@ -276,6 +276,9 @@ func galContents(width, height float32, role thread.ContentsRole) func(*mobileGa
 		g.tt.Resize(width, height)
 		openChat(galChat)(g)
 		g.settle()
+		for _, change := range earlier {
+			change(&g.sh.chatView.earlier)
+		}
 		g.sh.openContents(g.st, g.sh.chatView)
 		g.sh.contents.role.Set(role)
 	}
@@ -1088,14 +1091,12 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "contents-sheet", setup: galContents(390, 844, thread.ContentsUser)},
 		{name: "contents-sheet-small", setup: galContents(320, 640, thread.ContentsUser)},
 		{name: "contents-sheet-agent-small", setup: galContents(320, 640, thread.ContentsAgent)},
-		{name: "contents-sheet-failed-small", setup: func(g *mobileGallery) {
-			galContents(320, 640, thread.ContentsUser)(g)
-			g.sh.chatView.earlier.failed = state.ErrOlderMessagesOffline.Error
-		}},
-		{name: "contents-sheet-loading-small", setup: func(g *mobileGallery) {
-			galContents(320, 640, thread.ContentsUser)(g)
-			g.sh.chatView.earlier.loading = func() bool { return true }
-		}},
+		{name: "contents-sheet-failed-small", setup: galContents(320, 640, thread.ContentsUser, func(e *earlierMessages) {
+			e.failed = state.ErrOlderMessagesOffline.Error
+		})},
+		{name: "contents-sheet-loading-small", setup: galContents(320, 640, thread.ContentsUser, func(e *earlierMessages) {
+			e.loading = func() bool { return true }
+		})},
 
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
