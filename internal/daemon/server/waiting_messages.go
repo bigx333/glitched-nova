@@ -130,17 +130,22 @@ func (s *Server) sendToHost(ctx context.Context, hostID string, p protocol.Messa
 	return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p.CommandID, p)
 }
 
+func (s *Server) attachmentsOf(ctx context.Context, ids []string) (out []protocol.Attachment) {
+	for _, id := range ids {
+		if att, err := s.store.GetAttachment(ctx, id); err == nil {
+			out = append(out, att)
+		}
+	}
+	return out
+}
+
 func (s *Server) keepMessage(ctx context.Context, hostID string, p protocol.MessageSendParams) (*protocol.MessageSendResult, error) {
 	ctx = context.WithoutCancel(ctx)
 	p.CommandID = cmp.Or(p.CommandID, uuid.NewString())
 	qm := protocol.QueuedMessage{
 		ID: p.CommandID, ThreadID: p.ThreadID, Text: p.Text, Mode: protocol.QueuedMessageModeWaiting, CreatedAt: time.Now().UTC(),
 	}
-	for _, id := range p.AttachmentIDs {
-		if att, err := s.store.GetAttachment(ctx, id); err == nil {
-			qm.Attachments = append(qm.Attachments, att)
-		}
-	}
+	qm.Attachments = s.attachmentsOf(ctx, p.AttachmentIDs)
 	unlock, err := s.engine.LockThread(ctx, p.ThreadID) // A move may be about to archive it.
 	if err != nil {
 		return nil, err
