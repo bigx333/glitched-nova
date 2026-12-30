@@ -1,9 +1,11 @@
 package orchestrator
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
@@ -68,5 +70,128 @@ func TestStartingTurnKeepsTheSettingsTheUserPicked(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The user picks between the moment in which a turn reads the thread and the one in
+// which it stores something in it.
+func TestATurnStoresOnlyWhatItChanges(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	stale := func(p protocol.ThreadCreateParams, snoozed bool) protocol.Thread {
+		th, err := e.st.CreateThread(t.Context(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.thread = th.ID
+		if snoozed {
+			e.pick(protocol.ThreadUpdateParams{Disposition: ptr(protocol.DispositionSnoozed)})
+			if th, err = e.st.GetThread(t.Context(), th.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return th
+	}
+	all := protocol.ThreadUpdateParams{ProviderID: ptr("other"), ModelID: ptr("model-1"), Effort: ptr(protocol.EffortHigh), Speed: ptr(protocol.ModelSpeedFast)}
+	if _, err := e.st.UpdatePreferences(t.Context(), json.RawMessage(`{"defaultEffort":"medium"}`)); err != nil {
+		t.Fatal(err)
+	}
+	own := protocol.ThreadCreateParams{ProviderID: provider.MockDriverID, ModelID: "model-0", Effort: protocol.EffortLow, PermissionMode: protocol.PermissionPlan}
+	for name, c := range map[string]struct {
+		th   protocol.Thread
+		pick protocol.ThreadUpdateParams
+		want string
+	}{
+		"opened again":              {stale(own, true), all, "model-1 high fast plan"},
+		"without settings":          {stale(protocol.ThreadCreateParams{}, false), all, "model-1 high fast "},
+		"without settings, a model": {stale(protocol.ThreadCreateParams{}, false), protocol.ThreadUpdateParams{ModelID: ptr("model-1")}, "model-1   "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e.thread = c.th.ID
+			e.pick(c.pick)
+			e.eng.resolveThreadExecutionConfigLocked(t.Context(), c.th)
+			if got := e.settings(); got != c.want {
+				t.Errorf("the thread has %q, want %q", got, c.want)
+			}
+			if th, err := e.st.GetThread(t.Context(), e.thread); err != nil || th.Disposition != protocol.DispositionOpen {
+				t.Errorf("it is %q, %v", th.Disposition, err)
+			}
+		})
+	}
+}
+
+// What Nova chose for a thread's first turn stays when the defaults change.
+func TestAThreadKeepsWhatItsFirstTurnRanWith(t *testing.T) {
+	for name, start := range map[string]func(*queueEnv) error{
+		"send": func(e *queueEnv) error {
+			_, err := e.eng.SendMessage(e.Context(), "", protocol.MessageSendParams{ThreadID: e.thread, Text: "first"})
+			return err
+		},
+		"notification": func(e *queueEnv) error {
+			_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "first", nil, "", queuedMessageModeNotification)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newQueueEnv(t, openTestStore(t), endsSoon)
+			prefer := func(p string) {
+				if _, err := e.st.UpdatePreferences(t.Context(), json.RawMessage(p)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prefer(`{"defaultProviderId":"` + provider.MockDriverID + `","defaultModelId":"model-0","defaultEffort":"medium"}`)
+			th, err := e.st.CreateThread(t.Context(), protocol.ThreadCreateParams{PermissionMode: protocol.PermissionPlan})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.thread = th.ID
+			if err := start(e); err != nil {
+				t.Fatal(err)
+			}
+			prefer(`{"defaultModelId":"model-1","defaultEffort":"high"}`)
+			if th, err = e.st.GetThread(t.Context(), th.ID); err != nil || th.ProviderID != provider.MockDriverID || e.settings() != "model-0 medium  plan" {
+				t.Errorf("the thread has %q, %s, %v", th.ProviderID, e.settings(), err)
+			}
+		})
+	}
+}
+
+// A message changes what it names, and nothing else.
+func TestAMessageChangesWhatItNames(t *testing.T) {
+	for want, p := range map[string]protocol.MessageSendParams{
+		"model-1 low  full_access":     {ModelID: "model-1"},
+		"model-0 high  full_access":    {Effort: protocol.EffortHigh},
+		"model-0 low fast full_access": {Speed: protocol.ModelSpeedFast},
+	} {
+		t.Run(want, func(t *testing.T) {
+			e := newQueueEnv(t, openTestStore(t), endsSoon)
+			e.start()
+			p.Text, p.Delivery = "next", "interrupt"
+			e.send(p)
+			if got := e.settings(); got != want {
+				t.Errorf("the thread has %s", got)
+			}
+			e.waitFor(firstTurn, "next "+want)
+		})
+	}
+}
+
+// The user picks another model for the thread of an automation before that sends
+// its prompt.
+func TestAutomationKeepsTheModelTheUserPicked(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	if _, err := e.st.WriteTx(t.Context(), []sqlite.Statement{{SQL: `CREATE TRIGGER pick AFTER INSERT ON threads BEGIN UPDATE threads SET model_id='model-1' WHERE id=NEW.id; END`}}); err != nil {
+		t.Fatal(err)
+	}
+	auto, err := e.st.CreateAutomation(t.Context(), protocol.AutomationCreateParams{Name: "Nightly", Prompt: "go", CronExpr: "0 9 * * *", ProviderID: provider.MockDriverID, ModelID: "model-0", Effort: protocol.EffortLow, PermissionMode: protocol.PermissionPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := NewScheduler(e.st, e.eng).TriggerNow(t.Context(), auto.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.thread = run.ThreadID
+	if got := e.settings(); got != "model-1 low  plan" {
+		t.Errorf("the thread has %s", got)
 	}
 }

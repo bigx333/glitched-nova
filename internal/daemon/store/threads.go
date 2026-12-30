@@ -608,6 +608,16 @@ func (s *Store) UpdateThreadContextUsage(ctx context.Context, threadID string, u
 	return nil
 }
 
+// ChooseForThread stores what was chosen for a thread that lacks it, unless its
+// settings aren't those of was any more.
+func (s *Store) ChooseForThread(ctx context.Context, was protocol.Thread, providerID, modelID string, effort protocol.ReasoningEffort) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ? WHERE id = ? AND provider_id = ? AND model_id = ? AND effort = ?`,
+		Args: []any{providerID, modelID, string(effort), was.ID, was.ProviderID, was.ModelID, string(was.Effort)},
+	}})
+	return err
+}
+
 // UpdateThreadCacheExpires stores or clears the prompt cache expiration timestamp on a thread.
 func (s *Store) UpdateThreadCacheExpires(ctx context.Context, threadID string, expires *time.Time) error {
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
