@@ -1051,7 +1051,9 @@ func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
 				)
 			if spec.Title != "" {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, ScreenMargin, 16, ScreenMargin), mygostyle.Gap(4), mygostyle.NoShrink(true)).Children(func() {
-					Label(SheetTitle, spec.Title, mygostyle.Color{}).Role(ui.RoleHeading).Level(1)
+					// It has the focus first. A field would open the keyboard
+					// over the sheet; one that should asks for it (AutoFocus).
+					Label(SheetTitle, spec.Title, mygostyle.Color{}).Role(ui.RoleHeading).Level(1).TabStop(false)
 					if spec.Subtitle != "" {
 						Label(Body, spec.Subtitle, mygostyle.Color{})
 					}

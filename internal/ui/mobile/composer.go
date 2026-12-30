@@ -368,7 +368,10 @@ func renderTouchComposer(
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads)
 					return threadID != "" && st.PendingLaunch(threadID) == nil
-				}, func() { renderContextButton(st, s, threadID) })
+				}, func() {
+					renderDiffStatButton(st, s, threadID)
+					renderContextButton(st, s, threadID)
+				})
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_, ok := threadWorkOf(st, threadID)

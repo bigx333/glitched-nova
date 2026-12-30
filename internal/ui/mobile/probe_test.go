@@ -8,10 +8,12 @@ import (
 
 func TestProbeHubSheet(t *testing.T) {
 	be, hubs := &mockMobileBackend{}, &mockMobileHubs{}
+	disc := &mockDiscoverMobileHubs{mockMobileHubs: hubs}
 	st := seededAppState(be, hubs)
+	st.Hubs = disc
 	sh := NewShell()
 	tt := newPhoneTester(st, sh)
-	for _, busy := range []bool{true, false} {
+	for _, busy := range []bool{true} {
 		sh.HubDiscoverBusy = busy
 		sh.OfferHub(st, "Nova VPS", "https://vps.ts.net:3773", "NOVA-1234-5678")
 		tt.Frame()

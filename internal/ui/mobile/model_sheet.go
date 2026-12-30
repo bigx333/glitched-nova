@@ -372,9 +372,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		if th.ModelID != "" {
 			modelID = th.ModelID
 		}
-		if th.Effort != "" {
-			effort = th.Effort
-		}
+		effort = th.Effort
 		if th.Speed != "" {
 			speed = th.Speed
 		}
@@ -402,6 +400,12 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		perm = th.PermissionMode
 	} else if perm == "" || th == nil && perm == protocol.PermissionPlan {
 		perm = protocol.PermissionSupervised
+	}
+	if effort == "" {
+		effort = protocol.EffortMedium
+		if st != nil && st.Preferences.DefaultEffort != "" {
+			effort = st.Preferences.DefaultEffort
+		}
 	}
 	if speed != protocol.ModelSpeedStandard {
 		if mod, ok := findMobileModelInfo(st, hostID, provID, modelID); !ok || !modelSupportsSpeed(mod, speed) {

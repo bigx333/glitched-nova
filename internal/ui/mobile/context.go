@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -35,6 +37,37 @@ func renderContextButton(st *state.AppState, s *Shell, threadID string) {
 		ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.NoShrink(true), style.Background(func() style.Color { return meter().Dot }))
 		theme.Tabular(LabelBind(Meta, func() string { return meter().ShortLabel }, style.Color{})).
 			Style(style.TextColor(func() style.Color { return meter().Ink }), style.SingleLine(true))
+	})
+}
+
+// renderDiffStatButton shows how many lines a thread changed, below the composer
+// as on the desktop. A tap opens Diffs.
+func renderDiffStatButton(st *state.AppState, s *Shell, threadID string) {
+	ui.DynamicOn(func() [2]int {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		if th, ok := chatThread(st, threadID); ok {
+			add, del := diffOf(*th)
+			return [2]int{add, del}
+		}
+		return [2]int{}
+	}, func(n [2]int) {
+		btn := ui.Column().Key("mobile-diffstat-btn").
+			Style(style.MinHeight(HitMin), style.MinWidth(HitMin), style.Padding(0, 6), style.Align(style.End), style.Justify(style.Center), style.Radius(RadiusControl), style.NoShrink(true)).
+			Role(ui.RoleButton).
+			Label(fmt.Sprintf("Diffs, %d added, %d deleted", n[0], n[1])).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.openDiffs(st, threadID, "")
+			})
+		PressFill(btn, theme.Palette{}).Children(func() {
+			// One over the other, which leaves room for the names beside it.
+			line := func(sign string, n int, ink func(theme.Palette) style.Color) {
+				theme.Tabular(Label(Caption, fmt.Sprintf("%s%d", sign, n), style.Color{})).
+					Style(style.SingleLine(true), style.TextColor(func() style.Color { return ink(theme.Current()) }))
+			}
+			line("+", n[0], func(p theme.Palette) style.Color { return p.DiffAdd })
+			line("−", n[1], func(p theme.Palette) style.Color { return p.DiffDel })
+		})
 	})
 }
 
