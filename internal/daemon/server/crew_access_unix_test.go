@@ -51,23 +51,24 @@ func lowerWhileFilesAreSent(t *testing.T, byCrew, asThread bool) {
 	lowered := make(chan error, 1)
 	go func() {
 		lowered <- func() error {
-			// First the hub looks whether the file is there.
 			w, err := os.OpenFile(path, os.O_WRONLY, 0)
 			if err != nil {
 				return err
 			}
-			if err := syscall.Mkfifo(path+".next", 0o600); err != nil {
-				return err
+			if !asThread { // Then the hub looks first whether the file is there.
+				if err := syscall.Mkfifo(path+".next", 0o600); err != nil {
+					return err
+				}
+				if err := os.Rename(path+".next", path); err != nil {
+					return err
+				}
+				_, _ = w.WriteString("plan")
+				_ = w.Close()
+				if w, err = os.OpenFile(path, os.O_WRONLY, 0); err != nil {
+					return err
+				}
 			}
-			if err := os.Rename(path+".next", path); err != nil {
-				return err
-			}
-			_, _ = w.WriteString("plan")
-			_ = w.Close()
-			// Then it sends the file.
-			if w, err = os.OpenFile(path, os.O_WRONLY, 0); err != nil {
-				return err
-			}
+			// Now it sends the file.
 			defer w.Close()
 			plan := protocol.PermissionPlan
 			_, err = f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: asker, PermissionMode: &plan})
