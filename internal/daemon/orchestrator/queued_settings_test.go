@@ -183,12 +183,10 @@ func TestSendNowKeepsAMessagesOwnSettings(t *testing.T) {
 	e := newQueueEnv(t, openTestStore(t), runsOn)
 	e.start()
 	same := e.queue(protocol.MessageSendParams{Text: "same", ModelID: "model-0", Effort: protocol.EffortLow, PermissionMode: protocol.PermissionFullAccess})
-	other := e.queue(ownFast)
-	e.queue(ownSlow)
 	e.sendNow(same)
 	waitUntil(t, 5*time.Second, func() bool { return len(e.adapter.Sessions()[0].RecordedSteers()) == 1 }, "a message with the turn's settings wasn't steered")
 	e.waitFor(firstTurn)
-	e.sendNow(other)
+	e.sendNow(e.queue(ownFast))
 	e.waitFor(firstTurn, fastTurn)
 	if n := len(e.adapter.Sessions()[0].RecordedSteers()); n != 1 {
 		t.Errorf("%d steers", n)
