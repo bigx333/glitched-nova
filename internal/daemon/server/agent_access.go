@@ -420,11 +420,16 @@ func (s *Server) resolveTargets(ctx context.Context, req protocol.Request) (cont
 	ids := map[string]string{"id": p.ID, "threadId": p.ThreadID, "parentThreadId": p.ParentThreadID, "captainId": p.CaptainID}
 	own := s.agentSelf(ctx)
 	by := agentCaller{ID: own.ID, ParentID: own.ParentThreadID, CaptainID: s.crewCaptainOf(ctx, own), Mode: s.agentCeiling(ctx)}
+	crew, _ := s.store.CrewCaptain(ctx, own.ID)
 	var found []callTarget
 	for _, name := range call.params {
 		// The new thread gets no more access than the first of these has now.
 		first := req.Method == protocol.MethodThreadCreate && len(found) == slices.IndexFunc(call.params, func(name string) bool { return strings.TrimSpace(ids[name]) != "" })
-		found = append(found, s.resolveTarget(ctx, ids[name], first))
+		t := s.resolveTarget(ctx, ids[name], first)
+		if t.ID != "" && t.HostID == "" && (t.ID == crew.CaptainID || t.ID == crew.ParentThreadID) && t.CaptainID != crew.CaptainID {
+			t = callTarget{ID: t.ID, Mode: protocol.PermissionFullAccess} // Elsewhere. One here outside the crew is a copy.
+		}
+		found = append(found, t)
 	}
 	return context.WithValue(ctx, callTargetsKey{}, found), func() error {
 		for _, t := range found {

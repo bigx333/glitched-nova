@@ -156,6 +156,38 @@ func TestCrewReachesNoCopyOfItsCaptain(t *testing.T) {
 	}
 }
 
+// The Captain and the parent in the record of a crew thread are elsewhere, also if a
+// copy of them is here. One that is here itself is in the crew.
+func TestCrewKnowsACopyOfItsParent(t *testing.T) {
+	ctx := t.Context()
+	e := newAgentAccessEnv(t)
+	st := e.srv.Store()
+	own := e.thread(t, protocol.PermissionSupervised)
+	crew := store.CrewCaptain{CaptainID: "thr_kirk", ParentThreadID: "thr_painter", Title: "Kirk"}
+	if err := st.JoinCrew(ctx, own.ID, crew); err != nil {
+		t.Fatal(err)
+	}
+	agent := newAgentClient(t, e.srv, own.ID)
+	for _, id := range []string{crew.CaptainID, crew.ParentThreadID} {
+		createOn(t, e.srv, protocol.ThreadCreateParams{ID: id, PermissionMode: protocol.PermissionFullAccess})
+		_, err := agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Hi", MayAskUser: true})
+		wantRefusal(t, "a message to a copy", err, protocol.ErrCodeNotFound, id)
+		_, err = agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: id, Summary: "Hi"})
+		wantOK(t, "a report for the hub to collect", err)
+		if msgs, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: id}); err != nil || len(msgs.Messages) != 0 || told(t, e.user, id, "Hi") != 0 {
+			t.Errorf("the copy got %+v, %v", msgs, err)
+		}
+	}
+	if reports, err := st.UnsentCrewReports(ctx); err != nil || len(reports) != 2 {
+		t.Errorf("the hub can collect %+v, %v", reports, err)
+	}
+	if err := st.JoinCrew(ctx, crew.ParentThreadID, store.CrewCaptain{CaptainID: crew.CaptainID}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: crew.ParentThreadID, Text: "Hi"})
+	wantOK(t, "a message to the parent in the crew here", err)
+}
+
 // An agent directs no subagents of a thread on another host, whatever it may do.
 func TestAgentDirectsNoSubagentsElsewhere(t *testing.T) {
 	e, peer := newAgentAccessEnv(t), startTestServer(t)
