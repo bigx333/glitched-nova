@@ -6482,6 +6482,52 @@ func (e *Engine) threadBusy(thread protocol.Thread) bool {
 	return thread.Status == protocol.ThreadStatusWorking || e.hasActiveRun(thread.ID) || e.followUpPending(thread.ID)
 }
 
+// LockThread keeps messages and turns of a thread from starting until unlock. It
+// waits for its turn until ctx ends.
+func (e *Engine) LockThread(ctx context.Context, threadID string) (unlock func(), err error) {
+	for {
+		if unlock, ok := e.threadLocks.TryLock(threadID); ok {
+			return unlock, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// ArchiveIfLast archives a thread, and its subagents if asked to. It returns a
+// conflict if the thread has a newer message than lastMessageID, one that waits,
+// or a turn that runs. No message gets in between.
+func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID string, subagents bool) error {
+	unlock, err := e.LockThread(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 1})
+	if err != nil {
+		return err
+	}
+	last := ""
+	if len(page.Messages) > 0 {
+		last = page.Messages[0].ID
+	}
+	if last != lastMessageID || len(page.Queue) > 0 || thread.AtWork() || e.threadBusy(thread) {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "The thread has new messages or work.", false)
+	}
+	if subagents {
+		_, err = e.store.SetThreadArchived(ctx, threadID, true)
+		return err
+	}
+	return e.store.ArchiveOnlyThread(ctx, threadID)
+}
+
 // LivePermissionModes are what turns of the thread were started with: begun is
 // that of its run, also while the agent is still being started, and running
 // that of the turn its session is on, which outlives its run if it doesn't end

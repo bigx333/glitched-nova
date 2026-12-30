@@ -167,6 +167,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	if captain && th.Status == protocol.ThreadStatusError {
 		rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: func() { st.RetryCaptain(run, th) }})
 	}
+	if row, ok := s.contentsRow(st, th); ok {
+		rows = append(rows, row)
+	}
 	if _, root := panes.ThreadFolder(st, id); root != "" {
 		rows = append(rows, threadMenuRow{key: "diffs", title: "Diffs", icon: "doc.on.doc", do: func() { s.openPage(diffsPage, id) }})
 		rows = append(rows, threadMenuRow{key: "files", title: "Files", icon: "folder", do: func() { s.openFiles(id) }})

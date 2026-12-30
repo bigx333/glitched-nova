@@ -166,8 +166,7 @@ func (s *Server) handleReplyActionPress(ctx context.Context, req protocol.Reques
 				return nil, err
 			}
 			if remote.Thread != nil {
-				remote.Thread.HostID = hostID
-				s.rememberRemoteThreadInfo(*remote.Thread, hostID)
+				s.takeRemoteThread(remote.Thread, hostID)
 			}
 			return remote, nil
 		}

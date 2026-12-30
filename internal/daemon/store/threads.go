@@ -726,6 +726,13 @@ func (s *Store) SetThreadArchived(ctx context.Context, id string, archived bool)
 	return s.GetThread(ctx, id)
 }
 
+// ArchiveOnlyThread archives a thread and leaves its subagents as they are.
+func (s *Store) ArchiveOnlyThread(ctx context.Context, id string) error {
+	now := timeToInt64(nowUTC())
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET archived=1,archived_at=?,updated_at=? WHERE id=?`, Args: []any{now, now, id}}})
+	return err
+}
+
 // SetThreadPinned toggles pinned state.
 func (s *Store) SetThreadPinned(ctx context.Context, id string, pinned bool) (protocol.Thread, error) {
 	results, err := s.WriteTx(ctx, []sqlite.Statement{

@@ -61,6 +61,7 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	// Changes made after the shell was mounted are what the save writes.
 	sh.OpenMachines()
 	sh.ActiveThreadID = "th-42"
+	sh.ShowIssuesBoard(true)
 	sh.DraftText, sh.DraftChat = "half-written prompt", "hub-1 th-42"
 	sh.Drafts = map[string]string{"hub-1 th-7": "for another chat"}
 	sh.DraftPermission = protocol.PermissionFullAccess
@@ -83,6 +84,9 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 			restored.ActiveTab, restored.ActiveThreadID, restored.DraftText, restored.DraftPermission)
 	}
 
+	if !restored.IssuesBoard() {
+		t.Fatal("the issues came back as a list, not as the board")
+	}
 	if restored.DraftChat != sh.DraftChat || !reflect.DeepEqual(restored.Drafts, sh.Drafts) {
 		t.Fatalf("restored drafts = %q, %v", restored.DraftChat, restored.Drafts)
 	}

@@ -115,7 +115,16 @@ func renderIssuePickBar(s *Shell, view *ui.Memo[issuesView], picked *ui.Memo[[]s
 			p.stop()
 		}
 	})
-	all := func() bool { return len(picked.Get()) > 0 && len(picked.Get()) == len(view.Get().shown()) }
+	// On the board, All is about the column on the screen.
+	page := func() []string {
+		if b := s.issues.board; b.on.Get() {
+			return issuesView{groups: []issueGroup{view.Get().group(b.column.Get())}}.shown()
+		}
+		return view.Get().shown()
+	}
+	all := func() bool {
+		return len(page()) > 0 && !slices.ContainsFunc(page(), func(id string) bool { return !p.has(id) })
+	}
 	ui.Column().Key("mobile-issues-picking").
 		Style(style.Width(style.Fill), style.NoShrink(true), style.Background(func() style.Color { return theme.Current().Panel })).
 		Children(func() {
@@ -131,11 +140,16 @@ func renderIssuePickBar(s *Shell, view *ui.Memo[issuesView], picked *ui.Memo[[]s
 					}
 					Button("mobile-issues-pick-all", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label, AccessLabel: access}).OnClick(func() {
 						mygo.Haptics.Selection()
-						if all {
-							p.ids.Set(nil)
-						} else {
-							p.ids.Set(view.Peek().shown())
+						here := ui.Untrack(page)
+						ids := picked.Peek()
+						if s.issues.board.on.Peek() {
+							ids = p.ids.Peek() // also those of other columns that a filter hides
 						}
+						ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(here, id) })
+						if !all {
+							ids = append(ids, here...)
+						}
+						p.ids.Set(ids)
 					})
 				})
 				ui.DynamicOn(func() bool { return len(picked.Get()) == 0 }, func(none bool) {

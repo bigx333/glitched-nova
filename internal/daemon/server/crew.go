@@ -130,6 +130,18 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if target.provider == "" && target.hostID == "" {
 		return s.startCrewHere(ctx, p, target.share)
 	}
+	if p.ProjectID != "" {
+		// A project that the hub doesn't have is only taken from the machine that the
+		// Captain named. Another one could say that it has it too.
+		known, err := s.store.GetProject(ctx, p.ProjectID)
+		if err == nil {
+			project = launchProject(known)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		} else if !s.isRemoteHost(target.hostID) {
+			return nil, refuse(protocol.ErrCodeNotFound, "The hub doesn't have project %q. To use a project of another machine, name that machine with host_id.", p.ProjectID)
+		}
+	}
 
 	params := protocol.LaunchStartParams{
 		ID: p.ID, Title: p.Title,
@@ -146,16 +158,6 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if project != nil {
 		params.ProjectName = project.Name
 		if target.provider != "" && p.WorktreeMode != "scratch" && project.CloneURL == "" {
-			return nil, noRemote(project.Name)
-		}
-	}
-	if p.ProjectID != "" {
-		var project protocol.Project
-		if err := s.callLocal(withRPCScope(ctx, protocol.ScopeFull), protocol.MethodProjectGet, protocol.IDParams{ID: p.ProjectID}, &project); err != nil {
-			return nil, err
-		}
-		params.ProjectName = project.Name
-		if target.provider != "" && p.WorktreeMode != "scratch" && protocol.ProjectCloneURL(project) == "" {
 			return nil, noRemote(project.Name)
 		}
 	}
@@ -864,7 +866,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, c.Project.RepoIdentity, c.Project.CloneURL
 	}
 	if c.ShareWith != "" && !c.OwnProject {
-		create.ProjectName = ""
+		create.ProjectName, create.Params.ProjectID = "", ""
 	}
 	link := store.CrewLink{ThreadID: c.ThreadID, HostID: hostID, CaptainID: c.CaptainID, ParentThreadID: c.ParentThreadID, Title: p.Title, Starting: true, ByHub: true}
 	if c.ShareWith != "" {
