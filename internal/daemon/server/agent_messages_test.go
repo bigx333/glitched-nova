@@ -577,7 +577,7 @@ func TestInterruptThatGoesAgainStopsNoLaterTurn(t *testing.T) {
 				waitUntil(t, "a turn", func() bool { run = turn(); return run != "" && slices.Contains(h.arrived(), text) })
 				return run
 			}
-			p := protocol.ThreadNotifyParams{ThreadID: h.thread, Summary: "Stop, use green", Delivery: "interrupt"}
+			p := protocol.ThreadNotifyParams{ThreadID: h.thread, Summary: "Stop, use green", Delivery: " Interrupt "}
 			if unanswered {
 				start("first")
 				sql(`CREATE TRIGGER crash BEFORE INSERT ON command_receipts WHEN NEW.command_type = 'thread.notify' BEGIN SELECT RAISE(ABORT, 'crash'); END`)
@@ -613,5 +613,40 @@ func TestInterruptThatGoesAgainStopsNoLaterTurn(t *testing.T) {
 				t.Errorf("the later turn %q is now %q", later, now)
 			}
 		})
+	}
+}
+
+// The first of two equal messages arrived, but its answer didn't. The second,
+// which waits and never went, isn't a second message.
+func TestMessageThatMayHaveArrivedTakesThePlaceOfItsRepeat(t *testing.T) {
+	t.Parallel()
+	link := newSilentLink(t)
+	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link)
+	h.hub.SetWaitingPauses(time.Hour)
+	from, kirk := h.sender()
+	ctx, own := t.Context(), newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+	p := protocol.ThreadNotifyParams{ThreadID: h.thread, FromThreadID: from, Summary: "Use more red"}
+	link.hold.Lock()
+	answer := make(chan error, 1)
+	go func() { answer <- kirk.CallWithCommandID(ctx, protocol.MethodThreadNotify, "first", p, nil) }()
+	waitUntil(t, "the first to arrive", func() bool { return told(t, own, h.thread, "Use more red") == 1 })
+	if err := h.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: h.hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p},
+		Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: "again"}, Shown: protocol.QueuedMessage{ID: "again", ThreadID: h.thread, Mode: protocol.QueuedMessageModeWaiting}}); err != nil {
+		t.Error(err)
+	}
+	if err := <-answer; err != nil {
+		t.Error(err)
+	}
+	if list, err := h.hub.Store().WaitingMessages(ctx, h.thread); err != nil || len(list) != 1 || list[0].Params.CommandID != "first" || !list[0].Agent.Sent {
+		t.Errorf("waiting %+v, %v", list, err)
+	}
+	link.breakAll()
+	link.hold.Unlock()
+	if q := h.waiting(); len(q) == 1 {
+		h.retry(q[0].ID)
+	}
+	waitUntil(t, "the queue to be empty", func() bool { return len(h.waiting()) == 0 })
+	if n := told(t, own, h.thread, "Use more red"); n != 1 {
+		t.Errorf("told %d times", n)
 	}
 }
