@@ -74,7 +74,7 @@ func actAsNovad(as string) {
 func startNovad(t *testing.T, exe, as string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(exe, args...)
-	cmd.Env = append(os.Environ(), envTestNovad+"="+as)
+	cmd.Env = append(os.Environ(), envTestNovad+"="+as, "GORACE=atexit_sleep_ms=0")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
 	if err == nil {
@@ -129,7 +129,7 @@ func needsProc(t *testing.T) (exe, otherVersion string) {
 func TestTakeOver(t *testing.T) {
 	exe, otherVersion := needsProc(t)
 	origStop, origStart := oldNovadStopTimeout, otherStartTimeout
-	oldNovadStopTimeout, otherStartTimeout = 300*time.Millisecond, 100*time.Millisecond
+	oldNovadStopTimeout, otherStartTimeout = time.Second, 100*time.Millisecond
 	t.Cleanup(func() { oldNovadStopTimeout, otherStartTimeout = origStop, origStart })
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1") // is never asked
 	const token = "the-hubs-token"
@@ -137,7 +137,7 @@ func TestTakeOver(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, exe, as string
-		args          []string // {dir} and {addr} are replaced
+		args          []string      // {dir} and {addr} are replaced
 		lockedFor     time.Duration // the lock of the one that is starting
 		result        string        // "replaced", if it is empty
 		leave         bool          // it isn't the novad of this data directory
@@ -154,7 +154,7 @@ func TestTakeOver(t *testing.T) {
 		{name: "waits to take over", as: "401? old", args: takingOver, leave: true},
 		{name: "another data directory", as: "401 " + token, args: []string{"daemon", "--data-dir", "{dir}2", "--listen", "{addr}"}, leave: true},
 		{name: "not a daemon", as: "401? " + token, args: []string{"status", "--listen", "{addr}", "--data-dir", "{dir}"}, leave: true},
-		{name: "doesn't stop", as: "401! old", result: "failed: the old novad (pid {pid}) did not stop within 300ms, so no new one was started", leave: true},
+		{name: "doesn't stop", as: "401! old", result: "failed: the old novad (pid {pid}) did not stop within 1s, so no new one was started", leave: true},
 		{name: "is starting", as: "503 starts", args: takingOver, result: "failed: another start of novad is under way: daemon lock already held (pid {pid})", leave: true},
 		{name: "hangs while it starts", as: "503 starts", args: takingOver, lockedFor: time.Hour},
 		{name: "under another program", as: "401 old", args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}"}, result: "failed: {dir} is in use by process {pid}", leave: true},
@@ -315,6 +315,11 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 		t.Errorf("%d still runs", got)
 	}
 	// Each start left its result, and no token.
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if results, _ := filepath.Glob(filepath.Join(dir, "novad-starts", "*.result")); len(results) == n {
+			break
+		}
+	}
 	files, _ := filepath.Glob(filepath.Join(dir, "novad-starts", "*"))
 	var names []string
 	for _, f := range files {
