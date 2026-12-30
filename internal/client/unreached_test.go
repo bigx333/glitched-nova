@@ -35,7 +35,7 @@ func TestWhyUnreached(t *testing.T) {
 	wait := make(chan struct{})
 	t.Cleanup(func() { close(wait) }) // Before the servers close.
 	for want, err := range map[string]error{
-		"connection refused":          get(time.Minute, down.URL + "/x?token=made-up"),
+		"connection refused":          get(time.Minute, down.URL+"/x?token=made-up"),
 		"its certificate isn't valid": get(time.Minute, serve(httptest.NewTLSServer, nil)),
 		"it timed out": get(200*time.Millisecond, serve(httptest.NewServer, func(_ http.ResponseWriter, r *http.Request) {
 			select {
