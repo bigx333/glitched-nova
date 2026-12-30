@@ -265,8 +265,8 @@ func deleteThreads(st *state.AppState, ids []string, how protocol.ThreadDeletePa
 			if len(refused) > 1 {
 				what = "these threads"
 			}
-			st.ConfirmSandboxDeletes(what, sandboxes, func(allowLoss bool) {
-				deleteThreads(st, refused, protocol.ThreadDeleteParams{DeleteSandbox: true, AllowHistoryLoss: allowLoss})
+			st.ConfirmSandboxDeletes(what, sandboxes, func(how protocol.ThreadDeleteParams) {
+				deleteThreads(st, refused, how)
 			})
 		},
 	}.run(st, ids)
