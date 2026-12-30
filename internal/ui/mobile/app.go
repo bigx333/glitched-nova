@@ -58,6 +58,7 @@ type Shell struct {
 	NewSandboxSheetOpen bool
 	NewCaptainSheetOpen bool
 	SnoozeSheetOpen     bool
+	NeedsYouSheetOpen   bool
 	CLIUpdateSheetOpen  bool
 	VisualSheetOpen     bool
 
@@ -297,6 +298,7 @@ type Shell struct {
 	newSandboxSheetSig *ui.Signal[bool]
 	newCaptainSheetSig *ui.Signal[bool]
 	snoozeSheetSig     *ui.Signal[bool]
+	needsYouSheetSig   *ui.Signal[bool]
 	cliUpdateSheetSig  *ui.Signal[bool]
 	visualSheetSig     *ui.Signal[bool]
 	projectInitGitSig  *ui.Signal[bool]
@@ -569,6 +571,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.snoozeSheetSig == nil {
 		s.snoozeSheetSig = ui.NewSignal(s.SnoozeSheetOpen)
 	}
+	if s.needsYouSheetSig == nil {
+		s.needsYouSheetSig = ui.NewSignal(s.NeedsYouSheetOpen)
+	}
 	if s.cliUpdateSheetSig == nil {
 		s.cliUpdateSheetSig = ui.NewSignal(s.CLIUpdateSheetOpen)
 	}
@@ -670,6 +675,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.newSandboxSheetSig, s.NewSandboxSheetOpen)
 	syncSig(s.newCaptainSheetSig, s.NewCaptainSheetOpen)
 	syncSig(s.snoozeSheetSig, s.SnoozeSheetOpen)
+	syncSig(s.needsYouSheetSig, s.NeedsYouSheetOpen)
 	syncSig(s.visualSheetSig, s.VisualSheetOpen)
 	syncSig(s.projectInitGitSig, s.ProjectInitGit)
 
@@ -780,6 +786,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchBool(s.newSandboxSheetSig, &s.NewSandboxSheetOpen)
 	watchBool(s.newCaptainSheetSig, &s.NewCaptainSheetOpen)
 	watchBool(s.snoozeSheetSig, &s.SnoozeSheetOpen)
+	watchBool(s.needsYouSheetSig, &s.NeedsYouSheetOpen)
 	watchBool(s.projectInitGitSig, &s.ProjectInitGit)
 
 	ui.Watch(s.visualSheetSig.Get, func(v, _ bool) {
@@ -1028,6 +1035,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	renderNewSandboxSheet(st, s)
 	renderNewCaptainSheet(st, s)
 	renderSnoozeSheet(st, s)
+	renderNeedsYouSheet(st, s)
 	renderCLIUpdateSheet(st, s)
 	renderMobileVisualSheet(st, s)
 	if st.VisualRuntime != nil {
@@ -1174,6 +1182,12 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			})
 		})
 
+	// A chat has the bar above its card.
+	ui.Show(func() bool {
+		_ = s.track()
+		_ = st.Track(state.DomainThreads)
+		return s.activeTabSig.Get() != TabChat || s.chatTabThreadID(st) == ""
+	}, func() { needsYouBar(st, s) })
 	tabBar(st, s)
 }
 
@@ -2003,6 +2017,9 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			top, offset := false, float32(12)
 			if st.IsRemoteHub() || st.Connection == state.ConnConnected {
 				top, offset = s.toastPlace()
+				if !top && len(attentionThreads(st)) > 0 {
+					offset += needsYouBarHeight
+				}
 			}
 			attrs := []style.Attr{
 				style.Position(style.Absolute),
@@ -2094,7 +2111,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
-		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
 }
 
