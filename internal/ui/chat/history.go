@@ -21,8 +21,8 @@ const (
 	// maxFailures is how often a load is tried before only the user, or a new
 	// connection, tries again.
 	maxFailures = 3
-	// gapPause is how long the hub may take to store text that it has sent.
-	gapPause = 200 * time.Millisecond
+	// storePause is how long the hub may take to store text that it has sent.
+	storePause = 200 * time.Millisecond
 )
 
 // RetryPause is how long the first wait after a failed load is. It doubles.
@@ -33,8 +33,8 @@ var RetryPause = 2 * time.Second
 // machine sleeps. It loads them again when some may have been missed. Its
 // methods are for the UI thread.
 type History struct {
-	// Loaded, if set, runs after messages came from the hub.
-	Loaded func()
+	// OnLoaded, if set, runs after messages came from the hub.
+	OnLoaded func()
 
 	st       *state.AppState
 	threadID string
@@ -43,6 +43,7 @@ type History struct {
 	epoch     uint64 // the hub's
 	seen      missed // what the load took into account
 	connected bool
+	due       bool // a load follows after storePause
 
 	ownCopy   bool // the app's own copy was read
 	hubCopy   bool // the hub's copy was read
@@ -80,7 +81,7 @@ func (h *History) Watch() {
 	ui.Watch(func() uint64 {
 		h.st.TrackThreadMessages(h.threadID)
 		return h.st.TextGaps(h.threadID)
-	}, func(_, _ uint64) { c.After(gapPause, h.Ensure) })
+	}, func(_, _ uint64) { h.Ensure() })
 }
 
 // Close drops what is still to come.
@@ -117,15 +118,24 @@ func (h *History) Ensure() {
 		return
 	}
 	if epoch := st.HubEpoch(); epoch != h.epoch {
-		*h = History{Loaded: h.Loaded, st: st, threadID: h.threadID, after: h.after, epoch: epoch, loads: h.loads}
+		*h = History{OnLoaded: h.OnLoaded, st: st, threadID: h.threadID, after: h.after, epoch: epoch, seen: missedOf(st, h.threadID), due: h.due, loads: h.loads}
 	}
 	connected := st.Connection == state.ConnConnected
-	if now := missedOf(st, h.threadID); now != h.seen || connected && !h.connected {
-		h.seen = now
+	if connected && !h.connected {
 		h.hubCopy = false
 		h.stale()
 	}
 	h.connected = connected
+	if now := missedOf(st, h.threadID); now != h.seen {
+		h.seen = now
+		h.hubCopy = false
+		if h.after == nil {
+			h.stale()
+		} else if !h.due {
+			h.due = true
+			h.after(storePause, func() { h.due = false; h.Reload() })
+		}
+	}
 
 	cache, hasCache := st.Backend.(state.LocalHistoryCache)
 	var since int64
@@ -171,8 +181,8 @@ func (h *History) load() {
 		}
 		h.loaded, h.failures, h.failed, h.copyShown = true, 0, "", res.Cached
 		h.apply(res)
-		if h.Loaded != nil {
-			h.Loaded()
+		if h.OnLoaded != nil {
+			h.OnLoaded()
 		}
 		h.touch()
 	})
@@ -230,6 +240,9 @@ func (h *History) apply(res protocol.MessageListResult) {
 		st.ApplyMessageList(id, res)
 	}
 }
+
+// Loaded reports whether the messages here are what the hub has.
+func (h *History) Loaded() bool { return h.loaded }
 
 // Loading reports whether messages of a chat that shows none are still to
 // come. It is false once loading them has failed.

@@ -96,7 +96,7 @@ func TestLoadsOnce(t *testing.T) {
 	h := &hub{answers: []answer{{res: page(false, "hello")}}}
 	st, hist := newChat(t, h)
 	loaded := 0
-	hist.Loaded = func() { loaded++ }
+	hist.OnLoaded = func() { loaded++ }
 	if !hist.Loading() {
 		t.Error("a chat that was never read doesn't count as loading")
 	}
@@ -153,6 +153,30 @@ func TestOldLoadDoesNotWin(t *testing.T) {
 		wantShown(t, st, "a", "b")
 	}
 	hist.Ensure()
+	wantShown(t, st, "a", "b")
+}
+
+// The hub stores text a moment after it sends it, so a chat on screen waits that
+// long before it reads what it missed, once for all that it missed meanwhile.
+func TestWaitsForTheHubToStoreText(t *testing.T) {
+	h := &hub{answers: []answer{{res: page(false, "a")}, {res: page(false, "a", "b")}}}
+	st, hist := newChat(t, h)
+	var later []func()
+	hist.after = func(d time.Duration, fn func()) {
+		if d != storePause {
+			t.Errorf("waits %v", d)
+		}
+		later = append(later, fn)
+	}
+	hist.Ensure()
+	st.NoteEventStreamStarted()
+	hist.Ensure()
+	st.NoteEventStreamStarted()
+	hist.Ensure()
+	if h.asked != 1 || len(later) != 1 {
+		t.Fatalf("asked %d times, %d loads to come; want 1 and 1", h.asked, len(later))
+	}
+	later[0]()
 	wantShown(t, st, "a", "b")
 }
 
