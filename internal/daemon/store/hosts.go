@@ -50,22 +50,18 @@ func (s *Store) UpsertHost(ctx context.Context, h protocol.Host) (protocol.Host,
 
 // UpdateHost changes a host. It returns ErrNotFound if it was removed.
 func (s *Store) UpdateHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {
-	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, h.ID))
+	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, strings.TrimSpace(h.ID)))
 }
 
 // SaveSandboxHost makes or changes the host of a sandbox. It returns ErrNotFound
 // if the sandbox itself has no record any more.
 func (s *Store) SaveSandboxHost(ctx context.Context, h protocol.Host, sandboxID string) (protocol.Host, error) {
-	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?`, sandboxID))
+	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?`, strings.TrimSpace(sandboxID)))
 }
 
-func hasRow(ctx context.Context, query string, args ...string) func(*sqlite.DB) error {
+func hasRow(ctx context.Context, query string, args ...any) func(*sqlite.DB) error {
 	return func(w *sqlite.DB) error {
-		trimmed := make([]any, len(args))
-		for i, a := range args {
-			trimmed[i] = strings.TrimSpace(a)
-		}
-		rows, err := w.Query(ctx, query, trimmed...)
+		rows, err := w.Query(ctx, query, args...)
 		if err == nil && len(rows.Values) == 0 {
 			err = ErrNotFound
 		}
@@ -659,7 +655,7 @@ func SameMachine(a, b protocol.Host) bool {
 func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
 	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?1 AND provider_id = ?3
 		UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox,
-		sb.ID, sb.HostID, string(sb.ProviderID)))
+		strings.TrimSpace(sb.ID), sb.HostID, string(sb.ProviderID)))
 }
 
 // SandboxRemovals counts the sandboxes removed so far, for AddSandbox.

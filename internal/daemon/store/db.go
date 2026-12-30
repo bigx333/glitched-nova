@@ -169,9 +169,8 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 		dbPath:      dbPath,
 		busyTimeout: busyTimeout,
 		writer:      writer,
-
-		removedSandboxes: make(map[[2]string]uint64),
 	}
+	s.removedSandboxes = make(map[[2]string]uint64)
 
 	if err := s.migrate(ctx); err != nil {
 		return nil, fmt.Errorf("store: migrate: %w", err)

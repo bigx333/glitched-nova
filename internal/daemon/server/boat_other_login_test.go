@@ -668,7 +668,9 @@ func TestFailedSandboxStaysGoneAfterAnOlderList(t *testing.T) {
 		_, err = h.hub.Store().GetSandbox(h.ctx, made.ID)
 		return err
 	}
-	cleanUp := func() { _ = h.hub.Store().DeleteSandbox(h.ctx, protocol.Host{ID: "sbx_boat_" + made.ID, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: made.ID}}) }
+	cleanUp := func() {
+		_ = h.hub.Store().DeleteSandbox(h.ctx, protocol.Host{ID: "sbx_boat_" + made.ID, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: made.ID}})
+	}
 	h.boat.listed.Store(&cleanUp)
 	if err := refresh(); err == nil {
 		t.Error("the sandbox is back")
