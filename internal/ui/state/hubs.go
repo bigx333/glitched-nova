@@ -223,6 +223,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.VisualSidePaneIDs = make(map[string]string)
 	s.VisualSidePaneExternalURLs = make(map[string]string)
 	s.PendingFileLines = make(map[string]int)
+	s.pendingDiffFiles = nil
 	s.Folders = nil
 	s.Tags = nil
 	s.Captains = nil

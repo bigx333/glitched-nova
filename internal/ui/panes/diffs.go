@@ -20,6 +20,7 @@ type diffsPaneState struct {
 	*Changes
 	*DiffReview
 	selectedPath *ui.Signal[string]
+	asked        string // the file that the chat opened, which stays chosen when it goes
 
 	layout      *ui.Signal[editor.DiffLayout]
 	layoutSeg   *ui.Signal[int] // the Split/Unified segment, mirrored from layout
@@ -213,6 +214,12 @@ func (m *Manager) SetDiffFiles(threadID, tabID string, files []protocol.DiffFile
 	ds.Bump()
 }
 
+// isGone reports whether file is the one that the chat opened. If it isn't among
+// the changes, the pane says so and doesn't show another in its place.
+func (ds *diffsPaneState) isGone(file string) bool {
+	return file != "" && file == ds.asked && ds.Scope == protocol.DiffScopeUncommitted
+}
+
 func (ds *diffsPaneState) applyFiles(files []protocol.DiffFile) {
 	ds.Files = files
 	ds.fileDiffs = make(map[string]*editor.DiffState, len(files))
@@ -240,7 +247,7 @@ func (ds *diffsPaneState) applyFiles(files []protocol.DiffFile) {
 		return
 	}
 	cur := ds.selectedPath.Peek()
-	found := false
+	found := ds.isGone(cur)
 	for _, f := range files {
 		if f.Path == cur {
 			found = true
@@ -318,6 +325,21 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 		ds.layout.Set(editor.DiffUnified)
 		ds.layoutSeg.Set(1)
 	}
+	ui.Watch(func() state.DiffRequest { return st.PendingDiffFile(threadID, tab.ID) }, func(ask, _ state.DiffRequest) {
+		file := ask.File
+		if file == "" {
+			return
+		}
+		st.DropPendingDiffFile(threadID, tab.ID)
+		ds.asked = file
+		ds.Show(protocol.DiffScopeUncommitted, -1)
+		ds.selectedPath.Set(file)
+		if !st.ThreadBoatStatus(threadID).DeferReads {
+			ds.Outdate() // The agent may have changed more since.
+			ds.Load(st, m.runCall(c, st), threadID)
+		}
+	})
+
 	type diffsLoadKey struct {
 		deferred bool
 		rev      uint64
@@ -849,6 +871,10 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 				activeFile = &ds.Files[i]
 				break
 			}
+		}
+		if activeFile == nil && ds.isGone(ak.path) {
+			theme.EmptyState("doc.text", "This file isn't changed any more", ak.path+" was committed or undone since.", nil)
+			return
 		}
 		if activeFile == nil {
 			theme.EmptyState("doc.on.doc", "Select a file", "Pick a modified file on the left to inspect its diff.", nil)

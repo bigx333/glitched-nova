@@ -395,6 +395,8 @@ type AppState struct {
 	VisualSidePaneIDs          map[string]string
 	VisualSidePaneExternalURLs map[string]string
 	PendingFileLines           map[string]int
+	pendingDiffFiles           map[string]DiffRequest // by thread and tab
+	diffRequests               int
 	Folders                 []protocol.Folder
 	Tags                    []protocol.Tag
 	Captains                []protocol.Thread

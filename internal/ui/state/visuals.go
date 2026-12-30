@@ -295,6 +295,39 @@ func (s *AppState) TakePendingFileLine(threadID, tabID string) int {
 	return line
 }
 
+// DiffRequest asks a Diffs pane to show a file. Each has its own number, as the
+// same file may be asked for again.
+type DiffRequest struct {
+	File string
+	n    int
+}
+
+// OpenDiffs opens the Diffs pane of a thread at file, as its changes name it, or
+// where it is if file is "".
+func (s *AppState) OpenDiffs(threadID, file string) {
+	tabID := s.OpenPaneTab(threadID, "", PaneTab{Kind: PaneDiffs, Title: "Diffs", Closable: true})
+	if file == "" {
+		return
+	}
+	if s.pendingDiffFiles == nil {
+		s.pendingDiffFiles = make(map[string]DiffRequest)
+	}
+	s.diffRequests++
+	s.pendingDiffFiles[threadID+":"+tabID] = DiffRequest{file, s.diffRequests}
+	s.Touch(DomainTiles)
+}
+
+// PendingDiffFile returns what a Diffs pane is asked to show, until
+// DropPendingDiffFile.
+func (s *AppState) PendingDiffFile(threadID, tabID string) DiffRequest {
+	_ = s.Track(DomainTiles)
+	return s.pendingDiffFiles[threadID+":"+tabID]
+}
+
+func (s *AppState) DropPendingDiffFile(threadID, tabID string) {
+	delete(s.pendingDiffFiles, threadID+":"+tabID)
+}
+
 func findVisualPreviewTab(n *TileNode, byTab map[string]string, visualID string) (*TileNode, *PaneTab) {
 	if n == nil || visualID == "" {
 		return nil, nil

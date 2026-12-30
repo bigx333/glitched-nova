@@ -19,13 +19,9 @@ import (
 // openDiffFromChat opens the present changes of a thread, at the file that its
 // agent calls name if that isn't "".
 func (s *Shell) openDiffFromChat(st *state.AppState, threadID, name string) {
-	file := ""
-	if name != "" {
-		var ok bool
-		if file, ok = panes.ChangedPath(st, threadID, name); !ok {
-			st.PushToast(state.ToastInfo, "No changes to show", name+" isn’t among this thread’s changes.")
-			return
-		}
+	file, ok := panes.FindChanged(st, threadID, name)
+	if !ok {
+		return
 	}
 	perHub(s, newDiffsUI).of(threadID).Show(protocol.DiffScopeUncommitted, -1)
 	s.openDiffs(st, threadID, file)

@@ -37,6 +37,19 @@ func ChangedPath(st *state.AppState, threadID, name string) (string, bool) {
 	return name, name != "." && name != ".." && !strings.HasPrefix(name, "../")
 }
 
+// FindChanged is ChangedPath for what the user chose in the chat, "" for all
+// changes. It tells the user if there is nothing to show.
+func FindChanged(st *state.AppState, threadID, name string) (string, bool) {
+	if name == "" {
+		return "", true
+	}
+	file, ok := ChangedPath(st, threadID, name)
+	if !ok {
+		st.PushToast(state.ToastInfo, "No changes to show", name+" isn’t among this thread’s changes.")
+	}
+	return file, ok
+}
+
 // ListFolder returns a function that reads what is in the folder dir of a
 // thread's files, "" for all of them. Call it on the UI thread, and the
 // function off it.
