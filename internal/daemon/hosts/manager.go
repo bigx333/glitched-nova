@@ -1,6 +1,7 @@
 package hosts
 
 import (
+	"cmp"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -68,7 +69,9 @@ type Config struct {
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	SecretDelete   func(hostID string) error
-	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
+	// SandboxWaker returns what the wake changes in the host's record. The rest
+	// can have changed while it took its time.
+	SandboxWaker   func(ctx context.Context, host protocol.Host) (func(*protocol.Host), error)
 	// SandboxFailure returns what the apps show for a sandbox that could not be
 	// woken or reached, instead of the error.
 	SandboxFailure func(hostID string, err error) string
@@ -308,7 +311,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		}
 		if params.Transport != "" && h.Transport != params.Transport {
 			h.Transport = params.Transport
-			if saved, serr := m.updateHost(ctx, h); serr == nil {
+			if saved, serr := m.changeHost(ctx, h.ID, func(h *protocol.Host) { h.Transport = params.Transport }); serr == nil {
 				h = m.enrichHost(saved)
 			}
 		}
@@ -453,66 +456,79 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 		return protocol.Host{}, err
 	}
 
-	if params.Name != nil {
-		name := strings.TrimSpace(*params.Name)
-		if name == "" {
-			return protocol.Host{}, errors.New("hosts: name cannot be empty")
+	change := func(h *protocol.Host) error {
+		if params.Name != nil {
+			name := strings.TrimSpace(*params.Name)
+			if name == "" {
+				return errors.New("hosts: name cannot be empty")
+			}
+			h.Name = name
 		}
-		existing.Name = name
-	}
-	if params.Address != nil {
-		existing.Address = strings.TrimSpace(*params.Address)
-	}
-	if params.HTTPURL != nil {
-		existing.HTTPURL = strings.TrimSpace(*params.HTTPURL)
-	}
-	if params.WSURL != nil {
-		existing.WSURL = strings.TrimSpace(*params.WSURL)
-	}
-	if params.TLSRequired != nil {
-		existing.TLSRequired = *params.TLSRequired
-	}
-	if params.TokenHeader != nil {
-		existing.TokenHeader = strings.TrimSpace(*params.TokenHeader)
-	}
-	if params.ExtraHeaders != nil {
-		existing.ExtraHeaders = cloneStringMap(params.ExtraHeaders)
-	}
-	if params.SSH != nil {
-		existing.SSH = cloneSSHConfig(params.SSH)
-	}
-	if params.Enabled != nil {
-		existing.Enabled = *params.Enabled
-	}
-	if existing.Transport == protocol.HostTransportSSH && (params.SSH != nil || existing.Enabled) {
-		if existing.SSH == nil {
-			return protocol.Host{}, errors.New("hosts: ssh.target is required for ssh transport")
+		if params.Address != nil {
+			h.Address = strings.TrimSpace(*params.Address)
 		}
-		if err := ValidateSSHConfig(*existing.SSH); err != nil {
-			return protocol.Host{}, err
+		if params.HTTPURL != nil {
+			h.HTTPURL = strings.TrimSpace(*params.HTTPURL)
 		}
-		existing.SSH.Target = strings.TrimSpace(existing.SSH.Target)
-		existing.SSH.IdentityFile = strings.TrimSpace(existing.SSH.IdentityFile)
-	}
-	if existing.Transport != protocol.HostTransportSSH && (existing.HTTPURL != "" || existing.Address != "") {
-		httpURL, wsURL, err := resolveEndpoints(existing)
-		if err != nil {
-			return protocol.Host{}, err
+		if params.WSURL != nil {
+			h.WSURL = strings.TrimSpace(*params.WSURL)
 		}
-		existing.HTTPURL = httpURL
-		existing.WSURL = wsURL
+		if params.TLSRequired != nil {
+			h.TLSRequired = *params.TLSRequired
+		}
+		if params.TokenHeader != nil {
+			h.TokenHeader = strings.TrimSpace(*params.TokenHeader)
+		}
+		if params.ExtraHeaders != nil {
+			h.ExtraHeaders = cloneStringMap(params.ExtraHeaders)
+		}
+		if params.SSH != nil {
+			h.SSH = cloneSSHConfig(params.SSH)
+		}
+		if params.Enabled != nil {
+			h.Enabled = *params.Enabled
+		}
+		if h.Transport == protocol.HostTransportSSH && (params.SSH != nil || h.Enabled) {
+			if h.SSH == nil {
+				return errors.New("hosts: ssh.target is required for ssh transport")
+			}
+			if err := ValidateSSHConfig(*h.SSH); err != nil {
+				return err
+			}
+			h.SSH.Target = strings.TrimSpace(h.SSH.Target)
+			h.SSH.IdentityFile = strings.TrimSpace(h.SSH.IdentityFile)
+		}
+		if h.Transport != protocol.HostTransportSSH && (h.HTTPURL != "" || h.Address != "") {
+			httpURL, wsURL, err := resolveEndpoints(*h)
+			if err != nil {
+				return err
+			}
+			h.HTTPURL = httpURL
+			h.WSURL = wsURL
+		}
+		if params.Token != nil {
+			h.HasToken = strings.TrimSpace(*params.Token) != ""
+		}
+		return nil
 	}
-
+	if err := change(&existing); err != nil {
+		return protocol.Host{}, err
+	}
 	if params.Token != nil {
-		tok := strings.TrimSpace(*params.Token)
-		existing.HasToken = tok != ""
-		if err := m.saveSecret(existing.ID, tok, existing.ExtraHeaders, existing.TokenHeader); err != nil {
+		if err := m.saveSecret(existing.ID, strings.TrimSpace(*params.Token), existing.ExtraHeaders, existing.TokenHeader); err != nil {
 			return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
 		}
 	}
 
-	saved, err := m.updateHost(ctx, existing)
-	if err != nil {
+	// Others can have changed the record since it was read.
+	var refused error
+	saved, err := m.changeHost(ctx, id, func(h *protocol.Host) {
+		next := *h
+		if refused = change(&next); refused == nil {
+			*h = next
+		}
+	})
+	if err = cmp.Or(refused, err); err != nil {
 		return protocol.Host{}, err
 	}
 	if !saved.Enabled {
@@ -846,23 +862,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			m.noteFailure(ctx, host, wakeErr)
 			return protocol.Host{}, fmt.Errorf("hosts: wake sandbox %s: %w", host.ID, wakeErr)
 		}
-		if woken.ID == "" {
-			woken.ID = host.ID
+		change := func(h *protocol.Host) {
+			woken(h)
+			h.LastError = ""
 		}
-		if woken.Name == "" {
-			woken.Name = host.Name
-		}
-		if woken.Kind == "" {
-			woken.Kind = host.Kind
-		}
-		if woken.Transport == "" {
-			woken.Transport = host.Transport
-		}
-		woken.Enabled = host.Enabled
-		woken.LastError = ""
-		host = woken
-		if saved, serr := m.updateHost(ctx, host); serr == nil {
+		if saved, serr := m.changeHost(ctx, host.ID, change); serr == nil {
 			host = saved
+		} else {
+			change(&host)
 		}
 	}
 
@@ -1966,15 +1973,8 @@ func (m *Manager) loadHosts(ctx context.Context, includeDisabled bool) ([]protoc
 	return out, nil
 }
 
-// updateHost is saveHost for a host that is known. One that was removed stays so.
-func (m *Manager) updateHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {
-	if m.cfg.Store != nil {
-		return m.cfg.Store.UpdateHost(ctx, h)
-	}
-	return m.saveHost(ctx, h)
-}
-
-// changeHost changes the record of a known host as it is now.
+// changeHost changes the record of a known host as it is now. One that was
+// removed stays so.
 func (m *Manager) changeHost(ctx context.Context, id string, change func(*protocol.Host)) (protocol.Host, error) {
 	if m.cfg.Store != nil {
 		return m.cfg.Store.ChangeHost(ctx, id, change)

@@ -1890,13 +1890,14 @@ func applySandboxEndpointToHost(h *protocol.Host, ep sandbox.EndpointInfo) {
 
 // wakeSandboxHost is wired into hosts.Manager.Config.SandboxWaker so connecting
 // or proxying to a stopped sandbox host automatically starts the sandbox,
-// re-bootstraps novad when needed, and resolves its fresh novad endpoint.
-func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (protocol.Host, error) {
+// re-bootstraps novad when needed, and resolves its fresh novad endpoint. It
+// returns what this changes in the host's record.
+func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(*protocol.Host), error) {
 	if s.sandboxes == nil {
-		return protocol.Host{}, errors.New("sandbox registry unavailable")
+		return nil, errors.New("sandbox registry unavailable")
 	}
 	if host.Sandbox == nil || host.Sandbox.ProviderID == "" || host.Sandbox.SandboxID == "" {
-		return protocol.Host{}, errors.New("host is missing sandbox metadata")
+		return nil, errors.New("host is missing sandbox metadata")
 	}
 	if s.sandboxLifecycleLocks != nil {
 		unlock := s.sandboxLifecycleLocks.Lock(host.Sandbox.SandboxID)
@@ -1908,16 +1909,16 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
 		cancel()
 		if err == nil && health.Ready {
-			return host, nil
+			return func(*protocol.Host) {}, nil
 		}
 	}
 	inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, host.Sandbox)
 	if isSandboxNotFound(err) {
 		s.noteSandboxGone(ctx, host)
-		return protocol.Host{}, s.errIfMachineDeleted(host.ID)
+		return nil, s.errIfMachineDeleted(host.ID)
 	}
 	if err != nil {
-		return protocol.Host{}, err
+		return nil, err
 	}
 	inst.HostID = host.ID
 	if inst.ProviderID == "" {
@@ -1931,7 +1932,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	}
 	inst, err = s.waitForSandboxRunning(ctx, host.Sandbox.ProviderID, inst, 90*time.Second)
 	if err != nil {
-		return protocol.Host{}, err
+		return nil, err
 	}
 	resumedAt := time.Now().UTC()
 
@@ -1943,33 +1944,32 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 			aerr = fmt.Errorf("sandbox adapter %s unavailable", inst.ProviderID)
 		}
 		if aerr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, aerr)
+			return nil, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, aerr)
 		}
 		creds, cerr := s.sandboxes.ResolvedCreds(ctx, inst.ProviderID)
 		if cerr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %w", inst.ID, cerr)
+			return nil, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %w", inst.ID, cerr)
 		}
 		remoteTok, terr := s.sandboxToken(host.ID)
 		if terr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
+			return nil, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
 		}
 		bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 		if berr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, berr)
+			return nil, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, berr)
 		}
 		ep = bootEP
 		hasEP = true
-		host.HasToken = true
 		if s.hostSecrets != nil {
 			if serr := s.hostSecrets.Save(host.ID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
-				return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to save its token: %w", inst.ID, serr)
+				return nil, fmt.Errorf("sandbox %s started, but failed to save its token: %w", inst.ID, serr)
 			}
 		}
 	}
 	if !hasEP {
 		resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultNovadPort)
 		if eperr != nil {
-			return protocol.Host{}, eperr
+			return nil, eperr
 		}
 		ep = resolvedEP
 		if s.hostSecrets != nil && (len(resolvedEP.Headers) > 0 || resolvedEP.TokenHeader != "") {
@@ -1988,12 +1988,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		inst.WSURL = ep.WSURL
 	}
 	if _, err := s.store.UpdateSandbox(ctx, inst); err != nil {
-		return protocol.Host{}, err
+		return nil, err
 	}
 
-	applySandboxEndpointToHost(&host, ep)
-	host.Sandbox.SandboxState = inst.State
-	host.Status = protocol.HostStatusConnecting
 	now := time.Now().UTC()
 	s.touchSandboxActivity(host.ID, now)
 	if inst.ProviderID == protocol.SandboxProviderBoat && boatTTL > 0 {
@@ -2013,7 +2010,15 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	}
 
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, inst.ID, protocol.HintScopes{HostID: host.ID})
-	return host, nil
+	return func(h *protocol.Host) {
+		applySandboxEndpointToHost(h, ep)
+		h.HasToken = h.HasToken || hasEP
+		h.Status = protocol.HostStatusConnecting
+		if h.Sandbox != nil {
+			// Who looked at it meanwhile could not know that novad was starting.
+			h.Sandbox.SandboxState, h.Sandbox.NeedsBootstrap = inst.State, host.Sandbox.NeedsBootstrap
+		}
+	}, nil
 }
 
 func isEphemeralSandboxHost(h protocol.Host) bool {
