@@ -20,7 +20,9 @@ type decPrivateModeScanner struct {
 	curParam       int
 	hasDigit       bool
 	matched2004    bool
+	matched1       bool
 	bracketedPaste bool
+	appCursor      bool
 }
 
 func (s *decPrivateModeScanner) reset() {
@@ -28,6 +30,12 @@ func (s *decPrivateModeScanner) reset() {
 	s.curParam = 0
 	s.hasDigit = false
 	s.matched2004 = false
+	s.matched1 = false
+}
+
+func (s *decPrivateModeScanner) match() {
+	s.matched2004 = s.matched2004 || s.hasDigit && s.curParam == 2004
+	s.matched1 = s.matched1 || s.hasDigit && s.curParam == 1
 }
 
 func (s *decPrivateModeScanner) feed(p []byte) {
@@ -53,6 +61,7 @@ func (s *decPrivateModeScanner) feed(p []byte) {
 				s.curParam = 0
 				s.hasDigit = false
 				s.matched2004 = false
+				s.matched1 = false
 			case 0x1b:
 				s.state = decScanESC
 			default:
@@ -66,17 +75,16 @@ func (s *decPrivateModeScanner) feed(p []byte) {
 					s.curParam = s.curParam*10 + int(b-'0')
 				}
 			case b == ';':
-				if s.hasDigit && s.curParam == 2004 {
-					s.matched2004 = true
-				}
+				s.match()
 				s.curParam = 0
 				s.hasDigit = false
 			case b == 'h' || b == 'l':
-				if s.hasDigit && s.curParam == 2004 {
-					s.matched2004 = true
-				}
+				s.match()
 				if s.matched2004 {
 					s.bracketedPaste = b == 'h'
+				}
+				if s.matched1 {
+					s.appCursor = b == 'h'
 				}
 				s.reset()
 			case b == 0x1b:
@@ -98,6 +106,7 @@ type shellReadinessConn struct {
 	sawOutput     bool
 	notifyPending bool
 	onApplied     func(sawOutput, bracketedPaste bool)
+	keys          *shellKeys
 
 	// Reading waits for the first size, if there is ready: what the shell sent
 	// before would be drawn 80 columns wide, and be garbled in a narrower view.
@@ -141,6 +150,9 @@ func (w *shellReadinessConn) Read(p []byte) (int, error) {
 		prevBracketed := w.scanner.bracketedPaste
 		w.sawOutput = true
 		w.scanner.feed(p[:n])
+		if w.keys != nil {
+			w.keys.appCursor.Store(w.scanner.appCursor)
+		}
 		if !prevSaw || w.scanner.bracketedPaste != prevBracketed {
 			w.notifyPending = true
 		}
@@ -149,6 +161,16 @@ func (w *shellReadinessConn) Read(p []byte) (int, error) {
 }
 
 func (w *shellReadinessConn) Write(p []byte) (int, error) {
+	if w.keys != nil {
+		typed := w.keys.typed(p)
+		if len(typed) == 0 {
+			return len(p), nil
+		}
+		if _, err := w.conn.Write(typed); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
 	return w.conn.Write(p)
 }
 

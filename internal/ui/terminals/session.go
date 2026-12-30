@@ -78,6 +78,8 @@ type Session struct {
 	root           string
 	hostID         string
 	attempted      bool
+	holds          int        // of Ctrl so far
+	keys           *shellKeys // of Term's link
 
 	Term       *ui.Signal[*terminal.Terminal]
 	ID         *ui.Signal[string] // the daemon's, of the shell
@@ -86,7 +88,8 @@ type Session struct {
 	Exit       *ui.Signal[Exit]
 	Err        *ui.Signal[string] // why it couldn't be attached
 	Search     *ui.Signal[terminal.SearchStatus]
-	View       ui.Element // of Term, while it is shown
+	Ctrl       *ui.Signal[bool] // held for the next key; see HoldCtrl
+	View       ui.Element       // of Term, while it is shown
 }
 
 func New() *Session {
@@ -97,6 +100,7 @@ func New() *Session {
 		Exited:     ui.NewSignal(false),
 		Exit:       ui.NewSignal(Exit{}),
 		Err:        ui.NewSignal(""),
+		Ctrl:       ui.NewSignal(false),
 		Search:     ui.NewSignalFunc(terminal.SearchStatus{}, func(a, b terminal.SearchStatus) bool { return a == b }),
 	}
 }
@@ -135,6 +139,23 @@ func (s *Session) HostID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hostID
+}
+
+// SearchLabel says how a search for query in Term goes.
+func (s *Session) SearchLabel(query string) string {
+	status := s.Search.Get()
+	if t := s.Term.Get(); t != nil {
+		status = t.SearchStatus()
+	}
+	switch {
+	case status.Total > 0:
+		return fmt.Sprintf("%d of %d", status.Selected, status.Total)
+	case status.Searching:
+		return "Searching..."
+	case query != "":
+		return "No matches"
+	}
+	return "0/0"
 }
 
 // Unattached says that nothing is shown and nothing on its way, and that it
@@ -189,6 +210,7 @@ func (s *Session) detach(clearPending bool) {
 		cancel()
 	}
 	s.Term.Set(nil)
+	s.Ctrl.Set(false)
 	s.Connecting.Set(false)
 	if t != nil {
 		_ = t.Close()
@@ -374,6 +396,13 @@ func (s *Session) Attach(t Target) {
 		wrappedConn := &shellReadinessConn{
 			conn:  conn,
 			ready: make(chan struct{}),
+			keys: &shellKeys{used: func(hold int) {
+				t.Post(func() {
+					if s.holds == hold {
+						s.Ctrl.Set(false)
+					}
+				})
+			}},
 			onApplied: func(sawOut, bracketed bool) {
 				t.Post(func() {
 					s.mu.Lock()
@@ -465,6 +494,7 @@ func (s *Session) Attach(t Target) {
 				s.armReadyTimerLocked(t, gen, readyFallbackDelay)
 			}
 			s.mu.Unlock()
+			s.keys = wrappedConn.keys
 			s.Term.Set(term)
 			s.ID.Set(sessionID)
 			s.Connecting.Set(false)

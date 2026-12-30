@@ -67,6 +67,7 @@ func initFallbacks() {
 			"play.fill":                          parse(`<polygon points="4.5 3 13 8 4.5 13"/>`),
 			"arrow.turn.down.right":              parse(`<path d="M3.5 3v5.5a2 2 0 0 0 2 2h7"/><polyline points="9.5 7.5 12.5 10.5 9.5 13.5"/>`),
 			"arrow.up":                           parse(`<line x1="8" y1="13" x2="8" y2="3"/><polyline points="4 7 8 3 12 7"/>`),
+			"arrow.left":                         parse(`<line x1="13" y1="8" x2="3" y2="8"/><polyline points="7 4 3 8 7 12"/>`),
 			"arrow.down":                         parse(`<line x1="8" y1="3" x2="8" y2="13"/><polyline points="4 9 8 13 12 9"/>`),
 			"equal":                              parse(`<line x1="3.5" y1="6" x2="12.5" y2="6"/><line x1="3.5" y1="10" x2="12.5" y2="10"/>`),
 			"minus":                              parse(`<line x1="3.5" y1="8" x2="12.5" y2="8"/>`),
