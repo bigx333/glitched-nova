@@ -217,3 +217,38 @@ func TestCrewMessageToSleepingCrew(t *testing.T) {
 	send("Use more red")
 	eventually(t, 20*time.Second, func() bool { return arrived("Use more red") == 1 }, "it never arrived")
 }
+
+// The message arrived, its answer didn't, and the thread may do less by the time
+// it goes again. Nobody hears then that it wasn't delivered.
+func TestAgentSendThatArrivedIsNotRefusedLater(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	from, kirk := h.sender()
+	ctx := t.Context()
+	h.send(protocol.MessageSendParams{Text: "start"})
+	h.awaitTurnEnd()
+	id := "sent"
+	if _, err := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull).MessageSend(ctx, protocol.MessageSendParams{CommandID: id, ThreadID: h.thread, Text: "Use more red", PermissionMode: protocol.PermissionAutoEdit}); err != nil {
+		t.Fatal(err)
+	}
+	less := protocol.PermissionPlan
+	if _, err := h.peer.Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &less}); err != nil {
+		t.Fatal(err)
+	}
+	h.sleep()
+	if _, err := kirk.MessageSend(ctx, protocol.MessageSendParams{CommandID: id, ThreadID: h.thread, Text: "Use more red", PermissionMode: protocol.PermissionAutoEdit}); err != nil {
+		t.Fatal(err)
+	}
+	h.awaitWake()
+	if err := h.hub.Store().WaitingMessageSentAs(ctx, id, id); err != nil { // As after a lost answer.
+		t.Fatal(err)
+	}
+	h.box.finish <- nil
+	waitUntil(t, "the queue to be empty", func() bool { return len(h.waiting()) == 0 })
+	if msgs := h.userMessages(t, h.thread); len(msgs) != 2 || msgs[1].Text != "Use more red" {
+		t.Errorf("the chat has %+v", msgs)
+	}
+	if n := told(t, h.cli, from, "not delivered"); n != 0 {
+		t.Errorf("the sender was told %d times", n)
+	}
+}

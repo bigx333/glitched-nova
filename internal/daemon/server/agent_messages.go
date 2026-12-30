@@ -92,19 +92,23 @@ func (s *Server) sendAgentMessage(ctx context.Context, m *store.WaitingMessage) 
 	if m.Agent.Message {
 		p := m.Params
 		p.Delivery = m.Agent.Delivery
-		return s.sendToHostForAgent(ctx, m.HostID, p)
+		return s.sendToHostForAgent(ctx, m.HostID, p, m.Agent.Sent)
 	}
 	return s.hosts.ProxyCommand(ctx, m.HostID, protocol.MethodThreadNotify, m.Params.CommandID, m.Agent.ThreadNotifyParams)
 }
 
 // sendToHostForAgent is sendToHost, but gives the thread no more access than it has.
-func (s *Server) sendToHostForAgent(ctx context.Context, hostID string, p protocol.MessageSendParams) (_ any, err error) {
+// One that goes again isn't refused for that, as it may have arrived.
+func (s *Server) sendToHostForAgent(ctx context.Context, hostID string, p protocol.MessageSendParams, again bool) (_ any, err error) {
 	if strings.TrimSpace(string(p.PermissionMode)) != "" {
 		var cur protocol.Thread
 		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &cur); err != nil {
 			return nil, err
 		}
-		if p.PermissionMode, err = enforceServerPermissionCeiling(s.remoteCeiling(ctx, p.ThreadID, cur.PermissionMode), p.PermissionMode); err != nil {
+		ceiling := s.remoteCeiling(ctx, p.ThreadID, cur.PermissionMode)
+		if again {
+			p.PermissionMode = lowerPermissionMode(ceiling, p.PermissionMode)
+		} else if p.PermissionMode, err = enforceServerPermissionCeiling(ceiling, p.PermissionMode); err != nil {
 			return nil, err
 		}
 	}
