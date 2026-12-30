@@ -762,6 +762,13 @@ func TestNewsIsAboutOneMachine(t *testing.T) {
 		t.Fatalf("its sandbox is %q, deleted: %q, %q", got, h.hub.DeletedName("earlier"), h.hub.DeletedName(h.hostID))
 	}
 
+	replaced := host
+	replaced.Sandbox = &protocol.HostSandboxMeta{ProviderID: host.Sandbox.ProviderID, SandboxID: "earlier", CachedThreads: []protocol.Thread{{ID: "old", Title: "Old"}}}
+	h.hub.NoteSandboxGone(h.ctx, replaced)
+	if copies, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(copies) != 0 {
+		t.Errorf("the host has chats of the one before it: %+v, %v", copies, err)
+	}
+
 	h.hub.NoteSandboxGone(h.ctx, host)
 	host.Name = "second"
 	h.hub.NoteSandboxGone(h.ctx, host)
@@ -780,11 +787,41 @@ func TestNewsIsAboutOneMachine(t *testing.T) {
 	}
 
 	// An interruption after the chats are gone leaves the machine to forget.
-	if err := h.hub.Store().DeleteKeptChats(h.ctx, h.hostID); err != nil {
+	if err := h.hub.Store().DeleteKeptChats(h.ctx, h.hub.Deleted(h.hostID)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil || h.hub.DeletedName(h.hostID) != "" {
 		t.Errorf("forget again: %v, still deleted: %q", err, h.hub.DeletedName(h.hostID))
+	}
+}
+
+// Of two requests to forget a machine, the second finds it back, with a chat.
+func TestSecondForgetLeavesWhatIsNew(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	asked := h.hub.Deleted(h.hostID)
+	if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil || asked.HostID == "" {
+		t.Fatalf("forget %+v: %v", asked, err)
+	}
+	h.signIn(boatMaker)
+	h.look()
+	if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, th); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.ForgetKept(h.ctx, asked); err != nil {
+		t.Error(err)
+	}
+	if copies, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(copies) != 1 {
+		t.Errorf("copies = %+v, %v", copies, err)
+	}
+	if got := h.state(); got != sandbox.StateRunning {
+		t.Errorf("state = %q", got)
 	}
 }
 

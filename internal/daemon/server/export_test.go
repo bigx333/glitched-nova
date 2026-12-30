@@ -194,7 +194,14 @@ func (s *Server) DropSandbox(ctx context.Context, h protocol.Host) error {
 
 // DeletedName is the name of the deleted machine that calls to hostID are
 // refused for, or "".
-func (s *Server) DeletedName(hostID string) string {
+func (s *Server) DeletedName(hostID string) string { return s.Deleted(hostID).Name }
+
+func (s *Server) Deleted(hostID string) protocol.DeletedMachine {
 	m, _ := s.deletedMachine(hostID)
-	return m.Name
+	return m
+}
+
+// ForgetKept is a request to forget m that waited for another one.
+func (s *Server) ForgetKept(ctx context.Context, m protocol.DeletedMachine) error {
+	return s.whileKept(m, func() error { return s.forgetKept(ctx, m) })
 }

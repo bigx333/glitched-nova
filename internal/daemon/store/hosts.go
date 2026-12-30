@@ -54,9 +54,10 @@ func (s *Store) UpdateHost(ctx context.Context, h protocol.Host) (protocol.Host,
 }
 
 // SaveSandboxHost makes or changes the host of a sandbox. It returns ErrNotFound
-// if the sandbox itself has no record any more.
+// if the sandbox itself has no record any more, or was deleted by its provider.
 func (s *Store) SaveSandboxHost(ctx context.Context, h protocol.Host, sandboxID string) (protocol.Host, error) {
-	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?`, strings.TrimSpace(sandboxID)))
+	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM sandbox_instances
+		WHERE id = ? AND ? NOT IN (SELECT host_id FROM deleted_machines)`, strings.TrimSpace(sandboxID), h.ID))
 }
 
 func hasRow(ctx context.Context, query string, args ...any) func(*sqlite.DB) error {
@@ -72,14 +73,20 @@ func hasRow(ctx context.Context, query string, args ...any) func(*sqlite.DB) err
 // writeIf runs stmts if check, which may be nil, allows it. Nothing else is
 // written in between.
 func (s *Store) writeIf(ctx context.Context, check func(*sqlite.DB) error, stmts ...sqlite.Statement) error {
+	return s.lockedIf(ctx, check, func(w *sqlite.DB) error {
+		_, err := w.Transaction(ctx, stmts)
+		return err
+	})
+}
+
+func (s *Store) lockedIf(ctx context.Context, check, fn func(*sqlite.DB) error) error {
 	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
 		if check != nil {
 			if err := check(w); err != nil {
 				return err
 			}
 		}
-		_, err := w.Transaction(ctx, stmts)
-		return err
+		return fn(w)
 	})
 }
 
@@ -651,10 +658,10 @@ func SameMachine(a, b protocol.Host) bool {
 }
 
 // UpdateSandbox changes a sandbox that has a record or a host. It returns
-// ErrNotFound if it was removed.
+// ErrNotFound if it was removed, or deleted by its provider.
 func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
-	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?1 AND provider_id = ?3
-		UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox,
+	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM (SELECT 1 FROM sandbox_instances WHERE id = ?1 AND provider_id = ?3
+		UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox+`) WHERE ?2 NOT IN (SELECT host_id FROM deleted_machines)`,
 		strings.TrimSpace(sb.ID), sb.HostID, string(sb.ProviderID)))
 }
 
@@ -662,14 +669,14 @@ func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 func (s *Store) SandboxRemovals() uint64 { return s.sandboxRemovals.Load() }
 
 // AddSandbox makes or changes a sandbox, as it was found by work that began at
-// since. It returns ErrNotFound if the sandbox was removed after that. With 0,
-// it must never have been removed.
+// since. It returns ErrNotFound if the sandbox was removed after that, or deleted
+// by its provider. With 0, it must never have been removed.
 func (s *Store) AddSandbox(ctx context.Context, sb protocol.SandboxInstance, since uint64) (protocol.SandboxInstance, error) {
-	return s.saveSandbox(ctx, sb, func(*sqlite.DB) error {
+	return s.saveSandbox(ctx, sb, func(w *sqlite.DB) error {
 		if s.removedAfter(sb, since) {
 			return ErrNotFound
 		}
-		return nil
+		return notKept(ctx, sb.HostID)(w)
 	})
 }
 
@@ -786,26 +793,33 @@ func (s *Store) ListSandboxes(ctx context.Context, providerID protocol.SandboxPr
 // DeleteSandbox permanently removes the records of one machine: what it deletes
 // has the host ID, the provider and the sandbox ID of h.
 func (s *Store) DeleteSandbox(ctx context.Context, h protocol.Host) error {
+	found, err := s.deleteSandbox(ctx, h, nil)
+	if err == nil && !found {
+		return ErrNotFound
+	}
+	return err
+}
+
+func (s *Store) deleteSandbox(ctx context.Context, h protocol.Host, check func(*sqlite.DB) error, more ...sqlite.Statement) (found bool, err error) {
 	id := strings.TrimSpace(h.Sandbox.SandboxID)
 	args := []any{id, h.ID, string(h.Sandbox.ProviderID)}
-	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
-		results, err := w.Transaction(ctx, []sqlite.Statement{
+	err = s.lockedIf(ctx, check, func(w *sqlite.DB) error {
+		results, err := w.Transaction(ctx, append([]sqlite.Statement{
 			{SQL: `DELETE FROM hosts WHERE ` + hostOfSandbox, Args: args},
 			{SQL: `DELETE FROM sandbox_instances WHERE id = ?1 AND host_id IN ('', ?2) AND provider_id = ?3`, Args: args},
 			// The login is on record by the sandbox ID alone. Another machine may need it.
 			{SQL: `DELETE FROM settings WHERE key = ?1 || ?2 AND NOT EXISTS (SELECT 1 FROM sandbox_instances WHERE id = ?2)
 				AND NOT EXISTS (SELECT 1 FROM hosts WHERE json_valid(sandbox_json) AND json_extract(sandbox_json, '$.sandboxId') = ?2)`,
 				Args: []any{sandboxLoginKey, id}},
-		})
+		}, more...))
 		if err != nil {
 			return err
 		}
 		s.removedSandboxes[[2]string{string(h.Sandbox.ProviderID), id}] = s.sandboxRemovals.Add(1)
-		if results[1].Changes == 0 {
-			return ErrNotFound
-		}
+		found = results[1].Changes > 0
 		return nil
 	})
+	return found, err
 }
 
 func scanSandbox(r []any) protocol.SandboxInstance {

@@ -80,14 +80,15 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 	if err := save("back"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a list from before the removal opened the copies: %v", err)
 	}
-	if _, err := s.KeepDeletedMachine(ctx, protocol.DeletedMachine{HostID: "host", DeletedAt: time.Now()}, false); err != nil {
+	kept := protocol.DeletedMachine{HostID: "host", DeletedAt: time.Now()}
+	if _, err := s.KeepDeletedMachine(ctx, kept, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	open(s.SandboxRemovals())
 	if err := save("back"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("the copies of a deleted machine were opened: %v", err)
 	}
-	if err := s.ForgetDeletedMachine(ctx, "host"); err != nil {
+	if err := s.ForgetDeletedMachine(ctx, kept); err != nil {
 		t.Fatal(err)
 	}
 	open(s.SandboxRemovals())
@@ -96,6 +97,64 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 	}
 	if err := save("deleted"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a visual of a thread deleted elsewhere: %v", err)
+	}
+}
+
+// A list can be older than the news that its sandbox is gone, which removes
+// nothing. And a machine is only forgotten with the record it was asked for.
+func TestDeletedMachineKeepsItsState(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	sb := protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderBoat, HostID: "h", State: "running"}
+	host := protocol.Host{ID: "h", Name: "box", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: "sb", SandboxState: "running"}}
+	if _, err := s.AddSandbox(ctx, sb, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveSandboxHost(ctx, host, "sb"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	m := protocol.DeletedMachine{HostID: "h", ProviderID: sb.ProviderID, SandboxID: "sb", DeletedAt: now}
+	if added, err := s.KeepDeletedMachine(ctx, m, []protocol.Thread{{ID: "th", Title: "Chat"}}, true); err != nil || !added {
+		t.Fatalf("added %t, %v", added, err)
+	}
+	for name, save := range map[string]func() error{
+		"AddSandbox":      func() error { _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); return err },
+		"UpdateSandbox":   func() error { _, err := s.UpdateSandbox(ctx, sb); return err },
+		"SaveSandboxHost": func() error { _, err := s.SaveSandboxHost(ctx, host, "sb"); return err },
+	} {
+		if err := save(); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s of a deleted sandbox: %v", name, err)
+		}
+	}
+	gotSb, _ := s.GetSandbox(ctx, "sb")
+	gotHost, _ := s.GetHost(ctx, "h")
+	if gotSb.State != "deleted" || gotHost.Sandbox == nil || gotHost.Sandbox.SandboxState != "deleted" {
+		t.Errorf("states: %q, %+v", gotSb.State, gotHost.Sandbox)
+	}
+
+	earlier := m
+	earlier.DeletedAt = now.Add(-time.Minute)
+	if err := s.DeleteKeptChats(ctx, earlier); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete the chats of an earlier record: %v", err)
+	}
+	if err := s.ForgetDeletedMachine(ctx, earlier); !errors.Is(err, ErrNotFound) {
+		t.Errorf("forget an earlier record: %v", err)
+	}
+	if left, err := s.ListRemoteThreadReplicas(ctx, "h"); err != nil || len(left) != 1 {
+		t.Errorf("chats = %+v, %v", left, err)
+	}
+	if err := errors.Join(s.DeleteKeptChats(ctx, m), s.ForgetDeletedMachine(ctx, m)); err != nil {
+		t.Fatal(err)
+	}
+	_, sbErr := s.GetSandbox(ctx, "sb")
+	_, hostErr := s.GetHost(ctx, "h")
+	if left, err := s.ListRemoteThreadReplicas(ctx, "h"); err != nil || len(left) != 0 || !errors.Is(sbErr, ErrNotFound) || !errors.Is(hostErr, ErrNotFound) {
+		t.Errorf("left: %+v, %v, sandbox %v, host %v", left, err, sbErr, hostErr)
 	}
 }
 
