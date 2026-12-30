@@ -126,6 +126,7 @@ type openFile struct {
 	table *panes.Table
 	large bool             // too large for a table
 	raw   *ui.Signal[bool] // shows the text of a file that has a view of its own
+	edit  *fileEdit        // of a file that isn't a thread's and can be edited
 }
 
 type foundFiles struct {
@@ -331,7 +332,9 @@ func fileProblem(st *state.AppState, f *openFile) {
 func filePlace(f *openFile) {
 	ui.DynamicOn(func() int { return f.rev.Get() }, func(int) {
 		where := f.at.path
-		if !path.IsAbs(where) {
+		if f.edit != nil {
+			where = f.edit.place
+		} else if !path.IsAbs(where) {
 			where = path.Join(filepath.Base(f.from[1]), where)
 		}
 		Label(Meta, where, style.Color{}).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
@@ -485,6 +488,9 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 	s.bindMarkdownTheme(st)
 	isMermaid := panes.IsMermaidFile(f.at.path)
 	views := []Segment{{Label: "Code"}, {Label: "Preview"}}
+	if f.edit != nil {
+		views[0].Label = "Edit"
+	}
 	if panes.IsTableFile(f.at.path) {
 		views = []Segment{{Label: "Raw"}, {Label: "Table"}}
 	} else if !isMermaid && !panes.IsMarkdownFile(f.at.path) {
@@ -507,8 +513,17 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 				filePlace(f)
 				ui.DynamicOn(f.loading.Get, func(on bool) {
 					Button("mobile-file-reload", ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "arrow.clockwise", AccessLabel: "Reload file", Loading: on, Disabled: on}).
-						OnClick(func() { f.read(st) })
+						OnClick(func() {
+							if f.edit != nil {
+								f.edit.read()
+							} else {
+								f.read(st)
+							}
+						})
 				})
+				if f.edit != nil {
+					f.edit.tools()
+				}
 			})
 			fileProblem(st, f)
 			ui.DynamicOn(func() [3]string {
@@ -530,13 +545,28 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 				}
 			})
 			ui.DynamicOn(func() [2]bool { _ = f.rev.Get(); return [2]bool{f.file.Binary() || f.large, f.raw.Get()} }, func(v [2]bool) {
-				if one, raw := v[0], v[1]; views != nil && !one {
-					on := 1
-					if raw {
-						on = 0
+				choose := func() {
+					if one, raw := v[0], v[1]; views != nil && !one {
+						on := 1
+						if raw {
+							on = 0
+						}
+						Segmented("mobile-file-view", on, views, func(i int) {
+							if i != 0 {
+								f.tabulate()
+							}
+							f.raw.Set(i == 0)
+						})
 					}
-					Segmented("mobile-file-view", on, views, func(i int) { f.raw.Set(i == 0) })
 				}
+				if f.edit == nil {
+					choose()
+					return
+				}
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(choose)
+					f.edit.buttons()
+				})
 			})
 		})
 		type view struct {
@@ -577,11 +607,11 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 					ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 36, ScreenMargin)).Children(func() {
 						s.markdownView(func(o *markdown.Options) {
 							markdown.View(func() string {
-								_ = f.rev.Get()
-								if isMermaid && strings.TrimSpace(f.file.Content) != "" {
-									return mermaid.WrapFence(f.file.Content)
+								text := f.shownText()
+								if isMermaid && strings.TrimSpace(text) != "" {
+									return mermaid.WrapFence(text)
 								}
-								return f.file.Content
+								return text
 							}, o).Style(style.Width(style.Fill))
 						})
 					})

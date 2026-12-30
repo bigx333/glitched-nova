@@ -321,7 +321,7 @@ func TestApplyMobileDeepLinkAlreadyConnectedRequiresConfirmation(t *testing.T) {
 func TestMobileDeepLinksOpenPages(t *testing.T) {
 	for _, tc := range []struct{ link, page, item string }{
 		{"nova://pulls", "pulls", ""},
-		{"nova://drive/one/notes/a.md", "drive", "one/notes"},
+		{"nova://drive/one/notes/a.md", "drive", "one//notes/a.md"},
 		{"nova://automation/a-1", "automations", "a-1"},
 		{"glitched-nova://memory", "memory", ""},
 		{"nova://skills", "explore", ""},

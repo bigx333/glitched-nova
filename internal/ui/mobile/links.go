@@ -1,7 +1,6 @@
 package mobile
 
 import (
-	"path"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -55,8 +54,8 @@ func (s *Shell) routeOpener(st *state.AppState, r state.Route) func() {
 			}
 		}
 		at := driveAt{volume: r.ID}
-		if folder := path.Dir(strings.Trim(r.SubPath, "/")); at.volume != "" && folder != "." {
-			at.folder = folder
+		if at.volume != "" {
+			at.file = strings.Trim(r.SubPath, "/")
 		}
 		return func() {
 			perHub(s, newDriveUI).history.Set(false)

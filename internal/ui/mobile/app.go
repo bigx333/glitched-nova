@@ -1671,9 +1671,10 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 	})
 }
 
-func switchHub(st *state.AppState, s *Shell, hubID string) {
+// switchHub starts a switch to a saved hub, and says whether it did.
+func switchHub(st *state.AppState, s *Shell, hubID string) bool {
 	if st == nil || st.Hubs == nil || st.HubSwitching || s.HubConnectBusy || hubID == "" {
-		return // HubConnectBusy: a new hub is being paired, and will be the one in use.
+		return false // HubConnectBusy: a new hub is being paired, and will be the one in use.
 	}
 	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
@@ -1706,6 +1707,7 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.touch()
 		st.Touch(state.DomainConnection, state.DomainData, state.DomainNav)
 	})
+	return true
 }
 
 // renderSegmentedControl builds the neutral Segmented from plain labels.
@@ -1762,10 +1764,11 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 // the toast floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
+	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == ""
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage, drivePage}, s.Page.Key):
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || onFiles || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage}, s.Page.Key):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -1923,7 +1926,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newSettingsUI).models.Peek() ||
-		perHub(s, newDriveUI).newSheet.Peek()
+		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
@@ -2120,9 +2123,14 @@ func runBackend(st *state.AppState, call func(ctx context.Context) error, onDone
 	runBackendWithTimeout(st, 15*time.Second, call, onDone)
 }
 
+// runBackendWithTimeout makes a call off the UI thread, then runs onDone on it.
+// Without a backend the call isn't made, and onDone hears that it failed.
 func runBackendWithTimeout(st *state.AppState, timeout time.Duration, call func(ctx context.Context) error, onDone func(err error)) {
-	if st == nil || st.Backend == nil || call == nil {
+	if st == nil || call == nil {
 		return
+	}
+	if st.Backend == nil {
+		call = func(context.Context) error { return state.ErrBackendUnavailable }
 	}
 	if timeout <= 0 {
 		timeout = 15 * time.Second
