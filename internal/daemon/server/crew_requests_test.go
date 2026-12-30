@@ -72,8 +72,21 @@ func TestAnswerReachesTheThreadThatAsks(t *testing.T) {
 		res, err := f.app.RequestList(ctx, protocol.RequestListParams{Status: protocol.RequestStatusPending})
 		return err == nil && len(res.Requests) == 2
 	}, "the app never saw both requests")
+	allow := protocol.RuntimeRequestResolution{Decision: "allow"}
+	for what, p := range map[string]protocol.RequestResolveParams{
+		"an older app's answer":        {ID: "same", Resolution: allow},
+		"an answer to another machine": {ID: "same", ThreadID: first.ID, HostID: second.HostID, Resolution: allow},
+		"an answer to the hub":         {ID: "same", ThreadID: first.ID, HostID: "local", Resolution: allow},
+	} {
+		_, err := f.app.RequestResolve(ctx, p)
+		wantRefusal(t, what, err, protocol.ErrCodeConflict, "Nothing was answered")
+	}
+	_, err := f.app.RequestDismiss(ctx, "same")
+	wantRefusal(t, "an older app's dismissal", err, protocol.ErrCodeConflict)
+	_, err = f.app.RequestResolve(ctx, protocol.RequestResolveParams{ID: "same", ThreadID: f.captain.ID, Resolution: allow})
+	wantRefusal(t, "an answer to a thread that didn't ask", err, protocol.ErrCodeNotFound)
 	for _, th := range []protocol.Thread{first, second} {
-		res, err := f.app.RequestResolve(ctx, protocol.RequestResolveParams{ID: "same", ThreadID: th.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", Note: th.ID}})
+		res, err := f.app.RequestResolve(ctx, protocol.RequestResolveParams{ID: "same", ThreadID: th.ID, HostID: th.HostID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", Note: th.ID}})
 		if err != nil || res.AlreadyAnswered || res.ThreadID != th.ID {
 			t.Fatalf("answer to %s = %+v, %v", th.Title, res, err)
 		}

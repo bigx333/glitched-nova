@@ -173,7 +173,7 @@ type Shell struct {
 	ClarifyUseOther map[string]bool
 	ClarifyStep     map[string]int
 	// TakeoverShown is the request whose card a chat shows (threadID -> request
-	// ID), so that the card stays put when others come and go.
+	// key), so that the card stays put when others come and go.
 	TakeoverShown map[string]string
 	// TakeoverMinimized collapses a thread's takeover card to a one-line
 	// bar (threadID -> minimized). Cleared once the thread has no pending request.

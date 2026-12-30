@@ -37,7 +37,7 @@ func (s *AppState) crewRequests(captainID string) []protocol.RuntimeRequest {
 		}
 	}
 	slices.SortFunc(out, func(a, b protocol.RuntimeRequest) int {
-		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.Key(), b.Key()))
 	})
 	return out
 }

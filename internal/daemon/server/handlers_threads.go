@@ -2627,12 +2627,11 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		hostID := ""
-		if p.ThreadID != "" {
-			hostID = s.resolveThreadHost(ctx, p.ThreadID)
-		} else {
-			hostID = s.resolveRequestHost(ctx, p.ID)
+		hostID, err := s.answerHost(ctx, p)
+		if err != nil {
+			return nil, err
 		}
+		p.HostID = "" // that machine's own name for itself is another
 		if hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestResolve, p)
 		}
@@ -2671,7 +2670,11 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		if hostID := s.resolveRequestHost(ctx, p.ID); hostID != "" {
+		hostID, err := s.onlyHostWithRequest(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		if hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestDismiss, p)
 		}
 		return s.engine.DismissRequest(ctx, req.CommandID, p.ID)

@@ -1005,9 +1005,11 @@ type RequestCollectResult struct {
 
 type RequestResolveParams struct {
 	ID string `json:"id"`
-	// ThreadID is the thread that asks. Machines may use the same ID, so with it
-	// the answer reaches no other thread.
+	// ThreadID is the thread that asks and HostID its machine, as the app knows
+	// them. Machines may use the same ID, so the answer is refused if they don't
+	// fit it. Older apps send neither.
 	ThreadID   string                   `json:"threadId,omitempty"`
+	HostID     string                   `json:"hostId,omitempty"`
 	Resolution RuntimeRequestResolution `json:"resolution"`
 }
 

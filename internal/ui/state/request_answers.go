@@ -85,6 +85,15 @@ const (
 	AnswerLostBody  = "The agent is still waiting. Answer again."
 )
 
+// AnswerParams addresses an answer to the thread that asks, on its machine.
+func (s *AppState) AnswerParams(threadID, reqID string, res protocol.RuntimeRequestResolution) protocol.RequestResolveParams {
+	return protocol.RequestResolveParams{ID: reqID, ThreadID: threadID, HostID: s.threadHostID(threadID), Resolution: res}
+}
+
+// CrewSecretNote says on a crew thread's card in its Captain's chat where a
+// secret goes.
+const CrewSecretNote = "The value goes to this crew thread only."
+
 // ErrAlreadyAnswered is what Backend.ResolveRequest returns for an answer to a
 // request that was closed before.
 var ErrAlreadyAnswered = errors.New("the request was already closed")

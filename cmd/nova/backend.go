@@ -1937,7 +1937,7 @@ func pendingRequestIDs(st *state.AppState) map[string]bool {
 	ids := make(map[string]bool)
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
-			ids[req.ID] = true
+			ids[req.Key()] = true
 		}
 	}
 	return ids
@@ -1958,7 +1958,7 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 	}
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
-			if !known[req.ID] {
+			if !known[req.Key()] {
 				b.tellOfRequest(st, req, nil)
 			}
 		}
@@ -1983,7 +1983,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
+	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.Key())
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.

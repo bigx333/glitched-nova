@@ -72,13 +72,16 @@ func TestCaptainsChatSendsASecretToTheCrewThread(t *testing.T) {
 	if err := tt.Click("Enter API_KEY"); err != nil {
 		t.Fatal(err)
 	}
+	if tt.HasText("Save to Project") || !tt.HasText(state.CrewSecretNote) {
+		t.Errorf("the card offers more than the crew thread; texts=%q", tt.Texts())
+	}
 	tt.Type("placeholder-value")
 	tt.Frame()
 	if err := tt.Click("Save to Thread"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].ID != "r1" || mb.resolvedRequests[0].Resolution.EnvValues["API_KEY"] != "placeholder-value" {
+	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].ID != "r1" || mb.resolvedRequests[0].Resolution.EnvValues["API_KEY"] != "placeholder-value" || mb.resolvedRequests[0].Resolution.EnvScope != protocol.EnvScopeThread {
 		t.Fatalf("answers = %+v", mb.resolvedRequests)
 	}
 	if res := st.ActiveRequests["crew"][0].Resolution; res == nil || len(res.EnvValues) != 0 {
@@ -86,5 +89,42 @@ func TestCaptainsChatSendsASecretToTheCrewThread(t *testing.T) {
 	}
 	if n := len(st.MessagesFor("cap")); n != 0 {
 		t.Errorf("the Captain's chat has %d messages", n)
+	}
+}
+
+// Codex counts its requests, so two machines can use the same ID.
+func TestCaptainsChatTellsRequestsWithTheSameIDApart(t *testing.T) {
+	question := func(title string) protocol.RuntimeRequest {
+		return protocol.RuntimeRequest{ID: "codex_req_0", Kind: protocol.RequestKindClarify, Title: title, Questions: []protocol.ClarifyQuestion{{ID: "q", Options: []protocol.ClarifyOption{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}}}}}
+	}
+	st, mb, tt := captainChat(t, question("First asks"))
+	other := question("Second asks")
+	other.ThreadID, other.Status, other.CreatedAt = "crew2", protocol.RequestStatusPending, time.Now().Add(time.Second)
+	st.Threads = append(st.Threads, protocol.Thread{ID: "crew2", CaptainID: "cap", Title: "Builder", HostID: "box"})
+	st.ActiveRequests["crew2"] = []protocol.RuntimeRequest{other}
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	if err := tt.Click("Yes"); err != nil { // a draft for the first alone
+		t.Fatal(err)
+	}
+	if err := tt.Click("Next"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("Second asks") || !tt.HasText("Builder") {
+		t.Fatalf("Next doesn't reach the second card; texts=%q", tt.Texts())
+	}
+	_ = tt.Click("Confirm") // disabled: nothing is chosen here
+	if len(mb.resolvedRequests) != 0 {
+		t.Fatalf("the draft of the first card answered the second: %+v", mb.resolvedRequests)
+	}
+	if err := tt.Click("No"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Confirm"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].ThreadID != "crew2" || mb.resolvedRequests[0].HostID != "box" {
+		t.Fatalf("answers = %+v", mb.resolvedRequests)
 	}
 }

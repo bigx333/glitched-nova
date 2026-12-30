@@ -59,3 +59,37 @@ func TestMobileCaptainShowsCrewRequests(t *testing.T) {
 		t.Errorf("the other card is gone; texts=%q", tt.Texts())
 	}
 }
+
+// Codex counts its requests, so two machines can use the same ID.
+func TestMobileTellsRequestsWithTheSameIDApart(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	now := time.Now()
+	captain := protocol.Thread{ID: "m-cap", Kind: protocol.ThreadKindCaptain, Title: "Apollo"}
+	st.Captains = append(st.Captains, captain)
+	st.Threads = append(st.Threads, captain)
+	for i, title := range []string{"Painter", "Builder"} {
+		st.Threads = append(st.Threads, protocol.Thread{ID: title, CaptainID: "m-cap", Title: title})
+		st.ActiveRequests[title] = []protocol.RuntimeRequest{{ID: "codex_req_0", ThreadID: title, Kind: protocol.RequestKindEnvRequest, Status: protocol.RequestStatusPending, Title: "Key for " + title,
+			EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}}, CreatedAt: now.Add(time.Duration(i) * time.Second)}}
+	}
+	sh := NewShell()
+	sh.MessagesLoaded["m-cap"] = true
+	tt := newPhoneTester(st, sh)
+	sh.openThread(st, "m-cap")
+	tt.Frame()
+	sh.envDraftSig("Painter/codex_req_0:API_KEY", "").Set("for-painter")
+	tapByLabel(t, tt, "Next")
+	tt.Frame()
+	if !tt.HasText("Key for Builder") || !tt.HasText(state.CrewSecretNote) {
+		t.Fatalf("Next doesn't reach the second card; texts=%q", tt.Texts())
+	}
+	sh.envDraftSig("Builder/codex_req_0:API_KEY", "").Set("for-builder")
+	tt.Frame()
+	tapByLabel(t, tt, "Save secrets")
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	if len(be.resolved) != 1 || be.resolved[0].ThreadID != "Builder" || be.resolved[0].Resolution.EnvValues["API_KEY"] != "for-builder" || be.resolved[0].Resolution.EnvScope != protocol.EnvScopeThread {
+		t.Fatalf("answers = %+v", be.resolved)
+	}
+}
