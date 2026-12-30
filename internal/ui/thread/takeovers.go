@@ -910,6 +910,9 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			if req.Description != "" {
 				theme.Label(theme.Body, req.Description, p.TextSecondary)
 			}
+			if req.Reason != "" {
+				theme.Label(theme.Body, state.RequestReason(req), p.Text)
+			}
 
 			// The command or target in a mono well.
 			if req.Command != "" || req.TargetPath != "" {
@@ -948,8 +951,10 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 							OnClick(allowNow)
 						return
 					}
-					theme.Button("perm-always-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).
-						OnClick(alwaysAllow)
+					if !req.OnceOnly {
+						theme.Button("perm-always-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).
+							OnClick(alwaysAllow)
+					}
 					theme.Button("perm-allow-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).
 						OnClick(allowNow)
 				})
