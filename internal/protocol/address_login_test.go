@@ -18,6 +18,7 @@ func TestWithoutLogin(t *testing.T) {
 		"remote:https://ann:fakelogin@example.com/app":      "remote:https://example.com/app",
 		"ssh://git:fakelogin@example.com:22/app.git":        "ssh://git@example.com:22/app.git",
 		"ssh://git:fake/login@example.com/app.git":          "ssh://git@example.com/app.git",
+		"Remote:https://ann:fakelogin@example.com/app":      "Remote:https://example.com/app",
 		"remote: https://ann:fakelogin@example.com/app":     "remote: https://example.com/app",
 		"https://ann@example.org:fakelogin@example.com/app": "https://example.com/app",
 		"https://ann:fake/login@example.com/app@2.git":      "https://example.com/app@2.git",

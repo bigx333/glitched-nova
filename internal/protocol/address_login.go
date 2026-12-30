@@ -8,7 +8,7 @@ import (
 
 // addressLogin matches an address up to its host. Its last form is a password
 // with a "/" in it, which must not look like a port and a path.
-var addressLogin = regexp.MustCompile(`^((?:remote:\s*)?([A-Za-z][A-Za-z0-9+.-]*)://)([^/?#:@\[]*)(?:[^/?#]*|:\d*[^\d/?#@].*?)@`)
+var addressLogin = regexp.MustCompile(`^((?:(?i:remote):\s*)?([A-Za-z][A-Za-z0-9+.-]*)://)([^/?#:@\[]*)(?:[^/?#]*|:\d*[^\d/?#@].*?)@`)
 
 // WithoutLogin returns the address of a repository without the user name and
 // password or token in it. The user of an ssh address stays: git needs it, and

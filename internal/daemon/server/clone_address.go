@@ -7,17 +7,28 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// methodProjectCloneAddress asks a machine for the cloneAddress of its project.
-// Agents may not call it.
+// Between machines, and not for agents.
 const methodProjectCloneAddress = "project.cloneAddress"
 
 // cloneAddress returns what git clones p from, with the login that the address
 // may have. It is only for git: a project's own fields never have one.
 func (s *Server) cloneAddress(ctx context.Context, p protocol.Project) string {
 	if hostID := s.resolveProjectHost(ctx, p.ID); hostID != "" {
-		there := protocol.ProjectCloneURL(p) // For an older novad, which has no such method.
-		_ = s.proxyTypedRPC(ctx, hostID, methodProjectCloneAddress, protocol.IDParams{ID: p.ID}, &there)
-		return there
+		var there string
+		if err := s.proxyTypedRPC(ctx, hostID, methodProjectCloneAddress, protocol.IDParams{ID: p.ID}, &there); err == nil {
+			return there
+		}
+		// An older novad has it in the project, whose own type would drop the login.
+		var old struct {
+			RepoIdentity string
+			Repos        []struct{ RemoteURL, RepoFullName string }
+		}
+		_ = s.proxyTypedRPC(ctx, hostID, protocol.MethodProjectGet, protocol.IDParams{ID: p.ID}, &old)
+		p.RepoIdentity, p.Repos = old.RepoIdentity, nil
+		for _, r := range old.Repos {
+			p.Repos = append(p.Repos, protocol.ProjectRepo{RemoteURL: r.RemoteURL, RepoFullName: r.RepoFullName})
+		}
+		return protocol.ProjectCloneURL(p)
 	}
 	saved, _ := s.store.ProjectCloneAddress(ctx, p.ID)
 	if p.RootPath != "" && s.git != nil && !s.isRemoteHost(p.HostID) {

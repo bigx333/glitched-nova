@@ -870,7 +870,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		// The project of the hub. That machine has its own ID for it.
 		create.Params.ProjectID, create.ProjectName, create.RepoIdentity, create.CloneURL = "", project.Name, project.RepoIdentity, protocol.ProjectCloneURL(project)
 	} else if c.Project != nil && t.ProjectID == "" {
-		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, protocol.WithoutLogin(c.Project.RepoIdentity), c.Project.CloneURL
+		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, protocol.WithoutLogin(c.Project.RepoIdentity), protocol.WithoutLogin(c.Project.CloneURL)
 	}
 	if c.ShareWith != "" && !c.OwnProject {
 		create.ProjectName, create.Params.ProjectID = "", ""
