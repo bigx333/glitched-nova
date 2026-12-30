@@ -82,7 +82,7 @@ exit 1
 		t.Fatal(err)
 	}
 	setup := &sandboxgithub.Setup{DataDir: g.boxDir, Novad: exe}
-	if err := setup.Prepare(); err != nil {
+	if err := setup.Prepare(os.Getenv); err != nil {
 		t.Fatal(err)
 	}
 	g.box = startGitEnvServer(t, server.Config{DataDir: g.boxDir, SandboxGitHub: setup})
@@ -282,7 +282,7 @@ func TestUnmanagedHostGetsNoGitHubLogin(t *testing.T) {
 	exe, _ := os.Executable()
 	dir := t.TempDir()
 	setup := &sandboxgithub.Setup{DataDir: dir, Novad: exe}
-	if err := setup.Prepare(); err != nil {
+	if err := setup.Prepare(os.Getenv); err != nil {
 		t.Fatal(err)
 	}
 	other := startGitEnvServer(t, server.Config{DataDir: dir, SandboxGitHub: setup})

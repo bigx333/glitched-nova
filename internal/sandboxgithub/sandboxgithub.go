@@ -10,6 +10,7 @@ package sandboxgithub
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -66,10 +67,21 @@ func (s Setup) binDir() string    { return filepath.Join(s.dir(), "bin") }
 func (s Setup) ghPath() string    { return filepath.Join(s.binDir(), "gh") }
 func (s Setup) gitConfig() string { return filepath.Join(s.dir(), "gitconfig") }
 
+// The hub's name and address are at git's system level, which the settings of
+// the user and of a repository go before.
+func (s Setup) identity() string     { return filepath.Join(s.dir(), "nova-identity") }
+func (s Setup) systemConfig() string { return filepath.Join(s.dir(), "gitconfig-system") }
+
+// IsIdentity reports whether origin, from git config --show-origin, is the
+// file with the hub's name and address.
+func IsIdentity(origin string) bool {
+	return strings.HasSuffix(strings.Trim(origin, `"`), "/github/nova-identity")
+}
+
 // Install prepares the files and changes the environment of this process, which
 // agents, terminals and novad's own git inherit.
 func (s Setup) Install() error {
-	if err := s.Prepare(); err != nil {
+	if err := s.Prepare(os.Getenv); err != nil {
 		return err
 	}
 	for k, v := range s.Env(os.Getenv) {
@@ -80,14 +92,18 @@ func (s Setup) Install() error {
 	return nil
 }
 
-// Prepare writes the wrapper and a first git config.
-func (s Setup) Prepare() error {
+// Prepare writes the wrapper and a first git config. getenv reads the
+// environment that Env adds to.
+func (s Setup) Prepare(getenv func(string) string) error {
 	if err := os.MkdirAll(s.binDir(), 0o755); err != nil {
 		return err
 	}
 	wrapper := "#!/bin/sh\n# Written by Nova: runs gh with the GitHub login of the Nova hub.\nexec " +
 		s.command(ghCommand) + ` -- "$@"` + "\n"
 	if err := writeFile(s.ghPath(), wrapper, 0o755); err != nil {
+		return err
+	}
+	if err := s.writeSystemConfig(getenv); err != nil {
 		return err
 	}
 	if _, err := os.Stat(s.gitConfig()); err != nil {
@@ -99,6 +115,26 @@ func (s Setup) Prepare() error {
 	return nil
 }
 
+// writeSystemConfig writes what git reads in place of the machine's own system
+// config: the hub's identity, and then that config.
+func (s Setup) writeSystemConfig(getenv func(string) string) error {
+	machine := getenv("GIT_CONFIG_SYSTEM")
+	if machine == s.systemConfig() {
+		if _, err := os.Stat(machine); err == nil {
+			return nil // From a novad before this one, which knew the machine's.
+		}
+		machine = ""
+	}
+	want := "# Written by Nova.\n[include]\n\tpath = " + gitQuote(s.identity()) + "\n"
+	if off := getenv("GIT_CONFIG_NOSYSTEM"); off == "" || off == "0" || off == "false" {
+		want += "\tpath = " + gitQuote(cmp.Or(machine, "/etc/gitconfig")) + "\n"
+	}
+	if old, err := os.ReadFile(s.systemConfig()); err == nil && strings.HasPrefix(string(old), want) {
+		return nil // Settings after it are from "git config --system".
+	}
+	return writeFile(s.systemConfig(), want, 0o644)
+}
+
 // Env is what Install adds to the environment that getenv reads.
 func (s Setup) Env(getenv func(string) string) map[string]string {
 	n, _ := strconv.Atoi(getenv("GIT_CONFIG_COUNT"))
@@ -107,6 +143,8 @@ func (s Setup) Env(getenv func(string) string) map[string]string {
 		"GIT_CONFIG_COUNT":                    strconv.Itoa(n + 1),
 		"GIT_CONFIG_KEY_" + strconv.Itoa(n):   "include.path",
 		"GIT_CONFIG_VALUE_" + strconv.Itoa(n): s.gitConfig(),
+		"GIT_CONFIG_SYSTEM":                   s.systemConfig(),
+		"GIT_CONFIG_NOSYSTEM":                 "0", // Else git doesn't read that one either.
 		// The profile of a login shell may set PATH anew. Bash keeps functions.
 		"BASH_FUNC_gh%%": "() { " + shellQuote(s.ghPath()) + ` "$@"; }`,
 	}
@@ -117,8 +155,11 @@ func (s Setup) command(name string) string {
 }
 
 // WriteGitConfig makes git in the sandbox follow the state of the hub's login.
-// The file never holds a token.
+// The files never hold a token.
 func (s Setup) WriteGitConfig(r Reply) error {
+	if err := writeFile(s.identity(), identityFor(r), 0o644); err != nil {
+		return err
+	}
 	return writeFile(s.gitConfig(), s.gitConfigFor(r), 0o644)
 }
 
@@ -135,7 +176,13 @@ func (s Setup) gitConfigFor(r Reply) string {
 		return b.String()
 	}
 	b.WriteString("[url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = ssh://git@github.com/\n")
-	if r.Name != "" || r.Email != "" {
+	return b.String()
+}
+
+func identityFor(r Reply) string {
+	var b strings.Builder
+	b.WriteString("# Written by Nova. Changes are lost.\n")
+	if r.Access.State == protocol.GitHubAccessReady && (r.Name != "" || r.Email != "") {
 		b.WriteString("[user]\n")
 		if r.Name != "" {
 			fmt.Fprintf(&b, "\tname = %s\n", gitQuote(r.Name))

@@ -69,7 +69,7 @@ func newFakeNovad(t *testing.T, r Reply) *fakeNovad {
 		t.Fatal(err)
 	}
 	f := &fakeNovad{Setup: Setup{DataDir: filepath.Join(t.TempDir(), "it's data"), Novad: exe}}
-	if err := f.Prepare(); err != nil {
+	if err := f.Prepare(os.Getenv); err != nil {
 		t.Fatal(err)
 	}
 	tokens, err := lifecycle.RotateTokens(f.DataDir)

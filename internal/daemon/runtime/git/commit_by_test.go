@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/sandboxgithub"
 )
 
 // bareIdentity is a repository where git knows nobody, and a home that is
@@ -65,6 +66,39 @@ func TestCommitIsByTheUserWhereGitKnowsNobody(t *testing.T) {
 	}
 	if got := gitIn(t, dir, "log", "-1", "--format=%an|%ae"); got != "Ada x|work@example.com" {
 		t.Errorf("the repository's own address lost: %s", got)
+	}
+}
+
+// The hub's identity in a sandbox goes before the name in Settings and after
+// the repository's, and names no key to sign with (CAP-147).
+func TestCommitInASandbox(t *testing.T) {
+	r, dir, home := bareIdentity(t)
+	ctx := Asked(context.Background())
+	setup := sandboxgithub.Setup{DataDir: filepath.Join(home, "it's data"), Novad: "/bin/false"}
+	if err := setup.Prepare(os.Getenv); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup.WriteGitConfig(sandboxgithub.Reply{Access: protocol.SandboxGitHubAccess{State: protocol.GitHubAccessReady}, Name: "Hub", Email: "hub@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range setup.Env(os.Getenv) {
+		t.Setenv(k, v)
+	}
+	by := Person{Name: "Ada", Email: "ada@example.com"}
+	for _, c := range []struct{ own, want string }{{"", "Hub|hub@example.com"}, {"work@example.com", "Hub|work@example.com"}} {
+		if c.own != "" {
+			gitIn(t, dir, "config", "user.email", c.own)
+		}
+		change(t, dir, "for "+c.want)
+		if _, err := r.CommitWith(ctx, dir, "x", CommitOptions{By: by, Sign: true}); err == nil || !strings.Contains(err.Error(), "no key to sign with") {
+			t.Errorf("signing without a key: %v", err)
+		}
+		if _, err := r.CommitWith(ctx, dir, "x", CommitOptions{By: by}); err != nil {
+			t.Fatal(err)
+		}
+		if got := gitIn(t, dir, "log", "-1", "--format=%an|%ae"); got != c.want {
+			t.Errorf("the commit is by %s, want %s", got, c.want)
+		}
 	}
 }
 

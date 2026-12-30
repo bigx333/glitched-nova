@@ -3,6 +3,7 @@
 package captaintest
 
 import (
+	"os"
 	"testing"
 
 	"glitched-nova/internal/daemon/store"
@@ -15,7 +16,7 @@ import (
 func InSandbox(t testing.TB) *sandboxgithub.Setup {
 	t.Helper()
 	setup := &sandboxgithub.Setup{DataDir: t.TempDir(), Novad: "/bin/false"}
-	if err := setup.Prepare(); err != nil {
+	if err := setup.Prepare(os.Getenv); err != nil {
 		t.Fatal(err)
 	}
 	return setup
