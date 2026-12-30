@@ -425,8 +425,6 @@ func TestMorePageTitlesFit(t *testing.T) {
 // until it is on the phone or here.
 var notOnPhone = map[string]string{
 	"threads":           "not built yet",
-	"automations":       "not built yet",
-	"automation_detail": "not built yet",
 	"drive":             "not built yet; has Artifacts, MCP and Skills too",
 	"memory":            "not built yet",
 	"explore":           "not built yet",
@@ -452,6 +450,7 @@ var onPhone = map[string]string{
 	"issue_detail": "the Issues tab",
 	"pull_detail":  "an item of the Pull requests page",
 	"settings":     "More itself",
+	"automation_detail": "an item of the automations page",
 }
 
 func TestDesktopPagesAreOnPhoneOrExplained(t *testing.T) {

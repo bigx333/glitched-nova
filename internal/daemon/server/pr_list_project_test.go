@@ -11,6 +11,7 @@ import (
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // pr.list for a project the store cannot load must fail, not run gh in the
@@ -23,9 +24,7 @@ func TestPRListUnknownProjectFailsWithoutRunningGH(t *testing.T) {
 
 	ran := filepath.Join(t.TempDir(), "gh-ran")
 	gh := filepath.Join(t.TempDir(), "gh")
-	if err := os.WriteFile(gh, []byte("#!/bin/sh\ntouch '"+ran+"'\necho '[]'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, gh, "#!/bin/sh\ntouch '"+ran+"'\necho '[]'\n")
 	srv, err := server.New(server.Config{
 		DataDir:        t.TempDir(),
 		ListenAddr:     "127.0.0.1:0",

@@ -52,7 +52,7 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 			// Refresh mutable provider details even when there was no state
 			// change. Preserve the endpoint, routing and last wake error.
 			updateBoatDetails(&stored, *listed)
-			_, _ = s.store.UpsertSandbox(ctx, stored)
+			_, _ = s.store.UpdateSandbox(ctx, stored)
 			return
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -79,7 +79,7 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		}
 		stored.State, stored.LastError = live.State, live.LastError
 		updateBoatDetails(&stored, live)
-		saved, err := s.store.UpsertSandbox(ctx, stored)
+		saved, err := s.store.UpdateSandbox(ctx, stored)
 		if err != nil {
 			return
 		}

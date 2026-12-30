@@ -17,6 +17,7 @@ import (
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/sandboxgithub"
+	"glitched-nova/internal/testscript"
 )
 
 const sandboxGitEnvTestToken = "gho_test_sandbox_token"
@@ -60,9 +61,7 @@ case "$*" in
 esac
 exit 1
 `
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, path, script)
 	return path
 }
 
@@ -290,9 +289,7 @@ func collectSetupProgress(t *testing.T, ctx context.Context, srv *server.Server,
 func echoArgsGit(t *testing.T) *git.Runner {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "git")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\necho \"fatal: git $*\" >&2\nexit 128\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, path, "#!/bin/sh\necho \"fatal: git $*\" >&2\nexit 128\n")
 	return git.NewRunner(git.WithGitBinary(path))
 }
 

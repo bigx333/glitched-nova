@@ -139,6 +139,7 @@ func TestComposerNotchShowsBackdrop(t *testing.T) {
 // The edge moves on Home, and in a thread that has the focus or runs. A
 // thread left idle draws no frames for it.
 func TestComposerEdgeMotion(t *testing.T) {
+	t.Cleanup(theme.MoveLightOnCPUForTest())
 	for _, tc := range []struct {
 		name                       string
 		home, focus, running, want bool
