@@ -111,7 +111,7 @@ func TestPhonePairingLinkShowsConnect(t *testing.T) {
 	if !tt.HasText("Rescan Tailscale for hubs") {
 		t.Errorf("the hubs nearby are gone; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("Hub URL"); err != nil {
+	if err := tt.Click("Hub name"); err != nil {
 		t.Fatal(err)
 	}
 	if active, _ := tt.TextInputActive(); !active {

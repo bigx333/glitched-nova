@@ -13,17 +13,18 @@ import (
 func TestJumpToLatestLetsTheChatScroll(t *testing.T) {
 	_, open := newHistoryChat(t, &pagedBackend{msgs: tocTestMessages("t", time.Now().Add(-time.Hour), 0, 120)})
 	tt := open()
+	tt.Resize(500, 700)
 	for range 20 {
 		tt.Frame()
 	}
-	tt.Scroll(ui.Point{X: 400, Y: 300}, 0, -1500)
+	tt.Scroll(ui.Point{X: 250, Y: 300}, 0, -300)
 	tt.Advance(time.Second)
 	pill, ok := tt.Find("Scroll to latest")
 	if !ok {
 		t.Fatalf("no way to the end; texts=%q", tt.Texts())
 	}
 	before := tt.Texts()
-	tt.Scroll(pill.Center(), 0, -1500)
+	tt.Scroll(pill.Center(), 0, -400)
 	tt.Advance(time.Second)
 	if after := tt.Texts(); len(after) == len(before) && after[len(after)/2] == before[len(before)/2] {
 		t.Error("the chat stayed where it was")

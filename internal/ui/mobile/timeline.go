@@ -302,14 +302,16 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 // swipe that starts on it scrolls the chat below it.
 func renderJumpToLatest(atEnd func() bool, scroll func(dy float32) bool, jump func()) {
 	ui.Show(func() bool { return !atEnd() }, func() {
-		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(8), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Justify(mygostyle.Center)).PassThrough(true).Children(func() {
+		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Bottom(8), mygostyle.Left(0), mygostyle.Right(0), mygostyle.Justify(mygostyle.Center)).PassThrough(true).
+			// Here, as a swipe on the button itself would be the button's.
+			OnScroll(func(ev ui.ScrollEvent) bool { return scroll(ev.DY) }).Children(func() {
 			tappable("mobile-jump-latest", CompactHeight, func(face ui.Element, _ *ui.Signal[bool]) {
 				theme.PopoverSurface(face, ui.Untrack(theme.Current))
 				face.Style(mygostyle.Padding(0, 14), mygostyle.Gap(6), mygostyle.Radius(theme.PillRadius)).Children(func() {
 					theme.Icon("arrow.down", 13, mygostyle.Color{}).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }))
 					Label(MetaStrong, "Jump to latest", mygostyle.Color{}).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }), mygostyle.SingleLine(true))
 				})
-			}).Label("Jump to latest").Style(theme.Enter(theme.EnterPop)).OnScroll(func(ev ui.ScrollEvent) bool { return scroll(ev.DY) }).OnClick(func() {
+			}).Label("Jump to latest").Style(theme.Enter(theme.EnterPop)).OnClick(func() {
 				mygo.Haptics.Selection()
 				jump()
 			})

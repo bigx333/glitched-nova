@@ -1246,7 +1246,7 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	if sh.DraftSpeed != protocol.ModelSpeedStandard {
 		t.Fatalf("expected DraftSpeed cleared on unsupported model, got %q", sh.DraftSpeed)
 	}
-	tapByLabel(t, tt, "Model GPT-5 Codex")
+	tapByLabel(t, tt, "Model GPT-5 Codex · Medium")
 	advanceFrames(tt, 600*time.Millisecond)
 	if tt.HasText("Superfast") || tt.HasText("Fast") {
 		t.Fatalf("expected no Fast/Superfast toggles for model without Speeds; texts=%q", tt.Texts())
