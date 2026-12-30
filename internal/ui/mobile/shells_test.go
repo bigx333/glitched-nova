@@ -32,6 +32,7 @@ type phoneShellHub struct {
 	away   string        // a machine that the hub doesn't reach
 	lists  int           // how often it was asked for the shells
 	during func()        // runs while one machine is asked for its shells
+	asked  func()        // the same for all machines
 	noLink error         // why a shell can't be attached to, once it is there
 	gate   chan struct{} // holds back the answer to a new shell, if set
 }
@@ -123,6 +124,11 @@ func (h *phoneShellHub) Call(ctx context.Context, method string, params, result 
 		if during := h.during; during != nil && on != "" {
 			h.mu.Unlock()
 			during()
+			h.mu.Lock()
+		}
+		if asked := h.asked; asked != nil && on == "" {
+			h.mu.Unlock()
+			asked()
 			h.mu.Lock()
 		}
 		if h.noList != nil {

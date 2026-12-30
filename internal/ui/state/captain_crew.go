@@ -157,6 +157,15 @@ func (s *AppState) CaptainCrew(captain protocol.Thread) (crew []protocol.Thread,
 	return ResolveCaptainCrew(captain, s.CaptainRosters[captain.ID], s.Threads)
 }
 
+// CrewNeedsYouLabel is the Captain row subtitle while crew, not the Captain
+// itself, wait on the user.
+func CrewNeedsYouLabel(n int) string {
+	if n == 1 {
+		return "Crew needs you"
+	}
+	return fmt.Sprintf("%d crew need you", n)
+}
+
 // AllCrew returns the crew of every Captain and all other threads that work
 // for one, as subagents, each once. Archived ones are left out. A thread's
 // data is taken from the cache before the rosters, as in ResolveCaptainCrew.

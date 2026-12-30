@@ -863,6 +863,32 @@ func openGalIssue(g *mobileGallery) {
 	g.settle()
 }
 
+// openCrew shows the crew page of a thread, with threads of every kind on it.
+func openCrew(width float32, threadID, tap string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, 844)
+		now := time.Now()
+		sub := func(id, title, parent string, kind protocol.ThreadKind, status protocol.ThreadStatus) protocol.Thread {
+			return protocol.Thread{ID: id, Title: title, ParentThreadID: parent, Kind: kind, Status: status, ProviderID: "codex", ModelID: "gpt-5-codex", HostID: "local", ProjectID: "proj-nova", UpdatedAt: now}
+		}
+		gone := sub("th-gal-gone", "Compare the two signing services", galCaptain, protocol.ThreadKindSubagent, protocol.ThreadStatusIdle)
+		gone.CaptainID, gone.Archived = galCaptain, true
+		g.be.archivedCrew = []protocol.Thread{gone}
+		for _, root := range []string{galCaptain, galWorking} {
+			g.st.UpsertThread(sub("sub1"+root, "Review the change to the release script", root, protocol.ThreadKindSubagent, protocol.ThreadStatusWorking))
+			g.st.UpsertThread(sub("sub2"+root, "Run the slow tests", "sub1"+root, protocol.ThreadKindSubagent, protocol.ThreadStatusIdle))
+			g.st.UpsertThread(sub("sub3"+root, "Read the logs of the last three runs on the small machine", "sub2"+root, protocol.ThreadKindSubagent, protocol.ThreadStatusWaiting))
+			g.st.UpsertThread(sub("side"+root, "Why is the build slow?", root, protocol.ThreadKindSideThread, protocol.ThreadStatusIdle))
+		}
+		g.st.CaptainRosters = map[string][]protocol.Thread{galCaptain: slices.DeleteFunc(slices.Clone(g.st.Threads), func(t protocol.Thread) bool { return t.CaptainID != galCaptain }), "cap-gal-docs": {}}
+		g.sh.openPage(crewPage, threadID)
+		g.settle()
+		if tap != "" {
+			g.tap(tap)
+		}
+	}
+}
+
 // agentsCrew shows the crew on the Agents tab: some twenty of them, of whom a
 // few work and one needs the user, or nobody.
 func agentsCrew(width float32, atWork bool) func(*mobileGallery) {
@@ -1583,6 +1609,24 @@ func mobileGalleryScenes() []mobileScene {
 			seedGalPlaces(g.st)
 			g.sh.ActivityBucket = bucketWorking
 		}},
+		{name: "agents-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 844)
+			g.sh.ActiveTab = TabAgents
+			g.settle()
+			g.sh.AgentsScroll.ScrollTo(0, 800)
+		}},
+		{name: "agents-390", setup: func(g *mobileGallery) {
+			g.sh.ActiveTab = TabAgents
+			g.settle()
+			g.sh.AgentsScroll.ScrollTo(0, 800)
+		}},
+		{name: "crew-390", setup: openCrew(galWidth, galCaptain, "")},
+		{name: "crew-320", setup: openCrew(320, galCaptain, "")},
+		{name: "crew-done-390", setup: openCrew(galWidth, galCaptain, "Done crew, 2")},
+		{name: "crew-done-320", setup: openCrew(320, galCaptain, "Done crew, 2")},
+		{name: "crew-thread-390", setup: openCrew(galWidth, galWorking, "")},
+		{name: "crew-thread-320", setup: openCrew(320, galWorking, "")},
+		{name: "crew-empty", setup: openCrew(320, "cap-gal-docs", "")},
 		{name: "agents-empty", fixture: galEmpty, setup: openTab(TabAgents)},
 		{name: "agents-setup-progress", setup: func(g *mobileGallery) {
 			pendingLaunch(false)(g)
@@ -1601,6 +1645,10 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			openMobileNewCaptainSheet(g.st, g.sh)
 		}},
+		{name: "captain-form-390", setup: captainScene(390, false)},
+		{name: "captain-form-320", setup: captainScene(320, false)},
+		{name: "captain-work-390", setup: captainScene(390, true)},
+		{name: "captain-work-320", setup: captainScene(320, true)},
 		{name: "new-captain-no-sandbox", setup: func(g *mobileGallery) {
 			g.sh.ActiveTab = TabAgents
 			g.settle()
@@ -1783,6 +1831,18 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			sh.query.Set("ui")
 		})},
+		{name: "shell-link", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.tt.SetInsets(47, 0, 300, 0)
+			g.settle()
+			perHub(g.sh, newShellsUI).open[listedShell+"term_a"].Link.Set("internal/ui/row.go:42")
+		})},
+		{name: "chat-command", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			th := g.st.Threads[0].ID
+			g.st.ActiveMessages[th] = []protocol.Message{{ID: "cmd", ThreadID: th, Role: protocol.RoleAssistant, Status: "complete", Text: "Run this once it is built:\n\n```bash\ngo test ./internal/ui/mobile\n```\n\n```go\nfmt.Println(42)\n```", CreatedAt: time.Now(), UpdatedAt: time.Now()}}
+			g.sh.openThread(g.st, th)
+		}},
 		{name: "shell-gone", setup: shellScene(listedShell+"term_x", nil)},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
