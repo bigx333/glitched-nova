@@ -314,6 +314,7 @@ func TestAgentsMakeNoCaptainBesideCrew(t *testing.T) {
 
 	// An older hub can't be asked, and VMs go on as before.
 	f.hub.ForgetCaptainPath()
+	f.reconnect(t, painter.HostID)
 	if err := makeCaptainThere(ctx, guest, there.ProjectID); err != nil {
 		t.Errorf("captain.create with an older hub: %v", err)
 	}

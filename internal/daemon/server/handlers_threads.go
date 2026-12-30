@@ -3002,6 +3002,12 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "scratch workspace is not allowed for a Captain", false)
 		}
 
+		if isAgent && strings.TrimSpace(string(p.PermissionMode)) != "" {
+			// No hub lets it give more than it has, so don't ask one first.
+			if _, err := enforceServerPermissionCeiling(s.agentCeiling(ctx), p.PermissionMode); err != nil {
+				return nil, err
+			}
+		}
 		targetHost := ""
 		if s.isRemoteHost(p.HostID) {
 			targetHost = p.HostID

@@ -196,8 +196,8 @@ func (s *Server) AskForCaptain(ctx context.Context, own protocol.Thread) error {
 	return err
 }
 
-// ForgetCaptainPath makes this an older hub, which its sandboxes can't ask whether
-// an agent may make a Captain.
+// ForgetCaptainPath makes this an older hub, which sandboxes that connect from now
+// on can't ask whether an agent may make a Captain.
 func (s *Server) ForgetCaptainPath() {
 	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, r *http.Request, hostID string) {
 		if r.URL.Path == hubCaptainPath {
