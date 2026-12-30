@@ -60,7 +60,7 @@ func newSSHBox(t *testing.T, legacy bool) *sshBox {
 	}
 	b := &sshBox{id: novad.HostID(), dir: t.TempDir()}
 	ssh := filepath.Join(t.TempDir(), "ssh.sh")
-	testscript.Write(t, ssh, fmt.Sprintf("#!/bin/sh\n: > %[1]q/$$\nwhile [ -e %[1]q/away ]; do sleep 0.02; done\nexport GO_WANT_SSH_HELPER=1 NOVA_TEST_LOCAL_SOCKET=\"$1\" NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %[2]q -test.run=^TestSSHHelperProcess$\n", b.dir, os.Args[0]))
+	testscript.Write(t, ssh, fmt.Sprintf("#!/bin/sh\n: > %[1]q/$$\n[ -e %[1]q/fail ] && { cat %[1]q/fail >&2; exit 255; }\nwhile [ -e %[1]q/away ]; do sleep 0.02; done\nexport GO_WANT_SSH_HELPER=1 NOVA_TEST_LOCAL_SOCKET=\"$1\" NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %[2]q -test.run=^TestSSHHelperProcess$\n", b.dir, os.Args[0]))
 	b.tunnels = hosts.NewSSHTunnelManager(hosts.WithSSHBinary(ssh), hosts.WithSSHArgsBuilder(func(socket string, cfg protocol.HostSSHConfig) []string {
 		return []string{socket, strconv.Itoa(cfg.RemotePort)}
 	}), hosts.WithSSHReadyTimeout(20*time.Second))
@@ -175,6 +175,56 @@ func TestStoppedPeerLeavesNoSSH(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// ssh may ask the user for a key each time. So once it got no login, the
+// background leaves the machine alone until a request, but not after another failure.
+func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
+	b := newSSHBox(t, false)
+	fail := func(reason string) {
+		if err := os.WriteFile(filepath.Join(b.dir, "fail"), []byte(reason), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	started := func() int { n, _ := b.ssh(t); return n }
+	// The background's next attempt, right now.
+	background := func() error { return b.peer.RedialNow(t.Context()) }
+
+	fail("ssh: connect to host box.test port 22: No route to host")
+	b.kill(t, false)
+	eventually(t, "an attempt", func() bool { return started() > 1 })
+	for range 2 {
+		before := started()
+		if err := background(); err == nil || started() == before {
+			t.Fatalf("the background gave up on a machine that is away: %v", err)
+		}
+	}
+	fail("me@box.test: Permission denied (publickey).")
+	eventually(t, "the reason why it stays away", func() bool {
+		h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+		return err == nil && h.Status == protocol.HostStatusOffline && strings.Contains(h.LastError, "Permission denied (publickey)")
+	})
+	before := started()
+	for range 3 {
+		if err := background(); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+			t.Errorf("the background's attempt = %v", err)
+		}
+	}
+	if n := started(); n != before {
+		t.Errorf("the background started ssh %d times more", n-before)
+	}
+	if _, err := b.mgr.Connect(t.Context(), b.id); err == nil || !strings.Contains(err.Error(), "Permission denied") || started() != before+1 {
+		t.Errorf("Connect = %v, after %d new ssh processes", err, started()-before)
+	}
+	if err := background(); err == nil || started() != before+1 {
+		t.Errorf("after a request the background asks again: %v", err)
+	}
+	if err := os.Remove(filepath.Join(b.dir, "fail")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.mgr.Connect(t.Context(), b.id); err != nil || b.peer.State() != client.StateConnected {
+		t.Errorf("Connect = %v", err)
 	}
 }
 

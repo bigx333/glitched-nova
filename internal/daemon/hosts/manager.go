@@ -117,6 +117,8 @@ type peerConn struct {
 	client      *client.Client
 	first       protocol.BootstrapConfig // how it connected
 	known       bool                     // the machine said who it is
+	loginErr    error                    // why ssh got no login; only for the redials
+	requested   atomic.Bool              // a request wants ssh to try again anyway
 	cancel      context.CancelFunc
 	reconnectCh chan struct{}
 	wg          sync.WaitGroup
@@ -1016,6 +1018,19 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	pc.first, pc.known = bootstrapCfg, strings.TrimSpace(health.HostID) != ""
 
+	// stayAway shows the reason if the peer waits for a request.
+	stayAway := func(err error) error {
+		if (errors.Is(err, errMoved) || errors.Is(err, ErrHostIdentityMismatch) || errors.Is(err, errSSHLogin)) && pc.client.State() != client.StateConnected {
+			pc.mu.Lock()
+			news := pc.lastError != err.Error()
+			pc.status, pc.lastError = protocol.HostStatusOffline, err.Error()
+			pc.mu.Unlock()
+			if news {
+				m.emitHostHint(protocol.HintUpdate, hostID)
+			}
+		}
+		return err
+	}
 	var connected atomic.Bool
 	cli, err := client.New(client.Options{
 		// It has the headers too. As options, they would win over new ones.
@@ -1024,20 +1039,11 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 				return bootstrapCfg, nil
 			}
 			cfg, err := m.redialConfig(ctx, pc)
-			if (errors.Is(err, errMoved) || errors.Is(err, ErrHostIdentityMismatch)) && pc.client.State() != client.StateConnected {
-				pc.mu.Lock()
-				news := pc.lastError != err.Error()
-				pc.status, pc.lastError = protocol.HostStatusOffline, err.Error()
-				pc.mu.Unlock()
-				if news {
-					m.emitHostHint(protocol.HintUpdate, hostID)
-				}
-			}
-			return cfg, err
+			return cfg, stayAway(err)
 		},
 		BeforeRedial: func(ctx context.Context) error {
 			connected.Store(true) // It can come before Connect has returned.
-			return m.reopenTunnel(ctx, pc)
+			return stayAway(m.reopenTunnel(ctx, pc))
 		},
 		HTTPClient:   m.httpClient,
 		Incoming:     func(b []byte) []byte { return ids.now.Load().in.swap(b) },
@@ -1190,6 +1196,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 // redialNow has a peer that connects again by itself do so now, and returns how
 // that went. After a failure it goes on.
 func (m *Manager) redialNow(ctx context.Context, host protocol.Host, pc *peerConn) error {
+	pc.requested.Store(true)
 	err := pc.client.RedialNow(ctx)
 	m.mu.RLock()
 	left := m.peers[host.ID] != pc
@@ -1219,7 +1226,15 @@ func (m *Manager) reopenTunnel(ctx context.Context, pc *peerConn) error {
 	if !host.Enabled || !current { // Nobody would close a new one.
 		return nil
 	}
+	if pc.loginErr != nil && !pc.requested.Load() {
+		return pc.loginErr
+	}
 	_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
+	pc.requested.Store(false) // One that came meanwhile gets this answer.
+	pc.loginErr = nil
+	if errors.Is(err, errSSHLogin) {
+		pc.loginErr = err
+	}
 	return err
 }
 

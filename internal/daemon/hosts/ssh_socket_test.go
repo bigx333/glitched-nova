@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -243,10 +244,11 @@ func TestHTTPClientReachesATunnel(t *testing.T) {
 	}
 }
 
-// The real ssh, with a config that shares connections and has a forward to a
-// port that is taken. The tunnel has to work, on a connection of its own.
-func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
-	sshd := "/usr/sbin/sshd"
+// realSSH returns the arguments for the real ssh to reach box on this computer,
+// at an sshd of its own that takes the keys in the file keys. more goes into the
+// user's config.
+func realSSH(t *testing.T, keys, more string) (dir string, args []string) {
+	const sshd = "/usr/sbin/sshd"
 	if _, err := os.Stat(sshd); err != nil {
 		t.Skip("no sshd here")
 	}
@@ -254,8 +256,7 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	dir, err := os.MkdirTemp("/tmp", "nova-test-") // ControlPath has a limit too.
-	if err != nil {
+	if dir, err = os.MkdirTemp("/tmp", "nova-test-"); err != nil { // Sockets need a short path.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
@@ -271,27 +272,39 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 		}
 		return p
 	}
+	// Each connection has an sshd of its own, so there is no port to wait for.
+	server := write("sshd", fmt.Sprintf("HostKey %[1]s/host\nAuthorizedKeysFile %[1]s/%[2]s\nPidFile none\nStrictModes no\nUsePAM no\n", dir, keys))
+	return dir, []string{"-F", write("config", strings.ReplaceAll(more, "DIR", dir)+fmt.Sprintf("Host box\n ProxyCommand %s -i -f %s\n User %s\n IdentityFile %[4]s/id\n UserKnownHostsFile %[4]s/known\n StrictHostKeyChecking accept-new\n",
+		sshd, server, me.Username, dir))}
+}
+
+func realTunnels(t *testing.T, args []string, opts ...hosts.SSHTunnelOption) *hosts.SSHTunnelManager {
+	m := hosts.NewSSHTunnelManager(append(opts, hosts.WithSSHArgsBuilder(func(socket string, cfg protocol.HostSSHConfig) []string {
+		return append(slices.Clone(args), hosts.BuildSSHArgs(socket, cfg)...)
+	}))...)
+	t.Cleanup(func() { _ = m.Close() })
+	return m
+}
+
+// The real ssh, with a config that shares connections and has a forward to a
+// port that is taken. The tunnel has to work, on a connection of its own.
+func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer taken.Close()
-	// Each connection has an sshd of its own, so there is no port to wait for.
-	server := write("sshd", fmt.Sprintf("HostKey %[1]s/host\nAuthorizedKeysFile %[1]s/id.pub\nPidFile none\nStrictModes no\nUsePAM no\n", dir))
-	conf := write("config", fmt.Sprintf("Host box\n ProxyCommand %s -i -f %s\n User %s\n IdentityFile %[4]s/id\n IdentitiesOnly yes\n UserKnownHostsFile %[4]s/known\n StrictHostKeyChecking accept-new\n ControlMaster auto\n ControlPath %[4]s/cm\n ExitOnForwardFailure yes\n LocalForward 127.0.0.1:%[5]d 127.0.0.1:1\n",
-		sshd, server, me.Username, dir, taken.Addr().(*net.TCPAddr).Port))
-	if err := exec.Command("ssh", "-F", conf, "-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes", "-fN", "box").Run(); err != nil {
+	_, args := realSSH(t, "id.pub", fmt.Sprintf("Host box\n IdentitiesOnly yes\n ControlMaster auto\n ControlPath DIR/cm\n ExitOnForwardFailure yes\n LocalForward 127.0.0.1:%d 127.0.0.1:1\n", taken.Addr().(*net.TCPAddr).Port))
+	ssh := func(more ...string) error { return exec.Command("ssh", append(slices.Clone(args), more...)...).Run() }
+	if err := ssh("-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes", "-fN", "box"); err != nil {
 		t.Skipf("ssh to this sshd: %v", err)
 	}
-	endMaster := func() error { return exec.Command("ssh", "-F", conf, "-O", "exit", "box").Run() }
+	endMaster := func() error { return ssh("-O", "exit", "box") }
 	t.Cleanup(func() { _ = endMaster() })
 
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "hello") }))
 	defer web.Close()
-	m := hosts.NewSSHTunnelManager(hosts.WithSSHArgsBuilder(func(socket string, cfg protocol.HostSSHConfig) []string {
-		return append([]string{"-F", conf}, hosts.BuildSSHArgs(socket, cfg)...)
-	}))
-	t.Cleanup(func() { _ = m.Close() })
+	m := realTunnels(t, args)
 	info, err := m.Open(t.Context(), "box", protocol.HostSSHConfig{Target: "box", RemotePort: portOf(t, web.URL)})
 	if err != nil {
 		t.Fatal(err)
@@ -307,5 +320,32 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 	_ = resp.Body.Close()
 	if string(body) != "hello" {
 		t.Errorf("got %q", body)
+	}
+}
+
+// What the real ssh says tells a login that failed from a machine that is away.
+func TestRealSSHTellsWhyItGotNoTunnel(t *testing.T) {
+	for _, tc := range []struct {
+		name, keys, config string
+		limit              time.Duration
+		login              bool
+	}{
+		{"refused", "host.pub", "Host box\n IdentitiesOnly yes\n LogLevel QUIET\n", 0, true},
+		{"question without an answer", "id.pub", "Host box\n IdentityAgent DIR/agent\n", 3 * time.Second, true},
+		{"machine away", "id.pub", "Host box\n ProxyCommand sleep 30\n", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, args := realSSH(t, tc.keys, tc.config)
+			agent, err := net.Listen("unix", filepath.Join(dir, "agent")) // Never answers.
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer agent.Close()
+			_, err = realTunnels(t, args, hosts.WithSSHReadyTimeout(tc.limit)).Open(t.Context(), "box", protocol.HostSSHConfig{Target: "box"})
+			if err == nil || strings.Contains(err.Error(), "couldn't sign in") != tc.login {
+				t.Errorf("Open = %v", err)
+			}
+		})
 	}
 }

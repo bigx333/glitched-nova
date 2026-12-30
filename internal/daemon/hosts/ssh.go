@@ -172,6 +172,11 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 	return m
 }
 
+// errSSHLogin indicates a machine that answers, but where ssh got no login. It
+// may have asked the user for a key, who declined or missed it, so only a request
+// may try again. What fails before the login ends ssh by its ConnectTimeout.
+var errSSHLogin = errors.New("ssh couldn't sign in")
+
 var ErrInvalidSSHConfig = errors.New("hosts: invalid ssh config")
 
 // ValidateSSHConfig validates OpenSSH connection parameters against option
@@ -221,6 +226,8 @@ func BuildSSHArgs(socket string, cfg protocol.HostSSHConfig) []string {
 		"-o", "ExitOnForwardFailure=no",
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
+		"-o", "LogLevel=ERROR",
+		"-o", "ConnectTimeout=8", // Less than our own limit: see errSSHLogin.
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
 	}
@@ -525,6 +532,9 @@ func waitForTunnelReady(ctx context.Context, socket string, timeout time.Duratio
 		select {
 		case <-doneCh:
 			msg := strings.ReplaceAll(strings.TrimSpace(stderrBuf.String()), socket, "the local socket")
+			if strings.Contains(msg, "Permission denied (") || strings.Contains(msg, "Too many authentication failures") {
+				return fmt.Errorf("%w: %s", errSSHLogin, msg)
+			}
 			if msg != "" {
 				return fmt.Errorf("ssh exited before forward became ready: %s", msg)
 			}
@@ -534,6 +544,9 @@ func waitForTunnelReady(ctx context.Context, socket string, timeout time.Duratio
 			return errors.New("ssh exited before forward became ready")
 		case <-waitCtx.Done():
 			msg := strings.ReplaceAll(strings.TrimSpace(stderrBuf.String()), socket, "the local socket")
+			if ctx.Err() == nil && !strings.Contains(msg, "the local socket") {
+				return fmt.Errorf("%w in %s: maybe it asked for a key and got no answer", errSSHLogin, timeout)
+			}
 			if msg != "" {
 				return fmt.Errorf("timed out waiting for the local socket (%s): %w", msg, waitCtx.Err())
 			}
