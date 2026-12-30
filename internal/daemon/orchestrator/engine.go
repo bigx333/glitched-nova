@@ -3212,7 +3212,7 @@ func (e *Engine) dispatchTurnToSession(
 		fu.finish("settled", "", false)
 	}
 	if superseded {
-		e.settleTurn(ctx, as, nil, "settled", "", nil, false)
+		e.settleTurn(ctx, as, nil, "settled", "", nil, false, nil)
 		e.finishFollowUp(as, false)
 	}
 
@@ -4937,10 +4937,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
 			as.mu.Unlock()
 		}
-		e.settleTurn(ctx, as, &ended, outcome, errMsg, ev.TurnCompleted.Usage, true)
-		if len(queued) > 0 && errored {
-			e.awaitFollowUpRun(as, queued)
+		if !errored {
+			queued = nil
 		}
+		e.settleTurn(ctx, as, &ended, outcome, errMsg, ev.TurnCompleted.Usage, true, queued)
 
 	case provider.EventPromptSuggestion:
 		e.handleProviderPromptSuggestion(ctx, as, ev)
@@ -5009,13 +5009,14 @@ func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string
 // UsageLedger, enqueues decoupled async checkpoint.capture, and drains the
 // next queued message.
 func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage) {
-	e.settleTurn(ctx, as, nil, outcome, errMsg, finalUsage, true)
+	e.settleTurn(ctx, as, nil, outcome, errMsg, finalUsage, true, nil)
 }
 
 // settleTurn is settleTurnTerminal; drain is false when the caller is about
 // to start a turn itself, so the queue must not race it. ended, if set, is the
 // turn whose result this is: if as has gone on to another one, that isn't over.
-func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnRef, outcome, errMsg string, finalUsage *protocol.TokenUsage, drain bool) {
+// queued are the steers that the provider answers after a turn that failed.
+func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnRef, outcome, errMsg string, finalUsage *protocol.TokenUsage, drain bool, queued []string) {
 	now := e.nowFn()
 	if outcome == "settled" || outcome == "completed" || outcome == "" {
 		e.keepReplacement(ctx, as, ended)
@@ -5034,6 +5035,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		// A follow-up turn that ended without output finishes the run still
 		// waiting for one.
 		fu := takeFollowUpLocked(as)
+		if fu != nil {
+			defer e.awaitFollowUpRunLocked(as, queued)()
+		}
 		if fu == nil || fu.finish == nil {
 			as.mu.Unlock()
 			// A follow-up turn with no run to finish (a provider-started turn,
@@ -5124,6 +5128,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		fu = &followUpTurn{runID: runID, steerID: ids[0], extraSteers: append([]string(nil), ids[1:]...)}
 		as.followUp = fu
 	}
+	defer e.awaitFollowUpRunLocked(as, queued)()
 	if as.stoppedRunID == runID { // Nor does work count that it reported since.
 		as.stoppedAt, as.wakeBy = time.Now(), time.Time{}
 	}
@@ -5813,16 +5818,23 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	return nil
 }
 
-// awaitFollowUpRun waits for the follow-up turn that answers steers queued
-// behind an errored turn. That run already ended as failed, so the reply
-// streams into a new run (see openFollowUpTurn).
-func (e *Engine) awaitFollowUpRun(as *activeSession, steerIDs []string) {
-	as.mu.Lock()
-	defer as.mu.Unlock()
-	if as.followUp != nil || as.activeRunID != "" || as.closed {
-		return
+// awaitFollowUpRunLocked waits for the follow-up turn that answers steers
+// queued behind an errored turn, if there are any. That run ends as failed, so
+// the reply streams into a new run (see openFollowUpTurn). The wait's time runs
+// from the call of the returned function, unless something took it before.
+func (e *Engine) awaitFollowUpRunLocked(as *activeSession, steerIDs []string) (arm func()) {
+	if len(steerIDs) == 0 || as.closed {
+		return func() {}
 	}
-	e.armFollowUpLocked(as, &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...)})
+	fu := &followUpTurn{steerID: steerIDs[0], extraSteers: append([]string(nil), steerIDs[1:]...)}
+	as.followUp = fu
+	return func() {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		if as.followUp == fu {
+			e.armFollowUpLocked(as, fu)
+		}
+	}
 }
 
 // createFollowUpRun inserts the run a follow-up turn after an errored run

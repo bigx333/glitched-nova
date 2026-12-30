@@ -111,3 +111,50 @@ func TestNextTurnBeginsWhileALateResultIsHandled(t *testing.T) {
 		})
 	}
 }
+
+// A failed result that ends nothing brings no follow-up turn either, whatever
+// steers it names: its turn was over, or the wait for it ended meanwhile.
+func TestDroppedResultAwaitsNoFollowUp(t *testing.T) {
+	for _, ended := range []string{"before", "meanwhile"} {
+		t.Run(ended, func(t *testing.T) {
+			ctx, eng, as, th, _ := startUnackedSteerThread(t)
+			steer := as.ctrl.PendingSteers()[0].ID
+			failed := provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{
+				Outcome: "error", Error: "error_max_turns", QueuedSteerIDs: []string{steer},
+			}}
+			eng.handleProviderEvent(ctx, as, failed)
+			as.mu.Lock()
+			fu := as.followUp
+			as.mu.Unlock()
+			if fu == nil {
+				t.Fatal("the turn that failed awaits no follow-up")
+			}
+			if ended == "before" {
+				eng.expireFollowUp(as, fu)
+			} else {
+				eng.afterTurnEndSeen = func() { eng.expireFollowUp(as, fu) }
+			}
+			eng.handleProviderEvent(ctx, as, failed)
+			if eng.followUpPending(th.ID) {
+				t.Error("a dropped result awaits a follow-up")
+			}
+		})
+	}
+}
+
+// A stop while the failed turn settles also ends the wait for its follow-up.
+func TestStopWhileAFailedTurnSettlesEndsItsFollowUp(t *testing.T) {
+	ctx, eng, as, th, _ := startUnackedSteerThread(t)
+	eng.AddOnThreadRunEnd(func(string, string, protocol.RunStatus, string) {
+		if !eng.followUpPending(th.ID) {
+			t.Error("the settled turn awaits no follow-up yet")
+		}
+		eng.finishThreadFollowUp(th.ID)
+	})
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{
+		Outcome: "error", Error: "error_max_turns", QueuedSteerIDs: []string{as.ctrl.PendingSteers()[0].ID},
+	}})
+	if eng.followUpPending(th.ID) {
+		t.Error("the follow-up is awaited again")
+	}
+}
