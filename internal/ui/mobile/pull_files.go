@@ -238,10 +238,10 @@ func viewedButton(f protocol.PullDiffFile, view func()) {
 			view()
 		}).
 		Children(func() {
-			p := theme.Current()
-			box := ui.Box().Style(style.Width(IconRow), style.Height(IconRow), style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.KbdRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(p.BorderStrong))
+			box := ui.Box().Style(style.Width(IconRow), style.Height(IconRow), style.Align(style.Center), style.Justify(style.Center), style.Radius(theme.KbdRadius), style.BorderWidth(theme.HairlineWidth), style.BorderColor(func() style.Color { return theme.Current().BorderStrong }))
 			if f.Viewed {
-				box.Style(style.Background(p.Accent), style.BorderColor(p.Accent)).Children(func() { theme.Icon("checkmark", 12, theme.Roles.AccentText) })
+				accent := func() style.Color { return theme.Current().Accent }
+				box.Style(style.Background(accent), style.BorderColor(accent)).Children(func() { theme.Icon("checkmark", 12, theme.Roles.AccentText) })
 			}
 		})
 }

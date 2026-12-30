@@ -476,10 +476,10 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				mygostyle.Align(mygostyle.Center),
 				mygostyle.Gap(rowGap),
 			}
-			ink, tagFill, tagInk := theme.Roles.Text, p.Hover, theme.Roles.TextMuted
+			ink, tagFill, tagInk := theme.Roles.Text, theme.Roles.Hover, theme.Roles.TextMuted
 			if chosen {
 				attrs = append(attrs, mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent.Alpha(tonalAlpha) }))
-				ink, tagFill, tagInk = theme.Roles.AccentInk, p.Accent, theme.Roles.AccentText
+				ink, tagFill, tagInk = theme.Roles.AccentInk, theme.Roles.Accent, theme.Roles.AccentText
 			}
 			row := ui.Row().Key(key).
 				Style(attrs...).
@@ -501,7 +501,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 					mygostyle.Align(mygostyle.Center),
 					mygostyle.Justify(mygostyle.Center),
 					mygostyle.Radius(8),
-					mygostyle.Background(tagFill),
+					mygostyle.Background(func() mygostyle.Color { return tagFill(theme.Current()) }),
 					mygostyle.NoShrink(true),
 				).Children(func() {
 					Label(MetaStrong, letter, tagInk).Style(mygostyle.SingleLine(true))

@@ -3,6 +3,7 @@ package mobile
 import (
 	"image"
 	"image/color"
+	"maps"
 	"testing"
 	"time"
 
@@ -83,6 +84,44 @@ func TestChatFollowsTheTheme(t *testing.T) {
 					break
 				}
 			}
+		}
+	}
+}
+
+// The letter of a chosen answer and what is behind it are of one theme.
+func TestChosenAnswerFollowsTheTheme(t *testing.T) {
+	look := func(accent string) (*state.AppState, *ui.Tester) {
+		st, _, tt := lookChat(t, "light", false)
+		st.Accent = accent
+		st.ActiveRequests[lookThread] = []protocol.RuntimeRequest{{
+			ID: "r1", ThreadID: lookThread, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "Where to?", CreatedAt: time.Now(),
+			Questions: []protocol.ClarifyQuestion{{ID: "q", Options: []protocol.ClarifyOption{{ID: "n", Label: "North"}, {ID: "s", Label: "South"}}}},
+		}}
+		st.Touch(state.DomainTheme, state.DomainRequests)
+		tt.Frame()
+		tapByLabel(t, tt, "South")
+		tt.Advance(time.Second)
+		return st, tt
+	}
+	st, tt := look("Violet")
+	before := tt.Image()
+	st.Accent = "Orange"
+	st.Touch(state.DomainTheme)
+	tt.Frame()
+	tt.Advance(time.Second)
+	_, fresh := look("Orange")
+	for _, letter := range []string{"A", "B"} {
+		r, ok := tt.Find(letter)
+		if r2, ok2 := fresh.Find(letter); !ok || !ok2 || r != r2 {
+			t.Fatalf("%s is at %v, not %v; texts=%q", letter, r, r2, tt.Texts())
+		}
+		r = ui.Rect{X: r.X - 4, Y: r.Y, W: r.W + 8, H: r.H}
+		was, got, want := colorsIn(before, r), colorsIn(tt.Image(), r), colorsIn(fresh.Image(), r)
+		if !maps.Equal(got, want) {
+			t.Errorf("%s has the colors %v, not %v", letter, got, want)
+		}
+		if letter == "B" && maps.Equal(was, want) {
+			t.Error("the two accents look the same")
 		}
 	}
 }

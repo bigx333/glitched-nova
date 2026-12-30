@@ -149,4 +149,11 @@ func TestOneRetryAtATime(t *testing.T) {
 	if RetryMessage(st, run, tid, "m1"); asked != 3 {
 		t.Error("the retry of another hub is in the way")
 	}
+	st.SetActiveHub(state.HubProfileView{ID: "one"})
+	RetryMessage(st, run, tid, "m1")
+	was := asked
+	st.SetActiveHub(state.HubProfileView{ID: "two"}) // As the list of hubs arrives.
+	if RetryMessage(st, run, tid, "m1"); asked != was+1 {
+		t.Error("the retry of the hub before is in the way")
+	}
 }

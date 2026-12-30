@@ -135,9 +135,10 @@ func (s *AppState) SetActiveHub(hub HubProfileView) {
 }
 
 // beginHubEpoch makes the calls under way obsolete, and forgets what reads were
-// compared with and the edits that saves would have ended.
+// compared with, the retries, and the edits that saves would have ended.
 func (s *AppState) beginHubEpoch() {
 	s.hubEpoch.Add(1)
+	s.Retries.forget()
 	for _, e := range s.messageEdits { // Views on screen keep theirs.
 		e.drop()
 	}
@@ -189,7 +190,6 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	if s == nil {
 		return
 	}
-	s.Retries.forget()
 	s.Projects, s.projectsOff = nil, nil
 	s.Worktrees = nil
 	s.Threads = nil

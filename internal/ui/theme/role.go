@@ -10,10 +10,12 @@ import (
 // of the theme there was.
 type Role func(Palette) style.Color
 
-// Roles are the colors of a Palette for text and icons, under its names.
+// Roles are the colors of a Palette for text, icons and what is behind them,
+// under its names.
 var Roles = struct {
 	Text, TextSecondary, TextMuted, TextFaint, TextLink Role
 	AccentInk, AccentText, DangerInk, DiffAdd, DiffDel  Role
+	Accent, Hover                                       Role
 }{
 	Text:          func(p Palette) style.Color { return p.Text },
 	TextSecondary: func(p Palette) style.Color { return p.TextSecondary },
@@ -25,6 +27,8 @@ var Roles = struct {
 	DangerInk:     func(p Palette) style.Color { return p.DangerInk },
 	DiffAdd:       func(p Palette) style.Color { return p.DiffAdd },
 	DiffDel:       func(p Palette) style.Color { return p.DiffDel },
+	Accent:        func(p Palette) style.Color { return p.Accent },
+	Hover:         func(p Palette) style.Color { return p.Hover },
 }
 
 // ToneInk is the ink of a tone, and ToneSolid its solid color.
