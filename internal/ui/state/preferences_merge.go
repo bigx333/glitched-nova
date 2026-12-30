@@ -3,7 +3,9 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
 
 	"glitched-nova/internal/protocol"
 )
@@ -42,6 +44,9 @@ func (s *AppState) ApplyHubPreferences(prefs protocol.AppPreferences, asked uint
 		if !samePreference(here.Field(i), known.Field(i)) {
 			into.Field(i).Set(here.Field(i))
 		}
+	}
+	if s.orderSaves.keys[orderSave] {
+		merged.SidebarThreadOrder = s.Preferences.SidebarThreadOrder
 	}
 	s.hubPrefs = clonePreferences(prefs)
 	s.ApplyPreferences(merged)
@@ -98,4 +103,65 @@ func clonePreferences(prefs protocol.AppPreferences) *protocol.AppPreferences {
 		return &prefs
 	}
 	return out
+}
+
+// MoveInSidebarOrder moves a thread or Captain within shown, the IDs of a list
+// that may have only some of a group. The others keep their places. See
+// MoveSidebarThread.
+func (s *AppState) MoveInSidebarOrder(shown []string, id, target string, edge ThreadDropEdge, isCaptain bool, failed func(error)) {
+	s.MoveSidebarThread(s.WithHiddenSiblings(shown, isCaptain), id, target, edge, isCaptain, false, failed)
+}
+
+// MoveSidebarThread moves a thread or Captain as ReorderSidebarThread does, and
+// has the hub keep that order, and none of the other preferences, which another
+// device may have changed. No other save has the order. It shows at once. If the
+// hub doesn't take it, what it has shows again, and failed is told.
+func (s *AppState) MoveSidebarThread(groupIDs []string, id, target string, edge ThreadDropEdge, isCaptain, forceRank bool, failed func(error)) {
+	if s.prefsAwaited { // the order here isn't the hub's
+		failed(fmt.Errorf("the hub's settings are not loaded yet: %w", ErrBackendUnavailable))
+		return
+	}
+	was := s.Preferences.SidebarThreadOrder
+	if s.ReorderSidebarThread(groupIDs, id, target, edge, isCaptain, forceRank) {
+		s.saveSidebarOrder(was, failed)
+	}
+}
+
+const orderSave = "sidebar-order"
+
+// saveSidebarOrder saves the order, one save at a time, until the hub has the
+// newest. Meanwhile ApplyHubPreferences leaves the order alone. After it, the
+// app reads the hub's preferences as after any change of them: another device
+// may have changed the order since. was is what the hub has, if nothing else is
+// known of it.
+func (s *AppState) saveSidebarOrder(was []string, failed func(error)) {
+	order := slices.Clone(s.Preferences.SidebarThreadOrder)
+	patch, err := json.Marshal(map[string][]string{"sidebarThreadOrder": order})
+	if err != nil {
+		failed(err)
+		return
+	}
+	s.orderSaves.RunOnHub(s, orderSave, func(ctx context.Context, hub Backend) error {
+		s.prefsSeq.Add(1)
+		defer s.prefsSeq.Add(1)
+		return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, nil)
+	}, func(err error) {
+		switch {
+		case err != nil:
+			if s.hubPrefs != nil {
+				was = s.hubPrefs.SidebarThreadOrder
+			}
+			s.Preferences.SidebarThreadOrder = slices.Clone(was)
+			s.Touch(DomainThreads, DomainSidebar)
+			failed(err)
+		case !slices.Equal(s.Preferences.SidebarThreadOrder, order):
+			s.saveSidebarOrder(order, failed) // moved again meanwhile
+			return
+		case s.hubPrefs != nil: // it is no change made here any more
+			s.hubPrefs.SidebarThreadOrder = order
+		}
+		if b, ok := s.Backend.(interface{ RefreshPreferences() }); ok {
+			b.RefreshPreferences()
+		}
+	})
 }

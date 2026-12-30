@@ -113,6 +113,15 @@ type EventSink struct {
 	store *Store
 }
 
+// ReceiptStatement leaves the receipt of a command that is part of another commit.
+func ReceiptStatement(commandID, threadID, commandType string, at time.Time) sqlite.Statement {
+	return sqlite.Statement{
+		SQL: `INSERT INTO command_receipts (command_id, thread_id, command_type, result_seq, status, error, accepted_at)
+			      VALUES (?, ?, ?, COALESCE((SELECT MAX(seq) FROM events), 0), 'accepted', '', ?)`,
+		Args: []any{commandID, threadID, commandType, timeToInt64(at)},
+	}
+}
+
 // NewEventSink returns an EventSink backed by store.
 func NewEventSink(s *Store) *EventSink {
 	return &EventSink{store: s}
@@ -210,11 +219,7 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		if cmdType == "" {
 			cmdType = "command"
 		}
-		stmts = append(stmts, sqlite.Statement{
-			SQL: `INSERT INTO command_receipts (command_id, thread_id, command_type, result_seq, status, error, accepted_at)
-			      VALUES (?, ?, ?, COALESCE((SELECT MAX(seq) FROM events), 0), 'accepted', '', ?)`,
-			Args: []any{req.CommandID, req.ThreadID, cmdType, timeToInt64(acceptedAt)},
-		})
+		stmts = append(stmts, ReceiptStatement(req.CommandID, req.ThreadID, cmdType, acceptedAt))
 	}
 
 	effectIndices := make([]int, 0, len(req.Effects))
@@ -470,7 +475,7 @@ func (e *EventSink) PruneEvents(ctx context.Context, keepLast int, olderThan tim
 
 // ClaimOutboxEffects atomically claims up to limit pending effects whose
 // available_at <= now for the exact threadID (pass "" to claim only global
-// effects with thread_id = ''), incrementing attempts and transitioning them
+// effects with thread_id = ”), incrementing attempts and transitioning them
 // to OutboxStatusClaimed.
 func (e *EventSink) ClaimOutboxEffects(ctx context.Context, threadID string, limit int, now time.Time) ([]OutboxEffect, error) {
 	if limit <= 0 {

@@ -462,18 +462,18 @@ type rowParts struct {
 // threadRow is renderThreadRow without what a tap does.
 func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction, parts rowParts) ui.Element {
 	c := ui.Current()
-	meta, metaCol := threadMetaLine(st, th, c.Now()), p.TextMuted
+	meta, metaCol := threadMetaLine(st, th, c.Now()), theme.Roles.TextMuted
 	if needsYou {
-		meta, metaCol = st.AttentionLabel(th), p.WarningInk
+		meta, metaCol = st.AttentionLabel(th), theme.ToneInk(theme.ToneWarning)
 	} else if th.Status == protocol.ThreadStatusBackground {
-		meta, metaCol = state.BackgroundLabel, p.InfoInk
+		meta, metaCol = state.BackgroundLabel, theme.ToneInk(theme.ToneInfo)
 	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(th.ID) == nil && !state.Snoozed(th, c.Now()) {
 		// A snoozed thread says until when.
-		meta, metaCol = errorLine(st, th), p.DangerInk
+		meta, metaCol = errorLine(st, th), theme.Roles.DangerInk
 	}
-	titleCol := p.TextSecondary
+	titleCol := theme.Roles.TextSecondary
 	if needsYou || th.UnreadCount > 0 {
-		titleCol = p.Text
+		titleCol = theme.Roles.Text
 	}
 	label := title
 	if meta != "" {
@@ -554,7 +554,6 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 			ui.Dynamic(func() {
 				_ = s.track()
 				_ = st.Track(state.DomainThreads)
-				p := theme.Current()
 				tid := s.SnoozeTargetThreadID
 				var th *protocol.Thread
 				if tid != "" {
@@ -580,14 +579,14 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin), style.Gap(GroupGap)).Children(func() {
 					if th != nil {
 						if subtitle := threadDisplayTitle(*th); subtitle != "" {
-							Label(Body, subtitle, p.TextSecondary)
+							Label(Body, subtitle, theme.Roles.TextSecondary)
 						}
 					}
 					Group(func() {
 						for _, pr := range presets {
 							preset := pr
 							when := preset.at.Format(preset.format)
-							GroupRow(preset.key, GroupRowSpec{Leading: func() { theme.Icon(preset.icon, 18, p.AccentInk) }, Title: preset.title, Value: when, AccessLabel: preset.title + ", " + when}).
+							GroupRow(preset.key, GroupRowSpec{Leading: func() { theme.Icon(preset.icon, 18, theme.Roles.AccentInk) }, Title: preset.title, Value: when, AccessLabel: preset.title + ", " + when}).
 								OnClick(func() {
 									mygo.Haptics.Selection()
 									if menuHasSnooze() {

@@ -2363,9 +2363,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(p.ThreadID) == "" {
+		if p.ThreadID = strings.TrimSpace(p.ThreadID); p.ThreadID == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
 		}
+		p.Delivery = strings.ToLower(strings.TrimSpace(p.Delivery))
 		// Before its route: crew on the hub may have their Captain on a VM.
 		if res, ok, err := s.notifyElsewhere(ctx, p); ok {
 			return res, err
@@ -2377,13 +2378,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					return nil, err
 				}
 				defer awake()
+				own := agentThreadFromContext(ctx)
+				if own == "" { // Nobody to check again later, or to tell.
+					return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
+				}
+				p.FromThreadID = own
 			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
+			return s.notifyOrKeep(ctx, hostID, req.CommandID, p)
 		}
 		if own := agentThreadFromContext(ctx); own != "" {
 			p.FromThreadID = own
 		}
 		res, err := s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{
+			CommandID:      req.CommandID,
 			TargetThreadID: p.ThreadID,
 			FromThreadID:   p.FromThreadID,
 			FromTitle:      p.FromTitle,
@@ -2524,6 +2531,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		if err != nil {
 			return nil, err
 		}
+		p.ThreadID = strings.TrimSpace(p.ThreadID) // Before any lookup, as each finds it by the exact ID.
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if th, ok := s.launches.crewThread(p.ThreadID); ok {
 			if th.LastError != "" {
@@ -2540,22 +2548,14 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				return nil, err
 			}
 			defer awake()
+			if agentThreadFromContext(ctx) != "" {
+				return s.messageOrKeep(ctx, hostID, req.CommandID, p)
+			}
 			if err := s.prepareMessageHost(ctx, hostID); err != nil {
 				return nil, err
 			}
-			if strings.TrimSpace(string(p.PermissionMode)) != "" {
-				var cur protocol.Thread
-				if gerr := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &cur); gerr != nil {
-					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "cannot verify remote thread ceiling", false)
-				}
-				normMode, cerr := enforceServerPermissionCeiling(s.remoteCeiling(ctx, p.ThreadID, cur.PermissionMode), p.PermissionMode)
-				if cerr != nil {
-					return nil, cerr
-				}
-				p.PermissionMode = normMode
-			}
 			p.CommandID = req.CommandID
-			return s.sendToHost(ctx, hostID, p)
+			return s.sendToHostForAgent(ctx, hostID, p, false)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)

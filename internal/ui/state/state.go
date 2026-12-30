@@ -363,12 +363,16 @@ type AppState struct {
 	// CaptainRosters holds each Captain's captain.crewList result, refetched
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
+	archivedCrew    map[string]*ArchivedCrew // by Captain, see LoadArchivedCrew
+	read            readThreads
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
 	branchSwitches  map[branchSwitchOf]*branchSwitch // while the hub has one
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
+	// Retries are the threads whose retry is on its way to the hub.
+	Retries InFlight
 	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread, on any hub
 	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
@@ -456,6 +460,7 @@ type AppState struct {
 	prefsSeq                atomic.Uint64            // saves begun and ended
 	hubPrefs                *protocol.AppPreferences // what the hub has, as far as known
 	prefsSaving             bool
+	orderSaves              InFlight // the save of the sidebar's order
 	prefsAwaited            bool // See AwaitHubPreferences.
 	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
 	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
@@ -1771,6 +1776,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
 	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
 	s.Archived.removed++
+	s.forgetRead(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -2947,6 +2953,10 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 			}
 		}
 	}
+	if th := s.read.byID[threadID]; th != nil {
+		fn(th)
+		found = true
+	}
 	return found
 }
 
@@ -2985,15 +2995,8 @@ func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest
 
 // threadHostID returns the host of any cached copy of threadID ("" if none).
 func (s *AppState) threadHostID(threadID string) string {
-	if th, ok := s.FindThread(threadID); ok {
+	if th, ok := s.KnownThread(threadID); ok {
 		return th.HostID
-	}
-	for _, roster := range s.CaptainRosters {
-		for _, th := range roster {
-			if th.ID == threadID {
-				return th.HostID
-			}
-		}
 	}
 	return ""
 }

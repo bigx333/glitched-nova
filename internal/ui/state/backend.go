@@ -104,7 +104,8 @@ type Backend interface {
 
 	// Settings, Usage, Notifications & Search
 	GetSettings(ctx context.Context) (protocol.AppPreferences, error)
-	// UpdateSettings saves every preference but WorktreeFolder.
+	// UpdateSettings saves every preference but WorktreeFolder and
+	// SidebarThreadOrder, which are saved alone.
 	UpdateSettings(ctx context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error)
 	// SetWorktreeFolder saves WorktreeFolder alone. The hub may refuse it.
 	SetWorktreeFolder(ctx context.Context, folder string) error

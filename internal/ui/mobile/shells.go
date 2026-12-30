@@ -115,7 +115,10 @@ func (u *shellsUI) leave() {
 	}
 }
 
-func (u *shellsUI) load(st *state.AppState) {
+func (u *shellsUI) load(st *state.AppState) { u.loadThen(st, func(error) {}) }
+
+// loadThen is load, and runs then unless another load overtakes it.
+func (u *shellsUI) loadThen(st *state.AppState, then func(err error)) {
 	u.asked++
 	ask := u.asked
 	u.loading.Set(true)
@@ -130,12 +133,14 @@ func (u *shellsUI) load(st *state.AppState) {
 		u.problem.Set("")
 		if err != nil {
 			u.problem.Set(err.Error())
+			then(err)
 			return
 		}
 		for _, sh := range u.open {
 			sh.learnPlace(res.Sessions)
 		}
 		u.list.Set(res.Sessions)
+		then(nil)
 	})
 }
 
@@ -165,20 +170,23 @@ func noShellAt(st *state.AppState, p terminals.Place) bool {
 	return true
 }
 
-// startShell makes a new shell at p and shows it, in place of the one shown.
-func (s *Shell) startShell(st *state.AppState, u *shellsUI, p terminals.Place) {
+// startShell makes a new shell at p and shows it, in place of the one shown. It
+// returns nil if there can't be one.
+func (s *Shell) startShell(st *state.AppState, u *shellsUI, p terminals.Place) *phoneShell {
 	if noShellAt(st, p) {
-		return
+		return nil
 	}
 	mygo.Haptics.Selection()
 	u.started++
 	item := startedShell + strconv.Itoa(u.started)
-	u.open[item] = newPhoneShell("", p)
+	sh := newPhoneShell("", p)
+	u.open[item] = sh
 	if s.Page.Key == shellsPage && u.open[s.Page.ID] != nil {
 		s.switchShell(st, item)
-		return
+		return sh
 	}
 	s.openPage(shellsPage, item)
+	return sh
 }
 
 // item returns the page's item for a listed shell.
@@ -400,7 +408,7 @@ func (s *Shell) endShell(st *state.AppState, u *shellsUI, item, id, hostID strin
 
 // attach connects sh to its shell, or to a new one if it has none.
 func (sh *phoneShell) attach(c *ui.Context, st *state.AppState, s *Shell, u *shellsUI) {
-	sh.Detach()
+	sh.Reattach()
 	sh.tried = c.Now()
 	size := st.Preferences.CodeFontSize
 	if size <= 0 {
@@ -417,6 +425,7 @@ func (sh *phoneShell) attach(c *ui.Context, st *state.AppState, s *Shell, u *she
 		s.goBack(st)
 		return true
 	}
+	t.OpenLink = func(link string) bool { return openShellFile(st, sh.place.ThreadID, link) }
 	t.Dropped = func(id string) {
 		if st.HubEpoch() != epoch {
 			return // it is in the list of its own hub
@@ -571,8 +580,11 @@ func renderShell(st *state.AppState, s *Shell, u *shellsUI, item string, sh *pho
 				ui.Spacer()
 				return
 			}
-			terminal.View(t).Key("mobile-shell-view").Ref(&sh.View).
-				Style(style.Grow(1), style.Basis(0), style.Width(style.Fill))
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+				terminal.View(t).Key("mobile-shell-view").Ref(&sh.View).
+					Style(style.Width(style.Fill), style.Height(style.Fill))
+				renderShellLink(st, sh, t)
+			})
 			ui.OnCleanup(func() { sh.View = ui.Element{} })
 		})
 		ui.Show(func() bool { return sh.Term.Get() != nil && !sh.Exited.Get() && !sh.finding.Get() }, func() { renderShellKeys(sh) })
