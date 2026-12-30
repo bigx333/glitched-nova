@@ -913,7 +913,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		_ = s.track()
 		return s.currentPlace(st)
 	}, func(_, _ place) { s.followPlace(st) })
-	st.OnThreadGone = s.forgetThread
+	st.OnThreadGone = func(id string) { s.forgetThread(st, id) }
 
 	ui.Watch(func() themeWatchKey {
 		_ = st.Track(state.DomainTheme)

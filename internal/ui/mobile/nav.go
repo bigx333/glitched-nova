@@ -117,8 +117,8 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 }
 
 // forgetThread drops a deleted chat from the way back.
-func (s *Shell) forgetThread(id string) {
-	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return id != "" && v.thread == id })
+func (s *Shell) forgetThread(st *state.AppState, id string) {
+	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return id != "" && st.LaunchedThread(v.thread) == id })
 }
 
 // forgetHub drops the chats, issues and page details of the hub one has left.

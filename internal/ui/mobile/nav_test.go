@@ -153,6 +153,17 @@ func TestBackSkipsWhatIsGone(t *testing.T) {
 	if sh.ActiveThreadID != "old" {
 		t.Fatalf("back led to %q", sh.ActiveThreadID)
 	}
+	// A launch left behind became a chat, which was deleted.
+	sh.openThread(st, "pending-1")
+	tt.Frame()
+	sh.openThread(st, "n4")
+	tt.Frame()
+	st.ApplyLaunches([]protocol.Launch{{ID: "pending-1", Rev: 9, Status: protocol.LaunchDone, Thread: &protocol.Thread{ID: "n3"}}}, time.Now())
+	st.RemoveThread("n3")
+	back(tt)
+	if sh.ActiveThreadID != "old" {
+		t.Fatalf("back led to %q", sh.ActiveThreadID)
+	}
 }
 
 func TestBackFromNewThreadsChat(t *testing.T) {
@@ -299,7 +310,7 @@ func TestDesktopPagesAreOnPhoneOrExplained(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]bool{}
-	for _, m := range regexp.MustCompile(`RouteKind += "(\w+)"`).FindAllStringSubmatch(string(src), -1) {
+	for _, m := range regexp.MustCompile(`RouteKind += "([^"]+)"`).FindAllStringSubmatch(string(src), -1) {
 		want[m[1]] = true
 	}
 	if !want[string(state.RouteExplore)] {
