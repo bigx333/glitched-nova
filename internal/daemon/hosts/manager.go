@@ -969,19 +969,20 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 
 	var connected atomic.Bool
+	dialed := host // The rest of connect changes host, maybe while the client dials again.
 	cli, err := client.New(client.Options{
 		// A sandbox's token can change while the peer is disconnected.
 		Bootstrap: func(ctx context.Context) (protocol.BootstrapConfig, error) {
 			cfg := bootstrapCfg
-			if !connected.Load() || host.Sandbox == nil || m.cfg.SettleToken == nil {
+			if !connected.Load() || dialed.Sandbox == nil || m.cfg.SettleToken == nil {
 				return cfg, nil
 			}
-			if _, _, err := m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders); err != nil {
+			if _, _, err := m.verifyRemoteIdentity(ctx, dialed, httpURL, extraHeaders); err != nil {
 				return cfg, err
 			}
-			settled, err := m.cfg.SettleToken(ctx, host.ID, httpURL, extraHeaders, tokenHeader)
+			settled, err := m.cfg.SettleToken(ctx, dialed.ID, httpURL, extraHeaders, tokenHeader)
 			if err == nil && settled == "" {
-				settled, _, _, err = m.lookupSecret(host.ID, host)
+				settled, _, _, err = m.lookupSecret(dialed.ID, dialed)
 			}
 			cfg.Token = cmp.Or(settled, cfg.Token)
 			return cfg, err
