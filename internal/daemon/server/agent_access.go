@@ -511,7 +511,7 @@ func (s *Server) askToSend(ctx context.Context, p protocol.MessageSendParams, he
 func (s *Server) beforeAgentSend(ctx context.Context, targetID, text string) error {
 	if own := s.agentSelf(ctx); own.ID != "" {
 		if own.Kind == protocol.ThreadKindCaptain && targetID != own.ID && s.instaBoxCaptain(ctx, own.ID) && !s.isRemoteHost(s.resolveThreadHost(ctx, targetID)) {
-			return forbidden("This Captain cannot restart local work. Queue it with crew_spawn on InstaBox.")
+			return forbidden("This Captain cannot restart local work. Start it with crew_spawn on InstaBox.")
 		}
 		return s.engine.BeforeAgentSend(ctx, own.ID, targetID, text)
 	}
@@ -538,7 +538,7 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request, mayAct 
 	switch req.Method {
 	case protocol.MethodThreadCreate, protocol.MethodSubagentDraft, protocol.MethodSubagentStart, protocol.MethodSubagentMessage, protocol.MethodTerminalCreate, protocol.MethodTerminalWrite, protocol.MethodGitCommit:
 		if own := s.agentSelf(ctx); own.Kind == protocol.ThreadKindCaptain && s.instaBoxCaptain(ctx, own.ID) {
-			return req, forbidden("Use crew_spawn to queue this work on InstaBox. Only the user can select local execution.")
+			return req, forbidden("Use crew_spawn to start this work on InstaBox. Only the user can select local execution.")
 		}
 	}
 	var (

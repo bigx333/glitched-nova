@@ -376,7 +376,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerTool(
 		"crew_spawn",
-		"Start a crew thread. InstaBox queues tasks on one VM per Captain with separate worktrees. A starting task may be queued. Do not retry it locally. Boat and Docker give each crew a new VM, cloned from the project's Git remote, so push the branch it needs first. Without a sandbox account on the hub it runs on your machine, in its own worktree. Crew never run on the Captain's own VM. The reply says where the thread runs (`place`). A thread on another machine may still be `starting`: the reply has its final ID, you are told if the start fails, and its reports arrive as usual. Its results come to the thread that starts it; the Captain gets them if that thread is gone or stopped, and always for `kind` `thread` or `side_thread`. `thread.link` (`nova://thread/<thread_id>`) is for clickable Markdown references.",
+		"Start a crew thread. Only the user can select an existing InstaBox VM for sharing. Report quota failures without retrying locally. InstaBox, Boat and Docker give each crew a new VM, cloned from the project's Git remote, so push the branch it needs first. Without a sandbox account on the hub it runs on your machine, in its own worktree. Crew never run on the Captain's own VM. The reply says where the thread runs (`place`). A thread on another machine may still be `starting`: the reply has its final ID, you are told if the start fails, and its reports arrive as usual. Its results come to the thread that starts it; the Captain gets them if that thread is gone or stopped, and always for `kind` `thread` or `side_thread`. `thread.link` (`nova://thread/<thread_id>`) is for clickable Markdown references.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the spawned crew/child thread."),
 			"prompt":          strSchema("Optional initial prompt to immediately send to the spawned thread via message.send."),
@@ -396,7 +396,7 @@ func (s *Server) registerDefaultTools() {
 			"effort":          strSchema("Optional reasoning effort override."),
 			"permission_mode": enumSchema("string", "Optional permission mode override.", "supervised", "auto_edit", "full_access", "plan"),
 			"permissionMode":  enumSchema("string", "Alias for permission_mode.", "supervised", "auto_edit", "full_access", "plan"),
-			"worktree":        enumSchema("string", "Folder to work in. 'worktree' is a new Git worktree with a branch of its own, 'checkout' the clone on a new VM or the folder of the share_with thread, 'scratch' an empty folder. The default is the clone on a new VM and a worktree elsewhere.", "worktree", "checkout", "scratch"),
+			"worktree":        enumSchema("string", "Folder to work in. 'worktree' is a new Git worktree with a branch of its own, 'checkout' the clone on a new VM or the folder of the share_with thread, 'scratch' an empty folder. InstaBox requires a separate Git worktree. Other new VMs default to the clone.", "worktree", "checkout", "scratch"),
 			"worktreeMode":    enumSchema("string", "Alias for worktree.", "worktree", "checkout", "scratch"),
 			"placement":       enumSchema("string", "Only without a Captain, for kind 'subagent': as in subagent_create.", "shared", "fresh"),
 			"stack_on":        strSchema("Only without a Captain, for kind 'subagent': as in subagent_create."),

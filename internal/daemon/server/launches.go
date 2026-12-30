@@ -73,10 +73,6 @@ func (m *launchManager) load() {
 			}
 		}
 		if rec.Launch.Status == protocol.LaunchRunning {
-			if it.queuedForInstaBox() {
-				m.runLocked(it)
-				continue
-			}
 			it.Launch.Fail("The hub restarted during setup. Retry to start again.", now)
 			it.Launch.Rev++
 			_ = m.s.store.SaveLaunch(context.Background(), it.LaunchRecord)
@@ -113,7 +109,7 @@ func (m *launchManager) acceptLocked(p protocol.LaunchStartParams, rev int64) (p
 	it := &launchItem{LaunchRecord: store.LaunchRecord{Launch: protocol.NewLaunch(p, time.Now().UTC()), Params: p}}
 	it.Launch.Rev = rev
 	m.listFiles(it)
-	if p.Crew != nil && !it.queuedForInstaBox() {
+	if p.Crew != nil {
 		if err := m.checkCrewLimitLocked(m.s.bgCtx, p.Thread.HostID); err != nil {
 			return protocol.Launch{}, err
 		}
@@ -192,7 +188,14 @@ func (m *launchManager) retry(id string) (protocol.Launch, error) {
 	if it.Launch.Status != protocol.LaunchFailed {
 		return copyLaunch(it.Launch), nil
 	}
-	return m.acceptLocked(it.Params, it.Launch.Rev+1)
+	params := it.Params
+	if c := params.Crew; c != nil && c.LegacyInstaBoxQueue && c.ShareWith == "" {
+		// An old queue could have replaced the requested provider with a linked host.
+		thread := *params.Thread
+		thread.HostID = protocol.CloudProviderHostPrefix + string(protocol.SandboxProviderInstaBox)
+		params.Thread = &thread
+	}
+	return m.acceptLocked(params, it.Launch.Rev+1)
 }
 
 // dismiss hides a launch, stopping it if it is still running. One whose start
@@ -385,7 +388,7 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 	counted := map[string]bool{}
 	for _, it := range m.items {
 		c := it.Params.Crew
-		if c == nil || it.cancel == nil || it.queuedForInstaBox() {
+		if c == nil || it.cancel == nil {
 			continue
 		}
 		_, isNew := protocol.ParseCloudProviderHostID(it.Params.Thread.HostID)
@@ -478,20 +481,6 @@ func (m *launchManager) runLocked(it *launchItem) {
 	params := it.Params
 	m.s.goCleanup(func() {
 		defer cancel()
-		if params.Crew != nil && params.Crew.InstaBoxQueue {
-			thread := *params.Thread
-			params.Thread = &thread
-			err := m.waitInstaBox(ctx, &params)
-			if err == nil {
-				err = m.admitInstaBox(ctx, it, params.Thread.HostID, timeout)
-			}
-			if err != nil {
-				if !m.s.shutting.Load() {
-					m.finish(it, protocol.Thread{}, err, ctx.Err())
-				}
-				return
-			}
-		}
 		ctx, stop := context.WithTimeout(ctx, timeout)
 		defer stop()
 		th, err := m.s.runLaunch(ctx, params)

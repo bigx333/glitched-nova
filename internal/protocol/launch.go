@@ -112,9 +112,6 @@ func NewLaunch(p LaunchStartParams, now time.Time) Launch {
 	}
 	if p.Crew != nil {
 		l.CaptainID = p.Crew.CaptainID
-		if p.Crew.InstaBoxQueue {
-			l.Steps = append(l.Steps, LaunchStep{Key: LaunchStepCrewQueue, Label: "Queued for InstaBox"})
-		}
 	}
 	if l.Title == "" {
 		l.Title = "New thread"

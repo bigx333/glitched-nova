@@ -4206,7 +4206,7 @@ func (e *Engine) ensureSessionAttempt(
 		CrewOnly:          crewOnly,
 	}
 	if crewOnly {
-		req.SystemPrompt += "\n\nYou coordinate only. Use Nova crew_spawn with no host or worktree override for each implementation, investigation or verification. The hub queues these on one InstaBox VM in separate worktrees. Check crew_list before dispatch. Starting includes queued work. Never duplicate, use native subagents, run local commands or move work elsewhere on failure. Report blockers and wait. Only the user can explicitly select local execution. " + captainTodoCheck
+		req.SystemPrompt += "\n\nYou coordinate only. Use Nova crew_spawn with no host or worktree override for each implementation, investigation or verification. The hub provisions a dedicated InstaBox VM and separate worktree for each crew. Check crew_list before dispatch. Never duplicate, use native subagents, run local commands or move work elsewhere on failure. Report blockers and wait. Only the user can explicitly select local execution. " + captainTodoCheck
 	}
 	req.Rights = e.takeRights(thread.ID, adapter.DriverID(), resumeID, perm)
 	applyPoolRouting(&req, poolEnv, poolArgs)
@@ -7727,11 +7727,11 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	b.WriteString("- **Linked Threads:** A user message that starts with `[Title](thread:<id>)` links another Glitched Nova thread; read it with `thread_get` and `include_messages: true`.\n")
 	switch {
 	case isCaptain:
-		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. `crew_spawn` queues separate worktrees on the Captain’s InstaBox VM or provisions a new VM per crew on Boat and Docker. Do not provision a replacement yourself. Let threads share a VM with `share_with`, or name a machine connected to the hub with `host_id`; `host_list` shows those as `crewMachines`. Use one marked `notMadeForCrew` only when the task calls for that VM.")
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. `crew_spawn` provisions a new VM per crew on InstaBox, Boat and Docker. Do not provision a replacement yourself. Only the user can select an existing InstaBox VM. Let threads share a VM with `share_with`, or name a machine connected to the hub with `host_id`; `host_list` shows those as `crewMachines`. Use one marked `notMadeForCrew` only when the task calls for that VM.")
 	case canSpawnSubagents:
 		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_draft` or `subagent_create` to delegate work across machines or cloud/Docker sandboxes).")
 	case isCrew:
-		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. To start crew beside you, such as a reviewer of your uncommitted files, call `crew_spawn` with `share_with` set to your own thread ID and `worktree: \"checkout\"`.")
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. On InstaBox ask your Captain to start dedicated crew. On other providers, to start crew beside you, call `crew_spawn` with `share_with` set to your own thread ID and `worktree: \"checkout\"`.")
 	default:
 		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`.")
 	}

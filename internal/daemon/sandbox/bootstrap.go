@@ -165,6 +165,8 @@ func BootstrapNovadWithEnv(
 	return ep, err
 }
 
+// EnvCrewSandboxProvider tells the guest daemon which placement rules apply locally.
+const EnvCrewSandboxProvider = "NOVA_CREW_SANDBOX_PROVIDER"
 // NovadID reads in a sandbox who its novad is. Unlike an answer from its address,
 // this can't be from another program.
 func NovadID(exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (string, error) {
@@ -350,6 +352,9 @@ func bootstrapNovad(
 		if isValidEnvKey(k) {
 			execEnv[k] = v
 		}
+	}
+	if inst.ProviderID == protocol.SandboxProviderInstaBox {
+		execEnv[EnvCrewSandboxProvider] = string(inst.ProviderID)
 	}
 	startRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
 		Command:        launchCmd,
