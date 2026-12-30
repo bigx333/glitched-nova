@@ -528,7 +528,7 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 	s.PushToast(ToastInfo, "Retrying Captain", capThread.Title)
 
 	onDone := func(err error) {
-		if err != nil && !errors.Is(err, ErrBackendUnavailable) {
+		if err != nil {
 			s.SetThreadStatus(captainID, protocol.ThreadStatusError)
 			s.PushToast(ToastError, "Retry failed", err.Error())
 		}

@@ -481,7 +481,6 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 						fs.showNewFile.Set(false)
 						rootPath := workspaceRootForThread(st, threadID)
 						hostID := resolveThreadHostID(st, threadID)
-						isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 						if st.Backend != nil && rootPath != "" {
 							call := state.PinCall(st.Backend)
 							isBoat := hostID != "" && st.BoatHostStatus(hostID).Label != ""
@@ -534,7 +533,7 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 									if exists && err == nil {
 										st.PushToast(state.ToastInfo, "This file is there already", rel)
 									}
-									if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
+									if err != nil {
 										st.PushToast(state.ToastError, "Create file failed", fileErrText(err))
 										return
 									}
@@ -547,16 +546,10 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 									m.openFileTab(st, threadID, leafID, rel, 0)
 								})
 							}()
-						} else if !isRemote {
-							fs.entries[rel] = protocol.FileEntry{Name: filepath.Base(rel), Path: rel}
-							all := make([]protocol.FileEntry, 0, len(fs.entries))
-							for _, e := range fs.entries {
-								all = append(all, e)
-							}
-							fs.rebuildTree(all)
-							m.openFileTab(st, threadID, leafID, rel, 0)
+						} else if st.Backend != nil {
+							st.PushToast(state.ToastError, "Create file failed", "This thread has no folder.")
 						} else {
-							st.PushToast(state.ToastError, "Create file failed", "Remote workspace backend unavailable.")
+							st.PushToast(state.ToastError, "Create file failed", fileErrText(state.ErrBackendUnavailable))
 						}
 					}
 					inp := theme.Field(fs.newFilePath, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).

@@ -1715,9 +1715,6 @@ func applySuggestedProjectSetup(ctx context.Context, backend state.Backend, proj
 		InstallScript: installScript,
 		RunScript:     runScript,
 	}, &setupRes); err != nil {
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			return false, nil
-		}
 		return false, err
 	}
 	if setupRes.ProjectID == "" {

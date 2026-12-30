@@ -2,7 +2,6 @@ package shell
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"glitched-nova/internal/protocol"
@@ -50,7 +49,7 @@ func removeProject(st *state.AppState, projectID, name string) {
 	runShellBackendResult(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodProjectDelete, protocol.IDParams{ID: projectID}, nil)
 	}, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+		if err != nil {
 			if ok {
 				st.RestoreProjectAt(removed, idx)
 			}
@@ -68,7 +67,7 @@ func restoreProject(st *state.AppState, projectID string, prev protocol.Project,
 	runShellBackendResult(st, func(ctx context.Context) error {
 		return st.Backend.Call(ctx, protocol.MethodProjectRestore, protocol.IDParams{ID: projectID}, &restored)
 	}, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+		if err != nil {
 			// The Undo toast is gone and archived projects aren't listed, so
 			// keep a way back: a Retry that doesn't expire until the restore succeeds.
 			st.PushStickyToastAction(state.ToastError, "Failed to restore project", err.Error(), "Retry", func() {
