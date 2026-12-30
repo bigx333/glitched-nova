@@ -290,6 +290,16 @@ type HomeSetupStep struct {
 	Do                     func()
 }
 
+// UnansweredStep stands in place of the setup and the projects of a machine that
+// didn't tell the hub what projects it has. It asks again.
+func UnansweredStep(st *state.AppState, hostID string, run state.RunCall) (step HomeSetupStep, ok bool) {
+	return HomeSetupStep{
+		Key: "unanswered", Icon: "arrow.clockwise",
+		Title: "The machine didn't answer", Hint: "Projects on " + st.HostDisplayName(hostID) + " don't show. Try again",
+		Do: func() { st.ReadProjects(run) },
+	}, st.ProjectsUnanswered(hostID)
+}
+
 // HomeSetupSteps are the steps that the machine hostID still needs, and those
 // that are done. The functions do what the steps say.
 func HomeSetupSteps(st *state.AppState, hostID string, addProject, connectProvider, write func()) []HomeSetupStep {
@@ -357,37 +367,44 @@ func renderHomeSetup(steps []HomeSetupStep) {
 			})
 		})
 		for _, step := range steps {
-			row := theme.ListRow("home-setup-"+step.Key, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).
-				Style(style.Padding(0, theme.Space8), style.Gap(theme.Space12)).
-				Label(step.Title)
-			if step.Do != nil {
-				row.OnClick(step.Do)
-			}
-			row.Children(func() {
-				icon, tone := step.Icon, theme.ToneAccent
-				titleCol := style.Palette.Text
-				if step.Key == "project" {
-					tone = theme.ToneInfo
-				}
-				if step.Done {
-					icon, tone, titleCol = "checkmark", theme.ToneSuccess, style.Palette.TextMuted
-				}
-				ui.Dynamic(func() {
-					tint := theme.Current().Tone(tone)
-					ui.Box().Style(
-						style.Width(theme.SizeDefault.Height()), style.Height(theme.SizeDefault.Height()),
-						style.Radius(theme.ControlRadius), style.Align(style.Center), style.Justify(style.Center),
-						style.NoShrink(true), style.Background(tint.Soft),
-					).Children(func() { theme.Icon(icon, theme.IconRow, tint.Ink) })
-				})
-				theme.Label(theme.BodyStrong, step.Title, titleCol).Style(style.Width(148), style.SingleLine(true), style.NoShrink(true))
-				theme.Label(theme.Small, step.Hint, style.Palette.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Shrink(1))
-				if step.Done {
-					theme.Label(theme.Readout, "Done", style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))
-				} else {
-					theme.Icon("chevron.right", 12, style.Palette.TextMuted)
-				}
-			})
+			renderHomeStep(step)
+		}
+	})
+}
+
+func renderHomeStep(step HomeSetupStep) {
+	row := theme.ListRow("home-setup-"+step.Key, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).
+		Style(style.Padding(0, theme.Space8), style.Gap(theme.Space12)).
+		Label(step.Title)
+	if step.Do != nil {
+		row.OnClick(step.Do)
+	}
+	row.Children(func() {
+		icon, tone := step.Icon, theme.ToneAccent
+		titleCol := style.Palette.Text
+		if step.Key == "project" {
+			tone = theme.ToneInfo
+		}
+		if step.Done {
+			icon, tone, titleCol = "checkmark", theme.ToneSuccess, style.Palette.TextMuted
+		}
+		ui.Dynamic(func() {
+			tint := theme.Current().Tone(tone)
+			ui.Box().Style(
+				style.Width(theme.SizeDefault.Height()), style.Height(theme.SizeDefault.Height()),
+				style.Radius(theme.ControlRadius), style.Align(style.Center), style.Justify(style.Center),
+				style.NoShrink(true), style.Background(tint.Soft),
+			).Children(func() { theme.Icon(icon, theme.IconRow, tint.Ink) })
+		})
+		title := theme.Label(theme.BodyStrong, step.Title, titleCol).Style(style.SingleLine(true))
+		if title.Style(style.NoShrink(true)); step.Key != "unanswered" { // which is alone
+			title.Style(style.Width(148))
+		}
+		theme.Label(theme.Small, step.Hint, style.Palette.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Shrink(1))
+		if step.Done {
+			theme.Label(theme.Readout, "Done", style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))
+		} else {
+			theme.Icon("chevron.right", 12, style.Palette.TextMuted)
 		}
 	})
 }

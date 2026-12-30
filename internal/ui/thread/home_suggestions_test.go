@@ -99,3 +99,30 @@ func TestHomeSetupChecklist(t *testing.T) {
 		t.Fatalf("expected the models settings section, got %+v", r)
 	}
 }
+
+// Nobody knows what a machine lacks that didn't answer the hub.
+func TestHomeOfAMachineThatDidNotAnswer(t *testing.T) {
+	st, _ := homeTestState()
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
+		protocol.Host{ID: "studio", Name: "Studio", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	st.SetProjects(protocol.ProjectListResult{Unanswered: []string{"attic"}})
+	tt := homeTester(st)
+	click := func(name string) {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatalf("%v; texts=%q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("Host: " + st.HostDisplayName(""))
+	click("Attic")
+	if tt.HasText("Get started") || !tt.HasText("The machine didn't answer") || !tt.HasText("Projects on Attic don't show. Try again") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	st.SetProjects(protocol.ProjectListResult{Unanswered: []string{}})
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if !tt.HasText("Get started") || tt.HasText("The machine didn't answer") {
+		t.Fatalf("after it answered: %q", tt.Texts())
+	}
+}

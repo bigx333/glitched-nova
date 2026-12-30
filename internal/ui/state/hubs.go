@@ -271,7 +271,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.todoEdits, s.todoErrors = nil, nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false
-	s.ProjectsListed = false
+	s.ProjectsListed, s.projectsUnanswered, s.readingProjects = false, nil, false
 	s.ProvidersLoading = false
 	s.CLIUpdates = nil
 	s.CLIUpdatesLoading = false

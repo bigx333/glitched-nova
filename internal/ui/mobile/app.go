@@ -2128,7 +2128,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
-			st.Projects, st.ProjectsListed = projectsRes.Projects, true
+			st.SetProjects(projectsRes)
 		}
 		if gotCaptains {
 			st.Captains = captainsRes.Captains

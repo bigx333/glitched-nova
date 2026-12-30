@@ -646,6 +646,9 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	if len(allProjs.Projects) < 2 {
 		t.Fatalf("expected >=2 aggregated projects, got %d: %+v", len(allProjs.Projects), allProjs.Projects)
 	}
+	if allProjs.Unanswered == nil || len(allProjs.Unanswered) != 0 {
+		t.Fatalf("both answered, but unanswered is %#v", allProjs.Unanswered)
+	}
 
 	// Aggregated provider.list returns providers from BOTH local and Peer B!
 	allProvs, err := hubClient.ProviderList(ctx)

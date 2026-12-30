@@ -3092,6 +3092,25 @@ func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 	return s.notAskedYet(ctx, out)
 }
 
+// hostsBut returns the IDs of the other machines in use that didn't answer,
+// also of those that weren't asked. It is nil only if they aren't known.
+func (s *Server) hostsBut(ctx context.Context, answered []string) []string {
+	out := []string{}
+	if s.hosts == nil {
+		return out
+	}
+	all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
+	if err != nil {
+		return nil
+	}
+	for _, h := range all {
+		if !h.IsLocal && h.Enabled && !slices.Contains(answered, h.ID) {
+			out = append(out, h.ID)
+		}
+	}
+	return out
+}
+
 func (s *Server) rememberRemoteThread(threadID, hostID string) {
 	if threadID == "" || !s.isRemoteHost(hostID) {
 		return

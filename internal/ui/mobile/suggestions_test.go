@@ -137,6 +137,18 @@ func TestPhoneGetsStarted(t *testing.T) {
 	if tt.HasText("Continue last thread") || !tt.HasText("Jump back in") {
 		t.Errorf("a machine without a project: %q", tt.Texts())
 	}
+	st.SetProjects(protocol.ProjectListResult{Unanswered: []string{"host-boat-1"}})
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	if tt.HasText("Get started") || !tt.HasText("The machine didn't answer") || !tt.HasText("Jump back in") {
+		t.Errorf("a machine that didn't answer: %q", tt.Texts())
+	}
+	st.SetProjects(protocol.ProjectListResult{Unanswered: []string{}})
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	if !tt.HasText("Get started") {
+		t.Errorf("a machine that answered that it has none: %q", tt.Texts())
+	}
 	st.Threads = nil
 	st.Touch(state.DomainThreads)
 	sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)

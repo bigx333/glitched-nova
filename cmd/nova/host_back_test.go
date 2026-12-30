@@ -167,6 +167,7 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				}
 				eventually("new title", func() bool { return tt.HasText("Renamed") })
 			}
+			st.SetProjects(protocol.ProjectListResult{Unanswered: []string{host.ID}}) // as if it had been away
 			if tc.anew {
 				if _, err := onHub.HostDisconnect(ctx, host.ID); err != nil {
 					t.Fatal(err)
@@ -178,6 +179,7 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				proxy.drop()
 			}
 			eventually("second reply", func() bool { return tt.HasText("Second reply") })
+			eventually("answer about the projects", func() bool { return st.ProjectsKnown(host.ID) })
 		})
 	}
 }

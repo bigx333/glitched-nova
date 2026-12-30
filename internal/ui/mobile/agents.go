@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 func renderAgentsTab(st *state.AppState, s *Shell) {
@@ -603,6 +604,10 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 						p := theme.Current()
 						projects := st.ProjectsForHost(s.NewCaptainHostID)
 						if len(projects) == 0 {
+							if step, ok := thread.UnansweredStep(st, s.NewCaptainHostID, phoneRunCall(st)); ok {
+								sheetInset().Style(style.Padding(0, ScreenMargin)).Children(func() { Group(func() { renderStep(step) }) })
+								return
+							}
 							Label(Body, "Add a project first to launch a Captain.", p.TextSecondary).Style(style.Padding(0, ScreenMargin+4))
 							return
 						}
@@ -717,7 +722,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		return
 	}
 	if projID == "" {
-		s.NewCaptainError = "Add a project first to launch a Captain."
+		s.NewCaptainError = st.NoProjects(hostID, "Add a project first to launch a Captain.")
 		s.touch()
 		return
 	}

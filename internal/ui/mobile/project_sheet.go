@@ -16,6 +16,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // --- Project & Host Bottom Sheet ---
@@ -335,6 +336,9 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 							s.closeProjectSheet()
 							st.Touch(state.DomainThreads, state.DomainData)
 						})
+					}
+					if step, ok := thread.UnansweredStep(st, curHostID, phoneRunCall(st)); ok && len(projects) == 0 {
+						renderStep(step)
 					}
 					for _, proj := range projects {
 						pr := proj

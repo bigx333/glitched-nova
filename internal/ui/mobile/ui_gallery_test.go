@@ -941,6 +941,10 @@ func mobileGalleryScenes() []mobileScene {
 			g.st.Projects, g.st.ProjectsListed = nil, true
 			g.st.Touch(state.DomainData)
 		}},
+		{name: "chat-new-unanswered", setup: unansweredScene(390, 844, false)},
+		{name: "chat-new-unanswered-small", setup: unansweredScene(320, 640, false)},
+		{name: "chat-new-unanswered-large", setup: unansweredScene(430, 932, false)},
+		{name: "projects-unanswered-small", setup: unansweredScene(320, 640, true)},
 		{name: "work-sheet", setup: workScene(390, 844, "")},
 		{name: "work-sheet-small", setup: workScene(320, 640, "")},
 		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
@@ -1801,4 +1805,20 @@ func seedGalContext(g *mobileGallery) {
 	th, _ := g.st.FindThread(galChat)
 	g.st.SetRateLimits([]protocol.ProviderRateLimits{{HostID: th.HostID, ProviderID: th.ProviderID,
 		Windows: []protocol.RateLimitWindow{{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)", WindowDurationMins: 300, UsedPercent: &full, ResetsAt: &reset, Status: protocol.RateLimitStatusRejected}}}})
+}
+
+// unansweredScene is a new chat on a machine that didn't tell the hub its
+// projects, or the sheet of projects over it.
+func unansweredScene(w, h float32, sheet bool) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		newChatScene(w, h)(g)
+		id := "host-gal-gpu"
+		g.st.SetProjects(protocol.ProjectListResult{Projects: g.st.ProjectsForHost(""), Unanswered: []string{id}})
+		g.sh.DraftHostID, g.sh.DraftProjectID = id, ""
+		if sheet {
+			g.sh.ProjectSheetOpen = true
+			g.sh.projectSheetSig.Set(true)
+		}
+		g.st.Touch(state.DomainData)
+	}
 }

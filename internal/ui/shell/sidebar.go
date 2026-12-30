@@ -2146,7 +2146,11 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				st.MoveThreadToProject(shellRunCall(st), threadID, "", "scratch", "", "", nil)
 			})
 		} else if len(st.Projects) == 0 {
-			m.Item("No projects").Disabled(true)
+			none := "No projects"
+			if names := st.UnansweredNames(); names != "" {
+				none = names + " didn't answer"
+			}
+			m.Item(none).Disabled(true)
 		}
 	})
 	makeCaptainItem(m, st, threadID)

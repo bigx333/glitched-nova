@@ -379,9 +379,21 @@ func renderProjectsList(st *state.AppState, q func() string, pal *ui.Memo[theme.
 		}
 		return out
 	}
-	ui.DynamicOn(func() bool { return len(projects()) == 0 }, func(empty bool) {
+	type listKey struct {
+		empty      bool
+		unanswered string
+	}
+	ui.DynamicOn(func() listKey { return listKey{len(projects()) == 0, st.UnansweredNames()} }, func(now listKey) {
 		setCard("proj-list-card", func() {
-			if empty {
+			if now.empty && now.unanswered != "" {
+				theme.EmptyState("folder", now.unanswered+" didn't answer", "What projects are there isn't known. No other machine has any.",
+					func() {
+						setPrimaryButton("proj-read-again", "arrow.clockwise", "Try Again", func() { st.ReadProjects(st.RunBackend) })
+						setButton("proj-open-add-modal", "plus", "Add Project", false, openAddModal)
+					})
+				return
+			}
+			if now.empty {
 				theme.EmptyState("folder", "No projects linked",
 					"Add a local repository or clone from GitHub to configure setup scripts, environment variables, and git worktrees.",
 					func() { setPrimaryButton("proj-open-add-modal", "plus", "Add Project", openAddModal) })

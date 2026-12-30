@@ -422,6 +422,8 @@ type AppState struct {
 	HostProviders           map[string][]protocol.ProviderInfo
 	ProvidersLoaded         bool
 	ProjectsListed          bool // the hub has said which projects there are
+	projectsUnanswered      []string // see protocol.ProjectListResult
+	readingProjects         bool // for the user, see ReadProjects
 	ProvidersLoading        bool
 	CLIUpdates              []protocol.CLIUpdateStatus
 	CLIUpdatesLoading       bool
