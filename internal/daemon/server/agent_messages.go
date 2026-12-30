@@ -25,7 +25,7 @@ var errSenderGone = errors.New("The sender was deleted, or the thread left the c
 // notifyOrKeep sends an agent's message to a thread on hostID, or keeps it if
 // that is a sandbox that sleeps or can't be reached.
 func (s *Server) notifyOrKeep(ctx context.Context, hostID, commandID string, p protocol.ThreadNotifyParams) (any, error) {
-	m := store.WaitingMessage{HostID: hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p},
+	m := store.WaitingMessage{HostID: hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p, Crew: s.sharedCrew(ctx, p.FromThreadID, p.ThreadID)},
 		Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: cmp.Or(commandID, "agt_"+uuid.NewString())}}
 	if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil {
 		return nil, err
@@ -68,7 +68,6 @@ func (s *Server) sendAgentMessage(ctx context.Context, m *store.WaitingMessage) 
 // keepAgentMessage keeps m, unless the same one from the same sender waits.
 func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (res protocol.ThreadNotifyResult, err error) {
 	ctx = context.WithoutCancel(ctx)
-	m.Agent.Crew = s.sharedCrew(ctx, m.Agent.FromThreadID, m.Params.ThreadID)
 	m.Shown = protocol.QueuedMessage{ID: m.Params.CommandID, ThreadID: m.Params.ThreadID, Mode: protocol.QueuedMessageModeWaiting, CreatedAt: time.Now().UTC(),
 		Text: "From " + cmp.Or(m.Agent.FromTitle, m.Agent.FromThreadID, "an agent") + ": " + m.Agent.Summary}
 	unlock, err := s.engine.LockThread(ctx, m.Params.ThreadID)

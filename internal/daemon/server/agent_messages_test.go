@@ -496,7 +496,7 @@ func TestNoticeStaysWhenItsMachineFails(t *testing.T) {
 				if err != nil || m == nil {
 					t.Fatalf("it is gone: %v", err)
 				}
-				return c.retry && m.Shown.Error != "" || !c.retry && m.Sends > 0
+				return c.retry && m.Shown.Error != "" || !c.retry && m.Sends > 1 // The first got its answer.
 			})
 			sql(c.mend)
 			if c.retry {
