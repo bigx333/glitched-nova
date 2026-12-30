@@ -2,6 +2,7 @@ package shell_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sort"
 	"sync"
@@ -29,8 +30,19 @@ func (b *reorderBackend) UpdateSettings(_ context.Context, p protocol.AppPrefere
 	return p, nil
 }
 
-// Call takes every change, as moving a thread to a folder.
-func (b *reorderBackend) Call(context.Context, string, any, any) error { return nil }
+// Call takes every change, as moving a thread to a folder, and notes an order.
+func (b *reorderBackend) Call(_ context.Context, method string, params, _ any) error {
+	if method == protocol.MethodSettingsUpdate {
+		var p protocol.AppPreferences
+		if err := json.Unmarshal(params.(protocol.SettingsUpdateParams).Patch, &p); err != nil {
+			return err
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.saved = append(b.saved, p.SidebarThreadOrder)
+	}
+	return nil
+}
 
 // lastSaved returns the last persisted sidebar order and how many saves ran.
 func (b *reorderBackend) lastSaved() ([]string, int) {

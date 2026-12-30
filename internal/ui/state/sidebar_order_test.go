@@ -114,6 +114,19 @@ func TestSidebarOrderOfAnotherDeviceDuringASave(t *testing.T) {
 	read("the next one", last, last)
 }
 
+// Another setting was changed just before a move, and is saved after it. The hub
+// isn't sent the order that it was saved with, so that isn't what the hub has.
+func TestOlderPreferencesDoNotUndoTheOrder(t *testing.T) {
+	s := NewAppState(prefsHub{})
+	order := func(ids ...string) protocol.AppPreferences { return protocol.AppPreferences{SidebarThreadOrder: ids} }
+	s.ApplyHubPreferences(order("b", "a"), s.PreferencesSeq())
+	s.SavePreferences(order("a", "b")) // what waited
+	s.ApplyHubPreferences(order("c", "b", "a"), s.PreferencesSeq())
+	if got := s.Preferences.SidebarThreadOrder; !slices.Equal(got, []string{"c", "b", "a"}) {
+		t.Errorf("another device's order isn't taken: %v", got)
+	}
+}
+
 // A save that is dropped by a switch of hubs doesn't hold the order of the next.
 func TestSidebarOrderAfterASwitchDuringASave(t *testing.T) {
 	hub := &patchHub{slowHub: newSlowHub(), patches: make(chan string, 8)}

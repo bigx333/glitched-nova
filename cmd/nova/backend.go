@@ -1180,7 +1180,8 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 	}
 	raw, err := json.Marshal(struct {
 		protocol.AppPreferences
-		WorktreeFolder *string `json:"worktreeFolder,omitempty"` // left out: SetWorktreeFolder
+		WorktreeFolder     *string   `json:"worktreeFolder,omitempty"`     // left out: SetWorktreeFolder
+		SidebarThreadOrder *[]string `json:"sidebarThreadOrder,omitempty"` // left out: MoveSidebarThread
 	}{AppPreferences: prefs})
 	if err != nil {
 		return protocol.AppPreferences{}, fmt.Errorf("marshal preferences: %w", err)

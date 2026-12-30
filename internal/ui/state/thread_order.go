@@ -218,8 +218,8 @@ func (s *AppState) SavePreferences(prefs protocol.AppPreferences) { s.SavePrefer
 // SavePreferencesThen saves prefs and tells done how it went, on the UI
 // thread. A failure is always said; what was chosen stays, and goes with the
 // next save. The hub shown now gets it, or none if another one is shown before
-// it is sent; done isn't told after such a switch. The worktree folder doesn't
-// go along: see SaveWorktreeFolder.
+// it is sent; done isn't told after such a switch. The worktree folder and the
+// sidebar's order don't go along: see SaveWorktreeFolder and MoveSidebarThread.
 func (s *AppState) SavePreferencesThen(prefs protocol.AppPreferences, done func(error)) {
 	if s == nil || s.Backend == nil {
 		return
@@ -294,7 +294,8 @@ func (s *AppState) preferencesSaved(save *prefsSave, err error) {
 		s.Touch(DomainData)
 	case err == nil:
 		if s.hubPrefs != nil {
-			save.prefs.WorktreeFolder = s.hubPrefs.WorktreeFolder // not sent
+			save.prefs.WorktreeFolder = s.hubPrefs.WorktreeFolder // not sent, nor is the order
+			save.prefs.SidebarThreadOrder = s.hubPrefs.SidebarThreadOrder
 		}
 		s.hubPrefs = &save.prefs
 	case len(save.done) > 0 || !errors.Is(err, ErrBackendUnavailable):

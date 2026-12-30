@@ -106,17 +106,23 @@ func clonePreferences(prefs protocol.AppPreferences) *protocol.AppPreferences {
 }
 
 // MoveInSidebarOrder moves a thread or Captain within shown, the IDs of a list
-// that may have only some of a group, as ReorderSidebarThread does. It has the
-// hub keep that order, and none of the other preferences, which another device
-// may have changed. The order shows at once. If the hub doesn't take it, what it
-// has shows again, and failed is told.
+// that may have only some of a group. The others keep their places. See
+// MoveSidebarThread.
 func (s *AppState) MoveInSidebarOrder(shown []string, id, target string, edge ThreadDropEdge, isCaptain bool, failed func(error)) {
+	s.MoveSidebarThread(s.WithHiddenSiblings(shown, isCaptain), id, target, edge, isCaptain, false, failed)
+}
+
+// MoveSidebarThread moves a thread or Captain as ReorderSidebarThread does, and
+// has the hub keep that order, and none of the other preferences, which another
+// device may have changed. No other save has the order. It shows at once. If the
+// hub doesn't take it, what it has shows again, and failed is told.
+func (s *AppState) MoveSidebarThread(groupIDs []string, id, target string, edge ThreadDropEdge, isCaptain, forceRank bool, failed func(error)) {
 	if s.prefsAwaited { // the order here isn't the hub's
 		failed(fmt.Errorf("the hub's settings are not loaded yet: %w", ErrBackendUnavailable))
 		return
 	}
 	was := s.Preferences.SidebarThreadOrder
-	if s.ReorderSidebarThread(s.WithHiddenSiblings(shown, isCaptain), id, target, edge, isCaptain, false) {
+	if s.ReorderSidebarThread(groupIDs, id, target, edge, isCaptain, forceRank) {
 		s.saveSidebarOrder(was, failed)
 	}
 }
