@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // threadMenu is the sheet with what can be done to a thread. Holding its row
@@ -168,6 +170,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	if _, root := panes.ThreadFolder(st, id); root != "" {
 		rows = append(rows, threadMenuRow{key: "diffs", title: "Diffs", icon: "doc.on.doc", do: func() { s.openPage(diffsPage, id) }})
 		rows = append(rows, threadMenuRow{key: "files", title: "Files", icon: "folder", do: func() { s.openFiles(id) }})
+		if projectOfThread(st, id) >= 0 {
+			rows = append(rows, threadMenuRow{key: "setup", title: "Setup", icon: "wrench.and.screwdriver", do: func() { s.openPage(setupPage, id) }})
+		}
 	}
 	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {
@@ -252,14 +257,21 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 		pg.rows = append(pg.rows, threadMenuRow{key: "project-" + pr.ID, title: pr.Name, icon: "folder", checked: in, more: func() *threadMenuPage {
 			mode := func(key, title string) threadMenuRow {
 				return threadMenuRow{key: "mode-" + key, title: title, icon: "folder", checked: in && th.WorktreeMode == key, do: func() {
-					st.MoveThreadToProject(run, th.ID, pr.ID, key, pr.DefaultBranch)
+					st.MoveThreadToProject(run, th.ID, pr.ID, key, "", pr.DefaultBranch, nil)
 				}}
 			}
-			return &threadMenuPage{title: pr.Name, rows: []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}}
+			rows := []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}
+			host, _ := panes.ThreadFolder(st, th.ID)
+			for _, wt := range worktreesFor(st, protocol.ThreadCreateParams{HostID: host, ProjectID: pr.ID}) {
+				rows = append(rows, threadMenuRow{key: "wt-" + cmp.Or(wt.ID, wt.Path), title: thread.WorktreeShortName(wt), subtitle: cmp.Or(wt.Branch, wt.Path), icon: "arrow.triangle.branch", checked: th.WorktreePath == wt.Path, do: func() {
+					st.MoveThreadToProject(run, th.ID, pr.ID, "existing_worktree", wt.Path, wt.Branch, nil)
+				}})
+			}
+			return &threadMenuPage{title: pr.Name, rows: rows}
 		}})
 	}
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
-		st.MoveThreadToProject(run, th.ID, "", "scratch", "")
+		st.MoveThreadToProject(run, th.ID, "", "scratch", "", "", nil)
 	}})
 	return pg
 }

@@ -228,6 +228,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.Captains = nil
 	s.UnrecordedCaptains = nil
 	s.CaptainRosters = nil
+	s.branchSwitches = nil
 	s.rosterApplied = nil
 	s.rosterListed = nil
 	s.rosterFloor = s.rosterGen.Load()
@@ -270,6 +271,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.todoEdits, s.todoErrors = nil, nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false
+	s.ProjectsListed = false
 	s.ProvidersLoading = false
 	s.CLIUpdates = nil
 	s.CLIUpdatesLoading = false
