@@ -2,8 +2,10 @@ package state
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -235,3 +237,47 @@ func (s *AppState) IssueLabelsOf(ids []string) []protocol.IssueLabel {
 
 // IssuePrompt is what a new thread about an issue begins with.
 func IssuePrompt(iss *protocol.Issue) string { return iss.Code + ": " + iss.Title }
+
+// AskDeleteIssues deletes issues once the user agrees, and then runs agreed.
+// Those that the hub doesn't delete stay.
+func (s *AppState) AskDeleteIssues(ids []string, agreed func()) {
+	ids = slices.Clone(ids)
+	if len(ids) == 0 || s.Backend == nil {
+		return
+	}
+	epoch := s.HubEpoch()
+	hub, run := s.OnHub(s.runAsync)
+	s.Modal = &ModalState{
+		Kind:         "confirm",
+		Title:        "Delete " + issueCount(len(ids)) + "?",
+		Body:         "This removes the selected issues permanently.",
+		ConfirmLabel: "Delete",
+		Danger:       true,
+		OnConfirm: func() {
+			if epoch != s.HubEpoch() {
+				return
+			}
+			agreed()
+			var gone []string
+			run(time.Minute, func(ctx context.Context) (problem error) {
+				for _, id := range ids {
+					if err := hub.Call(ctx, protocol.MethodIssueDelete, protocol.IDParams{ID: id}, nil); err != nil {
+						problem = err
+					} else {
+						gone = append(gone, id)
+					}
+				}
+				return problem
+			}, func(err error) {
+				s.Issues = slices.DeleteFunc(slices.Clone(s.Issues), func(iss protocol.Issue) bool { return slices.Contains(gone, iss.ID) })
+				s.Touch(DomainData)
+				if err != nil {
+					s.PushToast(ToastError, fmt.Sprintf("Not deleted: %d of %s", len(ids)-len(gone), issueCount(len(ids))), err.Error())
+					return
+				}
+				s.PushToast(ToastInfo, "Deleted issues", "Removed "+issueCount(len(gone)))
+			})
+		},
+	}
+	s.Touch(DomainModal)
+}
