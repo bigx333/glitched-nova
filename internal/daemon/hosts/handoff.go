@@ -529,7 +529,10 @@ func archiveSource(ctx context.Context, localStore *store.Store, runs LocalRuns,
 	} else if lastMessageID(now) != last {
 		return changed
 	}
-	_, err := srcClient.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: threadID, Value: true, IfLastMessage: &last})
+	now, err := srcClient.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: threadID, Value: true, IfLastMessage: &last})
+	if err == nil && !now.Archived { // Somebody has brought it back already.
+		return changed
+	}
 	return err
 }
 
