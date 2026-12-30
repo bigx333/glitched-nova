@@ -1351,7 +1351,11 @@ type GitDiffParams struct {
 }
 
 type GitDiffResult struct {
-	Scope    DiffScope  `json:"scope"`
+	Scope DiffScope `json:"scope"`
+	// Top is the physical path of the repository, from which Files are named, and
+	// Folder is where the folder asked for is in it. Older hubs send neither.
+	Top      string     `json:"top,omitempty"`
+	Folder   string     `json:"folder,omitempty"`
 	FromSHA  string     `json:"fromSha,omitempty"`
 	ToSHA    string     `json:"toSha,omitempty"`
 	Files    []DiffFile `json:"files"`

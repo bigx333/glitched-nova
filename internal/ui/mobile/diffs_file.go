@@ -3,7 +3,7 @@ package mobile
 import (
 	"fmt"
 	"path"
-	"slices"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -29,16 +29,16 @@ type diffsLines struct {
 
 // renderDiffsFile shows one changed file. A tap or a drag on the numbers of its
 // lines chooses what the buttons below are about.
-func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes, threadID, name string, asleep func() bool, load func()) {
+func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes, threadID, name string, byAgent bool, asleep func() bool, load func()) {
 	review := d.review(threadID)
 	chosen, reading := ui.NewSignal(diffsLines{}), ui.NewSignal(panes.DiffComment{})
 	var view *editor.DiffState
 	file := func() (protocol.DiffFile, bool) {
 		_ = ch.Rev.Get()
-		if i := slices.IndexFunc(ch.Files, func(f protocol.DiffFile) bool { return f.Path == name }); i >= 0 {
-			return ch.Files[i], true
+		if byAgent {
+			return ch.AgentFile(st, threadID, name)
 		}
-		return protocol.DiffFile{Path: name}, false
+		return ch.File(name)
 	}
 	// shown reports whether to show the file, and not why it can't be.
 	shown := func() bool {
@@ -58,7 +58,12 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 		})
 		theme.Divider()
 		ui.Show(shown, func() {
-			changedFileDiff(st, file, func(f protocol.DiffFile) *editor.DiffState {
+			changedFileDiff(st, file, func() (string, string) {
+				if f, _ := file(); !filepath.IsLocal(f.Path) {
+					return "No changes to show", "This file isn’t among this thread’s changes."
+				}
+				return changedNoMore, "It was committed or undone since."
+			}, func(f protocol.DiffFile) *editor.DiffState {
 				v := review.OneColumn(f, diffsCommentHeight)
 				v.LineSelection = true
 				v.OnLineSelection = func(editor.DiffLineRange) {
@@ -80,7 +85,7 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 				ui.Dynamic(func() { renderDiffsEmpty(st, ch, threadID, asleep(), load) })
 			})
 		})
-		renderDiffsFileBar(st, s, d, ch, threadID, file, chosen, func() *editor.DiffState { return view })
+		renderDiffsFileBar(st, s, d, ch, threadID, file, byAgent, chosen, func() *editor.DiffState { return view })
 	})
 	ui.OnCleanup(func() { d.sheets[diffsNote].Set(false); d.sheets[diffsRead].Set(false) })
 	renderDiffsCommentSheet(st, d.sheets[diffsNote], review, threadID, func() {
@@ -127,7 +132,7 @@ func changeAt(v *editor.DiffState, l diffsLines) int {
 }
 
 // renderDiffsFileBar has what can be done with the lines that are chosen.
-func renderDiffsFileBar(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes, threadID string, file func() (protocol.DiffFile, bool), chosen *ui.Signal[diffsLines], view func() *editor.DiffState) {
+func renderDiffsFileBar(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes, threadID string, file func() (protocol.DiffFile, bool), byAgent bool, chosen *ui.Signal[diffsLines], view func() *editor.DiffState) {
 	review := d.review(threadID)
 	ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Background(func() style.Color { return theme.Current().Panel })).Children(func() {
 		theme.Divider()
@@ -165,7 +170,7 @@ func renderDiffsFileBar(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Chan
 					button("quote", "Add to chat", "", 1.2, !l.ok || review.Quote(f.Path, l.r) == "", func() {
 						s.addToChat(st, threadID, review.Quote(f.Path, l.r))
 					})
-					if ch.CanRevert(f) {
+					if ch.CanRevert(f, byAgent) {
 						n := changeAt(view(), l)
 						button("revert", "Revert", "Revert this change", 0.82, n < 0 || issuesOffline(st), func() {
 							h := view().Hunks()[n]

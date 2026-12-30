@@ -18,8 +18,12 @@ import (
 )
 
 // diffsPage shows what a thread changed, as the desktop's Diffs pane. Its item
-// is the thread's id, or that and "?" and the path of a changed file.
-const diffsPage = "diffs"
+// is the thread's id, or that and "?" and the path of a changed file. That is
+// for Changes.File, or after diffsByAgent for Changes.AgentFile.
+const (
+	diffsPage    = "diffs"
+	diffsByAgent = "/agent/" // The hub's paths don't begin with a slash.
+)
 
 func init() {
 	registerPage(phonePage{
@@ -96,14 +100,15 @@ func diffsWait(st *state.AppState, threadID string) bool {
 	return issuesOffline(st) || st.ThreadBoatStatus(threadID).DeferReads
 }
 
-// openDiffs opens the changes of a thread, at file if not "", as they are now:
+// openDiffs opens the changes of a thread, at the file that its agent calls name
+// if that isn't "", as they are now:
 // its agent may have changed more since the page was open.
-func (s *Shell) openDiffs(st *state.AppState, threadID, file string) {
+func (s *Shell) openDiffs(st *state.AppState, threadID, name string) {
 	if ui.Untrack(func() bool { return !diffsWait(st, threadID) }) {
 		perHub(s, newDiffsUI).of(threadID).Outdate()
 	}
-	if file != "" {
-		threadID += "?" + file
+	if name != "" {
+		threadID += "?" + diffsByAgent + name
 	}
 	s.openPage(diffsPage, threadID)
 }
@@ -111,6 +116,7 @@ func (s *Shell) openDiffs(st *state.AppState, threadID, file string) {
 func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 	d := perHub(s, newDiffsUI)
 	threadID, file, one := strings.Cut(id, "?")
+	file, byAgent := strings.CutPrefix(file, diffsByAgent)
 	ch := d.of(threadID)
 	asleep := func() bool { return diffsWait(st, threadID) }
 	load := func() {
@@ -128,7 +134,7 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 		}
 	})
 	if one {
-		renderDiffsFile(st, s, d, ch, threadID, file, asleep, load)
+		renderDiffsFile(st, s, d, ch, threadID, file, byAgent, asleep, load)
 		return
 	}
 	review := d.review(threadID)

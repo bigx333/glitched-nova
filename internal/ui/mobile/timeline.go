@@ -48,9 +48,8 @@ func (r *chatRows) add(key string, row chatRow) {
 }
 
 // buildChatRows returns the rows of a thread's chat, its groups of tool calls
-// closed. The desktop's cards of changed files are left out: the phone has
-// nowhere to open them. It keeps opened, the calls of the open groups, as calls
-// join a group or leave it to show as visuals.
+// closed. It keeps opened, the calls of the open groups, as calls join a group
+// or leave it to show as visuals.
 func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) chatRows {
 	rows := chatRows{byKey: map[string]chatRow{}}
 	add := rows.add
@@ -84,7 +83,7 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
-		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError:
+		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
 			if len(e.Items) > 0 { // a subagent; rowThinking stands for the agent itself
@@ -377,6 +376,10 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 
 // renderWorkRow draws the work that is not collapsed: cards and visuals.
 func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID string, e timeline.Entry) {
+	if e.Kind == timeline.KindDiffCard {
+		renderDiffCard(st, s, threadID, e)
+		return
+	}
 	if len(e.Items) == 0 {
 		return
 	}
