@@ -2336,15 +2336,14 @@ func refreshAll(st *state.AppState, s *Shell) {
 		return nil
 	}, func(_ error) {
 		if gotThreads {
-			st.Threads = threadsRes.Threads
-			st.ThreadsSeq++
+			st.ShowThreads(threadsRes.Threads)
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
 			st.ShowProjects(projectsRead, projectsRes)
 		}
 		if gotCaptains {
-			st.Captains = captainsRes.Captains
+			st.ShowCaptains(captainsRes.Captains)
 		}
 		if gotProv {
 			st.SetProviders(provRes.Providers)

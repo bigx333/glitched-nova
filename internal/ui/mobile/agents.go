@@ -703,7 +703,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 						edgeScroll(ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)).Key("mobile-cap-proj-scroll"), ScreenMargin, 8, func() {
 							for _, pr := range projects {
 								proj := pr
-								lbl := nonEmpty(proj.Name, proj.RootPath)
+								lbl := st.ProjectLabel(proj)
 								renderMobileCaptainPill("cap-proj-"+proj.ID, "Project "+lbl, lbl, s.NewCaptainProjectID == proj.ID, func() {
 									s.NewCaptainProjectID = proj.ID
 									s.NewCaptainError = ""
@@ -850,6 +850,9 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		return
 	}
 	p := s.newCaptainParams(st)
+	if st.IsCloudProviderHost(hostID) { // As thread.launchBranch.
+		p.BaseBranch = s.NewCaptainWork.on(st, protocol.ThreadCreateParams{HostID: hostID, ProjectID: projID}).BaseBranch
+	}
 	params := protocol.CaptainCreateParams{
 		Title:          title,
 		HostID:         hostID,

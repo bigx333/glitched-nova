@@ -67,7 +67,7 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 						})
 						for _, pr := range st.Projects {
 							id := pr.ID
-							m.Item(pr.Name).Radio(cur == id).OnClick(func() {
+							m.Item(pr.Name).Subtitle(st.ProjectPlace(pr)).Radio(cur == id).OnClick(func() {
 								ts.ProjectFilter.Set(id)
 							})
 						}

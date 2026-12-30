@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -67,21 +66,20 @@ const (
 type Session struct {
 	mu sync.Mutex
 
-	termPtr        *terminal.Terminal
-	attachGen      uint64
-	cancel         context.CancelFunc // ends an attach to a shell that exists
-	ready          readiness
-	bracketedPaste bool
-	pendingCmd     string
-	hasPendingCmd  bool
-	wantFocus      bool
-	readyTimer     *time.Timer
-	readyTimerGen  uint64
-	root           string
-	hostID         string
-	attempted      bool
-	holds          int        // of Ctrl so far
-	keys           *shellKeys // of Term's link, or nil
+	termPtr       *terminal.Terminal
+	attachGen     uint64
+	cancel        context.CancelFunc // ends an attach to a shell that exists
+	ready         readiness
+	pendingCmd    string
+	hasPendingCmd bool
+	wantFocus     bool
+	readyTimer    *time.Timer
+	readyTimerGen uint64
+	root          string
+	hostID        string
+	attempted     bool
+	holds         int        // of Ctrl so far
+	keys          *shellKeys // of Term's link, or nil
 
 	Term       *ui.Signal[*terminal.Terminal]
 	ID         *ui.Signal[string] // the daemon's, of the shell
@@ -201,7 +199,6 @@ func (s *Session) detach(clearPending bool) {
 	s.attachGen++
 	s.stopReadyTimerLocked()
 	s.ready = waiting
-	s.bracketedPaste = false
 	if clearPending {
 		s.pendingCmd = ""
 		s.hasPendingCmd = false
@@ -288,7 +285,6 @@ func (s *Session) flush(c *ui.Context) {
 		return
 	}
 	cmd := s.pendingCmd
-	bracketed := s.bracketedPaste
 	wantFocus := s.wantFocus
 	t := s.termPtr
 	s.pendingCmd = ""
@@ -300,13 +296,10 @@ func (s *Session) flush(c *ui.Context) {
 		return
 	}
 
-	payload := cmd
-	if !bracketed && strings.ContainsAny(payload, "\r\n") {
-		payload = state.FormatForPlainTerminal(payload)
-	}
-	payload = strings.TrimRight(payload, "\r\n")
-	if payload != "" {
-		t.Paste(payload)
+	// Never a line break, also in bracketed paste mode: the shell can leave that
+	// at any time, and one that is shown again first plays back when it did.
+	if line := state.FormatForPlainTerminal(cmd); line != "" {
+		t.Paste(line)
 	}
 	if wantFocus {
 		focusFn := func() {
@@ -337,7 +330,6 @@ func (s *Session) Attach(t Target) {
 	gen := s.attachGen
 	s.stopReadyTimerLocked()
 	s.ready = waiting
-	s.bracketedPaste = false
 	if s.cancel != nil {
 		s.cancel()
 		s.cancel = nil
@@ -409,7 +401,6 @@ func (s *Session) Attach(t Target) {
 						s.mu.Unlock()
 						return
 					}
-					s.bracketedPaste = bracketed
 					if bracketed {
 						s.ready = readyBracket
 						s.stopReadyTimerLocked()

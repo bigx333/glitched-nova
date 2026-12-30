@@ -114,7 +114,7 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 		// covers a Captain the shared sync hasn't reached yet.
 		roster, shared := st.CaptainRosters[threadID]
 		if !shared {
-			roster = os.crew
+			_, roster = st.CrewReadOf(threadID)
 		}
 		crew := mergeCaptainCrew(threadID, crewIDs, roster, st.Threads)
 		archived := st.ArchivedCrewOf(threadID)
@@ -141,12 +141,19 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 	type fetchKey struct {
 		members  string
 		deferred bool
+		done     bool   // whether archived crew are listed now
+		seq      uint64 // of the hub's threads
 	}
 	ui.Watch(func() fetchKey {
 		_ = st.Track(state.DomainData)
 		_ = st.Track(state.DomainConnection)
-		return fetchKey{view.Get().members, st.ReadsDeferred(threadID)}
-	}, func(k, _ fetchKey) {
+		_ = st.Track(state.DomainThreads)
+		v := view.Get()
+		return fetchKey{v.members, st.ReadsDeferred(threadID), v.Filter == state.CrewDone || !v.ShowFilter, st.ThreadsSeq}
+	}, func(k, was fetchKey) {
+		if k.done && (!was.done || k.seq != was.seq) {
+			fresh = true // One may be back that no list has.
+		}
 		st.LoadArchivedCrew(threadID, k.members, fresh)
 		fresh = k.deferred || fresh && k.members == ""
 	})

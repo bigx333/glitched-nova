@@ -2464,7 +2464,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 							return err
 						}
 						if res.ImportedCount > 0 {
-							if tl, err := hub.ListThreads(ctx, protocol.ThreadListParams{IncludeArchived: true}); err == nil {
+							if tl, err := hub.ListThreads(ctx, protocol.ThreadListParams{Limit: 500}); err == nil {
 								refreshedThreads = tl
 								threadsOK = true
 							}
@@ -2493,7 +2493,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 						}
 						ss.ImportSelected.Clear()
 						if threadsOK && len(refreshedThreads.Threads) > 0 {
-							st.Threads = refreshedThreads.Threads
+							st.ShowThreads(refreshedThreads.Threads)
 							st.Touch(state.DomainThreads)
 						}
 						ss.importRev.Set(ss.importRev.Peek() + 1)
