@@ -364,6 +364,14 @@ func (by agentCaller) mayReport(t callTarget, advice string) error {
 	return by.mayDrive(t, advice)
 }
 
+// mayStart is mayDrive for starting a thread for t.
+func (by agentCaller) mayStart(t callTarget, advice string) error {
+	if t.ID != "" && !t.Found {
+		return forbidden("parent thread %q not found", t.ID)
+	}
+	return by.mayDrive(t, advice)
+}
+
 // mayManage is mayDrive for the parent of a subagent. An agent works on the host
 // of its own thread, so one elsewhere isn't its.
 func (by agentCaller) mayManage(t callTarget, advice string) error {
@@ -388,7 +396,7 @@ var actsOn = map[string]struct {
 	protocol.MethodThreadUpdate:  {[]string{"id"}, agentCaller.mayDrive, "change it"},
 	// A child reports to its parent and shares its Captain's crew, so naming a
 	// thread with more rights would be a way to have that one work.
-	protocol.MethodThreadCreate:    {[]string{"parentThreadId", "captainId"}, agentCaller.mayDrive, "start it there"},
+	protocol.MethodThreadCreate:    {[]string{"parentThreadId", "captainId"}, agentCaller.mayStart, "start it there"},
 	protocol.MethodSubagentDraft:   {[]string{"parentThreadId"}, agentCaller.mayManage, "start it there"},
 	protocol.MethodSubagentStart:   {[]string{"parentThreadId"}, agentCaller.mayManage, "start it there"},
 	protocol.MethodSubagentMessage: {[]string{"parentThreadId"}, agentCaller.mayManage, "start it there"},
@@ -411,7 +419,9 @@ func (s *Server) resolveTargets(ctx context.Context, req protocol.Request) (cont
 	by := agentCaller{ID: own.ID, ParentID: own.ParentThreadID, CaptainID: s.crewCaptainOf(ctx, own), Mode: s.agentCeiling(ctx)}
 	var found []callTarget
 	for _, name := range call.params {
-		found = append(found, s.resolveTarget(ctx, ids[name], req.Method == protocol.MethodThreadCreate))
+		// The new thread gets no more access than the first of these has now.
+		first := req.Method == protocol.MethodThreadCreate && len(found) == slices.IndexFunc(call.params, func(name string) bool { return strings.TrimSpace(ids[name]) != "" })
+		found = append(found, s.resolveTarget(ctx, ids[name], first))
 	}
 	return context.WithValue(ctx, callTargetsKey{}, found), func() error {
 		for _, t := range found {

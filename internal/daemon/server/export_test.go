@@ -322,11 +322,20 @@ func (s *Server) WaitingForCollection(hostID string) int {
 }
 
 // ResolveTargets finds the threads of an agent's call as if it had just come in.
-// It returns the check, and the function that carries the call out.
+// It returns the check, and the function that carries out what that let through.
 func (s *Server) ResolveTargets(ctx context.Context, agentThreadID string, req protocol.Request) (check, carryOut func() error) {
-	ctx, check = s.resolveTargets(withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), agentThreadID), req)
+	ctx, mayAct := s.resolveTargets(withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), agentThreadID), req)
+	check = func() (err error) {
+		req, err = s.holdAgentRPC(ctx, req, mayAct)
+		return err
+	}
 	return check, func() error {
 		_, err := s.dispatchRPC(ctx, req)
 		return err
 	}
+}
+
+func ActsOn(method string) bool {
+	_, ok := actsOn[method]
+	return ok
 }
