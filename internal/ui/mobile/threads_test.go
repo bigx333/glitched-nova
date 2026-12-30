@@ -199,6 +199,10 @@ func TestPhoneThreadsBulkActions(t *testing.T) {
 		t.Error("not deleted")
 	}
 	wantTexts(t, tt, "No threads yet")
+	st.NoteCrewRead("t1", state.CrewRead{Children: []protocol.Thread{{ID: "t3"}}})
+	if _, ok := st.KnownThread("t3"); ok {
+		t.Error("a late answer brings the deleted thread back")
+	}
 }
 
 // Holding an archived row starts the selection with it; a tap opens it with

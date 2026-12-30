@@ -276,7 +276,7 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 	pg := &threadMenuPage{title: "Move to Project"}
 	for _, pr := range st.Projects {
 		in := th.ProjectID == pr.ID
-		pg.rows = append(pg.rows, threadMenuRow{key: "project-" + pr.ID, title: pr.Name, icon: "folder", checked: in, more: func() *threadMenuPage {
+		pg.rows = append(pg.rows, threadMenuRow{key: "project-" + pr.ID, title: pr.Name, subtitle: st.ProjectPlace(pr), icon: "folder", checked: in, more: func() *threadMenuPage {
 			mode := func(key, title string) threadMenuRow {
 				return threadMenuRow{key: "mode-" + key, title: title, icon: "folder", checked: in && th.WorktreeMode == key, do: func() {
 					st.MoveThreadToProject(run, th.ID, pr.ID, key, "", pr.DefaultBranch, nil)

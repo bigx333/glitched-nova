@@ -554,7 +554,9 @@ type ProjectCloneParams struct {
 	TargetDir string `json:"targetDir,omitempty"`
 	BaseDir   string `json:"baseDir,omitempty"`
 	Branch    string `json:"branch,omitempty"`
-	LaunchID  string `json:"launchId,omitempty"`
+	// NoTag makes the clone fail if Branch is a tag, as if it weren't there.
+	NoTag    bool   `json:"noTag,omitempty"`
+	LaunchID string `json:"launchId,omitempty"`
 	// CreateProject also registers the clone as a project, so a client that
 	// goes away meanwhile does not leave a clone without one. The hub fills in
 	// the host and path, and the name, URL and branch when they are empty.

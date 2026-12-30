@@ -251,3 +251,19 @@ func TestMoveToAProjectOfAMachineThatIsAway(t *testing.T) {
 		t.Errorf("with an older hub, begins with %q", got)
 	}
 }
+
+func TestMoveToProjectTellsProjectsOfOneNameApart(t *testing.T) {
+	_, st, _, _ := newChatPhone(t)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true})
+	st.Projects = []protocol.Project{{ID: "one", Name: "swarm", HostID: "attic", RootPath: "/a/swarm"}, {ID: "two", Name: "swarm", HostID: "attic", RootPath: "/b/swarm"}}
+	rows := moveToProjectPage(st, st.Threads[0]).rows
+	if rows[0].title != "swarm" || rows[0].subtitle != "Attic · a/swarm" || rows[1].subtitle != "Attic · b/swarm" {
+		t.Errorf("the rows are %+v", rows[:2])
+	}
+	if got := projectLabelByID(st, "two"); got != "swarm · Attic · b/swarm" {
+		t.Errorf("an issue's project is %q", got)
+	}
+	if got := projectAndBranch(st, protocol.Thread{ProjectID: "two", Branch: "fix"}); got != "swarm · fix" {
+		t.Errorf("the small line of a thread is %q", got)
+	}
+}

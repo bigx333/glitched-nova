@@ -349,3 +349,61 @@ func TestPhoneDoesNotStartInAWorktreeThatWasReplaced(t *testing.T) {
 		t.Errorf("started in %q", p.WorktreePath)
 	}
 }
+
+// The hub has to know whether a sandbox's branch was picked: one that was must
+// be on the Git remote.
+func TestPhoneSendsOnlyAPickedBranchToASandbox(t *testing.T) {
+	for _, pick := range []string{"", "main", "topic", "not-listed"} {
+		hub, st, sh, tt := workPhone(t)
+		if pick == "not-listed" { // The sheet has the project's default even so.
+			st.Projects[0].DefaultBranch = pick
+		}
+		sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
+		sh.touch()
+		tt.Frame()
+		if pick == "not-listed" { // Shown before it is picked, too.
+			if p := sh.newThreadParams(st); p.BaseBranch != pick {
+				t.Errorf("the default is shown as %q", p.BaseBranch)
+			}
+		}
+		if pick != "" {
+			openWork(t, tt)
+			i := slices.IndexFunc(tt.AccessAll(), func(a ui.AccessInfo) bool { return a.Name == pick || strings.HasPrefix(a.Name, pick+", ") })
+			if i < 0 {
+				t.Fatalf("no branch %q: %q", pick, tt.Texts())
+			}
+			press(t, tt, tt.AccessAll()[i].Name)
+			sh.workSheet.Set(false)
+			advanceFrames(tt, time.Second)
+			if !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "from "+pick) }) {
+				t.Errorf("%q isn't shown: %q", pick, tt.Texts())
+			}
+		}
+		sendOnPhone(t, tt, sh)
+		if p := hub.started(t); !st.IsCloudProviderHost(p.HostID) || p.BaseBranch != pick {
+			t.Errorf("%q: started on %q from %q", pick, p.HostID, p.BaseBranch)
+		}
+	}
+}
+
+// Without a pick in the New Captain sheet, the hub finds the branch.
+func TestPhoneCaptainLeavesTheBranchToTheHub(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}}}
+	st.Projects = []protocol.Project{{ID: "proj-1", Name: "app", RootPath: "/srv/app", DefaultBranch: "main", RepoIdentity: "https://github.com/org/app.git"}}
+	sh := NewShell()
+	sh.NewCaptainHostID, sh.NewCaptainProjectID = "cloud:boat", "proj-1"
+	launchMobileCaptain(st, sh)
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	for _, call := range be.rpcCalls {
+		if p, ok := call.Params.(protocol.LaunchStartParams); ok && p.Captain != nil {
+			if p.Captain.HostID != "cloud:boat" || p.Captain.Branch != "" {
+				t.Errorf("started %+v", p.Captain)
+			}
+			return
+		}
+	}
+	t.Errorf("no Captain started: %q", sh.NewCaptainError)
+}

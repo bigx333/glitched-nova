@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
@@ -92,6 +93,11 @@ func TestEngineCodexUsageLedgerSumsRunsNotThreadTotals(t *testing.T) {
 		waitThreadIdle(t, st, th.ID)
 	}
 
+	// The engine stores a run's usage just after it shows the thread as idle.
+	waitUntil(t, 5*time.Second, func() bool {
+		rows, err := st.ReadQuery(ctx, `SELECT DISTINCT run_id FROM usage_ledger WHERE thread_id = ?`, th.ID)
+		return err == nil && len(rows.Values) == 2
+	}, "the ledger doesn't have the usage of both runs")
 	got, err := st.GetThreadUsage(ctx, th.ID)
 	if err != nil {
 		t.Fatalf("GetThreadUsage: %v", err)

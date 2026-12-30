@@ -923,8 +923,8 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 						theme.Small.Apply(ui.Text(strings.Join(metaParts, " · "))).
 							Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(phoneKit() == nil))
 					}
-					if sb.LastError != "" {
-						theme.Small.Apply(ui.Text(sb.LastError)).Style(style.TextColor(func() style.Color { return pal.Get().Danger }))
+					if problem := st.SandboxProblem(sb); problem != "" {
+						theme.Small.Apply(ui.Text(problem)).Style(style.TextColor(func() style.Color { return pal.Get().Danger }))
 					}
 				})
 			})

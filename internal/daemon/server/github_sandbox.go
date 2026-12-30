@@ -83,7 +83,7 @@ func (s *Server) askHubGitHub(ctx context.Context, wait time.Duration, path stri
 	var r sandboxgithub.Reply
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return fail(protocol.GitHubAccessUnsupported, "The hub, the machine where the main Nova daemon runs, is too old to share its GitHub login.", "Update the Nova daemon on the hub.")
+		return fail(protocol.GitHubAccessUnsupported, s.hubTooOld("The hub, the machine where the main Nova daemon runs, is too old to share its GitHub login."), "Update the Nova daemon on the hub.")
 	case resp.StatusCode == http.StatusForbidden:
 		return fail(protocol.GitHubAccessUnsupported, "This machine is not a sandbox that Nova manages, so it gets no GitHub login.", `Run "gh auth login" on it.`)
 	case resp.StatusCode != http.StatusOK, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r) != nil:

@@ -71,6 +71,15 @@ func TestACopyIsAPlaceOfTheHubsProject(t *testing.T) {
 		}
 	}
 
+	// So does an app that still has the copy's own ID, and names no machine.
+	if got := must[*protocol.Project](t, "project")(f.app.ProjectGet(ctx, c.CopyID)); got.ID != f.project.ID || got.HostID != painter.HostID {
+		t.Errorf("the copy's ID gives %+v", got)
+	}
+	old := must[*protocol.Thread](t, "a thread by the copy's ID")(f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: c.CopyID, Title: "Old draft", WorktreeMode: "checkout"}))
+	if onVM, err := f.vms[1].Store().GetThread(ctx, old.ID); err != nil || onVM.ProjectID != c.CopyID || old.ProjectID != f.project.ID || old.HostID != painter.HostID {
+		t.Errorf("made %+v, there it is %+v, %v", old, onVM, err)
+	}
+
 	// Without the machine, the project stays.
 	if err := f.hub.Store().DeleteHost(ctx, painter.HostID); err != nil {
 		t.Fatal(err)
