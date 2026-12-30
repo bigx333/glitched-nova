@@ -917,7 +917,7 @@ func renderDisclosure(s *Shell, key, title string, text func() string) {
 				if open {
 					chev = "chevron.down"
 				}
-				theme.Icon(chev, 11, mygostyle.Palette.TextFaint)
+				theme.Icon(chev, 11, mygostyle.Palette.TextMuted)
 			})
 		})
 	ui.Show(isOpen, func() {
