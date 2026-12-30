@@ -727,6 +727,28 @@ func mobileGalleryScenes() []mobileScene {
 			openChat(galPerm)(g)
 		}},
 
+		// The context and the limits of a thread.
+		{name: "context-meter-small", setup: func(g *mobileGallery) {
+			seedGalContext(g)
+			openChat(galChat)(g)
+			g.tt.Resize(320, 640)
+		}},
+		{name: "context-sheet", setup: func(g *mobileGallery) {
+			seedGalContext(g)
+			withSheet(galChat, func(s *Shell) {
+				s.contextOf.Set(contextTarget{galChat, g.st.HubEpoch()})
+				s.contextSheet.Set(true)
+			})(g)
+		}},
+		{name: "context-sheet-small", setup: func(g *mobileGallery) {
+			seedGalContext(g)
+			withSheet(galChat, func(s *Shell) {
+				s.contextOf.Set(contextTarget{galChat, g.st.HubEpoch()})
+				s.contextSheet.Set(true)
+			})(g)
+			g.tt.Resize(320, 640)
+		}},
+
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
@@ -1251,4 +1273,18 @@ func (g *mobileGallery) write(path string) {
 	if err := enc.Encode(f, g.tt.Image()); err != nil {
 		g.t.Fatal(err)
 	}
+}
+
+// seedGalContext gives the chat a full context and an account at its limit.
+func seedGalContext(g *mobileGallery) {
+	g.st.UpdateThreadCopies(galChat, func(th *protocol.Thread) {
+		th.ContextUsage = &protocol.ContextUsage{UsedTokens: 141_000, LimitTokens: 200_000, PercentUsed: 70.5, CompactAtTokens: 167_000, Segments: []protocol.ContextSegment{
+			{ID: "system_prompt", Label: "System prompt", Tokens: 3_100}, {ID: "tools", Label: "Tools", Tokens: 14_800},
+			{ID: "tool_calls", Label: "Tool calls & results", Tokens: 81_000}, {ID: "messages", Label: "Messages", Tokens: 42_100},
+		}}
+	})
+	reset, full := time.Now().Add(2*time.Hour), 100.0
+	th, _ := g.st.FindThread(galChat)
+	g.st.SetRateLimits([]protocol.ProviderRateLimits{{HostID: th.HostID, ProviderID: th.ProviderID,
+		Windows: []protocol.RateLimitWindow{{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)", WindowDurationMins: 300, UsedPercent: &full, ResetsAt: &reset, Status: protocol.RateLimitStatusRejected}}}})
 }
