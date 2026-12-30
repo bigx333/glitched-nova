@@ -289,7 +289,7 @@ func MoveThreadToHost(
 			Status:   "complete",
 			Text:     preamble,
 		}); merr != nil {
-			warnings = append(warnings, fmt.Sprintf("failed to record handoff preamble message: %v", merr))
+			return protocol.ThreadMoveHostResult{}, notMoved(ctx, localStore, nil, targetThread.ID, merr)
 		}
 		for _, msg := range srcMessages {
 			if _, merr := localStore.CreateMessage(ctx, protocol.Message{
@@ -301,7 +301,7 @@ func MoveThreadToHost(
 				Parts:     msg.Parts,
 				ModelID:   msg.ModelID,
 			}); merr != nil {
-				warnings = append(warnings, fmt.Sprintf("failed to copy message %s: %v", msg.ID, merr))
+				return protocol.ThreadMoveHostResult{}, notMoved(ctx, localStore, nil, targetThread.ID, merr)
 			}
 		}
 	} else {
@@ -345,17 +345,16 @@ func MoveThreadToHost(
 		}
 
 		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
-		if strings.TrimSpace(preamble) != "" {
-			if _, sendErr := targetClient.MessageSend(ctx, protocol.MessageSendParams{
-				ThreadID:       targetThread.ID,
-				Text:           preamble,
-				ProviderID:     providerID,
-				ModelID:        modelID,
-				Effort:         srcThread.Effort,
-				PermissionMode: srcThread.PermissionMode,
-			}); sendErr != nil {
-				warnings = append(warnings, fmt.Sprintf("handoff context message send warning: %v", sendErr))
-			}
+		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, protocol.MessageSendParams{
+			CommandID:      uuid.NewString(),
+			ThreadID:       targetThread.ID,
+			Text:           preamble,
+			ProviderID:     providerID,
+			ModelID:        modelID,
+			Effort:         srcThread.Effort,
+			PermissionMode: srcThread.PermissionMode,
+		}); err != nil {
+			return protocol.ThreadMoveHostResult{}, err
 		}
 
 		if fresh, ferr := targetClient.ThreadGet(ctx, targetThread.ID); ferr == nil && fresh != nil {
@@ -367,7 +366,7 @@ func MoveThreadToHost(
 	targetThread.MovedFromHostID = srcHostID
 	targetThread.MovedFromThreadID = srcThread.ID
 
-	// 7. Archive source thread ONLY after destination thread is durably created.
+	// 7. Archive source thread ONLY after destination thread has the conversation.
 	if params.ArchiveSource {
 		if srcClient != nil {
 			if _, aerr := srcClient.ThreadArchive(ctx, protocol.ThreadToggleParams{
@@ -392,6 +391,65 @@ func MoveThreadToHost(
 		PatchApplied:       patchApplied,
 		Warnings:           warnings,
 	}, nil
+}
+
+// How long a move waits for the answer to the message with the conversation, and
+// before it asks again. Tests shorten them.
+var (
+	conversationAnswer = 20 * time.Second
+	conversationPause  = time.Second
+)
+
+// sendConversation sends the first message of the new thread, which carries the
+// conversation. It returns an error unless the message is in the thread. If no
+// answer comes, it sends the message again: a machine takes a command ID once.
+func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *client.Client, p protocol.MessageSendParams) (*client.Client, error) {
+	unclear := func(why string) error {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "the old thread stays active, but there is a new one on the other machine now too: "+why+". Look at the new one before you go on, and archive the one that you don't need", false)
+	}
+	for try := 1; ; try++ {
+		sending, cancel := context.WithTimeout(ctx, conversationAnswer)
+		res, err := cli.MessageSend(sending, p)
+		cancel()
+		switch {
+		case err == nil && res.Message != nil:
+			return cli, nil
+		case err == nil:
+			return cli, unclear("that machine holds the conversation back, so it isn't in the new thread yet")
+		case ctx.Err() == nil && !client.IsTransportOrUnavailableError(err):
+			return cli, notMoved(ctx, nil, cli, p.ThreadID, err)
+		case ctx.Err() != nil || try == 3:
+			return cli, unclear(fmt.Sprintf("that machine didn't say whether the conversation arrived (%v)", err))
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(conversationPause):
+		}
+		if again, err := mgr.PeerClient(ctx, hostID); err == nil && again != nil {
+			cli = again
+		}
+	}
+}
+
+// notMoved removes the new thread, which the conversation didn't reach, and
+// returns the error of the move.
+func notMoved(ctx context.Context, localStore *store.Store, cli *client.Client, threadID string, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	var err error
+	if cli == nil {
+		err = localStore.DeleteThread(ctx, threadID)
+	} else if has, lerr := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 1}); lerr != nil {
+		err = lerr
+	} else if len(has.Messages) > 0 {
+		err = errors.New("it has a message")
+	} else {
+		_, err = cli.ThreadDelete(ctx, threadID)
+	}
+	if err != nil {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("the conversation didn't arrive, so the old thread stays active: %v. The new thread is still on the other machine (%v)", cause, err), false)
+	}
+	return protocol.NewRPCError(protocol.ErrCodePrecondition, fmt.Sprintf("the conversation didn't arrive, so the old thread stays active and the new one was removed: %v", cause), false)
 }
 
 // LocalRuns stops threads of this machine and tells whether they run.
