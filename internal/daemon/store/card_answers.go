@@ -22,15 +22,13 @@ const (
 	// with a turn of its own if none runs.
 	AnswerOwed AnswerState = "owed"
 	// AnswerCarry is an answer that goes along with the next turn but starts
-	// none: a dismissed card, or what the user stopped.
+	// none: a dismissed card, or what the user stopped. One that had been sent
+	// by then keeps its answer_via, as the provider can still confirm it.
 	AnswerCarry AnswerState = "carry"
 	// AnswerSent is an answer given to the run (with its start, or by a tool
 	// call that collected it) or steer in answer_via, which
 	// the provider hasn't confirmed.
 	AnswerSent AnswerState = "sent"
-	// AnswerStopped is a sent answer whose thread the user has stopped since. It
-	// can still be confirmed, but otherwise it is carried, not owed again.
-	AnswerStopped AnswerState = "stopped"
 	// AnswerDelivered is an answer that the agent has.
 	AnswerDelivered AnswerState = "delivered"
 )
@@ -77,21 +75,21 @@ func (s *Store) CollectAnswer(ctx context.Context, id, via string) (bool, error)
 // ReleaseAnswer takes an answer back from a tool call, of the run via, that
 // waits no more or didn't get what it collected.
 func (s *Store) ReleaseAnswer(ctx context.Context, id, via string) (bool, error) {
-	return s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = CASE answer_state WHEN 'stopped' THEN 'carry' ELSE 'owed' END, answer_via = ''
-		WHERE id = ? AND (answer_state = 'awaited' OR answer_state IN ('sent', 'stopped') AND answer_via = ? AND answer_via != '')`, id, via)
+	return s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = CASE answer_state WHEN 'carry' THEN 'carry' ELSE 'owed' END, answer_via = ''
+		WHERE id = ? AND (answer_state = 'awaited' OR answer_state IN ('sent', 'carry') AND answer_via = ? AND answer_via != '')`, id, via)
 }
 
 // SettleSentAnswers changes the state of the answers given to the run or steer
 // via. What would be owed again is carried if the user has stopped the thread.
 func (s *Store) SettleSentAnswers(ctx context.Context, via string, to AnswerState) (bool, error) {
-	return s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = CASE WHEN answer_state = 'stopped' AND ?1 = 'owed' THEN 'carry' ELSE ?1 END, answer_via = ''
-		WHERE answer_via = ?2 AND answer_state IN ('sent', 'stopped')`, string(to), via)
+	return s.changeAnswers(ctx, `UPDATE runtime_requests SET answer_state = CASE WHEN answer_state = 'carry' AND ?1 = 'owed' THEN 'carry' ELSE ?1 END, answer_via = ''
+		WHERE answer_via = ?2 AND answer_via != '' AND answer_state IN ('sent', 'carry')`, string(to), via)
 }
 
 // HasSentAnswers reports whether answers given to the run or steer via still
 // wait for the provider's confirmation.
 func (s *Store) HasSentAnswers(ctx context.Context, via string) (bool, error) {
-	rows, err := s.readQuery(ctx, `SELECT 1 FROM runtime_requests WHERE answer_via = ? AND answer_state IN ('sent', 'stopped') LIMIT 1`, via)
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM runtime_requests WHERE answer_via = ? AND answer_state = 'sent' LIMIT 1`, via)
 	return len(rows.Values) > 0, err
 }
 
@@ -99,7 +97,7 @@ func (s *Store) HasSentAnswers(ctx context.Context, via string) (bool, error) {
 // turn: those owed, those that a tool call hasn't collected, as the call ends
 // with its turn, and those sent, unless the provider still confirms them.
 func HoldAnswers(threadID string) sqlite.Statement {
-	return sqlite.Statement{SQL: `UPDATE runtime_requests SET answer_state = CASE answer_state WHEN 'sent' THEN 'stopped' ELSE 'carry' END WHERE thread_id = ?
+	return sqlite.Statement{SQL: `UPDATE runtime_requests SET answer_state = 'carry' WHERE thread_id = ?
 		AND (answer_state IN ('owed', 'sent') OR answer_state = 'awaited' AND status != 'pending')`, Args: []any{threadID}}
 }
 
@@ -122,13 +120,32 @@ func (s *Store) OwedAnswers(ctx context.Context, threadID string) ([]protocol.Ru
 	return s.queryRequests(ctx, `thread_id = ? AND answer_state = 'owed'`, threadID)
 }
 
-// UndeliveredAnswers lists all answers that the thread's next turn, of the run
-// runID, has to bring along, oldest first. An earlier run without a sign of
-// life from the provider hasn't delivered its own, though a stopped one may
-// not have its end noted yet.
-func (s *Store) UndeliveredAnswers(ctx context.Context, threadID, runID string) ([]protocol.RuntimeRequest, error) {
-	return s.queryRequests(ctx, `thread_id = ? AND (answer_state IN ('owed', 'carry')
-		OR answer_state IN ('sent', 'stopped') AND EXISTS (SELECT 1 FROM runs WHERE runs.id = answer_via AND (runs.completed_at IS NOT NULL OR runs.id != ?)))`, threadID, runID)
+// ClaimAnswers gives the run runID, which is about to start the thread's next
+// turn, all answers that the agent hasn't heard, and returns them, oldest first.
+// An earlier run without a sign of life from the provider hasn't delivered its
+// own, though a stopped one may not have its end noted yet. Reading and claiming
+// are one step, as the provider can confirm an answer at any time.
+func (s *Store) ClaimAnswers(ctx context.Context, threadID, runID string) (claimed []protocol.RuntimeRequest, err error) {
+	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT `+requestColumns+` FROM runtime_requests WHERE thread_id = ? AND (answer_state IN ('owed', 'carry')
+			OR answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = answer_via AND (runs.completed_at IS NOT NULL OR runs.id != ?)))
+			ORDER BY resolved_at ASC, created_at ASC`, threadID, runID)
+		if err != nil || len(rows.Values) == 0 {
+			return err
+		}
+		var stmts []sqlite.Statement
+		for _, r := range rows.Values {
+			req := scanRuntimeRequest(r)
+			claimed = append(claimed, req)
+			stmts = append(stmts, AnswerSentProjection(req.ID, runID))
+		}
+		_, err = writer.Transaction(ctx, stmts)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
 }
 
 func (s *Store) queryRequests(ctx context.Context, where string, args ...any) ([]protocol.RuntimeRequest, error) {
@@ -152,7 +169,7 @@ func (s *Store) RecoverAnswers(ctx context.Context) error {
 		{SQL: `UPDATE runtime_requests SET answer_state = 'carry', answer_via = ''
 			WHERE answer_state = 'sent' AND EXISTS (SELECT 1 FROM runs WHERE runs.id = answer_via AND runs.completed_at IS NOT NULL AND runs.status != 'aborted')`},
 		{SQL: `UPDATE runtime_requests SET answer_state = 'owed', answer_via = '' WHERE answer_state = 'sent' AND status = 'resolved'`},
-		{SQL: `UPDATE runtime_requests SET answer_state = 'carry', answer_via = '' WHERE answer_state IN ('sent', 'stopped')`},
+		{SQL: `UPDATE runtime_requests SET answer_state = 'carry', answer_via = '' WHERE answer_state = 'sent'`},
 		// The tool calls that waited are gone.
 		{SQL: `UPDATE runtime_requests SET answer_state = CASE status WHEN 'pending' THEN '' WHEN 'resolved' THEN 'owed' ELSE 'carry' END
 			WHERE answer_state = 'awaited'`},

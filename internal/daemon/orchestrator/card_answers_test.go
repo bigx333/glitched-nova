@@ -838,6 +838,9 @@ func TestCardAnswer_StopOutlivesTheDaemon(t *testing.T) {
 				if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
 					t.Fatal(err)
 				}
+				if state, err := r.st.RequestAnswerState(ctx, card.ID); err != nil || state != map[bool]store.AnswerState{true: store.AnswerDelivered, false: store.AnswerCarry}[confirmed == "before the stop"] {
+					t.Errorf("the stop left the answer %q, %v", state, err) // Not a state that an older daemon doesn't know.
+				}
 				confirm("after the stop")
 
 				if err := r.eng.Shutdown(ctx); err != nil {
@@ -865,6 +868,49 @@ func TestCardAnswer_StopOutlivesTheDaemon(t *testing.T) {
 				r.waitState(card.ID, store.AnswerDelivered)
 			})
 		}
+	}
+}
+
+// The first message after a stop brings the answer that was in a steer, though
+// nobody knows yet what became of that. What comes of it later changes nothing.
+func TestCardAnswer_NextMessageHasTheStoppedSteersAnswer(t *testing.T) {
+	ctx, noAck := context.Background(), false
+	for _, later := range []string{"taken back", "confirmed"} {
+		t.Run(later, func(t *testing.T) {
+			r := newCardRig(t, true, provider.MockTurnScript{}, provider.MockTurnScript{WaitUntilStopped: true, AckSteers: &noAck})
+			r.start()
+			r.waitIdle()
+			card := r.card(protocol.RequestKindClarify, false)
+			if _, err := r.st.WriteTx(ctx, []sqlite.Statement{
+				store.AnswerProjection(card.ID, protocol.RequestStatusResolved, `{"decision":"confirm","answers":{"q-1":["approve"]}}`, time.Now(), store.AnswerOwed),
+				store.AnswerSentProjection(card.ID, "steer_late"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.eng.answerSteers.Store("steer_late", answerSteer{r.th.ID, r.eng.threadStopEpoch(r.th.ID)})
+			if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
+				t.Fatal(err)
+			}
+			if turns := r.waitTurns(2); turns[1] != cardAnswer+"\n\n---\n\ngo on" {
+				t.Fatalf("next turn = %q, want the answer and the message", turns[1])
+			}
+			before, err := r.st.RequestAnswerState(ctx, card.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if later == "confirmed" {
+				r.eng.confirmAnswerSteer(ctx, "steer_late")
+			} else {
+				r.eng.takeBackAnswer(ctx, "steer_late", false)
+			}
+			if after, err := r.st.RequestAnswerState(ctx, card.ID); err != nil || after != before && after != store.AnswerDelivered {
+				t.Errorf("the old steer made the answer %q, %v, was %q", after, err, before)
+			}
+			r.wantOnce(cardAnswer, 1)
+		})
 	}
 }
 
