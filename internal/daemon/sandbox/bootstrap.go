@@ -320,8 +320,8 @@ func bootstrapNovad(
 	})
 	if err != nil {
 		err = fmt.Errorf("start novad inside sandbox: %w", err)
-	} else if startRes.ExitCode != 0 {
-		err = fmt.Errorf("start novad failed (exit %d): %s", startRes.ExitCode, strings.TrimSpace(startRes.Stderr))
+	} else if startRes.TimedOut || startRes.ExitCode != 0 {
+		err = fmt.Errorf("start novad failed (exit %d, timed out: %v): %s", startRes.ExitCode, startRes.TimedOut, strings.TrimSpace(startRes.Stderr))
 	}
 	if err != nil {
 		// No novad removes the token then. One that did start changes nothing

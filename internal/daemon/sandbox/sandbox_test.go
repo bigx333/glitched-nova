@@ -3506,7 +3506,7 @@ func TestBootstrapRemovesTheTokenOfARefusedLaunch(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, a := range []refusedLaunchAdapter{{err: errors.New("no process left")}, {res: protocol.SandboxExecResult{ExitCode: 1}}} {
+	for _, a := range []refusedLaunchAdapter{{err: errors.New("no process left")}, {res: protocol.SandboxExecResult{ExitCode: 1}}, {res: protocol.SandboxExecResult{TimedOut: true}}} {
 		a.mockBootstrapAdapter = &mockBootstrapAdapter{}
 		inst := protocol.SandboxInstance{ID: "bx_refused", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
 		if _, err := BootstrapNovad(t.Context(), a, nil, inst, bin, "tok", DefaultNovadPort); err == nil || !strings.Contains(err.Error(), "start novad") {
