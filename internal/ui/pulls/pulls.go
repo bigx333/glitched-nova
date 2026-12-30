@@ -84,21 +84,25 @@ func New() *State {
 	}
 }
 
-// OnlyDrafts returns the state without what is known, for when its hub is back in
-// use. A review keeps its text, but not that it approves.
+// OnlyDrafts returns the state without what is known, for another hub. A review
+// keeps its text, but nobody approves there what they approved here.
 func (m *State) OnlyDrafts() *State {
 	next := New()
-	next.drafts, next.sending = m.drafts, m.sending
+	next.drafts = m.drafts
 	for _, d := range next.drafts {
 		d.Event.Set(0)
 	}
 	return next
 }
 
-// GiveForm has next go on with the form for a new pull request.
-func (m *State) GiveForm(next *State) {
+// ForReturn is OnlyDrafts for when the same hub is in use again. It also has the
+// form for a new pull request and what is on its way.
+func (m *State) ForReturn() *State {
+	next := m.OnlyDrafts()
+	next.sending = m.sending
 	next.NewTitle, next.NewBody, next.NewHead, next.NewBase = m.NewTitle, m.NewBody, m.NewHead, m.NewBase
 	next.NewDraft, next.NewProject, next.autoBase = m.NewDraft, m.NewProject, m.autoBase
+	return next
 }
 
 // call asks the hub on screen. What comes back after a switch to another one
