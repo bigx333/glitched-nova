@@ -469,6 +469,19 @@ func (m *Manager) registerUICtx(c *ui.Context) {
 	})
 }
 
+// runCall runs what the desktop shares with the phone, and posts its end as
+// postUICtx does.
+func (m *Manager) runCall(c *ui.Context, st *state.AppState) state.RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			err := work(ctx)
+			m.postUICtx(c, st, func() { done(err) })
+		}()
+	}
+}
+
 // postUICtx marshals background updates onto the UI thread via st.Dispatch when
 // a live MyGo window is attached, else c.Post (works in both live windows and
 // ui.Tester), falling back to drainPending when no UI context is mounted.
@@ -578,33 +591,12 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 
 // workspaceRootForThread resolves the active worktree or project root path for threadID.
 func workspaceRootForThread(st *state.AppState, threadID string) string {
-	if th, ok := st.FindThread(threadID); ok && th != nil {
-		if strings.TrimSpace(th.WorktreePath) != "" {
-			return th.WorktreePath
-		}
-		if th.ProjectID != "" {
-			for _, pr := range st.Projects {
-				if pr.ID == th.ProjectID && pr.RootPath != "" {
-					return pr.RootPath
-				}
-			}
-		}
-	}
-	// Never another project's folder: what is written, committed or deleted
-	// there would be someone else's.
-	return ""
+	return st.ThreadFolder(threadID)
 }
 
 // projectForThread returns the Project associated with threadID, if any.
 func projectForThread(st *state.AppState, threadID string) *protocol.Project {
-	if th, ok := st.FindThread(threadID); ok && th != nil && th.ProjectID != "" {
-		for i := range st.Projects {
-			if st.Projects[i].ID == th.ProjectID {
-				return &st.Projects[i]
-			}
-		}
-	}
-	return nil
+	return st.ThreadProject(threadID)
 }
 
 // OpenFileTab opens a workspace file (optionally jumping to a 1-based line
