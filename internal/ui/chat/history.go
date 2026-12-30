@@ -187,10 +187,11 @@ func (h *History) stale() {
 	h.loaded, h.current, h.failures, h.retryAt = false, nil, 0, time.Time{}
 }
 
-// end is for a removed thread: nothing is to come, unless the thread is back.
+// end is for a removed thread: nothing is to come. Once the thread is back, it
+// loads as after a lost connection.
 func (h *History) end() {
 	h.stale()
-	h.loaded, h.failed, h.copied, h.seen = true, "", notCopied, missed{}
+	h.loaded, h.failed, h.copied, h.connected = true, "", notCopied, false
 }
 
 func (h *History) touch() {

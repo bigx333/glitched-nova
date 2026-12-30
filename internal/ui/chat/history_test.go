@@ -633,6 +633,23 @@ func TestObsoleteCopyIsReadAgain(t *testing.T) {
 	}
 }
 
+// A thread that is back is read again, also one whose machine isn't known, and
+// before the first event.
+func TestRestoredThreadIsReadAgain(t *testing.T) {
+	st, hist := newChat(t, &hub{answers: []answer{{res: page(false, "a")}, {res: page(false, "a", "b")}}})
+	th := protocol.Thread{ID: tid, Status: protocol.ThreadStatusIdle}
+	st.UpsertThread(th)
+	hist.Ensure()
+	if missedOf(st, tid) != (missed{}) {
+		t.Fatal("the thread has something to compare")
+	}
+	st.RemoveThread(tid)
+	hist.Ensure()
+	st.UpsertThread(th)
+	hist.Ensure()
+	wantShown(t, st, "a", "b")
+}
+
 // A thread is deleted while its messages load. Whatever comes of that, nothing
 // shows, and nothing more loads until the thread is back.
 func TestRemovedWhileLoading(t *testing.T) {
