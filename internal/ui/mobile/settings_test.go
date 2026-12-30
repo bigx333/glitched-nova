@@ -187,6 +187,11 @@ func TestPhoneChartKeepsTheChosenDay(t *testing.T) {
 	if i := day.Peek(); i < 0 || !tt.HasText(st.Usage.ByDay[i].Label+": ") {
 		t.Fatalf("day %d after the tap; texts %q", i, tt.Texts())
 	}
+	tt.Key(0, ui.KeyEscape) // Android's back
+	tt.Frame()
+	if tt.HasText("Daily Token Consumption") {
+		t.Fatal("the chart took Back")
+	}
 }
 
 func fieldValue(t *testing.T, tt *ui.Tester, name string) string {

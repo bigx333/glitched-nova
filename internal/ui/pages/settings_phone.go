@@ -216,20 +216,20 @@ func setSelect(selected *ui.Signal[string], options []string, width float32) ui.
 	return ui.Select(selected, options).Style(s.Width(width), s.Height(28))
 }
 
-// setKeepChosen keeps the point of a chart that a finger chose: the chart
-// clears it as the finger leaves, before its day can be read.
-func setKeepChosen(chosen *ui.Signal[int]) {
+// setChartChoice is what a chart chooses a point in, for chosen. A finger's
+// choice ends as it leaves, before its day can be read, so the phone keeps
+// the last one in chosen; the chart's own must end, or it takes Back.
+func setChartChoice(chosen *ui.Signal[int]) *ui.Signal[int] {
 	if phoneKit() == nil {
-		return
+		return chosen
 	}
-	last := chosen.Peek()
-	ui.Watch(chosen.Get, func(i, _ int) {
+	choice := ui.NewSignal(-1)
+	ui.Watch(choice.Get, func(i, _ int) {
 		if i >= 0 {
-			last = i
-		} else if last >= 0 {
-			chosen.Set(last)
+			chosen.Set(i)
 		}
 	})
+	return choice
 }
 
 // setForget clears what was typed as its form goes away, by Back too: the

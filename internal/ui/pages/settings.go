@@ -3137,13 +3137,12 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 						}
 					})
 					chart.Select(area, chart.Selection{
-						Index: ss.SelectedDayIdx,
+						Index: setChartChoice(ss.SelectedDayIdx),
 						Xs:    func() []float32 { return xs },
 						Describe: func(i int) string {
 							return fmt.Sprintf("%s: %s tokens", labels[i], formatCompactNumber(int64(tokenVals[i])))
 						},
 					})
-					setKeepChosen(ss.SelectedDayIdx)
 					for i, v := range tokenVals {
 						idx := i
 						chart.Rect(xBand.Band(i), yLinear.Span(0, v)).Style(
