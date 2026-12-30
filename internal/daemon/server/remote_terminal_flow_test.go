@@ -114,6 +114,61 @@ func TestRemoteTerminalAttach_OutputBurstDoesNotStall(t *testing.T) {
 	}
 }
 
+// What the host sent before it went still reaches the viewer, however slow.
+func TestRemoteTerminalAttach_KeepsWhatCameBeforeTheHostWent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	peer := startTestServer(t)
+	hub := startTestServer(t)
+	hubClient := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	peerClient := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull)
+
+	pair, err := peerClient.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "hub"})
+	if err != nil {
+		t.Fatalf("HostPairCreate: %v", err)
+	}
+	host, err := hubClient.HostAdd(ctx, protocol.HostAddParams{
+		Name:      "remote worker",
+		Transport: protocol.HostTransportDirect,
+		Address:   peer.URL(),
+		PairCode:  pair.Code,
+	})
+	if err != nil {
+		t.Fatalf("HostAdd: %v", err)
+	}
+	if _, err := hubClient.HostConnect(ctx, host.ID); err != nil {
+		t.Fatalf("HostConnect: %v", err)
+	}
+
+	conn := openHubTerminal(ctx, t, hubClient, host.ID)
+	stream, err := hubClient.TerminalAttach(ctx, protocol.TerminalAttachParams{TerminalID: conn.TerminalID()})
+	if err != nil {
+		t.Fatalf("TerminalAttach: %v", err)
+	}
+	if _, err := conn.Write([]byte(burstCommand)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	readTerminalUntil(t, conn, "END_901", 15*time.Second)
+	// The hub's window to this viewer is full, and more waits in the hub.
+	stop, done := context.WithTimeout(ctx, 5*time.Second)
+	defer done()
+	_ = peer.Shutdown(stop)
+	n := 0
+	for {
+		ok, err := stream.NextContext(ctx, nil)
+		if !ok {
+			t.Logf("the stream ended after %d items: %v", n, err)
+			break
+		}
+		n++
+		_ = stream.Ack(1)
+	}
+	if n <= server.PTYWindowMaxChunks+1 {
+		t.Errorf("only %d items came; what waited in the hub is lost", n)
+	}
+}
+
 func openHubTerminal(ctx context.Context, t *testing.T, hubClient *client.Client, hostID string) *client.TerminalConn {
 	t.Helper()
 	sess, err := hubClient.TerminalCreate(ctx, protocol.TerminalCreateParams{

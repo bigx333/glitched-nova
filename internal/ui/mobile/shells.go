@@ -154,6 +154,10 @@ func (sh *phoneShell) machine() string {
 
 // startShell makes a new shell at p and shows it, in place of the one shown.
 func (s *Shell) startShell(st *state.AppState, u *shellsUI, p terminals.Place) {
+	if st.HostDisabled(p.HostID) {
+		st.PushToast(state.ToastWarning, st.HostDisplayName(p.HostID)+" is disabled", "Shells can't be started there.")
+		return
+	}
 	mygo.Haptics.Selection()
 	u.started++
 	item := startedShell + strconv.Itoa(u.started)
@@ -215,8 +219,12 @@ func renderShellsPage(st *state.AppState, s *Shell, item string) {
 		_ = st.Track(state.DomainConnection)
 		return !issuesOffline(st)
 	}, func(up, _ bool) {
-		if up {
-			c.Post(func() { u.load(st) })
+		if epoch := st.HubEpoch(); up {
+			c.Post(func() {
+				if st.HubEpoch() == epoch {
+					u.load(st)
+				}
+			})
 		}
 	})
 	u.shown++
@@ -269,8 +277,13 @@ func renderShellList(st *state.AppState, s *Shell, u *shellsUI, threadID string)
 				if offline {
 					return
 				}
+				places := newShellPlaces(st, threadID)
+				if len(places) == 1 && st.HostDisabled(places[0].HostID) {
+					Notice(theme.ToneWarning, machineName(st, places[0].HostID)+" is disabled, so shells can't be started there.")
+					return
+				}
 				groupSection("mobile-shells-new", "New shell", "", func() {
-					for _, p := range newShellPlaces(st, threadID) {
+					for _, p := range places {
 						title, subtitle := machineName(st, p.HostID), p.Root
 						GroupRow("mobile-shell-new-"+p.HostID, GroupRowSpec{
 							Leading: func() { IconTile("plus", nil) }, Title: title, Subtitle: subtitle, Chevron: true,
@@ -303,7 +316,7 @@ func newShellPlaces(st *state.AppState, threadID string) []terminals.Place {
 	}
 	places := []terminals.Place{{}}
 	for _, h := range st.Hosts {
-		if st.IsRemoteHost(h.ID) && h.Status == protocol.HostStatusOnline {
+		if st.IsRemoteHost(h.ID) && h.Status == protocol.HostStatusOnline && !st.HostDisabled(h.ID) {
 			places = append(places, terminals.Place{HostID: h.ID})
 		}
 	}

@@ -338,7 +338,7 @@ func (p *shellPhone) endedShells() (ids []string) {
 // have been ended, and come back with the machine.
 func TestPhoneShellOfAMachineThatIsAway(t *testing.T) {
 	p := newShellPhone(t)
-	p.st.Hosts = append(p.st.Hosts, protocol.Host{ID: "gpu", Name: "gpu-node", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	p.st.Hosts = append(p.st.Hosts, protocol.Host{ID: "gpu", Name: "gpu-node", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true})
 	p.hub.shells = append(p.hub.shells, protocol.TerminalSession{ID: "term_r", HostID: "gpu", Title: "far", Cwd: "/work", Running: true})
 	p.sh.openPage(shellsPage, listedShell+"term_r")
 	p.shows("term_r")
@@ -624,6 +624,69 @@ func TestPhoneShellsStayOnTheirHub(t *testing.T) {
 	if old.Term.Peek() != nil || p.sh.Page.ID != "" || len(perHub(p.sh, newShellsUI).open) != 0 {
 		t.Errorf("the last hub's shell is kept: page %+v", p.sh.Page)
 	}
+}
+
+// The list that a new link asks for isn't asked of the next hub.
+func TestPhoneAsksForShellsOnTheirHub(t *testing.T) {
+	p := newShellPhone(t)
+	sh, leave := NewShell(), false
+	tt := ui.NewTester(func() {
+		renderShellsPage(p.st, sh, "")
+		ui.Watch(func() bool { _ = p.st.Track(state.DomainConnection); return p.st.Connection == state.ConnConnected }, func(up, _ bool) {
+			if up && leave {
+				p.st.ResetForHubSwitch()
+				p.st.Connection = state.ConnConnected
+			}
+		})
+	}, 390, 844)
+	asked := func() (n int) { p.hub.see(func() { n = p.hub.lists }); return }
+	connect := func(c state.ConnectionStatus) {
+		p.st.Connection = c
+		p.st.Touch(state.DomainConnection)
+		advanceFrames(tt, 300*time.Millisecond)
+	}
+	connect(state.ConnReconnecting)
+	before := asked()
+	connect(state.ConnConnected)
+	if n := asked(); n != before+1 {
+		t.Fatalf("a new link asked %d times for the shells", n-before)
+	}
+	connect(state.ConnReconnecting)
+	leave = true
+	connect(state.ConnConnected)
+	if n := asked(); n != before+1 {
+		t.Error("the next hub was asked for the last one's page")
+	}
+}
+
+func TestPhoneStartsNoShellOnADisabledMachine(t *testing.T) {
+	p := newShellPhone(t)
+	p.st.Hosts = append(p.st.Hosts, protocol.Host{ID: "gpu", Name: "gpu-node", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true})
+	p.hub.shells = append(p.hub.shells, protocol.TerminalSession{ID: "term_r", HostID: "gpu", ThreadID: p.st.Threads[0].ID, Title: "far", Cwd: "/work", Running: true})
+	p.st.Threads[0].HostID = "gpu"
+	p.st.Touch(state.DomainData, state.DomainThreads)
+	p.sh.openPage(shellsPage, "")
+	p.wait("the machine", func() bool { _, ok := p.tt.Find("New shell on gpu-node"); return ok })
+	p.st.Hosts[len(p.st.Hosts)-1].Enabled = false
+	p.st.Touch(state.DomainData)
+	p.wait("the machine to go", func() bool { _, ok := p.tt.Find("New shell on gpu-node"); return !ok })
+	p.sh.openPage(shellsPage, threadShells+p.st.Threads[0].ID)
+	p.wait("the reason", func() bool {
+		return p.tt.HasText("gpu-node is disabled, so shells can't be started there.") && !p.tt.HasText("New shell")
+	})
+
+	// Nor from a shell that was open.
+	tapByLabel(t, p.tt, "far")
+	p.shows("term_r")
+	tapByLabel(t, p.tt, "New shell")
+	if !hasToast(p.st, "gpu-node is disabled") || p.sh.Page.ID != listedShell+"term_r" {
+		t.Errorf("a new shell was asked for: %+v", p.sh.Page)
+	}
+	p.hub.see(func() {
+		if slices.Contains(p.hub.opened, "") {
+			t.Error("a new shell was asked for")
+		}
+	})
 }
 
 // shellScene shows the page of the shells in the gallery, with item open.
