@@ -131,8 +131,14 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 	if targetID == "" || targetID == own.ID {
 		return nil
 	}
-	// The hub knows its Captains' crew without waking their machines.
-	if link, err := s.store.CrewLink(ctx, targetID); err == nil && own.ID != "" && (link.CaptainID == own.ID || link.CaptainID == own.CaptainID) {
+	// Only the hub's own records say who is crew of whom.
+	mine := own.CaptainID
+	if own.Kind == protocol.ThreadKindCaptain {
+		mine = own.ID
+	} else if link, err := s.store.CrewLink(ctx, own.ID); err == nil {
+		mine = link.CaptainID // Crew on the hub of a Captain elsewhere.
+	}
+	if link, err := s.store.CrewLink(ctx, targetID); mine != "" && (mine == targetID || err == nil && link.CaptainID == mine) {
 		return nil
 	}
 	held := forbidden("thread %q may do more than you; ask the user to %s themselves", targetID, advice)
@@ -156,14 +162,12 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 		if _, gone := s.deletedMachine(hostID); gone {
 			return nil // It can't do anything; the handler says why.
 		}
-		_, _ = s.hosts.Connect(ctx, hostID)
-		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: targetID}, &target); err != nil {
-			return held
+		// Its machine could say anything of its access, so that isn't asked.
+		mode = target.PermissionMode // of a subagent, which has a row here
+		if captain, cerr := s.store.RemoteCaptain(ctx, targetID); cerr == nil {
+			mode = captain.PermissionMode
 		}
-		// Without a mode of its own it runs with a default that only its own
-		// host knows, so take the most.
-		mode = higherPermissionMode(target.PermissionMode, target.LivePermissionMode)
-		if isUnsetMode(target.PermissionMode) {
+		if isUnsetMode(mode) {
 			mode = protocol.PermissionFullAccess
 		}
 	}

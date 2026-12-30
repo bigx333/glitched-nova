@@ -130,6 +130,22 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if target.provider == "" && target.hostID == "" {
 		return s.startCrewHere(ctx, p, target.share)
 	}
+	if p.ProjectID != "" {
+		// A project that the hub doesn't have is only taken from the machine that the
+		// Captain named. Another one could say that it has it too.
+		known, err := s.store.GetProject(ctx, p.ProjectID)
+		if errors.Is(err, store.ErrNotFound) {
+			if !s.isRemoteHost(target.hostID) {
+				return nil, refuse(protocol.ErrCodeNotFound, "The hub doesn't have project %q. To use a project of another machine, name that machine with host_id.", p.ProjectID)
+			}
+			err = s.proxyTypedRPC(ctx, target.hostID, protocol.MethodProjectGet, protocol.IDParams{ID: p.ProjectID}, &known)
+			p.ProjectID = ""
+		}
+		if err != nil {
+			return nil, err
+		}
+		project = launchProject(known)
+	}
 
 	params := protocol.LaunchStartParams{
 		ID: p.ID, Title: p.Title,
@@ -145,16 +161,6 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if project != nil {
 		params.ProjectName = project.Name
 		if target.provider != "" && p.WorktreeMode != "scratch" && project.CloneURL == "" {
-			return nil, noRemote(project.Name)
-		}
-	}
-	if p.ProjectID != "" {
-		var project protocol.Project
-		if err := s.callLocal(withRPCScope(ctx, protocol.ScopeFull), protocol.MethodProjectGet, protocol.IDParams{ID: p.ProjectID}, &project); err != nil {
-			return nil, err
-		}
-		params.ProjectName = project.Name
-		if target.provider != "" && p.WorktreeMode != "scratch" && protocol.ProjectCloneURL(project) == "" {
 			return nil, noRemote(project.Name)
 		}
 	}
