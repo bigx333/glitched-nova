@@ -22,7 +22,7 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 		t.Run(p.Key, func(t *testing.T) {
 			st, sh, tt := navPhone(t)
 			tt.Resize(390, 6000) // all of it at once
-			if p.InThread { // it goes, as its thread does
+			if p.InThread {      // it goes, as its thread does
 				sh.openPage(p.Key, "n1")
 				advanceFrames(tt, 300*time.Millisecond)
 				st.ResetForHubSwitch()
