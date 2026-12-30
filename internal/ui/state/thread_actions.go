@@ -210,7 +210,8 @@ func (s *AppState) SwitchBranch(run RunCall, threadID, folder, branch string) {
 	hub, run := s.OnHub(run)
 	was, key := *cur, branchSwitchOf{threadID, folder}
 	moved := func(th *protocol.Thread) bool {
-		return th.WorktreePath != was.WorktreePath || th.ProjectID != was.ProjectID
+		// A thread that moves to another machine is archived on its old one.
+		return th.Archived || th.HostID != was.HostID || th.WorktreePath != was.WorktreePath || th.ProjectID != was.ProjectID
 	}
 	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Branch = branch })
 	sw := s.branchSwitches[key]

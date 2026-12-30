@@ -216,6 +216,28 @@ func TestSwitchBranchEndsWithTheFolder(t *testing.T) {
 	}
 }
 
+func TestSwitchBranchEndsWithAMoveToAnotherMachine(t *testing.T) {
+	for name, move := range map[string]func(*protocol.Thread){
+		"archived":     func(th *protocol.Thread) { th.Archived = true },
+		"another host": func(th *protocol.Thread) { th.HostID = "box" },
+	} {
+		var sent []string
+		s := NewAppState(checkoutHub{sent: &sent})
+		s.UpsertThread(protocol.Thread{ID: "t", WorktreePath: "/w", Branch: "main"})
+		var answer func()
+		run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+			answer = func() { done(work(context.Background())) }
+		}
+		s.SwitchBranch(run, "t", "/w", "a")
+		s.SwitchBranch(run, "t", "/w", "b")
+		s.UpdateThreadCopies("t", move)
+		answer()
+		if !slices.Equal(sent, []string{"a"}) || len(s.branchSwitches) != 0 {
+			t.Errorf("%s: sent %q, left %v", name, sent, s.branchSwitches)
+		}
+	}
+}
+
 type movedHub struct{ BaseBackend }
 
 func (movedHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
