@@ -760,6 +760,9 @@ type filePaneState struct {
 	// threadRoot is the thread's own workspace root the tab was loaded for;
 	// reloads key off it, since rootPath may point at a crew worktree.
 	threadRoot string
+	// leftBehind is set while the thread has moved away from a file that had
+	// unsaved text. The file stays the one it was until it is read again.
+	leftBehind *ui.Signal[bool]
 	cutOff *ui.Signal[bool] // only the beginning of a long file is here
 	// fromCrew names the crew thread whose worktree the file came from when it
 	// wasn't found in the thread's own workspace.
@@ -802,6 +805,7 @@ func (m *Manager) fileStateFor(key string) *filePaneState {
 	}
 	buf := editor.NewBuffer("")
 	s := &filePaneState{
+		leftBehind: ui.NewSignal(false),
 		cutOff:   ui.NewSignal(false),
 		fromCrew:   ui.NewSignal(""),
 		loading:    ui.NewSignal(false),
@@ -979,6 +983,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 	fs.path = tab.Path
 	fs.rootPath = rootPath
 	fs.threadRoot = rootPath
+	fs.leftBehind.Set(false)
 	fs.fromCrew.Set("")
 	fs.hostID = hostID
 	fs.volumeID = tab.ResourceID
@@ -1063,7 +1068,7 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 	backend := st.Backend
 	rootPath := fs.rootPath
 	hostID := fs.hostID
-	if hostID == "" {
+	if hostID == "" && !fs.leftBehind.Peek() {
 		hostID = resolveThreadHostID(st, threadID)
 	}
 	relPath := fs.path
@@ -1163,7 +1168,10 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		pathChanged := tab.Path != "" && fs.path != "" && fs.path != tab.Path
 		rootChanged := cur.rootPath != "" && fs.threadRoot != "" && fs.threadRoot != cur.rootPath
 		hostChanged := cur.hostID != fs.hostID && (cur.hostID != "" || fs.hostID != "")
-		if pathChanged || rootChanged || hostChanged {
+		// Nothing is read over unsaved text.
+		stays := !pathChanged && fs.loaded.Peek() && (fs.leftBehind.Peek() || fs.editorState.Buffer.Modified())
+		fs.leftBehind.Set(stays && tab.Kind == state.PaneFile && (rootChanged || hostChanged))
+		if !stays && (pathChanged || rootChanged || hostChanged) {
 			fs.hostID = cur.hostID
 			fs.threadRoot = cur.rootPath
 			fs.sha256 = ""
@@ -1190,6 +1198,9 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			fs.editorState.Font = editor.Font{Family: "monospace", Size: cur.fontSize}
 			fs.editorState.ReadOnly = !fs.loaded.Peek() || fs.cutOff.Peek() || tab.Kind == state.PaneAttachment
 			fs.editorState.Refresh()
+		}
+		if stays {
+			return
 		}
 		if cur.deferred {
 			if fs.errMsg.Peek() != "" {
@@ -1350,6 +1361,9 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			if fc := fs.fromCrew.Get(); fc != "" {
 				return "crew:" + fc
 			}
+			if fs.leftBehind.Get() {
+				return "moved"
+			}
 			return ""
 		}, func(banner string) {
 			if strings.HasPrefix(banner, "err:") {
@@ -1357,6 +1371,10 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			} else if banner == "cut" {
 				ui.Row().Key("file-cut-"+key).Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {
 					theme.Label(theme.Small, "This file is too long to show whole. This is its beginning, and it can't be edited here.", style.Color{})
+				})
+			} else if banner == "moved" {
+				ui.Row().Key("file-moved-"+key).Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {
+					theme.Label(theme.Small, LeftBehindText, style.Color{})
 				})
 			} else if strings.HasPrefix(banner, "crew:") {
 				ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {
