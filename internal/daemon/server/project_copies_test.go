@@ -202,10 +202,11 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://example.com/team/app.git'`)
 			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'https://example.com/Team/App.git'`)
 		}, 2},
-		"a remote known only without its server": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
-			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://github.com/team/app.git'`)
-			sqlOn(t, vm, `DELETE FROM project_repos`)
-			sqlOn(t, vm, `UPDATE projects SET repo_identity = 'remote:team/app' WHERE id = ?`, id)
+		"remotes known only without their server": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			for st, project := range map[*store.Store]string{f.hub.Store(): f.project.ID, vm: id} {
+				sqlOn(t, st, `DELETE FROM project_repos`)
+				sqlOn(t, st, `UPDATE projects SET repo_identity = 'remote:team/app' WHERE id = ?`, project)
+			}
 		}, 2},
 		"a remote of another server": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
 			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://github.com/team/app.git', repo_full_name = 'team/app'`)
