@@ -73,7 +73,12 @@ func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
 	var v agentsView
 	runs, captains, crew := collectAgentsView(st)
 	for _, th := range runs {
-		v.runs = append(v.runs, threadItem(st, th))
+		it := threadItem(st, th)
+		if work := projectAndBranch(st, th); work != "" {
+			it.meta = launchStepOr(st, th.ID, work)
+		}
+		it.add, it.del = diffOf(th)
+		v.runs = append(v.runs, it)
 	}
 	for _, th := range captains {
 		v.captains = append(v.captains, captainItem(st, th))
@@ -192,6 +197,7 @@ type agentItem struct {
 	metaTone   theme.Tone
 	place      state.HostPlace // where the thread runs, after the meta text
 	pinned     bool
+	add, del   int // lines, see diffMark
 	status     Status
 	statusText string // "" shows the glyph alone
 
@@ -228,7 +234,7 @@ func agentRow(key string, it agentItem, first func() bool, onClick func()) ui.El
 	if it.meta != "" {
 		label += ", " + it.meta
 	}
-	place := it.place.Description()
+	place := it.place.Description() + diffWords(it.add, it.del)
 	if it.pinned {
 		place += ", Pinned"
 	}
@@ -244,9 +250,18 @@ func agentRow(key string, it agentItem, first func() bool, onClick func()) ui.El
 		ui.Row().Style(style.Width(leadingSlot), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(it.leading)
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 			Label(RowTitle, it.title, style.Color{}).Style(style.MaxLines(2))
+			meta, ownLine := it.meta, it.meta != "" && it.add+it.del > 0
+			if ownLine {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+					pinMark(it.pinned)
+					Label(Meta, meta, style.Color{}).Style(style.TextColor(ink(it.metaTone)), style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+				})
+				meta = ""
+			}
 			ui.Row().Style(style.Width(style.Fill)).Children(func() {
-				pinMark(it.pinned)
-				metaWithPlace(it.meta, ink(it.metaTone), it.place)
+				pinMark(it.pinned && !ownLine)
+				metaWithPlace(meta, ink(it.metaTone), it.place)
+				diffMark(it.add, it.del)
 			})
 		})
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
@@ -739,10 +754,11 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 // collectAgentsView sorts the threads of the Agents tab, each into one list:
 // Captains, their crew and other subagents, and what else is running. Crew are
 // in no order.
-func collectAgentsView(st *state.AppState) (activeRuns, captains, crew []protocol.Thread) {
+func collectAgentsView(st *state.AppState) (runs, captains, crew []protocol.Thread) {
 	if st == nil {
 		return nil, nil, nil
 	}
+	var activeRuns []protocol.Thread
 	crew = st.AllCrew()
 	seen := make(map[string]bool, len(crew))
 	for i := range crew {
@@ -765,9 +781,11 @@ func collectAgentsView(st *state.AppState) (activeRuns, captains, crew []protoco
 			activeRuns = append(activeRuns, th)
 		}
 	}
-	sortThreadsDesc(activeRuns)
-	sortThreadsDesc(captains)
-	return activeRuns, captains, crew
+	order := st.Preferences.SidebarThreadOrder
+	for _, g := range state.FlatThreadGroups(state.ApplySidebarThreadOrder(activeRuns, order)) {
+		runs = append(runs, g.Threads...)
+	}
+	return runs, state.ApplySidebarThreadOrder(captains, order), crew
 }
 
 // agentStatus is the glyph and short status word of an agent row.
