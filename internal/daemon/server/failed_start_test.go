@@ -56,6 +56,7 @@ func loseStart(t *testing.T, crew *crewFixture, by *client.Client, p protocol.Cr
 	}
 	f.params.HostID, f.params.WorktreeMode = f.host.ID, "scratch"
 	f.link.hold.Lock()
+	made := false
 	res, err := f.by.CaptainCrewStart(ctx, f.params)
 	if err == nil && res.Starting {
 		f.id = res.Thread.ID
@@ -63,6 +64,7 @@ func loseStart(t *testing.T, crew *crewFixture, by *client.Client, p protocol.Cr
 		for !f.made(t) && time.Now().Before(deadline) {
 			time.Sleep(20 * time.Millisecond)
 		}
+		made = f.made(t)
 		if during != nil {
 			during(f)
 		}
@@ -70,7 +72,7 @@ func loseStart(t *testing.T, crew *crewFixture, by *client.Client, p protocol.Cr
 	f.link.down.Store(true)
 	f.link.breakAll()
 	f.link.hold.Unlock()
-	if err != nil || f.id == "" || !f.made(t) {
+	if err != nil || !made {
 		t.Fatalf("the machine never made the thread: %+v, %v", res, err)
 	}
 	if during == nil {
