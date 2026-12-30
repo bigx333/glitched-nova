@@ -22,6 +22,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"glitched-nova/internal/daemon/store"
@@ -574,6 +575,45 @@ func (f *FS) Open(rootPath, relPath string) (*os.File, os.FileInfo, error) {
 	return openRegularReadOnly(abs)
 }
 
+// writing has the files that are being written, for every FS.
+var writing pathLocks
+
+// pathLocks is a lock for each path that is in use.
+type pathLocks struct {
+	mu   sync.Mutex
+	held map[string]*pathLock
+}
+
+type pathLock struct {
+	sync.Mutex
+	users int
+}
+
+// lock waits until no one else has path, and returns what gives it back.
+func (l *pathLocks) lock(path string) (unlock func()) {
+	path = strings.ToLower(path) // which can be the same file
+	l.mu.Lock()
+	if l.held == nil {
+		l.held = make(map[string]*pathLock)
+	}
+	p := l.held[path]
+	if p == nil {
+		p = &pathLock{}
+		l.held[path] = p
+	}
+	p.users++
+	l.mu.Unlock()
+	p.Lock()
+	return func() {
+		p.Unlock()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if p.users--; p.users == 0 {
+			delete(l.held, path)
+		}
+	}
+}
+
 // WriteFile writes UTF-8 content to rootPath/relPath atomically, optionally
 // enforcing an optimistic concurrency SHA-256 check (`expectedSHA` / `baseSha`).
 func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expectedSHA string) (protocol.FSWriteResult, error) {
@@ -584,6 +624,10 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 	if err != nil {
 		return protocol.FSWriteResult{}, err
 	}
+
+	// Of two writes that began from the same version, the second must see the
+	// first, so nothing comes between the check and the rename.
+	defer writing.lock(abs)()
 
 	// Optimistic concurrency check against existing file SHA-256.
 	if expectedSHA != "" {

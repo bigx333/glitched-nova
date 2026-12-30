@@ -178,7 +178,7 @@ func (f *openFile) follow(st *state.AppState) {
 		f.found.Set(foundFiles{})
 	}
 	if d := f.hold(); d != nil && d.Modified() {
-		f.keep("")
+		f.keep(d)
 	}
 	f.read(st)
 	f.search(st, strings.TrimSpace(f.filter.Peek()))

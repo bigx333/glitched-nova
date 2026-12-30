@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"context"
-	"errors"
 	"path"
 	"slices"
 	"strings"
@@ -34,6 +33,7 @@ type editedFile struct {
 	at   fileAt
 	from [2]string // the host and folder that its thread had
 	root string    // the folder it was in: that one, or a crew thread's
+	crew string    // the title of that crew thread
 	gone bool
 }
 
@@ -84,8 +84,8 @@ func (f *openFile) hold() *editedFile {
 }
 
 // keep goes on with the text that is open, whatever the file is by now.
-func (f *openFile) keep(fromCrew string) {
-	f.file = panes.ThreadFile{FileContent: protocol.FileContent{Kind: "text"}, FromCrew: fromCrew}
+func (f *openFile) keep(d *editedFile) {
+	f.file = panes.ThreadFile{FileContent: protocol.FileContent{Kind: "text"}, FromCrew: d.crew}
 	f.code.ReadOnly = false
 	f.loaded.Set(true)
 	if f.table == nil {
@@ -109,8 +109,12 @@ func (f *openFile) took(file panes.ThreadFile, err error) {
 	}
 	f.failed.Set("")
 	if d != nil && (d.Modified() || d.Base == file.SHA256) {
-		d.gone, d.from, d.root = false, f.from, file.Root
-		f.keep(file.FromCrew)
+		// Unsaved text stays with the file it is of, even if another one is found
+		// first by now, unless the thread has moved.
+		if !d.Modified() || d.from != f.from || d.root == file.Root {
+			d.gone, d.from, d.root, d.crew = false, f.from, file.Root, file.FromCrew
+		}
+		f.keep(d)
 		return
 	}
 	delete(f.files.open, f.at.key())
@@ -120,20 +124,21 @@ func (f *openFile) took(file panes.ThreadFile, err error) {
 	}
 	f.show(file, f.loaded.Peek())
 	if !f.code.ReadOnly {
-		f.files.open[f.at.key()] = &editedFile{OpenFile: drive.OpenFile{Buffer: f.code.Buffer, Base: file.SHA256}, at: f.at, from: f.from, root: file.Root}
+		f.files.open[f.at.key()] = &editedFile{OpenFile: drive.OpenFile{Buffer: f.code.Buffer, Base: file.SHA256}, at: f.at, from: f.from, root: file.Root, crew: file.FromCrew}
 	}
 	f.loaded.Set(true)
 	f.rev.Set(f.rev.Peek() + 1)
 }
 
-// write does work for the file at key, one at a time, on the hub that is in use.
-func (u *filesUI) write(st *state.AppState, key, failed string, work func(ctx context.Context, hub state.Backend) panes.WrittenFile, done func(sha string), taken func()) {
+// write does work for the file at key, one at a time. What comes back after a
+// switch to another hub is dropped.
+func (u *filesUI) write(st *state.AppState, key, failed string, work func(context.Context) panes.WrittenFile, done func(panes.WrittenFile), taken func()) {
 	var res panes.WrittenFile
-	u.sending.RunOnHub(st, key, func(ctx context.Context, hub state.Backend) error {
+	u.sending.RunOnHub(st, key, func(ctx context.Context, _ state.Backend) error {
 		// It can have to wake the machine first.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
-		res = work(ctx, hub)
+		res = work(ctx)
 		return res.Err
 	}, func(err error) {
 		if res.Host.ID != "" {
@@ -145,7 +150,7 @@ func (u *filesUI) write(st *state.AppState, key, failed string, work func(ctx co
 		case err != nil:
 			st.PushToast(state.ToastError, failed, panes.FileErrText(err))
 		default:
-			done(res.SHA256)
+			done(res)
 		}
 		u.changed()
 	})
@@ -162,50 +167,43 @@ func (u *filesUI) save(st *state.AppState, d *editedFile, moved func(to fileAt))
 	key, name := d.at.key(), d.at.path
 	was := d.Buffer.String()
 	sent, text := d.Sending()
-	over := func(sha string) func(context.Context, state.Backend) panes.WrittenFile {
-		return func(ctx context.Context, hub state.Backend) panes.WrittenFile {
+	over := func(sha string) func(context.Context) panes.WrittenFile {
+		hub := st.PinHub()
+		return func(ctx context.Context) panes.WrittenFile {
 			return panes.WriteFile(ctx, hub, protocol.FSWriteParams{HostID: host, RootPath: root, RelPath: name, Content: text, ExpectedSHA: sha})
 		}
 	}
-	saved := func(sha string) {
+	saved := func(made panes.WrittenFile) {
 		d.Saved(sent)
-		d.Base, d.from, d.root, d.gone = sha, from, root, false
+		d.Base, d.from, d.root, d.gone = made.SHA256, from, root, false
 		st.PushToast(state.ToastSuccess, "Saved", path.Base(name))
 		moved(d.at)
 	}
 	keepBoth := func() {
 		var names []string
-		var makes []func(context.Context) panes.WrittenFile
-		for n := 2; len(names) < 10; n++ {
-			to := drive.CopyName(name, n)
-			if u.open[fileAt{thread: d.at.thread, path: to}.key()] == nil { // or its edits would be lost
-				names = append(names, to)
-				makes = append(makes, panes.CreateFile(st, d.at.thread, host, root, to, text))
-			}
+		for n := 2; n < 12; n++ {
+			names = append(names, drive.CopyName(name, n))
 		}
-		made := 0
-		u.write(st, key, "Save failed", func(ctx context.Context, _ state.Backend) (res panes.WrittenFile) {
-			for made = range makes {
-				if res = makes[made](ctx); !res.Taken() {
-					return res
-				}
-			}
-			return panes.WrittenFile{Err: errors.New("There are files of all the names that were tried.")}
-		}, func(sha string) {
-			at := fileAt{thread: d.at.thread, path: names[made], file: true}
-			st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+at.path)
-			if u.open[key] != d {
+		u.write(st, key, "Save failed", panes.CreateFile(st, d.at.thread, host, root, text, names...), func(made panes.WrittenFile) {
+			to := fileAt{thread: d.at.thread, path: made.Path, file: true}
+			st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+to.path)
+			// The copy can be open already, and so can another text of this file.
+			c, now := u.open[to.key()], d.Buffer.String()
+			if u.open[key] != d || now != was && c != nil && (c.Modified() || c.Base != made.SHA256) {
 				return
 			}
-			// What was typed since goes along, unsaved.
-			c := &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(at.path, text), Base: sha}, at: at, from: from, root: root}
-			if now := d.Buffer.String(); now != was {
-				c.Buffer.Set(now)
+			if c == nil {
+				c = &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(to.path, text), Base: made.SHA256}, at: to, from: from, root: root}
+				u.open[to.key()] = c
 			}
-			u.open[at.key()] = c
+			if now != was {
+				c.Buffer.Set(now) // What was typed since goes along, unsaved.
+			}
 			delete(u.open, key)
-			moved(at)
-		}, nil)
+			moved(to)
+		}, func() {
+			st.PushToast(state.ToastError, "Save failed", "There are files of all the names that were tried.")
+		})
 	}
 	var ask func()
 	ask = func() {
@@ -213,8 +211,7 @@ func (u *filesUI) save(st *state.AppState, d *editedFile, moved func(to fileAt))
 	}
 	switch {
 	case d.gone:
-		create := panes.CreateFile(st, d.at.thread, host, root, name, text)
-		u.write(st, key, "Save failed", func(ctx context.Context, _ state.Backend) panes.WrittenFile { return create(ctx) }, saved, ask)
+		u.write(st, key, "Save failed", panes.CreateFile(st, d.at.thread, host, root, text, name), saved, ask)
 	case d.Base == "":
 		ask() // It can't be told whether the file has changed.
 	default:
@@ -269,14 +266,13 @@ func (f *openFile) newFile(st *state.AppState, s *Shell) {
 	})
 	nameSheet("mobile-file", u.sheet, u.newPath, func(string) bool { return u.sending.Has(making)() }, func(name string) {
 		host, root := panes.ThreadFolder(st, f.at.thread)
-		create := panes.CreateFile(st, f.at.thread, host, root, name, "")
 		open := func(line int) {
 			if u.sheet.Peek() {
 				u.sheet.Set(false)
 				s.openFile(f.at.thread, name, line)
 			}
 		}
-		u.write(st, making, "Create file failed", func(ctx context.Context, _ state.Backend) panes.WrittenFile { return create(ctx) }, func(string) {
+		u.write(st, making, "Create file failed", panes.CreateFile(st, f.at.thread, host, root, "", name), func(panes.WrittenFile) {
 			open(1) // to write in, also if it has a preview
 		}, func() {
 			st.PushToast(state.ToastInfo, "This file is there already", name)

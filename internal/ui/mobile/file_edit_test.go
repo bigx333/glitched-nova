@@ -178,16 +178,22 @@ func TestThreadsFileStaysOnItsHub(t *testing.T) {
 }
 
 // A save goes where the file is: to the crew thread's folder that it was read
-// from, or to where its thread has moved.
+// from, also if its thread has one of the name by now, or to where that has moved.
 func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
+	const name = "docs/crew.md"
 	hub, st, sh, tt := filesPhone(t)
-	f := openThreadFile(tt, sh, "go.mod")
+	hub.crew = map[string]string{name: "text"}
+	st.Threads = append(st.Threads, protocol.Thread{ID: "crew-1", ParentThreadID: "th-1", Title: "Crew", HostID: st.Threads[0].HostID, WorktreePath: crewFolder})
+	st.Touch(state.DomainThreads)
+	f := openThreadFile(tt, sh, name)
+	wantTexts(t, tt, "From crew worktree: Crew")
 	typeIn(tt, f, "mine")
-	d := unsavedFile(sh, "go.mod")
-	d.root = "/srv/wt/crew-1"
+	hub.files[name] = "text" // as the crew's work is merged
+	press(t, tt, "Reload file")
+	wantTexts(t, tt, "From crew worktree: Crew")
 	press(t, tt, "Save")
-	if w := hub.writes[0]; w.RootPath != "/srv/wt/crew-1" {
-		t.Errorf("wrote %+v", w)
+	if hub.crew[name] != "mine" || hub.files[name] != "text" {
+		t.Errorf("the crew has %q, and the thread %q", hub.crew[name], hub.files[name])
 	}
 	typeIn(tt, f, "mine again")
 	st.Threads[0].WorktreePath, st.Threads[0].HostID = "/srv/wt/moved", "host-2"
@@ -199,8 +205,43 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 		t.Fatalf("shows %q", f.code.Buffer.String())
 	}
 	press(t, tt, "Save")
-	if w := hub.writes[1]; w.RootPath != "/srv/wt/moved" || w.HostID != "host-2" || w.ExpectedSHA != digest("mine") {
+	if w := hub.writes[1]; w.RootPath != "/srv/wt/moved" || w.HostID != "host-2" || w.ExpectedSHA != digest("mine") || st.Modal == nil {
 		t.Errorf("wrote %+v", w)
+	}
+}
+
+// The copy of Keep Both can be opened before the hub answers that it made it.
+// No text that was typed there or in the first file is lost.
+func TestCopyThatIsOpenAlready(t *testing.T) {
+	const name, second = "docs/plan.md", "docs/plan-2.md"
+	for _, tc := range []struct{ first, copy, wantFirst, wantCopy string }{
+		{"mine", "typed in the copy", "", "typed in the copy"},
+		{"mine, and more", "typed in the copy", "mine, and more", "typed in the copy"},
+		{"mine, and more", "", "", "mine, and more"},
+	} {
+		hub, st, sh, tt := filesPhone(t)
+		f := openThreadFile(tt, sh, name)
+		typeIn(tt, f, "mine")
+		hub.files[name] = "theirs"
+		press(t, tt, "Save")
+		var c *openFile
+		hub.saving = func() {
+			f.code.Buffer.Set(tc.first)
+			if c = openThreadFile(tt, sh, second); tc.copy != "" {
+				typeIn(tt, c, tc.copy)
+			}
+		}
+		st.Modal.OnAlt()
+		advanceFrames(tt, 200*time.Millisecond)
+		text := func(name string) string {
+			if d := unsavedFile(sh, name); d != nil {
+				return d.Buffer.String()
+			}
+			return ""
+		}
+		if text(name) != tc.wantFirst || text(second) != tc.wantCopy || c.code.Buffer.String() != tc.wantCopy {
+			t.Errorf("%+v: unsaved are %q and %q, and it shows %q", tc, text(name), text(second), c.code.Buffer.String())
+		}
 	}
 }
 

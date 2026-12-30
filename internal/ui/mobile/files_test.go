@@ -24,6 +24,7 @@ type filesHub struct {
 	*mockMobileBackend
 	at        sync.Mutex
 	files     map[string]string
+	crew      map[string]string // what is in crewFolder instead
 	err       error
 	calls     []string
 	during    func() // runs once, while the hub answers
@@ -31,6 +32,15 @@ type filesHub struct {
 	cut       string // a file that is too long
 	saving    func() // runs once, after a file was written and before the hub answers
 	artifacts []protocol.ThreadArtifact
+}
+
+const crewFolder = "/srv/wt/crew-1"
+
+func (h *filesHub) in(root string) map[string]string {
+	if root == crewFolder && h.crew != nil {
+		return h.crew
+	}
+	return h.files
 }
 
 func (h *filesHub) Call(ctx context.Context, method string, params, result any) error {
@@ -65,7 +75,7 @@ func (h *filesHub) Call(ctx context.Context, method string, params, result any) 
 		return copyJSON(protocol.FSListResult{Entries: out}, result)
 	case protocol.FSReadParams:
 		h.calls = append(h.calls, "read "+p.RelPath)
-		text, ok := h.files[p.RelPath] // the hub takes no absolute paths
+		text, ok := h.in(p.RootPath)[p.RelPath] // the hub takes no absolute paths
 		if h.err != nil {
 			return h.err
 		} else if !ok {
@@ -81,13 +91,13 @@ func (h *filesHub) Call(ctx context.Context, method string, params, result any) 
 		if h.err != nil {
 			return h.err
 		}
-		if _, ok := h.files[p.RelPath]; !ok && method == protocol.MethodFSStat {
+		if _, ok := h.in(p.RootPath)[p.RelPath]; !ok && method == protocol.MethodFSStat {
 			return &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "no such file"}
 		}
 		return nil
 	case protocol.FSWriteParams:
 		h.writes = append(h.writes, p)
-		was, ok := h.files[p.RelPath]
+		was, ok := h.in(p.RootPath)[p.RelPath]
 		switch {
 		case h.err != nil:
 			return h.err
@@ -96,7 +106,7 @@ func (h *filesHub) Call(ctx context.Context, method string, params, result any) 
 		case p.ExpectedSHA != "" && (!ok || p.ExpectedSHA != digest(was)):
 			return &protocol.RPCError{Code: protocol.ErrCodeConflict, Message: "changed"}
 		}
-		h.files[p.RelPath] = p.Content
+		h.in(p.RootPath)[p.RelPath] = p.Content
 		if saving := h.saving; saving != nil {
 			h.saving = nil
 			h.at.Unlock()

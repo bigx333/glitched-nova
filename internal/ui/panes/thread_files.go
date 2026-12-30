@@ -83,6 +83,7 @@ func ReadFile(st *state.AppState, threadID, path string) func(context.Context) (
 
 // WrittenFile is how writing a file went.
 type WrittenFile struct {
+	Path   string
 	SHA256 string        // of the file as it is now
 	Exists bool          // nothing was written, as there is one of that name
 	Host   protocol.Host // the machine, if it was woken for this
@@ -103,14 +104,16 @@ func WriteFile(ctx context.Context, hub state.Backend, p protocol.FSWriteParams)
 	return WrittenFile{SHA256: res.SHA256, Err: err}
 }
 
-// CreateFile returns a function that writes a new file, and never replaces one. It
-// wakes the machine for it. It is used as ListFolder is.
-func CreateFile(st *state.AppState, threadID, hostID, rootPath, rel, content string) func(context.Context) WrittenFile {
+// CreateFile returns a function that writes a new file under the first of names
+// that is free, and never replaces one. It wakes the machine for it. It is used as
+// ListFolder is.
+func CreateFile(st *state.AppState, threadID, hostID, rootPath, content string, names ...string) func(context.Context) WrittenFile {
 	call := state.PinCall(st.Backend)
 	isBoat := hostID != "" && st.BoatHostStatus(hostID).Label != ""
 	needsWake := isBoat && st.BoatHostStatus(hostID).DeferReads
 	wakeTimeout := st.MessageTimeout(threadID, 20*time.Second)
-	return func(ctx context.Context) (made WrittenFile) {
+	create := func(ctx context.Context, rel string) (made WrittenFile) {
+		made.Path = rel
 		wakeHost := func() error {
 			ctx, cancel := context.WithTimeout(ctx, wakeTimeout)
 			defer cancel()
@@ -141,6 +144,14 @@ func CreateFile(st *state.AppState, threadID, hostID, rootPath, rel, content str
 			HostID: hostID, RootPath: rootPath, RelPath: rel, Content: content, CreateOnly: true,
 		}, &res)
 		made.SHA256 = res.SHA256
+		return made
+	}
+	return func(ctx context.Context) (made WrittenFile) {
+		for _, rel := range names {
+			if made = create(ctx, rel); !made.Taken() {
+				break
+			}
+		}
 		return made
 	}
 }

@@ -483,7 +483,7 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 						hostID := resolveThreadHostID(st, threadID)
 						isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 						if st.Backend != nil && rootPath != "" {
-							create := CreateFile(st, threadID, hostID, rootPath, rel, "")
+							create := CreateFile(st, threadID, hostID, rootPath, "", rel)
 							epoch := st.HubEpoch()
 							go func() {
 								made := create(context.Background())
