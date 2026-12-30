@@ -99,7 +99,7 @@ func TestPhonePairingLinkShowsConnect(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.Hubs = &mockDiscoverMobileHubs{mockMobileHubs: &mockMobileHubs{st: st}}
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.OfferHub(st, "Nova VPS", "https://vps.ts.net:3773", "NOVA-1234-5678")
 	advanceFrames(tt, 700*time.Millisecond)
 	if active, _ := tt.TextInputActive(); active {
