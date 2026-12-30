@@ -3758,6 +3758,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 		s.noteRemoteVisualHint(cp)
 		if cp.HostIsBack {
 			s.endRemoteHistoryBackoff(cp.Scopes.HostID)
+			s.pushOpenRequests(cp.Scopes.HostID)
 		}
 		if cp.Table == protocol.TableThreads && cp.Op == protocol.HintDelete {
 			deletedThreadID = strings.TrimSpace(cp.EntityID)

@@ -490,7 +490,8 @@ func (s *Store) ValidateRemoteToken(ctx context.Context, rawToken string) (Remot
 	return matched, ok, nil
 }
 
-// RevokeRemoteToken marks a remote token as revoked so future authentications fail immediately.
+// RevokeRemoteToken marks a remote token as revoked so future authentications
+// fail immediately. A phone that was paired with it gets no more notifications.
 func (s *Store) RevokeRemoteToken(ctx context.Context, id string) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
@@ -498,6 +499,7 @@ func (s *Store) RevokeRemoteToken(ctx context.Context, id string) error {
 			SQL:  `UPDATE remote_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`,
 			Args: []any{nowNS, strings.TrimSpace(id)},
 		},
+		{SQL: `DELETE FROM push_devices WHERE remote_token_id = ?`, Args: []any{strings.TrimSpace(id)}},
 	})
 	if err != nil {
 		return err
