@@ -300,7 +300,7 @@ func prefSwitch(st *state.AppState, key, label string, get func() bool, set func
 			sig.Set(v)
 		}
 	})
-	return ui.Switch(sig, "").
+	return setSwitch(sig).
 		Key(key).
 		Label(label).
 		OnChange(func() {
@@ -394,40 +394,7 @@ func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 								})
 
 								ui.DynamicOn(activeSection, func(sec string) {
-									switch sec {
-									case "appearance":
-										p.renderSettingsAppearance(st, searchQuery, pal)
-									case "profile":
-										p.renderSettingsProfile(st, searchQuery, pal)
-									case "notifications":
-										p.renderSettingsNotifications(st, searchQuery, pal)
-									case "shortcuts":
-										p.renderSettingsShortcuts(st, searchQuery, pal)
-									case "models":
-										p.renderSettingsProvidersModels(st, searchQuery, pal)
-									case "accounts":
-										p.renderSettingsAccountPool(st, searchQuery, pal)
-									case "projects":
-										p.renderSettingsProjectsWorktrees(st, searchQuery, pal)
-									case "mcp", "skills":
-										renderSettingsMovedToDriveCard(st, sec, pal)
-									case "devices":
-										p.renderSettingsMachinesAndSandboxes(st, searchQuery, pal)
-									case "import":
-										p.renderSettingsImport(st, searchQuery, pal)
-									case "instructions":
-										p.renderSettingsInstructions(st, searchQuery, pal)
-									case "threads":
-										p.renderSettingsThreads(st, searchQuery, pal)
-									case "git":
-										p.renderSettingsGit(st, searchQuery, pal)
-									case "issue-states":
-										p.renderSettingsIssueStates(st, searchQuery, pal)
-									case "usage":
-										p.renderSettingsUsage(st, searchQuery, pal)
-									default:
-										p.renderSettingsGeneral(st, searchQuery, pal)
-									}
+									p.renderSettingsSection(st, sec, searchQuery, pal)
 								})
 							})
 					})
@@ -435,6 +402,45 @@ func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 	})
 
 	return root
+}
+
+// renderSettingsSection builds what is under a section's heading, for the
+// desktop's page and the phone's screen.
+func (p *Pages) renderSettingsSection(st *state.AppState, sec string, q func() string, pal *ui.Memo[theme.Palette]) {
+	switch sec {
+	case "appearance":
+		p.renderSettingsAppearance(st, q, pal)
+	case "profile":
+		p.renderSettingsProfile(st, q, pal)
+	case "notifications":
+		p.renderSettingsNotifications(st, q, pal)
+	case "shortcuts":
+		p.renderSettingsShortcuts(st, q, pal)
+	case "models":
+		p.renderSettingsProvidersModels(st, q, pal)
+	case "accounts":
+		p.renderSettingsAccountPool(st, q, pal)
+	case "projects":
+		p.renderSettingsProjectsWorktrees(st, q, pal)
+	case "mcp", "skills":
+		renderSettingsMovedToDriveCard(st, sec, pal)
+	case "devices":
+		p.renderSettingsMachinesAndSandboxes(st, q, pal)
+	case "import":
+		p.renderSettingsImport(st, q, pal)
+	case "instructions":
+		p.renderSettingsInstructions(st, q, pal)
+	case "threads":
+		p.renderSettingsThreads(st, q, pal)
+	case "git":
+		p.renderSettingsGit(st, q, pal)
+	case "issue-states":
+		p.renderSettingsIssueStates(st, q, pal)
+	case "usage":
+		p.renderSettingsUsage(st, q, pal)
+	default:
+		p.renderSettingsGeneral(st, q, pal)
+	}
 }
 
 func settingsSectionSubtitle(section string) string {
@@ -480,6 +486,13 @@ func settingsSectionSubtitle(section string) string {
 // a Small description on the left, the control right-aligned and centered.
 // A row that matches the sidebar search gets a faint accent wash.
 func settingRowItem(key, title, desc, keywords string, searchQuery func() string, pal *ui.Memo[theme.Palette], control func()) {
+	if phoneOmits(key) {
+		return
+	}
+	if k := phoneKit(); k != nil {
+		k.Row("set-row-"+key, title, phoneDesc(key, desc), control)
+		return
+	}
 	matched := func() bool {
 		q := ""
 		if searchQuery != nil {
@@ -582,9 +595,9 @@ func checkCLIUpdatesNow(st *state.AppState) {
 			if st.CLIUpdateDismissed != nil {
 				clear(st.CLIUpdateDismissed)
 			}
-			msg := "1 CLI update available — click the update icon in the top bar"
+			msg := "1 CLI update available — use the update icon in the top bar"
 			if len(outdated) > 1 {
-				msg = fmt.Sprintf("%d CLI updates available — click the update icon in the top bar", len(outdated))
+				msg = fmt.Sprintf("%d CLI updates available — use the update icon in the top bar", len(outdated))
 			}
 			st.PushToast(state.ToastInfo, "CLI updates available", msg)
 		} else {
@@ -656,6 +669,9 @@ func (p *Pages) editorSnapshot(pref string) editorSnapshot {
 // "<Editor> (auto)", clears the preference so Nova picks the first
 // installed editor.
 func (p *Pages) renderExternalEditorSetting(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
+	if phoneOmits("gen-ext-editor") {
+		return
+	}
 	pref := strings.TrimSpace(st.Preferences.ExternalEditor)
 	snap := p.editorSnapshot(pref)
 
@@ -711,7 +727,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 			return 0
 		})
 		settingRowItem("gen-sidebar-layout", "Sidebar layout", "Switch between unified Hybrid threads list or Split Threads / Captains tabs.", "sidebar hybrid split captains", q, pal, func() {
-			theme.Segmented(layoutSig, "Hybrid", "Split").
+			setSegmented(layoutSig, "Hybrid", "Split").
 				Key("set-sb-layout").
 				OnChange(func() {
 					if layoutSig.Peek() == 1 {
@@ -730,7 +746,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 			return 0
 		})
 		settingRowItem("gen-pages-pos", "Sidebar pages navigation", "Place primary pages in the compact bottom icon bar or at the top of the sidebar.", "pages top bottom icon bar nav", q, pal, func() {
-			theme.Segmented(navSig, "Bottom Bar", "Top List").
+			setSegmented(navSig, "Bottom Bar", "Top List").
 				Key("set-pages-pos").
 				OnChange(func() {
 					st.Preferences.PagesAtTop = navSig.Peek() == 1
@@ -768,7 +784,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 			pal,
 			func() {
 				keep := ui.NewSignal(shell.KeepRunningAfterQuit())
-				ui.Switch(keep, "").
+				setSwitch(keep).
 					Key("set-keep-running").
 					Label("Toggle Keep running in background").
 					OnChange(func() {
@@ -1013,10 +1029,10 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 		ui.Show(ss.CustomThemeOpen.Get, func() {
 			setBox("app-custom-theme-inline").
 				Children(func() {
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+					setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
 						theme.Label(theme.BodyStrong, "Custom Theme", style.Color{})
-						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-							theme.Segmented(ss.CustomThemeMode, "Light", "Dark").
+						setLineEnd(theme.Space8).Children(func() {
+							setSegmented(ss.CustomThemeMode, "Light", "Dark").
 								Key("ct-mode").
 								Label("Custom theme appearance")
 							setPrimaryButton("ct-apply", "checkmark", "Apply & Save", func() {
@@ -1069,11 +1085,11 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 						Label("Custom theme name").
 						Style(style.Width(style.Fill))
 
-					ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Align(style.Center)).Children(func() {
+					setLine(theme.Space12).Children(func() {
 						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
 							setFieldLabel("Accent")
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-								ui.ColorWell(ss.CustomThemeAccentCol).
+								setColorWell(ss.CustomThemeAccentCol).
 									Key("ct-accent-well").
 									Label("Accent color").
 									OnChange(func() {
@@ -1095,7 +1111,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
 							setFieldLabel("Background")
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-								ui.ColorWell(ss.CustomThemeBgCol).
+								setColorWell(ss.CustomThemeBgCol).
 									Key("ct-bg-well").
 									Label("Background color").
 									OnChange(func() {
@@ -1117,7 +1133,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 						ui.Column().Style(style.Grow(1), style.Gap(theme.Space4)).Children(func() {
 							setFieldLabel("Surface")
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-								ui.ColorWell(ss.CustomThemeSurfaceCol).
+								setColorWell(ss.CustomThemeSurfaceCol).
 									Key("ct-surface-well").
 									Label("Surface color").
 									OnChange(func() {
@@ -1158,8 +1174,8 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 				modeSig.Set(idx)
 			}
 		})
-		settingRowItem("app-mode", "Appearance mode", "Follow macOS System appearance or lock Light or Dark mode.", "light dark system theme mode", q, pal, func() {
-			theme.Segmented(modeSig, "System", "Light", "Dark").
+		settingRowItem("app-mode", "Appearance mode", "Follow the system appearance or lock Light or Dark mode.", "light dark system theme mode", q, pal, func() {
+			setSegmented(modeSig, "System", "Light", "Dark").
 				Key("set-theme-mode").
 				OnChange(func() {
 					modes := []string{"system", "light", "dark"}
@@ -1173,9 +1189,8 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 			return fmt.Sprintf("%.0f", cmp.Or(st.Preferences.CodeFontSize, 13))
 		})
 		settingRowItem("app-code-font", "Code font size", "Monospace size in DIPs for code editors, diffs, and terminal views.", "font monospace code size", q, pal, func() {
-			ui.Select(curSizeSig, fontSizes).
+			setSelect(curSizeSig, fontSizes, 90).
 				Key("set-code-font").
-				Style(style.Width(90), style.Height(28)).
 				OnChange(func() {
 					if v, err := strconv.ParseFloat(curSizeSig.Peek(), 32); err == nil {
 						st.Preferences.CodeFontSize = float32(v)
@@ -1191,7 +1206,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 			return 0
 		})
 		settingRowItem("app-diff-layout", "Default diff view", "Display PR and turn diffs side-by-side (Split) or inline (Unified).", "diff split unified layout", q, pal, func() {
-			theme.Segmented(diffSig, "Split", "Unified").
+			setSegmented(diffSig, "Split", "Unified").
 				Key("set-diff-layout").
 				OnChange(func() {
 					if diffSig.Peek() == 1 {
@@ -1256,10 +1271,10 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 								theme.TonalChip(theme.ToneAccent, "Match")
 							})
 						})
-						theme.Small.Apply(ui.Text("Choose a live canvas effect, solid theme color, or custom wallpaper behind Home and Chat.")).
+						theme.Small.Apply(ui.Text(phoneDesc("app-bg", "Choose a live canvas effect, solid theme color, or custom wallpaper behind Home and Chat."))).
 							Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxWidth(settingsDescWidth))
 					})
-					theme.Segmented(bgSig, "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image").
+					setSegmented(bgSig, "Wind", "Color", "Aurora", "Dot Grid", "Starfield", "Image").
 						Key("set-bg-mode").
 						Label("Background mode").
 						OnChange(func() {
@@ -1276,7 +1291,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 				}, func() {
 					setInset("set-bg-image-controls").
 						Children(func() {
-							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+							setLine(theme.Space8).Children(func() {
 								setMonoField(bgImgSig).
 									Placeholder("/path/to/wallpaper.png").
 									OnChange(func() { st.Preferences.BackgroundImage = bgImgSig.Peek() }).
@@ -1287,25 +1302,27 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 									Key("set-bg-image-path").
 									Label("Background image path").
 									Style(style.Grow(1))
-								setButton("set-bg-image-browse", "photo", "Browse…", false, func() {
-									pickFn := OnPickBackgroundImage
-									if pickFn == nil {
-										pickFn = p.OnBrowseFile
-									}
-									if pickFn != nil {
-										pickFn(func(picked string) {
-											picked = strings.TrimSpace(picked)
-											if picked == "" {
-												return
-											}
-											bgImgSig.Set(picked)
-											st.Preferences.BackgroundImage = picked
-											savePrefsSaying(st, state.ToastSuccess, "Background updated", picked)
-										})
-									} else {
-										st.PushToast(state.ToastInfo, "Choose image", "Enter an image file path in the field.")
-									}
-								})
+								if !phoneOmits("set-bg-image-browse") {
+									setButton("set-bg-image-browse", "photo", "Browse…", false, func() {
+										pickFn := OnPickBackgroundImage
+										if pickFn == nil {
+											pickFn = p.OnBrowseFile
+										}
+										if pickFn != nil {
+											pickFn(func(picked string) {
+												picked = strings.TrimSpace(picked)
+												if picked == "" {
+													return
+												}
+												bgImgSig.Set(picked)
+												st.Preferences.BackgroundImage = picked
+												savePrefsSaying(st, state.ToastSuccess, "Background updated", picked)
+											})
+										} else {
+											st.PushToast(state.ToastInfo, "Choose image", "Enter an image file path in the field.")
+										}
+									})
+								}
 								setButton("set-bg-image-clear", "xmark", "Clear", false, func() {
 									bgImgSig.Set("")
 									st.Preferences.BackgroundImage = ""
@@ -1359,12 +1376,16 @@ func renderSettingsThemeCardDynamic(
 	pal *ui.Memo[theme.Palette],
 	onClick func(),
 ) {
+	basis := style.Of(style.Basis(220), style.MaxWidth(248))
+	small := phoneKit() != nil // two beside each other, down to 320 points
+	if small {
+		basis = style.Of(style.Basis(120), style.MinWidth(0))
+	}
 	card := theme.CardButton("set-theme-"+id).
 		Style(
 			style.Direction(style.Vertical),
 			style.Grow(1),
-			style.Basis(220),
-			style.MaxWidth(248),
+			basis,
 			style.Padding(theme.Space6, theme.Space6, theme.Space8, theme.Space6),
 			style.Gap(theme.Space8),
 			style.Dynamic(func() style.Attr {
@@ -1392,14 +1413,16 @@ func renderSettingsThemeCardDynamic(
 					return "dark"
 				})).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 			})
-			if tagline != "" {
+			if tagline != "" && !small {
 				theme.Small.Apply(ui.Text(tagline)).
 					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxLines(2))
 			}
 		})
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space6), style.Padding(0, theme.Space4)).Children(func() {
-			theme.Small.Apply(ui.Text(hexPreview)).
-				Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.Font("monospace"), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			if !small {
+				theme.Small.Apply(ui.Text(hexPreview)).
+					Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.Font("monospace"), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+			}
 			ui.Show(isActive, func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
 					theme.Icon("checkmark.circle.fill", theme.IconControl, style.Palette.Accent)
@@ -1514,7 +1537,11 @@ func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string,
 
 	setGroupTitle("Alerts & sound", nil)
 	setCard("set-notif-card", func() {
-		settingRowItem("notif-sys", "System notifications", "Send native macOS notifications when agent turns finish or need approval.", "notifications alerts macos", q, pal, func() {
+		settingRowItem("notif-sys", "System notifications", "Send system notifications when agent turns finish or need approval.", "notifications alerts macos", q, pal, func() {
+			if k := phoneKit(); k != nil {
+				k.Notifications()
+				return
+			}
 			prefSwitch(st, "set-sys-notif", "System notifications", func() bool {
 				return st.Preferences.SystemNotifications
 			}, func(v bool) {
@@ -1535,9 +1562,8 @@ func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string,
 			return st.Preferences.CompletionSound
 		})
 		settingRowItem("notif-sound", "Completion sound", "Play a procedural audio chime when a run settles.", "sound audio chime bloom test", q, pal, func() {
-			ui.Select(curSoundSig, soundOptions).
+			setSelect(curSoundSig, soundOptions, 130).
 				Key("set-comp-sound").
-				Style(style.Width(130), style.Height(28)).
 				OnChange(func() {
 					chosen := curSoundSig.Peek()
 					if chosen == "none" {
@@ -1559,6 +1585,10 @@ func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string,
 			})
 		})
 	})
+
+	if phoneOmits("notif-permflow-card") {
+		return
+	}
 
 	// macOS PermissionFlow status card
 	perms := []permissionflow.Permission{

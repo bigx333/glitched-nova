@@ -90,8 +90,21 @@ func (m *State) OnlyDrafts() *State {
 	return next
 }
 
-func call(st *state.AppState, work func(ctx context.Context) error, done func(err error)) {
-	st.RunAsync(0, work, done)
+// call asks the hub on screen. What comes back after a switch to another one
+// is dropped.
+func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) error, done func(err error)) {
+	hub, run := st.OnHub(st.RunAsync)
+	run(0, func(ctx context.Context) error { return work(ctx, hub) }, done)
+}
+
+// send is call for a change, unless the one named key is under way.
+func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, done func(err error)) {
+	hub, epoch := st.PinHub(), st.HubEpoch()
+	m.sending.Run(st, key, func(ctx context.Context) error { return work(ctx, hub) }, func(err error) {
+		if epoch == st.HubEpoch() {
+			done(err)
+		}
+	})
 }
 
 // Find returns the pull request id, or nil if the hub's lists don't have it.
@@ -266,15 +279,15 @@ func (m *State) FetchDetail(st *state.AppState, pr protocol.PullRequest, refresh
 	var checksOK bool
 	var commentsRes protocol.PRCommentsResult
 	var commentsOK bool
-	call(st, func(ctx context.Context) error {
-		getErr := st.Backend.Call(ctx, protocol.MethodPRGet, params, &detail)
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		getErr := hub.Call(ctx, protocol.MethodPRGet, params, &detail)
 		if getErr == nil && (detail.ID != "" || detail.Number > 0) {
 			detailOK = true
 		}
-		if err := st.Backend.Call(ctx, protocol.MethodPRChecks, params, &checksRes); err == nil {
+		if err := hub.Call(ctx, protocol.MethodPRChecks, params, &checksRes); err == nil {
 			checksOK = true
 		}
-		err := st.Backend.Call(ctx, protocol.MethodPRComments, params, &commentsRes)
+		err := hub.Call(ctx, protocol.MethodPRComments, params, &commentsRes)
 		if err == nil {
 			commentsOK = true
 		}
@@ -328,8 +341,8 @@ func (m *State) FetchDiff(st *state.AppState, pr protocol.PullRequest, refresh b
 	}
 	prID := pr.ID
 	var res protocol.PRDiffResult
-	call(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPRDiff, params, &res)
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPRDiff, params, &res)
 	}, func(err error) {
 		m.DiffLoading[prID] = false
 		m.DiffFetched[prID] = true
@@ -363,8 +376,8 @@ func (m *State) ToggleViewed(st *state.AppState, prID, path string) {
 	viewed := !file.Viewed
 	file.Viewed = viewed
 	m.DiffRev.Set(m.DiffRev.Peek() + 1)
-	call(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPRMarkViewed, protocol.PRMarkViewedParams{PullID: prID, Path: path, Viewed: viewed}, nil)
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPRMarkViewed, protocol.PRMarkViewedParams{PullID: prID, Path: path, Viewed: viewed}, nil)
 	}, func(err error) {
 		if err == nil {
 			return

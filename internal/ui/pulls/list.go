@@ -112,7 +112,8 @@ func listProblem(st *state.AppState, failed map[string]error) string {
 
 // ListState is how the lists behind the page stand.
 type ListState struct {
-	Loading bool
+	Loading bool // a project has no list yet
+	Asking  bool // a list is on its way
 	Problem string
 }
 
@@ -123,6 +124,7 @@ func ListStateOf(st *state.AppState) ListState {
 	for _, id := range listedProjects(st) {
 		sync := st.ProjectPullsSync(id)
 		ls.Loading = ls.Loading || (sync.Loading && sync.FetchedAt.IsZero())
+		ls.Asking = ls.Asking || sync.Loading
 		failed[id] = sync.Err
 	}
 	ls.Problem = listProblem(st, failed)

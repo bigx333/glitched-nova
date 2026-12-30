@@ -79,6 +79,15 @@ func initFallbacks() {
 			"questionmark.circle":                parse(`<circle cx="8" cy="8" r="5.5"/><path d="M6.4 6.6a1.6 1.6 0 1 1 2.3 1.5c-.5.3-.7.5-.7 1.1"/><line x1="8" y1="10.9" x2="8" y2="11"/>`),
 			"moon.zzz":                           parse(`<path d="M10.5 10.5a4.5 4.5 0 0 1-5-5 4.5 4.5 0 1 0 5 5z"/><polyline points="8.5 3 11 3 8.5 5.5 11 5.5"/><polyline points="12 5 14 5 12 7 14 7"/>`),
 			"calendar":                           parse(`<rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><line x1="2.5" y1="6.8" x2="13.5" y2="6.8"/><line x1="5.5" y1="2" x2="5.5" y2="4.5"/><line x1="10.5" y1="2" x2="10.5" y2="4.5"/>`),
+			"slider.horizontal.3":                parse(`<line x1="2" y1="4" x2="14" y2="4"/><line x1="2" y1="8" x2="14" y2="8"/><line x1="2" y1="12" x2="14" y2="12"/><circle cx="10.5" cy="4" r="1.3" fill="currentColor"/><circle cx="5" cy="8" r="1.3" fill="currentColor"/><circle cx="9" cy="12" r="1.3" fill="currentColor"/>`),
+			"paintbrush":                         parse(`<path d="M13.5 2.5L7 9"/><path d="M6.8 8.8a2.3 2.3 0 0 0-3.3 1.5c-.2 1.4-.6 2-1.5 2.7 2 .8 4.6.5 5.5-1a2.3 2.3 0 0 0-.7-3.2z"/>`),
+			"bell":                               parse(`<path d="M4 11V7a4 4 0 0 1 8 0v4l1.2 1.2H2.8L4 11z"/><path d="M6.8 14.2h2.4"/>`),
+			"command":                            parse(`<path d="M6 6h4v4H6z"/><path d="M6 6H4.2A1.8 1.8 0 1 1 6 4.2V6zM10 6V4.2A1.8 1.8 0 1 1 11.8 6H10zM10 10h1.8a1.8 1.8 0 1 1-1.8 1.8V10zM6 10v1.8A1.8 1.8 0 1 1 4.2 10H6z"/>`),
+			"cpu":                                parse(`<rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6.3 2v2M9.7 2v2M6.3 12v2M9.7 12v2M2 6.3h2M2 9.7h2M12 6.3h2M12 9.7h2"/>`),
+			"person.2":                           parse(`<circle cx="6" cy="5.5" r="2.2"/><path d="M2 13a4 4 0 0 1 8 0"/><path d="M10.5 3.6a2.2 2.2 0 0 1 0 3.9M11.8 9.6A4 4 0 0 1 14 13"/>`),
+			"square.and.arrow.down":              parse(`<path d="M5.5 6H4a1 1 0 0 0-1 1v5.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1h-1.5"/><line x1="8" y1="2" x2="8" y2="9.5"/><polyline points="5.8 7.5 8 9.7 10.2 7.5"/>`),
+			"checklist":                          parse(`<polyline points="2 4.5 3.2 5.7 5.5 3"/><polyline points="2 11 3.2 12.2 5.5 9.5"/><line x1="8" y1="4.5" x2="14" y2="4.5"/><line x1="8" y1="11" x2="14" y2="11"/>`),
+			"chart.bar":                          parse(`<rect x="2.5" y="8.5" width="2.6" height="5" rx=".6"/><rect x="6.7" y="5.5" width="2.6" height="8" rx=".6"/><rect x="10.9" y="2.5" width="2.6" height="11" rx=".6"/>`),
 			"exclamationmark":                    parse(`<line x1="8" y1="3" x2="8" y2="10"/><line x1="8" y1="12.5" x2="8" y2="13"/>`),
 		}
 	})
