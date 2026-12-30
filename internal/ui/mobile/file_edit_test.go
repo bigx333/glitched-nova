@@ -347,10 +347,10 @@ func TestPageNamesNoFolderOfItsOwn(t *testing.T) {
 			t.Errorf("%d: reads %q in %q", i, f.code.Buffer.String(), f.from)
 		}
 	}
-	if f := show(fileAt{thread: "th-1", path: "docs", from: place}); f.placed || f.from[1] == crewFolder {
+	draft("th-1", "unsaved")
+	if f := show(fileAt{thread: "th-1", path: name, from: place}); f.placed || f.from[1] == crewFolder {
 		t.Errorf("lists %q", f.from)
 	}
-	draft("th-1", "unsaved")
 	file.line = 9
 	if f := show(file); f.from != place || f.code.Buffer.String() != "unsaved" {
 		t.Errorf("shows %q in %q", f.code.Buffer.String(), f.from)
