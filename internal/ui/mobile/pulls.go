@@ -49,7 +49,7 @@ func (ps *pullsUI) sheetOpen() bool { return ps.review.Peek() || ps.chat.Peek() 
 
 func (ps *pullsUI) onlyDrafts() any {
 	next := newPullsUI()
-	next.State = ps.OnlyDrafts()
+	next.State = ps.ForReturn()
 	return next
 }
 
