@@ -41,9 +41,14 @@ func (j Jump) Watch(st *state.AppState) {
 		if id == "" {
 			return
 		}
-		if row := j.Row(id); row >= 0 {
-			st.ClearPendingMessageJump(j.Thread)
-			c.Post(func() { j.Show(row) })
+		if j.Row(id) >= 0 {
+			c.Post(func() {
+				// The chat may have been opened at its end meanwhile.
+				if row := j.Row(id); row >= 0 && st.PendingMessageJumpFor(j.Thread) == id {
+					st.ClearPendingMessageJump(j.Thread)
+					j.Show(row)
+				}
+			})
 			return
 		}
 		if j.Loading() || !j.History().Settled() {
@@ -58,18 +63,22 @@ func (j Jump) Watch(st *state.AppState) {
 				j.Older()
 				return
 			}
-			loaded := j.History().Loaded()
+			history := j.History()
+			loaded := history.Loaded()
 			if !loaded && st.Connection != state.ConnConnected {
 				return // the hub may have it
 			}
 			// Not kept for later: the chat would jump while something else is
 			// read.
 			st.ClearPendingMessageJump(j.Thread)
-			why := "It isn't in this conversation any more, or another version of it is shown."
-			if !loaded {
-				why = "It isn't in the hub's copy of this chat. The rest is on its machine."
+			switch {
+			case loaded:
+				st.PushToast(state.ToastInfo, "Message not found", "It isn't in this conversation any more, or another version of it is shown.")
+			case history.copyErr != nil:
+				st.PushToast(state.ToastError, "The message couldn't be looked for", "The machine of this chat is asleep, and the hub's copy couldn't be read: "+errorText(history.copyErr))
+			default:
+				st.PushToast(state.ToastInfo, "Message not found", "It isn't in the hub's copy of this chat. The rest is on its machine.")
 			}
-			st.PushToast(state.ToastInfo, "Message not found", why)
 		})
 	})
 }

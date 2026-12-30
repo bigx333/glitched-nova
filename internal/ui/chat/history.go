@@ -48,6 +48,7 @@ type History struct {
 
 	ownCopy  bool  // the app's own copy was read
 	hubCopy  bool  // the hub's copy was read
+	copyErr  error // or why it couldn't be
 	current  *load // the one under way, or nil
 	loaded   bool
 	failures int
@@ -290,7 +291,7 @@ func (h *History) start(l *load) {
 		case age == state.PageObsolete: // An error, too, says nothing about what is here now.
 			h.stale() // what is here now needs a load of its own
 		case l.copy:
-			h.hubCopy = true
+			h.hubCopy, h.copyErr = true, err
 			if err == nil {
 				h.apply(read, res)
 			}
@@ -365,7 +366,7 @@ func (h *History) Settled() bool {
 	case h.current != nil:
 		return false
 	case h.st.Connection != state.ConnConnected:
-		return h.ownCopy
+		return h.ownCopy || len(h.st.ActiveMessages[h.threadID]) > 0
 	}
 	return h.hubCopy && h.st.ThreadBoatStatus(h.threadID).DeferReads
 }
