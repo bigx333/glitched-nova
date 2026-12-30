@@ -17,6 +17,9 @@ const settingsDescWidth float32 = 440
 // setGroupTitle builds the Title heading above a settings group, with
 // optional actions at its right edge.
 func setGroupTitle(title string, trailing func()) ui.Element {
+	if k := phoneKit(); k != nil {
+		return k.GroupTitle(title, trailing)
+	}
 	return ui.Row().
 		Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(theme.Space12, theme.Space4, 0, theme.Space4), s.Gap(theme.Space8)).
 		Children(func() {
@@ -30,7 +33,7 @@ func setGroupTitle(title string, trailing func()) ui.Element {
 // setCard builds a group card whose rows are separated by hairlines.
 func setCard(key string, children func()) ui.Element {
 	pal := pagePalette(nil)
-	el := theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
+	el := setSurface(ui.Column().Key(key)).
 		Style(s.Width(s.Fill), s.Overflow(s.Clip)).
 		Children(children)
 	ui.Effect(func() {
@@ -41,7 +44,7 @@ func setCard(key string, children func()) ui.Element {
 
 // setBox builds a padded card for free-form content: lists, charts, forms.
 func setBox(key string) ui.Element {
-	return theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
+	return setSurface(ui.Column().Key(key)).
 		Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space12))
 }
 
@@ -94,7 +97,7 @@ func setPrimaryButton(key, icon, label string, onClick func()) ui.Element {
 
 // setAction builds a default-size button of any variant.
 func setAction(key string, v theme.ButtonVariant, icon, label string, onClick func()) ui.Element {
-	b := theme.Button(key, theme.ButtonSpec{Variant: v, Icon: icon, Label: label})
+	b := setSpecButton(key, theme.ButtonSpec{Variant: v, Icon: icon, Label: label})
 	if onClick != nil {
 		b.OnClick(onClick)
 	}
@@ -103,12 +106,12 @@ func setAction(key string, v theme.ButtonVariant, icon, label string, onClick fu
 
 // setField builds a settings text input.
 func setField(value *ui.Signal[string]) *ui.TextInputElement {
-	return theme.Field(value, theme.FieldSpec{})
+	return setFieldOf(value, theme.FieldSpec{})
 }
 
 // setMonoField builds a text input for paths, commands and hex values.
 func setMonoField(value *ui.Signal[string]) *ui.TextInputElement {
-	return theme.Field(value, theme.FieldSpec{Mono: true})
+	return setFieldOf(value, theme.FieldSpec{Mono: true})
 }
 
 // setFieldLabel builds the Caption label above a stacked form field.
