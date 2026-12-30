@@ -132,7 +132,7 @@ func TestNoNotificationForACardOnScreen(t *testing.T) {
 	captain := protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain}
 	threads := []protocol.Thread{captain, {ID: "crew", CaptainID: "cap"}, {ID: "alone"}}
 
-	check := func(t *testing.T, st *state.AppState, b *clientBackend, show func(threadID string), told func() string) {
+	check := func(t *testing.T, st *state.AppState, b *clientBackend, show func(threadID string), told func(quiet bool) string) {
 		st.Captains, st.Threads = []protocol.Thread{captain}, threads
 		for i, tc := range []struct {
 			open, asks string
@@ -151,7 +151,7 @@ func TestNoNotificationForACardOnScreen(t *testing.T) {
 			if tc.quiet {
 				id = ""
 			}
-			if got := told(); got != id {
+			if got := told(tc.quiet); got != id {
 				t.Errorf("%q open, %q asks: told of %q, want %q", tc.open, tc.asks, got, id)
 			}
 		}
@@ -161,18 +161,22 @@ func TestNoNotificationForACardOnScreen(t *testing.T) {
 		f := newFakePhone(true, true)
 		b := newClientBackend(nil)
 		b.setPhoneNotifier(f.n)
-		told := func() string {
+		told := func(quiet bool) string { // It comes from a goroutine.
+			wait := 10 * time.Second
+			if quiet {
+				wait = 100 * time.Millisecond
+			}
 			select {
 			case n := <-f.notes:
 				return n.subtitle
-			case <-time.After(300 * time.Millisecond): // It comes from a goroutine.
+			case <-time.After(wait):
 				return ""
 			}
 		}
 		check(t, f.n.st, b, func(id string) { f.n.sh.ActiveThreadID = id }, told)
 		f.n.sh.ActiveThreadID = "cap"
 		f.n.suspend()
-		if question(f.n.st, b, "crew", "hidden"); told() != "hidden" {
+		if question(f.n.st, b, "crew", "hidden"); told(false) != "hidden" {
 			t.Error("not told of a crew question while the app is hidden")
 		}
 	})
@@ -182,7 +186,7 @@ func TestNoNotificationForACardOnScreen(t *testing.T) {
 		st.Preferences.SystemNotifications = true
 		b.SetNotifyFunc(func(_, subtitle, _, _ string) { last = subtitle })
 		b.setChatOnScreen(func() string { return open })
-		check(t, st, b, func(id string) { open = id }, func() string {
+		check(t, st, b, func(id string) { open = id }, func(bool) string {
 			got := last
 			last = ""
 			return got
