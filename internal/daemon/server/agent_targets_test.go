@@ -188,6 +188,37 @@ func TestCrewKnowsACopyOfItsParent(t *testing.T) {
 	wantOK(t, "a message to the parent in the crew here", err)
 }
 
+// The hub reports to the parent of crew by its ID, so that is the caller, the Captain
+// or one that is in the crew where it was found, wherever the new thread runs.
+func TestCrewStartsUnderNoCopyOfCrew(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	painter := f.spawn(t, crewParams("Painter"))
+	own := createOn(t, f.hub, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionFullAccess})
+	stranger := createOn(t, f.hub, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionSupervised})
+	agent := f.agent(t, own.ID)
+	start := func(parentID, hostID string) (*protocol.Thread, error) {
+		return agent.ThreadCreate(ctx, protocol.ThreadCreateParams{ParentThreadID: parentID, CaptainID: f.captain.ID, HostID: hostID, Kind: protocol.ThreadKindSubagent, Title: "New", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionSupervised})
+	}
+	for name, id := range map[string]string{"the caller": own.ID, "the Captain": f.captain.ID, "crew": painter.ID} {
+		th, err := start(id, painter.HostID)
+		if err != nil {
+			t.Fatalf("a child of %s: %v", name, err)
+		}
+		if link, err := f.hub.Store().CrewLink(ctx, th.ID); err != nil || link.ParentThreadID != id || link.CaptainID != f.captain.ID {
+			t.Errorf("a child of %s = %+v, %v", name, link, err)
+		}
+	}
+	createOn(t, f.hub, protocol.ThreadCreateParams{ID: painter.ID, PermissionMode: protocol.PermissionSupervised})
+	for name, id := range map[string]string{"a copy of crew": painter.ID, "a thread outside the crew": stranger.ID} {
+		for _, hostID := range []string{painter.HostID, ""} {
+			_, err := start(id, hostID)
+			wantRefusal(t, "a child of "+name+" on "+hostID, err, protocol.ErrCodeNotFound, id)
+		}
+	}
+}
+
 // An agent directs no subagents of a thread on another host, whatever it may do.
 func TestAgentDirectsNoSubagentsElsewhere(t *testing.T) {
 	e, peer := newAgentAccessEnv(t), startTestServer(t)
@@ -270,7 +301,7 @@ func TestCrewOnAVMReachesCrewElsewhere(t *testing.T) {
 	wantOK(t, "a report to its Captain", err)
 	f.waitKirkTold(t, "Found a brush")
 	child, err := byPainter.ThreadCreate(ctx, protocol.ThreadCreateParams{ParentThreadID: painter.ID, CaptainID: f.kirk.ID, Title: "Child", ProviderID: "mock", ModelID: "mock-sonnet"})
-	if err != nil || child.ParentThreadID != painter.ID {
+	if err != nil || child.ParentThreadID != painter.ID || child.CaptainID != f.kirk.ID {
 		t.Errorf("a child of it in the crew = %+v, %v", child, err)
 	}
 	_, err = byPainter.MessageSend(ctx, protocol.MessageSendParams{ThreadID: "thr_nobody", Text: "Hi", MayAskUser: true})

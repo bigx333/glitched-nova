@@ -1429,13 +1429,14 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err := linkOn(ctx, "", p.ParentThreadID); err != nil {
 			return nil, err
 		}
-		var elsewhere store.CrewCaptain
 		if err := linkOn(ctx, "", p.CaptainID); err != nil {
 			// The agent's own can be, and is linked by its record alone.
-			if elsewhere, _ = s.store.CrewCaptain(ctx, agentThreadFromContext(ctx)); elsewhere.CaptainID != strings.TrimSpace(p.CaptainID) {
+			elsewhere, _ := s.store.CrewCaptain(ctx, agentThreadFromContext(ctx))
+			if elsewhere.CaptainID != strings.TrimSpace(p.CaptainID) {
 				return nil, err
 			}
 			p.CaptainID, elsewhere.ParentThreadID = "", ""
+			ctx = context.WithValue(ctx, newCrewContextKey{}, newCrewThread{id: "thr_" + uuid.NewString(), captain: elsewhere})
 		}
 		if err := s.refuseCrewHere(ctx, p.CaptainID); err != nil {
 			return nil, err
@@ -1603,10 +1604,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if p.CaptainID != "" && th.Kind != protocol.ThreadKindCaptain {
 			_ = s.store.AddCaptainCrew(ctx, p.CaptainID, th.ID)
-		} else if elsewhere.CaptainID != "" {
-			if err := s.store.JoinCrew(ctx, th.ID, elsewhere); err != nil {
-				return nil, err
-			}
 		}
 
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, th.ID, protocol.HintScopes{

@@ -454,12 +454,13 @@ func (s *Store) DeleteRemoteCaptain(ctx context.Context, captainID string) error
 
 // --- On the crew's machine ---
 
-// CreateCrewThread creates the thread id for a Captain on another machine.
+// CreateCrewThread creates the thread id for a Captain on another machine. A parent
+// in p is on this one.
 func (s *Store) CreateCrewThread(ctx context.Context, id string, p protocol.ThreadCreateParams, captain CrewCaptain) (protocol.Thread, error) {
 	if id == "" || captain.CaptainID == "" {
 		return protocol.Thread{}, ErrInvalidInput
 	}
-	p.ID, p.CaptainID, p.ParentThreadID = id, "", ""
+	p.ID, p.CaptainID = id, ""
 	return s.createThread(ctx, p, nil, &newCrew{captain: captain})
 }
 

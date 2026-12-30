@@ -375,6 +375,15 @@ func (by agentCaller) mayStart(t callTarget, advice string) error {
 	return by.mayDrive(t, advice)
 }
 
+// mayStartCrew is the rule for the parent of a new thread in the crew of captain. The
+// hub reports to that by its ID, so it is one whose place in the crew is known.
+func (by agentCaller) mayStartCrew(parent, captain callTarget) error {
+	if captain.ID == "" || parent.ID == "" || parent.ID == by.ID || parent.ID == captain.ID || parent.CaptainID == captain.ID {
+		return nil
+	}
+	return fmt.Errorf("%w: thread %s in the crew of %s", store.ErrNotFound, parent.ID, captain.ID)
+}
+
 // mayManage is mayDrive for the parent of a subagent. An agent works on the host
 // of its own thread, so one elsewhere isn't its.
 func (by agentCaller) mayManage(t callTarget, advice string) error {
@@ -436,6 +445,9 @@ func (s *Server) resolveTargets(ctx context.Context, req protocol.Request) (cont
 			if err := call.rule(by, t, call.advice); err != nil {
 				return err
 			}
+		}
+		if req.Method == protocol.MethodThreadCreate {
+			return by.mayStartCrew(found[0], found[1])
 		}
 		return nil
 	}
