@@ -433,7 +433,7 @@ func runCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle bool)
 			st.CLIUpdates = append(st.CLIUpdates, updatedStatus)
 		}
 
-		st.PushCLIUpdated(theme.LabName(u.Provider), updatedStatus)
+		st.PushCLIUpdated(theme.LabName(u.Provider), u, updatedStatus)
 
 		if len(st.OutdatedCLIUpdates()) == 0 {
 			st.ShowCLIUpdatePopup = false

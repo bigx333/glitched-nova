@@ -1539,7 +1539,7 @@ func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, on
 	}
 	s.Toasts = append(s.Toasts, t)
 	for len(s.Toasts) > maxToasts {
-		i := slices.IndexFunc(s.Toasts, Toast.expires)
+		i := slices.IndexFunc(s.Toasts[:len(s.Toasts)-1], Toast.expires) // The new one stays.
 		if i < 0 {
 			break
 		}
@@ -3200,16 +3200,25 @@ func ManualCLICommand(u protocol.CLIUpdateStatus) string {
 }
 
 // PushCLIUpdated tells what an update of the CLI called name has come to, by
-// the status that the hub found after it.
-func (s *AppState) PushCLIUpdated(name string, after protocol.CLIUpdateStatus) {
-	version := strings.TrimPrefix(strings.TrimSpace(after.Installed), "v")
+// what the hub found before and after it.
+func (s *AppState) PushCLIUpdated(name string, before, after protocol.CLIUpdateStatus) {
+	version := func(v string) string { return strings.TrimPrefix(strings.TrimSpace(v), "v") }
+	was, is, latest := version(before.Installed), version(after.Installed), version(after.Latest)
+	newer := ""
+	if after.Available && latest != "" {
+		newer = " v" + latest + " is available."
+	}
 	switch {
-	case version == "":
-		s.PushToast(ToastSuccess, "CLI updated", name+" was updated.")
+	case is != "" && was == "":
+		s.PushToast(ToastInfo, "CLI update finished", name+" is at v"+is+"."+newer)
+	case is == "":
+		s.PushToast(ToastInfo, "CLI update finished", "The hub can't tell which version of "+name+" is installed now.")
+	case was != is:
+		s.PushToast(ToastSuccess, "CLI updated", name+" is at v"+is+"."+newer)
 	case after.Available:
-		s.PushToast(ToastWarning, "CLI not updated", name+" is still at v"+version+".")
+		s.PushToast(ToastWarning, "CLI not updated", name+" is still at v"+is+"."+newer)
 	default:
-		s.PushToast(ToastSuccess, "CLI updated", name+" is at v"+version+".")
+		s.PushToast(ToastSuccess, "CLI up to date", name+" is at v"+is+".")
 	}
 }
 

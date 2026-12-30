@@ -2404,7 +2404,7 @@ func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle
 		if res != nil {
 			after = res.Status
 		}
-		st.PushCLIUpdated(theme.LabName(u.Provider), after)
+		st.PushCLIUpdated(theme.LabName(u.Provider), u, after)
 		if len(st.OutdatedCLIUpdates()) == 0 {
 			st.ShowCLIUpdatePopup = false
 		}

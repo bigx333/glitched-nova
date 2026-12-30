@@ -217,7 +217,7 @@ func TestCLIUpdateWhenIdleTellsTheOutcome(t *testing.T) {
 		want  string
 	}{
 		{protocol.CLIUpdateStatus{HostID: "local", Provider: "claude", Installed: "1.5.0", Latest: "1.5.0"}, "CLI updated: Anthropic is at v1.5.0."},
-		{u, "CLI not updated: Anthropic is still at v1.4.0."},
+		{u, "CLI not updated: Anthropic is still at v1.4.0. v1.5.0 is available."},
 	} {
 		st.Toasts = nil
 		be.mu.Lock()
