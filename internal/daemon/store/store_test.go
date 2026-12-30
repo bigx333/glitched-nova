@@ -862,10 +862,10 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 
 	// Threads + Filtering + Bulk Ops.
 	t1, err := s.CreateThread(ctx, protocol.ThreadCreateParams{
-		ProjectID:  proj.ID,
-		FolderID:   f1.ID,
-		Tags:       []string{tagBug.ID},
-		Title:      "Fix SQLite WAL locking",
+		ProjectID: proj.ID,
+		FolderID:  f1.ID,
+		Tags:      []string{tagBug.ID},
+		Title:     "Fix SQLite WAL locking",
 		BaseBranch: "fix/wal",
 	})
 	if err != nil {
