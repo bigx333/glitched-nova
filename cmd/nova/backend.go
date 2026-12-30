@@ -1811,10 +1811,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Captains, st.UnrecordedCaptains = snap.captains, snap.unrecorded
 		}
 		if snap.hasStates {
-			st.IssueStates = snap.issueStates
+			st.SetIssueStates(snap.issueStates)
 		}
 		if snap.hasLabels {
-			st.IssueLabels = snap.issueLabels
+			st.SetIssueLabels(snap.issueLabels)
 		}
 		if snap.issues != nil {
 			st.ShowIssueList(snap.issues)
@@ -3804,7 +3804,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueStateList(ctx)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssueStates, func() {
-				r.state.IssueStates = res.States
+				r.state.SetIssueStates(res.States)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3813,7 +3813,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueLabelList(ctx)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssueLabels, func() {
-				r.state.IssueLabels = res.Labels
+				r.state.SetIssueLabels(res.Labels)
 				r.state.Touch(state.DomainData)
 			})
 		}

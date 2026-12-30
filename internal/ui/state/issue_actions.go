@@ -124,7 +124,26 @@ func (s *AppState) SetIssues(issues []protocol.Issue) {
 		s.keepIssueEdits(&issues[i])
 	}
 	s.Issues, s.issuesListed, s.issuesProblem = issues, true, ""
+	s.issuesApplied.Issues++
 }
+
+// SetIssueStates shows the hub's list of issue states.
+func (s *AppState) SetIssueStates(states []protocol.IssueState) {
+	s.IssueStates = states
+	s.issuesApplied.States++
+}
+
+// SetIssueLabels shows the hub's list of issue labels.
+func (s *AppState) SetIssueLabels(labels []protocol.IssueLabel) {
+	s.IssueLabels = labels
+	s.issuesApplied.Labels++
+}
+
+// IssuesApplied counts the hub's answers shown so far, empty ones too. A read
+// that began at a lower count is older than what is shown.
+type IssuesApplied struct{ Issues, States, Labels uint64 }
+
+func (s *AppState) IssuesApplied() IssuesApplied { return s.issuesApplied }
 
 // IssuesListed says that the hub has sent its list of issues, which may be
 // empty. The issue states come on their own.
@@ -167,7 +186,8 @@ func (s *AppState) IssuesAsked() {
 func (s *AppState) ShowIssueList(res *protocol.IssueListResult) {
 	s.SetIssues(res.Issues)
 	if len(s.IssueStates) == 0 {
-		s.IssueStates, s.IssueLabels = res.States, res.Labels
+		s.SetIssueStates(res.States)
+		s.SetIssueLabels(res.Labels)
 	}
 }
 
@@ -343,6 +363,7 @@ func (s *AppState) AskDeleteIssues(selected func() []string, agreed func()) {
 				return problem
 			}, func(err error) {
 				s.Issues = slices.DeleteFunc(slices.Clone(s.Issues), func(iss protocol.Issue) bool { return slices.Contains(gone, iss.ID) })
+				s.issuesApplied.Issues++
 				s.Touch(DomainData)
 				if err != nil {
 					s.PushToast(ToastError, fmt.Sprintf("Not deleted: %d of %s", len(ids)-len(gone), issueCount(len(ids))), err.Error())

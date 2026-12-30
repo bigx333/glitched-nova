@@ -488,6 +488,7 @@ type AppState struct {
 	projectPulls    map[string]*ProjectPullsSync
 	issuesListed    bool   // see IssuesListed
 	issuesProblem   string // see IssuesProblem
+	issuesApplied   IssuesApplied
 	prAutopilots    map[string]*AutopilotState
 	pullsCreated    uint64
 	Notifications   []protocol.NotificationItem

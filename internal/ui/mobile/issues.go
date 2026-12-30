@@ -390,22 +390,15 @@ func readIssues(st *state.AppState, done func()) {
 	var res protocol.IssueListResult
 	// A live update that comes meanwhile, or is still to come, is newer.
 	// The issues, their states and their labels each come on their own.
-	type issuesAt struct {
-		rev   state.TableRev
-		first *protocol.Issue
+	type age struct {
+		rev     state.TableRev
+		applied uint64
 	}
-	type statesAt struct {
-		rev   state.TableRev
-		first *protocol.IssueState
-	}
-	type labelsAt struct {
-		rev   state.TableRev
-		first *protocol.IssueLabel
-	}
-	at := func() (issuesAt, statesAt, labelsAt) {
-		return issuesAt{st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations), firstOf(st.Issues)},
-			statesAt{st.TableRev(protocol.TableIssueStates), firstOf(st.IssueStates)},
-			labelsAt{st.TableRev(protocol.TableIssueLabels), firstOf(st.IssueLabels)}
+	at := func() (issues, states, labels age) {
+		applied := st.IssuesApplied()
+		return age{st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations), applied.Issues},
+			age{st.TableRev(protocol.TableIssueStates), applied.States},
+			age{st.TableRev(protocol.TableIssueLabels), applied.Labels}
 	}
 	issues, states, labels := at()
 	call, epoch := st.PinHub().Call, st.HubEpoch()
@@ -433,23 +426,14 @@ func readIssues(st *state.AppState, done func()) {
 		// send them along.
 		if len(res.States) > 0 {
 			if statesNow == states || len(st.IssueStates) == 0 {
-				st.IssueStates = res.States
+				st.SetIssueStates(res.States)
 			}
 			if labelsNow == labels {
-				st.IssueLabels = res.Labels
+				st.SetIssueLabels(res.Labels)
 			}
 		}
 		st.Touch(state.DomainData)
 	})
-}
-
-// firstOf points at the first item, which tells one read of a list from
-// another.
-func firstOf[T any](items []T) *T {
-	if len(items) == 0 {
-		return nil
-	}
-	return &items[0]
 }
 
 // renderIssueScreen shows one issue over the tabs.

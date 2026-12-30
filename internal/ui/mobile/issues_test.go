@@ -209,13 +209,15 @@ func TestPhoneIssuesRefresh(t *testing.T) {
 		hub.onList = func() {
 			switch live {
 			case "issues":
-				st.Issues = slices.Clone(st.Issues)
-				st.Issues[0].Title = "Live"
+				issues := slices.Clone(st.Issues)
+				issues[0].Title = "Live"
+				st.SetIssues(issues)
 			case "states":
-				st.IssueStates = slices.Clone(st.IssueStates)
-				st.IssueStates[0].Name = "Live"
+				states := slices.Clone(st.IssueStates)
+				states[0].Name = "Live"
+				st.SetIssueStates(states)
 			case "labels":
-				st.IssueLabels = []protocol.IssueLabel{{ID: "l1", Name: "Live"}}
+				st.SetIssueLabels([]protocol.IssueLabel{{ID: "l1", Name: "Live"}})
 			}
 		}
 		refreshIssues(st, sh.issues)
@@ -759,7 +761,7 @@ func TestPhoneIssuesThatCouldNotBeRead(t *testing.T) {
 
 	hub.fail = nil
 	hub.onList = func() { // one that is filed live is no list yet
-		st.Issues = []protocol.Issue{{ID: "filed", Title: "Filed live", StateID: "todo"}}
+		st.ShowIssue(protocol.Issue{ID: "filed", Title: "Filed live", StateID: "todo"})
 	}
 	tapByLabel(t, tt, "Try again")
 	tt.Frame()
@@ -769,4 +771,21 @@ func TestPhoneIssuesThatCouldNotBeRead(t *testing.T) {
 	refreshIssues(st, newIssuesUI())
 	tt.Frame()
 	wantTexts(t, tt, phoneIssues()[0].Title, "Issues not refreshed")
+}
+
+// A refresh whose answer comes after another was shown changes nothing, also if
+// that one was empty.
+func TestPhoneLateRefreshBringsNoIssueBack(t *testing.T) {
+	hub, st, sh, _ := issuePhone(t)
+	st.SetIssues(nil)
+	late := hub.issues
+	hub.onList = func() { // while the first waits for its answer
+		hub.onList, hub.issues = nil, nil
+		refreshIssues(st, sh.issues)
+		hub.issues = late
+	}
+	refreshIssues(st, sh.issues)
+	if len(st.Issues) != 0 {
+		t.Errorf("a late answer brought %d issues back", len(st.Issues))
+	}
 }
