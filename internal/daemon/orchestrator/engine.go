@@ -4293,7 +4293,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 	// Pieces of text that may hold parts of a secret are journaled as shown.
 	joinsPieces := len(redactVals) > 0 && (ev.Kind == provider.EventTextDelta || ev.Kind == provider.EventReasoningDelta)
-	if !joinsPieces && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
+	// Each part of a tool call's input has all that came before it, so a long one
+	// would fill the journal with copies.
+	if !joinsPieces && !ev.PartOfInput() && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
 		journal(ev)
 	}
 
