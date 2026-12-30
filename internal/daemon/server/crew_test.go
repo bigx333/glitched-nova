@@ -240,11 +240,11 @@ func TestCrewPlacementRules(t *testing.T) {
 		code   protocol.ErrorCode
 		says   []string
 	}{
-		"both places":           {func(p *protocol.CrewStartParams) { p.ShareWith, p.HostID = crew.ID, crew.HostID }, protocol.ErrCodeInvalidRequest, []string{"not both"}},
-		"share with Captain":    {func(p *protocol.CrewStartParams) { p.ShareWith = f.captain.ID }, protocol.ErrCodeInvalidRequest, []string{"not the Captain"}},
-		"share with a stranger": {func(p *protocol.CrewStartParams) { p.ShareWith = other.ID }, protocol.ErrCodeInvalidRequest, []string{"isn't crew of this Captain"}},
-		"a VM of the user":      {func(p *protocol.CrewStartParams) { p.HostID = users }, protocol.ErrCodeForbidden, []string{"isn't a crew VM", "share_with"}},
-		"a Captain's VM":        {func(p *protocol.CrewStartParams) { p.HostID = captains }, protocol.ErrCodeForbidden, []string{"Kirk"}},
+		"both places":                      {func(p *protocol.CrewStartParams) { p.ShareWith, p.HostID = crew.ID, crew.HostID }, protocol.ErrCodeInvalidRequest, []string{"not both"}},
+		"share with Captain":               {func(p *protocol.CrewStartParams) { p.ShareWith = f.captain.ID }, protocol.ErrCodeInvalidRequest, []string{"not the Captain"}},
+		"share with a stranger":            {func(p *protocol.CrewStartParams) { p.ShareWith = other.ID }, protocol.ErrCodeInvalidRequest, []string{"isn't crew of this Captain"}},
+		"the checkout on a VM of the user": {func(p *protocol.CrewStartParams) { p.HostID, p.WorktreeMode = users, "checkout" }, protocol.ErrCodeInvalidRequest, []string{"worktree of their own"}},
+		"a Captain's VM":                   {func(p *protocol.CrewStartParams) { p.HostID = captains }, protocol.ErrCodeForbidden, []string{"Kirk"}},
 		"the hub's checkout": {func(p *protocol.CrewStartParams) { p.HostID, p.WorktreeMode = "local", "checkout" }, protocol.ErrCodeInvalidRequest,
 			[]string{"worktree of their own", hostname(t)}},
 		"more rights": {func(p *protocol.CrewStartParams) { p.PermissionMode = protocol.PermissionFullAccess }, protocol.ErrCodeForbidden, nil},
@@ -257,6 +257,10 @@ func TestCrewPlacementRules(t *testing.T) {
 		_, err := agent.CaptainCrewStart(ctx, p)
 		wantRefusal(t, what, err, c.code, c.says...)
 	}
+	p := crewParams("Refused")
+	p.HostID = crew.HostID
+	_, err = f.agent(t, other.ID).CaptainCrewStart(ctx, p)
+	wantRefusal(t, "a VM with crew of another Captain", err, protocol.ErrCodeForbidden, "another Captain", "share_with")
 	_, err = f.agent(t, startedThread(t, f).ID).CaptainCrewStart(ctx, crewParams("Refused"))
 	wantRefusal(t, "a thread without a Captain", err, protocol.ErrCodeForbidden)
 	_, err = f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: crew.HostID, ProjectID: crew.ProjectID, Title: "Intruder", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"})

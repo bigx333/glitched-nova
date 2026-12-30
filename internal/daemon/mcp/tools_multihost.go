@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 func (s *Server) registerMultiHostTools() {
 	s.registerTool(
 		"host_list",
-		"List available Nova hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries.",
+		"List available Nova hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries. `crewMachines` are the machines that a Captain and its crew can start crew on with crew_spawn and host_id; on a VM, other tools can't use them. One marked `notMadeForCrew` is a VM with a purpose of its own: name it only when the task calls for that VM.",
 		objSchema(map[string]any{
 			"kind": enumSchema("string", "Optional host kind filter.", "local", "machine", "sandbox"),
 		}),
@@ -109,6 +110,7 @@ type hostSummary struct {
 	Kind            protocol.HostKind   `json:"kind"`
 	Status          protocol.HostStatus `json:"status"`
 	IsLocal         bool                `json:"isLocal,omitempty"`
+	NotMadeForCrew  bool                `json:"notMadeForCrew,omitempty"`
 	Platform        string              `json:"platform,omitempty"`
 	Arch            string              `json:"arch,omitempty"`
 	Version         string              `json:"version,omitempty"`
@@ -123,6 +125,9 @@ type hostSummary struct {
 
 type hostListResponse struct {
 	Hosts []hostSummary `json:"hosts"`
+	// Of the hub, which can be another machine.
+	CrewMachines      []hostSummary `json:"crewMachines,omitempty"`
+	CrewMachinesError string        `json:"crewMachinesError,omitempty"`
 }
 
 type sandboxProviderSummary struct {
@@ -216,6 +221,7 @@ func summarizeHost(h protocol.Host) hostSummary {
 		Kind:            h.Kind,
 		Status:          h.Status,
 		IsLocal:         h.IsLocal,
+		NotMadeForCrew:  h.NotMadeForCrew,
 		Platform:        h.Platform,
 		Arch:            h.Arch,
 		Version:         h.Version,
@@ -332,7 +338,15 @@ func (s *Server) handleHostList(ctx context.Context, raw json.RawMessage) (any, 
 			hosts = append(hosts, summarizeHost(h))
 		}
 	}
-	return hostListResponse{Hosts: hosts}, nil
+	out := hostListResponse{Hosts: hosts}
+	if crew, err := s.client.HostList(ctx, protocol.HostListParams{Kind: kind, ForCrew: true}); err != nil {
+		out.CrewMachinesError = err.Error()
+	} else if crew != nil {
+		for _, h := range crew.Hosts {
+			out.CrewMachines = append(out.CrewMachines, summarizeHost(h))
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) handleSandboxProviders(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -527,17 +541,50 @@ func (s *Server) handleSandboxStop(ctx context.Context, raw json.RawMessage) (an
 // host display name / "local" alias) via host.list and ensures the host is
 // enabled and reachable.
 func (s *Server) resolveTargetHost(ctx context.Context, ref string) (*protocol.Host, error) {
+	host, err := s.findHost(ctx, ref, false)
+	if err != nil || host == nil {
+		return nil, err
+	}
+	return host, checkReachable(*host)
+}
+
+func checkReachable(h protocol.Host) error {
+	if !isHostReachable(h) {
+		return fmt.Errorf("host %q (%s) is not reachable (status: %s)", h.Name, h.ID, h.Status)
+	}
+	return nil
+}
+
+// findHost finds a machine by ID or unique name. With forCrew, a thread on a
+// VM looks among the hub's machines, where 'local' is the hub itself.
+func (s *Server) findHost(ctx context.Context, ref string, forCrew bool) (*protocol.Host, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return nil, nil
 	}
-	res, err := s.client.HostList(ctx, protocol.HostListParams{IncludeDisabled: false})
+	var res *protocol.HostListResult
+	var err error
+	if forCrew {
+		res, err = s.client.HostList(ctx, protocol.HostListParams{ForCrew: true})
+	}
+	var hosts []protocol.Host
+	if err == nil {
+		if res != nil {
+			hosts = res.Hosts
+		}
+		res, err = s.client.HostList(ctx, protocol.HostListParams{IncludeDisabled: false})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list hosts to validate %q: %w", ref, err)
 	}
-	var hosts []protocol.Host
 	if res != nil {
-		hosts = res.Hosts
+		known := hosts
+		for _, h := range res.Hosts {
+			// The local one of a VM isn't the hub's. The hub says why crew can't use the others.
+			if len(known) == 0 || (!h.IsLocal && !slices.ContainsFunc(known, func(k protocol.Host) bool { return k.ID == h.ID })) {
+				hosts = append(hosts, h)
+			}
+		}
 	}
 
 	var matched *protocol.Host
@@ -580,9 +627,6 @@ func (s *Server) resolveTargetHost(ctx context.Context, ref string) (*protocol.H
 	}
 	if !matched.Enabled && !matched.IsLocal {
 		return nil, fmt.Errorf("host %q (%s) is disabled", matched.Name, matched.ID)
-	}
-	if !isHostReachable(*matched) {
-		return nil, fmt.Errorf("host %q (%s) is not reachable (status: %s)", matched.Name, matched.ID, matched.Status)
 	}
 	return matched, nil
 }

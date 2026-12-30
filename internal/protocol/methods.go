@@ -1977,6 +1977,9 @@ type SubscribeFSParams struct {
 type HostListParams struct {
 	Kind            HostKind `json:"kind,omitempty"`
 	IncludeDisabled bool     `json:"includeDisabled,omitempty"`
+	// ForCrew asks an agent's hub for the machines that its Captain can start crew
+	// on. The list is empty for an agent without a Captain.
+	ForCrew bool `json:"forCrew,omitempty"`
 }
 
 type HostListResult struct {

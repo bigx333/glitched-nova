@@ -179,6 +179,11 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 		}
 		_ = protocol.UnmarshalParams(req.Params, &p)
 		target, captainID = p.ThreadID, p.CaptainID
+	case protocol.MethodHostList:
+		var p protocol.HostListParams
+		if err := protocol.UnmarshalParams(req.Params, &p); err != nil || !p.ForCrew {
+			return nil, false, nil
+		}
 	default:
 		return nil, false, nil
 	}
@@ -193,7 +198,7 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 	captain, cerr := s.store.GetThread(ctx, mine)
 	captainHere := cerr == nil
 	switch req.Method {
-	case protocol.MethodCaptainCrewStart:
+	case protocol.MethodCaptainCrewStart, protocol.MethodHostList:
 	case protocol.MethodCaptainCrewList:
 		if target != mine {
 			return nil, false, nil
@@ -395,7 +400,8 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if err != nil {
 			return nil, err
 		}
-		return s.dispatchRPC(ctx, protocol.Request{Method: call.Method, CommandID: call.CommandID, Params: raw})
+		res, err := s.dispatchRPC(ctx, protocol.Request{Method: call.Method, CommandID: call.CommandID, Params: raw})
+		return res, s.withoutAddress(ctx, s.resolveThreadHost(ctx, threadID), err)
 	}
 
 	switch call.Method {
@@ -428,6 +434,13 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			p.ProjectID = ""
 		}
 		return s.startCrew(ctx, p, captain, ceiling, call.Project)
+	case protocol.MethodHostList:
+		p, err := decodeParams[protocol.HostListParams](call.Params)
+		if err != nil {
+			return nil, err
+		}
+		machines, err := s.machinesForAgent(ctx, captain, p.Kind)
+		return protocol.HostListResult{Hosts: machines}, err
 	case protocol.MethodCaptainCrewList:
 		crew, err := s.listCrew(ctx, captainID)
 		return protocol.ThreadListResult{Threads: crew, Total: len(crew)}, err
@@ -486,6 +499,9 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			p.PermissionMode = lowerPermissionMode(ceiling, p.PermissionMode)
 		}
 		p.MayAskUser = false
+		if link, err := s.store.CrewLink(ctx, p.ThreadID); err == nil && link.CaptainID == captainID && !s.isRemoteHost(link.HostID) {
+			s.sendCrewRules(ctx, p.ThreadID, link.HostID)
+		}
 		ctx = withRPCScope(ctx, protocol.ScopeAgent) // No more rights than the thread has.
 		return pass(p.ThreadID, p)
 	case protocol.MethodThreadNotify:
@@ -502,6 +518,28 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		return pass(p.ThreadID, p)
 	}
 	return nil, forbidden("%s isn't available to sandboxes", call.Method)
+}
+
+func (s *Server) machinesForAgent(ctx context.Context, captain protocol.Thread, kind protocol.HostKind) ([]protocol.Host, error) {
+	machines, err := s.crewMachines(ctx, captain)
+	out := []protocol.Host{}
+	for _, h := range machines {
+		if kind == "" || kind == h.Kind {
+			out = append(out, forSandbox(h))
+		}
+	}
+	return out, err
+}
+
+// forSandbox is what a sandbox learns of another machine: not how to reach it.
+func forSandbox(h protocol.Host) protocol.Host {
+	out := protocol.Host{ID: h.ID, Name: h.Name, Kind: h.Kind, Status: h.Status, Enabled: h.Enabled, Platform: h.Platform, Arch: h.Arch, Version: h.Version, LastSeenAt: h.LastSeenAt, IsLocal: h.IsLocal, NotMadeForCrew: h.NotMadeForCrew}
+	for _, c := range h.Capabilities {
+		if strings.HasPrefix(c, "provider:") || strings.HasPrefix(c, "model:") {
+			out.Capabilities = append(out.Capabilities, c)
+		}
+	}
+	return out
 }
 
 func (s *Server) wakeCrewOf(ctx context.Context, threadID string, mayReach func(string) error) (func(), error) {
