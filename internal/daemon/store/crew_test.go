@@ -283,3 +283,67 @@ func TestCrewChangesOnlyFromTheCaptainsNamed(t *testing.T) {
 		}
 	}
 }
+
+// An add only changes the link once its machine has done it. Until then the link
+// says what it said before.
+func TestCrewJoinsKeepTheLinkUntilTheyAreDone(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	const thread = "thr_painter"
+	to := func(captainID string) CrewLink { return CrewLink{ThreadID: thread, HostID: "vm", CaptainID: captainID} }
+	begin := func(captainID string, ifFree bool) CrewJoin {
+		t.Helper()
+		j, err := s.BeginCrewJoin(ctx, to(captainID), ifFree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	do := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(when, captainID string, leaving bool) {
+		t.Helper()
+		l, err := s.LastCrewLink(ctx, thread)
+		if captainID == "" && errors.Is(err, ErrNotFound) {
+			return
+		}
+		if err != nil || l.CaptainID != captainID || l.Leaving != leaving {
+			t.Errorf("%s: link = %+v, %v; want %q, leaving %v", when, l, err, captainID, leaving)
+		}
+	}
+	first := begin("kirk", true)
+	want("under way", "kirk", true)
+	do(s.RefuseCrewJoin(ctx, thread, first))
+	want("refused", "", false)
+
+	do(s.FinishCrewJoin(ctx, to("kirk"), begin("kirk", true)))
+	want("done", "kirk", false)
+	if _, err := s.BeginCrewJoin(ctx, to("picard"), true); !errors.Is(err, ErrConflict) {
+		t.Errorf("an add of a thread in another crew: %v", err)
+	}
+	again := begin("kirk", true)
+	want("a repeated add under way", "kirk", false)
+	do(s.RefuseCrewJoin(ctx, thread, again))
+	want("a repeated add refused", "kirk", false)
+
+	do(s.LeaveCrewLink(ctx, thread, "kirk"))
+	if err := s.FinishCrewJoin(ctx, to("kirk"), again); !errors.Is(err, ErrConflict) {
+		t.Errorf("an add that ends after the removal: %v", err)
+	}
+	want("removed", "kirk", true)
+	do(s.RefuseCrewJoin(ctx, thread, begin("picard", true)))
+	want("still leaving after a refused add", "kirk", true)
+
+	earlier, later := begin("picard", true), begin("picard", true)
+	do(s.FinishCrewJoin(ctx, to("picard"), later))
+	if err := s.FinishCrewJoin(ctx, to("picard"), earlier); !errors.Is(err, ErrConflict) {
+		t.Errorf("the earlier of two adds: %v", err)
+	}
+	want("after two adds", "picard", false)
+	do(s.FinishCrewJoin(ctx, to("kirk"), begin("kirk", false)))
+	want("moved by the user", "kirk", false)
+}
