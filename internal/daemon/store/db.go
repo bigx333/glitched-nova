@@ -93,9 +93,7 @@ type Store struct {
 	// guarded by writeMu, so that a copy still being made doesn't come back.
 	deletedRemote map[[2]string]bool
 	// closedReplicas holds {host, thread} pairs no longer copied; see CloseReplicas.
-	// It changes under both writeMu and closedMu, so either is enough to read it.
 	closedReplicas map[[2]string]bool
-	closedMu       sync.RWMutex
 	// removedSandboxes has the value of sandboxRemovals after each sandbox was
 	// removed, guarded by writeMu; see AddSandbox.
 	removedSandboxes map[[2]string]uint64

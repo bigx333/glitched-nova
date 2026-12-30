@@ -441,8 +441,11 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	if captain, err := s.store.RemoteCaptain(ctx, id); err == nil && captain.HostID == hostID {
 		s.forgetCaptain(ctx, id)
 	}
-	if err := s.forgetShadow(ctx, hostID, id); err != nil {
-		return err
+	if shadow, err := s.store.GetThread(ctx, id); err == nil && shadow.Subagent != nil && shadow.HostID == hostID {
+		if err := s.store.DeleteThread(ctx, id); err != nil {
+			return err
+		}
+		s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
 	}
 	s.engine.EmitHintEvent(ctx, s.threadGone(ctx, protocol.HintEvent{
 		Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: id, Scopes: protocol.HintScopes{HostID: hostID, ThreadID: id},
@@ -450,24 +453,16 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	return nil
 }
 
-// forgetShadow removes the hub's own row of a subagent on another host.
-func (s *Server) forgetShadow(ctx context.Context, hostID, id string) error {
-	shadow, err := s.store.GetThread(ctx, id)
-	if err != nil || shadow.Subagent == nil || shadow.HostID != hostID {
-		return nil
-	}
-	if err := s.store.DeleteThread(ctx, id); err != nil {
-		return err
-	}
-	s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
-	return nil
-}
-
 // threadGone is what to tell the clients when a host deleted a thread. They know
 // a thread by its ID alone, so while another machine has it, such as a fork of
-// the sandbox, it only changed its place.
+// the sandbox, it only changed its place. The hub's own row of a subagent can
+// still name the host that deleted it.
 func (s *Server) threadGone(ctx context.Context, h protocol.HintEvent) protocol.HintEvent {
-	if owner, known := s.knownThreadHost(ctx, h.EntityID); known && owner != h.Scopes.HostID {
+	owner, known := s.knownThreadHost(ctx, h.EntityID)
+	if owner == h.Scopes.HostID {
+		owner, known = s.copiedThreadHost(ctx, h.EntityID)
+	}
+	if known && owner != h.Scopes.HostID {
 		h.Op, h.Scopes.HostID = protocol.HintUpdate, owner
 	}
 	return h

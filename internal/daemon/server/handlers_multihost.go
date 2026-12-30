@@ -3070,15 +3070,12 @@ func (s *Server) rememberRemoteThread(threadID, hostID string) {
 		return
 	}
 	s.remoteIndexMu.Lock()
-	defer s.remoteIndexMu.Unlock()
-	if s.store.ThreadClosed(hostID, threadID) {
-		return // An answer from before the thread was deleted.
-	}
 	s.remoteThreads[threadID] = hostID
 	if meta, ok := s.remoteThreadMeta[threadID]; ok {
 		meta.HostID = hostID
 		s.remoteThreadMeta[threadID] = meta
 	}
+	s.remoteIndexMu.Unlock()
 }
 
 func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) {
@@ -3086,10 +3083,6 @@ func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) {
 		return
 	}
 	s.remoteIndexMu.Lock()
-	defer s.remoteIndexMu.Unlock()
-	if s.store.ThreadClosed(hostID, th.ID) {
-		return // An answer from before the thread was deleted.
-	}
 	s.remoteThreads[th.ID] = hostID
 	// Some proxy replies only include the fields changed by the RPC.
 	prev := s.remoteThreadMeta[th.ID]
@@ -3101,6 +3094,7 @@ func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) {
 	}
 	th.HostID = hostID
 	s.remoteThreadMeta[th.ID] = th
+	s.remoteIndexMu.Unlock()
 }
 
 func (s *Server) isRemoteCaptainCached(threadID string) bool {
@@ -3634,9 +3628,6 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 					s.freshSandboxes.Delete(deletedHostID)
 				}
 				s.forgetRemoteThread(deletedHostID, deletedThreadID)
-				if err := s.forgetShadow(context.Background(), deletedHostID, deletedThreadID); err != nil {
-					slog.Warn("forget a deleted subagent", "host", deletedHostID, "thread", deletedThreadID, "err", err)
-				}
 				cp = s.threadGone(context.Background(), cp)
 			}
 		} else {

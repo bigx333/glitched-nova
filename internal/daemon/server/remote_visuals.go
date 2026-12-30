@@ -114,6 +114,11 @@ func (s *Server) knownThreadHost(ctx context.Context, threadID string) (hostID s
 		}
 		return "", true
 	}
+	return s.copiedThreadHost(ctx, threadID)
+}
+
+// copiedThreadHost is knownThreadHost without the hub's own rows.
+func (s *Server) copiedThreadHost(ctx context.Context, threadID string) (hostID string, known bool) {
 	s.remoteIndexMu.RLock()
 	hostID = s.remoteThreads[threadID]
 	s.remoteIndexMu.RUnlock()
