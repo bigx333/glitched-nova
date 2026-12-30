@@ -45,8 +45,9 @@ func TestUndoOfANewTokenKeepsWhatCameSince(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := undo(); err != nil {
-				t.Fatal(err)
+			later := name == "a fresh token" || name == "the same token, confirmed" || name == "removed"
+			if undone, err := undo(); err != nil || undone == later {
+				t.Fatalf("undone: %t, %v", undone, err)
 			}
 			token, got, _, err := hs.Lookup("box")
 			if token != c.token || got["X-Route"] != c.route {
@@ -57,6 +58,43 @@ func TestUndoOfANewTokenKeepsWhatCameSince(t *testing.T) {
 			}
 			if other, _, _, _ := hs.Lookup("other"); other != "kept" {
 				t.Errorf("another host has %q", other)
+			}
+		})
+	}
+}
+
+// A save that failed is no later token, so the undo still takes its own back.
+func TestUndoOfANewTokenAfterAFailedSave(t *testing.T) {
+	for name, fail := range map[string]func(hs *hostSecretStore) error{
+		"save":   func(hs *hostSecretStore) error { return hs.Save("box", "fresh", nil, "") },
+		"token":  func(hs *hostSecretStore) error { _, err := hs.saveToken("box", "fresh"); return err },
+		"delete": func(hs *hostSecretStore) error { return hs.Delete("box") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			hs := newHostSecretStore(dir)
+			if err := hs.Save("box", "old", nil, ""); err != nil {
+				t.Fatal(err)
+			}
+			undo, err := hs.saveToken("box", "new")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			err = fail(hs)
+			if cerr := os.Chmod(dir, 0o700); cerr != nil {
+				t.Fatal(cerr)
+			}
+			if err == nil {
+				t.Skip("this user may write anywhere")
+			}
+			if undone, err := undo(); !undone || err != nil {
+				t.Errorf("undone %t, %v", undone, err)
+			}
+			if token, _, _, _ := hs.Lookup("box"); token != "old" {
+				t.Errorf("the token is %q", token)
 			}
 		})
 	}

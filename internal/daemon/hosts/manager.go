@@ -68,9 +68,9 @@ type Config struct {
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	// SecretSaveToken changes the token and keeps the headers saved with it. undo
-	// brings the old one back, unless a token was saved since. It has to be there
-	// if SecretSave is.
-	SecretSaveToken func(hostID, token string) (undo func() error, err error)
+	// brings the old one back, unless a token was saved since, and says whether it
+	// did. It has to be there if SecretSave is.
+	SecretSaveToken func(hostID, token string) (undo func() (bool, error), err error)
 	SecretDelete   func(hostID string) error
 	// SandboxWaker returns what the wake changes in the host's record. The rest
 	// can have changed while it took its time.
@@ -134,7 +134,7 @@ type Manager struct {
 	peers           map[string]*peerConn
 	followed        map[string]bool // hosts whose events arrived before
 	activeRPCs      map[string]int
-	secretsMu       sync.Mutex // may be taken while mu or the store's write lock is held
+	secretsMu       sync.Mutex // held while the hub's file is written too; may be taken while mu or the store's write lock is held
 	secrets         map[string]storedSecret
 	pinnedHostIDs   map[string]string
 	unpinnedAutoIDs map[string]bool
@@ -1888,15 +1888,14 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 
 func (m *Manager) saveSecret(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
 	m.secretsMu.Lock()
-	m.secrets[hostID] = storedSecret{
-		token:        strings.TrimSpace(token),
-		extraHeaders: cloneStringMap(extraHeaders),
-		tokenHeader:  strings.TrimSpace(tokenHeader),
-	}
-	m.secretsMu.Unlock()
+	defer m.secretsMu.Unlock()
+	token, tokenHeader = strings.TrimSpace(token), strings.TrimSpace(tokenHeader)
 	if m.cfg.SecretSave != nil {
-		return m.cfg.SecretSave(hostID, strings.TrimSpace(token), cloneStringMap(extraHeaders), strings.TrimSpace(tokenHeader))
+		if err := m.cfg.SecretSave(hostID, token, cloneStringMap(extraHeaders), tokenHeader); err != nil {
+			return err
+		}
 	}
+	m.secrets[hostID] = storedSecret{token: token, extraHeaders: cloneStringMap(extraHeaders), tokenHeader: tokenHeader}
 	return nil
 }
 
@@ -1905,38 +1904,36 @@ func (m *Manager) saveSecret(hostID, token string, extraHeaders map[string]strin
 // sandbox gets them from its provider, and a machine's are in its record.
 func (m *Manager) changeToken(hostID, token string) (undo func() error, err error) {
 	m.secretsMu.Lock()
+	defer m.secretsMu.Unlock()
+	undoSaved := func() (bool, error) { return true, nil }
+	if m.cfg.SecretSaveToken != nil {
+		if undoSaved, err = m.cfg.SecretSaveToken(hostID, token); err != nil {
+			return nil, fmt.Errorf("hosts: save secret: %w", err)
+		}
+	}
 	sec := m.secrets[hostID]
 	old := sec.token
 	sec.token = token
 	m.secrets[hostID] = sec
-	m.secretsMu.Unlock()
-	undoSaved := func() error { return nil }
-	undo = func() error {
+	return func() error {
 		m.secretsMu.Lock()
-		if sec := m.secrets[hostID]; sec.token == token {
+		defer m.secretsMu.Unlock()
+		undone, err := undoSaved()
+		if sec := m.secrets[hostID]; undone && sec.token == token {
 			sec.token = old
 			m.secrets[hostID] = sec
 			if old == "" && len(sec.extraHeaders) == 0 && sec.tokenHeader == "" {
 				delete(m.secrets, hostID)
 			}
 		}
-		m.secretsMu.Unlock()
-		return undoSaved()
-	}
-	if m.cfg.SecretSaveToken != nil {
-		saved, err := m.cfg.SecretSaveToken(hostID, token)
-		if err != nil {
-			return nil, errors.Join(fmt.Errorf("hosts: save secret: %w", err), undo())
-		}
-		undoSaved = saved
-	}
-	return undo, nil
+		return err
+	}, nil
 }
 
 func (m *Manager) deleteSecret(hostID string) error {
 	m.secretsMu.Lock()
+	defer m.secretsMu.Unlock()
 	delete(m.secrets, hostID)
-	m.secretsMu.Unlock()
 	if m.cfg.SecretDelete != nil {
 		return m.cfg.SecretDelete(hostID)
 	}

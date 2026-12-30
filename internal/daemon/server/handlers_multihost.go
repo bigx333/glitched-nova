@@ -136,6 +136,10 @@ func (hs *hostSecretStore) update(hostID string, change func(*hostSecretEntry)) 
 	}
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
+	return hs.updateLocked(hostID, change)
+}
+
+func (hs *hostSecretStore) updateLocked(hostID string, change func(*hostSecretEntry)) error {
 	data, err := hs.readLocked()
 	if err != nil {
 		return fmt.Errorf("read the hub's saved tokens: %w", err)
@@ -146,34 +150,46 @@ func (hs *hostSecretStore) update(hostID string, change func(*hostSecretEntry)) 
 	return hs.writeLocked(data)
 }
 
+// updateToken is update for a change of the token. It counts the ones that were
+// written, and returns the number of this one.
+func (hs *hostSecretStore) updateToken(hostID string, change func(*hostSecretEntry)) (uint64, error) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	if err := hs.updateLocked(hostID, change); err != nil {
+		return 0, err
+	}
+	return hs.tokenSaved(hostID), nil
+}
+
 func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
 	hostID = strings.TrimSpace(hostID)
-	return hs.update(hostID, func(e *hostSecretEntry) {
+	if hostID == "" {
+		return nil
+	}
+	_, err := hs.updateToken(hostID, func(e *hostSecretEntry) {
 		e.Token = strings.TrimSpace(token)
-		hs.tokenSaved(hostID)
 		e.ExtraHeaders, e.TokenHeader = maps.Clone(extraHeaders), strings.TrimSpace(tokenHeader)
 	})
+	return err
 }
 
 // saveToken is Save without a change of the headers. undo brings the old token
-// back, unless one was saved since, even the same.
-func (hs *hostSecretStore) saveToken(hostID, token string) (undo func() error, err error) {
+// back, unless one was saved since, even the same, and says whether it did.
+func (hs *hostSecretStore) saveToken(hostID, token string) (undo func() (bool, error), err error) {
 	hostID = strings.TrimSpace(hostID)
 	var old string
-	var mine uint64
-	err = hs.update(hostID, func(e *hostSecretEntry) {
+	mine, err := hs.updateToken(hostID, func(e *hostSecretEntry) {
 		old, e.Token = e.Token, strings.TrimSpace(token)
-		mine = hs.tokenSaved(hostID)
 	})
-	return func() error {
+	return func() (bool, error) {
 		hs.mu.Lock()
 		defer hs.mu.Unlock()
 		if hs.tokenSaves[hostID] != mine {
-			return nil
+			return false, nil
 		}
 		data, err := hs.readLocked()
 		if err != nil {
-			return err
+			return false, err
 		}
 		entry := data[hostID]
 		entry.Token = old
@@ -181,7 +197,8 @@ func (hs *hostSecretStore) saveToken(hostID, token string) (undo func() error, e
 		if old == "" && len(entry.ExtraHeaders) == 0 && entry.TokenHeader == "" {
 			delete(data, hostID)
 		}
-		return hs.writeLocked(data)
+		err = hs.writeLocked(data)
+		return err == nil, err
 	}, err
 }
 
@@ -212,12 +229,15 @@ func (hs *hostSecretStore) Delete(hostID string) error {
 	if err != nil {
 		return err
 	}
-	hs.tokenSaved(hostID)
 	if _, ok := data[hostID]; !ok {
 		return nil
 	}
 	delete(data, hostID)
-	return hs.writeLocked(data)
+	if err := hs.writeLocked(data); err != nil {
+		return err
+	}
+	hs.tokenSaved(hostID)
+	return nil
 }
 
 // --- 27. host.* ---

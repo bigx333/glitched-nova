@@ -27,6 +27,7 @@ type secretBook struct {
 	saved  map[string]savedSecret
 	saving func()
 	fail   error
+	kept   bool // a token was saved again before the undo
 }
 
 func (b *secretBook) save(id string, s savedSecret) error {
@@ -54,17 +55,20 @@ func (b *secretBook) config() hosts.Config {
 		SecretSave: func(id, token string, headers map[string]string, header string) error {
 			return b.save(id, savedSecret{token, headers, header})
 		},
-		SecretSaveToken: func(id, token string) (func() error, error) {
+		SecretSaveToken: func(id, token string) (func() (bool, error), error) {
 			old, had := b.saved[id]
 			s := old
 			s.token = token
-			return func() error {
+			return func() (bool, error) {
+				if b.kept {
+					return false, nil
+				}
 				if had {
 					b.saved[id] = old
 				} else {
 					delete(b.saved, id)
 				}
-				return nil
+				return true, nil
 			}, b.save(id, s)
 		},
 		SecretDelete: func(id string) error { delete(b.saved, id); return nil },
@@ -164,18 +168,59 @@ func TestUpdateHostChangesAllOrNothing(t *testing.T) {
 		check("token not saved", protocol.HostUpdateParams{})
 		book.fail = nil
 		if db != nil {
-			if err := db.WithWriteLock(t.Context(), func(w *sqlite.DB) error {
-				_, err := w.Transaction(t.Context(), []sqlite.Statement{{SQL: `CREATE TRIGGER full BEFORE UPDATE ON hosts BEGIN SELECT RAISE(ABORT, 'disk full'); END`}})
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
+			failUpdates(t, db)
 			check("record not saved", protocol.HostUpdateParams{})
 			if _, err := mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: "bare", Token: &token}); err == nil || len(book.saved) != 1 {
 				t.Errorf("without a token before: %v, saved %v", err, book.saved)
 			}
 		}
 	})
+}
+
+// If a token was saved again before the undo, it stays in memory as in the file,
+// even if it is the same. It is used if the file can't be read.
+func TestUndoLeavesALaterTokenInMemory(t *testing.T) {
+	novad := startTestDaemon(t, "box")
+	db, err := store.Open(t.Context(), store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	book := &secretBook{saved: map[string]savedSecret{}, kept: true}
+	cfg := book.config()
+	cfg.Store = db
+	cfg.SecretLookup = func(string) (string, map[string]string, string, error) { return "", nil, "", errors.New("unreadable") }
+	mgr, err := hosts.NewManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	addHost(t, mgr, protocol.HostAddParams{HTTPURL: novad.URL(), Token: "old",
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "box", SandboxState: "running"}})
+	failUpdates(t, db)
+	token := novad.Tokens().Full
+	if _, err := mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: "box", Token: &token}); err == nil {
+		t.Fatal("the record was written")
+	}
+	if err := db.WithWriteLock(t.Context(), func(w *sqlite.DB) error {
+		_, err := w.Transaction(t.Context(), []sqlite.Statement{{SQL: `DROP TRIGGER full`}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Connect(t.Context(), "box"); err != nil {
+		t.Errorf("the later token is gone from memory: %v", err)
+	}
+}
+
+func failUpdates(t *testing.T, db *store.Store) {
+	t.Helper()
+	if err := db.WithWriteLock(t.Context(), func(w *sqlite.DB) error {
+		_, err := w.Transaction(t.Context(), []sqlite.Statement{{SQL: `CREATE TRIGGER full BEFORE UPDATE ON hosts BEGIN SELECT RAISE(ABORT, 'disk full'); END`}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The headers saved with a sandbox's token are its provider's and win over those
