@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"cmp"
 	"bytes"
-	"cmp"
 	"container/list"
 	"context"
 	"crypto/sha256"
@@ -4866,9 +4865,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		// A turn that ends properly with an error, such as a used-up plan, is
 		// no reason to give up its conversation.
-		if said := ev.TurnCompleted.Error; ev.TurnCompleted.Outcome == "error" &&
-			(provider.SaysSessionGone(said) || strings.Contains(strings.ToLower(said), "failed to resume session")) &&
-			e.tryResumeFallback(as, said) {
+		outcome, errMsg := e.whyTurnEnded(as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error)
+		errored := outcome == "error"
+		if errored &&
+			(provider.SaysSessionGone(errMsg) || strings.Contains(strings.ToLower(errMsg), "failed to resume session")) &&
+			e.tryResumeFallback(as, errMsg) {
 			return
 		}
 		// The provider answers queued steers in a turn of its own after this
@@ -4878,8 +4879,6 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// at that boundary, so it leaves no late reopen. An errored run ends as
 		// failed; the reply then lands in a new run.
 		queued := ev.TurnCompleted.QueuedSteerIDs
-		outcome, errMsg := e.whyTurnEnded(as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error)
-		errored := outcome == "error"
 		if len(queued) > 0 && !errored {
 			as.mu.Lock()
 			for _, id := range queued {
