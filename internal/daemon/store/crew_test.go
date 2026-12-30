@@ -240,7 +240,7 @@ func TestReturnCrewReport(t *testing.T) {
 	give("to thr_starter", true, 0) // The Captain has it.
 }
 
-func TestJoinCrewIfFree(t *testing.T) {
+func TestCrewChangesOnlyFromTheCaptainsNamed(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)
 	create := func(p protocol.ThreadCreateParams) string {
@@ -260,15 +260,26 @@ func TestJoinCrewIfFree(t *testing.T) {
 		err  error
 		want error
 	}{
-		{"a Captain", s.JoinCrewIfFree(ctx, captain, kirk), ErrConflict},
-		{"crew of a Captain here", s.JoinCrewIfFree(ctx, mate, kirk), ErrConflict},
-		{"a free thread", s.JoinCrewIfFree(ctx, free, kirk), nil},
-		{"its own crew", s.JoinCrewIfFree(ctx, free, kirk), nil},
-		{"crew of a Captain elsewhere", s.JoinCrewIfFree(ctx, free, picard), ErrConflict},
-		{"no thread", s.JoinCrewIfFree(ctx, "thr_none", kirk), ErrConflict},
+		{"a Captain", s.JoinCrew(ctx, captain, kirk, "", kirk.CaptainID), ErrConflict},
+		{"crew of a Captain here", s.JoinCrew(ctx, mate, kirk, "", kirk.CaptainID), ErrConflict},
+		{"a free thread", s.JoinCrew(ctx, free, kirk, "", kirk.CaptainID), nil},
+		{"its own crew", s.JoinCrew(ctx, free, kirk, "", kirk.CaptainID), nil},
+		{"crew of a Captain elsewhere", s.JoinCrew(ctx, free, picard, "", picard.CaptainID), ErrConflict},
+		{"the same for a Captain here", s.AddCaptainCrew(ctx, captain, free, "", captain), ErrConflict},
+		{"a named former Captain", s.JoinCrew(ctx, free, picard, kirk.CaptainID), nil},
+		{"removal by a former Captain", s.RemoveCaptainCrew(ctx, kirk.CaptainID, free), ErrNotFound},
+		{"a move from a former Captain", s.MoveCaptainCrew(ctx, protocol.CaptainCrewMoveParams{ThreadID: free, FromCaptainID: kirk.CaptainID, ToCaptainID: captain}), ErrNotFound},
+		{"a move from its Captain elsewhere", s.MoveCaptainCrew(ctx, protocol.CaptainCrewMoveParams{ThreadID: free, FromCaptainID: picard.CaptainID, ToCaptainID: captain}), nil},
+		{"any Captain, for the user", s.JoinCrew(ctx, mate, kirk), nil},
+		{"no thread", s.JoinCrew(ctx, "thr_none", kirk, ""), ErrNotFound},
 	} {
 		if !errors.Is(c.err, c.want) {
 			t.Errorf("%s: got %v, want %v", c.what, c.err, c.want)
+		}
+	}
+	for id, want := range map[string]string{free: captain, mate: kirk.CaptainID, captain: ""} {
+		if th, err := s.GetThread(ctx, id); err != nil || th.CaptainID != want {
+			t.Errorf("the Captain of %s = %q, %v, want %q", id, th.CaptainID, err, want)
 		}
 	}
 }

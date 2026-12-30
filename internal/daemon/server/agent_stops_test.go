@@ -1,7 +1,14 @@
 package server_test
 
 import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
@@ -191,7 +198,7 @@ func TestAgentPutsThreadsOnlyIntoItsOwnCrew(t *testing.T) {
 		return err
 	}
 	wantForbidden(t, "adding to a crew that isn't its own", add(stranger, alone, captain.ID))
-	wantForbidden(t, "taking a thread out of another crew", add(captain, theirs, captain.ID))
+	wantRefusal(t, "taking a thread out of another crew", add(captain, theirs, captain.ID), protocol.ErrCodeConflict, "in another crew")
 	wantOK(t, "adding a thread without a crew", add(captain, alone, captain.ID))
 }
 
@@ -218,8 +225,8 @@ func TestAgentTakesNoThreadOutOfACrewElsewhere(t *testing.T) {
 		return err
 	}
 	agent := newAgentClient(t, e.srv, captain.ID)
-	wantRefusal(t, "taking a thread out of a crew elsewhere", add(agent, theirs.ID), protocol.ErrCodeConflict, "crew of another")
-	wantRefusal(t, "taking a Captain elsewhere", add(agent, other.ID), protocol.ErrCodeConflict, "crew of another")
+	wantRefusal(t, "taking a thread out of a crew elsewhere", add(agent, theirs.ID), protocol.ErrCodeConflict, "in another crew")
+	wantRefusal(t, "taking a Captain elsewhere", add(agent, other.ID), protocol.ErrCodeConflict, "in another crew")
 	if th, err := there.Store().GetThread(ctx, theirs.ID); err != nil || th.CaptainID != other.ID {
 		t.Errorf("the thread = %+v, %v", th, err)
 	}
@@ -267,5 +274,139 @@ func TestCrewThatLeavesWhileItStartsIsOutOfReach(t *testing.T) {
 	}
 	if _, err := f.app.ThreadGet(ctx, id); err != nil {
 		t.Errorf("the start is gone: %v", err)
+	}
+}
+
+// The Captain and the thread are on a machine that keeps its own Captains.
+func TestAgentTakesNoThreadOutOfACrewBesideItsCaptain(t *testing.T) {
+	ctx := t.Context()
+	e, there := newAgentAccessEnv(t), startTestServer(t)
+	connectTo(t, e.srv, there)
+	create := func(title string, p protocol.ThreadCreateParams) string {
+		t.Helper()
+		p.Title, p.ProviderID, p.ModelID, p.PermissionMode = title, provider.MockDriverID, "mock-fast", protocol.PermissionFullAccess
+		th, err := there.Store().CreateThread(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th.ID
+	}
+	captain, other := create("Captain", protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain}), create("Other", protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain})
+	theirs, free := create("Theirs", protocol.ThreadCreateParams{CaptainID: other}), create("Free", protocol.ThreadCreateParams{})
+	own, err := e.srv.Store().CreateCrewThread(ctx, "thr_own", protocol.ThreadCreateParams{Title: "Own", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess}, store.CrewCaptain{CaptainID: captain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(c *client.Client, id string) error {
+		_, err := c.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captain, ThreadID: id})
+		return err
+	}
+	crewOf := func(id, want string) {
+		t.Helper()
+		if th, err := there.Store().GetThread(ctx, id); err != nil || th.CaptainID != want {
+			t.Errorf("%s is crew of %q, %v, want %q", th.Title, th.CaptainID, err, want)
+		}
+	}
+	agent := newAgentClient(t, e.srv, own.ID)
+	wantRefusal(t, "taking a thread", add(agent, theirs), protocol.ErrCodeConflict, "in another crew")
+	crewOf(theirs, other)
+	wantOK(t, "adding a free thread", add(agent, free))
+	crewOf(free, captain)
+	wantOK(t, "the user taking a thread", add(e.user, theirs))
+	crewOf(theirs, captain)
+}
+
+// Two Captains add the same threads at the same time. Each gets what it is told.
+func TestOnlyOneCaptainGetsAFreeThread(t *testing.T) {
+	ctx := t.Context()
+	e := newAgentAccessEnv(t)
+	var captains []string
+	var agents []*client.Client
+	for _, title := range []string{"Kirk", "Picard"} {
+		th, err := e.srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: title, Kind: protocol.ThreadKindCaptain, ProjectID: e.project.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionSupervised})
+		if err != nil {
+			t.Fatal(err)
+		}
+		captains, agents = append(captains, th.ID), append(agents, newAgentClient(t, e.srv, th.ID))
+	}
+	for range 40 {
+		free := e.thread(t, protocol.PermissionSupervised)
+		errs := make([]error, len(agents))
+		var wg sync.WaitGroup
+		for i, agent := range agents {
+			wg.Go(func() {
+				_, errs[i] = agent.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captains[i], ThreadID: free.ID})
+			})
+		}
+		wg.Wait()
+		won := slices.Index(errs, nil)
+		th, err := e.srv.Store().GetThread(ctx, free.ID)
+		if won < 0 || errs[1-won] == nil || err != nil || th.CaptainID != captains[won] {
+			t.Fatalf("answers %v, the thread is crew of %q, %v", errs, th.CaptainID, err)
+		}
+	}
+}
+
+// Hub and machine don't agree on whose crew a thread is.
+func TestCorrectingCrewOnlyFromTheCaptainItSaw(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	hub, vm := f.hub.Store(), f.vms[0].Store()
+	gemini := f.newCaptain(t, "Gemini")
+	first := f.spawn(t, crewParams("Painter"))
+	// Threads that the hub has with Apollo, and the VM with another Captain.
+	put := func(title, captainID string, leaving bool) string {
+		t.Helper()
+		th, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: first.HostID, Title: title, WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.hub.LockCrewOn(first.HostID)()
+		if err := errors.Join(
+			hub.SaveCrewLink(ctx, store.CrewLink{ThreadID: th.ID, HostID: first.HostID, CaptainID: f.captain.ID, Title: title, Leaving: leaving}),
+			vm.JoinCrew(ctx, th.ID, store.CrewCaptain{CaptainID: captainID}),
+			vm.SendCrewReport(ctx, store.CrewReport{ID: title, ThreadID: th.ID, TargetID: captainID, Payload: json.RawMessage(`{"message":{"summary":"News of ` + title + `"}}`)}),
+		); err != nil {
+			t.Fatal(err)
+		}
+		return th.ID
+	}
+	crewOn := func(id string) string {
+		c, err := vm.CrewCaptain(ctx, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Error(err)
+		}
+		return c.CaptainID
+	}
+
+	foreign := put("Foreign", "thr_of_another_hub", true)
+	removed := put("Removed", gemini.ID, true) // Gemini has no crew there.
+	eventually(t, 10*time.Second, func() bool { return crewOn(removed) == "" }, "the hub didn't take the thread from a Captain without crew there")
+	f.waitTold(t, "News of Removed")
+
+	if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER old BEFORE UPDATE ON crew_captains WHEN NEW.captain_id = '` + f.captain.ID + `' BEGIN SELECT RAISE(ABORT, 'too old'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	stays := put("Stays", gemini.ID, false)
+	f.waitTold(t, "News of Stays") // The machine can't correct it, and nothing waits for that.
+	if got := crewOn(stays); got != gemini.ID {
+		t.Errorf("the thread that can't be corrected is with %q", got)
+	}
+	if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER old`}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool { return crewOn(stays) == f.captain.ID }, "the hub's Captain didn't get its crew back")
+
+	if _, err := f.app.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: gemini.ID, ThreadID: removed}); err != nil {
+		t.Fatal(err)
+	}
+	moved := put("Moved", gemini.ID, true) // Gemini has crew there now.
+	eventually(t, 10*time.Second, func() bool { l, err := hub.CrewLink(ctx, moved); return err == nil && l.CaptainID == gemini.ID }, "the hub didn't take over the move")
+	eventually(t, 10*time.Second, func() bool { return told(t, f.app, gemini.ID, "News of Moved") == 1 }, "its new Captain wasn't told")
+	for id, want := range map[string]string{moved: gemini.ID, foreign: "thr_of_another_hub"} {
+		if got := crewOn(id); got != want {
+			t.Errorf("%s is with %q, want %q", id, got, want)
+		}
 	}
 }

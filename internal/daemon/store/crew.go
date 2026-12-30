@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -523,44 +524,58 @@ func dropCrewCaptain(threadID string) sqlite.Statement {
 	return sqlite.Statement{SQL: `DELETE FROM crew_captains WHERE thread_id = ?`, Args: []any{threadID}}
 }
 
-// JoinCrew gives a thread a Captain on another machine. Its reports that the hub
-// doesn't have yet go to that one.
-func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain) error {
-	if threadID == "" || c.CaptainID == "" {
+// JoinCrew gives a thread a Captain that can be on another machine, under the
+// condition of setCaptain. Its reports that the hub doesn't have yet go to that one.
+func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain, from ...string) error {
+	if c.CaptainID == "" {
 		return ErrInvalidInput
 	}
-	res, err := s.WriteTx(ctx, joinCrew(threadID, c))
-	if err == nil && res[0].Changes == 0 {
-		err = ErrNotFound
-	}
-	return err
+	return s.setCaptain(ctx, threadID, c.CaptainID, &c, from)
 }
 
-// JoinCrewIfFree is JoinCrew that returns ErrConflict unless the thread is in no
-// crew, or in that of c already.
-func (s *Store) JoinCrewIfFree(ctx context.Context, threadID string, c CrewCaptain) error {
+// setCaptain is the only write that changes whose crew a thread is in: that of
+// captainID, or nobody's if that is empty. With from, it returns ErrConflict
+// unless the thread's Captain is one of these now. There "" stands for none, and
+// a Captain is its own. elsewhere describes a Captain without a row here.
+func (s *Store) setCaptain(ctx context.Context, threadID, captainID string, elsewhere *CrewCaptain, from []string) error {
+	if threadID == "" || threadID == captainID {
+		return fmt.Errorf("%w: a thread and another one as its Captain are required", ErrInvalidInput)
+	}
 	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT 1 FROM threads t WHERE id = ? AND kind <> 'captain'
-			AND COALESCE(captain_id, (SELECT c.captain_id FROM crew_captains c WHERE c.thread_id = t.id), '') IN ('', ?)`, threadID, c.CaptainID)
-		if err == nil && len(rows.Values) == 0 {
-			err = fmt.Errorf("%w: the thread is a Captain, crew of another one, or gone", ErrConflict)
+		rows, err := writer.Query(ctx, `SELECT CASE WHEN kind = 'captain' THEN id ELSE COALESCE(captain_id, (SELECT c.captain_id FROM crew_captains c WHERE c.thread_id = t.id), '') END,
+			(SELECT COUNT(*) FROM threads WHERE id = ?) FROM threads t WHERE id = ?`, captainID, threadID)
+		if err != nil {
+			return err
 		}
-		if err == nil {
-			_, err = writer.Transaction(ctx, joinCrew(threadID, c))
+		if len(rows.Values) == 0 {
+			return ErrNotFound
 		}
+		if len(from) > 0 && !slices.Contains(from, asString(rows.Values[0][0])) {
+			return fmt.Errorf("%w: the thread is a Captain or in another crew", ErrConflict)
+		}
+		if asBool(rows.Values[0][1]) {
+			elsewhere = nil
+		} else if elsewhere == nil {
+			if elsewhere, err = captainElsewhere(ctx, writer, captainID); err != nil {
+				return err
+			}
+		}
+		here := captainID
+		var stmts []sqlite.Statement
+		if captainID == "" {
+			stmts = append(stmts, freeCrew(`id = ?`, threadID))
+		}
+		if elsewhere != nil {
+			here = ""
+			stmts = append(stmts, sqlite.Statement{SQL: `UPDATE crew_outbox SET target_id = ? WHERE thread_id = ?`, Args: []any{captainID, threadID}}, setCrewCaptain(threadID, *elsewhere))
+		} else {
+			stmts = append(stmts, dropCrewCaptain(threadID))
+		}
+		_, err = writer.Transaction(ctx, append(stmts, sqlite.Statement{
+			SQL: `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ?`, Args: []any{nullString(here), nowUTC().UnixNano(), threadID},
+		}))
 		return err
 	})
-}
-
-func joinCrew(threadID string, c CrewCaptain) []sqlite.Statement {
-	return []sqlite.Statement{
-		{SQL: `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ?`, Args: []any{nowUTC().UnixNano(), threadID}},
-		{
-			SQL:  `UPDATE crew_outbox SET target_id = ? WHERE thread_id = ?`,
-			Args: []any{c.CaptainID, threadID},
-		},
-		setCrewCaptain(threadID, c),
-	}
 }
 
 // UpdateCrewCaptain stores what the hub says now about a Captain with crew here.

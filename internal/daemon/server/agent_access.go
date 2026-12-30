@@ -458,6 +458,7 @@ func (s *Server) isOwnCrew(ctx context.Context, captainID string) error {
 
 // holdCrewAdd lets an agent add threads to its own Captain's crew only, and
 // none with more rights: sharing a crew is what lets threads direct each other.
+// The write itself takes none out of another crew.
 func (s *Server) holdCrewAdd(ctx context.Context, req protocol.Request) error {
 	p, err := decodeParams[protocol.CaptainCrewParams](req.Params)
 	if err != nil {
@@ -465,11 +466,6 @@ func (s *Server) holdCrewAdd(ctx context.Context, req protocol.Request) error {
 	}
 	if err := s.isOwnCrew(ctx, p.CaptainID); err != nil {
 		return err
-	}
-	th, _ := s.store.GetThread(ctx, p.ThreadID)
-	th.ID = p.ThreadID
-	if now := s.crewCaptainOf(ctx, th); now != "" && now != p.CaptainID {
-		return forbidden("thread %q is in another Captain's crew", p.ThreadID)
 	}
 	return s.mayDrive(ctx, p.ThreadID, "add it to the crew")
 }
