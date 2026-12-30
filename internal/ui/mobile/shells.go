@@ -583,7 +583,7 @@ func renderShell(st *state.AppState, s *Shell, u *shellsUI, item string, sh *pho
 			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 				terminal.View(t).Key("mobile-shell-view").Ref(&sh.View).
 					Style(style.Width(style.Fill), style.Height(style.Fill))
-				renderShellLink(st, sh, t)
+				s.renderShellLink(st, sh, t)
 			})
 			ui.OnCleanup(func() { sh.View = ui.Element{} })
 		})

@@ -2211,6 +2211,10 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 		if s.OpenLink(st, dest) || s.openFileLink(st, dest) {
 			return
 		}
+		if id := s.currentChatThreadID(st); id != "" && serverLink(dest) > 0 {
+			s.openPreview(st, id, serverLink(dest), dest)
+			return
+		}
 		if state.IsWebLink(dest) {
 			c.OpenURL(dest)
 		}

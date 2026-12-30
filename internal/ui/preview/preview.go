@@ -62,7 +62,7 @@ type Machine struct {
 func (m *Machine) Show(open Open, port int, customURL string, shown func(address string, err error)) {
 	page := url.URL{Scheme: "http", Path: "/"}
 	if u, err := url.Parse(strings.TrimSpace(customURL)); err == nil && IsWeb(customURL) {
-		page.Scheme, page.Path, page.RawQuery, page.Fragment = u.Scheme, u.Path, u.RawQuery, u.Fragment
+		page.Scheme, page.Path, page.RawPath, page.RawQuery, page.Fragment = u.Scheme, u.Path, u.RawPath, u.RawQuery, u.Fragment
 	}
 	m.asked++
 	ask := m.asked

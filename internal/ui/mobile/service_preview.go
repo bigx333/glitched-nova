@@ -40,6 +40,25 @@ func previewItem(id string) (threadID string, port int) {
 	return threadID, port
 }
 
+// openPreview shows the page of a server of the thread's machine that link leads
+// to, or the start of the server for "".
+func (s *Shell) openPreview(st *state.AppState, threadID string, port int, link string) {
+	mygo.Haptics.Selection()
+	item := threadID + "?" + strconv.Itoa(port)
+	perHub(s, newPreviewUI).links[item] = link
+	s.openPage(previewPage, item)
+}
+
+// serverLink is the port of a link to a server of the machine that the link is
+// from, or 0. The phone shows none with TLS.
+func serverLink(link string) int {
+	port := preview.LoopbackPort(strings.TrimSpace(link))
+	if port > 65535 || strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), "https:") {
+		return 0
+	}
+	return port
+}
+
 // PortGuard is a backend that can carry the port of a web server over to the
 // phone for one web view alone. Every app of a phone can reach a port that is
 // open on it, so the phone shows nothing over one without a guard.
@@ -58,6 +77,11 @@ type previewUI struct {
 	servers *preview.Machine
 	page    *ui.Signal[previewed]
 	view    *mygo.WebView // of page
+
+	// links are the addresses that led to items, by item, or none for the start
+	// of a server. They can hold logins, so they aren't in the item, which the
+	// phone saves.
+	links map[string]string
 }
 
 // threadFolder is where a thread's servers run.
@@ -83,7 +107,7 @@ type previewed struct{ item, address, failed string }
 
 func newPreviewUI() *previewUI {
 	return &previewUI{ports: ui.NewSignalFunc(listedPorts{}, nil), loading: ui.NewSignal(false),
-		typed: ui.NewSignal(""), page: ui.NewSignal(previewed{})}
+		typed: ui.NewSignal(""), page: ui.NewSignal(previewed{}), links: make(map[string]string)}
 }
 
 // onlyDrafts ends what is of the last hub.
@@ -194,7 +218,7 @@ func (u *previewUI) show(c *ui.Context, st *state.AppState, s *Shell, threadID s
 		address, stop, err := guard.GuardPort(ctx, hostID, port)
 		return preview.Server{URL: address, Stop: stop}, err
 	}
-	u.servers.Show(open, port, "", func(address string, err error) {
+	u.servers.Show(open, port, u.links[item], func(address string, err error) {
 		now := previewed{item: item, address: address}
 		if err != nil {
 			now.failed = err.Error()
@@ -276,10 +300,7 @@ func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID str
 	ui.Watch(func() at { return at{threadFolderOf(st, threadID), issuesOffline(st)} }, func(_, _ at) {
 		soon(load)
 	})
-	open := func(port int) {
-		mygo.Haptics.Selection()
-		s.openPage(previewPage, threadID+"?"+strconv.Itoa(port))
-	}
+	open := func(port int) { s.openPreview(st, threadID, port, "") }
 	typed := func() {
 		if port := preview.TypedPort(u.typed.Peek()); port > 0 {
 			u.typed.Set("")

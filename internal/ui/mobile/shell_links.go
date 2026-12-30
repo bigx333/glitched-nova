@@ -91,9 +91,25 @@ func phoneOpens(link string) bool {
 	return ip == nil || !ip.IsLoopback() && !ip.IsUnspecified()
 }
 
+// shellServer is the port of a link in a shell that the Preview of the shell's
+// thread can show, or 0.
+func shellServer(st *state.AppState, sh *phoneShell, link string) int {
+	at := sh.place
+	if at.ThreadID == "" {
+		return 0
+	}
+	if !st.IsRemoteHost(at.HostID) {
+		at.HostID = ""
+	}
+	if threadFolderOf(st, at.ThreadID).hostID != at.HostID {
+		return 0 // The thread has moved since.
+	}
+	return serverLink(link)
+}
+
 // renderShellLink shows a button over the output while the word that is held
 // there is of a link: a finger has no Ctrl to click it with.
-func renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.Terminal) {
+func (s *Shell) renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.Terminal) {
 	c := ui.Current()
 	type link struct {
 		to, label string
@@ -104,6 +120,8 @@ func renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.Terminal) {
 		l := link{to: to}
 		if phoneOpens(to) {
 			l.label = "Open link"
+		} else if shellServer(st, sh, to) > 0 {
+			l.label = "Open in Preview"
 		} else if _, _, ok := shellFile(to); ok && sh.place.ThreadID != "" {
 			l.label = "Open file"
 		}
@@ -121,7 +139,9 @@ func renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.Terminal) {
 		}
 		ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), edge, style.Justify(style.Center)).Children(func() {
 			Button("mobile-shell-link", ButtonSpec{Label: l.label, Compact: true, AccessLabel: l.label + " " + l.to}).OnClick(func() {
-				if !openShellFile(st, sh.place.ThreadID, l.to) {
+				if port := shellServer(st, sh, l.to); port > 0 {
+					s.openPreview(st, sh.place.ThreadID, port, l.to)
+				} else if !openShellFile(st, sh.place.ThreadID, l.to) {
 					c.OpenURL(l.to)
 				}
 			})
