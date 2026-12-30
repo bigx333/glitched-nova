@@ -35,6 +35,8 @@ type State struct {
 	Digests     map[string]string    // Of Contents, by ReadKey.
 	Problems    map[string]string    // Why a file can't be edited, by ReadKey.
 	Open        map[string]*OpenFile // By ReadKey.
+	Trouble     map[string]string    // Why a volume's files or versions couldn't be read.
+	sending     state.InFlight
 
 	TreeRev *ui.Signal[int]
 	ReadRev *ui.Signal[int]
@@ -56,6 +58,7 @@ func New() *State {
 		Digests:       make(map[string]string),
 		Problems:      make(map[string]string),
 		Open:          make(map[string]*OpenFile),
+		Trouble:       make(map[string]string),
 		TreeRev:       ui.NewSignal(0),
 		ReadRev:       ui.NewSignal(0),
 		SaveRev:       ui.NewSignal(0),
@@ -107,6 +110,17 @@ func ReadKey(volID, relPath string) string {
 	return volID + "\x00" + relPath
 }
 
+// call asks the hub on screen. What comes back after a switch to another one is
+// dropped, but over is called in any case.
+func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) error, over func(), done func(err error)) {
+	hub, epoch := st.PinHub(), st.HubEpoch()
+	st.RunAsync(0, func(ctx context.Context) error { return work(ctx, hub) }, func(err error) {
+		if over(); epoch == st.HubEpoch() {
+			done(err)
+		}
+	})
+}
+
 func (ds *State) FetchVolume(st *state.AppState, volID string, refresh bool) {
 	if volID == "" {
 		return
@@ -116,21 +130,19 @@ func (ds *State) FetchVolume(st *state.AppState, volID string, refresh bool) {
 	}
 	ds.TreeLoading[volID] = true
 	var treeRes protocol.DriveTreeResult
-	var treeOK bool
 	var verRes protocol.DriveVersionsResult
-	var verOK bool
-	st.RunAsync(0, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodDriveTree, protocol.DriveTreeParams{VolumeID: volID}, &treeRes); err == nil {
-			treeOK = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodDriveVersions, protocol.IDParams{ID: volID}, &verRes); err == nil {
-			verOK = true
-		}
-		return nil
-	}, func(_ error) {
-		ds.TreeLoading[volID] = false
+	var treeErr, verErr error
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		treeErr = hub.Call(ctx, protocol.MethodDriveTree, protocol.DriveTreeParams{VolumeID: volID}, &treeRes)
+		verErr = hub.Call(ctx, protocol.MethodDriveVersions, protocol.IDParams{ID: volID}, &verRes)
+		return cmp.Or(treeErr, verErr)
+	}, func() { ds.TreeLoading[volID] = false }, func(err error) {
 		ds.TreeFetched[volID] = true
-		if treeOK {
+		delete(ds.Trouble, volID)
+		if err != nil {
+			ds.Trouble[volID] = err.Error()
+		}
+		if treeErr == nil {
 			ds.Entries[volID] = treeRes.Entries
 			var totalBytes int64
 			fileCount := 0
@@ -148,7 +160,7 @@ func (ds *State) FetchVolume(st *state.AppState, volID string, refresh bool) {
 				}
 			}
 		}
-		if verOK {
+		if verErr == nil {
 			// The hub counts up from the first; what to go back to is near the end.
 			slices.SortStableFunc(verRes.Versions, func(a, b protocol.DriveVersion) int { return cmp.Compare(b.Version, a.Version) })
 			ds.Versions[volID] = verRes.Versions
@@ -182,13 +194,12 @@ func (ds *State) FetchFile(st *state.AppState, volID, relPath string, refresh bo
 	}
 	ds.ReadLoading[k] = true
 	var fc protocol.FileContent
-	st.RunAsync(0, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodDriveRead, protocol.DriveReadParams{
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodDriveRead, protocol.DriveReadParams{
 			VolumeID: volID,
 			Path:     relPath,
 		}, &fc)
-	}, func(err error) {
-		ds.ReadLoading[k] = false
+	}, func() { ds.ReadLoading[k] = false }, func(err error) {
 		ds.ReadFetched[k] = true
 		// What isn't the whole text must not be edited: saving would put it in
 		// the file's place.
@@ -222,8 +233,8 @@ func (ds *State) FetchFile(st *state.AppState, volID, relPath string, refresh bo
 // onConflict runs. A nil base replaces whatever is there.
 func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message string, base *string, onSuccess, onConflict func()) {
 	var entry protocol.DriveEntry
-	st.RunAsync(0, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
 			VolumeID: volID,
 			Path:     cleanPath,
 			Content:  content,
@@ -231,7 +242,7 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 
 			BaseSHA256: base,
 		}, &entry)
-	}, func(err error) {
+	}, func() {}, func(err error) {
 		if state.IsConflict(err) && onConflict != nil {
 			onConflict()
 			return
@@ -358,12 +369,30 @@ func VolumesForScope(vols []protocol.DriveVolume, scope protocol.DriveVolumeScop
 	return out
 }
 
+// Restoring reports whether a version of volID is being restored.
+func (ds *State) Restoring(volID string) func() bool { return ds.sending.Has("restore-" + volID) }
+
+// AskRestore restores a version, after a question if that loses unsaved edits.
+func (ds *State) AskRestore(st *state.AppState, volID string, version int) {
+	v, ok := VolumeByID(st, volID)
+	if !ok {
+		return
+	}
+	restore := func() { ds.Restore(st, &v, version) }
+	unsaved := ds.ModifiedIn(v.ID)
+	if len(unsaved) == 0 {
+		restore()
+		return
+	}
+	st.Confirm(fmt.Sprintf("Restore v%d?", version), "Your unsaved changes are lost in "+strings.Join(unsaved, ", ")+".", "Restore", restore)
+}
+
 func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVersion int) {
 	vid := vol.ID
 	vname := vol.Name
 	var restored protocol.DriveVolume
-	st.RunAsync(0, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodDriveRestore, protocol.DriveRestoreParams{
+	ds.sending.RunOnHub(st, "restore-"+vid, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodDriveRestore, protocol.DriveRestoreParams{
 			VolumeID: vid,
 			Version:  targetVersion,
 		}, &restored)
@@ -400,4 +429,170 @@ func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVe
 		}
 		st.PushToast(state.ToastSuccess, "Version restored", fmt.Sprintf("Restored %s to v%d", vname, targetVersion))
 	})
+}
+
+// Scopes are the volumes' scopes, in the order that the pages show them.
+var Scopes = []struct {
+	Scope protocol.DriveVolumeScope
+	Label string
+}{
+	{protocol.DriveScopeUser, "User"},
+	{protocol.DriveScopeProject, "Project"},
+	{protocol.DriveScopeCaptain, "Captain"},
+	{protocol.DriveScopeAutomation, "Automation"},
+	{protocol.DriveScopeThread, "Thread"},
+}
+
+// NewName is what a new volume in the scope that shows is called at first.
+func (ds *State) NewName() string {
+	scope := string(ds.ScopeFilter.Peek())
+	return strings.ToUpper(scope[:1]) + scope[1:] + " Drive"
+}
+
+// Creating reports whether a new volume is on its way.
+func (ds *State) Creating() func() bool { return ds.sending.Has("create") }
+
+// Create makes a volume in the scope that shows.
+func (ds *State) Create(st *state.AppState, name string, done func(volID string)) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	scope := ds.ScopeFilter.Peek()
+	var created protocol.DriveVolume
+	ds.sending.RunOnHub(st, "create", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodDriveVolumeCreate, protocol.DriveVolumeCreateParams{
+			Scope: scope,
+			Name:  name,
+		}, &created)
+	}, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Create volume failed", err.Error())
+			return
+		}
+		if created.ID == "" {
+			st.PushToast(state.ToastError, "Create volume failed", "daemon returned empty volume ID")
+			return
+		}
+		if _, listed := VolumeByID(st, created.ID); !listed {
+			st.DriveVolumes = append(st.DriveVolumes, created)
+		}
+		ds.SelectedVolID.Set(created.ID)
+		ds.SelectedPath.Set("")
+		done(created.ID)
+		st.Touch(state.DomainData)
+		ds.FetchVolume(st, created.ID, true)
+		st.PushToast(state.ToastSuccess, "Volume created", created.Name)
+	})
+}
+
+// Follow reads the volume that active names, and again when the hub has a newer
+// version. Files are read anew then, except one with unsaved edits. Call it in
+// a view that shows the volume.
+func (ds *State) Follow(st *state.AppState, active func() string) {
+	ui.Watch(active, func(vid, _ string) { ds.FetchVolume(st, vid, false) })
+	type revision struct {
+		id      string
+		version int
+	}
+	ui.Watch(func() revision {
+		st.Track(state.DomainData)
+		vol, _ := VolumeByID(st, active())
+		return revision{vol.ID, vol.CurrentVersion}
+	}, func(now, prev revision) {
+		if now.id == "" || !ds.TreeFetched[now.id] || now.version == 0 {
+			return
+		}
+		// Hints may have arrived while another page or volume was visible.
+		if now.id != prev.id {
+			if versions, ok := ds.Versions[now.id]; !ok || slices.ContainsFunc(versions, func(v protocol.DriveVersion) bool {
+				return v.Version >= now.version
+			}) {
+				return
+			}
+		} else if now.version <= prev.version {
+			return
+		}
+		ds.FetchVolume(st, now.id, true)
+		for k := range ds.ReadFetched {
+			if strings.HasPrefix(k, now.id+"\x00") {
+				delete(ds.ReadFetched, k)
+			}
+		}
+		if ds.Modified(now.id, ds.SelectedPath.Peek()) != nil {
+			return
+		}
+		ds.FetchFile(st, now.id, ds.SelectedPath.Peek(), true)
+	})
+}
+
+// Mount is where a thread's machine has its volumes as a folder.
+type Mount struct {
+	Path *ui.Signal[string] // "" for none
+	Busy *ui.Signal[bool]
+	Sync func()
+}
+
+// NewMount follows the mount of the thread that threadID names, for as long as
+// the view that calls it is shown. synced runs after Sync.
+func NewMount(st *state.AppState, threadID func() string, synced func()) *Mount {
+	type target struct {
+		hub                   uint64
+		id, worktree, project string
+	}
+	m := &Mount{Path: ui.NewSignal(""), Busy: ui.NewSignal(false)}
+	var generation int
+	ui.OnCleanup(func() { generation++ })
+	request := func(threadID, action string) {
+		generation++
+		token := generation
+		m.Busy.Set(true)
+		var res protocol.DriveSyncMountResult
+		call(st, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodDriveSyncMount, protocol.DriveSyncMountParams{ThreadID: threadID, Action: action}, &res)
+		}, func() {}, func(err error) {
+			if token != generation {
+				return
+			}
+			m.Busy.Set(false)
+			if err == nil {
+				m.Path.Set(res.Path)
+			}
+			if action == "inspect" {
+				return
+			}
+			if err != nil {
+				st.PushToast(state.ToastError, "Drive sync failed", err.Error())
+				return
+			}
+			if len(res.Warnings) > 0 {
+				st.PushToast(state.ToastWarning, "Drive sync incomplete", res.Warnings[0])
+			} else if res.Mounted {
+				st.PushToast(state.ToastSuccess, "Drive synced", res.Path)
+			}
+			synced()
+		})
+	}
+	var shown string
+	ui.Watch(func() target {
+		st.Track(state.DomainNav, state.DomainThreads, state.DomainConnection)
+		if th, ok := st.KnownThread(threadID()); ok && th != nil {
+			return target{st.HubEpoch(), th.ID, th.WorktreePath, th.ProjectID}
+		}
+		return target{}
+	}, func(t, _ target) {
+		generation++
+		shown = t.id
+		m.Path.Set("")
+		m.Busy.Set(false)
+		if t.id != "" {
+			request(t.id, "inspect")
+		}
+	})
+	m.Sync = func() {
+		if shown != "" {
+			request(shown, "sync")
+		}
+	}
+	return m
 }

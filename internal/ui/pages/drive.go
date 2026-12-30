@@ -235,63 +235,16 @@ func (p *Pages) RenderDrive(st *state.AppState, route state.Route) ui.Element {
 }
 
 func renderDriveMount(st *state.AppState, ds *drivePageState, activeVolID *ui.Memo[string], pal *ui.Memo[theme.Palette]) {
-	type target struct{ id, worktree, project string }
-	mountPath := ui.NewSignal("")
-	busy := ui.NewSignal(false)
-	var generation int
-	ui.OnCleanup(func() { generation++ })
-	request := func(threadID, action string) {
-		generation++
-		token := generation
-		busy.Set(true)
-		var res protocol.DriveSyncMountResult
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodDriveSyncMount, protocol.DriveSyncMountParams{ThreadID: threadID, Action: action}, &res)
-		}, func(err error) {
-			if token != generation {
-				return
-			}
-			busy.Set(false)
-			if err == nil {
-				mountPath.Set(res.Path)
-			}
-			if action == "inspect" {
-				return
-			}
-			if err != nil {
-				st.PushToast(state.ToastError, "Drive sync failed", err.Error())
-				return
-			}
-			if len(res.Warnings) > 0 {
-				st.PushToast(state.ToastWarning, "Drive sync incomplete", res.Warnings[0])
-			} else if res.Mounted {
-				st.PushToast(state.ToastSuccess, "Drive synced", res.Path)
-			}
-			ds.FetchVolume(st, activeVolID.Peek(), true)
-		})
-	}
-	ui.Watch(func() target {
-		st.Track(state.DomainNav, state.DomainThreads, state.DomainConnection)
-		if th, ok := st.FindThread(st.LastThreadID); ok && th != nil {
-			return target{th.ID, th.WorktreePath, th.ProjectID}
-		}
-		return target{}
-	}, func(t, _ target) {
-		generation++
-		mountPath.Set("")
-		if t.id != "" {
-			request(t.id, "inspect")
-		}
-	})
-	ui.Show(func() bool { return mountPath.Get() != "" }, func() {
+	mount := drive.NewMount(st, func() string { return st.LastThreadID }, func() { ds.FetchVolume(st, activeVolID.Peek(), true) })
+	ui.Show(func() bool { return mount.Path.Get() != "" }, func() {
 		ui.Row().Key("drv-mount").Style(style.Width(style.Fill), style.Align(style.Center), style.NoShrink(true),
 			style.Padding(theme.Space4, theme.Space12), style.Gap(theme.Space8),
 			style.Background(func() style.Color { return pal.Get().Panel })).Children(func() {
 			theme.Small.Apply(ui.Text("Mount path")).Style(style.NoShrink(true), style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
-			theme.Mono.Apply(ui.Text(mountPath.Get)).Key("drv-mount-path").Tooltip(mountPath.Get).Style(
+			theme.Mono.Apply(ui.Text(mount.Path.Get)).Key("drv-mount-path").Tooltip(mount.Path.Get).Style(
 				style.TextColor(func() style.Color { return pal.Get().Text }), style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
 			theme.Button("drv-sync-now", theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "arrow.triangle.2.circlepath", Label: "Sync now"}).
-				Disabled(busy.Get).OnClick(func() { request(st.LastThreadID, "sync") })
+				Disabled(mount.Busy.Get).OnClick(mount.Sync)
 		})
 		hairlineH()
 	})
@@ -308,71 +261,23 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 		if vid != "" && ds.SelectedVolID.Peek() != vid {
 			ds.SelectedVolID.Set(vid)
 		}
-		if vid != "" && !ds.TreeFetched[vid] && !ds.TreeLoading[vid] {
-			ds.FetchVolume(st, vid, false)
-		}
 	})
+	ds.Follow(st, activeVolID.Get)
 
 	volumes := ui.NewMemoFunc(func() []protocol.DriveVolume {
 		st.Track(state.DomainData)
 		return drive.VolumesForScope(st.DriveVolumes, ds.ScopeFilter.Get())
 	}, slices.Equal)
 
-	// Realtime hints refresh the volume list. Invalidate cached files on a
-	// version change, preserving an editor buffer with unsaved local changes.
-	type revision struct {
-		id      string
-		version int
-	}
-	ui.Watch(func() revision {
-		st.Track(state.DomainData)
-		vol, _ := drive.VolumeByID(st, activeVolID.Get())
-		return revision{vol.ID, vol.CurrentVersion}
-	}, func(now, prev revision) {
-		if now.id == "" || !ds.TreeFetched[now.id] || now.version == 0 {
-			return
-		}
-		// Hints may have arrived while another page or volume was visible.
-		if now.id != prev.id {
-			if versions, ok := ds.Versions[now.id]; !ok || slices.ContainsFunc(versions, func(v protocol.DriveVersion) bool {
-				return v.Version >= now.version
-			}) {
-				return
-			}
-		} else if now.version <= prev.version {
-			return
-		}
-		ds.FetchVolume(st, now.id, true)
-		for k := range ds.ReadFetched {
-			if strings.HasPrefix(k, now.id+"\x00") {
-				delete(ds.ReadFetched, k)
-			}
-		}
-		if ds.Modified(now.id, ds.SelectedPath.Peek()) != nil {
-			return
-		}
-		ds.FetchFile(st, now.id, ds.SelectedPath.Peek(), true)
-	})
-
 	// Scope switcher toolbar
 	pageToolbar("drive-toolbar", pal, func() {
 		ui.Row().Style(style.Height(theme.PageBarHeight), style.Align(style.Stretch), style.Gap(theme.Space4), style.Margin(0, 0, 0, -theme.Space8)).Children(func() {
-			scopes := []struct {
-				scope protocol.DriveVolumeScope
-				label string
-			}{
-				{protocol.DriveScopeUser, "User"},
-				{protocol.DriveScopeProject, "Project"},
-				{protocol.DriveScopeCaptain, "Captain"},
-				{protocol.DriveScopeAutomation, "Automation"},
-				{protocol.DriveScopeThread, "Thread"},
-			}
-			for _, sc := range scopes {
-				scScope := sc.scope
+			for _, sc := range drive.Scopes {
+				scScope := sc.Scope
 				pageTab(pageTabSpec{
 					Key:   "drv-scope-" + string(scScope),
 					Group: "drive-scope",
-					Label: sc.label,
+					Label: sc.Label,
 					Count: func() string {
 						st.Track(state.DomainData)
 						return fmt.Sprintf("%d", len(drive.VolumesForScope(st.DriveVolumes, scScope)))
@@ -389,7 +294,7 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 
 		toolbarGroup(func() {
 			ghostActionButton("drv-new-vol-btn", "plus", "New Volume", func() {
-				ds.NewVolName.Set(capitalizeWord(string(ds.ScopeFilter.Peek())) + " Drive")
+				ds.NewVolName.Set(ds.NewName())
 				ds.NewVolModal.Set(true)
 			})
 			ui.Show(func() bool { return activeVolID.Get() != "" }, func() {
@@ -512,7 +417,7 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 			Body:  "A volume is a versioned folder that agents and people share: notes, instructions, and snapshots.",
 			Action: func() {
 				primaryActionButton("drv-empty-create", "plus", "Create Volume", func() {
-					ds.NewVolName.Set(capitalizeWord(string(ds.ScopeFilter.Peek())) + " Drive")
+					ds.NewVolName.Set(ds.NewName())
 					ds.NewVolModal.Set(true)
 				})
 			},
@@ -985,15 +890,7 @@ func renderDriveHistoryPanel(st *state.AppState, ds *drivePageState, activeVolID
 								theme.Tabular(theme.Small.Apply(ui.Textf("%d files", ver.FileCount))).Style(style.TextColor(style.Palette.TextMuted))
 								ui.Show(func() bool { return !isCur() }, func() {
 									theme.Button(fmt.Sprintf("drv-restore-%d", ver.Version), theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Restore"}).OnClick(func() {
-										if v, ok := drive.VolumeByID(st, activeVolID.Peek()); ok {
-											restore := func() { ds.Restore(st, &v, ver.Version) }
-											unsaved := ds.ModifiedIn(v.ID)
-											if len(unsaved) == 0 {
-												restore()
-												return
-											}
-											st.Confirm(fmt.Sprintf("Restore v%d?", ver.Version), "Your unsaved changes are lost in "+strings.Join(unsaved, ", ")+".", "Restore", restore)
-										}
+										ds.AskRestore(st, activeVolID.Peek(), ver.Version)
 									})
 								})
 							})
@@ -1065,44 +962,10 @@ func renderNewDriveVolumeModal(st *state.AppState, ds *drivePageState, pal *ui.M
 		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(theme.Space8)).Children(func() {
 			ghostActionButton("drv-nv-cancel", "", "Cancel", func() { ds.NewVolModal.Set(false) })
 			primaryActionButton("drv-nv-create", "plus", "Create", func() {
-				name := strings.TrimSpace(ds.NewVolName.Peek())
-				if name == "" {
-					return
-				}
-				scope := ds.ScopeFilter.Peek()
-				var created protocol.DriveVolume
-				runRPC(st, func(ctx context.Context) error {
-					return st.Backend.Call(ctx, protocol.MethodDriveVolumeCreate, protocol.DriveVolumeCreateParams{
-						Scope: scope,
-						Name:  name,
-					}, &created)
-				}, func(err error) {
-					if err != nil {
-						st.PushToast(state.ToastError, "Create volume failed", err.Error())
-						return
-					}
-					if created.ID == "" {
-						st.PushToast(state.ToastError, "Create volume failed", "daemon returned empty volume ID")
-						return
-					}
-					st.DriveVolumes = append(st.DriveVolumes, created)
-					ds.SelectedVolID.Set(created.ID)
-					ds.SelectedPath.Set("")
-					ds.NewVolModal.Set(false)
-					st.Touch(state.DomainData)
-					ds.FetchVolume(st, created.ID, true)
-					st.PushToast(state.ToastSuccess, "Volume created", created.Name)
-				})
+				ds.Create(st, ds.NewVolName.Peek(), func(string) { ds.NewVolModal.Set(false) })
 			})
 		})
 	})
-}
-
-func capitalizeWord(s string) string {
-	if s == "" {
-		return ""
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // isMermaidExt reports whether ext, lowercased, names a Mermaid file.
