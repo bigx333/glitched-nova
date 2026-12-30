@@ -37,6 +37,7 @@ type remoteHistoryHostState struct {
 	sem          chan struct{}
 	warming      bool
 	backoffUntil time.Time
+	back         chan struct{} // closed when the host is back, which ends the backoff
 }
 
 type remoteHistoryFetchOptions struct {
@@ -52,10 +53,21 @@ func (s *Server) remoteHistoryHostLocked(hostID string) *remoteHistoryHostState 
 	}
 	hs, ok := s.remoteHistoryHosts[hostID]
 	if !ok {
-		hs = &remoteHistoryHostState{sem: make(chan struct{}, 1)}
+		hs = &remoteHistoryHostState{sem: make(chan struct{}, 1), back: make(chan struct{})}
 		s.remoteHistoryHosts[hostID] = hs
 	}
 	return hs
+}
+
+// endRemoteHistoryBackoff has the copies of a host that is back go on at once.
+func (s *Server) endRemoteHistoryBackoff(hostID string) {
+	s.remoteHistorySyncMu.Lock()
+	defer s.remoteHistorySyncMu.Unlock()
+	if hs := s.remoteHistoryHosts[hostID]; hs != nil {
+		hs.backoffUntil = time.Time{}
+		close(hs.back)
+		hs.back = make(chan struct{})
+	}
 }
 
 func (s *Server) remoteHistoryPageTimeoutOrDefault() time.Duration {
@@ -250,6 +262,7 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 			if rem := time.Until(hs.backoffUntil); rem > wait {
 				wait = rem
 			}
+			back := hs.back
 			s.remoteHistorySyncMu.Unlock()
 
 			timer := time.NewTimer(wait)
@@ -260,6 +273,8 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 				delete(s.remoteHistorySync, key)
 				s.remoteHistorySyncMu.Unlock()
 				return
+			case <-back:
+				timer.Stop()
 			case <-timer.C:
 			}
 

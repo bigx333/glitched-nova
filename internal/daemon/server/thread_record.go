@@ -113,7 +113,8 @@ func (s *Server) crewOnRecord(ctx context.Context, threadID string) (string, err
 }
 
 type hostThreads struct {
-	hostID string
+	hostID     string
+	remembered bool // The machine didn't answer. These are from its last answers.
 	protocol.ThreadListResult
 }
 
@@ -121,7 +122,8 @@ const defaultThreadsElsewhereTimeout = 5 * time.Second
 
 // threadsElsewhere asks the connected machines for the threads that they run.
 // Each remote host is queried concurrently with a bounded timeout so a single
-// slow or wedged peer cannot stall captain.list or thread.list.
+// slow or wedged peer cannot stall captain.list or thread.list. One that doesn't
+// answer keeps the threads that it had: clients take the list for all there is.
 func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListParams) []hostThreads {
 	p.HostID = hosts.LocalHostIDAlias
 	remotes := s.onlineRemoteHosts(ctx)
@@ -141,8 +143,11 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 			callCtx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			l := hostThreads{hostID: h.ID}
-			if s.proxyTypedRPC(callCtx, h.ID, protocol.MethodThreadList, p, &l.ThreadListResult) != nil {
-				return
+			if err := s.proxyTypedRPC(callCtx, h.ID, protocol.MethodThreadList, p, &l.ThreadListResult); err != nil {
+				if !client.IsTransportOrUnavailableError(err) {
+					return
+				}
+				l.ThreadListResult, l.remembered = s.rememberedThreads(ctx, h.ID, p), true
 			}
 			for j := range l.Threads {
 				th := &l.Threads[j]
@@ -160,15 +165,44 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 		if !ok[i] {
 			continue
 		}
-		for _, th := range l.Threads {
-			on[th.ID] = append(on[th.ID], l.hostID)
+		if !l.remembered {
+			for _, th := range l.Threads {
+				on[th.ID] = append(on[th.ID], l.hostID)
+			}
 		}
 		lists = append(lists, l)
 	}
+	listed := map[string]bool{}
 	for i := range lists {
-		s.ownThreads(ctx, &lists[i], on)
+		if l := &lists[i]; !l.remembered {
+			s.ownThreads(ctx, l, on)
+			for _, th := range l.Threads {
+				listed[th.ID] = true
+			}
+		}
+	}
+	for i := range lists {
+		if l := &lists[i]; l.remembered { // Another machine may have one of them by now.
+			had := len(l.Threads)
+			l.Threads = slices.DeleteFunc(l.Threads, func(th protocol.Thread) bool { return listed[th.ID] })
+			l.Total -= had - len(l.Threads)
+		}
 	}
 	return lists
+}
+
+// rememberedThreads answers a list of hostID's threads with what the hub has of
+// them, newest first.
+func (s *Server) rememberedThreads(ctx context.Context, hostID string, p protocol.ThreadListParams) protocol.ThreadListResult {
+	threads, _ := s.store.ListRemoteThreadReplicas(ctx, hostID)
+	threads = slices.DeleteFunc(threads, func(th protocol.Thread) bool { return !matchesThreadListParams(th, p) })
+	slices.SortStableFunc(threads, func(a, b protocol.Thread) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+	res := protocol.ThreadListResult{Threads: threads, Total: len(threads)}
+	res.Threads = res.Threads[min(max(p.Offset, 0), len(threads)):]
+	if p.Limit > 0 && len(res.Threads) > p.Limit {
+		res.Threads = res.Threads[:p.Limit]
+	}
+	return res
 }
 
 // ownThreads drops the threads that a machine lists but another is on record for, and stores the others. on has the machines that list each thread now: if several

@@ -2484,7 +2484,12 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			}
 		}
 
-		turnItems, err := listTurnItemsForPageConn(ctx, reader, p.ThreadID, messages, hasBefore, beforeCreated, hasMore, activeRunID)
+		var turnItems []protocol.TurnItem
+		if p.AllTurnItems {
+			turnItems, err = listTurnItemsConn(ctx, reader, p.ThreadID, "")
+		} else {
+			turnItems, err = listTurnItemsForPageConn(ctx, reader, p.ThreadID, messages, hasBefore, beforeCreated, hasMore, activeRunID)
+		}
 		if err != nil {
 			return err
 		}

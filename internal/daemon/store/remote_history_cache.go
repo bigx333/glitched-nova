@@ -618,7 +618,10 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 				allTurnItems = append(allTurnItems, item)
 			}
 		}
-		turnItems := filterTurnItemsForPage(messages, allTurnItems, hasBefore, asTime(beforeCreated), hasMore, activeRunID)
+		turnItems := allTurnItems
+		if !p.AllTurnItems {
+			turnItems = filterTurnItemsForPage(messages, allTurnItems, hasBefore, asTime(beforeCreated), hasMore, activeRunID)
+		}
 
 		var (
 			requests     []protocol.RuntimeRequest

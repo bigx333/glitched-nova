@@ -1207,7 +1207,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					seen[remote.Threads[i].ID] = struct{}{}
 					res.Threads = append(res.Threads, remote.Threads[i])
 				}
-				s.scheduleRemoteHistoryWarm(remote.hostID, remote.Threads)
+				if !remote.remembered {
+					s.scheduleRemoteHistoryWarm(remote.hostID, remote.Threads)
+				}
 				res.Total += remote.Total
 			}
 			for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
@@ -2468,6 +2470,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		if err != nil {
 			return nil, err
 		}
+		p.AllTurnItems = !p.ItemsByPage
 		hostID := s.resolveThreadHost(ctx, p.ThreadID)
 		if hostID == "" {
 			if _, gerr := s.store.GetThread(ctx, p.ThreadID); gerr != nil {
