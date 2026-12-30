@@ -1,6 +1,8 @@
 package thread
 
 import (
+	"time"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -137,5 +139,9 @@ const (
 	// measured inside the card's edge.
 	composerNotchRoom = composerNotchSize - theme.HairlineWidth + theme.Space6
 )
+
+// composerStopGuard is how long after a click on Send the Stop that takes its
+// place takes none.
+const composerStopGuard = 700 * time.Millisecond
 
 var composerSendAnim = ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut}
