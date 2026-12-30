@@ -174,6 +174,13 @@ func TestPhoneDoesNotUseADisabledMachine(t *testing.T) {
 			t.Errorf("tab %d: %q", mode, tt.Texts())
 		}
 	}
+	// Another host doesn't get the project of this one.
+	sh.DraftProjectID = "on-attic"
+	tapByLabel(t, tt, hub)
+	if sh.DraftHostID != "" || sh.DraftProjectID != "" {
+		t.Errorf("the chat is on %q in %q", sh.DraftHostID, sh.DraftProjectID)
+	}
+	sh.DraftHostID = "attic"
 	// Its own chat still says where it is.
 	st.Threads = append(st.Threads, protocol.Thread{ID: "there", HostID: "attic", Title: "There"})
 	sh.ActiveThreadID = "there"

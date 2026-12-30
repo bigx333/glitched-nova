@@ -68,6 +68,11 @@ func TestDisabledMachineLeavesTheWindow(t *testing.T) {
 	if len(s.Projects) != 1 {
 		t.Errorf("a late read shows %+v", s.Projects)
 	}
+	// What is there still names its project, also after the hub left it out.
+	s.ShowProjects(s.StartProjectRead(), protocol.ProjectListResult{Projects: []protocol.Project{{ID: "own"}}})
+	if _, ok := s.KnownProject("p"); !ok || !s.ProjectGone("p") {
+		t.Errorf("known %v, gone %v", ok, s.ProjectGone("p"))
+	}
 	s.OpenAddProjectModal("b", "", nil)
 	if s.AddProjectModal.Open {
 		t.Error("a project can be added there")

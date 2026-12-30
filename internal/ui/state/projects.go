@@ -22,7 +22,8 @@ func (s *AppState) ShowProjects(read uint64, res protocol.ProjectListResult) {
 	}
 	s.projectsRead = read
 	s.Projects, s.projectsAnswered, s.ProjectsListed = res.Projects, res.Answered, true
-	s.projectsOff = nil
+	// The hub doesn't ask a disabled machine, so these are all that is known of it.
+	s.projectsOff = slices.DeleteFunc(slices.Clone(s.projectsOff), func(p protocol.Project) bool { return !s.HostDisabled(p.HostID) })
 	s.leaveDisabled()
 }
 
@@ -79,6 +80,17 @@ func (s *AppState) ProjectsUnanswered(hostID string) bool {
 func (s *AppState) HostDisabled(hostID string) bool {
 	h, ok := s.HostByID(hostID)
 	return ok && !h.IsLocal && !h.Enabled
+}
+
+// KnownProject finds the project of something that exists already, whose machine
+// may be disabled.
+func (s *AppState) KnownProject(id string) (protocol.Project, bool) {
+	for _, list := range [][]protocol.Project{s.Projects, s.projectsOff} {
+		if i := slices.IndexFunc(list, func(p protocol.Project) bool { return p.ID == id }); i >= 0 {
+			return list[i], true
+		}
+	}
+	return protocol.Project{}, false
 }
 
 // ProjectGone reports whether a project that was chosen for something new is no

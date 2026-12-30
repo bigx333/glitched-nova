@@ -1003,6 +1003,9 @@ func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID,
 	}).OnClick(func() {
 		mygo.Haptics.Selection()
 		s.DraftHostID = hostID
+		if !slices.ContainsFunc(st.ProjectsForHost(hostID), func(pr protocol.Project) bool { return pr.ID == s.DraftProjectID }) {
+			s.DraftProjectID = "" // The hub would run it on the project's machine.
+		}
 		s.ProjectActionStatus = ""
 		s.ProjectActionIsErr = false
 		if s.DraftProviderID != "" || s.DraftModelID != "" {
