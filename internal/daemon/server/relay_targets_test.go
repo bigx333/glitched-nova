@@ -3,6 +3,7 @@ package server_test
 import (
 	"testing"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 )
 
@@ -42,16 +43,30 @@ func TestCaptainOnAVMReachesNoCopyOfItsCrew(t *testing.T) {
 // copy of it on the hub has.
 func TestACopyOfACaptainRaisesNoCrew(t *testing.T) {
 	ctx := t.Context()
-	f := newVMCaptainFixture(t, 1)
+	f := newVMCaptainFixture(t, 2)
+	painter := f.start(t, crewParams("Painter"))
 	full := protocol.PermissionFullAccess
-	if _, err := f.vms[0].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
-		t.Fatal(err)
+	for i, id := range []string{f.kirk.ID, painter.ID} { // What a machine says of its own thread.
+		if _, err := f.vms[i].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: id, PermissionMode: &full}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	createOn(t, f.hub, protocol.ThreadCreateParams{ID: f.kirk.ID, Kind: protocol.ThreadKindCaptain, PermissionMode: full})
-	p := crewParams("Painter")
-	p.PermissionMode = full
-	_, err := f.agent.CaptainCrewStart(ctx, p)
-	wantRefusal(t, "crew with more rights than the user gave the Captain", err, protocol.ErrCodeForbidden)
+	for name, agent := range map[string]*client.Client{"Captain": f.agent, "crew": newAgentClient(t, f.vms[1], painter.ID)} {
+		p := crewParams("Mate of " + name)
+		p.ShareWith, p.PermissionMode = painter.ID, full
+		_, err := agent.CaptainCrewStart(ctx, p)
+		wantRefusal(t, "crew of the "+name+" with more rights than the user gave", err, protocol.ErrCodeForbidden, string(protocol.PermissionAutoEdit))
+		p.ID, p.PermissionMode = p.ID+"_2", ""
+		started, err := agent.CaptainCrewStart(ctx, p)
+		if err != nil {
+			t.Fatalf("crew of the %s: %v", name, err)
+		}
+		waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
+		if th, err := f.vms[1].Store().GetThread(ctx, started.Thread.ID); err != nil || th.PermissionMode != protocol.PermissionAutoEdit {
+			t.Errorf("crew of the %s = %+v, %v", name, th, err)
+		}
+	}
 }
 
 // The user is only asked about a thread that was found here, not about a copy that

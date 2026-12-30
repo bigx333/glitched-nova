@@ -382,11 +382,11 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 		}
 		return link.CaptainID, nil
 	}
-	if s.resolveThreadHost(ctx, call.ThreadID) != hostID {
-		return "", held
-	}
 	known, err := s.store.RemoteCaptain(ctx, call.ThreadID)
 	if errors.Is(err, store.ErrNotFound) {
+		if s.resolveThreadHost(ctx, call.ThreadID) != hostID {
+			return "", held
+		}
 		return "", errNotOnRecord
 	} else if err != nil {
 		return "", err
