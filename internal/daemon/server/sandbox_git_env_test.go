@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
-	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -206,6 +206,9 @@ func TestSandboxStartKeepsTheToken(t *testing.T) {
 			hub := startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, adapter), NovadBinaryPath: stubNovadBinary(t)})
 			cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
 			seedMockBoatOAuth(t, secrets, "boat_keeps_token")
+			if err := secrets.Set(protocol.SandboxProviderDocker, map[string]string{sandbox.CredSocketPath: "/made/up.sock"}); err != nil {
+				t.Fatal(err)
+			}
 			sb, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: provider, Name: "box"})
 			if err != nil {
 				t.Fatal(err)

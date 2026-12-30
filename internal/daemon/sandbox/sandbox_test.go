@@ -949,6 +949,9 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 
 	var healthHits atomic.Int32
 	healthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if givesTicket(w, r) {
+			return
+		}
 		if r.URL.Path != "/healthz" {
 			http.NotFound(w, r)
 			return
@@ -959,9 +962,6 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 		}
 		if healthHits.Add(1) == 1 {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		if givesTicket(w, r) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
