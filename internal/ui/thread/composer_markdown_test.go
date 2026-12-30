@@ -177,6 +177,7 @@ func TestComposerAttachesMarkdownRanges(t *testing.T) {
 		renderComposer(st, cs, composerOptions{KeyPrefix: "md-test", IsHome: true})
 	}
 	tt := ui.NewTester(view, 900, 500)
+	t.Cleanup(tt.Close)
 	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
 		t.Fatalf("focus composer: %v", err)
 	}

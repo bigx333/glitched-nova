@@ -68,6 +68,7 @@ func TestPagesRenderMermaid(t *testing.T) {
 		shell.RootView(st, routes)
 		rt.RenderLightbox()
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
 	tt.Frame()

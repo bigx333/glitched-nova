@@ -23,6 +23,7 @@ func TestNewFileWithoutAHub(t *testing.T) {
 			theme.ApplySystemTheme(theme.Overrides{})
 			mgr.RenderPane(st, "th", tab, "side", true)
 		}, 900, 600)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		for _, label := range []string{"New", "New file path"} {
 			if err := tt.Click(label); err != nil {
@@ -59,6 +60,7 @@ func TestDriveFileWithoutAHub(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, "th", tab, "side", true)
 	}, 900, 600)
+	t.Cleanup(tt.Close)
 	waitUntil(t, tt, "the reason", func() bool { return tt.HasText("Nova isn’t connected to the hub.") })
 }
 
@@ -74,5 +76,6 @@ func TestLocalFileThatNobodyReads(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, "th", tab, "side", true)
 	}, 900, 600)
+	t.Cleanup(tt.Close)
 	waitUntil(t, tt, "the reason", func() bool { return tt.HasText("Nova isn’t connected to the hub.") })
 }

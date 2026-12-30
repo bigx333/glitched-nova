@@ -46,7 +46,9 @@ func newHookEnv(t *testing.T, bk *hookBackend) (*state.AppState, *Pages, *ui.Tes
 	st.Sound.SetMuted(true)
 	pg := NewPages()
 	routes := pg.RouteRenderer()
-	return st, pg, ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1000)
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1000)
+	t.Cleanup(tt.Close)
+	return st, pg, tt
 }
 
 func frames(tt *ui.Tester) {
@@ -460,6 +462,7 @@ func TestSettingsDraftsGoWithTheHub(t *testing.T) {
 			tt := ui.NewTester(func() {
 				ui.Show(shown.Get, func() { pg.RenderSettings(st, "appearance") })
 			}, 1000, 1400)
+			t.Cleanup(tt.Close)
 			frames(tt)
 			old := pg.Settings
 			old.CustomThemeOpen.Set(true)
@@ -625,6 +628,7 @@ func TestBoatOpensNoBrowserAfterItIsLeft(t *testing.T) {
 				ss.renderBoatAccount(st, func() protocol.SandboxCredentialStatus { return protocol.SandboxCredentialStatus{} })
 			})
 		}, 432, 400)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		open.Set(!leaves)
 		tt.Frame()

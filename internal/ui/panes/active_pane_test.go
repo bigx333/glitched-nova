@@ -19,11 +19,13 @@ import (
 	"glitched-nova/internal/ui/tile"
 )
 
-func surfaceTester(st *state.AppState, mgr *panes.Manager, tid string) *ui.Tester {
-	return ui.NewTester(func() {
+func surfaceTester(t *testing.T, st *state.AppState, mgr *panes.Manager, tid string) *ui.Tester {
+	tt := ui.NewTester(func() {
 		theme.ApplySystemTheme(theme.Overrides{})
 		tile.Surface(st, tid, mgr.RendererForThread(st, tid, nil))
 	}, 1200, 760)
+	t.Cleanup(tt.Close)
+	return tt
 }
 
 func sideTabPath(st *state.AppState, tid, tabID string) string {
@@ -43,7 +45,7 @@ func TestShellCmdFFollowsActivePane(t *testing.T) {
 
 	shellID := st.OpenPaneTab(tid, "side", state.PaneTab{Kind: state.PaneShell, Title: "Shell"})
 	st.FocusPaneTab(tid, "main", "")
-	tt := surfaceTester(st, mgr, tid)
+	tt := surfaceTester(t, st, mgr, tid)
 
 	tt.Key(ui.Cmd, ui.KeyF)
 	if mgr.ShellFindOpen(tid, shellID) {
@@ -71,7 +73,7 @@ func TestBrowserOmniboxSubmitsConsecutiveURLs(t *testing.T) {
 	})
 
 	brID := st.OpenPaneTab(tid, "side", state.PaneTab{Kind: state.PaneBrowser, Title: "Browser", Path: "https://one.example"})
-	tt := surfaceTester(st, mgr, tid)
+	tt := surfaceTester(t, st, mgr, tid)
 
 	const omnibox = "Enter URL (https://...)"
 	if err := tt.Focus(omnibox); err != nil {
@@ -101,7 +103,7 @@ func TestBrowserActiveTabFollowsActivePane(t *testing.T) {
 
 	st.OpenPaneTab(tid, "main", state.PaneTab{Kind: state.PaneBrowser, Title: "Left", Path: "https://left.example", ResourceID: "left"})
 	st.OpenPaneTab(tid, "side", state.PaneTab{Kind: state.PaneBrowser, Title: "Right", Path: "https://right.example", ResourceID: "right"})
-	tt := surfaceTester(st, mgr, tid)
+	tt := surfaceTester(t, st, mgr, tid)
 	ab := mgr.AgentBrowser(st)
 
 	shown := func() string {
@@ -149,6 +151,7 @@ func TestFlushBeforeFocusOnShownInputs(t *testing.T) {
 				theme.ApplySystemTheme(theme.Overrides{})
 				mgr.RenderPane(st, tid, tc.tab, "side", true)
 			}, 1100, 720)
+			t.Cleanup(tt.Close)
 			if err := tt.Click(tc.button); err != nil {
 				t.Fatalf("click %s: %v", tc.button, err)
 			}
@@ -189,7 +192,7 @@ func TestClosingConnectingShellClosesOpenedConn(t *testing.T) {
 		return tc, "sess-late", nil
 	}
 
-	tt := surfaceTester(st, mgr, tid)
+	tt := surfaceTester(t, st, mgr, tid)
 	tt.Frame()
 	select {
 	case <-started:
@@ -239,7 +242,7 @@ func TestReconnectWhileConnectingStartsNewAttempt(t *testing.T) {
 		return a, "sess-2", nil
 	}
 
-	tt := surfaceTester(st, mgr, tid)
+	tt := surfaceTester(t, st, mgr, tid)
 	tt.Frame()
 	select {
 	case <-firstStarted:
@@ -300,6 +303,7 @@ func TestPaneBodiesWriteNoSignals(t *testing.T) {
 				theme.ApplySystemTheme(theme.Overrides{})
 				mgr.RenderPane(st, tid, tc.tab, "side", true)
 			}, 1100, 720)
+			t.Cleanup(tt.Close)
 			tt.Frame()
 			if w := tt.OwnedWrites(); len(w) > 0 {
 				t.Fatalf("view bodies wrote signals: %v", w)

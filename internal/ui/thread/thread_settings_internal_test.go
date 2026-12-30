@@ -68,6 +68,7 @@ func settingsDesktop(t *testing.T, edit func(*protocol.Thread)) (*pickyHub, *sta
 			renderComposer(st, cs, composerOptions{KeyPrefix: "t", ThreadID: "th-1", OnSubmit: func(string) {}})
 		})
 	}, 900, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return hub, st, cs, tt
 }

@@ -99,6 +99,7 @@ func newOverviewRefreshHarnessShowing(t *testing.T, visible []string, setup ...f
 			})
 		})
 	}, 1800, 900)
+	t.Cleanup(h.tt.Close)
 	return h
 }
 
