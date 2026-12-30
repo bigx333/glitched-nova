@@ -116,6 +116,7 @@ func historyAction(st *state.AppState, h *chat.History, key string, n chat.Notic
 func renderHistoryNotice(st *state.AppState, h *chat.History, threadID string, hasEntries func() bool) {
 	ui.DynamicOn(func() chat.Notice {
 		st.Track(state.DomainThreads, state.DomainData, state.DomainMessages, state.DomainConnection)
+		st.TrackThreadMessages(threadID)
 		if !hasEntries() {
 			return chat.Notice{}
 		}

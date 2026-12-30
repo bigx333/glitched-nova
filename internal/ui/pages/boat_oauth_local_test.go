@@ -48,7 +48,7 @@ func TestBoatLocalOAuthListenerPinsClientAndRejectsHubSwitch(t *testing.T) {
 
 	startEpoch := st.HubEpoch()
 	pinned := pinBackendCall(st.Backend)
-	redirectURI, listener, err := startBoatLocalOAuthListener(st, &ss, startEpoch, ss.boatOAuthFlowID, pinned)
+	redirectURI, listener, err := startBoatLocalOAuthListener(st, ss, startEpoch, ss.boatOAuthFlowID, pinned)
 	if err != nil {
 		t.Fatalf("startBoatLocalOAuthListener: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestBoatLocalOAuthListenerPinsClientAndRejectsHubSwitch(t *testing.T) {
 
 	epoch2 := st2.HubEpoch()
 	pinned2 := pinBackendCall(st2.Backend)
-	redirectURI2, listener2, err := startBoatLocalOAuthListener(st2, &ss2, epoch2, ss2.boatOAuthFlowID, pinned2)
+	redirectURI2, listener2, err := startBoatLocalOAuthListener(st2, ss2, epoch2, ss2.boatOAuthFlowID, pinned2)
 	if err != nil {
 		t.Fatalf("startBoatLocalOAuthListener(2): %v", err)
 	}
@@ -123,7 +123,7 @@ func TestPrepareBoatDesktopOAuthStartBindsCallbackForRemoteHubPKCE(t *testing.T)
 	// Remote hub has BOAT_OAUTH_CLIENT_ID configured (ClientConfigured=true) and
 	// user leaves both ClientID and Email blank -> desktop must bind local loopback callback.
 	mode, email, redirectURI, ln, err := prepareBoatDesktopOAuthStart(
-		context.Background(), st, &ss, st.HubEpoch(), ss.boatOAuthFlowID, pinnedPKCE,
+		context.Background(), st, ss, st.HubEpoch(), ss.boatOAuthFlowID, pinnedPKCE,
 		"", "", "old@boat.test", true,
 	)
 	if err != nil {
@@ -140,7 +140,7 @@ func TestPrepareBoatDesktopOAuthStartBindsCallbackForRemoteHubPKCE(t *testing.T)
 	// mode skips status lookup and binds no local loopback callback.
 	statusCalls = 0
 	mode2, email2, redirectURI2, ln2, err := prepareBoatDesktopOAuthStart(
-		context.Background(), st, &ss, st.HubEpoch(), ss.boatOAuthFlowID, pinnedPKCE,
+		context.Background(), st, ss, st.HubEpoch(), ss.boatOAuthFlowID, pinnedPKCE,
 		"", "user@boat.test", "", true,
 	)
 	if err != nil {

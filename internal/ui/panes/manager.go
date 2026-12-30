@@ -10,7 +10,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,15 +28,14 @@ import (
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/terminals"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
 	"glitched-nova/internal/ui/visuals"
 )
 
-// TerminalOpener opens or attaches to a daemon-backed PTY connection suitable
-// for MyGo's plugins/terminal.Options{Conn: conn}. It returns the stream, the
-// resolved daemon session ID, and any error.
-type TerminalOpener func(ctx context.Context, workspaceRoot, existingSessionID string) (io.ReadWriteCloser, string, error)
+// TerminalOpener is terminals.Opener.
+type TerminalOpener = terminals.Opener
 
 // Manager owns all persistent, non-transient widget state across open thread
 // panes (editors, diffs, file outlines, Ghostty terminals, web views, scroll
@@ -260,7 +258,7 @@ func (m *Manager) dropKey(key string, force bool) {
 	m.mu.Unlock()
 
 	if sh != nil {
-		sh.closeTerminal()
+		sh.Detach()
 	}
 	changed := false
 	switch {

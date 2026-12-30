@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -63,16 +64,14 @@ func (s *Shell) leaveHub(st *state.AppState) {
 	s.ensureMaps()
 	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)
-	if st.VisualRuntime != nil {
-		st.VisualRuntime.Lightbox.Close()
-	}
+	s.contextSheet.Set(false)
 	s.syncBoatSignIn(st)
 	s.threadMenu.open.Set(false)
 	s.issues.leaveHub()
-	s.Page.ID = ""
 	if p := findPage(s.Page.Key); p != nil && p.InThread {
-		s.Page = PageRef{}
+		s.Page = PageRef{} // it is nothing without its thread
 	}
+	s.Page.ID = ""
 	s.pageSig.Set(s.Page)
 	s.setPicks(draftPicks{}) // a new chat's machine and project
 	s.replaced = nil
@@ -89,7 +88,9 @@ func (s *Shell) leaveHub(st *state.AppState) {
 
 // hubForms is what the shell's own sheets and forms hold for one hub.
 type hubForms struct {
-	kept map[reflect.Type]any // see perHub
+	kept        map[reflect.Type]any     // see perHub
+	histories   map[string]*chat.History // of the chats opened
+	openedFiles map[string]*openFile     // the Files page's, by PageRef.ID
 
 	// Bottom sheets.
 	ModelSheetOpen       bool

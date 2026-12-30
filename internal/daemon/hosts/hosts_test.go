@@ -25,6 +25,7 @@ import (
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // TestSSHHelperProcess acts as a deterministic mock `ssh -N -L` subprocess when
@@ -118,9 +119,7 @@ func TestSSHTunnelManager(t *testing.T) {
 	// is forwarded cleanly without global env races.
 	helperScript := filepath.Join(t.TempDir(), "mock-ssh.sh")
 	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport NOVA_TEST_LOCAL_PORT=\"$1\"\nexport NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
-	if err := os.WriteFile(helperScript, []byte(scriptBody), 0o755); err != nil {
-		t.Fatalf("write mock ssh script: %v", err)
-	}
+	testscript.Write(t, helperScript, scriptBody)
 
 	mgr := hosts.NewSSHTunnelManager(
 		hosts.WithSSHBinary(helperScript),
@@ -873,9 +872,7 @@ func TestWrongTokenSSHEndToEndAndPatchConflictWarning(t *testing.T) {
 
 	helperScript := filepath.Join(t.TempDir(), "mock-ssh-e2e.sh")
 	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport NOVA_TEST_LOCAL_PORT=\"$1\"\nexport NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
-	if err := os.WriteFile(helperScript, []byte(scriptBody), 0o755); err != nil {
-		t.Fatalf("write mock ssh script: %v", err)
-	}
+	testscript.Write(t, helperScript, scriptBody)
 
 	sshMgr := hosts.NewSSHTunnelManager(
 		hosts.WithSSHBinary(helperScript),
@@ -1213,9 +1210,7 @@ func TestPairingModeHealthzLifecycleAndTailscaleDiscovery(t *testing.T) {
 	tsScript := `#!/bin/sh
 printf '%s\n' '{"BackendState":"Running","Self":{"ID":"self","HostName":"hub","DNSName":"hub.ts.net.","TailscaleIPs":["100.64.0.1"],"OS":"macos","Online":true},"Peer":{"peer1":{"ID":"peer1","HostName":"linux-pair","DNSName":"linux-pair.ts.net.","TailscaleIPs":["127.0.0.1"],"OS":"linux","Online":true}}}'
 `
-	if err := os.WriteFile(mockTS, []byte(tsScript), 0o755); err != nil {
-		t.Fatalf("write mock tailscale: %v", err)
-	}
+	testscript.Write(t, mockTS, tsScript)
 	disc, err := hosts.DiscoverTailscaleDetailed(ctx, hosts.TailscaleDiscoverOptions{
 		Binary:      mockTS,
 		PairingOnly: true,
@@ -1323,9 +1318,7 @@ func TestBuildSSHArgsIncludesDoubleDashAndRejectsLeadingDash(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ssh-should-not-run")
 	fakeSSH := filepath.Join(t.TempDir(), "fake-ssh")
 	script := fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 1\n", marker)
-	if err := os.WriteFile(fakeSSH, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeSSH, script)
 	tunnelMgr := hosts.NewSSHTunnelManager(
 		hosts.WithSSHBinary(fakeSSH),
 		hosts.WithSkipTCPReadyCheck(true),

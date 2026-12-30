@@ -25,7 +25,7 @@ func busyPhone(t *testing.T, canSteer bool, setting string) (*mockMobileBackend,
 	st.Preferences.BusyDelivery = setting
 	sh := NewShell()
 	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 	tt.Resize(320, 640)
 	tt.Frame()

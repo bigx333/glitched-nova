@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"glitched-nova/internal/testscript"
 )
 
 // trapRepo is a repository that names a program wherever git takes one. Each
@@ -37,7 +39,9 @@ func (r *trapRepo) write(name, text string, mode os.FileMode) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		r.t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+	if mode&0o100 != 0 {
+		testscript.Write(r.t, path, text)
+	} else if err := os.WriteFile(path, []byte(text), mode); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -246,7 +250,7 @@ func TestGuardLeavesAskedCommandsAlone(t *testing.T) {
 func TestGuardKeepsUsersAndKnownFilters(t *testing.T) {
 	bin := t.TempDir()
 	// Stands in for Git LFS: a pointer in the repository, the content in the work tree.
-	writeScript(t, filepath.Join(bin, "git-lfs"), "#!/bin/sh\nif [ \"$1\" = push ]; then echo \"$@\" >> \"$LFS_LOG\"; elif [ \"$1\" = clean ]; then sed 's/^content /pointer /'; else sed 's/^pointer /content /'; fi\n")
+	testscript.Write(t, filepath.Join(bin, "git-lfs"), "#!/bin/sh\nif [ \"$1\" = push ]; then echo \"$@\" >> \"$LFS_LOG\"; elif [ \"$1\" = clean ]; then sed 's/^content /pointer /'; else sed 's/^pointer /content /'; fi\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, scope := range []string{"--global", "--local"} {
 		t.Run(scope, func(t *testing.T) {

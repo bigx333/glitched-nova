@@ -142,7 +142,7 @@ func TestPhoneTodosOfCaptainAndCrew(t *testing.T) {
 		"far": func() []protocol.TodoItem { return st.CaptainRosters["cap"][0].Todos },
 	} {
 		hub.todos = someTodos()
-		sh.MessagesLoaded[id] = true
+		messagesLoaded(st, sh, id)
 		sh.openThread(st, id)
 		advanceFrames(tt, 200*time.Millisecond)
 		openTodoSheet(t, tt, "To-dos: 1 of 3 done. Write the fix")

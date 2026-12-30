@@ -30,11 +30,11 @@ import (
 
 // Top-level bottom navigation tab indices.
 const (
-	TabInbox    = 0
-	TabChat     = 1
-	TabAgents   = 2
-	TabIssues   = 3
-	TabMore     = 4
+	TabInbox  = 0
+	TabChat   = 1
+	TabAgents = 2
+	TabIssues = 3
+	TabMore   = 4
 )
 
 // Shell holds persistent, mygo-vet-safe UI state for the mobile navigation
@@ -99,18 +99,6 @@ type Shell struct {
 	gitFolder               projectFolder // that projectGit is of
 	projectGit              thread.ProjectGit
 	ModelProviderFilter     string
-	MessagesLoaded          map[string]bool
-	CacheMessagesLoaded     map[string]bool
-	HubCacheChecked         map[string]bool
-	HubCacheLoading         map[string]bool
-	eventStreamSeq          uint64            // st.EventStreamSeq that MessagesLoaded belongs to
-	messagesStream          map[string]uint64 // st.ThreadStreamSeq that each chat was last read under
-	MessagesLoading         map[string]uint64 // the number of the load whose result counts
-	messageLoads            uint64
-	MessagesRetryAfter      map[string]time.Time
-	MessagesFailures        map[string]int
-	messagesError           map[string]string // why the last load of a chat failed
-	messagesCopy            map[string]bool   // the last load gave a copy, as its machine can't be reached
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's
@@ -140,6 +128,7 @@ type Shell struct {
 	UserMarkdown      state.UserMarkdownCache
 	EnvDrafts         map[string]*string
 	EnvRevealed       map[string]bool
+	takeoverHub       uint64 // the hub (HubEpoch) that all these are of
 
 	// Inbox search, activity bucket, scroll, and pull-to-refresh.
 	SearchQuery    string
@@ -226,6 +215,8 @@ type Shell struct {
 
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
+	contextSheet       *ui.Signal[bool]
+	contextOf          *ui.Signal[contextTarget]
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
@@ -244,13 +235,6 @@ func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
 		pickFiles:               pickFiles,
-		MessagesLoaded:          make(map[string]bool),
-		CacheMessagesLoaded:     make(map[string]bool),
-		HubCacheChecked:         make(map[string]bool),
-		HubCacheLoading:         make(map[string]bool),
-		MessagesLoading:         make(map[string]uint64),
-		MessagesRetryAfter:      make(map[string]time.Time),
-		MessagesFailures:        make(map[string]int),
 		PromptSuggestionLoaded:  make(map[string]bool),
 		PromptSuggestionLoading: make(map[string]bool),
 		ChatScroll:              ui.NewScrollState(),
@@ -286,36 +270,6 @@ func NewShell() *Shell {
 }
 
 func (s *Shell) ensureMaps() {
-	if s.MessagesLoaded == nil {
-		s.MessagesLoaded = make(map[string]bool)
-	}
-	if s.messagesStream == nil {
-		s.messagesStream = make(map[string]uint64)
-	}
-	if s.CacheMessagesLoaded == nil {
-		s.CacheMessagesLoaded = make(map[string]bool)
-	}
-	if s.HubCacheChecked == nil {
-		s.HubCacheChecked = make(map[string]bool)
-	}
-	if s.HubCacheLoading == nil {
-		s.HubCacheLoading = make(map[string]bool)
-	}
-	if s.MessagesLoading == nil {
-		s.MessagesLoading = make(map[string]uint64)
-	}
-	if s.MessagesRetryAfter == nil {
-		s.MessagesRetryAfter = make(map[string]time.Time)
-	}
-	if s.messagesError == nil {
-		s.messagesError = make(map[string]string)
-	}
-	if s.messagesCopy == nil {
-		s.messagesCopy = make(map[string]bool)
-	}
-	if s.MessagesFailures == nil {
-		s.MessagesFailures = make(map[string]int)
-	}
 	if s.PromptSuggestionLoaded == nil {
 		s.PromptSuggestionLoaded = make(map[string]bool)
 	}
@@ -481,6 +435,10 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.modelSheetSig == nil {
 		s.modelSheetSig = ui.NewSignal(s.ModelSheetOpen)
 	}
+	if s.contextSheet == nil {
+		s.contextSheet = ui.NewSignal(false)
+		s.contextOf = ui.NewSignal(contextTarget{})
+	}
 	if s.accessSheetSig == nil {
 		s.accessSheetSig = ui.NewSignal(s.AccessSheetOpen)
 	}
@@ -638,6 +596,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	ui.Watch(func() uint64 {
 		return st.TrackAll() + s.track()
 	}, func(_, _ uint64) {
+		s.leaveTakeovers(st)
 		for tid := range s.TakeoverMinimized {
 			if len(st.RequestsShownIn(tid)) == 0 {
 				delete(s.TakeoverMinimized, tid)
@@ -845,31 +804,6 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 
 	st.WakeSnoozed()
 
-	// Chats loaded before the event stream (re)started may miss messages, tool
-	// calls and approvals. Reload the open one now and the others when opened.
-	ui.Watch(func() uint64 {
-		_ = st.Track(state.DomainConnection)
-		return st.EventStreamSeq
-	}, func(cur, _ uint64) {
-		if cur == s.eventStreamSeq {
-			return
-		}
-		s.eventStreamSeq = cur
-		s.MessagesLoaded = make(map[string]bool)
-		s.MessagesLoading = make(map[string]uint64)
-		s.HubCacheChecked = make(map[string]bool)
-		s.MessagesFailures = make(map[string]int)
-		s.MessagesRetryAfter = make(map[string]time.Time)
-		ensureThreadMessages(st, s, s.currentChatThreadID(st), true)
-	})
-	// The same for the chats of a host that is back.
-	ui.Watch(func() uint64 {
-		_ = st.Track(state.DomainConnection, state.DomainThreads)
-		return st.ThreadStreamSeq(s.currentChatThreadID(st))
-	}, func(_, _ uint64) {
-		ensureThreadMessages(st, s, s.currentChatThreadID(st), false)
-	})
-
 	c.Root().Style(style.Background(func() style.Color { return theme.Current().Canvas }))
 
 	root := ui.Column().Key("mobile-root").
@@ -908,9 +842,13 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 
 	// Global bottom sheets always mount cleanly at root level.
 	renderHubPairSheet(st, s) // stays open while it pairs another hub
+	if st.VisualRuntime != nil {
+		st.VisualRuntime.RenderLightbox() // a switch closes it, and it lets go of what it holds
+	}
 	hub(func() {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
+		renderContextSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
 		renderNewSandboxSheet(st, s)
@@ -919,11 +857,9 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderNeedsYouSheet(st, s)
 		renderCLIUpdateSheet(st, s)
 		renderMobileVisualSheet(st, s)
-		if st.VisualRuntime != nil {
-			st.VisualRuntime.RenderLightbox()
-		}
-		renderIssueStateSheet(st, s)
+		renderIssueSheets(st, s)
 		renderIssueFormSheet(st, s)
+		renderAutomationSheet(st, s)
 		renderThreadMenu(st, s)
 		renderConfirmSheet(st)
 	})
@@ -1776,14 +1712,6 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.ActiveThreadID = ""
 		s.ComposingNew = false
 		s.LastThreadID = ""
-		s.MessagesLoaded = make(map[string]bool)
-		s.CacheMessagesLoaded = make(map[string]bool)
-		s.HubCacheChecked = make(map[string]bool)
-		s.HubCacheLoading = make(map[string]bool)
-		s.messagesError = make(map[string]string)
-		s.messagesCopy = make(map[string]bool)
-		s.MessagesRetryAfter = make(map[string]time.Time)
-		s.MessagesFailures = make(map[string]int)
 		s.PromptSuggestionLoaded = make(map[string]bool)
 		s.PromptSuggestionLoading = make(map[string]bool)
 		s.HydrateCachedProviders(st)
@@ -1851,7 +1779,7 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls:
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && s.Page == PageRef{Key: automationsPage}:
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -2001,10 +1929,11 @@ func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.contextSheet != nil && s.contextSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
-		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
-		perHub(s, newPullsUI).review.Peek() || perHub(s, newPullsUI).chat.Peek() ||
-		perHub(s, newDiffsUI).sheetOpen()
+		perHub(s, newAutomationsUI).form.Peek() ||
+		s.issues != nil && s.issues.sheetOpen() ||
+		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
@@ -2016,6 +1945,10 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 		return
 	}
 	s.markdownBoundState = st
+	st.OnOpenWorkspaceFile = func(threadID, path string, line int) string {
+		s.openFile(threadID, path, line)
+		return ""
+	}
 	s.MarkdownOpts.WrapCode = true
 	s.MarkdownOpts.InlineLink = s.inlineReplyActions(st)
 	s.MarkdownOpts.CodeLink = func(code string) (string, bool) {
@@ -2024,6 +1957,9 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 		}
 		if id, ok := st.ResolveKnownThreadRef(code); ok {
 			return "thread:" + id, true
+		}
+		if state.LooksLikeFilePath(code) && s.filesThread(st) != "" {
+			return "file:" + code, true
 		}
 		return "", false
 	}
@@ -2037,7 +1973,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) {
+		if s.openPullLink(st, dest) || s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {
@@ -2063,7 +1999,6 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.LastThreadID = threadID
 	s.ComposingNew = false
 	s.takeSettings(st, threadID)
-	ensureThreadMessages(st, s, threadID, false)
 	s.touch()
 }
 
@@ -2135,7 +2070,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 	}
 	hubKey := mobileHubCacheKey(st)
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
-		if r, err := hub.ListThreads(ctx, protocol.ThreadListParams{IncludeSubagent: true}); err == nil {
+		if r, err := hub.ListThreads(ctx, protocol.ThreadListParams{Limit: 500}); err == nil {
 			threadsRes, gotThreads = r, true
 		}
 		if r, err := hub.ListProjects(ctx, protocol.ProjectListParams{}); err == nil {
@@ -2157,6 +2092,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 	}, func(_ error) {
 		if gotThreads {
 			st.Threads = threadsRes.Threads
+			st.ThreadsSeq++
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
