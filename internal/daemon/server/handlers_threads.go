@@ -1467,18 +1467,24 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", wtDetail, "running", "")
 				name, isNew := worktreeName(ctx, p)
+				var wt protocol.Worktree
+				var remote string
+				var werr error
 				if p.Pull != nil {
-					proj.RootPath = s.folderOfPull(ctx, proj, p.Pull.Repo)
+					proj.RootPath, remote, werr = s.folderOfPull(ctx, proj, p.Pull.Repo)
 				}
-				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
-					RepoPath:   proj.RootPath,
-					ProjectID:  proj.ID,
-					Name:       name,
-					New:        isNew,
-					Pull:       p.Pull,
-					BaseBranch: branch,
-					NoRift:     p.WorktreeName != "", // A thread moved here brings its own changes.
-				})
+				if werr == nil {
+					wt, werr = s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
+						RepoPath:   proj.RootPath,
+						ProjectID:  proj.ID,
+						Name:       name,
+						New:        isNew,
+						Pull:       p.Pull,
+						PullRemote: remote,
+						BaseBranch: branch,
+						NoRift:     p.WorktreeName != "", // A thread moved here brings its own changes.
+					})
+				}
 				if werr != nil {
 					s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "", "error", werr.Error())
 					return nil, protocol.NewRPCError(protocol.ErrCodeGitError, fmt.Sprintf("failed to create worktree: %v", werr), false)

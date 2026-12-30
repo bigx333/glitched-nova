@@ -186,8 +186,10 @@ type EnsureWorktreeParams struct {
 	NoRift bool
 	// New asks for a worktree that no thread has had, whatever the name.
 	New bool
-	// Pull has the worktree start at the head of a pull request.
-	Pull *protocol.PullHead
+	// Pull has the worktree start at the head of a pull request. PullRemote is
+	// the remote that has it, if known.
+	Pull       *protocol.PullHead
+	PullRemote string
 }
 
 func (m *WorktreeManager) hasBranch(ctx context.Context, repo, branch string) bool {
@@ -202,57 +204,64 @@ func (r *Runner) remoteOf(ctx context.Context, dir, repo string) (string, error)
 		return "", err
 	}
 	for _, name := range strings.Fields(out) {
-		if strings.EqualFold(parseRepoFullName(r.remoteURL(ctx, dir, name)), repo) {
+		if url, err := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "remote."+name+".url"); err == nil && strings.EqualFold(parseRepoFullName(url), repo) {
 			return name, nil
 		}
 	}
 	return "", fmt.Errorf("%s has no remote for %s", dir, repo)
 }
 
-func (r *Runner) remoteURL(ctx context.Context, dir, remote string) string {
-	url, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "remote."+remote+".url")
-	return url
-}
-
-// RemoteOf names the remote of dir for the GitHub repository repo. A remote can
-// have the name from before the repository was renamed, so if none has the one
-// of now, GitHub is asked what theirs are called.
-func (m *WorktreeManager) RemoteOf(ctx context.Context, dir, repo string) (string, error) {
-	name, notFound := m.runner.remoteOf(ctx, dir, repo)
+// RemoteOf returns the first of dirs that has a remote for the GitHub repository
+// repo, and the name of that. A remote can have the name from before the
+// repository was renamed, so if none has the one of now, GitHub is asked what
+// theirs are called.
+func (m *WorktreeManager) RemoteOf(ctx context.Context, repo string, dirs ...string) (dir, remote string, err error) {
+	var notFound error
+	for _, dir := range dirs {
+		remote, err := m.runner.remoteOf(ctx, dir, repo)
+		if err == nil {
+			return dir, remote, nil
+		}
+		notFound = cmp.Or(notFound, err)
+	}
 	m.mu.RLock()
 	github := m.github
 	m.mu.RUnlock()
-	if notFound == nil || github == nil {
-		return name, notFound
+	if github == nil {
+		return "", "", notFound
 	}
-	out, err := m.runner.RunText(ctx, dir, PriorityInteractive, nil, "remote")
-	if err != nil {
-		return "", err
-	}
-	for _, name := range strings.Fields(out) {
-		url := m.runner.remoteURL(ctx, dir, name)
-		old, ok := NormalizeGitHubShorthand(url)
-		if !ok || !strings.Contains(strings.ToLower(url), "github.com") { // A folder can look like a short name.
-			continue
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for _, dir := range dirs {
+		out, _ := m.runner.RunText(ctx, dir, PriorityInteractive, nil, "remote")
+		for _, name := range strings.Fields(out) {
+			// Git fetches from the first address.
+			urls, _ := m.runner.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get-all", "remote."+name+".url")
+			url, _, _ := strings.Cut(urls, "\n")
+			old, ok := NormalizeGitHubShorthand(url)
+			if !ok || !strings.Contains(url, ":") { // A folder can look like a short name.
+				continue
+			}
+			now, err := github.currentName(ctx, old)
+			if err != nil {
+				notFound = fmt.Errorf("%w, and GitHub didn't say what %s is called now: %w", notFound, old, err)
+			} else if strings.EqualFold(now, repo) {
+				return dir, name, nil
+			}
 		}
-		now, err := github.currentName(ctx, old)
-		if err != nil {
-			notFound = fmt.Errorf("%w, and GitHub didn't say what %s is called now: %w", notFound, old, err)
-		} else if strings.EqualFold(now, repo) {
-			return name, nil
-		}
 	}
-	return "", notFound
+	return "", "", notFound
 }
 
 // fetchPull gets the head of a pull request. It returns the pull request's own
 // branch if a new worktree can have it. Otherwise, with the branch in a fork,
 // checked out elsewhere or with other commits here, branch is empty and a new
 // one starts at start.
-func (m *WorktreeManager) fetchPull(ctx context.Context, repo string, pull protocol.PullHead) (branch, start string, err error) {
-	from, err := m.RemoteOf(ctx, repo, pull.Repo)
-	if err != nil {
-		return "", "", err
+func (m *WorktreeManager) fetchPull(ctx context.Context, repo, from string, pull protocol.PullHead) (branch, start string, err error) {
+	if from == "" {
+		if _, from, err = m.RemoteOf(ctx, pull.Repo, repo); err != nil {
+			return "", "", err
+		}
 	}
 	start = fmt.Sprintf("refs/nova/pull/%s/%d", from, pull.Number)
 	fetch := func(ref, to string) error {
@@ -321,7 +330,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 	if params.Pull != nil {
 		// Pull requests of one branch can have different titles.
 		defer m.lockName(ident.CommonGitDir + "\x00pull\x00" + params.Pull.Branch)()
-		if params.Branch, start, err = m.fetchPull(ctx, ident.Path, *params.Pull); err != nil {
+		if params.Branch, start, err = m.fetchPull(ctx, ident.Path, params.PullRemote, *params.Pull); err != nil {
 			return protocol.Worktree{}, err
 		}
 	}

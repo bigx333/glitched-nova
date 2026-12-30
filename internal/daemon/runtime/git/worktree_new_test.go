@@ -159,7 +159,10 @@ esac
 		_ = os.Remove(log)
 		return string(raw)
 	}
-	remote := func(repo string) (string, error) { return f.m.RemoteOf(context.Background(), f.repo, repo) }
+	remote := func(repo string) (string, error) {
+		_, name, err := f.m.RemoteOf(context.Background(), repo, f.repo)
+		return name, err
+	}
 
 	f.git(f.repo, "remote", "add", "elsewhere", "https://gitlab.com/org/old.git")
 	f.git(f.repo, "remote", "add", "mine", "git@github.com:ada/other.git")
@@ -178,7 +181,28 @@ esac
 	}
 	_, err = remote("org/unrelated")
 	f.refused(err, "no remote for org/unrelated")
-	f.git(f.repo, "remote", "set-url", "origin", "https://github.com/org/offline.git")
+	// Git fetches from the first address of a remote.
+	f.git(f.repo, "remote", "set-url", "origin", "https://github.com/org/unrelated.git")
+	f.git(f.repo, "remote", "set-url", "--add", "origin", "https://github.com/org/old.git")
+	f.git(f.repo, "remote", "add", "folder", "org/old")
+	_, err = remote("org/new")
+	f.refused(err, "no remote for org/new")
+	f.git(f.repo, "config", "--unset-all", "remote.origin.url")
+
+	// All folders are looked at before GitHub is asked.
+	second := t.TempDir()
+	f.git(second, "init", "-q")
+	f.git(second, "remote", "add", "up", "https://github.com/org/new.git")
+	f.git(f.repo, "remote", "set-url", "folder", "https://github.com/org/old.git")
+	asked()
+	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err != nil || dir != second || name != "up" || asked() != "" {
+		t.Errorf("the repository is at %q in %s (%v), or GitHub was asked", name, dir, err)
+	}
+	f.git(second, "remote", "remove", "up")
+	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", second, f.repo); err != nil || dir != f.repo || name != "folder" {
+		t.Errorf("the renamed repository is at %q in %s (%v)", name, dir, err)
+	}
+	f.git(f.repo, "remote", "set-url", "folder", "https://github.com/org/offline.git")
 	_, err = remote("org/new")
 	f.refused(err, "error connecting")
 }

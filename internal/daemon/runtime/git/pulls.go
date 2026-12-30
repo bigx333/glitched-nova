@@ -276,8 +276,6 @@ func (c *PullsClient) currentName(ctx context.Context, repo string) (string, err
 	if !ValidPRRepo(repo) {
 		return "", fmt.Errorf("%w: repository %q", ErrInvalidGitArg, repo)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	out, err := c.runGHWithEnv(ctx, "", noEnterpriseEnv, "api", "--hostname", "github.com", "repos/"+repo, "--jq", ".full_name")
 	return strings.TrimSpace(string(out)), err
 }
