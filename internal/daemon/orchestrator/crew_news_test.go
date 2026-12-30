@@ -170,6 +170,10 @@ func TestReportAndEndOfItsRunAreOne(t *testing.T) {
 	w.begin("run2")
 	w.report("final", "Green again.")
 	w.waitTurns(2)
+	waitUntil(t, 5*time.Second, func() bool { // Else it is steered into the turn.
+		th, err := w.st.GetThread(t.Context(), w.captain.ID)
+		return err == nil && w.unread() == 0 && !w.eng.threadBusy(th)
+	}, "the Captain stays busy")
 	w.end("run2", protocol.RunStatusFailed, "out of memory")
 	if turns := w.waitTurns(3); !strings.Contains(turns[2], "out of memory") {
 		t.Errorf("the Captain got %q", turns[2])
