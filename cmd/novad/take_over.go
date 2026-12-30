@@ -77,11 +77,11 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 		if !runsThisVersion(p.Pid) {
 			continue
 		}
-		status := 0
-		// Another program could answer at an address that isn't this novad's.
-		if df, _ := isNovadOf(p.Pid, dataDir); answersAt(df.listen, port) {
-			status = askNovad(ctx, port, token)
-		}
+		status := askNovad(ctx, port, token, func() bool {
+			ours := listensAt(p.Pid, port)
+			_, ok := isNovadOf(p.Pid, dataDir) // now it was surely p
+			return ours && ok
+		})
 		if status == http.StatusOK {
 			return true, lock, nil
 		} else if status != http.StatusUnauthorized && status != http.StatusForbidden {
@@ -114,8 +114,10 @@ func lockWithin(d time.Duration, dir string) (*lifecycle.InstanceLock, error) {
 }
 
 // askNovad asks the novad at port for a ticket, without a proxy. It returns the
-// status of the answer, or 0 if there is none or no ticket.
-func askNovad(ctx context.Context, port, token string) int {
+// status of the answer, or 0 if there is none or no ticket. The token is only
+// sent if listens says before and after connecting that novad has the port:
+// another program can have it while novad starts.
+func askNovad(ctx context.Context, port, token string, listens func() bool) int {
 	ctx, cancel := context.WithTimeout(ctx, askNovadTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+port+"/api/ws-ticket", nil)
@@ -123,7 +125,18 @@ func askNovad(ctx context.Context, port, token string) int {
 		return 0
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(req)
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if !listens() {
+			return nil, errors.New("novad doesn't listen there")
+		}
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err == nil && !listens() {
+			_ = conn.Close()
+			return nil, errors.New("novad no longer listens there")
+		}
+		return conn, err
+	}
+	resp, err := (&http.Transport{DisableKeepAlives: true, DialContext: dial}).RoundTrip(req)
 	if err != nil {
 		return 0
 	}
@@ -135,10 +148,32 @@ func askNovad(ctx context.Context, port, token string) int {
 	return resp.StatusCode
 }
 
-// answersAt reports whether listenAddr surely includes port of 127.0.0.1.
-func answersAt(listenAddr, port string) bool {
-	host, itsPort, _ := net.SplitHostPort(listenAddr)
-	return port != "" && itsPort == port && slices.Contains([]string{"127.0.0.1", "0.0.0.0", ""}, host)
+// listensAt reports whether the one listener that 127.0.0.1:port can reach is a
+// socket of pid.
+func listensAt(pid int, port string) bool {
+	n, _ := strconv.Atoi(port)
+	reached := []string{"0100007F", "00000000", strings.Repeat("0", 32), "0000000000000000FFFF00000100007F"}
+	var inodes []string
+	for _, file := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		raw, err := os.ReadFile(file)
+		if err != nil && !os.IsNotExist(err) {
+			return false
+		}
+		for line := range strings.Lines(string(raw)) {
+			f := strings.Fields(line)
+			if len(f) < 10 || f[3] != "0A" { // listens
+				continue
+			}
+			if addr, ok := strings.CutSuffix(f[1], fmt.Sprintf(":%04X", n)); ok && slices.Contains(reached, addr) {
+				inodes = append(inodes, f[9])
+			}
+		}
+	}
+	fds, _ := filepath.Glob(fmt.Sprintf("/proc/%d/fd/*", pid))
+	return len(inodes) == 1 && slices.ContainsFunc(fds, func(fd string) bool {
+		file, _ := os.Readlink(fd)
+		return file == "socket:["+inodes[0]+"]"
+	})
 }
 
 // novadsOf returns the other novads that serve dataDir, without the ones that

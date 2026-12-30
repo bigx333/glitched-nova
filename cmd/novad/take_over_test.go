@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -26,7 +27,8 @@ import (
 // envTestNovad makes the test binary a novad: "real", or one that answers a
 // request for a ticket with the status before the token that it takes. After the
 // status, "?" is for one without the data directory's lock, and "!" for one that
-// doesn't stop. With "starts" as its token, it is one that is still starting.
+// doesn't stop. With "starts" as its token, it is one that is still starting,
+// and with "without" it gives no ticket.
 const envTestNovad = "NOVAD_TEST_RUN_AS"
 
 func TestMain(m *testing.M) {
@@ -72,7 +74,7 @@ func actAsNovad(as string) {
 			return
 		}
 		w.WriteHeader(status)
-		if status == http.StatusOK {
+		if status == http.StatusOK && token != "without" {
 			_, _ = w.Write([]byte(`{"ticket":"t"}`))
 		}
 	}))
@@ -162,12 +164,15 @@ func TestTakeOver(t *testing.T) {
 		{name: "takes the token", as: "200 " + token, kept: true},
 		{name: "written differently", as: "401 " + token, args: []string{"daemon", "--listen={addr}", "--data-dir={dir}/"}, kept: true},
 		{name: "itself took over", as: "401 " + token, args: takingOver, kept: true},
+		{name: "on every address", as: "200 " + token, args: []string{"daemon", "--data-dir", "{dir}", "--listen", "0.0.0.0:{port}"}, kept: true},
+		{name: "on every address, also IPv6", as: "200 " + token, args: []string{"daemon", "--data-dir", "{dir}", "--listen", ":{port}"}, kept: true},
 		{name: "refuses the token", as: "401 old"},
 		{name: "itself took over and refuses it", as: "401 old", args: takingOver},
 		{name: "refuses it with 403", as: "403 old"},
 		{name: "has no lock yet", as: "401? old"},
 		{name: "another version", exe: otherVersion, as: "401 " + token},
 		{name: "answers with an error", as: "503 x", fails: "running but doesn't answer. Stop and start the sandbox", leave: true},
+		{name: "gives no ticket", as: "200 without", fails: "running but doesn't answer. Stop and start the sandbox", leave: true},
 		{name: "is too slow", as: "1 x", fails: "running but doesn't answer. Stop and start the sandbox", leave: true},
 		{name: "waits to take over", as: "401? old", args: takingOver, leave: true},
 		{name: "another data directory", as: "401 " + token, args: []string{"daemon", "--data-dir", "{dir}2", "--listen", "{addr}"}, leave: true},
@@ -193,7 +198,7 @@ func TestTakeOver(t *testing.T) {
 			}
 			var args []string
 			for _, arg := range tc.args {
-				args = append(args, strings.NewReplacer("{dir}", dir, "{addr}", addr).Replace(arg))
+				args = append(args, strings.NewReplacer("{dir}", dir, "{addr}", addr, "{port}", portOf(addr)).Replace(arg))
 			}
 			old := startNovad(t, tc.exe, tc.as, args...)
 			// A shell that has the command in its arguments is no novad.
@@ -244,10 +249,13 @@ func TestTakeOverDoesNotAskAnotherProgram(t *testing.T) {
 		{"gives a ticket on another port", "127.0.0.1:0", `200 {"ticket":"t"}`},
 		{"refuses where novad listens on another address", "127.0.0.2:{port}", "401 "},
 		{"no address", "", "401 "},
-		{"no ticket", "same", `200 {"ok":true}`},
+		{"refuses at the address of a novad that is still starting", "same", "401 "},
+		{"gives a ticket there", "same", `200 {"ticket":"t"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var asked atomic.Bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked.Store(true)
 				status, body, _ := strings.Cut(tc.reply, " ")
 				n, _ := strconv.Atoi(status)
 				w.WriteHeader(n)
@@ -273,6 +281,9 @@ func TestTakeOverDoesNotAskAnotherProgram(t *testing.T) {
 			_ = lock.Unlock()
 			if kept || err == nil || !strings.Contains(err.Error(), "running but doesn't answer") {
 				t.Errorf("kept %v, error %v", kept, err)
+			}
+			if asked.Load() {
+				t.Error("the other program got the token")
 			}
 			if err := old.Process.Signal(syscall.Signal(0)); err != nil {
 				t.Errorf("the novad was stopped: %v", err)
@@ -322,8 +333,8 @@ func TestDaemonReadsItsTokenOnceItHasTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = lock.Unlock()
-	until("it doesn't listen", func() bool { return askNovad(t.Context(), portOf(addr), "any") == http.StatusUnauthorized })
-	if status := askNovad(t.Context(), portOf(addr), "new"); status != http.StatusOK {
+	until("it doesn't listen", func() bool { return askNovad(t.Context(), portOf(addr), "any", always) == http.StatusUnauthorized })
+	if status := askNovad(t.Context(), portOf(addr), "new", always); status != http.StatusOK {
 		t.Errorf("the token in the file gets status %d", status)
 	}
 }
@@ -373,7 +384,7 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 					t.Fatalf("no result of the start with %s", token)
 				}
 			}
-			if status := askNovad(t.Context(), portOf(addr), token); status != http.StatusOK {
+			if status := askNovad(t.Context(), portOf(addr), token, always); status != http.StatusOK {
 				t.Errorf("after the result, %s gets status %d", token, status)
 			}
 		}
@@ -402,7 +413,7 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 	if second == first {
 		t.Error("a start with another token kept the old novad")
 	}
-	if askNovad(t.Context(), portOf(addr), "first") != http.StatusUnauthorized {
+	if askNovad(t.Context(), portOf(addr), "first", always) != http.StatusUnauthorized {
 		t.Error("the old token still works")
 	}
 	// Two starts at the same time, with a token that the running one doesn't take.
@@ -454,18 +465,55 @@ func TestStartThatFailsAfterTheOldNovadStoppedIsReported(t *testing.T) {
 	}
 }
 
-func TestAnswersAt(t *testing.T) {
-	for addr, want := range map[string]bool{
-		"127.0.0.1:1": true, "0.0.0.0:1": true, ":1": true,
-		"127.0.0.1:2": false, "localhost:1": false, "10.0.0.1:1": false, "[::1]:1": false, "[::]:1": false, "": false,
-	} {
-		if got := answersAt(addr, "1"); got != want {
-			t.Errorf("%q: %v", addr, got)
+func always() bool { return true }
+
+// Another program can take the port between the check and the connection.
+func TestAskNovadSendsNothingOnceItIsUnsure(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	for sure, want := range []int32{0, 0, 1} {
+		checks := 0
+		askNovad(t.Context(), portOf(srv.Listener.Addr().String()), "token", func() bool { checks++; return checks <= sure })
+		if got := asked.Load(); got != want {
+			t.Errorf("sure %d times: it was asked %d times, want %d", sure, got, want)
 		}
 	}
-	for _, addr := range []string{"", "127.0.0.1:", "0.0.0.0"} {
-		if answersAt(addr, "") {
-			t.Errorf("%q answers at no port", addr)
+}
+
+func TestListensAt(t *testing.T) {
+	needsProc(t)
+	other := exec.Command("sleep", "60")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	for addr, want := range map[string]bool{
+		"127.0.0.1:0": true, "0.0.0.0:0": true, ":0": true, "127.0.0.2:0": false, "[::1]:0": false,
+	} {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Logf("%s: %v", addr, err) // without IPv6
+			continue
+		}
+		port := portOf(ln.Addr().String())
+		if got := listensAt(os.Getpid(), port); got != want {
+			t.Errorf("%s: %v", addr, got)
+		}
+		if listensAt(other.Process.Pid, port) {
+			t.Errorf("%s: a process without it has it", addr)
+		}
+		_ = ln.Close()
+		if listensAt(os.Getpid(), port) {
+			t.Errorf("%s: still listens", addr)
+		}
+	}
+	for _, port := range []string{"", "0", "x"} {
+		if listensAt(os.Getpid(), port) {
+			t.Errorf("listens at port %q", port)
 		}
 	}
 }

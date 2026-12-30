@@ -3512,11 +3512,13 @@ func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
 	origInterval, origTimeout := BootstrapPollInterval, BootstrapHealthTimeout
 	BootstrapPollInterval, BootstrapHealthTimeout = 10*time.Millisecond, time.Second
 	t.Cleanup(func() { BootstrapPollInterval, BootstrapHealthTimeout = origInterval, origTimeout })
+	const ticket = `{"expiresAt":"2026-12-30T00:00:00Z","ticket":"made-up-ticket"}` + "\n"
+	var answer string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/ws-ticket" || r.Header.Get("Authorization") != "Bearer active-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 		}
-		_, _ = w.Write([]byte(`{"ticket":"made-up-ticket"}`))
+		_, _ = w.Write([]byte(answer))
 	}))
 	defer srv.Close()
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
@@ -3526,14 +3528,22 @@ func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte("include\ntrace-ascii = \"-\"\nproxy = \"http://127.0.0.1:1\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for token, status := range map[string]string{"active-token": "200", "replaced-token": "401"} {
+	for _, tc := range []struct{ token, answer, prints string }{
+		{"active-token", ticket, "ticket\n"},
+		{"replaced-token", ticket, ""},
+		{"active-token", `{"ticket":""}`, ""}, // of another service
+		{"active-token", `{"ok":true}`, ""},
+		{"active-token", "", ""},
+	} {
+		token := tc.token
+		answer = tc.answer
 		shell := &localShellAdapter{home: home}
 		err := waitForNovadHealth(t.Context(), shell, nil, "bx", EndpointInfo{Transport: EndpointSSHTunnel}, port, token)
-		if (err == nil) != (status == "200") {
-			t.Errorf("%s: %v", token, err)
+		if (err == nil) != (tc.prints != "") {
+			t.Errorf("%s, %s: %v", token, answer, err)
 		}
-		if len(shell.printed) == 0 || slices.ContainsFunc(shell.printed, func(out string) bool { return out != status && out != "" }) {
-			t.Errorf("%s: the commands print %q, want only %s", token, shell.printed, status)
+		if len(shell.printed) == 0 || slices.ContainsFunc(shell.printed, func(out string) bool { return out != tc.prints && out != "" }) {
+			t.Errorf("%s, %s: the commands print %q, want only %q", token, answer, shell.printed, tc.prints)
 		}
 		args, _ := os.ReadFile(filepath.Join(home, "args"))
 		if !strings.HasPrefix(string(args), "-q ") {
