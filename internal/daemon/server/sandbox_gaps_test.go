@@ -42,7 +42,7 @@ func TestLateCleanupDoesNotListADeletedSandbox(t *testing.T) {
 	}
 }
 
-// Docker takes a container's name or a short ID for its full ID.
+// dockerWithNames has a container that Docker also finds by a name and a short ID.
 func dockerWithNames(t *testing.T, full string) *sandboxHub {
 	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
 	h.adapter.mu.Lock()
@@ -107,7 +107,8 @@ func TestNameOfAKnownContainerMeansItsRecord(t *testing.T) {
 	if _, err := h.cli.SandboxStart(h.ctx, other); err == nil {
 		t.Error("started it for another host")
 	}
-	if err := h.delete(protocol.MethodSandboxDelete, "web", "confirm", "allowHistoryLoss"); err != nil {
+	byName := map[string]any{"providerId": p.ProviderID, "sandboxId": p.SandboxID, "confirm": true, "allowHistoryLoss": true}
+	if err := h.cli.Call(h.ctx, protocol.MethodSandboxDelete, byName, nil); err != nil {
 		t.Fatal(err)
 	}
 	if sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); !errors.Is(err, store.ErrNotFound) {
