@@ -7,15 +7,14 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func TestPRAutopilotRPC(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(`#!/bin/sh
+	testscript.Write(t, filepath.Join(dir, "gh"), `#!/bin/sh
 echo '{"data":{"repository":{"pullRequest":{"headRefOid":"123","headRefName":"fix","state":"OPEN","mergeable":"MERGEABLE"}}}}'
-`), 0700); err != nil {
-		t.Fatal(err)
-	}
+`)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	s := startTestServer(t)
 	cli := newConnectedClient(t, s, s.Tokens().Full, protocol.ScopeFull)

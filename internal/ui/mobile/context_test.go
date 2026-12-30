@@ -24,7 +24,7 @@ func TestMobileContextMeter(t *testing.T) {
 	}
 	fill(25)
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 	tt.Resize(320, 640)
 	tt.Frame()
@@ -78,7 +78,7 @@ func TestMobileContextBarInAWideWindow(t *testing.T) {
 		th.ContextUsage = &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25, CompactAtTokens: 196_000}
 	})
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 	tt.Resize(900, 800)
 	sh.openThread(st, "th-1")
@@ -112,7 +112,7 @@ func TestMobileContextSheetIsOfItsChat(t *testing.T) {
 			th.ContextUsage = &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25}
 		})
 		sh := NewShell()
-		sh.MessagesLoaded["th-1"], sh.MessagesLoaded["th-2"] = true, true
+		messagesLoaded(st, sh, "th-1", "th-2")
 		tt := newPhoneTester(st, sh)
 		sh.openThread(st, "th-1")
 		tt.Frame()
@@ -139,7 +139,7 @@ func TestMobileLimitNotice(t *testing.T) {
 	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) { th.ProviderID = "claude" })
 	th, _ := st.FindThread("th-1")
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 	tt.Resize(320, 640)
 	sh.openThread(st, "th-1")

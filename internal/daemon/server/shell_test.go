@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,14 +11,13 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func openShell(t *testing.T, cli *client.Client, script string) *client.TerminalConn {
 	t.Helper()
 	program := filepath.Join(t.TempDir(), "shell")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, program, "#!/bin/sh\n"+script+"\n")
 	sess, err := cli.TerminalCreate(t.Context(), protocol.TerminalCreateParams{Cwd: t.TempDir(), Shell: program, Cols: 120, Rows: 32})
 	if err != nil {
 		t.Fatal(err)

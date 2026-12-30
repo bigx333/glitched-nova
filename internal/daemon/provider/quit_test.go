@@ -3,21 +3,20 @@ package provider
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"glitched-nova/internal/testscript"
 )
 
 // fakeAgent writes a program that runs script.
 func fakeAgent(t *testing.T, script string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "fake-agent")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, bin, "#!/bin/sh\n"+script+"\n")
 	return bin
 }
 

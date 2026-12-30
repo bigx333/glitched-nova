@@ -411,6 +411,7 @@ func New(cfg Config) (*Server, error) {
 	if pullsClient == nil {
 		pullsClient = git.NewPullsClient(gitRunner, git.WithToolLookup(provider.ResolveTool, provider.ToolPATH))
 	}
+	wtMgr.SetGitHub(pullsClient)
 	fsSvc := cfg.FS
 	if fsSvc == nil {
 		fsSvc = workspace.NewFS(workspace.WithDataDir(cfg.DataDir))
@@ -1115,7 +1116,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		for _, h := range all {
 			if h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat && h.Sandbox.SandboxState == sandbox.StateRunning {
 				h.Sandbox.CachedThreads = s.knownBoatThreads(h.ID)
-				_, _ = s.store.UpsertHost(ctx, h)
+				_, _ = s.store.UpdateHost(ctx, h)
 			}
 		}
 	}
