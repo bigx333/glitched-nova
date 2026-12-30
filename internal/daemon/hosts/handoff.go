@@ -384,7 +384,7 @@ func MoveThreadToHost(
 	// 7. Archive source thread ONLY after destination thread has the conversation.
 	if params.ArchiveSource {
 		if aerr := archiveSource(ctx, localStore, runs, srcClient, srcThread.ID, lastMessageID(srcMessages)); isConflict(aerr) {
-			warnings = append(warnings, "the old thread stays active, because something happened in it during the move")
+			warnings = append(warnings, "the old thread stays active, because it was used or has work left")
 		} else if aerr != nil {
 			warnings = append(warnings, fmt.Sprintf("failed to archive the old thread: %v", aerr))
 		}

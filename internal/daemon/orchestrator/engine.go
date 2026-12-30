@@ -6439,14 +6439,15 @@ func (e *Engine) threadBusy(thread protocol.Thread) bool {
 // LockThread keeps messages and turns of a thread from starting until unlock. It
 // waits for its turn until ctx ends.
 func (e *Engine) LockThread(ctx context.Context, threadID string) (unlock func(), err error) {
-	locked := make(chan func(), 1)
-	go func() { locked <- e.threadLocks.Lock(threadID) }()
-	select {
-	case unlock := <-locked:
-		return unlock, nil
-	case <-ctx.Done():
-		go func() { (<-locked)() }()
-		return nil, ctx.Err()
+	for {
+		if unlock, ok := e.threadLocks.TryLock(threadID); ok {
+			return unlock, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
