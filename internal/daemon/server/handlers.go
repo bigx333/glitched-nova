@@ -51,6 +51,9 @@ func mapRPCError(err error) *protocol.RPCError {
 	if errors.Is(err, store.ErrAlreadyExists) {
 		return protocol.NewRPCError(protocol.ErrCodeAlreadyExists, err.Error(), false)
 	}
+	if errors.Is(err, sandbox.ErrOtherLogin) {
+		return protocol.NewRPCError(protocol.ErrCodePrecondition, err.Error(), false)
+	}
 	var conflictErr *workspace.ConflictError
 	if errors.Is(err, store.ErrConflict) ||
 		errors.Is(err, git.ErrFileMoved) ||

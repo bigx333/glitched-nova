@@ -2360,7 +2360,7 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(commandID string)) {
 	unsent := func() []state.UnsentMessage {
 		st.TrackThreadMessages(threadID)
-		return slices.Clone(st.UnsentMessages[threadID])
+		return st.Unsent(threadID)
 	}
 	renderWaitingMessages("mobile-unsent", unsent, func() string {
 		msgs := unsent()

@@ -111,6 +111,7 @@ func TestCaptainOnAVMRunsCrewElsewhere(t *testing.T) {
 	if err != nil || link.HostID == painter.HostID || link.HostID == f.kirk.HostID || link.CaptainID != f.kirk.ID || link.ParentThreadID != painter.ID {
 		t.Errorf("crew of crew = %+v, %v", link, err)
 	}
+	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "Crew completed: Mate") == 1 }, "the painter wasn't told of the crew it started on another VM")
 	p := crewParams("Reviewer")
 	p.ShareWith, p.WorktreeMode = painter.ID, "checkout"
 	if reviewer := f.start(t, p); reviewer.HostID != painter.HostID || reviewer.WorktreePath != painter.WorktreePath {
@@ -126,6 +127,11 @@ func TestCaptainOnAVMRunsCrewElsewhere(t *testing.T) {
 	if _, err := f.agent.ThreadGet(ctx, painter.ID); err == nil {
 		t.Error("the Captain still reaches a thread that left its crew")
 	}
+	// The painter isn't there for its crew any more.
+	if _, err := f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: mate.Thread.ID, Text: "Finish it"}); err != nil {
+		t.Fatal(err)
+	}
+	f.waitKirkTold(t, "Crew completed: Mate")
 }
 
 func TestCrewStayOffTheirCaptainsVM(t *testing.T) {

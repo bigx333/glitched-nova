@@ -665,9 +665,9 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 		return
 	}
 	if st.Backend != nil {
-		backend := st.Backend
+		backend := st.PinHub()
 		delivery := st.Preferences.MessageDelivery()
-		epoch := st.HubEpoch()
+		epoch, hubID := st.HubEpoch(), st.ActiveHub.ID
 		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
 		commandID := cmp.Or(msg.CommandID, uuid.NewString())
 		go func() {
@@ -684,6 +684,11 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 				if epoch != st.HubEpoch() {
 					if err != nil && giveBack != nil {
 						giveBack()
+					} else if err != nil {
+						st.SaveUnsentMessage(threadID, state.UnsentMessage{
+							CommandID: commandID, Text: comment, Attachments: msg.Attachments, HubID: hubID,
+							MayHaveArrived: msg.MayHaveArrived || state.SendMayHaveArrived(err),
+						})
 					}
 					return
 				}
@@ -694,7 +699,7 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 				case err != nil:
 					if giveBack == nil || st.ThreadBoatStatus(threadID).Label != "" {
 						st.SaveUnsentMessage(threadID, state.UnsentMessage{
-							CommandID: commandID, Text: comment, Attachments: msg.Attachments,
+							CommandID: commandID, Text: comment, Attachments: msg.Attachments, HubID: hubID,
 							MayHaveArrived: msg.MayHaveArrived || state.SendMayHaveArrived(err),
 						})
 					} else {

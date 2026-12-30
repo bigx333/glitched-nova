@@ -33,6 +33,7 @@ const (
 	hubCallWait      = 5 * time.Second
 	hubCallLimit     = 16 << 20
 	crewDeliverRetry = 10 * time.Second
+	crewStarterWait  = 10 * time.Minute // then the Captain gets its report; a Captain is tried for good
 	captainCheckWait = 15 * time.Second
 	captainMakeLimit = 10 * time.Minute
 )
@@ -82,7 +83,8 @@ func (s *Server) onManagedSandbox() bool {
 	return s.cfg.SandboxGitHub != nil || s.hubManages.Load()
 }
 
-// greetHub finds out whether the hub that has connected made this machine.
+// greetHub finds out whether the hub that has connected made this machine, and
+// sends it changes to its issues until ctx ends, with the connection.
 func (s *Server) greetHub(ctx context.Context) {
 	for ctx.Err() == nil {
 		if err := s.pool.WaitRelay(ctx); err != nil {
@@ -91,6 +93,7 @@ func (s *Server) greetHub(ctx context.Context) {
 		status, _, err := s.askHub(ctx, hubCallWait, hubHelloPath, nil)
 		if err == nil {
 			s.hubManages.Store(status == http.StatusOK)
+			s.sendIssueChanges(ctx)
 			return
 		}
 		select {
@@ -315,6 +318,8 @@ func (s *Server) serveHubRPC(w http.ResponseWriter, r *http.Request, hostID stri
 	case r.URL.Path == hubHelloPath:
 	case r.URL.Path == hubCallPath || r.URL.Path == hubFilesCallPath:
 		answerHubCall(w, r, func(ctx context.Context, call hubCall) (any, error) { return s.answerSandbox(ctx, hostID, call) })
+	case r.URL.Path == hubIssueChangePath:
+		answerHubCall(w, r, func(ctx context.Context, call hubIssueCall) (any, error) { return s.answerIssueChange(ctx, hostID, call) })
 	case r.URL.Path == hubIssuesPath:
 		answerHubCall(w, r, func(ctx context.Context, call hubIssueCall) (any, error) { return s.answerIssues(ctx, hostID, call) })
 	default:
@@ -648,7 +653,11 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 		defer s.crewDelivering.Delete(target)
 		ctx, cancel := context.WithTimeout(s.bgCtx, 2*time.Minute)
 		defer cancel()
+		starter := captainInstead(reports[0]) != "" && captainInstead(reports[0]) != target
 		err := s.prepareMessageHost(ctx, hostID)
+		if err == nil && starter {
+			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: target}, nil)
+		}
 		if err == nil {
 			err = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Deliver: reports}, nil)
 		}
@@ -656,8 +665,12 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 		for _, r := range reports {
 			ids = append(ids, r.ID)
 		}
-		if err == nil || errors.Is(err, store.ErrNotFound) || isNotFound(err) {
+		if err == nil {
 			_ = s.store.MarkCrewReportsDelivered(context.WithoutCancel(ctx), ids)
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) || isNotFound(err) || (starter && time.Since(reports[0].CreatedAt) > crewStarterWait) {
+			s.undeliverable(context.WithoutCancel(ctx), reports...)
 			return
 		}
 		log.Printf("crew reports to %s on %s: %v", target, hostID, err)

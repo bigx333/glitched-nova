@@ -1579,7 +1579,9 @@ type IssueListResult struct {
 }
 
 type IssueCreateParams struct {
-	FromHostID string `json:"-"` // set by the hub for an issue made on a sandbox
+	// Set by the hub for an issue made on a sandbox.
+	ID         string `json:"-"`
+	FromHostID string `json:"-"`
 
 	ProjectID   string        `json:"projectId,omitempty"`
 	CaptainID   string        `json:"captainId,omitempty"`

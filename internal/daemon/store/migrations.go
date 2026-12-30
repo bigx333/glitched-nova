@@ -1221,6 +1221,19 @@ var schemaMigrations = []Migration{
 			)`,
 		},
 	},
+	{
+		Version: 26,
+		Name:    "issue_outbox",
+		Statements: []string{
+			// On a sandbox: changes to the hub's issues that it hasn't answered.
+			`CREATE TABLE issue_outbox (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				id TEXT NOT NULL UNIQUE,
+				thread_id TEXT NOT NULL,
+				call_json TEXT NOT NULL
+			)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
