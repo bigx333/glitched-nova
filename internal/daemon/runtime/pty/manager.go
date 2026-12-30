@@ -443,6 +443,12 @@ func (s *Subscription) Events() <-chan protocol.TerminalEvent {
 	return s.sub.out
 }
 
+// Send notes that ev goes out to the viewer now, and returns it with Shown set.
+// Asking only then, one of two viewers that attach together gets it as new.
+func (s *Subscription) Send(ev protocol.TerminalEvent) protocol.TerminalEvent {
+	return s.sub.session.send(ev, s.sub.backlog)
+}
+
 // Session returns the session metadata snapshot captured at subscribe time.
 func (s *Subscription) Session() protocol.TerminalSession {
 	return s.session
@@ -672,6 +678,7 @@ func (s *session) subscribe(viewerID string, afterSeq int64, cols, rows int) (*s
 	}
 
 	sub := newSubscriber(s, s.maxQueuedOutput)
+	sub.backlog = s.ring.lastSeq()
 	vs := &viewerState{sub: sub}
 	if cols > 0 && rows > 0 && cols <= maxCols && rows <= maxRows {
 		vs.cols = cols
@@ -699,7 +706,6 @@ func (s *session) subscribe(viewerID string, afterSeq int64, cols, rows int) (*s
 		}
 	} else {
 		for _, ev := range events {
-			ev.Shown = ev.Seq <= s.shownSeq
 			rawLen := 0
 			if ev.Kind == protocol.TerminalEventData {
 				rawLen = base64DecodedLen(ev.DataBase64)
@@ -1086,17 +1092,17 @@ func (s *session) publishData(data []byte) {
 	}
 }
 
-// sent notes that ev is on its way to a viewer.
-func (s *session) sent(ev protocol.TerminalEvent) {
+// send notes that ev goes to a viewer. What came after its backlog is live and
+// never counts as shown: another viewer may have it but not answer, as a phone
+// in the background.
+func (s *session) send(ev protocol.TerminalEvent, backlog int64) protocol.TerminalEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if ev.Kind == protocol.TerminalEventData && ev.Seq <= backlog {
+		ev.Shown = ev.Seq <= s.shownSeq
+	}
 	s.shownSeq = max(s.shownSeq, ev.Seq)
-}
-
-func (s *session) resync() []protocol.TerminalEvent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.resyncLocked()
+	return ev
 }
 
 // resyncLocked returns what brings a viewer up to date that missed output: a
@@ -1176,6 +1182,7 @@ type queuedEvent struct {
 type subscriber struct {
 	session        *session
 	maxQueuedBytes int
+	backlog        int64 // the last event from before it attached
 	mu             sync.Mutex
 	queue          []queuedEvent
 	queuedBytes    int
@@ -1249,6 +1256,7 @@ func (sub *subscriber) signal() {
 
 func (sub *subscriber) pump() {
 	defer close(sub.out)
+	var resynced int64 // the last event in a resync; its output may be queued too
 	for {
 		sub.mu.Lock()
 		if sub.closed {
@@ -1260,10 +1268,13 @@ func (sub *subscriber) pump() {
 			sub.inFlight = true
 			sub.inFlightBytes = 0
 			sub.mu.Unlock()
-			for _, ev := range sub.session.resync() {
+			sub.session.mu.Lock()
+			events := sub.session.resyncLocked()
+			resynced = sub.session.ring.lastSeq()
+			sub.session.mu.Unlock()
+			for _, ev := range events {
 				select {
 				case sub.out <- ev:
-					sub.session.sent(ev)
 				case <-sub.done:
 					return
 				}
@@ -1290,13 +1301,16 @@ func (sub *subscriber) pump() {
 			sub.queue = nil
 			sub.queuedBytes = 0
 		}
+		if item.ev.Kind == protocol.TerminalEventData && item.ev.Seq <= resynced {
+			sub.mu.Unlock()
+			continue
+		}
 		sub.inFlight = true
 		sub.inFlightBytes = item.rawBytes
 		sub.mu.Unlock()
 
 		select {
 		case sub.out <- item.ev:
-			sub.session.sent(item.ev)
 			sub.mu.Lock()
 			sub.inFlight = false
 			sub.inFlightBytes = 0

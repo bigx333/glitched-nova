@@ -454,22 +454,6 @@ func TestPTYConcurrentWriteResizeDuringExit(t *testing.T) {
 
 // A viewer hears what of the output another one was sent before, and so was
 // answered. What came before the first is still open.
-// waitSent waits until all output counts as sent to a viewer.
-func waitSent(t *testing.T, s *session) {
-	t.Helper()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		s.mu.Lock()
-		done := s.shownSeq == s.ring.lastSeq()
-		s.mu.Unlock()
-		if done {
-			return
-		}
-		if time.Now().After(end) {
-			t.Fatal("not all output was sent")
-		}
-	}
-}
-
 // A viewer that was too slow gets what it missed as new, and only that.
 func TestPTYResyncSaysWhatWasShown(t *testing.T) {
 	m := NewManager(WithMaxQueuedOutput(1 << 10))
@@ -487,17 +471,20 @@ func TestPTYResyncSaysWhatWasShown(t *testing.T) {
 	}
 	defer sub.Close()
 	s.publishData([]byte("OLD"))
-	collectUntil(t, sub.Events(), 5*time.Second, func(out string, _ []protocol.TerminalEvent) bool { return out == "OLD" })
-	waitSent(t, s)
+	_, evs := collectUntil(t, sub.Events(), 5*time.Second, func(out string, _ []protocol.TerminalEvent) bool { return out == "OLD" })
+	for _, ev := range evs {
+		sub.Send(ev)
+	}
 
 	filler := strings.Repeat("x", 600)
 	for range 4 {
 		s.publishData([]byte(filler))
 	}
 	s.publishData([]byte("QUESTION"))
-	_, evs := collectUntil(t, sub.Events(), 5*time.Second, func(out string, _ []protocol.TerminalEvent) bool { return strings.HasSuffix(out, "QUESTION") })
+	_, evs = collectUntil(t, sub.Events(), 5*time.Second, func(out string, _ []protocol.TerminalEvent) bool { return strings.HasSuffix(out, "QUESTION") })
 	resync := false
 	for _, ev := range evs {
+		ev = sub.Send(ev)
 		data, _ := base64.StdEncoding.DecodeString(ev.DataBase64)
 		resync = resync || ev.Kind == protocol.TerminalEventResync
 		if strings.Contains(string(data), "QUESTION") && ev.Shown {
@@ -509,6 +496,61 @@ func TestPTYResyncSaysWhatWasShown(t *testing.T) {
 	}
 	if !resync {
 		t.Error("the viewer wasn't too slow")
+	}
+}
+
+// Output that comes while a resync is made reaches the viewer once.
+func TestPTYResyncRepeatsNothingNew(t *testing.T) {
+	m := NewManager(WithMaxQueuedOutput(64))
+	defer m.CloseAll()
+	sess, err := m.Create(context.Background(), CreateParams{Cwd: t.TempDir(), Shell: "/bin/sh", Args: []string{"-c", "sleep 60"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	s := m.sessions[sess.ID]
+	m.mu.RUnlock()
+	sub, err := m.Subscribe(sess.ID, "slow", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	filler := []byte(strings.Repeat("x", 60))
+	s.publishData(filler)
+	time.Sleep(20 * time.Millisecond) // it waits to be read
+	s.publishData(filler)
+	s.publishData(filler) // too much
+
+	// More output comes: it is buffered, and queued only after the resync.
+	s.mu.Lock()
+	ev := s.ring.appendData(s.id, []byte("END"), time.Now())
+	s.mu.Unlock()
+	next := func() protocol.TerminalEvent {
+		t.Helper()
+		select {
+		case got := <-sub.Events():
+			return sub.Send(got)
+		case <-time.After(5 * time.Second):
+			t.Fatal("nothing came")
+			return protocol.TerminalEvent{}
+		}
+	}
+	next()
+	if got := next(); got.Kind != protocol.TerminalEventResync {
+		t.Fatalf("got %s, want a resync", got.Kind)
+	}
+	sub.sub.enqueue(ev, 3)
+	s.publishData([]byte("NEXT"))
+	seen := map[int64]bool{}
+	for !seen[ev.Seq+1] {
+		got := next()
+		if seen[got.Seq] {
+			t.Errorf("event %d came twice", got.Seq)
+		}
+		seen[got.Seq] = true
+	}
+	if !seen[ev.Seq] {
+		t.Error("END didn't come")
 	}
 }
 
@@ -530,6 +572,7 @@ func TestPTYSaysWhatWasShown(t *testing.T) {
 		for {
 			select {
 			case ev := <-sub.Events():
+				ev = sub.Send(ev)
 				if data, _ := base64.StdEncoding.DecodeString(ev.DataBase64); strings.Contains(string(data), text) {
 					return ev.Shown
 				}
@@ -547,15 +590,26 @@ func TestPTYSaysWhatWasShown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	with, err := m.Subscribe(sess.ID, "with", 0, 80, 24) // before a was sent anything
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer with.Close()
 	if until(a, "FIRST") {
 		t.Error("nobody was sent FIRST before")
+	}
+	if !until(with, "FIRST") {
+		t.Error("a was sent FIRST before")
 	}
 	s.publishData([]byte("SECOND"))
 	if until(a, "SECOND") {
 		t.Error("SECOND was new")
 	}
-	waitSent(t, s)
+	if until(with, "SECOND") {
+		t.Error("SECOND was live for both")
+	}
 	a.Close()
+	with.Close()
 	s.publishData([]byte("THIRD")) // while nobody looks
 	b, err := m.Subscribe(sess.ID, "b", 0, 80, 24)
 	if err != nil {

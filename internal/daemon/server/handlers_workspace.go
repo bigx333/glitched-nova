@@ -1091,7 +1091,7 @@ func (s *Server) streamTerminalAttach(ctx context.Context, req protocol.Request,
 			if !ok {
 				return nil
 			}
-			if err := emit(ev); err != nil {
+			if err := emit(sub.Send(ev)); err != nil {
 				return err
 			}
 			if ev.Kind == protocol.TerminalEventExit {
