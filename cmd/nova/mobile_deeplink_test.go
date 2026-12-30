@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
@@ -359,5 +361,58 @@ func TestMobileDeepLinksOpenPages(t *testing.T) {
 		if applyMobileDeepLink(link, st, sh) || sh.Page != (mobile.PageRef{}) {
 			t.Errorf("%s was followed to %+v", link, sh.Page)
 		}
+	}
+}
+
+type countingHub struct {
+	state.BaseBackend
+	mu    sync.Mutex
+	calls []string
+}
+
+func (h *countingHub) Call(_ context.Context, method string, _, _ any) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, method)
+	return state.ErrBackendUnavailable
+}
+
+// A link to a tab shows it also over an open issue, and asks the hub for
+// nothing but what the screen reads.
+func TestMobileDeepLinksToTabs(t *testing.T) {
+	for _, link := range []string{"nova://threads", "nova://inbox", "nova://thread/", "nova://chat", "nova://agents", "nova://settings/git"} {
+		hub := &countingHub{}
+		st := state.NewAppState(hub)
+		st.ActiveHub, st.Connection = state.HubProfileView{ID: "hub-1"}, state.ConnConnected
+		st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+		st.Issues = []protocol.Issue{{ID: "i-7", Code: "CAP-7", Title: "Keep drafts"}}
+		sh := mobile.NewShell()
+		tt := ui.NewTester(func() { mobile.RootView(st, sh) }, 390, 844)
+		tt.Frame()
+		if !applyMobileDeepLink("nova://issue/CAP-7", st, sh) {
+			t.Fatal("the issue's link was not followed")
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		if !tt.HasText("Keep drafts") {
+			t.Fatalf("no issue; texts=%q", tt.Texts())
+		}
+		hub.mu.Lock()
+		hub.calls = nil
+		hub.mu.Unlock()
+		if !applyMobileDeepLink(link, st, sh) {
+			t.Errorf("%s was not followed", link)
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("Keep drafts") {
+			t.Errorf("%s left the issue open", link)
+		}
+		hub.mu.Lock()
+		if len(hub.calls) != 0 {
+			t.Errorf("%s asked the hub for %q", link, hub.calls)
+		}
+		hub.mu.Unlock()
 	}
 }

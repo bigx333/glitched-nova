@@ -22,10 +22,10 @@ func (s *Shell) routeOpener(st *state.AppState, r state.Route) func() {
 	}
 	switch r.Kind {
 	case state.RouteIssues:
-		return func() { s.showTab(TabIssues) }
+		return func() { s.ShowTab(TabIssues) }
 	case state.RouteIssueDetail:
 		return func() {
-			s.showTab(TabIssues)
+			s.ShowTab(TabIssues)
 			s.issues.open.Set(r.ID)
 		}
 	case state.RoutePullDetail:
@@ -66,8 +66,8 @@ func (s *Shell) routeOpener(st *state.AppState, r state.Route) func() {
 	return page(string(r.Kind), "")
 }
 
-// showTab is openTab from a chat too, or from an issue.
-func (s *Shell) showTab(tab int) {
+// ShowTab is openTab from a chat too, or from an issue.
+func (s *Shell) ShowTab(tab int) {
 	s.ActiveThreadID, s.ComposingNew = "", false
 	s.issues.open.Set("")
 	s.openTab(tab)
@@ -84,9 +84,9 @@ func (s *Shell) OpenLink(st *state.AppState, dest string) bool {
 	switch {
 	case open != nil:
 	case route.Kind == state.RouteThreads:
-		open = func() { s.showTab(TabInbox) }
+		open = func() { s.ShowTab(TabInbox) }
 	case route.Kind == state.RouteSettings:
-		open = func() { s.showTab(TabMore) } // which lists the settings
+		open = func() { s.ShowTab(TabMore) } // which lists the settings
 	default:
 		return false
 	}

@@ -109,10 +109,7 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		return true
 	case "thread", "t":
 		if id == "" {
-			sh.ActiveThreadID = ""
-			sh.ComposingNew = false
-			sh.ActiveTab = mobile.TabInbox
-			sh.Sync()
+			sh.ShowTab(mobile.TabInbox)
 			return true
 		}
 		sh.ActiveThreadID = id
@@ -121,22 +118,13 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		sh.Sync()
 		return true
 	case "threads", "inbox":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabInbox
-		sh.Sync()
+		sh.ShowTab(mobile.TabInbox)
 		return true
 	case "chat":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabChat
-		sh.Sync()
+		sh.ShowTab(mobile.TabChat)
 		return true
 	case "agents", "captains":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabAgents
-		sh.Sync()
+		sh.ShowTab(mobile.TabAgents)
 		return true
 	case "machines", "hosts", "hubs":
 		sh.OpenMachines()

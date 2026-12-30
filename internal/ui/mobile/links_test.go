@@ -219,12 +219,15 @@ func TestPhonePullOpensOnGitHub(t *testing.T) {
 // A link names an issue by its code too, also before the issues are read.
 func TestPhoneLinkToAnIssueByItsCode(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.IssueStates = nil // not read yet
 	sh := NewShell()
 	tt := newPhoneTester(st, sh)
 	if !sh.OpenLink(st, "nova://issue/CAP-7") {
 		t.Fatal("the link was not followed")
 	}
 	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Loading issues…")
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
 	st.Issues = []protocol.Issue{{ID: "i-7", Code: "CAP-7", Title: "Keep drafts"}}
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 300*time.Millisecond)
@@ -238,7 +241,7 @@ func TestPhoneLinkToAnIssueByItsCode(t *testing.T) {
 func TestPhoneLinksOnlyRead(t *testing.T) {
 	reads := []string{"automation.runs", "drive.tree", "drive.versions", "host.list", "issue.comments", "pool.status", "pr.checks", "pr.comments", "pr.get", "provider.rateLimits", "sandbox.githubAccess", "sandbox.list", "sandbox.providers"}
 	for _, link := range []string{"nova://issue/i-1", "nova://issues", "nova://pulls", "nova://pull/p-1", "nova://drive", "nova://drive/one/a.md", "nova://automations", "nova://automation/a-1", "nova://memory", "nova://skills", "nova://mcp", "nova://threads",
-		"nova://settings/general", "nova://settings/appearance", "nova://settings/profile", "nova://settings/notifications", "nova://settings/models", "nova://settings/accounts", "nova://settings/devices", "nova://settings/instructions", "nova://settings/threads", "nova://settings/git", "nova://settings/issue-states", "nova://settings/usage"} {
+		"nova://settings/general", "nova://settings/appearance", "nova://settings/profile", "nova://settings/notifications", "nova://settings/models", "nova://settings/accounts", "nova://settings/devices", "nova://settings/instructions", "nova://settings/threads", "nova://settings/git", "nova://settings/issue-states", "nova://settings/usage", "nova://settings/projects"} {
 		be := &mockMobileBackend{}
 		st := seededAppState(be, &mockMobileHubs{})
 		st.Issues = []protocol.Issue{{ID: "i-1", Code: "CAP-1", Title: "One"}}
