@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -30,7 +31,7 @@ type diffsLines struct {
 // lines chooses what the buttons below are about.
 func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes, threadID, name string) {
 	review := d.review(threadID)
-	chosen := ui.NewSignal(diffsLines{})
+	chosen, reading := ui.NewSignal(diffsLines{}), ui.NewSignal(panes.DiffComment{})
 	var view *editor.DiffState
 	file := func() (protocol.DiffFile, bool) {
 		_ = ch.Rev.Get()
@@ -53,7 +54,12 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 					r, ok := v.SelectedLines()
 					chosen.Set(diffsLines{r, ok})
 				}
-				v.RenderAnnotation = func(a editor.DiffAnnotation) { renderDiffsComment(review, a) }
+				v.RenderAnnotation = func(a editor.DiffAnnotation) {
+					renderDiffsComment(review, a, func(cm panes.DiffComment) {
+						reading.Set(cm)
+						d.sheets[diffsRead].Set(true)
+					})
+				}
 				view = v
 				ui.Current().Post(func() { chosen.Set(diffsLines{}) }) // They were of the view before.
 				return v
@@ -61,12 +67,24 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 		}, func() { phoneLoading("Loading the changes…") })
 		renderDiffsFileBar(st, s, d, ch, threadID, file, chosen, func() *editor.DiffState { return view })
 	})
-	ui.OnCleanup(func() { d.sheets[diffsNote].Set(false) })
+	ui.OnCleanup(func() { d.sheets[diffsNote].Set(false); d.sheets[diffsRead].Set(false) })
 	renderDiffsCommentSheet(st, d.sheets[diffsNote], review, threadID, func() {
 		if view != nil {
 			view.SetSelectedLines(editor.DiffLineRange{}, false)
 		}
 		chosen.Set(diffsLines{})
+	})
+	Sheet(d.sheets[diffsRead], SheetSpec{Detents: []float32{0.6}, Label: "Review comment"}, func() {
+		diffsSheetHead("Review comment", func() {})
+		ui.ScrollView().Key("mobile-diffs-read").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+			ui.Dynamic(func() {
+				cm := reading.Get()
+				sheetInset().Style(style.Gap(12)).Children(func() {
+					Label(Mono, cm.Place, style.Color{})
+					Label(Body, cm.Body, theme.Current().Text)
+				})
+			})
+		})
 	})
 }
 
@@ -81,7 +99,9 @@ func changeAt(v *editor.DiffState, l diffsLines) int {
 		if l.r.Side == editor.DiffOld {
 			start, end = h.OldStart, h.OldEnd
 		}
-		if l.r.Start < end && l.r.End >= start {
+		// A change that only takes lines out has none on the new side: those
+		// around it aren't it.
+		if start < end && l.r.Start < end && l.r.End >= start {
 			if found >= 0 {
 				return -1
 			}
@@ -96,7 +116,7 @@ func renderDiffsFileBar(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Chan
 	review := d.review(threadID)
 	ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Background(func() style.Color { return theme.Current().Panel })).Children(func() {
 		theme.Divider()
-		renderQueuedReview(st, review, threadID)
+		renderQueuedReview(st, d, threadID)
 		ui.Dynamic(func() {
 			f, ok := file()
 			if !ok || f.Binary {
@@ -118,9 +138,11 @@ func renderDiffsFileBar(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Chan
 						})
 					}
 					button("comment", "Comment", "", 1.08, false, func() {
-						if l.ok {
+						switch {
+						case ui.Untrack(review.Unfinished): // It goes on where it was begun.
+						case l.ok:
 							review.Start(f.Path, l.r)
-						} else {
+						default:
 							review.StartAtTop(f.Path)
 						}
 						d.sheets[diffsNote].Set(true)
@@ -149,8 +171,9 @@ func (s *Shell) addToChat(st *state.AppState, threadID, text string) {
 	s.draftTextSig.Set(s.DraftText)
 }
 
-// renderDiffsComment builds a comment among the lines.
-func renderDiffsComment(review *panes.DiffReview, a editor.DiffAnnotation) {
+// renderDiffsComment builds a comment among the lines, as much as fits. A tap
+// shows it whole.
+func renderDiffsComment(review *panes.DiffReview, a editor.DiffAnnotation, read func(panes.DiffComment)) {
 	cm, ok := review.CommentAt(a)
 	if !ok {
 		return
@@ -163,7 +186,10 @@ func renderDiffsComment(review *panes.DiffReview, a editor.DiffAnnotation) {
 		theme.CardSurface(ui.Row().Key("mobile-diffs-note-"+cm.ID), ui.Untrack(theme.Current)).
 			Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, 0, 0, 12), style.Align(style.Center)).
 			Children(func() {
-				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+				ui.Column().Key("mobile-diffs-note-read-"+cm.ID).Role(ui.RoleButton).Label("Show comment "+cm.Lines).OnClick(func() {
+					mygo.Haptics.Selection()
+					read(cm)
+				}).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill), style.Justify(style.Center), style.Gap(2)).Children(func() {
 					Label(Body, cm.Body, style.Palette.Text).Style(style.MaxLines(2))
 					Label(Meta, about, style.Color{}).Style(style.SingleLine(true))
 				})
@@ -184,8 +210,21 @@ func diffsSender(st *state.AppState, threadID string) panes.Sender {
 	}
 }
 
-// renderQueuedReview shows the comments that wait to be sent as one review.
-func renderQueuedReview(st *state.AppState, review *panes.DiffReview, threadID string) {
+// renderQueuedReview shows the comment that isn't finished, while it isn't
+// being written, and those that wait to be sent as one review.
+func renderQueuedReview(st *state.AppState, d *diffsUI, threadID string) {
+	review, writing := d.review(threadID), d.sheets[diffsNote]
+	ui.Show(func() bool { return !writing.Get() && review.Unfinished() }, func() {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 0, ScreenMargin), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Dynamic(func() {
+				Label(Meta, "Unfinished comment on "+path.Base(review.DraftPlace()), theme.Current().Text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+			})
+			Button("mobile-diffs-unfinished", ButtonSpec{Variant: ButtonSecondary, Compact: true, Label: "Continue", AccessLabel: "Continue comment"}).Style(style.NoShrink(true)).OnClick(func() {
+				mygo.Haptics.Light()
+				writing.Set(true)
+			})
+		})
+	})
 	ui.Dynamic(func() {
 		_ = review.CommentsRev()
 		n, summary := review.Queued()
@@ -228,6 +267,13 @@ func renderDiffsCommentSheet(st *state.AppState, open *ui.Signal[bool], review *
 				ui.Dynamic(func() { Label(Mono, review.DraftPlace(), style.Color{}) })
 				textBox("mobile-diffs-note-text", review.Draft(), "Write a review comment for the agent…", "Review comment", 3, 8)
 				Label(Meta, "Send posts it in the thread now. Queue keeps it for one review with others.", style.Color{})
+				ui.Show(review.Unfinished, func() {
+					Button("mobile-diffs-note-discard", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Discard", AccessLabel: "Discard comment"}).OnClick(func() {
+						mygo.Haptics.Selection()
+						open.Set(false)
+						review.Cancel()
+					})
+				})
 			})
 		})
 	})

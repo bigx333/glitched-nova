@@ -38,6 +38,7 @@ const (
 	diffsCommit = "commit"
 	diffsPR     = "pr"
 	diffsNote   = "comment"
+	diffsRead   = "read"
 )
 
 // diffsUI is what the page keeps of each thread.
@@ -49,7 +50,7 @@ type diffsUI struct {
 
 func newDiffsUI() *diffsUI {
 	return &diffsUI{threads: make(map[string]*panes.Changes), reviews: make(map[string]*panes.DiffReview), sheets: map[string]*ui.Signal[bool]{
-		diffsScope: ui.NewSignal(false), diffsCommit: ui.NewSignal(false), diffsPR: ui.NewSignal(false), diffsNote: ui.NewSignal(false),
+		diffsScope: ui.NewSignal(false), diffsCommit: ui.NewSignal(false), diffsPR: ui.NewSignal(false), diffsNote: ui.NewSignal(false), diffsRead: ui.NewSignal(false),
 	}}
 }
 
@@ -151,6 +152,7 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 	renderDiffsScopeSheet(d.sheets[diffsScope], ch, load)
 	renderDiffsCommitSheet(st, d.sheets[diffsCommit], ch, threadID, asleep)
 	renderDiffsPRSheet(st, d.sheets[diffsPR], ch, threadID, asleep)
+	renderDiffsCommentSheet(st, d.sheets[diffsNote], review, threadID, func() {})
 }
 
 type diffsRow struct {
@@ -252,7 +254,7 @@ func renderDiffsEmpty(st *state.AppState, ch *panes.Changes, threadID string, as
 func renderDiffsBar(st *state.AppState, d *diffsUI, ch *panes.Changes, threadID string, asleep func() bool) {
 	ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Background(func() style.Color { return theme.Current().Panel })).Children(func() {
 		theme.Divider()
-		renderQueuedReview(st, d.review(threadID), threadID)
+		renderQueuedReview(st, d, threadID)
 		ui.Dynamic(func() {
 			busy, label := ch.Busy.Get(), ch.BusyLabel.Get()
 			off := busy || asleep()

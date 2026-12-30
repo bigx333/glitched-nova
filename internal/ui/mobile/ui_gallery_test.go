@@ -379,6 +379,11 @@ func diffsScenes() []mobileScene {
 		}
 		scene("queued", "?"+phoneDiffFiles()[0].Path, queued)
 		scene("queued-list", "", queued)
+		scene("unfinished", "?"+phoneDiffFiles()[0].Path, func(g *mobileGallery, h *diffsHub, d *diffsUI) {
+			queued(g, h, d)
+			d.review(galChat).StartAtTop(phoneDiffFiles()[0].Path)
+			d.review(galChat).Draft().Set("Half a thought")
+		})
 		scene("comment", "?"+phoneDiffFiles()[0].Path, func(g *mobileGallery, h *diffsHub, d *diffsUI) {
 			d.review(galChat).StartAtTop(phoneDiffFiles()[0].Path)
 			sheet(diffsNote, 336)(g, h, d)

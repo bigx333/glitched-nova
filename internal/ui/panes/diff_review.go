@@ -222,18 +222,19 @@ func (ds *DiffReview) Quote(path string, r editor.DiffLineRange) string {
 	return diffSelectionQuote(path, ds.selectionSpans(path, r))
 }
 
-// StartAtTop is Start on the first line, unless a comment on the file was begun
-// already: that one goes on where it is.
-func (ds *DiffReview) StartAtTop(path string) {
-	if !ds.commenting.Peek() || ds.commentPath.Peek() != path || strings.TrimSpace(ds.commentDraft.Peek()) == "" {
-		ds.Start(path, ds.headerCommentRange(path))
-	}
+// StartAtTop is Start on the first line.
+func (ds *DiffReview) StartAtTop(path string) { ds.Start(path, ds.headerCommentRange(path)) }
+
+// Unfinished says that a comment was begun and is neither queued nor sent.
+func (ds *DiffReview) Unfinished() bool {
+	return ds.commenting.Get() && strings.TrimSpace(ds.commentDraft.Get()) != ""
 }
 
 // DiffComment is a comment that shows among the lines.
 type DiffComment struct {
 	ID, Body, Lines string
-	Queued          bool // for a review; else it is sent
+	Place           string // the file and the lines
+	Queued          bool   // for a review; else it is sent
 }
 
 // CommentAt returns the comment that a shows, if it is still there.
@@ -245,7 +246,7 @@ func (ds *DiffReview) CommentAt(a editor.DiffAnnotation) (DiffComment, bool) {
 		from = ds.queuedComments
 	}
 	if i := slices.IndexFunc(from, func(cm diffCommentItem) bool { return cm.ID == id }); i >= 0 {
-		return DiffComment{id, from[i].Body, from[i].lineBadge(), kind == "queued"}, true
+		return DiffComment{id, from[i].Body, from[i].lineBadge(), from[i].lineRef(), kind == "queued"}, true
 	}
 	return DiffComment{}, false
 }

@@ -3,13 +3,16 @@ package mobile
 import (
 	"context"
 	"errors"
+	"path"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -104,11 +107,27 @@ func TestPhoneReviewIsKept(t *testing.T) {
 	tt.Frame()
 	d.sheets[diffsNote].Set(false)
 	advanceFrames(tt, time.Second)
+	// It stays with its line, whatever else is chosen.
+	place := ":210"
+	wantTexts(t, tt, "Unfinished comment on "+path.Base(phoneDiffFiles()[0].Path)+place)
+	tapLine(t, tt, 1)
 	press(t, tt, "Comment")
-	if got := d.review("th-1").Draft().Peek(); got != "Half a thought" {
-		t.Errorf("the comment is %q", got)
+	if got := d.review("th-1").Draft().Peek(); got != "Half a thought" || !strings.HasSuffix(d.review("th-1").DraftPlace(), place) {
+		t.Errorf("the comment is %q on %s", got, d.review("th-1").DraftPlace())
 	}
+	d.sheets[diffsNote].Set(false)
+	sh.openPage(diffsPage, "th-1")
+	advanceFrames(tt, time.Second)
+	press(t, tt, "Continue comment")
+	press(t, tt, "Discard comment")
+	wantNoTexts(t, tt, "Unfinished", "queued inline")
+	openDiffsFile(st, sh, tt)
+	press(t, tt, "Comment")
+	d.review("th-1").Draft().Set("A whole thought")
+	tt.Frame()
 	press(t, tt, "Queue comment")
+	press(t, tt, "Show comment L210")
+	wantTexts(t, tt, "Review comment")
 	if n, _ := d.onlyDrafts().(*diffsUI).review("th-1").Queued(); n != 1 {
 		t.Errorf("%d queued comments are kept", n)
 	}
@@ -147,6 +166,30 @@ func TestPhoneChosenLines(t *testing.T) {
 	}
 	back(tt)
 	wantTexts(t, tt, "Tap the number of a line")
+}
+
+// Lines around a deletion aren't the deletion.
+func TestPhoneChangeAt(t *testing.T) {
+	v := panes.NewDiffReview().OneColumn(protocol.DiffFile{Path: "a.txt", Status: "modified", Patch: "@@ -1,4 +1,4 @@\n a\n-b\n c\n-d\n+D\n"}, 80)
+	for _, c := range []struct {
+		side       editor.DiffSide
+		start, end int
+		want       int
+	}{
+		{editor.DiffNew, 0, 1, -1}, // a and c
+		{editor.DiffNew, 2, 2, 1},
+		{editor.DiffNew, 0, 2, 1},
+		{editor.DiffOld, 1, 1, 0},
+		{editor.DiffOld, 0, 0, -1},
+		{editor.DiffOld, 1, 3, -1}, // two changes
+	} {
+		if got := changeAt(v, diffsLines{editor.DiffLineRange{Side: c.side, Start: c.start, End: c.end}, true}); got != c.want {
+			t.Errorf("lines %d to %d of side %v are of change %d, want %d", c.start, c.end, c.side, got, c.want)
+		}
+	}
+	if got := changeAt(v, diffsLines{}); got != -1 {
+		t.Errorf("no lines are of change %d", got)
+	}
 }
 
 func TestPhoneReviewOffline(t *testing.T) {
