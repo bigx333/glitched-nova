@@ -55,6 +55,22 @@ func TestCaptainsChatAnswersACrewPermission(t *testing.T) {
 	}
 }
 
+// A request that takes a yes for once only says why it asks, and has no
+// "Always allow".
+func TestPermissionCardForOnceOnly(t *testing.T) {
+	_, mb, tt := captainChat(t, protocol.RuntimeRequest{ID: "r1", Kind: protocol.RequestKindPermission, Title: "Allow Bash", ToolName: "Bash", Command: "x", Reason: "Can't read this command.", OnceOnly: true})
+	if !tt.HasText("Why it asks: Can't read this command.") || tt.HasText("Always allow") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	saveNeedsYouProof(t, "permission-reason.png", tt.Image())
+	if err := tt.Click("Allow"); err != nil {
+		t.Fatal(err)
+	}
+	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].Resolution.Decision != "allow" {
+		t.Fatalf("answers = %+v", mb.resolvedRequests)
+	}
+}
+
 func TestCaptainsChatLinksToTheCrewThread(t *testing.T) {
 	st, _, tt := captainChat(t, protocol.RuntimeRequest{ID: "r1", Kind: protocol.RequestKindPermission, Title: "Allow Bash"})
 	if err := tt.Click("Open thread Painter"); err != nil {
