@@ -318,7 +318,6 @@ func (s *AppState) PendingDiffFile(threadID, tabID string) string {
 
 func (s *AppState) DropPendingDiffFile(threadID, tabID string) {
 	delete(s.pendingDiffFiles, threadID+":"+tabID)
-	s.Touch(DomainTiles) // so that the same file can be asked for again
 }
 
 func findVisualPreviewTab(n *TileNode, byTab map[string]string, visualID string) (*TileNode, *PaneTab) {
