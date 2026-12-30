@@ -1216,10 +1216,12 @@ func (s *AppState) UpsertProject(p protocol.Project) {
 	}
 	if idx := slices.IndexFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID }); idx >= 0 {
 		s.Projects[idx] = p
+		s.leaveDisabled()
 		s.Touch(DomainData)
 		return
 	}
 	s.Projects = append(s.Projects, p)
+	s.leaveDisabled()
 	s.Touch(DomainData)
 }
 
@@ -1248,6 +1250,7 @@ func (s *AppState) RestoreProjectAt(p protocol.Project, idx int) {
 	s.Projects = slices.DeleteFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID })
 	idx = max(0, min(idx, len(s.Projects)))
 	s.Projects = slices.Insert(s.Projects, idx, p)
+	s.leaveDisabled()
 	s.Touch(DomainData)
 }
 

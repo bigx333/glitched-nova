@@ -73,3 +73,27 @@ func TestDisabledMachineLeavesTheWindow(t *testing.T) {
 		t.Error("a project can be added there")
 	}
 }
+
+// Nor does a write of one project bring one back, as a failed removal does.
+func TestProjectOfADisabledMachineStaysAway(t *testing.T) {
+	s := NewAppState(nil)
+	s.SetHosts(protocol.HostListResult{Hosts: []protocol.Host{{ID: "b", Name: "Attic", Kind: protocol.HostKindMachine}}})
+	s.RestoreProjectAt(protocol.Project{ID: "p", HostID: "b"}, 0)
+	s.UpsertProject(protocol.Project{ID: "q", HostID: "b"})
+	if len(s.Projects) != 0 {
+		t.Errorf("shows %+v", s.Projects)
+	}
+}
+
+func TestNewAutomationNeedsAListedProject(t *testing.T) {
+	s, as, _ := slowAutomations(newSlowHub())
+	s.ShowProjects(s.StartProjectRead(), protocol.ProjectListResult{Projects: []protocol.Project{{ID: "p"}}})
+	as.EditingID.Set("new")
+	as.DraftName.Set("Nightly")
+	as.DraftProjID.Set("gone")
+	var failed error
+	as.Save(s, func(_ string, err error) { failed = err })
+	if failed == nil || as.Sending.Has("create")() {
+		t.Fatalf("saved for a project that is gone: %v", failed)
+	}
+}

@@ -321,6 +321,13 @@ func TestPhoneIssueForm(t *testing.T) {
 	}
 	f.title.Set("Broken on the phone")
 	f.desc.Set("Steps:\n1. Open it")
+	st.ProjectsListed = true
+	f.project.Set("gone") // as with its machine disabled meanwhile
+	tt.Frame()
+	tapByLabel(t, tt, "Create issue")
+	if len(hub.issues) != 3 || !is.formSheet.Peek() {
+		t.Fatal("made an issue for a project that is gone")
+	}
 	tapByLabel(t, tt, "Project Site")
 	f.priority.Set(protocol.IssuePriorityUrgent)
 	f.assignee.Set(" Release Captain ")

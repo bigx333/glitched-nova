@@ -1755,6 +1755,16 @@ func TestMobileNewCaptainRequiresProject(t *testing.T) {
 	if callCount != 0 {
 		t.Fatalf("expected 0 RPC calls when launching mobile cloud Captain without Git remote URL, got %d", callCount)
 	}
+
+	// 4. A sandbox that is disabled after it was chosen can't be used.
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "Box", Kind: protocol.HostKindSandbox})
+	sh.NewCaptainHostID = "box"
+	st.Notify()
+	sh.touch()
+	tt.Frame()
+	if launchInfo, _ = tt.AccessByRole(ui.RoleButton, "Launch Captain"); !launchInfo.Disabled || !tt.HasText("Box is disabled. Choose another host.") {
+		t.Fatalf("launch %+v; texts=%q", launchInfo, tt.Texts())
+	}
 }
 
 func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {

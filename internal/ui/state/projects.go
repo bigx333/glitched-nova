@@ -60,6 +60,21 @@ func (s *AppState) HostDisabled(hostID string) bool {
 	return ok && !h.IsLocal && !h.Enabled
 }
 
+// ProjectGone reports whether a project that was chosen for something new is no
+// longer listed, as after its machine was disabled.
+func (s *AppState) ProjectGone(id string) bool {
+	return id != "" && s.ProjectsListed && !slices.ContainsFunc(s.Projects, func(p protocol.Project) bool { return p.ID == id })
+}
+
+// RefuseGoneProject tells the user to choose another project if that one is gone.
+func (s *AppState) RefuseGoneProject(id string) bool {
+	gone := s.ProjectGone(id)
+	if gone {
+		s.PushToast(ToastWarning, "Choose a project", "The chosen project is no longer available.")
+	}
+	return gone
+}
+
 // NoProjects says that a machine didn't tell its projects, or else otherwise.
 func (s *AppState) NoProjects(hostID, otherwise string) string {
 	if s.ProjectsUnanswered(hostID) {

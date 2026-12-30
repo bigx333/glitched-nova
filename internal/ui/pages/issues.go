@@ -1245,7 +1245,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 			})
 			primaryActionButton("new-iss-submit", "plus", "Create Issue", func() {
 				title := strings.TrimSpace(is.NewTitle.Peek())
-				if title == "" {
+				if title == "" || st.RefuseGoneProject(is.NewProject.Peek()) {
 					return
 				}
 				params := protocol.IssueCreateParams{

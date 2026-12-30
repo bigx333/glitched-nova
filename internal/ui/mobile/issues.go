@@ -866,7 +866,7 @@ func renderIssueChips[T comparable](title string, value *ui.Signal[T], choices f
 func saveIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm) {
 	id, title := f.was.ID, strings.TrimSpace(f.title.Peek())
 	desc := f.desc.Peek()
-	if title == "" || f.busy.Peek() || st.Backend == nil {
+	if title == "" || f.busy.Peek() || st.Backend == nil || id == "" && st.RefuseGoneProject(f.project.Peek()) {
 		return
 	}
 	done := func(iss protocol.Issue) {

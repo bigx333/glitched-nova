@@ -1280,10 +1280,10 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 
 func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project, session int, cloned bool, setup state.ProjectSetupOutcome) {
 	if st != nil && created.ID != "" {
-		if idx := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == created.ID }); idx >= 0 {
-			st.Projects[idx] = created
+		if slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == created.ID }) {
+			st.UpsertProject(created)
 		} else {
-			st.Projects = append([]protocol.Project{created}, st.Projects...)
+			st.RestoreProjectAt(created, 0)
 		}
 	}
 	if session != s.projectSheetSession {
