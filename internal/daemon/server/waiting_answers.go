@@ -6,21 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"glitched-nova/internal/daemon/hosts"
-	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
 // The user's answer to a card of a thread whose machine sleeps waits on the hub
 // like a message. Until the machine has it, the hub shows the card as answered.
-// Credentials wait in the hub's memory only: if it restarts first, the card
-// opens again.
+// One with credentials waits in the hub's memory only: if that restarts first,
+// the card opens again.
 
 var (
 	errAnsweredBefore  = errors.New("This request was already closed. Your answer was not used.")
@@ -52,12 +50,12 @@ func (s *Server) sendWaiting(ctx context.Context, m *store.WaitingMessage) error
 		_, err := s.sendToHost(ctx, m.HostID, m.Params)
 		return err
 	}
-	p := *m.Answer
-	if len(p.Resolution.SavedKeys) > 0 {
-		if p.Resolution.EnvValues = s.credentialsOf(m.Params.CommandID); p.Resolution.EnvValues == nil {
+	p := m.Answer.RequestResolveParams
+	if m.Answer.InMemory {
+		var ok bool
+		if p, ok = s.answerInMemory(m.Params.CommandID); !ok {
 			return errCredentialsGone
 		}
-		p.Resolution.SavedKeys = nil
 	}
 	res, err := s.sendAnswer(ctx, m.HostID, m.Params.CommandID, p)
 	if err == nil && res.AlreadyAnswered {
@@ -71,10 +69,11 @@ func answerKey(p protocol.RequestResolveParams) string {
 	return protocol.RuntimeRequest{ID: p.ID, ThreadID: p.ThreadID}.Key()
 }
 
-func (s *Server) credentialsOf(commandID string) map[string]string {
+func (s *Server) answerInMemory(commandID string) (protocol.RequestResolveParams, bool) {
 	s.waiting.mu.Lock()
 	defer s.waiting.mu.Unlock()
-	return s.waiting.credentials[commandID]
+	p, ok := s.waiting.answers[commandID]
+	return p, ok
 }
 
 // keepAnswer keeps an answer, unless the card has one that waits already.
@@ -98,44 +97,65 @@ func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p pro
 		}
 	}
 	for _, w := range waiting {
-		if answerKey(*w.Answer) == answerKey(p) {
-			return protocol.RequestResolveResult{RuntimeRequest: answeredCard(card, *w.Answer), AlreadyAnswered: w.Params.CommandID != commandID}, nil
+		if answerKey(w.Answer.RequestResolveParams) == answerKey(p) {
+			return protocol.RequestResolveResult{RuntimeRequest: answeredCard(card, w.Answer.Resolution), AlreadyAnswered: w.Params.CommandID != commandID}, nil
 		}
 	}
-	if values := p.Resolution.EnvValues; len(values) > 0 {
-		p.Resolution.SavedKeys = slices.Sorted(maps.Keys(values))
-		p.Resolution = secrets.RedactAnswer(p.Resolution, values)
-		s.waiting.mu.Lock()
-		s.waiting.credentials[commandID] = values
-		s.waiting.mu.Unlock()
+	stored := store.WaitingAnswer{RequestResolveParams: p}
+	if len(p.Resolution.EnvValues) > 0 || card.Kind == protocol.RequestKindEnvRequest {
+		// Any part of what the client sent can hold a credential.
+		stored.InMemory = true
+		stored.Resolution = protocol.RuntimeRequestResolution{Decision: "submit"}
+		if slices.Contains([]string{"deny", "later", "dismiss"}, p.Resolution.Decision) {
+			stored.Resolution.Decision = p.Resolution.Decision
+		}
 	}
-	err = s.store.AddWaitingMessage(ctx, store.WaitingMessage{
-		HostID: hostID, Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: commandID}, Answer: &p,
+	if err := s.addAnswer(ctx, store.WaitingMessage{
+		HostID: hostID, Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: commandID}, Answer: &stored,
 		Shown: protocol.QueuedMessage{
-			ID: commandID, ThreadID: p.ThreadID, Text: answerShown(card, p.Resolution), Mode: protocol.QueuedMessageModeWaiting, CreatedAt: time.Now().UTC(),
+			ID: commandID, ThreadID: p.ThreadID, Text: answerShown(card, stored), Mode: protocol.QueuedMessageModeWaiting, CreatedAt: time.Now().UTC(),
 		},
-	})
-	if err != nil {
-		s.forgetCredentials(commandID)
+	}, p); err != nil {
 		return res, err
 	}
 	_ = s.retryWaiting(ctx, hostID, p.ThreadID) // It is kept, whatever becomes of this.
-	return protocol.RequestResolveResult{RuntimeRequest: answeredCard(card, p), Answered: true}, nil
+	return protocol.RequestResolveResult{RuntimeRequest: answeredCard(card, stored.Resolution), Answered: true}, nil
 }
 
-// forgetCredentials drops those of one answer. Another to the same card may wait.
-func (s *Server) forgetCredentials(commandID string) {
+// addAnswer stores m for the answer p. A command ID is of one answer: the row
+// that has it already may be of another card.
+func (s *Server) addAnswer(ctx context.Context, m store.WaitingMessage, p protocol.RequestResolveParams) error {
 	s.waiting.mu.Lock()
 	defer s.waiting.mu.Unlock()
-	delete(s.waiting.credentials, commandID)
+	if err := s.store.AddWaitingMessage(ctx, m); err != nil {
+		return err
+	}
+	row, err := s.store.WaitingMessage(ctx, m.Params.CommandID)
+	if err != nil {
+		return err
+	}
+	if row == nil || row.Answer == nil || answerKey(row.Answer.RequestResolveParams) != answerKey(p) {
+		return refuse(protocol.ErrCodeConflict, "The command ID of this answer was used for something else. Nothing was answered.")
+	}
+	if m.Answer.InMemory {
+		s.waiting.answers[m.Params.CommandID] = p
+	}
+	return nil
 }
 
-// dropLostCredentials takes out the answers whose credentials the last process
-// of the hub had, so that their cards open again.
-func (s *Server) dropLostCredentials(ctx context.Context) error {
+// forgetAnswer drops an answer from memory. Another to the same card may wait.
+func (s *Server) forgetAnswer(commandID string) {
+	s.waiting.mu.Lock()
+	defer s.waiting.mu.Unlock()
+	delete(s.waiting.answers, commandID)
+}
+
+// dropLostAnswers takes out the answers that only the last process of the hub
+// had, so that their cards open again.
+func (s *Server) dropLostAnswers(ctx context.Context) error {
 	waiting, err := s.store.WaitingAnswers(ctx)
 	for _, w := range waiting {
-		if len(w.Answer.Resolution.SavedKeys) > 0 && s.credentialsOf(w.Params.CommandID) == nil {
+		if _, ok := s.answerInMemory(w.Params.CommandID); w.Answer.InMemory && !ok {
 			err = errors.Join(err, s.store.DeleteWaitingMessage(ctx, w.Params.CommandID))
 			s.waitingChanged(ctx, w.HostID, w.Params.ThreadID)
 		}
@@ -145,9 +165,9 @@ func (s *Server) dropLostCredentials(ctx context.Context) error {
 
 // answeredCard is an open card with an answer that waits. It has no ResolvedAt
 // yet, and the apps open it again at once if the user cancels the answer.
-func answeredCard(card protocol.RuntimeRequest, p protocol.RequestResolveParams) protocol.RuntimeRequest {
-	card.Status, card.Resolution = protocol.RequestStatusResolved, &p.Resolution
-	if p.Resolution.Decision == "later" || p.Resolution.Decision == "dismiss" {
+func answeredCard(card protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) protocol.RuntimeRequest {
+	card.Status, card.Resolution = protocol.RequestStatusResolved, &res
+	if res.Decision == "later" || res.Decision == "dismiss" {
 		card.Status = protocol.RequestStatusDismissed
 	}
 	return card
@@ -163,8 +183,8 @@ func (s *Server) withAnswers(ctx context.Context, cards []protocol.RuntimeReques
 	cards = slices.Clone(cards)
 	for i, card := range cards {
 		for _, w := range waiting {
-			if card.Status == protocol.RequestStatusPending && card.Key() == answerKey(*w.Answer) {
-				cards[i] = answeredCard(card, *w.Answer)
+			if card.Status == protocol.RequestStatusPending && card.Key() == answerKey(w.Answer.RequestResolveParams) {
+				cards[i] = answeredCard(card, w.Answer.Resolution)
 			}
 		}
 	}
@@ -225,9 +245,16 @@ func (s *Server) noteAnswers(ctx context.Context, threads []protocol.Thread) {
 	}
 }
 
-// answerShown is an answer in the list of what waits. It names credentials, and
-// res no longer has their values.
-func answerShown(card protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) string {
+// answerShown is an answer in the list of what waits. Of one that is only in
+// memory, it says no more than what the card asked.
+func answerShown(card protocol.RuntimeRequest, answer store.WaitingAnswer) string {
+	text, res := "Your answer", answer.Resolution
+	if card.Title != "" {
+		text = fmt.Sprintf("Your answer to %q", card.Title)
+	}
+	if answer.InMemory {
+		return text
+	}
 	var words []string
 	switch res.Decision {
 	case "allow", "deny", "later", "dismiss":
@@ -243,13 +270,8 @@ func answerShown(card protocol.RuntimeRequest, res protocol.RuntimeRequestResolu
 			words = append(words, v)
 		}
 	}
-	words = append(words, res.SavedKeys...)
 	if res.Note != "" {
 		words = append(words, res.Note)
-	}
-	text := "Your answer"
-	if card.Title != "" {
-		text = fmt.Sprintf("Your answer to %q", card.Title)
 	}
 	return strings.TrimSuffix(text+": "+strings.Join(words, ", "), ": ")
 }

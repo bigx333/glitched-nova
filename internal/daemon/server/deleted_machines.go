@@ -447,7 +447,7 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	}
 	for _, m := range waiting {
 		if m.HostID == hostID {
-			s.forgetCredentials(m.Params.CommandID)
+			s.forgetAnswer(m.Params.CommandID)
 		}
 	}
 	if link, err := s.store.CrewLink(ctx, id); err == nil && link.HostID == hostID {

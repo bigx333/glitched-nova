@@ -48,7 +48,7 @@ type waitingDelivery struct {
 	wakes   map[string]int           // tries in a row that did not reach each machine
 	pauses  []time.Duration
 
-	credentials map[string]map[string]string // the values in each answer that waits, by its command ID
+	answers map[string]protocol.RequestResolveParams // those with InMemory set, by command ID
 }
 
 // inSendOrder has run wait for the sends to the same thread that came before
@@ -227,7 +227,7 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 			if err := s.store.DeleteWaitingMessage(ctx, m.Params.CommandID); err != nil {
 				return err
 			}
-			s.forgetCredentials(m.Params.CommandID)
+			s.forgetAnswer(m.Params.CommandID)
 			s.waitingChanged(ctx, hostID, m.Params.ThreadID)
 			continue
 		}
@@ -287,7 +287,7 @@ func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sen
 		tries = m.Sends
 	}
 	why := withoutURLSecrets(cause.Error())
-	if sent && m.Answer != nil && len(m.Answer.Resolution.SavedKeys) > 0 {
+	if sent && m.Answer != nil && m.Answer.InMemory {
 		why = "not logged, as it may quote a credential"
 	}
 	slog.Warn("messages waiting for a machine", "host", m.HostID, "sent", sent, "tries", tries, "temporary", temporary, "err", why)
@@ -474,7 +474,7 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 		err = s.store.FailAgentMessage(ctx, p.ItemID, "The user cancelled it.")
 	} else if req.Method == protocol.MethodMessageQueueCancel && !sending {
 		if err = s.store.DeleteWaitingMessage(ctx, p.ItemID); err == nil {
-			delete(s.waiting.credentials, p.ItemID)
+			delete(s.waiting.answers, p.ItemID)
 		}
 	}
 	s.waiting.mu.Unlock()

@@ -18,9 +18,14 @@ type WaitingMessage struct {
 	Shown  protocol.QueuedMessage     // Error says why it could not be delivered.
 	Sends  int                        // since the user last asked for it
 	Agent  *AgentMessage              // set if an agent sent it; Params then has only the IDs
-	// Answer is set for the user's answer to a card; Params then has only the
-	// IDs. Of credentials it has the names, as SavedKeys, and never the values.
-	Answer *protocol.RequestResolveParams
+	Answer *WaitingAnswer             // set for the user's answer to a card; Params then has only the IDs
+}
+
+// WaitingAnswer is the user's answer to a card. One with credentials is only in
+// the hub's memory: InMemory is set, and of the answer it has the decision.
+type WaitingAnswer struct {
+	protocol.RequestResolveParams
+	InMemory bool `json:"inMemory,omitempty"`
 }
 
 // AgentMessage is what an agent tells a thread. If it can't be delivered, the
@@ -34,8 +39,8 @@ type AgentMessage struct {
 
 type waitingParams struct {
 	protocol.MessageSendParams
-	Agent  *AgentMessage                  `json:"agent,omitempty"`
-	Answer *protocol.RequestResolveParams `json:"answer,omitempty"`
+	Agent  *AgentMessage  `json:"agent,omitempty"`
+	Answer *WaitingAnswer `json:"answer,omitempty"`
 }
 
 const isWaitingAnswer = `json_extract(params_json, '$.answer') IS NOT NULL`

@@ -3,6 +3,7 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -265,7 +267,7 @@ func TestAnswerThatArrivedBefore(t *testing.T) {
 
 func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	t.Parallel()
-	const secret = "made-up-value-7391"
+	const secret = "made_up_value_7391"
 	h := newSleepyHub(t, protocol.SandboxProviderBoat)
 	created, err := h.cli.RequestCreate(t.Context(), protocol.RequestCreateParams{
 		ThreadID: h.thread, Kind: protocol.RequestKindEnvRequest, Title: "Key", EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}},
@@ -276,18 +278,23 @@ func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	h.checkOpen(1)
 	h.sleep()
 	h.asleep = true
-	answer := protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": secret},
-		Note: "It is " + secret + ".", Answers: map[string][]string{"q " + secret: {"or \"" + secret + "\""}}}
+	// An older app, or another client, may put the value anywhere.
+	answer := protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": secret, "savedKeys": "savedKeys", "N_" + secret: secret},
+		Note: "It is " + secret + ".", Answers: map[string][]string{"q " + secret: {"or \"" + secret + "\""}}, SavedKeys: []string{secret}, RulePattern: secret}
 	if res := h.resolve(created.ID, answer); strings.Contains(fmt.Sprintf("%+v", *res.Resolution), secret) {
 		t.Error("the answer has the value")
 	}
 	h.awaitWake()
 	h.checkOpen(0)
-	if q := h.waiting(); len(q) != 1 || q[0].Text != `Your answer to "Key": API_KEY, It is [API_KEY].` {
+	if q := h.waiting(); len(q) != 1 || q[0].Text != `Your answer to "Key"` {
 		t.Fatalf("waiting: %+v", q)
 	}
+	cards, err := h.cli.RequestList(t.Context(), protocol.RequestListParams{ThreadID: h.thread})
+	if raw, _ := json.Marshal([]any{cards, h.cached(0), h.waiting()}); err != nil || bytes.Contains(raw, []byte(secret)) {
+		t.Errorf("the lists have the value: %s %v", raw, err)
+	}
 	h.stopHub()
-	noFileHas(t, h.dir, secret)
+	noFileHas(t, h.dir, secret) // The events are in the database, too.
 	h.start()
 	h.checkOpen(1)
 	if q := h.waiting(); len(q) != 0 {
@@ -295,6 +302,7 @@ func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	}
 
 	h.restartPeer(true)
+	answer = protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": secret}, Note: "It is " + secret}
 	h.resolve(created.ID, answer)
 	h.awaitWake()
 	h.wake()
@@ -302,16 +310,8 @@ func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	if strings.Contains(h.arrived()[0], secret) {
 		t.Error("the agent was told the value")
 	}
-	found := false
-	_ = filepath.WalkDir(h.peer.Store().DataDir(), func(path string, d fs.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
-			raw, _ := os.ReadFile(path)
-			found = found || bytes.Contains(raw, []byte(secret))
-		}
-		return nil
-	})
-	if !found {
-		t.Error("the machine did not save the value")
+	if got := h.saved(h.thread); got != secret {
+		t.Errorf("the machine saved %q", got)
 	}
 	noFileHas(t, h.dir, secret)
 }
@@ -337,9 +337,50 @@ func TestCredentialsOfTheNextAnswerStay(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.resolve(card.ID, answer)
-	h.hub.ForgetCredentials(first)
+	h.hub.ForgetAnswer(first)
 	h.wake()
 	h.awaitArrived("API_KEY")
+}
+
+// Two cards on different threads get answers with the same command ID.
+func TestCommandIDIsOfOneAnswer(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	threads := []string{h.thread, h.createThread(t, "").ID}
+	var cards []string
+	for _, id := range threads {
+		card, err := h.cli.RequestCreate(t.Context(), protocol.RequestCreateParams{
+			ThreadID: id, Kind: protocol.RequestKindEnvRequest, Title: "Key", EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cards = append(cards, card.ID)
+	}
+	h.list()
+	h.sleep()
+	answer := func(i int, value string) error {
+		return h.cli.CallWithCommandID(t.Context(), protocol.MethodRequestResolve, "same", protocol.RequestResolveParams{ID: cards[i], ThreadID: threads[i],
+			Resolution: protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": value}}}, nil)
+	}
+	if err := answer(0, "made-up-first"); err != nil {
+		t.Fatal(err)
+	}
+	h.awaitWake()
+	if err := answer(1, "made-up-second"); err == nil {
+		t.Error("another card took the same command ID")
+	}
+	if err := answer(0, "made-up-first"); err != nil {
+		t.Errorf("the same answer again: %v", err)
+	}
+	h.wake()
+	h.awaitArrived("API_KEY")
+	if got := h.saved(threads[0]); got != "made-up-first" {
+		t.Errorf("the first card got %q", got)
+	}
+	if got := h.saved(threads[1]); got != "" {
+		t.Errorf("the second card got %q", got)
+	}
 }
 
 // The machine is online, and still has the card open.
@@ -351,7 +392,7 @@ func TestCardsWithAnAnswerThatWaits(t *testing.T) {
 	card := h.open()[0]
 	if err := h.hub.Store().AddWaitingMessage(t.Context(), store.WaitingMessage{
 		HostID: h.hostID, Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: "c1"},
-		Answer: &protocol.RequestResolveParams{ID: card.ID, ThreadID: h.thread, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}},
+		Answer: &store.WaitingAnswer{RequestResolveParams: protocol.RequestResolveParams{ID: card.ID, ThreadID: h.thread, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +404,11 @@ func TestCardsWithAnAnswerThatWaits(t *testing.T) {
 			}
 		}
 	}
+}
+
+// saved returns the API_KEY that a thread has on the machine.
+func (h *sleepyHub) saved(thread string) string {
+	return secrets.New(secrets.Under(h.peer.Store().DataDir())).Values(thread)["API_KEY"]
 }
 
 func noFileHas(t *testing.T, dir, secret string) {

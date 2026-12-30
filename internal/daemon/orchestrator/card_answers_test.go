@@ -998,6 +998,9 @@ func TestCardAnswer_LateForPermission(t *testing.T) {
 	answer("c2", held, "allow", false)
 	r.waitTurns(1)
 	r.waitIdle()
+	if _, _, err := r.eng.AnswerRequest(ctx, "c1", protocol.RequestResolveParams{ID: sibling.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err == nil {
+		t.Error("another card took the command ID of the first")
+	}
 	answer("c3", sibling.ID, "deny", true) // Its turn is the same, which only went on with an answer.
 	r.waitTurns(2)
 	r.waitIdle()
