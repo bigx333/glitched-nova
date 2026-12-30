@@ -167,11 +167,13 @@ func Icon(sfName string, size float32, color s.Color) ui.Element {
 	if color == (s.Color{}) {
 		color = s.Palette.TextMuted
 	}
-	return ui.Untrack(func() sfsymbols.SymbolElement { return sfsymbols.Symbol(sfName) }).
+	icon := ui.Untrack(func() sfsymbols.SymbolElement { return sfsymbols.Symbol(sfName) }).
 		Size(size).
 		Color(color).
 		Weight(sfsymbols.Medium).
-		Fallback(fallbackFor(sfName)).Element
+		Fallback(fallbackFor(sfName))
+	ui.Watch(Follow(color), func(now, _ s.Color) { icon.Color(now) })
+	return icon.Element
 }
 
 // IconFilled renders the filled SF Symbol variant when available.

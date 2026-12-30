@@ -488,7 +488,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 	ui.DynamicOn(func() timeline.Kind { return timeline.MessageKind(msgFn()) }, func(kind timeline.Kind) {
 		switch kind {
 		case timeline.KindErrorRow:
-			renderMobileErrorBubble(ui.Untrack(theme.Current), key, ui.Untrack(msgFn))
+			renderMobileErrorBubble(st, ui.Untrack(theme.Current), threadID, key, ui.Untrack(msgFn))
 		case timeline.KindSummaryCard:
 			renderMobileSummary(s, key, msgFn)
 		case timeline.KindCaptainBootstrap:
@@ -750,7 +750,7 @@ func dangerWell(el ui.Element, _ theme.Palette) ui.Element {
 	)
 }
 
-func renderMobileErrorBubble(p theme.Palette, key string, msg protocol.Message) {
+func renderMobileErrorBubble(st *state.AppState, p theme.Palette, threadID, key string, msg protocol.Message) {
 	detail := cmp.Or(timeline.ErrorDetail(msg), "An unexpected error occurred during this run.")
 	dangerWell(ui.Column().Key("err-"+key), p).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Gap(6)).
@@ -760,6 +760,12 @@ func renderMobileErrorBubble(p theme.Palette, key string, msg protocol.Message) 
 				Label(MetaStrong, "Run ended with an error.", p.DangerInk)
 			})
 			Label(Body, detail, p.TextSecondary)
+			if msg.ID != "" {
+				Button("err-retry-"+key, ButtonSpec{Label: "Retry"}).OnClick(func() {
+					mygo.Haptics.Selection()
+					chat.RetryMessage(st, phoneRunCall(st), threadID, msg.ID)
+				})
+			}
 		})
 }
 

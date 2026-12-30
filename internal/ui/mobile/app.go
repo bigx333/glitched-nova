@@ -898,17 +898,22 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 			_ = st.Track(state.DomainThreads, state.DomainData)
 			p := theme.Current()
 			hostName := st.HostDisplayName(s.DraftHostID)
-			working := false
+			working, needsYou := false, false
 			if s.ActiveThreadID != "" {
 				if th, ok := chatThread(st, s.ActiveThreadID); ok {
 					hostName = st.HostDisplayName(th.HostID)
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
+					needsYou = threadNeedsYou(st, *th)
 				}
 			}
 			row, dot := ui.Row().Style(style.Align(style.Center), style.Gap(6)), float32(0)
 			row.Children(func() {
-				if working {
-					theme.Dot(p.Accent)
+				if working || needsYou {
+					col := p.Accent
+					if needsYou {
+						col = p.Amber
+					}
+					theme.Dot(col)
 					dot = 6 + 6 // the dot and the gap
 				}
 				navName(func() string { return hostName }, func() float32 { return spare() + row.Size().Get().Width }, func(name float32) float32 { return dot + name })

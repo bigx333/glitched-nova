@@ -146,7 +146,7 @@ func (s TextStyle) Apply(el ui.Element) ui.Element {
 
 func labelColorAttr(s TextStyle, col mygostyle.Color) mygostyle.Attr {
 	if col != (mygostyle.Color{}) {
-		return mygostyle.TextColor(col)
+		return mygostyle.TextColor(theme.Follow(col))
 	}
 	return mygostyle.TextColor(func() mygostyle.Color {
 		p := theme.Current()
@@ -161,7 +161,8 @@ func labelColorAttr(s TextStyle, col mygostyle.Color) mygostyle.Attr {
 	})
 }
 
-// Label builds a text in style s and color col. A zero col takes the rank
+// Label builds a text in style s and color col, which follows the theme if it is
+// one of a theme.Palette. A zero col takes the rank
 // the style reads at: Text for titles, TextSecondary for running text,
 // TextMuted for meta, caption and mono.
 func Label(s TextStyle, text string, col mygostyle.Color) ui.Element {
