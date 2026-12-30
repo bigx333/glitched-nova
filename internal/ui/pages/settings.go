@@ -2428,8 +2428,15 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 				}
 				return n
 			}
-			ui.DynamicOn(selectedCount, func(cnt int) {
-				setPrimaryButton("imp-run", "square.and.arrow.down", fmt.Sprintf("Import Selected (%d)", cnt), func() {
+			type importKey struct {
+				count   int
+				running bool
+			}
+			ui.DynamicOn(func() importKey { return importKey{selectedCount(), ss.ImportRunning.Get()} }, func(k importKey) {
+				setSpecButton("imp-run", theme.ButtonSpec{Variant: theme.ButtonPrimary, Icon: "square.and.arrow.down", Label: fmt.Sprintf("Import Selected (%d)", k.count), Loading: k.running, Disabled: k.running}).OnClick(func() {
+					if ss.ImportRunning.Peek() {
+						return
+					}
 					selIDs := make([]string, 0)
 					for _, cand := range ss.ImportCandidates {
 						if ss.ImportSelected.PeekHas(cand.ID) {

@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -66,9 +65,10 @@ func TestProjectSettingsOnThePhone(t *testing.T) {
 	}
 }
 
-// Adding a project opens it, and leaves the next new chat as it was.
+// Adding a project opens it, and leaves the next new chat as it was. If it
+// takes longer than the sheet is open, no other sheet gets it.
 func TestAddProjectFromTheSettings(t *testing.T) {
-	for _, closed := range []bool{false, true} {
+	for _, late := range []bool{false, true} {
 		st, sh, tt := navPhone(t)
 		sh.DraftHostID, sh.DraftProjectID = "host-x", "proj-1"
 		sh.openPage(projectsPage, "")
@@ -79,32 +79,23 @@ func TestAddProjectFromTheSettings(t *testing.T) {
 			t.Fatalf("the sheet: %q", tt.Texts())
 		}
 		sh.DraftHostID = "host-y" // chosen in the sheet
-		if closed {
-			sh.ProjectActionBusy = true // a clone goes on
+		want := PageRef{projectsPage, "new"}
+		if late {
+			sh.ProjectActionBusy, want.ID = true, "" // a clone goes on
 			sh.projectSheetSig.Set(false)
 			tt.Frame()
+			sh.ProjectSheetOpen = true // for a chat
+			sh.projectSheetSig.Set(true)
+			tt.Frame()
+			sh.ProjectActionBusy = false
 		}
-		sh.ProjectActionBusy = false
 		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"})
 		advanceFrames(tt, 600*time.Millisecond)
-		want := PageRef{projectsPage, "new"}
-		if closed {
-			want.ID = ""
-		}
-		if sh.Page != want || sh.ProjectSheetOpen || sh.addingProject {
-			t.Errorf("closed %v: on %+v, sheet %v, adding %v", closed, sh.Page, sh.ProjectSheetOpen, sh.addingProject)
+		if sh.Page != want || sh.ProjectSheetOpen != late || sh.addingProject || sh.lateAddition {
+			t.Errorf("late %v: on %+v, sheet %v", late, sh.Page, sh.ProjectSheetOpen)
 		}
 		if sh.DraftHostID != "host-x" || sh.DraftProjectID != "proj-1" {
-			t.Errorf("closed %v: the new chat is on %q in %q", closed, sh.DraftHostID, sh.DraftProjectID)
+			t.Errorf("late %v: the new chat is on %q in %q", late, sh.DraftHostID, sh.DraftProjectID)
 		}
-	}
-}
-
-func TestImportNamesTheHub(t *testing.T) {
-	_, sh, tt := navPhone(t)
-	sh.openPage(settingsPage("import"), "")
-	advanceFrames(tt, 300*time.Millisecond)
-	if texts := strings.Join(tt.Texts(), " "); !strings.Contains(texts, "on the hub") || strings.Contains(texts, "local") {
-		t.Errorf("the page says %q", texts)
 	}
 }

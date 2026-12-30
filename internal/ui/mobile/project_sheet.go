@@ -1158,16 +1158,12 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	}
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
-	adding, shown := s.addingProject, s.picksBeforeAdding != nil
+	adding := s.addingProject
 	s.ProjectSheetOpen = false
 	s.projectSheetSig.Set(false)
 	if adding {
-		s.addingProject = false
-		if st.Touch(state.DomainData); shown {
-			s.openPage(projectsPage, proj.ID)
-		} else {
-			st.PushToast(state.ToastSuccess, "Project added", proj.Name)
-		}
+		st.Touch(state.DomainData)
+		s.openPage(projectsPage, proj.ID)
 		return
 	}
 	if proj.ID == "" {
@@ -1183,6 +1179,12 @@ func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, c
 		} else {
 			st.Projects = append([]protocol.Project{created}, st.Projects...)
 		}
+	}
+	if s.lateAddition {
+		s.lateAddition = false
+		st.Touch(state.DomainData)
+		st.PushToast(state.ToastSuccess, "Project added", created.Name)
+		return
 	}
 	selectProjectFromSheet(st, s, th, created)
 }
@@ -1375,7 +1377,7 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 		s.touch()
 		return
 	}
-	s.ProjectActionBusy = true
+	s.ProjectActionBusy, s.lateAddition = true, false
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	s.touch()
@@ -1420,7 +1422,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if baseDir == "" {
 		baseDir = strings.TrimSpace(s.ProjectGHCloneBaseDir)
 	}
-	s.ProjectActionBusy = true
+	s.ProjectActionBusy, s.lateAddition = true, false
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	s.touch()
@@ -1480,7 +1482,7 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
 	name := firstNonEmptyStr(co.RepoFullName, path.Base(strings.TrimRight(co.Path, "/")), co.Path)
-	s.ProjectActionBusy = true
+	s.ProjectActionBusy, s.lateAddition = true, false
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	s.touch()
@@ -1539,7 +1541,7 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
 	initGit := s.projectInitGitSig.Peek() || s.ProjectInitGit
-	s.ProjectActionBusy = true
+	s.ProjectActionBusy, s.lateAddition = true, false
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	s.touch()
@@ -1590,7 +1592,7 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 	}
 	normalized := normalizeRepoURLForProject(repoURL)
 	name := deriveRepoNameFromInput(repoURL)
-	s.ProjectActionBusy = true
+	s.ProjectActionBusy, s.lateAddition = true, false
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	s.touch()
@@ -1643,7 +1645,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if baseDir == "" {
 		baseDir = strings.TrimSpace(s.CloneBaseDirInput)
 	}
-	s.ProjectActionBusy = true
+	s.ProjectActionBusy, s.lateAddition = true, false
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	s.touch()

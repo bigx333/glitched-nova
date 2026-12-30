@@ -151,6 +151,7 @@ type hubForms struct {
 	ProjectInspectRequestSeq   int
 	addingProject              bool // see addProject
 	picksBeforeAdding          *draftPicks
+	lateAddition               bool // what runs was begun in the add sheet, now closed
 
 	// The form of a new Captain.
 	NewCaptainInitialized bool

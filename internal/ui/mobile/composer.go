@@ -316,7 +316,7 @@ func renderTouchComposer(
 					}).
 					OnClick(func() {
 						mygo.Haptics.Selection()
-						s.ProjectSheetOpen, s.addingProject = true, false
+						s.ProjectSheetOpen = true
 						s.projectSheetSig.Set(true)
 						s.touch()
 					})

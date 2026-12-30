@@ -60,7 +60,7 @@ func (s *Shell) projectSheetClosed() {
 		return
 	}
 	s.setPicks(*s.picksBeforeAdding)
-	s.picksBeforeAdding = nil
-	s.addingProject = s.ProjectActionBusy // what runs still ends as an addition
+	s.picksBeforeAdding, s.addingProject = nil, false
+	s.lateAddition = s.ProjectActionBusy
 	s.touch()
 }
