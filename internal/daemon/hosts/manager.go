@@ -895,10 +895,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 
 	// Remove stale peers before publishing progress. Otherwise enrichHost
 	// overlays the dead peer's status on the entire wake (including failures).
+	m.mu.Lock()
+	closed = m.closed
+	delete(m.peers, hostID)
+	m.mu.Unlock()
+	if closed { // Close stops the peer, and may still wait for it.
+		return protocol.Host{}, ErrManagerClosed
+	}
 	if existingPeer != nil {
-		m.mu.Lock()
-		delete(m.peers, hostID)
-		m.mu.Unlock()
 		m.stopPeer(existingPeer)
 	}
 
@@ -1031,9 +1035,13 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			}
 			return cfg, err
 		},
-		HTTPClient: m.httpClient,
-		Incoming:   func(b []byte) []byte { return ids.now.Load().in.swap(b) },
-		Outgoing:   func(b []byte) []byte { return ids.now.Load().out.swap(b) },
+		BeforeRedial: func(ctx context.Context) error {
+			connected.Store(true) // It can come before Connect has returned.
+			return m.reopenTunnel(ctx, pc)
+		},
+		HTTPClient:   m.httpClient,
+		Incoming:     func(b []byte) []byte { return ids.now.Load().in.swap(b) },
+		Outgoing:     func(b []byte) []byte { return ids.now.Load().out.swap(b) },
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -1182,24 +1190,35 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 // redialNow has a peer that connects again by itself do so now, and returns how
 // that went. After a failure it goes on.
 func (m *Manager) redialNow(ctx context.Context, host protocol.Host, pc *peerConn) error {
-	var err error
-	if host.Transport == protocol.HostTransportSSH && host.SSH != nil {
-		_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
-	}
-	if err == nil {
-		err = pc.client.RedialNow(ctx)
-	}
+	err := pc.client.RedialNow(ctx)
 	m.mu.RLock()
 	left := m.peers[host.ID] != pc
 	m.mu.RUnlock()
 	if left {
-		_ = m.sshTunnels.Disconnect(host.ID)
 		return ErrManagerClosed
 	}
 	if err != nil {
 		return fmt.Errorf("hosts: connect %s: %w", host.ID, err)
 	}
 	return nil
+}
+
+// reopenTunnel opens the tunnel of a machine over SSH again if it is gone, or if
+// the host's SSH settings changed. Only pc's redials may call it: whoever stops
+// pc waits for them, and then closes the tunnel.
+func (m *Manager) reopenTunnel(ctx context.Context, pc *peerConn) error {
+	host, err := m.loadHost(ctx, pc.hostID)
+	if err != nil || host.Transport != protocol.HostTransportSSH || host.SSH == nil {
+		return err
+	}
+	m.mu.RLock()
+	current := m.peers[pc.hostID] == pc
+	m.mu.RUnlock()
+	if !host.Enabled || !current { // Nobody would close it.
+		return errors.New("hosts: this connection may not open an ssh tunnel now")
+	}
+	_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
+	return err
 }
 
 // redialConfig is how a peer connects again by itself: over the route that the
@@ -2016,6 +2035,7 @@ func (m *Manager) stopPeer(pc *peerConn) {
 	if pc.client != nil {
 		_ = pc.client.Close()
 	}
+	_ = m.sshTunnels.Disconnect(pc.hostID) // Its redials have ended.
 	pc.wg.Wait()
 }
 

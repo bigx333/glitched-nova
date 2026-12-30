@@ -1,0 +1,258 @@
+package hosts_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
+)
+
+// sshBox is a hub that is connected to a machine over SSH.
+type sshBox struct {
+	id      string
+	mgr     *hosts.Manager
+	tunnels *hosts.SSHTunnelManager
+	peer    *client.Client
+	dir     string // has a file for each ssh process, named by its PID
+}
+
+// newSSHBox connects to a machine that says who it is, unless it is legacy.
+func newSSHBox(t *testing.T, legacy bool) *sshBox {
+	novad := startTestDaemon(t, "box")
+	target, err := url.Parse(novad.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if legacy && req.URL.Path == "/healthz" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ready": true})
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(front.Close)
+	at, err := url.Parse(front.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := strconv.Atoi(at.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &sshBox{id: novad.HostID(), dir: t.TempDir()}
+	ssh := filepath.Join(t.TempDir(), "ssh.sh")
+	testscript.Write(t, ssh, fmt.Sprintf("#!/bin/sh\n: > %[1]q/$$\nwhile [ -e %[1]q/away ]; do sleep 0.02; done\nexport GO_WANT_SSH_HELPER=1 NOVA_TEST_LOCAL_SOCKET=\"$1\" NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %[2]q -test.run=^TestSSHHelperProcess$\n", b.dir, os.Args[0]))
+	b.tunnels = hosts.NewSSHTunnelManager(hosts.WithSSHBinary(ssh), hosts.WithSSHArgsBuilder(func(socket string, cfg protocol.HostSSHConfig) []string {
+		return []string{socket, strconv.Itoa(cfg.RemotePort)}
+	}), hosts.WithSSHReadyTimeout(20*time.Second))
+	t.Cleanup(func() { _ = b.tunnels.Close() })
+	if b.mgr, err = hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", SSHTunnels: b.tunnels}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.mgr.Close() })
+	if _, err := b.mgr.AddHost(t.Context(), protocol.HostAddParams{ID: b.id, Name: "Box", Transport: protocol.HostTransportSSH, Token: novad.Tokens().Full,
+		SSH: &protocol.HostSSHConfig{Target: "me@box.test", RemotePort: remote}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.mgr.Connect(t.Context(), b.id); err != nil {
+		t.Fatal(err)
+	}
+	if b.peer, err = b.mgr.PeerClient(t.Context(), b.id); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// ssh returns how many ssh processes were started, and how many of them run.
+func (b *sshBox) ssh(t *testing.T) (started, running int) {
+	t.Helper()
+	files, err := os.ReadDir(b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if pid, err := strconv.Atoi(f.Name()); err == nil {
+			started++
+			if syscall.Kill(pid, 0) == nil {
+				running++
+			}
+		}
+	}
+	return started, running
+}
+
+// kill ends the ssh process of the tunnel. While away, a new one doesn't get to
+// the machine.
+func (b *sshBox) kill(t *testing.T, away bool) {
+	t.Helper()
+	if away {
+		if err := os.WriteFile(filepath.Join(b.dir, "away"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tunnel, ok := b.tunnels.Get(b.id)
+	if !ok {
+		t.Fatal("no tunnel")
+	}
+	if err := syscall.Kill(tunnel.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); !done(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("still waiting for ", what)
+		}
+	}
+}
+
+// opening waits until a second ssh process runs, which doesn't get through.
+func (b *sshBox) opening(t *testing.T) {
+	t.Helper()
+	eventually(t, "a new ssh process", func() bool { started, running := b.ssh(t); return started == 2 && running == 1 })
+}
+
+// The ssh process of a machine ends, as after a network change. The peer comes
+// back by itself, without a request, over one new tunnel.
+func TestPeerOpensItsSSHTunnelAgain(t *testing.T) {
+	b := newSSHBox(t, false)
+	b.kill(t, false)
+	eventually(t, "the connection over a new tunnel", func() bool { started, _ := b.ssh(t); return started > 1 && b.peer.State() == client.StateConnected })
+	if _, err := b.peer.DaemonInfo(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if started, running := b.ssh(t); started != 2 || running != 1 {
+		t.Errorf("%d ssh processes were started, and %d run", started, running)
+	}
+}
+
+// Whatever stops the peer while it opens its tunnel ends that ssh process too.
+func TestStoppedPeerLeavesNoSSH(t *testing.T) {
+	off := false
+	for name, stop := range map[string]func(*sshBox) error{
+		"disconnect": func(b *sshBox) error { _, err := b.mgr.Disconnect(context.Background(), b.id); return err },
+		"disable": func(b *sshBox) error {
+			_, err := b.mgr.UpdateHost(context.Background(), protocol.HostUpdateParams{ID: b.id, Enabled: &off})
+			return err
+		},
+		"close": func(b *sshBox) error { return b.mgr.Close() },
+	} {
+		for _, away := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, away %t", name, away), func(t *testing.T) {
+				b := newSSHBox(t, false)
+				b.kill(t, away)
+				if away {
+					b.opening(t)
+				} else {
+					eventually(t, "the connection over a new tunnel", func() bool { started, _ := b.ssh(t); return started > 1 && b.peer.State() == client.StateConnected })
+				}
+				if err := stop(b); err != nil {
+					t.Fatal(err)
+				}
+				if started, running := b.ssh(t); started != 2 || running != 0 {
+					t.Errorf("%d ssh processes were started, and %d run", started, running)
+				}
+			})
+		}
+	}
+}
+
+// inRedialNow is a context that tells when Client.RedialNow waits for it.
+type inRedialNow struct {
+	context.Context
+	waits func()
+}
+
+func (c inRedialNow) Done() <-chan struct{} {
+	if strings.Contains(string(debug.Stack()), "client.(*Client).RedialNow(") {
+		c.waits()
+	}
+	return c.Context.Done()
+}
+
+// A request that comes while the peer opens its tunnel uses that one.
+func TestRequestSharesTheOpeningOfATunnel(t *testing.T) {
+	b := newSSHBox(t, false)
+	b.kill(t, true)
+	b.opening(t)
+	waits, connected := make(chan struct{}), make(chan error, 1)
+	var once sync.Once
+	go func() {
+		_, err := b.mgr.Connect(inRedialNow{t.Context(), func() { once.Do(func() { close(waits) }) }}, b.id)
+		connected <- err
+	}()
+	select {
+	case <-waits:
+	case err := <-connected:
+		t.Fatalf("Connect didn't wait: %v", err)
+	}
+	if err := os.Remove(filepath.Join(b.dir, "away")); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-connected; err != nil {
+		t.Errorf("Connect = %v", err)
+	}
+	if started, running := b.ssh(t); started != 2 || running != 1 {
+		t.Errorf("%d ssh processes were started, and %d run", started, running)
+	}
+}
+
+// The SSH settings of a machine changed. Its peer follows, as it can tell that
+// this is still the same machine.
+func TestPeerFollowsItsSSHSettings(t *testing.T) {
+	b := newSSHBox(t, false)
+	h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := *h.SSH
+	edited.Target = "me@new.test"
+	if _, err := b.mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: b.id, SSH: &edited}); err != nil {
+		t.Fatal(err)
+	}
+	b.kill(t, false)
+	eventually(t, "the connection over a new tunnel", func() bool { started, _ := b.ssh(t); return started > 1 && b.peer.State() == client.StateConnected })
+	if tunnel, ok := b.tunnels.Get(b.id); !ok || tunnel.Target != "me@new.test" {
+		t.Errorf("the tunnel leads to %q", tunnel.Target)
+	}
+}
+
+// A machine that never said who it is could be another one behind a new tunnel.
+// So its peer sends no login there and says why, and a request makes a new one.
+func TestUnknownMachineOverSSHWaitsForARequest(t *testing.T) {
+	b := newSSHBox(t, true)
+	b.kill(t, false)
+	eventually(t, "the reason why it stays away", func() bool {
+		h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+		return err == nil && h.Status == protocol.HostStatusOffline && strings.Contains(h.LastError, "connect to it again")
+	})
+	if _, err := b.mgr.Connect(t.Context(), b.id); err != nil {
+		t.Fatal(err)
+	}
+	if peer, err := b.mgr.PeerClient(t.Context(), b.id); err != nil || peer == b.peer {
+		t.Errorf("no new peer: %v", err)
+	}
+	if _, running := b.ssh(t); running != 1 {
+		t.Errorf("%d ssh processes run", running)
+	}
+}
