@@ -729,7 +729,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 			}
 		}
 		s.syncSignalsFromFields(st)
-		if st.Connection == state.ConnConnected && !st.HubSwitching {
+		if st.Connection == state.ConnConnected {
 			s.uploadNext(st) // What waited for this hub to be back.
 		}
 	})
