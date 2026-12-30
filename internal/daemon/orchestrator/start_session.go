@@ -105,9 +105,8 @@ func (e *Engine) beginStart(ctx context.Context, providerID, threadID, runID str
 	}
 }
 
-// HoldStarts keeps new sessions of providerID waiting until release is called,
-// so that none runs a program that is being replaced. It refuses while the
-// provider is at work. One caller at a time may hold a provider.
+// HoldStarts keeps new sessions of providerID waiting until release is called.
+// It refuses while the provider is at work. Only one caller may hold a provider.
 func (e *Engine) HoldStarts(providerID string) (release func(), ok bool) {
 	key := strings.ToLower(strings.TrimSpace(providerID))
 	updated := make(chan time.Time)

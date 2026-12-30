@@ -1830,9 +1830,7 @@ func (s *claudeSession) closeInternal(killGroup bool) error {
 	s.stateMu.Unlock()
 
 	if !alreadyClosed {
-		s.writeMu.Lock()
-		_ = s.stdin.Close()
-		s.writeMu.Unlock()
+		_ = s.stdin.Close() // Without writeMu: it ends a write to an agent that reads no more.
 	}
 
 	if killGroup {
@@ -1930,7 +1928,7 @@ func (s *claudeSession) settleOnExit(waitErr error) {
 		return
 	}
 
-	stderrText := HideSecrets(s.stderrBuf.String())
+	stderrText := s.ctrl.clean(s.stderrBuf)
 	switch {
 	case s.ctrl.Context().Err() != nil:
 		s.emit(AgentEvent{

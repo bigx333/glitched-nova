@@ -678,8 +678,7 @@ func (e *Engine) ActiveRunCount() int {
 }
 
 // ActiveRunCountForProvider returns the number of threads with an active
-// in-flight run using providerID (case-insensitive trimmed match), and of
-// sessions that are starting.
+// in-flight run or a starting session of providerID, trimmed and in any case.
 func (e *Engine) ActiveRunCountForProvider(providerID string) int {
 	target := strings.TrimSpace(providerID)
 	if target == "" {

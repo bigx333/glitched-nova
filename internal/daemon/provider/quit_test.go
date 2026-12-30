@@ -111,6 +111,30 @@ func TestQuitHidesKnownSecretsBeforeItCuts(t *testing.T) {
 	}
 }
 
+// A stop may come before the process is known to its TurnControl.
+func TestCloseEndsABlockedWrite(t *testing.T) {
+	ctx := context.Background()
+	sess, err := NewClaudeAdapter(ClaudeConfig{BinaryPath: fakeAgent(t, `exec sleep 60`)}).StartSession(ctx, SessionRequest{ThreadID: "t", Cwd: t.TempDir()}, NewTurnControl(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrote := make(chan struct{})
+	go func() {
+		defer close(wrote)
+		_ = sess.(*claudeSession).writeJSON(strings.Repeat("x", 1<<20))
+	}()
+	time.Sleep(200 * time.Millisecond)
+	closed := make(chan struct{})
+	go func() { defer close(closed); _ = sess.Close() }()
+	for _, ch := range []chan struct{}{wrote, closed} {
+		select {
+		case <-ch:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the write or the close still blocks")
+		}
+	}
+}
+
 func TestLaunchErrors(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
