@@ -161,45 +161,50 @@ func (s *Server) waitingChanged(ctx context.Context, hostID, threadID string) {
 func (s *Server) deliverWaiting(hostID string) {
 	s.goCleanup(func() {
 		defer s.subagentPeerLocks.Lock("deliver:" + hostID)()
-		s.deliverWaitingTo(s.bgCtx, hostID)
+		if err := s.deliverWaitingTo(s.bgCtx, hostID); err != nil && s.bgCtx.Err() == nil {
+			slog.Error("messages waiting for a machine", "host", hostID, "err", err)
+		}
 	})
 }
 
-func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) {
+// deliverWaitingTo ends when no message is left to try, or with an error of the
+// store. The messages wait on then.
+func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 	defer s.waitingSent(hostID)
 	for {
 		m, err := s.nextTry(ctx, hostID)
 		if m == nil {
-			if err != nil && ctx.Err() == nil {
-				slog.Error("messages waiting for a machine", "host", hostID, "err", err)
-			}
-			return
+			return err
 		}
-		sent := false
-		if err = s.wakeForWaiting(ctx, hostID); err == nil {
-			if sent, err = s.takeWaiting(ctx, m); !sent && err == nil {
+		sent, cause := false, s.wakeForWaiting(ctx, hostID)
+		if cause == nil {
+			if sent, err = s.takeWaiting(ctx, m); err != nil {
+				return err
+			} else if !sent {
 				continue // The user cancelled it meanwhile.
-			} else if sent {
-				sendCtx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
-				_, err = s.sendToHost(sendCtx, hostID, m.Params)
-				cancel()
 			}
+			sendCtx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
+			_, cause = s.sendToHost(sendCtx, hostID, m.Params)
+			cancel()
 		}
 		if ctx.Err() != nil {
-			return // The hub stops. It goes on after the restart.
+			return nil // The hub stops. It goes on after the restart.
 		}
-		if err != nil {
-			pause, news := s.waitingFailed(ctx, m, sent, err)
-			select {
-			case <-ctx.Done():
-			case <-news:
-			case <-time.After(pause):
+		if cause == nil {
+			if err := s.store.DeleteWaitingMessage(ctx, m.Params.CommandID); err != nil {
+				return err
 			}
-		} else if err = s.store.DeleteWaitingMessage(ctx, m.Params.CommandID); err != nil {
-			slog.Error("messages waiting for a machine", "host", hostID, "err", err)
-			return
-		} else {
 			s.waitingChanged(ctx, hostID, m.Params.ThreadID)
+			continue
+		}
+		pause, news, err := s.waitingFailed(ctx, m, sent, cause)
+		if err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+		case <-news:
+		case <-time.After(pause):
 		}
 	}
 }
@@ -218,7 +223,7 @@ func (s *Server) nextTry(ctx context.Context, hostID string) (*store.WaitingMess
 		case m.Sends >= tries:
 			err = s.failWaiting(ctx, hostID, m.Params.ThreadID, notAnswered)
 		case w.wakes[hostID] >= tries+len(w.news[hostID]): // One more if it came online during the last.
-			w.wakes[hostID] = 0
+			w.wakes[hostID] = tries - 1 // From now on, one for each connection.
 			err = s.failWaiting(ctx, hostID, "", notReached+whenOnline)
 		default:
 			w.wakes[hostID]++
@@ -233,7 +238,7 @@ func (s *Server) nextTry(ctx context.Context, hostID string) (*store.WaitingMess
 
 // waitingFailed returns the pause before the next try after one that failed
 // with cause, and what ends it early. If that won't pass, it gives up.
-func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sent bool, cause error) (pause time.Duration, news <-chan struct{}) {
+func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sent bool, cause error) (pause time.Duration, news <-chan struct{}, err error) {
 	w := &s.waiting
 	reason, temporary := s.whyNotDelivered(ctx, cause, sent)
 	w.mu.Lock()
@@ -242,8 +247,8 @@ func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sen
 	tries, threadID := w.wakes[m.HostID], ""
 	if sent {
 		threadID = m.Params.ThreadID
-		if m, _ = s.store.WaitingMessage(ctx, m.Params.CommandID); m == nil {
-			return 0, nil // The user cancelled it.
+		if m, err = s.store.WaitingMessage(ctx, m.Params.CommandID); m == nil {
+			return 0, nil, err // The user cancelled it.
 		}
 		tries = m.Sends
 	}
@@ -251,13 +256,14 @@ func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sen
 	switch {
 	case tries == 0: // The user asked for it meanwhile.
 	case !temporary:
-		if err := s.failWaiting(ctx, m.HostID, threadID, reason); err != nil {
-			slog.Error("messages waiting for a machine", "host", m.HostID, "err", err)
+		if !sent {
+			w.wakes[m.HostID] = len(w.pauses) // as in nextTry
 		}
+		err = s.failWaiting(ctx, m.HostID, threadID, reason)
 	case tries <= len(w.pauses):
 		pause, news = w.pauses[tries-1], w.news[m.HostID]
 	}
-	return pause, news
+	return pause, news, err
 }
 
 const (
@@ -334,10 +340,13 @@ func (s *Server) takeWaiting(ctx context.Context, m *store.WaitingMessage) (bool
 	w := &s.waiting
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.wakes[m.HostID], w.news[m.HostID] = 0, make(chan struct{}, 1) // The connection itself is no news.
 	now, err := s.store.CountWaitingSend(ctx, m.Params.CommandID)
-	if now == nil || now.Shown.Error != "" {
+	if err != nil {
 		return false, err
+	}
+	w.wakes[m.HostID], w.news[m.HostID] = 0, make(chan struct{}, 1) // The connection itself is no news.
+	if now == nil || now.Shown.Error != "" {
+		return false, nil
 	}
 	w.sending[m.HostID] = m.Params.CommandID
 	return true, nil

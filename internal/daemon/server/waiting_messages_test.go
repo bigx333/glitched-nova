@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/provider"
@@ -656,23 +657,66 @@ func TestMessageThatTheMachineDoesNotAnswer(t *testing.T) {
 	}
 }
 
-// The machine comes online during each try, but the wake fails all the same.
+// The machine comes online again and again, but the check before a send fails.
+// After the first round, each connection gets one try.
 func TestWakesThatFailWhileTheMachineConnects(t *testing.T) {
 	t.Parallel()
 	h := newSleepyHub(t, protocol.SandboxProviderBoat)
 	h.hub.SetWaitingPauses(time.Millisecond, time.Millisecond)
 	h.sleep()
-	h.send(protocol.MessageSendParams{Text: "hello"})
-	for range 4 { // one more than usual
-		h.awaitWake()
-		h.hub.MachineOnline(h.hostID)
-		h.box.finish <- wakeErr
+	id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+	fail := func(tries int, online bool) {
+		t.Helper()
+		for range tries {
+			h.awaitWake()
+			if online {
+				h.hub.MachineOnline(h.hostID)
+			}
+			h.box.finish <- wakeErr
+		}
+		waitUntil(t, "the hub to give up", func() bool { return h.waiting()[0].Error != "" })
+		h.checkAsleep()
 	}
-	waitUntil(t, "the hub to give up", func() bool { return h.waiting()[0].Error != "" })
-	h.checkAsleep()
+	fail(4, true) // one more than usual, for the connection during the last
+	for range 4 {
+		h.hub.MachineOnline(h.hostID)
+		fail(1, false)
+	}
+	h.retry(id)
+	fail(3, false)
 	h.hub.MachineOnline(h.hostID)
 	h.awaitWake()
 	h.box.finish <- nil
+	h.awaitArrived("hello")
+}
+
+// The hub can't write that it sends the message. It doesn't try on and on, and
+// the message waits.
+func TestStoreFailsBeforeTheSend(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.sleep()
+	sql := func(query string) {
+		t.Helper()
+		if _, err := h.hub.Store().WriteTx(t.Context(), []sqlite.Statement{{SQL: query}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sql(`CREATE TRIGGER no_send BEFORE UPDATE ON waiting_messages WHEN NEW.sends > OLD.sends BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	id := h.send(protocol.MessageSendParams{Text: "hello"}).Queued.ID
+	h.awaitWake()
+	h.box.finish <- nil
+	waitUntil(t, "the machine to wake", func() bool {
+		host, err := h.cli.HostGet(t.Context(), protocol.HostGetParams{ID: h.hostID})
+		return err == nil && host.Status == protocol.HostStatusOnline
+	})
+	time.Sleep(500 * time.Millisecond)
+	sql(`DROP TRIGGER no_send`)
+	time.Sleep(300 * time.Millisecond)
+	if q := h.waiting(); len(h.arrived()) != 0 || len(q) != 1 || q[0].Error != "" {
+		t.Fatalf("still trying: the agent got %q, waiting %+v", h.arrived(), q)
+	}
+	h.retry(id)
 	h.awaitArrived("hello")
 }
 
