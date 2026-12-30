@@ -2372,6 +2372,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			Status:         p.Status,
 			Summary:        p.Summary,
 			Delivery:       p.Delivery,
+			ReportID:       p.ReportID,
+			Settles:        p.Settles,
 		})
 		if err != nil {
 			return nil, err

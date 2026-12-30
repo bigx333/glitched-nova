@@ -71,6 +71,8 @@ type AgentNotificationParams struct {
 	SourceRunID    string                  `json:"sourceRunId,omitempty"`
 	Reports        []CrewCompletionSummary `json:"reports,omitempty"`
 	SkipWake       bool                    `json:"skipWake,omitempty"`
+	ReportID       string                  `json:"reportId,omitempty"`
+	Settles        []string                `json:"settles,omitempty"`
 }
 
 // AgentNotificationResult returns the persisted notification TurnItem and any

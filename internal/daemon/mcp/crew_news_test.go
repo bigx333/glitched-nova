@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +107,14 @@ func TestMCP_CrewNewsIsReadOnce(t *testing.T) {
 	began = time.Now()
 	if out := call("crew_wait", map[string]any{"timeout_seconds": 20}); !strings.Contains(out, "Which colour?") || time.Since(began) > 5*time.Second {
 		t.Errorf("after %s crew_wait gave %s", time.Since(began), out)
+	}
+
+	// One that the worker settled itself is no longer told.
+	asks := newServerHarness(t, mcp.Config{DataDir: dataDir, ThreadID: crew.ID, Client: worker})
+	res, _ := asks.callTool("message_agent", map[string]any{"text": "Which brush?", "state": "needs_you", "delivery": "queue"})
+	raw, _ := json.Marshal(res)
+	asks.callTool("message_agent", map[string]any{"text": "The user chose the small one.", "settles": []string{regexp.MustCompile(`rep_[0-9a-f-]+`).FindString(string(raw))}})
+	if out := call("crew_wait", map[string]any{"thread_id": crew.ID, "timeout_seconds": 1}); strings.Contains(out, "Which brush?") || !strings.Contains(out, "The user chose the small one.") {
+		t.Errorf("crew_wait gave %s", out)
 	}
 }

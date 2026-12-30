@@ -363,6 +363,52 @@ func TestQuestionWaitsForCrewWait(t *testing.T) {
 	waitUntil(t, 5*time.Second, func() bool { return steers() == 1 }, "what crew_wait didn't take isn't steered")
 }
 
+func TestSettledQuestionIsNotTold(t *testing.T) {
+	w := newNewsWorld(t, gated)
+	other, err := w.st.CreateThread(t.Context(), protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Other", CaptainID: w.captain.ID, ParentThreadID: w.captain.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := w.busy()
+	say := func(from protocol.Thread, state, text, id string, settles ...string) {
+		t.Helper()
+		if _, err := w.eng.DeliverAgentNotification(t.Context(), AgentNotificationParams{TargetThreadID: w.captain.ID, FromThreadID: from.ID, FromTitle: from.Title,
+			State: state, Summary: text, Delivery: "queue", ReportID: id, Settles: settles}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say(w.crew, "needs_you", "Which colour?", "rep_colour")
+	say(w.crew, "needs_you", "Which brush?", "rep_brush")
+	say(w.crew, "final", "The door is done.", "rep_door")
+	say(other, "needs_you", "Which wall?", "rep_wall")
+	// It speaks for its own questions only, and drops no result.
+	say(w.crew, "working", "The user chose red.", "", "rep_colour", "rep_door", "rep_wall")
+	// The same from another machine, whose hub gives the rows IDs of its own.
+	var rows []store.CrewReport
+	for i, m := range []protocol.ThreadNotifyParams{
+		{State: "needs_you", Summary: "Which lamp?", ReportID: "rep_lamp"},
+		{State: "needs_you", Summary: "The lamp doesn't matter. Which door?", ReportID: "rep_door2", Settles: []string{"rep_lamp"}},
+	} {
+		raw, err := json.Marshal(CrewReportPayload{CaptainID: w.captain.ID, Message: &m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, store.CrewReport{ID: fmt.Sprintf("sbx_1/msg:%d", i), ThreadID: "thr_far", TargetID: w.captain.ID, Payload: raw, CreatedAt: time.Now()})
+	}
+	if err := w.st.ReceiveCrewReports(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	turn := w.waitTurns(2)[1]
+	for text, want := range map[string]bool{"Which colour?": false, "Which lamp?": false, "Which brush?": true, "The door is done.": true, "Which wall?": true, "The user chose red.": true, "Which door?": true} {
+		if strings.Contains(turn, text) != want {
+			t.Errorf("%q in the turn = %t, want %t:\n%s", text, !want, want, turn)
+		}
+	}
+	waitUntil(t, 5*time.Second, func() bool { return w.unread() == 0 }, "some stays unread")
+	w.quiet(2)
+}
+
 func TestNewsBeyondTheLimitComesInTheNextTurn(t *testing.T) {
 	w := newNewsWorld(t, gated)
 	finish := w.busy()

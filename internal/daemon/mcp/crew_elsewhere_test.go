@@ -1,6 +1,8 @@
 package mcp_test
 
 import (
+	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -28,6 +30,22 @@ func TestMessageAgentReachesCaptainElsewhere(t *testing.T) {
 	waiting, err := srv.Store().UnsentCrewReports(ctx)
 	if err != nil || len(waiting) != 1 || waiting[0].TargetID != "thr_captain" || waiting[0].ThreadID != th.ID || !strings.Contains(string(waiting[0].Payload), "The paint is dry") {
 		t.Fatalf("waiting for the hub = %+v, %v", waiting, err)
+	}
+	res, _ = h.callTool("message_agent", map[string]any{"text": "Which colour?", "state": "needs_you"})
+	raw, _ := json.Marshal(res)
+	id := regexp.MustCompile(`rep_[0-9a-f-]+`).FindString(string(raw))
+	if id == "" {
+		t.Fatalf("a question has no reportId: %s", raw)
+	}
+	if res, _ = h.callTool("message_agent", map[string]any{"text": "Red it is", "settles": []string{id}}); res.IsError {
+		t.Fatalf("settling it = %+v", res)
+	}
+	if waiting, err = srv.Store().UnsentCrewReports(ctx); err != nil || len(waiting) != 3 ||
+		!strings.Contains(string(waiting[1].Payload), `"reportId":"`+id+`"`) || !strings.Contains(string(waiting[2].Payload), `"settles":["`+id+`"]`) {
+		t.Fatalf("waiting for the hub = %+v, %v", waiting, err)
+	}
+	if res, _ = h.callTool("message_agent", map[string]any{"text": "Red it is", "settles": []string{"msg:1"}}); !res.IsError {
+		t.Error("an ID that isn't a question's was taken")
 	}
 	res, _ = h.callTool("message_agent", map[string]any{"to": "thr_other", "text": "Psst"})
 	if !res.IsError {

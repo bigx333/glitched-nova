@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"glitched-nova/internal/protocol"
 )
 
@@ -80,6 +82,7 @@ func (s *Server) registerOrchestrationTools() {
 			"text":     strSchema("Alias for message."),
 			"state":    enumSchema("string", "Reporter state for upward/peer status updates. Defaults to 'working'.", "working", "final", "needs_you"),
 			"delivery": enumSchema("string", "Delivery mode if target thread is busy. Defaults to 'auto': your Captain or the thread that started you gets a question (needs_you) within its turn, and other reports once that ends; any other thread gets the message within its turn.", "auto", "queue", "steer", "interrupt"),
+			"settles":  strArraySchema("The reportId of each of your earlier needs_you reports to the same thread that was answered elsewhere or no longer matters. One that is still unread is then dropped, so say in the message what the question was and how it was settled."),
 		}),
 		s.handleMessageAgent,
 	)
@@ -722,6 +725,7 @@ type messageAgentResponse struct {
 	Upward             bool                        `json:"upward"`
 	State              string                      `json:"state"`
 	NotificationItemID string                      `json:"notificationItemId,omitempty"`
+	ReportID           string                      `json:"reportId,omitempty"` // of a question, for settles
 	Result             *protocol.MessageSendResult `json:"result,omitempty"`
 }
 
@@ -816,13 +820,16 @@ func (s *Server) resolveThreadRef(ctx context.Context, ref string) (*protocol.Th
 	return nil, fmt.Errorf("thread %q not found", ref)
 }
 
+const reportIDPrefix = "rep_"
+
 func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
-		To       string `json:"to"`
-		Message  string `json:"message"`
-		Text     string `json:"text"`
-		State    string `json:"state"`
-		Delivery string `json:"delivery"`
+		To       string   `json:"to"`
+		Message  string   `json:"message"`
+		Text     string   `json:"text"`
+		State    string   `json:"state"`
+		Delivery string   `json:"delivery"`
+		Settles  []string `json:"settles"`
 	}](raw)
 	if err != nil {
 		return nil, err
@@ -843,6 +850,15 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 	delivery := strings.ToLower(strings.TrimSpace(args.Delivery))
 	if delivery != "" && delivery != "auto" && delivery != "queue" && delivery != "steer" && delivery != "interrupt" {
 		return nil, errInvalidArgs("delivery %q must be one of auto, queue, steer, interrupt", delivery)
+	}
+	for _, id := range args.Settles {
+		if !strings.HasPrefix(id, reportIDPrefix) {
+			return nil, errInvalidArgs("settles takes the reportId that message_agent returned for a needs_you report, not %q", id)
+		}
+	}
+	reportID := ""
+	if state == "needs_you" {
+		reportID = reportIDPrefix + uuid.NewString()
 	}
 
 	threadID, err := s.requireThreadID()
@@ -890,6 +906,8 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 		State:        state,
 		Summary:      body,
 		Delivery:     delivery,
+		ReportID:     reportID,
+		Settles:      args.Settles,
 	})
 	var (
 		sendRes            *protocol.MessageSendResult
@@ -931,6 +949,9 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 		sendRes = &resCopy
 		notificationItemID = notifyRes.Item.ID
 	}
+	if notificationItemID == "" || target.ID != current.CaptainID && target.ID != current.ParentThreadID {
+		reportID = "" // Only news of crew can be settled.
+	}
 
 	return messageAgentResponse{
 		FromThreadID:       current.ID,
@@ -940,6 +961,7 @@ func (s *Server) handleMessageAgent(ctx context.Context, raw json.RawMessage) (a
 		Upward:             upward,
 		State:              state,
 		NotificationItemID: notificationItemID,
+		ReportID:           reportID,
 		Result:             sendRes,
 	}, nil
 }

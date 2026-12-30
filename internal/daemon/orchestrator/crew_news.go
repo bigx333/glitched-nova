@@ -62,7 +62,7 @@ func (e *Engine) reportNews(ctx context.Context, from protocol.Thread, p AgentNo
 		return res, err
 	}
 	if err = e.keepNews(ctx, "msg:"+uuid.NewString(), from.ID, p.TargetThreadID, CrewReportPayload{CaptainID: from.CaptainID, Shown: true, Message: &protocol.ThreadNotifyParams{
-		FromTitle: p.FromTitle, State: p.State, Status: p.Status, Summary: p.Summary, Delivery: p.Delivery}}); err != nil {
+		FromTitle: p.FromTitle, State: p.State, Status: p.Status, Summary: p.Summary, Delivery: p.Delivery, ReportID: p.ReportID, Settles: p.Settles}}); err != nil {
 		return res, err
 	}
 	e.noteFinalReport(from, p.TargetThreadID, p.State)
@@ -259,13 +259,25 @@ func (e *Engine) unreadNewsLocked(ctx context.Context, target protocol.Thread) (
 	if err != nil {
 		return nil, err
 	}
+	payloads := make([]CrewReportPayload, len(rows))
+	settled := map[string]bool{} // questions, by the thread that has them
+	for i, r := range rows {
+		_ = json.Unmarshal(r.Payload, &payloads[i])
+		if m := payloads[i].Message; m != nil {
+			for _, id := range m.Settles {
+				settled[r.ThreadID+"\n"+id] = true
+			}
+		}
+	}
 	var out []newsEntry
 	last := map[string]int{}
-	for _, r := range rows {
+	for i, r := range rows {
 		n := newsEntry{ids: []string{r.ID}, from: r.ThreadID, steered: steered[r.ID]}
-		var p CrewReportPayload
-		_ = json.Unmarshal(r.Payload, &p)
-		key := r.ID
+		p, key := payloads[i], r.ID
+		if m := p.Message; m != nil && m.State == "needs_you" && settled[r.ThreadID+"\n"+m.ReportID] && !n.steered {
+			e.markNewsRead(ctx, target.ID, n.ids) // The report that settles it is news of its own.
+			continue
+		}
 		switch {
 		case p.Run != nil:
 			p.Run.CrewThreadID = r.ThreadID

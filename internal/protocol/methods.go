@@ -877,6 +877,10 @@ type ThreadNotifyParams struct {
 	Status       string `json:"status,omitempty"`
 	Summary      string `json:"summary,omitempty"`
 	Delivery     string `json:"delivery,omitempty"`
+	// ReportID is what later reports of the same thread name in Settles, so that
+	// a question which nobody has read yet isn't told anymore.
+	ReportID string   `json:"reportId,omitempty"`
+	Settles  []string `json:"settles,omitempty"`
 }
 
 type ThreadNotifyResult struct {
