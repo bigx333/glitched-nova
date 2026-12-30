@@ -143,10 +143,10 @@ func (s Setup) writeSystemConfig(lookup func(string) (string, bool)) error {
 	if machine != "" && slices.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(off)) {
 		want += "\tpath = " + gitQuote(machine) + "\n"
 	}
-	if old, err := os.ReadFile(s.systemConfig()); err == nil && strings.HasPrefix(string(old), want) {
-		return nil // Settings after it are from "git config --system".
-	}
-	return writeFile(s.systemConfig(), want, 0o644)
+	const end = "# Below is what \"git config --system\" added.\n"
+	old, _ := os.ReadFile(s.systemConfig())
+	_, added, _ := strings.Cut(string(old), end)
+	return writeFile(s.systemConfig(), want+end+added, 0o644)
 }
 
 // Env is what Install adds to the environment that getenv reads.

@@ -88,6 +88,30 @@ func TestOwnIdentityGoesBeforeTheHubs(t *testing.T) {
 	}
 }
 
+// The machine's config can be turned off between two starts, which leaves what
+// was added (CAP-147).
+func TestMachineConfigIsTurnedOffLater(t *testing.T) {
+	t.Parallel()
+	f := newFakeNovad(t, ready)
+	machine := filepath.Join(t.TempDir(), "machine")
+	if err := os.WriteFile(machine, []byte("[user]\n\temail = machine@example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := f.environ(t, nil)
+	for _, c := range []struct{ system, want string }{{machine, "machine@example.com"}, {"", ready.Email}, {machine, "machine@example.com"}} {
+		if err := f.Prepare(func(k string) (string, bool) { return map[string]string{"GIT_CONFIG_SYSTEM": c.system}[k], k == "GIT_CONFIG_SYSTEM" }); err != nil {
+			t.Fatal(err)
+		}
+		if got := runGit(t, env, "", "", "config", "user.email"); got != c.want {
+			t.Errorf("with %q: %s, want %s", c.system, got, c.want)
+		}
+		runGit(t, env, "", "", "config", "--system", "core.abbrev", "9")
+	}
+	if got := runGit(t, env, "", "", "config", "--get-all", "core.abbrev"); got != "9" {
+		t.Errorf("the added setting is %q", got)
+	}
+}
+
 // A sandbox keeps an identity while its novad is replaced, and has none left
 // once the hub has no login (CAP-147).
 func TestIdentityOfAnOlderNovad(t *testing.T) {
