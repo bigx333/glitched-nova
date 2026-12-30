@@ -201,10 +201,7 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 		return nil, false, nil
 	}
 	own := s.agentSelf(ctx)
-	mine := own.CaptainID
-	if own.Kind == protocol.ThreadKindCaptain {
-		mine = own.ID
-	}
+	mine := s.crewCaptainOf(ctx, own)
 	if mine == "" || (captainID != "" && captainID != mine) {
 		return nil, false, nil
 	}

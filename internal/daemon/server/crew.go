@@ -59,10 +59,7 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	}
 	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
 		own := s.agentSelf(ctx)
-		p.ParentThreadID, p.CaptainID = own.ID, own.CaptainID
-		if own.Kind == protocol.ThreadKindCaptain {
-			p.CaptainID = own.ID
-		}
+		p.ParentThreadID, p.CaptainID = own.ID, s.crewCaptainOf(ctx, own)
 		if p.CaptainID == "" {
 			return nil, forbidden("only a Captain and its crew can start crew")
 		}

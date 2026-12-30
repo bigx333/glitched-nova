@@ -6,6 +6,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -120,4 +121,76 @@ func TestAgentArchivesNoCrewOfOthersThatStarts(t *testing.T) {
 		t.Errorf("crew = %v", got)
 	}
 	wantOK(t, "archive by its Captain", archive(f.agent(t, f.captain.ID)))
+}
+
+// The hub takes a thread out of a crew at once. The thread's own row still names
+// the Captain until its machine has been told, and gives no rights by then.
+func TestThreadThatLeavesACrewLosesItsRights(t *testing.T) {
+	ctx := t.Context()
+	e := newAgentAccessEnv(t)
+	st := e.srv.Store()
+	create := func(id string, mode protocol.PermissionMode) {
+		t.Helper()
+		if _, err := st.CreateCrewThread(ctx, id, protocol.ThreadCreateParams{Title: id, ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: mode}, store.CrewCaptain{CaptainID: "thr_kirk", Title: "Kirk"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SaveCrewLink(ctx, store.CrewLink{ThreadID: id, HostID: "local", CaptainID: "thr_kirk", Title: id, ByHub: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create("thr_low", protocol.PermissionSupervised)
+	create("thr_free", protocol.PermissionFullAccess)
+	create("thr_mate", protocol.PermissionSupervised)
+	stop := func(from, to string) error {
+		_, err := newAgentClient(t, e.srv, from).ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: to})
+		return err
+	}
+	wantOK(t, "a stop within the crew", stop("thr_low", "thr_free"))
+	if err := st.LeaveCrewLink(ctx, "thr_low", "thr_kirk"); err != nil {
+		t.Fatal(err)
+	}
+	wantForbidden(t, "a stop by one that has left", stop("thr_low", "thr_free"))
+	_, err := newAgentClient(t, e.srv, "thr_low").CaptainCrewStart(ctx, crewParams("Painter"))
+	wantForbidden(t, "a start of crew by it", err)
+	wantOK(t, "a stop by one that has not", stop("thr_mate", "thr_free"))
+	if err := st.LeaveCrewLink(ctx, "thr_free", "thr_kirk"); err != nil {
+		t.Fatal(err)
+	}
+	wantForbidden(t, "a stop of one that has left", stop("thr_mate", "thr_free"))
+}
+
+func TestAgentPutsThreadsOnlyIntoItsOwnCrew(t *testing.T) {
+	ctx := t.Context()
+	e := newAgentAccessEnv(t)
+	st := e.srv.Store()
+	create := func(title string, p protocol.ThreadCreateParams) protocol.Thread {
+		t.Helper()
+		p.Title, p.ProjectID, p.ProviderID, p.ModelID, p.PermissionMode = title, e.project.ID, provider.MockDriverID, "mock-fast", protocol.PermissionSupervised
+		th, err := st.CreateThread(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th
+	}
+	captain := create("Captain", protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain})
+	other := create("Other", protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain})
+	mate, stranger := create("Mate", protocol.ThreadCreateParams{CaptainID: captain.ID}), create("Stranger", protocol.ThreadCreateParams{})
+	theirs, alone := create("Theirs", protocol.ThreadCreateParams{CaptainID: other.ID}), create("Alone", protocol.ThreadCreateParams{})
+	start := func(from protocol.Thread, captainID string) error {
+		_, err := newAgentClient(t, e.srv, from.ID).ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "New", ProjectID: e.project.ID, CaptainID: captainID, WorktreeMode: "checkout"})
+		return err
+	}
+	// All have the same access, so they may all send each other messages.
+	wantForbidden(t, "a thread into a crew that its creator isn't in", start(stranger, captain.ID))
+	wantForbidden(t, "a thread into another Captain's crew", start(other, captain.ID))
+	wantOK(t, "a thread into the creator's crew", start(mate, captain.ID))
+	wantOK(t, "a thread into the Captain's own crew", start(captain, captain.ID))
+
+	add := func(from, th protocol.Thread, captainID string) error {
+		_, err := newAgentClient(t, e.srv, from.ID).CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captainID, ThreadID: th.ID})
+		return err
+	}
+	wantForbidden(t, "adding to a crew that isn't its own", add(stranger, alone, captain.ID))
+	wantForbidden(t, "taking a thread out of another crew", add(captain, theirs, captain.ID))
+	wantOK(t, "adding a thread without a crew", add(captain, alone, captain.ID))
 }
