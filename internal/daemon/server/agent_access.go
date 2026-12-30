@@ -514,7 +514,7 @@ func (s *Server) holdSubagentTurn(ctx context.Context, req protocol.Request) err
 			return nil // The handler reports the missing subagent.
 		}
 		if s.isRemoteHost(target.HostID) {
-			target.PermissionMode = s.recordedMode(ctx, target.ID)
+			target = protocol.Thread{HostID: target.HostID} // The rest is what its machine says.
 		}
 	}
 	advice := "start it"

@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -160,16 +161,25 @@ func TestCrewProjectComesFromTheNamedMachine(t *testing.T) {
 
 	// Also if it was on the hub when the crew was asked for.
 	f.adapter.refusal = &sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 402, Message: "add a card"}
+	repo := initTempGitRepo(t)
+	if out, err := exec.Command("git", "-C", repo, "remote", "add", "origin", "https://github.com/acme/late.git").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	late, err := f.app.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Late", RootPath: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
 	p = crewParams("Late")
+	p.ProjectID = late.ID
 	if _, err := f.agent(t, f.captain.ID).CaptainCrewStart(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	waitLaunch(t, f.app, p.ID, protocol.LaunchFailed)
 	f.adapter.refusal = nil
-	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE projects SET id = 'other' WHERE id = ?`, Args: []any{f.project.ID}}}); err != nil {
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM projects WHERE id = ?`, Args: []any{late.ID}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := claimer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE projects SET id = ? WHERE id = ?`, Args: []any{f.project.ID, project.ID}}}); err != nil {
+	if _, err := claimer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE projects SET id = ? WHERE id = ?`, Args: []any{late.ID, project.ID}}}); err != nil {
 		t.Fatal(err)
 	}
 	made := f.adapter.nextSeq
