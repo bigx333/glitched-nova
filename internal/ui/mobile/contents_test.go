@@ -36,6 +36,9 @@ func TestPhoneContentsGoToAMessage(t *testing.T) {
 	if got := thread.NearestContents(sh.contents.at, len(sh.contents.at)-1, thread.ContentsUser); got != "u-run-25" {
 		t.Errorf("the message on screen is %q", got)
 	}
+	if _, ok := tt.Find("Question 25"); !ok || tt.HasText("Question 0") {
+		t.Errorf("the list opens elsewhere: %q", tt.Texts())
+	}
 	press(t, tt, "Agent messages")
 	wantTexts(t, tt, "Answer 25")
 	press(t, tt, "Answer 24")
@@ -94,10 +97,12 @@ func TestPhoneContentsOnlyOfALongChatOnScreen(t *testing.T) {
 	if has(st, sh) {
 		t.Error("a short chat has contents")
 	}
-	changeChat(st, tt, func() { st.NoteEarlierMessages(toolsThread) })
-	if !has(st, sh) {
-		t.Error("a chat with earlier messages has none")
-	}
+	changeChat(st, tt, func() {
+		st.NoteEarlierMessages(toolsThread)
+		if !has(st, sh) { // before the chat, all of it on screen, loads them
+			t.Error("a chat with earlier messages has none")
+		}
+	})
 
 	st, sh, tt = toolsChat(t, 390, 5, false)
 	if !has(st, sh) {

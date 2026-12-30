@@ -1089,10 +1089,12 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "contents-sheet-small", setup: galContents(320, 640, thread.ContentsUser)},
 		{name: "contents-sheet-agent-small", setup: galContents(320, 640, thread.ContentsAgent)},
 		{name: "contents-sheet-failed-small", setup: func(g *mobileGallery) {
-			g.st.Connection = state.ConnDisconnected
 			galContents(320, 640, thread.ContentsUser)(g)
-			g.settle()
-			g.sh.chatView.earlier.load()
+			g.sh.chatView.earlier.failed = state.ErrOlderMessagesOffline.Error
+		}},
+		{name: "contents-sheet-loading-small", setup: func(g *mobileGallery) {
+			galContents(320, 640, thread.ContentsUser)(g)
+			g.sh.chatView.earlier.loading = func() bool { return true }
 		}},
 
 		// Composer sheets.

@@ -85,7 +85,7 @@ type contentsLine struct {
 func renderContentsSheet(st *state.AppState, s *Shell) {
 	c := s.contents
 	closeWhenLeft(st, s, c.open, c.of)
-	Sheet(c.open, SheetSpec{Detents: []float32{0.6, 0.92}, Title: "Contents"}, func() {
+	Sheet(c.open, SheetSpec{Detents: []float32{0.78}, Title: "Contents"}, func() {
 		v := s.chatView
 		if v == nil {
 			return
