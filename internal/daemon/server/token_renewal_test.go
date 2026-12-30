@@ -31,7 +31,7 @@ type tokenBox struct {
 	t     *testing.T
 	dir   string
 	proxy *httptest.Server
-	fail  atomic.Bool // The proxy answers requests with a login with 502.
+	fail  atomic.Value // The proxy answers requests with this login with 502.
 
 	mu     sync.Mutex
 	staged string
@@ -47,7 +47,7 @@ func newTokenBox(t *testing.T) *tokenBox {
 		b.mu.Lock()
 		novad := b.novad
 		b.mu.Unlock()
-		if b.fail.Load() && r.URL.Path != "/healthz" {
+		if r.Header.Get("Authorization") == b.fail.Load() {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
@@ -304,14 +304,14 @@ func TestSandboxTokenRenewalAfterAFailedStart(t *testing.T) {
 	if first.Token != h.old || first.Next == "" || first.Next != h.box.launches()[1] {
 		t.Fatal("both tokens have to be saved")
 	}
-	h.box.onLaunch(func(run func()) { run(); h.box.fail.Store(true) })
+	h.box.onLaunch(func(run func()) { run(); h.box.fail.Store("Bearer " + first.Next) })
 	if h.start() == nil {
 		t.Fatal("the start did not fail")
 	}
-	if h.saved() != first || !h.box.fail.Load() {
+	if h.saved() != first || h.box.file() != first.Next {
 		t.Fatal("the saved tokens changed")
 	}
-	h.box.fail.Store(false)
+	h.box.fail.Store("nothing")
 	h.box.onLaunch(nil)
 	if err := h.reconnect(); err != nil {
 		t.Fatal(err)
@@ -372,12 +372,11 @@ func TestConnectWhileANewSandboxTokenIsPending(t *testing.T) {
 		t.Fatalf("a sandbox with the old token: %v, or the saved tokens changed", err)
 	}
 
-	h.box.setToken(next)
-	h.box.fail.Store(true)
+	h.box.fail.Store("Bearer " + next)
 	if h.reconnect() == nil || h.saved() != pending {
 		t.Fatal("an answer that says nothing about the token has to fail the connect and change nothing")
 	}
-	h.box.fail.Store(false)
+	h.box.fail.Store("nothing")
 
 	h.box.setToken("made-up-other-token")
 	if err := h.reconnect(); err == nil || !strings.Contains(err.Error(), "sleep and wake") || h.saved() != pending {
