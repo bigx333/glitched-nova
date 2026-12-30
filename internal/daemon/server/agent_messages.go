@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -25,8 +27,32 @@ var errSenderGone = errors.New("The sender was deleted, or the thread left the c
 // notifyOrKeep sends an agent's message to a thread on hostID, or keeps it if
 // that is a sandbox that sleeps or can't be reached.
 func (s *Server) notifyOrKeep(ctx context.Context, hostID, commandID string, p protocol.ThreadNotifyParams) (any, error) {
-	m := store.WaitingMessage{HostID: hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p, Crew: s.sharedCrew(ctx, p.FromThreadID, p.ThreadID)},
-		Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: cmp.Or(commandID, "agt_"+uuid.NewString())}}
+	return s.sendOrKeepForAgent(ctx, store.WaitingMessage{HostID: hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p},
+		Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: commandID}})
+}
+
+// messageOrKeep is notifyOrKeep for what an agent sends as the user would.
+func (s *Server) messageOrKeep(ctx context.Context, hostID, commandID string, p protocol.MessageSendParams) (_ any, err error) {
+	if strings.TrimSpace(p.Text) == "" && len(p.AttachmentIDs) == 0 {
+		return nil, fmt.Errorf("%w: message text or attachment is required", store.ErrInvalidInput)
+	}
+	from := agentThreadFromContext(ctx)
+	if strings.TrimSpace(string(p.PermissionMode)) != "" { // By what the hub knows. Its machine is asked when it is awake.
+		if p.PermissionMode, err = enforceServerPermissionCeiling(s.remoteCeiling(ctx, p.ThreadID, protocol.PermissionFullAccess), p.PermissionMode); err != nil {
+			return nil, err
+		}
+	}
+	link, _ := s.store.CrewLink(ctx, from)
+	sender, _ := s.captain(ctx, from)
+	p.CommandID, p.ThreadID, p.MayAskUser = commandID, strings.TrimSpace(p.ThreadID), false
+	return s.sendOrKeepForAgent(ctx, store.WaitingMessage{HostID: hostID, Params: p, Agent: &store.AgentMessage{Message: true, ThreadNotifyParams: protocol.ThreadNotifyParams{
+		ThreadID: p.ThreadID, FromThreadID: from, FromTitle: cmp.Or(sender.Title, link.Title), Summary: p.Text, Delivery: strings.ToLower(strings.TrimSpace(p.Delivery))}}})
+}
+
+func (s *Server) sendOrKeepForAgent(ctx context.Context, m store.WaitingMessage) (any, error) {
+	hostID, p := m.HostID, m.Agent.ThreadNotifyParams
+	m.Agent.Crew = s.sharedCrew(ctx, p.FromThreadID, p.ThreadID)
+	m.Params.CommandID = cmp.Or(m.Params.CommandID, "agt_"+uuid.NewString())
 	if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil {
 		return nil, err
 	} else if h.Kind != protocol.HostKindSandbox {
@@ -63,14 +89,34 @@ func (s *Server) notifyOrKeep(ctx context.Context, hostID, commandID string, p p
 }
 
 func (s *Server) sendAgentMessage(ctx context.Context, m *store.WaitingMessage) (any, error) {
+	if m.Agent.Message {
+		p := m.Params
+		p.Delivery = m.Agent.Delivery
+		return s.sendToHostForAgent(ctx, m.HostID, p)
+	}
 	return s.hosts.ProxyCommand(ctx, m.HostID, protocol.MethodThreadNotify, m.Params.CommandID, m.Agent.ThreadNotifyParams)
 }
 
+// sendToHostForAgent is sendToHost, but gives the thread no more access than it has.
+func (s *Server) sendToHostForAgent(ctx context.Context, hostID string, p protocol.MessageSendParams) (_ any, err error) {
+	if strings.TrimSpace(string(p.PermissionMode)) != "" {
+		var cur protocol.Thread
+		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &cur); err != nil {
+			return nil, err
+		}
+		if p.PermissionMode, err = enforceServerPermissionCeiling(s.remoteCeiling(ctx, p.ThreadID, cur.PermissionMode), p.PermissionMode); err != nil {
+			return nil, err
+		}
+	}
+	return s.sendToHost(ctx, hostID, p)
+}
+
 // keepAgentMessage keeps m, unless the same one from the same sender waits.
-func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (res protocol.ThreadNotifyResult, err error) {
+func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (any, error) {
+	var res protocol.ThreadNotifyResult
 	ctx = context.WithoutCancel(ctx)
 	m.Shown = protocol.QueuedMessage{ID: m.Params.CommandID, ThreadID: m.Params.ThreadID, Mode: protocol.QueuedMessageModeWaiting, CreatedAt: time.Now().UTC(),
-		Text: "From " + cmp.Or(m.Agent.FromTitle, m.Agent.FromThreadID, "an agent") + ": " + m.Agent.Summary}
+		Text: "From " + cmp.Or(m.Agent.FromTitle, m.Agent.FromThreadID, "an agent") + ": " + m.Agent.Summary, Attachments: s.attachmentsOf(ctx, m.Params.AttachmentIDs)}
 	unlock, err := s.engine.LockThread(ctx, m.Params.ThreadID)
 	if err != nil {
 		return res, err
@@ -78,7 +124,10 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 	s.waiting.mu.Lock()
 	waiting, err := s.store.WaitingMessages(ctx, m.Params.ThreadID)
 	i := slices.IndexFunc(waiting, func(w store.WaitingMessage) bool {
-		return w.Agent != nil && w.Agent.ThreadNotifyParams == m.Agent.ThreadNotifyParams && (!m.Agent.Notice || w.Params.CommandID == m.Params.CommandID)
+		id := w.Params.CommandID
+		w.Params.CommandID = m.Params.CommandID
+		return w.Agent != nil && w.Agent.ThreadNotifyParams == m.Agent.ThreadNotifyParams && reflect.DeepEqual(w.Params, m.Params) &&
+			w.Agent.Message == m.Agent.Message && (!m.Agent.Notice || id == m.Params.CommandID)
 	})
 	if i >= 0 && m.Agent.Sent && !waiting[i].Agent.Sent {
 		err = s.store.WaitingMessageSentAs(ctx, waiting[i].Params.CommandID, m.Params.CommandID)
@@ -98,6 +147,9 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 	res.Item = protocol.TurnItem{ID: m.Shown.ID, ThreadID: m.Shown.ThreadID, Kind: protocol.TurnItemKindNotification, CreatedAt: m.Shown.CreatedAt,
 		Title: "Kept until " + s.machineName(ctx, m.HostID) + " is awake. Don't send it again: you are told if it can't be delivered."}
 	res.Result.Queued = &m.Shown
+	if m.Agent.Message {
+		return res.Result, nil
+	}
 	return res, nil
 }
 
