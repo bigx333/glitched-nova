@@ -65,7 +65,7 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 			params.CacheOnly = true
 			read = cache.FetchHubCachedMessages
 		}
-		hub := st.HubEpoch()
+		hub, reading := st.HubEpoch(), st.StartMessageRead(src.threadID)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
@@ -81,6 +81,13 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 					}
 					return
 				}
+				switch reading.Age(res) {
+				case state.PageObsolete:
+					h.reload()
+					return
+				case state.PageOld, state.PageRemoved:
+					return
+				}
 				have := len(st.MessagesFor(src.threadID))
 				if st.UpToDate(src.threadID, res) || have > 0 && src.asleep && !hasHistory(res) {
 					if res.HasMore && have <= params.Limit {
@@ -89,7 +96,7 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 					return
 				}
 				h.hasMore.Set(res.HasMore)
-				st.ApplyMessageList(src.threadID, res)
+				reading.Apply(res)
 			})
 		}()
 	}
