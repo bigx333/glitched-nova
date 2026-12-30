@@ -99,6 +99,7 @@ type crewPageInfo struct {
 	missing int    // crew that no roster has yet
 	away    bool   // see state.ReadsDeferred
 	members string // see state.LoadArchivedCrew
+	done    bool   // whether archived crew are listed now
 
 	direct                      int // of subs, those that the thread started itself
 	subsLoaded                  bool
@@ -134,7 +135,7 @@ func newCrewPageView(st *state.AppState, list *state.CrewList, ch *threadChildre
 			v.crew = append(v.crew, crewItem(st, r))
 		}
 		v.head, v.foot = crewHeadAndFoot(cv)
-		if v.head.filter == state.CrewDone || !v.head.showFilter {
+		if v.done = v.head.filter == state.CrewDone || !v.head.showFilter; v.done {
 			v.archiveErr = archived.Err
 		}
 		if len(v.crew) == 0 && !v.head.showFilter {
@@ -183,18 +184,23 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 	type fetchKey struct {
 		rev, seq uint64
 		members  string
+		done     bool
 		away     bool
 	}
 	ui.Watch(func() fetchKey {
 		rev := st.Track(state.DomainThreads, state.DomainData)
-		return fetchKey{rev, st.ThreadsSeq, view.Get().members, view.Get().away}
-	}, func(now, _ fetchKey) {
+		v := view.Get()
+		return fetchKey{rev, st.ThreadsSeq, v.members, v.done, v.away}
+	}, func(now, was fetchKey) {
 		if now.away {
 			ch.seq, fresh = stale, true // also what a call from before brings
 			return
 		}
 		if ch.seq != now.seq || !ch.loaded && ch.err == "" {
 			ch.load(st, threadID)
+		}
+		if now.done && (!was.done || now.seq != was.seq) {
+			fresh = true // One may be back that no list has.
 		}
 		st.LoadArchivedCrew(threadID, now.members, fresh)
 		fresh = fresh && now.members == ""

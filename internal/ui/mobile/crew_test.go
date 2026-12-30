@@ -91,7 +91,7 @@ func TestCrewOfOneCaptain(t *testing.T) {
 			a.tap("Back")
 			a.wantRows("back", "done gone helper deep")
 
-			// Crew only become archived by leaving, so nothing else asks again.
+			// It asks again when the hub's threads change, but not when one is edited.
 			lists := crewCalls(be, protocol.MethodThreadList)
 			a.set("busy", func(t *protocol.Thread) { t.Title = "busier" })
 			if n := crewCalls(be, protocol.MethodThreadList); n != lists {
@@ -231,6 +231,26 @@ func TestArchivedCrewBroughtBack(t *testing.T) {
 	if th, ok := a.st.KnownThread("gone"); !ok || th.Archived || len(a.st.ArchivedCrewOf("cap-1").List) != 0 {
 		t.Errorf("%+v, archived crew %v", th, a.st.ArchivedCrewOf("cap-1").List)
 	}
+}
+
+// One that was brought back elsewhere may be in no list that the hub sends, as
+// they are capped, and the Captain's crew are the same as before.
+func TestArchivedCrewBroughtBackUnlisted(t *testing.T) {
+	a, be := openCrewPhone(t, 390)
+	a.tap("Crew of Release Captain")
+	a.tap("Done crew, 2")
+	be.mu.Lock()
+	for i := range be.archivedCrew {
+		be.archivedCrew[i].Archived = false
+	}
+	be.mu.Unlock()
+	a.st.ThreadsSeq++
+	a.st.Touch(state.DomainThreads)
+	for range 5 {
+		time.Sleep(4 * time.Millisecond)
+		a.settle()
+	}
+	a.wantRows("brought back", "done helper deep")
 }
 
 func TestCaptainRowKeepsWhatMatters(t *testing.T) {
