@@ -1301,6 +1301,41 @@ func (m *Manager) ConnectedPeerClient(hostID string) *client.Client {
 	return pc.client
 }
 
+// currentURL is where host answers now, without opening a tunnel to it.
+func (m *Manager) currentURL(host protocol.Host) (string, *peerConn, error) {
+	m.mu.RLock()
+	pc := m.peers[host.ID]
+	m.mu.RUnlock()
+	if pc != nil && strings.TrimSpace(pc.httpURL) != "" {
+		return pc.httpURL, pc, nil
+	}
+	if host.Transport == protocol.HostTransportSSH {
+		if existing, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(existing.HTTPURL) != "" {
+			return existing.HTTPURL, pc, nil
+		}
+		return "", pc, errors.New("hosts: ssh tunnel not connected")
+	}
+	httpURL, _, err := resolveEndpoints(host)
+	return httpURL, pc, err
+}
+
+// VerifiedEndpoint returns where hostID answers now and how to send it a token,
+// once its identity is verified. It doesn't connect.
+func (m *Manager) VerifiedEndpoint(ctx context.Context, hostID string) (httpURL string, extraHeaders map[string]string, tokenHeader string, err error) {
+	host, err := m.loadHost(ctx, strings.TrimSpace(hostID))
+	if err != nil {
+		return "", nil, "", err
+	}
+	if httpURL, _, err = m.currentURL(host); err != nil {
+		return "", nil, "", err
+	}
+	if _, extraHeaders, tokenHeader, err = m.lookupSecret(host.ID, host); err != nil {
+		return "", nil, "", err
+	}
+	_, _, err = m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders)
+	return httpURL, extraHeaders, tokenHeader, err
+}
+
 // ProbeHostHealth probes GET /healthz on hostID without opening a WebSocket
 // connection or waking a stopped sandbox.
 func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.HealthStatus, error) {
@@ -1336,24 +1371,9 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 		return protocol.HealthStatus{}, errors.New("hosts: sandbox host is stopped")
 	}
 
-	var httpURL string
-	m.mu.RLock()
-	pc := m.peers[host.ID]
-	m.mu.RUnlock()
-	if pc != nil && strings.TrimSpace(pc.httpURL) != "" {
-		httpURL = pc.httpURL
-	} else if host.Transport == protocol.HostTransportSSH {
-		if existing, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(existing.HTTPURL) != "" {
-			httpURL = existing.HTTPURL
-		} else {
-			return protocol.HealthStatus{}, errors.New("hosts: ssh tunnel not connected")
-		}
-	} else {
-		var rerr error
-		httpURL, _, rerr = resolveEndpoints(host)
-		if rerr != nil {
-			return protocol.HealthStatus{}, rerr
-		}
+	httpURL, pc, err := m.currentURL(host)
+	if err != nil {
+		return protocol.HealthStatus{}, err
 	}
 
 	_, extraHeaders, _, _ := m.lookupSecret(host.ID, host)

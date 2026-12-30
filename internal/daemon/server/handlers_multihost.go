@@ -952,7 +952,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
 				_, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
 				probeCancel()
-				if herr == nil {
+				if herr == nil && !s.lockedOut(ctx, inst.HostID) {
 					alreadyHealthy = true
 					hasToken = true
 					// Preserve the saved novad proxy URLs instead of overwriting them
@@ -1477,6 +1477,28 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
 
+// lockedOut reports whether the novad of a sandbox refuses every token that the
+// hub has for it, so that only a bootstrap helps. An unclear answer is not a
+// reason to restart a novad that runs well.
+func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	httpURL, headers, tokenHeader, err := s.hosts.VerifiedEndpoint(ctx, hostID)
+	if err != nil {
+		return false
+	}
+	settled, err := s.settleSandboxToken(ctx, hostID, httpURL, headers, tokenHeader)
+	if err != nil || settled != "" {
+		return errors.Is(err, hosts.ErrTokenRefused)
+	}
+	saved, _, _, err := s.hostSecrets.Lookup(hostID)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	accepted, err := sandbox.AcceptsToken(ctx, sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}, saved)
+	return err == nil && !accepted
+}
+
 // sandboxBootstrapEnv tells the novad of a managed sandbox to ask this hub for
 // the GitHub login when git or gh needs it. The login itself is not passed: it
 // would outlive a sign-out, and the preference being turned off.
@@ -1917,7 +1939,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
 		cancel()
-		if err == nil && health.Ready {
+		if err == nil && health.Ready && !s.lockedOut(ctx, host.ID) {
 			return host, nil
 		}
 	}

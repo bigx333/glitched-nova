@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -171,6 +172,7 @@ type savedToken struct {
 type tokenHub struct {
 	t      *testing.T
 	box    *tokenBox
+	hub    *server.Server
 	path   string
 	cli    *client.Client
 	hostID string
@@ -190,6 +192,7 @@ func newTokenHub(t *testing.T) *tokenHub {
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
 	seedMockBoatOAuth(t, secrets, "boat_renewal")
 	hub := startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, h.box), NovadBinaryPath: stubNovadBinary(t)})
+	h.hub = hub
 	h.cli = newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
 	created, err := h.cli.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "old"})
 	if err != nil || created.Host == nil {
@@ -389,6 +392,70 @@ func TestConnectWhileANewSandboxTokenIsPending(t *testing.T) {
 	h.renewed()
 	if h.saved().Token != next {
 		t.Error("the pending token was replaced by another")
+	}
+}
+
+// resumeOutside is a sleep and a resume that Nova only hears of later. The
+// sandbox's novad survives them.
+func (h *tokenHub) resumeOutside() {
+	h.t.Helper()
+	for _, change := range []func(context.Context, map[string]string, string) (protocol.SandboxInstance, error){h.box.Stop, h.box.Start} {
+		if _, err := change(h.t.Context(), nil, h.id); err != nil {
+			h.t.Fatal(err)
+		}
+		h.hub.ReapIdleSandboxesOnceForTest(h.t.Context(), time.Now())
+	}
+	host, err := h.hub.Store().GetHost(h.t.Context(), h.hostID)
+	if err != nil || !host.Sandbox.NeedsBootstrap {
+		h.t.Fatalf("the resume was not noticed: %+v, %v", host, err)
+	}
+}
+
+// novad answers its health check, but it has neither token of the hub.
+func TestStartAndWakeHealALockedOutHub(t *testing.T) {
+	for _, way := range []string{"start", "wake"} {
+		for _, saved := range []savedToken{{Token: "made-up-old"}, {Token: "made-up-old", Next: "made-up-next"}, {Token: "made-up-kept", Renewed: true}} {
+			t.Run(fmt.Sprintf("%s, pending %v, renewed %v", way, saved.Next != "", saved.Renewed), func(t *testing.T) {
+				h := newTokenHub(t)
+				h.save(saved)
+				var err error
+				if way == "start" {
+					err = h.start()
+				} else {
+					h.resumeOutside()
+					_, err = h.cli.HostConnect(t.Context(), h.hostID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.renewed()
+				if got := h.saved().Token; saved.Next != "" && got != saved.Next || saved.Renewed && got != saved.Token {
+					t.Error("the sandbox got another token than the one that was meant for it")
+				}
+				if n := len(h.box.launches()); n != 2 {
+					t.Errorf("%d launches of novad, want 2", n)
+				}
+			})
+		}
+	}
+}
+
+// A novad that runs is not restarted if it takes the token, or if its answer
+// says nothing about the token.
+func TestStartAndWakeKeepANovadThatRuns(t *testing.T) {
+	h := newTokenHub(t)
+	for _, fail := range []string{"nothing", "Bearer " + h.old} {
+		h.box.fail.Store(fail)
+		if err := h.start(); err != nil {
+			t.Errorf("start: %v", err)
+		}
+		h.resumeOutside()
+		if _, err := h.cli.HostConnect(t.Context(), h.hostID); (err == nil) != (fail == "nothing") {
+			t.Errorf("connect while the proxy fails for %q: %v", strings.TrimSuffix(fail, h.old), err)
+		}
+	}
+	if n := len(h.box.launches()); n != 1 || h.saved() != (savedToken{Token: h.old}) {
+		t.Errorf("%d launches of novad, want 1, or the saved tokens changed", n)
 	}
 }
 
