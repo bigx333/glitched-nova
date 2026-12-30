@@ -80,11 +80,9 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 		if df, _ := isNovadOf(p.Pid, dataDir); portOf(df.listen) == portOf(listenAddr) {
 			status = askNovad(ctx, listenAddr, token)
 		}
-		switch status {
-		case http.StatusOK:
+		if status == http.StatusOK {
 			return true, lock, nil
-		case http.StatusUnauthorized, http.StatusForbidden:
-		default:
+		} else if status != http.StatusUnauthorized && status != http.StatusForbidden {
 			return false, lock, errors.New("Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it.")
 		}
 	}
@@ -104,11 +102,10 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 		return false, lock, err
 	}
 	dir, err := os.Open(filepath.Dir(tokenFile))
-	if err != nil {
-		return false, lock, err
+	if err == nil {
+		err = errors.Join(dir.Sync(), dir.Close()) // or a loss of power could bring the old token back
 	}
-	defer dir.Close()
-	return false, lock, dir.Sync() // or a loss of power could bring the old token back
+	return false, lock, err
 }
 
 func lockWithin(d time.Duration, dir string) (*lifecycle.InstanceLock, error) {
@@ -164,8 +161,7 @@ func novadsOf(dataDir string) (found []*os.Process, err error) {
 	return found, err
 }
 
-// isNovadOf reads the arguments as novad does. A process that has ended, but
-// that nobody has waited for, has none.
+// isNovadOf reads the arguments as novad does. A process that has ended has none.
 func isNovadOf(pid int, dataDir string) (df daemonFlags, ok bool) {
 	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)) // ends in " (deleted)" after an update
 	raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))

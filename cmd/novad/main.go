@@ -242,10 +242,7 @@ func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
 	}
 	lock, err := lifecycle.AcquireLock(paths.DataDir)
 	if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
-		return &cliExitError{
-			code: lifecycle.ExitCodeAlreadyOwned,
-			err:  fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err),
-		}
+		return &cliExitError{code: lifecycle.ExitCodeAlreadyOwned, err: fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err)}
 	} else if err != nil {
 		return err
 	}

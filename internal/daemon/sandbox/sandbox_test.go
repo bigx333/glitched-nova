@@ -883,7 +883,7 @@ func (m *mockBootstrapAdapter) Exec(_ context.Context, _ map[string]string, _ st
 		return protocol.SandboxExecResult{Stdout: tokenStaged + "\n"}, nil
 	}
 	if strings.Contains(params.Command, ".result") {
-		return protocol.SandboxExecResult{Stdout: cmp.Or(m.startResult, startReplaced), ExitCode: m.startExit, TimedOut: m.startExit == 124}, nil
+		return protocol.SandboxExecResult{Stdout: cmp.Or(m.startResult, "replaced"), ExitCode: m.startExit, TimedOut: m.startExit == 124}, nil
 	}
 	return protocol.SandboxExecResult{ExitCode: 0}, nil
 }

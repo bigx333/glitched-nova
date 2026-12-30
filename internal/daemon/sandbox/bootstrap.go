@@ -164,12 +164,6 @@ func BootstrapNovadWithEnv(
 // tokenStaged is how the command that writes novad's token confirms it.
 const tokenStaged = "nova-token-staged"
 
-// The good results of takeOver in cmd/novad.
-const (
-	startKept     = "kept"
-	startReplaced = "replaced"
-)
-
 func bootstrapNovad(
 	ctx context.Context,
 	adapter Adapter,
@@ -340,7 +334,7 @@ func bootstrapNovad(
 		Command:        fmt.Sprintf(`f=%s.result; i=0; while [ ! -e "$f" ] && [ $i -lt 450 ]; do i=$((i+1)); sleep 0.2; done; cat "$f" && rm -f "$f"`, staged),
 		TimeoutSeconds: 100,
 	})
-	if out := strings.TrimSpace(result.Stdout); err == nil && (result.TimedOut || result.ExitCode != 0 || out != startKept && out != startReplaced) {
+	if out := strings.TrimSpace(result.Stdout); err == nil && (result.TimedOut || result.ExitCode != 0 || out != "kept" && out != "replaced") {
 		if out == "" {
 			out = "no result; novad.log tail: " + readRemoteNovadLogTail(ctx, adapter, creds, inst.ID)
 		}
@@ -1111,8 +1105,7 @@ func waitForNovadHealth(
 			lastErr = mergeProbeErr(deadlineCtx, lastErr, err)
 		} else {
 			res, err := adapter.Exec(deadlineCtx, creds, sandboxID, protocol.SandboxExecParams{
-				// novad runs with the token in this file. "[" is no program, so
-				// no arguments show it.
+				// novad runs with the token in this file. "[" is no program with arguments to read.
 				Command: fmt.Sprintf(
 					`[ "$(cat %s/remote-token)" = "$%s" ] && { curl -fsS http://127.0.0.1:%d/healthz 2>/dev/null || wget -qO- http://127.0.0.1:%d/healthz; }`,
 					remoteNovadData, lifecycle.EnvRemoteToken, port, port,
