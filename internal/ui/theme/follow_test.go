@@ -25,16 +25,19 @@ func TestInksAreToldApart(t *testing.T) {
 
 func TestFollowKeepsToTheTheme(t *testing.T) {
 	light, dark := LightPalette(style.Color{}), DarkPalette(style.Color{})
-	fixed := style.Hex("#123456")
-	var fromLight, fromDark, other func() style.Color
+	var fromLight, fromDark func() style.Color
 	tt := ui.NewTester(func() {
 		ApplyTheme(false, style.Color{})
-		fromLight, fromDark, other = Follow(light.TextSecondary), Follow(dark.DangerInk), Follow(fixed)
+		fromLight, _ = Follow(light.TextSecondary)
+		fromDark, _ = Follow(dark.DangerInk)
+		if _, ok := Follow(style.Hex("#123456")); ok {
+			t.Error("a color that isn't the theme's follows it")
+		}
 		ui.Button("Dark").OnClick(func() { ApplyTheme(true, style.Color{}) })
 	}, 200, 200)
 	check := func(p Palette) {
 		t.Helper()
-		if got := []style.Color{fromLight(), fromDark(), other()}; got[0] != p.TextSecondary || got[1] != p.DangerInk || got[2] != fixed {
+		if got := []style.Color{fromLight(), fromDark()}; got[0] != p.TextSecondary || got[1] != p.DangerInk {
 			t.Errorf("dark %v: %v", p.Dark, got)
 		}
 	}
@@ -50,7 +53,8 @@ func BenchmarkFollow(b *testing.B) {
 	p := LightPalette(style.Color{})
 	ui.NewTester(func() {
 		for b.Loop() {
-			Follow(p.DiffDel)()
+			ink, _ := Follow(p.DiffDel)
+			ink()
 		}
 	}, 10, 10)
 }

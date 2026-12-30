@@ -25,8 +25,8 @@ var inks = []func(Palette) style.Color{
 
 // Follow returns a binding that keeps col, a text color read from a Palette, to
 // the theme: it is that color of the palette there is. The one it was read from
-// may be of the other appearance. Any other color stays as it is.
-func Follow(col style.Color) func() style.Color {
+// may be of the other appearance. It returns false for any other color.
+func Follow(col style.Color) (func() style.Color, bool) {
 	c := ui.Current()
 	now := ui.Untrack(func() Palette { return PaletteFromContext(c) })
 	ink := inkOf(col, now)
@@ -34,9 +34,9 @@ func Follow(col style.Color) func() style.Color {
 		ink = inkOf(col, paletteOf(themeColors{dark: !now.Dark, accent: now.Accent}))
 	}
 	if ink == nil {
-		return func() style.Color { return col }
+		return nil, false
 	}
-	return func() style.Color { return ink(PaletteFromContext(c)) }
+	return func() style.Color { return ink(PaletteFromContext(c)) }, true
 }
 
 // inkOf returns which of p's inks col is, or nil.

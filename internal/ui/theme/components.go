@@ -172,7 +172,9 @@ func Icon(sfName string, size float32, color s.Color) ui.Element {
 		Color(color).
 		Weight(sfsymbols.Medium).
 		Fallback(fallbackFor(sfName))
-	ui.Watch(Follow(color), func(now, _ s.Color) { icon.Color(now) })
+	if ink, ok := Follow(color); ok {
+		ui.Watch(ink, func(now, _ s.Color) { icon.Color(now) })
+	}
 	return icon.Element
 }
 

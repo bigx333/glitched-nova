@@ -146,7 +146,10 @@ func (s TextStyle) Apply(el ui.Element) ui.Element {
 
 func labelColorAttr(s TextStyle, col mygostyle.Color) mygostyle.Attr {
 	if col != (mygostyle.Color{}) {
-		return mygostyle.TextColor(theme.Follow(col))
+		if ink, ok := theme.Follow(col); ok {
+			return mygostyle.TextColor(ink)
+		}
+		return mygostyle.TextColor(col)
 	}
 	return mygostyle.TextColor(func() mygostyle.Color {
 		p := theme.Current()
