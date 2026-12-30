@@ -10,9 +10,13 @@ import (
 // with a "/" in it, which must not look like a port and a path.
 var addressLogin = regexp.MustCompile(`^((?:(?i:remote):\s*)?([A-Za-z][A-Za-z0-9+.-]*)://)([^/?#:@\[]*)(?:[^/?#]*|:\d*[^\d/?#@].*?)@`)
 
+// webQuery matches a web address with a query or fragment. Elsewhere "?" and "#"
+// are part of the path.
+var webQuery = regexp.MustCompile(`^((?i:remote:\s*)?(?i:https?)://[^?#]*)[?#].*`)
+
 // WithoutLogin returns the address of a repository without the user name and
-// password or token in it, and without a query and fragment, which can hold one
-// too. The user of an ssh address stays: git needs it, and it is no secret.
+// password or token in it. A web address also loses its query and fragment, which
+// can hold one. The user of an ssh address stays: git needs it, and it is no secret.
 func WithoutLogin(address string) string {
 	if m := addressLogin.FindStringSubmatch(address); m != nil {
 		if strings.Contains(strings.ToLower(m[2]), "ssh") {
@@ -20,10 +24,7 @@ func WithoutLogin(address string) string {
 		}
 		address = m[1] + address[len(m[0]):]
 	}
-	if i := strings.IndexAny(address, "?#"); i >= 0 && strings.Contains(address[:i], "://") {
-		return address[:i]
-	}
-	return address
+	return webQuery.ReplaceAllString(address, "$1")
 }
 
 // What is decoded may come from an older novad, or be saved by one, with a login.

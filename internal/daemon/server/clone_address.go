@@ -34,9 +34,9 @@ func (s *Server) cloneAddress(ctx context.Context, p protocol.Project) string {
 	}
 	saved, _ := s.store.ProjectCloneAddress(ctx, p.ID)
 	if p.RootPath != "" && s.git != nil && !s.isRemoteHost(p.HostID) {
-		// Its folder has the login, if there is one, for the same repository.
+		// Saved without a login, as its folder may have it.
 		origin, _ := s.git.RunText(ctx, p.RootPath, git.PriorityInteractive, nil, "config", "--get", "remote.origin.url")
-		if bare := protocol.WithoutLogin(origin); bare != origin && bare == protocol.WithoutLogin(saved) {
+		if bare := protocol.WithoutLogin(origin); bare != origin && bare == saved {
 			return origin
 		}
 	}

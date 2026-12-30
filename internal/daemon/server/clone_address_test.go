@@ -84,8 +84,11 @@ func TestOnlyACloneGetsTheLoginOfAnAddress(t *testing.T) {
 			close(f.adapter.gate)
 			cli := f.client(t)
 			proj := make(t, f, cli)
-			if raw, _ := json.Marshal(proj); strings.Contains(string(raw), "fakelogin") {
-				t.Errorf("project.create gives the login away: %s", raw)
+			for _, address := range []string{loginAddress, queryAddress} {
+				var raw json.RawMessage
+				if err := cli.Call(t.Context(), protocol.MethodProjectCreate, protocol.ProjectCreateParams{Name: "other", RepoURL: address}, &raw); err != nil || strings.Contains(string(raw), "fakelogin") {
+					t.Errorf("project.create returns %s, %v", raw, err)
+				}
 			}
 			f.needLogin(t)
 			wantNoLogin(t, "before", cli, proj.ID, listsOfTheApp...)
