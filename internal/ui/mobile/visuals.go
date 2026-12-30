@@ -163,10 +163,9 @@ func renderMobileVisualSheet(st *state.AppState, s *Shell) {
 			).Children(func() {
 				ui.Dynamic(func() {
 					_ = s.track()
-					p := theme.Current()
 					title := nonEmpty(s.VisualSheetTitle, "Interactive Visual")
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(6), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
-						Label(RowTitle, title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+						Label(RowTitle, title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 						if s.VisualSheetVersion > 1 {
 							Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: fmt.Sprintf("v%d", s.VisualSheetVersion)})
 						}
@@ -204,7 +203,6 @@ func renderMobileVisualSheet(st *state.AppState, s *Shell) {
 				})
 				ui.Dynamic(func() {
 					_ = s.track()
-					p := theme.Current()
 					if wv := s.ensureVisualSheetWebView(st); wv != nil {
 						ui.WebView(wv).Key("mobile-visual-sheet-wv").Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
 						return
@@ -217,9 +215,9 @@ func renderMobileVisualSheet(st *state.AppState, s *Shell) {
 						mygostyle.Justify(mygostyle.Center),
 						mygostyle.Gap(8),
 					).Children(func() {
-						Label(RowTitle, nonEmpty(s.VisualSheetTitle, "Interactive Visual"), p.Text)
+						Label(RowTitle, nonEmpty(s.VisualSheetTitle, "Interactive Visual"), theme.Roles.Text)
 						if s.VisualSheetURL != "" {
-							Label(Mono, s.VisualSheetURL, p.TextMuted).Style(mygostyle.MaxLines(2))
+							Label(Mono, s.VisualSheetURL, theme.Roles.TextMuted).Style(mygostyle.MaxLines(2))
 						}
 					})
 				})
@@ -459,7 +457,7 @@ func renderMobileWidgetVisual(st *state.AppState, s *Shell, p theme.Palette, thr
 			if curVis.Title != "" || version > 1 {
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(6)).Children(func() {
 					if curVis.Title != "" {
-						Label(MetaStrong, curVis.Title, p.Text).Style(mygostyle.SingleLine(true))
+						Label(MetaStrong, curVis.Title, theme.Roles.Text).Style(mygostyle.SingleLine(true))
 					}
 					if version > 1 {
 						Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: fmt.Sprintf("v%d", version)})
@@ -467,7 +465,7 @@ func renderMobileWidgetVisual(st *state.AppState, s *Shell, p theme.Palette, thr
 				})
 			}
 			if curVis.Description != "" {
-				Label(Meta, curVis.Description, p.TextMuted)
+				Label(Meta, curVis.Description, theme.Roles.TextMuted)
 			}
 			if !hasSpec {
 				if errText != "" {
@@ -476,7 +474,7 @@ func renderMobileWidgetVisual(st *state.AppState, s *Shell, p theme.Palette, thr
 				}
 				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 					theme.Spinner(14, p.Accent)
-					Label(Meta, "Loading visual…", p.TextMuted)
+					Label(Meta, "Loading visual…", theme.Roles.TextMuted)
 				})
 				return
 			}
@@ -554,8 +552,8 @@ func renderMobileVisualError(p theme.Palette, key, title, errText string, onRetr
 		mygostyle.Radius(RadiusChip),
 		mygostyle.Background(p.Hover),
 	).Children(func() {
-		theme.Icon("exclamationmark.triangle", 13, p.TextMuted).Style(mygostyle.NoShrink(true))
-		Label(Meta, nonEmpty(title, "Visual")+" · "+nonEmpty(errText, "Failed to render"), p.TextMuted).Style(mygostyle.MaxLines(maxLines), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+		theme.Icon("exclamationmark.triangle", 13, theme.Roles.TextMuted).Style(mygostyle.NoShrink(true))
+		Label(Meta, nonEmpty(title, "Visual")+" · "+nonEmpty(errText, "Failed to render"), theme.Roles.TextMuted).Style(mygostyle.MaxLines(maxLines), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 		if onRetry != nil {
 			Button("m-viserr-retry-"+key, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Try again"}).OnClick(onRetry)
 		}

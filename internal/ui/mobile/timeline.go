@@ -393,12 +393,12 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 					p := theme.Current()
 					if why == "" {
 						theme.Spinner(16, p.TextSecondary)
-						Label(Meta, "Loading earlier messages…", p.TextSecondary)
+						Label(Meta, "Loading earlier messages…", theme.Roles.TextSecondary)
 						return
 					}
 					ui.Column().Style(mygostyle.Shrink(1), mygostyle.MinWidth(0)).Children(func() {
-						Label(Meta, "Earlier messages couldn't be loaded", p.Text)
-						Label(Meta, why, p.TextSecondary).Style(mygostyle.MaxLines(2))
+						Label(Meta, "Earlier messages couldn't be loaded", theme.Roles.Text)
+						Label(Meta, why, theme.Roles.TextSecondary).Style(mygostyle.MaxLines(2))
 					})
 					Button("mobile-earlier-retry", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Try again"}).OnClick(load)
 				})
@@ -568,19 +568,19 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 			}
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
-					Label(MetaStrong, call.title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					Label(MetaStrong, call.title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 					if call.failure != "" {
-						Label(MetaStrong, call.failure, p.DangerInk).Style(mygostyle.NoShrink(true))
+						Label(MetaStrong, call.failure, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
 					}
 					if call.took != "" {
-						theme.Tabular(Label(Meta, call.took, p.TextMuted)).Style(mygostyle.NoShrink(true))
+						theme.Tabular(Label(Meta, call.took, theme.Roles.TextMuted)).Style(mygostyle.NoShrink(true))
 					}
 				})
 				if call.detail != "" {
-					Label(Mono, call.detail, p.TextMuted).Style(mygostyle.SingleLine(true))
+					Label(Mono, call.detail, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true))
 				}
 				if call.err != "" {
-					Label(Mono, call.err, p.DangerInk).Style(mygostyle.MaxLines(3))
+					Label(Mono, call.err, theme.Roles.DangerInk).Style(mygostyle.MaxLines(3))
 				}
 			})
 		})
@@ -589,6 +589,6 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 
 func failedGlyph(p theme.Palette) {
 	ui.Row().Style(mygostyle.Width(IconRow), mygostyle.Height(IconRow), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
-		theme.Icon("xmark", 13, p.DangerInk)
+		theme.Icon("xmark", 13, theme.Roles.DangerInk)
 	})
 }
