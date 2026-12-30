@@ -899,8 +899,9 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if r == nil || r.engine == nil || r.store == nil || r.engine.closed.Load() {
 		return
 	}
+	runs := []string{runID}
 	told := func() {
-		if err := r.store.RunEndTold(context.Background(), runID); err != nil {
+		if err := r.store.RunEndsTold(context.Background(), runs...); err != nil {
 			log.Printf("crew thread %s: note the end of run %s: %v", threadID, runID, err)
 		}
 	}
@@ -917,6 +918,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if slices.Contains(r.engine.carriedBy(threadID), runID) {
 		return // The run that takes over reports for both.
 	}
+	runs = append(runs, r.engine.carriedBy(threadID)...)
 
 	r.mu.Lock()
 	if !r.active || r.stopped {
@@ -969,15 +971,13 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	}
 	summary := r.engine.buildCrewCompletionSummary(ctx, crew, runID, status, errMsg)
 	if elsewhere {
-		_, err = r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary})
-	} else if err = r.engine.keepNews(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary, CaptainID: crew.CaptainID}); err == nil {
+		_, err = r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary}, runs...)
+	} else if err = r.engine.keepNews(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary, CaptainID: crew.CaptainID}, runs...); err == nil {
 		r.schedule(target)
 	}
 	if err != nil {
 		log.Printf("crew thread %s: report to its Captain: %v", crew.ID, err)
-		return
 	}
-	told()
 }
 
 func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, bool) {

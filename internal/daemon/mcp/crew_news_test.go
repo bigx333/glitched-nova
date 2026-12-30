@@ -2,12 +2,14 @@ package mcp_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/mcp"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -145,6 +147,15 @@ func TestMCP_AnsweredQuestionIsNoNews(t *testing.T) {
 		}
 		if rows, err := srv.Store().UnreadCrewReports(ctx, captain.ID); err != nil || len(rows) != c.unread {
 			t.Errorf("%d unread after a message from %s, want %d (%v)", len(rows), c.from, c.unread, err)
+		}
+	}
+	// Questions from another machine arrive later. The first is from before the answer.
+	for i, at := range []time.Time{time.Now().Add(-time.Minute), time.Now().Add(time.Minute)} {
+		if err := srv.Store().ReceiveCrewReports(ctx, []store.CrewReport{{ID: fmt.Sprintf("vm/%d", i), ThreadID: crew.ID, TargetID: captain.ID, CreatedAt: at, Payload: json.RawMessage(`{"message":{"state":"needs_you","summary":"Which size?"}}`)}}); err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := srv.Store().UnreadCrewReports(ctx, captain.ID); err != nil || len(rows) != 1+i {
+			t.Errorf("%d unread after late question %d, want %d (%v)", len(rows), i, 1+i, err)
 		}
 	}
 }

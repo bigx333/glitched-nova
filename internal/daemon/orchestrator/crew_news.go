@@ -68,12 +68,12 @@ func (e *Engine) reportNews(ctx context.Context, from protocol.Thread, p AgentNo
 	return res, e.TellCrewNews(ctx, p.TargetThreadID)
 }
 
-func (e *Engine) keepNews(ctx context.Context, id, threadID, targetID string, p CrewReportPayload) error {
+func (e *Engine) keepNews(ctx context.Context, id, threadID, targetID string, p CrewReportPayload, runs ...string) error {
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	return e.store.ReceiveCrewReports(ctx, []store.CrewReport{{ID: id, ThreadID: threadID, TargetID: targetID, Payload: raw, CreatedAt: e.nowFn()}})
+	return e.store.ReceiveCrewReports(ctx, []store.CrewReport{{ID: id, ThreadID: threadID, TargetID: targetID, Payload: raw, CreatedAt: e.nowFn()}}, runs...)
 }
 
 // TellCrewNews signals news that this process hasn't signalled yet. A receiver
@@ -311,10 +311,11 @@ func (e *Engine) carryNews(ctx context.Context, thread protocol.Thread, p *turnS
 		return
 	}
 	defer e.threadLocks.Lock(thread.ID)()
-	if text, ids := newsText(e.waitingNewsLocked(ctx, thread)); len(ids) > 0 {
-		p.Text = text
-		e.newsRuns.Store(p.RunID, ids)
+	text, ids := newsText(e.waitingNewsLocked(ctx, thread))
+	if p.Text = text; len(ids) == 0 {
+		p.Text = "The news of your crew was settled before you got it. There is nothing to do."
 	}
+	e.newsRuns.Store(p.RunID, ids)
 }
 
 // newsRead marks the news that went out with a run or steer as read, once the

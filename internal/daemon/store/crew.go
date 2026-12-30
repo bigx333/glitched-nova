@@ -170,19 +170,19 @@ func (s *Store) DeleteCrewLinksOn(ctx context.Context, hostID string) error {
 }
 
 // ReceiveCrewReports stores reports for delivery. One that was received before
-// is ignored, whether or not it has been delivered.
-func (s *Store) ReceiveCrewReports(ctx context.Context, reports []CrewReport) error {
+// is ignored, whether or not it has been delivered. They tell the end of runs.
+func (s *Store) ReceiveCrewReports(ctx context.Context, reports []CrewReport, runs ...string) error {
 	if len(reports) == 0 {
 		return nil
 	}
-	stmts := []sqlite.Statement{{SQL: `DELETE FROM crew_inbox WHERE delivered_at < ?`, Args: []any{nowUTC().Add(-keepDeliveredCrewReports).UnixNano()}}}
+	stmts := append(runEndsTold(runs), sqlite.Statement{SQL: `DELETE FROM crew_inbox WHERE delivered_at < ?`, Args: []any{nowUTC().Add(-keepDeliveredCrewReports).UnixNano()}})
 	for _, r := range reports {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `INSERT OR IGNORE INTO crew_inbox (id, thread_id, target_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`,
 			Args: []any{r.ID, r.ThreadID, r.TargetID, string(r.Payload), r.CreatedAt.UnixNano()},
 		})
 	}
-	_, err := s.WriteTx(ctx, stmts)
+	_, err := s.WriteTx(ctx, append(stmts, settleQuestions()))
 	return err
 }
 
@@ -221,11 +221,18 @@ func (s *Store) MarkCrewReportsDelivered(ctx context.Context, targetID string, i
 	return err
 }
 
-// AnswerCrewQuestions is done with the unread questions of a crew thread.
-func (s *Store) AnswerCrewQuestions(ctx context.Context, threadID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET delivered_at = ? WHERE thread_id = ? AND delivered_at IS NULL
-		AND json_extract(payload_json, '$.message.state') = 'needs_you'`, Args: []any{nowUTC().UnixNano(), threadID}}})
+// AnswerCrewQuestions is done with what a crew thread asked before at, also if
+// it only arrives later: the time stays, in a row that nobody gets.
+func (s *Store) AnswerCrewQuestions(ctx context.Context, threadID string, at time.Time) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `INSERT INTO crew_inbox (id, thread_id, target_id, payload_json, created_at, delivered_at) VALUES ('answered:' || ?1, ?1, '', '{}', ?2, ?3)
+		ON CONFLICT(id) DO UPDATE SET created_at = MAX(created_at, excluded.created_at), delivered_at = excluded.delivered_at`,
+		Args: []any{threadID, at.UnixNano(), nowUTC().UnixNano()}}, settleQuestions()})
 	return err
+}
+
+func settleQuestions() sqlite.Statement {
+	return sqlite.Statement{SQL: `UPDATE crew_inbox SET delivered_at = ? WHERE delivered_at IS NULL AND json_extract(payload_json, '$.message.state') = 'needs_you'
+		AND created_at < (SELECT a.created_at FROM crew_inbox a WHERE a.id = 'answered:' || crew_inbox.thread_id)`, Args: []any{nowUTC().UnixNano()}}
 }
 
 // untoldRunEnd notes, with the end of a crew thread's run, that its news isn't
@@ -250,12 +257,17 @@ func (s *Store) UntoldRunEnds(ctx context.Context) ([]protocol.Run, error) {
 	return out, nil
 }
 
-// RunEndTold notes that the news of a run's end is stored, or that it has none.
-// It is also about the runs before it that it took over.
-func (s *Store) RunEndTold(ctx context.Context, runID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM crew_inbox WHERE id IN (SELECT 'end:' || old.id FROM runs old
-		JOIN runs new ON new.thread_id = old.thread_id AND old.ordinal <= new.ordinal WHERE new.id = ?)`, Args: []any{runID}}})
+// RunEndsTold notes that ended runs have no news to store.
+func (s *Store) RunEndsTold(ctx context.Context, runIDs ...string) error {
+	_, err := s.WriteTx(ctx, runEndsTold(runIDs))
 	return err
+}
+
+func runEndsTold(runIDs []string) (stmts []sqlite.Statement) {
+	for _, id := range runIDs {
+		stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM crew_inbox WHERE id = 'end:' || ?`, Args: []any{id}})
+	}
+	return stmts
 }
 
 func (s *Store) crewReports(ctx context.Context, sql string, args ...any) ([]CrewReport, error) {
@@ -501,12 +513,12 @@ func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) 
 
 // SendCrewReport keeps a report until the hub has stored it. If the thread got
 // another Captain in the meantime, the report is for that one.
-func (s *Store) SendCrewReport(ctx context.Context, r CrewReport) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+func (s *Store) SendCrewReport(ctx context.Context, r CrewReport, runs ...string) error {
+	_, err := s.WriteTx(ctx, append(runEndsTold(runs), sqlite.Statement{
 		SQL: `INSERT OR IGNORE INTO crew_outbox (id, thread_id, target_id, payload_json, created_at)
 			VALUES (?1, ?2, COALESCE((SELECT captain_id FROM crew_captains WHERE thread_id = ?2 AND ?3 NOT IN (captain_id, parent_thread_id)), ?3), ?4, ?5)`,
 		Args: []any{r.ID, r.ThreadID, r.TargetID, string(r.Payload), nowUTC().UnixNano()},
-	}})
+	}))
 	return err
 }
 

@@ -817,8 +817,13 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err != nil {
 		return report, err
 	}
-	for _, run := range ends {
+	for i, run := range ends {
+		if run.Status == protocol.RunStatusCompleted && slices.ContainsFunc(ends[i+1:], func(r protocol.Run) bool { return r.ThreadID == run.ThreadID }) {
+			e.carryRun(run.ThreadID, run.ID) // The next one's report is about it too.
+			continue
+		}
 		e.EnableCaptainReactor().handleThreadRunEnd(run.ThreadID, run.ID, run.Status, run.Error)
+		e.dropCarried(run.ThreadID, e.carriedBy(run.ThreadID)...)
 	}
 	parents, err := e.store.RecoverSubagentReports(ctx)
 	if err != nil {

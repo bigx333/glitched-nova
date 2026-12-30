@@ -2593,7 +2593,16 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 func (s *Server) answered(ctx context.Context, threadID string) func(any, error) (any, error) {
 	return func(res any, err error) (any, error) {
 		if err == nil && rpcScopeFromContext(ctx) != protocol.ScopeAgent {
-			if err := s.store.AnswerCrewQuestions(context.WithoutCancel(ctx), threadID); err != nil {
+			var sent protocol.MessageSendResult // For a repeated command, the first one's.
+			raw, _ := json.Marshal(res)
+			_ = json.Unmarshal(raw, &sent)
+			var at time.Time
+			if sent.Message != nil {
+				at = sent.Message.CreatedAt
+			} else if sent.Queued != nil {
+				at = sent.Queued.CreatedAt
+			}
+			if err := s.store.AnswerCrewQuestions(context.WithoutCancel(ctx), threadID, at); err != nil {
 				log.Printf("crew thread %s: note its questions as answered: %v", threadID, err)
 			}
 		}
