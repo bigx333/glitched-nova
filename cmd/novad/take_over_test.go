@@ -102,6 +102,11 @@ func startNovad(t *testing.T, exe, as string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+func portOf(addr string) string {
+	_, port, _ := net.SplitHostPort(addr)
+	return port
+}
+
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -317,8 +322,8 @@ func TestDaemonReadsItsTokenOnceItHasTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = lock.Unlock()
-	until("it doesn't listen", func() bool { return askNovad(t.Context(), addr, "any") == http.StatusUnauthorized })
-	if status := askNovad(t.Context(), addr, "new"); status != http.StatusOK {
+	until("it doesn't listen", func() bool { return askNovad(t.Context(), portOf(addr), "any") == http.StatusUnauthorized })
+	if status := askNovad(t.Context(), portOf(addr), "new"); status != http.StatusOK {
 		t.Errorf("the token in the file gets status %d", status)
 	}
 }
@@ -368,7 +373,7 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 					t.Fatalf("no result of the start with %s", token)
 				}
 			}
-			if status := askNovad(t.Context(), addr, token); status != http.StatusOK {
+			if status := askNovad(t.Context(), portOf(addr), token); status != http.StatusOK {
 				t.Errorf("after the result, %s gets status %d", token, status)
 			}
 		}
@@ -397,7 +402,7 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 	if second == first {
 		t.Error("a start with another token kept the old novad")
 	}
-	if askNovad(t.Context(), addr, "first") != http.StatusUnauthorized {
+	if askNovad(t.Context(), portOf(addr), "first") != http.StatusUnauthorized {
 		t.Error("the old token still works")
 	}
 	// Two starts at the same time, with a token that the running one doesn't take.

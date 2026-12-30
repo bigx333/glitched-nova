@@ -72,14 +72,15 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 	if err != nil {
 		return false, lock, fmt.Errorf("look for a running novad: %w", err)
 	}
+	_, port, _ := net.SplitHostPort(listenAddr)
 	for _, p := range old {
 		if !runsThisVersion(p.Pid) {
 			continue
 		}
 		status := 0
 		// Another program could answer at an address that isn't this novad's.
-		if df, _ := isNovadOf(p.Pid, dataDir); answersAt(df.listen, portOf(listenAddr)) {
-			status = askNovad(ctx, listenAddr, token)
+		if df, _ := isNovadOf(p.Pid, dataDir); answersAt(df.listen, port) {
+			status = askNovad(ctx, port, token)
 		}
 		if status == http.StatusOK {
 			return true, lock, nil
@@ -113,13 +114,13 @@ func lockWithin(d time.Duration, dir string) (*lifecycle.InstanceLock, error) {
 	return lifecycle.AcquireLockWithRetry(dir, int(d/lifecycle.DefaultLockRetryInterval), lifecycle.DefaultLockRetryInterval)
 }
 
-// askNovad asks the novad at listenAddr for a ticket, from inside the machine
+// askNovad asks the novad at port for a ticket, from inside the machine
 // and without a proxy: only novad itself can accept or refuse the token then.
 // It returns the status of the answer, or 0 if there is none or no ticket.
-func askNovad(ctx context.Context, listenAddr, token string) int {
+func askNovad(ctx context.Context, port, token string) int {
 	ctx, cancel := context.WithTimeout(ctx, askNovadTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+portOf(listenAddr)+"/api/ws-ticket", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+port+"/api/ws-ticket", nil)
 	if err != nil {
 		return 0
 	}
@@ -139,13 +140,8 @@ func askNovad(ctx context.Context, listenAddr, token string) int {
 // answersAt reports whether only a novad with that address can answer at port of
 // 127.0.0.1. "[::]" often includes that address, but not everywhere.
 func answersAt(listenAddr, port string) bool {
-	host, _, _ := net.SplitHostPort(listenAddr)
-	return portOf(listenAddr) == port && slices.Contains([]string{"127.0.0.1", "localhost", "0.0.0.0", ""}, host)
-}
-
-func portOf(listenAddr string) string {
-	_, port, _ := net.SplitHostPort(listenAddr)
-	return port
+	host, itsPort, _ := net.SplitHostPort(listenAddr)
+	return itsPort == port && slices.Contains([]string{"127.0.0.1", "localhost", "0.0.0.0", ""}, host)
 }
 
 // novadsOf returns the other novads that serve dataDir, without the ones that
