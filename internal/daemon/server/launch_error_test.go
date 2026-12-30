@@ -80,7 +80,7 @@ func TestAFailedStartOnTheUsersMachine(t *testing.T) {
 	if _, err := f.app.HostConnect(ctx, host.ID); err != nil {
 		t.Fatal(err)
 	}
-	start := func(id string) *protocol.Launch {
+	start := func(id string) protocol.Launch {
 		t.Helper()
 		startLaunch(t, f.app, protocol.LaunchStartParams{ID: id, Title: id, Thread: &protocol.ThreadCreateParams{HostID: host.ID, WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-model"}})
 		return waitLaunch(t, f.app, id, protocol.LaunchFailed)
