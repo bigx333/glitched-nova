@@ -2037,7 +2037,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			return existing, false, err
 		}
 	}
-	if err := checkRequiredEnv(existing, p.Resolution); err != nil {
+	if err := checkEnv(existing, p.Resolution); err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
 	if p.Resolution, err = e.checkSendAnswer(existing, p.Resolution); err != nil {
@@ -2263,10 +2263,14 @@ func (e *Engine) lockRequest(ctx context.Context, id string) (protocol.RuntimeRe
 	return req, unlock, nil
 }
 
-// checkRequiredEnv refuses an answer without a value for a required field. The
-// request then goes on waiting, instead of telling the agent that it was saved.
-func checkRequiredEnv(req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) error {
+// checkEnv refuses an answer without a value for a required field. The request
+// then goes on waiting, instead of telling the agent that it was saved. Only an
+// answer to a credentials card may have values: that of another card is stored.
+func checkEnv(req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) error {
 	if req.Kind != protocol.RequestKindEnvRequest {
+		if len(res.EnvValues) > 0 {
+			return fmt.Errorf("%w: only a credentials request takes values", store.ErrInvalidInput)
+		}
 		return nil
 	}
 	switch strings.ToLower(strings.TrimSpace(res.Decision)) {

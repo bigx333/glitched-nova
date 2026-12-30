@@ -1091,3 +1091,56 @@ func TestCardAnswer_SameCommandOnTwoThreads(t *testing.T) {
 		}
 	}
 }
+
+// What is stored of an answer to any other card is what the client sent.
+func TestCardAnswer_ValuesOnlyForCredentials(t *testing.T) {
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	for _, kind := range []protocol.RequestKind{protocol.RequestKindPermission, protocol.RequestKindClarify} {
+		card := r.card(kind, false)
+		_, answered, err := r.eng.AnswerRequest(context.Background(), "", protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{
+			Decision: "allow", EnvValues: map[string]string{"API_KEY": "s3cret-value"},
+		}})
+		if answered || !errors.Is(err, store.ErrInvalidInput) || strings.Contains(err.Error(), "s3cret-value") {
+			t.Errorf("%s: answered %v (%v)", kind, answered, err)
+		}
+		now, err := r.st.GetRuntimeRequest(context.Background(), card.ID)
+		if err != nil || now.Status != protocol.RequestStatusPending || now.Resolution != nil {
+			t.Errorf("%s: card = %+v (%v)", kind, now, err)
+		}
+	}
+}
+
+// A message of the thread and an answer have the same command ID. The answer's
+// credentials are saved only if it is the one that counts.
+func TestCardAnswer_SameCommandAsAMessage(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	var won [2]int
+	for i := range 40 {
+		card := r.card(protocol.RequestKindEnvRequest, false)
+		id, value := fmt.Sprint("same", i), fmt.Sprint("s3cret-", i)
+		var answered bool
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, _ = r.eng.SendMessage(ctx, id, protocol.MessageSendParams{ThreadID: r.th.ID, Text: "hello"})
+		})
+		wg.Go(func() {
+			_, ok, err := r.eng.AnswerRequest(ctx, id, protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{
+				Decision: "submit", EnvValues: map[string]string{"API_KEY": value},
+			}})
+			answered = ok && err == nil
+		})
+		wg.Wait()
+		if saved := r.eng.vault.Values(r.th.ID)["API_KEY"] == value; saved != answered {
+			t.Fatalf("round %d: answered %v, saved %v", i, answered, saved)
+		}
+		if answered {
+			won[1]++
+		} else {
+			won[0]++
+		}
+	}
+	t.Logf("the message won %d times, the answer %d", won[0], won[1])
+}
