@@ -257,7 +257,7 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 		return r, err
 	}
 	if r.Thread.ID != t.ID || r.Thread.ParentThreadID != t.ParentThreadID || r.Thread.Subagent == nil || r.Thread.Subagent.Path != t.Subagent.Path {
-		return r, errors.New("peer returned an unrelated subagent")
+		return peerSubagentResponse{}, errors.New("peer returned an unrelated subagent")
 	}
 	r.Thread.HostID = t.HostID
 	s.rememberRemoteThreadInfo(r.Thread, t.HostID)
@@ -632,8 +632,8 @@ func (s *Server) stopSubagent(ctx context.Context, t protocol.Thread, p protocol
 	if err == nil {
 		r, err := s.routePeerSubagent(ctx, t, peerSubagentRequest{Stop: &p})
 		var there protocol.SubagentStopResult
-		_ = json.Unmarshal(r.Result, &there)
-		return err == nil || slices.Contains(there.Stopped, t.ID), err
+		confirmed := json.Unmarshal(r.Result, &there) == nil && slices.Contains(there.Stopped, t.ID)
+		return err == nil || confirmed, err
 	} else if errors.Is(err, store.ErrNotFound) {
 		stop := protocol.SubagentStopParams{ParentThreadID: t.ParentThreadID, Ref: t.ID, Teardown: p.Teardown}
 		_, err = s.hosts.ProxyRPC(ctx, t.HostID, protocol.MethodSubagentStop, stop)
