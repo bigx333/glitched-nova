@@ -187,16 +187,14 @@ func (m *WorktreeManager) hasBranch(ctx context.Context, repo, branch string) bo
 	return err == nil
 }
 
-// remoteOf names the remote of dir for the GitHub repository repo. The only
-// remote counts too: the repository may have been renamed.
+// remoteOf names the remote of dir for the GitHub repository repo.
 func (r *Runner) remoteOf(ctx context.Context, dir, repo string) (string, error) {
 	out, err := r.RunText(ctx, dir, PriorityInteractive, nil, "remote")
 	if err != nil {
 		return "", err
 	}
-	names := strings.Fields(out)
-	for _, name := range names {
-		if url, err := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", name); len(names) == 1 || (err == nil && strings.EqualFold(parseRepoFullName(url), repo)) {
+	for _, name := range strings.Fields(out) {
+		if url, err := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "remote."+name+".url"); err == nil && strings.EqualFold(parseRepoFullName(url), repo) {
 			return name, nil
 		}
 	}
@@ -212,11 +210,11 @@ func (m *WorktreeManager) fetchPull(ctx context.Context, repo string, pull proto
 	if err != nil {
 		return "", "", err
 	}
+	start = fmt.Sprintf("refs/nova/pull/%s/%d", from, pull.Number)
 	fetch := func(ref, to string) error {
 		_, err := m.runner.RunText(ctx, repo, PriorityInteractive, nil, "fetch", "--no-tags", "--no-write-fetch-head", from, "+"+ref+":"+to)
 		return err
 	}
-	start = fmt.Sprintf("refs/nova/pull/%d", pull.Number)
 	if err := fetch(fmt.Sprintf("refs/pull/%d/head", pull.Number), start); err != nil {
 		return "", "", fmt.Errorf("fetch pull request #%d: %w", pull.Number, err)
 	}
@@ -224,12 +222,12 @@ func (m *WorktreeManager) fetchPull(ctx context.Context, repo string, pull proto
 		return "", "", err
 	}
 	local, remote := "refs/heads/"+branch, "refs/remotes/"+from+"/"+branch
-	if fetch(local, remote) != nil {
+	if pull.Fork || fetch(local, remote) != nil {
 		return "", start, nil
 	}
 	want, _ := m.runner.ResolveRev(ctx, repo, start)
 	if got, err := m.runner.ResolveRev(ctx, repo, remote); err != nil || got != want {
-		return "", start, nil // A fork's branch can have the name of one here.
+		return "", start, nil
 	}
 	if m.hasBranch(ctx, repo, branch) {
 		at, err := m.runner.RunText(ctx, repo, PriorityInteractive, nil, "for-each-ref", "--format=%(worktreepath)", local)
@@ -267,6 +265,9 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 		slug = "wt-" + uuid.NewString()[:8]
 	}
 
+	if params.New {
+		slug = strings.TrimRight(slug, "-") // Where a long title was cut.
+	}
 	defer m.lockName(ident.CommonGitDir + "\x00" + slug)()
 	known, err := m.knownWorktrees(ctx, ident.Path)
 	if err != nil {

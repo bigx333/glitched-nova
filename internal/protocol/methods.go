@@ -719,6 +719,7 @@ type PullHead struct {
 	Repo   string `json:"repo"`
 	Number int    `json:"number"`
 	Branch string `json:"branch"`
+	Fork   bool   `json:"fork,omitempty"` // Branch is in another repository.
 }
 
 type ThreadUpdateParams struct {

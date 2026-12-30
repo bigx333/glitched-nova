@@ -47,10 +47,11 @@ func TestNewWorktreesAreNotShared(t *testing.T) {
 		f.want(f.repo, wt.Name, "data/worktrees/repo/"+wt.Name)
 	}
 
-	long := strings.Repeat("x", 90)
-	f.ensureNew(EnsureWorktreeParams{Name: long})
-	second := f.ensureNew(EnsureWorktreeParams{Name: long})
-	f.want(f.repo, second.Name, "data/worktrees/repo/"+second.Name)
+	long := strings.Repeat("x", 79)
+	for _, name := range []string{long, long + "x", long + "x", long + " y"} {
+		wt := f.ensureNew(EnsureWorktreeParams{Name: name})
+		f.want(f.repo, wt.Name, "data/worktrees/repo/"+wt.Name)
+	}
 
 	old := f.ensureNew(EnsureWorktreeParams{Name: "Old"})
 	f.git(old.Path, "commit", "-q", "--allow-empty", "-m", "of the old thread")
@@ -97,6 +98,12 @@ func TestWorktreeOfAPullRequest(t *testing.T) {
 		t.Error("the project's main has moved")
 	}
 
+	fromFork := pull(1, "feature")
+	fromFork.Pull.Fork = true
+	if wt := f.ensureNew(fromFork); wt.HeadSHA != head || strings.Contains(f.git(f.repo, "for-each-ref", "--format=%(upstream)", "refs/heads/"+wt.Branch), "feature") {
+		t.Errorf("a fork's branch follows one here: %+v", wt)
+	}
+
 	// The branch is here, behind and then with a commit that was never pushed.
 	f.git(f.repo, "worktree", "remove", first.Path)
 	f.git(f.repo, "branch", "-f", "feature", head+"~1")
@@ -123,7 +130,6 @@ func TestWorktreeOfAPullRequest(t *testing.T) {
 			t.Errorf("%s is at %q (%v)", repo, got, err)
 		}
 	}
-	f.git(f.repo, "remote", "remove", "origin")
 	f.git(f.repo, "config", "remote.upstream.url", origin)
 
 	p = pull(9, "feature")
