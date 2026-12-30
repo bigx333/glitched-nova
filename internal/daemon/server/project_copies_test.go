@@ -235,9 +235,6 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 			sqlOn(t, f.hub.Store(), `UPDATE schema_migrations SET applied_at = ?`, time.Now().Add(time.Hour).UnixNano())
 			c.change(t, f, vm, copyID)
 			f.reconnect(t, f.kirk.HostID)
-			if _, err := f.app.ThreadList(ctx, protocol.ThreadListParams{}); err != nil {
-				t.Fatal(err)
-			}
 
 			list := f.projects(t)
 			want := f.project.ID
@@ -246,11 +243,6 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 			}
 			if copies, err := f.hub.Store().ProjectCopiesOn(ctx, f.kirk.HostID); err != nil || len(copies) == 0 {
 				want = copyID
-			}
-			for _, th := range f.hub.ThreadsSeenOnForTest(f.kirk.HostID) {
-				if th.ProjectID != want {
-					t.Errorf("the hub keeps %s in %q, want %q", th.Title, th.ProjectID, want)
-				}
 			}
 			if th := must[*protocol.Thread](t, "Kirk")(f.app.ThreadGet(ctx, f.kirk.ID)); th.ProjectID != want {
 				t.Errorf("Kirk is in %q, want %q", th.ProjectID, want)

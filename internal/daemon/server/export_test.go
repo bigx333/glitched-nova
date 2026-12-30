@@ -20,9 +20,6 @@ func SetSandboxWaitPollIntervalForTest(d time.Duration) func() {
 	}
 }
 
-// ThreadsSeenOnForTest lists the threads that the hub remembers of a machine.
-func (s *Server) ThreadsSeenOnForTest(hostID string) []protocol.Thread { return s.remoteThreadsOf(hostID) }
-
 // ReapIdleSandboxesOnceForTest runs a single idle sandbox reap pass at the given timestamp.
 func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time) {
 	s.reapIdleSandboxesOnce(ctx, now)

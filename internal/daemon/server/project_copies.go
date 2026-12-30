@@ -28,14 +28,7 @@ func (s *Server) recordCopy(ctx context.Context, hostID, projectID string, there
 		slog.Warn("a machine's copy of a project stays a project of its own", "host", hostID, "project", projectID, "err", err)
 		return false
 	}
-	s.remoteIndexMu.Lock()
-	for id, th := range s.remoteThreadMeta {
-		if th.HostID == hostID && th.ProjectID == there.ID {
-			th.ProjectID = projectID
-			s.remoteThreadMeta[id] = th
-		}
-	}
-	s.remoteIndexMu.Unlock()
+	// Apps then read the machine's threads again, which names the hub's project.
 	s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintUpdate, projectID, protocol.HintScopes{ProjectID: projectID})
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", protocol.HintScopes{HostID: hostID, ProjectID: projectID})
 	return true
