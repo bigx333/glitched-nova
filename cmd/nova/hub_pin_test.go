@@ -120,21 +120,20 @@ func TestPinnedBackendUsesItsHubsCache(t *testing.T) {
 // The settings list the providers when a hub can't probe them. The list is kept
 // for the hub that was asked, also when another one is active by then.
 func TestPinnedBackendKeepsProvidersForItsHub(t *testing.T) {
-	var backend *clientBackend
-	switched := false
-	hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
+	toSwitch := make(chan *clientBackend, 1)
+	hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
 		if method != protocol.MethodProviderList {
 			return nil, nil
 		}
-		if switched {
-			backend.SetActiveHubKey("B")
+		if n == 2 {
+			(<-toSwitch).SetActiveHubKey("B")
 		}
 		return protocol.ProviderListResult{Providers: []protocol.ProviderInfo{{ID: "claude"}}}, nil
 	})
-	var st *state.AppState
-	backend, st, _ = hub.dial(t)
+	backend, st, _ := hub.dial(t)
+	toSwitch <- backend
 	st.ActiveHub = state.HubProfileView{ID: "A"}
-	for _, switched = range []bool{false, true} {
+	for _, switched := range []bool{false, true} {
 		path := filepath.Join(t.TempDir(), client.ClientModelsCacheFileName)
 		backend.SetProviderCachePath(path)
 		backend.SetActiveHubKey("A")
