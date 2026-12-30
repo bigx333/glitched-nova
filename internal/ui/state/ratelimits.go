@@ -101,6 +101,13 @@ func (s *AppState) RateLimitsFetchedAt() time.Time {
 	return s.rateLimitsFetchedAt
 }
 
+// RateLimitsLoading reports whether a provider.rateLimits call is in flight.
+func (s *AppState) RateLimitsLoading() bool { return s != nil && s.rateLimitsLoading }
+
+// RateLimitsFailed reports whether the last provider.rateLimits call failed in
+// a way that a retry may fix.
+func (s *AppState) RateLimitsFailed() bool { return s != nil && !s.rateLimitsFailedAt.IsZero() }
+
 // PollRateLimits fetches usage from the hub when it was never fetched, or
 // (with active set, meaning the window is in front) when the last fetch is
 // older than RateLimitPollInterval. force always fetches. After a failed
@@ -111,7 +118,7 @@ func (s *AppState) PollRateLimits(now time.Time, active, force bool) {
 	}
 	never := s.rateLimitsFetchedAt.IsZero()
 	due := active && now.Sub(s.rateLimitsFetchedAt) >= RateLimitPollInterval
-	if !force && ((!never && !due) || now.Sub(s.rateLimitsFailedAt) < RateLimitRetryInterval) {
+	if !force && (s.rateLimitsRefused || (!never && !due) || now.Sub(s.rateLimitsFailedAt) < RateLimitRetryInterval) {
 		return
 	}
 	// The first fetch answers from the store immediately; later ones ask the
@@ -169,13 +176,13 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 		switch {
 		case errors.Is(err, ErrBackendUnavailable) || IsPermanentRPCError(err):
 			// No client or permanent RPC error: nothing to retry until reconnect or manual refresh.
-			s.rateLimitsFailedAt = time.Time{}
+			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, !errors.Is(err, ErrBackendUnavailable)
 		case err != nil:
 			// Not fetched: the next reload retries, polls after a back-off.
-			s.rateLimitsFailedAt = applied
+			s.rateLimitsFailedAt, s.rateLimitsRefused = applied, false
 		default:
 			s.rateLimitsFetchedAt = applied
-			s.rateLimitsFailedAt = time.Time{}
+			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, false
 			s.SetRateLimits(res.Providers)
 		}
 		s.Touch(DomainData)
@@ -253,7 +260,7 @@ func (s *AppState) resetRateLimits() {
 	s.RateLimits = make(map[string]protocol.ProviderRateLimits)
 	s.rateLimitsFetchedAt = time.Time{}
 	s.rateLimitsFailedAt = time.Time{}
-	s.rateLimitsLoading = false
+	s.rateLimitsLoading, s.rateLimitsRefused = false, false
 	s.resetThreadUsage()
 }
 
