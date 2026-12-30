@@ -81,22 +81,10 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 						m.Item("All providers").Radio(cur == "").OnClick(func() {
 							ts.Provider.Set("")
 						})
-						seen := make(map[string]bool)
-						for _, pr := range st.Providers {
-							seen[pr.ID] = true
-							id := pr.ID
-							m.Item(pr.Name).Radio(cur == id).OnClick(func() {
-								ts.Provider.Set(id)
+						for _, pr := range threads.Providers(st) {
+							m.Item(pr.Name).Radio(cur == pr.ID).OnClick(func() {
+								ts.Provider.Set(pr.ID)
 							})
-						}
-						for _, th := range st.Threads {
-							if th.ProviderID != "" && !seen[th.ProviderID] {
-								seen[th.ProviderID] = true
-								id := th.ProviderID
-								m.Item(id).Radio(cur == id).OnClick(func() {
-									ts.Provider.Set(id)
-								})
-							}
 						}
 					}, ts.Provider.Get, pal)
 

@@ -424,7 +424,6 @@ func TestMorePageTitlesFit(t *testing.T) {
 // lacks, each with the reason. A new one on the desktop fails the test below
 // until it is on the phone or here.
 var notOnPhone = map[string]string{
-	"threads":           "not built yet",
 	"drive":             "not built yet; has Artifacts, MCP and Skills too",
 	"memory":            "not built yet",
 	"explore":           "not built yet",

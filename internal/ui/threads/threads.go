@@ -69,6 +69,17 @@ func (m *State) ClearFilters() {
 	}
 }
 
+// Providers are those to filter by: what the hub has, and what threads used.
+func Providers(st *state.AppState) []protocol.ProviderInfo {
+	out := slices.Clone(st.Providers)
+	for _, th := range st.Threads {
+		if th.ProviderID != "" && !slices.ContainsFunc(out, func(p protocol.ProviderInfo) bool { return p.ID == th.ProviderID }) {
+			out = append(out, protocol.ProviderInfo{ID: th.ProviderID, Name: th.ProviderID})
+		}
+	}
+	return out
+}
+
 // KeepFilters clears a filter once what it filters by is gone, for as long as
 // the page is built.
 func (m *State) KeepFilters(st *state.AppState) {

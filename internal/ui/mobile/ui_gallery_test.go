@@ -21,6 +21,7 @@ import (
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
+	"glitched-nova/internal/ui/threads"
 )
 
 // mobileGalleryEnv names the output directory. The gallery test skips without it.
@@ -358,6 +359,46 @@ func pullScenes() []mobileScene {
 	return out
 }
 
+// threadsScenes are the Threads page of More.
+func threadsScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name string, then func(g *mobileGallery, m *threadsUI)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("threads-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				hub := &phoneThreadHub{mockMobileBackend: g.be, threads: g.st.Threads}
+				for i, title := range []string{"Upgrade the Go toolchain and every dependency that waited for it", "Fix the login redirect"} {
+					hub.threads = append(hub.threads, protocol.Thread{ID: fmt.Sprint("old", i), Title: title, ProjectID: "proj-nova", Archived: true, UpdatedAt: g.tt.Now().Add(-time.Duration(50+i*90) * time.Hour)})
+				}
+				g.st.Backend = hub
+				g.st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}, {ID: "f2", Name: "Later"}}
+				g.st.Tags = []protocol.Tag{{ID: "g1", Name: "phone"}}
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(threadsPage, "")
+				g.settle()
+				m := perHub(g.sh, newThreadsUI)
+				then(g, m)
+			}})
+		}
+		selected := func(g *mobileGallery, m *threadsUI) {
+			m.selecting.Set(true)
+			for _, th := range m.Shown(g.st)[:2] {
+				m.Selected.Add(th.ID)
+			}
+			g.settle()
+		}
+		scene("list", func(*mobileGallery, *threadsUI) {})
+		scene("projects", func(_ *mobileGallery, m *threadsUI) { m.Grouping.Set(threads.ByProject) })
+		scene("archived", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewArchived) })
+		scene("select", selected)
+		scene("more", func(g *mobileGallery, m *threadsUI) { selected(g, m); g.tap("More for selected") })
+		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("phone"); g.settle(); g.tap("Filter · 1") })
+		if w == galWidth {
+			scene("empty", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewPinned); m.Search.Set("zebra") })
+		}
+	}
+	return out
+}
+
 func openGalIssue(g *mobileGallery) {
 	g.sh.issues.open.Set("i0")
 	g.settle()
@@ -543,7 +584,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), []mobileScene{
+	return append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), threadsScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
