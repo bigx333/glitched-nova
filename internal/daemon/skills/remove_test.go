@@ -78,7 +78,7 @@ func TestRemoveMovesOnlyWhatWasInstalled(t *testing.T) {
 	must(WriteLockFile(lock, lf))
 
 	failed := errors.New("disk full")
-	if to, err := reg.MoveAway(filepath.Dir(agents), dir, func() error { return failed }); to != "" || !errors.Is(err, failed) {
+	if to, err := reg.MoveAway(filepath.Dir(agents), dir, func(string) error { return failed }); to != "" || !errors.Is(err, failed) {
 		t.Errorf("a failure after the move: %q, %v", to, err)
 	}
 	if !reg.Installed(sk) {

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/skills"
@@ -769,15 +771,14 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		defer s.skillsMu.Unlock()
 		sk, err := s.store.GetSkill(ctx, p.ID)
 		if err == nil {
-			deleteRow := func() error { return s.store.DeleteSkill(ctx, p.ID) }
 			base, dir, derr := s.savedSkillFolder(ctx, sk)
 			if derr != nil {
 				return nil, derr
 			}
 			if dir != "" {
-				res.MovedTo, err = s.skillRegistry.MoveAway(base, dir, deleteRow)
+				res.MovedTo, err = s.skillRegistry.MoveAway(base, dir, func(to string) error { return s.deleteMovedSkill(ctx, p.ID, to) })
 			} else {
-				err = deleteRow()
+				err = s.store.DeleteSkill(ctx, p.ID)
 			}
 		} else if errors.Is(err, store.ErrNotFound) {
 			if found, ok := s.skillOnDisk(ctx, p.ID); ok {
@@ -910,6 +911,7 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 			name = "installed-skill"
 		}
 		sk, err := s.store.SaveSkill(ctx, protocol.SkillSaveParams{
+			ID:        importedSkill + uuid.NewString(),
 			Name:      name,
 			Scope:     scope,
 			ProjectID: p.ProjectID,
@@ -1054,64 +1056,54 @@ func (s *Server) skillCopyRoot(ctx context.Context, sk protocol.Skill) (base, ro
 	return base, filepath.Join(base, ".agents", "skills"), nil
 }
 
+// importedSkill begins the ID of a skill that came from an address or a file.
+// Until it is saved, it has no folder: what is in that place isn't its own.
+const importedSkill = "skl_import_"
+
 // savedSkillFolder returns the folder that skill.save made for a saved skill, and
 // the project or data directory that it is in. The folder is "" if there is none,
-// or if it isn't certain whose it is.
+// or if nothing says that it is the skill's.
 func (s *Server) savedSkillFolder(ctx context.Context, sk protocol.Skill) (base, dir string, err error) {
 	base, root, err := s.skillCopyRoot(ctx, sk)
 	if err != nil {
 		return "", "", err
 	}
 	dir = workspace.SkillCopyDir(root, sk.Name)
-	if info, serr := os.Lstat(dir); serr != nil || !info.IsDir() {
-		return base, "", nil // A link leads to what isn't this skill's.
-	}
-	if owner := workspace.SkillCopyOwner(dir); owner != "" || !workspace.UnmarkedCopyOf(dir, sk) {
-		if owner != sk.ID {
-			dir = ""
-		}
-		return base, dir, nil
-	}
-	// Older hubs didn't mark it. It could be that of an equal skill as well.
-	saved, err := s.store.ListSkills(ctx, protocol.SkillListParams{})
-	if err != nil {
-		return "", "", err
-	}
-	for _, o := range saved {
-		if o.ID != sk.ID && workspace.UnmarkedCopyOf(dir, o) {
-			return base, "", nil
-		}
+	if dir == "" || workspace.SkillCopyOwner(dir) != sk.ID || skills.RealBelow(base, dir) != nil {
+		return base, "", nil
 	}
 	return base, dir, nil
+}
+
+// deleteMovedSkill deletes the entry of a saved skill whose folder has moved to
+// to, if that is still the skill's: another may have taken its place just before.
+func (s *Server) deleteMovedSkill(ctx context.Context, id, to string) error {
+	if workspace.SkillCopyOwner(to) != id || skills.RealBelow(filepath.Dir(to), to) != nil {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "the skill's folder changed just now, so nothing was removed; try again", true)
+	}
+	return s.store.DeleteSkill(ctx, id)
 }
 
 // skillFolderFree returns an error if skill.save can't write the skill with this
 // ID, "" for a new one, to dir, because something else is there.
 func (s *Server) skillFolderFree(ctx context.Context, dir, id string) error {
-	if dir == "" {
-		return nil // It gets no copy.
-	}
-	info, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
+	files, err := os.ReadDir(dir)
+	if dir == "" || errors.Is(err, os.ErrNotExist) || err == nil && len(files) == 0 {
 		return nil
-	} else if err != nil {
-		return err
-	}
-	owner := workspace.SkillCopyOwner(dir)
-	if info.IsDir() {
-		if owner != "" && owner == id {
-			return nil
-		}
-		if files, rerr := os.ReadDir(dir); rerr == nil && len(files) == 0 {
-			return nil
-		}
-		if old, gerr := s.store.GetSkill(ctx, id); gerr == nil && workspace.UnmarkedCopyOf(dir, old) {
-			return nil // An older hub made it.
-		}
 	}
 	whose := "something else"
-	if other, gerr := s.store.GetSkill(ctx, owner); gerr == nil {
-		whose = fmt.Sprintf("the skill %q", other.Name)
+	if owner := workspace.SkillCopyOwner(dir); owner != "" {
+		if owner == id {
+			return nil
+		}
+		if other, err := s.store.GetSkill(ctx, owner); err == nil {
+			whose = fmt.Sprintf("the skill %q", other.Name)
+		}
+	} else if old, err := s.store.GetSkill(ctx, id); err == nil && !strings.HasPrefix(id, importedSkill) {
+		// Older hubs didn't mark the folder of a skill that they saved.
+		if _, root, err := s.skillCopyRoot(ctx, old); err == nil && workspace.SkillCopyDir(root, old.Name) == dir {
+			return nil
+		}
 	}
 	return protocol.NewRPCError(protocol.ErrCodePrecondition, fmt.Sprintf("the folder for this skill, %s, already belongs to %s; choose another name", dir, whose), false)
 }

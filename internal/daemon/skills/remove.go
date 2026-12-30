@@ -29,23 +29,23 @@ func (r *Registry) Remove(sk protocol.Skill) (movedTo string, err error) {
 	if err != nil {
 		return "", err
 	}
-	return r.moveAway(base, dir, func() error {
+	return r.moveAway(base, dir, func(string) error {
 		delete(lf.Skills, filepath.Base(dir))
 		return WriteLockFile(lockPath, lf)
 	})
 }
 
 // MoveAway moves the skill folder dir to a new place in the data directory,
-// where nothing looks for skills, and then runs then. If that fails, the folder
-// moves back. Nova deletes no skill: the user may have changed it.
-func (r *Registry) MoveAway(base, dir string, then func() error) (movedTo string, err error) {
+// where nothing looks for skills, and then runs then with it. If that fails, the
+// folder moves back. Nova deletes no skill: the user may have changed it.
+func (r *Registry) MoveAway(base, dir string, then func(to string) error) (movedTo string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.moveAway(base, dir, then)
 }
 
-func (r *Registry) moveAway(base, dir string, then func() error) (string, error) {
-	if err := realBelow(base, dir); err != nil {
+func (r *Registry) moveAway(base, dir string, then func(to string) error) (string, error) {
+	if err := RealBelow(base, dir); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(r.DataDir) == "" {
@@ -56,7 +56,7 @@ func (r *Registry) moveAway(base, dir string, then func() error) (string, error)
 	if err := os.MkdirAll(removed, 0o700); err != nil {
 		return "", err
 	}
-	if err := realBelow(data, removed); err != nil {
+	if err := RealBelow(data, removed); err != nil {
 		return "", err
 	}
 	place, err := "", os.ErrExist
@@ -72,15 +72,15 @@ func (r *Registry) moveAway(base, dir string, then func() error) (string, error)
 	if err := os.Rename(dir, to); err != nil {
 		return "", fmt.Errorf("skills: %s can't be moved to %s, which has to be on the same disk: %w", dir, removed, err)
 	}
-	if err := then(); err != nil {
+	if err := then(to); err != nil {
 		return "", errors.Join(err, os.Rename(to, dir))
 	}
 	return to, nil
 }
 
-// realBelow returns an error unless dir and every folder between base and it
+// RealBelow returns an error unless dir and every folder between base and it
 // are real ones: a link leads to what isn't Nova's.
-func realBelow(base, dir string) error {
+func RealBelow(base, dir string) error {
 	for ; dir != base; dir = filepath.Dir(dir) {
 		if err := ensureWithinRoot(base, dir); err != nil {
 			return err
@@ -108,7 +108,7 @@ func (r *Registry) installedDir(sk protocol.Skill) (base, dir, lockPath string, 
 	}
 	base, dir = filepath.Dir(filepath.Dir(root)), filepath.Join(root, filepath.Base(filepath.Dir(sk.SourcePath)))
 	// SourcePath has no links, also none above base.
-	if file, serr := filepath.EvalSymlinks(filepath.Join(dir, "SKILL.md")); serr != nil || file != sk.SourcePath || realBelow(base, dir) != nil {
+	if file, serr := filepath.EvalSymlinks(filepath.Join(dir, "SKILL.md")); serr != nil || file != sk.SourcePath || RealBelow(base, dir) != nil {
 		return "", "", "", lf, ErrNotInstalled
 	}
 	// Writing the lock file would put a plain one in a link's place.

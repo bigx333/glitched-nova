@@ -210,34 +210,15 @@ func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) 
 	if strings.TrimSpace(skillsRoot) == "" {
 		return protocol.Skill{}, errors.New("skills: skillsRoot is required")
 	}
-	dir := SkillCopyDir(skillsRoot, skill.Name)
-	if dir == "" {
+	slug := sanitizeSlug(skill.Name)
+	if slug == "" {
 		return protocol.Skill{}, errors.New("skills: skill name is required")
 	}
+	dir := filepath.Join(skillsRoot, slug)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return protocol.Skill{}, err
 	}
-	raw, err := renderSkill(skill)
-	if err != nil {
-		return protocol.Skill{}, err
-	}
-	if skill.ID != "" {
-		if err := atomicWriteFile(filepath.Join(dir, skillMarker), []byte(skill.ID+"\n"), 0o644); err != nil {
-			return protocol.Skill{}, err
-		}
-	}
-	skillPath := filepath.Join(dir, "SKILL.md")
-	if err := atomicWriteFile(skillPath, raw, 0o644); err != nil {
-		return protocol.Skill{}, err
-	}
-	scope := skill.Scope
-	if scope == "" {
-		scope = "project"
-	}
-	return ParseSkillFile(skillPath, scope, skill.ProjectID)
-}
 
-func renderSkill(skill protocol.Skill) ([]byte, error) {
 	fmDoc := struct {
 		Name                   string   `yaml:"name"`
 		Description            string   `yaml:"description,omitempty"`
@@ -253,15 +234,30 @@ func renderSkill(skill protocol.Skill) ([]byte, error) {
 	}
 	fmBytes, err := yaml.Marshal(&fmDoc)
 	if err != nil {
-		return nil, err
+		return protocol.Skill{}, err
 	}
+
 	var buf bytes.Buffer
 	buf.WriteString("---\n")
 	buf.Write(fmBytes)
 	buf.WriteString("---\n\n")
 	buf.WriteString(strings.TrimSpace(skill.Content))
 	buf.WriteByte('\n')
-	return buf.Bytes(), nil
+
+	if skill.ID != "" {
+		if err := atomicWriteFile(filepath.Join(dir, skillMarker), []byte(skill.ID+"\n"), 0o644); err != nil {
+			return protocol.Skill{}, err
+		}
+	}
+	skillPath := filepath.Join(dir, "SKILL.md")
+	if err := atomicWriteFile(skillPath, buf.Bytes(), 0o644); err != nil {
+		return protocol.Skill{}, err
+	}
+	scope := skill.Scope
+	if scope == "" {
+		scope = "project"
+	}
+	return ParseSkillFile(skillPath, scope, skill.ProjectID)
 }
 
 // SkillCopyDir returns the folder in skillsRoot where SaveSkill puts a skill of
@@ -274,29 +270,16 @@ func SkillCopyDir(skillsRoot, name string) string {
 	return filepath.Join(skillsRoot, slug)
 }
 
-// SkillCopyOwner returns the ID of the skill that SaveSkill made dir for, or "".
+// SkillCopyOwner returns the ID of the skill that SaveSkill made dir for, or "" if
+// nothing says so.
 func SkillCopyOwner(dir string) string {
-	return strings.TrimSpace(string(readRegular(filepath.Join(dir, skillMarker))))
-}
-
-// UnmarkedCopyOf reports whether dir is as SaveSkill made it for skill before it
-// marked folders.
-func UnmarkedCopyOf(dir string, skill protocol.Skill) bool {
-	raw, err := renderSkill(skill)
-	return err == nil && SkillCopyOwner(dir) == "" && bytes.Equal(raw, readRegular(filepath.Join(dir, "SKILL.md")))
-}
-
-func readRegular(path string) []byte {
-	f, _, err := openRegularReadOnly(path)
+	f, _, err := openRegularReadOnly(filepath.Join(dir, skillMarker))
 	if err != nil {
-		return nil
+		return ""
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(f)
-	if err != nil {
-		return nil
-	}
-	return raw
+	id, _ := io.ReadAll(io.LimitReader(f, 1<<10))
+	return strings.TrimSpace(string(id))
 }
 
 func splitYAMLFrontmatter(raw []byte) (frontmatter []byte, body []byte) {

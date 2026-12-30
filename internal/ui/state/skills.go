@@ -481,7 +481,7 @@ func (s *AppState) ConfirmRemoveSkill(id string, gone func()) {
 	if !ok || !sk.Removable || s.SkillBusy(id) {
 		return
 	}
-	body := "It has no folder of its own on the hub, so its text is deleted for good."
+	body := "Its entry in Nova is deleted, with its text. If it also has a file on the hub, that stays where it is."
 	if sk.Folder != "" {
 		body = "Its folder on the hub moves out of the skills, with everything in it:\n" + sk.Folder + "\n\nNothing in it is deleted. Afterwards Nova says where it went."
 	}
