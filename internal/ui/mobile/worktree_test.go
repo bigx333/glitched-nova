@@ -21,8 +21,8 @@ func workScene(w, h float32, search string) func(g *mobileGallery) {
 		proj := &g.st.Projects[0]
 		proj.DefaultBranch = "main"
 		g.st.Worktrees = []protocol.Worktree{
-			{ID: "wt-1", ProjectID: proj.ID, Name: "dark-mode", Branch: "nova/dark-mode", Path: "/home/ada/.glitched-nova/worktrees/" + proj.Name + "/dark-mode", Dirty: true},
-			{ID: "wt-2", ProjectID: proj.ID, Name: "rate-limits", Branch: "nova/rate-limits", Path: "/home/ada/.glitched-nova/worktrees/" + proj.Name + "/rate-limits"},
+			{ID: "wt-1", ProjectID: proj.ID, Name: "dark-mode", Branch: "glitched-nova/dark-mode", Path: "/home/ada/.glitched-nova/worktrees/" + proj.Name + "/dark-mode", Dirty: true},
+			{ID: "wt-2", ProjectID: proj.ID, Name: "rate-limits", Branch: "glitched-nova/rate-limits", Path: "/home/ada/.glitched-nova/worktrees/" + proj.Name + "/rate-limits"},
 		}
 		g.sh.startNewThread(g.st)
 		g.sh.DraftProjectID = proj.ID
@@ -30,7 +30,7 @@ func workScene(w, h float32, search string) func(g *mobileGallery) {
 		p := g.sh.newThreadParams(g.st)
 		g.sh.gitFolder = folderOf(g.st, p.HostID, p.ProjectID)
 		g.sh.projectGit.Known = true
-		g.sh.projectGit.Branches = protocol.GitBranchesResult{Current: "topic", Branches: []string{"topic", "main", "feature/a-long-name-for-a-branch", "nova/dark-mode", "nova/rate-limits"}}
+		g.sh.projectGit.Branches = protocol.GitBranchesResult{Current: "topic", Branches: []string{"topic", "main", "feature/a-long-name-for-a-branch", "glitched-nova/dark-mode", "glitched-nova/rate-limits"}}
 		g.sh.workSearch.Set(search)
 		g.sh.workSheet.Set(true)
 		g.sh.touch()
@@ -42,10 +42,10 @@ func workScene(w, h float32, search string) func(g *mobileGallery) {
 func workPhone(t *testing.T) (*gitHub, *state.AppState, *Shell, *ui.Tester) {
 	t.Helper()
 	hub, st := newGitHub()
-	hub.branches = protocol.GitBranchesResult{Current: "topic", Branches: []string{"topic", "main", "nova/old"}}
+	hub.branches = protocol.GitBranchesResult{Current: "topic", Branches: []string{"topic", "main", "glitched-nova/old"}}
 	gone := time.Now()
 	st.Worktrees = []protocol.Worktree{
-		{ID: "wt-1", ProjectID: "proj-1", Name: "fix", Branch: "nova/fix", Path: "/w/fix"},
+		{ID: "wt-1", ProjectID: "proj-1", Name: "fix", Branch: "glitched-nova/fix", Path: "/w/fix"},
 		{ID: "wt-2", ProjectID: "proj-1", Name: "archived", Path: "/w/archived", ArchivedAt: &gone},
 		{ID: "wt-3", ProjectID: "proj-2", Name: "other", Path: "/w/other"},
 	}
@@ -84,10 +84,10 @@ func TestPhonePicksWhereANewChatWorks(t *testing.T) {
 	}{
 		{"nothing", nil, "New worktree · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "main"}},
 		{"a branch", []string{"topic, checked out"}, "New worktree from topic · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
-		{"the branch of a worktree", []string{"nova/old"}, "New worktree from nova/old · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "nova/old"}},
+		{"the branch of a worktree", []string{"glitched-nova/old"}, "New worktree from glitched-nova/old · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "glitched-nova/old"}},
 		{"the checkout", []string{checkout}, "Current checkout · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "checkout"}},
-		{"a worktree", []string{"fix (nova/fix), /w/fix"}, "fix (nova/fix) · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "existing_worktree", WorktreePath: "/w/fix"}},
-		{"a branch is kept", []string{"topic, checked out", checkout, "fix (nova/fix), /w/fix", newOne}, "New worktree from topic · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
+		{"a worktree", []string{"fix (glitched-nova/fix), /w/fix"}, "fix (glitched-nova/fix) · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "existing_worktree", WorktreePath: "/w/fix"}},
+		{"a branch is kept", []string{"topic, checked out", checkout, "fix (glitched-nova/fix), /w/fix", newOne}, "New worktree from topic · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hub, _, sh, tt := workPhone(t)
@@ -212,7 +212,7 @@ func TestPhoneFindsABranchAmongMany(t *testing.T) {
 	}
 	sh.workSearch.Set(" TOPIC-99 ")
 	advanceFrames(tt, time.Second)
-	if tt.HasText("Work in") || tt.HasText("fix (nova/fix)") {
+	if tt.HasText("Work in") || tt.HasText("fix (glitched-nova/fix)") {
 		t.Errorf("the search shows more than it found: %q", tt.Texts())
 	}
 	press(t, tt, "topic-99")
