@@ -54,10 +54,18 @@ func (b *secretBook) config() hosts.Config {
 		SecretSave: func(id, token string, headers map[string]string, header string) error {
 			return b.save(id, savedSecret{token, headers, header})
 		},
-		SecretSaveToken: func(id, token string) error {
-			s := b.saved[id]
+		SecretSaveToken: func(id, token string) (func() error, error) {
+			old, had := b.saved[id]
+			s := old
 			s.token = token
-			return b.save(id, s)
+			return func() error {
+				if had {
+					b.saved[id] = old
+				} else {
+					delete(b.saved, id)
+				}
+				return nil
+			}, b.save(id, s)
 		},
 		SecretDelete: func(id string) error { delete(b.saved, id); return nil },
 	}
@@ -123,7 +131,7 @@ func TestUpdateHostIsOneStep(t *testing.T) {
 		if err := <-other; !errors.Is(err, hosts.ErrTLSDowngrade) {
 			t.Errorf("the other update was not checked against the first: %v", err)
 		}
-		if s := book.saved["box"]; s.token != "new" || s.headers["X-Route"] != "new" {
+		if s := book.saved["box"]; s.token != "new" || h.ExtraHeaders["X-Route"] != "new" {
 			t.Errorf("saved %+v", s)
 		}
 	})
@@ -188,6 +196,15 @@ func TestNewTokenKeepsTheProvidersHeaders(t *testing.T) {
 			t.Errorf("saved %+v", s)
 		}
 	})
+}
+
+func TestManagerNeedsAWayToSaveJustTheToken(t *testing.T) {
+	cfg := (&secretBook{}).config()
+	cfg.SecretSaveToken = nil
+	if mgr, err := hosts.NewManager(cfg); err == nil {
+		_ = mgr.Close()
+		t.Error("tokens would be saved in memory only")
+	}
 }
 
 // What a host in memory points to is read without a lock, so a change must not

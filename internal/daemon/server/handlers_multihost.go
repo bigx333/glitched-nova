@@ -42,8 +42,9 @@ type hostSecretEntry struct {
 // hostSecretStore persists paired remote host bearer tokens and edge headers
 // in a 0600 atomic JSON file inside dataDir so credentials survive restarts.
 type hostSecretStore struct {
-	mu      sync.RWMutex
-	dataDir string
+	mu         sync.RWMutex
+	dataDir    string
+	tokenSaves map[string]uint64 // by host, see tokenSaved
 }
 
 func newHostSecretStore(dataDir string) *hostSecretStore {
@@ -146,15 +147,51 @@ func (hs *hostSecretStore) update(hostID string, change func(*hostSecretEntry)) 
 }
 
 func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
+	hostID = strings.TrimSpace(hostID)
 	return hs.update(hostID, func(e *hostSecretEntry) {
 		e.Token = strings.TrimSpace(token)
+		hs.tokenSaved(hostID)
 		e.ExtraHeaders, e.TokenHeader = maps.Clone(extraHeaders), strings.TrimSpace(tokenHeader)
 	})
 }
 
-// saveToken is Save without a change of the headers.
-func (hs *hostSecretStore) saveToken(hostID, token string) error {
-	return hs.update(hostID, func(e *hostSecretEntry) { e.Token = strings.TrimSpace(token) })
+// saveToken is Save without a change of the headers. undo brings the old token
+// back, unless one was saved since, even the same.
+func (hs *hostSecretStore) saveToken(hostID, token string) (undo func() error, err error) {
+	hostID = strings.TrimSpace(hostID)
+	var old string
+	var mine uint64
+	err = hs.update(hostID, func(e *hostSecretEntry) {
+		old, e.Token = e.Token, strings.TrimSpace(token)
+		mine = hs.tokenSaved(hostID)
+	})
+	return func() error {
+		hs.mu.Lock()
+		defer hs.mu.Unlock()
+		if hs.tokenSaves[hostID] != mine {
+			return nil
+		}
+		data, err := hs.readLocked()
+		if err != nil {
+			return err
+		}
+		entry := data[hostID]
+		entry.Token = old
+		data[hostID] = entry
+		if old == "" && len(entry.ExtraHeaders) == 0 && entry.TokenHeader == "" {
+			delete(data, hostID)
+		}
+		return hs.writeLocked(data)
+	}, err
+}
+
+// tokenSaved counts the saves of a host's token. The caller holds mu.
+func (hs *hostSecretStore) tokenSaved(hostID string) uint64 {
+	if hs.tokenSaves == nil {
+		hs.tokenSaves = map[string]uint64{}
+	}
+	hs.tokenSaves[hostID]++
+	return hs.tokenSaves[hostID]
 }
 
 // saveEndpoint is Save without a change of the token.
@@ -175,6 +212,7 @@ func (hs *hostSecretStore) Delete(hostID string) error {
 	if err != nil {
 		return err
 	}
+	hs.tokenSaved(hostID)
 	if _, ok := data[hostID]; !ok {
 		return nil
 	}

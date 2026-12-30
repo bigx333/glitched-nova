@@ -67,8 +67,10 @@ type Config struct {
 	EventsMissed   func(hostID string)
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
-	// SecretSaveToken changes the token and keeps the headers saved with it.
-	SecretSaveToken func(hostID, token string) error
+	// SecretSaveToken changes the token and keeps the headers saved with it. undo
+	// brings the old one back, unless a token was saved since. It has to be there
+	// if SecretSave is.
+	SecretSaveToken func(hostID, token string) (undo func() error, err error)
 	SecretDelete   func(hostID string) error
 	// SandboxWaker returns what the wake changes in the host's record. The rest
 	// can have changed while it took its time.
@@ -144,6 +146,9 @@ type Manager struct {
 
 // NewManager constructs a multi-host federation Manager.
 func NewManager(cfg Config) (*Manager, error) {
+	if cfg.SecretSave != nil && cfg.SecretSaveToken == nil {
+		return nil, errors.New("hosts: SecretSave needs SecretSaveToken")
+	}
 	hostname, _ := os.Hostname()
 	localID := strings.TrimSpace(cfg.LocalHostID)
 	if localID == "" {
@@ -512,7 +517,7 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 		if err := change(h); err != nil || params.Token == nil {
 			return nil, err
 		}
-		return m.changeToken(*h, strings.TrimSpace(*params.Token))
+		return m.changeToken(h.ID, strings.TrimSpace(*params.Token))
 	})
 	if err != nil {
 		return protocol.Host{}, err
@@ -1895,48 +1900,37 @@ func (m *Manager) saveSecret(hostID, token string, extraHeaders map[string]strin
 	return nil
 }
 
-// changeToken saves a new token for h, whose record is about to be written, and
-// returns how to take that back. A sandbox keeps the headers saved with the old
-// one: they are its provider's.
-func (m *Manager) changeToken(h protocol.Host, token string) (undo func() error, err error) {
-	m.secretsMu.Lock()
-	old, had := m.secrets[h.ID]
-	m.secretsMu.Unlock()
-	if m.cfg.SecretLookup != nil {
-		t, eh, th, err := m.cfg.SecretLookup(h.ID)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("hosts: read secret: %w", err)
-		}
-		if err == nil {
-			old, had = storedSecret{token: t, extraHeaders: eh, tokenHeader: th}, true
-		}
-	}
-	save := func(s storedSecret) error { return m.saveSecret(h.ID, s.token, s.extraHeaders, s.tokenHeader) }
-	if h.Sandbox != nil {
-		save = func(s storedSecret) error { return m.saveToken(h.ID, s.token) }
-	}
-	undo = func() error {
-		if !had {
-			return m.deleteSecret(h.ID)
-		}
-		return save(old)
-	}
-	if err := save(storedSecret{token: token, extraHeaders: h.ExtraHeaders, tokenHeader: h.TokenHeader}); err != nil {
-		return nil, errors.Join(fmt.Errorf("hosts: save secret: %w", err), undo())
-	}
-	return undo, nil
-}
-
-func (m *Manager) saveToken(hostID, token string) error {
+// changeToken saves a new token of a host whose record is about to be written,
+// and returns how to take that back. The headers saved with the old one stay: a
+// sandbox gets them from its provider, and a machine's are in its record.
+func (m *Manager) changeToken(hostID, token string) (undo func() error, err error) {
 	m.secretsMu.Lock()
 	sec := m.secrets[hostID]
+	old := sec.token
 	sec.token = token
 	m.secrets[hostID] = sec
 	m.secretsMu.Unlock()
-	if m.cfg.SecretSaveToken != nil {
-		return m.cfg.SecretSaveToken(hostID, token)
+	undoSaved := func() error { return nil }
+	undo = func() error {
+		m.secretsMu.Lock()
+		if sec := m.secrets[hostID]; sec.token == token {
+			sec.token = old
+			m.secrets[hostID] = sec
+			if old == "" && len(sec.extraHeaders) == 0 && sec.tokenHeader == "" {
+				delete(m.secrets, hostID)
+			}
+		}
+		m.secretsMu.Unlock()
+		return undoSaved()
 	}
-	return nil
+	if m.cfg.SecretSaveToken != nil {
+		saved, err := m.cfg.SecretSaveToken(hostID, token)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("hosts: save secret: %w", err), undo())
+		}
+		undoSaved = saved
+	}
+	return undo, nil
 }
 
 func (m *Manager) deleteSecret(hostID string) error {
