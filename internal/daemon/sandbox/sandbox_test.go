@@ -3517,7 +3517,7 @@ func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
 			t.Errorf("%s: %v", token, err)
 		}
 		args, _ := os.ReadFile(filepath.Join(home, "args"))
-		if !strings.Contains(string(args), "http://127.0.0.1:1/api/ws-ticket") {
+		if !strings.Contains(string(args), "--noproxy * ") || !strings.Contains(string(args), "http://127.0.0.1:1/api/ws-ticket") {
 			t.Errorf("curl got %q", args)
 		}
 		if all := fmt.Sprint(err, shell.commands, string(args)); strings.Contains(all, token) {

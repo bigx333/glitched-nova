@@ -229,13 +229,7 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 
 // serve runs the daemon until it is stopped. It calls started once it listens.
 func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
-	forgetToken := func() {
-		if envName := strings.TrimSpace(df.remoteTokenEnv); envName != "" {
-			_ = os.Unsetenv(envName)
-		}
-		_ = os.Unsetenv(lifecycle.EnvRemoteToken)
-	}
-	defer forgetToken()
+	defer func() { _, _ = os.Unsetenv(df.remoteTokenEnv), os.Unsetenv(lifecycle.EnvRemoteToken) }() // if it fails before it does so below
 	paths, err := resolveCLIPaths(df.dataDir, df.port, df.dev)
 	if err != nil {
 		return err
@@ -255,7 +249,10 @@ func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
 	if err != nil {
 		return err
 	}
-	forgetToken()
+	if envName := strings.TrimSpace(df.remoteTokenEnv); envName != "" {
+		_ = os.Unsetenv(envName)
+	}
+	_ = os.Unsetenv(lifecycle.EnvRemoteToken)
 	hostID, err := lifecycle.EnsureHostID(paths.DataDir)
 	if err != nil {
 		return fmt.Errorf("ensure host-id: %w", err)
