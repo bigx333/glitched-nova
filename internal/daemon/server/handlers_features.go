@@ -1079,7 +1079,7 @@ func (s *Server) savedSkillFolder(ctx context.Context, sk protocol.Skill) (base,
 // to, if that is still the skill's: another may have taken its place just before.
 func (s *Server) deleteMovedSkill(ctx context.Context, id, to string) error {
 	if workspace.SkillCopyOwner(to) != id || skills.RealBelow(filepath.Dir(to), to) != nil {
-		return protocol.NewRPCError(protocol.ErrCodeConflict, "the skill's folder changed just now, so nothing was removed; try again", true)
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "the skill's folder changed just now, so the skill wasn't removed; try again", true)
 	}
 	return s.store.DeleteSkill(ctx, id)
 }
@@ -1087,6 +1087,9 @@ func (s *Server) deleteMovedSkill(ctx context.Context, id, to string) error {
 // skillFolderFree returns an error if skill.save can't write the skill with this
 // ID, "" for a new one, to dir, because something else is there.
 func (s *Server) skillFolderFree(ctx context.Context, dir, id string) error {
+	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+		return protocol.NewRPCError(protocol.ErrCodePrecondition, fmt.Sprintf("the folder for this skill, %s, is a link or a file; choose another name", dir), false)
+	}
 	files, err := os.ReadDir(dir)
 	if dir == "" || errors.Is(err, os.ErrNotExist) || err == nil && len(files) == 0 {
 		return nil
@@ -1100,8 +1103,9 @@ func (s *Server) skillFolderFree(ctx context.Context, dir, id string) error {
 			whose = fmt.Sprintf("the skill %q", other.Name)
 		}
 	} else if old, err := s.store.GetSkill(ctx, id); err == nil && !strings.HasPrefix(id, importedSkill) {
-		// Older hubs didn't mark the folder of a skill that they saved.
-		if _, root, err := s.skillCopyRoot(ctx, old); err == nil && workspace.SkillCopyDir(root, old.Name) == dir {
+		// Older hubs didn't mark the folder of a skill that they saved. It is the
+		// skill's if it still has the skill's text.
+		if _, root, err := s.skillCopyRoot(ctx, old); err == nil && workspace.SkillCopyDir(root, old.Name) == dir && workspace.SkillCopyHolds(dir, old) {
 			return nil
 		}
 	}

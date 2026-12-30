@@ -349,7 +349,8 @@ func TestSavedSkillsDontShareAFolder(t *testing.T) {
 	tidy := f.global("tidy-up")
 	before := f.read(tidy)
 	link := filepath.Join(t.TempDir(), "link")
-	for from, to := range map[string]string{link: f.project.RootPath, f.global("beta"): tidy} {
+	elsewhere := t.TempDir()
+	for from, to := range map[string]string{link: f.project.RootPath, f.global("beta"): tidy, f.global("gamma"): elsewhere} {
 		if err := os.Symlink(to, from); err != nil {
 			t.Skip(err)
 		}
@@ -363,10 +364,15 @@ func TestSavedSkillsDontShareAFolder(t *testing.T) {
 		"the same name":          {Name: "Tidy up"},
 		"another scope":          {Name: "tidy.up", Scope: "drive"},
 		"over a project's link":  {Name: "tidy-up", Scope: "project", ProjectID: linked.ID},
-		"over a link beside it":  {Name: "beta", Scope: "global"},
 		"renamed to the other's": {ID: inProject.ID, Name: "tidy up", Scope: "global"},
 	} {
 		f.refused(why, p, `belongs to the skill "Tidy up`)
+	}
+	for _, name := range []string{"beta", "gamma"} {
+		f.refused("over the link "+name, protocol.SkillSaveParams{Name: name, Scope: "global"}, "is a link")
+	}
+	if files, err := os.ReadDir(elsewhere); err != nil || len(files) != 0 {
+		t.Errorf("behind the link: %v, %v", files, err)
 	}
 	if got := f.read(tidy); got != before {
 		t.Errorf("the first one's folder has %q", got)
@@ -423,13 +429,14 @@ func TestRemoveLeavesWhatIsNotTheSkills(t *testing.T) {
 }
 
 // Older hubs didn't mark the folders, so they are nobody's: they stay listed and
-// in place. The next save of the skill marks its folder (CAP-186).
+// in place. The next save of the skill marks its folder, if the skill's text is
+// still in it (CAP-186).
 func TestFoldersOfOlderHubs(t *testing.T) {
 	f := newSkillFolders(t)
 	ctx := context.Background()
 	old := func(name, content string) protocol.Skill {
 		t.Helper()
-		sk, err := f.srv.Store().SaveSkill(ctx, protocol.SkillSaveParams{Name: name, Scope: "global", Content: content})
+		sk, err := f.srv.Store().SaveSkill(ctx, protocol.SkillSaveParams{Name: name, Description: "Mine: all ", Globs: []string{"*.go", "a, b"}, AlwaysApply: true, Scope: "global", Content: content})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -441,7 +448,7 @@ func TestFoldersOfOlderHubs(t *testing.T) {
 		return sk
 	}
 
-	left, kept := old("left", "a"), old("kept", "a")
+	left, kept := old("left", "a"), old("kept", "a\r\n\r\nb\n")
 	if got := f.listed(""); got["left"].Folder != "" || !got["left"].Removable {
 		t.Errorf("listed %+v", got)
 	}
@@ -453,12 +460,26 @@ func TestFoldersOfOlderHubs(t *testing.T) {
 	f.save(protocol.SkillSaveParams{ID: kept.ID, Name: "kept", Scope: "drive", Content: "b"})
 	f.remove(kept.ID, f.global("kept"))
 
-	// Of two that share a folder, the first to be saved again gets it.
+	// Of two that share a folder, the one whose text is in it gets it.
 	one, two := old("Two words", "one"), old("two-words", "two")
-	f.save(protocol.SkillSaveParams{ID: one.ID, Name: "Two words", Scope: "global", Content: "one"})
-	f.refused("the other of two", protocol.SkillSaveParams{ID: two.ID, Name: "two-words", Scope: "global"}, `belongs to the skill "Two words"`)
-	f.remove(two.ID, "")
-	f.remove(one.ID, f.global("two-words"))
+	f.refused("the one written over", protocol.SkillSaveParams{ID: one.ID, Name: "Two words", Scope: "global"}, "belongs to something else")
+	f.save(protocol.SkillSaveParams{ID: two.ID, Name: "two-words", Scope: "global", Content: "three"})
+	f.refused("the other of two", protocol.SkillSaveParams{ID: one.ID, Name: "Two words", Scope: "global"}, `belongs to the skill "two-words"`)
+	f.remove(one.ID, "")
+	f.remove(two.ID, f.global("two-words"))
+
+	// An import had no folder there either: what is in its place is another's.
+	imported, err := f.srv.Store().SaveSkill(ctx, protocol.SkillSaveParams{Name: "imported", Scope: "global", Content: "Imported"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const text = "---\nname: imported\n---\nOurs\n"
+	f.write(filepath.Join(f.global("imported"), "SKILL.md"), text)
+	f.refused("an older import", protocol.SkillSaveParams{ID: imported.ID, Name: "imported", Scope: "global", Content: "Ours"}, "belongs to something else")
+	f.remove(imported.ID, "")
+	if got := f.read(f.global("imported")); got != text {
+		t.Errorf("the other's skill has %q", got)
+	}
 }
 
 // A project's skills can be a link to a folder that is shared. Save goes there, as

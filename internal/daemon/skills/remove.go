@@ -73,7 +73,11 @@ func (r *Registry) moveAway(base, dir string, then func(to string) error) (strin
 		return "", fmt.Errorf("skills: %s can't be moved to %s, which has to be on the same disk: %w", dir, removed, err)
 	}
 	if err := then(to); err != nil {
-		return "", errors.Join(err, os.Rename(to, dir))
+		if back := os.Rename(to, dir); back != nil {
+			// Not wrapped: the app would show only the first error, without the place.
+			return "", fmt.Errorf("%v; its folder is now in %s, as it can't move back: %v", err, to, back)
+		}
+		return "", err
 	}
 	return to, nil
 }

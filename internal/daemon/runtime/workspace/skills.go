@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -280,6 +281,16 @@ func SkillCopyOwner(dir string) string {
 	defer f.Close()
 	id, _ := io.ReadAll(io.LimitReader(f, 1<<10))
 	return strings.TrimSpace(string(id))
+}
+
+// SkillCopyHolds reports whether the SKILL.md in dir is what SaveSkill writes for
+// the skill.
+func SkillCopyHolds(dir string, skill protocol.Skill) bool {
+	has, err := ParseSkillFile(filepath.Join(dir, "SKILL.md"), "", "")
+	return err == nil && has.Name == strings.TrimSpace(skill.Name) && has.Description == strings.TrimSpace(skill.Description) &&
+		slices.Equal(has.Globs, normalizeGlobsField(skill.Globs)) &&
+		has.AlwaysApply == skill.AlwaysApply && has.DisableModelInvocation == skill.DisableModelInvocation &&
+		has.Content == strings.TrimSpace(strings.ReplaceAll(skill.Content, "\r\n", "\n"))
 }
 
 func splitYAMLFrontmatter(raw []byte) (frontmatter []byte, body []byte) {
