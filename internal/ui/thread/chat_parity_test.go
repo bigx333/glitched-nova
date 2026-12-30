@@ -1,6 +1,7 @@
 package thread_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +12,11 @@ import (
 
 // A swipe or a turn of the wheel over "Jump to latest" scrolls the chat.
 func TestJumpToLatestLetsTheChatScroll(t *testing.T) {
-	_, open := newHistoryChat(t, &pagedBackend{msgs: tocTestMessages("t", time.Now().Add(-time.Hour), 0, 120)})
+	msgs := tocTestMessages("t", time.Now().Add(-time.Hour), 0, 20)
+	for i := range msgs {
+		msgs[i].Text += strings.Repeat("\n\nMore of it", 20)
+	}
+	_, open := newHistoryChat(t, &pagedBackend{msgs: msgs})
 	tt := open()
 	tt.Resize(500, 700)
 	for range 20 {
@@ -23,11 +28,11 @@ func TestJumpToLatestLetsTheChatScroll(t *testing.T) {
 	if !ok {
 		t.Fatalf("no way to the end; texts=%q", tt.Texts())
 	}
-	before := tt.Texts()
-	tt.Scroll(pill.Center(), 0, -400)
+	before, _ := tt.Find("More of it")
+	tt.Scroll(pill.Center(), 0, -10)
 	tt.Advance(time.Second)
-	if after := tt.Texts(); len(after) == len(before) && after[len(after)/2] == before[len(before)/2] {
-		t.Error("the chat stayed where it was")
+	if after, _ := tt.Find("More of it"); after == before {
+		t.Errorf("the chat stayed at %v", after)
 	}
 }
 
