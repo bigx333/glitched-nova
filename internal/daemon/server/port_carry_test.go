@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/portcarry"
 	"glitched-nova/internal/protocol"
 )
@@ -170,4 +171,36 @@ func TestPortIsCarriedThroughTheHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCarried(t, c.Port())
+}
+
+// The ports of a host that the request names are that host's own, also when it
+// knows of the thread only that it is elsewhere by now.
+func TestPortsOfTheHostThatIsNamed(t *testing.T) {
+	ctx := context.Background()
+	hub, peer := startTestServer(t), startTestServer(t)
+	user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	code, err := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull).HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "hub", TTLSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := user.HostAdd(ctx, protocol.HostAddParams{Name: "peer", Transport: protocol.HostTransportDirect, Address: peer.URL(), PairCode: code.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := store.CrewLink{ThreadID: "thr_moved", HostID: "far", CaptainID: "thr_captain", Title: "Moved"}
+	if err := peer.Store().SaveCrewLink(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull).Call(ctx, protocol.MethodPortsList, protocol.PortsListParams{ThreadID: moved.ThreadID}, nil); err == nil {
+		t.Fatal("the peer doesn't look for the thread elsewhere")
+	}
+	var got protocol.PortsListResult
+	if err := user.Call(ctx, protocol.MethodPortsList, protocol.PortsListParams{HostID: host.ID, ThreadID: moved.ThreadID, WorktreePath: t.TempDir()}, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range got.Ports {
+		if p.HostID != host.ID {
+			t.Errorf("port %d is on %q", p.Port, p.HostID)
+		}
+	}
 }
