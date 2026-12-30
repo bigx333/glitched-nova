@@ -27,7 +27,13 @@ func menuPhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *ui.T
 
 func press(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
-	if err := tt.Click(label); err != nil {
+	err := tt.Click(label)
+	if err != nil { // below the edge of a small screen
+		tt.Scroll(ui.Point{X: 160, Y: 500}, 0, 2000)
+		advanceFrames(tt, time.Second)
+		err = tt.Click(label)
+	}
+	if err != nil {
 		t.Fatalf("%v; texts=%q", err, tt.Texts())
 	}
 	advanceFrames(tt, time.Second)
@@ -54,12 +60,12 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "files artifacts rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop files artifacts rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "files artifacts rename pin copy snooze reopen project host archive"},
-		"captain": {captain, "stop artifacts rename copy demote archive delete"},
+		"idle":    {th, "files artifacts shells rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop files artifacts shells rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "files artifacts shells rename pin copy snooze reopen project host archive"},
+		"captain": {captain, "stop artifacts shells rename copy demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
-			"retry artifacts rename copy demote archive delete"},
+			"retry artifacts shells rename copy demote archive delete"},
 	} {
 		st.UpsertThread(c.th)
 		if got := menuKeys(threadMenuRows(st, NewShell(), c.th)); got != c.want {

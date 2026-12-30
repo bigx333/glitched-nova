@@ -37,7 +37,9 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 			advanceFrames(tt, 300*time.Millisecond)
 			before := shown(tt)
 			useAll(tt, sh, p.Key)
-			if p.Key != settingsPage("notifications") && slices.Equal(before, shown(tt)) {
+			// The list of shells shows what the hub has and nothing of the user's:
+			// TestPhoneShellsStayOnTheirHub looks at the shells themselves.
+			if p.Key != settingsPage("notifications") && p.Key != shellsPage && slices.Equal(before, shown(tt)) {
 				t.Error("nothing on the page changed, so this shows nothing")
 			}
 
