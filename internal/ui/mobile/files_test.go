@@ -280,7 +280,7 @@ func TestFileViews(t *testing.T) {
 	}
 	open("README.md")
 	wantTexts(t, tt, "Capy swarm", "Phone")
-	press(t, tt, "Code")
+	press(t, tt, "Edit")
 	if _, ok := tt.Find("Capy swarm"); ok {
 		t.Error("the preview still shows")
 	}
