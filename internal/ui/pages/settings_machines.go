@@ -359,16 +359,16 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 				Style(style.Width(220))
 			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
 				st.Preferences.CloneFolder = cloneSig.Peek()
-				// The hub looks at the folder first, and may refuse it. Until it
-				// has taken it, no other switch may send it along.
-				next := st.Preferences
-				next.WorktreeFolder = strings.TrimSpace(wtSig.Peek())
-				st.SavePreferencesThen(next, func(err error) {
-					if err == nil {
-						st.Preferences.WorktreeFolder = next.WorktreeFolder
-						st.Touch(state.DomainData)
-						st.PushToast(state.ToastSuccess, "Saved", savedToast)
+				folder := strings.TrimSpace(wtSig.Peek())
+				st.SavePreferencesThen(st.Preferences, func(err error) {
+					if err != nil {
+						return
 					}
+					st.SaveWorktreeFolder(folder, func(err error) {
+						if err == nil {
+							st.PushToast(state.ToastSuccess, "Saved", savedToast)
+						}
+					})
 				})
 			})
 		})

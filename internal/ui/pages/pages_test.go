@@ -38,6 +38,10 @@ type recordingBackend struct {
 	createThreads  []protocol.ThreadCreateParams
 	updateThreads  []protocol.ThreadUpdateParams
 	updateSettings []protocol.AppPreferences
+
+	worktreeFolders   []string
+	worktreeFolderErr error
+
 	listPulls      []protocol.PRListParams
 	pullsResult    []protocol.PullRequest
 	pullsOf        map[string][]protocol.PullRequest // by project, before pullsResult
@@ -873,6 +877,13 @@ func (b *recordingBackend) UpdateSettings(_ context.Context, prefs protocol.AppP
 	return prefs, nil
 }
 
+func (b *recordingBackend) SetWorktreeFolder(_ context.Context, folder string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.worktreeFolders = append(b.worktreeFolders, folder)
+	return b.worktreeFolderErr
+}
+
 func (b *recordingBackend) GetUsageSummary(_ context.Context, _ protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1316,7 +1327,8 @@ func TestSettingsKeepAwakeHasSingleToggle(t *testing.T) {
 }
 
 func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
-	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	hub := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(hub)
 	routes := newTestPages().RouteRenderer()
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
@@ -1380,6 +1392,28 @@ func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
 	}
 	if got := st.Preferences.CloneFolder; !strings.Contains(got, "/tmp/src") {
 		t.Fatalf("Preferences.CloneFolder = %q after Save", got)
+	}
+
+	// A folder that the hub refuses is not called saved.
+	saved := func() (n int) {
+		for _, toast := range st.Toasts {
+			if toast.Title == "Saved" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := saved(); n != 1 {
+		t.Fatalf("said %d times that it is saved, want once", n)
+	}
+	hub.worktreeFolderErr = errors.New("not a folder")
+	tt.ClickAt(fields[0].Bounds.Center())
+	tt.Type("/bad")
+	tt.Frame()
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if n := len(hub.worktreeFolders); n != 2 || saved() != 1 || st.Preferences.WorktreeFolder != "/tmp/nova-wt" {
+		t.Fatalf("after a refusal: sent %q, saved said %d times, folder %q", hub.worktreeFolders, saved(), st.Preferences.WorktreeFolder)
 	}
 	assertReactiveHygiene(t, tt)
 }
