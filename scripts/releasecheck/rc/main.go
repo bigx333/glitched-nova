@@ -305,6 +305,55 @@ func keys[V any](m map[string]V) func(func(string) bool) {
 	}
 }
 
+// appCopy checks the copy of chats that the app keeps of a hub elsewhere, in file.
+// "fill" pages through both chats, as a user who scrolls up, "latest" opens them
+// at their end, and "offline" asks no hub. The copy has to have all of them after.
+func appCopy(dir, file, how string) {
+	c := dial(dir)
+	cc := must(client.OpenClientCache(ctx, file))
+	defer func() { _ = cc.Close() }()
+	for _, th := range threads(c) {
+		if th.Title != "Long chat" && th.Title != "Far chat" {
+			continue
+		}
+		before := ""
+		for how != "offline" {
+			p := protocol.MessageListParams{ThreadID: th.ID, BeforeID: before, Limit: 20}
+			res := must(c.MessageList(ctx, p))
+			if err := cc.SaveThreadHistory(ctx, "hub", p, *res); err != nil {
+				fail("save a page of %q: %v", th.Title, err)
+			}
+			if how == "latest" || !res.HasMore || len(res.Messages) == 0 {
+				break
+			}
+			before = res.Messages[0].ID
+		}
+		have, rows := map[string]bool{}, map[string]bool{}
+		before = ""
+		for range 100 {
+			res, there := cc.LoadThreadHistory(ctx, "hub", protocol.MessageListParams{ThreadID: th.ID, BeforeID: before, Limit: 20})
+			if !there || len(res.Messages) == 0 {
+				break
+			}
+			for _, m := range res.Messages {
+				have[m.ID] = true
+			}
+			for _, it := range res.TurnItems {
+				rows[it.ID] = true
+			}
+			if before = res.Messages[0].ID; !res.HasMore {
+				break
+			}
+		}
+		msgs, items, _, err := chat(c, th.ID)
+		if err != nil || len(have) != len(msgs) || len(rows) != len(items) {
+			fail("the app's own copy of %q (%s) has %d of %d messages and %d of %d rows (%v)", th.Title, how, len(have), len(msgs), len(rows), len(items), err)
+		} else {
+			ok("the app's own copy of %q (%s) has all %d messages and %d rows", th.Title, how, len(have), len(rows))
+		}
+	}
+}
+
 // use does with the seeded data what a user does first after an update.
 func use(dir, tag string) {
 	c := dial(dir)
@@ -368,6 +417,8 @@ func main() {
 		firstCrew(a[1])
 	case "snap":
 		snap(a[1])
+	case "copy":
+		appCopy(a[1], a[2], a[3])
 	case "use":
 		use(a[1], a[2])
 	case "hosts":

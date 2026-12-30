@@ -10,6 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd); R=${RC_DIR:-$HOME/rc}; mkdir -p "$R"
 repo=$(git -C "$here" rev-parse --show-toplevel)
 export HOME_REAL=$HOME
 
+env_lib() { MYGO_NATIVE_SQLITECORE="$R/libSqlitecore.so" "$@"; }
 daemon() { # version, data dir, port
   env -i HOME="$2/home" PATH="$here/bin:/usr/bin:/bin" NOVA_SKIP_SHELL_PATH=1 MYGO_NATIVE_SQLITECORE="$R/libSqlitecore.so" NOVA_DISABLE_KEYCHAIN=1 GIT_CONFIG_GLOBAL="$R/gitconfig" \
     "$R/bin/$1/novad" daemon --data-dir "$2/data" --port "$3" >>"$2/novad.log" 2>&1 &
@@ -33,12 +34,13 @@ one_seed() { # version
     GIT_CONFIG_GLOBAL="$R/gitconfig" bash -c "git init -qb main '$d/repos/$r' && cd '$d/repos/$r' && git remote add origin https://github.com/example/${r%%-*}.git && echo made up > a.txt && git add . && git commit -qm First"
   done; mkdir -p "$d/repos/plain"
   up "$d" "$1" "$1" && "$R/bin/$1/rc" seed "$d/hub/data" "$d/machine/data" "$d/repos"; down
-  "$R/bin/$1/rc" captain "$d/hub/data" && up "$d" "$1" "$1" && "$R/bin/$1/rc" crew "$d/hub/data" && sleep 2 && "$R/bin/$1/rc" snap "$d/hub/data" >"$d/snap"
+  "$R/bin/$1/rc" captain "$d/hub/data" && up "$d" "$1" "$1" && "$R/bin/$1/rc" crew "$d/hub/data" && sleep 2 && "$R/bin/$1/rc" snap "$d/hub/data" >"$d/snap" && env_lib "$R/bin/$1/rc" copy "$d/hub/data" "$d/app.sqlite" fill
   down; grep -h FAIL "$d/snap"; echo "$1: $(grep -c . "$d/snap") things listed"
 }
 upgrade() { # seed
   local s=$R/seed-$1 d=$W/up-$1; ip link set lo up; copy "$s" "$d"
   for n in 1 2; do up "$d" new new && "$R/bin/new/rc" snap "$d/hub/data" >"$d/snap$n"; down; copy "$d" "$d/after$n"; same "$s/snap" "$d/snap$n" "start $n with the new version"; done
+  cp "$s"/app.sqlite* "$d/"; echo "--- the app's own copy, from $1"; up "$d" new new && for how in offline latest fill; do env_lib "$R/bin/new/rc" copy "$d/hub/data" "$d/app.sqlite" $how; done; env_lib "$R/bin/old/rc" copy "$d/hub/data" "$d/app.sqlite" offline; down
   db "$s" "$d/after1" "before the update, and after the first start"
   db "$d/after1" "$d/after2" "after the first start, and after the second"
   up "$d" new new && "$R/bin/new/rc" use "$d/hub/data" "new"; "$R/bin/new/rc" snap "$d/hub/data" >"$d/snap3"; down
@@ -48,10 +50,10 @@ upgrade() { # seed
 }
 mix() { # name, hub, machine, app
   local d=$W/$1; ip link set lo up; copy "$R/seed-old" "$d"
-  up "$d" "$2" "$3" && { "$R/bin/$4/rc" snap "$d/hub/data" >"$d/snap"; same "$R/seed-old/snap" "$d/snap" "hub $2, machine $3, app $4"; "$R/bin/$4/rc" use "$d/hub/data" "$1"; "$R/bin/$4/rc" snap "$d/hub/data" | grep FAIL; }; down
+  up "$d" "$2" "$3" && { "$R/bin/$4/rc" snap "$d/hub/data" >"$d/snap"; same "$R/seed-old/snap" "$d/snap" "hub $2, machine $3, app $4"; cp "$R"/seed-old/app.sqlite* "$d/"; for how in latest fill; do env_lib "$R/bin/$4/rc" copy "$d/hub/data" "$d/app.sqlite" $how; done; "$R/bin/$4/rc" use "$d/hub/data" "$1"; "$R/bin/$4/rc" snap "$d/hub/data" | grep FAIL; }; down
 }
 fresh() { ip link set lo up; up "$W/fresh" new new; down; }
-control() { # Does the check notice a lost message, thread and column?
+break_it() { # Does the check notice a lost message, thread and column?
   local d=$W/control; ip link set lo up; copy "$R/seed-old" "$d"; copy "$d" "$d/broken"
   sqlite3 "$d/broken/hub/data/nova.sqlite" "delete from messages where id in (select id from messages order by created_at limit 1 offset 9); delete from threads where title='Chat 1'; update projects set name='x' where name='Plain'"
   db "$d" "$d/broken" "with rows taken out"; up "$d/broken" new new && "$R/bin/new/rc" snap "$d/broken/hub/data" >"$d/snap"; down; same "$R/seed-old/snap" "$d/snap" "with rows taken out"
@@ -74,11 +76,11 @@ check) export W=$R/run-$(date +%H%M%S); mkdir -p "$W"
   net mix old-app new new old >"$W/old-app.txt" 2>&1 & wait
   net fresh; python3 "$here/schema.py" new="$W/fresh/hub/data/nova.sqlite" after-old="$W/up-old/after1/hub/data/nova.sqlite" after-pr="$W/up-pr/after1/hub/data/nova.sqlite" >"$W/schema.txt"
   for f in "$W"/*.txt; do echo "=== $(basename "$f" .txt)"; cat "$f"; done; echo "daemon errors:"; grep -hiE 'panic|migrat|fatal|SQLITE' "$W"/*/*/novad.log | sort | uniq -c | sort -rn | head ;;
-control) export W=$R/control-$(date +%H%M%S); mkdir -p "$W"; net control ;;
+control) export W=$R/control-$(date +%H%M%S); mkdir -p "$W"; net break_it ;;
 build) cd "$R/src-new" || exit 1; O=$R/out; mkdir -p "$O"; t() { local n=$1; shift; if "$@" >"$O/$n.log" 2>&1; then echo "ok   $n"; else echo "FAIL $n"; tail -15 "$O/$n.log"; fi; }
   t go-vet go vet ./cmd/... ./internal/... ; t mygo-vet go tool mygo vet . ; t phonetypes go run ./scripts/phonetypes
   for a in amd64 arm64; do t "novad-linux-$a" env CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -o "$O/novad-linux-$a" ./cmd/novad; done
   for a in amd64 arm64; do t "nova-darwin-$a" env CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -o "$O/nova-darwin-$a" ./cmd/nova; done
   t mygo-build go tool mygo build -skip-dmg ; t nova-cli "$(find build -type f -perm -u+x -size +5M | head -1)" version ;;
-one_seed|upgrade|mix|fresh|control) "$@" ;;
+one_seed|upgrade|mix|fresh|break_it) "$@" ;;
 esac
