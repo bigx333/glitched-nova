@@ -964,6 +964,13 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								return "Unassigned"
 							})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 						})
+						ui.DynamicOn(func() protocol.IssueGitHub {
+							st.Track(state.DomainData)
+							if cur := findIssue(); cur != nil && cur.GitHub != nil {
+								return *cur.GitHub
+							}
+							return protocol.IssueGitHub{}
+						}, func(g protocol.IssueGitHub) { renderIssueGitHub(g, pal) })
 						propRow("Updated", func() {
 							theme.Tabular(theme.Body.Apply(ui.Text(func() string {
 								st.Track(state.DomainData)
@@ -1210,6 +1217,31 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 					})
 				})
 		})
+}
+
+// renderIssueGitHub shows the issue's number on GitHub, and why it doesn't sync.
+func renderIssueGitHub(g protocol.IssueGitHub, pal *ui.Memo[theme.Palette]) {
+	if g == (protocol.IssueGitHub{}) {
+		return
+	}
+	c := ui.Current()
+	propRow("GitHub", func() {
+		if g.Number == 0 {
+			theme.Body.Apply(ui.Text("Not there yet")).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+		} else {
+			theme.Button("iss-github", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "arrow.up.right.square", Label: g.Label(), Tooltip: "Open on GitHub"}).
+				Style(style.Margin(0, 0, 0, -theme.Space8)).
+				Disabled(!state.IsWebLink(g.URL)).
+				OnClick(func() { c.OpenURL(g.URL) })
+		}
+		if g.Author != "" {
+			theme.Small.Apply(ui.Text("by "+g.Author)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+		}
+	})
+	if g.Problem != "" {
+		theme.Small.Apply(ui.Text(g.Problem)).Key("iss-github-problem").
+			Style(style.TextColor(func() style.Color { return pal.Get().DangerInk }), style.Width(style.Fill), style.Padding(0, 0, theme.Space8, 0))
+	}
 }
 
 func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Memo[[]protocol.IssueState], pal *ui.Memo[theme.Palette]) {

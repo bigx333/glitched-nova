@@ -34,6 +34,7 @@ type mockMobileBackend struct {
 	archived          []string
 	pinned            []string
 	pinErr            error
+	hostTest          protocol.HostTestResult
 	moveHost          func() protocol.ThreadMoveHostResult
 	stopped           []string
 	rpcCalls          []rpcCallRecord
@@ -61,6 +62,7 @@ type mockMobileBackend struct {
 	listMessagesCalls int
 	listMessagesErr   error
 	messages          map[string][]protocol.Message // what ListMessages returns
+	files             []string                      // what a search for files finds
 }
 
 type rpcCallRecord struct {
@@ -80,6 +82,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 	switch method {
 	case protocol.MethodHostList:
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
+	case protocol.MethodSearchFiles:
+		return copyJSON(protocol.SearchResult{Files: m.files}, result)
 	case protocol.MethodSandboxList:
 		return copyJSON(protocol.SandboxListResult{Sandboxes: m.sandboxes}, result)
 	case protocol.MethodSandboxProviders:
@@ -94,6 +98,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		}, result)
 	case protocol.MethodSandboxOAuthDisconnect:
 		return copyJSON(protocol.OKResult{OK: true}, result)
+	case protocol.MethodHostTest:
+		return copyJSON(m.hostTest, result)
 	case protocol.MethodSandboxStop:
 		p, _ := params.(protocol.SandboxActionParams)
 		return copyJSON(protocol.SandboxInstance{
@@ -1794,7 +1800,14 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	be.mu.Lock()
 	be.rpcCalls = nil
 	be.mu.Unlock()
-	createMobileSandbox(st, sh)
+	sh.projectSheetSig.Set(false)
+	sh.OpenMachines()
+	tt.Resize(390, 3000)
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "New sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "Create sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
 	toggleSandboxState(st, sh, protocol.SandboxInstance{
 		ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "stopped",
 	}, true)

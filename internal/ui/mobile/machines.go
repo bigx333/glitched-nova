@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -17,21 +18,102 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-var mobileSandboxProviders = []struct {
-	ID   protocol.SandboxProviderID
-	Name string
-}{
-	{protocol.SandboxProviderBoat, "boat.dev"},
-	{protocol.SandboxProviderDocker, "Docker"},
-}
-
 var machinesPage = settingsPage("devices")
 
 func init() {
-	registerPage(phonePage{Key: machinesPage, Title: state.SettingsSectionTitle("devices"), Render: renderMachinesPage})
+	registerPage(phonePage{Key: machinesPage, Title: state.SettingsSectionTitle("devices"), Render: renderMachinesPage, ItemTitle: machinesItemTitle})
 }
 
-func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
+// The items of the page: a machine or a sandbox by its key, and the forms.
+const (
+	machineItem    = "machine:"
+	sandboxItem    = "sandbox:"
+	newSandboxItem = "new-sandbox"
+	addMachineItem = "add-machine"
+)
+
+func machinesItemTitle(st *state.AppState, id string) string {
+	_ = st.Track(state.DomainData, state.DomainConnection)
+	switch id {
+	case newSandboxItem:
+		return "New sandbox"
+	case addMachineItem:
+		return "Add machine"
+	}
+	if key, ok := strings.CutPrefix(id, machineItem); ok {
+		for _, e := range state.UnifiedMachines(st) {
+			if e.Key == key {
+				return e.Name
+			}
+		}
+		return "Machine"
+	}
+	if sb := findSandbox(st, strings.TrimPrefix(id, sandboxItem)); sb != nil {
+		return nonEmpty(sb.Name, sb.ID)
+	}
+	return "Sandbox"
+}
+
+func findSandbox(st *state.AppState, id string) *protocol.SandboxInstance {
+	i := slices.IndexFunc(st.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == id })
+	if i < 0 {
+		return nil
+	}
+	return &st.Sandboxes[i]
+}
+
+// hasMachinesItem reports whether the item is still there, or for a form
+// whether it isn't done.
+func (s *Shell) hasMachinesItem(st *state.AppState, id string) bool {
+	_ = st.Track(state.DomainData, state.DomainConnection)
+	switch id {
+	case newSandboxItem:
+		return perHub(s, pages.NewPages).Settings.ShowNewSandbox.Get()
+	case addMachineItem:
+		return perHub(s, pages.NewPages).Settings.ShowAddMachine.Get()
+	}
+	if key, ok := strings.CutPrefix(id, machineItem); ok {
+		return slices.ContainsFunc(state.UnifiedMachines(st), func(e state.MachineEntry) bool { return e.Key == key })
+	}
+	return findSandbox(st, strings.TrimPrefix(id, sandboxItem)) != nil
+}
+
+// renderMachinesItem builds what is open on the page, as the desktop's
+// settings have it, and goes back once that is removed or the form is done.
+func renderMachinesItem(st *state.AppState, s *Shell, id string) {
+	pg, kit := perHub(s, pages.NewPages), s.settingsKit(st)
+	build := func() { pg.RenderPhoneSandbox(st, strings.TrimPrefix(id, sandboxItem), kit) }
+	switch {
+	case id == newSandboxItem:
+		build = func() { pg.RenderPhoneNewSandbox(st, kit) }
+	case id == addMachineItem:
+		build = func() { pg.RenderPhoneAddMachine(st, kit) }
+	case strings.HasPrefix(id, machineItem):
+		build = func() { pg.RenderPhoneMachine(st, strings.TrimPrefix(id, machineItem), kit) }
+	}
+	ui.Watch(func() bool { return s.hasMachinesItem(st, id) }, func(now, before bool) {
+		if before && !now && s.Page == (PageRef{machinesPage, id}) {
+			s.goBack(st)
+		}
+	})
+	ui.ScrollView().Key("mobile-machines-item").TrackScroll(s.screenScroll(st)).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin)).Children(build)
+	})
+}
+
+// moreButton opens the item of a row.
+func (s *Shell) moreButton(id, name string) {
+	Button("mach-more-"+id, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "ellipsis", AccessLabel: "More for " + name}).OnClick(func() {
+		mygo.Haptics.Selection()
+		s.openPage(machinesPage, id)
+	})
+}
+
+func renderMachinesPage(st *state.AppState, s *Shell, id string) {
+	if id != "" {
+		renderMachinesItem(st, s, id)
+		return
+	}
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainConnection, state.DomainData) + s.track()
 	}, func(_, _ uint64) {
@@ -39,7 +121,7 @@ func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 			s.HubsFetched = true
 			st.RefreshHubs()
 		}
-		if !s.MachinesFetched && !s.MachinesLoading && len(st.Hosts) == 0 && len(st.Sandboxes) == 0 {
+		if !s.MachinesFetched && !s.MachinesLoading && (len(st.Hosts) == 0 && len(st.Sandboxes) == 0 || len(st.SandboxProviders) == 0) {
 			s.MachinesLoading = true
 			fetchMobileMachines(st, s)
 		}
@@ -47,6 +129,7 @@ func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 
 	ui.ScrollView().Key("mobile-machines-scroll").
 		TrackScroll(s.MachinesScroll).
+		PullToRefresh(s.Refreshing, func() { refreshAll(st, s) }).
 		Style(style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
 			ui.Column().
@@ -55,7 +138,7 @@ func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 					renderMachinesSection(st, s)
 					renderSandboxesSection(st, s)
 					ui.Column().Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-						perHub(s, pages.NewPages).RenderPhoneHubSettings(st, s.settingsKit())
+						perHub(s, pages.NewPages).RenderPhoneHubSettings(st, s.settingsKit(st))
 					})
 				})
 		})
@@ -95,7 +178,11 @@ func renderMachinesSection(st *state.AppState, s *Shell) {
 				e := entry
 				var meta []string
 				if e.Address != "" {
-					meta = append(meta, e.Address)
+					_, addr, ok := strings.Cut(e.Address, "://") // its screen has all of it
+					if !ok {
+						addr = e.Address
+					}
+					meta = append(meta, addr)
 				}
 				if plat := strings.Trim(e.Platform+"/"+e.Arch, "/"); plat != "" {
 					meta = append(meta, plat)
@@ -115,39 +202,14 @@ func renderMachinesSection(st *state.AppState, s *Shell) {
 						Leading:  func() { statusDot(connDot) },
 						Title:    e.Name,
 						Subtitle: subtitle,
-						Trailing: func() { Label(Meta, "Hub · "+connText, connInk).Style(style.SingleLine(true), style.NoShrink(true)) },
-						Static:   true,
+						Trailing: func() {
+							Label(Meta, "Hub · "+connText, connInk).Style(style.SingleLine(true), style.NoShrink(true))
+							s.moreButton(machineItem+e.Key, e.Name)
+						},
+						Static: true,
 					})
 				case e.CanSetHub:
-					useHub := func() {
-						mygo.Haptics.Selection()
-						if e.HubID != "" {
-							switchHub(st, s, e.HubID)
-							return
-						}
-						s.HubURL = e.Address
-						s.HubName = e.Name
-						s.HubPairingCode = ""
-						s.HubToken = ""
-						s.HubTokenHeader = ""
-						if s.hubURLSig != nil {
-							s.hubURLSig.Set(e.Address)
-						}
-						if s.hubNameSig != nil {
-							s.hubNameSig.Set(e.Name)
-						}
-						if s.hubCodeSig != nil {
-							s.hubCodeSig.Set("")
-						}
-						if s.hubTokenSig != nil {
-							s.hubTokenSig.Set("")
-						}
-						s.HubStatusMsg = "Enter a pairing code or token to use this machine as your Hub."
-						s.HubStatusIsErr = false
-						s.HubPairSheetOpen = true
-						s.hubPairSheetSig.Set(true)
-						s.touch()
-					}
+					useHub := func() { s.useHub(st, e) }
 					leading := func() { IconTile("externaldrive", nil) }
 					if e.Host != nil {
 						dotCol, _ := hostStatusColor(p, e.Status)
@@ -164,6 +226,7 @@ func renderMachinesSection(st *state.AppState, s *Shell) {
 								Label:       "Use as Hub",
 								AccessLabel: "Use " + e.Name + " as Hub",
 							}).OnClick(useHub)
+							s.moreButton(machineItem+e.Key, e.Name)
 						},
 					}).OnClick(useHub)
 				default:
@@ -174,6 +237,7 @@ func renderMachinesSection(st *state.AppState, s *Shell) {
 						Subtitle: subtitle,
 						Trailing: func() {
 							Label(Meta, hostStatusLabel(e.Status), ink).Style(style.SingleLine(true), style.NoShrink(true))
+							s.moreButton(machineItem+e.Key, e.Name)
 						},
 						Static: true,
 					})
@@ -193,8 +257,49 @@ func renderMachinesSection(st *state.AppState, s *Shell) {
 				s.hubPairSheetSig.Set(true)
 				s.touch()
 			})
+			GroupRow("mach-add-peer", GroupRowSpec{
+				Leading:  func() { IconTile("externaldrive", nil) },
+				Title:    "Add machine to this hub",
+				Subtitle: "Over Tailscale, by address or SSH. The phone stays on this hub.",
+				Chevron:  true,
+			}).OnClick(func() {
+				mygo.Haptics.Selection()
+				perHub(s, pages.NewPages).Settings.ShowAddMachine.Set(true) // until it is added
+				s.openPage(machinesPage, addMachineItem)
+			})
 		})
 	})
+}
+
+// useHub switches to a machine, or asks for what pairs the phone with it.
+func (s *Shell) useHub(st *state.AppState, e state.MachineEntry) {
+	mygo.Haptics.Selection()
+	if e.HubID != "" {
+		switchHub(st, s, e.HubID)
+		return
+	}
+	s.HubURL = e.Address
+	s.HubName = e.Name
+	s.HubPairingCode = ""
+	s.HubToken = ""
+	s.HubTokenHeader = ""
+	if s.hubURLSig != nil {
+		s.hubURLSig.Set(e.Address)
+	}
+	if s.hubNameSig != nil {
+		s.hubNameSig.Set(e.Name)
+	}
+	if s.hubCodeSig != nil {
+		s.hubCodeSig.Set("")
+	}
+	if s.hubTokenSig != nil {
+		s.hubTokenSig.Set("")
+	}
+	s.HubStatusMsg = "Enter a pairing code or token to use this machine as your Hub."
+	s.HubStatusIsErr = false
+	s.HubPairSheetOpen = true
+	s.hubPairSheetSig.Set(true)
+	s.touch()
 }
 
 func mobileHubConnDisplay(st *state.AppState, p theme.Palette) (dot, ink style.Color, text string) {
@@ -319,6 +424,7 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 								Label:       "Open Captain",
 								AccessLabel: "Open Captain " + capTitle,
 							}).OnClick(openCaptain)
+							s.moreButton(sandboxItem+sb.ID, name)
 						},
 					}).OnClick(openCaptain)
 					continue
@@ -336,6 +442,7 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 					Subtitle: strings.Join(parts, " · "),
 					Static:   true,
 					Trailing: func() {
+						defer s.moreButton(sandboxItem+sb.ID, name)
 						if sb.ProviderID == protocol.SandboxProviderBoat && !status.CanWake && sb.State != "running" && sb.State != "error" {
 							return
 						}
@@ -416,10 +523,8 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 				Chevron:  true,
 			}).OnClick(func() {
 				mygo.Haptics.Selection()
-				s.NewSandboxError = ""
-				s.NewSandboxSheetOpen = true
-				s.newSandboxSheetSig.Set(true)
-				s.touch()
+				perHub(s, pages.NewPages).Settings.ShowNewSandbox.Set(true) // until it is made
+				s.openPage(machinesPage, newSandboxItem)
 			})
 		})
 	})
@@ -832,139 +937,6 @@ func renderDiscoveredHubsSection(st *state.AppState, s *Shell, prefix string, in
 					})
 			})
 		})
-	})
-}
-
-// --- New Sandbox Sheet ---
-
-func renderNewSandboxSheet(st *state.AppState, s *Shell) {
-	Sheet(s.newSandboxSheetSig, SheetSpec{
-		Detents: []float32{0.72, 0.92},
-		Title:   "New sandbox",
-	}, func() {
-		ui.ScrollView().Key("mobile-sandbox-sheet-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Padding(4, 0, 24, 0), style.Gap(GroupGap)).Children(func() {
-				ui.Column().Style(style.Width(style.Fill)).Children(func() {
-					sheetInset().Children(func() { SectionLabel(theme.SectionLabelSpec{Title: "Provider"}) })
-					edgeScroll(ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)).Key("sb-prov-scroll"), ScreenMargin, 8, func() {
-						ui.Row().Key("sb-prov-pills").Style(style.Gap(8)).Children(func() {
-							ui.Dynamic(func() {
-								_ = s.track()
-								for _, sp := range mobileSandboxProviders {
-									prov := sp
-									ChoiceChip("sb-prov-"+string(prov.ID), ChoiceChipSpec{
-										Label:    prov.Name,
-										Selected: s.NewSandboxProvider == prov.ID,
-									}).OnClick(func() {
-										mygo.Haptics.Selection()
-										s.NewSandboxProvider = prov.ID
-										s.touch()
-									})
-								}
-							})
-						})
-					})
-				})
-
-				ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin), style.Gap(GroupGap)).Children(func() {
-					sizes := []string{"small", "default", "large"}
-					ui.Column().Style(style.Width(style.Fill)).Children(func() {
-						SectionLabel(theme.SectionLabelSpec{Title: "Size"})
-						ui.Dynamic(func() {
-							_ = s.track()
-							sizeIdx := 1
-							for i, sz := range sizes {
-								if sz == s.NewSandboxSize {
-									sizeIdx = i
-								}
-							}
-							renderSegmentedControl("sb-size-seg", sizeIdx, []string{"Small", "Default", "Large"}, func(idx int) {
-								s.NewSandboxSize = sizes[idx]
-								s.touch()
-							})
-						})
-					})
-
-					Field("sb-name-in", s.newSandboxNameSig, FieldSpec{Label: "Name (optional)"}).
-						Placeholder("agent-worker-1").
-						Label("Sandbox name")
-
-					Field("sb-repo-in", s.newSandboxRepoURLSig, FieldSpec{Label: "Repository URL (optional)"}).
-						Placeholder("https://github.com/org/repo.git").
-						Keyboard(ui.KeyboardURL).
-						Capitalize(ui.CapitalizeNone).
-						Autocorrect(false).
-						Label("Sandbox repository URL")
-
-					ui.Dynamic(func() {
-						_ = s.track()
-						if s.NewSandboxError != "" {
-							Notice(theme.ToneDanger, s.NewSandboxError)
-						}
-					})
-
-					ui.Dynamic(func() {
-						_ = s.track()
-						btnLbl := "Create sandbox"
-						if s.NewSandboxBusy {
-							btnLbl = "Creating…"
-						}
-						ui.Row().Style(style.Width(style.Fill)).Children(func() {
-							Button("sb-create-btn", ButtonSpec{
-								Variant:  ButtonPrimary,
-								Label:    btnLbl,
-								Loading:  s.NewSandboxBusy,
-								Disabled: s.NewSandboxBusy,
-							}).Style(style.Grow(1)).OnClick(func() {
-								createMobileSandbox(st, s)
-							})
-						})
-					})
-				})
-			})
-		})
-	})
-}
-
-func createMobileSandbox(st *state.AppState, s *Shell) {
-	if st == nil || st.Backend == nil || s.NewSandboxBusy {
-		return
-	}
-	s.NewSandboxBusy = true
-	s.NewSandboxError = ""
-	s.touch()
-	params := protocol.SandboxCreateParams{
-		ProviderID: s.NewSandboxProvider,
-		Name:       strings.TrimSpace(s.NewSandboxName),
-		Size:       s.NewSandboxSize,
-		RepoURL:    strings.TrimSpace(s.NewSandboxRepoURL),
-	}
-	var res protocol.SandboxCreateResult
-	runOnHubWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
-		return hub.Call(ctx, protocol.MethodSandboxCreate, params, &res)
-	}, func(err error) {
-		s.NewSandboxBusy = false
-		if err != nil {
-			s.NewSandboxError = err.Error()
-			mygo.Haptics.Error()
-			s.touch()
-			return
-		}
-		mygo.Haptics.Success()
-		if res.Sandbox.ID != "" {
-			st.UpsertSandbox(res.Sandbox)
-		}
-		if res.Host != nil && res.Host.ID != "" {
-			st.UpsertHost(*res.Host)
-		}
-		s.NewSandboxName = ""
-		s.newSandboxNameSig.Set("")
-		s.NewSandboxRepoURL = ""
-		s.newSandboxRepoURLSig.Set("")
-		s.NewSandboxSheetOpen = false
-		s.newSandboxSheetSig.Set(false)
-		s.touch()
-		st.Touch(state.DomainData)
 	})
 }
 

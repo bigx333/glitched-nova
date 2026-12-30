@@ -51,6 +51,8 @@ type Pages struct {
 	// EditorEnv detects installed external editors for Settings.
 	EditorEnv func() exteditor.Env
 
+	phone *PhoneKit // of the phone app, once it shows a page
+
 	// Shared Markdown rendering options (reused across pages).
 	MarkdownOpts         markdown.Options
 	markdownBoundState   *state.AppState

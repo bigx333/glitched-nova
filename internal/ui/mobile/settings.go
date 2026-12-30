@@ -13,27 +13,39 @@ import (
 
 // The sections of the settings that are the desktop's code, in the phone's look.
 func init() {
-	for _, slug := range []string{"general", "appearance", "notifications"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states"} {
 		registerPage(phonePage{
 			Key: settingsPage(slug), Title: state.SettingsSectionTitle(slug),
 			Render: func(st *state.AppState, s *Shell, _ string) { renderSharedSettings(st, s, slug) },
 		})
 	}
+	// Of the projects' settings the phone has the sync with GitHub so far.
+	registerPage(phonePage{
+		Key: settingsPage("projects"), Title: state.SettingsSectionTitle("projects"),
+		Render: func(st *state.AppState, s *Shell, _ string) {
+			renderSettingsScreen(st, s, "projects", func(p *pages.Pages) { p.RenderPhoneIssueSync(st, s.settingsKit(st)) })
+		},
+	})
 }
 
 func renderSharedSettings(st *state.AppState, s *Shell, slug string) {
+	renderSettingsScreen(st, s, slug, func(p *pages.Pages) { p.RenderPhoneSettings(st, slug, s.settingsKit(st)) })
+}
+
+func renderSettingsScreen(st *state.AppState, s *Shell, slug string, build func(p *pages.Pages)) {
 	ui.ScrollView().Key("mobile-settings-"+slug).TrackScroll(s.screenScroll(st)).
 		Style(style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
 			// The gap before a group is its title's.
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin)).Children(func() {
-				perHub(s, pages.NewPages).RenderPhoneSettings(st, slug, s.settingsKit())
+				build(perHub(s, pages.NewPages))
 			})
 		})
 }
 
 // settingsKit is how the desktop's settings look on the phone.
-func (s *Shell) settingsKit() *pages.PhoneKit {
+func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
+	s.ensureMarkdownLinks(st)
 	return &pages.PhoneKit{
 		GroupTitle: func(title string, trailing func()) ui.Element {
 			el := SectionLabel(theme.SectionLabelSpec{Title: title, Trailing: trailing})
@@ -45,8 +57,20 @@ func (s *Shell) settingsKit() *pages.PhoneKit {
 		Row:    kitRow,
 		Button: kitButton,
 		Field:  kitField,
+		Area:   func(value *ui.Signal[string]) *ui.TextAreaElement { return textBox("", value, "", "", 5, 14) },
 		Switch: kitSwitch,
 		Choice: kitChoice,
+		Model: func(current func() (string, string), choose func(string, string)) {
+			renderModelSetting(st, s, current, choose)
+		},
+		CodeLink: s.MarkdownOpts.CodeLink,
+		OnLink:   s.MarkdownOpts.OnLink,
+		UseHub:   func(e state.MachineEntry) { s.useHub(st, e) },
+		NewThread: func(hostID string) {
+			s.startNewThread(st)
+			s.DraftHostID = st.NormalizeLaunchHostID(hostID)
+			s.touch()
+		},
 		Notifications: func() {
 			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		},
