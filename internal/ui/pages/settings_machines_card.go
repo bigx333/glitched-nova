@@ -535,7 +535,7 @@ func (p *Pages) renderAddMachineForm(st *state.AppState, pal *ui.Memo[theme.Pale
 					ui.Spacer()
 					setPrimaryButton("mach-save-ssh", "plus", "Add machine", func() {
 						p.addSSHMachine(st)
-					}).Label("Add SSH machine")
+					}).Label("Add SSH machine").Disabled(ss.HubActionBusy.Get)
 				})
 			})
 		})
@@ -602,7 +602,7 @@ func (p *Pages) testMachineDraft(st *state.AppState) {
 		return info
 	}
 
-	if st.Hubs != nil {
+	if st.Hubs != nil && p.phone == nil { // the phone may not reach what its hub does
 		var tested state.HubProfileView
 		runHubOp(st, func(ctx context.Context) error {
 			var err error
@@ -652,6 +652,10 @@ func (p *Pages) addDirectMachine(st *state.AppState, activate bool) {
 	}
 	if params.PairingCode == "" && params.Token == "" {
 		ss.setMachineStatus("Enter a pairing code or bearer token.", true)
+		return
+	}
+	if p.phone != nil { // whose own hubs are another list
+		p.addDirectMachineViaHost(st, params)
 		return
 	}
 	params.Activate = activate
@@ -705,6 +709,7 @@ func (p *Pages) addDirectMachineViaHost(st *state.AppState, params state.HubConn
 	var added protocol.Host
 	var redeemed protocol.HostPairRedeemResult
 	pairOnly := params.PairingCode != "" && params.Token == "" && params.Address == ""
+	ss.HubActionBusy.Set(true)
 	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		if pairOnly {
 			return hub.Call(ctx, protocol.MethodHostPairRedeem, protocol.HostPairRedeemParams{Code: params.PairingCode, Label: name}, &redeemed)
@@ -719,6 +724,7 @@ func (p *Pages) addDirectMachineViaHost(st *state.AppState, params state.HubConn
 			PairCode:    params.PairingCode,
 		}, &added)
 	}, func(err error) {
+		ss.HubActionBusy.Set(false)
 		if err != nil {
 			ss.setMachineStatus(err.Error(), true)
 			st.PushToast(state.ToastError, "Failed to add machine", err.Error())
@@ -761,6 +767,9 @@ func portOf(st *state.AppState, field, text string) (int, bool) {
 
 func (p *Pages) addSSHMachine(st *state.AppState) {
 	ss := p.Settings
+	if ss.HubActionBusy.Peek() {
+		return
+	}
 	target := strings.TrimSpace(ss.MachineDraftSSHTarget.Peek())
 	if target == "" {
 		st.PushToast(state.ToastWarning, "SSH target required", "Enter user@host to connect via SSH.")
@@ -787,9 +796,11 @@ func (p *Pages) addSSHMachine(st *state.AppState) {
 		},
 	}
 	var added protocol.Host
+	ss.HubActionBusy.Set(true)
 	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodHostAdd, params, &added)
 	}, func(err error) {
+		ss.HubActionBusy.Set(false)
 		if err != nil {
 			st.PushToast(state.ToastError, "Failed to add SSH machine", err.Error())
 			return
@@ -901,6 +912,9 @@ func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palet
 					}
 				}
 				st.UpsertHost(added)
+				if p.phone != nil {
+					ss.ShowAddMachine.Set(false) // its screen is done
+				}
 				ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
 				st.Touch(state.DomainData)
 			}

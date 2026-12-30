@@ -89,6 +89,44 @@ func TestRemovedMachineLeadsBack(t *testing.T) {
 	if sh.Page != (PageRef{Key: machinesPage}) {
 		t.Errorf("without the machine: %+v", sh.Page)
 	}
+
+	fillMachines(st)
+	sh.openPage(machinesPage, sandboxItem+"sbx")
+	tt.Frame()
+	sh.startNewThread(st)
+	tt.Frame()
+	st.RemoveSandbox("sbx")
+	tt.Frame()
+	sh.goBack(st)
+	tt.Frame()
+	if sh.Page != (PageRef{Key: machinesPage}) {
+		t.Errorf("back from a chat after the sandbox went: %+v", sh.Page)
+	}
+}
+
+// The machine becomes one of the hub's, not a hub of the phone.
+func TestAddMachineAddsItToTheHub(t *testing.T) {
+	st, sh, tt := machinesPhone(t, "")
+	be := st.Backend.(*mockMobileBackend)
+	tapByLabel(t, tt, "Add machine to this hub, Over Tailscale, by address or SSH. The phone stays on this hub.")
+	advanceFrames(tt, 300*time.Millisecond)
+	ss := perHub(sh, pages.NewPages).Settings
+	ss.MachineDraftAddress.Set("https://new.tailnet:28480")
+	ss.MachineDraftPairCode.Set("NOVA-AAAA-BBBB")
+	tapByLabel(t, tt, "Test machine")
+	tapByLabel(t, tt, "Add")
+	advanceFrames(tt, 300*time.Millisecond)
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	var asked []string
+	for _, c := range be.rpcCalls {
+		if c.Method == protocol.MethodHostTest || c.Method == protocol.MethodHostAdd {
+			asked = append(asked, c.Method)
+		}
+	}
+	if !slices.Equal(asked, []string{protocol.MethodHostTest, protocol.MethodHostAdd}) || sh.Page != (PageRef{Key: machinesPage}) {
+		t.Errorf("asked the hub %v, on %+v", asked, sh.Page)
+	}
 }
 
 func TestSandboxOpensAChatOnThePhone(t *testing.T) {

@@ -62,26 +62,36 @@ func findSandbox(st *state.AppState, id string) *protocol.SandboxInstance {
 	return &st.Sandboxes[i]
 }
 
+// hasMachinesItem reports whether the item is still there, or for a form
+// whether it isn't done.
+func (s *Shell) hasMachinesItem(st *state.AppState, id string) bool {
+	_ = st.Track(state.DomainData, state.DomainConnection)
+	switch id {
+	case newSandboxItem:
+		return perHub(s, pages.NewPages).Settings.ShowNewSandbox.Get()
+	case addMachineItem:
+		return perHub(s, pages.NewPages).Settings.ShowAddMachine.Get()
+	}
+	if key, ok := strings.CutPrefix(id, machineItem); ok {
+		return slices.ContainsFunc(state.UnifiedMachines(st), func(e state.MachineEntry) bool { return e.Key == key })
+	}
+	return findSandbox(st, strings.TrimPrefix(id, sandboxItem)) != nil
+}
+
 // renderMachinesItem builds what is open on the page, as the desktop's
 // settings have it, and goes back once that is removed or the form is done.
 func renderMachinesItem(st *state.AppState, s *Shell, id string) {
 	pg, kit := perHub(s, pages.NewPages), s.settingsKit(st)
-	there := func() bool {
-		_ = st.Track(state.DomainData, state.DomainConnection)
-		key, isMachine := strings.CutPrefix(id, machineItem)
-		return !isMachine && findSandbox(st, strings.TrimPrefix(id, sandboxItem)) != nil ||
-			isMachine && slices.ContainsFunc(state.UnifiedMachines(st), func(e state.MachineEntry) bool { return e.Key == key })
-	}
 	build := func() { pg.RenderPhoneSandbox(st, strings.TrimPrefix(id, sandboxItem), kit) }
 	switch {
 	case id == newSandboxItem:
-		there, build = pg.Settings.ShowNewSandbox.Get, func() { pg.RenderPhoneNewSandbox(st, kit) }
+		build = func() { pg.RenderPhoneNewSandbox(st, kit) }
 	case id == addMachineItem:
-		there, build = pg.Settings.ShowAddMachine.Get, func() { pg.RenderPhoneAddMachine(st, kit) }
+		build = func() { pg.RenderPhoneAddMachine(st, kit) }
 	case strings.HasPrefix(id, machineItem):
 		build = func() { pg.RenderPhoneMachine(st, strings.TrimPrefix(id, machineItem), kit) }
 	}
-	ui.Watch(there, func(now, before bool) {
+	ui.Watch(func() bool { return s.hasMachinesItem(st, id) }, func(now, before bool) {
 		if before && !now && s.Page == (PageRef{machinesPage, id}) {
 			s.goBack(st)
 		}

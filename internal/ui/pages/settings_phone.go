@@ -5,7 +5,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 
-	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -112,9 +111,6 @@ func (p *Pages) RenderPhoneHubSettings(st *state.AppState, kit *PhoneKit) {
 
 // RenderPhoneMachine builds one machine with all that can be done with it.
 func (p *Pages) RenderPhoneMachine(st *state.AppState, key string, kit *PhoneKit) {
-	if ss := p.Settings; ss.HostTestResults == nil {
-		ss.HostTestResults = make(map[string]protocol.HostTestResult)
-	}
 	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
 		setCard("set-machine-card", func() {
 			ui.Dynamic(func() {
