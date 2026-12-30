@@ -104,3 +104,28 @@ func TestConfirmMakeCaptainFindsCrewOfARoster(t *testing.T) {
 		t.Fatal("asked about a thread that is gone")
 	}
 }
+
+// A move whose old thread may not have been archived leaves it on screen, in
+// the lists and in its Captain's roster.
+func TestMoveKeepsTheOldThreadOnAWarning(t *testing.T) {
+	for _, warnings := range [][]string{nil, {"failed to archive remote source thread: gone"}} {
+		s := NewAppState(movingBackend{warnings: warnings})
+		s.UpsertThread(protocol.Thread{ID: "t"})
+		s.CaptainRosters = map[string][]protocol.Thread{"cap": {{ID: "t"}}}
+		s.MoveThreadToHost(runNow, "t", "h", func(string) {}, nil)
+		old, _ := s.FindThread("t")
+		if want := warnings == nil; old.Archived != want || s.CaptainRosters["cap"][0].Archived != want {
+			t.Errorf("warnings %q: archived %v, in the roster %v", warnings, old.Archived, s.CaptainRosters["cap"][0].Archived)
+		}
+	}
+}
+
+type movingBackend struct {
+	BaseBackend
+	warnings []string
+}
+
+func (b movingBackend) Call(_ context.Context, _ string, _, result any) error {
+	*result.(*protocol.ThreadMoveHostResult) = protocol.ThreadMoveHostResult{TargetThread: protocol.Thread{ID: "new"}, Warnings: b.warnings}
+	return nil
+}

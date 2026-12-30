@@ -311,7 +311,8 @@ func (b *clientBackend) readyWithHubKey() (*client.Client, string, error) {
 	if b.pinnedTo != nil {
 		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
 		if hubKey != "" && hubKey != b.activeHubKey { // "" without a hub manager
-			return nil, hubKey, fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
+			// No key: what is cached under it is the other hub's.
+			return nil, "", fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
 		}
 		return cli, hubKey, err
 	}

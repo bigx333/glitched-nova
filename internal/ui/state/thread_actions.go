@@ -317,7 +317,11 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 			s.PushToast(ToastError, "Failed to move thread", err.Error())
 			return
 		}
-		s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Archived = true })
+		// A warning may be that the old thread could not be archived. The hub
+		// announces what became of it.
+		if len(res.Warnings) == 0 {
+			s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Archived = true })
+		}
 		var offer func()
 		if res.TargetThread.ID != "" {
 			if res.TargetThread.HostID == "" && s.IsRemoteHost(targetHostID) {

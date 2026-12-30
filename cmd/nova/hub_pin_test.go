@@ -47,8 +47,9 @@ func TestPinnedBackendStaysOnItsHub(t *testing.T) {
 	}
 }
 
-// A thread deleted through a pinned backend goes from the app's copy too.
-func TestPinnedDeleteForgetsTheCachedThread(t *testing.T) {
+// A pinned backend uses the app's copy of its own hub: a thread that it deletes
+// goes from there too.
+func TestPinnedBackendUsesItsHubsCache(t *testing.T) {
 	hub := newScriptedHub(t, func(string, int) (any, *protocol.RPCError) { return protocol.OKResult{OK: true}, nil })
 	backend, st, _ := hub.dial(t)
 	const key = "https://hub.example"
@@ -61,6 +62,23 @@ func TestPinnedDeleteForgetsTheCachedThread(t *testing.T) {
 	if _, ok := backend.loadCachedMessagesForHub(key, page); !ok {
 		t.Fatal("nothing was cached")
 	}
+
+	// After a switch, the pinned backend doesn't answer with the new hub's copy.
+	pinned := st.PinHub()
+	backend.SetActiveHubKey("B")
+	backend.saveCachedMessagesForHub("B", page, protocol.MessageListResult{Messages: []protocol.Message{{ID: "b", ThreadID: "th", Role: protocol.RoleUser}}})
+	if _, ok := backend.loadCachedMessagesForHub("B", page); !ok {
+		t.Fatal("nothing was cached for B")
+	}
+	for _, cacheOnly := range []bool{false, true} {
+		p := page
+		p.CacheOnly = cacheOnly
+		if res, err := pinned.ListMessages(t.Context(), p); !errors.Is(err, state.ErrBackendUnavailable) || len(res.Messages) != 0 {
+			t.Fatalf("cache only %v: %+v, %v", cacheOnly, res.Messages, err)
+		}
+	}
+	backend.SetActiveHubKey(key)
+
 	if err := st.PinHub().DeleteThread(t.Context(), protocol.ThreadDeleteParams{ID: "th"}); err != nil {
 		t.Fatal(err)
 	}
