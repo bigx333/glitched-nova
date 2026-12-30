@@ -317,6 +317,12 @@ func TestWithoutTheHub(t *testing.T) {
 	if n := hist.Notice(); n != (Notice{}) {
 		t.Errorf("over messages: %+v", n)
 	}
+	st.Connection = state.ConnConnected
+	h.answers = []answer{{err: state.ErrBackendUnavailable}}
+	hist.Reload()
+	if n := hist.Notice(); n != (Notice{}) {
+		t.Errorf("over messages, before the app knows: %+v", n)
+	}
 }
 
 func TestErrorText(t *testing.T) {

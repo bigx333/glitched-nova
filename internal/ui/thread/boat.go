@@ -96,8 +96,12 @@ func historyAction(st *state.AppState, h *chat.History, key string, n chat.Notic
 	if n.Action == "" {
 		return nil
 	}
+	label := n.Action
+	if n.HostID == "" {
+		label = "Try Again"
+	}
 	return func() {
-		theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: size, Label: n.Action, Loading: n.Busy, Disabled: n.Busy}).OnClick(func() {
+		theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: size, Label: label, Loading: n.Busy, Disabled: n.Busy}).OnClick(func() {
 			if n.HostID != "" {
 				WakeBoatHost(st, n.HostID)
 			} else {

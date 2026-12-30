@@ -54,6 +54,7 @@ type History struct {
 	failures  int
 	retryAt   time.Time
 	failed    string // why the last load failed
+	hubAway   bool   // that was because the app has no hub
 	copyShown bool   // the last load gave a copy, as the machine can't be reached
 }
 
@@ -191,7 +192,8 @@ func (h *History) load() {
 func (h *History) fail(err error) {
 	h.failed = errorText(err)
 	h.failures++
-	if errors.Is(err, state.ErrBackendUnavailable) {
+	h.hubAway = errors.Is(err, state.ErrBackendUnavailable)
+	if h.hubAway {
 		h.failures = maxFailures // it loads again once the hub is back
 	}
 	if h.failures < maxFailures {
@@ -293,9 +295,9 @@ func (h *History) Notice() Notice {
 		n.Title = "Newer messages couldn't be loaded"
 	}
 	switch {
-	case st.Connection != state.ConnConnected:
+	case st.Connection != state.ConnConnected || h.failed != "" && h.hubAway:
 		// The connection comes back by itself, and the chat then loads.
-		if saved || st.Connection != state.ConnDisconnected {
+		if saved || st.Connection == state.ConnReconnecting {
 			return Notice{}
 		}
 		n.Detail, n.Action = errorText(state.ErrBackendUnavailable), ""

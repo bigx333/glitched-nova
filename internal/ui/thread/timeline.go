@@ -18,8 +18,8 @@ import (
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/panes"
