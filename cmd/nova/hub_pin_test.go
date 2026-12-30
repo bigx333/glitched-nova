@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -43,6 +44,46 @@ func TestPinnedBackendStaysOnItsHub(t *testing.T) {
 	st.ActiveHub = state.HubProfileView{ID: "B"}
 	if err := send(st.PinHub()); err != nil || hubB.count(protocol.MethodMessageSend) != 1 {
 		t.Fatalf("on B: %v, B got %d", err, hubB.count(protocol.MethodMessageSend))
+	}
+}
+
+// A pinned backend uses the app's copy of its own hub: a thread that it deletes
+// goes from there too.
+func TestPinnedBackendUsesItsHubsCache(t *testing.T) {
+	hub := newScriptedHub(t, func(string, int) (any, *protocol.RPCError) { return protocol.OKResult{OK: true}, nil })
+	backend, st, _ := hub.dial(t)
+	const key = "https://hub.example"
+	backend.SetActiveHubKey(key)
+	backend.clientCachePath = filepath.Join(t.TempDir(), "cache.db")
+	t.Cleanup(func() { _ = backend.clientCache.Close() })
+	st.ActiveHub = state.HubProfileView{ID: key}
+	page := protocol.MessageListParams{ThreadID: "th", Limit: 10}
+	backend.saveCachedMessagesForHub(key, page, protocol.MessageListResult{Messages: []protocol.Message{{ID: "m", ThreadID: "th", Role: protocol.RoleUser}}})
+	if _, ok := backend.loadCachedMessagesForHub(key, page); !ok {
+		t.Fatal("nothing was cached")
+	}
+
+	// After a switch, the pinned backend doesn't answer with the new hub's copy.
+	pinned := st.PinHub()
+	backend.SetActiveHubKey("B")
+	backend.saveCachedMessagesForHub("B", page, protocol.MessageListResult{Messages: []protocol.Message{{ID: "b", ThreadID: "th", Role: protocol.RoleUser}}})
+	if _, ok := backend.loadCachedMessagesForHub("B", page); !ok {
+		t.Fatal("nothing was cached for B")
+	}
+	for _, cacheOnly := range []bool{false, true} {
+		p := page
+		p.CacheOnly = cacheOnly
+		if res, err := pinned.ListMessages(t.Context(), p); !errors.Is(err, state.ErrBackendUnavailable) || len(res.Messages) != 0 {
+			t.Fatalf("cache only %v: %+v, %v", cacheOnly, res.Messages, err)
+		}
+	}
+	backend.SetActiveHubKey(key)
+
+	if err := st.PinHub().DeleteThread(t.Context(), protocol.ThreadDeleteParams{ID: "th"}); err != nil {
+		t.Fatal(err)
+	}
+	if res, ok := backend.loadCachedMessagesForHub(key, page); ok && len(res.Messages) > 0 {
+		t.Fatalf("still cached: %+v", res.Messages)
 	}
 }
 
