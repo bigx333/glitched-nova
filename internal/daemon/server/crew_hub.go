@@ -598,8 +598,10 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		p.MayAskUser = false
 		if t.Here {
 			// The files took a while. On the way to another machine, mayStillSend asks.
-			if _, err := mayReach(p.ThreadID); err != nil {
+			if now, err := mayReach(p.ThreadID); err != nil {
 				return nil, err
+			} else if !now.Here {
+				return nil, notRunning(p.ThreadID)
 			}
 			s.sendCrewRules(ctx, p.ThreadID, "")
 		}

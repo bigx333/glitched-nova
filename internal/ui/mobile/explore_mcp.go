@@ -129,7 +129,7 @@ func renderMCPServer(st *state.AppState, s *Shell, id string) {
 func renderMCPSheet(st *state.AppState, s *Shell) {
 	es := perHub(s, newExploreUI)
 	busy := func() bool { return es.sending.Has(state.MCPAdding(es.name.Get()))() }
-	Sheet(es.form, SheetSpec{Detents: []float32{0.92}, Label: "MCP server form"}, func() {
+	Sheet(s, es.form, SheetSpec{Detents: []float32{0.92}, Label: "MCP server form"}, func() {
 		// The button is up here, so that the keyboard leaves room for the text.
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			Label(SheetTitle, "Add MCP server", style.Color{}).Style(style.Grow(1), style.Basis(0)).Role(ui.RoleHeading).Level(1)
@@ -157,13 +157,9 @@ func renderMCPSheet(st *state.AppState, s *Shell) {
 				})
 			})
 		})
+		sheetNotice(0, notSaved(es.problem))
 		ui.ScrollView().Key("mobile-mcp-form").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Disabled(busy).Children(func() {
 			sheetInset().Style(style.Gap(16), style.Padding(4, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-				ui.DynamicOn(es.problem.Get, func(why string) {
-					if why != "" {
-						Notice(theme.ToneDanger, "Not saved. "+why)
-					}
-				})
 				Field("mobile-mcp-name", es.name, FieldSpec{Label: "Server name"}).Placeholder("My server")
 				ui.DynamicOn(es.transport.Get, func(cur int) {
 					Segmented("mobile-mcp-transport", cur, []Segment{{Label: "stdio"}, {Label: "HTTP"}, {Label: "SSE"}}, es.transport.Set)

@@ -67,14 +67,14 @@ func renderIssueRelations(st *state.AppState, is *issuesUI, iss *protocol.Issue)
 // others.
 const issueTargetsShown = 40
 
-func renderIssueRelateSheet(st *state.AppState, is *issuesUI) {
+func renderIssueRelateSheet(st *state.AppState, s *Shell, is *issuesUI) {
 	r := is.relate
 	ui.Watch(is.open.Get, func(id, _ string) {
 		if id != r.from.Peek() {
 			r.open.Set(false)
 		}
 	})
-	Sheet(r.open, SheetSpec{Detents: []float32{0.92}, Title: "Add relation"}, func() {
+	Sheet(s, r.open, SheetSpec{Detents: []float32{0.92}, Title: "Add relation"}, func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(16), style.Padding(0, 0, 12, 0), style.NoShrink(true)).Children(func() {
 			renderIssueChips("Kind", r.kind, func() []issueChoiceOf[protocol.IssueRelationKind] {
 				var out []issueChoiceOf[protocol.IssueRelationKind]

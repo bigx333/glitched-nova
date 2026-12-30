@@ -170,10 +170,10 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 			open.Set(false)
 		}
 	})
-	renderDiffsScopeSheet(d.sheets[diffsScope], ch, load)
-	renderDiffsCommitSheet(st, d.sheets[diffsCommit], ch, threadID, asleep)
-	renderDiffsPRSheet(st, d.sheets[diffsPR], ch, threadID, asleep)
-	renderDiffsCommentSheet(st, d.sheets[diffsNote], review, threadID, func() {})
+	renderDiffsScopeSheet(s, d.sheets[diffsScope], ch, load)
+	renderDiffsCommitSheet(st, s, d.sheets[diffsCommit], ch, threadID, asleep)
+	renderDiffsPRSheet(st, s, d.sheets[diffsPR], ch, threadID, asleep)
+	renderDiffsCommentSheet(st, s, d.sheets[diffsNote], review, threadID, func() {})
 }
 
 type diffsRow struct {
@@ -328,8 +328,8 @@ func diffsChoices(ch *panes.Changes) []diffsChoice {
 	return out
 }
 
-func renderDiffsScopeSheet(open *ui.Signal[bool], ch *panes.Changes, load func()) {
-	Sheet(open, SheetSpec{Detents: []float32{0.6}, Label: "Changes shown"}, func() {
+func renderDiffsScopeSheet(s *Shell, open *ui.Signal[bool], ch *panes.Changes, load func()) {
+	Sheet(s, open, SheetSpec{Detents: []float32{0.6}, Label: "Changes shown"}, func() {
 		sheetInset().Style(style.Padding(0, ScreenMargin, 8, ScreenMargin)).Children(func() {
 			Label(SheetTitle, "Changes shown", style.Color{}).Role(ui.RoleHeading).Level(1)
 		})
@@ -361,8 +361,8 @@ func diffsSheetHead(title string, buttons func()) {
 	})
 }
 
-func renderDiffsCommitSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Changes, threadID string, asleep func() bool) {
-	Sheet(open, SheetSpec{Detents: []float32{0.7}, Label: "Commit"}, func() {
+func renderDiffsCommitSheet(st *state.AppState, s *Shell, open *ui.Signal[bool], ch *panes.Changes, threadID string, asleep func() bool) {
+	Sheet(s, open, SheetSpec{Detents: []float32{0.7}, Label: "Commit"}, func() {
 		diffsSheetHead("Commit", func() {
 			off := asleep() || ch.Busy.Get() || strings.TrimSpace(ch.CommitMsg.Get()) == ""
 			button := func(key, title, access string, v ButtonVariant, push bool) {
@@ -385,8 +385,8 @@ func renderDiffsCommitSheet(st *state.AppState, open *ui.Signal[bool], ch *panes
 	})
 }
 
-func renderDiffsPRSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Changes, threadID string, asleep func() bool) {
-	Sheet(open, SheetSpec{Detents: []float32{0.8}, Label: "Open PR"}, func() {
+func renderDiffsPRSheet(st *state.AppState, s *Shell, open *ui.Signal[bool], ch *panes.Changes, threadID string, asleep func() bool) {
+	Sheet(s, open, SheetSpec{Detents: []float32{0.8}, Label: "Open PR"}, func() {
 		diffsSheetHead("Open PR", func() {
 			Button("mobile-diffs-pr-create", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Create PR", Disabled: asleep() || ch.Busy.Get() || strings.TrimSpace(ch.PRTitle.Get()) == ""}).OnClick(func() {
 				mygo.Haptics.Light()

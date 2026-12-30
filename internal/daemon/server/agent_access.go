@@ -200,7 +200,7 @@ type agentCaller struct {
 // of it, with the access it has there, and is empty if that wasn't asked.
 type callTarget struct {
 	ID, HostID, ParentID, CaptainID string
-	Crew                            string // that the caller reaches it by, if by nothing else
+	Crew                            string // the Captain, if the caller works in that crew too
 	Found, Gone, Here               bool
 	Mode                            protocol.PermissionMode // the most it may do
 	Thread                          protocol.Thread
@@ -385,6 +385,9 @@ func (s *Server) resolveTargets(ctx context.Context, req protocol.Request) (cont
 		t := s.resolveTarget(ctx, ids[name], first)
 		if t.ID != "" && t.HostID == "" && (t.ID == crew.CaptainID || t.ID == crew.ParentThreadID) && t.CaptainID != crew.CaptainID {
 			t = callTarget{ID: t.ID, Mode: protocol.PermissionFullAccess} // Elsewhere. One here outside the crew is a copy.
+		}
+		if t.CaptainID == by.CaptainID && t.ID != by.CaptainID {
+			t.Crew = t.CaptainID
 		}
 		found = append(found, t)
 	}

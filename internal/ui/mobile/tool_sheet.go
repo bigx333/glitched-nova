@@ -50,7 +50,7 @@ func (s *Shell) openToolCall(threadID, itemID string) {
 
 func renderToolSheet(st *state.AppState, s *Shell) {
 	sh := s.tool
-	Sheet(sh.open, SheetSpec{Detents: []float32{0.9}, Label: "Tool call"}, func() {
+	Sheet(s, sh.open, SheetSpec{Detents: []float32{0.9}, Label: "Tool call"}, func() {
 		ui.DynamicOn(sh.page.Get, func(pg *toolPage) {
 			if pg != nil {
 				renderToolPage(st, sh, pg)

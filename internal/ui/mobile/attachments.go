@@ -334,7 +334,7 @@ func renderAttachButton(st *state.AppState, s *Shell, threadID string) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
 	const height = sheetGrabberHeight + 48 + 2*RowHeight + sheetScrollBottom
-	Sheet(open, SheetSpec{
+	Sheet(s, open, SheetSpec{
 		DetentsFunc: func() []float32 {
 			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
 		},

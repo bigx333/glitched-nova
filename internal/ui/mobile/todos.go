@@ -91,7 +91,7 @@ func (s *Shell) openTodos(st *state.AppState, threadID string) {
 
 // renderTodoSheet is the whole to-do list of the open chat's agent.
 func renderTodoSheet(st *state.AppState, s *Shell) {
-	Sheet(s.todoSheetSig, SheetSpec{
+	Sheet(s, s.todoSheetSig, SheetSpec{
 		// One height at a time: at a lower rest, a sheet's end is off the screen.
 		DetentsFunc: func() []float32 {
 			_ = s.track()
@@ -108,15 +108,13 @@ func renderTodoSheet(st *state.AppState, s *Shell) {
 			return s.currentChatThreadID(st)
 		}, func(threadID string) {
 			// A toast is behind the sheet, so the reason shows here too.
-			ui.DynamicOn(func() string {
+			sheetNotice(0, func() (theme.Tone, string) {
 				_ = st.Track(state.DomainThreads)
-				return st.TodoSaveError(threadID)
-			}, func(reason string) {
-				if reason != "" {
-					sheetInset().Style(mygostyle.Padding(0, ScreenMargin, 12, ScreenMargin)).Children(func() {
-						Notice(theme.ToneDanger, "The change wasn't saved. "+reason)
-					})
+				why := st.TodoSaveError(threadID)
+				if why != "" {
+					why = "The change wasn't saved. " + why
 				}
+				return theme.ToneDanger, why
 			})
 			// Up here, so that the keyboard doesn't cover it.
 			sheetInset().Style(mygostyle.Padding(0, ScreenMargin, 12, ScreenMargin)).Children(func() { renderTodoAdd(st, threadID) })

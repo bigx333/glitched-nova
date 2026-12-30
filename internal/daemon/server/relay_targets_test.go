@@ -290,6 +290,7 @@ func TestAMessageAsksAgainAfterItsFiles(t *testing.T) {
 		"removed on the way to the machine":    {"", 2, remove, "left the crew"},
 		"moved on the way to the machine":      {"", 2, move, "left the crew"},
 		"on the hub, removed on the way there": {"local", 1, remove, "isn't crew"},
+		"on the hub, moved on the way there":   {"local", 1, move, "still starting"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			ctx := t.Context()
@@ -313,13 +314,34 @@ func TestAMessageAsksAgainAfterItsFiles(t *testing.T) {
 			}
 			c.change(t, f, painter)
 			close(letGo)
-			wantRefusal(t, "the message", <-sent, protocol.ErrCodeNotFound, c.text)
+			code := protocol.ErrCodeNotFound
+			if c.text == "still starting" {
+				code = protocol.ErrCodeConflict
+			}
+			wantRefusal(t, "the message", <-sent, code, c.text)
 			msgs, err := machine.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: painter.ID})
 			if err != nil || slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Text == "Look" }) {
 				t.Errorf("the painter got %+v, %v", msgs, err)
 			}
 		})
 	}
+}
+
+// An agent of the hub that may write to crew only as it is in the crew too can't any
+// more if that ends after the check.
+func TestCrewThatLeftAfterTheCheckHearsNothing(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	painter := f.spawn(t, crewParams("Painter"))
+	message, sendMessage := agentCall(t, f.hub, f.captain.ID, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: painter.ID, Text: "Look"})
+	notice, sendNotice := agentCall(t, f.hub, f.captain.ID, protocol.MethodThreadNotify, protocol.ThreadNotifyParams{ThreadID: painter.ID, Summary: "Look"})
+	wantOK(t, "the check of the message", message())
+	wantOK(t, "the check of the notice", notice())
+	_, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: painter.ID})
+	wantOK(t, "the removal", err)
+	wantRefusal(t, "the message", sendMessage(), protocol.ErrCodeNotFound, "left the crew")
+	wantRefusal(t, "the notice", sendNotice(), protocol.ErrCodeNotFound, "left the crew")
 }
 
 // The same while the machine of the crew wakes.

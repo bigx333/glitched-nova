@@ -52,7 +52,8 @@ func (s *Server) messageOrKeep(ctx context.Context, hostID, commandID string, p 
 
 func (s *Server) sendOrKeepForAgent(ctx context.Context, m store.WaitingMessage) (any, error) {
 	hostID, p := m.HostID, m.Agent.ThreadNotifyParams
-	m.Agent.Crew = s.sharedCrew(ctx, p.FromThreadID, p.ThreadID)
+	target, _ := targetIn(ctx, p.ThreadID)
+	m.Agent.Crew = target.Crew // By what was checked, not by what is so by now.
 	m.Params.CommandID = cmp.Or(m.Params.CommandID, "agt_"+uuid.NewString())
 	if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil {
 		return nil, err
@@ -202,19 +203,6 @@ func (s *Server) mayStillSend(ctx context.Context, m *store.WaitingMessage) bool
 	}
 	link, err := s.store.CrewLink(ctx, m.Agent.ThreadID)
 	return crew == "" || err != nil && !errors.Is(err, store.ErrNotFound) || link.CaptainID == crew && link.HostID == m.HostID && !link.Leaving
-}
-
-// sharedCrew returns the Captain that both threads work for, if there is one.
-func (s *Server) sharedCrew(ctx context.Context, from, to string) string {
-	if t, _ := targetIn(ctx, to); t.Crew != "" {
-		return t.Crew
-	}
-	link, _ := s.store.CrewLink(ctx, to)
-	own, _ := s.store.GetThread(ctx, from)
-	if other, _ := s.store.CrewLink(ctx, from); slices.Contains([]string{from, own.CaptainID, other.CaptainID}, link.CaptainID) {
-		return link.CaptainID
-	}
-	return ""
 }
 
 // tellSenders tells the senders of the messages to hostID that failed. Each is

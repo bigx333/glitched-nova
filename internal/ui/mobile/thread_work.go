@@ -152,7 +152,7 @@ func renderThreadWorkSheet(st *state.AppState, s *Shell) {
 			u.ask(st, now.folder)
 		}
 	})
-	Sheet(u.sheet, SheetSpec{Detents: []float32{0.78}, Title: "Worktree and branch"}, func() {
+	Sheet(s, u.sheet, SheetSpec{Detents: []float32{0.78}, Title: "Worktree and branch"}, func() {
 		git := func(w threadWork) threadGit {
 			if g := u.git.Get(); g.folder == w.folder {
 				return *g
