@@ -13,11 +13,11 @@ import (
 	"glitched-nova/internal/ui/threads"
 )
 
-// filtersOn is how many filters are set, without the search.
-func (m *threadsUI) filtersOn() int {
+// filtersOn is how many of the filters with these values are set.
+func filtersOn(values ...string) int {
 	n := 0
-	for _, f := range []*ui.Signal[string]{m.ProjectFilter, m.Provider, m.TagFilter, m.FolderFilter} {
-		if f.Get() != "" {
+	for _, v := range values {
+		if v != "" {
 			n++
 		}
 	}
@@ -69,7 +69,7 @@ func filterPage(st *state.AppState, m *threadsUI) *pickPage {
 			}),
 			filter("tag", "Tag", "tag", "All tags", m.TagFilter, func(add func(id, name string)) {
 				for _, tg := range st.Tags {
-					add(tg.Name, tg.Name)
+					add(tg.ID, tg.Name)
 				}
 			}),
 			filter("folder", "Folder", "folder", "All folders", m.FolderFilter, func(add func(id, name string)) {

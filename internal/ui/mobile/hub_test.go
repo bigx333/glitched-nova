@@ -43,7 +43,9 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 			useAll(tt, sh, p.Key)
 			// The first two have nothing that only the page keeps. The last
 			// button of the projects is Cancel: see TestIssueSyncFormIsOfOneHub.
-			unchanged := p.Key == settingsPage("notifications") || p.Key == settingsPage("usage") || p.Key == settingsPage("projects")
+			// The list of shells shows what the hub has and nothing of the user's:
+			// TestPhoneShellsStayOnTheirHub looks at the shells themselves.
+			unchanged := p.Key == settingsPage("notifications") || p.Key == settingsPage("usage") || p.Key == settingsPage("projects") || p.Key == shellsPage
 			if !unchanged && slices.Equal(before, shown(tt)) {
 				t.Error("nothing on the page changed, so this shows nothing")
 			}

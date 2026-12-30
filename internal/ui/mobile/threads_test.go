@@ -54,7 +54,7 @@ func (h *phoneThreadHub) DeleteThread(_ context.Context, p protocol.ThreadDelete
 func phoneThreads(now time.Time) []protocol.Thread {
 	return []protocol.Thread{
 		{ID: "t1", Code: "NOVA-1", Title: "Keep the scroll position", ProjectID: "p1", FolderID: "f1", Pinned: true, UpdatedAt: now},
-		{ID: "t2", Code: "NOVA-2", Title: "Paste an image", ProjectID: "p2", Tags: []string{"phone"}, UnreadCount: 2, UpdatedAt: now.Add(-time.Hour)},
+		{ID: "t2", Code: "NOVA-2", Title: "Paste an image", ProjectID: "p2", Tags: []string{"tag_1"}, UnreadCount: 2, UpdatedAt: now.Add(-time.Hour)},
 		{ID: "t3", Code: "NOVA-3", Title: "Rename a project", ProjectID: "p1", Settled: true, Disposition: protocol.DispositionSettled, UpdatedAt: now.Add(-2 * time.Hour)},
 		{ID: "a1", Code: "NOVA-4", Title: "Put away last week", ProjectID: "p1", Archived: true, UpdatedAt: now.Add(-200 * time.Hour)},
 		{ID: "a2", Code: "NOVA-5", Title: "Put away last month", Archived: true, UpdatedAt: now.Add(-900 * time.Hour)},
@@ -70,7 +70,7 @@ func threadsPhone(t *testing.T) (*phoneThreadHub, *state.AppState, *threadsUI, *
 	st.Threads, st.Captains = hub.threads[:3:3], nil
 	st.Projects = []protocol.Project{{ID: "p1", Name: "nova"}, {ID: "p2", Name: "site"}}
 	st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}}
-	st.Tags = []protocol.Tag{{ID: "g1", Name: "phone"}}
+	st.Tags = []protocol.Tag{{ID: "tag_1", Name: "phone"}}
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	tt := newPhoneTester(t, st, sh)
@@ -185,7 +185,7 @@ func TestPhoneThreadsBulkActions(t *testing.T) {
 	press(t, tt, "More for selected")
 	press(t, tt, "Add tag")
 	press(t, tt, "phone")
-	if !slices.Equal(find("t1").Tags, []string{"phone"}) {
+	if !slices.Equal(find("t1").Tags, []string{"tag_1"}) {
 		t.Errorf("tag: %+v", find("t1"))
 	}
 	pick("t1", "t2")
