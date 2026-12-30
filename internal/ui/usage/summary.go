@@ -58,9 +58,9 @@ func ProviderSummary(key string, st *state.AppState, p theme.Palette, rl protoco
 	live := isLivePalette(p)
 	title := ProviderName(rl.ProviderID) + " usage" + onMachine(st, rl.HostID)
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-		styledText(theme.BodyStrong, title, p, live, func(pal theme.Palette) s.Color { return pal.Text }, s.SingleLine(true))
+		styledText(theme.BodyStrong, title, p, live, func(pal theme.Palette) s.Color { return pal.Text }, s.Shrink(1), s.MinWidth(0))
 		if plan := planLabel(st, rl); plan != "" {
-			styledText(theme.Small, plan, p, live, func(pal theme.Palette) s.Color { return pal.TextMuted }, s.SingleLine(true))
+			styledText(theme.Small, plan, p, live, func(pal theme.Palette) s.Color { return pal.TextMuted }, s.SingleLine(true), s.NoShrink(true))
 		}
 	})
 	if w, rejected := rl.RejectedWindow(now, ""); rejected {

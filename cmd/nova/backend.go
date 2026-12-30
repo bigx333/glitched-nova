@@ -876,7 +876,7 @@ func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageList
 			cached.HasMore = cached.HasMore || res.HasMore
 			cached.HighSeq = res.HighSeq
 			cached.Unchanged = true
-			cached.Cached = false
+			cached.Cached = res.Cached // the hub may have only a copy too
 			return cached, nil
 		}
 	}
@@ -3880,4 +3880,12 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
+}
+
+func hubCacheKey(id, address string) string {
+	id = strings.TrimSpace(id)
+	if id == "adhoc-remote" && strings.TrimSpace(address) != "" {
+		return strings.TrimSpace(address)
+	}
+	return id
 }
