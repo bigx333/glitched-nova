@@ -75,7 +75,9 @@ func TestLeavingPlanOnAnotherMachine(t *testing.T) {
 		if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &mode}); err != nil {
 			t.Fatal(err)
 		}
-		_, _ = newAgentClient(t, f.vms[0], painter.ID).ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &older, LeavePlan: true})
+		for _, mode := range []*protocol.PermissionMode{nil, &older} {
+			_, _ = newAgentClient(t, f.vms[0], painter.ID).ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: mode, LeavePlan: true})
+		}
 		if th, err := vm.GetThread(ctx, painter.ID); err != nil || th.PermissionMode != plan {
 			t.Errorf("its agent took it from plan mode to %q, %v", th.PermissionMode, err)
 		}
