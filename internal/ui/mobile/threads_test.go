@@ -235,3 +235,84 @@ func TestPhoneThreadsBuildsVisibleRows(t *testing.T) {
 		t.Errorf("%d rows built", built)
 	}
 }
+
+// The sheet acts on the threads it was opened for, and closes when the
+// selection becomes another.
+func TestPhoneThreadsSheetFollowsTheSelection(t *testing.T) {
+	hub, st, m, tt := threadsPhone(t)
+	for name, change := range map[string]func(){
+		"a hidden one comes back": func() {
+			st.UpdateThreadCopies("t3", func(th *protocol.Thread) { th.Title = "Paste a project" })
+		},
+		"it goes": func() {
+			st.UpdateThreadCopies("t2", func(th *protocol.Thread) { th.Title = "Another" })
+		},
+	} {
+		st.Threads = phoneThreads(time.Now())[:3]
+		m.Search.Set("paste")
+		m.selecting.Set(true)
+		m.Selected.Clear()
+		m.Selected.Add("t2")
+		m.Selected.Add("t3")
+		st.Touch(state.DomainThreads)
+		advanceFrames(tt, 300*time.Millisecond)
+		press(t, tt, "More for selected")
+		wantTexts(t, tt, "1 thread", "Delete…")
+		change()
+		st.Touch(state.DomainThreads)
+		advanceFrames(tt, time.Second)
+		if m.sheet.Peek() || tt.HasText("Delete…") {
+			t.Errorf("%s: the sheet stays open", name)
+		}
+	}
+	if len(hub.threads) != 5 {
+		t.Error("something was deleted")
+	}
+}
+
+func TestPhoneThreadsSheetFollowsTheHub(t *testing.T) {
+	_, st, m, tt := threadsPhone(t)
+	st.Folders = append(st.Folders, protocol.Folder{ID: "f2", Name: "Later"})
+	press(t, tt, "Select")
+	m.Selected.Add("t2")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "More for selected")
+	press(t, tt, "Move to folder")
+	wantTexts(t, tt, "Release", "Later")
+	st.Folders = []protocol.Folder{{ID: "f1", Name: "Shipped"}}
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Shipped")
+	wantNoTexts(t, tt, "Release", "Later")
+
+	// Tapped before the row went.
+	for _, r := range m.page.Peek().rows() {
+		if r.title == "Shipped" {
+			st.Folders = nil
+			r.do()
+		}
+	}
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "The folder is gone")
+	if th, _ := st.FindThread("t2"); th.FolderID != "" {
+		t.Errorf("moved to %q", th.FolderID)
+	}
+}
+
+func TestGroupRowCutsALongValue(t *testing.T) {
+	tt := ui.NewTester(func() {
+		Group(func() {
+			GroupRow("row", GroupRowSpec{Leading: func() { IconTile("folder", nil) }, Title: "Provider", Value: "/home/user/a/very/long/path/to/some/project/folder", Chevron: true})
+		})
+	}, 288, 100)
+	defer tt.Close()
+	tt.Frame()
+	title, ok1 := tt.Find("Provider")
+	arrow, ok2 := tt.Find("chevron.right")
+	if !ok1 || !ok2 {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	if title.W < 60 || arrow.X+arrow.W > 288-ScreenMargin+1 {
+		t.Errorf("title %+v, chevron %+v", title, arrow)
+	}
+}

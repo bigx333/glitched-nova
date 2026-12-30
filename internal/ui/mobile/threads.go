@@ -3,6 +3,7 @@ package mobile
 import (
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -49,6 +50,7 @@ func (m *threadsUI) show(pg *pickPage) {
 // pickPage is a page of the sheet: rows to choose from.
 type pickPage struct {
 	title string
+	acts  bool // on the selected threads
 	rows  func() []pickRow
 	back  *pickPage
 }
@@ -150,7 +152,13 @@ func renderThreadsPage(st *state.AppState, s *Shell) {
 			renderThreadsBar(st, m, picked.Peek)
 		})
 	})
-	renderPickSheet(m)
+	ui.Watch(func() string { return strings.Join(picked.Get(), " ") }, func(_, _ string) {
+		// What the sheet offers is for the threads selected as it opened.
+		if pg := m.page.Peek(); pg != nil && pg.acts {
+			m.sheet.Set(false)
+		}
+	})
+	renderPickSheet(st, m)
 }
 
 func renderThreadsHeader(st *state.AppState, m *threadsUI, items *ui.Memo[[]listedItem], picked *ui.Memo[[]string]) {

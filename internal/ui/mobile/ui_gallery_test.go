@@ -370,7 +370,7 @@ func threadsScenes() []mobileScene {
 					hub.threads = append(hub.threads, protocol.Thread{ID: fmt.Sprint("old", i), Title: title, ProjectID: "proj-nova", Archived: true, UpdatedAt: g.tt.Now().Add(-time.Duration(50+i*90) * time.Hour)})
 				}
 				g.st.Backend = hub
-				g.st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}, {ID: "f2", Name: "Later"}}
+				g.st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}, {ID: "f2", Name: "Things for later that nobody has looked at yet"}}
 				g.st.Tags = []protocol.Tag{{ID: "g1", Name: "phone"}}
 				g.tt.Resize(w, galHeight)
 				g.sh.openPage(threadsPage, "")
@@ -391,7 +391,7 @@ func threadsScenes() []mobileScene {
 		scene("archived", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewArchived) })
 		scene("select", selected)
 		scene("more", func(g *mobileGallery, m *threadsUI) { selected(g, m); g.tap("More for selected") })
-		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("phone"); g.settle(); g.tap("Filter · 1") })
+		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("phone"); m.FolderFilter.Set("f2"); g.settle(); g.tap("Filter · 2") })
 		if w == galWidth {
 			scene("empty", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewPinned); m.Search.Set("zebra") })
 		}

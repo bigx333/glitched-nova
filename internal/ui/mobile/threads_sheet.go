@@ -1,10 +1,13 @@
 package mobile
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/threads"
@@ -109,23 +112,43 @@ func renderThreadsBar(st *state.AppState, m *threadsUI, picked func() []string) 
 				button("archive", "Archive", "Archive selected", act(func(ids []string) { threads.Archive(st, ids, true) }))
 			}
 		})
-		button("more", "More", "More for selected", func() { m.show(actionsPage(st, m, picked, act)) })
+		button("more", "More", "More for selected", func() { m.show(actionsPage(st, m, picked())) })
 	})
 }
 
-func actionsPage(st *state.AppState, m *threadsUI, picked func() []string, act func(func(ids []string)) func()) *pickPage {
-	pg := &pickPage{title: countOf(len(picked()), "thread")}
-	tags := &pickPage{title: "Add tag", back: pg, rows: func() []pickRow {
+// actionsPage lists what else can be done with the threads ids.
+func actionsPage(st *state.AppState, m *threadsUI, ids []string) *pickPage {
+	act := func(do func(ids []string)) func() {
+		return func() {
+			m.stop()
+			do(ids)
+		}
+	}
+	gone := func(what string) { st.PushToast(state.ToastInfo, "The "+what+" is gone", "Nothing was done.") }
+	pg := &pickPage{title: countOf(len(ids), "thread"), acts: true}
+	tags := &pickPage{title: "Add tag", acts: true, back: pg, rows: func() []pickRow {
 		var out []pickRow
 		for _, tg := range st.Tags {
-			out = append(out, pickRow{key: "tag-" + tg.ID, title: tg.Name, icon: "tag", do: act(func(ids []string) { threads.AddTag(st, ids, tg) })})
+			out = append(out, pickRow{key: "tag-" + tg.ID, title: tg.Name, icon: "tag", do: act(func(ids []string) {
+				if i := slices.IndexFunc(st.Tags, func(t protocol.Tag) bool { return t.ID == tg.ID }); i >= 0 {
+					threads.AddTag(st, ids, st.Tags[i])
+				} else {
+					gone("tag")
+				}
+			})})
 		}
 		return out
 	}}
-	folders := &pickPage{title: "Move to folder", back: pg, rows: func() []pickRow {
+	folders := &pickPage{title: "Move to folder", acts: true, back: pg, rows: func() []pickRow {
 		out := []pickRow{{key: "folder-", title: "Unfiled", icon: "folder", do: act(func(ids []string) { threads.Unfile(st, ids) })}}
 		for _, f := range st.Folders {
-			out = append(out, pickRow{key: "folder-" + f.ID, title: f.Name, icon: "folder", do: act(func(ids []string) { threads.MoveToFolder(st, ids, f) })})
+			out = append(out, pickRow{key: "folder-" + f.ID, title: f.Name, icon: "folder", do: act(func(ids []string) {
+				if i := slices.IndexFunc(st.Folders, func(cur protocol.Folder) bool { return cur.ID == f.ID }); i >= 0 {
+					threads.MoveToFolder(st, ids, st.Folders[i])
+				} else {
+					gone("folder")
+				}
+			})})
 		}
 		return out
 	}}
@@ -142,17 +165,18 @@ func actionsPage(st *state.AppState, m *threadsUI, picked func() []string, act f
 		}
 		return append(out,
 			pickRow{key: "folder", title: "Move to folder", icon: "folder", more: folders},
-			pickRow{key: "delete", title: "Delete…", icon: "trash", do: func() { threads.ConfirmDelete(st, picked(), m.stop) }},
+			pickRow{key: "delete", title: "Delete…", icon: "trash", do: func() { threads.ConfirmDelete(st, ids, m.stop) }},
 		)
 	}
 	return pg
 }
 
-func renderPickSheet(m *threadsUI) {
+func renderPickSheet(st *state.AppState, m *threadsUI) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
 	Sheet(m.sheet, SheetSpec{
 		DetentsFunc: func() []float32 {
+			_ = st.Track(state.DomainThreads, state.DomainData)
 			height := 20 + HitMin + 16 + sheetScrollBottom
 			if pg := m.page.Get(); pg != nil {
 				height += RowHeight * float32(len(pg.rows()))
@@ -175,22 +199,25 @@ func renderPickSheet(m *threadsUI) {
 			})
 			ui.ScrollView().Key("mobile-pick-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 				sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
-					Group(func() {
-						for _, r := range pg.rows() {
-							GroupRow("mobile-pick-"+r.key, GroupRowSpec{Leading: func() { IconTile(r.icon, nil) }, Title: r.title, Value: r.value, Checked: r.checked, Chevron: r.more != nil}).OnClick(func() {
-								mygo.Haptics.Selection()
-								switch {
-								case r.more != nil:
-									m.page.Set(r.more)
-								case r.pick != nil:
-									r.pick()
-									m.page.Set(pg.back)
-								default:
-									m.sheet.Set(false)
-									r.do()
-								}
-							})
-						}
+					ui.Dynamic(func() {
+						_ = st.Track(state.DomainThreads, state.DomainData)
+						Group(func() {
+							for _, r := range pg.rows() {
+								GroupRow("mobile-pick-"+r.key, GroupRowSpec{Leading: func() { IconTile(r.icon, nil) }, Title: r.title, Value: r.value, Checked: r.checked, Chevron: r.more != nil}).OnClick(func() {
+									mygo.Haptics.Selection()
+									switch {
+									case r.more != nil:
+										m.page.Set(r.more)
+									case r.pick != nil:
+										r.pick()
+										m.page.Set(pg.back)
+									default:
+										m.sheet.Set(false)
+										r.do()
+									}
+								})
+							}
+						})
 					})
 				})
 			})
