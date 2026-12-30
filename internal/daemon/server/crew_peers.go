@@ -202,7 +202,7 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 		p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
 	}
 	prompt := p.InitialPrompt
-	p.InitialPrompt = ""
+	p.InitialPrompt, p.ParentThreadID = "", "" // The record has the parent.
 	ctx = context.WithValue(ctx, newCrewContextKey{}, newCrewThread{id: c.ThreadID, captain: c.Captain})
 	th, _, err := s.createCrewRow(ctx, "crew:"+c.ThreadID, p, prompt)
 	return th, err
