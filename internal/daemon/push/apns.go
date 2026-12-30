@@ -89,6 +89,7 @@ func (a *apns) begin(k *appleKey) (*appleSession, string, error) {
 // send delivers to the server that the phone's app belongs to. Only trying
 // tells which one that is. A key may be for one of them only.
 func (a *apns) send(ctx context.Context, k *appleKey, m message) error {
+	until := a.now().Add(m.ttl)
 	s, login, err := a.begin(k)
 	if err != nil {
 		return err
@@ -99,7 +100,6 @@ func (a *apns) send(ctx context.Context, k *appleKey, m message) error {
 		first = 1
 	}
 	a.mu.Unlock()
-	until := a.now().Add(m.ttl)
 	status, reason, gone, err := a.post(ctx, s.http, login, a.servers[first], m, until)
 	if err != nil {
 		return err

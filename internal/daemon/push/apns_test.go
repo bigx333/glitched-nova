@@ -366,8 +366,9 @@ func TestAKeyStaysWhileARefusalIsSettled(t *testing.T) {
 	is, err := f.keys.while("ios", k, func() error {
 		go func() { changed <- f.SetAppleKey(a.apple()) }()
 		select {
-		case <-changed:
+		case err := <-changed:
 			t.Error("the key was changed meanwhile")
+			changed <- err
 		case <-time.After(50 * time.Millisecond):
 		}
 		return nil
