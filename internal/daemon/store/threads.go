@@ -2951,34 +2951,43 @@ func (s *Store) ListQueuedMessages(ctx context.Context, threadID string) ([]prot
 }
 
 func listQueuedMessagesConn(ctx context.Context, db *sqlite.DB, threadID string) ([]protocol.QueuedMessage, error) {
-	rows, err := db.Query(ctx, `SELECT id, thread_id, text, attachments_json, mode, position, created_at
+	rows, err := db.Query(ctx, `SELECT `+queuedMessageColumns+`
 		FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC`, threadID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]protocol.QueuedMessage, 0, len(rows.Values))
 	for _, r := range rows.Values {
-		qm := protocol.QueuedMessage{
-			ID:        asString(r[0]),
-			ThreadID:  asString(r[1]),
-			Text:      asString(r[2]),
-			Mode:      asString(r[4]),
-			Position:  asInt(r[5]),
-			CreatedAt: asTime(r[6]),
-		}
-		if a := asString(r[3]); a != "" {
-			_ = unmarshalJSONString(a, &qm.Attachments)
-		}
-		out = append(out, qm)
+		out = append(out, queuedMessageOf(r))
 	}
 	return out, nil
+}
+
+const queuedMessageColumns = `id, thread_id, text, attachments_json, mode, position, created_at, settings_json`
+
+func queuedMessageOf(r []any) protocol.QueuedMessage {
+	qm := protocol.QueuedMessage{
+		ID:        asString(r[0]),
+		ThreadID:  asString(r[1]),
+		Text:      asString(r[2]),
+		Mode:      asString(r[4]),
+		Position:  asInt(r[5]),
+		CreatedAt: asTime(r[6]),
+	}
+	if a := asString(r[3]); a != "" {
+		_ = unmarshalJSONString(a, &qm.Attachments)
+	}
+	if own := asString(r[7]); own != "" {
+		_ = unmarshalJSONString(own, &qm.Settings)
+	}
+	return qm
 }
 
 // DequeueNextMessage atomically pops and returns the earliest queued message for a thread.
 func (s *Store) DequeueNextMessage(ctx context.Context, threadID string) (*protocol.QueuedMessage, error) {
 	var popped *protocol.QueuedMessage
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT id, thread_id, text, attachments_json, mode, position, created_at
+		rows, err := writer.Query(ctx, `SELECT `+queuedMessageColumns+`
 			FROM queued_messages WHERE thread_id = ? ORDER BY position ASC, created_at ASC LIMIT 1`, threadID)
 		if err != nil {
 			return err
@@ -2986,18 +2995,7 @@ func (s *Store) DequeueNextMessage(ctx context.Context, threadID string) (*proto
 		if len(rows.Values) == 0 {
 			return nil
 		}
-		r := rows.Values[0]
-		qm := protocol.QueuedMessage{
-			ID:        asString(r[0]),
-			ThreadID:  asString(r[1]),
-			Text:      asString(r[2]),
-			Mode:      asString(r[4]),
-			Position:  asInt(r[5]),
-			CreatedAt: asTime(r[6]),
-		}
-		if a := asString(r[3]); a != "" {
-			_ = unmarshalJSONString(a, &qm.Attachments)
-		}
+		qm := queuedMessageOf(rows.Values[0])
 		if _, err := writer.Transaction(ctx, []sqlite.Statement{
 			{SQL: `DELETE FROM queued_messages WHERE id = ?`, Args: []any{qm.ID}},
 		}); err != nil {
