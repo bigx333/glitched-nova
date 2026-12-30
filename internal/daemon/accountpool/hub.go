@@ -150,6 +150,7 @@ type Hub struct {
 	maxAffinity  int
 	parentRoute  func(context.Context, protocol.PoolProvider) *ParentPool
 	onChange     func()
+	relay        *relayParent
 
 	quotaMu   sync.Mutex
 	secretMu  sync.Mutex
@@ -465,7 +466,15 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, provider protocol.P
 	var body []byte
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		var err error
-		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
+		held := &heldBody{Reader: http.MaxBytesReader(w, r.Body, maxRequestBodyBytes), relay: h.relay}
+		defer held.release()
+		body, err = io.ReadAll(held)
+		if errors.Is(err, errRelayFull) {
+			held.release()
+			_, _ = io.Copy(io.Discard, held.Reader) // An agent that still sends may miss the answer.
+			writeAdapterError(w, adapter, relayFullFailure())
+			return
+		}
 		if err != nil {
 			writeAdapterError(w, adapter, failure{status: http.StatusBadRequest, message: "Account Pooler could not read the request body."})
 			return
@@ -476,6 +485,13 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, provider protocol.P
 		return
 	}
 	h.forward(w, r, body, adapter, hostID, routePath)
+}
+
+func relayFullFailure() failure {
+	return failure{
+		status: http.StatusServiceUnavailable, header: retryAfterHeader("30"),
+		message: "Too many requests wait for the Nova app that owns the pool. Open Nova there, then retry.",
+	}
 }
 
 func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byte, adapter providerAdapter, routePath string, parent ParentPool) {
@@ -502,6 +518,10 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 		up.release()
 		if r.Context().Err() != nil {
 			writeAdapterError(w, adapter, failure{status: 499, message: "Account Pooler request was canceled."})
+			return
+		}
+		if errors.Is(err, errRelayFull) {
+			writeAdapterError(w, adapter, relayFullFailure())
 			return
 		}
 		message := "Account Pooler could not reach the parent pool."

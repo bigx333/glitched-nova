@@ -2792,6 +2792,7 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 	if err != nil || len(allHosts) == 0 {
 		return
 	}
+	s.meetSandboxes(ctx, allHosts)
 	prefs, prefsErr := s.store.GetPreferences(ctx)
 
 	var boatStates map[string]string
@@ -2841,9 +2842,6 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 				continue
 			}
 
-			if herr == nil {
-				s.meetSandbox(ctx, h.ID, health)
-			}
 			liveBusy := herr == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0)
 			ttl := sandbox.DefaultBoatTTLSeconds
 			if threshold > 0 {
@@ -2857,14 +2855,14 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			prefRaised := !explicitAutoStop && !raisedAt.IsZero() && raisedAt.After(lastRenewal.at)
 			keepAwakeOff := autoSleepDisabled && (lastRenewal.at.IsZero() || now.Sub(lastRenewal.at) >= time.Duration(max(ttl/2, 30))*time.Second)
 			if liveBusy || unrenewedUser || ttlGrew || prefRaised || keepAwakeOff {
-				kaCtx, kaCancel := context.WithTimeout(ctx, 10*time.Second)
 				got, kerr := ttl, error(nil)
 				if liveBusy {
-					got, kerr = s.keepBoatWorking(kaCtx, h.Sandbox.SandboxID, ttl)
+					got, kerr = s.keepBoatWorking(ctx, h.Sandbox.SandboxID, ttl)
 				} else {
+					kaCtx, kaCancel := context.WithTimeout(ctx, 10*time.Second)
 					kerr = s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID, ttl)
+					kaCancel()
 				}
-				kaCancel()
 				if kerr == nil {
 					mark := lastExplicit
 					if (liveBusy || keepAwakeOff || ttlGrew || prefRaised) && now.After(mark) {
@@ -2891,12 +2889,6 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			continue
 		} else if sbState == sandbox.StateStopped || sbState == sandbox.StateStopping || h.Status == protocol.HostStatusProvisioning || h.Status == protocol.HostStatusStopped {
 			continue
-		} else if _, met := s.metSandboxes.Load(h.ID); !met {
-			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
-			if health, err := s.hosts.ProbeHostHealth(probeCtx, h.ID); err == nil {
-				s.meetSandbox(ctx, h.ID, health)
-			}
-			probeCancel()
 		}
 
 		if autoSleepDisabled || threshold <= 0 {

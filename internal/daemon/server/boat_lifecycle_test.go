@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -61,7 +62,7 @@ func (a *gatedBoat) KeepAlive(_ context.Context, _ map[string]string, _ string, 
 		return *p
 	}
 	if most := a.mostTTL.Load(); most > 0 && ttlSeconds > int(most) {
-		return errors.New("not during the free trial")
+		return &sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: http.StatusForbidden, Message: "not during the free trial"}
 	}
 	return nil
 }
@@ -808,6 +809,14 @@ func TestBoatThatWorksOutlivesTheHub(t *testing.T) {
 	}
 	sleepAfter(5)
 
+	// Only a refusal is worth a second try with less.
+	slow := context.DeadlineExceeded
+	boat.keepAliveErr.Store(&slow)
+	if got := renewed(70 * time.Second); got != 7200 {
+		t.Errorf("after no answer the hub asked for %d s", got)
+	}
+	boat.keepAliveErr.Store(nil)
+
 	// The free trial may refuse two hours. The work goes on as before then.
 	boat.mostTTL.Store(300)
 	if got := renewed(90 * time.Second); got != 300 {
@@ -836,5 +845,20 @@ func TestBoatThatWorksOutlivesTheHub(t *testing.T) {
 	send()
 	if start, got := boat.lastStartTTL.Load(), boat.lastKeepTTL.Load(); start != 300 || got != 7200 {
 		t.Errorf("woken with %d s, then got %d s", start, got)
+	}
+
+	// If Boat fails right then, the message goes all the same, and the next
+	// pass sees the run.
+	stop()
+	renewed(11 * time.Minute)
+	if renewed(30 * time.Minute); boat.stopCalls.Load() != 2 {
+		t.Fatalf("stopped %d times", boat.stopCalls.Load())
+	}
+	boat.keepAliveErr.Store(&slow)
+	boat.finish <- nil
+	send()
+	boat.keepAliveErr.Store(nil)
+	if got := renewed(31 * time.Minute); got != 7200 {
+		t.Errorf("the next pass gave the machine %d s", got)
 	}
 }

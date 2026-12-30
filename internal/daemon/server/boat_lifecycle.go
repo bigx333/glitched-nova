@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/hosts"
@@ -120,30 +121,52 @@ const workingBoatTTL = 2 * 60 * 60
 // keepBoatWorking renews a Boat machine to workingBoatTTL, or to ttl if that is
 // longer. If Boat refuses, it gets ttl. It returns what the machine got.
 func (s *Server) keepBoatWorking(ctx context.Context, sandboxID string, ttl int) (int, error) {
-	if ttl < workingBoatTTL {
-		if err := s.sandboxes.KeepAlive(ctx, protocol.SandboxProviderBoat, sandboxID, workingBoatTTL); err == nil {
-			return workingBoatTTL, nil
-		}
+	renew := func(ttl int) (int, error) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return ttl, s.sandboxes.KeepAlive(ctx, protocol.SandboxProviderBoat, sandboxID, ttl)
 	}
-	return ttl, s.sandboxes.KeepAlive(ctx, protocol.SandboxProviderBoat, sandboxID, ttl)
+	got, err := renew(max(ttl, workingBoatTTL))
+	var refusal *sandbox.APIError
+	if got > ttl && errors.As(err, &refusal) && refusal.StatusCode < 500 {
+		return renew(ttl)
+	}
+	return got, err
 }
 
-// meetSandbox connects a hub that has just started to a sandbox whose agents
-// went on without it: they wait for its account pool. It does so once, so that
-// a machine that the user disconnects later stays so.
-func (s *Server) meetSandbox(ctx context.Context, hostID string, health protocol.HealthStatus) {
-	if _, met := s.metSandboxes.Load(hostID); met {
-		return
-	}
-	if health.ActiveRuns > 0 {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		if _, err := s.hosts.NoWakePeerClient(ctx, hostID); err != nil {
-			slog.Warn("connect to a sandbox that works", "host", hostID, "err", withoutURLSecrets(err.Error()))
-			return // The next pass tries again.
+// meetSandboxes connects a hub that has just started to the sandboxes whose
+// agents went on without it: they wait for its account pool. It does so once
+// for each, so that a machine that the user disconnects later stays so.
+func (s *Server) meetSandboxes(ctx context.Context, all []protocol.Host) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	slots := make(chan struct{}, 8)
+	for _, h := range all {
+		if h.IsLocal || !h.Enabled || h.Sandbox == nil || h.Status == protocol.HostStatusStopped || h.Status == protocol.HostStatusProvisioning {
+			continue
 		}
+		if state := h.Sandbox.SandboxState; state != sandbox.StateRunning && state != "" {
+			continue
+		}
+		if _, met := s.metSandboxes.Load(h.ID); met {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			health, err := s.hosts.ProbeHostHealth(ctx, h.ID)
+			if err == nil && health.ActiveRuns > 0 {
+				_, err = s.hosts.NoWakePeerClient(ctx, h.ID)
+			}
+			if err != nil {
+				slog.Warn("look at a sandbox after the start", "host", h.ID, "err", withoutURLSecrets(err.Error()))
+				return // The next pass tries again.
+			}
+			s.metSandboxes.Store(h.ID, true)
+		})
 	}
-	s.metSandboxes.Store(hostID, true)
 }
 
 // A websocket may still look connected after Boat starts archiving. Confirm
@@ -191,15 +214,14 @@ func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) erro
 	s.touchSandboxActivity(hostID, now)
 	// A message sent just before Boat's archive deadline could otherwise start
 	// a run that Boat archives before the next 30-second reaper tick. A machine
-	// that was woken just now has only the time of an idle one.
+	// that was woken just now has only the time of an idle one. If this fails
+	// there, the message goes all the same, and the next tick renews.
 	if s.sandboxes != nil {
 		ttl := s.effectiveBoatTTLSeconds(ctx, connected.Sandbox)
 		last := s.sandboxRenewed(h.ID)
 		refreshWindow := min(defaultSandboxIdleCheckInterval, time.Duration(max(ttl/2, 1))*time.Second)
 		if last.at.IsZero() || now.Sub(last.at) >= refreshWindow || (last.ttl > 0 && max(ttl, workingBoatTTL) > last.ttl) {
-			kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
-			got, kerr := s.keepBoatWorking(kaCtx, h.Sandbox.SandboxID, ttl)
-			kaCancel()
+			got, kerr := s.keepBoatWorking(ctx, h.Sandbox.SandboxID, ttl)
 			if kerr == nil {
 				s.markSandboxActivityRenewed(h.ID, now, got)
 			} else if state == sandbox.StateRunning {

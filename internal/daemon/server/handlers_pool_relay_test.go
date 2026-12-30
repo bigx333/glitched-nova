@@ -7,8 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -251,6 +254,100 @@ func TestRestartedHubServesSandboxesThatWork(t *testing.T) {
 					t.Error("the hub connected to a sandbox that the user disconnected")
 				}
 			})
+		}
+	}
+}
+
+// slowDocker reaches its sandboxes through proxies that can hold WebSockets.
+type slowDocker struct {
+	*mockSandboxAdapter
+	proxies map[string]string // address of a sandbox's daemon to that of its proxy
+}
+
+func (a slowDocker) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
+	ep, err := a.mockSandboxAdapter.Endpoint(ctx, creds, id, port)
+	for own, proxy := range a.proxies {
+		ep.HTTPURL, ep.WSURL = strings.Replace(ep.HTTPURL, own, proxy, 1), strings.Replace(ep.WSURL, own, proxy, 1)
+	}
+	return ep, err
+}
+
+// One sandbox that doesn't answer must not keep a restarted hub from the next.
+func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var hold atomic.Bool
+	held, letGo := make(chan string, 16), make(chan struct{})
+	adapter := slowDocker{newMockSandboxAdapter(protocol.SandboxProviderDocker, nil), map[string]string{}}
+	hubDir := t.TempDir()
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
+	if err := secrets.Set(protocol.SandboxProviderDocker, map[string]string{sandbox.CredAPIKey: "key_1234"}); err != nil {
+		t.Fatal(err)
+	}
+	startHub := func() *server.Server {
+		return startPoolServer(t, ctx, server.Config{DataDir: hubDir, Sandboxes: sandbox.NewRegistry(secrets, adapter), NovadBinaryPath: stubNovadBinary(t), SandboxIdleCheckInterval: time.Hour})
+	}
+	hub := startHub()
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	var hostIDs []string
+	for range 2 {
+		box := startPoolServer(t, ctx, server.Config{Registry: provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true}))})
+		target, _ := url.Parse(box.URL())
+		forward := httputil.NewSingleHostReverseProxy(target)
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hold.Load() && r.Header.Get("Upgrade") != "" {
+				held <- box.HostID()
+				select {
+				case <-letGo:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			forward.ServeHTTP(w, r)
+		}))
+		t.Cleanup(proxy.Close)
+		adapter.proxies[target.Host] = strings.TrimPrefix(proxy.URL, "http://")
+		adapter.targetServer = box
+		created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderDocker, Name: "box"})
+		if err != nil || created.Host == nil {
+			t.Fatalf("SandboxCreate: %+v, %v", created, err)
+		}
+		adapter.sandboxTargets[created.Sandbox.ID] = box
+		hostIDs = append(hostIDs, created.Host.ID)
+		th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: created.Host.ID, WorktreeMode: "scratch", Title: "work", ProviderID: "mock", ModelID: "mock-model"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 20*time.Second, func() bool { return box.Engine().ActiveRunCount() == 1 }, "the run did not start")
+	}
+	_ = cli.Close()
+	if err := hub.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	hold.Store(true)
+	hub = startHub()
+	done := make(chan struct{})
+	go func() { hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC()); close(done) }()
+	waiting := map[string]bool{}
+	for len(waiting) < 2 {
+		select {
+		case id := <-held:
+			waiting[id] = true
+		case <-time.After(10 * time.Second): // Less than one attempt takes.
+			t.Fatalf("the hub waits for %d of 2 sandboxes", len(waiting))
+		}
+	}
+	close(letGo)
+	<-done
+	for _, id := range hostIDs {
+		if hub.Hosts().ConnectedPeerClient(id) == nil {
+			t.Errorf("%s isn't connected", id)
 		}
 	}
 }

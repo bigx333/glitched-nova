@@ -321,7 +321,7 @@ type Server struct {
 	sandboxLastBusy       map[string]time.Time
 	sandboxActivityVer    map[string]uint64
 	sandboxLastRenewed    map[string]sandboxRenewal
-	metSandboxes          sync.Map // host IDs, see meetSandbox
+	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64
 	beforeIdleStopForTest func(hostID string)

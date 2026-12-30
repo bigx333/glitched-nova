@@ -3,6 +3,7 @@ package accountpool
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -405,5 +406,62 @@ func TestStopEndsRequestsThatWaitForTheHub(t *testing.T) {
 	}
 	if got := <-status; got != http.StatusBadGateway {
 		t.Errorf("the request ended with %d", got)
+	}
+}
+
+// Only so much waits for the hub. What is over that is told to come back later.
+func TestRequestsThatWaitForTheHubAreLimited(t *testing.T) {
+	owner := newFixture(t, func(w http.ResponseWriter, r *http.Request, key string) {
+		writeJSON(w, 200, nil, map[string]string{"account": key})
+	}, nil)
+	child := newRelayChild(t)
+	owner.addAccounts(protocol.PoolProviderClaude, "sk-owner")
+	drop := connectRelay(t, owner, child)
+	child.svc.CanServe(child.ctx, protocol.PoolProviderClaude)
+	relay := child.svc.relay
+	body := claudeBody("s")
+	relay.maxHeld = int64(len(body)) + 10
+	big := body + strings.Repeat(" ", 1<<20)
+	child.sendOK(protocol.PoolProviderClaude, big, nil) // With the hub there, nothing waits.
+	drop()
+
+	first := make(chan int, 1)
+	go func() {
+		resp := child.post(protocol.PoolProviderClaude, body, nil)
+		resp.Body.Close()
+		first <- resp.StatusCode
+	}()
+	for child.svc.hub.inFlightTotal() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	for _, more := range []string{body, big} {
+		resp := child.post(protocol.PoolProviderClaude, more, nil)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
+			t.Errorf("%d bytes more: %d, %v", len(more), resp.StatusCode, resp.Header)
+		}
+	}
+	// It is refused before it takes the memory.
+	tooBig := &heldBody{Reader: strings.NewReader(big), relay: relay}
+	if raw, err := io.ReadAll(tooBig); !errors.Is(err, errRelayFull) || int64(len(raw)) > relay.maxHeld {
+		t.Errorf("kept %d bytes: %v", len(raw), err)
+	}
+	tooBig.release()
+	// The hub may also go after a body was read.
+	relay.held.Add(100)
+	req, _ := http.NewRequest(http.MethodPost, relayBaseURL, strings.NewReader("{}"))
+	if _, err := relay.RoundTrip(req); !errors.Is(err, errRelayFull) {
+		t.Errorf("a request that was read already: %v", err)
+	}
+	relay.held.Add(-100)
+
+	connectRelay(t, owner, child)
+	if got := <-first; got != http.StatusOK {
+		t.Errorf("the request that waited: %d", got)
+	}
+	child.sendOK(protocol.PoolProviderClaude, body, nil)
+	child.hub.Close() // Waits for the handlers.
+	if n := relay.held.Load(); n != 0 {
+		t.Errorf("%d bytes still count", n)
 	}
 }
