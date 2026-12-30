@@ -660,7 +660,11 @@ type RuntimeRequest struct {
 	EnvFile     string                    `json:"envFile,omitempty"`
 	Questions   []ClarifyQuestion         `json:"questions,omitempty"`
 	EnvFields   []EnvRequestField         `json:"envFields,omitempty"`
-	Resolution  *RuntimeRequestResolution `json:"resolution,omitempty"`
+	// Reason is why the agent program asks, in its own words. OnceOnly says
+	// that it takes a yes for this one call only, not "always".
+	Reason     string                    `json:"reason,omitempty"`
+	OnceOnly   bool                      `json:"onceOnly,omitempty"`
+	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
 }
@@ -1165,6 +1169,7 @@ type PullRequest struct {
 	Author         string       `json:"author"`
 	AuthorAvatar   string       `json:"authorAvatar,omitempty"`
 	HeadBranch     string       `json:"headBranch"`
+	Fork           bool         `json:"fork,omitempty"` // HeadBranch is in another repository.
 	BaseBranch     string       `json:"baseBranch"`
 	HeadSHA        string       `json:"headSha,omitempty"`
 	Mergeable      string       `json:"mergeable,omitempty"` // "MERGEABLE" | "CONFLICTING" | "UNKNOWN"

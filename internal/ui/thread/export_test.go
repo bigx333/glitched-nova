@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -38,9 +39,9 @@ func CountBrowserToggleBuilds() (builds *int, restore func()) {
 
 // SetHistoryRetryPauseForTest shortens the wait between attempts to load a chat.
 func SetHistoryRetryPauseForTest(d time.Duration) (restore func()) {
-	prev := historyRetryPause
-	historyRetryPause = d
-	return func() { historyRetryPause = prev }
+	prev := chat.RetryPause
+	chat.RetryPause = d
+	return func() { chat.RetryPause = prev }
 }
 
 func ReadFullToolOutputForTest(b state.Backend, threadID, itemID string) (string, error) {

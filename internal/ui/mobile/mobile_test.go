@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,6 +32,9 @@ type mockMobileBackend struct {
 	updated           []protocol.ThreadUpdateParams
 	resolved          []protocol.RequestResolveParams
 	archived          []string
+	pinned            []string
+	pinErr            error
+	moveHost          func() protocol.ThreadMoveHostResult
 	stopped           []string
 	rpcCalls          []rpcCallRecord
 	prefsUpdated      []protocol.AppPreferences
@@ -107,6 +110,10 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 			Name:       "boat-worker",
 			State:      "running",
 		}, result)
+	case protocol.MethodThreadMoveHost:
+		if m.moveHost != nil {
+			return copyJSON(m.moveHost(), result)
+		}
 	case protocol.MethodSandboxDelete:
 		return copyJSON(protocol.OKResult{OK: true}, result)
 	case protocol.MethodSandboxCreate:
@@ -295,6 +302,13 @@ func (m *mockMobileBackend) UpdateThread(_ context.Context, p protocol.ThreadUpd
 	defer m.mu.Unlock()
 	m.updated = append(m.updated, p)
 	return protocol.Thread{ID: p.ID}, nil
+}
+
+func (m *mockMobileBackend) PinThread(_ context.Context, id string, pinned bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pinned = append(m.pinned, fmt.Sprint(id, " ", pinned))
+	return m.pinErr
 }
 
 func (m *mockMobileBackend) ArchiveThread(_ context.Context, id string, _ bool) error {
@@ -600,9 +614,9 @@ func TestFourTabNavigation(t *testing.T) {
 		t.Fatalf("expected Captain row visible in Agents tab")
 	}
 
-	tapByLabel(t, tt, "Machines")
-	if sh.ActiveTab != TabMachines {
-		t.Fatalf("expected TabMachines after tapping Machines, got %d", sh.ActiveTab)
+	tapByLabel(t, tt, "More")
+	if sh.ActiveTab != TabMore {
+		t.Fatalf("expected TabMore after tapping More, got %d", sh.ActiveTab)
 	}
 
 	tapByLabel(t, tt, "Inbox")
@@ -864,7 +878,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 
@@ -876,8 +890,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 		t.Fatalf("expected sandbox stopped after tapping Stop, got %+v", st.Sandboxes)
 	}
 
-	// Scroll down to Appearance section on 390x844 phone screen.
-	sh.MachinesScroll.ScrollTo(0, 360)
+	sh.openPage(settingsPage("appearance"), "")
 	tt.Frame()
 	tt.Frame()
 
@@ -890,17 +903,18 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	}
 
 	// Toggle Dark theme mode and select Glitched Light, then restore Glitched Dark default.
+	sh.scroll.ScrollTo(0, 5000)
+	tt.Frame()
+	tt.Frame()
 	tapByLabel(t, tt, "Dark")
 	if st.ThemeMode != "dark" || !st.DarkMode {
 		t.Fatalf("expected dark mode enabled, got mode=%q dark=%v", st.ThemeMode, st.DarkMode)
 	}
 
-	rThemeLight, ok := tt.Find("Theme Glitched Light")
-	if !ok {
-		t.Fatalf("missing Theme Glitched Light")
-	}
-	// Glitched Light is the 2nd chip in the horizontal presets scroller; tap its visible left half inside the 374pt Group edge.
-	tapRect(tt, ui.Rect{X: rThemeLight.X, Y: rThemeLight.Y, W: min(rThemeLight.W, 48), H: rThemeLight.H})
+	sh.scroll.ScrollTo(0, 0)
+	tt.Frame()
+	tt.Frame()
+	tapByLabel(t, tt, "Glitched Light")
 	if st.Preferences.ActiveThemeID != "glitched-light" || st.ThemeMode != "light" {
 		t.Fatalf("expected Glitched Light preset applied, got id=%q mode=%q", st.Preferences.ActiveThemeID, st.ThemeMode)
 	}
@@ -908,7 +922,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 		t.Fatalf("expected resolved accent color to match Glitched Light violet")
 	}
 
-	tapByLabel(t, tt, "Theme Glitched Dark")
+	tapByLabel(t, tt, "Glitched Dark")
 	if st.Preferences.ActiveThemeID != theme.DefaultThemePresetID || !st.DarkMode {
 		t.Fatalf("expected Glitched default theme restored, got id=%q dark=%v", st.Preferences.ActiveThemeID, st.DarkMode)
 	}
@@ -1285,14 +1299,15 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 
 	tt := newPhoneTester(st, sh)
 
-	// Scroll to Appearance Background & Preferences section.
-	sh.MachinesScroll.ScrollTo(0, 580)
+	sh.openPage(settingsPage("appearance"), "")
+	tt.Frame()
+	sh.scroll.ScrollTo(0, 5000)
 	tt.Frame()
 	tt.Frame()
 
@@ -1300,11 +1315,11 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	if got := st.ActiveBackgroundMode(); got != theme.BgEffectWind {
 		t.Fatalf("expected default mobile background mode %q, got %q", theme.BgEffectWind, got)
 	}
-	tapByLabel(t, tt, "Background Aurora")
+	tapByLabel(t, tt, "Aurora")
 	if st.Preferences.BackgroundMode != theme.BgEffectAurora || st.Preferences.WindBackground {
 		t.Fatalf("expected Aurora background mode persisted, got mode=%q wind=%v", st.Preferences.BackgroundMode, st.Preferences.WindBackground)
 	}
-	tapByLabel(t, tt, "Background Wind")
+	tapByLabel(t, tt, "Wind")
 	if st.Preferences.BackgroundMode != theme.BgEffectWind || !st.Preferences.WindBackground {
 		t.Fatalf("expected Wind background mode restored, got mode=%q wind=%v", st.Preferences.BackgroundMode, st.Preferences.WindBackground)
 	}
@@ -1312,8 +1327,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 		t.Fatalf("expected no New wind reseed row on mobile")
 	}
 
-	// Scroll further down to Preferences toggles + Check now.
-	sh.MachinesScroll.ScrollTo(0, 900)
+	sh.openPage(settingsPage("general"), "")
 	tt.Frame()
 	tt.Frame()
 
@@ -1325,6 +1339,9 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	if st.Preferences.CompactBeforeExpireEnabled() {
 		t.Fatalf("expected CompactBeforeExpire toggled to false")
 	}
+	sh.scroll.ScrollTo(0, 5000)
+	tt.Frame()
+	tt.Frame()
 	tapByLabel(t, tt, "Toggle Check for CLI updates")
 	if st.Preferences.CheckCLIUpdatesEnabled() {
 		t.Fatalf("expected CheckCLIUpdates toggled to false")
@@ -1337,7 +1354,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 		{HostID: "host-vps", HostName: "GPU Node", Provider: "codex", Installed: "0.40.0", Latest: "0.42.0", Available: true},
 		{HostID: "host-mac", HostName: "Mac Studio", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "brew upgrade antigravity"},
 	}
-	tapByLabel(t, tt, "Check now, Check connected machines for CLI updates")
+	tapByLabel(t, tt, "Check now")
 	advanceFrames(tt, 300*time.Millisecond)
 
 	if st.ShowCLIUpdatePopup || sh.CLIUpdateSheetOpen {
@@ -3292,7 +3309,7 @@ func TestMobileSandboxesLinkedCaptainRow(t *testing.T) {
 	}
 
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)
@@ -3565,7 +3582,7 @@ func TestMobileReactiveHygieneAndComposerScrollPreservation(t *testing.T) {
 	tt := newPhoneTester(st, sh)
 
 	// Walk through main tabs so all major sections are exercised for reactive hygiene.
-	for _, tab := range []string{"Chat", "Agents", "Machines", "Inbox"} {
+	for _, tab := range []string{"Chat", "Agents", "More", "Inbox"} {
 		tapByLabel(t, tt, tab)
 		tt.Frame()
 	}
@@ -3641,7 +3658,7 @@ func TestMobileMachinesUnifiedListDedupesAndSwitchesHub(t *testing.T) {
 		protocol.Host{ID: "peer-ssh", Name: "ssh-runner", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportSSH, Status: protocol.HostStatusError},
 	)
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)
@@ -3672,7 +3689,7 @@ func TestMobileMachinesUnifiedListDedupesAndSwitchesHub(t *testing.T) {
 	}
 
 	sh2 := NewShell()
-	sh2.ActiveTab = TabMachines
+	sh2.OpenMachines()
 	sh2.MachinesFetched = true
 	sh2.HubsFetched = true
 	tt2 := newPhoneTester(st, sh2)
@@ -3872,7 +3889,7 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)

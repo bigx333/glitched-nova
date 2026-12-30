@@ -69,6 +69,9 @@ type Config struct {
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	SecretDelete   func(hostID string) error
 	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
+	// SandboxFailure returns what the apps show for a sandbox that could not be
+	// woken or reached, instead of the error.
+	SandboxFailure func(hostID string, err error) string
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
@@ -835,14 +838,12 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	if wake {
 		if m.cfg.SandboxWaker == nil {
 			err := errors.New("hosts: sandbox host is stopped and no SandboxWaker is configured")
-			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, err.Error(), 0, nil)
-			m.emitHostHint(protocol.HintUpdate, host.ID)
+			m.noteFailure(ctx, host, err)
 			return protocol.Host{}, err
 		}
 		woken, wakeErr := m.cfg.SandboxWaker(ctx, host)
 		if wakeErr != nil {
-			m.updatePersistedStatus(context.WithoutCancel(ctx), host.ID, protocol.HostStatusError, wakeErr.Error(), 0, nil)
-			m.emitHostHint(protocol.HintUpdate, host.ID)
+			m.noteFailure(ctx, host, wakeErr)
 			return protocol.Host{}, fmt.Errorf("hosts: wake sandbox %s: %w", host.ID, wakeErr)
 		}
 		if woken.ID == "" {
@@ -871,14 +872,12 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	if host.Transport == protocol.HostTransportSSH {
 		if host.SSH == nil || strings.TrimSpace(host.SSH.Target) == "" {
 			err := errors.New("hosts: ssh configuration missing")
-			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, err.Error(), 0, nil)
-			m.emitHostHint(protocol.HintUpdate, host.ID)
+			m.noteFailure(ctx, host, err)
 			return protocol.Host{}, err
 		}
 		tInfo, terr := m.sshTunnels.Open(ctx, host.ID, *host.SSH)
 		if terr != nil {
-			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, terr.Error(), 0, nil)
-			m.emitHostHint(protocol.HintUpdate, host.ID)
+			m.noteFailure(ctx, host, terr)
 			return protocol.Host{}, terr
 		}
 		openedTunnel = true
@@ -888,8 +887,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		var rerr error
 		httpURL, wsURL, rerr = resolveEndpoints(host)
 		if rerr != nil {
-			m.updatePersistedStatus(ctx, host.ID, protocol.HostStatusError, rerr.Error(), 0, nil)
-			m.emitHostHint(protocol.HintUpdate, host.ID)
+			m.noteFailure(ctx, host, rerr)
 			return protocol.Host{}, rerr
 		}
 	}
@@ -898,8 +896,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		if openedTunnel {
 			_ = m.sshTunnels.Disconnect(host.ID)
 		}
-		m.updatePersistedStatus(context.WithoutCancel(ctx), host.ID, protocol.HostStatusError, reason.Error(), 0, nil)
-		m.emitHostHint(protocol.HintUpdate, host.ID)
+		m.noteFailure(ctx, host, reason)
 		return protocol.Host{}, reason
 	}
 
@@ -2016,6 +2013,15 @@ func (m *Manager) updatePersistedStatus(ctx context.Context, id string, status p
 		m.memHosts[id] = h
 	}
 	m.mu.Unlock()
+}
+
+func (m *Manager) noteFailure(ctx context.Context, host protocol.Host, err error) {
+	reason := err.Error()
+	if host.Kind == protocol.HostKindSandbox && m.cfg.SandboxFailure != nil {
+		reason = m.cfg.SandboxFailure(host.ID, err)
+	}
+	m.updatePersistedStatus(context.WithoutCancel(ctx), host.ID, protocol.HostStatusError, reason, 0, nil)
+	m.emitHostHint(protocol.HintUpdate, host.ID)
 }
 
 func (m *Manager) emitEvent(ev protocol.RealtimeEvent) {

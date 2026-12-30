@@ -143,38 +143,23 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 	}
 	ss.DevicesLoading = true
 	var (
-		hostRes protocol.HostListResult
 		provRes protocol.SandboxProvidersResult
-		sbRes   protocol.SandboxListResult
-		hasHost bool
 		hasProv bool
-		hasSB   bool
 	)
 	runRPC(st, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &provRes); err == nil {
 			hasProv = true
 		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: force}, &sbRes); err == nil {
-			hasSB = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostRes); err == nil {
-			hasHost = true
-		}
 		return nil
 	}, func(_ error) {
-		ss.DevicesLoading = false
-		ss.DevicesFetched = true
-		if hasHost && (len(hostRes.Hosts) > 0 || force) {
-			st.SetHosts(hostRes)
-		}
 		if hasProv && (len(provRes.Providers) > 0 || force) {
 			st.SandboxProviders = provRes.Providers
 		}
-		if hasSB && (len(sbRes.Sandboxes) > 0 || force) {
-			st.Sandboxes = sbRes.Sandboxes
-		}
-		ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-		st.Touch(state.DomainData)
+		st.LoadMachines(force, func() {
+			ss.DevicesLoading = false
+			ss.DevicesFetched = true
+			ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+		})
 	})
 }
 
@@ -314,7 +299,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			q,
 			pal,
 			func() {
-				theme.Segmented(sandboxSleepSig, "Off", "5 min", "15 min", "30 min", "60 min").
+				setSegmented(sandboxSleepSig, "Off", "5 min", "15 min", "30 min", "60 min").
 					Key("set-sandbox-auto-sleep").
 					Label("Sandbox auto-sleep").
 					OnChange(func() {
@@ -336,7 +321,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			q,
 			pal,
 			func() {
-				theme.Segmented(crewVMSig, "5", "10", "20", "40").
+				setSegmented(crewVMSig, "5", "10", "20", "40").
 					Key("set-crew-vm-limit").
 					Label("Crew VM limit").
 					OnChange(func() {

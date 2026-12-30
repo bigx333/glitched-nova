@@ -33,6 +33,7 @@ type clientBackend struct {
 	mu                    sync.RWMutex
 	client                *client.Client
 	notify                NotifyFunc
+	phone                 *phoneNotifier // On a phone, instead of notify.
 	onTraySync            func()
 	dispatch              func(func())
 	cliUpdateInitialDelay time.Duration
@@ -63,6 +64,9 @@ type clientBackend struct {
 	// requestsClient is the client whose open requests the UI state has. What
 	// a later hydration finds beyond them was asked while the link was down.
 	requestsClient *client.Client
+	// toldRequests has, by key, whether the user heard of a request. One of the
+	// first list has false.
+	toldRequests map[string]bool
 	// turnEnds is what is known of each thread's last turn that ended.
 	turnEnds map[string]*turnEnd
 	// runEndGrace is how long the event of a run's end may come after the
@@ -98,6 +102,7 @@ func (b *clientBackend) SetClient(cli *client.Client) {
 	b.client = cli
 	b.prefsClient = nil
 	b.requestsClient = nil
+	b.toldRequests = nil
 	b.turnEnds = nil
 	b.missed = nil
 	b.mu.Unlock()
@@ -177,6 +182,13 @@ func (b *clientBackend) Client() *client.Client {
 func (b *clientBackend) SetNotifyFunc(fn NotifyFunc) {
 	b.mu.Lock()
 	b.notify = fn
+	b.mu.Unlock()
+}
+
+// setPhoneNotifier has a phone's notifier tell what notify tells on a desktop.
+func (b *clientBackend) setPhoneNotifier(n *phoneNotifier) {
+	b.mu.Lock()
+	b.phone = n
 	b.mu.Unlock()
 }
 
@@ -268,6 +280,9 @@ func (b *clientBackend) ensureClientCacheForHub(hubKey string) *client.ClientCac
 	if b == nil || !client.ShouldUseClientCache(hubKey) {
 		return nil
 	}
+	if b.pinnedTo != nil {
+		return b.pinnedTo.ensureClientCacheForHub(hubKey)
+	}
 	b.mu.RLock()
 	cache := b.clientCache
 	path := b.clientCachePath
@@ -304,6 +319,14 @@ func (b *clientBackend) activeHubKeySnapshot() string {
 func (b *clientBackend) readyWithHubKey() (*client.Client, string, error) {
 	if b == nil {
 		return nil, "", state.ErrBackendUnavailable
+	}
+	if b.pinnedTo != nil {
+		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
+		if hubKey != "" && hubKey != b.activeHubKey { // "" without a hub manager
+			// No key: what is cached under it is the other hub's.
+			return nil, "", fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
+		}
+		return cli, hubKey, err
 	}
 	b.mu.RLock()
 	cli := b.client
@@ -479,6 +502,15 @@ func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache
 	st.Touch(state.DomainData, state.DomainThreads)
 }
 
+// SaveMachines keeps a list of hosts or sandboxes for the hub that b is pinned to.
+func (b *clientBackend) SaveMachines(list any) {
+	hosts, isHosts := list.(protocol.HostListResult)
+	sandboxes, isSandboxes := list.(protocol.SandboxListResult)
+	b.pinnedTo.saveWorkspaceCacheForHub(b.activeHubKey, hydrateSnapshot{
+		hosts: hosts, hasHosts: isHosts, sandboxes: sandboxes.Sandboxes, hasSandboxes: isSandboxes,
+	})
+}
+
 func (b *clientBackend) saveWorkspaceCacheForHub(hubKey string, snap hydrateSnapshot) {
 	if b == nil || (!snap.hasProjects && !snap.hasWorktrees && !snap.hasThreads && !snap.hasSubagents && !snap.hasFolders && !snap.hasTags && !snap.hasCaptains && !snap.hasHosts && !snap.hasSandboxes && !snap.hasSandboxProviders) {
 		return
@@ -612,33 +644,25 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 	return custom != nil
 }
 
-func (b *clientBackend) notifyUser(title, subtitle, body, group string) {
+// notifyUser shows a wanted system notification, unless the page has it shown.
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string, shown bool) {
 	b.mu.RLock()
-	fn := b.notify
+	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
-	if fn != nil {
+	if phone != nil {
+		if phone.active() && (phone.hidden || !shown) {
+			phone.tell(threadID, title, subtitle, body)
+		}
+		return
+	}
+	if fn != nil && !shown && st.Preferences.SystemNotifications {
 		fn(title, subtitle, body, group)
 	}
 }
 
 func (b *clientBackend) ready() (*client.Client, error) {
-	if b == nil {
-		return nil, state.ErrBackendUnavailable
-	}
-	if b.pinnedTo != nil {
-		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
-		if hubKey != "" && hubKey != b.activeHubKey { // "" without a hub manager
-			return nil, fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
-		}
-		return cli, err
-	}
-	b.mu.RLock()
-	cli := b.client
-	b.mu.RUnlock()
-	if cli == nil {
-		return nil, state.ErrBackendUnavailable
-	}
-	return cli, nil
+	cli, _, err := b.readyWithHubKey()
+	return cli, err
 }
 
 // --- state.Backend implementation ---
@@ -854,10 +878,18 @@ func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageList
 	b.saveCachedMessagesForHub(hubKey, req, *res)
 	if res.Unchanged && injectedSinceSeq {
 		if cached, ok := b.loadCachedMessagesForHub(hubKey, p); ok {
+			if cached.HasMore && !res.HasMore && !res.Cached {
+				// The copy lacks messages, or has them all without knowing it.
+				req.SinceSeq = 0
+				if whole, err := cli.MessageList(ctx, req); err == nil && whole != nil {
+					b.saveCachedMessagesForHub(hubKey, req, *whole)
+					return *whole, nil
+				}
+			}
 			cached.HasMore = cached.HasMore || res.HasMore
 			cached.HighSeq = res.HighSeq
 			cached.Unchanged = true
-			cached.Cached = res.Cached // the hub may have only a copy too
+			cached.Cached, cached.OwnCopy = res.Cached, false // the hub may have only a copy too
 			return cached, nil
 		}
 	}
@@ -1364,6 +1396,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	prefsAsked := st.PreferencesSeq()
+	machines := st.AskMachines()
 
 	b.dispatchUI(st, func() {
 		if !st.ProvidersLoaded {
@@ -1723,7 +1756,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	if snap.hasProviders && len(snap.providers) > 0 {
 		b.saveProviderCache(snap.providers)
 	}
-	b.saveWorkspaceCacheForHub(hubKey, snap)
+	cached := snap
+	cached.hasHosts, cached.hasSandboxes = false, false // Show saves these.
+	b.saveWorkspaceCacheForHub(hubKey, cached)
+	machines.Hub = &clientBackend{pinnedTo: b, activeHubKey: hubKey}
 
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
@@ -1805,17 +1841,16 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.SyncNotifications(snap.notifications, false)
 		}
 		if snap.hasHosts {
-			st.SetHosts(snap.hosts)
+			machines.Show(&snap.hosts, nil)
 		}
 		if snap.hasSandboxProviders {
 			st.SandboxProviders = snap.sandboxProviders
 		}
 		if snap.hasSandboxes {
-			st.Sandboxes = snap.sandboxes
+			machines.Show(nil, &protocol.SandboxListResult{Sandboxes: snap.sandboxes})
 		}
 		if snap.hasReqs {
-			known := pendingRequestIDs(st)
-			defer b.tellOfNewRequests(st, cli, known)
+			defer b.tellOfNewRequests(st, cli, true)
 			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
@@ -1933,35 +1968,64 @@ func (b *clientBackend) recordHints() (replay func()) {
 	}
 }
 
-func pendingRequestIDs(st *state.AppState) map[string]bool {
-	ids := make(map[string]bool)
-	for tid := range st.ActiveRequests {
-		for _, req := range st.PendingRequestsFor(tid) {
-			ids[req.Key()] = true
-		}
-	}
-	return ids
-}
-
-// tellOfNewRequests tells of the open requests that aren't in known. The hub
-// doesn't repeat them after a break of the link. At the first reading they are
-// no news.
-func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, known map[string]bool) {
+// tellOfNewRequests tells of the open requests in the UI state that the user
+// didn't hear of. The hub doesn't repeat them after a break of the link. The
+// first list of a client, which is a snapshot of all, is no news.
+func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, snapshot bool) {
 	b.mu.Lock()
 	first := b.requestsClient != cli
-	if b.client == cli {
-		b.requestsClient = cli
-	}
-	b.mu.Unlock()
-	if first {
+	if first && (!snapshot || b.client != cli) {
+		b.mu.Unlock()
 		return
 	}
+	b.requestsClient = cli
+	b.mu.Unlock()
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
-			if !known[req.Key()] {
+			if first {
+				b.markRequest(req.Key())
+			} else if b.noteRequest(req.Key(), false) {
 				b.tellOfRequest(st, req, nil)
 			}
 		}
+	}
+}
+
+// markRequest records a request of the first list, which the user didn't hear
+// of. It may have been asked since the app listens: then its event still comes.
+func (b *clientBackend) markRequest(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.toldRequests == nil {
+		b.toldRequests = make(map[string]bool)
+	}
+	if !b.toldRequests[key] {
+		b.toldRequests[key] = false
+	}
+}
+
+// noteRequest reports whether the request with key is news, and records that
+// the user hears of it. One of the first list is news only as an event.
+func (b *clientBackend) noteRequest(key string, event bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if told, known := b.toldRequests[key]; told || known && !event {
+		return false
+	}
+	if b.toldRequests == nil {
+		b.toldRequests = make(map[string]bool)
+	}
+	b.toldRequests[key] = true
+	return true
+}
+
+// linkIsBack has the events that the hub repeats now be no news for the
+// requests of the first list.
+func (b *clientBackend) linkIsBack() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for key := range b.toldRequests {
+		b.toldRequests[key] = true
 	}
 }
 
@@ -1972,9 +2036,6 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	if !st.Preferences.SystemNotifications {
-		return
-	}
 	subtitle := req.Title
 	if subtitle == "" {
 		subtitle = "Action required"
@@ -1983,7 +2044,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.Key())
+	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key(), st.CardOnScreen() == req.Key())
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2144,11 +2205,11 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 }
 
 func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
-	if !st.Preferences.SystemNotifications {
-		return
-	}
 	title := "Turn completed"
 	body := "Your agent finished its run."
+	if st.QuietRunEnd(threadID, status) {
+		return
+	}
 	switch status {
 	case protocol.RunStatusCompleted:
 	case protocol.RunStatusFailed:
@@ -2163,7 +2224,10 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
 		subtitle = th.Title
 	}
-	b.notifyUser(title, subtitle, body, "nova.run."+threadID)
+	b.mu.RLock()
+	phone := b.phone
+	b.mu.RUnlock()
+	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID, phone != nil && phone.sh.OnScreenThreadID(st) == threadID)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
@@ -2302,6 +2366,7 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 		// one made between reading and listening would be missed.
 		if needsRehydrate {
 			needsRehydrate = false
+			b.linkIsBack()
 			select {
 			case rehydrate <- struct{}{}:
 			default: // one is waiting to start already
@@ -2403,7 +2468,7 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		}
 		// st.ApplyRealtimeEvent already plays st.Sound on RunStatusCompleted.
 		// Play via soundPlayer only if st.Sound is nil (avoid double sound).
-		if d.RunEnd.Status == protocol.RunStatusCompleted && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
+		if d.RunEnd.Status == protocol.RunStatusCompleted && !st.QuietRunEnd(d.ThreadID, d.RunEnd.Status) && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
 			soundPlayer.Play(st.Preferences.CompletionSound)
 		}
 		if b.noteRunEnd(d.ThreadID, d.Timestamp) {
@@ -2419,7 +2484,9 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		if req.Status != protocol.RequestStatusPending {
 			return
 		}
-		b.tellOfRequest(st, req, soundPlayer)
+		if b.noteRequest(req.Key(), true) {
+			b.tellOfRequest(st, req, soundPlayer)
+		}
 
 	case protocol.EventCLIUpdatesAvailable:
 		// Already projected into st.ApplyCLIUpdates(..., true) by st.ApplyRealtimeEvent on the UI thread.
@@ -3443,11 +3510,14 @@ func (r *cdcRefresher) settle(key string, h protocol.HintEvent, err error) {
 // refreshTable reads what a hint is about and shows it. It returns what went
 // wrong; the part that did arrive is shown all the same. Lists are cached before
 // they are dispatched: from then on the UI thread owns them and changes them.
+// The machines are saved once they show (MachineAsk).
 func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
+	machines := r.state.AskMachines()
 	cli, hubKey, err := r.backend.readyWithHubKey()
 	if err != nil {
 		return err
 	}
+	machines.Hub = &clientBackend{pinnedTo: r.backend, activeHubKey: hubKey}
 	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
 
@@ -3588,6 +3658,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 						r.state.ReconcileRuntimeRequests(k, v, r.state.RequestsChangedSince(k, asked))
 					}
 				}
+				r.backend.tellOfNewRequests(r.state, cli, false)
 				r.backend.syncTray()
 			})
 		}
@@ -3778,21 +3849,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case protocol.TableHosts:
 		res, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true})
 		if got(err) && res != nil {
-			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: *res, hasHosts: true})
-			r.dispatchCDC(protocol.TableHosts, func() {
-				r.state.SetHosts(*res)
-				r.state.Touch(state.DomainData, state.DomainThreads)
-			})
+			r.dispatchCDC(protocol.TableHosts, func() { machines.Show(res, nil) })
 		}
 
 	case protocol.TableSandboxes:
 		if res, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); got(err) && res != nil {
-			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{sandboxes: res.Sandboxes, hasSandboxes: true})
-			sandboxes := res.Sandboxes
-			r.dispatchCDC(protocol.TableSandboxes, func() {
-				r.state.Sandboxes = sandboxes
-				r.state.Touch(state.DomainData, state.DomainThreads)
-			})
+			r.dispatchCDC(protocol.TableSandboxes, func() { machines.Show(nil, res) })
 		}
 		if pres, err := cli.SandboxProviders(ctx); got(err) && pres != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{sandboxProviders: pres.Providers, hasSandboxProviders: true})
@@ -3803,11 +3865,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
-			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: *hres, hasHosts: true})
-			r.dispatchCDC(protocol.TableHosts, func() {
-				r.state.SetHosts(*hres)
-				r.state.Touch(state.DomainData, state.DomainThreads)
-			})
+			r.dispatchCDC(protocol.TableHosts, func() { machines.Show(hres, nil) })
 		}
 	}
 	return errors.Join(errs...)

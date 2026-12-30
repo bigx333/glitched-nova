@@ -60,6 +60,7 @@ const (
 	MethodThreadContextPreview   = "thread.contextPreview"
 	MethodThreadMoveHost         = "thread.moveHost"
 	MethodThreadNotify           = "thread.notify"
+	MethodCrewNews               = "crew.news"
 	MethodThreadPromptSuggestion = "thread.promptSuggestion"
 
 	// subagent.*
@@ -375,6 +376,7 @@ var agentAllowedMethods = map[string]bool{
 	MethodThreadChildren:    true,
 	MethodThreadStop:        true,
 	MethodThreadNotify:      true,
+	MethodCrewNews:          true,
 	MethodMessageList:       true,
 	MethodMessageSend:       true,
 	MethodReplyActionCreate: true,
@@ -703,13 +705,23 @@ type ThreadCreateParams struct {
 	Speed          ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "existing_worktree" | "scratch"
-	WorktreeName   string          `json:"worktreeName,omitempty"` // Of a new one. Empty means the title, whose worktree is used again.
+	WorktreeName   string          `json:"worktreeName,omitempty"` // Of a new one. Empty means the title.
 	WorktreePath   string          `json:"worktreePath,omitempty"`
 	BaseBranch     string          `json:"baseBranch,omitempty"`
 	InitialPrompt  string          `json:"initialPrompt,omitempty"`
 	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
 	CaptainMeta    *CaptainMeta    `json:"captainMeta,omitempty"`
 	LaunchID       string          `json:"launchId,omitempty"`
+	// Pull is the pull request that a new worktree is for. The hub fetches it.
+	Pull *PullHead `json:"pull,omitempty"`
+}
+
+// PullHead names a pull request of Repo and the branch it comes from.
+type PullHead struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Branch string `json:"branch"`
+	Fork   bool   `json:"fork,omitempty"` // Branch is in another repository.
 }
 
 type ThreadUpdateParams struct {
@@ -848,6 +860,25 @@ type ThreadNotifyResult struct {
 	Result MessageSendResult `json:"result"`
 }
 
+// CrewNews is something that the calling thread hasn't read yet from its crew.
+type CrewNews struct {
+	ThreadID string `json:"threadId"`
+	State    string `json:"state,omitempty"`
+	Text     string `json:"text"`
+	ID       string `json:"id,omitempty"` // Last, so that output with it has the whole text.
+}
+
+type CrewNewsParams struct {
+	ThreadIDs []string `json:"threadIds,omitempty"` // whose news to return
+	Read      []string `json:"read,omitempty"`      // IDs of news that the thread has read
+
+	Until time.Time `json:"until,omitzero"` // When the crew_wait that asks ends at the latest. A call without it ends it.
+}
+
+type CrewNewsResult struct {
+	News []CrewNews `json:"news,omitempty"`
+}
+
 type ThreadPromptSuggestionResult struct {
 	Suggestion *PromptSuggestionDelta `json:"suggestion,omitempty"`
 }
@@ -874,6 +905,7 @@ type MessageListResult struct {
 	HighSeq      int64         `json:"highSeq"`
 	Cached       bool          `json:"cached,omitempty"`
 	Unchanged    bool          `json:"unchanged,omitempty"`
+	OwnCopy      bool          `json:"-"` // The app read it from its own copy.
 }
 
 // MayHaveArrived ends the error of a send that got no answer.

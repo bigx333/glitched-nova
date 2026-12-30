@@ -202,6 +202,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.rosterFloor = s.rosterGen.Load()
 	s.hubEpoch.Add(1)
 	s.hubPrefs = nil
+	s.CustomThemes = nil
 	s.rosterMaxGen = s.rosterFloor
 	s.requestsChangedAt = nil
 	s.lastSnapshotGen = s.requestSnapshotGen.Load()
@@ -242,6 +243,10 @@ func (s *AppState) ResetForHubSwitch() {
 	s.ShowCLIUpdatePopup = false
 	s.ShowNewCaptainModal = false
 	s.CloseAddProjectModal()
+	if s.Modal != nil && s.Modal.Kind == "confirm" {
+		s.Modal = nil // It asked about something on the other hub.
+		s.Touch(DomainModal)
+	}
 	s.CLIUpdateDismissed = make(map[string]bool)
 	s.CLIUpdateBusy = make(map[string]bool)
 	s.CLIUpdateNeedsIdle = make(map[string]bool)

@@ -903,7 +903,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
 					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr), true)
 				}
-				remoteTok, terr := lifecycle.GenerateToken()
+				remoteTok, terr := s.sandboxToken(inst.HostID)
 				if terr != nil {
 					inst.LastError = terr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
@@ -917,7 +917,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				}
 				ep = &bootEP
 				hasToken = true
-				_ = s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
+				if serr := s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+					inst.LastError = serr.Error()
+					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to save its token: %v", inst.ID, serr), true)
+				}
 			}
 		}
 		if ep == nil && !alreadyHealthy {
@@ -1404,6 +1408,22 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
 }
 
+// sandboxToken is the token for a sandbox's novad: the one that the hub has, as
+// a start that fails halfway could leave the two with different ones. If the
+// hub can't read its tokens, that is an error, as it couldn't save a new one.
+func (s *Server) sandboxToken(hostID string) (string, error) {
+	if s.hostSecrets != nil {
+		tok, _, _, err := s.hostSecrets.Lookup(hostID)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("read the hub's saved tokens: %w", err)
+		}
+		if tok = strings.TrimSpace(tok); tok != "" {
+			return tok, nil
+		}
+	}
+	return lifecycle.GenerateToken()
+}
+
 // sandboxBootstrapEnv tells the novad of a managed sandbox to ask this hub for
 // the GitHub login when git or gh needs it. The login itself is not passed: it
 // would outlive a sign-out, and the preference being turned off.
@@ -1484,7 +1504,9 @@ func (s *Server) waitForSandboxRunning(
 		switch state {
 		case sandbox.StateRunning:
 			return true, nil
-		case "failed", sandbox.StateError, sandbox.StateDeleted, "destroyed":
+		case sandbox.StateDeleted, "destroyed":
+			return false, fmt.Errorf("sandbox %s entered %s state: %w", cur.ID, state, sandbox.ErrSandboxNotFound)
+		case "failed", sandbox.StateError:
 			if msg := strings.TrimSpace(cur.LastError); msg != "" {
 				return false, fmt.Errorf("sandbox %s entered %s state: %s", cur.ID, state, msg)
 			}
@@ -1534,7 +1556,7 @@ func (s *Server) waitForSandboxRunning(
 		case <-waitCtx.Done():
 			var err error
 			if lastErr != nil {
-				err = fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q, last error: %v): %w", cur.ID, cur.State, lastErr, waitCtx.Err())
+				err = fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q, last error: %w): %w", cur.ID, cur.State, lastErr, waitCtx.Err())
 			} else {
 				err = fmt.Errorf("timed out waiting for sandbox %s to reach running state (state=%q): %w", cur.ID, cur.State, waitCtx.Err())
 			}
@@ -1545,9 +1567,11 @@ func (s *Server) waitForSandboxRunning(
 
 		polled, err := s.sandboxes.Get(waitCtx, providerID, cur.ID)
 		if err != nil {
-			if errors.Is(err, sandbox.ErrSandboxNotFound) {
-				cur.State = sandbox.StateDeleted
-				nfErr := fmt.Errorf("sandbox %s not found while starting: %w", cur.ID, err)
+			if _, temporary := whyNotReached(err); !temporary {
+				if isSandboxNotFound(err) {
+					cur.State = sandbox.StateDeleted
+				}
+				nfErr := fmt.Errorf("sandbox %s failed while starting: %w", cur.ID, err)
 				sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", nfErr.Error(), "error")
 				return cur, nfErr
 			}
@@ -1896,20 +1920,11 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		}
 		creds, cerr := s.sandboxes.ResolvedCreds(ctx, inst.ProviderID)
 		if cerr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %v", inst.ID, cerr)
+			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %w", inst.ID, cerr)
 		}
-		var remoteTok string
-		if s.hostSecrets != nil {
-			if tok, _, _, lerr := s.hostSecrets.Lookup(host.ID); lerr == nil && strings.TrimSpace(tok) != "" {
-				remoteTok = strings.TrimSpace(tok)
-			}
-		}
-		if remoteTok == "" {
-			generated, terr := lifecycle.GenerateToken()
-			if terr != nil {
-				return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
-			}
-			remoteTok = generated
+		remoteTok, terr := s.sandboxToken(host.ID)
+		if terr != nil {
+			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
 		}
 		bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 		if berr != nil {
@@ -1919,7 +1934,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		hasEP = true
 		host.HasToken = true
 		if s.hostSecrets != nil {
-			_ = s.hostSecrets.Save(host.ID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
+			if serr := s.hostSecrets.Save(host.ID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+				return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to save its token: %w", inst.ID, serr)
+			}
 		}
 	}
 	if !hasEP {

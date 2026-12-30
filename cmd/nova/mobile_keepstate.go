@@ -15,6 +15,7 @@ import (
 // handles/maps are intentionally excluded.
 type mobileKeepState struct {
 	ActiveTab       int
+	ActivePage      mobile.PageRef
 	ActiveThreadID  string
 	ComposingNew    bool
 	LastThreadID    string
@@ -40,6 +41,7 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 	}
 	data, err := json.Marshal(mobileKeepState{
 		ActiveTab:       sh.ActiveTab,
+		ActivePage:      sh.Page,
 		ActiveThreadID:  sh.ActiveThreadID,
 		ComposingNew:    sh.ComposingNew,
 		LastThreadID:    sh.LastThreadID,
@@ -78,9 +80,10 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	if sh == nil || saved == nil {
 		return
 	}
-	if saved.ActiveTab >= mobile.TabInbox && saved.ActiveTab <= mobile.TabMachines {
+	if saved.ActiveTab >= mobile.TabInbox && saved.ActiveTab <= mobile.TabMore {
 		sh.ActiveTab = saved.ActiveTab
 	}
+	sh.Page = saved.ActivePage
 	sh.ActiveThreadID = saved.ActiveThreadID
 	sh.ComposingNew = saved.ComposingNew
 	sh.LastThreadID = saved.LastThreadID

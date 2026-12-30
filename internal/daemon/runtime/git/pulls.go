@@ -185,7 +185,7 @@ func isGHAuthError(stderr string) bool {
 func isGHNoRepoError(stderr string) bool {
 	lower := strings.ToLower(stderr)
 	return strings.Contains(lower, "no git remotes found") ||
-		strings.Contains(lower, "not a git repository")
+		saysNotRepo(lower)
 }
 
 // CheckAuth verifies that `gh` is installed and logged in.
@@ -239,6 +239,7 @@ type ghPR struct {
 	URL               string            `json:"url"`
 	Author            ghAuthor          `json:"author"`
 	HeadRefName       string            `json:"headRefName"`
+	IsCrossRepository bool              `json:"isCrossRepository"`
 	BaseRefName       string            `json:"baseRefName"`
 	HeadRefOid        string            `json:"headRefOid"`
 	Mergeable         string            `json:"mergeable"`
@@ -257,7 +258,7 @@ type ghPR struct {
 // prListLimit caps `gh pr list`; high enough for every open PR plus recent history.
 const prListLimit = 200
 
-const ghPRFields = "number,title,body,state,isDraft,url,author,headRefName,baseRefName,headRefOid,mergeable,reviewDecision,labels,reviewRequests,additions,deletions,changedFiles,statusCheckRollup,reviews,createdAt,updatedAt"
+const ghPRFields = "number,title,body,state,isDraft,url,author,isCrossRepository,headRefName,baseRefName,headRefOid,mergeable,reviewDecision,labels,reviewRequests,additions,deletions,changedFiles,statusCheckRollup,reviews,createdAt,updatedAt"
 
 func (c *PullsClient) resolveRepoFullName(ctx context.Context, repoPath string) string {
 	if repoPath == "" {
@@ -338,6 +339,7 @@ func convertGHPR(repoFull string, projectID string, raw ghPR) protocol.PullReque
 		Author:         raw.Author.Login,
 		AuthorAvatar:   raw.Author.AvatarURL,
 		HeadBranch:     raw.HeadRefName,
+		Fork:           raw.IsCrossRepository,
 		BaseBranch:     raw.BaseRefName,
 		HeadSHA:        raw.HeadRefOid,
 		Mergeable:      raw.Mergeable,

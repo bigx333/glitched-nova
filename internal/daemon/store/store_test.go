@@ -96,8 +96,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 27 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (27, nil)", ver, err)
+	if err != nil || ver != 29 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (29, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -2259,5 +2259,98 @@ func TestUpdateRunStatusDoesNotClobberSupersedingRun(t *testing.T) {
 	if got.Status != protocol.ThreadStatusIdle || got.ActiveRunID != "" || got.NeedsAttention {
 		t.Fatalf("thread after active runB updates = (status=%q, activeRunID=%q, needsAttention=%v), want (status=%q, activeRunID=\"\", needsAttention=false)",
 			got.Status, got.ActiveRunID, got.NeedsAttention, protocol.ThreadStatusIdle)
+	}
+}
+
+// A machine that is online gets what it could not be reached for. A thread
+// whose send failed waits for the user, and the count of sends with it.
+func TestWaitingMessagesFailAndWaitAgain(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	add := func(id, thread string) {
+		t.Helper()
+		if err := s.AddWaitingMessage(ctx, WaitingMessage{HostID: "h", Params: protocol.MessageSendParams{ThreadID: thread, CommandID: id}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when, want string) {
+		t.Helper()
+		var got string
+		for _, id := range []string{"a1", "a2", "b1"} {
+			m, err := s.WaitingMessage(ctx, id)
+			if err != nil || m == nil {
+				t.Fatalf("%s: %s: %+v %v", when, id, m, err)
+			}
+			got += fmt.Sprintf("%s:%s:%d ", id, m.Shown.Error, m.Sends)
+		}
+		if strings.TrimSpace(got) != want {
+			t.Errorf("%s: %s, want %s", when, got, want)
+		}
+	}
+	do := func(_ []string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() {
+		t.Helper()
+		if _, err := s.CountWaitingSend(ctx, "a1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a1", "a")
+	add("a2", "a")
+	add("b1", "b")
+	count()
+	do(s.FailWaitingMessages(ctx, "h", "a", "send"))
+	check("a send failed", "a1:send:1 a2:send:0 b1::0")
+	do(s.FailWaitingMessages(ctx, "h", "", "wake"))
+	check("not reached", "a1:send:1 a2:send:0 b1:wake:0")
+	do(s.RetryWaitingMessages(ctx, "h", ""))
+	check("online", "a1:send:1 a2:send:0 b1::0")
+	do(s.RetryWaitingMessages(ctx, "h", "b"))
+	check("retry of the other", "a1:send:1 a2:send:0 b1::0")
+	do(s.RetryWaitingMessages(ctx, "h", "a"))
+	check("retry", "a1::0 a2::0 b1::0")
+	count()
+	do(s.FailWaitingMessages(ctx, "h", "", "wake"))
+	do(s.RetryWaitingMessages(ctx, "h", ""))
+	check("not reached after a send, then online", "a1::1 a2::0 b1::0")
+	do(s.FailWaitingMessages(ctx, "h", "a", "send"))
+	add("a1", "a")
+	check("sent again", "a1::0 a2::0 b1::0")
+}
+
+// Failures from before the upgrade were shown as Go errors.
+func TestOldWaitingErrorsAreReplaced(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	raw := `Get "https://x.example/healthz?_token=s3cret": EOF`
+	for _, m := range [][3]string{{"asleep", "h", raw}, {"deleted", "gone", raw}, {"waits", "h2", ""}} {
+		if err := s.AddWaitingMessage(ctx, WaitingMessage{HostID: m[1], Params: protocol.MessageSendParams{ThreadID: m[0], CommandID: m[0]}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET error = ? WHERE id = ?`, Args: []any{m[2], m[0]}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SaveDeletedMachine(ctx, protocol.DeletedMachine{HostID: "gone", Name: "sbx-1", DeletedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"asleep": "could not be reached", "deleted": "was deleted", "waits": ""} {
+		m, err := s.WaitingMessage(ctx, id)
+		if err != nil || m == nil || !strings.Contains(m.Shown.Error, want) || strings.Contains(m.Shown.Error, "s3cret") || (want == "") != (m.Shown.Error == "") {
+			t.Errorf("%s: %+v %v", id, m, err)
+		}
+	}
+	if threads, err := s.RetryWaitingMessages(ctx, "h", ""); err != nil || len(threads) != 1 {
+		t.Errorf("once online, %q wait %v", threads, err)
 	}
 }

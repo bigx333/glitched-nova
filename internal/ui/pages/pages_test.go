@@ -1553,6 +1553,9 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if len(bk.createThreads) == 0 {
 		t.Fatalf("expected CreateThread RPC call from ChatWithNova")
 	}
+	if p := bk.createThreads[0]; p.WorktreeMode != "worktree" || p.Pull == nil || p.Pull.Repo != "org/nova" || p.Pull.Number != 7 || p.Pull.Branch != st.Pulls[0].HeadBranch || p.PermissionMode == "" {
+		t.Errorf("the thread doesn't start on the pull request with the usual settings: %+v", p)
+	}
 	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID == "" || st.ActiveRoute().ID[:10] != "th-daemon-" {
 		t.Fatalf("expected navigation to daemon-returned thread ID, got route=%+v", st.ActiveRoute())
 	}
@@ -5000,17 +5003,6 @@ func TestDraftsStayWithTheirPullAndIssue(t *testing.T) {
 	tt.Frame()
 	if d := pg.Issues.Drafts("iss-1"); d.Comment.Peek() != "for one" || d.Desc.Peek() != "half written" || !d.Editing.Peek() {
 		t.Error("the drafts of iss-1 are gone")
-	}
-}
-
-func TestPullRepoNames(t *testing.T) {
-	for _, c := range []struct {
-		identity string
-		want     bool
-	}{{"acme/shop", true}, {"Acme/Shop", true}, {"remote:acme/shop", true}, {"github.com/acme/shop", true}, {"other-acme/shop", false}, {"acme/shop2", false}, {"root:abc", false}, {"", false}} {
-		if got := pages.SameRepoForTest("ACME/shop", c.identity); got != c.want {
-			t.Errorf("sameRepo(%q) = %v", c.identity, got)
-		}
 	}
 }
 

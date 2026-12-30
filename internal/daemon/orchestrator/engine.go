@@ -286,6 +286,14 @@ type Engine struct {
 
 	// Answers to cards, see card_answers.go.
 	answerSteers       sync.Map // Steers that carry one, until the provider takes them.
+
+	// Crew news, see crew_news.go.
+	toldNews     sync.Map // IDs of unread news that was signalled.
+	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
+	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
+	newsWaits    sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).
+	finalReports sync.Map // By thread, the run it last reported as final in, and to whom. A later steer ends it.
+	turnEnds     sync.Map // By thread, how many of its turns are at their end (*atomic.Int32), see endTurn.
 	answerCollectGrace time.Duration
 }
 
@@ -1035,6 +1043,7 @@ type turnSteerEffectPayload struct {
 	AttachmentIDs []string `json:"attachmentIds,omitempty"`
 	Notification  bool     `json:"notification,omitempty"`
 	StopEpoch     uint64   `json:"stopEpoch,omitempty"` // The thread's stops when it was sent.
+	News          bool     `json:"news,omitempty"`      // Crew news, which stays unread until the provider has it.
 }
 
 type turnInterruptEffectPayload struct {
@@ -1988,6 +1997,11 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		return protocol.RuntimeRequest{}, false, err
 	}
 
+	if existing.OnceOnly && strings.EqualFold(strings.TrimSpace(p.Resolution.Decision), "always") {
+		// An older app also offers "Always allow".
+		p.Resolution.Decision, p.Resolution.RulePattern = "allow", ""
+	}
+
 	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
 	resCopy := p.Resolution
 
@@ -2709,6 +2723,7 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 				ProjectID:  proj.ID,
 				ThreadID:   forked.ID,
 				Name:       forked.Title,
+				New:        true,
 				BaseBranch: proj.DefaultBranch,
 			}); werr == nil {
 				savedWT, uerr := e.store.UpsertWorktree(ctx, wt)
@@ -3099,6 +3114,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	}
 
 	e.carryAnswers(ctx, &p)
+	e.carryNews(ctx, thread, &p)
 
 	// Prepare assistant streaming message record in SQLite.
 	now := e.nowFn()
@@ -4058,11 +4074,16 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 			// User steers and Captain notifications go out separately, so a
 			// notification never shows up in the user's queue.
 			groups := map[bool][]provider.RoutedSteer{}
+			var news []string
 			for _, st := range unacked {
 				e.clearSteerMessage(ctx, st.ID)
 				notification := as.takeLedgerNotification(st.ID)
 				if e.isAnswerSteer(st.ID) {
 					e.takeBackAnswer(ctx, st.ID, as.ctrl.StopRequested())
+					continue
+				}
+				if _, ok := e.steeredNews.Load(st.ID); ok {
+					news = append(news, st.ID)
 					continue
 				}
 				groups[notification] = append(groups[notification], st)
@@ -4075,6 +4096,9 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 						continue
 					}
 					_ = e.redispatchSteer(context.Background(), threadID, text, attIDs, steerQueueMode(notification), stopEpoch)
+				}
+				for _, id := range news {
+					e.newsNotSteered(threadID, id, stopEpoch)
 				}
 			}(as.threadID)
 		}
@@ -4127,9 +4151,10 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 	var out protocol.RuntimeRequest
 	if json.Unmarshal(clean, &out) != nil {
 		out = req
-		out.Title, out.Description, out.Command, out.TargetPath, out.Questions = "", "", "", "", nil
+		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions = "", "", "", "", "", nil
 	}
 	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
+	out.OnceOnly = req.OnceOnly
 	return out
 }
 
@@ -4328,7 +4353,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 	// Pieces of text that may hold parts of a secret are journaled as shown.
 	joinsPieces := len(redactVals) > 0 && (ev.Kind == provider.EventTextDelta || ev.Kind == provider.EventReasoningDelta)
-	if !joinsPieces && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
+	// Each part of a tool call's input has all that came before it, so a long one
+	// would fill the journal with copies.
+	if !joinsPieces && !ev.PartOfInput() && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat {
 		journal(ev)
 	}
 
@@ -4691,6 +4718,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, false, redactVals)
 			e.clearSteerMessage(ctx, ev.Steered.SteerID)
 			e.confirmAnswerSteer(ctx, ev.Steered.SteerID)
+			e.newsRead(ctx, as.threadID, &e.steeredNews, ev.Steered.SteerID)
 		}
 
 	case provider.EventSteerDropped:
@@ -4717,7 +4745,15 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		dequeued := e.disarmSteer(as, st.ID)
 		e.clearSteerMessage(ctx, st.ID)
+		_, news := e.steeredNews.Load(st.ID)
+		as.mu.Lock()
+		stopEpoch := as.runStopEpoch
+		as.mu.Unlock()
 		requeue := func() {
+			if news {
+				go e.newsNotSteered(as.threadID, st.ID, stopEpoch)
+				return
+			}
 			if answer {
 				if !stopped {
 					go e.deliverAnswers(context.Background(), as.threadID, answerWaits)
@@ -4881,6 +4917,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		// Settling until the run's end is published, so an interrupt waiting
 		// on this turn doesn't start the next one before it.
 		as.settling = true
+		defer e.endTurn(as.threadID)()
 		as.mu.Unlock()
 		if fu.wait != nil && outcome == "error" {
 			fu.finish = func(bool) { e.endWait(as, fu.wait, protocol.RunStatusFailed, errMsg, true) }
@@ -4941,6 +4978,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	as.turnEnded = true
 	as.idleSince = now
 	as.settling = true
+	defer e.endTurn(as.threadID)()
 	as.resumeRetry = nil
 	as.lastSettledRunID = ""
 	if outcome == "settled" || outcome == "completed" || outcome == "" {
@@ -5377,6 +5415,11 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 // dequeued, if set, runs once that drain has taken the message, or right away
 // when there is no drain.
 func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, runStopEpoch uint64, managedSubagent bool, dequeued func()) {
+	if runStatus == protocol.RunStatusCompleted {
+		e.newsRead(ctx, as.threadID, &e.newsRuns, runID)
+	}
+	e.newsRuns.Delete(runID)
+
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
 
@@ -5423,10 +5466,13 @@ func (e *Engine) runFinished() {
 // on its own goroutine: callers include the session's event pump and holders
 // of the thread lock.
 func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStopEpoch uint64, managedSubagent bool, done func(drained bool)) {
+	drained := e.endTurn(threadID)
 	go func() {
 		ctx := context.Background()
 		defer e.threadLocks.Lock(threadID)()
+		defer drained()
 		var next *protocol.QueuedMessage
+		told := false
 		if !e.closed.Load() {
 			allow := e.threadStopEpoch(threadID) == runStopEpoch
 			if allow && managedSubagent {
@@ -5449,6 +5495,8 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 				}
 				if queue, _ := e.store.ListQueuedMessages(ctx, threadID); len(queue) > 0 {
 					next = &queue[0]
+				} else {
+					told = e.startNewsTurnLocked(ctx, threadID, false)
 				}
 			}
 		}
@@ -5467,7 +5515,7 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 		}
 		// Before the sending, which may steer: a rejected steer waits for this.
 		if done != nil {
-			done(next != nil)
+			done(next != nil || told)
 		}
 		if next == nil {
 			return
@@ -5517,8 +5565,13 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 			e.returnAnswer(ctx, p.ThreadID, p.SteerID)
 			return nil
 		}
+		if p.News {
+			e.newsNotSteered(p.ThreadID, p.SteerID, p.StopEpoch)
+			return nil
+		}
 		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
 	}
+	e.finalReports.Delete(p.ThreadID) // What the run says from now on isn't in it.
 	if as == nil {
 		// Session already exited before steer ran; dispatch as a fresh turn.
 		return resend()
@@ -5586,10 +5639,14 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		// The provider did not take the steer, so it waits in the queue. It
 		// leaves the ledger first: a session that ends meanwhile would
 		// otherwise send it a second time.
-		if errors.Is(err, provider.ErrTurnStopped) || errors.Is(err, provider.ErrUnsupported) {
+		if p.News || errors.Is(err, provider.ErrTurnStopped) || errors.Is(err, provider.ErrUnsupported) {
 			st, ok := ctrl.AckSteer(p.SteerID)
 			if !ok {
 				return nil // The session's end has seen to it.
+			}
+			if p.News {
+				as.takeLedgerNotification(p.SteerID)
+				return resend()
 			}
 			qerr := e.enqueueUnsupportedSteer(ctx, p, runID)
 			as.mu.Lock()

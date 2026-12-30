@@ -51,6 +51,9 @@ var hoverChanges = []hoverChange{
 	}},
 }
 
+// hoverWidth is the least that the window can have.
+const hoverWidth = 900
+
 func openHoverSidebar(t *testing.T, mode state.SidebarMode, grouping state.ThreadGrouping, tab state.SplitSidebarTab, dark, reduce bool) (*state.AppState, *ui.Tester) {
 	t.Helper()
 	st, _, tt := newReorderTester(t, mode, grouping)
@@ -60,6 +63,7 @@ func openHoverSidebar(t *testing.T, mode state.SidebarMode, grouping state.Threa
 	st.Touch(state.DomainSidebar)
 	tt.SetDark(dark)
 	tt.SetReduceMotion(reduce)
+	tt.Resize(hoverWidth, 900) // Each look at a pixel draws the whole window.
 	tt.Advance(time.Second)
 	return st, tt
 }
@@ -70,7 +74,7 @@ func rowGround(r ui.Rect) ui.Point { return ui.Point{X: r.X + r.W/2, Y: r.Y + r.
 
 func pixelAt(tt *ui.Tester, p ui.Point) color.RGBA {
 	img := tt.Image()
-	scale := float32(img.Bounds().Dx()) / 1440
+	scale := float32(img.Bounds().Dx()) / hoverWidth
 	return img.RGBAAt(int(p.X*scale), int(p.Y*scale))
 }
 
@@ -175,8 +179,7 @@ func TestSidebarHoveredRowStandsStillAcrossUpdates(t *testing.T) {
 	}
 }
 
-// An update takes no more than the frame that draws it (the page beside the
-// sidebar draws some of its own), and a pointer that
+// An update takes no more than the frame that draws it, and a pointer that
 // leaves the row takes the highlight along, also as the appearance switches
 // and with less motion.
 func TestSidebarHoverDrawsOnceAndFollowsAppearance(t *testing.T) {
@@ -202,7 +205,7 @@ func TestSidebarHoverDrawsOnceAndFollowsAppearance(t *testing.T) {
 		tt.SetDark(false)
 		tt.Advance(time.Second)
 		light := pixelAt(tt, at)
-		tt.MoveTo(ui.Point{X: 900, Y: 880})
+		tt.MoveTo(ui.Point{X: hoverWidth - 40, Y: 880})
 		tt.Advance(time.Second)
 		lightRest := pixelAt(tt, at)
 		if light == lightRest || light == dark || lightRest == darkRest {

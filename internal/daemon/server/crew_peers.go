@@ -607,7 +607,7 @@ func (s *Server) undeliverable(ctx context.Context, reports ...store.CrewReport)
 		if id := captainInstead(r); id != "" && id != r.TargetID {
 			_ = s.store.RetargetCrewReport(ctx, r.ID, id)
 		} else {
-			_ = s.store.MarkCrewReportsDelivered(ctx, []string{r.ID})
+			_ = s.store.MarkCrewReportsDelivered(ctx, r.TargetID, []string{r.ID})
 		}
 	}
 }
@@ -634,8 +634,7 @@ func (s *Server) deliverCrewReports(ctx context.Context) {
 			s.deliverElsewhere(target, hostID, byTarget[target])
 			continue
 		}
-		done := s.engine.DeliverCrewReports(ctx, target, byTarget[target])
-		if err := s.store.MarkCrewReportsDelivered(context.WithoutCancel(ctx), done); err != nil {
+		if err := s.engine.TellCrewNews(ctx, target); err != nil {
 			log.Printf("crew reports to %s: %v", target, err)
 		}
 	}

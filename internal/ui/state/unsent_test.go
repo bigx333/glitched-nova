@@ -55,6 +55,23 @@ func TestUnsentMessageKeepsItsCommandID(t *testing.T) {
 	}
 }
 
+func TestOnlyMessagesThatTheHubTookAreHeardOf(t *testing.T) {
+	be := &lossyBackend{err: context.DeadlineExceeded}
+	st := NewAppState(be)
+	st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+	taken := 0
+	st.OnMessageAccepted = func() { taken++ }
+	st.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "one"}, nil, false, true)
+	if taken != 0 {
+		t.Fatal("heard of a message that didn't arrive")
+	}
+	be.err = nil
+	st.PostMessage(protocol.MessageSendParams{CommandID: st.UnsentMessages["th"][0].CommandID, ThreadID: "th", Text: "one"}, nil, false, true)
+	if taken != 1 {
+		t.Fatalf("heard of %d messages after sending again, want 1", taken)
+	}
+}
+
 // A queued message canceled elsewhere after its answer was lost isn't shown
 // again when the hub says that it had it.
 func TestUnsentMessageCanceledElsewhere(t *testing.T) {

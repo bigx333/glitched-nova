@@ -155,9 +155,9 @@ func (s *Shell) holdChat() {
 // the start.
 func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 	s.ensureMaps()
-	// Its own for every opening, for the chat to open at its end rather than
-	// where it was left.
-	s.ChatScroll = ui.NewScrollState()
+	// Its own for every opening, for the chat to open at its end. Only the way
+	// back leads to where it was left.
+	s.ChatScroll = s.screenScroll(st)
 	built := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = st.TrackThreadMessages(threadID)
@@ -199,7 +199,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 						renderThinkingRow()
 						return
 					case rowBackground:
-						renderBackgroundRow(func() { stopMobileThread(st, threadID) })
+						renderBackgroundRow(func() { st.StopThread(phoneRunCall(st), threadID) })
 						return
 					}
 					if row.msgKey != "" {
@@ -221,6 +221,9 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 			}).
 				FollowEnd()
 			s.chatHold = list.HoldPlace
+			if s.returned || ui.Untrack(s.ChatScroll.Y) > 0 {
+				list.HoldPlace() // back where it was left, not at its end
+			}
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))

@@ -215,6 +215,7 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 		protocol.MethodThreadContextPreview,
 		protocol.MethodThreadMoveHost,
 		protocol.MethodThreadNotify,
+		protocol.MethodCrewNews,
 		protocol.MethodThreadPromptSuggestion:
 		return s.handleThreadRPC(ctx, req)
 

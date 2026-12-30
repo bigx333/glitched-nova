@@ -1,9 +1,7 @@
 package shell
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,51 +17,18 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
-// tryThreadChange shows a change of a thread at once and has the hub make
-// it. When the hub refuses, undo takes back what still stands as tried, and
-// the reason shows under failed.
-func tryThreadChange(st *state.AppState, threadID, failed string, change func(*protocol.Thread), undo func(cur *protocol.Thread, tried, was protocol.Thread), call func(ctx context.Context) error) {
-	cur, ok := st.FindThread(threadID)
-	if !ok {
-		return
+func shellRunCall(st *state.AppState) state.RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runShellBackendResultWithTimeout(st, timeout, work, done)
 	}
-	was := *cur
-	st.UpdateThreadCopies(threadID, change)
-	tried := was
-	change(&tried)
-	st.Touch(state.DomainThreads)
-	runShellBackendResult(st, call, func(err error) {
-		if err == nil {
-			return
-		}
-		st.UpdateThreadCopies(threadID, func(th *protocol.Thread) { undo(th, tried, was) })
-		st.Touch(state.DomainThreads)
-		st.PushToast(state.ToastError, failed, err.Error())
-	})
 }
 
 func archiveThread(st *state.AppState, threadID string) {
-	tryThreadChange(st, threadID, "Failed to archive thread", func(th *protocol.Thread) { th.Archived = true }, func(cur *protocol.Thread, tried, was protocol.Thread) {
-		state.Back(&cur.Archived, tried.Archived, was.Archived)
-	}, func(ctx context.Context) error {
-		return st.Backend.ArchiveThread(ctx, threadID, true)
-	})
+	st.ArchiveThread(shellRunCall(st), threadID)
 }
 
-// demoteCaptain makes a Captain a thread once the hub has.
 func demoteCaptain(st *state.AppState, captainID string) {
-	runShellBackendResult(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to demote Captain", err.Error())
-			return
-		}
-		st.UpdateThreadCopies(captainID, func(th *protocol.Thread) { th.Kind, th.CaptainMeta = protocol.ThreadKindThread, nil })
-		st.Captains = slices.DeleteFunc(st.Captains, func(t protocol.Thread) bool { return t.ID == captainID })
-		st.Touch(state.DomainThreads)
-		st.PushToast(state.ToastInfo, "Captain demoted", "Converted back to a standard thread")
-	})
+	st.DemoteCaptain(shellRunCall(st), captainID)
 }
 
 // rememberDisposition returns a function that puts a thread back into the
@@ -127,188 +92,6 @@ func runShellBackendResultWithTimeout(st *state.AppState, timeout time.Duration,
 			})
 		}
 	}()
-}
-
-func moveThreadToProject(st *state.AppState, threadID, projectID, mode, baseBranch string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	pid := strings.TrimSpace(projectID)
-	md := strings.TrimSpace(mode)
-	bb := strings.TrimSpace(baseBranch)
-
-	params := protocol.ThreadUpdateParams{
-		ID:           threadID,
-		ProjectID:    &pid,
-		WorktreeMode: &md,
-	}
-	if bb != "" {
-		params.BaseBranch = &bb
-	}
-
-	var (
-		updated      protocol.Thread
-		refreshedWTs []protocol.Worktree
-		refreshed    bool
-	)
-	runShellBackendResult(st, func(ctx context.Context) error {
-		th, err := st.Backend.UpdateThread(ctx, params)
-		if err != nil {
-			return err
-		}
-		updated = th
-		var wtRes protocol.WorktreeListResult
-		if werr := st.Backend.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &wtRes); werr == nil {
-			refreshedWTs = wtRes.Worktrees
-			refreshed = true
-		}
-		return nil
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to move thread", err.Error())
-			return
-		}
-		if updated.ID == "" {
-			updated.ID = threadID
-		}
-		if prev, ok := st.FindThread(threadID); ok {
-			if updated.Title == "" {
-				updated.Title = prev.Title
-			}
-			if updated.Kind == "" {
-				updated.Kind = prev.Kind
-			}
-			if updated.Status == "" {
-				updated.Status = prev.Status
-			}
-			if updated.ProjectID == "" && pid != "" {
-				updated.ProjectID = pid
-			}
-			if updated.WorktreeMode == "" && md != "" {
-				updated.WorktreeMode = md
-			}
-		}
-		st.UpsertThread(updated)
-		if refreshed {
-			st.Worktrees = refreshedWTs
-			st.Touch(state.DomainData)
-		}
-		dest := "Scratch"
-		if updated.ProjectID != "" {
-			if name := sidebarProjectName(st, updated.ProjectID); name != "" {
-				dest = name
-			} else {
-				dest = updated.ProjectID
-			}
-		}
-		st.PushToast(state.ToastSuccess, "Thread moved", dest)
-	})
-}
-
-func sidebarMoveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
-	if st == nil {
-		return nil
-	}
-	curRemote := st.IsRemoteHost(currentHostID)
-	out := make([]protocol.Host, 0, len(st.Hosts)+1)
-	hasLocal := false
-	for _, h := range st.Hosts {
-		if h.IsLocal || h.Kind == protocol.HostKindLocal || h.ID == "local" {
-			hasLocal = true
-			if curRemote {
-				out = append(out, h)
-			}
-			continue
-		}
-		if _, gone := st.DeletedMachine(h.ID); gone || h.ID == "" || h.ID == currentHostID {
-			continue
-		}
-		if h.Kind == protocol.HostKindSandbox {
-			if h.Status != protocol.HostStatusError {
-				out = append(out, h)
-			}
-			continue
-		}
-		if h.Status == protocol.HostStatusOnline || h.Status == protocol.HostStatusConnecting {
-			out = append(out, h)
-		}
-	}
-	if curRemote && !hasLocal {
-		out = append([]protocol.Host{{
-			ID:        "local",
-			Name:      "Local Mac",
-			Kind:      protocol.HostKindLocal,
-			Transport: protocol.HostTransportLocal,
-			Status:    protocol.HostStatusOnline,
-			IsLocal:   true,
-			Enabled:   true,
-		}}, out...)
-	}
-	return out
-}
-
-// sidebarMoveTargetLabel names h in the menu that moves a thread. A remote hub
-// calls its own machine local, so it goes by the app's name for the hub.
-func sidebarMoveTargetLabel(st *state.AppState, h protocol.Host) (name, subtitle string) {
-	if place := st.HostPlace(h.ID); place.Hub {
-		return place.Label, place.Title
-	}
-	return cmp.Or(h.Name, st.HostDisplayName(h.ID)), sidebarHostSubtitle(h)
-}
-
-func sidebarHostSubtitle(h protocol.Host) string {
-	if h.IsLocal || h.Kind == protocol.HostKindLocal {
-		return "This computer"
-	}
-	parts := make([]string, 0, 2)
-	if h.Sandbox != nil && h.Sandbox.ProviderID != "" {
-		parts = append(parts, state.SandboxProviderShortName(h.Sandbox.ProviderID))
-	}
-	if h.Status != "" {
-		parts = append(parts, string(h.Status))
-	}
-	return strings.Join(parts, " · ")
-}
-
-func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
-	if st == nil || threadID == "" || targetHostID == "" {
-		return
-	}
-	params := protocol.ThreadMoveHostParams{
-		ThreadID:          threadID,
-		TargetHostID:      targetHostID,
-		IncludeDirtyPatch: true,
-		ArchiveSource:     true,
-	}
-	var res protocol.ThreadMoveHostResult
-	runShellBackendResult(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodThreadMoveHost, params, &res)
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to move thread", err.Error())
-			return
-		}
-		if src, ok := st.FindThread(threadID); ok {
-			src.Archived = true
-			st.Touch(state.DomainThreads)
-		}
-		if res.TargetThread.ID != "" {
-			if res.TargetThread.HostID == "" && st.IsRemoteHost(targetHostID) {
-				res.TargetThread.HostID = targetHostID
-			}
-			st.UpsertThread(res.TargetThread)
-			st.OpenOrFocusThread(res.TargetThread.ID)
-		}
-		dest := st.HostDisplayName(targetHostID)
-		if place := st.HostPlace(targetHostID); place.Hub {
-			dest = place.Label
-		}
-		body := "Moved to " + dest
-		if len(res.Warnings) > 0 {
-			body += " · Warning: " + strings.Join(res.Warnings, "; ")
-		}
-		st.PushToast(state.ToastSuccess, "Thread moved", body)
-	})
 }
 
 func persistShellLayoutPrefs(st *state.AppState) {
@@ -982,14 +765,14 @@ func sidebarCaptains(st *state.AppState) (visible []protocol.Thread, total int) 
 const captainsGroupKey = "captains"
 
 // sidebarUpdates counts the updates of domains, but not while a menu is open:
-// what an update makes anew closes the menu opened from it. The count catches
-// up as the menu closes.
+// what an update makes anew closes the menu opened from it, nor while a row has
+// the field for its thread's name. The count catches up afterwards.
 func sidebarUpdates(st *state.AppState, act *sidebarActivityState, domains ...state.Domain) *ui.Memo[uint64] {
 	c := ui.Current()
 	var shown uint64
 	return ui.NewMemo(func() uint64 {
 		now := act.version.Get() + st.Track(domains...)
-		if open, pressed := c.PopoverMenuOpen(), act.pressed.Get(); !open && !pressed {
+		if open, pressed := c.PopoverMenuOpen(), act.pressed.Get(); !open && !pressed && !act.nameFieldOpen(st) {
 			shown = now
 		}
 		return shown
@@ -1162,140 +945,45 @@ func renderCreateCaptainRow(st *state.AppState) {
 }
 
 func deleteCaptainThread(st *state.AppState, captainID, title string) {
-	if st == nil || captainID == "" {
-		return
-	}
-	if state.IsPendingLaunchID(captainID) {
-		st.DismissPendingLaunch(captainID)
-		return
-	}
-	st.PushToast(state.ToastInfo, "Deleting Captain", title)
-	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
-		runShellBackendResultWithTimeout(st, timeout, work, done)
-	}
-	st.DeleteThread(run, captainID, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to delete Captain", err.Error())
-			return
+	st.ConfirmDeleteCaptain(shellRunCall(st), captainID, title, nil)
+}
+
+// sidebarNameField is the field for a thread's name, in place of it in its row.
+func sidebarNameField(st *state.AppState, threadID, label string) *ui.TextInputElement {
+	spec := theme.BodyStrong.Spec()
+	draftSig := ui.NewSignal(st.Rename.Draft)
+	ui.Watch(draftSig.Get, func(v, prev string) {
+		if v != prev {
+			st.Rename.Draft = v
 		}
-		dropDeletedCaptain(st, captainID, title)
+	})
+	return theme.InlineEdit(draftSig, theme.InlineEditOptions{
+		Label:      label,
+		MaxLength:  state.MaxThreadTitleLen,
+		FontSize:   spec.Size,
+		FontWeight: spec.Weight,
+		OnCommit:   st.CommitThreadRename,
+		OnCancel:   func() { st.CancelThreadRenameFor(threadID, state.RenameSurfaceSidebar) },
 	})
 }
 
-// dropDeletedCaptain takes a Captain that the hub has deleted out of the
-// window, with its crew and its sandbox when nothing else is on that.
-func dropDeletedCaptain(st *state.AppState, captainID, title string) {
-	hostID := ""
-	if th, ok := st.FindThread(captainID); ok {
-		hostID = strings.TrimSpace(th.HostID)
-	}
-	isSandboxHost := false
-	if _, gone := st.DeletedMachine(hostID); hostID != "" && !gone {
-		if h, ok := st.HostByID(hostID); ok && h.Kind == protocol.HostKindSandbox {
-			isSandboxHost = true
-		} else {
-			for _, sb := range st.Sandboxes {
-				if sb.HostID == hostID {
-					isSandboxHost = true
-					break
-				}
-			}
-		}
-	}
+// threadNameField is sidebarNameField for a row that sidebarRows makes, which
+// leaves the rows as they are until the field is gone.
+func threadNameField(st *state.AppState, act *sidebarActivityState, threadID string) {
+	act.renaming = threadID
+	ui.OnCleanup(func() { act.renaming = "" })
+	sidebarNameField(st, threadID, "Thread name").Key("trow-rename-" + threadID)
+}
 
-	if isSandboxHost {
-		var childIDs []string
-		for _, th := range st.Threads {
-			if th.ID != "" && th.ID != captainID && th.HostID == hostID && (th.CaptainID == captainID || th.ParentThreadID == captainID) {
-				childIDs = append(childIDs, th.ID)
-			}
-		}
-		for _, cid := range childIDs {
-			st.RemoveThread(cid)
-		}
-	}
-	st.RemoveThread(captainID)
-
-	prunedSandbox := false
-	if isSandboxHost && hostID != "" {
-		hasRemaining := false
-		for _, th := range st.Threads {
-			if !th.Archived && th.HostID == hostID {
-				hasRemaining = true
-				break
-			}
-		}
-		if !hasRemaining {
-			for _, cp := range st.Captains {
-				if !cp.Archived && cp.HostID == hostID {
-					hasRemaining = true
-					break
-				}
-			}
-		}
-		if !hasRemaining {
-			name := st.HostDisplayName(hostID)
-			st.MachineDeleted(hostID, name)
-			for _, sb := range slices.Clone(st.Sandboxes) {
-				if sb.HostID == hostID {
-					st.RemoveSandbox(sb.ID)
-				}
-			}
-			prunedSandbox = true
-		}
-	}
-
-	toastTitle := "Captain deleted"
-	if prunedSandbox {
-		toastTitle = "Captain and linked sandbox deleted"
-	}
-	st.PushToast(state.ToastInfo, toastTitle, title)
+// nameFieldOpen reports whether a row has the field for the name of a thread
+// that is still there. One that is gone takes its field along.
+func (act *sidebarActivityState) nameFieldOpen(st *state.AppState) bool {
+	th, ok := st.FindThread(act.renaming)
+	return ok && !th.Archived && st.Rename.Editing(th.ID, state.RenameSurfaceSidebar)
 }
 
 func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
-	if st == nil || capThread.ID == "" {
-		return
-	}
-	captainID := capThread.ID
-	if pl := st.PendingLaunch(captainID); pl != nil && pl.RetryFn != nil {
-		pl.RetryFn()
-		return
-	}
-	delete(st.ThreadErrors, captainID)
-	st.SetThreadStatus(captainID, protocol.ThreadStatusWorking)
-	st.PushToast(state.ToastInfo, "Retrying Captain", capThread.Title)
-
-	onDone := func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-			st.SetThreadStatus(captainID, protocol.ThreadStatusError)
-			st.PushToast(state.ToastError, "Retry failed", err.Error())
-		}
-	}
-	timeout := st.MessageTimeout(captainID, 15*time.Second)
-	if msgID := st.LastUserMessageID(captainID); msgID != "" {
-		runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
-				ThreadID:  captainID,
-				MessageID: msgID,
-			}, nil)
-		}, onDone)
-		return
-	}
-	// It names no access or model: the hub goes by what the Captain has.
-	params := protocol.MessageSendParams{
-		ThreadID:   captainID,
-		Text:       "Retry starting this Captain session and report your status.",
-		ProviderID: capThread.ProviderID,
-		Effort:     capThread.Effort,
-		Speed:      capThread.Speed,
-	}
-	runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
-		_, err := st.Backend.SendMessage(ctx, params)
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
-		}
-		return err
-	}, onDone)
+	st.RetryCaptain(shellRunCall(st), capThread)
 }
 
 // renderCaptainRow renders a Captain row. groupIDs are the visible
@@ -1357,6 +1045,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	captainID := capThread.ID
 	pendingLaunch := st.PendingLaunch(captainID)
 	isPending := state.IsPendingLaunchID(captainID)
+	stop := stopItem(st, captainID)
 	row.PopoverMenu(func(m *ui.Menu) {
 		capThread, ok := menuThread(st, captainID)
 		if !ok {
@@ -1366,10 +1055,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
 		})
 		if !isPending {
-			m.Item("Rename…").OnClick(func() {
-				st.BeginThreadRename(captainID, state.RenameSurfaceSidebar)
-			})
-			thread.CaptainAccessMenu(m, st, captainID)
+			stop(m)
 		}
 		if capThread.Status == protocol.ThreadStatusError {
 			m.Item("Retry").OnClick(func() {
@@ -1378,6 +1064,9 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			})
 		}
 		if !isPending {
+			renameItem(m, st, captainID)
+			copyLinkItem(m, st, captainID)
+			thread.CaptainAccessMenu(m, st, captainID)
 			makeCaptainItem(m, st, captainID)
 			m.Item("Demote to Thread").OnClick(func() {
 				demoteCaptain(st, captainID)
@@ -1429,21 +1118,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 				// Line 1: Title + status spinner/dot
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 					if renaming {
-						spec := theme.BodyStrong.Spec()
-						draftSig := ui.NewSignal(st.Rename.Draft)
-						ui.Watch(draftSig.Get, func(v, prev string) {
-							if v != prev {
-								st.Rename.Draft = v
-							}
-						})
-						theme.InlineEdit(draftSig, theme.InlineEditOptions{
-							Label:      "Captain name",
-							MaxLength:  state.MaxThreadTitleLen,
-							FontSize:   spec.Size,
-							FontWeight: spec.Weight,
-							OnCommit:   st.CommitThreadRename,
-							OnCancel:   func() { st.CancelThreadRenameFor(captainID, state.RenameSurfaceSidebar) },
-						}).Key("crow-cap-rename-" + captainID)
+						sidebarNameField(st, captainID, "Captain name").Key("crow-cap-rename-" + captainID)
 					} else {
 						theme.Label(theme.BodyStrong, title, fg).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 					}
@@ -1635,13 +1310,13 @@ func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
 	if prevFolderID == targetFolderID {
 		return
 	}
-	tryThreadChange(st, threadID, "Failed to move thread to folder", func(th *protocol.Thread) { th.FolderID = targetFolderID }, func(cur *protocol.Thread, tried, was protocol.Thread) {
+	st.TryThreadChange(shellRunCall(st), threadID, "Failed to move thread to folder", func(th *protocol.Thread) { th.FolderID = targetFolderID }, func(cur *protocol.Thread, tried, was protocol.Thread) {
 		state.Back(&cur.FolderID, tried.FolderID, was.FolderID)
-	}, func(ctx context.Context) error {
+	}, func(ctx context.Context, hub state.Backend) error {
 		if targetFolderID != "" {
-			return st.Backend.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: targetFolderID, ThreadID: threadID}, nil)
+			return hub.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: targetFolderID, ThreadID: threadID}, nil)
 		}
-		return st.Backend.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: prevFolderID, ThreadID: threadID}, nil)
+		return hub.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: prevFolderID, ThreadID: threadID}, nil)
 	})
 }
 
@@ -1855,7 +1530,15 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	hovered := ui.NewSignal(false)
 	dragging := ui.NewSignal(false)
 
-	row := ui.ButtonBase().Key("trow-"+groupKey+"-"+th.ID).
+	renaming := st.Rename.Editing(th.ID, state.RenameSurfaceSidebar)
+	// While renaming, a plain row hosts the field so its clicks don't open the thread.
+	var row ui.Element
+	if renaming {
+		row = ui.Row()
+	} else {
+		row = ui.ButtonBase().Label(hostplace.RowLabel(st, th, title))
+	}
+	row.Key("trow-"+groupKey+"-"+th.ID).
 		Style(
 			style.Width(style.Fill),
 			style.Padding(0, theme.Space8, 0, theme.Space4),
@@ -1870,10 +1553,11 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 				return 1
 			}),
 		).
-		Label(hostplace.RowLabel(st, th, title)).
 		OnHover(func(in bool) { hovered.Set(in) })
-	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: groupKey, FolderID: target.folderID}, dragging)
-	attachSidebarReorderTarget(st, row, target)
+	if !renaming {
+		dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: groupKey, FolderID: target.folderID}, dragging)
+		attachSidebarReorderTarget(st, row, target)
+	}
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
@@ -1889,13 +1573,16 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	}
 
 	threadID := th.ID
-	row.OnClick(func() {
-		st.OpenOrFocusThread(threadID)
-	})
+	if !renaming {
+		row.OnClick(func() {
+			st.OpenOrFocusThread(threadID)
+		})
+	}
 
 	now := c.Now()
+	stop := stopItem(st, threadID)
 	row.PopoverMenu(func(m *ui.Menu) {
-		buildThreadContextMenu(m, st, act, threadID)
+		buildThreadContextMenu(m, st, act, threadID, stop)
 	})
 
 	ts := th.UpdatedAt
@@ -1909,6 +1596,10 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 		sidebarStatusGlyph(th, needsAttention)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+				if renaming {
+					threadNameField(st, act, threadID)
+					return
+				}
 				theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 				// Hover swaps the time for the row's actions. The button stays
 				// mounted so its menu survives the pointer leaving the row, and
@@ -1933,7 +1624,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					}),
 				).IgnoreInput(func() bool { return !hovered.Get() })
 				more.PopoverMenuButton(func(m *ui.Menu) {
-					buildThreadContextMenu(m, st, act, threadID)
+					buildThreadContextMenu(m, st, act, threadID, stop)
 				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: style.End}})
 				if relTime != "" {
 					theme.Tabular(theme.Label(theme.Readout, relTime, p.TextMuted)).Style(
@@ -2378,7 +2069,38 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string
 	})
 }
 
-func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivityState, threadID string) {
+// stopItem adds Stop run to the menu of a thread or Captain whose agent works.
+// It stays, or stays away, while the menu is open: an entry that comes or goes
+// moves those below it and closes an open submenu.
+func stopItem(st *state.AppState, threadID string) func(m *ui.Menu) {
+	shown := false
+	return func(m *ui.Menu) {
+		if !ui.Untrack(ui.Current().PopoverMenuOpen) {
+			shown = st.CanStop(threadID)
+		}
+		if !shown {
+			return
+		}
+		m.Item("Stop run").OnClick(func() {
+			if !st.CanStop(threadID) {
+				st.PushToast(state.ToastInfo, "The thread has changed", "Nothing was done.")
+				return
+			}
+			st.StopThread(shellRunCall(st), threadID)
+		})
+	}
+}
+
+func renameItem(m *ui.Menu, st *state.AppState, threadID string) {
+	m.Item("Rename…").OnClick(func() { st.BeginThreadRename(threadID, state.RenameSurfaceSidebar) })
+}
+
+func copyLinkItem(m *ui.Menu, st *state.AppState, threadID string) {
+	clipboard := ui.Current().Clipboard()
+	m.Item("Copy link").OnClick(func() { st.CopyThreadLink(clipboard.SetText, threadID) })
+}
+
+func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivityState, threadID string, stop func(*ui.Menu)) {
 	th, ok := menuThread(st, threadID)
 	if !ok {
 		return
@@ -2402,6 +2124,19 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 		})
 		return
 	}
+	m.Separator()
+	stop(m)
+	renameItem(m, st, threadID)
+	pinLabel := "Pin Thread"
+	if th.Pinned {
+		pinLabel = "Unpin Thread"
+	}
+	m.Item(pinLabel).OnClick(func() {
+		if cur, ok := st.FindThread(threadID); ok {
+			st.PinThread(shellRunCall(st), threadID, !cur.Pinned)
+		}
+	})
+	copyLinkItem(m, st, threadID)
 	m.Separator()
 
 	// Glitched Snooze / Settle / Back to inbox actions available in all modes.
@@ -2432,12 +2167,12 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				sub.Item("New worktree").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "worktree").
 					OnClick(func() {
-						moveThreadToProject(st, threadID, proj.ID, "worktree", proj.DefaultBranch)
+						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "worktree", proj.DefaultBranch)
 					})
 				sub.Item("Current checkout").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "checkout").
 					OnClick(func() {
-						moveThreadToProject(st, threadID, proj.ID, "checkout", proj.DefaultBranch)
+						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "checkout", proj.DefaultBranch)
 					})
 			})
 		}
@@ -2446,24 +2181,21 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				m.Separator()
 			}
 			m.Item("Scratch (no project)").Radio(th.ProjectID == "").OnClick(func() {
-				moveThreadToProject(st, threadID, "", "scratch", "")
+				st.MoveThreadToProject(shellRunCall(st), threadID, "", "scratch", "")
 			})
 		} else if len(st.Projects) == 0 {
 			m.Item("No projects").Disabled(true)
 		}
 	})
 	makeCaptainItem(m, st, threadID)
-	targets := sidebarMoveTargetHosts(st, th.HostID)
-	if th.Kind == protocol.ThreadKindCaptain {
-		targets = slices.DeleteFunc(targets, func(h protocol.Host) bool { return !st.CaptainCanMoveTo(h.ID) })
-	}
+	targets := st.MoveTargetHosts(th)
 	if len(targets) > 0 {
 		m.Submenu("Move to Machine / Sandbox", func(sub *ui.Menu) {
 			for _, target := range targets {
 				dst := target
-				name, subtitle := sidebarMoveTargetLabel(st, dst)
+				name, subtitle := st.MoveTargetLabel(dst)
 				sub.Item(name).Subtitle(subtitle).OnClick(func() {
-					moveThreadToHost(st, threadID, dst.ID)
+					st.MoveThreadToHost(shellRunCall(st), threadID, dst.ID, st.OpenOrFocusThread, nil)
 				})
 			}
 		})
@@ -2482,20 +2214,6 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 			})
 		})
 	}
-	pinLabel := "Pin Thread"
-	if th.Pinned {
-		pinLabel = "Unpin Thread"
-	}
-	m.Item(pinLabel).OnClick(func() {
-		if cur, ok := st.FindThread(threadID); ok {
-			pinned := !cur.Pinned
-			tryThreadChange(st, threadID, "Failed to pin or unpin thread", func(th *protocol.Thread) { th.Pinned = pinned }, func(cur *protocol.Thread, tried, was protocol.Thread) {
-				state.Back(&cur.Pinned, tried.Pinned, was.Pinned)
-			}, func(ctx context.Context) error {
-				return st.Backend.PinThread(ctx, threadID, pinned)
-			})
-		}
-	})
 	m.Separator()
 	m.Item("Archive").Danger().OnClick(func() {
 		archiveThread(st, threadID)
@@ -2686,8 +2404,11 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 			style.NoShrink(true),
 		).
 		OnHover(func(in bool) { hovered.Set(in) })
-	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: spec.key}, dragging)
-	attachSidebarReorderTarget(st, row, sidebarReorderTarget{threadID: th.ID, groupKey: spec.key, groupIDs: groupIDs})
+	renaming := st.Rename.Editing(threadID, state.RenameSurfaceSidebar)
+	if !renaming {
+		dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: spec.key}, dragging)
+		attachSidebarReorderTarget(st, row, sidebarReorderTarget{threadID: th.ID, groupKey: spec.key, groupIDs: groupIDs})
+	}
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 	if !isSelected {
 		row.Style(
@@ -2723,8 +2444,9 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 		titleColor = p.Text
 	}
 
+	stop := stopItem(st, threadID)
 	row.PopoverMenu(func(m *ui.Menu) {
-		buildThreadContextMenu(m, st, act, threadID)
+		buildThreadContextMenu(m, st, act, threadID, stop)
 	})
 
 	projName := sidebarProjectName(st, th.ProjectID)
@@ -2735,16 +2457,24 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 
 	row.Children(func() {
 		// Left clickable body: tile + title (+ subtle project subtitle)
-		openBtn := ui.ButtonBase().Key("act-open-"+th.ID).
-			Style(style.Grow(1), style.Shrink(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorPointer)).
-			Label(hostplace.RowLabel(st, th, title))
-		openBtn.OnClick(func() {
-			st.OpenOrFocusThread(threadID)
-		})
+		var openBtn ui.Element
+		if renaming {
+			openBtn = ui.Row()
+		} else {
+			openBtn = ui.ButtonBase().Label(hostplace.RowLabel(st, th, title)).OnClick(func() {
+				st.OpenOrFocusThread(threadID)
+			})
+		}
+		openBtn.Key("act-open-"+th.ID).
+			Style(style.Grow(1), style.Shrink(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorPointer))
 		openBtn.Children(func() {
 			renderActivityRowTile(st, th)
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true))
+				if renaming {
+					threadNameField(st, act, threadID)
+				} else {
+					theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true))
+				}
 				if playing {
 					theme.Label(theme.Readout, confirmation, ink).Style(style.SingleLine(true))
 				} else {

@@ -405,6 +405,12 @@ func runBackend(st *state.AppState, work func(ctx context.Context) error, apply 
 	runBackendWithTimeout(st, 20*time.Second, work, apply)
 }
 
+func threadRunCall(st *state.AppState) state.RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runBackendWithTimeout(st, timeout, work, done)
+	}
+}
+
 func runBackendWithTimeout(st *state.AppState, timeout time.Duration, work func(ctx context.Context) error, apply func(err error)) {
 	if st == nil {
 		return
@@ -3505,44 +3511,6 @@ func moveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
 	return out
 }
 
-func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
-	if st == nil || threadID == "" || targetHostID == "" {
-		return
-	}
-	params := protocol.ThreadMoveHostParams{
-		ThreadID:          threadID,
-		TargetHostID:      targetHostID,
-		IncludeDirtyPatch: true,
-		ArchiveSource:     true,
-	}
-	var res protocol.ThreadMoveHostResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodThreadMoveHost, params, &res)
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to move thread", err.Error())
-			return
-		}
-		if src, ok := st.FindThread(threadID); ok {
-			src.Archived = true
-			st.Touch(state.DomainThreads)
-		}
-		if res.TargetThread.ID != "" {
-			if res.TargetThread.HostID == "" && st.IsRemoteHost(targetHostID) {
-				res.TargetThread.HostID = targetHostID
-			}
-			st.UpsertThread(res.TargetThread)
-			st.OpenOrFocusThread(res.TargetThread.ID)
-		}
-		dest := st.HostDisplayName(targetHostID)
-		body := "Moved to " + dest
-		if len(res.Warnings) > 0 {
-			body += " · Warning: " + strings.Join(res.Warnings, "; ")
-		}
-		st.PushToast(state.ToastSuccess, "Thread moved", body)
-	})
-}
-
 // renderComposerFooter renders Glitched's subtle env-row directly below the
 // floating composer card: workspace/worktree, host, branch switcher, Move to
 // Machine / Sandbox menu, and clickable +N -M DiffStat strip.
@@ -3831,7 +3799,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 										}
 									}
 									sub.Item(name).Subtitle(subLabel).OnClick(func() {
-										moveThreadToHost(st, threadID, dst.ID)
+										st.MoveThreadToHost(threadRunCall(st), threadID, dst.ID, st.OpenOrFocusThread, nil)
 									})
 								}
 							})

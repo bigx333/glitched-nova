@@ -22,6 +22,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -34,7 +35,7 @@ const (
 	TabChat     = 1
 	TabAgents   = 2
 	TabIssues   = 3
-	TabMachines = 4
+	TabMore     = 4
 )
 
 // Shell holds persistent, mygo-vet-safe UI state for the mobile navigation
@@ -62,6 +63,11 @@ type Shell struct {
 	NeedsYouSheetOpen   bool
 	CLIUpdateSheetOpen  bool
 	VisualSheetOpen     bool
+
+	// NotificationsOn is whether this phone shows notifications.
+	// OnNotifications hears of the user's change of its switch.
+	NotificationsOn bool
+	OnNotifications func(on bool)
 
 	// Fullscreen HTML visual modal sheet state.
 	VisualSheetTitle    string
@@ -199,7 +205,24 @@ type Shell struct {
 	InboxScroll          *ui.ScrollState
 	Refreshing           *ui.Signal[bool]
 
-	issues *issuesUI
+	issues     *issuesUI
+	pulls      *pullsUI
+	threadMenu *threadMenu
+	clipboard  func(text string)
+
+	// Where the user is and came from, see nav.go.
+	Page       PageRef // open on the More tab
+	pageSig    *ui.Signal[PageRef]
+	MoreScroll *ui.ScrollState
+	at         place
+	placed     bool             // at is known
+	scroll     *ui.ScrollState // of at, see screenScroll
+	returned   bool            // back led to at, and scroll is where it was left
+	trail      []visited        // the places before at, the last one last
+	replaced   *draftPicks      // by openThread, until followPlace notes them
+
+	settings    *pages.Pages // of the settings that are the desktop's code
+	settingsHub uint64       // the hub (HubEpoch) that settings is for
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
@@ -300,11 +323,7 @@ type Shell struct {
 	cliUpdateSheetSig  *ui.Signal[bool]
 	visualSheetSig     *ui.Signal[bool]
 	projectInitGitSig  *ui.Signal[bool]
-
-	sysNotifsSig     *ui.Signal[bool]
-	keepAwakeSig     *ui.Signal[bool]
-	compactExpireSig *ui.Signal[bool]
-	cliUpdatesSig    *ui.Signal[bool]
+	sysNotifsSig       *ui.Signal[bool] // NotificationsOn
 }
 
 // NewShell returns an initialized mobile Shell with Glitched Nova defaults.
@@ -472,6 +491,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 		return
 	}
 	s.ensureMaps()
+	if s.threadMenu == nil {
+		s.threadMenu = &threadMenu{open: ui.NewSignal(false), page: ui.NewSignal[*threadMenuPage](nil)}
+	}
 	if s.issues == nil {
 		s.issues = newIssuesUI()
 	}
@@ -483,6 +505,10 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.activeTabSig == nil {
 		s.activeTabSig = ui.NewSignal(s.ActiveTab)
+	}
+	if s.pageSig == nil {
+		s.pageSig = ui.NewSignal(s.Page)
+		s.MoreScroll = ui.NewScrollState()
 	}
 	if s.draftTextSig == nil {
 		s.draftTextSig = ui.NewSignal(s.DraftText)
@@ -578,28 +604,8 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.projectInitGitSig == nil {
 		s.projectInitGitSig = ui.NewSignal(s.ProjectInitGit)
 	}
-	sysNotifs, keepAwake, compactExpire, cliUpdates := false, false, true, true
-	if st != nil {
-		sysNotifs = st.Preferences.SystemNotifications
-		keepAwake = st.Preferences.KeepAwake
-		if st.Preferences.CompactBeforeExpire != nil {
-			compactExpire = *st.Preferences.CompactBeforeExpire
-		}
-		if st.Preferences.CheckCLIUpdates != nil {
-			cliUpdates = *st.Preferences.CheckCLIUpdates
-		}
-	}
 	if s.sysNotifsSig == nil {
-		s.sysNotifsSig = ui.NewSignal(sysNotifs)
-	}
-	if s.keepAwakeSig == nil {
-		s.keepAwakeSig = ui.NewSignal(keepAwake)
-	}
-	if s.compactExpireSig == nil {
-		s.compactExpireSig = ui.NewSignal(compactExpire)
-	}
-	if s.cliUpdatesSig == nil {
-		s.cliUpdatesSig = ui.NewSignal(cliUpdates)
+		s.sysNotifsSig = ui.NewSignal(s.NotificationsOn)
 	}
 }
 
@@ -640,6 +646,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	}
 	s.ensureSignals(st)
 	syncSig(s.activeTabSig, s.ActiveTab)
+	syncSig(s.pageSig, s.Page)
 	s.syncDraft(st)
 	syncSig(s.draftTextSig, s.DraftText)
 	syncSig(s.searchQuerySig, s.SearchQuery)
@@ -669,6 +676,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.needsYouSheetSig, s.NeedsYouSheetOpen)
 	syncSig(s.visualSheetSig, s.VisualSheetOpen)
 	syncSig(s.projectInitGitSig, s.ProjectInitGit)
+	syncSig(s.sysNotifsSig, s.NotificationsOn)
 
 	for k, sig := range s.clarifyOtherSigs {
 		val := ""
@@ -691,18 +699,6 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 			s.CLIUpdateSheetOpen = wantCLI
 		}
 		syncSig(s.cliUpdateSheetSig, s.CLIUpdateSheetOpen)
-		syncSig(s.sysNotifsSig, st.Preferences.SystemNotifications)
-		syncSig(s.keepAwakeSig, st.Preferences.KeepAwake)
-		compactExpire := true
-		if st.Preferences.CompactBeforeExpire != nil {
-			compactExpire = *st.Preferences.CompactBeforeExpire
-		}
-		syncSig(s.compactExpireSig, compactExpire)
-		cliUpdates := true
-		if st.Preferences.CheckCLIUpdates != nil {
-			cliUpdates = *st.Preferences.CheckCLIUpdates
-		}
-		syncSig(s.cliUpdatesSig, cliUpdates)
 	} else {
 		syncSig(s.cliUpdateSheetSig, s.CLIUpdateSheetOpen)
 	}
@@ -780,6 +776,15 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchBool(s.needsYouSheetSig, &s.NeedsYouSheetOpen)
 	watchBool(s.projectInitGitSig, &s.ProjectInitGit)
 
+	ui.Watch(s.sysNotifsSig.Get, func(v, _ bool) {
+		if s.NotificationsOn != v {
+			s.NotificationsOn = v
+			if s.OnNotifications != nil {
+				s.OnNotifications(v)
+			}
+		}
+	})
+
 	ui.Watch(s.visualSheetSig.Get, func(v, _ bool) {
 		if s.VisualSheetOpen != v {
 			s.VisualSheetOpen = v
@@ -798,37 +803,6 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 				st.Touch(state.DomainModal)
 			}
 			s.touch()
-		}
-	})
-
-	ui.Watch(s.sysNotifsSig.Get, func(v, _ bool) {
-		if st.Preferences.SystemNotifications != v {
-			st.Preferences.SystemNotifications = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
-		}
-	})
-	ui.Watch(s.keepAwakeSig.Get, func(v, _ bool) {
-		if st.Preferences.KeepAwake != v {
-			st.Preferences.KeepAwake = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
-		}
-	})
-	ui.Watch(s.compactExpireSig.Get, func(v, _ bool) {
-		ptr := ensureMobileBoolPref(&st.Preferences.CompactBeforeExpire, true)
-		if *ptr != v {
-			*ptr = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
-		}
-	})
-	ui.Watch(s.cliUpdatesSig.Get, func(v, _ bool) {
-		ptr := ensureMobileBoolPref(&st.Preferences.CheckCLIUpdates, true)
-		if *ptr != v {
-			*ptr = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
 		}
 	})
 }
@@ -906,6 +880,12 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	s.ensureMarkdownLinks(st)
 	s.bindSignalSync(st)
 	s.watchIssuesHub(st)
+	ui.Watch(func() place {
+		_ = st.Track(state.DomainThreads)
+		_ = s.track()
+		return s.currentPlace(st)
+	}, func(_, _ place) { s.followPlace(st) })
+	st.OnThreadGone = func(id string) { s.forgetThread(st, id) }
 
 	ui.Watch(func() themeWatchKey {
 		_ = st.Track(state.DomainTheme)
@@ -1028,28 +1008,13 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	}
 	renderIssueStateSheet(st, s)
 	renderIssueFormSheet(st, s)
+	renderThreadMenu(st, s)
 	renderConfirmSheet(st)
 
 	return root
 }
 
 func renderPushedThreadScreen(st *state.AppState, s *Shell) {
-	goBack := func() {
-		mygo.Haptics.Selection()
-		s.ActiveThreadID = ""
-		s.ComposingNew = false
-		s.ActiveTab = TabInbox
-		s.activeTabSig.Set(TabInbox)
-		s.touch()
-	}
-
-	// Bind Escape / Android system back when no bottom sheet is intercepting it.
-	ui.Shortcut(0, ui.KeyEscape, func() {
-		if !s.anySheetOpen() {
-			goBack()
-		}
-	})
-
 	titleFn := func() string {
 		_ = s.track()
 		_ = st.Track(state.DomainThreads)
@@ -1062,9 +1027,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 	}
 
 	navBar("mobile-pushed-header", titleFn, func() {
-		navIconButton("mobile-back-btn", "Back", func() {
-			theme.Icon("chevron.left", IconNav, style.Palette.Text)
-		}).OnClick(goBack)
+		backButton(st, s, "mobile-back-btn")
 	}, func() {
 		renderCaptainAccessButton(st, s)
 		ui.Dynamic(func() {
@@ -1079,7 +1042,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
 				}
 			}
-			ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Padding(0, 10, 0, 0)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 				if working {
 					theme.Dot(p.Accent)
 				}
@@ -1088,6 +1051,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 				}
 			})
 		})
+		renderThreadMenuButton(st, s)
 	})
 
 	ui.Box().Key("mobile-pushed-body").
@@ -1103,7 +1067,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 }
 
 func renderTopLevelShell(st *state.AppState, s *Shell) {
-	tabTitles := []string{"Inbox", "Chat", "Agents", "Issues", "Machines"}
+	tabTitles := []string{"Inbox", "Chat", "Agents", "Issues", "More"}
 	titleFn := func() string {
 		tab := s.activeTabSig.Get()
 		if tab < 0 || tab >= len(tabTitles) {
@@ -1119,8 +1083,12 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			}
 			return "New thread"
 		}
+		if ref := s.shownPage(); ref != (PageRef{}) {
+			return s.pageTitle(st, ref)
+		}
 		return tabTitles[tab]
 	}
+	onPage := func() bool { return s.shownPage() != PageRef{} }
 
 	// What the title and the trailing controls leave of the bar.
 	bar, trailing := ui.Current().Size(), ui.NewSignal(float32(0))
@@ -1146,9 +1114,11 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 				s.touch()
 			})
 		}, func() {
-			ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, usageRoom) }, func() {
-				ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					theme.AppLogo(24)
+			ui.Show(onPage, func() { backButton(st, s, "mobile-page-back") }, func() {
+				ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, usageRoom) }, func() {
+					ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						theme.AppLogo(24)
+					})
 				})
 			})
 		})
@@ -1156,7 +1126,9 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
-			renderHubStatusPill(st, s)
+			// A page's title needs the room.
+			ui.Show(func() bool { return !onPage() }, func() { renderHubStatusPill(st, s) })
+			renderThreadMenuButton(st, s)
 		})
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
@@ -1178,8 +1150,8 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 					renderAgentsTab(st, s)
 				case TabIssues:
 					renderIssuesTab(st, s)
-				case TabMachines:
-					renderMachinesTab(st, s)
+				case TabMore:
+					renderMoreTab(st, s)
 				default:
 					renderInboxTab(st, s)
 				}
@@ -1328,9 +1300,7 @@ func renderHubStatusPill(st *state.AppState, s *Shell) {
 		Label(func() string { return "Hub " + labelFn() }).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			s.ActiveTab = TabMachines
-			s.activeTabSig.Set(TabMachines)
-			s.touch()
+			s.OpenMachines()
 		})
 	PressFill(pill, theme.Palette{}).Children(func() {
 		ui.Box().Style(
@@ -1412,11 +1382,9 @@ func tabBar(st *state.AppState, s *Shell) {
 				Label(it.label).
 				Checked(on).
 				OnClick(func() {
-					if s.activeTabSig.Peek() != idx {
+					if s.activeTabSig.Peek() != idx || s.pageSig.Peek() != (PageRef{}) {
 						mygo.Haptics.Selection()
-						s.ActiveTab = idx
-						s.activeTabSig.Set(idx)
-						s.touch()
+						s.openTab(idx)
 					}
 				})
 			item.Children(func() {
@@ -1588,13 +1556,11 @@ func tabItems(st *state.AppState) []tabItem {
 			}),
 		},
 		{
-			label: "Machines",
+			label: "More",
 			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
-				// Stacked server rack
-				path.MoveTo(r.X+4, r.Y+5).LineTo(r.X+20, r.Y+5).
-					LineTo(r.X+20, r.Y+11).LineTo(r.X+4, r.Y+11).Close()
-				path.MoveTo(r.X+4, r.Y+13).LineTo(r.X+20, r.Y+13).
-					LineTo(r.X+20, r.Y+19).LineTo(r.X+4, r.Y+19).Close()
+				for _, x := range []float32{5, 12, 19} {
+					path.Circle(r.X+x, r.Y+12, 1.4)
+				}
 			}),
 		},
 	}
@@ -2104,6 +2070,12 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 						Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
 					}
 				})
+				if latest.ActionLabel != "" && latest.OnAction != nil {
+					Button("mobile-toast-action", ButtonSpec{Variant: ButtonTonal, Compact: true, Label: latest.ActionLabel}).OnClick(func() {
+						st.DismissToast(latest.ID)
+						latest.OnAction()
+					})
+				}
 			})
 		})
 	})
@@ -2113,6 +2085,7 @@ func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
 }
 
@@ -2146,11 +2119,17 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
+		if s.openPullLink(st, dest) {
+			return
+		}
 		if state.IsWebLink(dest) {
 			c.OpenURL(dest)
 		}
 	}
 }
+
+// OnScreenThreadID returns the thread whose chat is on the screen, or "".
+func (s *Shell) OnScreenThreadID(st *state.AppState) string { return s.currentChatThreadID(st) }
 
 func (s *Shell) openThread(st *state.AppState, threadID string) {
 	if threadID == s.ActiveThreadID && s.ChatScroll != nil {
@@ -2158,9 +2137,20 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 		// its newest message.
 		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 	}
+	if s.currentChatThreadID(st) == "" {
+		picks := s.picks()
+		s.replaced = &picks
+	}
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
+	s.takeSettings(st, threadID)
+	ensureThreadMessages(st, s, threadID, false)
+	s.touch()
+}
+
+// takeSettings gives the composer the settings of a chat.
+func (s *Shell) takeSettings(st *state.AppState, threadID string) {
 	s.DraftSettingsOf = threadID
 	if th, ok := chatThread(st, threadID); ok {
 		if th.ProviderID != "" {
@@ -2183,12 +2173,8 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 		if th.HostID != "" {
 			s.DraftHostID = th.HostID
 		}
-		if th.ProjectID != "" {
-			s.DraftProjectID = th.ProjectID
-		}
+		s.DraftProjectID = th.ProjectID // none, for a chat without a project
 	}
-	ensureThreadMessages(st, s, threadID, false)
-	s.touch()
 }
 
 func (s *Shell) startNewThread(st *state.AppState) {
@@ -2221,11 +2207,9 @@ func refreshAll(st *state.AppState, s *Shell) {
 		projectsRes protocol.ProjectListResult
 		captainsRes protocol.CaptainListResult
 		provRes     protocol.ProviderListResult
-		hostsRes    protocol.HostListResult
 		sbProvRes   protocol.SandboxProvidersResult
-		sbListRes   protocol.SandboxListResult
 
-		gotThreads, gotProjects, gotCaptains, gotProv, gotHosts, gotSBProv, gotSBList bool
+		gotThreads, gotProjects, gotCaptains, gotProv, gotSBProv bool
 	)
 	cachePath := ""
 	if s != nil {
@@ -2248,14 +2232,8 @@ func refreshAll(st *state.AppState, s *Shell) {
 				_ = client.SaveProviderCache(cachePath, hubKey, r.Providers)
 			}
 		}
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil {
-			gotHosts = true
-		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
 			gotSBProv = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: true}, &sbListRes); err == nil {
-			gotSBList = true
 		}
 		return nil
 	}, func(_ error) {
@@ -2272,24 +2250,21 @@ func refreshAll(st *state.AppState, s *Shell) {
 		if gotProv {
 			st.SetProviders(provRes.Providers)
 		}
-		if gotHosts {
-			st.SetHosts(hostsRes)
-		}
 		if gotSBProv {
 			st.SandboxProviders = sbProvRes.Providers
 		}
-		if gotSBList {
-			st.Sandboxes = sbListRes.Sandboxes
-		}
-		if s != nil {
+		st.Touch(state.DomainThreads, state.DomainData)
+		st.LoadMachines(true, func() {
+			if s == nil {
+				return
+			}
 			if s.Refreshing != nil {
 				s.Refreshing.Set(false)
 			}
 			s.MachinesFetched = true
 			s.MachinesLoading = false
 			s.touch()
-		}
-		st.Touch(state.DomainThreads, state.DomainData)
+		})
 	})
 	if st.Hubs != nil {
 		st.RefreshHubs()
@@ -2355,17 +2330,6 @@ func runHub(st *state.AppState, call func(ctx context.Context) error, onDone fun
 	}()
 }
 
-func persistPreferences(st *state.AppState) {
-	if st == nil || st.Backend == nil {
-		return
-	}
-	prefs := st.Preferences
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateSettings(ctx, prefs)
-		return err
-	}, nil)
-}
-
 func nonEmpty(a, b string) string {
 	if strings.TrimSpace(a) != "" {
 		return strings.TrimSpace(a)
@@ -2429,45 +2393,6 @@ func formatCLIVersionDiff(installed, latest string) string {
 	default:
 		return inst
 	}
-}
-
-func checkMobileCLIUpdatesNow(st *state.AppState) {
-	if st == nil || st.Backend == nil || st.CLIUpdatesLoading {
-		return
-	}
-	st.CLIUpdatesLoading = true
-	var res *protocol.ProviderCheckUpdatesResult
-	runBackend(st, func(ctx context.Context) error {
-		var err error
-		res, err = st.Backend.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{Force: true})
-		return err
-	}, func(err error) {
-		st.CLIUpdatesLoading = false
-		if err != nil {
-			mygo.Haptics.Error()
-			st.PushToast(state.ToastError, "CLI check failed", err.Error())
-			return
-		}
-		var updates []protocol.CLIUpdateStatus
-		if res != nil {
-			updates = res.Updates
-		}
-		st.ApplyCLIUpdates(updates, false)
-		outdated := st.OutdatedCLIUpdates()
-		if len(outdated) > 0 {
-			if st.CLIUpdateDismissed != nil {
-				clear(st.CLIUpdateDismissed)
-			}
-			msg := "1 CLI update available — tap the update icon in the header"
-			if len(outdated) > 1 {
-				msg = fmt.Sprintf("%d CLI updates available — tap the update icon in the header", len(outdated))
-			}
-			st.PushToast(state.ToastInfo, "CLI updates available", msg)
-		} else {
-			mygo.Haptics.Success()
-			st.PushToast(state.ToastSuccess, "All CLIs up to date", "Every connected CLI is on the latest version.")
-		}
-	})
 }
 
 func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle bool) {
