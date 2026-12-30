@@ -143,8 +143,9 @@ func peer(c *client.Client) string {
 
 func seed(hub, machine, repos string) {
 	c, m := dial(hub), dial(machine)
-	mi, tok := read(machine)
-	h, err := c.HostAdd(ctx, protocol.HostAddParams{Name: "workshop", Transport: protocol.HostTransportDirect, HTTPURL: mi.HTTPURL, WSURL: mi.WSURL, Token: tok})
+	mi, _ := read(machine)
+	pair := must(m.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "hub", TTLSeconds: 300})) // Its token outlives a restart.
+	h, err := c.HostAdd(ctx, protocol.HostAddParams{Name: "workshop", Transport: protocol.HostTransportDirect, Address: mi.HTTPURL, PairCode: pair.Code})
 	if err != nil {
 		panic(err)
 	}
