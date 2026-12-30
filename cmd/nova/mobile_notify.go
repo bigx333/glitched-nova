@@ -31,21 +31,33 @@ type phoneNotifier struct {
 	keepRunning func(reason string) (release func())
 	dispatch    func(func()) // Onto the UI thread.
 
-	want    bool // What the user chose.
-	asking  bool
-	hidden  bool // The app is in the background.
-	release func()
+	want     bool // What the user chose.
+	chosen   bool // The user used the switch, or was asked.
+	asking   bool
+	byItself bool // The app asks, not the user's tap on the switch.
+	hidden   bool // The app is in the background.
+	release  func()
 }
 
-// start connects the shell's switch, with what the user chose before.
-func (n *phoneNotifier) start(want bool) {
-	n.want = want
+// start connects the shell, with what the user chose before, if anything.
+func (n *phoneNotifier) start(want, chosen bool) {
+	n.want, n.chosen = want, chosen
 	n.sh.OnNotifications = n.set
+	n.sh.OnMessageSent = n.offer
 	n.check(false)
 }
 
+// offer asks once by itself, as the user has sent something to hear back
+// from. A refusal needs no word on it, and stays.
+func (n *phoneNotifier) offer() {
+	if !n.chosen {
+		n.byItself = true
+		n.set(true)
+	}
+}
+
 func (n *phoneNotifier) set(on bool) {
-	n.want = on
+	n.want, n.chosen = on, true
 	n.save(on)
 	n.check(true)
 }
@@ -62,6 +74,7 @@ func (n *phoneNotifier) check(ask bool) {
 		n.dispatch(func() {
 			if ask {
 				n.asking = false
+				defer func() { n.byItself = false }()
 			} else if n.asking {
 				return // The answer to that counts.
 			}
@@ -71,7 +84,9 @@ func (n *phoneNotifier) check(ask bool) {
 			if ask && !ok {
 				n.want = false
 				n.save(false)
-				n.st.PushToast(state.ToastWarning, "Notifications are not allowed", phoneNotifyRefused)
+				if !n.byItself {
+					n.st.PushToast(state.ToastWarning, "Notifications are not allowed", phoneNotifyRefused)
+				}
 			}
 			n.sh.NotificationsOn = ok
 			n.sh.Sync()

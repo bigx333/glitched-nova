@@ -134,8 +134,8 @@ func main() {
 			dispatch:    st.Dispatch,
 		}
 		wantNotifications := false
-		preferences.Get(phoneNotifyPrefKey, &wantNotifications)
-		notifier.start(wantNotifications)
+		chosen := preferences.Get(phoneNotifyPrefKey, &wantNotifications)
+		notifier.start(wantNotifications, chosen)
 		backend.setPhoneNotifier(notifier)
 		mygo.Power.OnSuspend(notifier.suspend)
 		mygo.Power.OnResume(notifier.resume)

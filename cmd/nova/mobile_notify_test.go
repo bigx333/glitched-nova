@@ -41,7 +41,7 @@ func newFakePhone(want, allowed bool) *fakePhone {
 		keepRunning: func(string) func() { f.held++; return func() { f.held-- } },
 		dispatch:    func(fn func()) { f.ui <- fn },
 	}
-	f.n.start(want)
+	f.n.start(want, want)
 	if want {
 		f.runUI()
 	}
@@ -136,6 +136,27 @@ func TestPhoneNotificationSwitchShowsWhatTheSystemAllows(t *testing.T) {
 		if f.n.sh.NotificationsOn != allowed {
 			t.Fatalf("allowed %v in the settings, the switch shows %v", allowed, f.n.sh.NotificationsOn)
 		}
+	}
+}
+
+func TestPhoneAsksOnceByItself(t *testing.T) {
+	for _, answer := range []bool{true, false} {
+		f := newFakePhone(false, false)
+		f.answer = answer
+		f.n.sh.OnMessageSent()
+		f.runUI()
+		if f.n.sh.NotificationsOn != answer || f.saved[len(f.saved)-1] != answer || len(f.n.st.Toasts) != 0 {
+			t.Fatalf("answer %v: on %v, saved %v, toasts %+v", answer, f.n.sh.NotificationsOn, f.saved, f.n.st.Toasts)
+		}
+		asked := len(f.saved)
+		if f.n.sh.OnMessageSent(); len(f.saved) != asked {
+			t.Fatalf("answer %v: asked again", answer)
+		}
+	}
+	f := newFakePhone(false, false)
+	f.n.set(false) // The user used the switch.
+	if f.n.sh.OnMessageSent(); f.n.want {
+		t.Fatal("asked a user who turned the switch off")
 	}
 }
 
