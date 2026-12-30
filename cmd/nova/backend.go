@@ -2167,11 +2167,11 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
 	title := "Turn completed"
 	body := "Your agent finished its run."
+	if st.QuietRunEnd(threadID, status) {
+		return
+	}
 	switch status {
 	case protocol.RunStatusCompleted:
-		if slices.ContainsFunc(st.AllCrew(), func(th protocol.Thread) bool { return th.ID == threadID }) {
-			return // Its Captain hears of it.
-		}
 	case protocol.RunStatusFailed:
 		title = "Run failed"
 		if errText != "" {
@@ -2424,7 +2424,7 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		}
 		// st.ApplyRealtimeEvent already plays st.Sound on RunStatusCompleted.
 		// Play via soundPlayer only if st.Sound is nil (avoid double sound).
-		if d.RunEnd.Status == protocol.RunStatusCompleted && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
+		if d.RunEnd.Status == protocol.RunStatusCompleted && !st.QuietRunEnd(d.ThreadID, d.RunEnd.Status) && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
 			soundPlayer.Play(st.Preferences.CompletionSound)
 		}
 		if b.noteRunEnd(d.ThreadID, d.Timestamp) {

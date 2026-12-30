@@ -3627,7 +3627,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				applyRunEnd(&s.Subagents[i])
 			}
 		}
-		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" {
+		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
 			s.Sound.Play(s.Preferences.CompletionSound)
 		}
 
