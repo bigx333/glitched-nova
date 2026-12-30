@@ -129,6 +129,12 @@ func (s *AppState) noteTextGap(threadID string, msg *protocol.Message) {
 		return
 	}
 	held.told++
+	s.ReadMessagesAgain(threadID)
+}
+
+// ReadMessagesAgain has an open chat read the thread's messages again, and
+// another one when it opens.
+func (s *AppState) ReadMessagesAgain(threadID string) {
 	if s.textGaps == nil {
 		s.textGaps = make(map[string]uint64)
 	}
@@ -136,5 +142,5 @@ func (s *AppState) noteTextGap(threadID string, msg *protocol.Message) {
 	s.TouchThreadMessages(threadID)
 }
 
-// TextGaps counts how often text of threadID turned out to be missing.
+// TextGaps counts how often text of threadID turned out to be missing or wrong.
 func (s *AppState) TextGaps(threadID string) uint64 { return s.textGaps[threadID] }

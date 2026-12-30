@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,10 +18,17 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/state/launchtest"
 	"glitched-nova/internal/ui/theme"
 )
+
+// refusal is how the hub answers calls of method.
+type refusal struct {
+	method string
+	err    error
+}
 
 type mockMobileBackend struct {
 	state.BaseBackend
@@ -31,7 +39,9 @@ type mockMobileBackend struct {
 	created           []protocol.ThreadCreateParams
 	updated           []protocol.ThreadUpdateParams
 	resolved          []protocol.RequestResolveParams
+	refuse            *refusal
 	archived          []string
+	archiveErr        error
 	pinned            []string
 	pinErr            error
 	hostTest          protocol.HostTestResult
@@ -79,6 +89,9 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		remaining = time.Until(dl)
 	}
 	m.rpcCalls = append(m.rpcCalls, rpcCallRecord{Method: method, Params: params, TimeoutRemaining: remaining})
+	if m.refuse != nil && method == m.refuse.method {
+		return m.refuse.err
+	}
 	switch method {
 	case protocol.MethodHostList:
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
@@ -321,7 +334,7 @@ func (m *mockMobileBackend) ArchiveThread(_ context.Context, id string, _ bool) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.archived = append(m.archived, id)
-	return nil
+	return m.archiveErr
 }
 
 func (m *mockMobileBackend) StopThread(_ context.Context, p protocol.ThreadStopParams) error {
@@ -335,6 +348,9 @@ func (m *mockMobileBackend) SendMessage(_ context.Context, p protocol.MessageSen
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sent = append(m.sent, p)
+	if m.refuse != nil && m.refuse.method == protocol.MethodMessageSend {
+		return protocol.MessageSendResult{}, m.refuse.err
+	}
 	if m.sendRes != nil {
 		return *m.sendRes, nil
 	}
@@ -1042,11 +1058,17 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 	tapByLabel(t, tt, "Attach project")
 	advanceFrames(tt, 500*time.Millisecond)
 
-	if sh.DraftProjectID != "proj-remote-1" {
-		t.Fatalf("expected DraftProjectID=proj-remote-1, got %q", sh.DraftProjectID)
-	}
 	if sh.ProjectSheetOpen {
 		t.Fatalf("expected ProjectSheetOpen=false after attaching path")
+	}
+	// The thread moves once its folder there is chosen.
+	tapByLabel(t, tt, "New worktree")
+	advanceFrames(tt, 500*time.Millisecond)
+	be.mu.Lock()
+	updated := slices.Clone(be.updated)
+	be.mu.Unlock()
+	if len(updated) != 1 || updated[0].ID != "th-1" || updated[0].ProjectID == nil || *updated[0].ProjectID != "proj-remote-1" {
+		t.Fatalf("expected th-1 to move to proj-remote-1, got %+v", updated)
 	}
 }
 
@@ -3923,20 +3945,23 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)
+	tt.Resize(390, 3000) // the providers are at the end of the page
 	tt.Frame()
 
-	if !tt.HasText("Connect boat.dev") {
-		t.Fatalf("expected Connect boat.dev row on Machines tab; texts=%q", tt.Texts())
+	if !tt.HasText("boat.dev") {
+		t.Fatalf("expected boat.dev row on Machines tab; texts=%q", tt.Texts())
 	}
+	settings := func() *pages.Pages { return perHub(sh, pages.NewPages) }
+	open := func() bool { return sh.Page == (PageRef{machinesPage, boatItem}) }
 	code := func() string {
-		if ch := sh.boatChallenge.Peek(); ch != nil {
+		if ch := settings().Settings.BoatChallenge.Peek(); ch != nil {
 			return ch.Code
 		}
 		return ""
 	}
-	tapByLabel(t, tt, "Connect boat.dev")
+	tapByLabel(t, tt, "Sign in to boat.dev")
 	tt.Advance(400 * time.Millisecond)
-	if !sh.boatAuthOpen.Peek() {
+	if !open() {
 		t.Fatal("expected Boat auth form expanded")
 	}
 
@@ -3944,13 +3969,13 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	st.SandboxProviders[0].Credentials.Configured = true
 	st.Touch(state.DomainData)
 	tt.Advance(400 * time.Millisecond)
-	if sh.boatAuthOpen.Peek() {
-		t.Fatal("an existing connection should dismiss the email sheet")
+	if open() {
+		t.Fatal("an existing connection should dismiss the email form")
 	}
 	st.SandboxProviders[0].Credentials.Configured = false
 	st.Touch(state.DomainData)
 	tt.Frame()
-	tapByLabel(t, tt, "Connect boat.dev")
+	tapByLabel(t, tt, "Sign in to boat.dev")
 	tt.Advance(400 * time.Millisecond)
 
 	emailNode, ok := tt.AccessByRole(ui.RoleTextField, "Boat.dev email")
@@ -3960,8 +3985,8 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	tt.ClickAt(ui.Point{X: emailNode.Bounds.X + emailNode.Bounds.W/2, Y: emailNode.Bounds.Y + emailNode.Bounds.H/2})
 	tt.Type("user@boat.test")
 	tt.Frame()
-	if sh.BoatAuthEmail != "user@boat.test" {
-		t.Fatalf("expected BoatAuthEmail typed without focus drop, got %q", sh.BoatAuthEmail)
+	if got := settings().Settings.BoatOAuthEmail.Peek(); got != "user@boat.test" {
+		t.Fatalf("expected the email typed without focus drop, got %q", got)
 	}
 
 	tapByLabel(t, tt, "Get code")
@@ -4005,7 +4030,7 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if code() != "482910" || !tt.HasText("Waiting for approval…") {
+	if code() != "482910" || !tt.HasText("Waiting for approval on boat.dev…") {
 		t.Fatalf("stale OAuthError from earlier flow must not discard mobile code; code=%q", code())
 	}
 
@@ -4018,8 +4043,8 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if code() != "" || !strings.Contains(sh.BoatAuthError, "newer Boat sign-in") {
-		t.Fatalf("expected newer flow ID to supersede code; code=%q err=%q", code(), sh.BoatAuthError)
+	if code() != "" || !strings.Contains(settings().Settings.BoatOAuthStatusErr.Peek(), "newer Boat sign-in") {
+		t.Fatalf("expected newer flow ID to supersede code; code=%q err=%q", code(), settings().Settings.BoatOAuthStatusErr.Peek())
 	}
 
 	// Restart on epoch 0, then verify hub switch from initial epoch 0 clears pending claim state.
@@ -4032,21 +4057,22 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 
 	// S4: Switching hubs from initial epoch 0 must clear pending claim state.
+	last := settings().Settings
 	st.ResetForHubSwitch()
 	tt.Frame()
-	if code() != "" {
+	if code() != "" || last.BoatChallenge.Peek() != nil {
 		t.Fatalf("expected hub switch from epoch 0 to clear pending mobile Boat code, got %q", code())
 	}
 
-	if sh.boatAuthOpen.Peek() || sh.BoatAuthEmail != "" {
-		t.Fatal("hub switch should dismiss the old sheet and clear its email")
+	if open() || settings().Settings.BoatOAuthEmail.Peek() != "" {
+		t.Fatal("hub switch should dismiss the old form and clear its email")
 	}
 	tt.Advance(400 * time.Millisecond)
 	// Start again on new hub epoch and complete connection.
 	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Available: true}}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	tapByLabel(t, tt, "Connect boat.dev")
+	tapByLabel(t, tt, "Sign in to boat.dev")
 	tt.Advance(400 * time.Millisecond)
 	emailNode, ok = tt.AccessByRole(ui.RoleTextField, "Boat.dev email")
 	if !ok {
@@ -4069,15 +4095,17 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if code() != "" || sh.boatAuthOpen.Peek() {
-		t.Fatalf("expected pending Boat state to clear on connect, code=%q open=%v", code(), sh.boatAuthOpen.Peek())
+	if code() != "" || open() {
+		t.Fatalf("expected pending Boat state to clear on connect, code=%q open=%v", code(), open())
 	}
 	tt.Advance(400 * time.Millisecond)
-	if !tt.HasText("Connected as user@boat.test") {
+	if !tt.HasText("Connected") || !tt.HasText("user@boat.test") {
 		t.Fatalf("expected connected boat.dev row; texts=%q", tt.Texts())
 	}
 
-	tapByLabel(t, tt, "Disconnect boat.dev")
+	tapByLabel(t, tt, "Manage boat.dev")
+	tt.Advance(400 * time.Millisecond)
+	tapByLabel(t, tt, "Disconnect Boat")
 	be.mu.Lock()
 	disconnected := false
 	for _, rc := range be.rpcCalls {

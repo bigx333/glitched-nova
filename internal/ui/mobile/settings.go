@@ -60,6 +60,7 @@ func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
 			s.DraftHostID = st.NormalizeLaunchHostID(hostID)
 			s.touch()
 		},
+		OpenBoat: func() { s.openPage(machinesPage, boatItem) },
 		OpenProject: func(id string) {
 			mygo.Haptics.Selection()
 			s.openPage(projectsPage, id)
