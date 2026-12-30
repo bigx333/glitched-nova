@@ -1,0 +1,897 @@
+package mobile
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	mygostyle "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *protocol.Thread, isWorking bool) {
+	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) || st.ThreadBoatStatus(threadID).DeferReads {
+		return
+	}
+	if !st.Preferences.PromptSuggestionsEnabled() {
+		return
+	}
+	if isWorking || th == nil || th.Archived {
+		return
+	}
+	s.ensureMaps()
+	if s.PromptSuggestionLoaded[threadID] || s.PromptSuggestionLoading[threadID] {
+		return
+	}
+	if existing, ok := st.PromptSuggestions[threadID]; ok && strings.TrimSpace(existing.Text) != "" {
+		s.PromptSuggestionLoaded[threadID] = true
+		return
+	}
+	s.PromptSuggestionLoading[threadID] = true
+	var res protocol.ThreadPromptSuggestionResult
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.Call(ctx, protocol.MethodThreadPromptSuggestion, protocol.IDParams{ID: threadID}, &res)
+	}, func(err error) {
+		s.PromptSuggestionLoading[threadID] = false
+		s.PromptSuggestionLoaded[threadID] = true
+		if err != nil {
+			if errors.Is(err, state.ErrBackendUnavailable) {
+				return
+			}
+			return
+		}
+		if res.Suggestion == nil || strings.TrimSpace(res.Suggestion.Text) == "" {
+			return
+		}
+		if curTh, ok := chatThread(st, threadID); !ok || curTh.Archived || curTh.Status == protocol.ThreadStatusWorking || curTh.ActiveRunID != "" {
+			return
+		}
+		if curSug, exists := st.PromptSuggestions[threadID]; exists && strings.TrimSpace(curSug.Text) != "" {
+			return
+		}
+		st.SetPromptSuggestion(threadID, res.Suggestion)
+		st.Touch(state.DomainData)
+	})
+}
+
+// --- Glitched Touch Composer ---
+
+const (
+	composerActionGap   float32 = 8                       // from the send circle to the card's edge around it
+	composerActionInset         = theme.HairlineWidth + 6 // from the send circle to the corner of the card's box
+	composerNotchSize           = CompactHeight + composerActionGap + composerActionInset
+	// composerHitInset places the button, whose hit area is larger than the
+	// circle it draws.
+	composerHitInset = composerActionInset - (HitMin-CompactHeight)/2
+)
+
+// composerContour is the composer card's outline: the card steps in around
+// the send button, which sits in its bottom right corner.
+var composerContour = theme.NotchedContour(RadiusComposer, theme.Notch{
+	Width:  composerNotchSize,
+	Height: composerNotchSize,
+	Radius: CompactHeight/2 + composerActionGap,
+})
+
+// renderComposerSurface paints card's surface and edge along composerContour,
+// with an accent ring and glow while card holds the focus.
+func renderComposerSurface(card ui.Element) {
+	focus := ui.AnimateTo(func() float32 {
+		if card.FocusWithin() {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})
+	theme.ContourSurface(theme.ContourSpec{
+		Outline: composerContour,
+		Fill:    func() mygostyle.Color { return theme.Current().Card },
+		Border:  func() mygostyle.Color { return theme.Current().Border },
+		Shadows: func() []mygostyle.BoxShadow {
+			k := focus.Get()
+			if k <= 0.01 {
+				return nil
+			}
+			accent := theme.Current().Accent
+			return []mygostyle.BoxShadow{
+				{Spread: 1, Color: accent.Alpha(0.6 * k)},
+				{Y: 8, Blur: 30, Color: accent.Alpha(0.14 * k)},
+			}
+		},
+	})
+}
+
+func renderTouchComposer(
+	st *state.AppState,
+	s *Shell,
+	threadID string,
+	bottomBarVisible bool,
+) {
+	_ = bottomBarVisible
+
+	configOf := func() (
+		provID, modelID string,
+		effort protocol.ReasoningEffort,
+		speed protocol.ModelSpeed,
+		perm protocol.PermissionMode,
+		hostID, projID string,
+		th *protocol.Thread,
+		isCaptain, isPending, isWorking bool,
+	) {
+		if threadID != "" {
+			if found, ok := chatThread(st, threadID); ok {
+				th = found
+			}
+		}
+		isCaptain = th != nil && th.Kind == protocol.ThreadKindCaptain
+		provID, modelID, effort, speed, perm, hostID, projID = activeComposerConfig(st, s, th)
+		isPending = st.PendingLaunch(threadID) != nil
+		isWorking = th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
+		return provID, modelID, effort, speed, perm, hostID, projID, th, isCaptain, isPending, isWorking
+	}
+
+	if threadID == "" {
+		s.watchNewThread(st)
+	}
+
+	send := func(busyDelivery string) {
+		provID, modelID, effort, speed, perm, hostID, projID, _, _, _, _ := configOf()
+		sendMobileMessage(st, s, threadID, provID, modelID, effort, speed, perm, hostID, projID, busyDelivery)
+	}
+	sendAgain := func(commandID string) {
+		provID, modelID, effort, speed, perm, hostID, _, _, _, isPending, isWorking := configOf()
+		if isPending {
+			return
+		}
+		msg, ok := st.TakeUnsentMessage(threadID, commandID)
+		if !ok {
+			return
+		}
+		s.postMessage(st, protocol.MessageSendParams{
+			CommandID:      msg.CommandID,
+			ThreadID:       threadID,
+			Text:           msg.Text,
+			AttachmentIDs:  msg.AttachmentIDs(),
+			Delivery:       st.BusyDelivery(st.CanSteer(threadID, provID, hostID)),
+			ProviderID:     provID,
+			ModelID:        modelID,
+			Effort:         effort,
+			Speed:          speed,
+			PermissionMode: perm,
+		}, msg.Attachments, isWorking)
+	}
+	workingFn := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return st.CanStop(threadID)
+	}
+	canSteerFn := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		provID, _, _, _, _, hostID, _, _, _, _, _ := configOf()
+		return st.CanSteer(threadID, provID, hostID)
+	}
+
+	// otherDeliveryFn is the way a message would not go now, or "" when there
+	// is one way only.
+	otherDeliveryFn := func() string {
+		if !workingFn() || !canSteerFn() {
+			return ""
+		}
+		if st.BusyDelivery(true) == "steer" {
+			return "queue"
+		}
+		return "steer"
+	}
+
+	ui.Column().Key("mobile-composer-dock").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(6, 12, 4, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
+		Children(func() {
+			// 1-tap prompt suggestion pill directly above the composer card.
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				draft := s.draftTextSig.Get()
+				_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
+				if threadID != "" && !isPending && !isWorking && strings.TrimSpace(draft) == "" {
+					if suggestedText, _, ok := st.ActivePromptSuggestion(threadID); ok {
+						renderMobilePromptSuggestionPill(st, s, theme.Current(), threadID, suggestedText)
+					}
+				}
+			})
+
+			renderMobileUnsent(st, threadID, sendAgain)
+			s.renderMobileQueue(st, threadID)
+
+			// The composer card: Card surface, accent ring and glow on focus,
+			// the working glow while an agent runs. It steps in around the
+			// send button at its corner.
+			card := ui.Column().Key("mobile-composer-card").
+				Style(
+					mygostyle.Width(mygostyle.Fill),
+					mygostyle.Padding(9, 9, composerHitInset, 15),
+					mygostyle.Gap(4),
+				)
+
+			card.Children(func() {
+				renderComposerSurface(card)
+				theme.ContourGlow(workingFn, composerContour, ui.Untrack(theme.Current).Accent, s.draftTextSig.Get)
+
+				renderDraftFiles(st, s)
+
+				placeholderFn := func() string {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					if pl := st.PendingLaunch(threadID); pl != nil {
+						if pl.Failed {
+							return "Setup failed — retry or dismiss above"
+						}
+						return "Setting up environment…"
+					}
+					if workingFn() {
+						if st.BusyDelivery(canSteerFn()) == "steer" {
+							return "Steer the agent…"
+						}
+						return "Queue a follow-up…"
+					}
+					return "Message Glitched Nova…"
+				}
+				input := ui.TextArea(s.draftTextSig).
+					Lines(1, 5).
+					Placeholder(placeholderFn).
+					Key("mobile-composer-input").
+					Ref(&s.ComposerEl)
+				RowTitle.Apply(input).Style(
+					mygostyle.Width(mygostyle.Fill),
+					mygostyle.MinHeight(0),
+					mygostyle.Padding(13, 6, 13, 0),
+					mygostyle.Background(mygostyle.Transparent),
+					mygostyle.BorderWidth(0),
+					mygostyle.BorderColor(mygostyle.Transparent),
+					mygostyle.FontWeight(mygostyle.Weight(typeScale[Body].Weight)),
+					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }),
+					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
+				).Label("Message")
+
+				// Control row: the model, speed and access chips in one row that
+				// scrolls sideways, then the attach button beside the notch.
+				ui.Row().Key("mobile-composer-controls").
+					Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, composerNotchSize-9+6, 0, 0)).
+					Children(func() {
+						chips := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Margin(0, 0, 0, -6)).Key("mobile-composer-chips")
+						edgeScroll(chips, 0, 6, func() {
+							ui.Dynamic(func() {
+								_ = st.Track(state.DomainThreads, state.DomainData)
+								_ = s.track()
+								provID, modelID, effort, speed, perm, hostID, _, _, isCaptain, _, _ := configOf()
+								renderComposerChips(st, s, theme.Current(), provID, modelID, hostID, effort, speed, perm, isCaptain)
+							})
+						})
+						renderAttachButton(st, s, threadID)
+					})
+
+				// Send or Stop, in the notch of the card's corner. Send follows
+				// Settings -> "Messages sent while the agent is working"; holding
+				// it offers the other way for one message, and Stop.
+				ui.Box().Key("mobile-composer-action").
+					Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Right(composerHitInset), mygostyle.Bottom(composerHitInset)).
+					Children(func() {
+						renderActionButton(st, s, threadID, workingFn, otherDeliveryFn, send)
+					})
+			})
+
+			// Target line under the composer -> opens the Project & Host sheet.
+			ctxTextFn := func() string {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				_, _, _, _, _, hostID, projID, _, _, _, _ := configOf()
+				hostName := st.HostDisplayName(hostID)
+				if status := st.BoatHostStatus(hostID); status.Label != "" {
+					return status.Label + " · " + hostName
+				}
+				if projName := projectNameByID(st, projID); projName != "" {
+					return hostName + " · " + projName
+				}
+				return hostName + " · Scratch workspace"
+			}
+			noteFn := func() string {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				_ = s.track()
+				return s.newThreadNote(st)
+			}
+			bar := ui.Row().Key("mobile-project-host-bar").
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
+				Role(ui.RoleButton).
+				Label(func() string {
+					if threadID == "" {
+						return "Project and host " + ctxTextFn() + " · " + noteFn()
+					}
+					return "Project and host " + ctxTextFn()
+				}).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					s.ProjectSheetOpen = true
+					s.projectSheetSig.Set(true)
+					s.touch()
+				})
+			PressFill(bar, theme.Palette{}).Children(func() {
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+					ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
+					LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+					if threadID == "" {
+						LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+					}
+				})
+				ui.Show(func() bool {
+					_ = st.Track(state.DomainThreads)
+					_ = s.track()
+					return !fixedPlacement(st, threadID)
+				}, func() {
+					Label(Meta, "Change", mygostyle.Color{}).Style(
+						mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
+						mygostyle.SingleLine(true),
+						mygostyle.NoShrink(true),
+					)
+				})
+				theme.Icon("chevron.right", 11, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+			})
+		})
+}
+
+// composerChip is a control in the composer's chip row: a 36-point face on
+// the quiet hover fill, in a 44-point hit area, with no outline. fill
+// replaces the hover fill when it is set, as for a speed or access tint.
+func composerChip(key, label string, fill mygostyle.Color, content func(face ui.Element)) ui.Element {
+	hit := ui.ButtonBase().Key(key).Style(mygostyle.Height(HitMin), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Label(label)
+	pressed := ui.NewSignal(false)
+	hit.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				pressed.Set(true)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			pressed.Set(false)
+		}
+	})
+	return hit.Children(func() {
+		face := ui.Row().
+			Style(
+				mygostyle.Height(CompactHeight),
+				mygostyle.Padding(0, 10),
+				mygostyle.Gap(6),
+				mygostyle.Align(mygostyle.Center),
+				mygostyle.Radius(RadiusChip),
+				mygostyle.Background(func() mygostyle.Color {
+					cur := theme.Current()
+					base := fill
+					if base == (mygostyle.Color{}) {
+						base = cur.Hover
+					}
+					if pressed.Get() {
+						return theme.Over(cur.Active, base)
+					}
+					return base
+				}),
+				theme.PressFade,
+			)
+		face.Children(func() { content(face) })
+	})
+}
+
+func renderComposerChips(
+	st *state.AppState,
+	s *Shell,
+	p theme.Palette,
+	provID, modelID, hostID string,
+	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
+	perm protocol.PermissionMode,
+	isCaptain bool,
+) {
+	openModel := func() {
+		mygo.Haptics.Selection()
+		s.ModelSheetOpen = true
+		s.modelSheetSig.Set(true)
+		s.touch()
+	}
+
+	// Model: provider tile, short name, effort as a tonal chip. As on the
+	// desktop, the chip itself carries the speed: an electric border and a
+	// bolt for Fast and Superfast, the effort border otherwise.
+	name := shortModelLabel(st, hostID, modelID)
+	if modelID == "" && provID != "" {
+		name = strings.TrimSpace(theme.LabName(provID) + " Default")
+	}
+	label := name
+	if effort != "" {
+		label += " · " + effortShortLabel(effort)
+	}
+	hasSpeed := speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast
+	spLabel, spFG, _ := speedModeVisuals(speed)
+	composerChip("mobile-model-pill", "Model "+label, mygostyle.Color{}, func(face ui.Element) {
+		glowFn := func() float32 {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			if hasSpeed {
+				return 0
+			}
+			return theme.EffortGlowStrength(string(effort))
+		}
+		theme.EffortGlow(face, glowFn, func() bool { return effort == protocol.EffortMax }, false, RadiusChip)
+		if hasSpeed {
+			theme.ElectricBorder(string(speed), s.SpeedChangedAt, RadiusChip)
+		}
+		theme.ProviderTile(provID, 20)
+		Label(MetaStrong, name, p.Text).Style(mygostyle.SingleLine(true), mygostyle.MaxWidth(145))
+		if effort != "" {
+			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: effortShortLabel(effort)}).Style(mygostyle.Height(22))
+		}
+		if hasSpeed {
+			theme.ZapIcon("mobile-model-zap", 14, speed == protocol.ModelSpeedUltrafast, true, spFG, s.SpeedChangedAt, true).Label("Speed " + spLabel)
+		}
+	}).OnClick(openModel)
+
+	// Access: strictly 3 levels. A Captain's is in the header.
+	if !isCaptain {
+		accLabel, accIcon, accFG, accBG := accessModeVisuals(p, perm)
+		if perm != protocol.PermissionAutoEdit && perm != protocol.PermissionFullAccess {
+			// The default level is a quiet ghost chip, not a muted one.
+			accFG, accBG = p.TextSecondary, mygostyle.Color{}
+		}
+		composerChip("mobile-access-pill", "Access "+accLabel, accBG, func(ui.Element) {
+			if accIcon != nil {
+				ui.Icon(accIcon).Style(mygostyle.Width(16), mygostyle.Height(16), mygostyle.TextColor(accFG))
+			}
+			Label(MetaStrong, accLabel, accFG).Style(mygostyle.SingleLine(true))
+		}).OnClick(func() {
+			mygo.Haptics.Selection()
+			s.AccessSheetOpen = true
+			s.accessSheetSig.Set(true)
+			s.touch()
+		})
+	}
+}
+
+// renderMobileQueue lists the messages waiting for the turn to end, each to
+// send now or cancel.
+func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
+	queued := func() []protocol.QueuedMessage {
+		_ = st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		return st.QueuedFollowUps(threadID)
+	}
+	waiting := func() []protocol.QueuedMessage {
+		_ = st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		return st.WaitingMessages(threadID)
+	}
+	renderWaitingMessages("mobile-waiting", waiting, func() string {
+		title, _ := state.WaitingTitle(waiting())
+		return title
+	}, func() string {
+		_, reason := state.WaitingTitle(waiting())
+		return reason
+	}, func(qm protocol.QueuedMessage) waitingMessage {
+		m := waitingMessage{id: qm.ID, text: qm.Text, icon: "moon.zzz", drop: "Cancel message", onDrop: func() { st.CancelQueued(threadID, qm.ID) }}
+		if qm.Error != "" {
+			m.icon, m.drop = "exclamationmark.triangle", "Discard"
+			m.send, m.onSend = "Retry", func() { st.RetryWaiting(threadID, qm.ID) }
+		}
+		return m
+	})
+	renderWaitingMessages("mobile-queue", queued, func() string {
+		return fmt.Sprintf("Queued for after this turn (%d)", len(queued()))
+	}, nil, func(qm protocol.QueuedMessage) waitingMessage {
+		return waitingMessage{
+			id: qm.ID, text: qm.Text, icon: "clock",
+			send: "Send now", onSend: func() {
+				st.SendQueuedNow(threadID, qm)
+				s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+			},
+			drop: "Cancel queued message", onDrop: func() { st.CancelQueued(threadID, qm.ID) },
+		}
+	})
+}
+
+// renderMobileUnsent lists the messages the hub didn't take, each to send
+// again or discard.
+func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(commandID string)) {
+	unsent := func() []state.UnsentMessage {
+		st.TrackThreadMessages(threadID)
+		return st.Unsent(threadID)
+	}
+	renderWaitingMessages("mobile-unsent", unsent, func() string {
+		msgs := unsent()
+		return fmt.Sprintf("%s (%d)", state.UnsentTitle(msgs), len(msgs))
+	}, nil, func(m state.UnsentMessage) waitingMessage {
+		return waitingMessage{
+			id: m.CommandID, text: m.Text, icon: "exclamationmark.triangle",
+			send: "Send again", onSend: func() { sendAgain(m.CommandID) },
+			drop: "Discard", onDrop: func() { st.TakeUnsentMessage(threadID, m.CommandID) },
+		}
+	})
+}
+
+// waitingMessage is a message above the composer with its two actions.
+type waitingMessage struct {
+	id, text, icon string
+	send, drop     string // what the buttons are called; without send, there is only drop
+	onSend, onDrop func()
+}
+
+// renderWaitingMessages lists messages above the composer under a title and an
+// optional note. More than two scroll, with the third showing in part.
+func renderWaitingMessages[T any](key string, items func() []T, title, note func() string, row func(T) waitingMessage) {
+	ui.Show(func() bool { return len(items()) > 0 }, func() {
+		ui.Column().Key(key).
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 10), mygostyle.Gap(4), mygostyle.NoShrink(true)).
+			Children(func() {
+				LabelBind(Meta, title, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
+				if note != nil {
+					ui.Show(func() bool { return note() != "" }, func() {
+						LabelBind(Meta, note, mygostyle.Palette.TextMuted).Style(mygostyle.MaxLines(3))
+					})
+				}
+				ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
+					ui.For(items, func(it T) string { return row(it).id + row(it).send }, func(it T) {
+						m := row(it)
+						_, text := protocol.SplitMessageLinkedThreads(m.text)
+						text = cmp.Or(strings.TrimSpace(text), "Attachments")
+						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
+							theme.Icon(m.icon, 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+							Label(Meta, text, mygostyle.Color{}).
+								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+							if m.send != "" {
+								Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
+									mygo.Haptics.Light()
+									m.onSend()
+								})
+							}
+							Button("qcancel-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: m.drop + ": " + text}).OnClick(func() {
+								mygo.Haptics.Selection()
+								m.onDrop()
+							})
+						})
+					})
+				})
+			})
+	})
+}
+
+// stopGuard is how long a new Stop takes no tap, which may be meant for the
+// Send that was in its place.
+const stopGuard = 700 * time.Millisecond
+
+// renderActionButton is the composer's one round button: Stop while the agent
+// works and nothing is drafted, else Send, faint while there is nothing to
+// send. Send, held while the agent works, offers otherFn's delivery, where
+// there is one, and Stop. send gets the delivery, or "" for the usual one.
+func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn func() bool, otherFn func() string, send func(delivery string)) {
+	c := ui.Current()
+	draftedFn := func() bool {
+		_ = s.track()
+		return strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0
+	}
+	canSendFn := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return draftedFn() && st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && (threadID != "" || !s.checkingProject(st))
+	}
+	stopFn := func() bool { return !draftedFn() && workingFn() }
+	stop := func() {
+		if ui.Untrack(workingFn) {
+			mygo.Haptics.Medium()
+			st.StopThread(phoneRunCall(st), threadID)
+		}
+	}
+	submit := func(delivery string) {
+		if ui.Untrack(canSendFn) {
+			mygo.Haptics.Light()
+			// Without the focus, a keyboard's Enter can't press it again.
+			c.Blur()
+			send(delivery)
+		}
+	}
+
+	stopReady := false
+	guard := func() {}
+	ui.OnCleanup(func() { guard() })
+	ui.Watch(stopFn, func(on, _ bool) {
+		guard()
+		stopReady = false
+		if on {
+			guard = c.After(stopGuard, func() { stopReady = true })
+		}
+	})
+	// face is what a tap does now.
+	face := func() string {
+		switch {
+		case !ui.Untrack(stopFn):
+			return "send"
+		case stopReady:
+			return "stop"
+		}
+		return "wait"
+	}
+
+	pressed := ui.NewSignal(false)
+	pressedOn, presses := "", 0 // the face under the finger as it came down
+	btn := ui.ButtonBase().Key("mobile-action-btn").Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true))
+	btn.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				pressedOn = face()
+				presses++
+				pressed.Set(true)
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			pressed.Set(false)
+			// Not every press ends in a click, which would come right away.
+			n := presses
+			c.Post(func() {
+				if n == presses {
+					pressedOn = ""
+				}
+			})
+		}
+	})
+	btn.Label(func() string {
+		if stopFn() {
+			return "Stop run"
+		}
+		return "Send message"
+	}).
+		Description(func() string {
+			other := otherFn()
+			switch {
+			case !workingFn() || !draftedFn():
+				return ""
+			case other == "":
+				return "Hold to stop the run"
+			}
+			return "Hold to " + strings.ToLower(deliveryTitle(other)) + " instead, or to stop the run"
+		}).
+		Disabled(func() bool { return !stopFn() && !canSendFn() }).
+		DimDisabled(false).
+		OnClick(func() {
+			// A tap on a button that changed under the finger does nothing.
+			now := face()
+			if cmp.Or(pressedOn, now) != now {
+				return
+			}
+			switch now {
+			case "stop":
+				stop()
+			case "send":
+				submit("")
+			}
+		})
+	btn.Draw(func(pt *ui.Painter, r ui.Rect) {
+		cur := theme.Current()
+		stopping, down := ui.Untrack(stopFn), pressed.Peek()
+		off := disabledFace(cur)
+		fill, ink := off.fill, off.ink
+		switch {
+		case stopping && down:
+			fill = cur.Danger.Alpha(0.26)
+		case stopping:
+			fill = cur.Danger.Alpha(0.16)
+		case ui.Untrack(canSendFn):
+			fill, ink = cur.Accent, cur.AccentText
+			if down {
+				fill = cur.AccentPressed
+			}
+		}
+		// The face is opaque, as it sits outside the card.
+		const size = CompactHeight
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		pt.Fill(ui.Rect{X: cx - size/2, Y: cy - size/2, W: size, H: size}, theme.Over(fill, cur.Card), size/2)
+		if stopping {
+			pt.Fill(ui.Rect{X: cx - 6, Y: cy - 6, W: 12, H: 12}, cur.DangerInk, 3)
+			return
+		}
+		var path ui.Path
+		path.MoveTo(cx, cy+6).LineTo(cx, cy-6)
+		path.MoveTo(cx-5, cy-1).LineTo(cx, cy-6).LineTo(cx+5, cy-1)
+		pt.StrokePath(&path, 2, ink)
+	})
+	ui.Effect(func() {
+		_, _ = stopFn(), canSendFn()
+		_ = pressed.Get()
+		_ = st.Track(state.DomainTheme)
+		btn.Repaint()
+	})
+
+	held := ui.NewSignal("") // the delivery that the sheet offers
+	open := ui.NewSignal(false)
+	ui.Effect(func() {
+		other, down := otherFn(), pressed.Get()
+		switch {
+		case workingFn() && draftedFn():
+			btn.OnLongPress(func() {
+				held.Set(other)
+				open.Set(true)
+			})
+		case !down:
+			// A slow press is a press, sent as the finger lifts. A finger that
+			// is down as the agent finishes keeps its hold, or MyGo would drop
+			// the press.
+			btn.OnLongPress(nil)
+		}
+	})
+	renderHoldSheet(open, held, submit, stop)
+}
+
+// deliveryTitle names a way to send a message while the agent works.
+func deliveryTitle(delivery string) string {
+	if delivery == "steer" {
+		return "Steer the agent"
+	}
+	return "Queue the message"
+}
+
+// renderHoldSheet offers to send the draft by delivery, if there is one, for
+// this message only, and to stop the agent.
+func renderHoldSheet(open *ui.Signal[bool], delivery *ui.Signal[string], submit func(delivery string), stop func()) {
+	c := ui.Current()
+	safe, window := c.SafeArea(), c.Size()
+	Sheet(open, SheetSpec{
+		DetentsFunc: func() []float32 {
+			height := 20 + 48 + RowHeight + sheetScrollBottom
+			if delivery.Get() != "" {
+				height += RowHeightTwoLine
+			}
+			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
+		},
+		Title: "While the agent works",
+	}, func() {
+		sheetInset().Style(mygostyle.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
+			ui.DynamicOn(delivery.Get, func(d string) {
+				icon, subtitle := "clock", "Send it after this turn"
+				if d == "steer" {
+					icon, subtitle = "bolt", "Send it into the current turn"
+				}
+				Group(func() {
+					if d != "" {
+						GroupRow("mobile-send-"+d, GroupRowSpec{
+							Leading:  func() { IconTile(icon, nil) },
+							Title:    deliveryTitle(d),
+							Subtitle: subtitle,
+						}).OnClick(func() {
+							open.Set(false)
+							submit(d)
+						})
+					}
+					GroupRow("mobile-hold-stop", GroupRowSpec{Leading: func() { IconTile("stop.fill", nil) }, Title: "Stop run"}).OnClick(func() {
+						open.Set(false)
+						stop()
+					})
+				})
+			})
+		})
+	})
+}
+
+func renderMobilePromptSuggestionPill(
+	st *state.AppState,
+	s *Shell,
+	p theme.Palette,
+	threadID string,
+	suggestedText string,
+) {
+	pill := ui.Row().Key("mobile-prompt-suggestion-"+threadID).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true))
+	theme.PopoverSurface(pill, p).Style(mygostyle.Radius(24), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
+		accept := ui.Row().Key("mobile-prompt-suggestion-accept-"+threadID).
+			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MinHeight(ButtonHeight), mygostyle.Padding(8, 4, 8, 16), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center)).
+			Role(ui.RoleButton).
+			Label("Use suggested prompt: " + suggestedText).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.DraftText = suggestedText
+				s.draftTextSig.Set(suggestedText)
+				s.touch()
+				if s.ComposerEl != (ui.Element{}) {
+					s.ComposerEl.Focus()
+				}
+			})
+		PressFill(accept, p).Children(func() {
+			theme.Icon("sparkles", 16, p.AccentInk).Style(mygostyle.NoShrink(true))
+			Label(Body, suggestedText, p.Text).Style(mygostyle.MaxLines(2), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+		})
+		Button("mobile-prompt-suggestion-dismiss-"+threadID, ButtonSpec{
+			Variant:     ButtonGhost,
+			Compact:     true,
+			Icon:        "xmark",
+			AccessLabel: "Dismiss suggested prompt",
+		}).Style(mygostyle.Margin(0, 4, 0, 0)).OnClick(func() {
+			mygo.Haptics.Selection()
+			st.DismissPromptSuggestion(threadID)
+			st.Touch(state.DomainThreads, state.DomainData)
+		})
+	})
+}
+
+func sendMobileMessage(
+	st *state.AppState,
+	s *Shell,
+	threadID, providerID, modelID string,
+	effort protocol.ReasoningEffort,
+	speed protocol.ModelSpeed,
+	perm protocol.PermissionMode,
+	hostID, projectID string,
+	busyDelivery string,
+) {
+	text := strings.TrimSpace(s.draftTextSig.Peek())
+	if text == "" {
+		text = strings.TrimSpace(s.DraftText)
+	}
+	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
+		return
+	}
+	launchHostID := st.NormalizeLaunchHostID(hostID)
+	if threadID == "" && launchHostID == "" && st.IsRemoteHost(hostID) {
+		// The chosen sandbox or machine is gone or signed out. Its work must
+		// not run on the hub instead.
+		st.PushToast(state.ToastError, "Host unavailable", "Nothing was sent. Choose where to run this under Project & host.")
+		return
+	}
+	if s.sendBlocked(st, providerID, hostID) {
+		return
+	}
+	atts := s.draftAttachments()
+	s.clearDraft()
+	s.touch()
+
+	if threadID == "" {
+		// Create new thread immediately with a live PendingLaunch chat view.
+		title := text
+		if len(title) > 56 {
+			title = title[:56] + "…"
+		}
+		if title == "" {
+			title = "New thread"
+		}
+		// It has no title: another thread of that title would share its worktree.
+		params := s.completeNewThread(st, protocol.ThreadCreateParams{
+			HostID:         launchHostID,
+			ProjectID:      projectID,
+			ProviderID:     providerID,
+			ModelID:        modelID,
+			Effort:         effort,
+			Speed:          speed,
+			PermissionMode: perm,
+			InitialPrompt:  text,
+			AttachmentIDs:  attachmentIDs(atts),
+		})
+		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
+		return
+	}
+	th, ok := chatThread(st, threadID)
+	s.postMessage(st, protocol.MessageSendParams{
+		ThreadID:       threadID,
+		Text:           text,
+		AttachmentIDs:  attachmentIDs(atts),
+		Delivery:       cmp.Or(busyDelivery, st.BusyDelivery(st.CanSteer(threadID, providerID, hostID))),
+		ProviderID:     providerID,
+		ModelID:        modelID,
+		Effort:         effort,
+		Speed:          speed,
+		PermissionMode: perm,
+	}, atts, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
+}
+
+// postMessage sends a message and goes to the end of the chat, as the desktop
+// does, so that it also shows to a user who scrolled up.
+func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
+	st.PostMessage(params, atts, isRunning, true)
+	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+}
+
+// canStop reports whether threadID has a run to stop.

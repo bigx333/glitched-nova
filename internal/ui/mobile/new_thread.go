@@ -41,6 +41,25 @@ func (s *Shell) forgetPicks() {
 	s.DraftEffort, s.DraftSpeed, s.DraftPermission = "", "", ""
 }
 
+// draftPicks are the composer's settings.
+type draftPicks struct {
+	of, provider, model string
+	effort              protocol.ReasoningEffort
+	speed               protocol.ModelSpeed
+	permission          protocol.PermissionMode
+	host, project       string
+}
+
+func (s *Shell) picks() draftPicks {
+	return draftPicks{s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID, s.DraftEffort, s.DraftSpeed, s.DraftPermission, s.DraftHostID, s.DraftProjectID}
+}
+
+func (s *Shell) setPicks(p draftPicks) {
+	s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID = p.of, p.provider, p.model
+	s.DraftEffort, s.DraftSpeed, s.DraftPermission = p.effort, p.speed, p.permission
+	s.DraftHostID, s.DraftProjectID = p.host, p.project
+}
+
 // projectFolder is a project's folder on a machine of a hub.
 type projectFolder struct{ hub, host, root string }
 
