@@ -825,9 +825,11 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	tt := newPhoneTester(st, sh)
 
 	// 1. Resolve Permission takeover card with "Allow once".
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Allow once")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 
-	// 2. Toggle reveal on masked EnvRequest input, populate secret, and tap "Save secrets".
+	// 2. Toggle reveal on masked EnvRequest input, populate secret, and tap "Save to Project".
 	tapByLabel(t, tt, "Show OPENAI_API_KEY")
 	if !sh.EnvRevealed["th-1/req-env-1:OPENAI_API_KEY"] {
 		t.Fatalf("expected EnvRevealed toggled to true")
@@ -838,8 +840,8 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	}
 
 	save := func() int {
-		if a, ok := tt.AccessNamed("Save secrets"); ok && !a.Disabled {
-			tapByLabel(t, tt, "Save secrets")
+		if a, ok := tt.AccessNamed("Save to Project"); ok && !a.Disabled {
+			tapByLabel(t, tt, "Save to Project")
 		}
 		be.mu.Lock()
 		defer be.mu.Unlock()
@@ -862,11 +864,11 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 		t.Fatalf("unexpected permission resolution: %+v", resolved[0])
 	}
 	if resolved[1].ID != "req-env-1" || resolved[1].Resolution.Decision != "submit" ||
-		resolved[1].Resolution.EnvValues["OPENAI_API_KEY"] != "sk-mobile-secret" {
+		resolved[1].Resolution.EnvValues["OPENAI_API_KEY"] != "sk-mobile-secret" || resolved[1].Resolution.EnvScope != protocol.EnvScopeProject {
 		t.Fatalf("unexpected env resolution: %+v", resolved[1])
 	}
 	if _, leaked := sh.EnvDrafts["th-1/req-env-1:OPENAI_API_KEY"]; leaked {
-		t.Fatalf("expected plaintext secret draft cleared after Save secrets")
+		t.Fatalf("expected plaintext secret draft cleared after Save to Project")
 	}
 	if len(st.PendingRequestsFor("th-1")) != 0 {
 		t.Fatalf("expected zero pending requests remaining, got %d", len(st.PendingRequestsFor("th-1")))
