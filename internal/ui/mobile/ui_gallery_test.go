@@ -358,6 +358,19 @@ func pullScenes() []mobileScene {
 	return out
 }
 
+func exploreScene(tab int, id string, then func(*mobileGallery)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.st.Backend = &exploreHub{mockMobileBackend: g.be}
+		g.st.Skills, g.st.MCPServers, g.st.SkillRegistryResults = phoneSkills(), phoneServers(), phoneRegistry()
+		g.st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "sol-loop", Scope: "global", UpdateAvailable: true}}
+		openExplore(g.tt, g.sh, tab, id)
+		if then != nil {
+			then(g)
+		}
+		g.settle()
+	}
+}
+
 func openGalIssue(g *mobileGallery) {
 	g.sh.issues.open.Set("i0")
 	g.settle()
@@ -736,6 +749,19 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 
 		// Machines.
+		{name: "explore-skills", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreInstalled, "", nil)(g) }},
+		{name: "explore-skill", setup: exploreScene(exploreInstalled, exploreSkill+"s1", nil)},
+		{name: "explore-directory", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreDirectory, "", nil)(g) }},
+		{name: "explore-offline", setup: exploreScene(exploreInstalled, "", func(g *mobileGallery) {
+			g.st.Connection, g.st.Skills = state.ConnReconnecting, nil
+			g.st.Touch(state.DomainConnection, state.DomainData)
+		})},
+		{name: "explore-mcp", setup: exploreScene(exploreServers, "", nil)},
+		{name: "explore-mcp-one", setup: exploreScene(exploreServers, exploreServer+"m2", nil)},
+		{name: "explore-mcp-form", setup: exploreScene(exploreServers, "", func(g *mobileGallery) {
+			g.tt.SetInsets(47, 0, 336, 0)
+			perHub(g.sh, newExploreUI).form.Set(true)
+		})},
 		{name: "automations", setup: automationsScene("", nil)},
 		{name: "automations-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); automationsScene("", nil)(g) }},
 		{name: "automations-empty", setup: automationsScene("", func(g *mobileGallery) { g.st.Automations = []protocol.Automation{} })},

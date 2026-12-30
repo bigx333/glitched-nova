@@ -701,7 +701,7 @@ func formatBytes(n int64) string {
 	}
 }
 
-func formatCompactNumber(n int64) string {
+func FormatCompactNumber(n int64) string {
 	switch {
 	case n >= 1_000_000:
 		return fmt.Sprintf("%.2fM", float64(n)/1_000_000)

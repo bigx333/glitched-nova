@@ -125,55 +125,55 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 		})
 
 		toolbarGroup(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Padding(0, theme.Space4)).Children(func() {
-					theme.Small.Apply(ui.Text("Auto-update skills")).
-						Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.SingleLine(true))
-					ui.Switch(es.autoUpdateSkills, "").
-						Key("exp-skills-autoupdate").
-						Label("Toggle Auto-update skills").
-						OnChange(func() {
-							st.Preferences.AutoUpdateSkills = es.autoUpdateSkills.Peek()
-							st.Touch(state.DomainData)
-							persistPrefs(st)
-						})
-				})
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Padding(0, theme.Space4)).Children(func() {
+				theme.Small.Apply(ui.Text("Auto-update skills")).
+					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.SingleLine(true))
+				ui.Switch(es.autoUpdateSkills, "").
+					Key("exp-skills-autoupdate").
+					Label("Toggle Auto-update skills").
+					OnChange(func() {
+						st.Preferences.AutoUpdateSkills = es.autoUpdateSkills.Peek()
+						st.Touch(state.DomainData)
+						persistPrefs(st)
+					})
+			})
 
-				ui.DynamicOn(func() bool {
+			ui.DynamicOn(func() bool {
+				st.Track(state.DomainData)
+				return st.SkillUpdateCheckLoading
+			}, func(loading bool) {
+				checkLbl := "Check updates"
+				if loading {
+					checkLbl = "Checking…"
+				}
+				checkBtn := ghostActionButton("exp-skills-check-updates", "arrow.clockwise", checkLbl, func() {
+					st.CheckSkillUpdates()
+				})
+				if loading {
+					checkBtn.Disabled(true)
+				}
+			})
+
+			ui.Show(func() bool { return len(outdatedNames.Get()) > 0 }, func() {
+				ui.DynamicOn(func() string {
 					st.Track(state.DomainData)
-					return st.SkillUpdateCheckLoading
-				}, func(loading bool) {
-					checkLbl := "Check updates"
-					if loading {
-						checkLbl = "Checking…"
+					names := outdatedNames.Get()
+					busy := st.SkillUpdateBusy["__all__"]
+					return fmt.Sprintf("%d:%t", len(names), busy)
+				}, func(_ string) {
+					names := outdatedNames.Peek()
+					updAllLbl := fmt.Sprintf("Update all (%d)", len(names))
+					if st.SkillUpdateBusy["__all__"] {
+						updAllLbl = "Updating…"
 					}
-					checkBtn := ghostActionButton("exp-skills-check-updates", "arrow.clockwise", checkLbl, func() {
-						st.CheckSkillUpdates()
-					})
-					if loading {
-						checkBtn.Disabled(true)
+					updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
+						st.UpdateSkills(outdatedNames.Peek(), "", "", "__all__")
+					}).Label("Update all")
+					if st.SkillUpdateBusy["__all__"] {
+						updAllBtn.Disabled(true)
 					}
 				})
-
-				ui.Show(func() bool { return len(outdatedNames.Get()) > 0 }, func() {
-					ui.DynamicOn(func() string {
-						st.Track(state.DomainData)
-						names := outdatedNames.Get()
-						busy := st.SkillUpdateBusy["__all__"]
-						return fmt.Sprintf("%d:%t", len(names), busy)
-					}, func(_ string) {
-						names := outdatedNames.Peek()
-						updAllLbl := fmt.Sprintf("Update all (%d)", len(names))
-						if st.SkillUpdateBusy["__all__"] {
-							updAllLbl = "Updating…"
-						}
-						updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
-							st.UpdateSkills(outdatedNames.Peek(), "", "", "__all__")
-						}).Label("Update all")
-						if st.SkillUpdateBusy["__all__"] {
-							updAllBtn.Disabled(true)
-						}
-					})
-				})
+			})
 		})
 	})
 	hairlineH()
@@ -189,7 +189,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 			q := es.Search.Get()
 			out := make([]protocol.Skill, 0, len(st.Skills))
 			for _, sk := range st.Skills {
-				if matchesQuery(q, sk.Name, sk.Description, sk.Scope, state.SkillScopeLabel(sk.Scope), sk.SourcePath) {
+				if state.MatchesSkill(q, sk) {
 					out = append(out, sk)
 				}
 			}
@@ -394,7 +394,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 									for _, sc := range []string{"project", "global", "drive"} {
 										s := sc
 										m.Item(state.SkillScopeLabel(s)).Radio(strings.EqualFold(activeScope, s)).OnClick(func() {
-											st.SetSkillScope(skID, s)
+											st.SetSkillScope(&es.sending, skID, s)
 										})
 									}
 								}, func() string { return state.SkillScopeLabel(nonEmpty(curActive().Scope, "project")) }, pal)
@@ -405,8 +405,8 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										toggleLbl = "Enable"
 									}
 									primaryActionButton("exp-sk-toggle", "checkmark", toggleLbl, func() {
-										st.ToggleSkill(skID)
-									})
+										st.ToggleSkill(&es.sending, skID)
+									}).Disabled(es.sending.Has(state.SkillChange(skID)))
 								})
 							})
 						})
@@ -578,7 +578,7 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 							return nonEmpty(it.ID, nonEmpty(it.SkillID, it.Source+"/"+it.Name))
 						}, func(it protocol.SkillRegistryItem) {
 							itemKey := nonEmpty(it.ID, nonEmpty(it.SkillID, it.Source+"-"+it.Name))
-							busyKey := nonEmpty(it.Source+"/"+nonEmpty(it.SkillID, it.Name), itemKey)
+							busyKey := state.SkillInstallKey(it)
 
 							theme.Card().
 								Key("exp-reg-card-"+itemKey).
@@ -587,7 +587,7 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 									ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
 										rowTitle(nonEmpty(it.Name, it.SkillID)).Style(style.Grow(1), style.MinWidth(0))
 										if it.Installs > 0 {
-											theme.Tabular(theme.Small.Apply(ui.Text(formatCompactNumber(int64(it.Installs))+" installs"))).
+											theme.Tabular(theme.Small.Apply(ui.Text(FormatCompactNumber(int64(it.Installs))+" installs"))).
 												Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 										}
 									})
@@ -602,31 +602,11 @@ func renderExploreSkillsDirectory(st *state.AppState, es *explorePageState, pal 
 									ui.Row().Style(style.Width(style.Fill), style.MinHeight(theme.SizeCompact.Height()), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Margin(theme.Space4, 0, 0, 0)).Children(func() {
 										ui.DynamicOn(func() string {
 											st.Track(state.DomainData)
-											installed := it.Installed || state.SkillInstalled(st.Skills, it)
+											installed, scope := st.Registry(it)
 											busy := st.SkillInstallBusy[busyKey]
-											scope := it.InstalledScope
-											for _, res := range st.SkillRegistryResults {
-												if res.ID == it.ID && res.SkillID == it.SkillID {
-													installed = installed || res.Installed
-													if res.InstalledScope != "" {
-														scope = res.InstalledScope
-													}
-													break
-												}
-											}
 											return fmt.Sprintf("%t:%t:%s", installed, busy, scope)
 										}, func(_ string) {
-											installed := it.Installed || state.SkillInstalled(st.Skills, it)
-											scope := it.InstalledScope
-											for _, res := range st.SkillRegistryResults {
-												if res.ID == it.ID && res.SkillID == it.SkillID {
-													installed = installed || res.Installed
-													if res.InstalledScope != "" {
-														scope = res.InstalledScope
-													}
-													break
-												}
-											}
+											installed, scope := st.Registry(it)
 											busy := st.SkillInstallBusy[busyKey]
 											if installed {
 												ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
@@ -663,11 +643,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 		q := es.Search.Get()
 		out := make([]protocol.MCPServer, 0, len(st.MCPServers))
 		for _, srv := range st.MCPServers {
-			toolNames := make([]string, 0, len(srv.Tools))
-			for _, t := range srv.Tools {
-				toolNames = append(toolNames, t.Name)
-			}
-			if matchesQuery(q, srv.Name, srv.Command, strings.Join(srv.Args, " "), srv.URL, string(srv.Transport), strings.Join(toolNames, " ")) {
+			if state.MatchesMCPServer(q, srv) {
 				out = append(out, srv)
 			}
 		}
@@ -741,16 +717,19 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 			})
 			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 				primaryActionButton("mcp-add-btn", "plus", "Add MCP Server", func() {
-					st.AddMCPServer(state.MCPDraft{
+					st.AddMCPServer(&es.sending, state.MCPDraft{
 						Name: es.MCPDraftName.Peek(), Transport: es.MCPDraftTransport.Peek(),
 						Command: es.MCPDraftCommand.Peek(), Args: es.MCPDraftArgs.Peek(), URL: es.MCPDraftURL.Peek(),
-					}, func() {
+					}, func(err error) {
+						if err != nil {
+							return
+						}
 						es.MCPDraftName.Set("")
 						es.MCPDraftCommand.Set("")
 						es.MCPDraftArgs.Set("")
 						es.MCPDraftURL.Set("")
 					})
-				})
+				}).Disabled(es.sending.Has(state.MCPAdding))
 			})
 		})
 
@@ -915,4 +894,3 @@ func mcpStatusMark(status string, pal *ui.Memo[theme.Palette]) {
 		theme.Small.Apply(ui.Text(status)).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 	})
 }
-

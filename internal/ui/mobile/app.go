@@ -925,6 +925,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderIssueStateSheet(st, s)
 		renderIssueFormSheet(st, s)
 		renderAutomationSheet(st, s)
+		renderMCPSheet(st, s)
 		renderThreadMenu(st, s)
 		renderConfirmSheet(st)
 	})
@@ -2003,6 +2004,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
+		perHub(s, newExploreUI).form.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
 		perHub(s, newPullsUI).review.Peek()
 }

@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -35,6 +36,15 @@ func (s *AppState) MCPServerByID(id string) (protocol.MCPServer, bool) {
 	return protocol.MCPServer{}, false
 }
 
+// MatchesMCPServer reports whether a server has the words looked for.
+func MatchesMCPServer(query string, srv protocol.MCPServer) bool {
+	fields := []string{srv.Name, srv.Command, strings.Join(srv.Args, " "), srv.URL, string(srv.Transport)}
+	for _, t := range srv.Tools {
+		fields = append(fields, t.Name)
+	}
+	return MatchesQuery(query, fields...)
+}
+
 func (s *AppState) upsertMCPServer(srv protocol.MCPServer) {
 	for i := range s.MCPServers {
 		if s.MCPServers[i].ID == srv.ID {
@@ -59,8 +69,8 @@ func (s *AppState) ProbeMCPServer(sid string) {
 	}
 	s.Touch(DomainData)
 	var probed protocol.MCPServer
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: sid}, &probed)
+	s.askHub(func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: sid}, &probed)
 	}, func(err error) {
 		if err != nil {
 			for i := range s.MCPServers {
@@ -110,8 +120,8 @@ func (s *AppState) DeleteMCPServer(id string) {
 	removed := s.MCPServers[idx]
 	s.MCPServers = slices.Delete(slices.Clone(s.MCPServers), idx, idx+1)
 	s.Touch(DomainData)
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: id}, nil)
+	s.askHub(func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodMCPDelete, protocol.IDParams{ID: id}, nil)
 	}, func(err error) {
 		if err == nil {
 			return
@@ -179,8 +189,11 @@ type MCPDraft struct {
 	Transport                int
 }
 
-// AddMCPServer has the hub keep a server. added runs once it has.
-func (s *AppState) AddMCPServer(d MCPDraft, added func()) {
+// MCPAdding names AddMCPServer among the calls under way.
+const MCPAdding = "add"
+
+// AddMCPServer has the hub keep a server. done is told why it did not, or nil.
+func (s *AppState) AddMCPServer(sending *InFlight, d MCPDraft, done func(err error)) {
 	name := strings.TrimSpace(d.Name)
 	if name == "" {
 		return
@@ -197,6 +210,7 @@ func (s *AppState) AddMCPServer(d MCPDraft, added func()) {
 		args, err := SplitArguments(d.Args)
 		if err != nil {
 			s.PushToast(ToastWarning, "Check the arguments", err.Error())
+			done(err)
 			return
 		}
 		req.Command, req.Args = strings.TrimSpace(d.Command), args
@@ -204,19 +218,19 @@ func (s *AppState) AddMCPServer(d MCPDraft, added func()) {
 		req.URL = strings.TrimSpace(d.URL)
 	}
 	var saved protocol.MCPServer
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved)
+	sending.ask(s, MCPAdding, func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodMCPUpsert, req, &saved)
 	}, func(err error) {
+		if err == nil && saved.ID == "" {
+			err = errors.New("daemon returned empty MCP server ID")
+		}
 		if err != nil {
 			s.PushToast(ToastError, "Save MCP server failed", err.Error())
-			return
-		}
-		if saved.ID == "" {
-			s.PushToast(ToastError, "Save MCP server failed", "daemon returned empty MCP server ID")
+			done(err)
 			return
 		}
 		s.upsertMCPServer(saved)
-		added()
+		done(nil)
 		s.Touch(DomainData)
 		s.PushToast(ToastSuccess, "MCP server saved", saved.Name)
 	})
@@ -236,14 +250,14 @@ func (s *AppState) AddMCPTemplate(sending *InFlight, t MCPTemplate) {
 	var saved protocol.MCPServer
 	var probed protocol.MCPServer
 	var probeErr error
-	sending.Run(s, "template-"+t.Name, func(ctx context.Context) error {
-		if err := s.Backend.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
+	sending.ask(s, "template-"+t.Name, func(ctx context.Context, hub Backend) error {
+		if err := hub.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
 			return err
 		}
 		if saved.ID == "" {
 			return fmt.Errorf("daemon returned empty MCP server ID")
 		}
-		probeErr = s.Backend.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: saved.ID}, &probed)
+		probeErr = hub.Call(ctx, protocol.MethodMCPProbe, protocol.IDParams{ID: saved.ID}, &probed)
 		return nil
 	}, func(err error) {
 		if err != nil {

@@ -67,9 +67,9 @@ func (s *AppState) SearchSkills(query string) {
 	s.SkillRegistryQuery = q
 	s.Touch(DomainData)
 	var res *protocol.SkillSearchResult
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
+	s.askHub(func(ctx context.Context, hub Backend) error {
 		var err error
-		res, err = s.Backend.SkillSearch(ctx, protocol.SkillSearchParams{
+		res, err = hub.SkillSearch(ctx, protocol.SkillSearchParams{
 			Query: q,
 			Limit: 24,
 		})
@@ -116,13 +116,13 @@ func (s *AppState) InstallSkill(item protocol.SkillRegistryItem, scope, busyKey 
 	var instRes *protocol.SkillInstallResult
 	var listRes protocol.SkillListResult
 	var listOK bool
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
+	s.askHub(func(ctx context.Context, hub Backend) error {
 		var err error
-		instRes, err = s.Backend.SkillInstall(ctx, params)
+		instRes, err = hub.SkillInstall(ctx, params)
 		if err != nil {
 			return err
 		}
-		if lr, lerr := s.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+		if lr, lerr := hub.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
 			listOK = true
 		}
@@ -184,13 +184,13 @@ func (s *AppState) InstallSkillFrom(rawInput, scope string) {
 	var instRes *protocol.SkillInstallResult
 	var listRes protocol.SkillListResult
 	var listOK bool
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
+	s.askHub(func(ctx context.Context, hub Backend) error {
 		var err error
-		instRes, err = s.Backend.SkillInstall(ctx, params)
+		instRes, err = hub.SkillInstall(ctx, params)
 		if err != nil {
 			return err
 		}
-		if lr, lerr := s.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+		if lr, lerr := hub.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
 			listOK = true
 		}
@@ -223,9 +223,9 @@ func (s *AppState) CheckSkillUpdates() {
 	s.SkillUpdateCheckLoading = true
 	s.Touch(DomainData)
 	var res *protocol.SkillCheckUpdatesResult
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
+	s.askHub(func(ctx context.Context, hub Backend) error {
 		var err error
-		res, err = s.Backend.SkillCheckUpdates(ctx, protocol.SkillCheckUpdatesParams{})
+		res, err = hub.SkillCheckUpdates(ctx, protocol.SkillCheckUpdatesParams{})
 		return err
 	}, func(err error) {
 		s.SkillUpdateCheckLoading = false
@@ -271,9 +271,9 @@ func (s *AppState) UpdateSkills(names []string, scope, projectID, busyKey string
 	var res *protocol.SkillUpdateResult
 	var listRes protocol.SkillListResult
 	var listOK bool
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
+	s.askHub(func(ctx context.Context, hub Backend) error {
 		var err error
-		res, err = s.Backend.SkillUpdate(ctx, protocol.SkillUpdateParams{
+		res, err = hub.SkillUpdate(ctx, protocol.SkillUpdateParams{
 			Names:     names,
 			Scope:     scope,
 			ProjectID: projectID,
@@ -281,7 +281,7 @@ func (s *AppState) UpdateSkills(names []string, scope, projectID, busyKey string
 		if err != nil {
 			return err
 		}
-		if lr, lerr := s.Backend.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
+		if lr, lerr := hub.ListSkills(ctx, protocol.SkillListParams{}); lerr == nil {
 			listRes = lr
 			listOK = true
 		}
@@ -333,6 +333,28 @@ func (s *AppState) upsertSkill(sk protocol.Skill) {
 	s.Skills = append(s.Skills, sk)
 }
 
+// Registry says whether a skill of the directory is installed, and in which
+// scope if that is known.
+func (s *AppState) Registry(it protocol.SkillRegistryItem) (installed bool, scope string) {
+	installed, scope = it.Installed || SkillInstalled(s.Skills, it), it.InstalledScope
+	for _, res := range s.SkillRegistryResults {
+		if res.ID == it.ID && res.SkillID == it.SkillID {
+			return installed || res.Installed, nonEmpty(res.InstalledScope, scope)
+		}
+	}
+	return installed, scope
+}
+
+// SkillInstallKey names the installation of a skill among those under way.
+func SkillInstallKey(it protocol.SkillRegistryItem) string {
+	return it.Source + "/" + nonEmpty(it.SkillID, it.Name)
+}
+
+// MatchesSkill reports whether a skill has the words looked for.
+func MatchesSkill(query string, sk protocol.Skill) bool {
+	return MatchesQuery(query, sk.Name, sk.Description, sk.Scope, SkillScopeLabel(sk.Scope), sk.SourcePath)
+}
+
 func SkillInstalled(skills []protocol.Skill, item protocol.SkillRegistryItem) bool {
 	for _, sk := range skills {
 		if (item.SkillID != "" && (strings.EqualFold(sk.ID, item.SkillID) || strings.EqualFold(sk.Name, item.SkillID))) ||
@@ -378,8 +400,12 @@ func OutdatedSkills(updates []protocol.SkillUpdateInfo) []string {
 	return out
 }
 
-// ToggleSkill switches a skill on or off, and back if the hub refuses.
-func (s *AppState) ToggleSkill(id string) {
+// SkillChange names the change of a skill among the calls under way.
+func SkillChange(id string) string { return "skill-" + id }
+
+// ToggleSkill switches a skill on or off, and back if the hub refuses. It does
+// nothing while another change of the skill is under way.
+func (s *AppState) ToggleSkill(sending *InFlight, id string) {
 	find := func() *protocol.Skill {
 		if i := slices.IndexFunc(s.Skills, func(x protocol.Skill) bool { return x.ID == id }); i >= 0 {
 			return &s.Skills[i]
@@ -387,14 +413,14 @@ func (s *AppState) ToggleSkill(id string) {
 		return nil
 	}
 	sk := find()
-	if sk == nil {
+	if sk == nil || s.Backend == nil || sending.Has(SkillChange(id))() {
 		return
 	}
 	next := !sk.Enabled
 	sk.Enabled = next
 	s.Touch(DomainData)
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodSkillToggle, protocol.SkillToggleParams{ID: id, Enabled: next}, nil)
+	sending.ask(s, SkillChange(id), func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodSkillToggle, protocol.SkillToggleParams{ID: id, Enabled: next}, nil)
 	}, func(err error) {
 		if err == nil {
 			return
@@ -407,16 +433,19 @@ func (s *AppState) ToggleSkill(id string) {
 	})
 }
 
-// SetSkillScope moves a skill to another scope.
-func (s *AppState) SetSkillScope(id, scope string) {
-	for idx := range s.Skills {
-		if s.Skills[idx].ID == id {
-			s.Skills[idx].Scope = scope
-			break
+// SetSkillScope moves a skill to another scope, and back if the hub refuses.
+func (s *AppState) SetSkillScope(sending *InFlight, id, scope string) {
+	cur, ok := s.SkillByID(id)
+	if !ok || s.Backend == nil || sending.Has(SkillChange(id))() {
+		return
+	}
+	set := func(tried, scope string) {
+		if i := slices.IndexFunc(s.Skills, func(x protocol.Skill) bool { return x.ID == id }); i >= 0 {
+			Back(&s.Skills[i].Scope, tried, scope)
+			s.Touch(DomainData)
 		}
 	}
-	s.Touch(DomainData)
-	cur, _ := s.SkillByID(id)
+	set(cur.Scope, scope)
 	params := protocol.SkillSaveParams{
 		ID:          cur.ID,
 		Name:        cur.Name,
@@ -428,10 +457,11 @@ func (s *AppState) SetSkillScope(id, scope string) {
 		Content:     cur.Content,
 	}
 	var saved protocol.Skill
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodSkillSave, params, &saved)
+	sending.ask(s, SkillChange(id), func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodSkillSave, params, &saved)
 	}, func(err error) {
 		if err != nil {
+			set(scope, cur.Scope)
 			s.PushToast(ToastError, "Update skill scope failed", err.Error())
 			return
 		}
