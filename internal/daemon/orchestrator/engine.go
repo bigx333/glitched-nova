@@ -2722,6 +2722,7 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 				ProjectID:  proj.ID,
 				ThreadID:   forked.ID,
 				Name:       forked.Title,
+				New:        true,
 				BaseBranch: proj.DefaultBranch,
 			}); werr == nil {
 				savedWT, uerr := e.store.UpsertWorktree(ctx, wt)

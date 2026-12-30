@@ -1559,7 +1559,7 @@ func (s *Server) spawnCrew(ctx context.Context, raw json.RawMessage, needOnline 
 		WorktreeMode:   worktreeMode,
 		BaseBranch:     firstNonEmptyStr(args.BaseBranchSnk, args.BaseBranch),
 	}
-	if sameHost && worktreeMode == "" && current.WorktreePath != "" {
+	if kind == protocol.ThreadKindSideThread && sameHost && worktreeMode == "" && current.WorktreePath != "" {
 		createParams.WorktreePath = current.WorktreePath
 		createParams.WorktreeMode = current.WorktreeMode
 	}

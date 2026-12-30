@@ -33,6 +33,7 @@ type clientBackend struct {
 	mu                    sync.RWMutex
 	client                *client.Client
 	notify                NotifyFunc
+	phone                 *phoneNotifier // On a phone, instead of notify.
 	onTraySync            func()
 	dispatch              func(func())
 	cliUpdateInitialDelay time.Duration
@@ -63,6 +64,9 @@ type clientBackend struct {
 	// requestsClient is the client whose open requests the UI state has. What
 	// a later hydration finds beyond them was asked while the link was down.
 	requestsClient *client.Client
+	// toldRequests has, by key, whether the user heard of a request. One of the
+	// first list has false.
+	toldRequests map[string]bool
 	// turnEnds is what is known of each thread's last turn that ended.
 	turnEnds map[string]*turnEnd
 	// runEndGrace is how long the event of a run's end may come after the
@@ -98,6 +102,7 @@ func (b *clientBackend) SetClient(cli *client.Client) {
 	b.client = cli
 	b.prefsClient = nil
 	b.requestsClient = nil
+	b.toldRequests = nil
 	b.turnEnds = nil
 	b.missed = nil
 	b.mu.Unlock()
@@ -177,6 +182,13 @@ func (b *clientBackend) Client() *client.Client {
 func (b *clientBackend) SetNotifyFunc(fn NotifyFunc) {
 	b.mu.Lock()
 	b.notify = fn
+	b.mu.Unlock()
+}
+
+// setPhoneNotifier has a phone's notifier tell what notify tells on a desktop.
+func (b *clientBackend) setPhoneNotifier(n *phoneNotifier) {
+	b.mu.Lock()
+	b.phone = n
 	b.mu.Unlock()
 }
 
@@ -612,11 +624,18 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 	return custom != nil
 }
 
-func (b *clientBackend) notifyUser(title, subtitle, body, group string) {
+// notifyUser shows a system notification about a thread if the user wants them.
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string) {
 	b.mu.RLock()
-	fn := b.notify
+	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
-	if fn != nil {
+	if phone != nil {
+		if phone.active() {
+			phone.tell(threadID, title, subtitle, body)
+		}
+		return
+	}
+	if fn != nil && st.Preferences.SystemNotifications {
 		fn(title, subtitle, body, group)
 	}
 }
@@ -1814,8 +1833,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Sandboxes = snap.sandboxes
 		}
 		if snap.hasReqs {
-			known := pendingRequestIDs(st)
-			defer b.tellOfNewRequests(st, cli, known)
+			defer b.tellOfNewRequests(st, cli, true)
 			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
@@ -1933,35 +1951,64 @@ func (b *clientBackend) recordHints() (replay func()) {
 	}
 }
 
-func pendingRequestIDs(st *state.AppState) map[string]bool {
-	ids := make(map[string]bool)
-	for tid := range st.ActiveRequests {
-		for _, req := range st.PendingRequestsFor(tid) {
-			ids[req.Key()] = true
-		}
-	}
-	return ids
-}
-
-// tellOfNewRequests tells of the open requests that aren't in known. The hub
-// doesn't repeat them after a break of the link. At the first reading they are
-// no news.
-func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, known map[string]bool) {
+// tellOfNewRequests tells of the open requests in the UI state that the user
+// didn't hear of. The hub doesn't repeat them after a break of the link. The
+// first list of a client, which is a snapshot of all, is no news.
+func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, snapshot bool) {
 	b.mu.Lock()
 	first := b.requestsClient != cli
-	if b.client == cli {
-		b.requestsClient = cli
-	}
-	b.mu.Unlock()
-	if first {
+	if first && (!snapshot || b.client != cli) {
+		b.mu.Unlock()
 		return
 	}
+	b.requestsClient = cli
+	b.mu.Unlock()
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
-			if !known[req.Key()] {
+			if first {
+				b.markRequest(req.Key())
+			} else if b.noteRequest(req.Key(), false) {
 				b.tellOfRequest(st, req, nil)
 			}
 		}
+	}
+}
+
+// markRequest records a request of the first list, which the user didn't hear
+// of. It may have been asked since the app listens: then its event still comes.
+func (b *clientBackend) markRequest(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.toldRequests == nil {
+		b.toldRequests = make(map[string]bool)
+	}
+	if !b.toldRequests[key] {
+		b.toldRequests[key] = false
+	}
+}
+
+// noteRequest reports whether the request with key is news, and records that
+// the user hears of it. One of the first list is news only as an event.
+func (b *clientBackend) noteRequest(key string, event bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if told, known := b.toldRequests[key]; told || known && !event {
+		return false
+	}
+	if b.toldRequests == nil {
+		b.toldRequests = make(map[string]bool)
+	}
+	b.toldRequests[key] = true
+	return true
+}
+
+// linkIsBack has the events that the hub repeats now be no news for the
+// requests of the first list.
+func (b *clientBackend) linkIsBack() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for key := range b.toldRequests {
+		b.toldRequests[key] = true
 	}
 }
 
@@ -1972,9 +2019,6 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	if !st.Preferences.SystemNotifications {
-		return
-	}
 	subtitle := req.Title
 	if subtitle == "" {
 		subtitle = "Action required"
@@ -1983,7 +2027,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.Key())
+	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key())
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2144,11 +2188,11 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 }
 
 func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
-	if !st.Preferences.SystemNotifications {
-		return
-	}
 	title := "Turn completed"
 	body := "Your agent finished its run."
+	if st.QuietRunEnd(threadID, status) {
+		return
+	}
 	switch status {
 	case protocol.RunStatusCompleted:
 	case protocol.RunStatusFailed:
@@ -2163,7 +2207,7 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
 		subtitle = th.Title
 	}
-	b.notifyUser(title, subtitle, body, "nova.run."+threadID)
+	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
@@ -2302,6 +2346,7 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 		// one made between reading and listening would be missed.
 		if needsRehydrate {
 			needsRehydrate = false
+			b.linkIsBack()
 			select {
 			case rehydrate <- struct{}{}:
 			default: // one is waiting to start already
@@ -2403,7 +2448,7 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		}
 		// st.ApplyRealtimeEvent already plays st.Sound on RunStatusCompleted.
 		// Play via soundPlayer only if st.Sound is nil (avoid double sound).
-		if d.RunEnd.Status == protocol.RunStatusCompleted && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
+		if d.RunEnd.Status == protocol.RunStatusCompleted && !st.QuietRunEnd(d.ThreadID, d.RunEnd.Status) && st.Sound == nil && soundPlayer != nil && st.Preferences.CompletionSound != "" {
 			soundPlayer.Play(st.Preferences.CompletionSound)
 		}
 		if b.noteRunEnd(d.ThreadID, d.Timestamp) {
@@ -2419,7 +2464,9 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		if req.Status != protocol.RequestStatusPending {
 			return
 		}
-		b.tellOfRequest(st, req, soundPlayer)
+		if b.noteRequest(req.Key(), true) {
+			b.tellOfRequest(st, req, soundPlayer)
+		}
 
 	case protocol.EventCLIUpdatesAvailable:
 		// Already projected into st.ApplyCLIUpdates(..., true) by st.ApplyRealtimeEvent on the UI thread.
@@ -3588,6 +3635,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 						r.state.ReconcileRuntimeRequests(k, v, r.state.RequestsChangedSince(k, asked))
 					}
 				}
+				r.backend.tellOfNewRequests(r.state, cli, false)
 				r.backend.syncTray()
 			})
 		}

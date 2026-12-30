@@ -1553,6 +1553,9 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if len(bk.createThreads) == 0 {
 		t.Fatalf("expected CreateThread RPC call from ChatWithNova")
 	}
+	if p := bk.createThreads[0]; p.WorktreeMode != "worktree" || p.Pull == nil || p.Pull.Repo != "org/nova" || p.Pull.Number != 7 || p.Pull.Branch != st.Pulls[0].HeadBranch || p.PermissionMode == "" {
+		t.Errorf("the thread doesn't start on the pull request with the usual settings: %+v", p)
+	}
 	if st.ActiveRoute().Kind != state.RouteThread || st.ActiveRoute().ID == "" || st.ActiveRoute().ID[:10] != "th-daemon-" {
 		t.Fatalf("expected navigation to daemon-returned thread ID, got route=%+v", st.ActiveRoute())
 	}
