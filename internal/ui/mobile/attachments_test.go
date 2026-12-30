@@ -79,7 +79,7 @@ func pickPhone(t *testing.T, thread string, names ...string) (*uploadBackend, *s
 	sh := NewShell()
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID, sh.LastThreadID, sh.ComposingNew = thread, thread, thread == ""
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	dir := t.TempDir()
 	var paths []string
 	for _, name := range names {
@@ -328,7 +328,7 @@ func TestPhoneDraftFilesComeBack(t *testing.T) {
 
 	back := NewShell()
 	back.ActiveThreadID, back.LastThreadID = "th-1", "th-1"
-	back.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, back, "th-1")
 	back.RestoreDraftFiles(append(sh.DraftFiles(), DraftFile{Attachment: protocol.Attachment{Filename: "late.txt"}, Path: "late.txt", HubID: st.ActiveHub.ID}))
 	tt = newPhoneTester(st, back)
 	if _, ok := tt.Find("beach.png"); !ok || !tt.HasText("late.txt isn't uploaded: The upload was interrupted.") {

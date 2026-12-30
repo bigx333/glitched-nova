@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -26,7 +28,7 @@ func (b *finishedRunBackend) ListMessages(ctx context.Context, p protocol.Messag
 	}}, nil
 }
 
-func launchSandboxThread(t *testing.T) (*finishedRunBackend, *state.AppState, *Shell, interface{ Frame() }) {
+func launchSandboxThread(t *testing.T) (*finishedRunBackend, *state.AppState, *Shell, *ui.Tester) {
 	t.Helper()
 	be := &finishedRunBackend{mockMobileBackend: &mockMobileBackend{}}
 	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
@@ -70,7 +72,7 @@ func TestMobileReconnectReloadsOpenChat(t *testing.T) {
 	st.NoteEventStreamStarted()
 	st.Notify()
 	tt.Frame()
-	tt.Frame()
+	tt.Advance(time.Second)
 	if got := be.listMessagesCalls - before; got != 1 {
 		t.Fatalf("ListMessages calls after reconnect = %d, want 1", got)
 	}

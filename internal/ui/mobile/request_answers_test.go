@@ -29,7 +29,7 @@ func TestMobilePermissionCardAnswers(t *testing.T) {
 			st.ActiveRequests["th-1"] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: "th-1", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending,
 				Title: "Allow Bash", ToolName: "Bash", Description: "Paints the shed.", Command: "make paint", TargetPath: "/srv/shed", OnceOnly: once}}
 			sh := NewShell()
-			sh.MessagesLoaded["th-1"] = true
+			messagesLoaded(st, sh, "th-1")
 			tt := newPhoneTester(st, sh)
 			tt.Resize(320, 640)
 			sh.openThread(st, "th-1")
@@ -69,7 +69,7 @@ func TestMobileSecretsGoToTheThreadOrTheProject(t *testing.T) {
 		st.ActiveRequests["th-1"] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: "th-1", Kind: protocol.RequestKindEnvRequest, Status: protocol.RequestStatusPending, Title: "Keys",
 			EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}, {Key: "REGION"}}}}
 		sh := NewShell()
-		sh.MessagesLoaded["th-1"] = true
+		messagesLoaded(st, sh, "th-1")
 		tt := newPhoneTester(st, sh)
 		tt.Resize(320, 844)
 		sh.openThread(st, "th-1")
@@ -103,7 +103,7 @@ func TestMobileSecretsCardNamesTheFile(t *testing.T) {
 			EnvFile: file, EnvFields: []protocol.EnvRequestField{{Key: "API_KEY"}, {Key: "REGION"}}}
 		st.ActiveRequests["th-1"] = []protocol.RuntimeRequest{req}
 		sh := NewShell()
-		sh.MessagesLoaded["th-1"] = true
+		messagesLoaded(st, sh, "th-1")
 		tt := newPhoneTester(st, sh)
 		sh.openThread(st, "th-1")
 		tt.Frame()
@@ -132,7 +132,7 @@ func TestMobileDoubleTapAnswersOneCard(t *testing.T) {
 				EnvFields: []protocol.EnvRequestField{{Key: "REGION"}}})
 		}
 		sh := NewShell()
-		sh.MessagesLoaded["th-1"] = true
+		messagesLoaded(st, sh, "th-1")
 		tt := newPhoneTester(st, sh)
 		sh.openThread(st, "th-1")
 		tt.Frame()
@@ -205,7 +205,7 @@ func TestMobileSecretStaysOnItsHub(t *testing.T) {
 	}
 	ask()
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, "th-1")
 	tt.Frame()

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func TestScrubSecrets(t *testing.T) {
@@ -55,7 +56,7 @@ func TestScrubSecrets(t *testing.T) {
 func stubScript(t *testing.T, name, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
-	writeScript(t, path, "#!/bin/sh\n"+body)
+	testscript.Write(t, path, "#!/bin/sh\n"+body)
 	return path
 }
 
@@ -206,7 +207,7 @@ func TestGitHubLoginFindsGHOffPath(t *testing.T) {
 	clearGitHubTokenEnv(t)
 	brew := t.TempDir()
 	script := "#!/bin/sh\ncase \"$*\" in \"auth token\"*) case \"$PATH\" in *" + brew + "*) echo gho_brew; exit 0;; esac;; esac\nexit 1\n"
-	writeScript(t, filepath.Join(brew, "gh"), script)
+	testscript.Write(t, filepath.Join(brew, "gh"), script)
 	noGit := NewRunner(WithGitBinary(stubScript(t, "git", "exit 1\n")))
 	t.Setenv("PATH", t.TempDir())
 	if _, err := NewPullsClient(noGit).GitHubLogin(context.Background()); loginState(err) != protocol.GitHubAccessNoCLI {

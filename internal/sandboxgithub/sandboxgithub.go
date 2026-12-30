@@ -145,11 +145,20 @@ func (s Setup) command(name string) string {
 
 // WriteGitConfig makes git in the sandbox follow the state of the hub's login.
 // The files never hold a token.
+//
+// Git can start between the two writes. The name is there only while the login
+// is: it comes after it and goes before it.
 func (s Setup) WriteGitConfig(r Reply) error {
-	if err := writeFile(s.identity(), identityFor(r), 0o644); err != nil {
+	identity := func() error { return writeFile(s.identity(), identityFor(r), 0o644) }
+	login := func() error { return writeFile(s.gitConfig(), s.gitConfigFor(r), 0o644) }
+	first, second := identity, login
+	if r.Access.State == protocol.GitHubAccessReady {
+		first, second = login, identity
+	}
+	if err := first(); err != nil {
 		return err
 	}
-	return writeFile(s.gitConfig(), s.gitConfigFor(r), 0o644)
+	return second()
 }
 
 func (s Setup) gitConfigFor(r Reply) string {

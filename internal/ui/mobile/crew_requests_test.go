@@ -26,7 +26,7 @@ func TestMobileCaptainShowsCrewRequests(t *testing.T) {
 	}
 
 	sh := NewShell()
-	sh.MessagesLoaded["m-cap"], sh.MessagesLoaded["m-crew"] = true, true
+	messagesLoaded(st, sh, "m-cap", "m-crew")
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, "m-cap")
 	tt.Frame()
@@ -66,7 +66,7 @@ func TestMobilePermissionCardForOnceOnly(t *testing.T) {
 	st.Threads = append(st.Threads, protocol.Thread{ID: "m-once", Title: "Painter"})
 	st.ActiveRequests["m-once"] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: "m-once", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow Bash", ToolName: "Bash", Command: "x", Reason: "Can't read this command.", OnceOnly: true}}
 	sh := NewShell()
-	sh.MessagesLoaded["m-once"] = true
+	messagesLoaded(st, sh, "m-once")
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, "m-once")
 	tt.Frame()
@@ -89,7 +89,7 @@ func TestMobileTellsRequestsWithTheSameIDApart(t *testing.T) {
 			EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}}, CreatedAt: now.Add(time.Duration(i) * time.Second)}}
 	}
 	sh := NewShell()
-	sh.MessagesLoaded["m-cap"] = true
+	messagesLoaded(st, sh, "m-cap")
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, "m-cap")
 	tt.Frame()

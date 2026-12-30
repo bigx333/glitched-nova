@@ -192,3 +192,26 @@ func TestAnswerStaysOnItsHub(t *testing.T) {
 		}
 	}
 }
+
+func (h *twoHubs) UpdateSettings(_ context.Context, p protocol.AppPreferences) (protocol.AppPreferences, error) {
+	return p, h.reach("settings " + p.WorktreeFolder)
+}
+
+func TestSettingsGoToTheHubTheyWereChangedOn(t *testing.T) {
+	hubs, s := switchingState()
+	told := false
+	s.SavePreferencesThen(protocol.AppPreferences{WorktreeFolder: "/a"}, func(error) { told = true })
+	if len(hubs.got) != 0 || told || len(s.Toasts) != 0 || s.hubPrefs != nil {
+		t.Errorf("after the switch: B got %v, told %v, toasts %+v, known %+v", hubs.got, told, s.Toasts, s.hubPrefs)
+	}
+	var failed error
+	s.SavePreferencesThen(s.Preferences, func(err error) { failed = err })
+	if len(hubs.got) != 0 || !errors.Is(failed, ErrBackendUnavailable) {
+		t.Errorf("before B said its settings: B got %v, told %v", hubs.got, failed)
+	}
+	s.ApplyHubPreferences(protocol.AppPreferences{}, s.PreferencesSeq())
+	s.SavePreferencesThen(protocol.AppPreferences{WorktreeFolder: "/b"}, func(error) { told = true })
+	if len(hubs.got) != 1 || hubs.got[0] != "B settings /b" || !told {
+		t.Errorf("on B: got %v, told %v", hubs.got, told)
+	}
+}

@@ -12,8 +12,8 @@ import (
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
@@ -22,145 +22,19 @@ import (
 	"glitched-nova/internal/ui/timeline"
 )
 
-func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force bool) {
-	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) {
-		return
-	}
-	s.ensureMaps()
-	cache, hasCache := st.Backend.(state.LocalHistoryCache)
-	var localCachedSeq int64
-	if hasCache && !s.MessagesLoaded[threadID] && !s.CacheMessagesLoaded[threadID] && len(st.ActiveMessages[threadID]) == 0 {
-		s.CacheMessagesLoaded[threadID] = true
-		if cached, ok := cache.LoadCachedMessages(protocol.MessageListParams{ThreadID: threadID, Limit: 200}); ok {
-			localCachedSeq = cached.HighSeq
-			if len(cached.Messages) > 0 || len(cached.TurnItems) > 0 || len(cached.Requests) > 0 || len(cached.Queue) > 0 || len(cached.ReplyActions) > 0 {
-				st.ApplyMessageList(threadID, cached)
-			}
+// history is what loads the messages of threadID. It stays when the chat closes,
+// so that a chat opened again only loads what it may have missed.
+func (s *Shell) history(st *state.AppState, threadID string) *chat.History {
+	h := s.histories[threadID]
+	if h == nil {
+		h = chat.NewHistory(st, threadID)
+		h.OnLoaded = func() { hydrateMobileThreadVisuals(st, threadID) }
+		if s.histories == nil {
+			s.histories = make(map[string]*chat.History)
 		}
+		s.histories[threadID] = h
 	}
-	if st.ThreadBoatStatus(threadID).DeferReads {
-		if hasCache && st.Connection == state.ConnConnected && !s.MessagesLoaded[threadID] && !s.HubCacheChecked[threadID] && !s.HubCacheLoading[threadID] {
-			s.HubCacheLoading[threadID] = true
-			sinceSeq := localCachedSeq
-			var res protocol.MessageListResult
-			runBackend(st, func(ctx context.Context) error {
-				var err error
-				res, err = cache.FetchHubCachedMessages(ctx, protocol.MessageListParams{
-					ThreadID:  threadID,
-					Limit:     200,
-					CacheOnly: true,
-					SinceSeq:  sinceSeq,
-				})
-				return err
-			}, func(err error) {
-				s.HubCacheLoading[threadID] = false
-				s.HubCacheChecked[threadID] = true
-				if err == nil && !s.MessagesLoaded[threadID] && st.UpToDate(threadID, res) {
-					noteEarlierMessages(st, threadID, res)
-				} else if err == nil && !s.MessagesLoaded[threadID] &&
-					(len(res.Messages) > 0 || len(res.TurnItems) > 0 || len(res.Requests) > 0 || len(res.Queue) > 0 || len(res.ReplyActions) > 0) {
-					st.ApplyMessageList(threadID, res)
-				}
-				st.Touch(state.DomainMessages, state.DomainData)
-			})
-		}
-		return
-	}
-	stream := st.ThreadStreamSeq(threadID)
-	if force || s.messagesStream[threadID] != stream {
-		delete(s.MessagesLoaded, threadID)
-		delete(s.MessagesFailures, threadID)
-		delete(s.MessagesRetryAfter, threadID)
-	} else {
-		if s.MessagesLoaded[threadID] || s.MessagesLoading[threadID] != 0 {
-			return
-		}
-		if s.MessagesFailures[threadID] >= 3 {
-			return
-		}
-		if retryAt := s.MessagesRetryAfter[threadID]; !retryAt.IsZero() && time.Now().Before(retryAt) {
-			return
-		}
-	}
-	s.messagesStream[threadID] = stream
-	s.messageLoads++
-	load, epoch := s.messageLoads, st.HubEpoch()
-	s.MessagesLoading[threadID] = load
-	var res protocol.MessageListResult
-	runBackend(st, func(ctx context.Context) error {
-		var err error
-		res, err = st.Backend.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 200})
-		return err
-	}, func(err error) {
-		if s.MessagesLoading[threadID] != load {
-			return // a newer load, or one still to come, has newer messages
-		}
-		delete(s.MessagesLoading, threadID)
-		delete(s.messagesError, threadID)
-		if st.HubEpoch() != epoch {
-			return // from another hub
-		}
-		if err == nil {
-			delete(s.MessagesFailures, threadID)
-			delete(s.MessagesRetryAfter, threadID)
-			s.MessagesLoaded[threadID] = true
-			s.messagesCopy[threadID] = res.Cached
-			if st.UpToDate(threadID, res) {
-				noteEarlierMessages(st, threadID, res)
-			} else {
-				st.ApplyMessageList(threadID, res)
-			}
-			hydrateMobileThreadVisuals(st, threadID)
-		} else if errors.Is(err, state.ErrBackendUnavailable) {
-			// It loads again by itself once the hub is back.
-			s.MessagesLoaded[threadID] = true
-			s.messagesError[threadID] = loadErrorText(err)
-		} else {
-			s.messagesError[threadID] = loadErrorText(err)
-			failures := s.MessagesFailures[threadID] + 1
-			s.MessagesFailures[threadID] = failures
-			backoff := min(2*time.Second<<min(failures-1, 4), 30*time.Second)
-			s.MessagesRetryAfter[threadID] = time.Now().Add(backoff)
-			if failures >= 3 {
-				s.MessagesLoaded[threadID] = true
-			}
-		}
-		st.Touch(state.DomainMessages, state.DomainData)
-	})
-}
-
-// loadErrorText says why messages couldn't be loaded, without the network's
-// details.
-func loadErrorText(err error) string {
-	switch {
-	case errors.Is(err, state.ErrBackendUnavailable):
-		return "The app isn't connected to the hub."
-	case errors.Is(err, client.ErrConnectionLost):
-		return "The app lost its connection to the hub."
-	case errors.Is(err, context.DeadlineExceeded):
-		return "The hub didn't answer in time."
-	}
-	return err.Error()
-}
-
-// loadingChat reports whether the messages of threadID are still to come. It is
-// false once loading them has failed.
-func (s *Shell) loadingChat(st *state.AppState, threadID string) bool {
-	if threadID == "" || state.IsPendingLaunchID(threadID) {
-		return false
-	}
-	if st.ThreadBoatStatus(threadID).DeferReads {
-		return s.HubCacheLoading[threadID]
-	}
-	return s.MessagesLoading[threadID] != 0 || !s.MessagesLoaded[threadID] && s.MessagesFailures[threadID] == 0
-}
-
-// noteEarlierMessages keeps what a latest page without news says about earlier
-// messages, unless older pages are here already and know better.
-func noteEarlierMessages(st *state.AppState, threadID string, res protocol.MessageListResult) {
-	if res.HasMore && len(st.MessagesFor(threadID)) <= 200 {
-		st.NoteEarlierMessages(threadID)
-	}
+	return h
 }
 
 // bindMarkdownTheme keeps the markdown of the screen being built in the app's
@@ -474,65 +348,25 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 	}).Key("mobile-setup-card-" + pl.ID)
 }
 
-// historyProblem is why a chat may lack messages.
-type historyProblem struct {
-	boat   state.BoatStatus // of a machine that messages can't be read from now
-	failed string           // why the last load failed
-	away   string           // the machine that couldn't be reached, so that these are saved messages
-	busy   bool             // messages load
-	saved  bool             // the chat has something of its history, not just what runs
-}
-
-func (s *Shell) historyProblem(st *state.AppState, threadID string) historyProblem {
+// historyNotice is why the chat of threadID may lack messages.
+func (s *Shell) historyNotice(st *state.AppState, threadID string) chat.Notice {
 	_ = st.Track(state.DomainThreads, state.DomainData, state.DomainMessages, state.DomainConnection)
-	if _, ok := chatThread(st, threadID); !ok || state.IsPendingLaunchID(threadID) {
-		return historyProblem{}
-	}
-	saved := len(st.MessagesFor(threadID)) > 0 || len(st.ActiveTurnItems[threadID]) > 0
-	if boat := st.ThreadBoatStatus(threadID); boat.DeferReads {
-		return historyProblem{boat: boat, saved: saved}
-	}
-	p := historyProblem{failed: s.messagesError[threadID], busy: s.MessagesLoading[threadID] != 0, saved: saved}
-	if p.failed == "" && s.messagesCopy[threadID] {
-		p.away = "The machine"
-		if th, ok := chatThread(st, threadID); ok {
-			p.away = nonEmpty(st.HostDisplayName(th.HostID), p.away)
-		}
-	}
-	return p
+	st.TrackThreadMessages(threadID)
+	return s.history(st, threadID).Notice()
 }
 
-func (p historyProblem) why() string {
-	if p.failed == "" && p.away != "" {
-		return p.away + " can't be reached right now."
+// historyAction is the button that may bring the messages n says are missing,
+// or nil.
+func historyAction(st *state.AppState, s *Shell, threadID string, n chat.Notice, compact bool) func() {
+	if n.Action == "" {
+		return nil
 	}
-	return p.failed
-}
-
-// action is the button that may solve p, or nil.
-func (p historyProblem) action(st *state.AppState, s *Shell, threadID string, compact bool) func() {
-	key, label, do := "mobile-chat-reload", "Try again", func() {
-		if s.MessagesLoading[threadID] != 0 {
-			return // another load would discard what this one brings
-		}
-		ensureThreadMessages(st, s, threadID, true)
-		st.Touch(state.DomainMessages)
-	}
-	if p.boat.DeferReads {
-		if !p.boat.CanWake && !p.boat.CanConnect {
-			return nil
-		}
-		key, label, do = "mobile-chat-wake", "Wake machine", func() {
-			if th, ok := chatThread(st, threadID); ok {
-				thread.WakeBoatHost(st, th.HostID)
-			}
-		}
-		if p.boat.CanConnect {
-			label = "Reconnect"
-		}
+	key, do := "mobile-chat-reload", s.history(st, threadID).TryAgain
+	if n.HostID != "" {
+		key, do = "mobile-chat-wake", func() { thread.WakeBoatHost(st, n.HostID) }
 	}
 	return func() {
-		Button(key, ButtonSpec{Variant: ButtonTonal, Compact: compact, Label: label, Loading: p.busy, Disabled: p.busy}).OnClick(func() {
+		Button(key, ButtonSpec{Variant: ButtonTonal, Compact: compact, Label: n.Action, Loading: n.Busy, Disabled: n.Busy}).OnClick(func() {
 			mygo.Haptics.Light()
 			do()
 		})
@@ -542,59 +376,37 @@ func (p historyProblem) action(st *state.AppState, s *Shell, threadID string, co
 // renderNoMessages shows a chat without messages: why they aren't here if the
 // thread may have some, and otherwise the greeting of a new chat.
 func renderNoMessages(st *state.AppState, s *Shell, threadID string) {
-	ui.DynamicOn(func() historyProblem { return s.historyProblem(st, threadID) }, func(p historyProblem) {
-		switch {
-		case p.boat.DeferReads:
-			EmptyState(theme.EmptyStateSpec{Icon: p.boat.Icon(), Title: p.boat.Label, Body: p.boat.Detail, Action: p.action(st, s, threadID, false)})
-		case p.failed != "" || p.away != "":
-			EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "The messages couldn't be loaded", Body: p.why(), Action: p.action(st, s, threadID, false)})
-		default:
+	ui.DynamicOn(func() chat.Notice { return s.historyNotice(st, threadID) }, func(n chat.Notice) {
+		if n.Title == "" {
 			renderChatEmpty(st, s, threadID)
+			return
 		}
+		EmptyState(theme.EmptyStateSpec{Icon: n.Icon, Title: n.Title, Body: n.Detail, Action: historyAction(st, s, threadID, n, false)})
 	})
 }
 
 // renderHistoryNotice says over a chat that shows something why newer messages
-// may be missing. Without the hub it says nothing: the connection comes back by
-// itself, and the chat then loads.
+// may be missing.
 func renderHistoryNotice(st *state.AppState, s *Shell, threadID string) {
-	ui.DynamicOn(func() historyProblem {
-		p := s.historyProblem(st, threadID)
-		if st.Connection != state.ConnConnected {
-			return historyProblem{}
-		}
-		return p
-	}, func(p historyProblem) {
-		icon, title, detail, tone := "exclamationmark.triangle", "Newer messages couldn't be loaded", p.why(), theme.ToneWarning
-		if !p.saved {
-			title = "The messages couldn't be loaded"
-		}
-		switch {
-		case p.boat.DeferReads && p.boat.IsSleeping() && p.boat.CanWake && p.saved:
-			icon, title, detail, tone = p.boat.Icon(), "Asleep, showing saved messages", "", theme.ToneNeutral
-		case p.boat.DeferReads:
-			icon, title, detail, tone = p.boat.Icon(), p.boat.Label, p.boat.Detail, p.boat.Tone
-		case p.failed != "", p.away != "" && !p.saved:
-		case p.away != "":
-			icon, title, tone = "cloud", "Showing saved messages", theme.ToneNeutral
-		default:
+	ui.DynamicOn(func() chat.Notice { return s.historyNotice(st, threadID) }, func(n chat.Notice) {
+		if n.Title == "" {
 			return
 		}
 		ui.Row().Key("mobile-history-notice-"+threadID).
 			Style(
 				mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(6, ScreenMargin),
 				mygostyle.Align(mygostyle.Center), mygostyle.Gap(10), mygostyle.NoShrink(true),
-				mygostyle.Background(func() mygostyle.Color { return theme.Current().Tone(tone).Soft }),
+				mygostyle.Background(func() mygostyle.Color { return theme.Current().Tone(n.Tone).Soft }),
 			).
 			Children(func() {
-				theme.Icon(icon, 16, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+				theme.Icon(n.Icon, 16, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
-					Label(MetaStrong, title, mygostyle.Color{})
-					if detail != "" {
-						Label(Meta, detail, mygostyle.Color{}).Style(mygostyle.MaxLines(2))
+					Label(MetaStrong, n.Title, mygostyle.Color{})
+					if n.Detail != "" {
+						Label(Meta, n.Detail, mygostyle.Color{}).Style(mygostyle.MaxLines(2))
 					}
 				})
-				if act := p.action(st, s, threadID, true); act != nil {
+				if act := historyAction(st, s, threadID, n, true); act != nil {
 					act()
 				}
 			})

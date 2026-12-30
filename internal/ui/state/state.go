@@ -344,7 +344,7 @@ type AppState struct {
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
 	hostStreamSeq  map[string]uint64 // the same for hosts that are back, see ThreadStreamSeq
-	heldText       map[string][]textPiece // pieces of replies that wait, by message
+	heldText       map[string]*heldText // pieces of replies that wait, by message
 	textGaps       map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.
@@ -432,11 +432,11 @@ type AppState struct {
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
 	prefsSaveMu             sync.Mutex
-	pendingPrefs            *protocol.AppPreferences
-	pendingPrefsDone        []func(error)
+	pendingPrefs            *prefsSave
 	prefsSeq                atomic.Uint64            // saves begun and ended
 	hubPrefs                *protocol.AppPreferences // what the hub has, as far as known
 	prefsSaving             bool
+	prefsAwaited            bool // See AwaitHubPreferences.
 	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
 	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
 	OnOpenWorkspaceFile func(threadID, path string, line int) string

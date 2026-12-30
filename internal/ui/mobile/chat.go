@@ -29,6 +29,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 	c := ui.Current()
 	s.ensureMarkdownLinks(st)
 	s.bindMarkdownTheme(st)
+	s.history(st, threadID).Watch()
 
 	type historyState struct{ working, deferred bool }
 	ui.Watch(func() historyState {
@@ -39,7 +40,6 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 		if threadID == "" {
 			return
 		}
-		ensureThreadMessages(st, s, threadID, false)
 		if cur.deferred {
 			return
 		}

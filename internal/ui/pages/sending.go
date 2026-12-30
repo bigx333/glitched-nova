@@ -105,14 +105,3 @@ func filterGoesWith(st *state.AppState, filter *ui.Signal[string], there func(st
 		}
 	})
 }
-
-// withNewest puts what was just made in front of a list, once: the hub may
-// have told of it before it answered.
-func withNewest[T any](list []T, made T, id func(T) string) []T {
-	out := slices.Clone(list)
-	if i := slices.IndexFunc(out, func(x T) bool { return id(x) == id(made) }); i >= 0 {
-		out[i] = made
-		return out
-	}
-	return append([]T{made}, out...)
-}

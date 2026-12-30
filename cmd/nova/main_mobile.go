@@ -79,6 +79,7 @@ func main() {
 
 		backend := newClientBackend(nil)
 		st := state.NewAppState(backend)
+		st.AwaitHubPreferences()
 		st.ActiveHub = state.HubProfileView{}
 		st.Connection = state.ConnDisconnected
 

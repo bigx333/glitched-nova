@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func TestPRAutopilotGraphQLAndCommentOnlyReview(t *testing.T) {
@@ -35,7 +36,7 @@ exit 1
 fi
 cat > "$TEST_DIR/summary"
 `
-	writeScript(t, bin, script)
+	testscript.Write(t, bin, script)
 	ctx := context.Background()
 	c := NewPullsClient(nil, WithGHBinary(bin))
 	o, err := c.Observe(ctx, "org/repo", 5)
