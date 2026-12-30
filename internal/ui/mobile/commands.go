@@ -29,7 +29,7 @@ func (s *Shell) setDraftText(text string) {
 
 // phoneCommands are the slash commands that do something on the phone. /shell
 // opens what it doesn't have.
-var phoneCommands = []string{"/compact", "/clear", "/diff", "/files", "/review", "/fork", "/rollback"}
+var phoneCommands = []string{"/compact", "/clear", "/plan", "/diff", "/files", "/review", "/fork", "/rollback"}
 
 // slashMatches are the commands and skills that start with prefix.
 func slashMatches(st *state.AppState, threadID, prefix string) []thread.SlashCommand {
@@ -46,6 +46,10 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 	}
 	cmd := strings.ToLower(fields[0])
 	if cmd == "/clear" {
+		return true
+	}
+	if cmd == "/plan" {
+		s.togglePlan(st, threadID)
 		return true
 	}
 	if threadID == "" {
@@ -79,6 +83,20 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 		return false
 	}
 	return true
+}
+
+// togglePlan begins or ends the plan mode of a chat, or of the new one if
+// threadID is "".
+func (s *Shell) togglePlan(st *state.AppState, threadID string) {
+	if s.DraftSettingsOf != "" { // They are of the thread that was open.
+		s.draftBeforePlan = ""
+	}
+	before := s.draftBeforePlan
+	if p, ok := thread.TogglePlan(st, threadID, s.newThreadParams(st).PermissionMode, &before); ok {
+		th, _ := chatThread(st, threadID)
+		changeThreadSettings(st, s, th, p)
+		s.draftBeforePlan = before
+	}
 }
 
 // draftLinks are the threads that the draft links. ok is false, and the user

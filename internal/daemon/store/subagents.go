@@ -162,7 +162,7 @@ func (s *Store) ReviseSubagentDraft(ctx context.Context, t protocol.Thread, prom
 		}
 		res, err = writer.Transaction(ctx, []sqlite.Statement{
 			{SQL: `UPDATE subagent_states SET prompt=?,updated_at=? WHERE thread_id=? AND started_at IS NULL`, Args: []any{prompt, now, t.ID}},
-			{SQL: `UPDATE threads SET title=?,provider_id=?,model_id=?,effort=?,permission_mode=?,updated_at=? WHERE id=? AND changes()=1`,
+			{SQL: `UPDATE threads SET title=?,provider_id=?,model_id=?,effort=?,permission_mode=?,access_before_plan='',updated_at=? WHERE id=? AND changes()=1`,
 				Args: []any{t.Title, t.ProviderID, t.ModelID, string(t.Effort), string(t.PermissionMode), now, t.ID}},
 		})
 		return err
@@ -184,7 +184,7 @@ func SubagentStartProjections(t protocol.Thread, d SubagentState, now time.Time)
 		{SQL: `UPDATE threads SET worktree_path=?,worktree_mode=?,branch=? WHERE id=?`, Args: []any{t.WorktreePath, t.WorktreeMode, t.Branch, t.ID}},
 	}
 	if d.Placement == protocol.SubagentPlacementShared {
-		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE threads SET permission_mode=? WHERE id=?`, Args: []any{string(protocol.PermissionPlan), t.ID}})
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE threads SET permission_mode=?,access_before_plan='' WHERE id=?`, Args: []any{string(protocol.PermissionPlan), t.ID}})
 	}
 	if d.Placement == protocol.SubagentPlacementFresh {
 		stmts = append(stmts, sqlite.Statement{SQL: `INSERT INTO subagent_publications(thread_id,repo_full_name) VALUES(?,?)`, Args: []any{t.ID, d.RepoFullName}})

@@ -267,6 +267,17 @@ func renderSkill(st *state.AppState, s *Shell, id string) {
 
 // enabledSwitch is the switch of a skill or an MCP server.
 func enabledSwitch(label string, enabled, busy func() bool, toggle func()) {
+	Group(func() {
+		RowSeparator(ScreenMargin)
+		kitRow("mobile-explore-enabled", "Enabled", "", func() {
+			switchOf(label, enabled, toggle).Key("mobile-explore-switch").Disabled(busy)
+		})
+	})
+}
+
+// switchOf is a switch that shows what enabled says, also when a toggle is
+// refused.
+func switchOf(label string, enabled func() bool, toggle func()) ui.Element {
 	on := ui.NewSignal(enabled())
 	ui.Watch(enabled, func(v, _ bool) { on.Set(v) })
 	ui.Watch(on.Get, func(v, _ bool) {
@@ -275,12 +286,7 @@ func enabledSwitch(label string, enabled, busy func() bool, toggle func()) {
 			on.Set(enabled()) // It may be refused right away.
 		}
 	})
-	Group(func() {
-		RowSeparator(ScreenMargin)
-		kitRow("mobile-explore-enabled", "Enabled", "", func() {
-			umobile.Switch(on, label).Key("mobile-explore-switch").Disabled(busy)
-		})
-	})
+	return umobile.Switch(on, label)
 }
 
 // scopePicker chooses where a skill applies.
