@@ -198,11 +198,9 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if err := s.store.DeleteProject(ctx, p.ID, false); err != nil {
 			return nil, err
 		}
-		// The store has turned the sync with GitHub off. This ends a run of it.
-		if err := s.issueSync.Stop(ctx, p.ID); err != nil {
-			return nil, err
-		}
-		s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintDelete, p.ID, protocol.HintScopes{ProjectID: p.ID})
+		// It is gone now, so nothing from here on may fail or wait.
+		s.issueSync.Archived(p.ID)
+		s.engine.EmitHint(context.WithoutCancel(ctx), protocol.TableProjects, protocol.HintDelete, p.ID, protocol.HintScopes{ProjectID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 
 	case protocol.MethodProjectRestore:
