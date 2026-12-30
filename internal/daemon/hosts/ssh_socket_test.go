@@ -115,18 +115,16 @@ func TestEndedTunnelLeadsNowhere(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	// Nothing stays in the temporary folder.
-	if _, err := os.Stat(a.Socket); !os.IsNotExist(err) {
-		t.Errorf("the socket of the ended tunnel: %v", err)
-	}
-	dir := filepath.Dir(b.Socket)
-	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
-		t.Errorf("the folder of the sockets: %v, %v", info, err)
+	if info, err := os.Stat(filepath.Dir(b.Socket)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("the folder of the socket: %v, %v", info, err)
 	}
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Errorf("the folder after Close: %v", err)
+	for _, ended := range []hosts.TunnelInfo{a, b} {
+		if _, err := os.Stat(filepath.Dir(ended.Socket)); !os.IsNotExist(err) {
+			t.Errorf("the folder of an ended tunnel: %v", err)
+		}
 	}
 }
 
@@ -201,8 +199,15 @@ func TestCloseEndsAnOpen(t *testing.T) {
 			t.Fatal("ssh didn't start")
 		}
 	}
-	if err := m.Close(); err != nil {
-		t.Fatal(err)
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second): // half the life of the fake ssh
+		t.Fatal("Close waits for the ssh process")
 	}
 	if syscall.Kill(pid(), 0) == nil {
 		t.Error("the ssh process still runs after Close")

@@ -23,6 +23,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/unixpeer"
 )
 
 const (
@@ -152,7 +153,6 @@ type SSHTunnelManager struct {
 	ctx     context.Context // until Close
 	cancel  context.CancelFunc
 	opening sync.WaitGroup
-	dir     string // of the sockets, once there was one
 	tunnels map[string]*activeTunnel
 }
 
@@ -286,7 +286,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		m.mu.Unlock()
 	}
 
-	socket, host, err := m.newSocket(cfg.Target)
+	socket, host, err := newSocket(cfg.Target)
 	if err != nil {
 		return TunnelInfo{}, fmt.Errorf("ssh tunnel: make a local socket: %w", err)
 	}
@@ -305,7 +305,10 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	stderrBuf := newCappedBuffer(maxSSHStderrBytes)
 	cmd.Stderr = stderrBuf
 
+	cmd.WaitDelay = time.Second // A child of ssh can hold on to stderr.
+
 	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(filepath.Dir(socket))
 		return TunnelInfo{}, fmt.Errorf("ssh tunnel: start %s: %w", m.sshBin, err)
 	}
 
@@ -329,7 +332,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 
 	go func() {
 		at.waitErr = cmd.Wait()
-		_ = os.Remove(socket) // ssh leaves it.
+		_ = os.RemoveAll(filepath.Dir(socket)) // ssh leaves it.
 		close(at.doneCh)
 	}()
 
@@ -434,9 +437,6 @@ func (m *SSHTunnelManager) Close() error {
 		}
 	}
 	m.opening.Wait()
-	if m.dir != "" {
-		_ = os.RemoveAll(m.dir)
-	}
 	return firstErr
 }
 
@@ -447,25 +447,14 @@ func sameSSHConfig(a, b protocol.HostSSHConfig) bool {
 		a.RemotePort == b.RemotePort
 }
 
-// newSocket returns the path for the socket of a new tunnel to target, and the
-// tunnel's address. Neither is ever used again, so what was meant for a tunnel
-// that has ended can't get to another one.
-func (m *SSHTunnelManager) newSocket(target string) (path, host string, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
-		return "", "", errors.New("ssh tunnel manager closed")
-	}
-	// Chmod fails if the folder was cleaned up, or if it isn't ours.
-	if m.dir == "" || os.Chmod(m.dir, 0o700) != nil {
-		// Not in $TMPDIR: a socket's path has at most 103 bytes on macOS, ssh reads
-		// some characters in it, and nobody else can replace a folder in /tmp.
-		if m.dir, err = os.MkdirTemp("/tmp", "nova-ssh-"); err != nil {
-			return "", "", err
-		}
-	}
-	id := strings.ToLower(rand.Text())[:16]
-	return filepath.Join(m.dir, id), id + "." + client.SSHAddress(target), nil
+// newSocket returns the path for the socket of a new tunnel to target, in a
+// folder of its own, and the tunnel's address. That is never used again, so what
+// was meant for a tunnel that has ended can't get to another one.
+func newSocket(target string) (path, host string, err error) {
+	// Not in $TMPDIR: a socket's path has at most 103 bytes on macOS, ssh reads
+	// some characters in it, and others could replace the folder there.
+	dir, err := os.MkdirTemp("/tmp", "nova-ssh-")
+	return filepath.Join(dir, "s"), strings.ToLower(rand.Text()) + "." + client.SSHAddress(target), err
 }
 
 // roundTripper sends what is for a tunnel's address through its socket, without
@@ -487,8 +476,13 @@ func (m *SSHTunnelManager) roundTripper(base http.RoundTripper) http.RoundTrippe
 			}
 			m.mu.Unlock()
 			if socket != "" {
-				if conn, err := new(net.Dialer).DialContext(ctx, "unix", socket); err == nil || ctx.Err() != nil {
-					return conn, err
+				conn, err := new(net.Dialer).DialContext(ctx, "unix", socket)
+				if err == nil && unixpeer.SameUser(conn) == nil {
+					return conn, nil
+				} else if err == nil { // Somebody took the path after a cleanup of /tmp.
+					_ = conn.Close()
+				} else if ctx.Err() != nil {
+					return nil, err
 				}
 			}
 			return nil, errors.New("the ssh tunnel has ended")

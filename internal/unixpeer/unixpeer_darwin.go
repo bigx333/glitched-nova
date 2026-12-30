@@ -1,6 +1,6 @@
-//go:build linux
+//go:build darwin
 
-package browsermcp
+package unixpeer
 
 import (
 	"errors"
@@ -10,8 +10,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// verifyPeer ensures a caller on the Unix domain socket belongs to the same OS user.
-func verifyPeer(conn net.Conn) error {
+// SameUser ensures the other end of a Unix domain socket belongs to the same OS user.
+func SameUser(conn net.Conn) error {
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {
 		return nil
@@ -23,7 +23,7 @@ func verifyPeer(conn net.Conn) error {
 	var uid uint32
 	var sockErr error
 	if err := raw.Control(func(fd uintptr) {
-		cred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		cred, err := unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
 		if err != nil {
 			sockErr = err
 			return
@@ -36,7 +36,7 @@ func verifyPeer(conn net.Conn) error {
 		return sockErr
 	}
 	if int(uid) != os.Getuid() {
-		return errors.New("browser: unauthorized peer")
+		return errors.New("the other end of the socket belongs to another user")
 	}
 	return nil
 }
