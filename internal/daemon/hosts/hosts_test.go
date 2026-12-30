@@ -30,18 +30,18 @@ import (
 
 // TestSSHHelperProcess acts as a deterministic mock `ssh -N -L` subprocess when
 // invoked by TestSSHTunnelManager via os.Args[0] with GO_WANT_SSH_HELPER=1.
-// It listens on 127.0.0.1:<localPort> and proxies TCP to 127.0.0.1:<remotePort>.
+// It listens on the local socket and proxies TCP to 127.0.0.1:<remotePort>.
 func TestSSHHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_SSH_HELPER") != "1" {
 		return
 	}
-	localPort := os.Getenv("NOVA_TEST_LOCAL_PORT")
+	socket := os.Getenv("NOVA_TEST_LOCAL_SOCKET")
 	remotePort := os.Getenv("NOVA_TEST_REMOTE_PORT")
-	if localPort == "" || remotePort == "" {
-		fmt.Fprintln(os.Stderr, "missing local or remote port")
+	if socket == "" || remotePort == "" {
+		fmt.Fprintln(os.Stderr, "missing local socket or remote port")
 		os.Exit(2)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:"+localPort)
+	ln, err := net.Listen("unix", socket)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "listen failed: %v\n", err)
 		os.Exit(3)
@@ -70,7 +70,7 @@ func TestSSHHelperProcess(t *testing.T) {
 
 func TestSSHTunnelManager(t *testing.T) {
 	// 1. Verify standard OpenSSH argument generation.
-	args := hosts.BuildSSHArgs(34567, protocol.HostSSHConfig{
+	args := hosts.BuildSSHArgs("/tmp/nova-ssh-1/abc", protocol.HostSSHConfig{
 		Target:          "dev@gpu-box",
 		Port:            2222,
 		IdentityFile:    "/tmp/id_ed25519",
@@ -81,12 +81,14 @@ func TestSSHTunnelManager(t *testing.T) {
 	for _, want := range []string{
 		"-N",
 		"-o BatchMode=yes",
-		"-o ExitOnForwardFailure=yes",
+		"-o ExitOnForwardFailure=no",
+		"-o ControlMaster=no",
+		"-o ControlPath=none",
 		"-o ServerAliveInterval=15",
 		"-o ServerAliveCountMax=3",
 		"-p 2222",
 		"-i /tmp/id_ed25519",
-		"-L 127.0.0.1:34567:127.0.0.1:27480",
+		"-L /tmp/nova-ssh-1/abc:127.0.0.1:27480",
 		"dev@gpu-box",
 	} {
 		if !strings.Contains(joined, want) {
@@ -115,16 +117,16 @@ func TestSSHTunnelManager(t *testing.T) {
 	_, _ = fmt.Sscanf(remotePortStr, "%d", &remotePort)
 
 	// Configure SSHTunnelManager to run our Go helper process acting as the TCP forwarder.
-	// Note: pass ports via a small shell wrapper script so each allocated ephemeral localPort
+	// Note: pass ports via a small shell wrapper script so each new socket
 	// is forwarded cleanly without global env races.
 	helperScript := filepath.Join(t.TempDir(), "mock-ssh.sh")
-	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport NOVA_TEST_LOCAL_PORT=\"$1\"\nexport NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
+	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport NOVA_TEST_LOCAL_SOCKET=\"$1\"\nexport NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
 	testscript.Write(t, helperScript, scriptBody)
 
 	mgr := hosts.NewSSHTunnelManager(
 		hosts.WithSSHBinary(helperScript),
-		hosts.WithSSHArgsBuilder(func(localPort int, cfg protocol.HostSSHConfig) []string {
-			return []string{fmt.Sprintf("%d", localPort), fmt.Sprintf("%d", cfg.RemotePort)}
+		hosts.WithSSHArgsBuilder(func(socket string, cfg protocol.HostSSHConfig) []string {
+			return []string{socket, fmt.Sprintf("%d", cfg.RemotePort)}
 		}),
 		hosts.WithSSHReadyTimeout(5*time.Second),
 	)
@@ -139,7 +141,7 @@ func TestSSHTunnelManager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SSHTunnelManager.Open: %v", err)
 	}
-	if info.LocalPort <= 0 || !info.KeepRemoteAlive {
+	if info.Socket == "" || !info.KeepRemoteAlive {
 		t.Fatalf("unexpected tunnel info: %+v", info)
 	}
 	if mgr.ActiveCount() != 1 {
@@ -147,7 +149,7 @@ func TestSSHTunnelManager(t *testing.T) {
 	}
 
 	// Verify real HTTP traffic flows through the tunnel!
-	resp, err := http.Get(info.HTTPURL + "/healthz")
+	resp, err := (&http.Client{Transport: mgr.RoundTripperForTest(nil)}).Get(info.HTTPURL + "/healthz")
 	if err != nil {
 		t.Fatalf("GET via SSH tunnel: %v", err)
 	}
@@ -167,8 +169,8 @@ func TestSSHTunnelManager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Open: %v", err)
 	}
-	if info2.LocalPort != info.LocalPort {
-		t.Fatalf("expected reused port %d, got %d", info.LocalPort, info2.LocalPort)
+	if info2.Socket != info.Socket {
+		t.Fatalf("expected reused socket %s, got %s", info.Socket, info2.Socket)
 	}
 
 	// Disconnect kills local tunnel process cleanly while keeping remote server alive.
@@ -872,13 +874,13 @@ func TestWrongTokenSSHEndToEndAndPatchConflictWarning(t *testing.T) {
 	_, _ = fmt.Sscanf(peerPortStr, "%d", &peerPort)
 
 	helperScript := filepath.Join(t.TempDir(), "mock-ssh-e2e.sh")
-	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport NOVA_TEST_LOCAL_PORT=\"$1\"\nexport NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
+	scriptBody := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_SSH_HELPER=1\nexport NOVA_TEST_LOCAL_SOCKET=\"$1\"\nexport NOVA_TEST_REMOTE_PORT=\"$2\"\nexec %q -test.run=^TestSSHHelperProcess$\n", os.Args[0])
 	testscript.Write(t, helperScript, scriptBody)
 
 	sshMgr := hosts.NewSSHTunnelManager(
 		hosts.WithSSHBinary(helperScript),
-		hosts.WithSSHArgsBuilder(func(localPort int, cfg protocol.HostSSHConfig) []string {
-			return []string{fmt.Sprintf("%d", localPort), fmt.Sprintf("%d", cfg.RemotePort)}
+		hosts.WithSSHArgsBuilder(func(socket string, cfg protocol.HostSSHConfig) []string {
+			return []string{socket, fmt.Sprintf("%d", cfg.RemotePort)}
 		}),
 		hosts.WithSSHReadyTimeout(5*time.Second),
 	)
@@ -1279,7 +1281,7 @@ printf '%s\n' '{"BackendState":"Running","Self":{"ID":"self","HostName":"hub","D
 }
 
 func TestBuildSSHArgsIncludesDoubleDashAndRejectsLeadingDash(t *testing.T) {
-	args := hosts.BuildSSHArgs(34567, protocol.HostSSHConfig{
+	args := hosts.BuildSSHArgs("/tmp/nova-ssh-1/abc", protocol.HostSSHConfig{
 		Target:       "user@host.example.com",
 		Port:         2222,
 		IdentityFile: "/tmp/id_ed25519",

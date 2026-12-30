@@ -21,6 +21,7 @@ import (
 
 	"glitched-nova/internal/cliflags"
 	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/unixpeer"
 )
 
 // The bridge is how the server reaches the app: a unix socket in the
@@ -296,7 +297,7 @@ func provenThread(dir string, req bridgeRequest) (string, error) {
 
 func answer(conn net.Conn, dir, expectedToken string, call Call) {
 	defer conn.Close()
-	if err := verifyPeer(conn); err != nil {
+	if err := unixpeer.SameUser(conn); err != nil {
 		_ = json.NewEncoder(conn).Encode(bridgeReply{Error: err.Error()})
 		return
 	}
