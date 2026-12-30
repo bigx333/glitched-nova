@@ -68,6 +68,7 @@ func initFallbacks() {
 			"minus":                             parse(`<line x1="3.5" y1="8" x2="12.5" y2="8"/>`),
 			"stop.fill":                         parse(`<rect x="4" y="4" width="8" height="8" rx="1.5"/>`),
 			"exclamationmark.square.fill":       parse(`<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><line x1="8" y1="5" x2="8" y2="8.5"/><line x1="8" y1="10.7" x2="8" y2="11"/>`),
+			"arrow.clockwise":                    parse(`<path d="M13 8a5 5 0 1 1-1.5-3.5L13 6"/><polyline points="13 3 13 6 10 6"/>`),
 			"arrow.right":                        parse(`<line x1="3" y1="8" x2="13" y2="8"/><polyline points="9 4 13 8 9 12"/>`),
 			"clock":                              parse(`<circle cx="8" cy="8" r="5.5"/><polyline points="8 5 8 8 10.5 9.5"/>`),
 			"sun.max":                            parse(`<circle cx="8" cy="8" r="3"/><line x1="8" y1="1.8" x2="8" y2="3.2"/><line x1="8" y1="12.8" x2="8" y2="14.2"/><line x1="1.8" y1="8" x2="3.2" y2="8"/><line x1="12.8" y1="8" x2="14.2" y2="8"/><line x1="3.6" y1="3.6" x2="4.6" y2="4.6"/><line x1="11.4" y1="11.4" x2="12.4" y2="12.4"/><line x1="12.4" y1="3.6" x2="11.4" y2="4.6"/><line x1="4.6" y1="11.4" x2="3.6" y2="12.4"/>`),
