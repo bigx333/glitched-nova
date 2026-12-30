@@ -252,7 +252,7 @@ func TestCorrectingCrewOnlyFromTheCaptainItSaw(t *testing.T) {
 	}
 	moved := put("Moved", gemini.ID, true) // Gemini has crew there now.
 	eventually(t, 10*time.Second, func() bool { l, err := hub.CrewLink(ctx, moved); return err == nil && l.CaptainID == gemini.ID }, "the hub didn't take over the move")
-	eventually(t, 10*time.Second, func() bool { return told(t, f.app, gemini.ID, "News of Moved") == 1 }, "its new Captain wasn't told")
+	f.waitTold(t, "News of Moved") // It was with Apollo for the hub.
 	for id, want := range map[string]string{moved: gemini.ID, foreign: "thr_of_another_hub"} {
 		if got := crewOn(id); got != want {
 			t.Errorf("%s is with %q, want %q", id, got, want)
@@ -273,8 +273,8 @@ func TestFailedAddDoesNotUndoARemoval(t *testing.T) {
 	f.spawn(t, mate)
 	gemini := f.newCaptain(t, "Gemini")
 	if _, err := vm.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `CREATE TRIGGER no_leave BEFORE DELETE ON crew_captains BEGIN SELECT RAISE(ABORT, 'away'); END`},
-		{SQL: `CREATE TRIGGER no_join BEFORE UPDATE ON crew_captains WHEN NEW.captain_id <> OLD.captain_id BEGIN SELECT RAISE(ABORT, 'away'); END`},
+		{SQL: `CREATE TRIGGER no_leave BEFORE DELETE ON crew_captains BEGIN SELECT json('away'); END`},
+		{SQL: `CREATE TRIGGER no_join BEFORE UPDATE ON crew_captains WHEN NEW.captain_id <> OLD.captain_id BEGIN SELECT json('away'); END`},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -431,23 +431,24 @@ func (f *crewFixture) waitAdding(t *testing.T, threadID string) {
 	}, "the add isn't written down before the machine has answered")
 }
 
-// The user takes a thread out of a crew while an agent's add of it is under way,
+// The user takes a thread out of a crew while an add of it is under way,
 // be it the first one or a repeated one.
 func TestRemovalDuringAnAddStands(t *testing.T) {
 	for _, repeated := range []bool{false, true} {
 		t.Run(fmt.Sprintf("repeated=%v", repeated), func(t *testing.T) {
 			ctx := t.Context()
-			f, agent, guest := addingFixture(t)
+			f, by, guest := addingFixture(t)
 			vm := f.vms[0].Store()
 			member := protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: guest}
 			if repeated {
-				if _, err := agent.CaptainCrewAdd(ctx, member); err != nil {
+				if _, err := by.CaptainCrewAdd(ctx, member); err != nil {
 					t.Fatal(err)
 				}
+				by = f.app // Of an agent's second add, the hub knows that it is done.
 			}
 			release := holdWrites(t, vm)
 			added, removed := make(chan error, 1), make(chan error, 1)
-			go func() { _, err := agent.CaptainCrewAdd(ctx, member); added <- err }()
+			go func() { _, err := by.CaptainCrewAdd(ctx, member); added <- err }()
 			f.waitAdding(t, guest)
 			go func() { _, err := f.app.CaptainCrewRemove(ctx, member); removed <- err }()
 			eventually(t, 10*time.Second, func() bool {
@@ -538,7 +539,9 @@ func TestAddWithoutAnAnswerIsCompleted(t *testing.T) {
 // The machine refuses only after the agent that asked has its answer.
 func TestCaptainHearsOfALateRefusal(t *testing.T) {
 	for what, change := range map[string]func(f *crewFixture, guest string) error{
-		"gone": func(f *crewFixture, guest string) error { return f.vms[0].Store().DeleteThread(context.Background(), guest) },
+		"gone": func(f *crewFixture, guest string) error {
+			return f.vms[0].Store().DeleteThread(context.Background(), guest)
+		},
 		"in another crew": func(f *crewFixture, guest string) error {
 			return f.vms[0].Store().JoinCrew(context.Background(), guest, store.CrewCaptain{CaptainID: "thr_of_another_hub"})
 		},

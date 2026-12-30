@@ -993,14 +993,16 @@ func (s *Server) dropStoppedCrew(threadID string) {
 
 // tellCaptainOfFailedStart stores the news that a crew thread won't start.
 func (s *Server) tellCaptainOfFailedStart(l protocol.Launch, p protocol.LaunchStartParams) {
-	text := "Starting this crew thread failed: " + l.Error + "\nIt can be retried in the app, or started again with crew_spawn."
+	s.tellCaptainOfFailure(fmt.Sprintf("launch:%s@%d", l.ID, l.Rev), store.CrewLink{ThreadID: p.Crew.ThreadID, CaptainID: p.Crew.CaptainID, Title: p.Title},
+		"Starting this crew thread failed: "+l.Error+"\nIt can be retried in the app, or started again with crew_spawn.", l.UpdatedAt)
+}
+
+func (s *Server) tellCaptainOfFailure(id string, l store.CrewLink, text string, at time.Time) {
 	raw, err := json.Marshal(orchestrator.CrewReportPayload{Message: &protocol.ThreadNotifyParams{
-		FromTitle: p.Title, State: "failed", Status: string(protocol.RunStatusFailed), Summary: text,
+		FromTitle: l.Title, State: "failed", Status: string(protocol.RunStatusFailed), Summary: text,
 	}})
 	if err != nil {
 		return
 	}
-	_ = s.store.ReceiveCrewReports(context.Background(), []store.CrewReport{{
-		ID: fmt.Sprintf("launch:%s@%d", l.ID, l.Rev), ThreadID: p.Crew.ThreadID, TargetID: p.Crew.CaptainID, Payload: raw, CreatedAt: l.UpdatedAt,
-	}})
+	_ = s.store.ReceiveCrewReports(context.Background(), []store.CrewReport{{ID: id, ThreadID: l.ThreadID, TargetID: l.CaptainID, Payload: raw, CreatedAt: at}})
 }
