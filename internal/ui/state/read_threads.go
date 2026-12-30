@@ -65,6 +65,7 @@ func (s *AppState) latest(t protocol.Thread) protocol.Thread {
 // calls it, as the lists may leave a thread out again.
 func (s *AppState) noteListed(threads []protocol.Thread) {
 	for i := range threads {
+		delete(s.read.deleted, threads[i].ID) // The hub has it, or has it again.
 		threads[i] = s.latest(threads[i])
 	}
 }
@@ -103,15 +104,9 @@ func (s *AppState) ForgetThread(id string) {
 	s.forgetRead(id)
 }
 
-// ThreadDeleted reports whether the thread was deleted and no list has it since,
+// ThreadDeleted reports whether the thread was deleted and no list had it since,
 // so that a late answer about it alone doesn't count.
-func (s *AppState) ThreadDeleted(id string) bool {
-	if !s.read.deleted[id] {
-		return false
-	}
-	_, listed := s.listedThread(id)
-	return !listed
-}
+func (s *AppState) ThreadDeleted(id string) bool { return s.read.deleted[id] }
 
 // readOf returns the records of ids.
 func (s *AppState) readOf(ids []string) []protocol.Thread {

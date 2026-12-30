@@ -53,6 +53,11 @@ func TestListedThreadIsNotDeleted(t *testing.T) {
 		if got, ok := s.KnownThread(th.ID); !ok || got.Title != "new" {
 			t.Errorf("a listed %s doesn't change: %+v", kind, got)
 		}
+		show(nil) // It is one of too many, or its machine doesn't answer.
+		s.UpsertThread(th)
+		if _, ok := s.KnownThread(th.ID); !ok {
+			t.Errorf("a %s that came back counts as deleted again", kind)
+		}
 	}
 }
 
