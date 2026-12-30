@@ -1,6 +1,7 @@
 package state
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -168,15 +169,21 @@ func (s *AppState) MachineAsleep(hostID string) bool {
 	if s.BoatHostStatus(hostID).DeferReads {
 		return true
 	}
+	stopped := func(vm string) bool {
+		vm = strings.ToLower(strings.TrimSpace(vm))
+		return vm == "stopped" || vm == "stopping"
+	}
+	// The sandboxes come apart from the hosts and can be newer.
+	if hostID != "" && slices.ContainsFunc(s.Sandboxes, func(sb protocol.SandboxInstance) bool {
+		return (sb.HostID == hostID || sb.ID == hostID) && stopped(sb.State)
+	}) {
+		return true
+	}
 	h, ok := s.HostByID(hostID)
 	if !ok || h.Kind != protocol.HostKindSandbox && h.Transport != protocol.HostTransportSandbox {
 		return false
 	}
-	vm := ""
-	if h.Sandbox != nil {
-		vm = strings.ToLower(strings.TrimSpace(h.Sandbox.SandboxState))
-	}
-	return h.Status == protocol.HostStatusStopped || vm == "stopped" || vm == "stopping"
+	return h.Status == protocol.HostStatusStopped || h.Sandbox != nil && stopped(h.Sandbox.SandboxState)
 }
 
 // SandboxStatus returns the live lifecycle badge for any managed sandbox host

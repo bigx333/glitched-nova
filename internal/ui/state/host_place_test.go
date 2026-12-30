@@ -140,4 +140,19 @@ func TestMachineAsleep(t *testing.T) {
 			t.Errorf("%q asleep: %v, want %v", id, got, want)
 		}
 	}
+
+	// The list of sandboxes can say it before the hosts do.
+	for _, sb := range []protocol.SandboxInstance{{ID: "sb", HostID: "h-docker"}, {ID: "h-docker"}} {
+		for vm, want := range map[string]bool{"stopped": true, "stopping": true, "running": false} {
+			sb.ProviderID, sb.State = protocol.SandboxProviderDocker, vm
+			st.Sandboxes = []protocol.SandboxInstance{{ID: "other", State: "stopped"}, sb}
+			if got := st.MachineAsleep("h-docker"); got != want {
+				t.Errorf("sandbox %+v: asleep %v, want %v", sb, got, want)
+			}
+		}
+	}
+	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb", HostID: "d-stopped", State: "running"}}
+	if !st.MachineAsleep("d-stopped") {
+		t.Error("a stopped host counts as awake")
+	}
 }
