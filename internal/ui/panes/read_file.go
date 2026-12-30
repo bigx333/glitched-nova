@@ -35,7 +35,7 @@ func paneFileName(tab state.PaneTab) string {
 // a drive file, or a file of the workspace at rootPath on hostID. Call it on
 // the UI thread, and the function it returns off it.
 func newPaneFileReader(st *state.AppState, threadID string, tab state.PaneTab, hostID, rootPath string) func(context.Context) paneFileContent {
-	backend := st.Backend
+	backend := st.PinHub() // the file is one of this hub
 	isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 	// Files a crew member created live only in its own worktree until merged,
 	// so a relative path missing here may still open from a crew worktree.
