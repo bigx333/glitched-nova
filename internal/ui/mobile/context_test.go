@@ -71,6 +71,69 @@ func TestMobileContextMeter(t *testing.T) {
 	}
 }
 
+// The bar fits the sheet, which is narrower than a wide window.
+func TestMobileContextBarInAWideWindow(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) {
+		th.ContextUsage = &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25, CompactAtTokens: 200_000}
+	})
+	sh := NewShell()
+	sh.MessagesLoaded["th-1"] = true
+	tt := newPhoneTester(st, sh)
+	tt.Resize(900, 800)
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	tt.Frame()
+	tapByLabel(t, tt, "Context 50K / 200K (25%)")
+	advanceFrames(tt, 600*time.Millisecond)
+	compact := findRect(t, tt, "Compact") // as wide as what the sheet holds
+	bar, _ := tt.AccessByRole(ui.RoleMeter, "Context used")
+	end, _ := tt.AccessByRole(ui.RoleImage, "Auto-compact threshold")
+	if compact.W < 400 || bar.Bounds.X != compact.X || bar.Bounds.W != compact.W || end.Bounds.X+end.Bounds.W > compact.X+compact.W {
+		t.Errorf("the bar is at %+v, its threshold at %+v, the sheet's content at %+v", bar.Bounds, end.Bounds, compact)
+	}
+}
+
+// The sheet is of the chat it was opened in: it closes with it.
+func TestMobileContextSheetIsOfItsChat(t *testing.T) {
+	for name, leave := range map[string]func(*state.AppState, *Shell){
+		"another chat": func(st *state.AppState, sh *Shell) { sh.openThread(st, "th-2") },
+		"another hub": func(st *state.AppState, _ *Shell) {
+			threads := st.Threads
+			st.ResetForHubSwitch()
+			st.Threads = threads // It can have the same thread.
+			st.Touch(state.DomainThreads)
+		},
+	} {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.UpsertThread(protocol.Thread{ID: "th-2", Title: "Other"})
+		st.UpdateThreadCopies("th-1", func(th *protocol.Thread) {
+			th.ContextUsage = &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25}
+		})
+		sh := NewShell()
+		sh.MessagesLoaded["th-1"], sh.MessagesLoaded["th-2"] = true, true
+		tt := newPhoneTester(st, sh)
+		sh.openThread(st, "th-1")
+		tt.Frame()
+		tt.Frame()
+		tapByLabel(t, tt, "Context 50K / 200K (25%)")
+		advanceFrames(tt, 600*time.Millisecond)
+		at := findRect(t, tt, "Compact")
+		leave(st, sh)
+		tapRect(tt, at) // before the sheet has gone
+		advanceFrames(tt, 600*time.Millisecond)
+		if sh.anySheetOpen() {
+			t.Errorf("%s: the sheet is still open", name)
+		}
+		be.mu.Lock()
+		if slices.ContainsFunc(be.rpcCalls, func(c rpcCallRecord) bool { return c.Method == protocol.MethodThreadCompact }) {
+			t.Errorf("%s: a thread is compacted", name)
+		}
+		be.mu.Unlock()
+	}
+}
+
 func TestMobileLimitNotice(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) { th.ProviderID = "claude" })

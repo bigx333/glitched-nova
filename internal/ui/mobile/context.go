@@ -10,6 +10,13 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
+// contextTarget is the thread that the context sheet was opened for, on the hub
+// that it was opened on (HubEpoch).
+type contextTarget struct {
+	threadID string
+	hub      uint64
+}
+
 // renderContextButton shows how full the context of a thread is, below the
 // composer. A tap opens the details.
 func renderContextButton(st *state.AppState, s *Shell, threadID string) {
@@ -20,6 +27,7 @@ func renderContextButton(st *state.AppState, s *Shell, threadID string) {
 		Label(func() string { return "Context " + meter().HeaderValue }).
 		OnClick(func() {
 			mygo.Haptics.Selection()
+			s.contextOf.Set(contextTarget{threadID, st.HubEpoch()})
 			s.contextSheet.Set(true)
 		})
 	PressFill(btn, theme.Palette{}).Children(func() {
@@ -29,30 +37,42 @@ func renderContextButton(st *state.AppState, s *Shell, threadID string) {
 	})
 }
 
-// renderContextSheet shows what fills the context of the open chat, and lets
-// the agent compact it.
+// renderContextSheet shows what fills the context of the chat that it was opened
+// in, and lets the agent compact it. It closes when another chat opens, as from
+// a notification, or the hub changes.
 func renderContextSheet(st *state.AppState, s *Shell) {
-	size := ui.Current().Size()
-	width := func() float32 { return max(size.Get().Width-2*ScreenMargin, 0) }
+	left := func(of contextTarget) bool {
+		return of.hub != st.HubEpoch() || of.threadID != s.currentChatThreadID(st)
+	}
+	ui.Watch(func() bool {
+		_ = s.track()
+		_ = st.TrackAll()
+		return s.contextSheet.Get() && left(s.contextOf.Get())
+	}, func(gone, _ bool) {
+		if gone {
+			s.contextSheet.Set(false)
+		}
+	})
 	Sheet(s.contextSheet, SheetSpec{Detents: []float32{0.78}, Title: "Context"}, func() {
-		ui.DynamicOn(func() string {
-			_ = s.track()
-			_ = st.Track(state.DomainThreads)
-			return s.currentChatThreadID(st)
-		}, func(threadID string) {
-			if threadID == "" {
-				return
-			}
-			meter := thread.ContextMeterOf(st, threadID, width)
+		ui.DynamicOn(s.contextOf.Get, func(of contextTarget) {
+			var content ui.Element // The sheet is narrower than a wide window.
+			width := func() float32 { return content.Size().Get().Width }
+			meter := thread.ContextMeterOf(st, of.threadID, width)
 			ui.ScrollView().Key("mobile-context-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0)).Children(func() {
-				sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin), style.Gap(12)).Children(func() {
-					theme.Tabular(LabelBind(MetaStrong, func() string { return meter().HeaderValue }, style.Color{})).
-						Style(style.TextColor(func() style.Color { return meter().Ink }))
-					thread.ContextDetails(st, threadID, width, meter)
-					Button("mobile-context-compact", ButtonSpec{Label: "Compact"}).Style(style.Width(style.Fill)).OnClick(func() {
-						mygo.Haptics.Selection()
-						s.contextSheet.Set(false)
-						st.CompactThread(threadID, nil)
+				sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
+					content = ui.Column().Style(style.Width(style.Fill), style.Gap(12))
+					content.Children(func() {
+						theme.Tabular(LabelBind(MetaStrong, func() string { return meter().HeaderValue }, style.Color{})).
+							Style(style.TextColor(func() style.Color { return meter().Ink }))
+						thread.ContextDetails(st, of.threadID, width, meter)
+						Button("mobile-context-compact", ButtonSpec{Label: "Compact"}).Style(style.Width(style.Fill)).OnClick(func() {
+							s.contextSheet.Set(false)
+							if left(of) {
+								return
+							}
+							mygo.Haptics.Selection()
+							st.CompactThread(of.threadID, nil)
+						})
 					})
 				})
 			})

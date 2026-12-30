@@ -314,6 +314,7 @@ type Shell struct {
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
 	contextSheet       *ui.Signal[bool]
+	contextOf          *ui.Signal[contextTarget]
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
@@ -571,6 +572,7 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.contextSheet == nil {
 		s.contextSheet = ui.NewSignal(false)
+		s.contextOf = ui.NewSignal(contextTarget{})
 	}
 	if s.accessSheetSig == nil {
 		s.accessSheetSig = ui.NewSignal(s.AccessSheetOpen)
