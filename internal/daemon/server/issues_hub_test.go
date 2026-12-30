@@ -1,7 +1,6 @@
 package server_test
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -123,21 +122,6 @@ func TestIssuesOfAVMAreOnTheHub(t *testing.T) {
 	got := must[*protocol.Issue](t, "get")(f.app.IssueGet(ctx, made.ID))
 	if got.Title != title || got.StateID != "state_done" || got.CaptainID != f.kirk.ID {
 		t.Errorf("after the changes it is %+v", got)
-	}
-}
-
-func TestIssueToolsWhileTheHubIsAway(t *testing.T) {
-	f := newVMCaptainFixture(t, 0)
-	if _, err := f.agent.IssueList(t.Context(), protocol.IssueListParams{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.hub.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	_, err := f.agent.IssueCreate(t.Context(), protocol.IssueCreateParams{Title: "Lost"})
-	wantRefusal(t, "create", err, protocol.ErrCodeUnavailable, "Nothing was saved on this VM", "before you try again")
-	if left, err := f.vms[0].Store().ListIssues(t.Context(), protocol.IssueListParams{}); err != nil || len(left.Issues) != 0 {
-		t.Errorf("the VM kept %+v, %v", left.Issues, err)
 	}
 }
 

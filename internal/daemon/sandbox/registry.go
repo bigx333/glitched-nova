@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,10 @@ type Registry struct {
 	order     []protocol.SandboxProviderID
 	secrets   *SecretStore
 	boatOAuth *BoatOAuthManager
+	lastLogin atomic.Pointer[knownLogin]
+
+	// Logins keeps which login each sandbox was made with. Nil skips the check.
+	Logins LoginRecords
 
 	// AllowBaseEnvInTests opts in to opportunistic base image / snapshot
 	// preparation in Registry.Create during `go test` runs.
@@ -308,7 +313,9 @@ func (r *Registry) List(ctx context.Context, providerID protocol.SandboxProvider
 		if err != nil {
 			return nil, err
 		}
-		return a.List(ctx, creds)
+		items, err := a.List(ctx, creds)
+		r.recordLogins(ctx, a, creds, items)
+		return items, err
 	}
 
 	r.mu.RLock()
@@ -330,6 +337,7 @@ func (r *Registry) List(ctx context.Context, providerID protocol.SandboxProvider
 		if lerr != nil {
 			continue
 		}
+		r.recordLogins(ctx, a, creds, items)
 		out = append(out, items...)
 	}
 	return out, nil
@@ -341,7 +349,8 @@ func (r *Registry) Get(ctx context.Context, providerID protocol.SandboxProviderI
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
-	return a.Get(ctx, creds, id)
+	inst, err := a.Get(ctx, creds, id)
+	return inst, r.checkLogin(ctx, a, creds, id, inst, err)
 }
 
 // Create provisions a new sandbox using the selected provider adapter.
@@ -355,7 +364,9 @@ func (r *Registry) Create(ctx context.Context, params protocol.SandboxCreatePara
 		return protocol.SandboxInstance{}, err
 	}
 	params = r.prepareBaseEnv(ctx, a, creds, params)
-	return a.Create(ctx, creds, params)
+	return r.makeWithLogin(ctx, a, creds, func() (protocol.SandboxInstance, error) {
+		return a.Create(ctx, creds, params)
+	})
 }
 
 func (r *Registry) prepareBaseEnv(
@@ -423,22 +434,29 @@ func (r *Registry) Start(ctx context.Context, providerID protocol.SandboxProvide
 // provider implements TTLStarter and ttlSeconds > 0. ttlApplied reports whether
 // the provider accepted ttlSeconds directly.
 func (r *Registry) StartWithTTL(ctx context.Context, providerID protocol.SandboxProviderID, id string, ttlSeconds int) (protocol.SandboxInstance, bool, error) {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, id)
 	if err != nil {
 		return protocol.SandboxInstance{}, false, err
 	}
 	if ttlSeconds > 0 {
 		if ts, ok := a.(TTLStarter); ok {
-			return ts.StartWithTTL(ctx, creds, id, ttlSeconds)
+			inst, applied, err := ts.StartWithTTL(ctx, creds, id, ttlSeconds)
+			if err != nil {
+				err = r.checkLogin(ctx, a, creds, id, inst, err)
+			}
+			return inst, applied, err
 		}
 	}
 	inst, err := a.Start(ctx, creds, id)
+	if err != nil {
+		err = r.checkLogin(ctx, a, creds, id, inst, err)
+	}
 	return inst, false, err
 }
 
 // KeepAlive extends the idle auto-stop TTL for providers implementing KeepAliver.
 func (r *Registry) KeepAlive(ctx context.Context, providerID protocol.SandboxProviderID, id string, ttlSeconds int) error {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, id)
 	if err != nil {
 		return err
 	}
@@ -451,7 +469,7 @@ func (r *Registry) KeepAlive(ctx context.Context, providerID protocol.SandboxPro
 
 // Stop stops/archives/pauses a sandbox.
 func (r *Registry) Stop(ctx context.Context, providerID protocol.SandboxProviderID, id string) (protocol.SandboxInstance, error) {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, id)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
@@ -460,16 +478,19 @@ func (r *Registry) Stop(ctx context.Context, providerID protocol.SandboxProvider
 
 // Delete permanently removes a sandbox.
 func (r *Registry) Delete(ctx context.Context, providerID protocol.SandboxProviderID, id string) error {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, id)
 	if err != nil {
 		return err
 	}
-	return a.Delete(ctx, creds, id)
+	if err := a.Delete(ctx, creds, id); err != nil {
+		return r.checkLogin(ctx, a, creds, id, protocol.SandboxInstance{}, err)
+	}
+	return nil
 }
 
 // Fork clones an existing sandbox when the provider implements Forker.
 func (r *Registry) Fork(ctx context.Context, providerID protocol.SandboxProviderID, id, name string) (protocol.SandboxInstance, error) {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, id)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
@@ -477,12 +498,14 @@ func (r *Registry) Fork(ctx context.Context, providerID protocol.SandboxProvider
 	if !ok {
 		return protocol.SandboxInstance{}, fmt.Errorf("%w: %s does not support fork", ErrNotSupported, providerID)
 	}
-	return forker.Fork(ctx, creds, id, name)
+	return r.makeWithLogin(ctx, a, creds, func() (protocol.SandboxInstance, error) {
+		return forker.Fork(ctx, creds, id, name)
+	})
 }
 
 // CreateSnapshot saves a named snapshot when the provider implements Snapshotter.
 func (r *Registry) CreateSnapshot(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID, name string) (protocol.SandboxSnapshot, error) {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, sandboxID)
 	if err != nil {
 		return protocol.SandboxSnapshot{}, err
 	}
@@ -508,7 +531,7 @@ func (r *Registry) DeleteSnapshot(ctx context.Context, providerID protocol.Sandb
 
 // StreamURL returns a live desktop or browser streaming URL when supported.
 func (r *Registry) StreamURL(ctx context.Context, providerID protocol.SandboxProviderID, id, surface string) (string, error) {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, id)
 	if err != nil {
 		return "", err
 	}
@@ -525,7 +548,7 @@ func (r *Registry) StreamURL(ctx context.Context, providerID protocol.SandboxPro
 
 // ReadFile reads a file directly from a sandbox when the provider implements FileReader.
 func (r *Registry) ReadFile(ctx context.Context, providerID protocol.SandboxProviderID, id, remotePath string) ([]byte, error) {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -580,7 +603,7 @@ func (r *Registry) ListSnapshots(ctx context.Context, providerID protocol.Sandbo
 
 // Exec executes a command inside a sandbox.
 func (r *Registry) Exec(ctx context.Context, providerID protocol.SandboxProviderID, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, id)
 	if err != nil {
 		return protocol.SandboxExecResult{}, err
 	}
@@ -589,7 +612,7 @@ func (r *Registry) Exec(ctx context.Context, providerID protocol.SandboxProvider
 
 // EnsureEndpoint resolves the HTTP/WS or SSH connection endpoint for port on the sandbox.
 func (r *Registry) EnsureEndpoint(ctx context.Context, providerID protocol.SandboxProviderID, id string, port int) (EndpointInfo, error) {
-	a, creds, err := r.adapterAndCreds(ctx, providerID)
+	a, creds, err := r.forSandbox(ctx, providerID, id)
 	if err != nil {
 		return EndpointInfo{}, err
 	}
