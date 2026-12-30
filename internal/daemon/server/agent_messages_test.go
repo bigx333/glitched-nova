@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -541,5 +542,76 @@ func TestCrewThatLeftGetsNoKeptMessage(t *testing.T) {
 	f.waitTold(t, "not delivered", "left the crew", "Use less blue")
 	if n := told(t, f.app, painter.ID, "Use less blue"); n != 0 {
 		t.Errorf("the painter was told %d times", n)
+	}
+}
+
+// Only the first try of an interrupt stops a turn. What goes again joins the
+// turn that runs by then, also after the user asked for it.
+func TestInterruptThatGoesAgainStopsNoLaterTurn(t *testing.T) {
+	t.Parallel()
+	for name, unanswered := range map[string]bool{"no answer": true, "a failed write": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			link := newSilentLink(t)
+			runs := provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true}
+			h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link, runs, runs, runs)
+			h.hub.SetWaitingPauses(time.Hour)
+			_, kirk := h.sender()
+			ctx, own := t.Context(), newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+			sql := func(text string) {
+				if _, err := h.peer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			turn := func() string {
+				th, err := h.peer.Store().GetThread(ctx, h.thread)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return th.ActiveRunID
+			}
+			start := func(text string) (run string) {
+				if _, err := own.MessageSend(ctx, protocol.MessageSendParams{ThreadID: h.thread, Text: text}); err != nil {
+					t.Fatal(err)
+				}
+				waitUntil(t, "a turn", func() bool { run = turn(); return run != "" && slices.Contains(h.arrived(), text) })
+				return run
+			}
+			p := protocol.ThreadNotifyParams{ThreadID: h.thread, Summary: "Stop, use green", Delivery: "interrupt"}
+			if unanswered {
+				start("first")
+				sql(`CREATE TRIGGER crash BEFORE INSERT ON command_receipts WHEN NEW.command_type = 'thread.notify' BEGIN SELECT RAISE(ABORT, 'crash'); END`)
+				link.hold.Lock()
+				if res, err := kirk.ThreadNotify(ctx, p); err != nil || res.Result.Queued == nil {
+					t.Errorf("answer %+v, %v", res, err)
+				}
+				link.down.Store(true)
+				link.breakAll()
+				link.hold.Unlock()
+				waitUntil(t, "the first turn to be stopped", func() bool { return turn() == "" })
+				sql(`DROP TRIGGER crash`)
+			} else {
+				h.sleep()
+				h.tell(kirk, p.Summary, p.Delivery)
+				h.awaitWake()
+				sql(`ALTER TABLE command_receipts RENAME TO receipts_away`)
+				h.box.finish <- nil
+				waitUntil(t, "the failed write", func() bool {
+					list, err := h.hub.Store().WaitingMessages(ctx, h.thread)
+					return err == nil && len(list) == 1 && list[0].Sends == 1
+				})
+				time.Sleep(200 * time.Millisecond)
+				sql(`ALTER TABLE receipts_away RENAME TO command_receipts`)
+			}
+			later := start("later")
+			link.down.Store(false)
+			if q := h.waiting(); len(q) == 1 {
+				h.retry(q[0].ID)
+			}
+			waitUntil(t, "the message", func() bool { return len(h.waiting()) == 0 && told(t, h.cli, h.thread, "use green") == 1 })
+			if now := turn(); now != later {
+				t.Errorf("the later turn %q is now %q", later, now)
+			}
+		})
 	}
 }

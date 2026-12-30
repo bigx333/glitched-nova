@@ -53,6 +53,7 @@ func (s *Server) notifyOrKeep(ctx context.Context, hostID, commandID string, p p
 	}
 	res, err := s.sendAgentMessage(sendCtx, &m)
 	if s.unreachable(ctx, err) {
+		m.Agent.Sent = true
 		return s.keepAgentMessage(ctx, m) // Its ID keeps the machine from taking it twice.
 	}
 	if err == nil {
@@ -76,7 +77,7 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 	}
 	waiting, err := s.store.WaitingMessages(ctx, m.Params.ThreadID)
 	if i := slices.IndexFunc(waiting, func(w store.WaitingMessage) bool {
-		return w.Agent != nil && *w.Agent == *m.Agent && (!m.Agent.Notice || w.Params.CommandID == m.Params.CommandID)
+		return w.Agent != nil && w.Agent.ThreadNotifyParams == m.Agent.ThreadNotifyParams && (!m.Agent.Notice || w.Params.CommandID == m.Params.CommandID)
 	}); i >= 0 {
 		m = waiting[i]
 	} else if err == nil {
@@ -116,6 +117,9 @@ func (s *Server) placeForWaiting(ctx context.Context, m *store.WaitingMessage) (
 func (s *Server) sendKeptAgentMessage(ctx context.Context, m *store.WaitingMessage) error {
 	if !m.Agent.Notice && !s.mayStillSend(ctx, m.Agent) {
 		return errSenderGone
+	}
+	if m.Agent.Delivery == "interrupt" && m.Agent.Sent {
+		m.Agent.Delivery = "auto" // The turn that runs now may be a later one.
 	}
 	_, err := s.sendAgentMessage(ctx, m)
 	return err

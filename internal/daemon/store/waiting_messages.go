@@ -24,6 +24,7 @@ type WaitingMessage struct {
 type AgentMessage struct {
 	protocol.ThreadNotifyParams
 	Crew   string `json:"crew,omitempty"`   // the Captain, if both are its crew or itself
+	Sent   bool   `json:"sent"`             // the machine may have had it before
 	Notice bool   `json:"notice,omitempty"` // Nova's own to a sender, which stays if it fails
 }
 
@@ -168,7 +169,7 @@ func (s *Store) updateWaiting(ctx context.Context, hostID string, failed bool, s
 
 // CountWaitingSend notes that a message is about to be sent, and returns it.
 func (s *Store) CountWaitingSend(ctx context.Context, id string) (*WaitingMessage, error) {
-	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET sends = sends + 1 WHERE id = ?`, Args: []any{id}}}); err != nil {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET sends = sends + 1, params_json = json_replace(params_json, '$.agent.sent', json('true')) WHERE id = ?`, Args: []any{id}}}); err != nil {
 		return nil, err
 	}
 	return s.WaitingMessage(ctx, id)
