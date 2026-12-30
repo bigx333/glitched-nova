@@ -34,12 +34,13 @@ func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) boo
 	}
 	s.remoteIndexMu.RLock()
 	known := s.remoteThreads[th.ID] == hostID
-	_, disputed := s.disputedThreads[th.ID]
 	s.remoteIndexMu.RUnlock()
-	if disputed {
-		return false // Until findThread finds one owner.
-	}
 	if !known {
+		s.threadRecordMu.Lock()
+		defer s.threadRecordMu.Unlock()
+		if len(s.disputed(th.ID)) > 0 {
+			return false // Until findThread finds one owner.
+		}
 		ctx, cancel := context.WithTimeout(s.backgroundContext(), 5*time.Second)
 		defer cancel()
 		if owner, err := s.threadOnRecord(ctx, th.ID); err != nil || owner != "" && owner != hostID {
@@ -91,15 +92,11 @@ func (s *Server) threadOnRecord(ctx context.Context, threadID string) (string, e
 // in the list, and opening it says why it can't be used.
 func (s *Server) ownThreads(ctx context.Context, hostID string, threads []protocol.Thread, on map[string][]string) []protocol.Thread {
 	return slices.DeleteFunc(threads, func(th protocol.Thread) bool {
-		s.remoteIndexMu.RLock()
-		disputed := len(s.disputedThreads[th.ID]) > 0
-		_, known := s.remoteThreads[th.ID]
-		s.remoteIndexMu.RUnlock()
-		if disputed || !known && len(on[th.ID]) > 1 {
-			if owner, err := s.threadOnRecord(ctx, th.ID); err == nil && owner == "" {
-				s.dispute(th.ID, on[th.ID])
-				return false
-			}
+		if len(on[th.ID]) > 1 {
+			s.dispute(ctx, th.ID, on[th.ID])
+		}
+		if len(s.disputed(th.ID)) > 0 {
+			return false
 		}
 		if !s.rememberRemoteThreadInfo(th, hostID) {
 			return true
@@ -164,8 +161,7 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 			for _, i := range has {
 				on = append(on, group[i].ID)
 			}
-			s.dispute(threadID, on)
-			return ""
+			return s.dispute(ctx, threadID, on)
 		case way != "":
 			s.remoteIndexMu.Lock()
 			s.remoteThreads[threadID] = way
@@ -176,14 +172,25 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 	return ""
 }
 
-// dispute notes that several machines have a thread that isn't on record.
-func (s *Server) dispute(threadID string, on []string) {
-	if len(on) < 2 {
-		return
+// dispute notes that several machines have a thread, unless one is on record,
+// which it returns.
+func (s *Server) dispute(ctx context.Context, threadID string, on []string) string {
+	s.threadRecordMu.Lock()
+	defer s.threadRecordMu.Unlock()
+	owner, err := s.threadOnRecord(ctx, threadID)
+	if err != nil || owner != "" {
+		return owner
 	}
 	s.remoteIndexMu.Lock()
 	s.disputedThreads[threadID] = on
 	s.remoteIndexMu.Unlock()
+	return ""
+}
+
+func (s *Server) disputed(threadID string) []string {
+	s.remoteIndexMu.RLock()
+	defer s.remoteIndexMu.RUnlock()
+	return s.disputedThreads[threadID]
 }
 
 // refuseDisputed is the answer to a request about a thread that several machines
@@ -200,10 +207,7 @@ func (s *Server) refuseDisputed(ctx context.Context, req protocol.Request) error
 		return nil
 	}
 	for _, id := range []string{ref.ID, ref.ThreadID, ref.CaptainID, ref.ParentThreadID} {
-		s.remoteIndexMu.RLock()
-		on := s.disputedThreads[strings.TrimSpace(id)]
-		s.remoteIndexMu.RUnlock()
-		if len(on) > 1 {
+		if on := s.disputed(strings.TrimSpace(id)); len(on) > 0 {
 			names := make([]string, len(on))
 			for i, hostID := range on {
 				names[i] = s.machineName(ctx, hostID)

@@ -209,6 +209,7 @@ type Server struct {
 	remoteThreads      map[string]string
 	remoteThreadMeta   map[string]protocol.Thread
 	disputedThreads    map[string][]string // the machines that have one, see findThread
+	threadRecordMu     sync.Mutex          // no thread is put on record and disputed at once
 	remoteProjects     map[string]string
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
