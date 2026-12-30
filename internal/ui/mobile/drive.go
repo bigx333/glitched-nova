@@ -334,7 +334,7 @@ func folderRows(c *ui.Context, ds *driveUI, at driveAt) []driveRow {
 		} else {
 			row := driveRow{key: "file-" + p, icon: "doc.text", title: path.Base(p), meta: withAge(c, drive.Size(files[p].Size), files[p].UpdatedAt), opens: driveAt{volume: at.volume, file: p}.id(), file: true, edited: ds.Modified(at.volume, p) != nil}
 			if ds.Gone(at.volume, p) {
-				row.meta = "Not there any more"
+				row.meta = "No longer there"
 			}
 			rest = append(rest, row)
 		}

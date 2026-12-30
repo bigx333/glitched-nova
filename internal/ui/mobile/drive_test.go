@@ -410,7 +410,7 @@ func TestPhoneDriveFileIsGone(t *testing.T) {
 	back(tt)
 	sh.openPage(drivePage, "one")
 	advanceFrames(tt, 300*time.Millisecond)
-	press(t, tt, "plan.md, Not there any more")
+	press(t, tt, "plan.md, No longer there")
 	hub.gone = nil // as Save makes it
 	press(t, tt, "Save")
 	if hub.files["plan.md"] != "mine" {
