@@ -5,24 +5,19 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// inks are the colors of a Palette that text and icons take. Those that look
-// the same in one appearance do so in the other.
+// inks are the colors of a Palette for text. Its solid hues aren't here: some are
+// the same as an ink in one appearance only, so what they are can't be told.
 var inks = []func(Palette) style.Color{
 	func(p Palette) style.Color { return p.Text },
 	func(p Palette) style.Color { return p.TextSecondary },
 	func(p Palette) style.Color { return p.TextMuted },
 	func(p Palette) style.Color { return p.TextFaint },
 	func(p Palette) style.Color { return p.AccentInk },
-	func(p Palette) style.Color { return p.Accent },
 	func(p Palette) style.Color { return p.AccentText },
 	func(p Palette) style.Color { return p.SuccessInk },
 	func(p Palette) style.Color { return p.WarningInk },
 	func(p Palette) style.Color { return p.DangerInk },
 	func(p Palette) style.Color { return p.InfoInk },
-	func(p Palette) style.Color { return p.Success },
-	func(p Palette) style.Color { return p.Warning },
-	func(p Palette) style.Color { return p.Danger },
-	func(p Palette) style.Color { return p.Info },
 	func(p Palette) style.Color { return p.TextLink },
 	func(p Palette) style.Color { return p.DiffAdd },
 	func(p Palette) style.Color { return p.DiffDel },
