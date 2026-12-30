@@ -318,7 +318,7 @@ func TestFailedMessagesGoOutOnceTheMachineIsOnline(t *testing.T) {
 			h.sleep()
 			h.send(protocol.MessageSendParams{Text: "one"})
 			h.awaitWake()
-			h.send(protocol.MessageSendParams{Text: "two"})
+			h.send(protocol.MessageSendParams{Text: "two", Delivery: "queue"})
 			for { // The second message can be worth another try.
 				h.box.finish <- wakeErr
 				waitUntil(t, "the failure", func() bool { q := h.waiting(); return len(h.box.starting) > 0 || len(q) == 2 && q[1].Error != "" })
