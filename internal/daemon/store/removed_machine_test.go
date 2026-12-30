@@ -210,6 +210,27 @@ func TestDeleteSandboxLeavesTheOneOfAnotherProvider(t *testing.T) {
 	if _, err := s.AddSandbox(ctx, sb, before); err != nil {
 		t.Errorf("the Boat sandbox counts as removed: %v", err)
 	}
+	// The same host ID isn't enough either.
+	if err := s.DeleteSandbox(ctx, protocol.Host{ID: "boat", Sandbox: docker.Sandbox}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a delete for another provider took the record: %v", err)
+	}
+	// The record or the host alone still needs the login.
+	for _, part := range []string{`DELETE FROM hosts WHERE id = 'boat'`, `DELETE FROM sandbox_instances`} {
+		machine("boat", protocol.SandboxProviderBoat)
+		if _, err := s.UpsertSandbox(ctx, sb); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: part}}); err != nil {
+			t.Fatal(err)
+		}
+		_ = s.DeleteSandbox(ctx, docker)
+		if account, _, err := s.SandboxLogin(ctx, "same"); account != "id-ann" || err != nil {
+			t.Errorf("the login after %s = %q, %v", part, account, err)
+		}
+	}
+	if _, err := s.UpsertSandbox(ctx, sb); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DeleteSandbox(ctx, boat); err != nil {
 		t.Error(err)
 	}
