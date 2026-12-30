@@ -52,6 +52,7 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 		return ui.NewTester(func() {
 			theme.ApplySystemTheme(theme.Overrides{})
 			mgr.RenderPane(st, tid, tab, "side", true)
+			ui.Button("Card of b.go").OnClick(func() { panes.OpenDiffFromChat(st, tid, "web/b.go") })
 		}, 1200, 760)
 	}
 	tt := mount()
@@ -73,6 +74,9 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 	}
 	click("a.go")
 	shows("another file", "web/a.go", "web/b.go")
+	click("Card of b.go")
+	shows("the same card again", "web/b.go", "web/a.go")
+	click("a.go")
 	click("Uncommitted")
 	tt.Frame()
 	click("PR Preview")
