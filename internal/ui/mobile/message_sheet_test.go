@@ -292,6 +292,57 @@ func TestOneSaveOfAMessageAtATime(t *testing.T) {
 	}
 }
 
+// What the hub refuses to save is the draft again, also if the user has dropped
+// a later one meanwhile. What the user has typed since then wins.
+func TestRefusedSaveIsTheDraftAgain(t *testing.T) {
+	for since, want := range map[string]string{"": "B", "D": "D"} {
+		be, st, sh, tt := messagePhone(t)
+		be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
+		edit := func(shown string) string {
+			t.Helper()
+			st.Toasts = nil // The notice may cover the message.
+			st.Touch(state.DomainToasts)
+			advanceFrames(tt, time.Second)
+			holdByLabel(t, tt, shown)
+			press(t, tt, "Edit")
+			return sh.message.page.Peek().text.Peek()
+		}
+		dismiss := func() {
+			sh.message.open.Set(false)
+			st.Notify()
+			advanceFrames(tt, time.Second)
+		}
+		edit("Second try")
+		typeEdit(t, tt, sh, "B")
+		var refuse func()
+		sh.message.page.Peek().save(st, func(_ time.Duration, _ func(context.Context) error, done func(error)) {
+			refuse = func() { done(errors.New("no")) }
+		}, "u1")
+		dismiss()
+		edit("B")
+		typeEdit(t, tt, sh, "C")
+		press(t, tt, "Cancel")
+		if since != "" {
+			edit("B")
+			typeEdit(t, tt, sh, since)
+			dismiss()
+		}
+		refuse()
+		dismiss()
+		for range 2 { // It stays until it is saved or cancelled.
+			if got := edit("Second try"); got != want {
+				t.Errorf("with %q typed since, Edit begins with %q, not %q", since, got, want)
+			}
+			dismiss()
+		}
+		edit("Second try")
+		press(t, tt, "Cancel")
+		if got := edit("Second try"); got != "Second try" {
+			t.Errorf("after Cancel, Edit begins with %q", got)
+		}
+	}
+}
+
 // slowHub does something before it answers an edit.
 type slowHub struct {
 	*mockMobileBackend
