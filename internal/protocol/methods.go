@@ -1669,6 +1669,7 @@ type IssueMoveParams struct {
 
 type IssueCommentsResult struct {
 	Comments []IssueComment `json:"comments"`
+	Notice   string         `json:"notice,omitempty"` // see Issue
 }
 
 type IssueAddCommentParams struct {

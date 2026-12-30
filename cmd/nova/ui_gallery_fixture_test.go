@@ -252,6 +252,7 @@ func galleryIssues() []protocol.Issue {
 	issues[0].Description = "## Repro\n\n1. Open a thread with 400+ messages.\n2. Scroll quickly with a trackpad.\n3. The list jumps by one row every few frames.\n\n## Expected\n\nScrolling stays anchored to the content under the pointer.\n\n```go\nrow := list.Measure(i) // returns stale height after reflow\n```"
 	issues[0].LinkedThreadIDs = []string{galleryChatThread}
 	issues[0].LinkedPRURLs = []string{"https://github.com/glitched/nova/pull/214"}
+	issues[0].GitHub = &protocol.IssueGitHub{Number: 12, URL: "https://github.com/glitched/nova/issues/12", Author: "octocat", Problem: "The description is too long for GitHub, which allows 65,536 characters."}
 	issues[0].DueDate = agoPtr(-3 * 24 * time.Hour)
 	issues[0].Relations = []protocol.IssueRelation{{ID: "rel-1", IssueID: galleryIssueID, TargetIssueID: "iss-nova-15", TargetCode: "NOVA-15", TargetTitle: "Table cells clip wide code spans", Kind: "related"}}
 	return issues

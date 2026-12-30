@@ -653,3 +653,23 @@ func TestIssuesFromAnotherRepositoryStayHere(t *testing.T) {
 		t.Fatalf("%d on GitHub", n)
 	}
 }
+
+func TestIssueShowsWhatItIsOnGitHub(t *testing.T) {
+	r := newRig(t, false)
+	r.add("here", "")
+	r.gh.Add("eve", "there", "")
+	r.quiet()
+	r.add(strings.Repeat("x", 300), "")
+	r.sync()
+	list := r.issues()
+	mine, theirs, refused := list[0].GitHub, list[1].GitHub, list[2].GitHub
+	if mine.Label() != "#2" || mine.Author != "" || mine.URL != "https://github.com/o/r/issues/2" || mine.Problem != "" {
+		t.Errorf("made here: %+v", mine)
+	}
+	if theirs.Label() != "#1" || theirs.Author != "eve" {
+		t.Errorf("made there: %+v", theirs)
+	}
+	if refused.Label() != "" || refused.Problem == "" {
+		t.Errorf("refused: %+v", refused)
+	}
+}

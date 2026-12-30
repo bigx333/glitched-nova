@@ -389,6 +389,9 @@ func galIssues(n int) []protocol.Issue {
 			LinkedThreadIDs: []string{galChat}, LinkedPRURLs: []string{"https://github.com/acme/glitched-nova/pull/244"},
 		})
 	}
+	if n > 0 {
+		out[0].GitHub = &protocol.IssueGitHub{Number: 12, URL: "https://github.com/acme/glitched-nova/issues/12", Author: "octocat", Problem: "The description is too long for GitHub, which allows 65,536 characters."}
+	}
 	return out
 }
 

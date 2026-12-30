@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -1097,9 +1098,27 @@ type Issue struct {
 	ArchivedAt      *time.Time      `json:"archivedAt,omitempty"`
 	CreatedAt       time.Time       `json:"createdAt"`
 	UpdatedAt       time.Time       `json:"updatedAt"`
+	// GitHub is set for an issue that syncs with GitHub, or should.
+	GitHub *IssueGitHub `json:"github,omitempty"`
 	// Notice says that a change still waits on a sandbox for the hub. The rest
-	// is then only what was asked for.
+	// is then only what was asked for. It also warns agents of GitHub's texts.
 	Notice string `json:"notice,omitempty"`
+}
+
+// IssueGitHub is what an issue is on GitHub.
+type IssueGitHub struct {
+	Number  int    `json:"number,omitempty"` // 0 if it isn't there yet
+	URL     string `json:"url,omitempty"`
+	Author  string `json:"author,omitempty"`  // the GitHub login, if it was made there
+	Problem string `json:"problem,omitempty"` // why it or a comment doesn't sync, in plain words
+}
+
+// Label is how the issue is called on GitHub, as "#12".
+func (g *IssueGitHub) Label() string {
+	if g == nil || g.Number == 0 {
+		return ""
+	}
+	return "#" + strconv.Itoa(g.Number)
 }
 
 // --- Pull Requests (`gh` CLI Backed) ---
