@@ -16,6 +16,8 @@ func TestThreadTitle(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                             "",
 		" \n\t ":                       "",
+		"To  the ":                     "To  the ", // It fits.
+		"a\u2028b":                     "a b",
 		"  Fix login \r\n\n  bug\x00 ": "Fix login bug",
 		full:                           full,
 		full + "é":                     full,

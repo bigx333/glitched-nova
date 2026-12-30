@@ -44,7 +44,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 	if kind == "" {
 		kind = protocol.ThreadKindThread
 	}
-	title := ThreadTitle(p.Title)
+	title := ThreadTitle(strings.TrimSpace(p.Title))
 	if title == "" {
 		title = "New Thread"
 	}
@@ -422,7 +422,7 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 		first(&thr)
 
 		if p.Title != nil {
-			thr.Title = ThreadTitle(*p.Title)
+			thr.Title = ThreadTitle(strings.TrimSpace(*p.Title))
 		}
 		if p.TitleCustom != nil {
 			thr.TitleCustom = *p.TitleCustom
@@ -1049,7 +1049,7 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 			orig.CaptainID = ""
 		}
 
-		title := ThreadTitle(p.Title)
+		title := ThreadTitle(strings.TrimSpace(p.Title))
 		if title == "" {
 			const fork = " (Fork)"
 			title = cutTitle(orig.Title, MaxThreadTitle-len(fork)) + fork
@@ -1224,7 +1224,7 @@ func (s *Store) UpdateCaptain(ctx context.Context, p protocol.CaptainUpdateParam
 		}
 		title := ThreadTitle(asString(rows.Values[0][0]))
 		if p.Title != nil {
-			title = ThreadTitle(*p.Title)
+			title = ThreadTitle(strings.TrimSpace(*p.Title))
 		}
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{

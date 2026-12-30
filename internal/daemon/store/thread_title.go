@@ -3,6 +3,7 @@ package store
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // MaxThreadTitle is in runes. The apps let a user type fewer; agents and other
@@ -11,14 +12,18 @@ import (
 const MaxThreadTitle = 200
 
 // ThreadTitle is a title as it is stored: one line, not longer than
-// MaxThreadTitle. Everything here that writes or reads a thread's title uses it.
+// MaxThreadTitle. One that fits stays as it is. All that writes a thread's title
+// in the store uses it, and what reads threads and crew links.
 func ThreadTitle(s string) string { return cutTitle(s, MaxThreadTitle) }
 
 func cutTitle(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n && !strings.ContainsFunc(s, breaksLine) {
+		return s
+	}
 	var b strings.Builder
 	space := false
 	for _, r := range s {
-		if unicode.IsSpace(r) || unicode.IsControl(r) {
+		if unicode.IsSpace(r) || breaksLine(r) {
 			space = b.Len() > 0
 			continue
 		}
@@ -38,3 +43,5 @@ func cutTitle(s string, n int) string {
 	}
 	return b.String()
 }
+
+func breaksLine(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
