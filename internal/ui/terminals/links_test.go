@@ -14,6 +14,9 @@ func TestWordAroundASelection(t *testing.T) {
 		{"a.go b/a.go\nc/a.go:3\n", "a.go", 18, "c/a.go:3"},
 		{"“ä” ./run.sh.\n", "/run.sh", 12, "./run.sh"},
 		{"nothing\n", "other", 3, ""},
+		{"on :: port 8000 (http://[::]:8000/a) ...\n", "8000", 31, "http://[::]:8000/a"},
+		{"see [http://[::1]:80/].\n", "http", 9, "http://[::1]:80/"},
+		{"a[1] http://x/[b]\n", "http", 9, "http://x/"},
 	} {
 		if got := wordAround([]rune(c.text), []rune(c.part), c.end, func(int) bool { return true }); got != c.want {
 			t.Errorf("%q in %q is of %q, want %q", c.part, c.text, got, c.want)

@@ -3,6 +3,7 @@ package mobile
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -21,7 +22,8 @@ import (
 )
 
 // previewPage is the desktop's Preview pane for the servers of a thread. Its
-// items are a thread, and a port of its machine: "thread?3000".
+// items are a thread, and a port of its machine: "thread?3000". One that a link
+// led to also has a key to the link: "thread?3000&key".
 const previewPage = "preview"
 
 func init() {
@@ -36,27 +38,29 @@ func init() {
 
 func previewItem(id string) (threadID string, port int) {
 	threadID, p, _ := strings.Cut(id, "?")
+	p, _, _ = strings.Cut(p, "&")
 	port, _ = strconv.Atoi(p)
 	return threadID, port
 }
 
-// openPreview shows the page of a server of the thread's machine that link leads
-// to, or the start of the server for "".
-func (s *Shell) openPreview(st *state.AppState, threadID string, port int, link string) {
+// previewLinked is a page that a link led to, on the machine that it was of.
+type previewLinked struct{ hostID, link string }
+
+// openServerLink shows the page that link leads to on the thread's machine.
+func (s *Shell) openServerLink(st *state.AppState, threadID, link string) {
 	mygo.Haptics.Selection()
-	item := threadID + "?" + strconv.Itoa(port)
-	perHub(s, newPreviewUI).links[item] = link
+	item := threadID + "?" + strconv.Itoa(serverLink(link)) + "&" + rand.Text()
+	perHub(s, newPreviewUI).links[item] = previewLinked{threadFolderOf(st, threadID).hostID, link}
 	s.openPage(previewPage, item)
 }
 
 // serverLink is the port of a link to a server of the machine that the link is
 // from, or 0. The phone shows none with TLS.
 func serverLink(link string) int {
-	port := preview.LoopbackPort(strings.TrimSpace(link))
-	if port > 65535 || strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), "https:") {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), "https:") {
 		return 0
 	}
-	return port
+	return preview.LoopbackPort(strings.TrimSpace(link))
 }
 
 // PortGuard is a backend that can carry the port of a web server over to the
@@ -78,10 +82,9 @@ type previewUI struct {
 	page    *ui.Signal[previewed]
 	view    *mygo.WebView // of page
 
-	// links are the addresses that led to items, by item, or none for the start
-	// of a server. They can hold logins, so they aren't in the item, which the
-	// phone saves.
-	links map[string]string
+	// links are by item, for those that have one. They can hold logins, so they
+	// aren't in the item, which the phone saves.
+	links map[string]previewLinked
 }
 
 // threadFolder is where a thread's servers run.
@@ -107,7 +110,7 @@ type previewed struct{ item, address, failed string }
 
 func newPreviewUI() *previewUI {
 	return &previewUI{ports: ui.NewSignalFunc(listedPorts{}, nil), loading: ui.NewSignal(false),
-		typed: ui.NewSignal(""), page: ui.NewSignal(previewed{}), links: make(map[string]string)}
+		typed: ui.NewSignal(""), page: ui.NewSignal(previewed{}), links: make(map[string]previewLinked)}
 }
 
 // onlyDrafts ends what is of the last hub.
@@ -193,9 +196,9 @@ func (p *previewCookies) ready(machine string, turn int64) error {
 	return nil
 }
 
-// show carries a port of the thread's machine over and shows its page.
-func (u *previewUI) show(c *ui.Context, st *state.AppState, s *Shell, threadID string, port int) {
-	item := threadID + "?" + strconv.Itoa(port)
+// show carries the port of an item over and shows its page.
+func (u *previewUI) show(c *ui.Context, st *state.AppState, s *Shell, item string) {
+	threadID, port := previewItem(item)
 	hostID := newShellPlaces(st, threadID)[0].HostID
 	// Another hub can be paired in the place of one, and keep its ID.
 	if at := fmt.Sprint(st.HubEpoch(), " ", st.ActiveHub.ID, " ", hostID); u.at == at {
@@ -218,7 +221,11 @@ func (u *previewUI) show(c *ui.Context, st *state.AppState, s *Shell, threadID s
 		address, stop, err := guard.GuardPort(ctx, hostID, port)
 		return preview.Server{URL: address, Stop: stop}, err
 	}
-	u.servers.Show(open, port, u.links[item], func(address string, err error) {
+	page := u.links[item]
+	if page.hostID != hostID {
+		page.link = "" // The thread has moved, and it is no page of this machine.
+	}
+	u.servers.Show(open, port, page.link, func(address string, err error) {
 		now := previewed{item: item, address: address}
 		if err != nil {
 			now.failed = err.Error()
@@ -300,7 +307,10 @@ func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID str
 	ui.Watch(func() at { return at{threadFolderOf(st, threadID), issuesOffline(st)} }, func(_, _ at) {
 		soon(load)
 	})
-	open := func(port int) { s.openPreview(st, threadID, port, "") }
+	open := func(port int) {
+		mygo.Haptics.Selection()
+		s.openPage(previewPage, threadID+"?"+strconv.Itoa(port))
+	}
 	typed := func() {
 		if port := preview.TypedPort(u.typed.Peek()); port > 0 {
 			u.typed.Set("")
@@ -359,7 +369,7 @@ func renderPreview(st *state.AppState, s *Shell, u *previewUI, item, threadID st
 		return previewed{}
 	})
 	soon := whileShown(st)
-	again := func() { soon(func() { u.show(c, st, s, threadID, port) }) }
+	again := func() { soon(func() { u.show(c, st, s, item) }) }
 	// Its server is on another machine once the thread moves there.
 	type at struct {
 		hostID  string

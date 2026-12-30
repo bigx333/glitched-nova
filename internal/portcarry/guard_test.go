@@ -227,3 +227,15 @@ func TestGuardCarriesWebSocketsUntilItEnds(t *testing.T) {
 		t.Error("it still listens")
 	}
 }
+
+func TestGuardLeadsToTheVeryPage(t *testing.T) {
+	g, _ := guarded(t)
+	page, err := url.Parse("http://localhost:3000/a%2Fb?q=%20#/c%2Fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Address(*page)
+	if want := "http://" + g.host + "/a%2Fb?q=%20#/c%2Fd"; g.page != want {
+		t.Errorf("it leads to %s, want %s", g.page, want)
+	}
+}

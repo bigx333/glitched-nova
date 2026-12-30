@@ -62,7 +62,8 @@ type Machine struct {
 func (m *Machine) Show(open Open, port int, customURL string, shown func(address string, err error)) {
 	page := url.URL{Scheme: "http", Path: "/"}
 	if u, err := url.Parse(strings.TrimSpace(customURL)); err == nil && IsWeb(customURL) {
-		page.Scheme, page.Path, page.RawPath, page.RawQuery, page.Fragment = u.Scheme, u.Path, u.RawPath, u.RawQuery, u.Fragment
+		page.Scheme, page.Path, page.RawPath, page.RawQuery = u.Scheme, u.Path, u.RawPath, u.RawQuery
+		page.Fragment, page.RawFragment = u.Fragment, u.RawFragment
 	}
 	m.asked++
 	ask := m.asked
@@ -130,12 +131,12 @@ func LoopbackPort(raw string) int {
 	if err != nil || !IsWeb(raw) {
 		return 0
 	}
-	host := strings.ToLower(u.Hostname())
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if ip := net.ParseIP(host); host != "localhost" && !strings.HasSuffix(host, ".localhost") && (ip == nil || !(ip.IsLoopback() || ip.IsUnspecified())) {
 		return 0
 	}
-	if p, err := strconv.Atoi(u.Port()); err == nil {
-		return p
+	if u.Port() != "" {
+		return TypedPort(u.Port())
 	}
 	return map[string]int{"http": 80, "https": 443}[u.Scheme]
 }

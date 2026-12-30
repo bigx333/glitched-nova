@@ -91,20 +91,20 @@ func phoneOpens(link string) bool {
 	return ip == nil || !ip.IsLoopback() && !ip.IsUnspecified()
 }
 
-// shellServer is the port of a link in a shell that the Preview of the shell's
-// thread can show, or 0.
-func shellServer(st *state.AppState, sh *phoneShell, link string) int {
+// shellServer says whether the Preview of a shell's thread can show a link in the
+// shell.
+func shellServer(st *state.AppState, sh *phoneShell, link string) bool {
 	at := sh.place
-	if at.ThreadID == "" {
-		return 0
+	if _, ok := chatThread(st, at.ThreadID); !ok {
+		return false
 	}
 	if !st.IsRemoteHost(at.HostID) {
 		at.HostID = ""
 	}
 	if threadFolderOf(st, at.ThreadID).hostID != at.HostID {
-		return 0 // The thread has moved since.
+		return false // The thread has moved since.
 	}
-	return serverLink(link)
+	return serverLink(link) > 0
 }
 
 // renderShellLink shows a button over the output while the word that is held
@@ -120,7 +120,7 @@ func (s *Shell) renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.
 		l := link{to: to}
 		if phoneOpens(to) {
 			l.label = "Open link"
-		} else if shellServer(st, sh, to) > 0 {
+		} else if shellServer(st, sh, to) {
 			l.label = "Open in Preview"
 		} else if _, _, ok := shellFile(to); ok && sh.place.ThreadID != "" {
 			l.label = "Open file"
@@ -139,9 +139,9 @@ func (s *Shell) renderShellLink(st *state.AppState, sh *phoneShell, t *terminal.
 		}
 		ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), edge, style.Justify(style.Center)).Children(func() {
 			Button("mobile-shell-link", ButtonSpec{Label: l.label, Compact: true, AccessLabel: l.label + " " + l.to}).OnClick(func() {
-				if port := shellServer(st, sh, l.to); port > 0 {
-					s.openPreview(st, sh.place.ThreadID, port, l.to)
-				} else if !openShellFile(st, sh.place.ThreadID, l.to) {
+				if shellServer(st, sh, l.to) {
+					s.openServerLink(st, sh.place.ThreadID, l.to)
+				} else if !openShellFile(st, sh.place.ThreadID, l.to) && phoneOpens(l.to) {
 					c.OpenURL(l.to)
 				}
 			})

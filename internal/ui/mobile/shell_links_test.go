@@ -14,6 +14,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/terminals"
 )
 
 // chatWithCommand shows a chat whose last message has a command in it.
@@ -207,22 +208,37 @@ func (h *serverShells) GuardPort(ctx context.Context, hostID string, port int) (
 	return h.servers.GuardPort(ctx, hostID, port)
 }
 
-// A server that a shell or a chat names is on the machine of the thread, so it
-// is shown in the Preview, and not by the phone's browser.
-func TestPhoneOpensServersInThePreview(t *testing.T) {
-	const link = "http://localhost:5173/a%2Fb?token=made-up#top"
-	p := newShellPhone(t)
-	hub := &previewHub{}
+// newServerPhone shows the shell term_a of n1, on a hub with servers.
+func newServerPhone(t *testing.T) (*shellPhone, *phoneShell, func(n int) string) {
+	t.Helper()
+	p, hub := newShellPhone(t), &previewHub{}
 	p.st.Backend = &serverShells{p.hub, hub}
+	p.st.UpsertHost(protocol.Host{ID: "vps", Name: "builder", Status: protocol.HostStatusOnline, Enabled: true})
 	p.sh.previewCookies.clear = func() error { return nil }
 	p.sh.openPage(shellsPage, listedShell+"term_a")
 	p.shows("term_a")
-	sh := perHub(p.sh, newShellsUI).open[listedShell+"term_a"]
-	pages := func() []string {
-		hub.mu.Lock()
-		defer hub.mu.Unlock()
-		return slices.Clone(hub.pages)
+	page := func(n int) string { // the one that was shown as the nth, without its server
+		t.Helper()
+		var got []string
+		p.wait("the page", func() bool {
+			hub.mu.Lock()
+			defer hub.mu.Unlock()
+			got = slices.Clone(hub.pages)
+			return len(got) >= n
+		})
+		if len(got) != n {
+			t.Fatalf("shown %q", got)
+		}
+		return strings.TrimPrefix(got[n-1], "http://")
 	}
+	return p, perHub(p.sh, newShellsUI).open[listedShell+"term_a"], page
+}
+
+// A server that a shell or a chat names is on the machine of the thread, so it
+// is shown in the Preview, and not by the phone's browser.
+func TestPhoneOpensServersInThePreview(t *testing.T) {
+	const link = "http://[::1]:5173/a%2Fb?token=made-up#top"
+	p, sh, page := newServerPhone(t)
 	p.hub.conns["term_a"].out <- "\x1b[2J\x1b[H" + link + "\r\nhttps://localhost:5174/ is ready"
 	p.wait("output", func() bool { return strings.Contains(p.screen(), "is ready") })
 
@@ -230,59 +246,88 @@ func TestPhoneOpensServersInThePreview(t *testing.T) {
 	if _, ok := p.tt.Find("Open in Preview " + sh.Link.Peek()); ok || sh.Link.Peek() == "" {
 		t.Errorf("a server with TLS can be opened: %q", sh.Link.Peek())
 	}
-	p.hold(sh, 12, 0)
+	p.hold(sh, 15, 0)
 	tapByLabel(t, p.tt, "Open in Preview "+link)
-	p.wait("the page", func() bool { return len(pages()) == 1 })
-	item := PageRef{previewPage, "n1?5173"} // The phone saves this, so it holds no token.
-	if got := pages()[0]; !strings.HasSuffix(got, "/a%2Fb?token=made-up#top") || p.sh.Page != item {
-		t.Errorf("shown %q on %+v", got, p.sh.Page)
+	if got := page(1); got != "/a%2Fb?token=made-up#top" || !p.tt.HasText("Port 5173") {
+		t.Errorf("shown %q", got)
+	}
+	if strings.Contains(p.sh.Page.ID, "made-up") || p.sh.Page.thread() != "n1" {
+		t.Errorf("the phone saves %q", p.sh.Page.ID)
+	}
+
+	// Each page on the way back is the one that it was.
+	open := func(id string) {
+		p.sh.openThread(p.st, id)
+		advanceFrames(p.tt, 200*time.Millisecond)
+	}
+	open("n1")
+	p.sh.MarkdownOpts.OnLink("http://127.0.0.1:5173/chat")
+	if got := page(2); got != "/chat" {
+		t.Errorf("the chat shows %q", got)
+	}
+	p.sh.openPage(previewPage, "n1?5173")
+	if got := page(3); got != "/" {
+		t.Errorf("the port alone shows %q", got)
+	}
+	back(p.tt)
+	if got := page(4); got != "/chat" {
+		t.Errorf("back leads to %q", got)
+	}
+	back(p.tt)
+	back(p.tt)
+	if got := page(5); got != "/a%2Fb?token=made-up#top" {
+		t.Errorf("back leads to %q", got)
 	}
 	back(p.tt)
 	p.shows("term_a")
 
-	// The port alone is the start of the server again.
-	p.sh.openPage(previewPage, "n1")
-	perHub(p.sh, newPreviewUI).typed.Set("5173")
-	p.tt.Frame()
-	tapByLabel(t, p.tt, "Open")
-	p.wait("the start", func() bool { return len(pages()) == 2 })
-	if got := pages()[1]; got != "http:///" {
-		t.Errorf("the port shows %q", got)
+	open("n1")
+	for _, link := range []string{"https://localhost:5173/?token=made-up", "http://127.1/", "http://localhost:0"} {
+		p.sh.MarkdownOpts.OnLink(link)
+		advanceFrames(p.tt, 100*time.Millisecond)
 	}
-
-	p.sh.openThread(p.st, "n1")
-	advanceFrames(p.tt, 200*time.Millisecond)
-	p.sh.MarkdownOpts.OnLink("http://127.0.0.1:5173/chat")
-	p.wait("the page of the chat's link", func() bool { return len(pages()) == 3 })
-	if got := pages()[2]; !strings.HasSuffix(got, "/chat") || p.sh.Page != item {
-		t.Errorf("the chat shows %q on %+v", got, p.sh.Page)
-	}
-	if got := p.tt.OpenedURLs(); len(got) != 0 {
+	if got := p.tt.OpenedURLs(); len(got) != 0 || !p.tt.HasText("The phone can't open this link") {
 		t.Errorf("the phone's browser got %q", got)
+	}
+	p.sh.MarkdownOpts.OnLink("https://example.com/")
+	if got := p.tt.OpenedURLs(); len(got) != 1 {
+		t.Errorf("the phone's browser got %q", got)
+	}
+}
+
+// A page is one of the machine that its link was of: another one gets neither
+// its path nor a login in it.
+func TestPhoneKeepsALinkFromAnotherMachine(t *testing.T) {
+	p, _, page := newServerPhone(t)
+	p.sh.openServerLink(p.st, "n1", "http://localhost:5173/a?token=made-up")
+	if got := page(1); got != "/a?token=made-up" {
+		t.Fatalf("shown %q", got)
+	}
+	p.moveThread("n1", "vps")
+	if got := page(2); got != "/" {
+		t.Errorf("the other machine is asked for %q", got)
 	}
 }
 
 // A shell stays where it was started. The Preview shows the servers of where
 // its thread is now.
 func TestPhoneOpensNoServerOfAnotherMachine(t *testing.T) {
-	p, sh := openShellPhone(t)
-	p.st.UpsertHost(protocol.Host{ID: "vps", Name: "builder", Status: protocol.HostStatusOnline, Enabled: true})
-	const link = "http://localhost:5173/"
-	if got := shellServer(p.st, sh, link); got != 5173 {
-		t.Fatalf("port %d", got)
+	p, sh, _ := newServerPhone(t)
+	is := func(what string, want bool) {
+		t.Helper()
+		if got := shellServer(p.st, sh, "http://localhost:5173/"); got != want {
+			t.Errorf("%s: %v", what, got)
+		}
 	}
+	is("beside its thread", true)
 	p.moveThread("n1", "vps")
-	if got := shellServer(p.st, sh, link); got != 0 {
-		t.Errorf("port %d after the thread moved", got)
-	}
+	is("after the thread moved", false)
 	sh.place.HostID = "vps"
-	if got := shellServer(p.st, sh, link); got != 5173 {
-		t.Errorf("port %d of a shell there", got)
-	}
+	is("there too", true)
+	sh.place = terminals.Place{ThreadID: "gone"}
+	is("of a thread that is gone", false)
 	sh.place.ThreadID = ""
-	if got := shellServer(p.st, sh, link); got != 0 {
-		t.Errorf("port %d without a thread", got)
-	}
+	is("without a thread", false)
 }
 
 func TestServerLinks(t *testing.T) {
