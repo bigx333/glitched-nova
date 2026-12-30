@@ -319,5 +319,7 @@ func TestCrewLinksSayWhatTheHubWants(t *testing.T) {
 		t.Errorf("an agent takes it from a crew that it is about to join: %v", err)
 	}
 	want("removed before it joined", s.LeaveCrewLink(ctx, "thr_painter", "picard"), "picard", "", true)
+	wish = want("wanted by a third agent", s.WantCrewLink(ctx, to("scotty"), true), "scotty", `["","scotty","picard"]`, false)
+	want("a refusal of that, after the removal", s.DropCrewLink(ctx, wish), "scotty", "", true)
 	want("wanted by the user", s.WantCrewLink(ctx, to("kirk"), false), "kirk", "*", false)
 }

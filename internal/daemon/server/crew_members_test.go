@@ -255,9 +255,12 @@ func TestCorrectingCrewOnlyFromTheCaptainItSaw(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := put("Moved", gemini.ID, true) // Gemini has crew there now.
-	eventually(t, 10*time.Second, func() bool { l, err := hub.CrewLink(ctx, moved); return err == nil && l.CaptainID == gemini.ID }, "the hub didn't take over the move")
+	eventually(t, 10*time.Second, func() bool {
+		_, err := hub.LastCrewLink(ctx, moved)
+		return crewOn(moved) == "" && errors.Is(err, store.ErrNotFound)
+	}, "the thread that the user took out is still in a crew")
 	f.waitTold(t, "News of Moved") // It was with Apollo for the hub.
-	for id, want := range map[string]string{moved: gemini.ID, foreign: "thr_of_another_hub", alone: "thr_of_another_hub"} {
+	for id, want := range map[string]string{removed: gemini.ID, foreign: "thr_of_another_hub", alone: "thr_of_another_hub"} {
 		if got := crewOn(id); got != want {
 			t.Errorf("%s is with %q, want %q", id, got, want)
 		}
@@ -313,6 +316,95 @@ func TestFailedAddDoesNotUndoARemoval(t *testing.T) {
 	if got := f.places(t, f.captain.ID); len(got) != 1 || got["Mate"] == "" {
 		t.Errorf("the first crew = %v", got)
 	}
+}
+
+// The user moves a thread to a second crew and takes it out of that, but its
+// machine still has it in the first one. An agent's add that the machine refuses
+// changes nothing about that.
+func TestRemovalAfterAMoveStands(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused add=%v", refused), func(t *testing.T) {
+			ctx := t.Context()
+			f := newCrewFixture(t, 1)
+			close(f.adapter.gate)
+			hub, vm := f.hub.Store(), f.vms[0].Store()
+			painter := f.spawn(t, crewParams("Painter"))
+			mate := crewParams("Mate") // Apollo keeps crew there.
+			mate.ShareWith, mate.WorktreeMode = painter.ID, "scratch"
+			f.spawn(t, mate)
+			gemini, scotty := f.newCaptain(t, "Gemini"), f.newCaptain(t, "Scotty")
+			full := protocol.PermissionFullAccess
+			if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: scotty.ID, PermissionMode: &full}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := vm.WriteTx(ctx, []sqlite.Statement{
+				{SQL: `CREATE TRIGGER no_leave BEFORE DELETE ON crew_captains BEGIN SELECT json('away'); END`},
+				{SQL: `CREATE TRIGGER no_join BEFORE UPDATE ON crew_captains WHEN NEW.captain_id <> OLD.captain_id BEGIN SELECT json('away'); END`},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			_, err := f.app.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: gemini.ID, ThreadID: painter.ID})
+			wantRefusal(t, "the move", err, protocol.ErrCodeUnavailable, "joins the crew when it does")
+			if _, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: gemini.ID, ThreadID: painter.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if refused {
+				if _, err := f.agent(t, scotty.ID).CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: scotty.ID, ThreadID: painter.ID}); err == nil {
+					t.Fatal("the agent's add worked")
+				}
+			}
+			for range 2 {
+				f.hub.CollectCrew(ctx, painter.HostID)
+				if l, err := hub.LastCrewLink(ctx, painter.ID); err != nil || !l.Leaving {
+					t.Fatalf("the hub forgot the removal: %+v, %v", l, err)
+				}
+			}
+			if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER no_leave`}, {SQL: `DROP TRIGGER no_join`}}); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, 10*time.Second, func() bool {
+				_, err := vm.CrewCaptain(ctx, painter.ID)
+				_, lerr := hub.LastCrewLink(ctx, painter.ID)
+				return errors.Is(err, store.ErrNotFound) && errors.Is(lerr, store.ErrNotFound)
+			}, "the thread is still in a crew")
+			if got := f.places(t, f.captain.ID); len(got) != 1 || got["Mate"] == "" {
+				t.Errorf("the first crew = %v", got)
+			}
+		})
+	}
+}
+
+// However long a machine doesn't answer, what the hub wants of it stands.
+func TestAddOutlastsALongOutage(t *testing.T) {
+	ctx := t.Context()
+	f, _, guest := addingFixture(t)
+	hub, vm := f.hub.Store(), f.vms[0].Store()
+	links, err := hub.CrewLinks(ctx)
+	if err != nil || len(links) != 1 {
+		t.Fatalf("links = %+v, %v", links, err)
+	}
+	hostID := links[0].HostID
+	unlock := f.hub.LockCrewOn(hostID)
+	if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER no_join BEFORE INSERT ON crew_captains BEGIN SELECT json('away'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.WantCrewLink(ctx, store.CrewLink{ThreadID: guest, HostID: hostID, CaptainID: f.captain.ID, Title: "Guest"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET created_at = 1 WHERE thread_id = ?`, Args: []any{guest}}}); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	for range 2 {
+		f.hub.CollectCrew(ctx, hostID)
+		if _, err := hub.LastCrewLink(ctx, guest); err != nil {
+			t.Fatalf("the hub gave up the add: %v", err)
+		}
+	}
+	if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER no_join`}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool { return f.places(t, f.captain.ID)["Guest"] != "" }, "the thread didn't join")
 }
 
 // The hub has a thread with another Captain, and its machine has it with none.
@@ -383,7 +475,10 @@ func TestReportsToUnknownCaptainsStay(t *testing.T) {
 	if _, err := vm.CreateCrewThread(ctx, "thr_guest", protocol.ThreadCreateParams{Title: "Guest", ProviderID: "mock"}, store.CrewCaptain{CaptainID: "thr_of_another_hub"}); err != nil {
 		t.Fatal(err)
 	}
-	report("for another hub", "thr_guest", "thr_of_another_hub")
+	const waiting = 120
+	for i := range waiting {
+		report(fmt.Sprintf("for another hub %d", i), "thr_guest", "thr_of_another_hub")
+	}
 	unlock()
 	f.hub.CollectCrew(ctx, painter.HostID)
 	if err := vm.DeleteThread(ctx, "thr_guest"); err != nil {
@@ -398,8 +493,8 @@ func TestReportsToUnknownCaptainsStay(t *testing.T) {
 		_, err := f.hub.Store().LastCrewLink(ctx, painter.ID)
 		return errors.Is(err, store.ErrNotFound)
 	}, "the link of the thread that left stayed")
-	if left, err := vm.UnsentCrewReports(ctx); err != nil || len(left) != 1 || left[0].ID != "for another hub" {
-		t.Errorf("reports on the VM = %+v, %v", left, err)
+	if left, err := vm.UnsentCrewReports(ctx); err != nil || len(left) != waiting || slices.ContainsFunc(left, func(r store.CrewReport) bool { return r.ThreadID != "thr_guest" }) {
+		t.Errorf("%d reports on the VM = %+v, %v", len(left), left, err)
 	}
 }
 

@@ -248,10 +248,14 @@ func (s *Store) SettleCrewLinks(ctx context.Context) error {
 }
 
 // DropCrewLink deletes l, unless it has changed whose crew the thread is since
-// l was read.
+// l was read. If the hub wanted it instead of a removal, that still stands.
 func (s *Store) DropCrewLink(ctx context.Context, l CrewLink) error {
+	drop := `DELETE FROM crew_links`
+	if len(l.From()) > 2 {
+		drop = `UPDATE crew_links SET leaving = 1, replaces = ''`
+	}
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL:  `DELETE FROM crew_links WHERE thread_id = ? AND host_id = ? AND captain_id = ? AND leaving = ? AND replaces = ? AND starting = 0`,
+		SQL:  drop + ` WHERE thread_id = ? AND host_id = ? AND captain_id = ? AND leaving = ? AND replaces = ? AND starting = 0`,
 		Args: []any{l.ThreadID, l.HostID, l.CaptainID, boolToInt(l.Leaving), l.Replaces},
 	}})
 	return err
@@ -640,9 +644,6 @@ func (s *Store) UpdateCrewCaptain(ctx context.Context, c CrewCaptain) error {
 	return err
 }
 
-// CrewNewsLimit is how many reports a machine hands over at once.
-const CrewNewsLimit = 100
-
 // CrewNews returns the threads here whose Captain is on another machine, and the
 // reports that the hub doesn't have yet. It is one statement, so a thread that
 // joins, moves or leaves meanwhile can't have its report in one and not fit the
@@ -653,8 +654,8 @@ func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) 
 			FROM crew_captains c JOIN threads t ON t.id = c.thread_id
 		UNION ALL
 		SELECT 1, id, thread_id, target_id, payload_json, 0, created_at
-			FROM (SELECT * FROM crew_outbox ORDER BY created_at, id LIMIT ?)
-		ORDER BY 1, at, 2`, CrewNewsLimit)
+			FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY thread_id, target_id ORDER BY created_at, id) AS n FROM crew_outbox) WHERE n <= 20
+		ORDER BY 1, at, 2`)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -126,6 +126,8 @@ func (s *Server) handleCrewPeer(ctx context.Context, req protocol.Request) (any,
 	case p.Join != nil:
 		changed, err = p.Join.ThreadID, s.store.JoinCrew(ctx, p.Join.ThreadID, p.Join.Captain)
 	case p.JoinFrom != nil && len(p.JoinFrom.From) > 0:
+		// The hub has allowed it, so it counts here at once. The hub's own list has
+		// the thread only when it hears of this.
 		j := p.JoinFrom
 		if err = s.refuseCrewHere(ctx, j.Captain.CaptainID); err == nil {
 			changed, err = j.ThreadID, s.store.JoinCrew(ctx, j.ThreadID, j.Captain, j.From...)
@@ -632,31 +634,18 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 			captains[l.CaptainID] = true
 		}
 	}
-	// Its last reports have to be stored before a link goes.
-	pending := func(threadID string) bool {
-		return len(res.Reports) >= store.CrewNewsLimit || slices.ContainsFunc(res.Reports, func(r store.CrewReport) bool { return r.ThreadID == threadID })
-	}
 	for _, t := range res.Threads {
-		there[t.ThreadID] = true
 		l, known := links[t.ThreadID]
-		if known && l.Leaving && l.CaptainID != t.CaptainID && l == before[t.ThreadID] && !pending(t.ThreadID) {
-			// It has left. The hub has no record of the crew that it is in now.
-			if err := s.store.DropCrewLink(ctx, l); err != nil {
-				return nil, err
-			}
-			delete(links, t.ThreadID)
-			known = false
-		}
-		_, err := s.captain(ctx, t.CaptainID)
+		// Crew of a Captain that the hub doesn't know can be another hub's.
+		ours := known && l.CaptainID == t.CaptainID || s.knowsTarget(ctx, t.CaptainID)
+		there[t.ThreadID] = ours
 		switch {
 		case s.launches.stoppedCrew(t.ThreadID):
 			s.dropStoppedCrew(t.ThreadID)
-		case before[t.ThreadID].Replaces != "", l.Replaces != "":
+		case !ours, before[t.ThreadID].Replaces != "", l.Replaces != "":
 			// The list may be from before the machine agreed.
-		case l.Leaving && l.CaptainID == t.CaptainID, !known && !captains[t.CaptainID] && err == nil:
-			s.tellCrewToLeave(ctx, hostID, t)
 		case l.Leaving, !known && !captains[t.CaptainID]:
-			// It has left, or it can be crew of a Captain of another hub.
+			s.tellCrewToLeave(ctx, hostID, t) // Whichever crew of this hub it is in.
 		case known && l.CaptainID != t.CaptainID:
 			if captain, err := s.captain(ctx, l.CaptainID); err == nil {
 				err = s.correctCrew(ctx, hostID, joinCrewRequest(t.ThreadID, s.crewCaptain(ctx, captain, l.ParentThreadID), []string{t.CaptainID}), false)
@@ -691,15 +680,15 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		}
 	}
 	for id, l := range links {
-		if pending(id) {
-			continue
+		if slices.ContainsFunc(res.Reports, func(r store.CrewReport) bool { return r.ThreadID == id }) {
+			continue // Its last reports have to be stored first.
 		}
 		// Its machine may still be making it for a hub that is gone. A link from
 		// the future is from a clock that was wrong, so it says nothing.
 		if age := time.Since(l.CreatedAt); !l.Leaving && age >= 0 && age < crewCreateLimit {
 			continue
 		}
-		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.Replaces == l.Replaces && old.CaptainID == l.CaptainID {
+		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.Replaces == "" && l.Replaces == "" && old.CaptainID == l.CaptainID {
 			if err := s.store.DropCrewLink(ctx, l); err != nil {
 				return nil, err
 			}
