@@ -48,6 +48,7 @@ func TestMobileCaptainShowsCrewRequests(t *testing.T) {
 	if !tt.HasText("rm paint") {
 		t.Fatalf("Next doesn't turn to the other card; texts=%q", tt.Texts())
 	}
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Deny")
 	tt.Frame()
 	be.mu.Lock()
@@ -100,7 +101,8 @@ func TestMobileTellsRequestsWithTheSameIDApart(t *testing.T) {
 	}
 	sh.envDraftSig("Builder/codex_req_0:API_KEY", "").Set("for-builder")
 	tt.Frame()
-	tapByLabel(t, tt, "Save secrets")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
+	tapByLabel(t, tt, "Save to Thread")
 	be.mu.Lock()
 	defer be.mu.Unlock()
 	if len(be.resolved) != 1 || be.resolved[0].ThreadID != "Builder" || be.resolved[0].Resolution.EnvValues["API_KEY"] != "for-builder" || be.resolved[0].Resolution.EnvScope != protocol.EnvScopeThread {
