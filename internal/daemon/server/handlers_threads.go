@@ -1610,7 +1610,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					if strings.TrimSpace(string(*p.PermissionMode)) == "" {
 						return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot clear thread permissionMode", false)
 					}
-					normMode, cerr := enforceServerPermissionCeiling(cur.PermissionMode, *p.PermissionMode)
+					normMode, cerr := enforceServerPermissionCeiling(s.remoteCeiling(ctx, p.ID, cur.PermissionMode), *p.PermissionMode)
 					if cerr != nil {
 						return nil, cerr
 					}
@@ -2229,6 +2229,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		p.SourceHostID = s.resolveThreadHost(ctx, p.ThreadID)
+		owner, err := s.threadOnRecord(ctx, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		p.SourceRunsIt = owner != ""
 		var res protocol.ThreadMoveHostResult
 		move := func(id string) (string, error) {
 			p.CaptainID = id
@@ -2452,7 +2457,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				if gerr := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &cur); gerr != nil {
 					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "cannot verify remote thread ceiling", false)
 				}
-				normMode, cerr := enforceServerPermissionCeiling(cur.PermissionMode, p.PermissionMode)
+				normMode, cerr := enforceServerPermissionCeiling(s.remoteCeiling(ctx, p.ThreadID, cur.PermissionMode), p.PermissionMode)
 				if cerr != nil {
 					return nil, cerr
 				}

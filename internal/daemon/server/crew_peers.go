@@ -156,6 +156,13 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 		}
 		p.ProjectID = id
 	}
+	if p.ProjectID != "" {
+		if _, err := s.store.GetProject(ctx, p.ProjectID); errors.Is(err, store.ErrNotFound) {
+			return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Project %q isn't on %s.", p.ProjectID, c.Machine)
+		} else if err != nil {
+			return protocol.Thread{}, err
+		}
+	}
 	if p.WorktreeMode == "" && p.WorktreePath == "" {
 		p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
 	}

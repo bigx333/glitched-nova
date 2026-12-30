@@ -134,17 +134,13 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		// A project that the hub doesn't have is only taken from the machine that the
 		// Captain named. Another one could say that it has it too.
 		known, err := s.store.GetProject(ctx, p.ProjectID)
-		if errors.Is(err, store.ErrNotFound) {
-			if !s.isRemoteHost(target.hostID) {
-				return nil, refuse(protocol.ErrCodeNotFound, "The hub doesn't have project %q. To use a project of another machine, name that machine with host_id.", p.ProjectID)
-			}
-			err = s.proxyTypedRPC(ctx, target.hostID, protocol.MethodProjectGet, protocol.IDParams{ID: p.ProjectID}, &known)
-			p.ProjectID = ""
-		}
-		if err != nil {
+		if err == nil {
+			project = launchProject(known)
+		} else if !errors.Is(err, store.ErrNotFound) {
 			return nil, err
+		} else if !s.isRemoteHost(target.hostID) {
+			return nil, refuse(protocol.ErrCodeNotFound, "The hub doesn't have project %q. To use a project of another machine, name that machine with host_id.", p.ProjectID)
 		}
-		project = launchProject(known)
 	}
 
 	params := protocol.LaunchStartParams{

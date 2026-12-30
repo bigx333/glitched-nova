@@ -82,7 +82,7 @@ func MoveThreadToHost(
 	}
 
 	// 1. Resolve source thread metadata, source host, messages, and todos.
-	srcThread, srcHostID, srcClient, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID)
+	srcThread, srcHostID, srcClient, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID, params.SourceRunsIt)
 	if err != nil {
 		return protocol.ThreadMoveHostResult{}, err
 	}
@@ -526,7 +526,7 @@ func targetBase(ctx context.Context, localStore *store.Store, localGit *git.Runn
 		fmt.Sprintf("the target host has neither the branch %s nor its last commit; push the branch and fetch it there first", src.Branch), false)
 }
 
-func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID, hostID string) (protocol.Thread, string, *client.Client, error) {
+func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID, hostID string, runsIt bool) (protocol.Thread, string, *client.Client, error) {
 	if hostID != "" {
 		cli, err := mgr.PeerClient(ctx, hostID)
 		if err == nil && cli == nil {
@@ -541,6 +541,9 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 		}
 		if thr.ID != threadID {
 			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread answered with another thread")
+		}
+		if runsIt && thr.HostID != "" && thr.HostID != LocalHostIDAlias && thr.HostID != hostID {
+			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread doesn't have it any more, only another one that it knows")
 		}
 		thr.HostID = hostID
 		return *thr, hostID, cli, nil

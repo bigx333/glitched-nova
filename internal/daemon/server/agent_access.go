@@ -122,6 +122,36 @@ func sameCrew(a, b protocol.Thread) bool {
 	return b.CaptainID != "" && b.CaptainID == a.ID
 }
 
+// recordedMode is the most that a thread on another machine may do, by what the
+// hub knows itself. That machine could say anything.
+func (s *Server) recordedMode(ctx context.Context, threadID string) protocol.PermissionMode {
+	th, _ := s.store.GetThread(ctx, threadID) // A subagent has a row here.
+	mode := th.PermissionMode
+	if captain, err := s.store.RemoteCaptain(ctx, threadID); err == nil {
+		mode = captain.PermissionMode
+	}
+	if isUnsetMode(mode) {
+		return protocol.PermissionFullAccess
+	}
+	return mode
+}
+
+// remoteCeiling is the most that an agent may give a thread on another machine,
+// which says that it has mode.
+func (s *Server) remoteCeiling(ctx context.Context, threadID string, mode protocol.PermissionMode) protocol.PermissionMode {
+	mode = lowerPermissionMode(mode, s.recordedMode(ctx, threadID))
+	if own := s.agentSelf(ctx); own.ID != "" {
+		mode = lowerPermissionMode(mode, s.effectivePermissionMode(ctx, own))
+	}
+	return mode
+}
+
+// heldElsewhere is a refusal about a thread of another machine. The hub may know
+// that it is crew.
+type heldElsewhere struct{ error }
+
+func (e heldElsewhere) Unwrap() error { return e.error }
+
 // mayDrive refuses an agent's call that would have a thread with more rights
 // work for it, unless both are in one crew. advice completes "ask the user to
 // … themselves".
@@ -162,13 +192,15 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 		if _, gone := s.deletedMachine(hostID); gone {
 			return nil // It can't do anything; the handler says why.
 		}
-		// Its machine could say anything of its access, so that isn't asked.
-		mode = target.PermissionMode // of a subagent, which has a row here
-		if captain, cerr := s.store.RemoteCaptain(ctx, targetID); cerr == nil {
-			mode = captain.PermissionMode
-		}
-		if isUnsetMode(mode) {
-			mode = protocol.PermissionFullAccess
+		held = heldElsewhere{held}
+		if mode = s.recordedMode(ctx, targetID); mode != protocol.PermissionFullAccess {
+			// A turn may still run with more. Only for that its machine's word counts.
+			_, _ = s.hosts.Connect(ctx, hostID)
+			var there protocol.Thread
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: targetID}, &there); err != nil {
+				return held
+			}
+			mode = higherPermissionMode(higherPermissionMode(mode, there.PermissionMode), there.LivePermissionMode)
 		}
 	}
 	if own.ID != "" && sameCrew(own, target) {
@@ -480,6 +512,9 @@ func (s *Server) holdSubagentTurn(ctx context.Context, req protocol.Request) err
 		var ok bool
 		if target, ok = findSubagent(tree.Subagents, base, ref); !ok {
 			return nil // The handler reports the missing subagent.
+		}
+		if s.isRemoteHost(target.HostID) {
+			target = protocol.Thread{HostID: target.HostID} // The rest is what its machine says.
 		}
 	}
 	advice := "start it"

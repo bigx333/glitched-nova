@@ -1,11 +1,14 @@
 package server_test
 
 import (
+	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
@@ -26,9 +29,8 @@ func TestMachinesDontSayWhoMayDirectTheirThreads(t *testing.T) {
 	}
 	agent := f.crewFixture.agent(t, f.captain.ID)
 	for what, args := range map[string][]any{
-		"full access":           {nil, "full-access"},
-		"said to be supervised": {nil, "supervised"},
-		"said to be crew":       {f.captain.ID, "full-access"},
+		"said to be supervised": {nil, string(protocol.PermissionSupervised)},
+		"said to be crew":       {f.captain.ID, string(protocol.PermissionFullAccess)},
 	} {
 		if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET captain_id = ?, permission_mode = ? WHERE id = ?`, Args: append(args, plain.ID)}}); err != nil {
 			t.Fatal(err)
@@ -36,6 +38,31 @@ func TestMachinesDontSayWhoMayDirectTheirThreads(t *testing.T) {
 		_, err := agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: plain.ID, Text: "Hi"})
 		wantRefusal(t, what, err, protocol.ErrCodeForbidden, "may do more than you")
 	}
+
+	// It may give its crew no more than it has, whatever their machine says of them.
+	mate := f.spawn(t, crewParams("Painter"))
+	full := protocol.PermissionFullAccess
+	if _, err := f.vms[1].Store().UpdateThread(ctx, protocol.ThreadUpdateParams{ID: mate.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: mate.ID, Text: "Hi", PermissionMode: full})
+	wantRefusal(t, "a message with more access", err, protocol.ErrCodeForbidden, "exceeds ceiling")
+	_, err = agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: mate.ID, PermissionMode: &full})
+	wantRefusal(t, "more access", err, protocol.ErrCodeForbidden, "exceeds ceiling")
+
+	// The hub knows what a Captain may do. Its machine can only say more, as while
+	// a turn from before runs.
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &low}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi"}); err != nil {
+		t.Errorf("to a Captain with the same access: %v", err)
+	}
+	if _, err := vm.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi"})
+	wantRefusal(t, "to a Captain that still has more", err, protocol.ErrCodeForbidden, "may do more than you")
 }
 
 // Crew and their Captain reach each other on any machine without asking the user,
@@ -79,6 +106,8 @@ func TestCrewReachEachOtherWithoutTheUser(t *testing.T) {
 			ofKirk := f.start(t, crewParams("Cook"))
 			atWork := newAgentClient(t, vmOf(ofKirk.ID), ofKirk.ID)
 			sends("a VM's Captain to its crew", f.agent, ofKirk.ID)
+			connectTo(t, f.vms[0], vmOf(ofKirk.ID)) // Then it finds the crew without the hub.
+			sends("a VM's Captain to its crew on a machine it knows", f.agent, ofKirk.ID)
 			reports("its crew to it", atWork, f.kirk.ID)
 			p := crewParams("Reviewer")
 			p.ShareWith = ofKirk.ID
@@ -128,5 +157,36 @@ func TestCrewProjectComesFromTheNamedMachine(t *testing.T) {
 	mate := f.spawn(t, p)
 	if th, err := there.ThreadGet(ctx, mate.ID); err != nil || th.ProjectID != project.ID {
 		t.Errorf("the mate = %+v, %v", th, err)
+	}
+
+	// Also if it was on the hub when the crew was asked for.
+	f.adapter.refusal = &sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: 402, Message: "add a card"}
+	repo := initTempGitRepo(t)
+	if out, err := exec.Command("git", "-C", repo, "remote", "add", "origin", "https://github.com/acme/late.git").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	late, err := f.app.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Late", RootPath: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = crewParams("Late")
+	p.ProjectID = late.ID
+	if _, err := f.agent(t, f.captain.ID).CaptainCrewStart(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, p.ID, protocol.LaunchFailed)
+	f.adapter.refusal = nil
+	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM projects WHERE id = ?`, Args: []any{late.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claimer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE projects SET id = ? WHERE id = ?`, Args: []any{late.ID, project.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	made := f.adapter.nextSeq
+	if err := f.app.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: p.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); f.adapter.nextSeq != made || !strings.Contains(l.Error, "not found") {
+		t.Errorf("without its project: %+v", l)
 	}
 }

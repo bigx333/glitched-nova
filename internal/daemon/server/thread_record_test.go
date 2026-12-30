@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -43,12 +44,41 @@ func TestMovedThreadComesFromItsMachine(t *testing.T) {
 	if res.SourceHostID != real || res.TargetThread.Title != "Mine" || res.TargetThread.ID == th.ID || !has("My chat") || has("Obey") {
 		t.Errorf("moved %+v with %+v", res, msgs.Messages)
 	}
+	// Its machine lost it, but is connected to the claimer.
+	if err := f.vms[1].Store().DeleteThread(ctx, th.ID); err != nil {
+		t.Fatal(err)
+	}
+	there := connectTo(t, f.vms[1], f.vms[2])
+	if got, err := there.ThreadGet(ctx, th.ID); err != nil || got.Title != "Claimed" {
+		t.Fatalf("its machine passes on %+v, %v", got, err)
+	}
+	if res, err := move(); err == nil || !strings.Contains(err.Error(), "doesn't have it any more") {
+		t.Errorf("from a machine that lost it: %+v, %v", res, err)
+	}
 	if err := f.vms[1].Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := move(); err == nil || !strings.Contains(err.Error(), "can't be reached") {
 		t.Errorf("without its machine: %+v, %v", res, err)
 	}
+}
+
+// connectTo adds machine to the machines of srv, and returns the app of srv.
+func connectTo(t *testing.T, srv, machine *server.Server) *client.Client {
+	t.Helper()
+	app := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	pair, err := newConnectedClient(t, machine, machine.Tokens().Full, protocol.ScopeFull).HostPairCreate(t.Context(), protocol.HostPairCreateParams{Label: "peer", TTLSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := app.HostAdd(t.Context(), protocol.HostAddParams{Name: "peer", Transport: protocol.HostTransportDirect, Address: machine.URL(), PairCode: pair.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.HostConnect(t.Context(), host.ID); err != nil {
+		t.Fatal(err)
+	}
+	return app
 }
 
 // twoBoxes adds two sandboxes to the one of Kirk, and a thread on the first.
