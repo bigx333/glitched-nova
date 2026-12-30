@@ -107,10 +107,9 @@ func cancelingAgent(t *testing.T, driverID, dir string) provider.ProviderAdapter
 	return provider.NewCodexAdapter(provider.CodexConfig{BinaryPath: bin, Env: map[string]string{"CODEX_HOME": dir, "DIR": dir}})
 }
 
-// Only a stop by the user holds back what waits for a thread. After a turn that
-// the provider cancels by itself, the queue and then the crew's news go on, and
-// the Captain hears of the turn (CAP-198).
-func TestOnlyTheUsersStopHoldsThingsBack(t *testing.T) {
+// A turn that the provider cancels by itself has failed, and the Captain hears
+// of it. Only the user's own stop keeps news from starting the thread (CAP-198).
+func TestProvidersCancelIsNoStopByTheUser(t *testing.T) {
 	for _, driverID := range []string{provider.ClaudeDriverID, "codex"} {
 		for _, end := range []string{"canceled by the provider", "stopped by the user", "torn down by the user"} {
 			t.Run(driverID+" "+end, func(t *testing.T) {
@@ -156,71 +155,37 @@ func TestOnlyTheUsersStopHoldsThingsBack(t *testing.T) {
 					out, _ := w.st.ListRuns(context.Background(), starter.ID)
 					return out
 				}
-				t.Cleanup(func() {
-					if t.Failed() {
-						q, _ := w.st.ListQueuedMessages(context.Background(), starter.ID)
-						t.Logf("runs %+v\n%d queued, the starter's news %s, the Captain was told of the run's end: %v, and got the mate's news: %v", runs(), len(q), unread(starter.ID),
-							captainHas("canceled the turn")(), captainHas("mate-run")())
-					}
-				})
-				if end == "canceled by the provider" {
+				canceled, want := end == "canceled by the provider", protocol.RunStatusInterrupted
+				if canceled {
+					want = protocol.RunStatusFailed
 					if err := os.WriteFile(filepath.Join(dir, "cancel"), nil, 0o600); err != nil {
 						t.Fatal(err)
 					}
-					waitUntil(t, 10*time.Second, func() bool {
-						r := runs()
-						return len(r) == 3 && r[2].Status == protocol.RunStatusCompleted && !strings.Contains(unread(starter.ID), "mate-run")
-					}, "the queued message and the news didn't get a turn each")
-					if r := runs()[0]; r.Status != protocol.RunStatusFailed || !strings.Contains(r.Error, "canceled the turn") {
-						t.Errorf("the canceled run is %s, %q", r.Status, r.Error)
-					}
-					waitUntil(t, 5*time.Second, captainHas("canceled the turn"), "the Captain never heard of the canceled turn")
-					return
-				}
-				if err := w.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: starter.ID, Teardown: end == "torn down by the user"}); err != nil {
+				} else if err := w.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: starter.ID, Teardown: end == "torn down by the user"}); err != nil {
 					t.Fatal(err)
 				}
-				waitUntil(t, 5*time.Second, captainHas("mate-run"), "the Captain didn't get the news of the stopped thread")
-				w.report("working", "Halfway.") // To the Captain, from the mate.
-				for range 3 {
-					if err := w.eng.TellCrewNews(ctx, starter.ID); err != nil {
-						t.Fatal(err)
-					}
+				// As after any turn that didn't complete.
+				waitUntil(t, 10*time.Second, captainHas("mate-run"), "the Captain didn't get the news that waited")
+				if q, _ := w.st.ListQueuedMessages(ctx, starter.ID); len(q) != 1 {
+					t.Errorf("%d queued, want 1", len(q))
 				}
-				time.Sleep(200 * time.Millisecond)
-				q, _ := w.st.ListQueuedMessages(ctx, starter.ID)
-				if r := runs(); len(r) != 1 || r[0].Status != protocol.RunStatusInterrupted || len(q) != 1 {
-					t.Errorf("%d queued, runs %+v", len(q), r)
+				if r := runs(); len(r) != 1 || r[0].Status != want || strings.Contains(r[0].Error, "canceled the turn") != canceled {
+					t.Errorf("want one %s run, have %+v", want, r)
+				}
+				if canceled {
+					waitUntil(t, 5*time.Second, captainHas("canceled the turn"), "the Captain never heard of the canceled turn")
+				}
+
+				w.end("mate-run-2", protocol.RunStatusCompleted, "")
+				if canceled {
+					waitUntil(t, 10*time.Second, func() bool { return len(runs()) > 1 }, "new news didn't start the thread")
+					return
+				}
+				waitUntil(t, 5*time.Second, captainHas("mate-run-2"), "the Captain didn't get the news for the stopped thread")
+				if r := runs(); len(r) != 1 || captainHas("canceled the turn")() {
+					t.Errorf("the stopped thread went on, or was reported as failed: %+v", r)
 				}
 			})
 		}
-	}
-}
-
-// A provider that cancels the turn for the news too doesn't get it again and
-// again: the Captain does.
-func TestNewsWhoseTurnTheProviderCancelsGoesUp(t *testing.T) {
-	w := newNewsWorld(t)
-	canceling := provider.NewMockAdapter(provider.MockTurnScript{Outcome: "interrupted"}, provider.MockTurnScript{Outcome: "interrupted"}, provider.MockTurnScript{Outcome: "interrupted"})
-	canceling.SetDriverID("canceling")
-	w.eng.registry.Register(canceling)
-	starter, err := w.st.CreateThread(t.Context(), protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Starter", CaptainID: w.captain.ID, ParentThreadID: w.captain.ID,
-		ProviderID: "canceling", ModelID: "mock-fast"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if w.crew, err = w.st.CreateThread(t.Context(), protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Mate", CaptainID: w.captain.ID, ParentThreadID: starter.ID,
-		ProviderID: provider.MockDriverID, ModelID: "mock-fast"}); err != nil {
-		t.Fatal(err)
-	}
-	w.end("mate-run", protocol.RunStatusCompleted, "")
-	waitUntil(t, 5*time.Second, func() bool {
-		items, _ := w.st.ListTurnItems(context.Background(), w.captain.ID, "")
-		raw, _ := json.Marshal(items)
-		return strings.Contains(string(raw), "mate-run")
-	}, "the Captain never got the news")
-	time.Sleep(200 * time.Millisecond)
-	if runs, err := w.st.ListRuns(t.Context(), starter.ID); err != nil || len(runs) != 1 || runs[0].Status != protocol.RunStatusFailed {
-		t.Errorf("runs = %+v, %v", runs, err)
 	}
 }

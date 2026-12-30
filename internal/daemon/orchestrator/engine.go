@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"bytes"
 	"cmp"
 	"container/list"
@@ -293,7 +294,6 @@ type Engine struct {
 	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
 	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
 	newsWaits    sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).
-	canceledRuns sync.Map // Runs that the provider canceled, while they end: what waits for the thread goes on.
 	finalReports sync.Map // By thread, the run it last reported as final in, and to whom. A later steer ends it.
 	turnEnds     sync.Map // By thread, how many of its turns are at their end (*atomic.Int32), see endTurn.
 	answerCollectGrace time.Duration
@@ -4084,7 +4084,8 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	e.sessionsMu.Unlock()
 
 	if stillActive {
-		e.settleTurnTerminal(ctx, as, "aborted", "provider session exited unexpectedly", nil)
+		outcome, errMsg := e.whyTurnEnded(as, "aborted", "provider session exited unexpectedly")
+		e.settleTurnTerminal(ctx, as, outcome, errMsg, nil)
 	} else {
 		e.syncKeepAwake()
 	}
@@ -4877,8 +4878,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// at that boundary, so it leaves no late reopen. An errored run ends as
 		// failed; the reply then lands in a new run.
 		queued := ev.TurnCompleted.QueuedSteerIDs
-		outcome, errMsg := e.whyTurnEnded(as, ev.TurnCompleted)
-		errored := outcome == "error" || outcome == outcomeCanceled
+		outcome, errMsg := e.whyTurnEnded(as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error)
+		errored := outcome == "error"
 		if len(queued) > 0 && !errored {
 			as.mu.Lock()
 			for _, id := range queued {
@@ -4889,9 +4890,6 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.inferredSteerRunID, as.inferredSteerIDs = "", nil
 			as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
 			as.mu.Unlock()
-		}
-		if len(queued) > 0 && errored {
-			outcome = "error" // The provider goes on with these, before anything else.
 		}
 		e.settleTurnTerminal(ctx, as, outcome, errMsg, ev.TurnCompleted.Usage)
 		if len(queued) > 0 && errored {
@@ -4906,21 +4904,21 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 }
 
-// outcomeCanceled is the outcome of a turn that the provider canceled by
-// itself. Its run has failed, but what waits for the thread goes on.
-const outcomeCanceled = "canceled"
-
-// whyTurnEnded returns the outcome of the turn of as, and its error. Providers
-// say "interrupted" both of a turn that Nova stopped and of one that they
-// canceled themselves.
-func (e *Engine) whyTurnEnded(as *activeSession, end *provider.TurnCompletedEvent) (outcome, errMsg string) {
+// whyTurnEnded tells the user's stop from an end by the provider. Providers say
+// "interrupted" also of a turn that they canceled themselves, which has failed
+// like any other, and "aborted" if the user's stop ended their process too.
+func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string, string) {
 	as.mu.Lock()
-	runID, ctrl := as.activeRunID, as.ctrl
+	stopped := e.wasStopped(as.threadID, as.activeRunID)
+	ctrl := as.ctrl
 	as.mu.Unlock()
-	if end.Outcome != "interrupted" || e.wasStopped(as.threadID, runID) || ctrl != nil && ctrl.StopRequested() {
-		return end.Outcome, end.Error
+	switch {
+	case outcome == "aborted" && stopped:
+		return "interrupted", ""
+	case outcome == "interrupted" && !stopped && ctrl != nil && !ctrl.StopRequested():
+		return "error", cmp.Or(errMsg, "The provider canceled the turn.")
 	}
-	return outcomeCanceled, cmp.Or(end.Error, "The provider canceled the turn.")
+	return outcome, errMsg
 }
 
 // settleTurnTerminal guarantees EVERY exit path (settled, interrupted, aborted,
@@ -4967,10 +4965,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		as.settling = true
 		defer e.endTurn(as.threadID)()
 		as.mu.Unlock()
-		if fu.wait != nil && (outcome == "error" || outcome == outcomeCanceled) {
-			if outcome == outcomeCanceled && drain {
-				e.canceledRuns.Store(fu.wait.runID, true)
-			}
+		if fu.wait != nil && outcome == "error" {
 			fu.finish = func(bool) { e.endWait(as, fu.wait, protocol.RunStatusFailed, errMsg, true) }
 		}
 		// An interrupted follow-up turn was stopped for input that starts a
@@ -4980,9 +4975,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		as.settling = false
 		as.mu.Unlock()
 		return
-	}
-	if outcome == "aborted" && e.wasStopped(as.threadID, runID) {
-		outcome = "interrupted" // The user's stop ended the agent's process too.
 	}
 	msgID := as.activeMessageID
 	turnID := as.activeTurnID
@@ -5461,21 +5453,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		}
 		return
 	}
-	if outcome == outcomeCanceled && drain && e.goesOnAfterCancel(ctx, as.threadID, runID) {
-		e.canceledRuns.Store(runID, true)
-	}
 	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, nil)
-}
-
-// goesOnAfterCancel reports whether what waits for the thread gets its turn
-// after runID, which the provider canceled. News that runID was for is left to
-// the Captain, as after a failure: its next turn could be canceled just so.
-func (e *Engine) goesOnAfterCancel(ctx context.Context, threadID, runID string) bool {
-	if _, news := e.newsRuns.Load(runID); !news {
-		return true
-	}
-	queue, _ := e.store.ListQueuedMessages(ctx, threadID)
-	return len(queue) > 0
 }
 
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
@@ -5489,20 +5467,18 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
-	_, canceled := e.canceledRuns.LoadAndDelete(runID)
 
 	// Re-evaluate automatic idle compaction window after turn completion.
 	e.NotifyThreadChanged(as.threadID)
 
-	// 8. Auto-drain next queued message when the turn settled cleanly or the
-	// provider canceled it, or launch
+	// 8. Auto-drain next queued message when the turn settled cleanly, or launch
 	// fallback prompt prediction for non-native providers (e.g. Antigravity ACP).
-	if drain && (runStatus == protocol.RunStatusCompleted || canceled) && !e.closed.Load() {
+	if drain && runStatus == protocol.RunStatusCompleted && !e.closed.Load() {
 		e.drainNextQueued(as.threadID, thread.ProjectID, runID, runStopEpoch, managedSubagent, func(drained bool) {
 			if dequeued != nil {
 				dequeued()
 			}
-			if !drained && !canceled && !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
+			if !drained && !needsAttention && e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread) {
 				if adapter, aerr := e.registry.Get(as.providerID); aerr == nil && adapter != nil && !adapter.Capabilities().PromptSuggestions {
 					e.predictPromptSuggestionFallback(as, thread, runID)
 				}
@@ -5548,7 +5524,7 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 				if th, err := e.store.GetThread(ctx, threadID); err != nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
 					allow = false
 				} else if afterRunID != "" {
-					if r, err := e.store.GetRun(ctx, afterRunID); err != nil || r.Status != protocol.RunStatusCompleted && r.Status != protocol.RunStatusFailed {
+					if r, err := e.store.GetRun(ctx, afterRunID); err != nil || r.Status != protocol.RunStatusCompleted {
 						allow = false
 					}
 				}

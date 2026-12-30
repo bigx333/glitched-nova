@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -677,7 +678,8 @@ func TestNewsOfAnArchivedStarterGoesToTheCaptain(t *testing.T) {
 func TestReactorStopsThoughNewsStartsIt(t *testing.T) {
 	w := newNewsWorld(t)
 	r := w.eng.CaptainReactor()
-	unlock := w.eng.threadLocks.Lock(w.captain.ID) // Holds up the telling.
+	unlock := sync.OnceFunc(w.eng.threadLocks.Lock(w.captain.ID)) // Holds up the telling.
+	defer unlock()
 	w.end("run1", protocol.RunStatusCompleted, "")
 	is := func(cond func() bool) func() bool {
 		return func() bool { r.mu.Lock(); defer r.mu.Unlock(); return cond() }
