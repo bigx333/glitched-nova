@@ -75,11 +75,11 @@ func TestViewTableHeaderLinks(t *testing.T) {
 }
 
 // A header that is wider than its column's cells stays on one line. It is spaced
-// wider than other text.
+// wider than other text. The first column has room to spare.
 func TestViewTableHeaderFits(t *testing.T) {
 	for _, name := range []string{"Runs", "Iterations", "A longer header of a column"} {
-		tt := ui.NewTester(func() { View("| "+name+" |\n|--:|\n| 5 |\n", nil) }, 600, 400)
-		one := ui.NewTester(func() { View("| i |\n|--:|\n| 5 |\n", nil) }, 600, 400)
+		tt := ui.NewTester(func() { View("| A | "+name+" |\n|---|--:|\n| b | 5 |\n", nil) }, 600, 400)
+		one := ui.NewTester(func() { View("| A | i |\n|---|--:|\n| b | 5 |\n", nil) }, 600, 400)
 		got, ok := tt.AccessByRole(ui.RoleColumnHeader, name)
 		want, ok2 := one.AccessByRole(ui.RoleColumnHeader, "i")
 		if !ok || !ok2 || got.Bounds.H != want.Bounds.H {

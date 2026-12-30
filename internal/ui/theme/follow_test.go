@@ -45,3 +45,12 @@ func TestFollowKeepsToTheTheme(t *testing.T) {
 	tt.Frame()
 	check(dark)
 }
+
+func BenchmarkFollow(b *testing.B) {
+	p := LightPalette(style.Color{})
+	ui.NewTester(func() {
+		for b.Loop() {
+			Follow(p.DiffDel)()
+		}
+	}, 10, 10)
+}

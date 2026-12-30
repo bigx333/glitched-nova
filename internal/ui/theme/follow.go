@@ -29,12 +29,22 @@ var inks = []func(Palette) style.Color{
 func Follow(col style.Color) func() style.Color {
 	c := ui.Current()
 	now := ui.Untrack(func() Palette { return PaletteFromContext(c) })
-	for _, p := range []Palette{now, PaletteFor(!now.Dark, Overrides{Accent: now.Accent})} {
-		for _, ink := range inks {
-			if ink(p) == col {
-				return func() style.Color { return ink(PaletteFromContext(c)) }
-			}
+	ink := inkOf(col, now)
+	if ink == nil {
+		ink = inkOf(col, PaletteFor(!now.Dark, Overrides{Accent: now.Accent}))
+	}
+	if ink == nil {
+		return func() style.Color { return col }
+	}
+	return func() style.Color { return ink(PaletteFromContext(c)) }
+}
+
+// inkOf returns which of p's inks col is, or nil.
+func inkOf(col style.Color, p Palette) func(Palette) style.Color {
+	for _, ink := range inks {
+		if ink(p) == col {
+			return ink
 		}
 	}
-	return func() style.Color { return col }
+	return nil
 }

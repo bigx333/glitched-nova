@@ -1,0 +1,119 @@
+package mobile
+
+import (
+	"image"
+	"image/color"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+const lookThread = "th-look"
+
+// lookChat is a phone in a theme that shows a chat whose last run ended with an
+// error. If asks, a request there waits for the user's answer.
+func lookChat(t *testing.T, mode string, asks bool) (*state.AppState, *mockMobileBackend, *ui.Tester) {
+	t.Helper()
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.ThemeMode = mode
+	now := time.Now()
+	st.Threads = append(st.Threads, protocol.Thread{ID: lookThread, HostID: "h", Title: "Looks", Status: protocol.ThreadStatusIdle, UpdatedAt: now})
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "h", Name: "workshop", Status: protocol.HostStatusOnline})
+	st.ActiveMessages[lookThread] = []protocol.Message{
+		{ID: "m1", ThreadID: lookThread, Role: protocol.RoleUser, Status: "complete", Text: "Build it", CreatedAt: now, UpdatedAt: now},
+		{ID: "m2", ThreadID: lookThread, Role: protocol.RoleAssistant, Status: "error", Text: "no space left", CreatedAt: now, UpdatedAt: now},
+	}
+	be.messages = map[string][]protocol.Message{lookThread: st.ActiveMessages[lookThread]}
+	if asks {
+		st.ActiveRequests[lookThread] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: lookThread, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow Bash", ToolName: "Bash", Command: "make paint", CreatedAt: now}}
+	}
+	sh := NewShell()
+	messagesLoaded(st, sh, lookThread)
+	tt := newPhoneTester(st, sh)
+	t.Cleanup(tt.Close)
+	tt.SetReduceMotion(true)
+	sh.openThread(st, lookThread)
+	tt.Frame()
+	tt.Advance(time.Second)
+	return st, be, tt
+}
+
+// colorsIn counts the pixels of each color within r.
+func colorsIn(img *image.RGBA, r ui.Rect) map[color.RGBA]int {
+	scale := float32(img.Bounds().Dx()) / 390
+	n := map[color.RGBA]int{}
+	for y := int(r.Y * scale); y < int((r.Y+r.H)*scale); y++ {
+		for x := int(r.X * scale); x < int((r.X+r.W)*scale); x++ {
+			n[img.RGBAAt(x, y)]++
+		}
+	}
+	return n
+}
+
+// A chat that is open while the theme changes looks like one that is opened
+// after that.
+func TestChatFollowsTheTheme(t *testing.T) {
+	for _, asks := range []bool{false, true} {
+		st, _, tt := lookChat(t, "light", asks)
+		st.ThemeMode = "dark"
+		st.Touch(state.DomainTheme)
+		tt.Frame()
+		tt.Advance(time.Second)
+		_, _, fresh := lookChat(t, "dark", asks)
+		texts := []string{"Run ended with an error.", "no space left", "Retry"}
+		if asks {
+			texts = append(texts, "Needs you", "make paint", "Deny")
+		}
+		got, want := tt.Image(), fresh.Image()
+		for _, text := range texts {
+			r, ok := tt.Find(text)
+			if r2, ok2 := fresh.Find(text); !ok || !ok2 || r != r2 {
+				t.Fatalf("%q is at %v, not %v", text, r, r2)
+			}
+			a, b := colorsIn(got, r), colorsIn(want, r)
+			for c, n := range b {
+				if a[c] != n {
+					t.Errorf("%q isn't as one that is opened in dark: %v shows %d times, not %d", text, c, a[c], n)
+					break
+				}
+			}
+		}
+	}
+}
+
+// The header's dot says that the chat waits for the user, as the Inbox does.
+func TestChatHeaderDot(t *testing.T) {
+	for _, asks := range []bool{false, true} {
+		_, _, tt := lookChat(t, "light", asks)
+		name, ok := tt.Find("workshop")
+		if !ok {
+			t.Fatalf("no machine's name; texts=%q", tt.Texts())
+		}
+		amber := theme.LightPalette(style.Color{}).Amber
+		n := colorsIn(tt.Image(), ui.Rect{X: name.X - 14, Y: name.Y, W: 12, H: name.H})[color.RGBA{amber.R, amber.G, amber.B, 255}]
+		if (n > 0) != asks {
+			t.Errorf("waits %v: %d amber pixels beside the machine's name", asks, n)
+		}
+	}
+}
+
+func TestErrorCardRetries(t *testing.T) {
+	_, be, tt := lookChat(t, "light", false)
+	tapByLabel(t, tt, "Retry")
+	tt.Frame()
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	for _, call := range be.rpcCalls {
+		if p, ok := call.Params.(protocol.MessageRetryParams); ok && p.ThreadID == lookThread && p.MessageID == "m2" {
+			return
+		}
+	}
+	t.Errorf("no retry of the message; calls %+v", be.rpcCalls)
+}
