@@ -1587,9 +1587,9 @@ func (s *Server) waitForSandboxRunning(
 func (s *Server) sandboxRecord(ctx context.Context, providerID protocol.SandboxProviderID, sandboxID, hostID string) (protocol.SandboxInstance, bool) {
 	sb, err := s.store.GetSandbox(ctx, sandboxID)
 	if err == nil && sb.HostID == "" && hostID != "" {
-		h, _ := s.store.GetHost(ctx, hostID)
+		h, herr := s.store.GetHost(ctx, hostID)
 		of := protocol.Host{ID: hostID, Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: sb.ID}}
-		if hostID == sandboxHostID(sb.ProviderID, sb.ID) || store.SameMachine(h, of) {
+		if store.SameMachine(h, of) || (errors.Is(herr, store.ErrNotFound) && hostID == sandboxHostID(sb.ProviderID, sb.ID)) {
 			sb.HostID = hostID
 		}
 	}

@@ -888,3 +888,31 @@ func TestRecordWithoutAHost(t *testing.T) {
 		t.Errorf("deleted it for a host that nobody knows: %v", err)
 	}
 }
+
+// Another sandbox can be registered under the ID that Nova would give the host
+// of an old one.
+func TestStartOfAnOldRecordLeavesTheMachineWithItsHostID(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	db := h.hub.Store()
+	if _, err := db.WriteTx(h.ctx, []sqlite.Statement{{SQL: `UPDATE sandbox_instances SET host_id = '', state = 'stopped'`}}); err != nil {
+		t.Fatal(err)
+	}
+	host, err := db.GetHost(h.ctx, h.hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.HasToken, host.Sandbox.SandboxID = true, "next"
+	if _, err := db.UpsertHost(h.ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.SandboxStart(h.ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID, HostID: h.hostID}); err == nil || !strings.Contains(err.Error(), "another machine") {
+		t.Errorf("start = %v", err)
+	}
+	if n := h.adapter.startCalls.Load(); n != 0 {
+		t.Errorf("started %d sandboxes", n)
+	}
+	if got, err := db.GetHost(h.ctx, h.hostID); err != nil || got.Sandbox == nil || got.Sandbox.SandboxID != "next" {
+		t.Errorf("the other machine = %+v, %v", got.Sandbox, err)
+	}
+}
