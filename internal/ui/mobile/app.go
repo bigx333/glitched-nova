@@ -993,6 +993,8 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
 
+	renderConnectionProblem(st, s)
+
 	ui.Box().Key("mobile-tab-content").
 		Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
 		Children(func() {
@@ -1176,6 +1178,63 @@ func (s *Shell) chatOnTab(st *state.AppState) bool {
 	_ = s.track()
 	_ = st.Track(state.DomainThreads)
 	return s.activeTabSig.Get() == TabChat && s.chatTabThreadID(st) != ""
+}
+
+// reconnectGrace is how long a connection may take to come back before the
+// screen says so: each return to the app starts with a reconnect.
+const reconnectGrace = 2 * time.Second
+
+// renderConnectionProblem says under the nav bar what is wrong with the
+// connection to the hub, on the screens that don't say it themselves.
+func renderConnectionProblem(st *state.AppState, s *Shell) {
+	c := ui.Current()
+	waited, stop := ui.NewSignal(false), func() {}
+	ui.OnCleanup(func() { stop() })
+	connection := func() state.ConnectionStatus {
+		_ = st.Track(state.DomainConnection)
+		return st.Connection
+	}
+	ui.Watch(connection, func(now, _ state.ConnectionStatus) {
+		stop()
+		stop = func() {}
+		waited.Set(false)
+		if now == state.ConnReconnecting {
+			stop = c.After(reconnectGrace, func() { waited.Set(true) })
+		}
+	})
+	ui.DynamicOn(func() string {
+		_ = st.Track(state.DomainData)
+		tab, page := s.activeTabSig.Get(), s.shownPage()
+		if connection() == state.ConnReconnecting && !waited.Get() || tab == TabIssues || s.chatOnTab(st) ||
+			page != (PageRef{}) && page != (PageRef{Key: machinesPage}) {
+			return ""
+		}
+		return st.ConnectionProblem()
+	}, func(text string) {
+		if text == "" {
+			return
+		}
+		tone := theme.ToneDanger
+		if st.Connection == state.ConnReconnecting {
+			tone = theme.ToneWarning
+		}
+		ui.Row().Key("mobile-connection-problem").
+			Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(8, ScreenMargin), style.Gap(10), style.Align(style.Center), style.NoShrink(true),
+				style.Background(func() style.Color { return theme.Current().Tone(tone).Soft })).
+			Role(ui.RoleButton).
+			Label(text).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.OpenMachines()
+			}).
+			Children(func() {
+				theme.Icon("exclamationmark.triangle", 16, theme.Current().Tone(tone).Ink).Style(style.NoShrink(true))
+				Label(Meta, text, style.Color{}).Style(
+					style.TextColor(func() style.Color { return theme.Current().Tone(tone).Ink }),
+					style.Grow(1), style.Basis(0), style.MinWidth(0),
+				)
+			})
+	})
 }
 
 // renderHubStatusPill builds the hub status in the nav bar: a state dot and
@@ -1873,7 +1932,8 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 // the toast floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
-	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == ""
+	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == "" ||
+		s.ActiveTab == TabMore && s.Page.Key == filesPage && !parseFileAt(s.Page.ID).file
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
@@ -1881,6 +1941,12 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
+}
+
+// toastCut reports whether text needs more than lines at width.
+func toastCut(as TextStyle, text string, lines int, width float32) bool {
+	spec := typeScale[as]
+	return len(ui.ShapeText(text, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), width).Lines) > lines
 }
 
 // renderMobileToast builds the latest toast as a Popover pill, offset points
@@ -1981,10 +2047,26 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			if top {
 				from = -from
 			}
+			// A tap shows the whole text of a toast that is cut, and it then stays
+			// until the next tap.
+			whole := func() bool {
+				_ = st.Track(state.DomainToasts)
+				return st.ToastOpen(latest.ID)
+			}
+			var room ui.Reader[ui.Size] // of the texts
+			cut := func() bool {
+				w := room.Peek().Width
+				return toastCut(Body, latest.Title, 1, w) || toastCut(Meta, latest.Body, 2, w)
+			}
 			toast := ui.Row().Key("mobile-toast-"+latest.ID).
 				Style(style.MinHeight(HitMin), style.Padding(10, 20, 10, 16), style.Gap(10), style.Align(style.Center)).
 				OnClick(func() {
-					st.DismissToast(latest.ID)
+					if st.ToastOpen(latest.ID) || !cut() {
+						st.DismissToast(latest.ID)
+						return
+					}
+					mygo.Haptics.Selection()
+					st.OpenToast(latest.ID)
 				})
 			theme.PopoverSurface(toast, p).Style(style.Radius(HitMin / 2))
 			if !theme.ReduceMotion() {
@@ -2004,13 +2086,28 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			}
 			toast.Children(func() {
 				theme.Dot(p.Tone(tone).Solid)
-				ui.Column().Style(style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-					if latest.Title != "" {
-						Label(Body, latest.Title, p.Text).Style(style.MaxLines(1))
-					}
-					if latest.Body != "" {
-						Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
-					}
+				texts := ui.Column().Style(style.Shrink(1), style.MinWidth(0))
+				room = texts.Size()
+				texts.Children(func() {
+					ui.DynamicOn(whole, func(whole bool) {
+						if !whole {
+							ui.Column().Style(style.Gap(1)).Children(func() {
+								if latest.Title != "" {
+									Label(Body, latest.Title, p.Text).Style(style.MaxLines(1))
+								}
+								if latest.Body != "" {
+									Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
+								}
+							})
+							return
+						}
+						ui.ScrollView().Key("mobile-toast-whole").Style(style.Width(style.Fill), style.NoShrink(true), style.MaxHeight(0.4*c.Size().Peek().Height)).Children(func() {
+							ui.Column().Style(style.Gap(1)).Children(func() {
+								Label(Body, latest.Title, p.Text)
+								Label(Meta, latest.Body, p.TextSecondary)
+							})
+						})
+					})
 				})
 				if latest.ActionLabel != "" && latest.OnAction != nil {
 					Button("mobile-toast-action", ButtonSpec{Variant: ButtonTonal, Compact: true, Label: latest.ActionLabel}).OnClick(func() {
@@ -2039,7 +2136,8 @@ func (s *Shell) anySheetOpen() bool {
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newSettingsUI).models.Peek() ||
-		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek()
+		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek() ||
+		perHub(s, newFilesUI).sheet.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
@@ -2446,11 +2544,11 @@ func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle
 			}
 		}
 		mygo.Haptics.Success()
-		if whenIdle {
-			st.PushToast(state.ToastSuccess, "Update scheduled", theme.LabName(u.Provider)+" will update when idle.")
-		} else {
-			st.PushToast(state.ToastSuccess, "CLI updated", theme.LabName(u.Provider)+" updated.")
+		var after protocol.CLIUpdateStatus
+		if res != nil {
+			after = res.Status
 		}
+		st.PushCLIUpdated(theme.LabName(u.Provider), u, after)
 		if len(st.OutdatedCLIUpdates()) == 0 {
 			st.ShowCLIUpdatePopup = false
 		}
@@ -2475,6 +2573,16 @@ func renderCLIUpdateSheet(st *state.AppState, s *Shell) {
 							renderCLIUpdateRow(st, p, c, u)
 						}
 					})
+					if all := st.AutoUpdatableCLIs(); len(all) >= 2 {
+						Button("cli-upd-all", ButtonSpec{Variant: ButtonPrimary, Label: "Update all"}).
+							Style(style.Width(style.Fill), style.Margin(16, 0, 0, 0)).
+							OnClick(func() {
+								mygo.Haptics.Light()
+								for _, u := range all {
+									runMobileCLIUpdate(st, u, st.CLIUpdateNeedsIdle[st.CLIUpdateKey(u.HostID, u.Provider)])
+								}
+							})
+					}
 				})
 			})
 		})
@@ -2537,6 +2645,9 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 			Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 14, ScreenMargin+leadingSlot+rowGap-4), style.Gap(8)).
 			Children(func() {
 				if u.Manual != "" {
+					Label(Meta, u.Manual, p.TextMuted).Style(style.Padding(0, 0, 0, 4))
+				}
+				if cmd := state.ManualCLICommand(u); u.Manual != "" && cmd != "" {
 					ui.Row().
 						Style(
 							style.Width(style.Fill),
@@ -2548,7 +2659,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 							style.Background(func() style.Color { return theme.Current().CodeBg }),
 						).
 						Children(func() {
-							Label(Mono, u.Manual, p.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(2))
+							Label(Mono, cmd, p.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(8, 0))
 							Button("cli-copy-"+key, ButtonSpec{
 								Variant:     ButtonGhost,
 								Compact:     true,
@@ -2556,13 +2667,13 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 								AccessLabel: "Copy command",
 							}).OnClick(func() {
 								mygo.Haptics.Selection()
-								c.WriteClipboard(u.Manual)
-								st.PushToast(state.ToastSuccess, "Command copied", u.Manual)
+								c.WriteClipboard(cmd)
+								st.PushToast(state.ToastSuccess, "Command copied", cmd)
 							})
 						})
 				}
 				if needsIdle {
-					Notice(theme.ToneWarning, "Runs are active on this server. Schedule update when idle.")
+					Notice(theme.ToneWarning, "Runs are active on this server. The update can wait for them to end.")
 				}
 				if errMsg != "" {
 					Notice(theme.ToneDanger, errMsg)
@@ -2570,7 +2681,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 				if u.Manual == "" && needsIdle {
 					lbl := "Update when idle"
 					if busy {
-						lbl = "Scheduling…"
+						lbl = "Updating…"
 					}
 					ui.Row().Children(func() {
 						Button("cli-idle-"+key, ButtonSpec{

@@ -59,8 +59,6 @@ type chatViewState struct {
 	ExpandedSummary   map[string]*ui.Signal[bool]
 	ExpandedBootstrap map[string]*ui.Signal[bool]
 	LoadingFullOut    map[string]*ui.Signal[bool]
-	EditingMsgID      *ui.Signal[string]
-	EditDraft         *ui.Signal[string]
 	CopiedMsgID       *ui.Signal[string]
 	OpenAnnotation    *ui.Signal[string] // the sent annotation card opened to its detail, by message and attachment ID
 	MarkdownOpts      *markdown.Options
@@ -95,9 +93,7 @@ func newChatViewState() *chatViewState {
 		ExpandedSummary:    make(map[string]*ui.Signal[bool]),
 		ExpandedBootstrap:  make(map[string]*ui.Signal[bool]),
 		LoadingFullOut:     make(map[string]*ui.Signal[bool]),
-		EditingMsgID:       ui.NewSignal(""),
 		MarkdownRev:        ui.NewSignal(0),
-		EditDraft:          ui.NewSignal(""),
 		CopiedMsgID:        ui.NewSignal(""),
 		OpenAnnotation:     ui.NewSignal(""),
 		OlderLoading:       ui.NewSignal(false),
@@ -198,8 +194,12 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 
 	ts := newChatViewState()
 	ts.History = chat.NewHistory(st, threadID)
+	editor := st.MessageEdits(threadID).Open
 	ui.OnCleanup(func() {
 		ts.History.Close()
+		if editor.Peek().Pane == ts {
+			editor.Set(state.MessageEditor{})
+		}
 		if ts.VisualImages != nil {
 			ts.VisualImages.Close()
 		}
@@ -1376,41 +1376,32 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 	msgCol.
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.End), mygostyle.Gap(theme.Space4)).
 		Children(func() {
-			isEditingFn := func() bool { return ts != nil && ts.EditingMsgID.Get() == msgID }
+			editor := state.MessageEditor{Pane: ts, MessageID: msgID}
+			isEditingFn := func() bool { return st.MessageEdits(threadID).Open.Get() == editor }
 			ui.Show(isEditingFn, func() {
 				theme.CardSurface(
 					ui.Column().Key("umsg-edit-card-"+msgID).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12), mygostyle.Gap(theme.Space8)),
 					theme.Palette{},
 				).Style(mygostyle.Radius(theme.ModalRadius)).Children(func() {
-					var draftSig *ui.Signal[string]
-					if ts != nil {
-						draftSig = ts.EditDraft
-					} else {
-						draftSig = ui.NewSignal("")
-					}
-					ta := ui.TextArea(draftSig).Lines(2, 6)
+					edits := st.MessageEdits(threadID)
+					draft := edits.Draft(msgID)
+					ta := ui.TextArea(draft.Text).Lines(2, 6).Label("Edit message").OnChange(func() { draft.Edited = true })
 					theme.Prose.Apply(ta.Key("umsg-editor-" + msgID).Style(mygostyle.Width(mygostyle.Fill)))
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End), mygostyle.Gap(theme.Space6)).Children(func() {
 						theme.Button("umsg-edit-cancel-"+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Cancel"}).
 							OnClick(func() {
-								if ts != nil {
-									ts.EditingMsgID.Set("")
-									ts.EditDraft.Set("")
-								}
+								chat.CancelEdit(draft)
+								edits.Open.Set(state.MessageEditor{})
 							})
-						theme.Button("umsg-edit-save-"+msgID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: chat.SaveEdit}).
-							OnClick(func() {
-								draft := ""
-								if ts != nil {
-									draft = ts.EditDraft.Peek()
-								}
-								chat.EditMessage(st, threadRunCall(st), threadID, msgID, draft, nil)
-								if ts != nil {
-									ts.EditingMsgID.Set("")
-									ts.EditDraft.Set("")
-								}
-							})
+						type saveState struct{ can, saving bool }
+						ui.DynamicOn(func() saveState { return saveState{chat.CanSave(draft), draft.Saving.Get()} }, func(now saveState) {
+							theme.Button("umsg-edit-save-"+msgID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: chat.SaveEdit, Loading: now.saving, Disabled: !now.can}).
+								OnClick(func() {
+									chat.SaveDraft(st, threadRunCall(st), threadID, msgID)
+									edits.Open.Set(state.MessageEditor{})
+								})
+						})
 					})
 				})
 			}, func() {
@@ -1608,11 +1599,11 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 						if ui.Untrack(offers(chat.Edit)) {
 							hoverReveal(ghostAction("umsg-edit-"+msgID, "Edit", string(chat.Edit), "", nil, func() {
 								m := ui.Untrack(msgFn)
-								if m == nil || ts == nil {
+								if m == nil {
 									return
 								}
-								ts.EditingMsgID.Set(msgID)
-								ts.EditDraft.Set(m.Text)
+								chat.BeginEdit(st, threadID, *m)
+								st.MessageEdits(threadID).Open.Set(state.MessageEditor{Pane: ts, MessageID: msgID})
 							}), revealFn)
 							hoverReveal(ghostAction("umsg-retry-"+msgID, "Retry", string(chat.Retry), "", nil, func() {
 								retryMessage(st, threadID, msgID)

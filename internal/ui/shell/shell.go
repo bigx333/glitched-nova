@@ -493,22 +493,11 @@ func renderGlobalBanner(st *state.AppState) {
 	case st.Connection == state.ConnDisconnected:
 		tone = p.Tone(theme.ToneDanger)
 		icon = "exclamationmark.triangle"
-		if st.IsRemoteHub() {
-			text = "Remote VPS hub disconnected (" + st.ActiveHubLabel() + ")"
-		} else {
-			text = "Daemon disconnected"
-		}
-		if st.ConnectionError != "" {
-			text += " — " + st.ConnectionError
-		}
+		text = st.ConnectionProblem()
 	case st.Connection == state.ConnReconnecting:
 		tone = p.Tone(theme.ToneWarning)
 		spinning = true
-		if st.IsRemoteHub() {
-			text = "Reconnecting to remote VPS hub (" + st.ActiveHubLabel() + ")..."
-		} else {
-			text = "Reconnecting to local Nova daemon..."
-		}
+		text = st.ConnectionProblem()
 	case st.BannerMessage != "":
 		icon = "info.circle"
 		text = st.BannerMessage
