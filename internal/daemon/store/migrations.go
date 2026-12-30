@@ -1328,6 +1328,13 @@ var schemaMigrations = []Migration{
 		Statements: []string{`ALTER TABLE deleted_machines ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`},
 	},
 	{
+		Version: 33,
+		Name:    "access_before_plan",
+		Statements: []string{
+			`ALTER TABLE threads ADD COLUMN access_before_plan TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
 		Version: projectCopiesVersion,
 		Name:    "project_copies",
 		Statements: []string{

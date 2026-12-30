@@ -2,7 +2,9 @@ package terminals
 
 import (
 	"io"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestDecPrivateModeScannerBracketedPaste(t *testing.T) {
@@ -146,6 +148,38 @@ func TestShellReadinessConnNotifiesAfterChunkAppliedAndForwardsResize(t *testing
 	for i := range want {
 		if events[i] != want[i] {
 			t.Fatalf("events[%d] = %q, want %q (full=%v)", i, events[i], want[i], events)
+		}
+	}
+}
+
+type sizedConn struct {
+	io.Reader
+	io.Writer
+}
+
+func (sizedConn) Close() error { return nil }
+
+// What a shell sent before is drawn at the view's width, not at 80 columns.
+func TestShellIsReadOnceItHasASize(t *testing.T) {
+	for name, begin := range map[string]func(w *shellReadinessConn){
+		"a size":  func(w *shellReadinessConn) { _ = w.Resize(40, 20) },
+		"closed":  func(w *shellReadinessConn) { _ = w.Close() },
+		"no view": func(*shellReadinessConn) {}, // after sizeWait
+	} {
+		w := &shellReadinessConn{conn: sizedConn{Reader: strings.NewReader("$ ")}, ready: make(chan struct{})}
+		read := make(chan int)
+		go func() { n, _ := w.Read(make([]byte, 8)); read <- n }()
+		select {
+		case <-read:
+			t.Errorf("%s: read before", name)
+			continue
+		case <-time.After(50 * time.Millisecond):
+		}
+		begin(w)
+		select {
+		case <-read:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: never read", name)
 		}
 	}
 }

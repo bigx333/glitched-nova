@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -72,5 +74,43 @@ func BenchmarkSwap(b *testing.B) {
 				_ = json.Unmarshal(msg, &v)
 			}
 		})
+	}
+}
+
+// Of copies that are recorded at the same time, the connection knows all.
+func TestCopiesRecordedAtOnce(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h, err := db.UpsertHost(ctx, protocol.Host{ID: "vm", Name: "vm", Kind: protocol.HostKindSandbox, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc := &peerConn{hostID: h.ID}
+	m := &Manager{cfg: Config{Store: db}, peers: map[string]*peerConn{h.ID: pc}}
+	const each = 8
+	for round := range 15 {
+		var wg sync.WaitGroup
+		for i := range each {
+			wg.Go(func() {
+				p, err := db.CreateProject(ctx, protocol.ProjectCreateParams{Name: "app", RootPath: fmt.Sprintf("/%d/%d", round, i)})
+				if err == nil {
+					err = db.LinkProjectCopy(ctx, store.ProjectCopy{HostID: h.ID, CopyID: "copy of " + p.ID, ProjectID: p.ID})
+				}
+				if err == nil {
+					err = m.ProjectCopiesChanged(ctx, h.ID)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if got, want := len(pc.projectIDs.Load().in), (round+1)*each; got != want {
+			t.Fatalf("the connection knows %d of %d copies", got, want)
+		}
 	}
 }

@@ -273,6 +273,10 @@ func TestPhoneDiffFromTheChatIsTheRightOne(t *testing.T) {
 	press(t, tt, "Open diff for /srv/README.md")
 	wantTexts(t, tt, "This file isn’t among this thread’s changes.")
 	wantNoTexts(t, tt, "This file isn't changed any more")
+	back(tt)
+	sh.openDiffFromChat(st, "th-1", "docs/../README.md")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "This file isn’t among this thread’s changes.")
 }
 
 // A thread may work in a folder of its repository. Its a.go isn't the one at

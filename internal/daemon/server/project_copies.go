@@ -117,7 +117,7 @@ func remoteKey(p protocol.Project) string {
 	if name, ok := git.NormalizeGitHubShorthand(url); ok {
 		return strings.ToLower(name)
 	}
-	return strings.TrimSuffix(url, ".git") // Elsewhere case can matter.
+	return url // Elsewhere case and ".git" can matter.
 }
 
 // ownProjects leaves out what is a copy of a project in here.

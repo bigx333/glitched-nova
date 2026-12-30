@@ -76,6 +76,7 @@ func TestNeedsYouIsTheSameOnPhoneAndDesktop(t *testing.T) {
 	}
 
 	desktop := ui.NewTester(func() { shell.NeedsYouPill(st) }, 600, 600)
+	t.Cleanup(desktop.Close)
 	if err := desktop.Click("4 Needs you"); err != nil {
 		t.Fatalf("desktop pill: %v; texts=%q", err, desktop.Texts())
 	}
@@ -86,7 +87,7 @@ func TestNeedsYouIsTheSameOnPhoneAndDesktop(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabMore
-	phone := newPhoneTester(st, sh)
+	phone := newPhoneTester(t, st, sh)
 	tapByLabel(t, phone, "4 Needs you")
 	advanceFrames(phone, 600*time.Millisecond)
 	if got := rows(phone); !slices.Equal(got, want) {
@@ -110,7 +111,7 @@ func TestNeedsYouIsTheSameOnPhoneAndDesktop(t *testing.T) {
 func TestNeedsYouOpensThreadsWithTheirCard(t *testing.T) {
 	st := needsYouState()
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	for tab := TabInbox; tab <= TabMore; tab++ {
 		sh.ActiveTab = tab
 		sh.Sync()
@@ -170,7 +171,7 @@ func TestNeedsYouOpensThreadsWithTheirCard(t *testing.T) {
 func TestInboxHasTheCaptainsThatNeedYou(t *testing.T) {
 	st := needsYouState()
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	if !tt.HasText("Release Captain") || tt.HasText("Idle Captain") {
 		t.Fatalf("want only the Captain with a card; texts=%q", tt.Texts())
 	}

@@ -376,12 +376,10 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 // others off it since.
 func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 	m.s.tellCaptainOfFailedStart(it.Launch, it.Params)
-	hostID, threadID := it.Launch.MadeHostID, it.Params.Crew.ThreadID
+	hostID := it.Launch.MadeHostID
 	m.s.goCleanup(func() {
 		ctx, cancel := context.WithTimeout(m.s.bgCtx, time.Minute)
 		defer cancel()
-		// If it runs there after all, the next collection finds it.
-		_ = m.s.store.CrewLinkStarted(ctx, threadID)
 		host, err := m.s.store.GetHost(ctx, hostID)
 		if err != nil || host.Sandbox == nil {
 			return

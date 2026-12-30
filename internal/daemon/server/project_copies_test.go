@@ -217,6 +217,10 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 			sqlOn(t, f.hub.Store(), `UPDATE projects SET repo_identity = 'https://github.com/team/app' WHERE id = ?`, f.project.ID)
 			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'https://github.com/team/app.git'`)
 		}, 1},
+		"a remote that ends in .git": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://example.com/team/app'`)
+			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'https://example.com/team/app.git'`)
+		}, 2},
 		"a GitHub remote in another case": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
 			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://github.com/team/app.git'`)
 			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'git@github.com:Team/App.git'`)
@@ -270,6 +274,10 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 			}
 			if copies, err := f.hub.Store().ProjectCopiesOn(ctx, f.kirk.HostID); err != nil || len(copies) == 0 {
 				want = copyID
+			}
+			h, err := f.hub.Store().GetHost(ctx, f.kirk.HostID)
+			if err != nil || len(h.Sandbox.CachedProjects) != 0 != (want == copyID) {
+				t.Errorf("kept for when it sleeps: %+v, %v", h.Sandbox, err)
 			}
 			if th := must[*protocol.Thread](t, "Kirk")(f.app.ThreadGet(ctx, f.kirk.ID)); th.ProjectID != want {
 				t.Errorf("Kirk is in %q, want %q", th.ProjectID, want)

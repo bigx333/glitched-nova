@@ -63,6 +63,8 @@ func isProjectID(before, after []byte) bool {
 }
 
 func (m *Manager) readProjectIDs(ctx context.Context, pc *peerConn) error {
+	pc.projectIDsMu.Lock()
+	defer pc.projectIDsMu.Unlock()
 	ids := &projectIDs{}
 	if m.cfg.Store != nil {
 		copies, err := m.cfg.Store.ProjectCopiesOn(ctx, pc.hostID)

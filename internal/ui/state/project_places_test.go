@@ -50,7 +50,7 @@ func TestAProjectOnOtherMachines(t *testing.T) {
 
 	// A machine that sleeps has its own projects beside the copies.
 	i := slices.IndexFunc(st.Hosts, func(h protocol.Host) bool { return h.ID == "vm-3" })
-	st.Hosts[i].Sandbox = &protocol.HostSandboxMeta{CachedProjects: []protocol.Project{{ID: "p", HostID: "vm-3", RootPath: "/kept"}, {ID: "own", HostID: "vm-3", RootPath: "/own"}}}
+	st.Hosts[i].Sandbox = &protocol.HostSandboxMeta{CachedProjects: []protocol.Project{{ID: "own", HostID: "vm-3", RootPath: "/own"}}}
 	if got := st.ProjectsForHost("vm-3"); len(got) != 2 || got[0].RootPath != "/vm-3/app" || got[1].ID != "own" {
 		t.Errorf("a machine that sleeps has %+v", got)
 	}

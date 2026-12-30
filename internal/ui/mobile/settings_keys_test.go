@@ -9,7 +9,7 @@ import (
 func TestPhoneSuggestionSettingNamesNoKeys(t *testing.T) {
 	sh := NewShell()
 	sh.openPage(settingsPage("general"), "")
-	tt := newPhoneTester(seededAppState(&mockMobileBackend{}, &mockMobileHubs{}), sh)
+	tt := newPhoneTester(t, seededAppState(&mockMobileBackend{}, &mockMobileHubs{}), sh)
 	tt.Resize(390, 6000)
 	tt.Frame()
 	all := strings.Join(tt.Texts(), " ")

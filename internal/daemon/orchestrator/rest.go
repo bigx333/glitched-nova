@@ -118,7 +118,8 @@ func (as *activeSession) whyItStays(ctx context.Context) string {
 }
 
 // takeIdleSession takes the session off its thread, unless it has got
-// something to do meanwhile. The caller ends it.
+// something to do meanwhile. The caller ends it. All of its text is stored, so
+// it doesn't need removeSession, which couldn't check and remove in one step.
 func (e *Engine) takeIdleSession(as *activeSession) bool {
 	e.sessionsMu.Lock()
 	defer e.sessionsMu.Unlock()

@@ -42,7 +42,7 @@ func TestPhoneLinksInAChat(t *testing.T) {
 			sh := NewShell()
 			messagesLoaded(st, sh, "th-1")
 			sh.openThread(st, "th-1")
-			tt := newPhoneTester(st, sh)
+			tt := newPhoneTester(t, st, sh)
 			a, ok := tt.AccessByRole(ui.RoleLink, "the target")
 			if !ok {
 				t.Fatal("no link in the chat")
@@ -76,7 +76,7 @@ func TestPhoneEffortLevelsOfTheProvider(t *testing.T) {
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tapByLabel(t, tt, "Model Claude Sonnet 4.5 · Extra high")
 	advanceFrames(tt, 700*time.Millisecond)
 
@@ -106,7 +106,7 @@ func openProjectSheet(t *testing.T, st *state.AppState, thread string) (*Shell, 
 	sh := NewShell()
 	messagesLoaded(st, sh, thread)
 	sh.openThread(st, thread)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.ProjectSheetOpen = true
 	sh.projectSheetSig.Set(true)
 	advanceFrames(tt, time.Second)
@@ -273,7 +273,7 @@ func TestPhoneLinkToAnIssueByItsCode(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.IssueStates = nil // not read yet
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	if !sh.OpenLink(st, "nova://issue/CAP-7") {
 		t.Fatal("the link was not followed")
 	}
@@ -303,7 +303,7 @@ func TestPhoneLinksOnlyRead(t *testing.T) {
 		st.Pulls = []protocol.PullRequest{{ID: "p-1", Number: 1, Title: "One"}}
 		st.Automations = []protocol.Automation{{ID: "a-1", Name: "One", Enabled: true}}
 		sh := NewShell()
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		hub := st.ActiveHub.ID
 		be.mu.Lock()
 		be.rpcCalls = nil

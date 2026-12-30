@@ -64,6 +64,7 @@ func TestReplyActionsMigrationUpgradesV9Database(t *testing.T) {
 		{SQL: `DROP TABLE subagent_publications`},
 		{SQL: `DROP TABLE subagent_states`},
 		{SQL: `ALTER TABLE threads DROP COLUMN subagent_last_index`},
+		{SQL: `ALTER TABLE threads DROP COLUMN access_before_plan`},
 		{SQL: `ALTER TABLE threads DROP COLUMN subagent_report_turns`},
 		{SQL: `DROP TABLE IF EXISTS visual_artifacts`},
 		{SQL: `DROP TABLE reply_actions`},
