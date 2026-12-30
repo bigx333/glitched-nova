@@ -1382,6 +1382,19 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	return len(attachmentIDs) == 0 || adapter.Capabilities().SteerAttachments
 }
 
+// queueEnd is the place behind all of a thread's queue as the message is
+// stored. The messages before it may have gone, so their number doesn't tell.
+const queueEnd = `(SELECT COALESCE(MAX(position), -1) + 1 FROM queued_messages WHERE thread_id = ?)`
+
+// withPosition is qm with the position it was stored at.
+func (e *Engine) withPosition(ctx context.Context, qm protocol.QueuedMessage) *protocol.QueuedMessage {
+	queue, _ := e.store.ListQueuedMessages(ctx, qm.ThreadID)
+	if i := slices.IndexFunc(queue, func(q protocol.QueuedMessage) bool { return q.ID == qm.ID }); i >= 0 {
+		qm.Position = queue[i].Position
+	}
+	return &qm
+}
+
 func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingQueue, _ := e.store.ListQueuedMessages(ctx, thread.ID)
@@ -1397,7 +1410,6 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 		Text:        p.Text,
 		Attachments: attachments,
 		Mode:        "queue",
-		Position:    len(existingQueue),
 		CreatedAt:   now,
 	}
 	var settingsJSON []byte
@@ -1426,8 +1438,8 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 			},
 			{
 				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, settings_json)
-				        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.Position, now.UnixNano(), nullableJSON(settingsJSON)},
+				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano(), nullableJSON(settingsJSON)},
 			},
 		},
 		Events: []store.EventInput{
@@ -1447,7 +1459,7 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
-	return protocol.MessageSendResult{Queued: &qm}, nil
+	return protocol.MessageSendResult{Queued: e.withPosition(ctx, qm)}, nil
 }
 
 func (e *Engine) steerLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
