@@ -13,6 +13,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/threads"
 )
 
 const (
@@ -363,7 +364,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 type rowParts struct {
 	lead    func() // takes the place of the status
 	details string // a line under the title
-	tags    []string
+	tags    []protocol.Tag
 }
 
 // threadRow is renderThreadRow without what a tap does.
@@ -395,7 +396,7 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 		label += ", " + parts.details
 	}
 	if len(parts.tags) > 0 {
-		label += ", tagged " + strings.Join(parts.tags, ", ")
+		label += ", tagged " + strings.Join(threads.TagNames(parts.tags), ", ")
 	}
 	row := ui.Column().Key("row-"+th.ID).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(12, ScreenMargin, 12, ScreenMargin), style.Gap(2), style.Justify(style.Center)).
@@ -414,7 +415,7 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 				theme.Tabular(theme.Label(theme.Readout, ago, p.TextMuted)).Style(style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
 			}
 		})
-		renderRowDetails(st, parts)
+		renderRowDetails(parts)
 		metaAttrs := []style.Attr{
 			style.MinHeight(18),
 			style.Padding(0, 0, 0, IconRow+rowGap),

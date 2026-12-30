@@ -94,12 +94,16 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 							ts.TagFilter.Set("")
 						})
 						for _, tg := range st.Tags {
-							name := tg.Name
-							m.Item(name).Radio(cur == name).OnClick(func() {
-								ts.TagFilter.Set(name)
+							id := tg.ID
+							m.Item(tg.Name).Radio(cur == id).OnClick(func() {
+								ts.TagFilter.Set(id)
 							})
 						}
-					}, ts.TagFilter.Get, pal)
+					}, func() string {
+						st.Track(state.DomainData)
+						id := ts.TagFilter.Get()
+						return strings.Join(threads.TagNames(threads.TagsOf(st, protocol.Thread{Tags: []string{id}})), "")
+					}, pal)
 
 					renderThreadFilterMenu("th-flt-folder", "Folder", ts.FolderFilter, func(m *ui.Menu) {
 						cur := ts.FolderFilter.Peek()
@@ -527,16 +531,17 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 				if narrow {
 					theme.Label(theme.Readout, th.Code, s.Palette.TextMuted).Style(s.SingleLine(true), s.NoShrink(true))
 				}
-				for i, tg := range th.Tags {
-					if i == 2 {
-						theme.NeutralChip(fmt.Sprintf("+%d", len(th.Tags)-2)).Tooltip(strings.Join(th.Tags, ", "))
-						break
+				ui.Dynamic(func() {
+					st.Track(state.DomainData)
+					tags := threads.TagsOf(st, th)
+					for i, tg := range tags {
+						if i == 2 {
+							theme.NeutralChip(fmt.Sprintf("+%d", len(tags)-2)).Tooltip(strings.Join(threads.TagNames(tags), ", "))
+							break
+						}
+						theme.DotChip(threads.TagColor(tg, pal.Get()), tg.Name)
 					}
-					tagName := tg
-					ui.DynamicOn(func() s.Color { return threads.TagColor(st, tagName, pal.Get()) }, func(c s.Color) {
-						theme.DotChip(c, tagName)
-					})
-				}
+				})
 				where := threadProjectLabel(st, th.ProjectID)
 				if th.Branch != "" {
 					where += " · " + th.Branch
@@ -573,7 +578,6 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 	})
 }
 
-// threadTagColor returns the tag's own color, or the info hue.
 func renderCheckToggle(key string, checked func() bool, onToggle func(), pal *ui.Memo[theme.Palette]) {
 	checkToggle(key, checked, onToggle, pal)
 }

@@ -40,7 +40,7 @@ type State struct {
 	Search        *ui.Signal[string]
 	ProjectFilter *ui.Signal[string] // "" or projectID
 	Provider      *ui.Signal[string] // "" or providerID
-	TagFilter     *ui.Signal[string] // "" or tag name/id
+	TagFilter     *ui.Signal[string] // "" or tagID
 	FolderFilter  *ui.Signal[string] // "" or folderID
 	Grouping      *ui.Signal[int]    // Flat, ByProject or ByFolder
 	Selected      *ui.Set[string]
@@ -91,8 +91,8 @@ func (m *State) KeepFilters(st *state.AppState) {
 	state.FilterGoesWith(st, m.FolderFilter, func(id string) bool {
 		return slices.ContainsFunc(st.Folders, func(f protocol.Folder) bool { return f.ID == id })
 	})
-	state.FilterGoesWith(st, m.TagFilter, func(name string) bool {
-		return slices.ContainsFunc(st.Tags, func(tg protocol.Tag) bool { return tg.Name == name })
+	state.FilterGoesWith(st, m.TagFilter, func(id string) bool {
+		return slices.ContainsFunc(st.Tags, func(tg protocol.Tag) bool { return tg.ID == id })
 	})
 }
 
@@ -167,10 +167,31 @@ func (m *State) Shown(st *state.AppState) []protocol.Thread {
 		if tagFilter != "" && !slices.Contains(th.Tags, tagFilter) {
 			continue
 		}
-		if !state.MatchesQuery(search, th.Title, th.Code, th.Branch, th.ModelID, strings.Join(th.Tags, " ")) {
+		if !state.MatchesQuery(search, th.Title, th.Code, th.Branch, th.ModelID, strings.Join(TagNames(TagsOf(st, th)), " ")) {
 			continue
 		}
 		out = append(out, th)
+	}
+	return out
+}
+
+// TagsOf returns the tags of a thread, which has only their IDs. It leaves out
+// those that the hub no longer lists.
+func TagsOf(st *state.AppState, th protocol.Thread) []protocol.Tag {
+	var out []protocol.Tag
+	for _, id := range th.Tags {
+		if i := slices.IndexFunc(st.Tags, func(tg protocol.Tag) bool { return tg.ID == id }); i >= 0 {
+			out = append(out, st.Tags[i])
+		}
+	}
+	return out
+}
+
+// TagNames returns what tags are called.
+func TagNames(tags []protocol.Tag) []string {
+	out := make([]string, len(tags))
+	for i, tg := range tags {
+		out[i] = tg.Name
 	}
 	return out
 }
@@ -308,15 +329,10 @@ func (m *State) Groups(st *state.AppState, list []protocol.Thread) []Group {
 	return slices.DeleteFunc(groups, func(g Group) bool { return len(g.Threads) == 0 })
 }
 
-// TagColor is the color of the tag that a thread names.
-func TagColor(st *state.AppState, name string, pal theme.Palette) style.Color {
-	for _, tg := range st.Tags {
-		if tg.Name == name || tg.ID == name {
-			if c, ok := theme.ParseHex(tg.Color); ok {
-				return c
-			}
-			break
-		}
+// TagColor is the color of a tag, or the info hue.
+func TagColor(tag protocol.Tag, pal theme.Palette) style.Color {
+	if c, ok := theme.ParseHex(tag.Color); ok {
+		return c
 	}
 	return pal.Info
 }

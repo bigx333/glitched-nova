@@ -276,7 +276,7 @@ func renderListedThread(st *state.AppState, s *Shell, m *threadsUI, it listedIte
 			}
 			th, p, title := *found, theme.Current(), threadDisplayTitle(*found)
 			needsYou := !th.Archived && threadNeedsYou(st, th)
-			parts := rowParts{details: threadDetails(st, th), tags: th.Tags}
+			parts := rowParts{details: threadDetails(st, th), tags: threads.TagsOf(st, th)}
 			open := func() {
 				mygo.Haptics.Selection()
 				s.openThread(st, it.id)
@@ -308,45 +308,45 @@ func renderListedThread(st *state.AppState, s *Shell, m *threadsUI, it listedIte
 }
 
 // threadDetails says what the desktop's page has in columns: the code, the
-// folder and the model.
+// model and the folder. The folder is last, as its name can be long and is cut.
 func threadDetails(st *state.AppState, th protocol.Thread) string {
 	var parts []string
 	if th.Code != "" {
 		parts = append(parts, th.Code)
 	}
-	if th.FolderID != "" {
-		parts = append(parts, threads.FolderName(st, th.FolderID))
-	}
 	if th.ModelID != "" {
 		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
+	}
+	if th.FolderID != "" {
+		parts = append(parts, threads.FolderName(st, th.FolderID))
 	}
 	return strings.Join(parts, " · ")
 }
 
-// renderRowDetails draws the details and the first two tags, each on a line that
-// starts at the title.
-func renderRowDetails(st *state.AppState, parts rowParts) {
+// renderRowDetails draws the details, on two lines if they need it, and the first
+// two tags. Both start at the title.
+func renderRowDetails(parts rowParts) {
 	line := func() ui.Element {
 		return ui.Row().Style(style.Width(style.Fill), style.Padding(0, 0, 0, IconRow+rowGap), style.Align(style.Center), style.Gap(10))
 	}
 	if parts.details != "" {
 		line().Children(func() {
-			Label(Meta, parts.details, style.Color{}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+			Label(Meta, parts.details, style.Color{}).Style(style.MaxLines(2), style.Grow(1), style.Basis(0), style.MinWidth(0))
 		})
 	}
 	if len(parts.tags) == 0 {
 		return
 	}
 	line().Children(func() {
-		for i, name := range parts.tags[:min(len(parts.tags), 2)] {
+		for i, tg := range parts.tags[:min(len(parts.tags), 2)] {
 			tag := ui.Row().Style(style.Align(style.Center), style.Gap(5), style.Shrink(1), style.MinWidth(0))
 			if i == 0 && len(parts.tags) > 1 {
 				tag.Style(style.NoShrink(true), style.MaxWidth(style.Percent(50))) // the other gives way
 			}
 			tag.Children(func() {
 				ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.NoShrink(true),
-					style.Background(func() style.Color { return threads.TagColor(st, name, theme.Current()) }))
-				Label(Meta, name, style.Color{}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+					style.Background(func() style.Color { return threads.TagColor(tg, theme.Current()) }))
+				Label(Meta, tg.Name, style.Color{}).Style(style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
 			})
 		}
 		if more := len(parts.tags) - 2; more > 0 {

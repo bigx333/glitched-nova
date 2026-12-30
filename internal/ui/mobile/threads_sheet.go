@@ -69,7 +69,7 @@ func filterPage(st *state.AppState, m *threadsUI) *pickPage {
 			}),
 			filter("tag", "Tag", "tag", "All tags", m.TagFilter, func(add func(id, name string)) {
 				for _, tg := range st.Tags {
-					add(tg.Name, tg.Name)
+					add(tg.ID, tg.Name)
 				}
 			}),
 			filter("folder", "Folder", "folder", "All folders", m.FolderFilter, func(add func(id, name string)) {
