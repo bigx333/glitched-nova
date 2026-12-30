@@ -202,8 +202,19 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 		return st.RequestsShownIn(threadID)
 	}
 
+	next := newTakeoverUIState() // There before the stack is, for a card about to be drawn.
+	st.ShowCards(func() string {
+		if pending := st.RequestsShownIn(threadID); len(pending) > 0 && !next.Minimized.Peek() {
+			next.shownAt = next.active(pending)
+			next.shownID = pending[next.shownAt].Key()
+			return next.shownID
+		}
+		return ""
+	})
+
 	ui.Show(func() bool { return len(pendingFn()) > 0 }, func() {
-		ts := newTakeoverUIState()
+		ts := next
+		ui.OnCleanup(func() { next = newTakeoverUIState() })
 		if bind != nil {
 			bind(ts)
 			ui.OnCleanup(func() { bind(nil) })

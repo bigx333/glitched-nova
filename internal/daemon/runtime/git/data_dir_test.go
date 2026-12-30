@@ -883,8 +883,15 @@ func TestDataDirIsNotInNewWorktrees(t *testing.T) {
 	if diff, err := d.run.DiffUncommitted(ctx, old, ""); err != nil || len(diff.Files) != 0 {
 		t.Errorf("diff of a worktree = %q, %v", diffPaths(diff.Files), err)
 	}
-	if _, err := d.run.Commit(ctx, old, "secrets", []string{"nova/data/secrets/env"}); !errors.Is(err, ErrDataDir) {
-		t.Errorf("commit in a worktree = %v", err)
+	// The worktree by another name, as all of macOS's temporary folder has.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(old, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{old, link} {
+		if _, err := d.run.Commit(ctx, dir, "secrets", []string{"nova/data/secrets/env"}); !errors.Is(err, ErrDataDir) {
+			t.Errorf("commit in a worktree = %v", err)
+		}
 	}
 	d.git("branch", "clean", "HEAD~1")
 	if err := d.run.Checkout(ctx, old, "clean", false); err != nil {

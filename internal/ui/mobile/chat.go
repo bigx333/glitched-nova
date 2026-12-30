@@ -1,8 +1,6 @@
 package mobile
 
 import (
-	"slices"
-
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -87,6 +85,12 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				}
 			})
 
+			st.ShowCards(func() string {
+				if reqs, at := s.takeovers(st, threadID); len(reqs) > 0 && !s.TakeoverMinimized[threadID] {
+					return reqs[at].Key()
+				}
+				return ""
+			})
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {
 				reqID     string
@@ -98,13 +102,10 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			ui.DynamicOn(func() takeoverKey {
 				_ = st.Track(state.DomainThreads, state.DomainData)
 				_ = s.track()
-				pendingReqs := st.RequestsShownIn(threadID)
+				pendingReqs, activeIdx := s.takeovers(st, threadID)
 				if len(pendingReqs) == 0 {
-					delete(s.TakeoverShown, threadID)
 					return takeoverKey{}
 				}
-				activeIdx := max(slices.IndexFunc(pendingReqs, func(r protocol.RuntimeRequest) bool { return r.Key() == s.TakeoverShown[threadID] }), 0)
-				s.TakeoverShown[threadID] = pendingReqs[activeIdx].Key()
 				return takeoverKey{
 					reqID:     pendingReqs[activeIdx].Key(),
 					kind:      pendingReqs[activeIdx].Kind,
