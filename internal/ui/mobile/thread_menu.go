@@ -170,6 +170,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	if _, root := panes.ThreadFolder(st, id); root != "" {
 		rows = append(rows, threadMenuRow{key: "diffs", title: "Diffs", icon: "doc.on.doc", do: func() { s.openPage(diffsPage, id) }})
 		rows = append(rows, threadMenuRow{key: "files", title: "Files", icon: "folder", do: func() { s.openFiles(id) }})
+		if projectOfThread(st, id) >= 0 {
+			rows = append(rows, threadMenuRow{key: "setup", title: "Setup", icon: "wrench.and.screwdriver", do: func() { s.openPage(setupPage, id) }})
+		}
 	}
 	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {

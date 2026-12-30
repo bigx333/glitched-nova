@@ -113,10 +113,7 @@ is_loopback_url() {
   local host="${hostport%:*}"
   host="${host#[}"
   host="${host%]}"
-  case "${host}" in
-    "127."*|"localhost"|"::1") return 0 ;;
-    *) return 1 ;;
-  esac
+  [[ "${host}" == "localhost" || "${host}" == "::1" || "${host}" =~ ^127(\.[0-9]{1,3}){3}$ ]]
 }
 
 extract_port() {
@@ -732,7 +729,47 @@ send_pair_intent() {
   # Single-quote the deep link for Android's remote /system/bin/sh so '&' query
   # separators are never interpreted as background operators.
   local escaped_link="${deep_link//\'/\'\\\'\'}"
-  adb -s "${serial}" shell "am start -a android.intent.action.VIEW -d '${escaped_link}' '${pkg}'" >/dev/null
+  adb -s "${serial}" shell "am start -a android.intent.action.VIEW -d '${escaped_link}' '${pkg}'" >/dev/null || return 1
+  tap_connect "${serial}" "${pkg}"
+}
+
+# A link never pairs by itself: it fills in the form, and Connect is to be
+# tapped. This taps it on an emulator, for a hub on this computer, once the form
+# has its address and its code, and says that Connect leads there. Should another link change the form after that, Connect
+# takes no tap for a moment.
+tap_connect() {
+  local serial="$1"
+  local pkg="$2"
+  if [[ "${serial}" != emulator-* ]] || ! is_loopback_url "${TARGET_HUB_URL}"; then
+    info "Check the hub's address on the device, and tap Connect."
+    return 0
+  fi
+  local try screen offers button host="${TARGET_HUB_URL#*://}"
+  host="${host%%/*}"
+  for try in 1 2 3 4 5 6 7 8; do
+    sleep 1.5 # Connect takes no tap right after a link.
+    screen="$(adb -s "${serial}" exec-out uiautomator dump /dev/tty 2>/dev/null | tr '>' '\n' || true)"
+    screen="$(grep -F "package=\"${pkg}\"" <<<"${screen}" || true)"
+    # The only such line: a hub's name could read like one too.
+    offers="$(grep -F "A link filled this in." <<<"${screen}" || true)"
+    if [[ "${offers}" == *$'\n'* || "${offers}" != *"\"A link filled this in. Tap Connect only if you know the hub at ${host}.\""* ]]; then
+      continue
+    fi
+    # Another app doesn't know the code of this hub.
+    if [[ "${screen}" != *" text=\"${TARGET_HUB_URL}\""* || "${screen}" != *" text=\"${PAIR_CODE}\""* ]]; then
+      continue
+    fi
+    button="$(grep -E '(text|content-desc)="Connect"' <<<"${screen}" | grep -F 'enabled="true"' \
+      | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p' || true)"
+    if [[ "${button}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+      local x1 y1 x2 y2
+      read -r x1 y1 x2 y2 <<<"${button}"
+      adb -s "${serial}" shell input tap "$(((x1 + x2) / 2))" "$(((y1 + y2) / 2))"
+      info "Tapped Connect."
+      return 0
+    fi
+  done
+  warn "Couldn't find Connect on the device; tap it there to pair."
 }
 
 cleanup_watcher() {
@@ -770,7 +807,7 @@ start_pairing_watcher() {
       if [[ "${saw_restart}" -eq 1 && -n "${cur_pid}" ]]; then
         sleep 1.5
         if send_pair_intent "${serial}" "${pkg}" "${deep_link}" "${hub_port}"; then
-          info "Auto-pair deep link delivered to ${pkg} (pid=${cur_pid})."
+          info "Pairing link delivered to ${pkg} (pid=${cur_pid})."
         else
           warn "Failed to deliver auto-pair deep link to ${pkg}; you can enter the pairing code manually."
         fi
@@ -1043,7 +1080,7 @@ if [[ "${NO_PAIR}" -eq 0 ]]; then
   ENC_URL="$(urlencode "${TARGET_HUB_URL}")"
   ENC_CODE="$(urlencode "${PAIR_CODE}")"
   ENC_NAME="$(urlencode "${HUB_DISPLAY_NAME}")"
-  DEEP_LINK="nova://pair?url=${ENC_URL}&code=${ENC_CODE}&name=${ENC_NAME}&connect=1"
+  DEEP_LINK="nova://pair?url=${ENC_URL}&code=${ENC_CODE}&name=${ENC_NAME}"
 
   printf '\n'
   printf '=== Glitched Nova Android Session ===\n'
@@ -1081,7 +1118,7 @@ if [[ "${BUILD_ONLY}" -eq 1 ]]; then
   adb -s "${SELECTED_SERIAL}" install -r "${APK_PATH}"
 
   if [[ "${NO_PAIR}" -eq 0 ]]; then
-    info "Launching ${APP_PKG} with auto-pair deep link..."
+    info "Launching ${APP_PKG} with the pairing link..."
     send_pair_intent "${SELECTED_SERIAL}" "${APP_PKG}" "${DEEP_LINK}" "${HUB_PORT}"
   else
     info "Launching ${APP_PKG}..."

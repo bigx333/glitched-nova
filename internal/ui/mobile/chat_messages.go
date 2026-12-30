@@ -804,6 +804,14 @@ func renderMobileErrorBanner(
 						Label(Meta, hint, p.TextMuted)
 					})
 
+					if state.ErrorNeedsModelsSettings(errMsg) {
+						Button("mobile-err-models-"+threadID, ButtonSpec{Variant: ButtonTonal, Icon: "gearshape", Label: "Models & Providers"}).
+							Style(mygostyle.Width(mygostyle.Fill)).
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								s.openPage(settingsPage("models"), "")
+							})
+					}
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 						Button("mobile-err-retry-"+threadID, ButtonSpec{Label: "Retry"}).
 							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
@@ -812,7 +820,7 @@ func renderMobileErrorBanner(
 								retryMobileThread(st, s, th, threadID)
 							})
 						Button("mobile-err-delete-"+threadID, ButtonSpec{Variant: ButtonDanger, Label: deleteLabel}).
-							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+							Style(mygostyle.NoShrink(true)).
 							OnClick(func() {
 								mygo.Haptics.Warning()
 								deleteMobileThread(st, s, th, threadID)
@@ -1056,15 +1064,6 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 			}
 			mygo.Haptics.Selection()
 			s.openVisualSheet(st, threadID, vis)
-			artifactURL := vis.FileURL
-			if artifactURL == "" && s != nil {
-				artifactURL = s.VisualSheetURL
-			}
-			// A file of the hub's machine isn't here; the sheet shows its page.
-			isHubFile := strings.HasPrefix(strings.ToLower(artifactURL), "file:") && st.IsRemoteHub()
-			if st != nil && artifactURL != "" && !isHubFile {
-				st.OpenVisualArtifact(threadID, artifactURL, vis.Title)
-			}
 		})
 	})
 }
