@@ -171,7 +171,7 @@ func (s *Shell) forgetHub() {
 		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != ""
 	})
 	s.openedFiles = nil
-	if s.Page.ID != "" {
+	if p := findPage(s.Page.Key); p != nil && p.InThread {
 		s.Page = PageRef{}
 		s.pageSig.Set(s.Page)
 		s.touch()

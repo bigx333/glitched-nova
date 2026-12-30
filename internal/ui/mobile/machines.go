@@ -9,10 +9,10 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -54,44 +54,25 @@ func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 				Children(func() {
 					renderMachinesSection(st, s)
 					renderSandboxesSection(st, s)
-					renderAppearanceSection(st)
-					renderMobilePreferencesSection(st, s)
+					ui.Column().Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+						s.sharedSettings(st, func(p *pages.Pages) { p.RenderPhoneHubSettings(st, s.settingsKit()) })
+					})
 				})
 		})
 }
 
 func fetchMobileMachines(st *state.AppState, s *Shell) {
-	var (
-		hostsRes  protocol.HostListResult
-		sbProvRes protocol.SandboxProvidersResult
-		sbListRes protocol.SandboxListResult
-		gotHosts  bool
-		gotProv   bool
-		gotSB     bool
-	)
+	var sbProvRes protocol.SandboxProvidersResult
 	runBackend(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil {
-			gotHosts = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
-			gotProv = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{}, &sbListRes); err == nil {
-			gotSB = true
-		}
-		return nil
-	}, func(_ error) {
-		s.MachinesLoading = false
-		s.MachinesFetched = true
-		if gotHosts && len(hostsRes.Hosts) > 0 {
-			st.SetHosts(hostsRes)
-		}
-		if gotProv && len(sbProvRes.Providers) > 0 {
+		return st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes)
+	}, func(err error) {
+		if err == nil && len(sbProvRes.Providers) > 0 {
 			st.SandboxProviders = sbProvRes.Providers
 		}
-		if gotSB && len(sbListRes.Sandboxes) > 0 {
-			st.Sandboxes = sbListRes.Sandboxes
-		}
+		st.LoadMachines(false, func() {
+			s.MachinesLoading = false
+			s.MachinesFetched = true
+		})
 	})
 }
 
@@ -465,263 +446,6 @@ func toggleSandboxState(st *state.AppState, s *Shell, sb protocol.SandboxInstanc
 			return
 		}
 		action.Apply(st)
-	})
-}
-
-// settingRow is a custom row in a Group: a title over its control.
-func settingRow(key, title string, control func()) {
-	RowSeparator(ScreenMargin)
-	ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(14, 0, 12, 0), style.Gap(10)).Children(func() {
-		Label(RowTitle, title, style.Color{}).Style(style.Padding(0, ScreenMargin))
-		control()
-	})
-}
-
-func renderAppearanceSection(st *state.AppState) {
-	groupSection("mach-sec-appearance", "Appearance", "", func() {
-		settingRow("mach-theme-row", "Theme", func() {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin)).Children(func() {
-				ui.DynamicOn(func() string {
-					_ = st.Track(state.DomainTheme)
-					return st.ThemeMode
-				}, func(mode string) {
-					modeIdx := 0
-					switch mode {
-					case "light":
-						modeIdx = 1
-					case "dark":
-						modeIdx = 2
-					}
-					renderSegmentedControl("mobile-theme-mode", modeIdx, []string{"System", "Light", "Dark"}, func(idx int) {
-						switch idx {
-						case 0:
-							st.SetThemeMode("system")
-						case 1:
-							st.SetThemeMode("light")
-						case 2:
-							st.SetThemeMode("dark")
-						}
-						persistPreferences(st)
-						st.Touch(state.DomainTheme)
-					})
-				})
-			})
-		})
-
-		// Coordinated Theme presets (Glitched is the implicit built-in default)
-		settingRow("mach-themes-row", "Themes", func() {
-			edgeScroll(ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)).Key("mobile-theme-presets"), ScreenMargin, 8, func() {
-				ui.Dynamic(func() {
-					_ = st.Track(state.DomainTheme)
-					p := theme.Current()
-					activePresetID := st.ActiveThemePresetID()
-					for _, tp := range theme.BuiltInPresets {
-						preset := tp
-						selected := strings.EqualFold(activePresetID, preset.ID)
-						bgCol, _ := theme.ParseHex(preset.BgHex)
-						if bgCol == (style.Color{}) {
-							bgCol = p.Canvas
-						}
-						surfCol, _ := theme.ParseHex(preset.SurfaceHex)
-						if surfCol == (style.Color{}) {
-							surfCol = p.Surface
-						}
-						accCol, _ := theme.ParseHex(preset.AccentHex)
-						if accCol == (style.Color{}) {
-							accCol = p.Accent
-						}
-						renderMobileThemeChip(preset.ID, preset.Name, bgCol, surfCol, accCol, selected, func() {
-							mygo.Haptics.Selection()
-							st.ApplyThemePreset(preset)
-							persistPreferences(st)
-							st.Touch(state.DomainTheme)
-						})
-					}
-				})
-			})
-		})
-
-		// Unified Background mode selector
-		bgOptions := []struct {
-			ID    string
-			Label string
-		}{
-			{theme.BgEffectWind, "Wind"},
-			{theme.BgEffectColor, "Color"},
-			{theme.BgEffectAurora, "Aurora"},
-			{theme.BgEffectDots, "Dot Grid"},
-			{theme.BgEffectStars, "Starfield"},
-			{theme.BgEffectImage, "Image"},
-		}
-		settingRow("pref-bg-mode", "Background", func() {
-			edgeScroll(ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)).Key("mobile-bg-modes"), ScreenMargin, 8, func() {
-				ui.Dynamic(func() {
-					_ = st.Track(state.DomainTheme, state.DomainData)
-					activeBg := st.ActiveBackgroundMode()
-					for _, opt := range bgOptions {
-						mode := opt
-						ChoiceChip("bg-chip-"+mode.ID, ChoiceChipSpec{
-							Label:       mode.Label,
-							Selected:    activeBg == mode.ID,
-							AccessLabel: "Background " + mode.Label,
-						}).OnClick(func() {
-							mygo.Haptics.Selection()
-							st.Preferences.BackgroundMode = mode.ID
-							st.Preferences.WindBackground = (mode.ID == theme.BgEffectWind)
-							persistPreferences(st)
-							st.Touch(state.DomainTheme, state.DomainData)
-						})
-					}
-				})
-			})
-		})
-	})
-}
-
-// themeCardWidth leaves a clear part of the third preset showing at 390
-// points, so the row reads as one that scrolls.
-const themeCardWidth float32 = 132
-
-func renderMobileThemeChip(
-	id, name string,
-	bgCol, surfCol, accCol style.Color,
-	selected bool,
-	onClick func(),
-) {
-	attrs := []style.Attr{
-		style.Width(themeCardWidth),
-		style.Padding(8),
-		style.Gap(8),
-		style.Radius(RadiusControl),
-		style.Background(func() style.Color {
-			cur := theme.Current()
-			if selected {
-				return cur.Accent.Alpha(tonalAlpha)
-			}
-			return cur.Hover
-		}),
-		style.NoShrink(true),
-	}
-	if selected {
-		attrs = append(attrs,
-			style.BorderWidth(1.5),
-			style.BorderColor(func() style.Color { return theme.Current().Accent }),
-		)
-	}
-	card := ui.Column().Key("theme-chip-"+id).
-		Style(attrs...).
-		Role(ui.RoleButton).
-		Label("Theme " + name).
-		Checked(selected).
-		OnClick(onClick)
-	PressFill(card, theme.Palette{}).Children(func() {
-		// The miniature: the preset's screen with its card and accent.
-		ui.Row().
-			Style(
-				style.Width(style.Fill),
-				style.Height(40),
-				style.Padding(6),
-				style.Gap(4),
-				style.Radius(RadiusChip-2),
-				style.Background(bgCol),
-				style.BorderWidth(theme.HairlineWidth),
-				style.BorderColor(func() style.Color { return theme.Current().Hairline }),
-				style.Align(style.End),
-			).
-			Children(func() {
-				ui.Box().Style(style.Width(28), style.Height(12), style.Radius(3), style.Background(accCol))
-				ui.Box().Style(style.Grow(1), style.Height(18), style.Radius(4), style.Background(surfCol))
-			})
-		Label(MetaStrong, name, style.Color{}).Style(
-			style.TextColor(func() style.Color {
-				cur := theme.Current()
-				if selected {
-					return cur.Text
-				}
-				return cur.TextSecondary
-			}),
-			style.SingleLine(true),
-			style.Padding(0, 2),
-		)
-	})
-}
-
-func ensureMobileBoolPref(ptr **bool, defaultVal bool) *bool {
-	if *ptr == nil {
-		v := defaultVal
-		*ptr = &v
-	}
-	return *ptr
-}
-
-// prefRow is a preference in a Group: the title over a description that
-// wraps, and the switch trailing.
-func prefRow(key, title, desc string, control func()) {
-	RowSeparator(ScreenMargin)
-	ui.Row().Key(key).
-		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(12, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
-		Children(func() {
-			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-				Label(RowTitle, title, style.Color{})
-				Label(Meta, desc, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }))
-			})
-			ui.Row().Style(style.NoShrink(true)).Children(control)
-		})
-}
-
-func renderMobilePreferencesSection(st *state.AppState, s *Shell) {
-	groupSection("mach-sec-prefs", "Preferences", "", func() {
-		prefRow("pref-notifs", "Notifications", "Alert when an agent finishes or needs approval", func() {
-			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
-		})
-		prefRow("pref-awake", "Keep hub awake", "Prevent host idle sleep while runs are active", func() {
-			umobile.Switch(s.keepAwakeSig, "Keep hub awake").Key("sw-awake")
-		})
-		prefRow("pref-compact-expire", "Compact before cache expires", "Auto-compact idle threads over 200k tokens before their 1-hour cache expires (Claude Code, and Gemini on Antigravity).", func() {
-			umobile.Switch(s.compactExpireSig, "Toggle Compact before cache expires").Key("sw-compact-expire")
-		})
-		prefRow("pref-cli-updates", "Check for CLI updates", "Check connected servers periodically for newer CLI versions", func() {
-			umobile.Switch(s.cliUpdatesSig, "Toggle Check for CLI updates").Key("sw-cli-updates")
-		})
-		RowSeparator(ScreenMargin)
-		ui.Dynamic(func() {
-			_ = st.Track(state.DomainData)
-			checkTitle := "Check now"
-			checkSub := "Check connected machines for CLI updates"
-			if st.CLIUpdatesLoading {
-				checkTitle = "Checking…"
-				checkSub = "Checking connected provider CLIs"
-			} else if n := len(st.OutdatedCLIUpdates()); n > 0 {
-				checkSub = fmt.Sprintf("%d update(s) available", n)
-			}
-			checkNow := func() {
-				if !st.CLIUpdatesLoading {
-					mygo.Haptics.Selection()
-					checkMobileCLIUpdatesNow(st)
-					st.Touch(state.DomainData, state.DomainToasts)
-				}
-			}
-			// Render row without duplicate separator since RowSeparator is above.
-			row := ui.Row().Key("pref-cli-check-now").
-				Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
-				Role(ui.RoleButton).
-				Label(checkTitle + ", " + checkSub).
-				OnClick(checkNow)
-			PressFill(row, theme.Palette{}).Children(func() {
-				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-					Label(RowTitle, "CLI updates", style.Color{}).Style(style.SingleLine(true))
-					Label(Meta, checkSub, style.Color{}).Style(style.MaxLines(3))
-				})
-				Button("pref-cli-check-now-btn", ButtonSpec{
-					Variant:     ButtonTonal,
-					Compact:     true,
-					Label:       checkTitle,
-					AccessLabel: "Check for CLI updates now",
-					Loading:     st.CLIUpdatesLoading,
-					Disabled:    st.CLIUpdatesLoading,
-				}).OnClick(checkNow)
-			})
-		})
 	})
 }
 

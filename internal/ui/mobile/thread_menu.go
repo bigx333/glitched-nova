@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -128,8 +127,8 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		}})
 	}
 
-	if canStop(st, id) {
-		rows = append(rows, threadMenuRow{key: "stop", title: "Stop run", icon: "stop.fill", do: func() { stopMobileThread(st, id) }})
+	if st.CanStop(id) {
+		rows = append(rows, threadMenuRow{key: "stop", title: "Stop run", icon: "stop.fill", do: func() { st.StopThread(run, id) }})
 	}
 	if captain && th.Status == protocol.ThreadStatusError {
 		rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: func() { st.RetryCaptain(run, th) }})
@@ -148,10 +147,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		}
 		rows = append(rows, threadMenuRow{key: "pin", title: pin, icon: "pin", do: func() { st.PinThread(run, id, !th.Pinned) }})
 	}
-	rows = append(rows, threadMenuRow{key: "copy", title: "Copy link", icon: "doc.on.doc", do: func() {
-		s.clipboard("nova://thread/" + id)
-		st.PushToast(state.ToastInfo, "Link copied", "")
-	}})
+	rows = append(rows, threadMenuRow{key: "copy", title: "Copy link", icon: "doc.on.doc", do: func() { st.CopyThreadLink(s.clipboard, id) }})
 	if !captain {
 		rows = append(rows, threadMenuRow{key: "snooze", title: "Snooze", svg: theme.GlitchedSVG("clock"), do: func() {
 			s.SnoozeTargetThreadID = id
@@ -202,17 +198,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		gone()
 	}})
 	if captain {
-		title := threadDisplayTitle(th)
-		del := threadMenuRow{key: "delete", title: "Delete", icon: "xmark"}
-		del.do = func() {
-			st.Confirm(fmt.Sprintf("Delete %q?", title), "Its messages are deleted too.", "Delete", func() {
-				// It may be a thread by now, which would be deleted as well.
-				if _, ok := s.threadMenuEntry(st, id, del); ok {
-					st.DeleteCaptain(run, id, title, gone)
-				}
-			})
-		}
-		rows = append(rows, del)
+		rows = append(rows, threadMenuRow{key: "delete", title: "Delete", icon: "xmark", do: func() {
+			st.ConfirmDeleteCaptain(run, id, threadDisplayTitle(th), gone)
+		}})
 	}
 	return rows
 }

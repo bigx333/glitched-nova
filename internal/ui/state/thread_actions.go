@@ -68,6 +68,44 @@ func (s *AppState) TryThreadChange(run RunCall, threadID, failed string, change 
 	})
 }
 
+// CanStop reports whether the thread's agent works on something that Stop ends.
+func (s *AppState) CanStop(threadID string) bool {
+	th, ok := s.KnownThread(threadID)
+	return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") &&
+		s.PendingLaunch(threadID) == nil && !s.StartingTurn(threadID)
+}
+
+// StopThread stops the thread's agent.
+func (s *AppState) StopThread(run RunCall, threadID string) {
+	hub, run := s.OnHub(run)
+	cur, ok := s.KnownThread(threadID)
+	if !ok {
+		return
+	}
+	was := *cur
+	run(threadActionTimeout, func(ctx context.Context) error {
+		return hub.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
+	}, func(err error) {
+		if err != nil {
+			s.PushToast(ToastError, "Stop failed", err.Error())
+			return
+		}
+		s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+			// Another run may have started before the answer came.
+			if th.ActiveRunID == was.ActiveRunID && th.Status == was.Status {
+				th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, ""
+			}
+		})
+		s.Touch(DomainThreads, DomainData)
+	})
+}
+
+// CopyThreadLink copies a link that opens the thread in Nova.
+func (s *AppState) CopyThreadLink(copyText func(string), threadID string) {
+	copyText("nova://thread/" + threadID)
+	s.PushToast(ToastInfo, "Link copied", "")
+}
+
 // ArchiveThread archives a thread.
 func (s *AppState) ArchiveThread(run RunCall, threadID string) {
 	s.TryThreadChange(run, threadID, "Failed to archive thread", func(th *protocol.Thread) { th.Archived = true }, func(cur *protocol.Thread, tried, was protocol.Thread) {
@@ -355,6 +393,30 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 	})
 }
 
+// stillCaptain says that nothing was done if another client has made the
+// Captain a thread, or archived it, while the user was asked about it.
+func (s *AppState) stillCaptain(id string) bool {
+	if th, ok := s.KnownThread(id); ok && th.Kind == protocol.ThreadKindCaptain && !th.Archived {
+		return true
+	}
+	s.PushToast(ToastInfo, "The thread has changed", "Nothing was done.")
+	return false
+}
+
+// ConfirmDeleteCaptain asks whether to delete a Captain, and deletes it. A
+// launch that isn't finished goes at once.
+func (s *AppState) ConfirmDeleteCaptain(run RunCall, captainID, title string, gone func()) {
+	if IsPendingLaunchID(captainID) {
+		s.DeleteCaptain(run, captainID, title, gone)
+		return
+	}
+	s.Confirm(fmt.Sprintf("Delete %q?", title), "Its messages are deleted too.", "Delete", func() {
+		if s.stillCaptain(captainID) {
+			s.DeleteCaptain(run, captainID, title, gone)
+		}
+	})
+}
+
 // DeleteCaptain deletes a Captain. gone, if set, runs once it is.
 func (s *AppState) DeleteCaptain(run RunCall, captainID, title string, gone func()) {
 	if s == nil || captainID == "" {
@@ -366,14 +428,7 @@ func (s *AppState) DeleteCaptain(run RunCall, captainID, title string, gone func
 	}
 	s.PushToast(ToastInfo, "Deleting Captain", title)
 	// Another client may make it a thread before the user answers about its sandbox.
-	still := func() bool {
-		th, ok := s.KnownThread(captainID)
-		if ok && th.Kind == protocol.ThreadKindCaptain {
-			return true
-		}
-		s.PushToast(ToastInfo, "The thread has changed", "Nothing was done.")
-		return false
-	}
+	still := func() bool { return s.stillCaptain(captainID) }
 	hub, run := s.OnHub(run)
 	s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: captainID}, still, func(err error) {
 		if err != nil {

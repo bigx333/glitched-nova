@@ -765,14 +765,14 @@ func sidebarCaptains(st *state.AppState) (visible []protocol.Thread, total int) 
 const captainsGroupKey = "captains"
 
 // sidebarUpdates counts the updates of domains, but not while a menu is open:
-// what an update makes anew closes the menu opened from it. The count catches
-// up as the menu closes.
+// what an update makes anew closes the menu opened from it, nor while a row has
+// the field for its thread's name. The count catches up afterwards.
 func sidebarUpdates(st *state.AppState, act *sidebarActivityState, domains ...state.Domain) *ui.Memo[uint64] {
 	c := ui.Current()
 	var shown uint64
 	return ui.NewMemo(func() uint64 {
 		now := act.version.Get() + st.Track(domains...)
-		if open, pressed := c.PopoverMenuOpen(), act.pressed.Get(); !open && !pressed {
+		if open, pressed := c.PopoverMenuOpen(), act.pressed.Get(); !open && !pressed && !act.nameFieldOpen(st) {
 			shown = now
 		}
 		return shown
@@ -945,7 +945,41 @@ func renderCreateCaptainRow(st *state.AppState) {
 }
 
 func deleteCaptainThread(st *state.AppState, captainID, title string) {
-	st.DeleteCaptain(shellRunCall(st), captainID, title, nil)
+	st.ConfirmDeleteCaptain(shellRunCall(st), captainID, title, nil)
+}
+
+// sidebarNameField is the field for a thread's name, in place of it in its row.
+func sidebarNameField(st *state.AppState, threadID, label string) *ui.TextInputElement {
+	spec := theme.BodyStrong.Spec()
+	draftSig := ui.NewSignal(st.Rename.Draft)
+	ui.Watch(draftSig.Get, func(v, prev string) {
+		if v != prev {
+			st.Rename.Draft = v
+		}
+	})
+	return theme.InlineEdit(draftSig, theme.InlineEditOptions{
+		Label:      label,
+		MaxLength:  state.MaxThreadTitleLen,
+		FontSize:   spec.Size,
+		FontWeight: spec.Weight,
+		OnCommit:   st.CommitThreadRename,
+		OnCancel:   func() { st.CancelThreadRenameFor(threadID, state.RenameSurfaceSidebar) },
+	})
+}
+
+// threadNameField is sidebarNameField for a row that sidebarRows makes, which
+// leaves the rows as they are until the field is gone.
+func threadNameField(st *state.AppState, act *sidebarActivityState, threadID string) {
+	act.renaming = threadID
+	ui.OnCleanup(func() { act.renaming = "" })
+	sidebarNameField(st, threadID, "Thread name").Key("trow-rename-" + threadID)
+}
+
+// nameFieldOpen reports whether a row has the field for the name of a thread
+// that is still there. One that is gone takes its field along.
+func (act *sidebarActivityState) nameFieldOpen(st *state.AppState) bool {
+	th, ok := st.FindThread(act.renaming)
+	return ok && !th.Archived && st.Rename.Editing(th.ID, state.RenameSurfaceSidebar)
 }
 
 func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
@@ -1011,6 +1045,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	captainID := capThread.ID
 	pendingLaunch := st.PendingLaunch(captainID)
 	isPending := state.IsPendingLaunchID(captainID)
+	stop := stopItem(st, captainID)
 	row.PopoverMenu(func(m *ui.Menu) {
 		capThread, ok := menuThread(st, captainID)
 		if !ok {
@@ -1020,10 +1055,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
 		})
 		if !isPending {
-			m.Item("Rename…").OnClick(func() {
-				st.BeginThreadRename(captainID, state.RenameSurfaceSidebar)
-			})
-			thread.CaptainAccessMenu(m, st, captainID)
+			stop(m)
 		}
 		if capThread.Status == protocol.ThreadStatusError {
 			m.Item("Retry").OnClick(func() {
@@ -1032,6 +1064,9 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			})
 		}
 		if !isPending {
+			renameItem(m, st, captainID)
+			copyLinkItem(m, st, captainID)
+			thread.CaptainAccessMenu(m, st, captainID)
 			makeCaptainItem(m, st, captainID)
 			m.Item("Demote to Thread").OnClick(func() {
 				demoteCaptain(st, captainID)
@@ -1083,21 +1118,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 				// Line 1: Title + status spinner/dot
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
 					if renaming {
-						spec := theme.BodyStrong.Spec()
-						draftSig := ui.NewSignal(st.Rename.Draft)
-						ui.Watch(draftSig.Get, func(v, prev string) {
-							if v != prev {
-								st.Rename.Draft = v
-							}
-						})
-						theme.InlineEdit(draftSig, theme.InlineEditOptions{
-							Label:      "Captain name",
-							MaxLength:  state.MaxThreadTitleLen,
-							FontSize:   spec.Size,
-							FontWeight: spec.Weight,
-							OnCommit:   st.CommitThreadRename,
-							OnCancel:   func() { st.CancelThreadRenameFor(captainID, state.RenameSurfaceSidebar) },
-						}).Key("crow-cap-rename-" + captainID)
+						sidebarNameField(st, captainID, "Captain name").Key("crow-cap-rename-" + captainID)
 					} else {
 						theme.Label(theme.BodyStrong, title, fg).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 					}
@@ -1509,7 +1530,15 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	hovered := ui.NewSignal(false)
 	dragging := ui.NewSignal(false)
 
-	row := ui.ButtonBase().Key("trow-"+groupKey+"-"+th.ID).
+	renaming := st.Rename.Editing(th.ID, state.RenameSurfaceSidebar)
+	// While renaming, a plain row hosts the field so its clicks don't open the thread.
+	var row ui.Element
+	if renaming {
+		row = ui.Row()
+	} else {
+		row = ui.ButtonBase().Label(hostplace.RowLabel(st, th, title))
+	}
+	row.Key("trow-"+groupKey+"-"+th.ID).
 		Style(
 			style.Width(style.Fill),
 			style.Padding(0, theme.Space8, 0, theme.Space4),
@@ -1524,10 +1553,11 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 				return 1
 			}),
 		).
-		Label(hostplace.RowLabel(st, th, title)).
 		OnHover(func(in bool) { hovered.Set(in) })
-	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: groupKey, FolderID: target.folderID}, dragging)
-	attachSidebarReorderTarget(st, row, target)
+	if !renaming {
+		dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: groupKey, FolderID: target.folderID}, dragging)
+		attachSidebarReorderTarget(st, row, target)
+	}
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 
 	needsAttention := th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
@@ -1543,13 +1573,16 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	}
 
 	threadID := th.ID
-	row.OnClick(func() {
-		st.OpenOrFocusThread(threadID)
-	})
+	if !renaming {
+		row.OnClick(func() {
+			st.OpenOrFocusThread(threadID)
+		})
+	}
 
 	now := c.Now()
+	stop := stopItem(st, threadID)
 	row.PopoverMenu(func(m *ui.Menu) {
-		buildThreadContextMenu(m, st, act, threadID)
+		buildThreadContextMenu(m, st, act, threadID, stop)
 	})
 
 	ts := th.UpdatedAt
@@ -1563,6 +1596,10 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 		sidebarStatusGlyph(th, needsAttention)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+				if renaming {
+					threadNameField(st, act, threadID)
+					return
+				}
 				theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true), style.Grow(1), style.Shrink(1))
 				// Hover swaps the time for the row's actions. The button stays
 				// mounted so its menu survives the pointer leaving the row, and
@@ -1587,7 +1624,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					}),
 				).IgnoreInput(func() bool { return !hovered.Get() })
 				more.PopoverMenuButton(func(m *ui.Menu) {
-					buildThreadContextMenu(m, st, act, threadID)
+					buildThreadContextMenu(m, st, act, threadID, stop)
 				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: style.End}})
 				if relTime != "" {
 					theme.Tabular(theme.Label(theme.Readout, relTime, p.TextMuted)).Style(
@@ -2032,7 +2069,38 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string
 	})
 }
 
-func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivityState, threadID string) {
+// stopItem adds Stop run to the menu of a thread or Captain whose agent works.
+// It stays, or stays away, while the menu is open: an entry that comes or goes
+// moves those below it and closes an open submenu.
+func stopItem(st *state.AppState, threadID string) func(m *ui.Menu) {
+	shown := false
+	return func(m *ui.Menu) {
+		if !ui.Untrack(ui.Current().PopoverMenuOpen) {
+			shown = st.CanStop(threadID)
+		}
+		if !shown {
+			return
+		}
+		m.Item("Stop run").OnClick(func() {
+			if !st.CanStop(threadID) {
+				st.PushToast(state.ToastInfo, "The thread has changed", "Nothing was done.")
+				return
+			}
+			st.StopThread(shellRunCall(st), threadID)
+		})
+	}
+}
+
+func renameItem(m *ui.Menu, st *state.AppState, threadID string) {
+	m.Item("Rename…").OnClick(func() { st.BeginThreadRename(threadID, state.RenameSurfaceSidebar) })
+}
+
+func copyLinkItem(m *ui.Menu, st *state.AppState, threadID string) {
+	clipboard := ui.Current().Clipboard()
+	m.Item("Copy link").OnClick(func() { st.CopyThreadLink(clipboard.SetText, threadID) })
+}
+
+func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivityState, threadID string, stop func(*ui.Menu)) {
 	th, ok := menuThread(st, threadID)
 	if !ok {
 		return
@@ -2056,6 +2124,19 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 		})
 		return
 	}
+	m.Separator()
+	stop(m)
+	renameItem(m, st, threadID)
+	pinLabel := "Pin Thread"
+	if th.Pinned {
+		pinLabel = "Unpin Thread"
+	}
+	m.Item(pinLabel).OnClick(func() {
+		if cur, ok := st.FindThread(threadID); ok {
+			st.PinThread(shellRunCall(st), threadID, !cur.Pinned)
+		}
+	})
+	copyLinkItem(m, st, threadID)
 	m.Separator()
 
 	// Glitched Snooze / Settle / Back to inbox actions available in all modes.
@@ -2133,15 +2214,6 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 			})
 		})
 	}
-	pinLabel := "Pin Thread"
-	if th.Pinned {
-		pinLabel = "Unpin Thread"
-	}
-	m.Item(pinLabel).OnClick(func() {
-		if cur, ok := st.FindThread(threadID); ok {
-			st.PinThread(shellRunCall(st), threadID, !cur.Pinned)
-		}
-	})
 	m.Separator()
 	m.Item("Archive").Danger().OnClick(func() {
 		archiveThread(st, threadID)
@@ -2332,8 +2404,11 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 			style.NoShrink(true),
 		).
 		OnHover(func(in bool) { hovered.Set(in) })
-	dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: spec.key}, dragging)
-	attachSidebarReorderTarget(st, row, sidebarReorderTarget{threadID: th.ID, groupKey: spec.key, groupIDs: groupIDs})
+	renaming := st.Rename.Editing(threadID, state.RenameSurfaceSidebar)
+	if !renaming {
+		dragSidebarThread(row, DragSidebarThread{ThreadID: th.ID, GroupKey: spec.key}, dragging)
+		attachSidebarReorderTarget(st, row, sidebarReorderTarget{threadID: th.ID, groupKey: spec.key, groupIDs: groupIDs})
+	}
 	theme.StyleListRow(row, p, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: isSelected, AccentBar: true})
 	if !isSelected {
 		row.Style(
@@ -2369,8 +2444,9 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 		titleColor = p.Text
 	}
 
+	stop := stopItem(st, threadID)
 	row.PopoverMenu(func(m *ui.Menu) {
-		buildThreadContextMenu(m, st, act, threadID)
+		buildThreadContextMenu(m, st, act, threadID, stop)
 	})
 
 	projName := sidebarProjectName(st, th.ProjectID)
@@ -2381,16 +2457,24 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 
 	row.Children(func() {
 		// Left clickable body: tile + title (+ subtle project subtitle)
-		openBtn := ui.ButtonBase().Key("act-open-"+th.ID).
-			Style(style.Grow(1), style.Shrink(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorPointer)).
-			Label(hostplace.RowLabel(st, th, title))
-		openBtn.OnClick(func() {
-			st.OpenOrFocusThread(threadID)
-		})
+		var openBtn ui.Element
+		if renaming {
+			openBtn = ui.Row()
+		} else {
+			openBtn = ui.ButtonBase().Label(hostplace.RowLabel(st, th, title)).OnClick(func() {
+				st.OpenOrFocusThread(threadID)
+			})
+		}
+		openBtn.Key("act-open-"+th.ID).
+			Style(style.Grow(1), style.Shrink(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(8), style.Cursor(style.CursorPointer))
 		openBtn.Children(func() {
 			renderActivityRowTile(st, th)
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-				theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true))
+				if renaming {
+					threadNameField(st, act, threadID)
+				} else {
+					theme.Label(theme.BodyStrong, title, titleColor).Style(style.SingleLine(true))
+				}
 				if playing {
 					theme.Label(theme.Readout, confirmation, ink).Style(style.SingleLine(true))
 				} else {
