@@ -375,7 +375,10 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		}
 		var search bool
 		if p.Query, search = git.GitHubSearchText(p.Query); !search {
-			return protocol.ProjectSearchGitHubResult{Repos: []protocol.GitHubRepo{}, GHAvailable: true, GHAuthenticated: true}, nil
+			var res protocol.ProjectSearchGitHubResult // How gh is there, but no repository.
+			err := s.callLocal(ctx, req.Method, p, &res)
+			res.Repos = []protocol.GitHubRepo{}
+			return res, err
 		}
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID

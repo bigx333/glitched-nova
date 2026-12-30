@@ -15,7 +15,7 @@ import (
 func TestAPastedAddressIsSearchedByItsRepository(t *testing.T) {
 	bin := t.TempDir()
 	log := filepath.Join(bin, "log")
-	testscript.Write(t, filepath.Join(bin, "gh"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\n[ \"$1\" = search ] && echo '[]' && exit 0\nexit 1\n")
+	testscript.Write(t, filepath.Join(bin, "gh"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\n[ \"$1\" = search ] && echo '[]' && exit 0\n[ \"$1 $2\" = 'api user' ] && echo ann && exit 0\n[ \"$1\" = api ] && echo '[{\"full_name\":\"ann/recent\"}]' && exit 0\nexit 1\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	f := newVMCaptainFixture(t, 0)
 
@@ -29,7 +29,7 @@ func TestAPastedAddressIsSearchedByItsRepository(t *testing.T) {
 				t.Fatal(err)
 			}
 			res, err := f.app.ProjectSearchGitHub(t.Context(), protocol.ProjectSearchGitHubParams{HostID: hostID, Query: query})
-			if err != nil || !res.GHAvailable || !res.GHAuthenticated || res.Error != "" {
+			if err != nil || !res.GHAvailable || !res.GHAuthenticated || res.Error != "" || res.Account != "ann" || len(res.Repos) != 0 {
 				t.Errorf("%s: %q gives %+v, %v", name, query, res, err)
 			}
 			asked := string(must[[]byte](t, "log")(os.ReadFile(log)))
