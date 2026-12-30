@@ -3,6 +3,7 @@ package hosts
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -22,3 +23,13 @@ func ProbeHealthzWithHeadersForTest(
 ) (protocol.HealthStatus, int64, error) {
 	return probeHealthzWithHeaders(ctx, httpClient, baseURL, tlsRequired, headers)
 }
+
+// ShortConversationWaits has a move ask again right away until the test ends.
+func ShortConversationWaits(t interface{ Cleanup(func()) }) {
+	answer, pause := conversationAnswer, conversationPause
+	conversationAnswer, conversationPause = 2*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { conversationAnswer, conversationPause = answer, pause })
+}
+
+// AccessThereForTest exposes accessThere to hosts_test.
+var AccessThereForTest = accessThere

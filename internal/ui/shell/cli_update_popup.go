@@ -170,13 +170,7 @@ func renderCLIUpdateIndicator(st *state.AppState) {
 					return
 				}
 
-				autoUpdatable := make([]protocol.CLIUpdateStatus, 0, len(outdated))
-				for _, u := range outdated {
-					key := st.CLIUpdateKey(u.HostID, u.Provider)
-					if u.Manual == "" && !st.CLIUpdateBusy[key] {
-						autoUpdatable = append(autoUpdatable, u)
-					}
-				}
+				autoUpdatable := st.AutoUpdatableCLIs()
 
 				subtitle := fmt.Sprintf("%d outdated CLIs across your connected servers", len(outdated))
 				if len(outdated) == 1 {
@@ -268,7 +262,10 @@ func renderCLIUpdateRow(st *state.AppState, u protocol.CLIUpdateStatus) {
 					item := u
 					switch {
 					case item.Manual != "":
-						cmdText := manualCLICommand(item)
+						cmdText := state.ManualCLICommand(item)
+						if cmdText == "" {
+							return
+						}
 						theme.Button("cli-upd-copy-"+key, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Copy command"}).
 							OnClick(func() {
 								c.Clipboard().SetText(cmdText)
@@ -314,21 +311,13 @@ func renderCLIUpdateRow(st *state.AppState, u protocol.CLIUpdateStatus) {
 					Style(s.Padding(0, 0, 0, 30))
 			}
 
-			// Manual update instructions + selectable monospace command (never duplicated)
+			// Why Nova doesn't update it, and the command that does.
 			if u.Manual != "" {
-				manualText := strings.TrimSpace(u.Manual)
-				cmdText := manualCLICommand(u)
 				ui.Column().Key("cli-upd-manual-"+key).
 					Style(s.Width(s.Fill), s.Gap(4), s.Padding(2, 0, 0, 30)).
 					Children(func() {
-						if cmdText != "" && cmdText != manualText {
-							theme.Label(theme.Small, manualText, p.TextMuted)
-							ui.Box().
-								Style(s.Width(s.Fill), s.Padding(theme.Space4, theme.Space8), s.Radius(theme.ControlRadius), s.Background(p.CodeBg)).
-								Children(func() {
-									theme.Label(theme.Mono, cmdText, p.Text).Selectable()
-								})
-						} else if cmdText != "" {
+						theme.Label(theme.Small, strings.TrimSpace(u.Manual), p.TextMuted)
+						if cmdText := state.ManualCLICommand(u); cmdText != "" {
 							ui.Box().
 								Style(s.Width(s.Fill), s.Padding(theme.Space4, theme.Space8), s.Radius(theme.ControlRadius), s.Background(p.CodeBg)).
 								Children(func() {
@@ -338,13 +327,6 @@ func renderCLIUpdateRow(st *state.AppState, u protocol.CLIUpdateStatus) {
 					})
 			}
 		})
-}
-
-func manualCLICommand(u protocol.CLIUpdateStatus) string {
-	if len(u.Command) > 0 {
-		return strings.Join(u.Command, " ")
-	}
-	return strings.TrimSpace(u.Manual)
 }
 
 func formatCLIVersion(v string) string {
@@ -451,19 +433,7 @@ func runCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle bool)
 			st.CLIUpdates = append(st.CLIUpdates, updatedStatus)
 		}
 
-		lab := theme.LabName(u.Provider)
-		if whenIdle && updatedStatus.Available {
-			st.PushToast(state.ToastInfo, "Update scheduled", lab+" will update when idle")
-		} else {
-			ver := updatedStatus.Installed
-			if ver == "" {
-				ver = updatedStatus.Latest
-			}
-			if ver == "" {
-				ver = u.Latest
-			}
-			st.PushToast(state.ToastSuccess, "CLI updated", fmt.Sprintf("%s updated to %s", lab, formatCLIVersion(ver)))
-		}
+		st.PushCLIUpdated(theme.LabName(u.Provider), u, updatedStatus)
 
 		if len(st.OutdatedCLIUpdates()) == 0 {
 			st.ShowCLIUpdatePopup = false

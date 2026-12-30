@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,11 +118,32 @@ func galleryNewCaptain(ready bool) func(*gallery) {
 	}
 }
 
+// gallerySync shows a project's settings with the state of its sync with GitHub,
+// or with what one sees before turning it on.
+func gallerySync(id string, now *protocol.GitHubIssueSync) func(*gallery) {
+	return func(g *gallery) {
+		g.st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+		i := slices.IndexFunc(g.st.Projects, func(p protocol.Project) bool { return p.ID == id })
+		g.st.Projects[i].GitHubIssues = now
+		g.pg.Settings.SelectedProjectID.Set(id)
+		if now == nil {
+			g.settle()
+			g.clickAccessPrefix("Sync issues with GitHub: ")
+			g.settle()
+			g.clickPrefix("Existing ones too")
+		}
+	}
+}
+
 func galleryScenes() []galleryScene {
 	return []galleryScene{
 		{name: "home-empty", empty: true, setup: nav(state.Route{Kind: state.RouteNew})},
 		{name: "home", setup: nav(state.Route{Kind: state.RouteNew})},
 		{name: "chat", setup: openThread(galleryChatThread)},
+		{name: "chat-archived", setup: func(g *gallery) {
+			g.st.UpdateThreadCopies(galleryChatThread, func(th *protocol.Thread) { th.Archived = true })
+			openThread(galleryChatThread)(g)
+		}},
 		{name: "chat-top", setup: chatScrolledUp(80)},
 		{name: "chat-code", setup: chatScrolledUp(3)},
 		{name: "chat-table", setup: chatScrolledUp(4)},
@@ -162,6 +184,9 @@ func galleryScenes() []galleryScene {
 		{name: "settings-general", setup: nav(state.Route{Kind: state.RouteSettings, Section: "general"})},
 		{name: "settings-appearance", setup: nav(state.Route{Kind: state.RouteSettings, Section: "appearance"})},
 		{name: "settings-models", setup: nav(state.Route{Kind: state.RouteSettings, Section: "models"})},
+		{name: "settings-project-github", setup: gallerySync("proj-hub", nil)},
+		{name: "settings-project-github-on", setup: gallerySync("proj-nova", &protocol.GitHubIssueSync{Enabled: true, Repo: "acme/glitched-nova", Account: "maya"})},
+		{name: "settings-project-github-problem", setup: gallerySync("proj-nova", &protocol.GitHubIssueSync{Repo: "acme/glitched-nova", Account: "maya", Problem: "The repository became public, so the sync stopped. Turn it on again if its issues may be public too."})},
 		{name: "settings-usage", setup: nav(state.Route{Kind: state.RouteSettings, Section: "usage"})},
 		{name: "command-palette", setup: func(g *gallery) {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})

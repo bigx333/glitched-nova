@@ -56,7 +56,7 @@ type State struct {
 	NewProject *ui.Signal[string]
 	autoBase   string // the base the project gave
 
-	sending state.InFlight
+	sending *state.InFlight
 }
 
 func New() *State {
@@ -80,17 +80,22 @@ func New() *State {
 		NewBase:       ui.NewSignal("main"),
 		NewDraft:      ui.NewSignal(false),
 		NewProject:    ui.NewSignal(""),
+		sending:       &state.InFlight{},
 	}
 }
 
-// OnlyDrafts returns the state without what is known, for another hub. A review
-// keeps its text, but nobody approves there what they approved here.
+// OnlyDrafts returns the state without what is known, for when its hub is in use
+// again: what is being written and what is on its way. Another hub, which can
+// list the same pull request, never gets it. A review keeps its text, but what
+// it says is chosen again.
 func (m *State) OnlyDrafts() *State {
 	next := New()
-	next.drafts = m.drafts
+	next.drafts, next.sending = m.drafts, m.sending
 	for _, d := range next.drafts {
 		d.Event.Set(0)
 	}
+	next.NewTitle, next.NewBody, next.NewHead, next.NewBase = m.NewTitle, m.NewBody, m.NewHead, m.NewBase
+	next.NewDraft, next.NewProject, next.autoBase = m.NewDraft, m.NewProject, m.autoBase
 	return next
 }
 
@@ -101,10 +106,14 @@ func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) 
 	run(0, func(ctx context.Context) error { return work(ctx, hub) }, done)
 }
 
-// send is call for a change, unless the one named key is under way.
-func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, done func(err error)) {
+// send is InFlight.RunOnHub for something written. arrived runs once the hub has
+// it, also while the drafts wait for that hub: it must not be there to send again.
+func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, arrived func(), done func(err error)) {
 	hub, epoch := st.PinHub(), st.HubEpoch()
 	m.sending.Run(st, key, func(ctx context.Context) error { return work(ctx, hub) }, func(err error) {
+		if err == nil {
+			arrived()
+		}
 		if epoch == st.HubEpoch() {
 			done(err)
 		}
@@ -112,12 +121,7 @@ func (m *State) send(st *state.AppState, key string, work func(ctx context.Conte
 }
 
 // Find returns the pull request id, or nil if the hub's lists don't have it.
-func Find(st *state.AppState, id string) *protocol.PullRequest {
-	if i := slices.IndexFunc(st.Pulls, func(pr protocol.PullRequest) bool { return pr.ID == id }); i >= 0 {
-		return &st.Pulls[i]
-	}
-	return nil
-}
+func Find(st *state.AppState, id string) *protocol.PullRequest { return st.PullByID(id) }
 
 // Drafts is what is being written about one pull request.
 type Drafts struct {

@@ -190,6 +190,7 @@ func SettingsCatalog() []SettingsSectionDef {
 			Group: "Personal", Slug: "projects", Title: "Projects & setup", Icon: "folder",
 			Rows: []SettingsRowEntry{
 				{Group: "Personal", Section: "projects", RowID: "repos", Title: "Linked local repositories", Keywords: "git repo checkout path"},
+				{Group: "Personal", Section: "projects", RowID: "github-issues", Title: "Sync issues with GitHub", Keywords: "github issues sync two-way"},
 				{Group: "Personal", Section: "projects", RowID: "setup-scripts", Title: "Setup scripts & hooks", Keywords: "install run script"},
 				{Group: "Personal", Section: "projects", RowID: "env-vars", Title: "Environment variables", Keywords: "env secret keychain"},
 			},
@@ -500,7 +501,7 @@ func AppSidebar(st *state.AppState) ui.Element {
 						// Inbox / Working / Snoozed stay in the top scroll area;
 						// Settled is pinned below.
 						pruneAndScheduleGags(c, act, c.Now())
-						renderSidebarActivity(st, act, collectActivityBuckets(st, act, filteredSidebarThreads(st)))
+						renderSidebarActivity(st, act, collectActivityBuckets(st, act, st.SidebarThreads()))
 					})
 				})
 			})
@@ -510,7 +511,7 @@ func AppSidebar(st *state.AppState) ui.Element {
 			if st.Sidebar.Mode != state.SidebarModeActivity {
 				return
 			}
-			activityBuckets := collectActivityBuckets(st, act, filteredSidebarThreads(st))
+			activityBuckets := collectActivityBuckets(st, act, st.SidebarThreads())
 			if len(activityBuckets[actCatSettled]) == 0 {
 				return
 			}
@@ -592,13 +593,7 @@ func navPageCount(st *state.AppState, route state.RouteKind) int {
 	case state.RouteIssues:
 		return st.OpenIssuesCount()
 	case state.RoutePulls:
-		n := 0
-		for _, pr := range st.Pulls {
-			if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
-				n++
-			}
-		}
-		return n
+		return st.OpenPullsCount()
 	case state.RouteThreads:
 		return len(AttentionThreads(st))
 	}
@@ -738,30 +733,6 @@ func sidebarGroupHeader(key, title string, count int, showCount, collapsed bool)
 	return hdr
 }
 
-// sidebarCaptains returns the unarchived Captains matching the sidebar
-// filter, and how many are unarchived.
-func sidebarCaptains(st *state.AppState) (visible []protocol.Thread, total int) {
-	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
-	visible = make([]protocol.Thread, 0, len(st.Captains))
-	for _, capThread := range st.Captains {
-		if capThread.Archived {
-			continue
-		}
-		total++
-		if filter != "" {
-			hay := capThread.Title + " " + capThread.Code + " " + capThread.Branch
-			if capThread.CaptainMeta != nil {
-				hay += " " + capThread.CaptainMeta.Alias + " " + capThread.CaptainMeta.Description
-			}
-			if !strings.Contains(strings.ToLower(hay), filter) {
-				continue
-			}
-		}
-		visible = append(visible, capThread)
-	}
-	return state.ApplySidebarThreadOrder(visible, st.Preferences.SidebarThreadOrder), total
-}
-
 const captainsGroupKey = "captains"
 
 // sidebarUpdates counts the updates of domains, but not while a menu is open:
@@ -835,7 +806,7 @@ func renderSidebarCaptains(st *state.AppState, act *sidebarActivityState, collap
 		if collapsible && st.Sidebar.CollapsedGroups[captainsGroupKey] {
 			return nil
 		}
-		visible, _ := sidebarCaptains(st)
+		visible, _ := st.SidebarCaptains()
 		ids := make([]string, len(visible))
 		for i, capThread := range visible {
 			ids[i] = capThread.ID
@@ -856,7 +827,7 @@ func renderSidebarCaptains(st *state.AppState, act *sidebarActivityState, collap
 		}, func() {
 			sidebarRows(st, act, func() {
 				if capThread, ok := findCaptain(st, id); ok {
-					visible, _ := sidebarCaptains(st)
+					visible, _ := st.SidebarCaptains()
 					renderCaptainRow(st, capThread, threadIDsOf(visible))
 				}
 			})
@@ -877,7 +848,7 @@ func findCaptain(st *state.AppState, id string) (protocol.Thread, bool) {
 // rows the create row or the no-match note.
 func renderSidebarCaptainsHeader(st *state.AppState, collapsible bool) {
 	p := theme.Current()
-	visible, totalCaptains := sidebarCaptains(st)
+	visible, totalCaptains := st.SidebarCaptains()
 
 	collapsed := collapsible && st.Sidebar.CollapsedGroups[captainsGroupKey]
 
@@ -1186,25 +1157,10 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	})
 }
 
-func filteredSidebarThreads(st *state.AppState) []protocol.Thread {
-	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
-	filtered := make([]protocol.Thread, 0, len(st.Threads))
-	for _, th := range st.Threads {
-		if th.Archived || th.Kind == protocol.ThreadKindCaptain {
-			continue
-		}
-		if filter != "" && !strings.Contains(strings.ToLower(th.Title+" "+th.Code+" "+th.Branch), filter) {
-			continue
-		}
-		filtered = append(filtered, th)
-	}
-	return state.ApplySidebarThreadOrder(filtered, st.Preferences.SidebarThreadOrder)
-}
-
 func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
 	p := theme.Current()
 	filter := strings.ToLower(strings.TrimSpace(st.Sidebar.ThreadFilter))
-	filtered := filteredSidebarThreads(st)
+	filtered := st.SidebarThreads()
 
 	if len(filtered) == 0 {
 		msg := "No threads yet"
@@ -1235,20 +1191,20 @@ func renderSidebarThreads(st *state.AppState, act *sidebarActivityState) {
 }
 
 func renderThreadsFlat(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
-	for _, g := range sidebarFlatGroups(threads) {
-		renderThreadGroup(st, act, g.key, g.title, g.threads)
+	for _, g := range state.FlatThreadGroups(threads) {
+		renderThreadGroup(st, act, g.Key, g.Title, g.Threads)
 	}
 }
 
 func renderThreadsByProject(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
-	for _, g := range sidebarProjectGroups(st, threads) {
-		if g.projectID != "" {
-			projID := g.projectID
-			renderThreadGroupWithMenu(st, act, g.key, g.title, g.threads, func(m *ui.Menu) {
+	for _, g := range st.GroupThreads(threads) {
+		if g.ProjectID != "" {
+			projID := g.ProjectID
+			renderThreadGroupWithMenu(st, act, g.Key, g.Title, g.Threads, func(m *ui.Menu) {
 				buildProjectGroupMenu(m, st, projID)
 			})
 		} else {
-			renderThreadGroup(st, act, g.key, g.title, g.threads)
+			renderThreadGroup(st, act, g.Key, g.Title, g.Threads)
 		}
 	}
 	renderSidebarAddProjectButton(st)
@@ -1299,30 +1255,12 @@ func dragSidebarThread(row ui.Element, payload DragSidebarThread, dragging *ui.S
 }
 
 func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	th, ok := st.FindThread(threadID)
-	if !ok {
-		return
-	}
-	prevFolderID := th.FolderID
-	if prevFolderID == targetFolderID {
-		return
-	}
-	st.TryThreadChange(shellRunCall(st), threadID, "Failed to move thread to folder", func(th *protocol.Thread) { th.FolderID = targetFolderID }, func(cur *protocol.Thread, tried, was protocol.Thread) {
-		state.Back(&cur.FolderID, tried.FolderID, was.FolderID)
-	}, func(ctx context.Context, hub state.Backend) error {
-		if targetFolderID != "" {
-			return hub.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: targetFolderID, ThreadID: threadID}, nil)
-		}
-		return hub.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: prevFolderID, ThreadID: threadID}, nil)
-	})
+	st.MoveThreadToFolder(shellRunCall(st), threadID, targetFolderID)
 }
 
 func renderThreadsByFolder(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
-	for _, g := range sidebarFolderGroups(st, threads) {
-		renderFolderDropSection(st, act, g.folderID, g.key, g.title, g.threads)
+	for _, g := range st.GroupThreads(threads) {
+		renderFolderDropSection(st, act, g.FolderID, g.Key, g.Title, g.Threads)
 	}
 }
 
@@ -1436,12 +1374,8 @@ func sidebarProjectName(st *state.AppState, projectID string) string {
 	if projectID == "" {
 		return ""
 	}
-	for _, pr := range st.Projects {
-		if pr.ID == projectID {
-			return pr.Name
-		}
-	}
-	return ""
+	pr, _ := st.KnownProject(projectID)
+	return pr.Name
 }
 
 func formatRelativeTime(now, ts time.Time) string {
@@ -2161,18 +2095,22 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 
 	m.Separator()
 	m.Submenu("Move to Project", func(m *ui.Menu) {
+		names := st.UnansweredNames()
+		if len(st.Projects) == 0 && names != "" {
+			m.Item(names + " didn't answer").Subtitle("Projects there don't show. Try again").OnClick(func() { st.ReadProjects(shellRunCall(st)) })
+		}
 		for _, pr := range st.Projects {
 			proj := pr
 			m.Submenu(proj.Name, func(sub *ui.Menu) {
 				sub.Item("New worktree").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "worktree").
 					OnClick(func() {
-						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "worktree", proj.DefaultBranch)
+						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "worktree", "", proj.DefaultBranch, nil)
 					})
 				sub.Item("Current checkout").
 					Radio(th.ProjectID == proj.ID && th.WorktreeMode == "checkout").
 					OnClick(func() {
-						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "checkout", proj.DefaultBranch)
+						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "checkout", "", proj.DefaultBranch, nil)
 					})
 			})
 		}
@@ -2181,9 +2119,9 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 				m.Separator()
 			}
 			m.Item("Scratch (no project)").Radio(th.ProjectID == "").OnClick(func() {
-				st.MoveThreadToProject(shellRunCall(st), threadID, "", "scratch", "")
+				st.MoveThreadToProject(shellRunCall(st), threadID, "", "scratch", "", "", nil)
 			})
-		} else if len(st.Projects) == 0 {
+		} else if len(st.Projects) == 0 && names == "" {
 			m.Item("No projects").Disabled(true)
 		}
 	})

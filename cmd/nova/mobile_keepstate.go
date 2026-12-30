@@ -19,6 +19,7 @@ type mobileKeepState struct {
 	ActiveThreadID  string
 	ComposingNew    bool
 	LastThreadID    string
+	IssuesBoard     bool
 	DraftText       string
 	DraftChat       string
 	Drafts          map[string]string
@@ -30,6 +31,7 @@ type mobileKeepState struct {
 	DraftPermission protocol.PermissionMode
 	DraftHostID     string
 	DraftProjectID  string
+	DraftWork       mobile.WorkPick
 	Unsent          map[string][]state.UnsentMessage // by thread
 }
 
@@ -45,6 +47,7 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		ActiveThreadID:  sh.ActiveThreadID,
 		ComposingNew:    sh.ComposingNew,
 		LastThreadID:    sh.LastThreadID,
+		IssuesBoard:     sh.IssuesBoard(),
 		DraftText:       sh.DraftText,
 		DraftChat:       sh.DraftChat,
 		Drafts:          sh.Drafts,
@@ -56,6 +59,7 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		DraftPermission: sh.DraftPermission,
 		DraftHostID:     sh.DraftHostID,
 		DraftProjectID:  sh.DraftProjectID,
+		DraftWork:       sh.DraftWork,
 		Unsent:          st.UnsentMessages,
 	})
 	if err != nil {
@@ -100,6 +104,8 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	sh.DraftPermission = saved.DraftPermission
 	sh.DraftHostID = saved.DraftHostID
 	sh.DraftProjectID = saved.DraftProjectID
+	sh.DraftWork = saved.DraftWork
 	st.UnsentMessages = saved.Unsent
+	sh.ShowIssuesBoard(saved.IssuesBoard)
 	sh.Sync()
 }

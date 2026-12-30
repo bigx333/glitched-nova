@@ -156,10 +156,15 @@ func (s *AppState) DismissPendingLaunch(id string) {
 	s.setLaunchRev(id, dismissedRev)
 	delete(s.PendingLaunches, id)
 	s.RemoveThread(id)
-	s.sendDismiss(id)
+	epoch := s.HubEpoch()
+	s.sendDismiss(id, func(err error) {
+		if err != nil && s.HubEpoch() == epoch {
+			s.PushToast(ToastWarning, "Not deleted on the hub yet", err.Error()+". Until it is, it may show again.")
+		}
+	})
 }
 
-func (s *AppState) sendDismiss(id string) {
+func (s *AppState) sendDismiss(id string, done func(error)) {
 	if s.Backend != nil {
 		call := s.Backend.Call
 		if b, ok := s.Backend.(interface {
@@ -169,7 +174,7 @@ func (s *AppState) sendDismiss(id string) {
 		}
 		s.runAsync(launchCallTimeout, func(ctx context.Context) error {
 			return call(ctx, protocol.MethodLaunchDismiss, protocol.IDParams{ID: id}, nil)
-		}, func(error) {})
+		}, done)
 	}
 }
 
@@ -227,7 +232,7 @@ func (s *AppState) ApplyLaunches(launches []protocol.Launch, asked time.Time) {
 	for _, l := range launches {
 		listed[l.ID] = true
 		if s.launchRevs[l.ID] == dismissedRev {
-			s.sendDismiss(l.ID) // the hub missed it
+			s.sendDismiss(l.ID, func(error) {}) // the hub missed it
 		}
 		s.ApplyLaunch(l)
 	}
@@ -338,7 +343,7 @@ func (s *AppState) showPendingLaunch(pl *PendingLaunch) {
 	s.UpsertThread(th)
 	if prompt := strings.TrimSpace(pl.InitialPrompt); (prompt != "" || len(pl.Attachments) > 0) && len(s.ActiveMessages[pl.ID]) == 0 {
 		s.ActiveMessages[pl.ID] = []protocol.Message{{
-			ID:            "msg-init-" + pl.ID,
+			ID:            unsavedMessageID("init", pl.ID),
 			ThreadID:      pl.ID,
 			Role:          protocol.RoleUser,
 			Status:        "complete",

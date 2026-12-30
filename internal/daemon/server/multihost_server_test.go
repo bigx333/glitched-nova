@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,8 @@ type mockSandboxAdapter struct {
 	startCalls       atomic.Int32
 	stopCalls        atomic.Int32
 	failStop         atomic.Bool
+	failGet          atomic.Bool
+	missed           atomic.Pointer[func()] // runs once, after Get found nothing
 	failDelete       atomic.Bool
 	deleteCalls      atomic.Int32
 	execCalls        atomic.Int32
@@ -205,10 +208,16 @@ func (m *mockSandboxAdapter) List(_ context.Context, _ map[string]string) ([]pro
 }
 
 func (m *mockSandboxAdapter) Get(_ context.Context, _ map[string]string, id string) (protocol.SandboxInstance, error) {
+	if m.failGet.Load() {
+		return protocol.SandboxInstance{}, errors.New("provider unreachable")
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	sb, ok := m.sandboxes[id]
+	m.mu.Unlock()
 	if !ok {
+		if f := m.missed.Swap(nil); f != nil {
+			(*f)()
+		}
 		return protocol.SandboxInstance{}, sandbox.ErrSandboxNotFound
 	}
 	return sb, nil
@@ -271,6 +280,9 @@ func (m *mockSandboxAdapter) Exec(_ context.Context, _ map[string]string, id str
 	if params.Env[lifecycle.EnvRemoteToken] != "" {
 		return protocol.SandboxExecResult{Stdout: "nova-token-staged\n"}, nil // as the command that writes it
 	}
+	if strings.Contains(params.Command, ".result") {
+		return protocol.SandboxExecResult{Stdout: "replaced"}, nil // as the new novad
+	}
 	return protocol.SandboxExecResult{
 		ExitCode: 0,
 		Stdout:   "exec:" + params.Command,
@@ -317,6 +329,12 @@ func (m *mockSandboxAdapter) Fork(_ context.Context, _ map[string]string, id, na
 	}
 	cp.CreatedAt = time.Now().UTC()
 	cp.UpdatedAt = cp.CreatedAt
+	if len(m.targetServers) > 0 {
+		target := m.targetServers[0]
+		m.targetServers = m.targetServers[1:]
+		m.sandboxTargets[forkID] = target
+		cp.HTTPURL, cp.WSURL = target.URL(), target.WSURL()
+	}
 	m.sandboxes[forkID] = cp
 	return cp, nil
 }
@@ -637,6 +655,9 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	}
 	if len(allProjs.Projects) < 2 {
 		t.Fatalf("expected >=2 aggregated projects, got %d: %+v", len(allProjs.Projects), allProjs.Projects)
+	}
+	if !slices.Equal(allProjs.Answered, []string{peerB.HostID()}) {
+		t.Fatalf("Peer B answered, but the hub names %q", allProjs.Answered)
 	}
 
 	// Aggregated provider.list returns providers from BOTH local and Peer B!

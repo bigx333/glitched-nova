@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -97,9 +98,9 @@ func (s *AppState) RetryWaiting(threadID, itemID string) {
 	}
 	s.QueuedMessages[threadID] = queue
 	s.Touch(DomainMessages, DomainData)
-	epoch, backend := s.HubEpoch(), s.PinHub()
-	s.RunBackend(20*time.Second, func(ctx context.Context) error {
-		return backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: threadID, ItemID: itemID}, nil)
+	epoch := s.HubEpoch()
+	s.RunAfterAccessPick(threadID, 20*time.Second, func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: threadID, ItemID: itemID}, nil)
 	}, func(err error) {
 		if err == nil || epoch != s.HubEpoch() {
 			return
@@ -123,9 +124,9 @@ func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
 		return x.ID == qm.ID
 	})
 	// Append steered message optimistically to timeline.
-	now := time.Now()
+	now, shown := time.Now(), unsavedMessageID("steer", qm.ID)
 	s.ActiveMessages[threadID] = append(s.ActiveMessages[threadID], protocol.Message{
-		ID:          "msg-steer-" + qm.ID,
+		ID:          shown,
 		ThreadID:    threadID,
 		Role:        protocol.RoleUser,
 		Status:      "complete",
@@ -136,23 +137,22 @@ func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
 	})
 	s.Touch(DomainMessages)
 	epoch := s.HubEpoch()
-	backend := s.PinHub()
 	var queue protocol.MessageQueueListResult
-	s.RunBackend(s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		err := backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
+	s.RunAfterAccessPick(threadID, s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context, hub Backend) error {
+		err := hub.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
 			ThreadID: threadID,
 			ItemID:   qm.ID,
 		}, nil)
 		// QueueSendNow may have removed the item before dispatch failed.
 		if err != nil {
-			_ = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
+			_ = hub.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
 		}
 		return err
 	}, func(err error) {
 		if err == nil || epoch != s.HubEpoch() {
 			return
 		}
-		s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == "msg-steer-"+qm.ID })
+		s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == shown })
 		same := func(item protocol.QueuedMessage) bool { return item.ID == qm.ID }
 		if i := slices.IndexFunc(queue.Items, same); i >= 0 && !slices.ContainsFunc(s.QueuedMessages[threadID], same) {
 			s.QueuedMessages[threadID] = append(s.QueuedMessages[threadID], queue.Items[i])
@@ -231,12 +231,39 @@ func (s *AppState) messageAccepted() {
 	}
 }
 
+const unsavedPrefix = "unsaved-"
+
+// unsavedMessageID makes the ID of a message that shows before the hub has
+// saved it. All such IDs come from here, for IsSavedMessageID.
+func unsavedMessageID(kind, id string) string { return unsavedPrefix + kind + "-" + id }
+
+// IsSavedMessageID reports whether id is one that the hub knows.
+func IsSavedMessageID(id string) bool {
+	return id != "" && !strings.HasPrefix(id, unsavedPrefix)
+}
+
 // PostMessage shows a message at once, as sent or as queued, and sends it.
 // params.Delivery, "steer" or "queue", says how it reaches a running turn.
+// It names no access, but waits for a change of it that is under way.
 // If the hub doesn't take it, giveBack keeps it with the thread's unsent
-// messages. One of those is sent again under its own params.CommandID, so that
-// the hub doesn't store it twice.
+// messages.
 func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack bool) {
+	s.postMessage(params, atts, isRunning, giveBack, false)
+}
+
+// SendUnsentAgain sends one of the thread's unsent messages once more, with
+// the settings in params. It keeps its command ID, so that the hub doesn't
+// store it twice. It says no if the message isn't there anymore.
+func (s *AppState) SendUnsentAgain(params protocol.MessageSendParams, commandID string, isRunning bool) bool {
+	msg, ok := s.TakeUnsentMessage(params.ThreadID, commandID)
+	if ok {
+		params.CommandID, params.Text, params.AttachmentIDs = msg.CommandID, msg.Text, msg.AttachmentIDs()
+		s.postMessage(params, msg.Attachments, isRunning, true, msg.MayHaveArrived)
+	}
+	return ok
+}
+
+func (s *AppState) postMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack, mayHaveArrived bool) {
 	threadID, text := params.ThreadID, params.Text
 	again := params.CommandID != ""
 	if !again {
@@ -254,7 +281,7 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 	if isRunning && !steer {
 		params.Delivery = "queue"
 		qm := protocol.QueuedMessage{
-			ID:          fmt.Sprintf("qm-%d", now.UnixNano()),
+			ID:          unsavedMessageID("queued", strconv.FormatInt(now.UnixNano(), 10)),
 			ThreadID:    threadID,
 			Text:        text,
 			Attachments: atts,
@@ -271,7 +298,7 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		s.Touch(DomainData)
 	} else {
 		msg := protocol.Message{
-			ID:            fmt.Sprintf("msg-user-%d", now.UnixNano()),
+			ID:            unsavedMessageID("user", strconv.FormatInt(now.UnixNano(), 10)),
 			ThreadID:      threadID,
 			Role:          protocol.RoleUser,
 			Status:        "complete",
@@ -296,17 +323,14 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		}
 	}
 
-	if th, ok := s.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-		// The composer doesn't show a Captain's access, so a message must not
-		// change it: the hub goes by what the Captain has.
-		params.PermissionMode = ""
-	}
+	// The hub goes by the access the thread has: what is shown here may be old.
+	params.PermissionMode = ""
 
-	epoch, hub, hubID := s.HubEpoch(), s.PinHub(), s.ActiveHub.ID
+	epoch, hubID := s.HubEpoch(), s.ActiveHub.ID
 	// The hub answers once the thread's host has the attachments.
 	timeout := s.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
 	var res protocol.MessageSendResult
-	s.RunBackend(timeout, func(ctx context.Context) (err error) {
+	s.RunAfterAccessPick(threadID, timeout, func(ctx context.Context, hub Backend) (err error) {
 		res, err = hub.SendMessage(ctx, params)
 		return err
 	}, func(err error) {
@@ -315,10 +339,14 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		if err == nil {
 			s.messageAccepted()
 		}
-		if err != nil && giveBack {
-			s.SaveUnsentMessage(threadID, UnsentMessage{
-				CommandID: params.CommandID, Text: text, Attachments: atts, HubID: hubID, MayHaveArrived: SendMayHaveArrived(err),
-			})
+		var detail string
+		if err != nil {
+			detail = err.Error()
+			if giveBack {
+				detail = s.KeepUnsent(threadID, UnsentMessage{
+					CommandID: params.CommandID, Text: text, Attachments: atts, HubID: hubID, MayHaveArrived: mayHaveArrived,
+				}, err)
+			}
 		}
 		if s.HubEpoch() != epoch {
 			if err != nil && giveBack {
@@ -361,10 +389,6 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		if queuedID != "" {
 			s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == queuedID })
 			s.Touch(DomainData)
-		}
-		detail := err.Error()
-		if giveBack && SendMayHaveArrived(err) && !strings.Contains(detail, protocol.MayHaveArrived) {
-			detail += ". " + protocol.MayHaveArrived
 		}
 		s.PushToast(ToastError, "Failed to send message", detail)
 	})

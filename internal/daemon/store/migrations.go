@@ -1315,6 +1315,18 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX idx_github_comment_links_issue ON github_comment_links(issue_id)`,
 		},
 	},
+	{
+		Version: 31,
+		Name:    "request_raw_input",
+		Statements: []string{
+			`ALTER TABLE runtime_requests ADD COLUMN raw_input INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
+	{
+		Version:    32,
+		Name:       "deleted_machines_confirmed",
+		Statements: []string{`ALTER TABLE deleted_machines ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

@@ -1,10 +1,12 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,12 +57,15 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				projects[i].HostID = hosts.LocalHostIDAlias
 			}
 		}
+		var answered []string
 		if strings.TrimSpace(p.HostID) == "" {
+			answered = []string{}
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				var remote protocol.ProjectListResult
 				rp := p
 				rp.HostID = hosts.LocalHostIDAlias
 				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodProjectList, rp, &remote); perr == nil {
+					answered = append(answered, h.ID)
 					for i := range remote.Projects {
 						remote.Projects[i].HostID = h.ID
 						s.rememberRemoteProject(remote.Projects[i].ID, h.ID)
@@ -72,7 +77,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				}
 			}
 		}
-		return protocol.ProjectListResult{Projects: projects}, nil
+		return protocol.ProjectListResult{Projects: projects, Answered: answered}, nil
 
 	case protocol.MethodProjectGet:
 		p, err := decodeParams[protocol.IDParams](req.Params)
@@ -195,10 +200,11 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if hostID := s.resolveProjectHost(ctx, p.ID); hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectDelete, p)
 		}
-		if err := s.store.DeleteProject(ctx, p.ID, false); err != nil {
+		if err := s.issueSync.Archive(ctx, p.ID); err != nil {
 			return nil, err
 		}
-		s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintDelete, p.ID, protocol.HintScopes{ProjectID: p.ID})
+		// It is gone now, also for a client that has left.
+		s.engine.EmitHint(context.WithoutCancel(ctx), protocol.TableProjects, protocol.HintDelete, p.ID, protocol.HintScopes{ProjectID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 
 	case protocol.MethodProjectRestore:
@@ -530,6 +536,9 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		if hostID := s.resolveProjectHost(ctx, p.ProjectID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodProjectSetupRun, p)
+		}
 		setup, err := s.store.GetProjectSetup(ctx, p.ProjectID)
 		if err != nil {
 			return nil, err
@@ -540,6 +549,18 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				cwd = proj.RootPath
 			}
 		}
+		// An app that lost its connection doesn't know that its run goes on.
+		folder, err := filepath.Abs(cwd)
+		if err != nil {
+			return nil, err
+		}
+		if real, err := filepath.EvalSymlinks(folder); err == nil {
+			folder = real
+		}
+		if _, busy := s.setupRuns.LoadOrStore(folder, true); busy {
+			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "setup is already running in this folder", false)
+		}
+		defer s.setupRuns.Delete(folder)
 		now := time.Now().UTC()
 		_ = s.store.UpdateProjectSetupRunStatus(ctx, p.ProjectID, "running", "", now)
 
@@ -594,6 +615,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		}
 
 		doneAt := time.Now().UTC()
+		ctx = context.WithoutCancel(ctx) // A run that was canceled has ended too.
 		_ = s.store.UpdateProjectSetupRunStatus(ctx, p.ProjectID, status, logBuf.String(), doneAt)
 		s.engine.EmitHint(ctx, protocol.TableProjectSetups, protocol.HintUpdate, p.ProjectID, protocol.HintScopes{ProjectID: p.ProjectID})
 		return s.store.GetProjectSetup(ctx, p.ProjectID)
@@ -1100,6 +1122,9 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 
 // --- 4. thread.* ---
 
+// moveLimit ends a move that a machine keeps waiting. The apps wait 5 minutes.
+const moveLimit = 10 * time.Minute
+
 func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any, error) {
 	if out, kept, err := s.handleKeptThreadRPC(ctx, req); kept {
 		return out, err
@@ -1137,17 +1162,16 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = hosts.LocalHostIDAlias
-			var remote protocol.ThreadListResult
-			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadList, rp, &remote); err != nil {
+			remote := hostThreads{hostID: targetHost}
+			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadList, rp, &remote.ThreadListResult); err != nil {
 				return nil, err
 			}
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = targetHost
-				s.rememberRemoteThreadInfo(remote.Threads[i], targetHost)
-				_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, targetHost, remote.Threads[i])
 			}
+			s.ownThreads(ctx, &remote, nil)
 			s.scheduleRemoteHistoryWarm(targetHost, remote.Threads)
-			return remote, nil
+			return remote.ThreadListResult, nil
 		}
 		res, err := s.store.ListThreads(ctx, p)
 		if err != nil {
@@ -1166,25 +1190,17 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					seen[th.ID] = struct{}{}
 				}
 			}
-			for _, h := range s.onlineRemoteHosts(ctx) {
-				rp := p
-				rp.HostID = hosts.LocalHostIDAlias
-				var remote protocol.ThreadListResult
-				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, rp, &remote); perr == nil {
-					for i := range remote.Threads {
-						remote.Threads[i].HostID = h.ID
-						s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
-						_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, h.ID, remote.Threads[i])
-						if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
-							remote.Total--
-							continue
-						}
-						seen[remote.Threads[i].ID] = struct{}{}
-						res.Threads = append(res.Threads, remote.Threads[i])
+			for _, remote := range s.threadsElsewhere(ctx, p) {
+				for i := range remote.Threads {
+					if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
+						remote.Total--
+						continue
 					}
-					s.scheduleRemoteHistoryWarm(h.ID, remote.Threads)
-					res.Total += remote.Total
+					seen[remote.Threads[i].ID] = struct{}{}
+					res.Threads = append(res.Threads, remote.Threads[i])
 				}
+				s.scheduleRemoteHistoryWarm(remote.hostID, remote.Threads)
+				res.Total += remote.Total
 			}
 			for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
 				if th.ID == "" {
@@ -1232,9 +1248,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					remote.Subagent.ReportAt = local.ReportAt
 				}
 			}
-			remote.HostID = hostID
-			s.rememberRemoteThreadInfo(remote, hostID)
-			_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote)
+			if s.takeRemoteThread(&remote, hostID) {
+				_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote)
+			}
 			return remote, nil
 		}
 		th, err := s.store.GetThread(ctx, p.ID)
@@ -1273,6 +1289,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					}
 				} else {
 					parentWorktreePath = parent.WorktreePath
+					if !s.isRemoteHost(parent.HostID) {
+						parent.PermissionMode = s.effectivePermissionMode(ctx, parent)
+					}
 				}
 				if strings.TrimSpace(string(parent.PermissionMode)) != "" {
 					ceiling = parent.PermissionMode
@@ -1347,7 +1366,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				p.HostID = targetHost
 				th, err := s.createCrewElsewhere(ctx, protocol.LaunchStartParams{ID: p.LaunchID, Title: p.Title, Thread: &p,
-					Crew: &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captain.ID, ParentThreadID: firstString(p.ParentThreadID, captain.ID)}})
+					Crew: newLaunchCrew(ctx, captain.ID, firstString(p.ParentThreadID, captain.ID))})
 				if err != nil {
 					return nil, err
 				}
@@ -1367,7 +1386,14 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			var remote protocol.Thread
 			create := func(id string) (string, error) {
 				rp.ID = id
-				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, rp, &remote)
+				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadCreate, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+					asked := p.PermissionMode
+					if p.Kind == protocol.ThreadKindCaptain && isUnsetMode(asked) {
+						asked = protocol.PermissionFullAccess
+					}
+					rp.PermissionMode, err = s.accessToSend(ctx, asked, rp.ID)
+					return rp, err
+				}), &remote)
 				return remote.ID, err
 			}
 			// One that was looked up is only what that machine says.
@@ -1379,8 +1405,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err != nil {
 				return nil, err
 			}
-			remote.HostID = targetHost
-			s.rememberRemoteThreadInfo(remote, targetHost)
+			s.takeRemoteThread(&remote, targetHost)
 			if len(firstMessage) > 0 {
 				if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: remote.ID, AttachmentIDs: firstMessage}, nil); err != nil {
 					// Trying again makes the thread anew, so don't leave this one.
@@ -1615,18 +1640,27 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					if strings.TrimSpace(string(*p.PermissionMode)) == "" {
 						return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot clear thread permissionMode", false)
 					}
-					normMode, cerr := enforceServerPermissionCeiling(cur.PermissionMode, *p.PermissionMode)
+					normMode, cerr := enforceServerPermissionCeiling(s.remoteCeiling(ctx, p.ID, cur.PermissionMode), *p.PermissionMode)
 					if cerr != nil {
 						return nil, cerr
 					}
-					p.PermissionMode = &normMode
+					p.PermissionMode, p.KeepLowerAccess = &normMode, true
 				}
 				if p.WorktreePath != nil && strings.TrimSpace(*p.WorktreePath) != "" && strings.TrimSpace(*p.WorktreePath) != strings.TrimSpace(cur.WorktreePath) {
 					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot set arbitrary worktreePath on remote host", false)
 				}
 			}
 			var remote protocol.Thread
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, p, &remote); err != nil {
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadUpdate, hosts.AtSend(func(ctx context.Context) (any, error) {
+				if p.PermissionMode != nil {
+					mode, err := hosts.AccessOf(ctx, protocol.Thread{PermissionMode: *p.PermissionMode}, s.store.GetPreferences)
+					if err != nil {
+						return nil, err
+					}
+					p.PermissionMode = &mode
+				}
+				return p, nil
+			}), &remote); err != nil {
 				return nil, err
 			}
 			if p.PermissionMode != nil && !isAgent {
@@ -1657,11 +1691,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if strings.TrimSpace(string(*p.PermissionMode)) == "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "agent cannot clear thread permissionMode", false)
 			}
-			normMode, cerr := enforceServerPermissionCeiling(existing.PermissionMode, *p.PermissionMode)
+			normMode, cerr := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, existing), *p.PermissionMode)
 			if cerr != nil {
 				return nil, cerr
 			}
-			p.PermissionMode = &normMode
+			p.PermissionMode, p.KeepLowerAccess = &normMode, true
 		}
 		if workspaceChangeRequested {
 			targetProjectID := existing.ProjectID
@@ -1905,8 +1939,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadArchive, p, &remote); err != nil {
 				return nil, err
 			}
-			remote.HostID = hostID
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			if link, err := s.store.CrewLink(ctx, p.ID); err == nil {
 				if err := s.store.DescribeCrewLink(ctx, p.ID, link.Title, p.Value); err != nil {
 					return nil, err
@@ -1928,11 +1961,24 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err != nil {
 				return nil, err
 			}
+			if p.IfLastMessage != nil { // Before anything else ends.
+				if err := s.engine.ArchiveIfLast(ctx, p.ID, *p.IfLastMessage, false); err != nil {
+					return nil, err
+				}
+			}
 			if err := s.cleanupSubagents(ctx, target, nil); err != nil {
-				return nil, err
+				if p.IfLastMessage == nil {
+					return nil, err
+				}
+				slog.Warn("subagents of an archived thread go on", "thread", p.ID, "err", err)
 			}
 		}
-		th, err := s.store.SetThreadArchived(ctx, p.ID, p.Value)
+		var th protocol.Thread
+		if p.Value && p.IfLastMessage != nil {
+			th, err = s.store.GetThread(ctx, p.ID) // Somebody may have brought it back since.
+		} else {
+			th, err = s.store.SetThreadArchived(ctx, p.ID, p.Value)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -2017,8 +2063,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadFork, p, &remote); err != nil {
 				return nil, err
 			}
-			remote.HostID = hostID
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			return remote, nil
 		}
 		if from, err := s.store.GetThread(ctx, p.ThreadID); err == nil {
@@ -2046,8 +2091,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadCreateSide, p, &remote); err != nil {
 				return nil, err
 			}
-			remote.HostID = hostID
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}
@@ -2110,9 +2154,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			for i := range remote.Children {
-				remote.Children[i].HostID = hostID
-				s.rememberRemoteThreadInfo(remote.Children[i], hostID)
-				_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote.Children[i])
+				if s.takeRemoteThread(&remote.Children[i], hostID) {
+					_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote.Children[i])
+				}
 			}
 			return remote, nil
 		}
@@ -2147,7 +2191,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadCompact, p)
 			if err == nil {
-				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, p.ThreadID)
+				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, hostID, p.ThreadID)
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 			}
 			return res, err
@@ -2180,7 +2224,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollback, p)
 			if err == nil {
-				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, p.ThreadID)
+				_ = s.store.ClearRemoteThreadHistoryMessages(ctx, hostID, p.ThreadID)
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 			}
 			return res, err
@@ -2225,6 +2269,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "host manager unavailable", false)
 		}
 		p.ThreadID, p.TargetHostID = strings.TrimSpace(p.ThreadID), strings.TrimSpace(p.TargetHostID)
+		// One move at a time, or each of them makes a thread that goes on.
+		if to, taken := s.moves.LoadOrStore(p.ThreadID, s.hostLabel(ctx, p.TargetHostID)); taken {
+			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("This thread is already being moved to %s.", to), false)
+		}
+		defer s.moves.Delete(p.ThreadID)
+		ctx, cancel := context.WithTimeout(ctx, moveLimit)
+		defer cancel()
 		captain, cerr := s.captain(ctx, p.ThreadID)
 		isCaptain := cerr == nil && captain.Kind == protocol.ThreadKindCaptain
 		done, noCaptain := s.placeCaptain(ctx, p.TargetHostID, "") // Its machine may still say that it is one.
@@ -2236,6 +2287,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err := s.enterSandbox(ctx, p.TargetHostID, req.Method); err != nil {
 			return nil, err
 		}
+		p.SourceHostID = s.resolveThreadHost(ctx, p.ThreadID)
+		owner, err := s.threadOnRecord(ctx, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		p.SourceRunsIt = owner != ""
 		var res protocol.ThreadMoveHostResult
 		move := func(id string) (string, error) {
 			p.CaptainID = id
@@ -2244,15 +2301,25 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return res.TargetThread.ID, err
 		}
 		if isCaptain {
-			p.CaptainMode = s.effectivePermissionMode(ctx, captain)
+			mode, merr := hosts.AccessOf(ctx, captain, s.store.GetPreferences)
+			if merr != nil {
+				return nil, merr
+			}
+			p.CaptainAccess = func(ctx context.Context) (protocol.PermissionMode, error) {
+				now, err := s.captain(ctx, p.ThreadID)
+				if err != nil {
+					return "", err
+				}
+				return hosts.AccessOf(ctx, now, s.store.GetPreferences)
+			}
 			if s.isRemoteHost(captain.HostID) {
 				p.SourceHostID = captain.HostID
 			}
-			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, p.CaptainMode, move)
+			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, mode, move)
 		} else {
 			_, err = move("")
 		}
-		if err != nil {
+		if err != nil && res.TargetThread.ID == "" {
 			return nil, err
 		}
 		if s.isRemoteHost(res.TargetHostID) && res.TargetThread.ID != "" {
@@ -2264,6 +2331,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ProjectID: res.TargetThread.ProjectID,
 			ThreadID:  res.TargetThread.ID,
 		})
+		if err != nil {
+			return nil, err // The new thread is there without the conversation.
+		}
 		if p.ArchiveSource && res.SourceThreadID != "" {
 			s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, res.SourceThreadID, protocol.HintScopes{
 				HostID:   res.SourceHostID,
@@ -2419,7 +2489,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			if short := p.BeforeID == "" && p.Limit > 0 && p.Limit < remoteHistoryCacheDefaultLimit; short && remote.HasMore {
 				// It would leave a gap in the copy more often than a whole page.
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
-			} else if !remote.Unchanged || s.store.GetRemoteThreadReplicaHighSeq(ctx, p.ThreadID) > 0 {
+			} else if owner, _ := s.threadOnRecord(ctx, p.ThreadID); owner == hostID && (!remote.Unchanged || s.store.GetRemoteThreadReplicaHighSeq(ctx, p.ThreadID) > 0) {
 				_ = s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, remoteParams, remote)
 			} else {
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
@@ -2434,7 +2504,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		return res, nil
 
 	case protocol.MethodMessageSend:
-		p, err := decodeParams[protocol.MessageSendParams](req.Params)
+		p, err := decodeMessage(req.Params)
 		if err != nil {
 			return nil, err
 		}
@@ -2462,7 +2532,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				if gerr := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &cur); gerr != nil {
 					return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, "cannot verify remote thread ceiling", false)
 				}
-				normMode, cerr := enforceServerPermissionCeiling(cur.PermissionMode, p.PermissionMode)
+				normMode, cerr := enforceServerPermissionCeiling(s.remoteCeiling(ctx, p.ThreadID, cur.PermissionMode), p.PermissionMode)
 				if cerr != nil {
 					return nil, cerr
 				}
@@ -2477,19 +2547,17 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				return nil, terr
 			}
 			if strings.TrimSpace(string(p.PermissionMode)) != "" {
-				normMode, cerr := enforceServerPermissionCeiling(th.PermissionMode, p.PermissionMode)
+				normMode, cerr := enforceServerPermissionCeiling(s.effectivePermissionMode(ctx, th), p.PermissionMode)
 				if cerr != nil {
 					return nil, cerr
 				}
 				p.PermissionMode = normMode
-			} else if strings.TrimSpace(string(th.PermissionMode)) == "" {
-				p.PermissionMode = protocol.PermissionSupervised
 			}
 		}
 		return s.engine.SendMessage(ctx, req.CommandID, p)
 
 	case protocol.MethodMessageSteer:
-		p, err := decodeParams[protocol.MessageSendParams](req.Params)
+		p, err := decodeMessage(req.Params)
 		if err != nil {
 			return nil, err
 		}
@@ -2953,26 +3021,13 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		s.hydrateThreadsAttention(ctx, captains)
-		for _, h := range s.onlineRemoteHosts(ctx) {
-			var remote protocol.ThreadListResult
-			if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, protocol.ThreadListParams{
-				HostID: hosts.LocalHostIDAlias,
-				Kind:   protocol.ThreadKindCaptain,
-			}, &remote); perr == nil {
-				for i := range remote.Threads {
-					remote.Threads[i].HostID = h.ID
-					if remote.Threads[i].Kind == "" {
-						remote.Threads[i].Kind = protocol.ThreadKindCaptain
-					}
-					s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
-					if remote.Threads[i].ID != "" {
-						if _, exists := seen[remote.Threads[i].ID]; exists {
-							continue
-						}
-						seen[remote.Threads[i].ID] = struct{}{}
-					}
-					captains = append(captains, remote.Threads[i])
+		for _, remote := range s.threadsElsewhere(ctx, protocol.ThreadListParams{Kind: protocol.ThreadKindCaptain}) {
+			for _, th := range remote.Threads {
+				if _, exists := seen[th.ID]; exists && th.ID != "" {
+					continue
 				}
+				seen[th.ID] = struct{}{}
+				captains = append(captains, th)
 			}
 		}
 		for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
@@ -3060,7 +3115,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			var remote protocol.Thread
 			create := func(id string) (string, error) {
 				rp.ID = id
-				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, rp, &remote)
+				err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodCaptainCreate, hosts.AtSend(func(ctx context.Context) (_ any, err error) {
+					rp.PermissionMode, err = s.accessToSend(ctx, p.PermissionMode, rp.ID)
+					return rp, err
+				}), &remote)
 				return remote.ID, err
 			}
 			if targetHost == p.HostID {
@@ -3071,11 +3129,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			if err != nil {
 				return nil, err
 			}
-			remote.HostID = targetHost
 			if remote.Kind == "" {
 				remote.Kind = protocol.ThreadKindCaptain
 			}
-			s.rememberRemoteThreadInfo(remote, targetHost)
+			s.takeRemoteThread(&remote, targetHost)
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}
@@ -3234,11 +3291,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainUpdate, p, &remote); err != nil {
 				return nil, err
 			}
-			remote.HostID = hostID
 			if remote.Kind == "" {
 				remote.Kind = protocol.ThreadKindCaptain
 			}
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			return remote, nil
 		}
 		c, err := s.store.UpdateCaptain(ctx, p)
@@ -3289,11 +3345,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			s.forgetCaptain(ctx, p.ID)
-			remote.HostID = hostID
 			if remote.Kind == "" {
 				remote.Kind = protocol.ThreadKindThread
 			}
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			return remote, nil
 		}
 		c, err := s.store.DemoteCaptain(ctx, p.ID)
@@ -3317,8 +3372,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			for i := range remote.Threads {
-				remote.Threads[i].HostID = hostID
-				s.rememberRemoteThreadInfo(remote.Threads[i], hostID)
+				s.takeRemoteThread(&remote.Threads[i], hostID)
 				remote.Threads[i].CrewPlace = &protocol.CrewPlace{HostID: hostID, Machine: s.machineName(ctx, hostID), VM: s.isSandboxHost(ctx, hostID), SharedWith: []string{"the Captain"}}
 			}
 			if kerr == nil {
@@ -3346,7 +3400,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		hostID := s.resolveThreadHost(ctx, p.CaptainID)
-		if threadHost := s.resolveThreadHost(ctx, p.ThreadID); threadHost != "" && (hostID == "" || s.managesSandbox(ctx, hostID)) {
+		threadHost := s.resolveThreadHost(ctx, p.ThreadID)
+		if err := s.refuseDisputed(ctx, req, false); err != nil {
+			return nil, err // Before another hub adds a copy of its own.
+		}
+		if threadHost != "" && (hostID == "" || s.managesSandbox(ctx, hostID)) {
 			if err := s.joinCrewElsewhere(ctx, p.CaptainID, p.ThreadID, threadHost); err != nil {
 				return nil, err
 			}
@@ -3405,12 +3463,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 			return protocol.OKResult{OK: true}, nil
 		}
-		hostID := s.resolveThreadHost(ctx, p.FromCaptainID)
-		if hostID == "" {
-			hostID = s.resolveThreadHost(ctx, p.ToCaptainID)
-		}
-		if hostID == "" {
-			hostID = s.resolveThreadHost(ctx, p.ThreadID)
+		hostID := cmp.Or(s.resolveThreadHost(ctx, p.FromCaptainID), s.resolveThreadHost(ctx, p.ToCaptainID), s.resolveThreadHost(ctx, p.ThreadID))
+		if err := s.refuseDisputed(ctx, req, false); err != nil {
+			return nil, err
 		}
 		if hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodCaptainCrewMove, p)
@@ -3478,6 +3533,23 @@ func validateExistingWorktreeDir(wtPath string) (string, error) {
 		return "", protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("worktree path does not exist or is not a directory: %s", wtPath), false)
 	}
 	return filepath.Clean(wtPath), nil
+}
+
+// decodeMessage reads a message to send or steer. It refuses an unknown access.
+func decodeMessage(params json.RawMessage) (protocol.MessageSendParams, error) {
+	p, err := decodeParams[protocol.MessageSendParams](params)
+	if err != nil {
+		return p, err
+	}
+	_, mode, known := serverPermissionModeRank(p.PermissionMode)
+	if !known {
+		return p, fmt.Errorf("%w: invalid permissionMode %q", store.ErrInvalidInput, p.PermissionMode)
+	}
+	if isUnsetMode(p.PermissionMode) {
+		mode = ""
+	}
+	p.PermissionMode = mode
+	return p, nil
 }
 
 func serverPermissionModeRank(mode protocol.PermissionMode) (int, protocol.PermissionMode, bool) {

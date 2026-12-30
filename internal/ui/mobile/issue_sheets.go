@@ -106,14 +106,14 @@ func renderIssueFilterSheet(st *state.AppState, s *Shell) {
 	})
 }
 
-// issueSheet is a sheet with a list of rows to change the open issue with.
-func issueSheet(st *state.AppState, is *issuesUI, open *ui.Signal[bool], title string, field state.IssueField, rows func(iss *protocol.Issue)) {
+// issueSheet is a sheet with a list of rows to change the issue ref with.
+func issueSheet(st *state.AppState, ref *ui.Signal[string], open *ui.Signal[bool], title string, field state.IssueField, rows func(iss *protocol.Issue)) {
 	Sheet(open, SheetSpec{Detents: []float32{0.6}, Title: title}, func() {
 		ui.ScrollView().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 			sheetInset().Children(func() {
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainData)
-					if iss := st.FindIssue(is.open.Get()); iss != nil {
+					if iss := st.IssueByRef(ref.Get()); iss != nil {
 						Group(func() { rows(iss) }).Disabled(st.IssueChanging(iss.ID, field))
 					}
 				})
@@ -124,20 +124,24 @@ func issueSheet(st *state.AppState, is *issuesUI, open *ui.Signal[bool], title s
 
 func renderIssueSheets(st *state.AppState, s *Shell) {
 	is := s.issues
-	issueSheet(st, is, is.stateSheet, "State", state.IssueStateField, func(iss *protocol.Issue) {
-		id, cur := iss.ID, iss.StateID
-		for _, ws := range st.OrderedIssueStates() {
-			GroupRow("issue-to-"+ws.ID, GroupRowSpec{
-				Leading: func() { theme.Dot(state.IssueStateColor(theme.Current(), ws)) },
-				Title:   ws.Name, Checked: ws.ID == cur,
-			}).OnClick(func() {
-				mygo.Haptics.Selection()
-				is.stateSheet.Set(false)
-				st.MoveIssue(id, ws.ID)
-			})
+	states := func(open *ui.Signal[bool]) func(*protocol.Issue) {
+		return func(iss *protocol.Issue) {
+			id, cur := iss.ID, iss.StateID
+			for _, ws := range st.OrderedIssueStates() {
+				GroupRow("issue-to-"+ws.ID, GroupRowSpec{
+					Leading: func() { theme.Dot(state.IssueStateColor(theme.Current(), ws)) },
+					Title:   ws.Name, Checked: ws.ID == cur,
+				}).OnClick(func() {
+					mygo.Haptics.Selection()
+					open.Set(false)
+					st.MoveIssue(id, ws.ID)
+				})
+			}
 		}
-	})
-	issueSheet(st, is, is.prioritySheet, "Priority", state.IssuePriorityField, func(iss *protocol.Issue) {
+	}
+	issueSheet(st, is.open, is.stateSheet, "State", state.IssueStateField, states(is.stateSheet))
+	issueSheet(st, is.board.move, is.board.moveSheet, "Move to", state.IssueStateField, states(is.board.moveSheet))
+	issueSheet(st, is.open, is.prioritySheet, "Priority", state.IssuePriorityField, func(iss *protocol.Issue) {
 		id, cur := iss.ID, iss.Priority
 		for _, pr := range state.IssuePriorities {
 			GroupRow("issue-priority-"+strconv.Itoa(int(pr)), GroupRowSpec{
@@ -150,7 +154,7 @@ func renderIssueSheets(st *state.AppState, s *Shell) {
 			})
 		}
 	})
-	issueSheet(st, is, is.labelsSheet, "Labels", state.IssueLabelsField, func(iss *protocol.Issue) {
+	issueSheet(st, is.open, is.labelsSheet, "Labels", state.IssueLabelsField, func(iss *protocol.Issue) {
 		id, has := iss.ID, iss.LabelIDs
 		for _, lb := range st.IssueLabels {
 			on := slices.Contains(has, lb.ID)
@@ -164,6 +168,7 @@ func renderIssueSheets(st *state.AppState, s *Shell) {
 		}
 	})
 	renderIssueFilterSheet(st, s)
+	renderIssueRelateSheet(st, is)
 }
 
 func issueLabelColor(lb protocol.IssueLabel) style.Color {
@@ -182,12 +187,22 @@ func issueLabelNames(st *state.AppState, iss *protocol.Issue) string {
 	return strings.Join(names, ", ")
 }
 
-// startIssueThread opens a new thread that begins with the issue. What was
-// written for the next new thread stays below it.
+// startIssueThread opens a new thread that begins with the issue, in its project
+// if the hub has that.
 func (s *Shell) startIssueThread(st *state.AppState, iss *protocol.Issue) {
+	s.startThreadWith(st, state.IssuePrompt(iss))
+	if host, ok := st.LaunchHostOf(iss.ProjectID, s.DraftHostID); ok {
+		s.DraftHostID, s.DraftProjectID = host, iss.ProjectID
+		s.touch()
+	}
+}
+
+// startThreadWith opens a new thread that begins with the prompt. What was
+// written for the next new thread stays below it.
+func (s *Shell) startThreadWith(st *state.AppState, prompt string) {
 	s.startNewThread(st)
 	s.syncDraft(st)
-	if prompt := state.IssuePrompt(iss); s.DraftText != prompt && !strings.HasPrefix(s.DraftText, prompt+"\n") {
+	if s.DraftText != prompt && !strings.HasPrefix(s.DraftText, prompt+"\n") {
 		s.DraftText = joinDrafts(prompt, s.DraftText)
 	}
 	s.touch()

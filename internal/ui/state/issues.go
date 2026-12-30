@@ -111,13 +111,31 @@ func (s *AppState) FindIssue(id string) *protocol.Issue {
 	return nil
 }
 
+// IssueByRef returns the cached issue that a link names by its ID or its code,
+// or nil.
+func (s *AppState) IssueByRef(ref string) *protocol.Issue {
+	if iss := s.FindIssue(ref); iss != nil || ref == "" {
+		return iss
+	}
+	if i := slices.IndexFunc(s.Issues, func(iss protocol.Issue) bool { return iss.Code == ref }); i >= 0 {
+		return &s.Issues[i]
+	}
+	return nil
+}
+
 // AnyIssuePriority is an IssueFilter's Priority that lets all pass.
 const AnyIssuePriority = -1
 
 // IssueFilter picks the issues to list. An empty field lets all pass.
 type IssueFilter struct {
-	Query, StateID, LabelID, ProjectID string
-	Priority                           int // a protocol.IssuePriority or AnyIssuePriority
+	Query, StateID, LabelID, ProjectID, CaptainID string
+	Priority                                      int // a protocol.IssuePriority or AnyIssuePriority
+}
+
+// CaptainIssues passes the issues of a Captain, as the desktop's Captain Issues
+// pane and the phone's page show them.
+func CaptainIssues(captainID string) IssueFilter {
+	return IssueFilter{CaptainID: captainID, Priority: AnyIssuePriority}
 }
 
 // Of returns the issues that pass, without archived ones.
@@ -128,6 +146,7 @@ func (f IssueFilter) Of(issues []protocol.Issue) []protocol.Issue {
 			(f.StateID == "" || iss.StateID == f.StateID) &&
 			(f.LabelID == "" || slices.Contains(iss.LabelIDs, f.LabelID)) &&
 			(f.ProjectID == "" || iss.ProjectID == f.ProjectID) &&
+			(f.CaptainID == "" || iss.CaptainID == f.CaptainID) &&
 			(f.Priority == AnyIssuePriority || int(iss.Priority) == f.Priority) &&
 			MatchesQuery(f.Query, iss.Code, iss.Title, iss.Description, iss.Assignee) {
 			out = append(out, iss)
@@ -150,29 +169,32 @@ func (s *AppState) ChangeIssue(id string, change func(*protocol.Issue), undo fun
 	if cur == nil {
 		return
 	}
-	was := *cur
+	was, epoch := *cur, s.HubEpoch()
 	change(cur)
 	tried := *cur
 	s.Touch(DomainData)
 	s.askIssueChange(was.Code, method, params, func(_ protocol.Issue, err error) {
-		if cur := s.FindIssue(id); err != nil && cur != nil {
+		if cur := s.FindIssue(id); err != nil && cur != nil && epoch == s.HubEpoch() {
 			undo(cur, tried, was)
 		}
 	})
 }
 
 // askIssueChange has the hub on screen change an issue. done gets the issue as
-// the hub has it then, unless another hub is on screen by that time.
+// the hub has it then, also if another hub is on screen by that time.
 func (s *AppState) askIssueChange(code, method string, params any, done func(got protocol.Issue, err error)) {
 	if s.Backend == nil {
 		return
 	}
-	hub, run := s.OnHub(s.runAsync)
+	hub, id := s.PinHub(), s.ActiveHub.ID
 	var got protocol.Issue
-	run(issueTimeout, func(ctx context.Context) error {
+	s.runAsync(issueTimeout, func(ctx context.Context) error {
 		return hub.Call(ctx, method, params, &got)
 	}, func(err error) {
 		done(got, err)
+		if id != s.ActiveHub.ID {
+			return
+		}
 		s.Touch(DomainData)
 		if err != nil {
 			s.PushToast(ToastError, cmp.Or(code, "Issue")+" was not changed", err.Error())
@@ -201,6 +223,7 @@ func (s *AppState) ShowIssue(iss protocol.Issue) {
 	} else {
 		s.Issues = append([]protocol.Issue{iss}, s.Issues...)
 	}
+	s.issuesApplied.Issues++
 	s.Touch(DomainData)
 }
 
@@ -208,7 +231,9 @@ func (s *AppState) ShowIssue(iss protocol.Issue) {
 type IssueDrafts struct {
 	Editing       *ui.Signal[bool] // The description is open for editing.
 	Desc, Comment *ui.Signal[string]
-	posting       bool // The comment is on its way, also while another hub is on screen.
+	Target        *ui.Signal[string]                     // the issue to relate it to, on the desktop
+	Kind          *ui.Signal[protocol.IssueRelationKind] // how it relates to Target
+	posting       bool                                   // The comment is on its way, also while another hub is on screen.
 }
 
 // issueOnHub names an issue. Two hubs can have the same one.
@@ -246,7 +271,7 @@ func (t *IssueTalk) Drafts(s *AppState, id string) *IssueDrafts {
 	key := issueOnHub{s.ActiveHub.ID, id}
 	d := t.drafts[key]
 	if d == nil {
-		d = &IssueDrafts{Editing: ui.NewSignal(false), Desc: ui.NewSignal(""), Comment: ui.NewSignal("")}
+		d = &IssueDrafts{Editing: ui.NewSignal(false), Desc: ui.NewSignal(""), Comment: ui.NewSignal(""), Target: ui.NewSignal(""), Kind: ui.NewSignal(protocol.IssueRelationRelated)}
 		t.drafts[key] = d
 	}
 	return d

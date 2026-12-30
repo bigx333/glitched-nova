@@ -140,9 +140,18 @@ func TestPhoneActiveAfterTheFirstConnectionFailed(t *testing.T) {
 	app.showsNews(t, first, "first")
 
 	// What connects later isn't bound to that attempt either.
+	during := ""
+	app.ui.run(func() {
+		app.st.OnThreadGone = func(string) { during = app.st.ActiveHub.ID } // called in the switch's epoch
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	err := app.SwitchHub(ctx, hostOf(second))
 	cancel()
+	app.ui.run(func() {
+		if app.st.OnThreadGone = nil; during != hostOf(second) {
+			t.Errorf("the epoch of the switch began with hub %q", during)
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

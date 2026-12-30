@@ -770,14 +770,33 @@ func ConfirmQuitIfActiveRuns(app *mygo.Application, st *state.AppState, onConfir
 		switch res.Button {
 		case 0: // Quit & Stop
 			if backend != nil {
+				var failed error
 				stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				for _, tid := range activeIDs {
-					_ = backend.StopThread(stopCtx, protocol.ThreadStopParams{
+					if err := backend.StopThread(stopCtx, protocol.ThreadStopParams{
 						ThreadID: tid,
 						Teardown: true,
-					})
+					}); err != nil {
+						failed = err
+					}
 				}
 				cancel()
+				if failed != nil {
+					res, ok := askAboutQuit(mygo.MessageOptions{
+						Parent:             parentWin,
+						Type:               mygo.MessageWarning,
+						Title:              "Agents Not Stopped",
+						Message:            "Not every agent could be stopped.",
+						Detail:             failed.Error() + ". Those still at work go on after you quit.",
+						Buttons:            []string{"Quit Anyway", "Cancel"},
+						DefaultButton:      1,
+						CancelButton:       1,
+						DestructiveButtons: []int{0},
+					})
+					if !ok || res.Button != 0 {
+						return
+					}
+				}
 			}
 			finishQuit()
 		case 1: // Keep Running in Background

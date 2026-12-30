@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/store"
@@ -143,7 +145,7 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 		if p.WorktreeMode == "checkout" {
 			useFolderOf(&p, share)
 		} else {
-			p.ProjectID = share.ProjectID
+			p.ProjectID = cmp.Or(p.ProjectID, share.ProjectID)
 		}
 	}
 	if c.ProjectName != "" && p.WorktreePath == "" && p.WorktreeMode != "scratch" {
@@ -155,6 +157,13 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 			return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Project %q isn't on %s. Clone it there first.", c.ProjectName, c.Machine)
 		}
 		p.ProjectID = id
+	}
+	if p.ProjectID != "" {
+		if _, err := s.store.GetProject(ctx, p.ProjectID); errors.Is(err, store.ErrNotFound) {
+			return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "Project %q isn't on %s.", p.ProjectID, c.Machine)
+		} else if err != nil {
+			return protocol.Thread{}, err
+		}
 	}
 	if p.WorktreeMode == "" && p.WorktreePath == "" {
 		p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
@@ -219,6 +228,12 @@ func (s *Server) callCrewHost(ctx context.Context, hostID, method string, params
 	if s.isRemoteHost(hostID) {
 		return s.proxyTypedRPC(ctx, hostID, method, params, out)
 	}
+	if at, ok := params.(hosts.AtSend); ok {
+		var err error
+		if params, err = at.Params(ctx); err != nil {
+			return err
+		}
+	}
 	return s.callLocal(withRPCScope(ctx, protocol.ScopeFull), method, params, out)
 }
 
@@ -237,6 +252,8 @@ func (s *Server) withoutAddress(ctx context.Context, hostID string, err error) e
 	text := s.machineName(ctx, hostID) + " can't be reached from the hub."
 	if errors.Is(err, hosts.ErrTLSDowngrade) {
 		text += " It redirects to an unencrypted connection, which the hub refuses."
+	} else if _, ok := errors.AsType[*client.HubRedirectError](err); ok {
+		text += " It redirects to another address, which the hub refuses."
 	}
 	if strings.Contains(err.Error(), protocol.MayHaveArrived) {
 		text += " " + protocol.MayHaveArrived
@@ -479,11 +496,22 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 		was, had := before[r.ThreadID]
 		is, has := links[r.ThreadID]
 		if mayReport(was, had, r.TargetID) || mayReport(is, has, r.TargetID) {
-			// Machines can't answer for each other's reports either.
-			r.ID = hostID + "/" + id
 			if !mayReport(is, has, r.TargetID) {
 				is = was
 			}
+			if r.TargetID == is.CaptainID {
+				// One that the hub gave to that thread, which can't take it.
+				returned, err := s.store.ReturnCrewReport(ctx, id, r.ThreadID, r.TargetID)
+				if err != nil {
+					return len(res.Reports), 0, err
+				}
+				if returned {
+					ids = append(ids, id)
+					continue
+				}
+			}
+			// Machines can't answer for each other's reports either.
+			r.ID = hostID + "/" + id
 			var p orchestrator.CrewReportPayload
 			_ = json.Unmarshal(r.Payload, &p)
 			p.CaptainID = is.CaptainID // not what the machine says
@@ -605,7 +633,7 @@ func (s *Server) isCrewOf(ctx context.Context, captainID, threadID string) bool 
 func (s *Server) undeliverable(ctx context.Context, reports ...store.CrewReport) {
 	for _, r := range reports {
 		if id := captainInstead(r); id != "" && id != r.TargetID {
-			_ = s.store.RetargetCrewReport(ctx, r.ID, id)
+			_ = s.store.RetargetCrewReport(ctx, r.ID, r.TargetID, id)
 		} else {
 			_ = s.store.MarkCrewReportsDelivered(ctx, r.TargetID, []string{r.ID})
 		}
@@ -630,7 +658,14 @@ func (s *Server) deliverCrewReports(ctx context.Context) {
 		byTarget[r.TargetID] = append(byTarget[r.TargetID], r)
 	}
 	for _, target := range order {
-		if hostID := s.resolveThreadHost(ctx, target); hostID != "" {
+		// Nobody gets those for a Captain that is no longer on record.
+		hostID := ""
+		if _, err := s.store.GetThread(ctx, target); err == nil {
+			hostID = s.resolveThreadHost(ctx, target)
+		} else if hostID, err = s.crewOnRecord(ctx, target); err != nil {
+			continue
+		}
+		if hostID != "" {
 			s.deliverElsewhere(target, hostID, byTarget[target])
 			continue
 		}

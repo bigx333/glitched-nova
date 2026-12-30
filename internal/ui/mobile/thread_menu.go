@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // threadMenu is the sheet with what can be done to a thread. Holding its row
@@ -93,6 +95,33 @@ func (s *Shell) openThreadMenu(st *state.AppState, threadID string) {
 	s.threadMenu.open.Set(true)
 }
 
+// followThreadMenu does what the entry of a thread's menu does that keys lead
+// to, or opens the menu at its choices.
+func (s *Shell) followThreadMenu(st *state.AppState, threadID string, keys ...string) {
+	var rows, path []threadMenuRow
+	if th, ok := chatThread(st, threadID); ok && !th.Archived {
+		rows = threadMenuRows(st, s, *th)
+	}
+	for i, key := range keys {
+		at := slices.IndexFunc(rows, func(r threadMenuRow) bool { return r.key == key })
+		if at < 0 {
+			st.PushToast(state.ToastInfo, "The thread has changed", "Nothing was done.")
+			return
+		}
+		row := rows[at]
+		if path = append(path, row); row.more == nil {
+			row.do()
+			return
+		}
+		pg := row.more()
+		if rows = pg.rows; i == len(keys)-1 {
+			pg.thread, pg.path = threadID, path
+			s.threadMenu.page.Set(pg)
+			s.threadMenu.open.Set(true)
+		}
+	}
+}
+
 // renderThreadMenuButton shows the menu's button for the chat on screen.
 func renderThreadMenuButton(st *state.AppState, s *Shell) {
 	current := func() string {
@@ -139,10 +168,19 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: func() { st.RetryCaptain(run, th) }})
 	}
 	if _, root := panes.ThreadFolder(st, id); root != "" {
+		rows = append(rows, threadMenuRow{key: "diffs", title: "Diffs", icon: "doc.on.doc", do: func() { s.openPage(diffsPage, id) }})
 		rows = append(rows, threadMenuRow{key: "files", title: "Files", icon: "folder", do: func() { s.openFiles(id) }})
+		if projectOfThread(st, id) >= 0 {
+			rows = append(rows, threadMenuRow{key: "setup", title: "Setup", icon: "wrench.and.screwdriver", do: func() { s.openPage(setupPage, id) }})
+		}
+	}
+	if captain {
+		rows = append(rows, threadMenuRow{key: "issues", title: "Issues", icon: "circle.inset.filled", do: func() { s.openPage(captainIssuesPage, id) }})
 	}
 	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
 	rows = append(rows, threadMenuRow{key: "shells", title: "Shells", icon: "terminal", do: func() { s.openPage(shellsPage, threadShells+id) }})
+	rows = append(rows, threadMenuRow{key: "todos", title: "To-dos", icon: "checklist", do: func() { s.openTodos(st, id) }})
+	rows = append(rows, threadMenuRow{key: "linked", title: "Pull requests & issues", icon: "arrow.triangle.pull", do: func() { s.openPage(linkedPage, id) }})
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {
 		return &threadMenuPage{title: "Rename", rename: &th}
 	}})
@@ -166,7 +204,12 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		} else {
 			rows = append(rows, threadMenuRow{key: "settle", title: "Mark settled", svg: theme.GlitchedSVG("check-circle"), do: func() { settleMobileThread(st, id) }})
 		}
+	}
+	if !captain || len(st.Projects) > 0 || st.UnansweredNames() != "" {
 		rows = append(rows, threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }})
+	}
+	if len(st.Folders) > 0 {
+		rows = append(rows, threadMenuRow{key: "folder", title: "Move to Folder", icon: "folder", more: func() *threadMenuPage { return moveToFolderPage(st, th) }})
 	}
 	if st.CanMakeCaptain(th) {
 		rows = append(rows, threadMenuRow{key: "make-captain", title: "Make Captain", icon: "sparkles", do: func() { st.ConfirmMakeCaptain(run, id) }})
@@ -177,20 +220,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			for _, h := range targets {
 				name, subtitle := st.MoveTargetLabel(h)
 				pg.rows = append(pg.rows, threadMenuRow{key: "host-" + h.ID, title: name, subtitle: subtitle, icon: "server.rack", do: func() {
-					type screen struct {
-						tab  int
-						chat string
-						busy bool
-					}
-					here := func() screen {
-						chat := s.currentChatThreadID(st)
-						writing := chat != "" && (strings.TrimSpace(s.DraftText) != "" || len(s.shownFiles()) > 0)
-						return screen{s.ActiveTab, chat, writing || s.ComposingNew || s.anySheetOpen() || st.Modal != nil}
-					}
-					// The menu is still on its way out.
-					was := here()
-					was.busy = false
-					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, func() bool { return here() == was })
+					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, s.stays(st))
 				}})
 			}
 			return pg
@@ -211,6 +241,25 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	return rows
 }
 
+// stays returns whether the user is where they are now by then, and does
+// nothing there that another chat would interrupt.
+func (s *Shell) stays(st *state.AppState) func() bool {
+	type screen struct {
+		tab  int
+		chat string
+		busy bool
+	}
+	here := func() screen {
+		chat := s.currentChatThreadID(st)
+		writing := chat != "" && (strings.TrimSpace(s.DraftText) != "" || len(s.shownFiles()) > 0)
+		return screen{s.ActiveTab, chat, writing || s.ComposingNew || s.anySheetOpen() || st.Modal != nil}
+	}
+	// The menu that asks is still on its way out.
+	was := here()
+	was.busy = false
+	return func() bool { return here() == was }
+}
+
 func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 	run := phoneRunCall(st)
 	pg := &threadMenuPage{title: "Move to Project"}
@@ -219,15 +268,42 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 		pg.rows = append(pg.rows, threadMenuRow{key: "project-" + pr.ID, title: pr.Name, icon: "folder", checked: in, more: func() *threadMenuPage {
 			mode := func(key, title string) threadMenuRow {
 				return threadMenuRow{key: "mode-" + key, title: title, icon: "folder", checked: in && th.WorktreeMode == key, do: func() {
-					st.MoveThreadToProject(run, th.ID, pr.ID, key, pr.DefaultBranch)
+					st.MoveThreadToProject(run, th.ID, pr.ID, key, "", pr.DefaultBranch, nil)
 				}}
 			}
-			return &threadMenuPage{title: pr.Name, rows: []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}}
+			rows := []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}
+			host, _ := panes.ThreadFolder(st, th.ID)
+			for _, wt := range worktreesFor(st, protocol.ThreadCreateParams{HostID: host, ProjectID: pr.ID}) {
+				rows = append(rows, threadMenuRow{key: "wt-" + cmp.Or(wt.ID, wt.Path), title: thread.WorktreeShortName(wt), subtitle: cmp.Or(wt.Branch, wt.Path), icon: "arrow.triangle.branch", checked: th.WorktreePath == wt.Path, do: func() {
+					st.MoveThreadToProject(run, th.ID, pr.ID, "existing_worktree", wt.Path, wt.Branch, nil)
+				}})
+			}
+			return &threadMenuPage{title: pr.Name, rows: rows}
 		}})
 	}
+	if names := st.UnansweredNames(); names != "" && len(st.Projects) == 0 {
+		pg.rows = append(pg.rows, threadMenuRow{key: "unanswered", title: names + " didn't answer", subtitle: "Projects there don't show. Try again", icon: "arrow.clockwise", do: func() { st.ReadProjects(run) }})
+	}
+	if th.Kind == protocol.ThreadKindCaptain {
+		return pg // a Captain needs a project, as on the desktop
+	}
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
-		st.MoveThreadToProject(run, th.ID, "", "scratch", "")
+		st.MoveThreadToProject(run, th.ID, "", "scratch", "", "", nil)
 	}})
+	return pg
+}
+
+func moveToFolderPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
+	pg := &threadMenuPage{title: "Move to Folder"}
+	row := func(id, name string) {
+		pg.rows = append(pg.rows, threadMenuRow{key: "folder-" + id, title: name, icon: "folder", checked: th.FolderID == id, do: func() {
+			st.MoveThreadToFolder(phoneRunCall(st), th.ID, id)
+		}})
+	}
+	for _, f := range st.Folders {
+		row(f.ID, f.Name)
+	}
+	row("", "Unfiled")
 	return pg
 }
 
@@ -273,14 +349,14 @@ func renderThreadMenuPage(st *state.AppState, s *Shell, pg *threadMenuPage) {
 				theme.Icon("chevron.left", IconNav, style.Palette.Text)
 			}).OnClick(func() { m.page.Set(pg.back) })
 		}
-		Label(SheetTitle, pg.title, style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
+		Label(SheetTitle, pg.title, style.Color{}).Style(style.Grow(1), style.Basis(0), style.MaxLines(2)).Role(ui.RoleHeading).Level(1)
 	})
 	ui.ScrollView().Key("mobile-thread-menu-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 		sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
 			Group(func() {
 				for _, r := range pg.rows {
 					GroupRow("mobile-menu-"+r.key, GroupRowSpec{
-						Leading: func() { IconTile(r.icon, r.svg) }, Title: r.title, Subtitle: r.subtitle, Checked: r.checked, Chevron: r.more != nil,
+						Leading: func() { IconTile(r.icon, r.svg) }, Title: r.title, Wrap: true, Subtitle: r.subtitle, Checked: r.checked, Chevron: r.more != nil,
 					}).OnClick(func() {
 						mygo.Haptics.Selection()
 						path := append(slices.Clone(pg.path), r)

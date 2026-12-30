@@ -154,8 +154,13 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 			})
 		}
 
-		_, err := writer.Transaction(ctx, stmts)
-		return err
+		if _, err := writer.Transaction(ctx, stmts); err != nil {
+			return err
+		}
+		// It may have come back.
+		delete(s.deletedThreads, [2]string{strings.TrimSpace(p.HostID), id})
+		delete(s.deletedThreads, [2]string{"", id})
+		return nil
 	})
 	if err != nil {
 		return protocol.Thread{}, err
@@ -305,6 +310,16 @@ func (s *Store) ListThreadChildren(ctx context.Context, parentThreadID string) (
 	return out, err
 }
 
+// accessOfConn is the access of a thread whose row says mode: the default if
+// it names none.
+func accessOfConn(ctx context.Context, db *sqlite.DB, mode protocol.PermissionMode) (protocol.PermissionMode, error) {
+	if mode != "" {
+		return mode, nil
+	}
+	prefs, err := getPreferencesConn(ctx, db)
+	return cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised), err
+}
+
 // UpdateThread applies partial updates to a thread's mutable fields.
 func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
 	if p.ID == "" {
@@ -371,7 +386,13 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 			thr.Speed = *p.Speed
 		}
 		if p.PermissionMode != nil {
-			thr.PermissionMode = *p.PermissionMode
+			now, err := accessOfConn(ctx, writer, thr.PermissionMode)
+			if err != nil {
+				return err
+			}
+			if !p.KeepLowerAccess || !now.AllowsLess(*p.PermissionMode) {
+				thr.PermissionMode = *p.PermissionMode
+			}
 		}
 		if p.Disposition != nil {
 			d := *p.Disposition
@@ -495,15 +516,24 @@ func (s *Store) UpdateThreadRuntimeState(ctx context.Context, threadID string, s
 
 // UpdateThreadRuntimeStateIfRun updates execution status, active run ID, and
 // attention flag only when the thread's active_run_id matches expectedRunID or
-// is empty.
+// is empty. With no activeRunID, the answers that expectedRunID's tool calls
+// haven't collected are owed from then on, and no call waits for its cards.
 func (s *Store) UpdateThreadRuntimeStateIfRun(ctx context.Context, threadID, expectedRunID string, status protocol.ThreadStatus, activeRunID string, needsAttention bool) error {
 	nowNS := timeToInt64(nowUTC())
-	_, err := s.WriteTx(ctx, []sqlite.Statement{
+	stmts := []sqlite.Statement{
 		{
 			SQL:  `UPDATE threads SET status = ?, active_run_id = ?, needs_attention = ?, updated_at = ? WHERE id = ? AND (active_run_id = ? OR active_run_id = '')`,
 			Args: []any{string(status), activeRunID, boolToInt(needsAttention), nowNS, threadID, expectedRunID},
 		},
-	})
+	}
+	if activeRunID == "" {
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `UPDATE runtime_requests SET answer_state = CASE status WHEN 'pending' THEN '' ELSE 'owed' END
+				WHERE thread_id = ? AND run_id = ? AND run_id != '' AND answer_state = 'awaited'`,
+			Args: []any{threadID, expectedRunID},
+		})
+	}
+	_, err := s.WriteTx(ctx, stmts)
 	return err
 }
 
@@ -516,6 +546,23 @@ func (s *Store) UpdateThreadWorktree(ctx context.Context, threadID, worktreePath
 			Args: []any{worktreePath, worktreeMode, branch, nowNS, threadID},
 		},
 	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateThreadBranch records the branch of the folder that th works in. It returns
+// ErrNotFound if the thread has moved to another folder since th was read.
+func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, branch string) error {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE threads SET branch = ?, updated_at = ?
+		      WHERE id = ? AND worktree_path = ? AND COALESCE(project_id, '') = ?`,
+		Args: []any{branch, timeToInt64(nowUTC()), th.ID, th.WorktreePath, th.ProjectID},
+	}})
 	if err != nil {
 		return err
 	}
@@ -663,6 +710,13 @@ func (s *Store) SetThreadArchived(ctx context.Context, id string, archived bool)
 	return s.GetThread(ctx, id)
 }
 
+// ArchiveOnlyThread archives a thread and leaves its subagents as they are.
+func (s *Store) ArchiveOnlyThread(ctx context.Context, id string) error {
+	now := timeToInt64(nowUTC())
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET archived=1,archived_at=?,updated_at=? WHERE id=?`, Args: []any{now, now, id}}})
+	return err
+}
+
 // SetThreadPinned toggles pinned state.
 func (s *Store) SetThreadPinned(ctx context.Context, id string, pinned bool) (protocol.Thread, error) {
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
@@ -716,44 +770,70 @@ func (s *Store) MarkThreadRead(ctx context.Context, id string, unread bool) (pro
 	return s.GetThread(ctx, id)
 }
 
-// DeleteThread permanently removes a thread and its cascading
-// runs/messages/items, with its events, queued effects, environment variables
-// and journal, which no foreign key ties to it.
+// DeleteThread permanently removes a thread, see deleteThreads.
 func (s *Store) DeleteThread(ctx context.Context, id string) error {
-	var gone []string
+	n, err := s.deleteThreads(ctx, []string{id})
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// deleteThreads removes the threads and their managed subagents in one
+// transaction and returns how many went. With them go their cascading
+// runs/messages/items, and their events, queued effects, environment variables
+// and journals, which no foreign key ties to them.
+func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) {
+	gone := make(map[string]string) // Their hosts.
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, managedThreadIDs, id)
-		if err != nil {
+		// First all of them: a deletion changes who belongs to whom.
+		var stmts []sqlite.Statement
+		for _, id := range ids {
+			rows, err := writer.Query(ctx, `SELECT id, host_id FROM threads WHERE id IN (`+managedThreadIDs+`)`, id)
+			if err != nil {
+				return err
+			}
+			for _, row := range rows.Values {
+				tid := asString(row[0])
+				if _, ok := gone[tid]; ok {
+					continue
+				}
+				gone[tid] = asString(row[1])
+				stmts = append(stmts,
+					// Clients go by the number of the newest event, so that row stays, empty.
+					sqlite.Statement{SQL: `UPDATE events SET payload_json='{}' WHERE thread_id=? AND seq=(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
+					sqlite.Statement{SQL: `DELETE FROM events WHERE thread_id=? AND seq<(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
+					sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
+					freeCrew(`captain_id = ?`, tid),
+					sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
+					sqlite.Statement{SQL: `DELETE FROM threads WHERE id=?`, Args: []any{tid}},
+				)
+			}
+		}
+		if len(gone) == 0 {
+			return nil
+		}
+		if _, err := writer.Transaction(ctx, stmts); err != nil {
 			return err
 		}
-		if len(rows.Values) == 0 {
-			return ErrNotFound
+		if s.deletedThreads == nil {
+			s.deletedThreads = make(map[[2]string]bool)
 		}
-		var stmts []sqlite.Statement
-		for _, row := range rows.Values {
-			tid := asString(row[0])
-			gone = append(gone, tid)
-			stmts = append(stmts,
-				// Clients go by the number of the newest event, so that row stays, empty.
-				sqlite.Statement{SQL: `UPDATE events SET payload_json='{}' WHERE thread_id=? AND seq=(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
-				sqlite.Statement{SQL: `DELETE FROM events WHERE thread_id=? AND seq<(SELECT MAX(seq) FROM events)`, Args: []any{tid}},
-				sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
-				freeCrew(`captain_id = ?`, tid),
-				sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
-			)
+		for tid, hostID := range gone {
+			s.deletedThreads[[2]string{hostID, tid}] = true
+			s.deletedThreads[[2]string{"", tid}] = true // What names no host is about this row too.
 		}
-		_, err = writer.Transaction(ctx, append(stmts, deleteThreadProjection(id)))
-		return err
+		return nil
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
-	for _, tid := range gone {
+	for tid := range gone {
 		if err := s.journal.Delete(tid); err != nil {
 			slog.Warn("delete thread journal", "thread", tid, "err", err)
 		}
 	}
-	return nil
+	return int64(len(gone)), nil
 }
 
 // BulkArchiveThreads archives or unarchives multiple threads in one transaction.
@@ -781,24 +861,10 @@ func (s *Store) BulkArchiveThreads(ctx context.Context, ids []string, archived b
 	return total, nil
 }
 
-// BulkDeleteThreads deletes multiple threads in one transaction.
+// BulkDeleteThreads deletes multiple threads in one transaction, see
+// deleteThreads.
 func (s *Store) BulkDeleteThreads(ctx context.Context, ids []string) (int64, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	stmts := make([]sqlite.Statement, 0, len(ids))
-	for _, id := range ids {
-		stmts = append(stmts, freeCrew(`captain_id = ?`, id), deleteThreadProjection(id))
-	}
-	results, err := s.WriteTx(ctx, stmts)
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	for i := 1; i < len(results); i += 2 {
-		total += results[i].Changes
-	}
-	return total, nil
+	return s.deleteThreads(ctx, ids)
 }
 
 // BulkMarkThreadsRead marks multiple threads read or unread in one transaction.
@@ -2689,12 +2755,12 @@ func (s *Store) CreateRuntimeRequestAs(ctx context.Context, req protocol.Runtime
 			SQL: `INSERT INTO runtime_requests (
 				id, thread_id, run_id, tool_call_id, kind, status, title, description,
 				tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json,
-				created_at, resolved_at, answer_state, reason, once_only
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				created_at, resolved_at, answer_state, reason, once_only, raw_input
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
 				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath, req.EnvFile,
-				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly),
+				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput),
 			},
 		},
 		{
@@ -2789,11 +2855,11 @@ func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {
 }
 
 // DismissRuntimeRequestAs marks a runtime request dismissed, and says how the
-// agent is to hear of it.
+// agent is to hear of it, as AnswerProjection does.
 func (s *Store) DismissRuntimeRequestAs(ctx context.Context, id string, answer AnswerState) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ?, answer_state = ? WHERE id = ?`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), id}},
+		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ?`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), string(answer), id}},
 	})
 	if err != nil {
 		return err
@@ -2853,6 +2919,7 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		ResolvedAt:  asTimePtr(r[16]),
 		Reason:      asString(r[17]),
 		OnceOnly:    asBool(r[18]),
+		RawInput:    asBool(r[19]),
 	}
 	if q := asString(r[12]); q != "" {
 		_ = unmarshalJSONString(q, &req.Questions)

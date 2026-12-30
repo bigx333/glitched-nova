@@ -39,17 +39,20 @@ type projectSettingsState struct {
 	// EnvDraftProjID is the project that the env draft belongs to.
 	EnvDraftProjID string
 	setupDrafts    map[string]*setupDraft // By project.
-	SetupSaving       *ui.Signal[bool]
+	SetupSaving    *ui.Signal[bool]
 
 	NewEnvKey    *ui.Signal[string]
 	NewEnvVal    *ui.Signal[string]
 	NewEnvSecret *ui.Signal[bool]
 
 	projRev *ui.Signal[int]
+
+	issueSync *issueSyncForm
 }
 
 func newProjectSettingsState() projectSettingsState {
 	return projectSettingsState{
+		issueSync:         newIssueSyncForm(),
 		SelectedProjectID: ui.NewSignal(""),
 		EnvVars:           make(map[string][]protocol.EnvVar),
 		EnvVarsFetched:    make(map[string]bool),
@@ -263,7 +266,7 @@ func (ss *projectSettingsState) setWorktree(pid, wid string, update func(*protoc
 func projectPathLine(ps projectSummary, pal *ui.Memo[theme.Palette]) {
 	if line := nonEmpty(ps.RootPath, ps.RepoIdentity); line != "" {
 		theme.Small.Apply(ui.Text(line)).
-			Style(style.Font("monospace"), style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.SingleLine(true), style.MinWidth(0))
+			Style(style.Font("monospace"), style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.SingleLine(phoneKit() == nil), style.MinWidth(0))
 		return
 	}
 	theme.Small.Apply(ui.Text("No local path")).
@@ -309,6 +312,10 @@ func shortPath(path string) string {
 
 func (p *Pages) renderSettingsProjectsWorktrees(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := &p.Settings.projectSettingsState
+	if p.phone != nil { // each project has a screen of its own
+		renderProjectsList(st, q, pal, p.phone.AddProject, p.phone.OpenProject)
+		return
+	}
 
 	type reconcileKey struct {
 		rev uint64
@@ -334,14 +341,14 @@ func (p *Pages) renderSettingsProjectsWorktrees(st *state.AppState, q func() str
 
 	ui.DynamicOn(ss.SelectedProjectID.Get, func(pid string) {
 		if pid == "" {
-			renderProjectsList(st, ss, q, pal, openAddModal)
+			renderProjectsList(st, q, pal, openAddModal, func(id string) { ss.openProject(st, id) })
 			return
 		}
 		renderProjectDetail(st, ss, pid, q, pal)
 	})
 }
 
-func renderProjectsList(st *state.AppState, ss *projectSettingsState, q func() string, pal *ui.Memo[theme.Palette], openAddModal func()) {
+func renderProjectsList(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette], openAddModal func(), open func(id string)) {
 	type headerKey struct {
 		title string
 		count int
@@ -350,7 +357,7 @@ func renderProjectsList(st *state.AppState, ss *projectSettingsState, q func() s
 		st.Track(state.DomainData, state.DomainConnection)
 		title := "Linked Local Repositories"
 		if st.IsRemoteHub() {
-			title = "Linked Hub Repositories (" + st.ActiveHubLabel() + ")"
+			title = phoneText("Linked Hub Repositories ("+st.ActiveHubLabel()+")", "On this hub")
 		}
 		return headerKey{title, len(st.Projects)}
 	}, func(k headerKey) {
@@ -372,22 +379,34 @@ func renderProjectsList(st *state.AppState, ss *projectSettingsState, q func() s
 		}
 		return out
 	}
-	ui.DynamicOn(func() bool { return len(projects()) == 0 }, func(empty bool) {
+	type listKey struct {
+		empty      bool
+		unanswered string
+	}
+	ui.DynamicOn(func() listKey { return listKey{len(projects()) == 0, st.UnansweredNames()} }, func(now listKey) {
 		setCard("proj-list-card", func() {
-			if empty {
+			if now.empty && now.unanswered != "" {
+				theme.EmptyState("folder", now.unanswered+" didn't answer", "What projects are there isn't known. No other machine has any.",
+					func() {
+						setPrimaryButton("proj-read-again", "arrow.clockwise", "Try Again", func() { st.ReadProjects(st.RunBackend) })
+						setButton("proj-open-add-modal", "plus", "Add Project", false, openAddModal)
+					})
+				return
+			}
+			if now.empty {
 				theme.EmptyState("folder", "No projects linked",
 					"Add a local repository or clone from GitHub to configure setup scripts, environment variables, and git worktrees.",
 					func() { setPrimaryButton("proj-open-add-modal", "plus", "Add Project", openAddModal) })
 				return
 			}
 			ui.For(projects, func(ps projectSummary) string { return ps.ID }, func(ps projectSummary) {
-				renderProjectRow(st, ss, ps, q, pal)
+				renderProjectRow(ps, q, pal, open)
 			})
 		})
 	})
 }
 
-func renderProjectRow(st *state.AppState, ss *projectSettingsState, ps projectSummary, q func() string, pal *ui.Memo[theme.Palette]) {
+func renderProjectRow(ps projectSummary, q func() string, pal *ui.Memo[theme.Palette], open func(id string)) {
 	matched := func() bool {
 		query := q()
 		return query != "" && matchesQuery(query, ps.Name, ps.RootPath, ps.DefaultBranch, ps.RepoIdentity)
@@ -401,6 +420,7 @@ func renderProjectRow(st *state.AppState, ss *projectSettingsState, ps projectSu
 			style.Align(style.Center),
 			style.Justify(style.SpaceBetween),
 			style.Gap(theme.Space12),
+			style.Wrap(phoneKit() != nil),
 			style.Cursor(style.CursorPointer),
 			theme.HoverFade,
 			style.Dynamic(func() style.Attr {
@@ -416,9 +436,9 @@ func renderProjectRow(st *state.AppState, ss *projectSettingsState, ps projectSu
 				)
 			}),
 		).
-		OnClick(func() { ss.openProject(st, ps.ID) }).
+		OnClick(func() { open(ps.ID) }).
 		Children(func() {
-			ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Shrink(1), setBeside(200), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
 				ui.DynamicOn(func() style.Color { return pal.Get().TextSecondary }, func(c style.Color) {
 					theme.Icon("folder", theme.IconRow, c)
 				})
@@ -449,7 +469,9 @@ func renderProjectDetail(st *state.AppState, ss *projectSettingsState, pid strin
 		return summarizeProject(p)
 	})
 
-	renderProjectDetailNav(st, ss, pid)
+	if phoneKit() == nil {
+		renderProjectDetailNav(st, ss, pid)
+	}
 
 	ui.DynamicOn(proj.Get, func(ps projectSummary) {
 		if ps.ID == "" {
@@ -457,6 +479,9 @@ func renderProjectDetail(st *state.AppState, ss *projectSettingsState, pid strin
 		}
 		renderProjectHeader(st, ss, ps, pal)
 	})
+
+	setGroupTitle("GitHub issues", nil)
+	renderIssueSyncCard(st, ss.issueSync, pid, "Sync issues with GitHub", q, pal)
 
 	renderProjectSetupScripts(st, ss, pid, proj, pal)
 	renderProjectEnvVars(st, ss, pid, pal)
@@ -514,8 +539,8 @@ func renderProjectDetailNav(st *state.AppState, ss *projectSettingsState, pid st
 
 func renderProjectHeader(st *state.AppState, ss *projectSettingsState, ps projectSummary, pal *ui.Memo[theme.Palette]) {
 	setBox("proj-header-card").Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12)).Children(func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(phoneKit() != nil)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), setBeside(200)).Children(func() {
 				ui.DynamicOn(func() style.Color { return pal.Get().TextSecondary }, func(c style.Color) {
 					theme.Icon("folder", theme.IconEmpty, c)
 				})
@@ -603,16 +628,16 @@ func renderProjectSetupScripts(st *state.AppState, ss *projectSettingsState, pid
 	setBox("proj-setup-card").Children(func() {
 		setFieldLabel("Install script")
 		helper("Runs automatically when Nova creates a new worktree.")
-		ui.TextArea(draft.Install).
+		setTextArea(draft.Install, 72).
 			Placeholder("go mod download && npm ci").
 			Key("proj-install-script").
-			Style(style.Width(style.Fill), style.Height(72), style.Font("monospace"))
+			Style(style.Font("monospace"))
 		setFieldLabel("Dev / run script")
 		helper("Command used to start the project's dev server.")
-		ui.TextArea(draft.Run).
+		setTextArea(draft.Run, 60).
 			Placeholder("go run ./cmd/server").
 			Key("proj-run-script").
-			Style(style.Width(style.Fill), style.Height(60), style.Font("monospace"))
+			Style(style.Font("monospace"))
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
 			ui.Row().Style(style.Grow(1), style.Align(style.Center)).Children(func() {
 				ui.Show(isDirty, func() {
@@ -632,7 +657,7 @@ func renderProjectSetupScripts(st *state.AppState, ss *projectSettingsState, pid
 					if dirty {
 						v = theme.ButtonPrimary
 					}
-					b := theme.Button("proj-setup-save", theme.ButtonSpec{Variant: v, Icon: "checkmark", Label: "Save scripts", Loading: saving, Disabled: !dirty})
+					b := setSpecButton("proj-setup-save", theme.ButtonSpec{Variant: v, Icon: "checkmark", Label: "Save scripts", Loading: saving, Disabled: !dirty})
 					if dirty {
 						b.OnClick(save)
 					}
@@ -699,10 +724,11 @@ func renderProjectEnvVars(st *state.AppState, ss *projectSettingsState, pid stri
 	setBox("proj-env-card").Children(func() {
 		theme.Small.Apply(ui.Text("Injected into agent runs and setup scripts for this project.")).
 			Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
-		ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space6), style.Align(style.Center)).Children(func() {
+		setForget(ss.NewEnvVal)
+		setLine(theme.Space6).Children(func() {
 			setMonoField(ss.NewEnvKey).Placeholder("KEY").Key("env-new-key").Label("Environment variable key").Style(style.Width(170))
 			setMonoField(ss.NewEnvVal).Placeholder("value").Key("env-new-val").Label("Environment variable value").Style(style.Grow(1))
-			ui.Checkbox(ss.NewEnvSecret, "Secret").Key("env-sec")
+			setCheckbox(ss.NewEnvSecret, "Secret").Key("env-sec")
 			setAction("env-add", theme.ButtonSecondary, "plus", "Add", add)
 		})
 		envList := ui.NewMemoFunc(func() []protocol.EnvVar {
@@ -721,15 +747,14 @@ func renderProjectEnvVars(st *state.AppState, ss *projectSettingsState, pid stri
 						if item.Secret {
 							valDisp = "••••••••"
 						}
-						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Shrink(1), style.MinWidth(0)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Shrink(1), setBeside(180), style.Wrap(phoneKit() != nil)).Children(func() {
 							theme.Mono.Apply(ui.Text(item.Key)).Style(style.TextColor(func() style.Color { return pal.Get().Text }))
-							theme.Mono.Apply(ui.Text(valDisp)).Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.SingleLine(true), style.MinWidth(0))
+							theme.Mono.Apply(ui.Text(valDisp)).Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.SingleLine(phoneKit() == nil), style.MinWidth(0))
 							if item.Secret {
 								theme.NeutralChip("Secret")
 							}
 						})
-						theme.IconButton("xmark", "Delete env var", false).
-							Key("env-del-" + rowKey).
+						setIconButton("env-del-"+rowKey, "xmark", phoneText("Delete env var", "Delete "+item.Key)).
 							OnClick(func() { del(item.Key) })
 					})
 				})
@@ -771,9 +796,9 @@ func renderProjectWorktrees(st *state.AppState, ss *projectSettingsState, pid st
 func renderWorktreeRow(st *state.AppState, ss *projectSettingsState, pid string, w protocol.Worktree, pal *ui.Memo[theme.Palette]) {
 	wid := w.ID
 	setListItem("wt-row-" + wid).Children(func() {
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-				theme.BodyStrong.Apply(ui.Text(w.Branch)).Style(style.TextColor(func() style.Color { return pal.Get().Text }), style.SingleLine(true))
+		ui.Column().Style(style.Grow(1), style.Shrink(1), setBeside(200), style.Gap(theme.Space2)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(phoneKit() != nil)).Children(func() {
+				theme.BodyStrong.Apply(ui.Text(w.Branch)).Style(style.TextColor(func() style.Color { return pal.Get().Text }), style.SingleLine(phoneKit() == nil))
 				switch {
 				case w.ArchivedAt != nil:
 					theme.TonalChip(theme.ToneNeutral, "Archived")
@@ -784,7 +809,7 @@ func renderWorktreeRow(st *state.AppState, ss *projectSettingsState, pid string,
 				}
 			})
 			theme.Small.Apply(ui.Text(w.Path)).
-				Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.Font("monospace"), style.SingleLine(true), style.MinWidth(0))
+				Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.Font("monospace"), style.SingleLine(phoneKit() == nil), style.MinWidth(0))
 		})
 		ui.Row().Style(style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
 			if w.ArchivedAt != nil {

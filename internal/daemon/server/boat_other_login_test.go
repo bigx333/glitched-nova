@@ -2,8 +2,14 @@ package server_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -862,6 +868,7 @@ func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.moveRecord(th.ID, fork.ID)
 	if err := st.UpsertRemoteThreadReplicaMeta(h.ctx, fork.ID, th); err != nil {
 		t.Fatal(err)
 	}
@@ -869,9 +876,12 @@ func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
 	if err := st.AddWaitingMessage(h.ctx, store.WaitingMessage{HostID: fork.ID, Params: protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", CommandID: "waits"}, Shown: protocol.QueuedMessage{ID: "waits", ThreadID: th.ID}}); err != nil {
 		t.Fatal(err)
 	}
+	told := h.threadHints(th.ID)
 	if err := h.hub.ForgetThreadOf(h.ctx, h.hostID, th.ID); err != nil {
 		t.Fatal(err)
 	}
+	h.reportDeleted(h.hostID, th.ID)
+	told("update "+fork.ID, "update "+fork.ID)
 	if copies, err := st.ListRemoteThreadReplicas(h.ctx, fork.ID); err != nil || len(copies) != 1 {
 		t.Errorf("copies = %+v, %v", copies, err)
 	}
@@ -880,6 +890,179 @@ func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
 	}
 	if left, err := st.WaitingMessages(h.ctx, th.ID); err != nil || len(left) != 1 {
 		t.Errorf("waiting = %+v, %v", left, err)
+	}
+}
+
+// moveRecord has another machine take over a thread. A mere claim doesn't.
+func (h *loginHub) moveRecord(threadID, hostID string) {
+	h.t.Helper()
+	if _, err := h.hub.Store().WriteTx(h.ctx, []sqlite.Statement{{SQL: `UPDATE remote_threads_replica SET host_id = ? WHERE thread_id = ?`, Args: []any{hostID, threadID}}}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// threadHints listens to what the clients are told of a thread. The function it
+// returns compares that, and checks that a delete of another one is told as such.
+func (h *loginHub) threadHints(id string) func(want ...string) {
+	h.t.Helper()
+	events, err := h.cli.SubscribeEvents(h.ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = events.Cancel() })
+	for h.hub.Engine().Hub().SubscriberCount() == 0 && h.ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	return func(want ...string) {
+		h.t.Helper()
+		if err := h.hub.ForgetThreadOf(h.ctx, h.hostID, "only-here"); err != nil {
+			h.t.Fatal(err)
+		}
+		var told []string
+		for {
+			var ev protocol.RealtimeEvent
+			if ok, err := events.NextContext(h.ctx, &ev); !ok {
+				h.t.Fatalf("told %q, then %v", told, err)
+			}
+			if ev.Hint == nil || ev.Hint.Table != protocol.TableThreads {
+				continue
+			}
+			if ev.Hint.EntityID == "only-here" && ev.Hint.Op == protocol.HintDelete {
+				break
+			}
+			if ev.Hint.EntityID == id {
+				told = append(told, string(ev.Hint.Op)+" "+ev.Hint.Scopes.HostID)
+			}
+		}
+		if !slices.Equal(told, want) {
+			h.t.Errorf("the clients were told %q, want %q", told, want)
+		}
+	}
+}
+
+// reportDeleted is the news from a machine that a thread was deleted there.
+func (h *loginHub) reportDeleted(hostID, id string) {
+	h.hub.PublishRemoteHint(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: id,
+		Scopes: protocol.HintScopes{HostID: hostID, ThreadID: id}, Timestamp: time.Now()}) // Two that are the same count as one.
+}
+
+// The hub's own row of a subagent names the machine it was started on, also when
+// a fork has it and that machine deletes it. The row and its parent stay.
+func TestDeletedSubagentStaysOnTheFork(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	st := h.hub.Store()
+	parent, err := st.CreateThread(h.ctx, protocol.ThreadCreateParams{Title: "Parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.CreateSubagentDraft(h.ctx, protocol.ThreadCreateParams{ParentThreadID: parent.ID, InitialPrompt: "work", HostID: h.hostID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	child.Subagent.Status = protocol.SubagentStatusDone
+	if _, err := st.SyncPeerSubagent(h.ctx, child, store.SubagentState{StartedAt: &now, RestState: protocol.SubagentStatusDone}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindMachine}); err != nil {
+		t.Fatal(err)
+	}
+	told := h.threadHints(child.ID)
+	h.reportDeleted(h.hostID, child.ID)
+	h.hub.RememberRemoteThread(child.ID, "fork")
+	h.reportDeleted(h.hostID, child.ID)
+	told("delete "+h.hostID, "update fork")
+	if got, err := st.GetThread(h.ctx, child.ID); err != nil || got.HostID != h.hostID {
+		t.Errorf("the hub's own row: %+v, %v", got, err)
+	}
+}
+
+// A list that was on its way when a machine deleted a thread can name that machine
+// again. The copy of the fork is still found.
+func TestLateListDoesNotHideTheFork(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	if _, err := h.hub.Store().UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindMachine}); err != nil {
+		t.Fatal(err)
+	}
+	th := protocol.Thread{ID: "both", Title: "Chat"}
+	h.hub.RememberThread(th, h.hostID)
+	copyOn := func(host string) {
+		t.Helper()
+		h.moveRecord(th.ID, host)
+		if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, host, th); err != nil {
+			t.Fatal(err)
+		}
+	}
+	event := protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: th.ID, Scopes: protocol.HintScopes{HostID: h.hostID}}
+	copyOn("fork")
+	if got := h.hub.ThreadGone(h.ctx, event); got.Op != protocol.HintUpdate || got.Scopes.HostID != "fork" {
+		t.Errorf("with a copy of the fork: %+v", got)
+	}
+	copyOn(h.hostID)
+	if got := h.hub.ThreadGone(h.ctx, event); got.Op != protocol.HintDelete || got.Scopes.HostID != h.hostID {
+		t.Errorf("with only its own copy: %+v", got)
+	}
+}
+
+// Forgetting a machine must not take the file that a fork is just saving. A copy
+// from before paths had the machine in them is still read, and replaced.
+func TestVisualCopiesHaveAFilePerMachine(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	st := h.hub.Store()
+	data := []byte("<p>hi</p>")
+	a := protocol.VisualArtifact{ID: "vis_a", ThreadID: "th", Kind: protocol.VisualKindHTML, Version: 1, ContentType: "text/html",
+		Bytes: len(data), SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	saved := func(host string) store.RemoteVisualRecord {
+		t.Helper()
+		if err := h.hub.SaveVisualCopy(h.ctx, host, a, data); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := st.GetRemoteVisual(h.ctx, a.ID)
+		if err != nil || rec.HostID != host {
+			t.Fatalf("copy = %+v, %v", rec, err)
+		}
+		if _, err := os.Stat(rec.StoragePath); err != nil {
+			t.Fatal(err)
+		}
+		return *rec
+	}
+	first := saved("original")
+	fork := saved("fork")
+	if first.StoragePath == fork.StoragePath {
+		t.Errorf("both machines save to %s", fork.StoragePath)
+	}
+	if again := saved("fork"); again.StoragePath != fork.StoragePath {
+		t.Errorf("the same copy moved from %s to %s", fork.StoragePath, again.StoragePath)
+	}
+
+	old := fork
+	old.StoragePath = filepath.Join(filepath.Dir(fork.StoragePath), fmt.Sprintf("%s.%.16s.copy", a.ID, a.SHA256))
+	if err := os.Rename(fork.StoragePath, old.StoragePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRemoteVisual(h.ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.hub.URL()+"/api/visuals/"+a.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Nova-Token", h.hub.Tokens().Full)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(got), "hi") {
+		t.Errorf("the old copy: %s, %q", res.Status, got)
+	}
+	saved("fork")
+	if _, err := os.Stat(old.StoragePath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old file stays: %v", err)
 	}
 }
 

@@ -31,6 +31,7 @@ import (
 
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/cliupdate"
+	"glitched-nova/internal/daemon/githubissues"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
@@ -87,6 +88,7 @@ type Config struct {
 	Snapshots     *git.SnapshotManager
 	Worktrees     *git.WorktreeManager
 	Pulls         *git.PullsClient
+	GitHubIssues  *githubissues.Client
 	FS            *workspace.FS
 	WatchHub      *workspace.FsWatchHub
 	Search        *workspace.SearchService
@@ -177,12 +179,14 @@ type Server struct {
 	worktrees     *git.WorktreeManager
 	reverts *git.Reverter
 	pulls         *git.PullsClient
+	issueSync     *githubissues.Syncer
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
 	search        *workspace.SearchService
 	ports         *workspace.PortScanner
 	skills        *workspace.SkillStore
 	skillRegistry *skills.Registry
+	skillsMu      sync.Mutex // Held while a saved skill's row and copy change.
 	drive         *workspace.VersionedDrive
 	memory        *workspace.MemoryStore
 	mcp           *workspace.MCPHost
@@ -205,6 +209,9 @@ type Server struct {
 	remoteIndexMu      sync.RWMutex
 	remoteThreads      map[string]string
 	remoteThreadMeta   map[string]protocol.Thread
+	threadRoutes       map[string]string
+	disputedThreads    map[string][]string // the machines that have one, see findThread
+	threadRecordMu     sync.Mutex          // no thread is put on record and disputed at once
 	remoteProjects     map[string]string
 	remoteTerms        map[string]string
 	remoteReqs         map[string]string
@@ -214,7 +221,7 @@ type Server struct {
 	remoteSubagentOwners map[string]string
 
 	remoteHistorySyncMu sync.Mutex
-	remoteHistorySync   map[string]*remoteHistorySyncState
+	remoteHistorySync   map[remoteHistorySyncKey]*remoteHistorySyncState
 
 	prBodyMu    sync.Mutex
 	prBodyLocks map[string]*sync.Mutex
@@ -277,6 +284,7 @@ type Server struct {
 	// replyActionLocks serializes presses of one reply action.
 	replyActionLocks  *orchestrator.KeyedLock
 	subagentPeerLocks *orchestrator.KeyedLock
+	moves sync.Map // threads that are being moved, to the name of the machine they go to
 	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
@@ -295,6 +303,8 @@ type Server struct {
 	// hub started, until anything but that launch uses them. The value is the
 	// ID of the launch, or "" if a client runs it.
 	freshSandboxes sync.Map
+
+	setupRuns sync.Map // folders where the setup of a project runs now
 	sandboxGate    sandboxGate
 	issueTakeovers sync.Map // *issueTakeover by host ID
 
@@ -386,6 +396,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.DataDir != "" && reg != nil {
 		reg.SetCachePath(filepath.Join(cfg.DataDir, "provider-models-cache.json"))
 		providersLoadedFromCache = reg.LoadCache()
+		marks, err := st.ModelMarks(context.Background())
+		if err != nil {
+			slog.Error("load the favorite and hidden models", "err", err)
+		}
+		reg.KeepModelFlags(marks, func(p protocol.ProviderSetModelFlagsParams) ([]protocol.ProviderSetModelFlagsParams, error) {
+			return st.MarkModel(context.Background(), p)
+		})
 	}
 	gitRunner := cfg.Git
 	if gitRunner == nil {
@@ -543,6 +560,8 @@ func New(cfg Config) (*Server, error) {
 		lookups:                  make(map[string]int),
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
+		threadRoutes:             make(map[string]string),
+		disputedThreads:          make(map[string][]string),
 		remoteProjects:           make(map[string]string),
 		remoteTerms:              make(map[string]string),
 		remoteReqs:               make(map[string]string),
@@ -551,7 +570,7 @@ func New(cfg Config) (*Server, error) {
 		remoteVisuals:            make(map[string]remoteVisualOwner),
 		visualCopies:             make(map[visualCopyJob]bool),
 		remoteSubagentOwners:     make(map[string]string),
-		remoteHistorySync:        make(map[string]*remoteHistorySyncState),
+		remoteHistorySync:        make(map[remoteHistorySyncKey]*remoteHistorySyncState),
 		prBodyLocks:              make(map[string]*sync.Mutex),
 		tickets:                  make(map[string]wsTicket),
 		conns:                    make(map[*wsConn]struct{}),
@@ -578,6 +597,12 @@ func New(cfg Config) (*Server, error) {
 		pairAttempts:             make(map[string][]time.Time),
 	}
 	s.launches = newLaunchManager(s)
+	issuesClient := cfg.GitHubIssues
+	if issuesClient == nil {
+		issuesClient = githubissues.NewClient(pullsClient)
+	}
+	s.issueSync = githubissues.NewSyncer(st, issuesClient, githubissues.Hooks{RepoOf: s.gitHubRepoOf, Changed: s.gitHubSyncChanged, Off: s.onManagedSandbox})
+	engine.SetOnHint(s.sendIssuesSoon)
 
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
@@ -598,6 +623,7 @@ func New(cfg Config) (*Server, error) {
 			EventsMissed:    engine.Hub().HostEventsMissed,
 			SecretLookup:    hostSec.Lookup,
 			SecretSave:      hostSec.Save,
+			SecretSaveToken: hostSec.saveToken,
 			SecretDelete:    hostSec.Delete,
 			SandboxWaker:    s.wakeSandboxHost,
 			SandboxFailure:  whyHostFailed,
@@ -953,6 +979,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.serveWG.Add(1)
 	go s.sandboxIdleReaperLoop(bgCtx)
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
+	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
 	if s.cfg.SandboxGitHub != nil {
 		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
 	}
@@ -1229,7 +1256,7 @@ func (s *Server) Sandboxes() *sandbox.Registry { return s.sandboxes }
 func (s *Server) HostID() string { return s.hostID }
 
 func (s *Server) capabilities() []string {
-	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox"}
+	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox", protocol.CapabilityKeepLowerAccess}
 	if s.cfg.SandboxGitHub != nil {
 		caps = append(caps, protocol.CapabilitySandboxGitHub)
 	}
@@ -1917,6 +1944,10 @@ func (s *Server) closeTerminalLanes() {
 
 // --- Credit-Windowed Output Flow Control (T3 Code withOutputWindow) ---
 
+// hasOutputWindow says whether the reader of a stream of method has to
+// acknowledge every item.
+func hasOutputWindow(method string) bool { return method == protocol.MethodTerminalAttach }
+
 type outputWindow struct {
 	maxChunks int
 	maxBytes  int
@@ -2172,10 +2203,16 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	reqCtx, looked := c.server.withRequestVia(reqCtx, req)
 	var res any
 	var err error
+	done := false
 	if c.scope != protocol.ScopeFull {
 		req, err = c.server.holdAgentRPC(reqCtx, req)
+		if errors.As(err, new(heldElsewhere)) {
+			if r, ok, herr := c.server.viaHub(reqCtx, req); ok {
+				res, err, done = r, herr, true
+			}
+		}
 	}
-	if err == nil {
+	if err == nil && !done {
 		res, err = c.server.dispatchRPC(reqCtx, req)
 	}
 	looked()
@@ -2206,7 +2243,7 @@ func noteSubscribed(ctx context.Context) {
 func (c *wsConn) startStream(req protocol.Request) {
 	streamCtx, cancel := context.WithCancel(withAgentThread(withRPCScope(c.ctx, c.scope), c.agentThread))
 	var win *outputWindow
-	if req.Method == protocol.MethodTerminalAttach {
+	if hasOutputWindow(req.Method) {
 		win = newOutputWindow(PTYWindowMaxChunks, PTYWindowMaxBytes)
 	}
 	c.streamsMu.Lock()

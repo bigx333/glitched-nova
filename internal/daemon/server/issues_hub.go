@@ -185,6 +185,14 @@ func (s *Server) issueCaptains(ctx context.Context, hostID string) ([]string, er
 
 // answerIssues does what a sandbox asks for, with the issues it may see.
 func (s *Server) answerIssues(ctx context.Context, hostID string, call hubIssueCall) (any, error) {
+	res, err := s.answerIssueCall(ctx, hostID, call)
+	if err != nil {
+		return nil, err
+	}
+	return s.warnOfStrangers(ctx, protocol.Request{Method: call.Method, Params: call.Params}, res), nil
+}
+
+func (s *Server) answerIssueCall(ctx context.Context, hostID string, call hubIssueCall) (any, error) {
 	select {
 	case <-s.takeOverIssues(hostID):
 	case <-time.After(issueTakeoverWait): // The rest of the issues work without it.
@@ -302,16 +310,7 @@ func (s *Server) mayLinkThread(ctx context.Context, hostID string, captains []st
 	if th, err := s.store.GetThread(ctx, id); err == nil {
 		return th.CaptainID != "" && slices.Contains(captains, th.CaptainID)
 	}
-	if c, err := s.store.RemoteCaptain(ctx, id); err == nil {
-		return c.HostID == hostID
-	}
-	s.remoteIndexMu.RLock()
-	host := s.remoteThreads[id]
-	s.remoteIndexMu.RUnlock()
-	if host != "" {
-		return host == hostID
-	}
-	host, _, err := s.store.LookupRemoteThreadHistoryCacheHost(ctx, id)
+	host, err := s.threadOnRecord(ctx, id)
 	return err == nil && (host == "" || host == hostID) // A thread that is new to the hub is no other machine's.
 }
 

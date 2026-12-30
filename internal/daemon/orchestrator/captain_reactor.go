@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,7 +55,6 @@ type CrewCompletionSummary struct {
 type AgentNotificationParams struct {
 	// Set only by the engine. Read and consume the durable batch under the target lock.
 	subagentWake   bool
-	unlessStopped  bool                    // Refuse a target that was stopped.
 	TargetThreadID string                  `json:"targetThreadId"`
 	FromThreadID   string                  `json:"fromThreadId,omitempty"`
 	FromTitle      string                  `json:"fromTitle,omitempty"`
@@ -131,11 +131,6 @@ func (e *Engine) deliverAgentNotificationLocked(ctx context.Context, targetID, d
 	}
 	if target.Archived || target.ArchivedAt != nil {
 		return AgentNotificationResult{}, fmt.Errorf("%w: target thread %s is archived", store.ErrInvalidInput, target.ID)
-	}
-	if params.unlessStopped && target.ActiveRunID == "" {
-		if runs, err := e.store.ListRuns(ctx, target.ID); err == nil && len(runs) > 0 && runs[len(runs)-1].Status == protocol.RunStatusInterrupted {
-			return AgentNotificationResult{}, fmt.Errorf("%w: target thread %s was stopped", store.ErrInvalidInput, target.ID)
-		}
 	}
 
 	var projections []sqlite.Statement
@@ -460,15 +455,10 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		effort = prefs.DefaultEffort
 	}
 	speed := thread.Speed
-	permMode := thread.PermissionMode
-	if thread.Subagent != nil && thread.Subagent.Placement == protocol.SubagentPlacementShared {
+	permMode := cmp.Or(thread.PermissionMode, prefs.DefaultPermissions, protocol.PermissionSupervised)
+	readOnly := thread.Subagent != nil && thread.Subagent.Placement == protocol.SubagentPlacementShared && thread.PermissionMode != protocol.PermissionPlan
+	if readOnly {
 		permMode = protocol.PermissionPlan
-	}
-	if permMode == "" {
-		permMode = prefs.DefaultPermissions
-	}
-	if permMode == "" {
-		permMode = protocol.PermissionSupervised
 	}
 
 	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
@@ -476,14 +466,16 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		thread.Settled ||
 		thread.SnoozedUntil != nil
 
-	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || permMode != thread.PermissionMode || reopenDisposition {
+	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || readOnly || reopenDisposition {
 		upd := protocol.ThreadUpdateParams{
-			ID:             thread.ID,
-			ProviderID:     &providerID,
-			ModelID:        &modelID,
-			Effort:         &effort,
-			Speed:          &speed,
-			PermissionMode: &permMode,
+			ID:         thread.ID,
+			ProviderID: &providerID,
+			ModelID:    &modelID,
+			Effort:     &effort,
+			Speed:      &speed,
+		}
+		if readOnly {
+			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
 		if reopenDisposition {
 			open := protocol.DispositionOpen
@@ -492,6 +484,7 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		}
 		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
 			thread = updated
+			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}
 		if reopenDisposition {
 			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
@@ -696,13 +689,13 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 			{
 				SQL: `UPDATE threads
 				        SET status = ?, active_run_id = ?, needs_attention = 0,
-				            provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?,
+				            provider_id = ?, model_id = ?, effort = ?, speed = ?,
 				            settled = 0, disposition = 'open', snoozed_until = NULL,
 				            last_message_at = ?, updated_at = ?
 				        WHERE id = ?`,
 				Args: []any{
 					string(protocol.ThreadStatusWorking), run.ID,
-					providerID, modelID, string(effort), string(speed), string(permMode),
+					providerID, modelID, string(effort), string(speed),
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
@@ -1119,7 +1112,7 @@ func (r *CaptainReactor) flushCaptain(key string, timer **time.Timer) {
 	defer func() {
 		r.mu.Lock()
 		r.inflight--
-		if r.inflight == 0 && r.stopped {
+		if r.inflight == 0 { // Stop may wait for it even if Start came since.
 			r.cond.Broadcast()
 		}
 		r.mu.Unlock()

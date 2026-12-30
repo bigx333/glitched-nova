@@ -36,6 +36,11 @@ func TestMobileCaptainShowsCrewRequests(t *testing.T) {
 		}
 	}
 
+	link, _ := tt.Find("Crew thread")
+	if place, _ := tt.Find("Runs on workshop"); link.X != place.X {
+		t.Errorf("the thread's name starts at %v, its machine at %v", link.X, place.X)
+	}
+
 	// An older one that comes late must not slip under the finger.
 	st.ActiveRequests["m-crew"] = append(st.ActiveRequests["m-crew"], perm("r0", "rm paint", now.Add(-time.Minute)))
 	st.Touch(state.DomainThreads)

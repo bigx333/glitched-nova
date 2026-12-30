@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -118,10 +119,9 @@ func (s *Server) copyVisuals(ctx context.Context, job visualCopyJob) error {
 		if s.connectedVisualPeer(job.hostID) == nil {
 			return errVisualHostAway
 		}
-		if owner, known := s.knownThreadHost(ctx, th.ID); known && owner != job.hostID {
+		if owner, known := s.knownThreadHost(ctx, th.ID); known && owner != job.hostID || !s.rememberRemoteThreadInfo(th, job.hostID) {
 			continue
 		}
-		s.rememberRemoteThreadInfo(th, job.hostID)
 		if err := s.copyVisualsOfThread(ctx, job.hostID, peer, th.ID); err != nil {
 			failed = err
 		}
@@ -215,7 +215,8 @@ func (s *Server) saveVisualCopy(ctx context.Context, hostID string, a protocol.V
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, fmt.Sprintf("%s.%.16s.copy", a.ID, a.SHA256))
+	// A fork of a sandbox has the same visuals, and either copy can be deleted.
+	path := filepath.Join(dir, fmt.Sprintf("%s.%.16s.%.8x.copy", a.ID, a.SHA256, sha256.Sum256([]byte(hostID))))
 	if err := writeVisualFileAtomic(path, data); err != nil {
 		return err
 	}

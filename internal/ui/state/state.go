@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -147,7 +148,11 @@ type Toast struct {
 	OnAction    func()
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
+	Open        bool // its whole text shows, so it stays until it is dismissed
 }
+
+// expires reports whether the toast goes by itself.
+func (t Toast) expires() bool { return !t.Open && !t.ExpiresAt.IsZero() }
 
 // ConnectionStatus reports the daemon WebSocket/IPC link state.
 type ConnectionStatus string
@@ -220,6 +225,7 @@ type AppState struct {
 	Sound         *theme.SoundPlayer
 	VisualRuntime *visuals.Runtime
 	unsaved map[string]func() []string // See TrackUnsaved.
+	messageEdits map[string]*MessageEdits // by thread
 	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
@@ -240,6 +246,9 @@ type AppState struct {
 	rosterGen atomic.Uint64
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
+	// messageSources has the one of each thread that was read (MessageRead).
+	messageSourcesMu sync.Mutex
+	messageSources   map[string]*messageSource
 	// See MachineAsk. The last two are the newest answers that show.
 	machineAsks, machineChanges atomic.Uint64
 	hostsShown, sandboxesShown  uint64
@@ -294,7 +303,8 @@ type AppState struct {
 	// settingPicks has the unanswered changes per thread (see
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
-	issueEdits   map[string]*issueEdits // by issue
+	issueEdits   map[issueOnHub]*issueEdits
+	issueSending InFlight // of relations, by hub and issue
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
@@ -355,6 +365,7 @@ type AppState struct {
 	CaptainRosters  map[string][]protocol.Thread
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
+	branchSwitches  map[branchSwitchOf]*branchSwitch // while the hub has one
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
@@ -373,8 +384,8 @@ type AppState struct {
 	QueuedMessages             map[string][]protocol.QueuedMessage
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
-	CommandOutputs             map[string]string
-	commandOrder               []commandOf // of CommandOutputs, the latest last
+	CommandOutputs             map[ItemKey]CommandOutput
+	commandOrder               []ItemKey   // of CommandOutputs, the latest last
 	// ActiveReplyActions holds each thread's reply actions, merged
 	// monotonically so a stale snapshot never regresses a started one.
 	ActiveReplyActions map[string][]protocol.ReplyAction
@@ -416,6 +427,12 @@ type AppState struct {
 	Models                  []protocol.ModelInfo
 	HostProviders           map[string][]protocol.ProviderInfo
 	ProvidersLoaded         bool
+	ProjectsListed          bool // the hub has said which projects there are
+	projectsOff             []protocol.Project // those of disabled machines, see leaveDisabled
+	projectsAnswered        []string // see protocol.ProjectListResult
+	projectReads            atomic.Uint64 // see StartProjectRead
+	projectsRead            uint64 // the one that shows
+	readingProjects         uint64 // the one for the user, or 0
 	ProvidersLoading        bool
 	CLIUpdates              []protocol.CLIUpdateStatus
 	CLIUpdatesLoading       bool
@@ -433,7 +450,7 @@ type AppState struct {
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
 	prefsSaveMu             sync.Mutex
-	pendingPrefs            *prefsSave
+	pendingPrefs            []*prefsSave
 	prefsSeq                atomic.Uint64            // saves begun and ended
 	hubPrefs                *protocol.AppPreferences // what the hub has, as far as known
 	prefsSaving             bool
@@ -479,9 +496,15 @@ type AppState struct {
 	threadUsageLoading map[string]bool
 	threadUsageAt      map[string]time.Time
 	rateLimitGen       int
+
+	hubSwitchSeq uint64 // see AskForHubSwitch
+
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
+	issuesListed    bool   // see IssuesListed
+	issuesProblem   string // see IssuesProblem
+	issuesApplied   IssuesApplied
 	prAutopilots    map[string]*AutopilotState
 	pullsCreated    uint64
 	Notifications   []protocol.NotificationItem
@@ -543,7 +566,7 @@ func NewAppState(backend Backend) *AppState {
 		QueuedMessages:             make(map[string][]protocol.QueuedMessage),
 		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
 		DismissedPromptSuggestions: make(map[string]string),
-		CommandOutputs:             make(map[string]string),
+		CommandOutputs:             make(map[ItemKey]CommandOutput),
 		ActiveReplyActions:         make(map[string][]protocol.ReplyAction),
 		PressingReplyActions:       make(map[string]bool),
 		PreviewURLs:                make(map[string]string),
@@ -734,9 +757,9 @@ func (s *AppState) HostByID(id string) (*protocol.Host, bool) {
 	return nil, false
 }
 
-// sameHost reports whether two host IDs mean the same machine. The hub's own
+// SameHost reports whether two host IDs mean the same machine. The hub's own
 // has several.
-func (s *AppState) sameHost(a, b string) bool {
+func (s *AppState) SameHost(a, b string) bool {
 	if !s.IsRemoteHost(a) || !s.IsRemoteHost(b) {
 		return s.IsRemoteHost(a) == s.IsRemoteHost(b)
 	}
@@ -813,7 +836,8 @@ func (s *AppState) IsSandboxProviderConfigured(providerID protocol.SandboxProvid
 // NormalizeLaunchHostID resolves a host selection for thread and captain
 // creation pickers. Individual sandbox instances are never selectable as
 // standalone launch targets (they map to their configured cloud provider or
-// fall back to local), and deleted/unknown host IDs fall back to local ("").
+// fall back to local), and deleted/disabled/unknown host IDs fall back to
+// local ("").
 func (s *AppState) NormalizeLaunchHostID(hostID string) string {
 	trimmed := strings.TrimSpace(hostID)
 	if trimmed == "" || trimmed == "local" {
@@ -832,13 +856,24 @@ func (s *AppState) NormalizeLaunchHostID(hostID string) string {
 	if !ok || h == nil || h.IsLocal || h.Kind == protocol.HostKindLocal {
 		return ""
 	}
-	if h.Kind == protocol.HostKindSandbox {
+	if h.Kind == protocol.HostKindSandbox { // It gets a new one, so the state of this one doesn't count.
 		if h.Sandbox != nil && s.IsSandboxProviderConfigured(h.Sandbox.ProviderID) {
 			return CloudProviderHostID(h.Sandbox.ProviderID)
 		}
 		return ""
 	}
+	if s.HostDisabled(h.ID) {
+		return ""
+	}
 	return h.ID
+}
+
+// LaunchMachines are the user's other machines that new work can run on. The
+// hub's own machine and the sandboxes aren't among them.
+func (s *AppState) LaunchMachines() []protocol.Host {
+	return slices.DeleteFunc(slices.Clone(s.Hosts), func(h protocol.Host) bool {
+		return h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox || s.NormalizeLaunchHostID(h.ID) == ""
+	})
 }
 
 // ProjectCloneURL returns a cloneable Git URL of proj, or "".
@@ -866,6 +901,9 @@ func (s *AppState) HostDisplayName(hostID string) string {
 	}
 	if !s.IsRemoteHost(trimmed) {
 		if s != nil {
+			if !s.hubIsHere() {
+				return s.ActiveHubLabel() // as in HostPlace: the hub may call itself "This Machine"
+			}
 			if h, ok := s.HostByID("local"); ok && strings.TrimSpace(h.Name) != "" {
 				return strings.TrimSpace(h.Name)
 			}
@@ -992,6 +1030,7 @@ func (s *AppState) UpsertHost(h protocol.Host) {
 	s.machineChanges.Add(1)
 	if idx := slices.IndexFunc(s.Hosts, func(c protocol.Host) bool { return c.ID == h.ID }); idx >= 0 {
 		s.Hosts[idx] = h
+		s.leaveDisabled()
 		s.Touch(DomainData)
 		return
 	}
@@ -1182,10 +1221,12 @@ func (s *AppState) UpsertProject(p protocol.Project) {
 	}
 	if idx := slices.IndexFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID }); idx >= 0 {
 		s.Projects[idx] = p
+		s.leaveDisabled()
 		s.Touch(DomainData)
 		return
 	}
 	s.Projects = append(s.Projects, p)
+	s.leaveDisabled()
 	s.Touch(DomainData)
 }
 
@@ -1214,6 +1255,7 @@ func (s *AppState) RestoreProjectAt(p protocol.Project, idx int) {
 	s.Projects = slices.DeleteFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID })
 	idx = max(0, min(idx, len(s.Projects)))
 	s.Projects = slices.Insert(s.Projects, idx, p)
+	s.leaveDisabled()
 	s.Touch(DomainData)
 }
 
@@ -1469,6 +1511,10 @@ func (s *AppState) OpenAddProjectModal(hostID, initialTab string, onCreated func
 	if s == nil {
 		return
 	}
+	if s.HostDisabled(hostID) {
+		s.PushToast(ToastWarning, s.HostDisplayName(hostID)+" is disabled", "Projects can't be added there.")
+		return
+	}
 	s.AddProjectModal.OpenSeq++
 	s.AddProjectModal.Open = true
 	s.AddProjectModal.HostID = strings.TrimSpace(hostID)
@@ -1530,7 +1576,7 @@ func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, on
 	}
 	s.Toasts = append(s.Toasts, t)
 	for len(s.Toasts) > maxToasts {
-		i := slices.IndexFunc(s.Toasts, func(t Toast) bool { return !t.ExpiresAt.IsZero() })
+		i := slices.IndexFunc(s.Toasts[:len(s.Toasts)-1], Toast.expires) // The new one stays.
 		if i < 0 {
 			break
 		}
@@ -1549,11 +1595,46 @@ func (s *AppState) DismissToast(id string) {
 	}
 }
 
+// OpenToast shows the whole text of the toast. See Toast.Open.
+func (s *AppState) OpenToast(id string) {
+	if i := slices.IndexFunc(s.Toasts, func(t Toast) bool { return t.ID == id }); i >= 0 {
+		s.Toasts[i].Open = true
+		s.Touch(DomainToasts)
+	}
+}
+
+// ToastOpen reports whether the whole text of the toast shows.
+func (s *AppState) ToastOpen(id string) bool {
+	return slices.ContainsFunc(s.Toasts, func(t Toast) bool { return t.ID == id && t.Open })
+}
+
+// ConnectionProblem says what is wrong with the connection to the hub, or ""
+// if nothing is.
+func (s *AppState) ConnectionProblem() string {
+	switch s.Connection {
+	case ConnDisconnected:
+		text := "Daemon disconnected"
+		if s.IsRemoteHub() {
+			text = "Hub disconnected (" + s.ActiveHubLabel() + ")"
+		}
+		if s.ConnectionError != "" {
+			text += " — " + s.ConnectionError
+		}
+		return text
+	case ConnReconnecting:
+		if s.IsRemoteHub() {
+			return "Reconnecting to hub (" + s.ActiveHubLabel() + ")..."
+		}
+		return "Reconnecting to local Nova daemon..."
+	}
+	return ""
+}
+
 // PruneExpiredToasts removes toasts whose ExpiresAt is before now.
 func (s *AppState) PruneExpiredToasts(now time.Time) {
 	before := len(s.Toasts)
 	s.Toasts = slices.DeleteFunc(s.Toasts, func(t Toast) bool {
-		return !t.ExpiresAt.IsZero() && now.After(t.ExpiresAt)
+		return t.expires() && now.After(t.ExpiresAt)
 	})
 	if len(s.Toasts) != before {
 		s.Touch(DomainToasts)
@@ -1664,6 +1745,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
 	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
 	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
+	s.Archived.removed++
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -1671,6 +1753,11 @@ func (s *AppState) RemoveThread(id string) {
 		delete(s.heldText, m.ID)
 	}
 	delete(s.textGaps, id)
+	if e := s.messageEdits[id]; e != nil {
+		e.drop()
+		delete(s.messageEdits, id)
+	}
+	s.endMessageReads(id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
@@ -2892,6 +2979,16 @@ func (s *AppState) ThreadHostOnline(threadID string) bool {
 	return ok && h.Status == protocol.HostStatusOnline
 }
 
+// RequestsListed reports whether a hub-wide list of requests, which couldn't ask
+// the failed hosts, has those of threadID. It isn't sure for an unknown thread.
+func (s *AppState) RequestsListed(threadID string, failed []string) bool {
+	th, ok := s.KnownThread(threadID)
+	if !ok {
+		return len(failed) == 0
+	}
+	return !s.hostUnreachable(th.HostID, failed)
+}
+
 // hostUnreachable reports whether hostID is in failed or is a known remote
 // host that is not online.
 func (s *AppState) hostUnreachable(hostID string, failed []string) bool {
@@ -3120,6 +3217,52 @@ func (s *AppState) OutdatedCLIUpdates() []protocol.CLIUpdateStatus {
 		}
 	}
 	return out
+}
+
+// AutoUpdatableCLIs are the outdated CLIs that the hub can update now.
+func (s *AppState) AutoUpdatableCLIs() []protocol.CLIUpdateStatus {
+	return slices.DeleteFunc(s.OutdatedCLIUpdates(), func(u protocol.CLIUpdateStatus) bool {
+		return u.Manual != "" || s.CLIUpdateBusy[s.CLIUpdateKey(u.HostID, u.Provider)]
+	})
+}
+
+// ManualCLICommand is the shell command that the user runs to update a CLI that
+// Nova doesn't update itself, or "" if there is none to give. u.Manual only
+// says why.
+func ManualCLICommand(u protocol.CLIUpdateStatus) string {
+	words := make([]string, len(u.Command))
+	for i, w := range u.Command {
+		if w == "" || strings.ContainsFunc(w, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_@%+=:,./-", r)
+		}) {
+			w = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+		}
+		words[i] = w
+	}
+	return strings.Join(words, " ")
+}
+
+// PushCLIUpdated tells what an update of the CLI called name has come to, by
+// what the hub found before and after it.
+func (s *AppState) PushCLIUpdated(name string, before, after protocol.CLIUpdateStatus) {
+	version := func(v string) string { return strings.TrimPrefix(strings.TrimSpace(v), "v") }
+	was, is, latest := version(before.Installed), version(after.Installed), version(after.Latest)
+	newer := ""
+	if after.Available && latest != "" {
+		newer = " v" + latest + " is available."
+	}
+	switch {
+	case is == "":
+		s.PushToast(ToastInfo, "CLI update finished", "The hub can't tell which version of "+name+" is installed now.")
+	case was == "", was == is && latest == "":
+		s.PushToast(ToastInfo, "CLI update finished", name+" is at v"+is+"."+newer)
+	case was != is:
+		s.PushToast(ToastSuccess, "CLI updated", name+" is at v"+is+"."+newer)
+	case after.Available:
+		s.PushToast(ToastWarning, "CLI not updated", name+" is still at v"+is+"."+newer)
+	default:
+		s.PushToast(ToastSuccess, "CLI up to date", name+" is at v"+is+".")
+	}
 }
 
 // UndismissedCLIUpdates returns cached CLIUpdateStatus entries with Available == true
@@ -3822,8 +3965,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		co := d.CommandOutput
-		s.CommandOutputs[co.ItemID] = appendLiveCommandOutput(s.CommandOutputs[co.ItemID], co.Chunk, co.Replace)
-		s.noteCommandOutput(tid, co.ItemID)
+		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Replace)
 
 	case protocol.DeltaRuntimeRequest:
 		if d.RuntimeRequest == nil {
@@ -3873,7 +4015,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 		gc := d.GitChange
 		for i := range s.Threads {
-			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.sameHost(s.Threads[i].HostID, d.HostID) {
+			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.SameHost(s.Threads[i].HostID, d.HostID) {
 				if gc.Branch != "" {
 					s.Threads[i].Branch = gc.Branch
 				}
@@ -4071,7 +4213,7 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at 
 				return m
 			}
 		}
-		messageID = s.nextID("msg")
+		messageID = unsavedMessageID("reply", s.nextID("msg"))
 	}
 	for i := range msgs {
 		if msgs[i].ID == messageID {

@@ -3,6 +3,7 @@ package thread
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -65,6 +66,33 @@ func TestUnsentMessagesWaitApartFromTheComposer(t *testing.T) {
 	}
 	if left := st.UnsentMessages["th"]; len(left) != 0 || len(be.sent) != 3 {
 		t.Fatalf("left %+v, sent %d", left, len(be.sent))
+	}
+}
+
+// Send again keeps what is known of the message's first try.
+func TestSendAgainRefusedAfterNoAnswer(t *testing.T) {
+	be := &recordingSendBackend{err: context.DeadlineExceeded}
+	st := state.NewAppState(be)
+	st.Sound.SetMuted(true)
+	st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
+		ChatView(st, "th")
+	}, 900, 700)
+	tt.Frame()
+	const review = "Review feedback (2 inline comments)\n\nFirst.\n\nWith it."
+	st.KeepUnsent("th", state.UnsentMessage{CommandID: "c", Text: review}, context.DeadlineExceeded)
+	be.err = protocol.NewRPCError(protocol.ErrCodeNotFound, "no such thread", false)
+	tt.Frame()
+	if err := tt.Click("Send again"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(be.sent) != 1 || be.sent[0].CommandID != "c" || be.sent[0].Text != review {
+		t.Errorf("sent %+v", be.sent)
+	}
+	if !tt.HasText("Not sent, or no answer came (1)") || len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, protocol.MayHaveArrived) {
+		t.Errorf("toasts %+v, texts=%q", st.Toasts, tt.Texts())
 	}
 }
 

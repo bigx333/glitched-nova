@@ -85,20 +85,27 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 	if err != nil {
 		return "", err
 	}
-	// A tool call doesn't outlive the run that made it.
-	if state == store.AnswerAwaited && (req.RunID == "" || req.RunID == thread.ActiveRunID) {
+	// A tool call doesn't outlive the run that made it, nor a stop.
+	if state == store.AnswerAwaited && (req.RunID == "" || req.RunID == thread.ActiveRunID && !e.stoppedTurnEnds(thread)) {
 		return store.AnswerAwaited, nil
 	}
 	return store.AnswerOwed, nil
 }
 
-// cardAnsweredLocked sends the stored answer on its way.
-func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeRequest, state store.AnswerState) {
+// cardAnsweredLocked sends the stored answer on its way, by the state that it
+// has now: the turn may have ended while it was stored.
+func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeRequest) {
+	ctx = context.WithoutCancel(ctx)
+	state, err := e.store.RequestAnswerState(ctx, req.ID)
+	if err != nil {
+		log.Printf("orchestrator: read the state of the answer to card %s: %v", req.ID, err)
+		state = store.AnswerAwaited // releaseAnswer looks again.
+	}
 	switch state {
 	case store.AnswerAwaited:
 		time.AfterFunc(e.answerCollectGrace, func() { e.releaseAnswer(req) })
 	case store.AnswerOwed:
-		_, _ = e.deliverAnswersLocked(context.WithoutCancel(ctx), req.ThreadID, answerSteers)
+		_, _ = e.deliverAnswersLocked(ctx, req.ThreadID, answerSteers)
 	}
 }
 
@@ -109,7 +116,8 @@ func (e *Engine) releaseAnswer(req protocol.RuntimeRequest) {
 	}
 	ctx := context.Background()
 	defer e.threadLocks.Lock(req.ThreadID)()
-	if moved, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed); err == nil && moved {
+	// The run's end may have moved it, but not every end delivers.
+	if _, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed); err == nil {
 		_, _ = e.deliverAnswersLocked(ctx, req.ThreadID, answerSteers)
 	}
 }
@@ -134,6 +142,12 @@ func (e *Engine) CollectRequest(ctx context.Context, p protocol.RequestCollectPa
 		return out, err
 	case answered:
 		runID := e.activeRun(req.ThreadID)
+		if runID == "" && req.RunID != "" {
+			// The turn that made the call is ending, and the call may be gone
+			// with it. That end sends the answer, or else releaseAnswer does.
+			_, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed)
+			break
+		}
 		if runID == "" { // Nothing that could confirm it.
 			out.Collected, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerDelivered)
 			break
@@ -296,27 +310,26 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 	if err != nil || thread.ActiveRunID != p.RunID {
 		return
 	}
-	left, err := e.store.UndeliveredAnswers(ctx, p.ThreadID, p.RunID)
+	claimed, err := e.store.ClaimAnswers(ctx, p.ThreadID, p.RunID)
 	if err != nil {
-		log.Printf("orchestrator: read card answers of thread %s: %v", p.ThreadID, err)
+		// They stay undelivered, for a later turn.
+		log.Printf("orchestrator: carry card answers of thread %s: %v", p.ThreadID, err)
 	}
 	var texts []string
-	var sent []sqlite.Statement
-	for _, req := range left {
+	var shown []sqlite.Statement
+	for _, req := range claimed {
 		if !dismissed(req) {
 			if _, err := e.answerMessage(ctx, thread, req, p.RunID); err != nil {
 				log.Printf("orchestrator: show answer to card %s: %v", req.ID, err)
 			}
 		}
 		texts = append(texts, cardAnswerText(req))
-		sent = append(sent, store.AnswerSentProjection(req.ID, p.RunID),
-			// A message from an earlier try is this run's now, not history.
-			sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, "ans_" + req.ID}})
+		// A message from an earlier try is this run's now, not history.
+		shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, "ans_" + req.ID}})
 	}
-	if len(sent) > 0 {
-		if _, err := e.store.WriteTx(ctx, sent); err != nil {
-			log.Printf("orchestrator: carry card answers of thread %s: %v", p.ThreadID, err)
-			return // They stay undelivered, for a later turn.
+	if len(shown) > 0 {
+		if _, err := e.store.WriteTx(ctx, shown); err != nil {
+			log.Printf("orchestrator: show card answers of thread %s: %v", p.ThreadID, err)
 		}
 		p.carried = strings.Join(texts, "\n\n")
 	}

@@ -1,11 +1,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -40,8 +42,9 @@ type hostSecretEntry struct {
 // hostSecretStore persists paired remote host bearer tokens and edge headers
 // in a 0600 atomic JSON file inside dataDir so credentials survive restarts.
 type hostSecretStore struct {
-	mu      sync.RWMutex
-	dataDir string
+	mu         sync.RWMutex
+	dataDir    string
+	tokenSaves map[string]uint64 // by host, see tokenSaved
 }
 
 func newHostSecretStore(dataDir string) *hostSecretStore {
@@ -124,30 +127,95 @@ func (hs *hostSecretStore) Lookup(hostID string) (string, map[string]string, str
 	return entry.Token, extra, entry.TokenHeader, nil
 }
 
-func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
+// update changes the entry of hostID, unless the saved ones can't be read:
+// writing then would lose the tokens of all other hosts.
+func (hs *hostSecretStore) update(hostID string, change func(*hostSecretEntry)) error {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" {
 		return nil
 	}
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
+	return hs.updateLocked(hostID, change)
+}
+
+func (hs *hostSecretStore) updateLocked(hostID string, change func(*hostSecretEntry)) error {
 	data, err := hs.readLocked()
 	if err != nil {
-		data = map[string]hostSecretEntry{}
+		return fmt.Errorf("read the hub's saved tokens: %w", err)
 	}
-	var extra map[string]string
-	if len(extraHeaders) > 0 {
-		extra = make(map[string]string, len(extraHeaders))
-		for k, v := range extraHeaders {
-			extra[k] = v
-		}
-	}
-	data[hostID] = hostSecretEntry{
-		Token:        strings.TrimSpace(token),
-		ExtraHeaders: extra,
-		TokenHeader:  strings.TrimSpace(tokenHeader),
-	}
+	entry := data[hostID]
+	change(&entry)
+	data[hostID] = entry
 	return hs.writeLocked(data)
+}
+
+// updateToken is update for a change of the token. It counts the ones that were
+// written, and returns the number of this one.
+func (hs *hostSecretStore) updateToken(hostID string, change func(*hostSecretEntry)) (uint64, error) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	if err := hs.updateLocked(hostID, change); err != nil {
+		return 0, err
+	}
+	return hs.tokenSaved(hostID), nil
+}
+
+func (hs *hostSecretStore) Save(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return nil
+	}
+	_, err := hs.updateToken(hostID, func(e *hostSecretEntry) {
+		e.Token = strings.TrimSpace(token)
+		e.ExtraHeaders, e.TokenHeader = maps.Clone(extraHeaders), strings.TrimSpace(tokenHeader)
+	})
+	return err
+}
+
+// saveToken is Save without a change of the headers. undo brings the old token
+// back, unless one was saved since, even the same, and says whether it did.
+func (hs *hostSecretStore) saveToken(hostID, token string) (undo func() (bool, error), err error) {
+	hostID = strings.TrimSpace(hostID)
+	var old string
+	mine, err := hs.updateToken(hostID, func(e *hostSecretEntry) {
+		old, e.Token = e.Token, strings.TrimSpace(token)
+	})
+	return func() (bool, error) {
+		hs.mu.Lock()
+		defer hs.mu.Unlock()
+		if hs.tokenSaves[hostID] != mine {
+			return false, nil
+		}
+		data, err := hs.readLocked()
+		if err != nil {
+			return false, err
+		}
+		entry := data[hostID]
+		entry.Token = old
+		data[hostID] = entry
+		if old == "" && len(entry.ExtraHeaders) == 0 && entry.TokenHeader == "" {
+			delete(data, hostID)
+		}
+		err = hs.writeLocked(data)
+		return err == nil, err
+	}, err
+}
+
+// tokenSaved counts the saves of a host's token. The caller holds mu.
+func (hs *hostSecretStore) tokenSaved(hostID string) uint64 {
+	if hs.tokenSaves == nil {
+		hs.tokenSaves = map[string]uint64{}
+	}
+	hs.tokenSaves[hostID]++
+	return hs.tokenSaves[hostID]
+}
+
+// saveEndpoint is Save without a change of the token.
+func (hs *hostSecretStore) saveEndpoint(hostID string, extraHeaders map[string]string, tokenHeader string) error {
+	return hs.update(hostID, func(e *hostSecretEntry) {
+		e.ExtraHeaders, e.TokenHeader = maps.Clone(extraHeaders), strings.TrimSpace(tokenHeader)
+	})
 }
 
 func (hs *hostSecretStore) Delete(hostID string) error {
@@ -165,7 +233,11 @@ func (hs *hostSecretStore) Delete(hostID string) error {
 		return nil
 	}
 	delete(data, hostID)
-	return hs.writeLocked(data)
+	if err := hs.writeLocked(data); err != nil {
+		return err
+	}
+	hs.tokenSaved(hostID)
+	return nil
 }
 
 // --- 27. host.* ---
@@ -240,6 +312,9 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
+		if p.Sandbox != nil {
+			p.Sandbox.ForkedFrom = "" // Only sandbox.fork says so.
+		}
 		h, err := s.hosts.AddHost(ctx, p)
 		if err != nil {
 			return nil, err
@@ -264,7 +339,8 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		if existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID}); gerr == nil {
+		existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID})
+		if gerr == nil {
 			if existing.Kind == protocol.HostKindSandbox {
 				if err := s.errIfCaptainsLinked(ctx, existing, p.KeepChats); err != nil {
 					return nil, err
@@ -292,6 +368,9 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 			return nil, err
 		}
 		s.forgetRemoteHost(p.ID)
+		if existing.Sandbox != nil {
+			s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, existing.Sandbox.SandboxID, protocol.HintScopes{HostID: p.ID})
+		}
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, p.ID, protocol.HintScopes{HostID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 
@@ -1167,6 +1246,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		savedSB.ForkedFrom = cmp.Or(existing.HostID, sandboxHostID(providerID, sandboxID))
 		savedHost := s.syncSandboxHostRecord(ctx, savedSB, ep, false, 0, hasToken)
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintInsert, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
 		if savedHost != nil {
@@ -1675,6 +1755,29 @@ func (s *Server) resolveSandboxTarget(
 			false,
 		)
 	}
+	if providerID == protocol.SandboxProviderDocker {
+		// Docker takes a container's name or a short ID too, but the hub's records,
+		// host IDs and locks go by the full ID.
+		usual := sandboxHostID(providerID, sandboxID)
+		h, herr := s.store.GetHost(ctx, usual)
+		of := protocol.Host{ID: usual, Sandbox: &protocol.HostSandboxMeta{ProviderID: providerID, SandboxID: sandboxID}}
+		onlyHost := hostID == "" && herr == nil && store.SameMachine(h, of)
+		inst, err := s.sandboxes.Get(ctx, providerID, sandboxID)
+		gone := isSandboxNotFound(err) || (err == nil && inst.ID == "")
+		switch {
+		case gone && !onlyHost:
+			// Not to be asked for again: another container can take the name.
+			return "", "", protocol.SandboxInstance{}, sandbox.ErrSandboxNotFound
+		case err != nil && !gone:
+			return "", "", protocol.SandboxInstance{}, err
+		case !gone && inst.ID != sandboxID:
+			return s.resolveSandboxTarget(ctx, providerID, inst.ID, hostID)
+		case onlyHost:
+			return s.resolveSandboxTarget(ctx, providerID, sandboxID, usual)
+		case (hostID != "" && hostID != usual) || !errors.Is(herr, store.ErrNotFound): // Of another machine.
+			return "", "", protocol.SandboxInstance{}, refuse(protocol.ErrCodeNotFound, "The sandbox %s is not on the machine %q.", sandboxID, firstString(hostID, usual))
+		}
+	}
 	// Not the caller's host ID, which could be another machine's.
 	return providerID, sandboxID, protocol.SandboxInstance{
 		ID:         sandboxID,
@@ -1772,6 +1875,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	if sb.SnapshotID != "" {
 		meta.SnapshotID = sb.SnapshotID
 	}
+	meta.ForkedFrom = cmp.Or(sb.ForkedFrom, meta.ForkedFrom)
 	if sb.DesktopURL != "" {
 		meta.DesktopURL = sb.DesktopURL
 	}
@@ -1863,13 +1967,14 @@ func applySandboxEndpointToHost(h *protocol.Host, ep sandbox.EndpointInfo) {
 
 // wakeSandboxHost is wired into hosts.Manager.Config.SandboxWaker so connecting
 // or proxying to a stopped sandbox host automatically starts the sandbox,
-// re-bootstraps novad when needed, and resolves its fresh novad endpoint.
-func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (protocol.Host, error) {
+// re-bootstraps novad when needed, and resolves its fresh novad endpoint. It
+// returns what this changes in the host's record.
+func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(*protocol.Host), error) {
 	if s.sandboxes == nil {
-		return protocol.Host{}, errors.New("sandbox registry unavailable")
+		return nil, errors.New("sandbox registry unavailable")
 	}
 	if host.Sandbox == nil || host.Sandbox.ProviderID == "" || host.Sandbox.SandboxID == "" {
-		return protocol.Host{}, errors.New("host is missing sandbox metadata")
+		return nil, errors.New("host is missing sandbox metadata")
 	}
 	if s.sandboxLifecycleLocks != nil {
 		unlock := s.sandboxLifecycleLocks.Lock(host.Sandbox.SandboxID)
@@ -1881,16 +1986,16 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
 		cancel()
 		if err == nil && health.Ready {
-			return host, nil
+			return func(*protocol.Host) {}, nil
 		}
 	}
 	inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, host.Sandbox)
 	if isSandboxNotFound(err) {
 		s.noteSandboxGone(ctx, host)
-		return protocol.Host{}, s.errIfMachineDeleted(host.ID)
+		return nil, cmp.Or(s.errIfMachineDeleted(host.ID), err)
 	}
 	if err != nil {
-		return protocol.Host{}, err
+		return nil, err
 	}
 	inst.HostID = host.ID
 	if inst.ProviderID == "" {
@@ -1904,7 +2009,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	}
 	inst, err = s.waitForSandboxRunning(ctx, host.Sandbox.ProviderID, inst, 90*time.Second)
 	if err != nil {
-		return protocol.Host{}, err
+		return nil, err
 	}
 	resumedAt := time.Now().UTC()
 
@@ -1916,41 +2021,36 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 			aerr = fmt.Errorf("sandbox adapter %s unavailable", inst.ProviderID)
 		}
 		if aerr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, aerr)
+			return nil, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, aerr)
 		}
 		creds, cerr := s.sandboxes.ResolvedCreds(ctx, inst.ProviderID)
 		if cerr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %w", inst.ID, cerr)
+			return nil, fmt.Errorf("sandbox %s started, but failed to resolve credentials: %w", inst.ID, cerr)
 		}
 		remoteTok, terr := s.sandboxToken(host.ID)
 		if terr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
+			return nil, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, terr)
 		}
 		bootEP, berr := sandbox.BootstrapNovadWithEnv(ctx, adapter, creds, inst, s.cfg.NovadBinaryPath, remoteTok, sandbox.DefaultNovadPort, s.sandboxBootstrapEnv())
 		if berr != nil {
-			return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, berr)
+			return nil, fmt.Errorf("sandbox %s started, but failed to set up novad: %w", inst.ID, berr)
 		}
 		ep = bootEP
 		hasEP = true
-		host.HasToken = true
 		if s.hostSecrets != nil {
 			if serr := s.hostSecrets.Save(host.ID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
-				return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to save its token: %w", inst.ID, serr)
+				return nil, fmt.Errorf("sandbox %s started, but failed to save its token: %w", inst.ID, serr)
 			}
 		}
 	}
 	if !hasEP {
 		resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultNovadPort)
 		if eperr != nil {
-			return protocol.Host{}, eperr
+			return nil, eperr
 		}
 		ep = resolvedEP
 		if s.hostSecrets != nil && (len(resolvedEP.Headers) > 0 || resolvedEP.TokenHeader != "") {
-			tok := ""
-			if existingTok, _, _, lerr := s.hostSecrets.Lookup(host.ID); lerr == nil {
-				tok = existingTok
-			}
-			_ = s.hostSecrets.Save(host.ID, tok, resolvedEP.Headers, resolvedEP.TokenHeader)
+			_ = s.hostSecrets.saveEndpoint(host.ID, resolvedEP.Headers, resolvedEP.TokenHeader)
 		}
 	}
 
@@ -1961,12 +2061,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		inst.WSURL = ep.WSURL
 	}
 	if _, err := s.store.UpdateSandbox(ctx, inst); err != nil {
-		return protocol.Host{}, err
+		return nil, err
 	}
 
-	applySandboxEndpointToHost(&host, ep)
-	host.Sandbox.SandboxState = inst.State
-	host.Status = protocol.HostStatusConnecting
 	now := time.Now().UTC()
 	s.touchSandboxActivity(host.ID, now)
 	if inst.ProviderID == protocol.SandboxProviderBoat && boatTTL > 0 {
@@ -1986,7 +2083,15 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	}
 
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, inst.ID, protocol.HintScopes{HostID: host.ID})
-	return host, nil
+	return func(h *protocol.Host) {
+		applySandboxEndpointToHost(h, ep)
+		h.HasToken = h.HasToken || hasEP
+		h.Status = protocol.HostStatusConnecting
+		if h.Sandbox != nil {
+			// Who looked at it meanwhile could not know that novad was starting.
+			h.Sandbox.SandboxState, h.Sandbox.NeedsBootstrap = inst.State, h.Sandbox.NeedsBootstrap && !hasEP
+		}
+	}, nil
 }
 
 func isEphemeralSandboxHost(h protocol.Host) bool {
@@ -3018,8 +3123,9 @@ func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protoco
 				continue
 			}
 			th.HostID = h.ID
-			s.rememberRemoteThreadInfo(th, h.ID)
-			out = append(out, th)
+			if s.rememberRemoteThreadInfo(th, h.ID) {
+				out = append(out, th)
+			}
 		}
 	}
 	return append(out, s.keptThreads(ctx)...)
@@ -3065,38 +3171,6 @@ func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 	return s.notAskedYet(ctx, out)
 }
 
-func (s *Server) rememberRemoteThread(threadID, hostID string) {
-	if threadID == "" || !s.isRemoteHost(hostID) {
-		return
-	}
-	s.remoteIndexMu.Lock()
-	s.remoteThreads[threadID] = hostID
-	if meta, ok := s.remoteThreadMeta[threadID]; ok {
-		meta.HostID = hostID
-		s.remoteThreadMeta[threadID] = meta
-	}
-	s.remoteIndexMu.Unlock()
-}
-
-func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) {
-	if th.ID == "" || !s.isRemoteHost(hostID) {
-		return
-	}
-	s.remoteIndexMu.Lock()
-	s.remoteThreads[th.ID] = hostID
-	// Some proxy replies only include the fields changed by the RPC.
-	prev := s.remoteThreadMeta[th.ID]
-	if th.Kind == "" {
-		th.Kind = prev.Kind
-	}
-	if strings.TrimSpace(th.Title) == "" {
-		th.Title = prev.Title
-	}
-	th.HostID = hostID
-	s.remoteThreadMeta[th.ID] = th
-	s.remoteIndexMu.Unlock()
-}
-
 func (s *Server) isRemoteCaptainCached(threadID string) bool {
 	if threadID == "" {
 		return false
@@ -3118,6 +3192,8 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 		delete(s.remoteThreads, threadID)
 		delete(s.remoteThreadMeta, threadID)
 	}
+	delete(s.disputedThreads, threadID)
+	delete(s.threadRoutes, threadID)
 	for id, owner := range s.remoteVisuals {
 		if owner.threadID == threadID && owner.hostID == hostID {
 			delete(s.remoteVisuals, id)
@@ -3145,6 +3221,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 			delete(s.remoteThreads, id)
 		}
 	}
+	maps.DeleteFunc(s.threadRoutes, func(_, way string) bool { return way == hostID })
 	for id, meta := range s.remoteThreadMeta {
 		if meta.HostID == hostID {
 			delete(s.remoteThreadMeta, id)
@@ -3295,25 +3372,26 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	if captain, err := s.store.RemoteCaptain(ctx, threadID); err == nil {
 		return captain.HostID
 	}
-	if cached := s.knownRoute(ctx, s.remoteThreads, threadID); cached != "" {
-		return cached
+	s.remoteIndexMu.RLock()
+	owner := s.remoteThreads[threadID]
+	s.remoteIndexMu.RUnlock()
+	if owner == "" {
+		var err error
+		if owner, err = s.store.RecordedThreadHost(ctx, threadID); err != nil {
+			return ""
+		}
+		if owner != "" {
+			s.rememberRemoteThread(threadID, owner)
+		}
 	}
-	if hostID := s.deletedThreadHost(ctx, threadID); hostID != "" {
+	if owner != "" {
+		return s.unlessPassed(ctx, owner)
+	}
+	if way := s.knownRoute(ctx, s.threadRoutes, threadID); way != "" {
+		return way
+	}
+	if hostID := s.findThread(ctx, threadID); hostID != "" {
 		return hostID
-	}
-	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
-		if err != nil || cli == nil {
-			continue
-		}
-		if th, err := cli.ThreadGet(ctx, threadID); err == nil {
-			if th != nil {
-				s.rememberRemoteThreadInfo(*th, h.ID)
-			} else {
-				s.rememberRemoteThread(threadID, h.ID)
-			}
-			return h.ID
-		}
 	}
 	for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
 		if th.ID == threadID && th.HostID != "" {
@@ -3628,6 +3706,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 					s.freshSandboxes.Delete(deletedHostID)
 				}
 				s.forgetRemoteThread(deletedHostID, deletedThreadID)
+				cp = s.threadGone(context.Background(), cp)
 			}
 		} else {
 			if isActiveRemoteRealtimeHint(&cp) && s.isRemoteHost(cp.Scopes.HostID) {
@@ -3704,6 +3783,12 @@ func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, p
 		s.touchSandboxActivityForMethod(hostID, method)
 		if err := emit(raw); err != nil {
 			return err
+		}
+		// The host stops when too much is unacknowledged, and the viewer
+		// acknowledges to the hub alone. emit waits for the viewer. An error
+		// means that the host is gone; what it sent before is still to come.
+		if hasOutputWindow(method) {
+			_ = stream.Ack(1)
 		}
 	}
 }

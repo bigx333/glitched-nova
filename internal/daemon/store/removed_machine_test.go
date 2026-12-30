@@ -210,6 +210,9 @@ func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
 	if err := s.ForgetEmptyMachine(ctx, m); !errors.Is(err, ErrNotFound) {
 		t.Errorf("forget a machine with chats: %v", err)
 	}
+	if err := s.moveRecord(ctx, "moves", "fork"); err != nil {
+		t.Fatal(err)
+	}
 	copyOf("fork", "moves", "On the fork")
 	page := protocol.MessageListParams{ThreadID: "moves"}
 	if err := s.UpsertRemoteThreadHistoryCache(ctx, "fork", page, protocol.MessageListResult{
@@ -242,6 +245,14 @@ func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
 	}
 }
 
+// moveRecord has the fork of a machine take over a thread, whether or not the
+// machine's own is still there. A mere claim doesn't.
+func (s *Store) moveRecord(ctx context.Context, threadID, hostID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `INSERT INTO remote_threads_replica (thread_id, host_id, updated_at) VALUES (?, ?, 0)
+		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id`, Args: []any{threadID, hostID}}})
+	return err
+}
+
 // A copy can move to a fork after the chats to delete were listed.
 func TestDeleteKeptChatsWhileOneMoves(t *testing.T) {
 	ctx := context.Background()
@@ -262,7 +273,11 @@ func TestDeleteKeptChatsWhileOneMoves(t *testing.T) {
 		fork := m.HostID + "-fork"
 		var moved error
 		var wg sync.WaitGroup
-		wg.Go(func() { moved = s.UpsertRemoteThreadReplicaMeta(ctx, fork, seen[9]) })
+		wg.Go(func() {
+			if moved = s.moveRecord(ctx, seen[9].ID, fork); moved == nil {
+				moved = s.UpsertRemoteThreadReplicaMeta(ctx, fork, seen[9])
+			}
+		})
 		err := s.DeleteKeptChats(ctx, m)
 		wg.Wait()
 		if err != nil {
@@ -613,5 +628,84 @@ func TestDeleteSandboxLeavesTheOneOfAnotherProvider(t *testing.T) {
 	}
 	if account, _, err := s.SandboxLogin(ctx, "same"); account != "" || err != nil {
 		t.Errorf("the login stays after the last machine: %q, %v", account, err)
+	}
+}
+
+// The record of a sandbox goes with its host, but not with another host of the
+// same sandbox, and work that began before doesn't bring it back.
+func TestDeleteHostTakesItsSandboxRecord(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	sb := protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderBoat, HostID: "h"}
+	if _, err := s.AddSandbox(ctx, sb, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"h", "twin"} {
+		if _, err := s.UpsertHost(ctx, protocol.Host{ID: id, Name: id, Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: "sb"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := s.SandboxRemovals()
+	if err := s.DeleteHost(ctx, "twin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetSandbox(ctx, "sb"); err != nil {
+		t.Errorf("the record went with another host: %v", err)
+	}
+	late := sb
+	late.HostID = "twin"
+	if _, err := s.AddSandbox(ctx, late, since); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a late stop of the removed host took the record: %v", err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, since); err != nil {
+		t.Errorf("work on the sandbox of the other host: %v", err)
+	}
+	if err := s.DeleteHost(ctx, "h"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetSandbox(ctx, "sb"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the record stayed: %+v, %v", got, err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, since); !errors.Is(err, ErrNotFound) {
+		t.Errorf("older work brought it back: %v", err)
+	}
+	if err := s.DeleteHost(ctx, "h"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted twice: %v", err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); err != nil {
+		t.Errorf("found again: %v", err)
+	}
+}
+
+// host.add makes a host without the record of its sandbox. A list that began
+// before the host was removed must not bring it back.
+func TestDeleteHostWithoutARecordStaysGone(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	sb := protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderDocker, HostID: "h"}
+	host := protocol.Host{ID: "h", Name: "h", Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: " sb "}}
+	if _, err := s.UpsertHost(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	since := s.SandboxRemovals()
+	if err := s.DeleteHost(ctx, "h"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, since); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an older list made the record: %v", err)
+	}
+	if _, err := s.SaveSandboxHost(ctx, host, "sb"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("and the host: %v", err)
+	}
+	if _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); err != nil {
+		t.Errorf("a newer list: %v", err)
 	}
 }

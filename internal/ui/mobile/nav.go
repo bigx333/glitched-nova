@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/egoist/mygo"
@@ -26,10 +27,16 @@ func (p place) root() bool {
 	return p.page == PageRef{} && p.issue == "" && p.thread == "" && !p.composing
 }
 
+// shows says that the place is a page of the thread, with nothing over it.
+func (p place) shows(threadID string) bool {
+	return p.page.thread() == threadID && p.issue == "" && p.thread == "" && !p.composing
+}
+
 type visited struct {
 	place
 	scroll *ui.ScrollState
 	picks  draftPicks // of a new chat
+	put    bool       // its chat was archived already, and said so
 }
 
 // newChat says that the place is the screen of a new chat.
@@ -70,7 +77,7 @@ func (s *Shell) followPlace(st *state.AppState) {
 		if (was.thread != "" || was.last != "") && scroll != nil && scroll.Y() >= scroll.MaxY()-1 {
 			scroll = nil // a chat left at its end opens there, with what is new
 		}
-		s.trail = append(s.trail, visited{was, scroll, picks})
+		s.trail = append(s.trail, visited{was, scroll, picks, s.seen != "" && s.seen == cmp.Or(was.thread, was.last)})
 	}
 }
 
@@ -119,12 +126,15 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 		s.trail = s.trail[:len(s.trail)-1]
 		if last.thread != "" {
 			id := st.LaunchedThread(last.thread)
-			if id == "" || state.IsPendingLaunchID(id) && st.PendingLaunch(id) == nil || archived(id) {
+			if id == "" || state.IsPendingLaunchID(id) && st.PendingLaunch(id) == nil || archived(id) && !last.put {
 				continue // the launch was dismissed, or the chat put away
 			}
 			last.thread = id
 		}
-		if archived(last.last) {
+		if pg := findPage(last.page.Key); last.page.ID != "" && pg != nil && pg.HasItem != nil && !pg.HasItem(st, s, last.page.ID) {
+			continue // it was removed, or the form is done
+		}
+		if archived(last.last) && !last.put {
 			last.last = ""
 		}
 		if last.tab == TabChat && last.root() {
@@ -149,9 +159,36 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	s.touch()
 }
 
-// forgetThread drops a deleted chat from the way back.
+// forgetThread drops a deleted chat and its pages from the way back, and leaves
+// such a page if it is shown.
 func (s *Shell) forgetThread(st *state.AppState, id string) {
-	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return id != "" && st.LaunchedThread(v.thread) == id })
+	if id == "" {
+		return
+	}
+	if s.LastThreadID == id {
+		s.LastThreadID = ""
+	}
+	s.followPlace(st)
+	for i := range s.trail {
+		if s.trail[i].last == id {
+			s.trail[i].last = "" // The Chat tab has a new chat.
+		}
+	}
+	shown := s.at.shows(id)
+	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return st.LaunchedThread(v.thread) == id || v.shows(id) })
+	if shown {
+		s.goBack(st)
+	}
+	// What was opened over such a page stays, without the page under it.
+	for i := range s.trail {
+		if s.trail[i].page.thread() == id {
+			s.trail[i].page = PageRef{}
+		}
+	}
+	if s.at.page.thread() == id {
+		s.at.page, s.Page = PageRef{}, PageRef{}
+		s.pageSig.Set(s.Page)
+	}
 }
 
 // leaveThread leaves a chat that was archived or deleted, if it is shown.
