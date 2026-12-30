@@ -90,11 +90,11 @@ func TestConnectEndsWithItsCallerWhenTheMachineStalls(t *testing.T) {
 	if _, err := mgr.Connect(ctx, "box"); err != nil {
 		t.Fatal(err)
 	}
-	cancel()
-	peer, err := mgr.PeerClient(t.Context(), "box")
+	peer, err := mgr.PeerClient(ctx, "box") // Afterwards, this could connect anew.
 	if err != nil {
 		t.Fatal(err)
 	}
+	cancel()
 	if _, err := peer.ProjectCreate(t.Context(), protocol.ProjectCreateParams{Name: "app", RootPath: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}

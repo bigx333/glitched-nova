@@ -1402,25 +1402,28 @@ func (m *Manager) ConnectedPeerClient(hostID string) *client.Client {
 	return pc.client
 }
 
-// currentURL is where host answers now, without opening a tunnel to it.
-func (m *Manager) currentURL(host protocol.Host) (string, *peerConn, error) {
+// currentRoute is where host answers now and the headers for it, without opening
+// a tunnel to it. While it is connected at another address, that one counts.
+func (m *Manager) currentRoute(host protocol.Host) (cfg protocol.BootstrapConfig, pc *peerConn, err error) {
 	m.mu.RLock()
-	pc := m.peers[host.ID]
+	pc = m.peers[host.ID]
 	m.mu.RUnlock()
-	if pc != nil && pc.client.State() == client.StateConnected {
-		return pc.client.BootstrapConfig().HTTPURL, pc, nil
-	}
 	if host.Transport != protocol.HostTransportSSH {
-		httpURL, _, err := resolveEndpoints(host)
-		return httpURL, pc, err
+		cfg.HTTPURL, _, err = resolveEndpoints(host)
+	} else if existing, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(existing.HTTPURL) != "" {
+		cfg.HTTPURL = existing.HTTPURL
+	} else {
+		err = errors.New("hosts: ssh tunnel not connected")
 	}
-	if pc != nil && strings.TrimSpace(pc.httpURL) != "" {
-		return pc.httpURL, pc, nil
+	if pc != nil && pc.client.State() == client.StateConnected {
+		if used := pc.client.BootstrapConfig(); used.HTTPURL != cfg.HTTPURL {
+			return used, pc, nil
+		}
 	}
-	if existing, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(existing.HTTPURL) != "" {
-		return existing.HTTPURL, pc, nil
+	if err == nil {
+		_, cfg.ExtraHeaders, cfg.TokenHeader, err = m.lookupSecret(host.ID, host)
 	}
-	return "", pc, errors.New("hosts: ssh tunnel not connected")
+	return cfg, pc, err
 }
 
 // VerifiedEndpoint returns where hostID answers now and how to send it a token,
@@ -1430,14 +1433,12 @@ func (m *Manager) VerifiedEndpoint(ctx context.Context, hostID string) (httpURL 
 	if err != nil {
 		return "", nil, "", err
 	}
-	if httpURL, _, err = m.currentURL(host); err != nil {
+	cfg, _, err := m.currentRoute(host)
+	if err != nil {
 		return "", nil, "", err
 	}
-	if _, extraHeaders, tokenHeader, err = m.lookupSecret(host.ID, host); err != nil {
-		return "", nil, "", err
-	}
-	_, _, err = m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders, tokenHeader)
-	return httpURL, extraHeaders, tokenHeader, err
+	_, _, err = m.verifyRemoteIdentity(ctx, host, cfg.HTTPURL, cfg.ExtraHeaders, cfg.TokenHeader)
+	return cfg.HTTPURL, cfg.ExtraHeaders, cfg.TokenHeader, err
 }
 
 // ProbeHostHealth probes GET /healthz on hostID without opening a WebSocket
@@ -1475,13 +1476,12 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 		return protocol.HealthStatus{}, errors.New("hosts: sandbox host is stopped")
 	}
 
-	httpURL, pc, err := m.currentURL(host)
+	cfg, pc, err := m.currentRoute(host)
 	if err != nil {
 		return protocol.HealthStatus{}, err
 	}
 
-	_, extraHeaders, tokenHeader, _ := m.lookupSecret(host.ID, host)
-	health, latencyMs, err := probeHealthzWithHeaders(probeCtx, m.httpClient, httpURL, host.TLSRequired, edgeHeaders(host, extraHeaders, tokenHeader))
+	health, latencyMs, err := probeHealthzWithHeaders(probeCtx, m.httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg.ExtraHeaders, cfg.TokenHeader))
 	if err != nil {
 		return protocol.HealthStatus{}, err
 	}
