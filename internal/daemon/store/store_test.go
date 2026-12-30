@@ -2327,7 +2327,7 @@ func TestOldWaitingErrorsAreReplaced(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)
 	raw := `Get "https://x.example/healthz?_token=s3cret": EOF`
-	for _, m := range [][3]string{{"asleep", "h", raw}, {"deleted", "gone", raw}, {"waits", "h", ""}} {
+	for _, m := range [][3]string{{"asleep", "h", raw}, {"deleted", "gone", raw}, {"waits", "h2", ""}} {
 		if err := s.AddWaitingMessage(ctx, WaitingMessage{HostID: m[1], Params: protocol.MessageSendParams{ThreadID: m[0], CommandID: m[0]}}); err != nil {
 			t.Fatal(err)
 		}
@@ -2350,7 +2350,7 @@ func TestOldWaitingErrorsAreReplaced(t *testing.T) {
 			t.Errorf("%s: %+v %v", id, m, err)
 		}
 	}
-	if threads, err := s.RetryWaitingMessages(ctx, "h", ""); err != nil || len(threads) != 2 {
+	if threads, err := s.RetryWaitingMessages(ctx, "h", ""); err != nil || len(threads) != 1 {
 		t.Errorf("once online, %q wait %v", threads, err)
 	}
 }

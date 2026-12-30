@@ -255,9 +255,9 @@ func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sen
 			slog.Error("messages waiting for a machine", "host", m.HostID, "err", err)
 		}
 	case tries <= len(w.pauses):
-		pause = w.pauses[tries-1]
+		pause, news = w.pauses[tries-1], w.news[m.HostID]
 	}
-	return pause, w.news[m.HostID]
+	return pause, news
 }
 
 const (
