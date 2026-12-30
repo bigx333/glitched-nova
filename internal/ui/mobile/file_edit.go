@@ -187,20 +187,12 @@ func (u *filesUI) save(st *state.AppState, d *editedFile, moved func(to fileAt))
 		u.write(st, key, "Save failed", panes.CreateFile(st, d.at.thread, host, root, text, names...), func(made panes.WrittenFile) {
 			to := fileAt{thread: d.at.thread, path: made.Path, file: true}
 			st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+to.path)
-			// The copy can be open already, and so can another text of this file.
-			c, now := u.open[to.key()], d.Buffer.String()
-			if u.open[key] != d || now != was && c != nil && (c.Modified() || c.Base != made.SHA256) {
-				return
+			// What was typed since stays here, unsaved, and so does what is open of
+			// the copy already.
+			if u.open[key] == d && d.Buffer.String() == was {
+				delete(u.open, key)
+				moved(to)
 			}
-			if c == nil {
-				c = &editedFile{OpenFile: drive.OpenFile{Buffer: fileBuffer(to.path, text), Base: made.SHA256}, at: to, from: from, root: root}
-				u.open[to.key()] = c
-			}
-			if now != was {
-				c.Buffer.Set(now) // What was typed since goes along, unsaved.
-			}
-			delete(u.open, key)
-			moved(to)
 		}, func() {
 			st.PushToast(state.ToastError, "Save failed", "There are files of all the names that were tried.")
 		})

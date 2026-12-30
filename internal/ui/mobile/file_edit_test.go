@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"testing"
@@ -105,7 +106,15 @@ func TestThreadsFileHasChanged(t *testing.T) {
 		if hub.files[name] != "theirs" || hub.files["docs/plan-2.md"] != "another" || hub.files["docs/plan-3.md"] != "mine" {
 			t.Errorf("the files are %q, %q and %q", hub.files[name], hub.files["docs/plan-2.md"], hub.files["docs/plan-3.md"])
 		}
-		if d := unsavedFile(sh, "docs/plan-3.md"); sh.shownFile().path != "docs/plan-3.md" || d == nil || d.Buffer.String() != "mine, and more" || unsavedFile(sh, name) != nil {
+		// What was typed since is in no file yet, so it stays.
+		if d := unsavedFile(sh, name); sh.shownFile().path != name || d == nil || d.Buffer.String() != "mine, and more" {
+			t.Fatalf("shows %+v", sh.shownFile())
+		}
+		hub.saving = nil
+		press(t, tt, "Save")
+		st.Modal.OnAlt()
+		advanceFrames(tt, 200*time.Millisecond)
+		if sh.shownFile().path != "docs/plan-4.md" || hub.files["docs/plan-4.md"] != "mine, and more" || unsavedFile(sh, name) != nil {
 			t.Errorf("shows %+v", sh.shownFile())
 		}
 		if f = openThreadFile(tt, sh, name); f.code.Buffer.String() != "theirs" {
@@ -223,7 +232,7 @@ func TestCopyThatIsOpenAlready(t *testing.T) {
 	for _, tc := range []struct{ first, copy, wantFirst, wantCopy string }{
 		{"mine", "typed in the copy", "", "typed in the copy"},
 		{"mine, and more", "typed in the copy", "mine, and more", "typed in the copy"},
-		{"mine, and more", "", "", "mine, and more"},
+		{"mine, and more", "", "mine, and more", ""},
 	} {
 		hub, st, sh, tt := filesPhone(t)
 		f := openThreadFile(tt, sh, name)
@@ -245,9 +254,34 @@ func TestCopyThatIsOpenAlready(t *testing.T) {
 			}
 			return ""
 		}
-		if text(name) != tc.wantFirst || text(second) != tc.wantCopy || c.code.Buffer.String() != tc.wantCopy {
+		if text(name) != tc.wantFirst || text(second) != tc.wantCopy || c.code.Buffer.String() != cmp.Or(tc.wantCopy, "mine") {
 			t.Errorf("%+v: unsaved are %q and %q, and it shows %q", tc, text(name), text(second), c.code.Buffer.String())
 		}
+	}
+}
+
+// The copy of a crew thread's file can have the name of one of its thread's, which
+// is open and has the same text. What is typed doesn't go to that one.
+func TestCopyBesideACrewFile(t *testing.T) {
+	const name, second = "docs/crew.md", "docs/crew-2.md"
+	hub, st, sh, tt := filesPhone(t)
+	hub.crew = map[string]string{name: "text"}
+	hub.files[second] = "mine"
+	st.Threads = append(st.Threads, protocol.Thread{ID: "crew-1", ParentThreadID: "th-1", Title: "Crew", HostID: st.Threads[0].HostID, WorktreePath: crewFolder})
+	st.Touch(state.DomainThreads)
+	openThreadFile(tt, sh, second)
+	f := openThreadFile(tt, sh, name)
+	typeIn(tt, f, "mine")
+	hub.crew[name] = "theirs"
+	press(t, tt, "Save")
+	hub.saving = func() { f.code.Buffer.Set("mine, and more") }
+	st.Modal.OnAlt()
+	advanceFrames(tt, 200*time.Millisecond)
+	if d := unsavedFile(sh, name); hub.crew[second] != "mine" || d == nil || d.Buffer.String() != "mine, and more" || d.root != crewFolder {
+		t.Errorf("the copy is %q, unsaved is %+v", hub.crew[second], d)
+	}
+	if d := unsavedFile(sh, second); d != nil {
+		t.Errorf("the thread's own file has %q", d.Buffer.String())
 	}
 }
 

@@ -6,6 +6,7 @@ package workspace
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -585,12 +586,12 @@ type pathLocks struct {
 }
 
 type pathLock struct {
-	sync.Mutex
+	turn  chan struct{} // has room for one
 	users int
 }
 
-// lock waits until no one else has path, and returns what gives it back.
-func (l *pathLocks) lock(path string) (unlock func()) {
+// lock waits until no one else has path, or ctx ends, and returns what gives it back.
+func (l *pathLocks) lock(ctx context.Context, path string) (unlock func(), err error) {
 	path = strings.ToLower(path) // which can be the same file
 	l.mu.Lock()
 	if l.held == nil {
@@ -598,20 +599,29 @@ func (l *pathLocks) lock(path string) (unlock func()) {
 	}
 	p := l.held[path]
 	if p == nil {
-		p = &pathLock{}
+		p = &pathLock{turn: make(chan struct{}, 1)}
 		l.held[path] = p
 	}
 	p.users++
 	l.mu.Unlock()
-	p.Lock()
-	return func() {
-		p.Unlock()
+	leave := func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if p.users--; p.users == 0 {
 			delete(l.held, path)
 		}
 	}
+	select {
+	case p.turn <- struct{}{}:
+		unlock = func() { <-p.turn; leave() }
+	case <-ctx.Done():
+		unlock = leave
+	}
+	if ctx.Err() != nil { // also if both came at once
+		unlock()
+		return nil, ctx.Err()
+	}
+	return unlock, nil
 }
 
 // WriteFile writes UTF-8 content to rootPath/relPath atomically, optionally
@@ -627,7 +637,11 @@ func (f *FS) WriteFile(ctx context.Context, rootPath, relPath, content, expected
 
 	// Of two writes that began from the same version, the second must see the
 	// first, so nothing comes between the check and the rename.
-	defer writing.lock(abs)()
+	unlock, err := writing.lock(cmp.Or(ctx, context.Background()), abs)
+	if err != nil {
+		return protocol.FSWriteResult{}, err
+	}
+	defer unlock()
 
 	// Optimistic concurrency check against existing file SHA-256.
 	if expectedSHA != "" {
