@@ -344,21 +344,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		})
 	}
 
-	compactThread := func() {
-		st.PushToast(state.ToastInfo, "Compacting the context", "The agent summarizes earlier turns. This may take a few minutes.")
-		runBackend(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodThreadCompact, protocol.ThreadCompactParams{
-				ThreadID: threadID,
-			}, nil)
-		}, func(err error) {
-			if err != nil {
-				st.PushToast(state.ToastError, "The context wasn't compacted", err.Error())
-				return
-			}
-			ts.History.Reload()
-			st.PushToast(state.ToastInfo, "Context compacted", "Earlier turns summarized.")
-		})
-	}
+	compactThread := func() { st.CompactThread(threadID, ts.History.Reload) }
 
 	forkCurrentThread := func() {
 		forkThread(st, threadID, "")

@@ -24,6 +24,7 @@ type phonePullHub struct {
 	diffs    int   // how often it was asked for them
 	done     []any // the changes it was asked for
 	fail     error
+	during   func() // runs while it posts a comment or opens a pull request
 }
 
 func (h *phonePullHub) ListPulls(context.Context, protocol.PRListParams) (protocol.PRListResult, error) {
@@ -58,8 +59,19 @@ func (h *phonePullHub) Call(ctx context.Context, method string, params, result a
 				}
 			}
 		}
+	case protocol.PRCreateParams:
+		h.done = append(h.done, p)
+		made := protocol.PullRequest{ID: "acme/capy-swarm#50", Number: 50, Title: p.Title, RepoFullName: "acme/capy-swarm", State: protocol.PullStateOpen}
+		h.pulls = append(h.pulls, made)
+		if h.during != nil {
+			h.during()
+		}
+		return copyJSON(made, result)
 	case protocol.PRMergeParams, protocol.PRActionParams, protocol.PRCommentParams, protocol.PRReviewParams, protocol.PRMarkViewedParams:
 		h.done = append(h.done, p)
+		if _, ok := p.(protocol.PRCommentParams); ok && h.during != nil {
+			h.during()
+		}
 		return nil
 	}
 	return h.mockMobileBackend.Call(ctx, method, params, result)
@@ -377,4 +389,46 @@ func TestPhonePullGuideAndChat(t *testing.T) {
 	if sh.ActiveThreadID == "" || perHub(sh, newPullsUI).chat.Peek() {
 		t.Fatalf("thread %q, sheet %v; texts=%q", sh.ActiveThreadID, perHub(sh, newPullsUI).chat.Peek(), tt.Texts())
 	}
+}
+
+func TestPhoneNewPull(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	st.Projects = append(st.Projects, protocol.Project{ID: "elsewhere", Name: "elsewhere"})
+	st.Projects[0].DefaultBranch = "trunk"
+	st.Touch(state.DomainData)
+	press(t, tt, "New pull request")
+	wantTexts(t, tt, "New pull request", "capy-swarm", "Create PR")
+	wantNoTexts(t, tt, "elsewhere") // It has no folder.
+	// The choice follows the projects.
+	projects := st.Projects
+	st.Projects = nil
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	if got := perHub(sh, newPullsUI).NewProject.Peek(); got != "" {
+		t.Errorf("without projects, %q is chosen", got)
+	}
+	st.Projects = projects
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Create PR")
+	if len(hub.done) != 0 {
+		t.Fatalf("one without a title was asked for: %+v", hub.done)
+	}
+	perHub(sh, newPullsUI).NewTitle.Set("Work offline")
+	tt.Frame()
+	hub.fail = errors.New("no commits")
+	press(t, tt, "Create PR")
+	wantTexts(t, tt, "Create PR failed")
+	if got := perHub(sh, newPullsUI).NewTitle.Peek(); got != "Work offline" || sh.Page.ID != pullPlace("", pullNew) {
+		t.Fatalf("the title is %q on %+v", got, sh.Page)
+	}
+	hub.fail = nil
+	press(t, tt, "Create PR")
+	want := protocol.PRCreateParams{RepoPath: st.Projects[0].RootPath, Title: "Work offline", HeadBranch: "HEAD", BaseBranch: "trunk"}
+	if got := hub.done[len(hub.done)-1]; got != want {
+		t.Fatalf("the hub was asked for %+v", got)
+	}
+	wantTexts(t, tt, "#50", "Work offline")
+	back(tt)
+	wantTexts(t, tt, "Pull requests", "Paste an image")
 }

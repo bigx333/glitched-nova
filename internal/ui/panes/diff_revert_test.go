@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -80,9 +81,24 @@ func TestRevertInTheDiff(t *testing.T) {
 	mu.Lock()
 	fail = protocol.NewRPCError(protocol.ErrCodeConflict, "moved", false)
 	mu.Unlock()
-	st.Toasts[0].OnAction()
+	undo := st.Toasts[0].OnAction
+	undo()
 	waitUntil(t, tt, "why it isn't undone", func() bool { return st.Toasts[len(st.Toasts)-1].Title == "File has changed" })
 	if got, _ := seen(); len(got) != 2 || got[1].Undo != "u1" || got[1].PatchSHA != "" {
 		t.Errorf("undo asks %+v", got)
+	}
+
+	// Undo may still be on the screen when the user has gone to another hub.
+	time.Sleep(50 * time.Millisecond) // The diff is loaded again after the answer.
+	tt.Frame()
+	st.ResetForHubSwitch()
+	_, before = seen()
+	undo()
+	if last := st.Toasts[len(st.Toasts)-1]; last.Title != "Undo failed" {
+		t.Errorf("on another hub, Undo says %+v", last)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got, n := seen(); len(got) != 2 || n != before {
+		t.Errorf("the other hub is asked %+v, and for %d diffs", got[2:], n-before)
 	}
 }

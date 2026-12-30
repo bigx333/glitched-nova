@@ -56,7 +56,8 @@ type State struct {
 	NewProject *ui.Signal[string]
 	autoBase   string // the base the project gave
 
-	sending state.InFlight
+	sending *state.InFlight
+	waits   bool // for its hub to be back: see ForReturn
 }
 
 func New() *State {
@@ -80,6 +81,7 @@ func New() *State {
 		NewBase:       ui.NewSignal("main"),
 		NewDraft:      ui.NewSignal(false),
 		NewProject:    ui.NewSignal(""),
+		sending:       &state.InFlight{},
 	}
 }
 
@@ -94,6 +96,17 @@ func (m *State) OnlyDrafts() *State {
 	return next
 }
 
+// ForReturn is OnlyDrafts for when the same hub is in use again. It also has the
+// form for a new pull request and what is on its way.
+func (m *State) ForReturn() *State {
+	m.waits = true
+	next := m.OnlyDrafts()
+	next.sending = m.sending
+	next.NewTitle, next.NewBody, next.NewHead, next.NewBase = m.NewTitle, m.NewBody, m.NewHead, m.NewBase
+	next.NewDraft, next.NewProject, next.autoBase = m.NewDraft, m.NewProject, m.autoBase
+	return next
+}
+
 // call asks the hub on screen. What comes back after a switch to another one
 // is dropped.
 func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) error, done func(err error)) {
@@ -101,10 +114,14 @@ func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) 
 	run(0, func(ctx context.Context) error { return work(ctx, hub) }, done)
 }
 
-// send is call for a change, unless the one named key is under way.
-func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, done func(err error)) {
+// send is InFlight.RunOnHub for something written. arrived runs once the hub has
+// it, also while the drafts wait for that hub: it must not be there to send again.
+func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, arrived func(), done func(err error)) {
 	hub, epoch := st.PinHub(), st.HubEpoch()
 	m.sending.Run(st, key, func(ctx context.Context) error { return work(ctx, hub) }, func(err error) {
+		if err == nil && (m.waits || epoch == st.HubEpoch()) {
+			arrived()
+		}
 		if epoch == st.HubEpoch() {
 			done(err)
 		}

@@ -134,7 +134,7 @@ func renderSubscriptionLimits(st *state.AppState, _ time.Time) {
 				if plan == "" && ok {
 					plan = rl.PlanLabel
 				}
-				theme.CardSurface(ui.Column().Key(key), p).
+				setSurface(ui.Column().Key(key)).
 					Style(s.Grow(1), s.Basis(260), s.Padding(theme.Space16), s.Gap(theme.Space12)).
 					Children(func() {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space8)).Children(func() {

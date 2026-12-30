@@ -50,7 +50,7 @@ func (ps *pullsUI) sheetOpen() bool { return ps.review.Peek() || ps.chat.Peek() 
 
 func (ps *pullsUI) onlyDrafts() any {
 	next := newPullsUI()
-	next.State = ps.OnlyDrafts()
+	next.State = ps.ForReturn()
 	return next
 }
 
@@ -191,7 +191,7 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 					renderPullRow(it, func() { s.openPage(pullsPage, it.id) })
 				}).Key("mobile-pulls-scroll").TrackScroll(s.screenScroll(st)).
 					PullToRefresh(ps.refreshing, refresh).
-					Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 24, ScreenMargin))
+					Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 96, ScreenMargin))
 			})
 		}, func() {
 			ui.ScrollView().Key("mobile-pulls-empty").PullToRefresh(ps.refreshing, refresh).
@@ -203,6 +203,7 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 					})
 				})
 		})
+		addButton("mobile-pulls-add", "New pull request", func() { s.openPage(pullsPage, pullPlace("", pullNew)) })
 	})
 }
 

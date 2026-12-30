@@ -138,3 +138,82 @@ func TestPreferencesAreSavedOnTheirHub(t *testing.T) {
 		t.Fatalf("b was sent %q and is taken to have %q, told %q", got, st.hubPrefs.UserName, told)
 	}
 }
+
+// folderHub refuses the folder "/bad", and answers when the test says so.
+type folderHub struct {
+	BaseBackend
+	asked chan string
+	free  chan struct{}
+}
+
+func (h folderHub) UpdateSettings(_ context.Context, p protocol.AppPreferences) (protocol.AppPreferences, error) {
+	h.asked <- "name " + p.UserName
+	<-h.free
+	return p, nil
+}
+
+func (h folderHub) SetWorktreeFolder(_ context.Context, folder string) error {
+	h.asked <- "folder " + folder
+	<-h.free
+	if folder == "/bad" {
+		return errors.New("not a folder")
+	}
+	return nil
+}
+
+// Settings changed while folders are on their way neither replace them nor
+// bring the old one back, and each folder is told its own answer (CAP-172).
+func TestWorktreeFolderIsSavedBesideOtherSettings(t *testing.T) {
+	hub := folderHub{asked: make(chan string, 8), free: make(chan struct{}, 8)}
+	st := NewAppState(hub)
+	answers := make(chan func(), 8)
+	st.asyncDispatch = func(fn func()) { answers <- fn }
+	st.ApplyHubPreferences(protocol.AppPreferences{WorktreeFolder: "/old"}, 0)
+	told := map[string]error{}
+	folder := func(f string) { st.SaveWorktreeFolder(f, func(err error) { told[f] = err }) }
+	name := func(n string) {
+		st.Preferences.UserName = n
+		st.SavePreferences(st.Preferences)
+	}
+	next := func(want string) {
+		t.Helper()
+		select {
+		case got := <-hub.asked:
+			if got != want {
+				t.Fatalf("the hub got %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the hub never got %q", want)
+		}
+	}
+
+	name("A")
+	next("name A")
+	folder("/new")
+	name("B")
+	folder("/bad")
+	name("C") // instead of B
+	for range 4 {
+		hub.free <- struct{}{}
+	}
+	next("folder /new")
+	next("name C")
+	next("folder /bad")
+	if st.Preferences.WorktreeFolder != "/old" || len(told) != 0 {
+		t.Fatalf("before the hub's answer: folder %q, told %v", st.Preferences.WorktreeFolder, told)
+	}
+	for range 4 {
+		select {
+		case apply := <-answers:
+			apply()
+		case <-time.After(5 * time.Second):
+			t.Fatal("an answer is missing")
+		}
+	}
+	if got := st.Preferences; got.WorktreeFolder != "/new" || got.UserName != "C" || st.hubPrefs.WorktreeFolder != "/new" {
+		t.Fatalf("folder %q, name %q, the hub is taken to have %q", got.WorktreeFolder, got.UserName, st.hubPrefs.WorktreeFolder)
+	}
+	if err, ok := told["/new"]; !ok || err != nil || told["/bad"] == nil || len(st.Toasts) != 1 {
+		t.Fatalf("told %v, toasts %+v", told, st.Toasts)
+	}
+}
