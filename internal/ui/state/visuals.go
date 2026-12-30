@@ -355,10 +355,8 @@ func (s *AppState) placeVisualFile(threadID, rawURL string) (string, error) {
 		th = &protocol.Thread{}
 	}
 	workspace, hostID := strings.TrimSpace(th.WorktreePath), strings.TrimSpace(th.HostID)
-	for _, pr := range s.Projects {
-		if pr.ID == th.ProjectID && th.ProjectID != "" {
-			workspace, hostID = firstNonEmptyString(workspace, pr.RootPath), firstNonEmptyString(hostID, pr.HostID)
-		}
+	if pr, ok := s.ProjectOfThread(th); ok {
+		workspace, hostID = firstNonEmptyString(workspace, pr.RootPath), firstNonEmptyString(hostID, pr.HostID)
 	}
 	if !s.IsLocalMacHost(hostID) {
 		return "", fmt.Errorf("%s is on another machine.", path)

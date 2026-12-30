@@ -43,22 +43,15 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodProjectList, p, &remote); err != nil {
 				return nil, err
 			}
+			s.recordOldCopies(ctx, hostID, remote.Projects)
 			for i := range remote.Projects {
 				remote.Projects[i].HostID = hostID
 				s.rememberRemoteProject(remote.Projects[i].ID, hostID)
 			}
 			return remote, nil
 		}
-		projects, err := s.store.ListProjects(ctx, p.IncludeArchived)
-		if err != nil {
-			return nil, err
-		}
-		for i := range projects {
-			if projects[i].HostID == "" {
-				projects[i].HostID = hosts.LocalHostIDAlias
-			}
-		}
 		var answered []string
+		var elsewhere []protocol.Project
 		if strings.TrimSpace(p.HostID) == "" {
 			answered = []string{}
 			for _, h := range s.onlineRemoteHosts(ctx) {
@@ -67,18 +60,32 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				rp.HostID = hosts.LocalHostIDAlias
 				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodProjectList, rp, &remote); perr == nil {
 					answered = append(answered, h.ID)
+					s.recordOldCopies(ctx, h.ID, remote.Projects)
 					for i := range remote.Projects {
 						remote.Projects[i].HostID = h.ID
 						s.rememberRemoteProject(remote.Projects[i].ID, h.ID)
 					}
-					projects = append(projects, remote.Projects...)
 					if !p.IncludeArchived {
 						s.keepSandboxProjects(ctx, h, remote.Projects)
 					}
+					elsewhere = append(elsewhere, remote.Projects...)
 				}
 			}
 		}
-		return protocol.ProjectListResult{Projects: projects, Answered: answered}, nil
+		// Read after the copies are recorded, so that it has them all as places.
+		all, err := s.store.ListProjects(ctx, true)
+		if err != nil {
+			return nil, err
+		}
+		elsewhere = ownProjects(all, elsewhere)
+		projects := []protocol.Project{}
+		for _, proj := range all {
+			if proj.ArchivedAt == nil || p.IncludeArchived {
+				proj.HostID = cmp.Or(proj.HostID, hosts.LocalHostIDAlias)
+				projects = append(projects, proj)
+			}
+		}
+		return protocol.ProjectListResult{Projects: append(projects, elsewhere...), Answered: answered}, nil
 
 	case protocol.MethodProjectGet:
 		p, err := decodeParams[protocol.IDParams](req.Params)

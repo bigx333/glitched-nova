@@ -20,6 +20,11 @@ func SetSandboxWaitPollIntervalForTest(d time.Duration) func() {
 	}
 }
 
+// RecordOldCopiesForTest records the old copies in a list that a machine sent.
+func (s *Server) RecordOldCopiesForTest(ctx context.Context, hostID string, there []protocol.Project) {
+	s.recordOldCopies(ctx, hostID, there)
+}
+
 // ReapIdleSandboxesOnceForTest renews Boat machines and then runs a single idle
 // sandbox reap pass, both at the given timestamp.
 func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time) {
