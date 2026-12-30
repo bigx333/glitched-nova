@@ -101,7 +101,6 @@ type Shell struct {
 	DraftHostID             string
 	DraftProjectID          string
 	DraftWork               WorkPick
-	starterPrompt           string // that a starter put into the composer last
 	gitAsked                projectFolder // that Git is being asked about
 	gitQuestion             int           // counts the times it was
 	gitFolder               projectFolder // that projectGit is of

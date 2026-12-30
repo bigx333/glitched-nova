@@ -8,6 +8,7 @@ import (
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -24,22 +25,28 @@ func renderSuggestions(st *state.AppState, s *Shell) {
 		p := s.newThreadParams(st)
 		projects := st.ProjectsForHost(p.HostID)
 		if len(projects) == 0 {
-			if st.ProjectsListed {
+			h, known := st.HostByID(p.HostID)
+			answers := !st.IsRemoteHost(p.HostID) || known && h.Status == protocol.HostStatusOnline // else its projects aren't listed
+			if st.ProjectsListed && answers {
 				renderSetup(st, s, p.HostID)
 			}
 			return
 		}
 		proj := s.draftProject(st, p)
-		if proj == nil {
+		if scratch := s.DraftWork.Mode == "scratch" && st.SameHost(s.DraftWork.HostID, p.HostID); proj == nil && !scratch {
 			proj = &projects[0] // which the desktop starts with
 		}
 		ui.Column().Key("mobile-suggestions").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(20)).Children(func() {
-			if starters := thread.HomeStarters(st, proj); len(starters) > 0 {
+			// Only for an empty composer, as they fill it.
+			if starters := thread.HomeStarters(st, proj); len(starters) > 0 && strings.TrimSpace(s.DraftText) == "" {
 				Group(func() {
 					for _, item := range starters {
 						GroupRow("starter-"+item.Key, GroupRowSpec{Leading: func() { IconTile(item.Icon, nil) }, Title: item.Title, Subtitle: item.Hint}).OnClick(func() {
 							mygo.Haptics.Selection()
-							s.startWith(p.HostID, proj.ID, item)
+							if item.Key != "continue" { // The others are about the project.
+								s.DraftHostID, s.DraftProjectID = p.HostID, proj.ID
+							}
+							s.setDraftText(item.Prompt)
 						})
 					}
 				})
@@ -60,25 +67,6 @@ func renderSuggestions(st *state.AppState, s *Shell) {
 			}
 		})
 	})
-}
-
-// startWith fills the composer with the prompt of a starter, and has the new chat
-// work in the project that it is about. The prompt takes the place of the last
-// starter's, and what the user wrote stays below it.
-func (s *Shell) startWith(hostID, projectID string, item thread.HomeStarter) {
-	text := s.DraftText
-	if last := s.starterPrompt; last != "" {
-		if text == last {
-			text = ""
-		} else if mine, ok := strings.CutPrefix(text, last+"\n\n"); ok {
-			text = mine
-		}
-	}
-	if item.Key != "continue" {
-		s.DraftHostID, s.DraftProjectID = hostID, projectID
-	}
-	s.starterPrompt = item.Prompt
-	s.setDraftText(joinDrafts(item.Prompt, text))
 }
 
 func renderSetup(st *state.AppState, s *Shell, hostID string) {

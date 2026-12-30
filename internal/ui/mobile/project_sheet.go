@@ -260,6 +260,7 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 					}).OnClick(func() {
 						mygo.Haptics.Selection()
 						s.DraftProjectID = ""
+						s.DraftWork = WorkPick{HostID: curHostID, Mode: "scratch"}
 						s.ProjectSheetOpen = false
 						s.projectSheetSig.Set(false)
 						s.touch()

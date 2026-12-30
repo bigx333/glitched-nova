@@ -52,31 +52,17 @@ func TestPhoneStartersFillTheComposer(t *testing.T) {
 			t.Errorf("no %q in %q", starterRow(item), tt.Texts())
 		}
 	}
-	// pressRow scrolls to the end, so each starter is brought into view here.
-	tap := func(i int) {
-		t.Helper()
-		tt.Scroll(ui.Point{X: 195, Y: 300}, 0, -2000)
-		tt.Scroll(ui.Point{X: 195, Y: 300}, 0, 150)
-		advanceFrames(tt, 300*time.Millisecond)
-		press(t, tt, starterRow(starters[i]))
-	}
-	tap(1)
-	if sh.DraftText != starters[1].Prompt || !sh.ComposerEl.Focused() {
+	press(t, tt, starterRow(starters[0]))
+	if sh.DraftText != starters[0].Prompt || !sh.ComposerEl.Focused() {
 		t.Errorf("the composer has %q, focus %v", sh.DraftText, sh.ComposerEl.Focused())
 	}
-	tap(3)
-	if sh.DraftText != starters[3].Prompt {
-		t.Errorf("another starter gives %q", sh.DraftText)
+	if tt.HasText(starters[0].Title) || !tt.HasText("Jump back in") {
+		t.Errorf("a starter would replace the text; texts %q", tt.Texts())
 	}
-	sh.setDraftText("Mine")
+	sh.setDraftText("")
 	advanceFrames(tt, time.Second)
-	tap(3)
-	if want := starters[3].Prompt + "\n\nMine"; sh.DraftText != want {
-		t.Errorf("over a text of the user: %q", sh.DraftText)
-	}
-	tap(1)
-	if want := starters[1].Prompt + "\n\nMine"; sh.DraftText != want {
-		t.Errorf("another starter over a text of the user: %q", sh.DraftText)
+	if !tt.HasText(starters[0].Title) {
+		t.Errorf("no starters for an empty composer: %q", tt.Texts())
 	}
 	if len(be.created) != 0 {
 		t.Errorf("a starter sent %+v", be.created)
@@ -137,6 +123,13 @@ func TestPhoneGetsStarted(t *testing.T) {
 		t.Error("says what is missing before the hub has answered")
 	}
 	st.ProjectsListed = true
+	st.Hosts[1].Status = protocol.HostStatusOffline
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	if tt.HasText("Get started") {
+		t.Error("says what a machine lacks that doesn't answer")
+	}
+	st.Hosts[1].Status = protocol.HostStatusOnline
 	st.Touch(state.DomainData)
 	advanceFrames(tt, time.Second)
 	if !tt.HasText("Get started") || !tt.HasText("0 of 3") || tt.HasText("Explain this codebase") {
@@ -171,9 +164,22 @@ func TestPhoneStarterPicksItsProject(t *testing.T) {
 	if sh.DraftProjectID != "" {
 		t.Errorf("continuing a thread picks %q", sh.DraftProjectID)
 	}
+	sh.setDraftText("")
+	advanceFrames(tt, time.Second)
 	pressRow(t, tt, starterRow(starters[len(starters)-1]))
 	if p := sh.newThreadParams(st); p.ProjectID != "proj-1" || sh.DraftText != starters[len(starters)-1].Prompt {
 		t.Errorf("starts %+v with %q", p, sh.DraftText)
+	}
+
+	// Who picked the scratch workspace doesn't want a project.
+	sh.setDraftText("")
+	sh.ProjectSheetOpen = true
+	sh.projectSheetSig.Set(true)
+	sh.touch()
+	advanceFrames(tt, time.Second)
+	press(t, tt, "Scratch workspace, Run without attaching a project directory")
+	if !tt.HasText("Continue last thread") || tt.HasText("Explain this codebase") {
+		t.Errorf("texts %q", tt.Texts())
 	}
 }
 
