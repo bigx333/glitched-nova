@@ -375,7 +375,7 @@ func renderDriveRow(st *state.AppState, s *Shell, ds *driveUI, r driveRow) {
 					})
 				})
 			case r.opens != "":
-				theme.Icon("chevron.right", IconRow, style.Palette.TextFaint).Style(style.NoShrink(true))
+				theme.Icon("chevron.right", 13, style.Palette.TextMuted).Style(style.NoShrink(true))
 			}
 		})
 	})
