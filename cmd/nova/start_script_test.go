@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"glitched-nova/internal/testscript"
 )
 
 func TestStartScriptAutoRebuildAndDaemonRestart(t *testing.T) {
@@ -39,7 +41,9 @@ func TestStartScriptAutoRebuildAndDaemonRestart(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(full, []byte(content), mode); err != nil {
+		if mode&0o100 != 0 {
+			testscript.Write(t, full, content)
+		} else if err := os.WriteFile(full, []byte(content), mode); err != nil {
 			t.Fatal(err)
 		}
 	}
