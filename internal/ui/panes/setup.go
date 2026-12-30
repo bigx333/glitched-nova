@@ -56,8 +56,9 @@ func (s *Setup) Status() string {
 }
 
 // HasScripts reports whether there is anything to run or show.
-func (s *Setup) HasScripts() bool {
-	in := s.Info.Get()
+func (s *Setup) HasScripts() bool { return hasScripts(s.Info.Get()) }
+
+func hasScripts(in protocol.ProjectSetup) bool {
 	return in.InstallScript != "" || in.RunScript != "" || len(in.Hooks) > 0
 }
 

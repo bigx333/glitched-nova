@@ -89,7 +89,7 @@ func (m *Manager) renderSetup(st *state.AppState, threadID string, tab state.Pan
 								version = fmt.Sprintf("v%d", setup.Version)
 							}
 							theme.SectionLabel(theme.SectionLabelSpec{Title: "Setup scripts", Count: version})
-							if !ss.HasScripts() {
+							if !hasScripts(setup) {
 								theme.Label(theme.Small, "No setup scripts configured for this project.", style.Color{}).Style(style.Padding(0, theme.Space8))
 							}
 							for i, hook := range setup.Hooks {
