@@ -1,10 +1,10 @@
 package theme
 
 import (
-	"sync/atomic"
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"

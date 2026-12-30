@@ -67,9 +67,9 @@ func TestChatFollowsTheTheme(t *testing.T) {
 		tt.Frame()
 		tt.Advance(time.Second)
 		_, _, fresh := lookChat(t, "dark", asks)
-		texts := []string{"Run ended with an error.", "no space left", "Retry"}
+		texts := []string{"exclamationmark.triangle", "Run ended with an error.", "no space left", "Retry"}
 		if asks {
-			texts = append(texts, "Needs you", "make paint", "Deny")
+			texts = append(texts, "Allow Bash", "make paint", "Later")
 		}
 		got, want := tt.Image(), fresh.Image()
 		for _, text := range texts {
