@@ -20,10 +20,21 @@ func SetSandboxWaitPollIntervalForTest(d time.Duration) func() {
 	}
 }
 
-// ReapIdleSandboxesOnceForTest runs a single idle sandbox reap pass at the given timestamp.
+// ReapIdleSandboxesOnceForTest renews Boat machines and then runs a single idle
+// sandbox reap pass, both at the given timestamp.
 func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	s.renewBoats(ctx, now)
 	s.reapIdleSandboxesOnce(ctx, now)
 }
+
+// RenewBoatsForTest runs one pass of renewing Boat machines.
+func (s *Server) RenewBoatsForTest(ctx context.Context, now time.Time) { s.renewBoats(ctx, now) }
+
+// MeetSandboxesForTest runs one round of connecting to sandboxes that work.
+func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx, time.Now()) }
 
 // SetBeforeIdleStopForTest registers a hook invoked right after the reaper's
 // idle snapshot and immediately before sleepSandboxHostIfIdle acquires the host lock.
@@ -145,6 +156,13 @@ func (s *Server) RememberRemoteThread(threadID, hostID string) {
 	s.rememberRemoteThread(threadID, hostID)
 }
 
+// RememberRoute caches a host that knows the way to a thread.
+func (s *Server) RememberRoute(threadID, hostID string) {
+	s.remoteIndexMu.Lock()
+	defer s.remoteIndexMu.Unlock()
+	s.threadRoutes[threadID] = hostID
+}
+
 // PublishRemoteHint relays a hint of another machine to the clients.
 func (s *Server) PublishRemoteHint(h protocol.HintEvent) {
 	s.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h})
@@ -245,7 +263,7 @@ func (s *Server) NoteSandboxGone(ctx context.Context, h protocol.Host) { s.noteS
 
 // DropSandbox removes a sandbox after its provider deleted it.
 func (s *Server) DropSandbox(ctx context.Context, h protocol.Host) error {
-	return s.dropSandboxKeepingChats(ctx, h)
+	return s.dropSandboxKeepingChats(ctx, h, true)
 }
 
 // DeletedName is the name of the deleted machine that calls to hostID are
@@ -281,4 +299,16 @@ func (s *Server) LockLifecycle(sandboxID string) (unlock func()) {
 // WaitingForLifecycle counts the calls that wait for LockLifecycle.
 func (s *Server) WaitingForLifecycle(sandboxID string) int {
 	return s.sandboxLifecycleLocks.Waiting(sandboxID)
+}
+
+// CreateCrewElsewhere is one try of a crew launch on a machine that is there.
+func (s *Server) CreateCrewElsewhere(ctx context.Context, p protocol.LaunchStartParams) error {
+	_, err := s.createCrewElsewhere(ctx, p)
+	return err
+}
+
+// WaitingForCollection returns how many wait until the crew on a machine have
+// been collected.
+func (s *Server) WaitingForCollection(hostID string) int {
+	return s.subagentPeerLocks.Waiting("crew:" + hostID)
 }

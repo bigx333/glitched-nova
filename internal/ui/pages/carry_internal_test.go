@@ -46,7 +46,9 @@ func newHookEnv(t *testing.T, bk *hookBackend) (*state.AppState, *Pages, *ui.Tes
 	st.Sound.SetMuted(true)
 	pg := NewPages()
 	routes := pg.RouteRenderer()
-	return st, pg, ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1000)
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1000)
+	t.Cleanup(tt.Close)
+	return st, pg, tt
 }
 
 func frames(tt *ui.Tester) {
@@ -245,6 +247,16 @@ func TestSomethingNewIsForAChosenProject(t *testing.T) {
 	if issue.ProjectID != "" {
 		t.Fatalf("the issue is for %q, not for none", issue.ProjectID)
 	}
+	// Its project may go while one writes, as with its machine disabled.
+	pg.Issues.NewProject.Set("gone")
+	frames(tt)
+	issue.Title = ""
+	if err := tt.Click("Create Issue"); err != nil {
+		t.Fatal(err)
+	}
+	if issue.Title != "" || !tt.HasText("Project: Unavailable project") || lastToast(st).Title != "Choose a project" {
+		t.Fatalf("made %+v; toast %+v; %q", issue, lastToast(st), tt.Texts())
+	}
 	pg.Issues.NewModalOpen.Set(false)
 
 	st.Navigate(state.Route{Kind: state.RoutePulls})
@@ -370,11 +382,11 @@ func TestFiltersGoWithWhatTheyFilterBy(t *testing.T) {
 	st, pg, tt := newHookEnv(t, &hookBackend{})
 	st.Folders = []protocol.Folder{{ID: "f", Name: "Work"}}
 	st.Tags = []protocol.Tag{{ID: "g", Name: "ui"}}
-	st.Threads = []protocol.Thread{{ID: "t", Title: "Filed thread", FolderID: "f", Tags: []string{"ui"}, ProviderID: "claude", UpdatedAt: time.Now()}}
+	st.Threads = []protocol.Thread{{ID: "t", Title: "Filed thread", FolderID: "f", Tags: []string{"g"}, ProviderID: "claude", UpdatedAt: time.Now()}}
 	st.Navigate(state.Route{Kind: state.RouteThreads})
 	pg.Threads.Grouping.Set(2)
 	pg.Threads.FolderFilter.Set("f")
-	pg.Threads.TagFilter.Set("ui")
+	pg.Threads.TagFilter.Set("g")
 	frames(tt)
 	st.Folders, st.Tags = nil, nil
 	st.Touch(state.DomainData)
@@ -450,6 +462,7 @@ func TestSettingsDraftsGoWithTheHub(t *testing.T) {
 			tt := ui.NewTester(func() {
 				ui.Show(shown.Get, func() { pg.RenderSettings(st, "appearance") })
 			}, 1000, 1400)
+			t.Cleanup(tt.Close)
 			frames(tt)
 			old := pg.Settings
 			old.CustomThemeOpen.Set(true)
@@ -615,6 +628,7 @@ func TestBoatOpensNoBrowserAfterItIsLeft(t *testing.T) {
 				ss.renderBoatAccount(st, func() protocol.SandboxCredentialStatus { return protocol.SandboxCredentialStatus{} })
 			})
 		}, 432, 400)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		open.Set(!leaves)
 		tt.Frame()
@@ -825,5 +839,35 @@ func TestIssueMenusAreOffWhileSaving(t *testing.T) {
 		if !asked || off(name) {
 			t.Errorf("%s: asked %v, and off after the answer", name, asked)
 		}
+	}
+}
+
+// The hub gives a thread the IDs of its tags, and the row says their names, also
+// once a tag is renamed.
+func TestThreadRowNamesItsTags(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	st.Tags = []protocol.Tag{{ID: "tag_1", Name: "Release"}, {ID: "tag_2", Name: "Later"}, {ID: "tag_3", Name: "Phone"}}
+	st.Threads = []protocol.Thread{{ID: "t", Title: "Ship it", Tags: []string{"tag_1", "tag_gone", "tag_2", "tag_3"}, UpdatedAt: time.Now()}}
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	frames(tt)
+	if !tt.HasText("Release") || !tt.HasText("Later") || !tt.HasText("+1") || tt.HasText("tag_1") || tt.HasText("tag_gone") {
+		t.Fatalf("texts: %q", tt.Texts())
+	}
+	st.Tags[0].Name = "Shipping"
+	st.Touch(state.DomainData)
+	frames(tt)
+	if !tt.HasText("Shipping") || tt.HasText("Release") {
+		t.Fatalf("after renaming: %q", tt.Texts())
+	}
+}
+
+func TestThreadRowLeavesOutAFolderThatIsNotListed(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	st.Folders = []protocol.Folder{{ID: "fld_1", Name: "Work"}}
+	st.Threads = []protocol.Thread{{ID: "a", Title: "Filed", FolderID: "fld_1", UpdatedAt: time.Now()}, {ID: "b", Title: "Lost", FolderID: "fld_gone", UpdatedAt: time.Now()}}
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	frames(tt)
+	if !tt.HasText("· Work") || tt.HasText("fld_") {
+		t.Fatalf("texts: %q", tt.Texts())
 	}
 }

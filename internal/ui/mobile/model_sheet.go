@@ -219,10 +219,41 @@ func renderProviderFilterPill(_ theme.Palette, s *Shell, provID, label string) {
 
 // --- Access Permission Bottom Sheet ---
 
+const accessPlanGap = 20 // above the switch of plan mode
+
 func renderAccessSheet(st *state.AppState, s *Shell) {
+	shown := func() *protocol.Thread {
+		if found, ok := chatThread(st, s.currentChatThreadID(st)); ok {
+			return found
+		}
+		return nil
+	}
+	access := func() protocol.PermissionMode {
+		th := shown()
+		if th != nil {
+			return st.ThreadAccess(th)
+		}
+		_, _, _, _, perm, _, _ := activeComposerConfig(st, s, th)
+		return perm
+	}
+	hasPlan := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = s.track()
+		th := shown() // A Captain can't begin plan mode. Another access ends it.
+		return th == nil && s.currentChatThreadID(st) == "" || th != nil && th.Kind != protocol.ThreadKindCaptain
+	}
+	c := ui.Current()
+	safe, window := c.SafeArea(), c.Size()
 	Sheet(s.accessSheetSig, SheetSpec{
-		Detents: []float32{0.5},
-		Title:   "Access mode",
+		DetentsFunc: func() []float32 {
+			const row = 76 // with a description of two lines
+			height := sheetGrabberHeight + 48 + 3*row + sheetScrollBottom
+			if hasPlan() {
+				height += accessPlanGap + row
+			}
+			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
+		},
+		Title: "Access mode",
 	}, func() {
 		options := []struct {
 			mode protocol.PermissionMode
@@ -240,17 +271,7 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_ = s.track()
 					curP := theme.Current()
-					shown := func() *protocol.Thread {
-						if found, ok := chatThread(st, s.currentChatThreadID(st)); ok {
-							return found
-						}
-						return nil
-					}
-					th := shown()
-					_, _, _, _, curPerm, _, _ := activeComposerConfig(st, s, th)
-					if th != nil && th.Kind == protocol.ThreadKindCaptain {
-						curPerm = st.CaptainAccess(th)
-					}
+					curPerm := access()
 
 					Group(func() {
 						for _, opt := range options {
@@ -270,16 +291,24 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 								mygo.Haptics.Selection()
 								s.AccessSheetOpen = false
 								s.accessSheetSig.Set(false)
-								th := shown()
-								if th != nil && th.Kind == protocol.ThreadKindCaptain {
-									// Not in the draft, which the next new chat starts with.
-									st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &o.mode}, func(func(*protocol.Thread)) {})
-									return
-								}
-								changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{PermissionMode: &o.mode})
+								changeThreadSettings(st, s, shown(), protocol.ThreadUpdateParams{PermissionMode: &o.mode})
 							})
 						}
 					})
+				})
+				ui.Show(hasPlan, func() {
+					Group(func() {
+						kitRow("access-plan", "Plan mode", "Read and plan only, without changing anything", func() {
+							switchOf("Plan mode", func() bool {
+								_ = st.Track(state.DomainThreads, state.DomainData)
+								_ = s.track()
+								return access() == protocol.PermissionPlan
+							}, func() {
+								mygo.Haptics.Selection()
+								s.togglePlan(st, s.currentChatThreadID(st))
+							})
+						})
+					}).Style(mygostyle.Margin(accessPlanGap, 0, 0, 0))
 				})
 			})
 		})
@@ -294,7 +323,7 @@ func renderCaptainAccessButton(st *state.AppState, s *Shell) {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		id := s.currentChatThreadID(st)
 		if th, ok := chatThread(st, id); ok && th.Kind == protocol.ThreadKindCaptain && !state.IsPendingLaunchID(id) {
-			return st.CaptainAccess(th)
+			return st.ThreadAccess(th)
 		}
 		return ""
 	}, func(mode protocol.PermissionMode) {
@@ -302,9 +331,6 @@ func renderCaptainAccessButton(st *state.AppState, s *Shell) {
 			return
 		}
 		label, icon, _, _ := accessModeVisuals(ui.Untrack(theme.Current), mode)
-		if mode == protocol.PermissionPlan {
-			label = "Plan"
-		}
 		navIconButton("mobile-captain-access", "Captain access: "+label, func() {
 			ui.Icon(icon).Style(mygostyle.Width(IconNav), mygostyle.Height(IconNav), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }))
 		}).OnClick(func() {
@@ -319,6 +345,10 @@ func renderCaptainAccessButton(st *state.AppState, s *Shell) {
 // changeThreadSettings changes settings of th, or those of the new chat when th
 // is nil, which the hub gets with its first message.
 func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p protocol.ThreadUpdateParams) {
+	if th == nil && st != nil && s.currentChatThreadID(st) != "" {
+		st.PushToast(state.ToastInfo, "This chat is still loading", "Nothing was changed. Try again in a moment.")
+		return
+	}
 	if st == nil || th == nil {
 		if s.DraftSettingsOf != "" && s.ActiveThreadID == "" {
 			s.forgetPicks()
@@ -326,8 +356,10 @@ func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p p
 		s.editDraftSettings(func(t *protocol.Thread) { state.ApplyThreadSettings(t, p) })
 	} else {
 		p.ID = th.ID
+		captainAccess := th.Kind == protocol.ThreadKindCaptain && p.PermissionMode != nil
 		st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) {
-			if !s.ComposingNew && (s.LastThreadID == p.ID || s.currentChatThreadID(st) == p.ID) {
+			// The next new chat starts with the draft, but not with a Captain's access.
+			if !captainAccess && !s.ComposingNew && (s.LastThreadID == p.ID || s.currentChatThreadID(st) == p.ID) {
 				s.editDraftSettings(edit)
 			}
 		})
@@ -346,6 +378,9 @@ func (s *Shell) editDraftSettings(edit func(*protocol.Thread)) {
 	edit(&t)
 	s.DraftProviderID, s.DraftModelID, s.DraftEffort = t.ProviderID, t.ModelID, t.Effort
 	s.DraftSpeed, s.DraftPermission, s.DraftProjectID = t.Speed, t.PermissionMode, t.ProjectID
+	if s.DraftPermission != protocol.PermissionPlan {
+		s.draftBeforePlan = ""
+	}
 	s.touch()
 }
 
@@ -375,15 +410,11 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		if th.ModelID != "" {
 			modelID = th.ModelID
 		}
-		if th.Effort != "" {
-			effort = th.Effort
-		}
+		effort = th.Effort
 		if th.Speed != "" {
 			speed = th.Speed
 		}
-		if th.PermissionMode != "" {
-			perm = th.PermissionMode
-		}
+		perm = st.ThreadAccess(th)
 		hostID, projID = th.HostID, th.ProjectID // none is the hub, and Scratch
 	}
 	if provID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
@@ -405,8 +436,14 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	}
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
 		perm = th.PermissionMode
-	} else if perm == "" || perm == protocol.PermissionPlan {
+	} else if perm == "" {
 		perm = protocol.PermissionSupervised
+	}
+	if effort == "" {
+		effort = protocol.EffortMedium
+		if st != nil && st.Preferences.DefaultEffort != "" {
+			effort = st.Preferences.DefaultEffort
+		}
 	}
 	if speed != protocol.ModelSpeedStandard {
 		if mod, ok := findMobileModelInfo(st, hostID, provID, modelID); !ok || !modelSupportsSpeed(mod, speed) {
@@ -588,6 +625,8 @@ func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label str
 	case protocol.PermissionFullAccess:
 		t := p.Tone(theme.ToneDanger)
 		return "Full access", theme.GlitchedSVG("shield-warning"), t.Ink, t.Soft
+	case protocol.PermissionPlan:
+		return "Plan", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
 	default:
 		return "Ask for approval", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
 	}

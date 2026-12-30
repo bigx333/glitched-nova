@@ -258,9 +258,11 @@ func renderTouchComposer(
 					}
 					return "Message Glitched Nova…"
 				}
+				clip := ui.Current().Clipboard()
 				input := ui.TextArea(s.draftTextSig).
 					Lines(1, 5).
 					Placeholder(placeholderFn).
+					OnPaste(func(text string) bool { return s.attachPasted(st, threadID, clip, text) }).
 					Key("mobile-composer-input").
 					Ref(&s.ComposerEl)
 				RowTitle.Apply(input).Style(
@@ -366,7 +368,10 @@ func renderTouchComposer(
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads)
 					return threadID != "" && st.PendingLaunch(threadID) == nil
-				}, func() { renderContextButton(st, s, threadID) })
+				}, func() {
+					renderDiffStatButton(st, s, threadID)
+					renderContextButton(st, s, threadID)
+				})
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_, ok := threadWorkOf(st, threadID)
@@ -509,25 +514,25 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 		st.TrackThreadMessages(threadID)
 		return st.WaitingMessages(threadID)
 	}
-	renderWaitingMessages("mobile-waiting", waiting, func() string {
+	renderWaitingMessages(st, threadID, "mobile-waiting", waiting, func() string {
 		title, _ := state.WaitingTitle(waiting())
 		return title
 	}, func() string {
 		_, reason := state.WaitingTitle(waiting())
 		return reason
 	}, func(qm protocol.QueuedMessage) waitingMessage {
-		m := waitingMessage{id: qm.ID, text: qm.Text, icon: "moon.zzz", drop: "Cancel message", onDrop: func() { st.CancelQueued(threadID, qm.ID) }}
+		m := waitingMessage{id: qm.ID, text: qm.Text, files: qm.Attachments, icon: "moon.zzz", drop: "Cancel message", onDrop: func() { st.CancelQueued(threadID, qm.ID) }}
 		if qm.Error != "" {
-			m.icon, m.drop = "exclamationmark.triangle", "Discard"
+			m.icon, m.warn, m.drop = "exclamationmark.triangle", true, "Discard"
 			m.send, m.onSend = "Retry", func() { st.RetryWaiting(threadID, qm.ID) }
 		}
 		return m
 	})
-	renderWaitingMessages("mobile-queue", queued, func() string {
+	renderWaitingMessages(st, threadID, "mobile-queue", queued, func() string {
 		return fmt.Sprintf("Queued for after this turn (%d)", len(queued()))
 	}, nil, func(qm protocol.QueuedMessage) waitingMessage {
 		return waitingMessage{
-			id: qm.ID, text: qm.Text, icon: "clock",
+			id: qm.ID, text: qm.Text, files: qm.Attachments, icon: "clock",
 			send: "Send now", onSend: func() {
 				st.SendQueuedNow(threadID, qm)
 				s.ChatScroll.ScrollTo(0, math.MaxFloat32)
@@ -544,12 +549,12 @@ func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(comm
 		st.TrackThreadMessages(threadID)
 		return st.Unsent(threadID)
 	}
-	renderWaitingMessages("mobile-unsent", unsent, func() string {
+	renderWaitingMessages(st, threadID, "mobile-unsent", unsent, func() string {
 		msgs := unsent()
 		return fmt.Sprintf("%s (%d)", state.UnsentTitle(msgs), len(msgs))
 	}, nil, func(m state.UnsentMessage) waitingMessage {
 		return waitingMessage{
-			id: m.CommandID, text: m.Text, icon: "exclamationmark.triangle",
+			id: m.CommandID, text: m.Text, files: m.Attachments, icon: "exclamationmark.triangle", warn: true,
 			send: "Send again", onSend: func() { sendAgain(m.CommandID) },
 			drop: "Discard", onDrop: func() { st.TakeUnsentMessage(threadID, m.CommandID) },
 		}
@@ -559,13 +564,15 @@ func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(comm
 // waitingMessage is a message above the composer with its two actions.
 type waitingMessage struct {
 	id, text, icon string
+	warn           bool // the icon says more than the title of the list, so a picture doesn't take its place
+	files          []protocol.Attachment
 	send, drop     string // what the buttons are called; without send, there is only drop
 	onSend, onDrop func()
 }
 
 // renderWaitingMessages lists messages above the composer under a title and an
 // optional note. More than two scroll, with the third showing in part.
-func renderWaitingMessages[T any](key string, items func() []T, title, note func() string, row func(T) waitingMessage) {
+func renderWaitingMessages[T any](st *state.AppState, threadID, key string, items func() []T, title, note func() string, row func(T) waitingMessage) {
 	ui.Show(func() bool { return len(items()) > 0 }, func() {
 		ui.Column().Key(key).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 10), mygostyle.Gap(4), mygostyle.NoShrink(true)).
@@ -579,12 +586,18 @@ func renderWaitingMessages[T any](key string, items func() []T, title, note func
 				ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
 					ui.For(items, func(it T) string { return row(it).id + row(it).send }, func(it T) {
 						m := row(it)
-						_, text := protocol.SplitMessageLinkedThreads(m.text)
-						text = cmp.Or(strings.TrimSpace(text), "Attachments")
+						text := thread.MessagePreview(m.text, m.files)
 						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
-							theme.Icon(m.icon, 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+							lines := 1
+							if images := imagesOf(m.files); len(images) > 0 {
+								lines = 2 // beside the picture there is little width, and room for them
+								renderWaitingImages(st, threadID, m.id, images)
+							}
+							if lines == 1 || m.warn {
+								theme.Icon(m.icon, 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+							}
 							Label(Meta, text, mygostyle.Color{}).
-								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.MaxLines(lines), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 							if m.send != "" {
 								Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
 									mygo.Haptics.Light()
@@ -866,6 +879,9 @@ func sendMobileMessage(
 		text = strings.TrimSpace(s.DraftText)
 	}
 	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
+		return
+	}
+	if thread.PlanWaits(st, threadID, text) {
 		return
 	}
 	// It sends nothing, so the files can't be in its way.

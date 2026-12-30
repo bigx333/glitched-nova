@@ -76,6 +76,7 @@ func TestReplyActionButtonsLaunchLinkAndOpen(t *testing.T) {
 		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 920, 900)
+	t.Cleanup(tt.Close)
 
 	if tt.HasText("Run the tests") {
 		t.Fatalf("buttons render before any reply action exists; texts=%q", tt.Texts())
@@ -189,6 +190,7 @@ func TestUnattachedReplyActionsRenderAtTimelineEnd(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, tid)
 	}, 920, 700)
+	t.Cleanup(tt.Close)
 	if !tt.HasText("Open follow-up") {
 		t.Fatalf("unattached reply action not rendered; texts=%q", tt.Texts())
 	}
@@ -212,6 +214,7 @@ func TestThreadLinkWithMessageFragmentJumpsToSourceMessage(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, "thr_src")
 	}, 920, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if got := st.PendingMessageJumpFor("thr_src"); got != "" {
@@ -280,6 +283,7 @@ func TestInlineReplyActionsRenderInBullets(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, tid)
 	}, 920, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// Each placed action renders once, inline, and none repeats below.

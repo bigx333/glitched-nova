@@ -4,15 +4,22 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -25,6 +32,9 @@ import (
 type boatStub struct {
 	sandbox.Adapter
 	vm       *server.Server
+	edge     *httptest.Server // the provider's proxy before vm
+	staged   atomic.Value
+	launched atomic.Bool
 	creating chan struct{}
 	gate     chan struct{} // holds Create until closed
 }
@@ -37,7 +47,7 @@ func (b *boatStub) ValidateCredentials(context.Context, map[string]string) (prot
 	return protocol.SandboxCredentialStatus{Configured: true, AuthMethod: "oauth"}, nil
 }
 func (b *boatStub) instance(name string) protocol.SandboxInstance {
-	return protocol.SandboxInstance{ID: "vm-1", ProviderID: protocol.SandboxProviderBoat, Name: name, State: sandbox.StateRunning, Arch: "amd64", HTTPURL: b.vm.URL(), WSURL: b.vm.WSURL()}
+	return protocol.SandboxInstance{ID: "vm-1", ProviderID: protocol.SandboxProviderBoat, Name: name, State: sandbox.StateRunning, Arch: "amd64", HTTPURL: b.edge.URL, WSURL: "ws" + strings.TrimPrefix(b.edge.URL, "http") + "/ws"}
 }
 func (b *boatStub) Create(_ context.Context, _ map[string]string, p protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
 	close(b.creating)
@@ -51,14 +61,47 @@ func (b *boatStub) Get(context.Context, map[string]string, string) (protocol.San
 	return b.instance(""), nil
 }
 func (b *boatStub) Delete(context.Context, map[string]string, string) error { return nil }
-func (b *boatStub) Exec(context.Context, map[string]string, string, protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+func (b *boatStub) Exec(ctx context.Context, _ map[string]string, _ string, p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	switch token := p.Env[lifecycle.EnvRemoteToken]; {
+	case token != "":
+		b.staged.Store(token)
+	case strings.Contains(p.Command, `nohup "$NOVAD_BIN" daemon`): // From now on, the VM's daemon takes the token.
+		if b.launched.Swap(true) {
+			return protocol.SandboxExecResult{}, errors.New("this stub never drops a token, so it can launch only once")
+		}
+		_, err := b.vm.Store().CreateRemoteToken(ctx, "bootstrap", b.staged.Load().(string), protocol.ScopeFull)
+		return protocol.SandboxExecResult{}, err
+	case strings.Contains(p.Command, ".result"):
+		return protocol.SandboxExecResult{Stdout: "replaced"}, nil
+	}
 	return protocol.SandboxExecResult{Stdout: "nova-token-staged"}, nil // confirms the token's write
 }
 func (b *boatStub) Endpoint(context.Context, map[string]string, string, int) (sandbox.EndpointInfo, error) {
 	return sandbox.EndpointInfo{
-		Transport: sandbox.EndpointDirect, HTTPURL: b.vm.URL(), WSURL: b.vm.WSURL(),
-		Headers: map[string]string{"X-Nova-Token": b.vm.Tokens().Full},
+		Transport: sandbox.EndpointDirect, HTTPURL: b.edge.URL, WSURL: "ws" + strings.TrimPrefix(b.edge.URL, "http") + "/ws",
+		Headers: map[string]string{"Cookie": boatCookie},
 	}, nil
+}
+
+// boatCookie lets a request through the provider's proxy. It is no login for the
+// daemon behind that.
+const boatCookie = "_port_auth=made-up"
+
+func startBoatEdge(t *testing.T, vm *server.Server) *httptest.Server {
+	target, err := url.Parse(vm.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cookie") != boatCookie {
+			http.Error(w, "the provider wants its cookie", http.StatusUnauthorized)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(edge.Close)
+	return edge
 }
 
 // A phone launches a project thread on Boat and loses its connection during
@@ -104,7 +147,7 @@ func TestMobileBoatLaunchEndToEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	boat := &boatStub{vm: vm, creating: make(chan struct{}), gate: make(chan struct{})}
+	boat := &boatStub{vm: vm, edge: startBoatEdge(t, vm), creating: make(chan struct{}), gate: make(chan struct{})}
 	hub, err := server.New(server.Config{
 		DataDir: dir, ListenAddr: "127.0.0.1:0", Version: "0.1.0-test",
 		Registry:  provider.NewRegistry(provider.NewMockAdapter()),

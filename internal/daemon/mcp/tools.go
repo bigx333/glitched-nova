@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"mime"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +31,85 @@ type toolHandler func(ctx context.Context, args json.RawMessage) (any, error)
 type registeredTool struct {
 	def     ToolDefinition
 	handler toolHandler
+	schema  map[string]any
+}
+
+// call runs the tool, unless args has a parameter that the tool doesn't know:
+// ignoring a misspelt thread_id would act on the caller's own thread.
+func (t registeredTool) call(ctx context.Context, args json.RawMessage) (any, error) {
+	if _, err := decodeToolArgs[map[string]json.RawMessage](args); err != nil {
+		return nil, err
+	}
+	if err := t.refuseUnknown("", t.schema, args); err != nil {
+		return nil, err
+	}
+	return t.handler(ctx, args)
+}
+
+// refuseUnknown looks for names in value that its schema doesn't have, also in
+// the objects inside it. at is where value is in the arguments, such as
+// questions[0]. A value of another type is up to the tool.
+func (t registeredTool) refuseUnknown(at string, schema map[string]any, value json.RawMessage) error {
+	if items, ok := schema["items"].(map[string]any); ok {
+		var list []json.RawMessage
+		_ = json.Unmarshal(value, &list)
+		for i, item := range list {
+			if err := t.refuseUnknown(fmt.Sprintf("%s[%d]", at, i), items, item); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	params, ok := schema["properties"].(map[string]any)
+	var given map[string]json.RawMessage
+	if !ok || json.Unmarshal(value, &given) != nil {
+		return nil // Free-form, or not an object.
+	}
+	known := slices.Collect(maps.Keys(params))
+	names := slices.Sorted(maps.Keys(given))
+	var unknown []string
+	inside := map[string]map[string]any{}
+	for _, name := range names {
+		// The case doesn't matter to encoding/json either.
+		if i := slices.IndexFunc(known, func(p string) bool { return strings.EqualFold(p, name) }); i < 0 {
+			unknown = append(unknown, strconv.Quote(name))
+		} else {
+			inside[name], _ = params[known[i]].(map[string]any)
+		}
+	}
+	if len(unknown) == 0 {
+		for _, name := range names {
+			if err := t.refuseUnknown(strings.TrimPrefix(at+"."+name, "."), inside[name], given[name]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	what, where, it := "unknown parameter", "", "it"
+	if len(unknown) > 1 {
+		what += "s"
+	}
+	if at != "" {
+		where, it = " in "+at, at
+	}
+	takes := "no parameters"
+	if names := mainParams(params); len(names) > 0 {
+		takes = strings.Join(names, ", ")
+	}
+	return errInvalidArgs("%s %s%s for %s, so nothing was done; %s takes %s", what, strings.Join(unknown, ", "), where, t.def.Name, it, takes)
+}
+
+// mainParams names the parameters without their aliases.
+func mainParams(params map[string]any) []string {
+	var names []string
+	for name, schema := range params {
+		m, _ := schema.(map[string]any)
+		if desc, _ := m["description"].(string); !strings.HasPrefix(desc, "Alias for ") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 func (s *Server) registerTool(name, description string, schema map[string]any, handler toolHandler) {
@@ -40,6 +121,7 @@ func (s *Server) registerTool(name, description string, schema map[string]any, h
 		s.toolOrder = append(s.toolOrder, name)
 	}
 	s.tools[name] = registeredTool{
+		schema: schema,
 		def: ToolDefinition{
 			Name:        name,
 			Description: description,
@@ -316,6 +398,9 @@ func (s *Server) registerDefaultTools() {
 			"permissionMode":  enumSchema("string", "Alias for permission_mode.", "supervised", "auto_edit", "full_access", "plan"),
 			"worktree":        enumSchema("string", "Folder to work in. 'worktree' is a new Git worktree with a branch of its own, 'checkout' the clone on a new VM or the folder of the share_with thread, 'scratch' an empty folder. The default is the clone on a new VM and a worktree elsewhere.", "worktree", "checkout", "scratch"),
 			"worktreeMode":    enumSchema("string", "Alias for worktree.", "worktree", "checkout", "scratch"),
+			"placement":       enumSchema("string", "Only without a Captain, for kind 'subagent': as in subagent_create.", "shared", "fresh"),
+			"stack_on":        strSchema("Only without a Captain, for kind 'subagent': as in subagent_create."),
+			"stackOn":         strSchema("Alias for stack_on."),
 			"base_branch":     strSchema("Git branch to start from. For another machine it has to be on the Git remote."),
 			"baseBranch":      strSchema("Alias for base_branch."),
 		}, "title"),

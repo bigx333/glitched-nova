@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"image/png"
@@ -23,6 +24,7 @@ import (
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
+	"glitched-nova/internal/ui/threads"
 )
 
 // mobileGalleryEnv names the output directory. The gallery test skips without it.
@@ -159,11 +161,56 @@ func groupsScene(width float32, by state.ThreadGrouping, then func(*mobileGaller
 	}
 }
 
+// subagentsScene has subagents under two threads of the Inbox.
+func subagentsScene(width float32, open bool) func(*mobileGallery) {
+	return groupsScene(width, state.GroupFlat, func(g *mobileGallery) {
+		first := newInboxView(g.st, g.sh, g.tt.Now()).items[1].id
+		second := newInboxView(g.st, g.sh, g.tt.Now()).items[2].id
+		sub := func(id, parent, title string, status protocol.SubagentStatus, ts protocol.ThreadStatus) {
+			g.st.UpsertThread(protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: parent, Title: title, Status: ts, HostID: g.st.Threads[0].HostID,
+				CreatedAt: g.tt.Now().Add(time.Duration(len(g.st.Subagents)) * time.Second), Subagent: &protocol.SubagentSummary{Path: id, Status: status, Placement: protocol.SubagentPlacementFresh}})
+		}
+		sub("1", first, "Read how the desktop's sidebar nests its rows, and list what differs", protocol.SubagentStatusWorking, protocol.ThreadStatusWorking)
+		sub("1.1", "1", "Measure the rows", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+		sub("1.1.1", "1.1", "Compare the two palettes in dark", protocol.SubagentStatusFailed, protocol.ThreadStatusError)
+		sub("2", first, "Pick a color", protocol.SubagentStatusWaiting, protocol.ThreadStatusWaiting)
+		sub("3", second, "Look for more", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+		if open {
+			perHub(g.sh, newGroupsUI).subagents[first] = true
+		}
+		g.st.Touch(state.DomainThreads)
+		g.sh.touch()
+	})
+}
+
 func inboxSearch(q string) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.SearchQuery = q }
 }
 
 // openChat pushes a thread's chat screen and scrolls it to the latest message.
+func archivedScene(width float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		g.st.UpdateThreadCopies(galChat, func(th *protocol.Thread) { th.Archived = true })
+		openChat(galChat)(g)
+	}
+}
+
+// openedScene is a Captain's chat with its instructions and a summary open.
+func openedScene(w, h float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(w, h)
+		at := time.Now().Add(-time.Hour)
+		g.st.ActiveMessages[galChat] = []protocol.Message{
+			{ID: "boot", ThreadID: galChat, Role: protocol.RoleUser, Status: "complete", CreatedAt: at, Text: state.CaptainBootstrapPrefix + " for project `nova` on branch `main`.\n\nFollow your built-in Captain orchestration instructions:\n1. Briefly inspect the workspace and project layout.\n2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) and initialize them if needed.\n3. Introduce yourself concisely."},
+			{ID: "sum", ThreadID: galChat, Role: protocol.RoleSystem, Status: "complete", CreatedAt: at.Add(time.Minute), Text: "## Done so far\n\n- Merged **#12** and acme/nova#13\n- Changed `cmd/main.go`\n\n| Check | Result |\n| --- | --- |\n| Tests | pass |\n\n```sh\ngo test ./...\n```"},
+		}
+		g.sh.ensureMaps()
+		g.sh.ExpandedItems["captain-bootstrap-boot"], g.sh.ExpandedItems["summary-sum"] = true, true
+		openChat(galChat)(g)
+	}
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -251,6 +298,37 @@ func withSheet(id string, open func(*Shell)) func(*mobileGallery) {
 		openChat(id)(g)
 		g.settle()
 		open(g.sh)
+	}
+}
+
+// galContents opens the contents of a long chat, of which not all is loaded.
+func galContents(width, height float32, role thread.ContentsRole, earlier ...func(*earlierMessages)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		at := time.Now().Add(-5 * time.Hour)
+		var msgs []protocol.Message
+		for i, ask := range []string{
+			"Find out why the sync stops after an hour",
+			"The logs are in the same folder as last time. Look at the ones from Tuesday first, then compare them with those of the machine that works, and tell me what differs",
+			"Yes, do that",
+			"Add a test for it",
+			"https://example.com/a/very/long/address/without/any/space/in/it/that/does/not/fit/on/a/line",
+			"Now the same for the other one",
+			"Ship it",
+		} {
+			msgs = append(msgs,
+				protocol.Message{ID: fmt.Sprint("ask-", i), ThreadID: galChat, Role: protocol.RoleUser, Status: "complete", Text: ask, CreatedAt: at.Add(time.Duration(i) * time.Minute)},
+				protocol.Message{ID: fmt.Sprint("reply-", i), ThreadID: galChat, RunID: fmt.Sprint(i), Role: protocol.RoleAssistant, Status: "complete", Text: "Done with this part. " + strings.Repeat("The rest follows from what the logs say. ", i+1), CreatedAt: at.Add(time.Duration(i)*time.Minute + time.Second)})
+		}
+		g.st.ActiveMessages[galChat] = msgs
+		g.st.NoteEarlierMessages(galChat)
+		g.tt.Resize(width, height)
+		openChat(galChat)(g)
+		g.settle()
+		for _, change := range earlier {
+			change(&g.sh.chatView.earlier)
+		}
+		g.sh.openContents(g.st, g.sh.chatView)
+		g.sh.contents.role.Set(role)
 	}
 }
 
@@ -354,7 +432,8 @@ func issuesScene(issues []protocol.Issue, then func(*mobileGallery)) func(*mobil
 			{ID: "c1", Author: "Release Captain", Body: "I can reproduce it with 300 threads. The list is measured **twice** per frame.", CreatedAt: now.Add(-3 * time.Hour)},
 			{ID: "c2", Author: "local", Body: "Please fix it before the next build.\n\n- Keep the scroll position\n- Check the light theme", CreatedAt: now.Add(-4 * time.Minute)},
 		}}}
-		g.st.Issues, g.st.IssueStates = issues, phoneIssueStates()
+		g.st.SetIssues(issues)
+		g.st.IssueStates = phoneIssueStates()
 		if slices.ContainsFunc(issues, func(iss protocol.Issue) bool { return len(iss.LabelIDs) > 0 }) {
 			g.st.IssueLabels = phoneIssueLabels()
 		}
@@ -415,6 +494,57 @@ func pullScenes() []mobileScene {
 			return func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, y); g.settle(); g.sh.scroll.ScrollTo(0, y) }
 		}
 		scene("list", "", nil)
+		scene("artifacts", first, func(g *mobileGallery) {
+			g.st.Backend = &pullFilesHub{phonePullHub: g.st.Backend.(*phonePullHub)}
+			g.sh.openPage(pullsPage, "")
+			g.settle()
+			g.sh.openPage(pullsPage, first)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 1000)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 1000)
+		})
+		linked := func(closed bool) func(*mobileGallery) {
+			return func(g *mobileGallery) {
+				g.st.Pulls[1].LinkedThreadID, g.st.Pulls[3].LinkedThreadID = galChat, galChat
+				g.st.Issues, g.st.IssueStates = phoneIssues(), phoneIssueStates()
+				g.st.Issues[0].LinkedThreadIDs = []string{galChat}
+				g.sh.openPage(linkedPage, galChat)
+				g.settle()
+				if closed {
+					g.tap("Show 1 merged/closed")
+				}
+			}
+		}
+		scene("linked", "", linked(false))
+		scene("linked-closed", "", linked(true))
+		scene("linked-lacking", "", func(g *mobileGallery) {
+			g.st.Pulls, g.st.IssueStates, g.st.Issues = nil, nil, nil
+			g.st.IssuesFailed(errors.New("the database is locked"))
+			g.st.Backend.(*phonePullHub).failFor = map[string]error{
+				g.st.Projects[0].ID: errors.New(protocol.RepoFolderMissing),
+				g.st.Projects[1].ID: errors.New("gh is signed out"),
+			}
+			for _, p := range g.st.Projects {
+				*g.st.ProjectPullsSync(p.ID) = state.ProjectPullsSync{}
+			}
+			g.sh.openPage(linkedPage, galWorking)
+		})
+		scene("linked-captain", "", func(g *mobileGallery) {
+			g.st.Pulls[1].LinkedThreadID = "far"
+			g.st.CaptainRosters = map[string][]protocol.Thread{galCaptain: {{ID: "far", Title: "Fix the relay benchmark"}}}
+			g.st.Backend = &crewHub{phonePullHub: g.st.Backend.(*phonePullHub), childrenErr: errNoCrew}
+			g.st.SetIssues(nil)
+			g.sh.openPage(linkedPage, galCaptain)
+		})
+		scene("linked-none", "", func(g *mobileGallery) {
+			g.st.SetIssues(nil)
+			g.sh.openPage(linkedPage, galWorking)
+		})
+		scene("more", "", func(g *mobileGallery) {
+			g.st.Issues, g.st.IssueStates = phoneIssues(), phoneIssueStates()
+			g.sh.openTab(TabMore)
+		})
 		scene("list-all", "", func(g *mobileGallery) { perHub(g.sh, newPullsUI).Filter.Set(pulls.FilterAll) })
 		scene("one", first, nil)
 		scene("one-checks", first, scroll(700))
@@ -454,6 +584,75 @@ func pullScenes() []mobileScene {
 		scene("merge", first, func(g *mobileGallery) {
 			askFirst(g.st, "Squash and merge?", "#41 Keep the scroll position\n\nIts commits become one on main. 1 of its checks failed.", "Merge", false, func() {})
 		})
+	}
+	return out
+}
+
+// threadsScenes are the Threads page of More.
+func threadsScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name string, then func(g *mobileGallery, m *threadsUI)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("threads-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				hub := &phoneThreadHub{mockMobileBackend: g.be, threads: g.st.Threads}
+				for i, title := range []string{"Upgrade the Go toolchain and every dependency that waited for it", "Fix the login redirect"} {
+					hub.threads = append(hub.threads, protocol.Thread{ID: fmt.Sprint("old", i), Title: title, ProjectID: "proj-nova", Archived: true, UpdatedAt: g.tt.Now().Add(-time.Duration(50+i*90) * time.Hour)})
+				}
+				g.st.Backend = hub
+				g.st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}, {ID: "f2", Name: "Things for later that nobody has looked at yet"}}
+				g.st.Tags = []protocol.Tag{{ID: "g1", Name: "phone"}, {ID: "g2", Name: "waits for the next release", Color: "#e5484d"}, {ID: "g3", Name: "later"}}
+				for i := range hub.threads {
+					th := &hub.threads[i]
+					th.Code = fmt.Sprint("NOVA-", 100+i)
+					th.ModelID = cmp.Or(th.ModelID, "claude-opus-5-6")
+					if i%2 == 0 {
+						th.FolderID, th.Tags = "f1", []string{"g1", "g2", "g3"}[:1+i%3]
+					}
+				}
+				g.st.Threads = slices.Clone(hub.threads[:len(g.st.Threads)])
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(threadsPage, "")
+				g.settle()
+				m := perHub(g.sh, newThreadsUI)
+				then(g, m)
+			}})
+		}
+		selected := func(g *mobileGallery, m *threadsUI) {
+			m.selecting.Set(true)
+			for _, th := range m.Shown(g.st)[:2] {
+				m.Selected.Add(th.ID)
+			}
+			g.settle()
+		}
+		scene("list", func(*mobileGallery, *threadsUI) {})
+		scene("projects", func(_ *mobileGallery, m *threadsUI) { m.Grouping.Set(threads.ByProject) })
+		scene("archived", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewArchived) })
+		scene("select", selected)
+		scene("captains", func(g *mobileGallery, _ *threadsUI) { g.tap("Agents"); g.sh.AgentsScroll.ScrollTo(0, 300) })
+		scene("more", func(g *mobileGallery, m *threadsUI) { selected(g, m); g.tap("More for selected") })
+		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("g1"); m.FolderFilter.Set("f2"); g.settle(); g.tap("Filter · 2") })
+		if w == galWidth {
+			scene("empty", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewPinned); m.Search.Set("zebra") })
+		}
+	}
+	return out
+}
+
+// captainIssuesScenes are the issues of a Captain, and none.
+func captainIssuesScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth} {
+		for name, n := range map[string]int{"list": 9, "none": 0} {
+			out = append(out, mobileScene{name: fmt.Sprintf("captain-issues-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.st.Issues, g.st.IssueStates = galIssues(n), phoneIssueStates()
+				for i := range g.st.Issues {
+					g.st.Issues[i].CaptainID = galCaptain
+				}
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(captainIssuesPage, galCaptain)
+				g.settle()
+			}})
+		}
 	}
 	return out
 }
@@ -503,6 +702,19 @@ func diffsScenes() []mobileScene {
 		})
 		scene("commit", "", sheet(diffsCommit, 336))
 		scene("pr", "", sheet(diffsPR, 336))
+		out = append(out, mobileScene{name: fmt.Sprintf("diffs-card-%.0f", w), setup: func(g *mobileGallery) {
+			g.tt.Resize(w, galHeight)
+			paths := []string{"/srv/work/README.md", "/srv/work/internal/ui/mobile/a_file_with_a_really_long_name_that_wraps_test.go", "/tmp/notes.txt"}
+			for i, paths := range [][]string{paths[:1], paths, append(paths, "c.go", "d.go", "e.go")} {
+				addItem(protocol.TurnItem{Kind: protocol.TurnItemFileEdit, Title: "Edit", TouchedPaths: paths, RunID: fmt.Sprint("r", i)})(g.st, g.tt.Now())
+				items := g.st.ActiveTurnItems[kindsThread]
+				items[len(items)-1].ID = fmt.Sprint("edit-", i)
+				addMessage(protocol.Message{ID: fmt.Sprint("m-", i), Role: agent, Text: "These are done.", RunID: fmt.Sprint("r", i)})(g.st, g.tt.Now())
+			}
+			g.st.UpsertThread(protocol.Thread{ID: kindsThread, Title: "Changed files", ProjectID: "proj-1", WorktreePath: "/srv/work", UpdatedAt: g.tt.Now()})
+			messagesLoaded(g.st, g.sh, kindsThread)
+			openChat(kindsThread)(g)
+		}})
 		if w != galWidth {
 			continue
 		}
@@ -627,6 +839,32 @@ func openGalIssue(g *mobileGallery) {
 	g.settle()
 }
 
+// agentsCrew shows the crew on the Agents tab: some twenty of them, of whom a
+// few work and one needs the user, or nobody.
+func agentsCrew(width float32, atWork bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, 844)
+		g.st.Threads = slices.DeleteFunc(g.st.Threads, func(t protocol.Thread) bool { return t.CaptainID != "" })
+		g.st.Subagents, g.st.CaptainRosters = nil, nil
+		for i := range 20 {
+			th := protocol.Thread{ID: fmt.Sprint("crew", i), Title: fmt.Sprint("Check the installer, part ", i+1), CaptainID: galCaptain, ProviderID: "codex", ModelID: "gpt-5-codex", HostID: "local", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now().Add(-time.Duration(i) * time.Minute)}
+			switch {
+			case i > 8:
+				th.Disposition = protocol.DispositionSettled
+			case i == 5 && atWork:
+				th.Title, th.NeedsAttention = "Ask before the release", true
+			case i < 4 && atWork:
+				th.Status = protocol.ThreadStatusWorking
+			}
+			g.st.Threads = append(g.st.Threads, th)
+		}
+		g.st.Touch(state.DomainThreads)
+		g.sh.ActiveTab = TabAgents
+		g.settle()
+		g.sh.AgentsScroll.ScrollTo(0, math.MaxFloat32)
+	}
+}
+
 func galIssues(n int) []protocol.Issue {
 	titles := []string{"The thread list stutters while a Captain's crew is running on many machines at once", "Paste an image into the composer", "Say why a sandbox could not start", "Rename a project"}
 	states := []string{"doing", "todo", "todo", "done"}
@@ -731,6 +969,11 @@ func threadMenuScenes() []mobileScene {
 		})
 		scene("working", galWorking, open)
 		scene("captain", galCaptain, open)
+		scene("captain-project", galCaptain, func(g *mobileGallery) {
+			open(g)
+			g.settle()
+			pressRow(g.t, g.tt, "Move to Project")
+		})
 		scene("rename", galWorking, tap("Rename…"))
 		scene("bar-captain-tab", galCaptain, func(g *mobileGallery) {
 			g.sh.ActiveThreadID, g.sh.ActiveTab, g.sh.LastThreadID = "", TabChat, galCaptain
@@ -753,6 +996,38 @@ func threadMenuScenes() []mobileScene {
 			g.tt.SetInsets(47, 0, 336, 0)
 			g.settle()
 		})
+		folders := func(then func(*mobileGallery)) func(*mobileGallery) {
+			return func(g *mobileGallery) {
+				g.st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}, {ID: "f2", Name: "Things to look at once the next version is out"}}
+				then(g)
+			}
+		}
+		scene("folder", galWorking, folders(func(g *mobileGallery) {
+			open(g)
+			g.settle()
+			pressRow(g.t, g.tt, "Move to Folder")
+		}))
+		scene("todos", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, galTodos(4), true) })
+		scene("todos-first", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, nil, true) })
+		scene("todos-writing", galWorking, func(g *mobileGallery) {
+			g.showTodos(galWorking, galTodos(4), true)
+			g.settle()
+			g.tap("Add a to-do")
+			g.tt.SetInsets(47, 0, 336, 0)
+		})
+		scene("asleep", galWorking, func(g *mobileGallery) {
+			seedGalPlaces(g.st)
+			for i := range g.st.Hosts {
+				if sb := g.st.Hosts[i].Sandbox; sb != nil {
+					sb.SandboxState = "stopped"
+				}
+			}
+			for i := range g.st.Sandboxes {
+				g.st.Sandboxes[i].State = "stopped"
+			}
+			g.sh.ActiveThreadID, g.sh.ActiveTab = "", TabAgents
+			g.sh.Sync()
+		})
 		scene("project", galWorking, tap("Move to Project"))
 		scene("host-entry", galWorking, func(g *mobileGallery) {
 			g.tt.Resize(w, 900)
@@ -764,7 +1039,11 @@ func threadMenuScenes() []mobileScene {
 		})
 		scene("delete", galCaptain, tap("Delete"))
 		scene("moved", galWorking, func(g *mobileGallery) {
-			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker", "Open", func() {})
+			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker · Only in the old thread: earlier messages, text of long messages, attachments", "Open", func() {})
+			g.settle()
+		})
+		scene("not-moved", galWorking, func(g *mobileGallery) {
+			g.st.PushToast(state.ToastError, "Failed to move thread", `the conversation didn't arrive, so the old thread stays active. The new one is now called "Empty: Fix the flaky login test", and you can archive it: forbidden: that machine doesn't take messages from here`)
 			g.settle()
 		})
 	}
@@ -860,6 +1139,24 @@ func attachmentScenes() []mobileScene {
 			g.tt.Resize(w, 400)
 			files(photo("beach.png"), failed)(g)
 		})
+		scene("queued", galWorking, "", func(g *mobileGallery) {
+			image := func(id string) protocol.Attachment {
+				a := protocol.Attachment{ID: id, Filename: id + ".png", MimeType: "image/png"}
+				thread.CacheAttachmentThumb(a, thumb)
+				return a
+			}
+			g.st.Backend = &uploadBackend{mockMobileBackend: g.be}
+			g.st.QueuedMessages[galWorking] = []protocol.QueuedMessage{
+				{ID: "q-1", ThreadID: galWorking, Text: "Then make the header look like this one", Attachments: []protocol.Attachment{image("beach")}},
+				{ID: "q-2", ThreadID: galWorking, Attachments: []protocol.Attachment{image("harbor"), notes.Attachment, image("pier"), image("market")}},
+			}
+			g.st.Touch(state.DomainData)
+		})
+		scene("file", galChat, "", func(g *mobileGallery) {
+			g.st.Backend = &uploadBackend{mockMobileBackend: g.be, texts: map[string]string{"notes": "# Release notes\n\n- Files of a message **open** on the phone.\n- So do images that aren't sent yet.\n"}}
+			g.sh.openAttachment(galChat, protocol.Attachment{ID: "notes", Filename: "release-notes-2026.md"})
+			g.settle()
+		})
 		scene("sent", galChat, "", func(g *mobileGallery) {
 			g.st.Backend = &uploadBackend{mockMobileBackend: g.be}
 			files(photo("beach.png"), photo("harbor.png"), photo("market.png"), photo("pier.png"), notes)(g)
@@ -892,7 +1189,7 @@ func gallerySetup(setup protocol.ProjectSetup, then func(*mobileGallery)) func(*
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(append(append(composerScenes(), append(threadMenuScenes(), messageScenes()...)...), pullScenes()...), diffsScenes()...), fileScenes()...), append(memoryScenes(), driveScenes()...)...), []mobileScene{
+	return append(append(append(append(append(append(composerScenes(), append(threadMenuScenes(), messageScenes()...)...), pullScenes()...), diffsScenes()...), fileScenes()...), append(append(append(captainIssuesScenes(), memoryScenes()...), driveScenes()...), threadsScenes()...)...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -919,6 +1216,9 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Inbox.
 		{name: "inbox"},
+		{name: "inbox-subagents", setup: subagentsScene(320, false)},
+		{name: "inbox-subagents-open", setup: subagentsScene(320, true)},
+		{name: "inbox-subagents-wide", setup: subagentsScene(430, true)},
 		{name: "inbox-groups-flat", setup: groupsScene(320, state.GroupFlat, nil)},
 		{name: "inbox-groups-projects", setup: groupsScene(320, state.GroupProjects, nil)},
 		{name: "inbox-groups-projects-wide", setup: groupsScene(galWidth, state.GroupProjects, nil)},
@@ -933,6 +1233,10 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "inbox-snoozed", setup: inboxBucket(bucketSnoozed)},
 		{name: "inbox-settled", setup: inboxBucket(bucketSettled)},
 		{name: "inbox-search", setup: inboxSearch("relay")},
+		{name: "inbox-search-subagent", setup: func(g *mobileGallery) {
+			subagentsScene(320, false)(g)
+			inboxSearch("palettes")(g)
+		}},
 		{name: "inbox-search-empty", setup: inboxSearch("kubernetes")},
 		{name: "inbox-empty", fixture: galEmpty},
 		{name: "inbox-empty-working", fixture: galEmpty, setup: inboxBucket(bucketWorking)},
@@ -1001,6 +1305,13 @@ func mobileGalleryScenes() []mobileScene {
 			g.st.Projects, g.st.ProjectsListed = nil, true
 			g.st.Touch(state.DomainData)
 		}},
+		{name: "chat-new-unanswered", setup: unansweredScene(390, 844, false)},
+		{name: "chat-new-unanswered-small", setup: unansweredScene(320, 640, false)},
+		{name: "chat-new-unanswered-large", setup: unansweredScene(430, 932, false)},
+		{name: "projects-unanswered-small", setup: unansweredScene(320, 640, true)},
+		{name: "projects-disabled", setup: disabledScene(390, 844)},
+		{name: "projects-disabled-small", setup: disabledScene(320, 640)},
+		{name: "projects-disabled-large", setup: disabledScene(430, 932)},
 		{name: "work-sheet", setup: workScene(390, 844, "")},
 		{name: "work-sheet-small", setup: workScene(320, 640, "")},
 		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
@@ -1021,6 +1332,11 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},
 		{name: "chat", setup: openChat(galChat)},
+		{name: "chat-opened", setup: openedScene(390, 844)},
+		{name: "chat-opened-small", setup: openedScene(320, 844)},
+		{name: "chat-opened-large", setup: openedScene(430, 932)},
+		{name: "chat-archived", setup: archivedScene(galWidth)},
+		{name: "chat-archived-small", setup: archivedScene(320)},
 		{name: "chat-top", setup: chatAt("Tables in long chats")},
 		{name: "chat-code", setup: chatAt("Code")},
 		{name: "chat-table", setup: chatAt("Results")},
@@ -1176,9 +1492,25 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 640)
 		}},
 
+		{name: "contents-sheet", setup: galContents(390, 844, thread.ContentsUser)},
+		{name: "contents-sheet-small", setup: galContents(320, 640, thread.ContentsUser)},
+		{name: "contents-sheet-agent-small", setup: galContents(320, 640, thread.ContentsAgent)},
+		{name: "contents-sheet-failed-small", setup: galContents(320, 640, thread.ContentsUser, func(e *earlierMessages) {
+			e.failed = state.ErrOlderMessagesOffline.Error
+		})},
+		{name: "contents-sheet-loading-small", setup: galContents(320, 640, thread.ContentsUser, func(e *earlierMessages) {
+			e.loading = func() bool { return true }
+		})},
+
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
+		{name: "access-sheet-plan-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			th, _ := g.st.FindThread(galChat)
+			th.PermissionMode = protocol.PermissionPlan
+			withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })(g)
+		}},
 		{name: "captain-access-sheet", setup: withSheet(galCaptain, func(s *Shell) { s.AccessSheetOpen = true })},
 		{name: "project-sheet-projects", setup: projectSheet(0)},
 		{name: "project-sheet-github", setup: projectSheet(1)},
@@ -1210,6 +1542,10 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Agents.
 		{name: "agents", setup: openTab(TabAgents)},
+		{name: "agents-crew-390", setup: agentsCrew(galWidth, true)},
+		{name: "agents-crew-320", setup: agentsCrew(320, true)},
+		{name: "agents-crew-nobody-works-390", setup: agentsCrew(galWidth, false)},
+		{name: "agents-crew-nobody-works-320", setup: agentsCrew(320, false)},
 		{name: "agents-crew-places", setup: func(g *mobileGallery) {
 			seedGalPlaces(g.st)
 			g.sh.ActiveTab = TabAgents
@@ -1288,11 +1624,36 @@ func mobileGalleryScenes() []mobileScene {
 			perHub(g.sh, newAutomationsUI).models.Set(true)
 		})},
 		{name: "issues", setup: issuesScene(galIssues(4), nil)},
+		{name: "issues-board", setup: issuesScene(galLabeled(12), func(g *mobileGallery) { g.sh.ShowIssuesBoard(true) })},
+		{name: "issues-board-320", setup: issuesScene(galLabeled(12), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.st.Issues[1].Assignee = "Release Captain with a long name"
+			g.sh.ShowIssuesBoard(true)
+		})},
+		{name: "issues-board-picking-320", setup: issuesScene(galLabeled(12), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.ShowIssuesBoard(true)
+			g.sh.issues.picking.start("i1")
+		})},
+		{name: "issues-board-empty-column", setup: issuesScene(galLabeled(1), func(g *mobileGallery) {
+			g.st.Connection = state.ConnReconnecting
+			g.sh.issues.board.column.Set("done")
+			g.sh.ShowIssuesBoard(true)
+		})},
+		{name: "issues-board-move", setup: issuesScene(galLabeled(12), func(g *mobileGallery) {
+			g.sh.ShowIssuesBoard(true)
+			g.settle()
+			g.tap("Move " + g.st.Issues[1].Code)
+		})},
 		{name: "issues-long", setup: issuesScene(galIssues(40), func(g *mobileGallery) {
 			g.sh.issues.project.Set("proj-nova")
 		})},
 		{name: "issues-empty", setup: issuesScene(nil, nil)},
 		{name: "issues-loading", setup: func(g *mobileGallery) { g.sh.ActiveTab = TabIssues }},
+		{name: "issues-failed", setup: func(g *mobileGallery) {
+			g.sh.ActiveTab = TabIssues
+			g.st.IssuesFailed(protocol.NewRPCError(protocol.ErrCodeNotFound, "unknown RPC method", false))
+		}},
 		{name: "issues-offline", setup: func(g *mobileGallery) {
 			g.sh.ActiveTab = TabIssues
 			g.st.Connection = state.ConnReconnecting
@@ -1377,6 +1738,25 @@ func mobileGalleryScenes() []mobileScene {
 			openIssueForm(g.st, g.sh.issues, "i0")
 			g.sh.issues.forms[g.sh.issues.formFor.Peek()].problem.Set("The hub refused the change.")
 		})},
+		{name: "shells", setup: shellScene("", nil)},
+		{name: "shells-offline", setup: shellScene("", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })},
+		{name: "shell", setup: shellScene(listedShell+"term_a", nil)},
+		{name: "shell-keyboard", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.tt.SetInsets(47, 0, 300, 0)
+		})},
+		{name: "shell-ctrl", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			perHub(g.sh, newShellsUI).open[listedShell+"term_a"].HoldCtrl(true)
+		})},
+		{name: "shell-find", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.tt.SetInsets(47, 0, 300, 0)
+			sh := perHub(g.sh, newShellsUI).open[listedShell+"term_a"]
+			sh.finding.Set(true)
+			g.settle()
+			sh.query.Set("ui")
+		})},
+		{name: "shell-gone", setup: shellScene(listedShell+"term_x", nil)},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
 		{name: "settings-general", setup: openSettings("general", 0)},
@@ -1683,7 +2063,7 @@ func kitchenSink(page int) func() {
 				case sinkFields:
 					section("Fields", func() {
 						ui.Column().Style(style.Width(style.Fill), style.Gap(16)).Children(func() {
-							Field("sink-empty", empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("Production VPS")
+							Field("sink-empty", empty, FieldSpec{Label: "Hub name (optional)"}).Placeholder("My hub")
 							Field("sink-url", url, FieldSpec{Label: "Hub URL"})
 							Field("sink-focused", focused, FieldSpec{Label: "Focused"})
 							Field("sink-token", token, FieldSpec{Label: "Access token", Trailing: func() {
@@ -1809,6 +2189,7 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func()) *mobi
 		}
 	}
 	tt := ui.NewTester(root, galWidth, galHeight)
+	t.Cleanup(tt.Close)
 	tt.SetInsets(47, 0, 34, 0)
 	tt.SetScale(galScale)
 	tt.SetDark(dark)
@@ -1893,6 +2274,32 @@ func seedGalContext(g *mobileGallery) {
 	th, _ := g.st.FindThread(galChat)
 	g.st.SetRateLimits([]protocol.ProviderRateLimits{{HostID: th.HostID, ProviderID: th.ProviderID,
 		Windows: []protocol.RateLimitWindow{{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)", WindowDurationMins: 300, UsedPercent: &full, ResetsAt: &reset, Status: protocol.RateLimitStatusRejected}}}})
+}
+
+// unansweredScene is a new chat on a machine that didn't tell the hub its
+// projects, or the sheet of projects over it.
+func unansweredScene(w, h float32, sheet bool) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		newChatScene(w, h)(g)
+		id := "host-gal-gpu"
+		g.st.ShowProjects(g.st.StartProjectRead(), protocol.ProjectListResult{Projects: g.st.ProjectsForHost(""), Answered: []string{}})
+		g.sh.DraftHostID, g.sh.DraftProjectID = id, ""
+		if sheet {
+			g.sh.ProjectSheetOpen = true
+			g.sh.projectSheetSig.Set(true)
+		}
+		g.st.Touch(state.DomainData)
+	}
+}
+
+// disabledScene is that sheet once the picked machine was disabled.
+func disabledScene(w, h float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		unansweredScene(w, h, true)(g)
+		h, _ := g.st.HostByID("host-gal-gpu")
+		h.Enabled = false
+		g.st.UpsertHost(*h)
+	}
 }
 
 func galLongToast(g *mobileGallery) {

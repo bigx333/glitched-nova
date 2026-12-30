@@ -107,6 +107,7 @@ func TestToastKeepsItsPlaceAsItGoes(t *testing.T) {
 		ui.Box()
 		ToastStack(st)
 	}, 700, 400)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	empty := tt.Image()
 	box := func() image.Rectangle {

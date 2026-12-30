@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -67,37 +68,16 @@ func inboxGroups(st *state.AppState, bucket string, items []protocol.Thread) []s
 	return out
 }
 
-// threadGroupSection draws a group under a heading that folds it.
-func threadGroupSection(s *Shell, g state.ThreadGroup, row func(protocol.Thread)) {
-	key, count := "inbox-sec-"+g.Key, fmt.Sprint(len(g.Threads))
-	rows := func() {
-		for _, th := range g.Threads {
-			row(th)
-		}
-	}
-	if g.Key == needsYouGroup {
-		groupSection(key, g.Title, count, rows)
-		return
-	}
-	folded := s.groupFolded(g.Key)
-	ui.Column().Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-		foldHeading(s, key+"-head", g.Key, g.Title, count)
-		if !folded {
-			Group(rows)
-		}
-	})
-}
-
 func (s *Shell) groupFolded(group string) bool {
 	_ = s.track()
 	return perHub(s, newGroupsUI).folded[group]
 }
 
-// foldHeading is the heading of a group, which a tap folds or unfolds. It
+// foldHeading is the heading of a group, which a tap folds or unfolds in folds. It
 // takes 16 of its height from the gap above, to stay in line with the headings
 // that don't fold.
-func foldHeading(s *Shell, key, group, title, count string) {
-	folded := s.groupFolded(group)
+func foldHeading(s *Shell, key, group, title, count string, folds map[string]bool) {
+	folded := folds[group]
 	says, chevron := "expanded", "chevron.down"
 	if folded {
 		says, chevron = "collapsed", "chevron.right"
@@ -107,7 +87,7 @@ func foldHeading(s *Shell, key, group, title, count string) {
 		Role(ui.RoleButton).Label(fmt.Sprintf("%s, %s, %s", title, count, says)).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			perHub(s, newGroupsUI).folded[group] = !folded
+			folds[group] = !folded
 			s.touch()
 		}).
 		Children(func() {
@@ -155,10 +135,35 @@ type groupsUI struct {
 	choosing *ui.Signal[bool] // the sheet with the groupings is open
 	saving   state.InFlight
 	folded   map[string]bool // by ThreadGroup.Key
+	// The threads whose subagents show in the Inbox.
+	subagents map[string]bool
+	// What the user folded in the results of the search, where all starts unfolded.
+	search       string
+	foldedInThem map[string]bool
+}
+
+// foldsFor are the folded groups of the Inbox, or for a search what is folded in
+// its results, which leaves the others as they are.
+func (gu *groupsUI) foldsFor(query string) map[string]bool {
+	if query = strings.TrimSpace(query); query != gu.search {
+		gu.search, gu.foldedInThem = query, map[string]bool{}
+	}
+	if query == "" {
+		return gu.folded
+	}
+	return gu.foldedInThem
 }
 
 func newGroupsUI() *groupsUI {
-	return &groupsUI{choosing: ui.NewSignal(false), folded: map[string]bool{}}
+	return &groupsUI{choosing: ui.NewSignal(false), folded: map[string]bool{}, subagents: map[string]bool{}}
+}
+
+// onlyDrafts keeps the subagents that show, for when the phone is back on the
+// hub. See keepsDrafts.
+func (gu *groupsUI) onlyDrafts() any {
+	next := newGroupsUI()
+	next.subagents = gu.subagents
+	return next
 }
 
 // renderGroupingSheet chooses how threads are grouped, here and in the

@@ -140,12 +140,32 @@ func (s *Store) CreateSubagentDraft(ctx context.Context, p protocol.ThreadCreate
 	return s.createThread(ctx, p, &SubagentState{ParentThreadID: p.ParentThreadID, Prompt: p.InitialPrompt}, nil)
 }
 
+// ReviseSubagentDraft changes a draft for an agent. Its access can only be
+// lowered, as the user may have done, and stays as it is if t names none.
 func (s *Store) ReviseSubagentDraft(ctx context.Context, t protocol.Thread, prompt string) (protocol.Thread, error) {
 	now := nowUTC().UnixNano()
-	res, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE subagent_states SET prompt=?,updated_at=? WHERE thread_id=? AND started_at IS NULL`, Args: []any{prompt, now, t.ID}},
-		{SQL: `UPDATE threads SET title=?,provider_id=?,model_id=?,effort=?,permission_mode=?,updated_at=? WHERE id=? AND changes()=1`,
-			Args: []any{t.Title, t.ProviderID, t.ModelID, string(t.Effort), string(t.PermissionMode), now, t.ID}},
+	var res []sqlite.Result
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT permission_mode FROM threads WHERE id=?`, t.ID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) > 0 {
+			has := protocol.PermissionMode(asString(rows.Values[0][0]))
+			now, err := accessOfConn(ctx, writer, has)
+			if err != nil {
+				return err
+			}
+			if t.PermissionMode == "" || now.AllowsLess(t.PermissionMode) {
+				t.PermissionMode = has
+			}
+		}
+		res, err = writer.Transaction(ctx, []sqlite.Statement{
+			{SQL: `UPDATE subagent_states SET prompt=?,updated_at=? WHERE thread_id=? AND started_at IS NULL`, Args: []any{prompt, now, t.ID}},
+			{SQL: `UPDATE threads SET title=?,provider_id=?,model_id=?,effort=?,permission_mode=?,access_before_plan='',updated_at=? WHERE id=? AND changes()=1`,
+				Args: []any{t.Title, t.ProviderID, t.ModelID, string(t.Effort), string(t.PermissionMode), now, t.ID}},
+		})
+		return err
 	})
 	if err != nil {
 		return protocol.Thread{}, err
@@ -162,6 +182,9 @@ func SubagentStartProjections(t protocol.Thread, d SubagentState, now time.Time)
 		{SQL: `UPDATE subagent_states SET placement=?,shared_workspace_thread_id=?,stack_on_thread_id=?,base_branch=?,started_at=?,rest_state='idle',updated_at=? WHERE thread_id=? AND started_at IS NULL`,
 			Args: []any{string(d.Placement), d.SharedWorkspaceThreadID, d.StackOnThreadID, d.BaseBranch, now.UnixNano(), now.UnixNano(), t.ID}},
 		{SQL: `UPDATE threads SET worktree_path=?,worktree_mode=?,branch=? WHERE id=?`, Args: []any{t.WorktreePath, t.WorktreeMode, t.Branch, t.ID}},
+	}
+	if d.Placement == protocol.SubagentPlacementShared {
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE threads SET permission_mode=?,access_before_plan='' WHERE id=?`, Args: []any{string(protocol.PermissionPlan), t.ID}})
 	}
 	if d.Placement == protocol.SubagentPlacementFresh {
 		stmts = append(stmts, sqlite.Statement{SQL: `INSERT INTO subagent_publications(thread_id,repo_full_name) VALUES(?,?)`, Args: []any{t.ID, d.RepoFullName}})

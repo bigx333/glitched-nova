@@ -30,7 +30,7 @@ func newChatPhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *u
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	sh.startNewThread(st)
 	sh.DraftProjectID = "proj-1"
-	return be, st, sh, newPhoneTester(st, sh)
+	return be, st, sh, newPhoneTester(t, st, sh)
 }
 
 func starterRow(s thread.HomeStarter) string { return s.Title + ", " + s.Hint }
@@ -137,6 +137,18 @@ func TestPhoneGetsStarted(t *testing.T) {
 	if tt.HasText("Continue last thread") || !tt.HasText("Jump back in") {
 		t.Errorf("a machine without a project: %q", tt.Texts())
 	}
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{}})
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	if tt.HasText("Get started") || !tt.HasText("No answer") || !tt.HasText("Jump back in") {
+		t.Errorf("a machine that didn't answer: %q", tt.Texts())
+	}
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"host-boat-1"}})
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	if !tt.HasText("Get started") {
+		t.Errorf("a machine that answered that it has none: %q", tt.Texts())
+	}
 	st.Threads = nil
 	st.Touch(state.DomainThreads)
 	sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
@@ -221,5 +233,21 @@ func TestSuggestionsLeaveTheComposerWhole(t *testing.T) {
 		if at[0] != at[1] {
 			t.Errorf("at %v the composer moves from %v to %v", size, at[0], at[1])
 		}
+	}
+}
+
+func TestMoveToAProjectOfAMachineThatIsAway(t *testing.T) {
+	_, st, _, _ := newChatPhone(t)
+	th := st.Threads[0]
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true})
+	first := func(res protocol.ProjectListResult) string {
+		st.ShowProjects(st.StartProjectRead(), res)
+		return moveToProjectPage(st, th).rows[0].key
+	}
+	if got := first(protocol.ProjectListResult{Answered: []string{}}); got != "unanswered" {
+		t.Errorf("begins with %q", got)
+	}
+	if got := first(protocol.ProjectListResult{}); got != "scratch" {
+		t.Errorf("with an older hub, begins with %q", got)
 	}
 }

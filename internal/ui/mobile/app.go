@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
@@ -99,6 +100,7 @@ type Shell struct {
 	DraftSpeed              protocol.ModelSpeed
 	SpeedChangedAt          time.Time
 	DraftPermission         protocol.PermissionMode
+	draftBeforePlan         protocol.PermissionMode // of a new chat in plan mode
 	DraftHostID             string
 	DraftProjectID          string
 	DraftWork               WorkPick
@@ -111,6 +113,7 @@ type Shell struct {
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's
 	chatHold                func()          // see holdChat
+	chatView                *chatView       // of the chat on screen, once it has messages
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
 	// markdownDark and markdownColors record the appearance and custom colors
@@ -160,6 +163,7 @@ type Shell struct {
 	scroll     *ui.ScrollState // of at, see screenScroll
 	returned   bool            // back led to at, and scroll is where it was left
 	trail      []visited       // the places before at, the last one last
+	seen       string          // the chat that said last that it is archived
 	replaced   *draftPicks     // by openThread, until followPlace notes them
 
 	// Agents & Machines state.
@@ -179,7 +183,7 @@ type Shell struct {
 	HubConnectBusy      bool
 	HubStatusMsg        string
 	hubOffers           int    // links that filled in the form
-	hubOfferMsg         string // what HubStatusMsg says for the last of them
+	hubOfferMsg         string // what HubStatusMsg says for the last of them, until the form is used otherwise
 	HubStatusIsErr      bool
 	HubDiscoverFetched  bool
 	HubDiscoverBusy     bool
@@ -218,6 +222,7 @@ type Shell struct {
 	workSheet          *ui.Signal[bool]
 	workSearch         *ui.Signal[string]
 	contextOf          *ui.Signal[contextTarget]
+	contents           *chatContents
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
@@ -429,6 +434,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.contextSheet == nil {
 		s.contextSheet = ui.NewSignal(false)
 		s.contextOf = ui.NewSignal(contextTarget{})
+	}
+	if s.contents == nil {
+		s.contents = newChatContents()
 	}
 	if s.accessSheetSig == nil {
 		s.accessSheetSig = ui.NewSignal(s.AccessSheetOpen)
@@ -846,6 +854,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
+		renderContentsSheet(st, s)
 		renderWorkSheet(st, s)
 		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)
@@ -1439,6 +1448,12 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 		if activeAgents > 0 {
 			return fmt.Sprintf("%d", activeAgents)
 		}
+	case TabIssues:
+		if n := st.OpenIssuesCount(); n > 99 {
+			return "99+"
+		} else if n > 0 {
+			return fmt.Sprintf("%d", n)
+		}
 	}
 	return ""
 }
@@ -1563,7 +1578,7 @@ func renderOnboarding(st *state.AppState, s *Shell) {
 								Label(LargeTitle, "Connect to Glitched Nova", style.Color{}).
 									Role(ui.RoleHeading).
 									Level(1)
-								Label(Body, "Pair with your remote VPS or Mac hub to run agents from your phone.", style.Color{}).
+								Label(Body, "Pair with your hub to run agents from your phone.", style.Color{}).
 									Style(style.LineHeight(1.4), style.Margin(8, 0, 0, 0))
 							})
 
@@ -1654,7 +1669,7 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 		})
 
 		Field(prefix+"-name", s.hubNameSig, FieldSpec{Label: "Hub name (optional)"}).
-			Placeholder("Production VPS").
+			Placeholder("My hub").
 			Label("Hub name")
 
 		ui.Dynamic(func() {
@@ -1823,7 +1838,7 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 		s.HubToken = ""
 		s.HubTokenHeader = ""
 		s.HubName = ""
-		s.HubStatusMsg = ""
+		s.HubStatusMsg, s.hubOfferMsg = "", ""
 		s.HubStatusIsErr = false
 		if closeSheet {
 			s.HubPairSheetOpen = false
@@ -1927,14 +1942,15 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 }
 
 // toastPlace says where a toast floats: above the tab bar, clear of the
-// floating button if the screen has one. On a chat screen the composer is there, so
-// the toast floats under the nav bar instead.
+// floating button if the screen has one. On a chat screen the composer is there,
+// and on the Threads page the actions for the selected threads, so the toast
+// floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
 	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == "" ||
 		s.ActiveTab == TabMore && s.Page.Key == filesPage && !parseFileAt(s.Page.ID).file
 	switch {
-	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
+	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && (s.Page.Key == diffsPage || s.Page.Key == threadsPage) || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
 	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || onFiles || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage}, s.Page.Key):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
@@ -2124,6 +2140,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.contextSheet != nil && s.contextSheet.Peek() ||
+		s.contents != nil && s.contents.open.Peek() ||
 		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newThreadWorkUI).sheet.Peek() ||
@@ -2155,25 +2172,33 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 	s.MarkdownOpts.WrapCode = true
 	s.MarkdownOpts.InlineLink = s.inlineReplyActions(st)
 	s.MarkdownOpts.CodeLink = func(code string) (string, bool) {
-		if ref, ok := state.ParseThreadLink(code); ok {
-			return "thread:" + ref, true
-		}
-		if id, ok := st.ResolveKnownThreadRef(code); ok {
-			return "thread:" + id, true
+		if dest, ok := st.ThreadCodeLink(code); ok {
+			return dest, true
 		}
 		if state.LooksLikeFilePath(code) && s.filesThread(st) != "" {
 			return "file:" + code, true
 		}
 		return "", false
 	}
+	s.MarkdownOpts.Resolve = func(in parser.Inline) (string, bool) {
+		if ui.Untrack(func() string { return s.currentChatThreadID(st) }) == "" {
+			return "", false // #123 is of a chat's repository.
+		}
+		return state.PullLink(in)
+	}
 	s.MarkdownOpts.OnLink = func(dest string) {
-		if ref, ok := state.ParseThreadLink(dest); ok {
+		if ref, message, ok := state.ParseThreadLinkTarget(dest); ok {
 			targetID := ref
 			if resolved, found := st.ResolveThreadRef(ref); found {
 				targetID = resolved
 			}
 			mygo.Haptics.Selection()
-			s.openThread(st, targetID)
+			s.OpenThreadAt(st, targetID, message)
+			return
+		}
+		if id, ok := st.ParsePullLink(s.currentChatThreadID(st), dest); ok {
+			mygo.Haptics.Selection()
+			s.openPage(pullsPage, id)
 			return
 		}
 		if s.OpenLink(st, dest) || s.openFileLink(st, dest) {
@@ -2188,8 +2213,14 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 // OnScreenThreadID returns the thread whose chat is on the screen, or "".
 func (s *Shell) OnScreenThreadID(st *state.AppState) string { return s.currentChatThreadID(st) }
 
-func (s *Shell) openThread(st *state.AppState, threadID string) {
-	if threadID == s.ActiveThreadID && s.ChatScroll != nil {
+func (s *Shell) openThread(st *state.AppState, threadID string) { s.OpenThreadAt(st, threadID, "") }
+
+// OpenThreadAt opens a thread's chat at a message, or at its end without one.
+func (s *Shell) OpenThreadAt(st *state.AppState, threadID, messageID string) {
+	st.ClearPendingMessageJump(threadID)
+	if messageID != "" {
+		st.JumpToMessage(threadID, messageID)
+	} else if threadID == s.ActiveThreadID && s.ChatScroll != nil {
 		// Shown already, as when its notification is tapped: a chat opens at
 		// its newest message.
 		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
@@ -2240,10 +2271,14 @@ func (s *Shell) startNewThread(st *state.AppState) {
 	s.touch()
 }
 
+// chatTabThreadID is the thread of the Chat tab, or "" for a new chat. While its
+// chat is on the screen it stays, also if the hub's lists leave it out, as they do
+// once it is archived.
 func (s *Shell) chatTabThreadID(st *state.AppState) string {
-	if s.LastThreadID != "" {
-		if _, ok := chatThread(st, s.LastThreadID); ok {
-			return s.LastThreadID
+	if id := s.LastThreadID; id != "" {
+		shown := s.at.tab == TabChat && s.at.root() && s.at.last == id && !state.IsPendingLaunchID(id)
+		if _, ok := chatThread(st, id); ok || shown {
+			return id
 		}
 	}
 	return ""
@@ -2261,6 +2296,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 	var (
 		threadsRes  protocol.ThreadListResult
 		projectsRes protocol.ProjectListResult
+		projectsRead uint64
 		captainsRes protocol.CaptainListResult
 		provRes     protocol.ProviderListResult
 		sbProvRes   protocol.SandboxProvidersResult
@@ -2276,6 +2312,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 		if r, err := hub.ListThreads(ctx, protocol.ThreadListParams{Limit: 500}); err == nil {
 			threadsRes, gotThreads = r, true
 		}
+		projectsRead = st.StartProjectRead()
 		if r, err := hub.ListProjects(ctx, protocol.ProjectListParams{}); err == nil {
 			projectsRes, gotProjects = r, true
 		}
@@ -2299,7 +2336,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
-			st.Projects, st.ProjectsListed = projectsRes.Projects, true
+			st.ShowProjects(projectsRead, projectsRes)
 		}
 		if gotCaptains {
 			st.Captains = captainsRes.Captains

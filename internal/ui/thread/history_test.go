@@ -79,6 +79,7 @@ func newHistoryChat(t *testing.T, b *pagedBackend) (*state.AppState, func() *ui.
 			theme.ApplyTheme(false, style.Color{})
 			thread.ChatView(st, "t")
 		}, 500, 3000)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		return tt
 	}
@@ -122,6 +123,33 @@ func TestLinkToAnOlderMessage(t *testing.T) {
 	}
 	if st.PendingMessageJumpFor("t") != "" || st.Toasts[len(st.Toasts)-1].Title != "Message not found" {
 		t.Fatalf("a message that is gone is still waited for: %+v", st.Toasts)
+	}
+}
+
+// The user may go to the end of the chat before the message of a link is there.
+func TestJumpToLatestLeavesTheMessageOfALink(t *testing.T) {
+	st, open := newHistoryChat(t, &pagedBackend{msgs: tocTestMessages("t", time.Now().Add(-time.Hour), 0, 120)})
+	st.OpenOrFocusThreadMessage("t", "m40")
+	tt := open()
+	for range 60 {
+		tt.Frame()
+	}
+	st.Connection = state.ConnReconnecting
+	for range 20 {
+		tt.Frame()
+	}
+	st.OpenOrFocusThreadMessage("t", "m02")
+	for range 5 {
+		tt.Frame()
+	}
+	if st.PendingMessageJumpFor("t") != "m02" {
+		t.Fatalf("looks for %q", st.PendingMessageJumpFor("t"))
+	}
+	if err := tt.Click("Jump to latest"); err != nil {
+		t.Fatal(err)
+	}
+	if id := st.PendingMessageJumpFor("t"); id != "" {
+		t.Errorf("still looks for %q", id)
 	}
 }
 
@@ -215,6 +243,7 @@ func TestOldLoadDoesNotOverwriteNewerMessages(t *testing.T) {
 		theme.ApplyTheme(false, style.Color{})
 		ui.Show(open.Get, func() { thread.ChatView(st, "t") })
 	}, 500, 3000)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	var load context.Context
 	select {

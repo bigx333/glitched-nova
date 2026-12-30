@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 func renderAgentsTab(st *state.AppState, s *Shell) {
@@ -49,7 +50,8 @@ type agentsView struct {
 }
 
 type agentsCrewHead struct {
-	counts     [4]int // by state.CrewGroup
+	total      int
+	counts     [3]int
 	showFilter bool
 	filter     state.CrewGroup
 }
@@ -66,7 +68,7 @@ func (a agentsView) equal(b agentsView) bool {
 }
 
 func (a agentsView) empty() bool {
-	return len(a.runs)+len(a.captains)+a.head.counts[state.CrewAll] == 0
+	return len(a.runs)+len(a.captains)+a.head.total == 0
 }
 
 func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
@@ -90,7 +92,7 @@ func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
 	for _, r := range cv.Rows {
 		v.crew = append(v.crew, crewItem(st, r))
 	}
-	v.head = agentsCrewHead{cv.Counts, cv.ShowFilter, cv.Filter}
+	v.head = agentsCrewHead{cv.Total, cv.Counts, cv.ShowFilter, cv.Filter}
 	v.foot = agentsCrewFoot{left: cv.Left, expanded: cv.Expanded}
 	if cv.NoMatch {
 		v.foot.none = "No " + strings.ToLower(cv.Filter.String()) + " crew."
@@ -162,13 +164,16 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 		key, fold := "agents-sec-active-"+g.key, "run-"+g.key
 		ui.Column().Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 			count := ui.NewMemo(func() string { return fmt.Sprint(len(runs())) })
-			ui.Dynamic(func() { foldHeading(s, key+"-head", fold, "Active runs · "+g.title, count.Get()) })
+			ui.Dynamic(func() {
+				_ = s.track()
+				foldHeading(s, key+"-head", fold, "Active runs · "+g.title, count.Get(), perHub(s, newGroupsUI).folded)
+			})
 			ui.Show(func() bool { return !s.groupFolded(fold) }, func() { rows("run", runs) })
 		})
 	})
 	captains := func() []agentItem { return view.Get().captains }
 	section("agents-sec-captains", "Captains", func() int { return len(captains()) }, func() { rows("captain", captains) })
-	section("agents-sec-crew", "Crew & subagents", func() int { return view.Get().head.counts[state.CrewAll] }, func() {
+	section("agents-sec-crew", "Crew & subagents", func() int { return view.Get().head.total }, func() {
 		ui.DynamicOn(func() agentsCrewHead { return view.Get().head }, func(h agentsCrewHead) { renderCrewFilter(list, h) })
 		crew := func() []agentItem { return view.Get().crew }
 		ui.Show(func() bool { return len(crew()) > 0 }, func() { rows("crew", crew) })
@@ -194,21 +199,27 @@ func renderCrewPaging(list *state.CrewList, f agentsCrewFoot) {
 	if f.none != "" {
 		Label(Meta, f.none, style.Color{}).Style(style.Padding(12, 4))
 	}
-	if f.left == 0 && !f.expanded {
+	renderPaging("agents-crew", f.left, f.expanded, list.ShowMore, list.ShowLess)
+}
+
+// renderPaging ends a long list with "Show more" for the rows left and "Show
+// less" once it is expanded.
+func renderPaging(key string, left int, expanded bool, more, less func()) {
+	if left == 0 && !expanded {
 		return
 	}
 	button := func(id, label string, press func()) {
-		Button("agents-crew-"+id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label}).OnClick(func() {
+		Button(key+"-"+id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label}).OnClick(func() {
 			mygo.Haptics.Selection()
 			press()
 		})
 	}
 	ui.Row().Style(style.Width(style.Fill), style.Padding(4, 0, 0, 0), style.Gap(4), style.Align(style.Center)).Children(func() {
-		if f.left > 0 {
-			button("more", fmt.Sprintf("Show more (%d left)", f.left), list.ShowMore)
+		if left > 0 {
+			button("more", fmt.Sprintf("Show more (%d left)", left), more)
 		}
-		if f.expanded {
-			button("less", "Show less", list.ShowLess)
+		if expanded {
+			button("less", "Show less", less)
 		}
 	})
 }
@@ -343,13 +354,14 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 	it.color = meta.Color
 
 	var parts []string
+	// The crew first: a long description is cut.
+	if n, working, _ := st.CaptainCrewStats(th); n > 0 {
+		parts = append(parts, state.CrewSummary(n, working))
+	}
 	if desc := strings.TrimSpace(meta.Description); desc != "" {
 		parts = append(parts, desc)
 	} else if th.ModelID != "" {
 		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
-	}
-	if len(meta.CrewIDs) > 0 {
-		parts = append(parts, fmt.Sprintf("%d crew", len(meta.CrewIDs)))
 	}
 	it.meta = launchStepOr(st, th.ID, strings.Join(parts, " · "))
 	it.status, it.statusText = agentStatus(st, th)
@@ -603,8 +615,18 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 						_ = s.track()
 						_ = st.Track(state.DomainData)
 						p := theme.Current()
+						if st.HostDisabled(s.NewCaptainHostID) {
+							sheetInset().Children(func() {
+								Notice(theme.ToneWarning, st.HostDisplayName(s.NewCaptainHostID)+" is disabled. Choose another host.")
+							})
+							return
+						}
 						projects := st.ProjectsForHost(s.NewCaptainHostID)
 						if len(projects) == 0 {
+							if step, ok := thread.UnansweredStep(st, s.NewCaptainHostID, phoneRunCall(st)); ok {
+								sheetInset().Style(style.Padding(0, ScreenMargin)).Children(func() { Group(func() { renderStep(step) }) })
+								return
+							}
 							Label(Body, "Add a project first to launch a Captain.", p.TextSecondary).Style(style.Padding(0, ScreenMargin+4))
 							return
 						}
@@ -674,7 +696,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 			_ = s.track()
 			_ = st.Track(state.DomainData)
 			missingProject := strings.TrimSpace(s.NewCaptainProjectID) == ""
-			launchDisabled := s.NewCaptainBusy || missingProject || s.NewCaptainHostID == ""
+			launchDisabled := s.NewCaptainBusy || missingProject || s.NewCaptainHostID == "" || st.HostDisabled(s.NewCaptainHostID)
 			launchLbl := "Launch Captain"
 			if s.NewCaptainBusy {
 				launchLbl = "Launching…"
@@ -719,7 +741,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		return
 	}
 	if projID == "" {
-		s.NewCaptainError = "Add a project first to launch a Captain."
+		s.NewCaptainError = st.NoProjects(hostID, "Add a project first to launch a Captain.")
 		s.touch()
 		return
 	}

@@ -141,7 +141,7 @@ func newLoginHub(t *testing.T) *loginHub {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
 	h := &loginHub{sandboxHub: &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestSandbox(t)}}
-	h.adapter = newMockSandboxAdapter(protocol.SandboxProviderBoat, h.peer)
+	h.adapter = newMockSandboxAdapter(t, protocol.SandboxProviderBoat, h.peer)
 	h.boat = &boatWithLogins{mockSandboxAdapter: h.adapter, t: t}
 	h.boat.shared.Store("")
 	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})
@@ -868,6 +868,7 @@ func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.moveRecord(th.ID, fork.ID)
 	if err := st.UpsertRemoteThreadReplicaMeta(h.ctx, fork.ID, th); err != nil {
 		t.Fatal(err)
 	}
@@ -889,6 +890,14 @@ func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
 	}
 	if left, err := st.WaitingMessages(h.ctx, th.ID); err != nil || len(left) != 1 {
 		t.Errorf("waiting = %+v, %v", left, err)
+	}
+}
+
+// moveRecord has another machine take over a thread. A mere claim doesn't.
+func (h *loginHub) moveRecord(threadID, hostID string) {
+	h.t.Helper()
+	if _, err := h.hub.Store().WriteTx(h.ctx, []sqlite.Statement{{SQL: `UPDATE remote_threads_replica SET host_id = ? WHERE thread_id = ?`, Args: []any{hostID, threadID}}}); err != nil {
+		h.t.Fatal(err)
 	}
 }
 
@@ -981,6 +990,7 @@ func TestLateListDoesNotHideTheFork(t *testing.T) {
 	h.hub.RememberThread(th, h.hostID)
 	copyOn := func(host string) {
 		t.Helper()
+		h.moveRecord(th.ID, host)
 		if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, host, th); err != nil {
 			t.Fatal(err)
 		}

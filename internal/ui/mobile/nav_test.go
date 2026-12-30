@@ -33,7 +33,7 @@ func navPhone(t *testing.T) (*state.AppState, *Shell, *ui.Tester) {
 	for _, th := range st.Threads {
 		messagesLoaded(st, sh, th.ID)
 	}
-	return st, sh, newPhoneTester(st, sh)
+	return st, sh, newPhoneTester(t, st, sh)
 }
 
 func back(tt *ui.Tester) {
@@ -346,7 +346,7 @@ func TestBackAfterRestart(t *testing.T) {
 	old.Close()
 	sh := NewShell()
 	sh.ActiveTab, sh.ActiveThreadID = TabIssues, "n1"
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	back(tt)
 	if sh.ActiveThreadID != "" || sh.ActiveTab != TabIssues {
 		t.Fatalf("back led to chat %q on tab %d", sh.ActiveThreadID, sh.ActiveTab)
@@ -423,9 +423,7 @@ func TestMorePageTitlesFit(t *testing.T) {
 // notOnPhone are the desktop's routes and settings sections that the phone
 // lacks, each with the reason. A new one on the desktop fails the test below
 // until it is on the phone or here.
-var notOnPhone = map[string]string{
-	"threads": "not built yet",
-}
+var notOnPhone = map[string]string{}
 
 // onPhone are the routes of the desktop that are no page of More on the phone.
 var onPhone = map[string]string{

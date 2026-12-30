@@ -140,12 +140,18 @@ func galleryScenes() []galleryScene {
 		{name: "home-empty", empty: true, setup: nav(state.Route{Kind: state.RouteNew})},
 		{name: "home", setup: nav(state.Route{Kind: state.RouteNew})},
 		{name: "chat", setup: openThread(galleryChatThread)},
+		{name: "chat-archived", setup: func(g *gallery) {
+			g.st.UpdateThreadCopies(galleryChatThread, func(th *protocol.Thread) { th.Archived = true })
+			openThread(galleryChatThread)(g)
+		}},
 		{name: "chat-top", setup: chatScrolledUp(80)},
 		{name: "chat-code", setup: chatScrolledUp(3)},
 		{name: "chat-table", setup: chatScrolledUp(4)},
 		{name: "chat-tools-expanded", setup: func(g *gallery) {
 			chatScrolledUp(80)(g)
 			g.clickPrefix("4 tool actions")
+			g.settle()
+			g.tt.Wheel(ui.Point{X: 550, Y: 400}, 0, 130, true, 0) // out from behind the request
 			g.clickPrefix("Thinking")
 		}},
 		{name: "chat-streaming", setup: openThread(galleryStreamThread)},
@@ -199,6 +205,13 @@ func galleryScenes() []galleryScene {
 		{name: "command-palette", setup: func(g *gallery) {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})
 			g.st.ToggleCommandPalette(state.CmdModeSearch)
+		}},
+		{name: "command-palette-subagent", setup: func(g *gallery) {
+			g.st.UpsertThread(protocol.Thread{ID: "sub", Kind: protocol.ThreadKindSubagent, ParentThreadID: galleryChatThread, Title: "Compare how other apps wrap tables", Status: protocol.ThreadStatusWorking})
+			g.st.Navigate(state.Route{Kind: state.RouteNew})
+			g.st.ToggleCommandPalette(state.CmdModeSearch)
+			g.settle()
+			g.tt.Type("wrap apps")
 		}},
 		{name: "model-picker", setup: func(g *gallery) {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})
@@ -273,6 +286,16 @@ func galleryScenes() []galleryScene {
 		{name: "crew-places-narrow", setup: crewPlaces(860)},
 		{name: "crew-list", setup: crewList(1440)},
 		{name: "crew-list-narrow", setup: crewList(860)},
+		{name: "crew-list-nobody-works", setup: func(g *gallery) {
+			crewList(1440)(g)
+			g.st.CaptainRosters = nil
+			for i := range g.st.Threads {
+				if th := &g.st.Threads[i]; th.CaptainID == placesCaptain {
+					th.Status, th.ActiveRunID, th.NeedsAttention = protocol.ThreadStatusIdle, "", false
+				}
+			}
+			g.st.Touch(state.DomainThreads)
+		}},
 	}
 }
 

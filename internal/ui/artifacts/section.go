@@ -27,6 +27,24 @@ type List struct {
 	Reload func()
 	Scan   func() // looks for new files in the thread's folder
 	Delete func(id string)
+
+	FilterScroll *ui.ScrollState // where the filter is, however often its row is built
+
+	only  *ui.Signal[Type] // the type that shows alone, or 0
+	extra *ui.Signal[int]  // rows shown past the first page
+}
+
+// OfPull asks for the artifacts of a pull request: those of its project's
+// threads, else of the thread it is linked to. ok is false if it has neither.
+func OfPull(pr *protocol.PullRequest) (q protocol.ArtifactListParams, ok bool) {
+	if pr == nil || pr.Number == 0 || pr.ProjectID == "" && pr.LinkedThreadID == "" {
+		return q, false
+	}
+	q = protocol.ArtifactListParams{ProjectID: pr.ProjectID, PRNumber: pr.Number, PRURL: pr.URL}
+	if pr.ProjectID == "" {
+		q.ThreadID = pr.LinkedThreadID
+	}
+	return q, true
 }
 
 // NewList reads the artifacts of q.
@@ -37,7 +55,15 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 	l := &List{
 		Items:  ui.NewSignalFunc([]protocol.ThreadArtifact(nil), slices.Equal[[]protocol.ThreadArtifact]),
 		Loaded: ui.NewSignal(false), Busy: ui.NewSignal(false), Message: ui.NewSignal(""),
+		only: ui.NewSignal(Type(0)), extra: ui.NewSignal(0), FilterScroll: ui.NewScrollState(),
 	}
+	// Once the last file of the chosen type is gone, or none of another is left,
+	// everything shows, also when some come back.
+	ui.Watch(func() bool { return l.only.Get() != 0 && l.Chosen(l.Types()) < 0 }, func(gone, _ bool) {
+		if gone {
+			l.Choose(nil, -1)
+		}
+	})
 	epoch := st.HubEpoch()
 	var generation uint64
 	var cancelLoad context.CancelFunc
@@ -91,10 +117,14 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 		st.Track(state.DomainArtifacts, state.DomainConnection)
 		return watchKey{seq: st.ArtifactsSeq, conn: st.Connection, hubEpoch: st.HubEpoch(), stream: st.EventStreamSeq}
 	}, func(_, _ watchKey) { l.Reload() })
+	running := 0
+	deleting := make(map[string]bool)
 	mutate := func(id string) {
-		if l.Busy.Peek() || lifetime.Err() != nil || epoch != st.HubEpoch() {
+		if lifetime.Err() != nil || epoch != st.HubEpoch() {
 			return
 		}
+		running++
+		deleting[id] = id != ""
 		backend, asked := st.PinHub(), epoch
 		l.Busy.Set(true)
 		go func() {
@@ -111,7 +141,11 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 				if lifetime.Err() != nil {
 					return
 				}
-				l.Busy.Set(false)
+				running--
+				l.Busy.Set(running > 0)
+				if err != nil {
+					delete(deleting, id)
+				}
 				if asked != st.HubEpoch() {
 					return
 				}
@@ -126,10 +160,15 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 			})
 		}()
 	}
-	l.Scan = func() { mutate("") }
+	l.Scan = func() {
+		if !l.Busy.Peek() {
+			mutate("")
+		}
+	}
 	l.Delete = func(id string) {
-		// The question may be from before a switch to another hub.
-		if slices.ContainsFunc(l.Items.Peek(), func(a protocol.ThreadArtifact) bool { return a.ID == id }) {
+		// The question may be from before a switch to another hub. A yes to it
+		// counts while a scan or another delete still runs.
+		if !deleting[id] && slices.ContainsFunc(l.Items.Peek(), func(a protocol.ThreadArtifact) bool { return a.ID == id }) {
 			mutate(id)
 		}
 	}
@@ -141,15 +180,18 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 	l := NewList(st, q)
 	thread := q.PRNumber == 0
-	ui.Dynamic(func() {
-		items := l.Items.Get()
-		msg := l.Message.Get()
-		if !thread && len(items) == 0 && msg == "" {
+	types := ui.NewMemoFunc(l.Types, slices.Equal)
+	type head struct {
+		n   int
+		msg string
+	}
+	ui.DynamicOn(func() head { return head{len(l.Items.Get()), l.Message.Get()} }, func(h head) {
+		if !thread && h.n == 0 && h.msg == "" {
 			return
 		}
 		spec := theme.SectionLabelSpec{Title: "Artifacts"}
-		if len(items) > 0 {
-			spec.Count = fmt.Sprint(len(items))
+		if h.n > 0 {
+			spec.Count = fmt.Sprint(h.n)
 		}
 		if thread {
 			spec.Trailing = func() {
@@ -158,20 +200,59 @@ func Section(st *state.AppState, key string, q protocol.ArtifactListParams) {
 		}
 		ui.Column().Key(key).Style(s.Width(s.Fill), s.Gap(theme.Space4)).Children(func() {
 			theme.SectionLabel(spec)
-			if msg == "" && len(items) == 0 {
-				msg = "No screenshots, recordings or files yet."
+			if h.msg == "" && h.n == 0 {
+				h.msg = "No screenshots, recordings or files yet."
 			}
-			if msg != "" {
-				theme.Small.Apply(ui.Text(msg)).Style(s.Width(s.Fill), s.Padding(0, theme.Space8), s.TextColor(func() s.Color { return theme.Current().TextSecondary }))
+			if h.msg != "" {
+				theme.Small.Apply(ui.Text(h.msg)).Style(s.Width(s.Fill), s.Padding(0, theme.Space8), s.TextColor(func() s.Color { return theme.Current().TextSecondary }))
 			}
-			for _, a := range items {
-				var remove func()
-				if thread {
-					remove = func() { l.Delete(a.ID) }
+			ui.Dynamic(func() { filter(l, key, types.Get()) })
+			ui.Dynamic(func() {
+				v := l.View()
+				for _, a := range v.Rows {
+					var remove func()
+					if thread {
+						remove = func() { l.ConfirmDelete(st, a) }
+					}
+					row(st, key+"-"+a.ID, a, remove)
 				}
-				row(st, key+"-"+a.ID, a, remove)
-			}
+				paging(l, key, v)
+			})
 		})
+	})
+}
+
+// filter is the switch between the types, which looks as the crew's does. It
+// scrolls where it doesn't fit, with the bar below it.
+func filter(l *List, key string, types []TypeCount) {
+	if len(types) == 0 {
+		return
+	}
+	items := make([]theme.SegmentedItem, len(types))
+	for i, c := range types {
+		items[i].Label = fmt.Sprintf("%s %d", c.Type, c.N)
+	}
+	chosen := ui.NewSignal(ui.Untrack(func() int { return l.Chosen(types) }))
+	ui.Watch(chosen.Get, func(i, _ int) { l.Choose(types, i) })
+	ui.ScrollView().Key(key+"-filter-scroll").TrackScroll(l.FilterScroll).Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Width(s.Fill), s.NoShrink(true), s.Padding(0, 0, theme.Space8, theme.Space8)).Children(func() {
+		theme.SegmentedToggle(chosen, theme.SizeCompact, items...).Key(key + "-filter").Label("Filter artifacts")
+	})
+}
+
+func paging(l *List, key string, v View) {
+	if v.Left == 0 && !v.Expanded {
+		return
+	}
+	button := func(id, icon, label string, press func()) {
+		theme.Button(key+"-"+id, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Label: label}).OnClick(press)
+	}
+	ui.Row().Style(s.Width(s.Fill), s.Gap(theme.Space4), s.Align(s.Center)).Children(func() {
+		if v.Left > 0 {
+			button("more", "chevron.down", fmt.Sprintf("Show more (%d left)", v.Left), l.ShowMore)
+		}
+		if v.Expanded {
+			button("less", "chevron.up", "Show less", l.ShowLess)
+		}
 	})
 }
 

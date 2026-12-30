@@ -13,12 +13,14 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
-func homeTester(st *state.AppState) *ui.Tester {
-	return ui.NewTester(func() {
+func homeTester(t *testing.T, st *state.AppState) *ui.Tester {
+	tt := ui.NewTester(func() {
 		c := ui.Current()
 		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
 		thread.HomeView(st)
 	}, 1280, 900)
+	t.Cleanup(tt.Close)
+	return tt
 }
 
 func homeTestState() (*state.AppState, *mockBackend) {
@@ -37,7 +39,7 @@ func homeTestState() (*state.AppState, *mockBackend) {
 func TestHomeStartersFollowStateAndOnlyFillComposer(t *testing.T) {
 	st, mb := homeTestState()
 	st.Projects = []protocol.Project{{ID: "p1", Name: "glitched-nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
-	tt := homeTester(st)
+	tt := homeTester(t, st)
 
 	if !tt.HasText("Explain this codebase") {
 		t.Fatalf("expected the explain starter; texts=%q", tt.Texts())
@@ -87,7 +89,7 @@ func TestHomeStartersFollowStateAndOnlyFillComposer(t *testing.T) {
 // states from real state, and each row acts through an existing entry point.
 func TestHomeSetupChecklist(t *testing.T) {
 	st, _ := homeTestState()
-	tt := homeTester(st)
+	tt := homeTester(t, st)
 
 	if !tt.HasText("Get started") || !tt.HasText("1 of 3") || tt.HasText("Explain this codebase") {
 		t.Fatalf("expected the checklist with the provider step done; texts=%q", tt.Texts())
@@ -97,5 +99,64 @@ func TestHomeSetupChecklist(t *testing.T) {
 	}
 	if r := st.ActiveRoute(); r.Kind != state.RouteSettings || r.Section != "models" {
 		t.Fatalf("expected the models settings section, got %+v", r)
+	}
+}
+
+// Nobody knows what a machine lacks that didn't answer the hub.
+func TestHomeOfAMachineThatDidNotAnswer(t *testing.T) {
+	st, _ := homeTestState()
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
+		protocol.Host{ID: "studio", Name: "Studio", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"studio"}})
+	tt := homeTester(t, st)
+	click := func(name string) {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatalf("%v; texts=%q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("Host: " + st.HostDisplayName(""))
+	click("Attic")
+	if tt.HasText("Get started") || !tt.HasText("No answer") || !tt.HasText("Projects on Attic don't show. Try again") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"studio", "attic"}})
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if !tt.HasText("Get started") || tt.HasText("No answer") {
+		t.Fatalf("after it answered: %q", tt.Texts())
+	}
+}
+
+// A new chat leaves a machine that gets disabled, and says so.
+func TestHomeLeavesADisabledMachine(t *testing.T) {
+	st, _ := homeTestState()
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
+		protocol.Host{ID: "studio", Name: "Studio", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	tt := homeTester(t, st)
+	click := func(name string) {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatalf("%v; texts=%q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	hub := st.HostDisplayName("")
+	click("Host: " + hub)
+	click("Attic")
+	if _, ok := tt.Find("Host: Attic"); !ok || len(st.Toasts) != 0 {
+		t.Fatalf("toasts %+v; texts=%q", st.Toasts, tt.Texts())
+	}
+	h, _ := st.HostByID("attic")
+	h.Enabled = false
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if len(st.Toasts) != 1 || st.Toasts[0].Title != "Attic is disabled" || st.Toasts[0].Body != "This now runs on "+hub+"." {
+		t.Fatalf("toasts %+v", st.Toasts)
+	}
+	click("Host: " + hub)
+	if !tt.HasText("Studio") || tt.HasText("Attic") {
+		t.Fatalf("offers %q", tt.Texts())
 	}
 }

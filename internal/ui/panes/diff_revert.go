@@ -21,7 +21,7 @@ import (
 // offerRevert shows Revert on the changes of a file's diff that can be taken
 // back in the file: uncommitted ones, whose lines are in the folder.
 func (m *Manager) offerRevert(ds *diffsPaneState, st *state.AppState, cur *editor.DiffState, threadID string, f protocol.DiffFile) {
-	cur.HunkActions = st != nil && ds.CanRevert(f)
+	cur.HunkActions = st != nil && ds.CanRevert(f, ds.ask.Peek().name != "")
 	cur.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 		theme.PopoverSurface(bar, theme.Current())
 		n, gone, back := a.Index, a.Hunk.NewEnd-a.Hunk.NewStart, a.Hunk.OldEnd-a.Hunk.OldStart
@@ -33,9 +33,11 @@ func (m *Manager) offerRevert(ds *diffsPaneState, st *state.AppState, cur *edito
 	}
 }
 
-// CanRevert says that the changes of f can be taken back one by one.
-func (s *Changes) CanRevert(f protocol.DiffFile) bool {
-	return s.Scope == protocol.DiffScopeUncommitted && f.Patch != "" && !f.Binary && !f.Truncated
+// CanRevert says that the changes of f can be taken back one by one. An
+// AgentFile may be another one if an older hub doesn't say where the thread's
+// folder is in the repository.
+func (s *Changes) CanRevert(f protocol.DiffFile, byAgent bool) bool {
+	return (!byAgent || s.top != "") && s.Scope == protocol.DiffScopeUncommitted && f.Patch != "" && !f.Binary && !f.Truncated
 }
 
 // AskToRevert says what would become of the file f, and reverts one of its

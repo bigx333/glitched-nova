@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,7 +13,6 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
@@ -43,6 +43,7 @@ const (
 	entryDiffCard         = timeline.KindDiffCard
 	entryWaitingMarker    = timeline.KindWaitingMarker
 	entryBackgroundMarker = timeline.KindBackgroundMarker
+	entryNeedsYouMarker   = timeline.KindNeedsYouMarker
 	entrySummaryCard      = timeline.KindSummaryCard
 	entryErrorRow         = timeline.KindErrorRow
 	entrySetupProgress    = timeline.KindSetupProgress
@@ -279,33 +280,27 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	type timelineThreadMeta struct {
 		status        protocol.ThreadStatus
 		activeRunID   string
-		providerID    string
-		modelID       string
-		modelName     string
 		pendingLaunch bool
+		waitsForUser  bool
 	}
 	threadMetaMemo := ui.NewMemo(func() timelineThreadMeta {
 		st.Track(state.DomainThreads, state.DomainData)
-		th, _ := st.FindThread(threadID)
+		th, _ := st.KnownThread(threadID)
 		m := timelineThreadMeta{
 			pendingLaunch: st.PendingLaunch(threadID) != nil,
 		}
 		if th != nil {
 			m.status = th.Status
 			m.activeRunID = th.ActiveRunID
-			m.providerID = th.ProviderID
-			m.modelID = th.ModelID
-			if th.Status == protocol.ThreadStatusWorking {
-				m.modelName = modelDisplayName(st, th.ProviderID, th.ModelID)
-			}
+			m.waitsForUser = st.WaitsForUser(th)
 		}
 		return m
 	})
 	entriesMemo := ui.NewMemoFunc(func() []timelineEntry {
 		st.TrackThreadMessages(threadID)
 		_ = threadMetaMemo.Get()
-		th, _ := st.FindThread(threadID)
-		entries := buildTimelineEntries(st, threadID, th)
+		th, _ := st.KnownThread(threadID)
+		entries := timeline.Build(st, threadID, th)
 		if ts.hasMore(st, threadID) && len(entries) > 0 {
 			entries = slices.Insert(entries, 0, timelineEntry{Kind: entryEarlier, Key: "earlier", MessageIdx: -1})
 		}
@@ -323,6 +318,15 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 
 	rollbackCurrentThread := func(checkpointID string) {
 		RollbackThread(st, threadID, checkpointID, ts.History.Reload)
+	}
+
+	// The user goes to the end, and not to a message that is still looked for.
+	toEnd := func() {
+		st.ClearPendingMessageJump(threadID)
+		ts.FollowEnd.Set(true)
+		if l := ts.ListEl.Peek(); l != nil {
+			l.ScrollToEnd()
+		}
 	}
 
 	root.Children(func() {
@@ -345,6 +349,30 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				Style(mygostyle.Grow(1), mygostyle.Height(mygostyle.Fill), mygostyle.Overflow(mygostyle.Clip))
 
 			listBox.Children(func() {
+				chat.Jump{
+					Thread:  threadID,
+					History: func() *chat.History { return ts.History },
+					Row: func(messageID string) int {
+						msgs := st.MessagesFor(threadID)
+						return slices.IndexFunc(entriesFn(), func(e timelineEntry) bool {
+							return e.MessageIdx >= 0 && e.MessageIdx < len(msgs) && msgs[e.MessageIdx].ID == messageID
+						})
+					},
+					List: func() *chat.JumpList {
+						list := ts.ListEl.Get()
+						if list == nil {
+							return nil
+						}
+						return &chat.JumpList{
+							Show: func(row int) {
+								ts.FollowEnd.Set(false)
+								list.ScrollTo(row, mygostyle.Start)
+							},
+							Loading: ts.OlderLoading.Get,
+							Older:   func() { loadOlderThreadHistory(st, ts, threadID) },
+						}
+					},
+				}.Watch(st)
 				ui.Show(func() bool { return len(entriesFn()) == 0 }, func() {
 					ui.Dynamic(func() {
 						st.Track(state.DomainThreads)
@@ -381,46 +409,6 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						TrackScroll(ts.Scroll).
 						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
-					ui.Effect(func() {
-						st.Track(state.DomainNav)
-						st.TrackThreadMessages(threadID)
-						jumpID := st.PendingMessageJumpFor(threadID)
-						if jumpID == "" {
-							return
-						}
-						entries := entriesFn()
-						msgs := st.MessagesFor(threadID)
-						for idx, entry := range entries {
-							if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) && msgs[entry.MessageIdx].ID == jumpID {
-								st.ClearPendingMessageJump(threadID)
-								targetIdx := idx
-								c.Post(func() {
-									ts.FollowEnd.Set(false)
-									if l := ts.ListEl.Peek(); l != nil {
-										l.ScrollTo(targetIdx, mygostyle.Start)
-									}
-								})
-								return
-							}
-						}
-						if ts.OlderLoading.Get() || !ts.History.Loaded() {
-							return
-						}
-						more := ts.hasMore(st, threadID)
-						c.Post(func() {
-							if st.PendingMessageJumpFor(threadID) != jumpID {
-								return
-							}
-							if more {
-								loadOlderThreadHistory(st, ts, threadID)
-								return
-							}
-							// Not kept for later: the chat would jump while
-							// something else is read.
-							st.ClearPendingMessageJump(threadID)
-							st.PushToast(state.ToastInfo, "Message not found", "It isn't in this conversation any more, or another version of it is shown.")
-						})
-					})
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
 							ts.ListEl.Set(nil)
@@ -466,11 +454,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 								}),
 								theme.Enter(theme.EnterPop),
 							)
+							pill.OnScroll(func(ev ui.ScrollEvent) bool { return list.ScrollBy(ev.DY) })
 							pill.OnClick(func() {
-								ts.FollowEnd.Set(true)
-								if l := ts.ListEl.Peek(); l != nil {
-									l.ScrollToEnd()
-								}
+								toEnd()
 							})
 							pill.Children(func() {
 								theme.Icon("arrow.down", 12, ui.Untrack(pFn).TextSecondary)
@@ -511,6 +497,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						st.Track(state.DomainData, state.DomainThreads)
 						return st.PendingLaunch(threadID) == nil
 					}, func() {
+						renderArchivedBanner(st, threadID)
 						renderRateLimitBanner(st, threadID)
 						renderSandboxGitHubBanner(st, threadID)
 					})
@@ -527,10 +514,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 							return
 						}
 						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
-						ts.FollowEnd.Set(true)
-						if l := ts.ListEl.Peek(); l != nil {
-							l.ScrollToEnd()
-						}
+						toEnd()
 					}
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,
@@ -593,7 +577,7 @@ func renderThreadActionHeader(
 		}
 		if st != nil {
 			st.Track(state.DomainThreads)
-			if th, ok := st.FindThread(threadID); ok && th != nil && th.PermissionMode == protocol.PermissionPlan {
+			if th, ok := st.FindThread(threadID); ok && th != nil && st.ThreadAccess(th) == protocol.PermissionPlan {
 				return true
 			}
 		}
@@ -619,7 +603,7 @@ func renderThreadActionHeader(
 					}, func(status protocol.ThreadStatus) {
 						switch status {
 						case protocol.ThreadStatusWaiting:
-							theme.Lamp(mygostyle.Palette.Warning).Tooltip("Waiting for you")
+							theme.Lamp(mygostyle.Palette.Warning).Tooltip(state.WaitingForTitle)
 						case protocol.ThreadStatusError:
 							theme.Lamp(mygostyle.Palette.Danger).Tooltip("Run failed")
 						case protocol.ThreadStatusWorking:
@@ -825,7 +809,8 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 }
 
 // chatMarkdown makes a Markdown view with ts's options, the user bubble's
-// when user is set, anew whenever new custom colors remake the options.
+// when user is set, which offer no code to the terminal, anew whenever
+// new custom colors remake the options.
 func chatMarkdown(ts *chatViewState, user bool, view func(*markdown.Options)) {
 	if ts == nil {
 		view(nil)
@@ -894,27 +879,15 @@ func buildMarkdownOptions(
 			})
 		},
 		CodeLink: func(code string) (string, bool) {
-			if ref, ok := state.ParseThreadLink(code); ok {
-				return "thread:" + ref, true
-			}
-			if id, ok := st.ResolveKnownThreadRef(code); ok {
-				return "thread:" + id, true
+			if dest, ok := st.ThreadCodeLink(code); ok {
+				return dest, true
 			}
 			if state.LooksLikeFilePath(code) {
 				return "file:" + code, true
 			}
 			return "", false
 		},
-		Resolve: func(in parser.Inline) (string, bool) {
-			if repo, num := in.Ref(); num > 0 {
-				if repo != "" {
-					return fmt.Sprintf("pr:%s#%d", repo, num), true
-				}
-				return fmt.Sprintf("pr:#%d", num), true
-			}
-			// Somebody named leads nowhere here, so the name is only text.
-			return "", false
-		},
+		Resolve: state.PullLink,
 		OnLink: func(dest string) {
 			if ref, msgID, ok := state.ParseThreadLinkTarget(dest); ok {
 				targetID := ref
@@ -936,16 +909,16 @@ func buildMarkdownOptions(
 				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
-			switch {
-			case strings.HasPrefix(dest, "pr:"):
-				ref := strings.TrimPrefix(dest, "pr:")
+			if id, ok := st.ParsePullLink(threadID, dest); ok {
 				st.OpenPaneTab(threadID, "", state.PaneTab{
 					Kind:       state.PanePR,
-					Title:      "PR " + ref,
-					ResourceID: ref,
+					Title:      "PR " + strings.TrimPrefix(dest, "pr:"),
+					ResourceID: id,
 					Closable:   true,
 				})
-			case state.IsWebLink(dest):
+				return
+			}
+			if state.IsWebLink(dest) {
 				c.OpenURL(dest)
 			}
 		},
@@ -967,16 +940,6 @@ func buildMarkdownOptions(
 		}
 	}
 	return opts
-}
-
-// buildTimelineEntries returns the rows of the chat, with the model's name in
-// the row that shows it thinks.
-func buildTimelineEntries(st *state.AppState, threadID string, th *protocol.Thread) []timelineEntry {
-	entries := timeline.Build(st, threadID, th)
-	if n := len(entries) - 1; n >= 0 && entries[n].Key == "wait-active-"+threadID {
-		entries[n].Detail = modelDisplayName(st, th.ProviderID, th.ModelID)
-	}
-	return entries
 }
 
 func renderTimelineRow(
@@ -1027,9 +990,13 @@ func renderTimelineRow(
 	case entryDiffCard:
 		renderDiffCard(st, threadID, entry.Key, entry.DiffPaths)
 	case entryWaitingMarker:
-		renderWaitingMarker(st, entry.Key, entry.Title, entry.Detail, onCancel)
+		renderWaitingMarker(entry.Key, entry.Title, entry.Detail, onCancel)
 	case entryBackgroundMarker:
 		renderBackgroundMarker(entry.Key, onCancel)
+	case entryNeedsYouMarker:
+		ui.Row().Key(entry.Key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center)).Children(func() {
+			theme.WaitingSign(state.WaitingForTitle, theme.Small.Spec().Size)
+		})
 	case entrySummaryCard:
 		renderSummaryCard(st, ts, entry.Key, entry.Title, entry.Detail)
 	case entryErrorRow:
@@ -1349,10 +1316,9 @@ func renderCaptainBootstrapMessage(st *state.AppState, ts *chatViewState, thread
 					theme.CardSurface(ui.Column().Key("cap-boot-body-"+key), theme.Palette{}).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12)).
 						Children(func() {
-							theme.Small.Apply(ui.Text(bodyFn)).Style(
-								mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }),
-								mygostyle.LineHeight(1.5),
-							)
+							chatMarkdown(ts, true, func(o *markdown.Options) {
+								markdown.View(func() string { return ts.UserMarkdown.Text(key, bodyFn()) }, o).Key("cap-boot-md-" + key)
+							})
 						})
 				})
 			})
@@ -1912,7 +1878,7 @@ func renderAgentMessage(
 							var tab state.PaneTab
 							switch part.Type {
 							case "diff_ref":
-								st.OpenPaneTab(threadID, "", state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Path: part.Path, Closable: true})
+								st.OpenDiffs(threadID, part.Path)
 								return
 							case "drive_ref":
 								tab = state.PaneTab{Kind: state.PaneDriveFile, Title: filepath.Base(lbl), ResourceID: part.VolumeID, Path: part.Path, Closable: true}
@@ -1936,7 +1902,7 @@ func renderAgentMessage(
 				return st.ReplyActionsForMessage(threadID, msgID)
 			})
 
-			// Footer: live state, the model and time, then the actions,
+			// Footer: whether it was stopped, the model and time, then the actions,
 			// which show while the message is hovered or holds the focus.
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).Children(func() {
 				ui.Dynamic(func() {
@@ -1946,9 +1912,6 @@ func renderAgentMessage(
 					}
 					p := pFn()
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(0, theme.Space6, 0, 0)).Children(func() {
-						if m.Status == "streaming" {
-							theme.Activity(14, true)
-						}
 						if m.Status == "aborted" {
 							theme.TonalChip(theme.ToneWarning, "Stopped")
 						}
@@ -2577,7 +2540,10 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 	if len(paths) > 0 {
 		primary = paths[0]
 	}
-	title := primary
+	shown := func(file string) string {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return panes.ShownPath(st, threadID, file)
+	}
 
 	hovered := ui.NewSignal(false)
 	card := theme.CardButton(key).
@@ -2586,7 +2552,7 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 			mygostyle.Padding(theme.Space6, theme.Space6, theme.Space6, theme.Space12),
 			mygostyle.Gap(theme.Space4),
 		).
-		Label("Open diff for " + title).
+		Label(func() string { return "Open diff for " + shown(primary) }).
 		OnHover(hovered.Set)
 	viewFgFn := func() mygostyle.Color {
 		p := pFn()
@@ -2596,18 +2562,13 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 		return p.TextSecondary
 	}
 	card.OnClick(func() {
-		st.OpenPaneTab(threadID, "", state.PaneTab{
-			Kind:     state.PaneDiffs,
-			Title:    "Diffs",
-			Path:     primary,
-			Closable: true,
-		})
+		st.OpenDiffs(threadID, primary)
 	})
 	card.Children(func() {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2)).Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
 				theme.Icon("doc.on.doc", theme.IconControl, p.TextMuted).Style(mygostyle.NoShrink(true))
-				theme.Label(theme.Mono, title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.MinWidth(0))
+				renderShownPath(func() string { return shown(primary) }, p.Text, p.TextMuted)
 				ui.Row().
 					Style(
 						mygostyle.Height(theme.SizeCompact.Height()),
@@ -2627,11 +2588,22 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 			})
 			if len(paths) > 1 {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2), mygostyle.Padding(0, 0, theme.Space6, theme.IconControl+theme.Space8)).Children(func() {
-					for _, path := range paths[1:] {
-						theme.Label(theme.Mono, path, p.TextMuted).Style(mygostyle.SingleLine(true))
+					for _, file := range paths[1:] {
+						renderShownPath(func() string { return shown(file) }, p.TextSecondary, p.TextMuted)
 					}
 				})
 			}
+		})
+	})
+}
+
+// renderShownPath shows a file's name, and then its folder as far as it fits.
+func renderShownPath(file func() string, name, folder mygostyle.Color) {
+	ui.Row().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
+		theme.Mono.Apply(ui.Text(func() string { return path.Base(file()) })).Style(mygostyle.TextColor(name), mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+		ui.Show(func() bool { return strings.Contains(file(), "/") }, func() {
+			theme.Mono.Apply(ui.Text(func() string { dir, _ := path.Split(file()); return dir })).
+				Style(mygostyle.TextColor(folder), mygostyle.SingleLine(true), mygostyle.Basis(0), mygostyle.Grow(1), mygostyle.MinWidth(0))
 		})
 	})
 }
@@ -2644,30 +2616,11 @@ func hoverFill(hovered bool, p theme.Palette) mygostyle.Color {
 	return mygostyle.Transparent
 }
 
-func renderWaitingMarker(st *state.AppState, key, title, detail string, onCancel func()) {
-	c := ui.Current()
-	if strings.TrimSpace(title) == "" {
-		title = "Thinking…"
-	}
+func renderWaitingMarker(key, title, detail string, onCancel func()) {
 	ui.Row().Key(key).
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Gap(theme.Space8)).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
 		Children(func() {
-			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
-				ui.Show(func() bool { return !c.Preferences().ReduceMotion }, func() {
-					pulse := ui.Keyframes([]ui.Keyframe{
-						{Value: 0.45, Ease: ui.EaseInOut},
-						{At: 700 * time.Millisecond, Value: 1, Ease: ui.EaseInOut},
-						{At: 1400 * time.Millisecond, Value: 0.45},
-					}, ui.KeyframeOptions{Repeat: ui.RepeatForever})
-					theme.Dot(mygostyle.Palette.Accent).Key(key + "-dot").Style(ui.LiveOpacity(pulse))
-				}, func() {
-					theme.Dot(mygostyle.Palette.Accent).Key(key + "-dot")
-				})
-				theme.ShimmerText(title, theme.Small.Spec().Size, mygostyle.Color{}, mygostyle.Color{})
-				if detail != "" {
-					theme.Small.Apply(ui.Text(detail)).Style(mygostyle.TextColor(func() mygostyle.Color { return threadPaletteCtx(c, st).TextFaint }), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-				}
-			})
+			theme.WorkingSign(title, detail, theme.Small.Spec().Size)
 			if onCancel != nil {
 				ghostAction(key+"-cancel", "Cancel active run", "Cancel", "", nil, onCancel)
 			}
@@ -2680,8 +2633,7 @@ func renderBackgroundMarker(key string, onStop func()) {
 	ui.Row().Key(key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
 		Children(func() {
-			theme.Activity(14, false)
-			theme.Label(theme.Small, state.BackgroundTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.MinWidth(0))
+			theme.WaitingSign(state.BackgroundTitle, theme.Small.Spec().Size)
 			if onStop != nil {
 				ghostAction(key+"-stop", "Stop waiting and end helper agents", "Stop", "", nil, onStop)
 			}
@@ -2765,7 +2717,9 @@ func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail
 						mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
 					).
 					Children(func() {
-						theme.Body.Apply(ui.Text(detail)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }))
+						chatMarkdown(ts, true, func(o *markdown.Options) {
+							markdown.View(detail, o).Key(key + "-md")
+						})
 					})
 			})
 		})
@@ -2876,7 +2830,6 @@ func threadSendParams(st *state.AppState, cs *composerState, threadID, busyDeliv
 		Delivery: cmp.Or(busyDelivery, busyDeliveryFor(st, cs, threadID)),
 	}
 	if cs != nil {
-		params.PermissionMode = cs.PermissionMode.Peek()
 		params.ProviderID = cs.ProviderID.Peek()
 		params.ModelID = cs.ModelID.Peek()
 		params.Effort = cs.Effort.Peek()
@@ -2916,8 +2869,8 @@ func InterruptPendingSteer(st *state.AppState, threadID, msgID string) {
 	}
 	setSteerPending(st, threadID, msgID, false)
 	var res protocol.MessageInterruptSteerResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
+	st.RunAfterAccessPick(threadID, 20*time.Second, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
 			ThreadID:  threadID,
 			MessageID: msgID,
 		}, &res)

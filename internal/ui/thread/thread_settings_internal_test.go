@@ -34,7 +34,11 @@ func (h *pickyHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams
 	if h.refuse(n) {
 		return protocol.Thread{}, errors.New("not here")
 	}
-	return protocol.Thread{ID: p.ID}, nil
+	th := protocol.Thread{ID: p.ID}
+	if p.PermissionMode != nil {
+		th.PermissionMode = *p.PermissionMode
+	}
+	return th, nil
 }
 
 func settingsDesktop(t *testing.T, edit func(*protocol.Thread)) (*pickyHub, *state.AppState, *composerState, *ui.Tester) {
@@ -68,6 +72,7 @@ func settingsDesktop(t *testing.T, edit func(*protocol.Thread)) (*pickyHub, *sta
 			renderComposer(st, cs, composerOptions{KeyPrefix: "t", ThreadID: "th-1", OnSubmit: func(string) {}})
 		})
 	}, 900, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return hub, st, cs, tt
 }

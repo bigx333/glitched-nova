@@ -27,6 +27,7 @@ var threadSettings = []threadSetting{
 	newThreadSetting("effort", func(t *protocol.Thread) *protocol.ReasoningEffort { return &t.Effort }, func(p protocol.ThreadUpdateParams) *protocol.ReasoningEffort { return p.Effort }),
 	newThreadSetting("speed", func(t *protocol.Thread) *protocol.ModelSpeed { return &t.Speed }, func(p protocol.ThreadUpdateParams) *protocol.ModelSpeed { return p.Speed }),
 	newThreadSetting("access", func(t *protocol.Thread) *protocol.PermissionMode { return &t.PermissionMode }, func(p protocol.ThreadUpdateParams) *protocol.PermissionMode { return p.PermissionMode }),
+	newThreadSetting("access", func(t *protocol.Thread) *string { return &t.PlanEntry }, func(p protocol.ThreadUpdateParams) *string { return p.PlanEntry }),
 }
 
 func newThreadSetting[T ~string](name string, of func(*protocol.Thread) *T, in func(protocol.ThreadUpdateParams) *T) threadSetting {
@@ -76,6 +77,7 @@ type settingPick struct {
 	params protocol.ThreadUpdateParams
 	view   ThreadSettingsView
 	model  string // shown when it was picked
+	then   []func()
 }
 
 func modelOf(t *protocol.Thread) string { return t.ProviderID + "/" + t.ModelID }
@@ -88,6 +90,36 @@ func (f *settingPicks) last(set threadSetting) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// AfterAccessPick calls send, for something that can start a turn, once the
+// hub has answered the last change of the thread's access, if one waits. hub is
+// the one that is shown now.
+func (s *AppState) AfterAccessPick(threadID string, send func(hub Backend)) {
+	hub := s.PinHub()
+	if f := s.settingPicks[threadID]; f != nil {
+		for i := len(f.waiting) - 1; i >= 0; i-- {
+			if w := &f.waiting[i]; w.params.PermissionMode != nil {
+				w.then = append(w.then, func() { send(hub) })
+				return
+			}
+		}
+	}
+	send(hub)
+}
+
+// RunAfterAccessPick is RunBackend after AfterAccessPick.
+func (s *AppState) RunAfterAccessPick(threadID string, timeout time.Duration, work func(ctx context.Context, hub Backend) error, apply func(err error)) {
+	s.AfterAccessPick(threadID, func(hub Backend) {
+		s.RunBackend(timeout, func(ctx context.Context) error { return work(ctx, hub) }, apply)
+	})
+}
+
+// WaitForAccessPick is run after AfterAccessPick.
+func (s *AppState) WaitForAccessPick(threadID string, run RunCall) RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		s.AfterAccessPick(threadID, func(Backend) { run(timeout, work, done) })
+	}
 }
 
 // ChangeThreadSettings shows the settings in p at once, in every copy of the
@@ -156,21 +188,43 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 
 func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 	pick, backend, epoch := f.waiting[0], s.Backend, s.HubEpoch()
-	s.runAsync(s.MessageTimeout(threadID, threadSettingsTimeout), func(ctx context.Context) error {
-		_, err := backend.UpdateThread(ctx, pick.params)
+	var answer protocol.Thread
+	s.runAsync(s.MessageTimeout(threadID, threadSettingsTimeout), func(ctx context.Context) (err error) {
+		answer, err = backend.UpdateThread(ctx, pick.params)
 		return err
 	}, func(err error) {
+		pick = f.waiting[0]
+		answered := []settingPick{pick}
+		defer func() {
+			for _, a := range answered {
+				for _, then := range a.then {
+					then()
+				}
+			}
+		}()
 		if epoch != s.HubEpoch() {
+			answered = f.waiting // The rest isn't sent any more.
 			return
 		}
 		f.waiting = f.waiting[1:]
 		if err == nil {
+			if pick.params.PermissionMode != nil && answer.ID != "" {
+				pick.params.PlanEntry = &answer.PlanEntry
+				if pick.params.LeavePlan != nil { // Its machine chose the access.
+					pick.params.PermissionMode = &answer.PermissionMode
+				}
+				answered[0] = pick
+				for i, set := range threadSettings {
+					if v, ok := set.picked(pick.params); ok {
+						f.known[knownSetting{i, v}] = true
+					}
+				}
+			}
 			ApplyThreadSettings(&f.thread, pick.params)
 			ApplyThreadSettings(&f.view, pick.params)
 		} else {
 			s.PushToast(ToastError, "The "+settingName(pick.params)+" was not changed", err.Error())
 		}
-		answered := []settingPick{pick}
 		if pick.params.ModelID != nil {
 			answered = append(answered, f.dropSpeeds()...)
 		}
@@ -221,10 +275,10 @@ func (f *settingPicks) dropSpeeds() (dropped []settingPick) {
 	return dropped
 }
 
-// CaptainAccess is what a Captain may do. Without a mode of its own it goes by
-// the default.
-func (s *AppState) CaptainAccess(captain *protocol.Thread) protocol.PermissionMode {
-	return cmp.Or(captain.PermissionMode, s.Preferences.DefaultPermissions, protocol.PermissionSupervised)
+// ThreadAccess is what turns of a thread run with. Without a mode of its own it
+// goes by the default of its machine. An older machine doesn't say that.
+func (s *AppState) ThreadAccess(th *protocol.Thread) protocol.PermissionMode {
+	return cmp.Or(th.PermissionMode, th.DefaultAccess, s.Preferences.DefaultPermissions, protocol.PermissionSupervised)
 }
 
 func settingName(p protocol.ThreadUpdateParams) string {

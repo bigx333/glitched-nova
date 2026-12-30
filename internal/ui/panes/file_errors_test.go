@@ -38,6 +38,7 @@ func TestFilePanesExplainProtectedPaths(t *testing.T) {
 					theme.ApplyTheme(false, style.Color{})
 					mgr.RenderPane(st, "th", tab, "side", true)
 				}, 700, 600)
+				t.Cleanup(tt.Close)
 				waitUntil(t, tt, "the error", func() bool { return tt.HasText(tc.want) })
 				if tt.HasText(tc.raw) {
 					t.Fatalf("shows %q: %q", tc.raw, tt.Texts())

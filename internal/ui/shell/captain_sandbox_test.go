@@ -19,6 +19,7 @@ func TestNewCaptainLeadsToSandboxSetup(t *testing.T) {
 	st.SandboxProviders = nil
 	st.OpenNewCaptainModal()
 	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 820)
+	t.Cleanup(tt.Close)
 	launchDisabled := func(want bool) {
 		t.Helper()
 		if b, ok := tt.AccessByRole(ui.RoleButton, "Launch Captain"); !ok || b.Disabled != want {

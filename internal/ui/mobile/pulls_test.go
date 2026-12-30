@@ -141,7 +141,7 @@ func pullsPhone(t *testing.T) (*phonePullHub, *state.AppState, *Shell, *ui.Teste
 	st.Backend = hub
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.openPage(pullsPage, "")
 	advanceFrames(tt, 300*time.Millisecond)
 	return hub, st, sh, tt

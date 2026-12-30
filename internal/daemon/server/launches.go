@@ -376,12 +376,10 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 // others off it since.
 func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 	m.s.tellCaptainOfFailedStart(it.Launch, it.Params)
-	hostID, threadID := it.Launch.MadeHostID, it.Params.Crew.ThreadID
+	hostID := it.Launch.MadeHostID
 	m.s.goCleanup(func() {
 		ctx, cancel := context.WithTimeout(m.s.bgCtx, time.Minute)
 		defer cancel()
-		// If it runs there after all, the next collection finds it.
-		_ = m.s.store.CrewLinkStarted(ctx, threadID)
 		host, err := m.s.store.GetHost(ctx, hostID)
 		if err != nil || host.Sandbox == nil {
 			return
@@ -537,12 +535,24 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		return s.createLaunchThread(ctx, p)
 	}
 
+	if p.Crew != nil { // Before a new VM is made for nothing.
+		if l, err := s.store.CrewLink(ctx, p.Crew.ThreadID); err == nil {
+			return protocol.Thread{}, s.unsettledStart(ctx, l)
+		}
+	}
+
 	var (
 		project  protocol.Project
 		cloneURL string
 	)
 	if projectID != "" {
-		if err := s.callLocal(ctx, protocol.MethodProjectGet, protocol.IDParams{ID: projectID}, &project); err != nil {
+		var err error
+		if p.Crew != nil {
+			project, err = s.store.GetProject(ctx, projectID) // Not from whoever says to have it.
+		} else {
+			err = s.callLocal(ctx, protocol.MethodProjectGet, protocol.IDParams{ID: projectID}, &project)
+		}
+		if err != nil {
 			return protocol.Thread{}, err
 		}
 		cloneURL = protocol.ProjectCloneURL(project)

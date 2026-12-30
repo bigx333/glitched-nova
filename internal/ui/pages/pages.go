@@ -560,13 +560,7 @@ func diffStat(add, del int) ui.Element {
 
 // dotChips builds at most two dot chips, then a "+n" neutral chip.
 func dotChips(names []string, hues []s.Color) {
-	for i, n := range names {
-		if i == 2 {
-			theme.NeutralChip(fmt.Sprintf("+%d", len(names)-2))
-			return
-		}
-		theme.DotChip(hues[i], n)
-	}
+	theme.DotChips(names, hues, theme.Chip)
 }
 
 // rowCheck builds a row's selection box, shown while the row is hovered,
@@ -741,27 +735,8 @@ func projectName(st *state.AppState, projectID string) string {
 	if projectID == "" {
 		return "Scratch"
 	}
-	for _, pr := range st.Projects {
-		if pr.ID == projectID {
-			if pr.Name != "" {
-				return pr.Name
-			}
-			return pr.ID
-		}
-	}
-	return projectID
-}
-
-func folderName(st *state.AppState, folderID string) string {
-	if folderID == "" {
-		return "Unfiled"
-	}
-	for _, f := range st.Folders {
-		if f.ID == folderID {
-			return f.Name
-		}
-	}
-	return folderID
+	pr, _ := st.KnownProject(projectID)
+	return nonEmpty(pr.Name, projectID)
 }
 
 func matchesQuery(query string, fields ...string) bool { return state.MatchesQuery(query, fields...) }

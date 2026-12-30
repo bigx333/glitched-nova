@@ -30,10 +30,10 @@ func (s *Server) handleReplyActionCreate(ctx context.Context, req protocol.Reque
 	}
 
 	runID, messageID := strings.TrimSpace(p.RunID), strings.TrimSpace(p.MessageID)
-	if runID == "" || messageID == "" {
+	if messageID == "" { // A named reply keeps its run, or has none.
 		activeRun, activeMsg := s.engine.ActiveTurnContext(threadID)
 		runID = firstString(runID, activeRun)
-		messageID = firstString(messageID, activeMsg)
+		messageID = activeMsg
 	}
 	if messageID == "" {
 		msgs, lerr := s.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 20})
@@ -166,8 +166,7 @@ func (s *Server) handleReplyActionPress(ctx context.Context, req protocol.Reques
 				return nil, err
 			}
 			if remote.Thread != nil {
-				remote.Thread.HostID = hostID
-				s.rememberRemoteThreadInfo(*remote.Thread, hostID)
+				s.takeRemoteThread(remote.Thread, hostID)
 			}
 			return remote, nil
 		}

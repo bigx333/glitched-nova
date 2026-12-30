@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -26,7 +29,8 @@ type gatedBoat struct {
 	lastCreateTTL atomic.Int32
 	lastStartTTL  atomic.Int32
 	keepAliveErr  atomic.Pointer[error]
-	via           string // the address to reach its machines at, if not their own
+	mostTTL       atomic.Int32 // that the plan allows, if any
+	via           string       // the address to reach its machines at, if not their own
 	// look is what the provider says of a machine that starts.
 	look func() (protocol.SandboxInstance, error)
 }
@@ -45,8 +49,8 @@ func (a *gatedBoat) Create(ctx context.Context, creds map[string]string, params 
 
 func (a *gatedBoat) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
 	ep, err := a.mockSandboxAdapter.Endpoint(ctx, creds, id, port)
-	if a.via != "" {
-		own := a.targetServer.Addr()
+	if a.via != "" && err == nil {
+		own := strings.TrimPrefix(ep.HTTPURL, "http://")
 		ep.HTTPURL, ep.WSURL = strings.Replace(ep.HTTPURL, own, a.via, 1), strings.Replace(ep.WSURL, own, a.via, 1)
 	}
 	return ep, err
@@ -57,6 +61,9 @@ func (a *gatedBoat) KeepAlive(_ context.Context, _ map[string]string, _ string, 
 	a.lastKeepTTL.Store(int32(ttlSeconds))
 	if p := a.keepAliveErr.Load(); p != nil {
 		return *p
+	}
+	if most := a.mostTTL.Load(); most > 0 && ttlSeconds > int(most) {
+		return &sandbox.APIError{Provider: protocol.SandboxProviderBoat, StatusCode: http.StatusForbidden, Message: "not during the free trial"}
 	}
 	return nil
 }
@@ -102,7 +109,7 @@ func TestBoatMessageWake(t *testing.T) {
 	defer cancel()
 	peer := startTestServer(t)
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -330,7 +337,7 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	defer cancel()
 	peer := startTestServer(t)
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -437,7 +444,12 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 
 	// Agent-scoped ThreadUpdate permission check on a sleeping Boat VM must wake it first
 	// and pass the effective TTL (300s for 5-min global pref) into resume.
-	agentCli := newConnectedClient(t, hub, hub.Tokens().Agent, protocol.ScopeAgent)
+	// The agent may do as much as any thread, so it isn't refused for what the VM's may do.
+	own, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "asks", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-model", PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentCli := newAgentClient(t, hub, own.ID)
 	mode := protocol.PermissionSupervised
 	boat.finish <- nil
 	if _, err := agentCli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &mode}); err != nil {
@@ -473,8 +485,8 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("MessageSend: %v", err)
 	}
-	if got, ttl := boat.keepAlives.Load(), boat.lastKeepTTL.Load(); got <= beforeSend || ttl != 900 {
-		t.Fatalf("expected prepareMessageHost to renew Boat TTL to 900s before send (before=%d, after=%d, ttl=%d)", beforeSend, got, ttl)
+	if got, ttl := boat.keepAlives.Load(), boat.lastKeepTTL.Load(); got <= beforeSend || ttl != 7200 {
+		t.Fatalf("expected prepareMessageHost to renew Boat TTL to 7200s before send (before=%d, after=%d, ttl=%d)", beforeSend, got, ttl)
 	}
 	// Wait for the mock run on peer to finish before restarting hub so post-restart
 	// renewal assertions observe an idle peer regardless of CI scheduling delay.
@@ -632,7 +644,7 @@ func TestBoatStaysAwakeForBackgroundWork(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -701,5 +713,209 @@ func TestBoatStaysAwakeForBackgroundWork(t *testing.T) {
 	renewals(1) // for the message
 	if got := renewals(4); got != 0 {
 		t.Errorf("%d of 4 passes renewed the sandbox for work past its limit", got)
+	}
+}
+
+// A machine that works can go on for two hours without the hub. An idle one
+// keeps the user's time, and a longer time of the user's counts for both.
+func TestBoatThatWorksOutlivesTheHub(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // only a hang guard
+	defer cancel()
+	peer, err := server.New(server.Config{
+		DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", SkipLock: true, SkipWriteFiles: true, DisableCLIUpdateChecker: true,
+		Registry: provider.NewRegistry(provider.NewMockAdapter(slices.Repeat([]provider.MockTurnScript{{TextChunks: []string{"working"}, WaitUntilStopped: true}}, 4)...)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
+	boat := &gatedBoat{
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
+		starting:           make(chan struct{}, 4),
+		finish:             make(chan error, 4),
+	}
+	dir := t.TempDir()
+	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, creds, "boat_outlives_hub")
+	hub, err := server.New(server.Config{
+		DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: sandbox.NewRegistry(creds, boat), NovadBinaryPath: stubNovadBinary(t),
+		SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "worker"})
+	if err != nil || created.Host == nil {
+		t.Fatalf("create: %+v %v", created, err)
+	}
+	th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{
+		HostID: created.Host.ID, WorktreeMode: "scratch", Title: "work", ProviderID: "mock", ModelID: "mock-model", PermissionMode: protocol.PermissionSupervised,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func() {
+		t.Helper()
+		if _, err := cli.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 20*time.Second, func() bool {
+			return peer.Engine().ActiveRunCount() == 1
+		}, "the run did not start")
+	}
+	stop := func() {
+		t.Helper()
+		if _, err := cli.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 20*time.Second, func() bool {
+			return peer.Engine().ActiveRunCount() == 0
+		}, "the run did not end")
+		awaitPeerEvents(t, ctx, cli, peer, created.Host.ID)
+	}
+	sleepAfter := func(minutes int) {
+		t.Helper()
+		if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: json.RawMessage(fmt.Sprintf(`{"sandboxAutoSleepMinutes":%d}`, minutes))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC()
+	// renewed is the time that the machine got in one pass, or 0.
+	renewed := func(after time.Duration) int32 {
+		boat.lastKeepTTL.Store(0)
+		hub.ReapIdleSandboxesOnceForTest(ctx, now.Add(after))
+		return boat.lastKeepTTL.Load()
+	}
+
+	send()
+	if got := boat.lastKeepTTL.Load(); got != 7200 {
+		t.Errorf("a message gave the machine %d s", got)
+	}
+	if got := renewed(30 * time.Second); got != 7200 {
+		t.Errorf("a run gave the machine %d s", got)
+	}
+	sleepAfter(180)
+	if got := renewed(time.Minute); got != 10800 {
+		t.Errorf("with 3 hours set, a run gave the machine %d s", got)
+	}
+	sleepAfter(5)
+
+	// Only a refusal is worth a second try with less.
+	slow := context.DeadlineExceeded
+	boat.keepAliveErr.Store(&slow)
+	if got := renewed(70 * time.Second); got != 7200 {
+		t.Errorf("after no answer the hub asked for %d s", got)
+	}
+	boat.keepAliveErr.Store(nil)
+
+	// The free trial may refuse two hours. The work goes on as before then.
+	boat.mostTTL.Store(300)
+	if got := renewed(90 * time.Second); got != 300 {
+		t.Errorf("after a refusal the machine got %d s", got)
+	}
+	stop()
+	send()
+	boat.mostTTL.Store(0)
+
+	// Without work it gets no more time, and the hub stops it as before.
+	stop()
+	renewed(2 * time.Minute) // for the stop just now
+	if got := renewed(150 * time.Second); got != 0 {
+		t.Errorf("an idle machine got %d s", got)
+	}
+	if renewed(4 * time.Minute); boat.stopCalls.Load() != 0 {
+		t.Error("stopped before its time")
+	}
+	if renewed(10 * time.Minute); boat.stopCalls.Load() != 1 {
+		t.Errorf("stopped %d times after 10 idle minutes", boat.stopCalls.Load())
+	}
+
+	// A message that wakes it gives it the time, too.
+	boat.finish <- nil
+	boat.lastKeepTTL.Store(0)
+	send()
+	if start, got := boat.lastStartTTL.Load(), boat.lastKeepTTL.Load(); start != 300 || got != 7200 {
+		t.Errorf("woken with %d s, then got %d s", start, got)
+	}
+
+	// If Boat fails right then, the message goes all the same, and the next
+	// pass sees the run.
+	stop()
+	renewed(11 * time.Minute)
+	if renewed(30 * time.Minute); boat.stopCalls.Load() != 2 {
+		t.Fatalf("stopped %d times", boat.stopCalls.Load())
+	}
+	boat.keepAliveErr.Store(&slow)
+	boat.finish <- nil
+	send()
+	boat.keepAliveErr.Store(nil)
+	if got := renewed(31 * time.Minute); got != 7200 {
+		t.Errorf("the next pass gave the machine %d s", got)
+	}
+}
+
+// Machines that are slow to answer don't keep others from their time.
+func TestBoatsAreRenewedAtOnce(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	const machines = 30
+	asked, answer := make(chan struct{}, machines), make(chan struct{})
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		select {
+		case <-answer:
+			_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true, HostID: "box", ActiveRuns: 1})
+		case <-r.Context().Done():
+		}
+	}))
+	defer box.Close()
+	boat := &gatedBoat{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil)}
+	dir := t.TempDir()
+	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, creds, "boat_at_once")
+	hub, err := server.New(server.Config{
+		DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: sandbox.NewRegistry(creds, boat), SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	for i := range machines {
+		id := fmt.Sprintf("boat-%d", i)
+		if _, err := hub.Store().UpsertHost(ctx, protocol.Host{
+			ID: id, Name: id, Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportSandbox, Enabled: true, HTTPURL: box.URL,
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: id, SandboxState: sandbox.StateRunning},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan struct{})
+	go func() { hub.RenewBoatsForTest(ctx, time.Now().UTC()); close(done) }()
+	for i := range machines {
+		select {
+		case <-asked:
+		case <-done:
+			t.Fatalf("the pass asked only %d machines", i)
+		}
+	}
+	close(answer)
+	<-done
+	if got := boat.keepAlives.Load(); got != machines {
+		t.Errorf("%d of %d renewed", got, machines)
 	}
 }

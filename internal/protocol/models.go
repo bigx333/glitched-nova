@@ -64,6 +64,17 @@ type BootstrapConfig struct {
 	Daemon          DaemonInfo        `json:"daemon"`
 }
 
+// IsNovadLogin reports whether a request header is for a login at novad, which
+// takes its token in tokenHeader. Without a header of its own for that, it is in
+// Authorization, which otherwise belongs to a proxy in front of novad.
+func IsNovadLogin(header, tokenHeader string) bool {
+	header, tokenHeader = strings.TrimSpace(header), strings.TrimSpace(tokenHeader)
+	if tokenHeader == "" {
+		tokenHeader = "Authorization"
+	}
+	return strings.EqualFold(header, tokenHeader) || strings.EqualFold(header, "X-Nova-Token")
+}
+
 // --- Projects, Worktrees & Environment ---
 
 // Project represents a local repository/workspace collection managed by Nova.
@@ -290,6 +301,24 @@ const (
 	PermissionPlan       PermissionMode = "plan"
 )
 
+// OrPlan is m by its usual name, or Plan if it is no known mode: an agent would
+// take that for one that allows more.
+func (m PermissionMode) OrPlan() PermissionMode {
+	switch {
+	case m == "ask":
+		return PermissionSupervised
+	case !m.Valid():
+		return PermissionPlan
+	}
+	return m
+}
+
+// AllowsLess reports whether m allows less than other. None allows least.
+func (m PermissionMode) AllowsLess(other PermissionMode) bool {
+	order := []PermissionMode{PermissionPlan, PermissionSupervised, PermissionAutoEdit, PermissionFullAccess}
+	return slices.Index(order, m.OrPlan()) < slices.Index(order, other.OrPlan())
+}
+
 // Valid reports whether m is empty (inherit the default) or a known mode.
 func (m PermissionMode) Valid() bool {
 	switch m {
@@ -415,6 +444,11 @@ type Thread struct {
 	Effort          ReasoningEffort   `json:"effort,omitempty"`
 	Speed           ModelSpeed        `json:"speed,omitempty"`
 	PermissionMode  PermissionMode    `json:"permissionMode,omitempty"`
+	// DefaultAccess is what the thread's machine takes a blank PermissionMode for.
+	DefaultAccess PermissionMode `json:"defaultAccess,omitempty"`
+	// PlanEntry tells one time in plan mode from the next, for LeavePlan. It is
+	// blank if the thread's machine doesn't know what the thread had before.
+	PlanEntry string `json:"planEntry,omitempty"`
 	// LivePermissionMode is what the running turn was started with. Only thread.get gives it.
 	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
 	WorktreePath    string          `json:"worktreePath,omitempty"`
@@ -914,6 +948,9 @@ type TerminalEvent struct {
 	DataBase64 string            `json:"dataBase64,omitempty"`
 	ExitCode   *int              `json:"exitCode,omitempty"`
 	Timestamp  time.Time         `json:"timestamp"`
+	// Shown says that a viewer was sent this output before. What a program asks
+	// the terminal in it was answered then.
+	Shown bool `json:"shown,omitempty"`
 }
 
 // --- Providers, Models & Session Import ---
@@ -1870,6 +1907,7 @@ type HostSandboxMeta struct {
 	Size           string            `json:"size,omitempty"`
 	Image          string            `json:"image,omitempty"`
 	SnapshotID     string            `json:"snapshotId,omitempty"`
+	ForkedFrom     string            `json:"forkedFrom,omitempty"` // the host that the hub made it from
 	DesktopURL     string            `json:"desktopUrl,omitempty"`
 	AutoStopIdleMs       int64             `json:"autoStopIdleMs,omitempty"`
 	AutoStopIdleExplicit bool              `json:"autoStopIdleExplicit,omitempty"`
@@ -2030,6 +2068,7 @@ type SandboxInstance struct {
 	Size         string            `json:"size,omitempty"`
 	Image        string            `json:"image,omitempty"`
 	SnapshotID   string            `json:"snapshotId,omitempty"`
+	ForkedFrom   string            `json:"-"` // kept in HostSandboxMeta
 	Platform     string            `json:"platform,omitempty"`
 	Arch         string            `json:"arch,omitempty"`
 	WorkDir      string            `json:"workDir,omitempty"`

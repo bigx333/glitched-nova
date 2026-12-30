@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/theme"
 )
 
 // HostPlaceKind is the kind of place a thread runs.
@@ -44,6 +45,8 @@ type HostPlace struct {
 	// Status is what keeps the host from being plainly online, as "Offline",
 	// or the lifecycle state of a sandbox.
 	Status string
+	// Tone is how a sandbox's state reads.
+	Tone theme.Tone
 	// Hub is set on the remote hub Nova is connected to.
 	Hub bool
 }
@@ -128,7 +131,8 @@ func (s *AppState) HostPlace(hostID string) HostPlace {
 		name := s.HostDisplayName(id)
 		place = HostPlace{Kind: HostPlaceMachine, Icon: "laptopcomputer", Label: name, Title: "Paired machine", Name: name}
 	}
-	place.Status = s.SandboxStatus(id).Label
+	sandboxStatus := s.SandboxStatus(id)
+	place.Status, place.Tone = sandboxStatus.Label, sandboxStatus.Tone
 	if place.Status == "" && h != nil {
 		place.Status = hostStatusWord(h.Status)
 	}

@@ -184,3 +184,144 @@ func TestThreadSpeedIgnoresTheComposersModel(t *testing.T) {
 		t.Errorf("%d changes sent, the thread is at %s", len(be.sent), th.Speed)
 	}
 }
+
+type accessHub struct {
+	heldBackend
+	sent chan protocol.MessageSendParams
+}
+
+func (b *accessHub) SendMessage(_ context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	b.sent <- p
+	return protocol.MessageSendResult{}, nil
+}
+
+// A message names no access, as what is shown may be older than another app's
+// change. It goes behind the user's own change, however the hub answers that.
+func TestMessageWaitsForAnAccessChange(t *testing.T) {
+	const full, asks, plan = protocol.PermissionFullAccess, protocol.PermissionSupervised, protocol.PermissionPlan
+	for name, answer := range map[string]error{"saved": nil, "refused": errors.New("refused"), "hub left": nil} {
+		t.Run(name, func(t *testing.T) {
+			be := &accessHub{heldBackend{asked: make(chan protocol.ThreadUpdateParams, 3), answer: make(chan error)}, make(chan protocol.MessageSendParams, 1)}
+			st := state.NewAppState(be)
+			applied := make(chan func(), 3)
+			st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
+			st.UpsertThread(protocol.Thread{ID: "t", PermissionMode: full})
+			post := func() {
+				st.PostMessage(protocol.MessageSendParams{ThreadID: "t", Text: "hi", PermissionMode: full}, nil, false, true)
+			}
+			wantSent := func(when string) {
+				t.Helper()
+				select {
+				case p := <-be.sent:
+					if p.PermissionMode != "" {
+						t.Errorf("%s the message says %q", when, p.PermissionMode)
+					}
+				default:
+					t.Fatalf("%s the message was not sent", when)
+				}
+			}
+			post()
+			wantSent("before a change")
+			pick := func(p protocol.ThreadUpdateParams) {
+				p.ID = "t"
+				st.ChangeThreadSettings(p, func(func(*protocol.Thread)) {})
+			}
+			effort := protocol.EffortHigh
+			for _, mode := range []protocol.PermissionMode{plan, asks} {
+				pick(protocol.ThreadUpdateParams{PermissionMode: &mode})
+			}
+			pick(protocol.ThreadUpdateParams{Effort: &effort})
+			post()
+			if name == "hub left" {
+				<-be.asked
+				be.answer <- nil
+				st.ResetForHubSwitch()
+				(<-applied)()
+				wantSent("on another hub")
+				return
+			}
+			for range 2 {
+				if len(be.sent) != 0 {
+					t.Fatal("the message overtook the change")
+				}
+				<-be.asked
+				be.answer <- answer
+				(<-applied)()
+			}
+			wantSent("after the change") // It doesn't wait for the effort.
+			want := map[bool]protocol.PermissionMode{true: asks, false: full}[answer == nil]
+			if th, _ := st.FindThread("t"); th.PermissionMode != want || (answer != nil) != (len(st.Toasts) == 2) {
+				t.Errorf("shown %q with %d toasts", th.PermissionMode, len(st.Toasts))
+			}
+			<-be.asked
+			be.answer <- nil
+			(<-applied)()
+		})
+	}
+}
+
+// planMachine is the machine of a thread, which begins plan mode once.
+type planMachine struct {
+	heldBackend
+	th protocol.Thread
+}
+
+func (b *planMachine) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	if _, err := b.heldBackend.UpdateThread(ctx, p); err != nil {
+		return protocol.Thread{}, err
+	}
+	switch in := b.th.PermissionMode == protocol.PermissionPlan; {
+	case p.LeavePlan == nil && !in:
+		b.th.PermissionMode, b.th.PlanEntry = *p.PermissionMode, *p.PlanEntry
+	case p.LeavePlan != nil && in && *p.LeavePlan == b.th.PlanEntry:
+		b.th.PermissionMode, b.th.PlanEntry = "", ""
+	}
+	return b.th, nil
+}
+
+// Plan mode can be ended before the hub has answered its start. That ends what
+// the user began here, not what another app began just before.
+func TestPlanModeEndedBeforeItsStartIsAnswered(t *testing.T) {
+	const theirs = "theirs"
+	plan, ask := protocol.PermissionPlan, protocol.PermissionSupervised
+	for name, c := range map[string]struct {
+		other   bool
+		answers [4]error
+		want    protocol.PermissionMode
+	}{
+		"alone":              {},
+		"another app first":  {other: true, want: plan},
+		"the starts refused": {answers: [4]error{errors.New("no"), nil, errors.New("no"), nil}},
+		"the last refused":   {answers: [4]error{nil, nil, nil, errors.New("no")}, want: plan},
+	} {
+		be := &planMachine{heldBackend{asked: make(chan protocol.ThreadUpdateParams, 4), answer: make(chan error, 4)}, protocol.Thread{ID: "t"}}
+		st := state.NewAppState(be)
+		applied := make(chan func(), 4)
+		st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
+		st.UpsertThread(be.th)
+		if c.other {
+			be.th.PermissionMode, be.th.PlanEntry = plan, theirs
+		}
+		for _, id := range []string{"1", "2"} {
+			view := func(func(*protocol.Thread)) {}
+			st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &plan, PlanEntry: &id}, view)
+			th, _ := st.FindThread("t")
+			entry := th.PlanEntry
+			if entry != id {
+				t.Errorf("%s: it shows entry %q, want %q", name, entry, id)
+			}
+			st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &ask, LeavePlan: &entry}, view)
+		}
+		for _, err := range c.answers {
+			<-be.asked
+			be.answer <- err
+			(<-applied)()
+		}
+		if th, _ := st.FindThread("t"); th.PermissionMode != c.want || th.PermissionMode != be.th.PermissionMode || th.PlanEntry != be.th.PlanEntry {
+			t.Errorf("%s: shown %q, %q; the machine has %q, %q", name, th.PermissionMode, th.PlanEntry, be.th.PermissionMode, be.th.PlanEntry)
+		}
+		if c.other && be.th.PlanEntry != theirs {
+			t.Errorf("%s: it has entry %q", name, be.th.PlanEntry)
+		}
+	}
+}

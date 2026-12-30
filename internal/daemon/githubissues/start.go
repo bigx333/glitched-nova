@@ -3,6 +3,7 @@ package githubissues
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -14,14 +15,29 @@ import (
 // countPages is how many pages of open issues are counted for the user.
 const countPages = 10
 
-// repoOf returns the present name of a project's repository, or "".
-func (y *Syncer) repoOf(ctx context.Context, proj protocol.Project) (string, error) {
+// FolderError is what Hooks.RepoOf returns when a project's folder can't tell
+// which repository it belongs to.
+type FolderError struct {
+	Known  string // the owner/name that Nova knows without the folder, or ""
+	Reason string // for the user, with what to do about it
+	Err    error
+}
+
+func (e *FolderError) Error() string { return fmt.Sprintf("%s (%v)", e.Reason, e.Err) }
+func (e *FolderError) Unwrap() error { return e.Err }
+
+// repoOf returns the present name of a project's repository, or "". If its
+// folder can't tell, that is what instead returns.
+func (y *Syncer) repoOf(ctx context.Context, proj protocol.Project, instead func(*FolderError) (string, error)) (string, error) {
 	name, err := y.hooks.RepoOf(ctx, proj)
-	if err != nil {
-		slog.Warn("the GitHub repository of a project can't be told", "project", proj.ID, "err", err)
-		return "", &Error{Problem: Unreachable, Message: "Nova can't tell now which repository the project belongs to. It tries again by itself."}
+	if err == nil {
+		return name, nil
 	}
-	return name, nil
+	if folder := (*FolderError)(nil); errors.As(err, &folder) {
+		return instead(folder)
+	}
+	slog.Warn("the GitHub repository of a project can't be told", "project", proj.ID, "err", err)
+	return "", &Error{Problem: Unreachable, Message: "Nova can't tell now which repository the project belongs to."}
 }
 
 // find returns the repository that a project would sync with, and the account.
@@ -30,12 +46,18 @@ func (y *Syncer) find(ctx context.Context, proj protocol.Project) (Repo, string,
 	if err != nil {
 		return Repo{}, "", err
 	}
-	name, err := y.repoOf(ctx, proj)
+	name, err := y.repoOf(ctx, proj, func(e *FolderError) (string, error) {
+		slog.Warn("a project's folder can't tell its GitHub repository", "project", proj.ID, "known", e.Known, "err", e.Err)
+		if e.Known == "" {
+			return "", &Error{Problem: NoAccess, Message: e.Reason}
+		}
+		return e.Known, nil
+	})
 	if err != nil {
 		return Repo{}, "", err
 	}
 	if name == "" {
-		return Repo{}, "", &Error{Problem: NoAccess, Message: "This project has no repository on GitHub."}
+		return Repo{}, "", &Error{Problem: NoAccess, Message: "This project has no repository on GitHub. Nova goes by the Git remote called origin in its folder. Give that an address with github.com in it, then check again."}
 	}
 	r, _, _, err := y.gh.As(account).Repo(ctx, name, "")
 	if err != nil {

@@ -54,7 +54,7 @@ func visualHub(t *testing.T, ctx context.Context, dir string, boxes *sandbox.Reg
 func publishVisual(t *testing.T, ctx context.Context, srv *server.Server, threadID, id string, kind protocol.VisualKind, data []byte) protocol.VisualArtifact {
 	t.Helper()
 	var res protocol.VisualPublishResult
-	if err := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent).Call(ctx, protocol.MethodVisualPublish, protocol.VisualPublishParams{
+	if err := newAgentClient(t, srv, threadID).Call(ctx, protocol.MethodVisualPublish, protocol.VisualPublishParams{
 		ID: id, ThreadID: threadID, Kind: kind, Title: "Shown remotely", ContentBase64: base64.StdEncoding.EncodeToString(data),
 	}, &res); err != nil {
 		t.Fatalf("publish %s: %v", kind, err)
@@ -188,7 +188,7 @@ func TestRemoteVisualsLoadThroughHub(t *testing.T) {
 
 	// The same picture captured as an artifact finds its host by the thread in
 	// its address.
-	saved, err := newConnectedClient(t, peer, peer.Tokens().Agent, protocol.ScopeAgent).ArtifactSave(ctx, protocol.ArtifactSaveParams{
+	saved, err := newAgentClient(t, peer, th.ID).ArtifactSave(ctx, protocol.ArtifactSaveParams{
 		ThreadID: th.ID, FileName: "picture.png", ContentBase64: base64.StdEncoding.EncodeToString(picture),
 	})
 	if err != nil {
@@ -461,7 +461,7 @@ func TestRemoteVisualDoesNotWakeSandbox(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			peer := startTestServer(t)
-			adapter := newMockSandboxAdapter(providerID, peer)
+			adapter := newMockSandboxAdapter(t, providerID, peer)
 			dir := t.TempDir()
 			creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
 			if providerID == protocol.SandboxProviderBoat {
@@ -544,7 +544,7 @@ func TestRemoteVisualLoadsWhileAnotherHostStops(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	owner, other := startTestServer(t), startTestServer(t)
-	boat := &stoppingBoat{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, other), stopping: make(chan struct{}), finish: make(chan struct{})}
+	boat := &stoppingBoat{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, other), stopping: make(chan struct{}), finish: make(chan struct{})}
 	dir := t.TempDir()
 	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
 	seedMockBoatOAuth(t, creds, "boat_stopping")

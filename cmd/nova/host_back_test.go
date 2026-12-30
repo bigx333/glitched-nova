@@ -167,6 +167,7 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				}
 				eventually("new title", func() bool { return tt.HasText("Renamed") })
 			}
+			st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{}}) // as if it had been away
 			if tc.anew {
 				if _, err := onHub.HostDisconnect(ctx, host.ID); err != nil {
 					t.Fatal(err)
@@ -178,6 +179,97 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				proxy.drop()
 			}
 			eventually("second reply", func() bool { return tt.HasText("Second reply") })
+			eventually("answer about the projects", func() bool { return st.ProjectsKnown(host.ID) })
 		})
+	}
+}
+
+// An app that is open when the hub connects to a machine for the first time
+// shows the threads that were there before.
+func TestOpenAppShowsTheThreadsOfANewHost(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	hub, vm := startMockDaemon(t), startMockDaemon(t)
+	onHub, onVM := dialDaemon(t, hub, strings.TrimPrefix(hub.URL(), "http://")), dialDaemon(t, vm, strings.TrimPrefix(vm.URL(), "http://"))
+	th, err := onVM.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "On the VM", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := onHub.HostAdd(ctx, protocol.HostAddParams{
+		Name: "VM", Transport: protocol.HostTransportDirect, HTTPURL: vm.URL(), WSURL: vm.WSURL(), Token: vm.Tokens().Full,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backend := newClientBackend(onHub)
+	backend.cliUpdateInitialDelay = -1
+	var queue uiQueue
+	backend.SetDispatcher(queue.Post)
+	st := state.NewAppState(backend)
+	st.Sound.SetMuted(true)
+	st.ActiveHub = state.HubProfileView{ID: "hub", Name: "My VPS", Kind: "remote", Active: true}
+	st.Connection = state.ConnConnected
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	streamCtx, stopStream := context.WithCancel(ctx)
+	streamDone := make(chan struct{})
+	go func() { defer close(streamDone); _ = backend.RunEventStream(streamCtx, st, st.Sound) }()
+	t.Cleanup(func() { stopStream(); <-streamDone })
+	shows := func() bool {
+		time.Sleep(10 * time.Millisecond)
+		queue.Drain()
+		_, ok := st.FindThread(th.ID)
+		return ok
+	}
+	// The start of the app's own stream reads the lists too. Let that pass.
+	for end := time.Now().Add(time.Second); st.EventStreamSeq == 0 || time.Now().Before(end); {
+		if shows() || ctx.Err() != nil {
+			t.Fatalf("the app has the thread before the hub is connected to its machine, or no events: %v", ctx.Err())
+		}
+	}
+
+	if _, err := onHub.HostConnect(ctx, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); !shows(); {
+		if time.Now().After(end) {
+			t.Fatal("the app doesn't show the thread of the new machine")
+		}
+	}
+}
+
+// Connecting a machine may show it as online before the list of hosts does.
+func TestProjectsOfAMachineTheUserConnected(t *testing.T) {
+	st := state.NewAppState(nil)
+	r := &cdcRefresher{state: st, pending: make(map[string]protocol.HintEvent), wakeCh: make(chan struct{}, 1)}
+	enabled := true
+	list := func(status protocol.HostStatus) (asks bool) {
+		clear(r.pending)
+		r.showHosts(st.AskMachines(), &protocol.HostListResult{Hosts: []protocol.Host{{ID: "hub", IsLocal: true, Status: protocol.HostStatusOnline}, {ID: "b", Enabled: enabled, Status: status}}})
+		_, asks = r.pending[protocol.TableProjects]
+		return asks
+	}
+	if list(protocol.HostStatusOffline) {
+		t.Error("asks for the projects with nobody new online")
+	}
+	st.Hosts = []protocol.Host{{ID: "b", Status: protocol.HostStatusOnline}}
+	if !list(protocol.HostStatusOnline) {
+		t.Error("doesn't ask for the projects of the machine")
+	}
+	if list(protocol.HostStatusOnline) {
+		t.Error("asks again without a change")
+	}
+	// The projects of a disabled machine go at once, whatever its status, and come
+	// back with it.
+	st.Projects = []protocol.Project{{ID: "p", HostID: "b"}, {ID: "own", HostID: "hub"}}
+	enabled = false
+	if list(protocol.HostStatusOnline) || len(st.Projects) != 1 || st.Projects[0].ID != "own" {
+		t.Errorf("disabled, but the projects are %+v", st.Projects)
+	}
+	enabled = true
+	if !list(protocol.HostStatusOnline) {
+		t.Error("doesn't ask for the projects of the machine that is enabled again")
 	}
 }

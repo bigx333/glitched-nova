@@ -15,7 +15,7 @@ func TestProjectsMachineChecksThePickedModel(t *testing.T) {
 	}
 	for _, has := range []string{"gpt-there", "gpt-here"} {
 		st := state.NewAppState(nil)
-		st.Hosts = []protocol.Host{{ID: "box", Kind: protocol.HostKindMachine}}
+		st.Hosts = []protocol.Host{{ID: "box", Kind: protocol.HostKindMachine, Enabled: true}}
 		st.Projects = []protocol.Project{{ID: "far", HostID: "box", RootPath: "/far"}}
 		st.Providers = model("", "gpt-here")
 		cs := newHomeComposerState(st)

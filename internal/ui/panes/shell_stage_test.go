@@ -244,6 +244,7 @@ func newWorkspaceStageTest(
 		theme.ApplyTheme(false, style.Color{})
 		thread.ThreadWorkspaceView(st, tid, mgr.RendererForThread(st, tid, nil))
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return st, mgr, rec, tt
 }
@@ -444,6 +445,7 @@ func TestShellStageThreadIsolationUsesOwnWorktree(t *testing.T) {
 			thread.ThreadWorkspaceView(st, tid, mgr.RendererForThread(st, tid, nil))
 		})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	buttonsA := playButtonCenters(tt)

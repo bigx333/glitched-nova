@@ -60,6 +60,7 @@ func usageFooterSized(t *testing.T, height int, hosts []protocol.Host, nav state
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, float32(height))
+	t.Cleanup(tt.Close)
 	tt.SetDark(true)
 	settleFrame(tt)
 	pal := new(theme.Palette)

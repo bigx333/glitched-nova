@@ -1,0 +1,112 @@
+package state
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+type projectHub struct {
+	BaseBackend
+	res protocol.ProjectListResult
+	err error
+}
+
+func (h *projectHub) ListProjects(context.Context, protocol.ProjectListParams) (protocol.ProjectListResult, error) {
+	return h.res, h.err
+}
+
+// Only the hub's word makes a machine without projects one that has none.
+func TestWhichMachinesHaveNoProjects(t *testing.T) {
+	s := NewAppState(nil)
+	s.Hosts = []protocol.Host{{ID: "hub", IsLocal: true}, {ID: "b", Name: "Studio", Enabled: true}, {ID: "c", Name: "Attic", Enabled: true}}
+	cloud := CloudProviderHostID(protocol.SandboxProviderBoat)
+	check := func(when string, known, unanswered string) {
+		t.Helper()
+		var k, u []string
+		for _, id := range []string{"hub", "b", "c", cloud} {
+			if s.ProjectsKnown(id) {
+				k = append(k, id)
+			}
+			if s.ProjectsUnanswered(id) {
+				u = append(u, id)
+			}
+		}
+		if got := strings.Join(k, " "); got != known {
+			t.Errorf("%s: known of %q, want %q", when, got, known)
+		}
+		if got := strings.Join(u, " "); got != unanswered {
+			t.Errorf("%s: no answer of %q, want %q", when, got, unanswered)
+		}
+	}
+	show := func(answered []string) {
+		s.ShowProjects(s.StartProjectRead(), protocol.ProjectListResult{Answered: answered})
+	}
+	check("before the hub answered", "", "")
+	show(nil)
+	check("an older hub", "hub "+cloud, "")
+	show([]string{"b"})
+	check("one is away", "hub b "+cloud, "c")
+	if got := s.NoProjects("c", "x") + s.NoProjects("b", "x"); got != "Attic didn't answer, so its projects don't show.x" {
+		t.Errorf("says %q", got)
+	}
+	s.Hosts = append(s.Hosts, protocol.Host{ID: "d", Name: "Cellar", Enabled: true}) // added since
+	if got := s.UnansweredNames(); got != "Attic and Cellar" {
+		t.Errorf("names %q", got)
+	}
+	s.Hosts[2].Enabled = false
+	show([]string{"b", "c"})
+	check("one that answered is disabled since", "hub b "+cloud, "")
+	if got := s.UnansweredNames(); got != "Cellar" || s.ProjectsUnanswered("c") {
+		t.Errorf("without the disabled one: %q", got)
+	}
+	s.ResetForHubSwitch()
+	check("on another hub", "", "")
+}
+
+// Reads can end in another order than they began.
+func TestTheLastReadOfTheProjectsShows(t *testing.T) {
+	s := NewAppState(nil)
+	first, second := s.StartProjectRead(), s.StartProjectRead()
+	s.ShowProjects(second, protocol.ProjectListResult{Answered: []string{"b"}})
+	s.ShowProjects(first, protocol.ProjectListResult{Answered: []string{}})
+	if !s.ProjectsKnown("b") {
+		t.Error("an earlier read shows")
+	}
+}
+
+func TestReadingTheProjectsAgain(t *testing.T) {
+	hub := &projectHub{res: protocol.ProjectListResult{Projects: []protocol.Project{{ID: "p"}}, Answered: []string{"b"}}}
+	s := NewAppState(hub)
+	var end []func()
+	run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		end = append(end, func() { done(work(context.Background())) })
+	}
+	s.ReadProjects(run)
+	s.ReadProjects(run)
+	if len(end) != 1 {
+		t.Fatalf("%d reads at once", len(end))
+	}
+	if end[0](); len(s.Projects) != 1 || !s.ProjectsKnown("b") || len(s.Toasts) != 0 {
+		t.Fatalf("projects %+v, toasts %+v", s.Projects, s.Toasts)
+	}
+	hub.err = errors.New("no")
+	s.ReadProjects(run)
+	if end[1](); len(s.Projects) != 1 || len(s.Toasts) != 1 {
+		t.Fatalf("after a failure: projects %+v, toasts %+v", s.Projects, s.Toasts)
+	}
+	hub.err = nil
+	s.ReadProjects(run)
+	s.ResetForHubSwitch()
+	s.ReadProjects(run)
+	if end[2](); len(s.Projects) != 0 {
+		t.Fatal("another hub shows them")
+	}
+	if s.ReadProjects(run); len(end) != 4 {
+		t.Fatal("the end of a read on the last hub allows a second one")
+	}
+}

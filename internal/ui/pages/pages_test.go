@@ -929,7 +929,7 @@ func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
 		{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
 	}
 	st.Threads = []protocol.Thread{
-		{ID: "th-1", Code: "CAP-1", ProjectID: "proj-1", FolderID: "fld-1", Title: "Native shell foundation", Status: protocol.ThreadStatusWorking, ProviderID: "claude", ModelID: "claude-sonnet-4-5", Pinned: true, Tags: []string{"ui"}, Branch: "feat/shell", DiffStat: &protocol.DiffStat{Additions: 42, Deletions: 5}, UpdatedAt: now},
+		{ID: "th-1", Code: "CAP-1", ProjectID: "proj-1", FolderID: "fld-1", Title: "Native shell foundation", Status: protocol.ThreadStatusWorking, ProviderID: "claude", ModelID: "claude-sonnet-4-5", Pinned: true, Tags: []string{"tag-1"}, Branch: "feat/shell", DiffStat: &protocol.DiffStat{Additions: 42, Deletions: 5}, UpdatedAt: now},
 		{ID: "th-2", Code: "CAP-2", ProjectID: "proj-1", CaptainID: "cap-1", Title: "Approve database migration", Status: protocol.ThreadStatusWaiting, ProviderID: "codex", ModelID: "gpt-5-codex", NeedsAttention: true, UnreadCount: 2, UpdatedAt: now},
 		{ID: "th-3", Code: "CAP-3", ProjectID: "proj-2", FolderID: "fld-2", Title: "Refactor diff parser", Status: protocol.ThreadStatusIdle, Settled: true, UpdatedAt: now},
 		{ID: "th-4", Code: "CAP-4", ProjectID: "proj-1", Title: "Archived cleanup", Status: protocol.ThreadStatusIdle, Archived: true, UpdatedAt: now},
@@ -1190,6 +1190,7 @@ func TestAllPagesLightAndDark(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	// 1. Threads Directory + Multi-select BulkBar + Grouping
 	st.Navigate(state.Route{Kind: state.RouteThreads})
@@ -1302,6 +1303,7 @@ func TestSettingsKeepAwakeHasSingleToggle(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	const label = "Keep awake while running"
 
@@ -1339,6 +1341,7 @@ func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	const label = "Worktree folder"
 	const placeholder = "~/.glitched-nova/worktrees"
@@ -1451,6 +1454,7 @@ func TestSettingsCommitIdentityLivesOnlyInProfile(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "git"})
 	tt.Frame()
@@ -1497,6 +1501,7 @@ func TestPagesInteractiveModalsAndFlows(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	// New Issue modal renders cleanly
 	st.Navigate(state.Route{Kind: state.RouteIssues})
@@ -1559,6 +1564,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	// Open PR detail -> fetches pr.get, pr.checks, pr.comments with real RepoPath
 	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
@@ -1672,6 +1678,7 @@ func TestDriveRealRPCWiring(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteDrive})
 	tt.Frame()
@@ -1753,6 +1760,7 @@ func TestAutomationsRealRPCWiring(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteAutomationDetail, ID: "auto-1"})
 	tt.Frame()
@@ -1797,6 +1805,7 @@ func TestAutomationsAccessPicker(t *testing.T) {
 		tt := ui.NewTester(func() {
 			shell.RootView(st, routes)
 		}, 1440, 1280)
+		t.Cleanup(tt.Close)
 
 		st.Navigate(state.Route{Kind: state.RouteAutomations})
 		tt.Frame()
@@ -1891,6 +1900,7 @@ func TestAutomationsAccessPicker(t *testing.T) {
 		tt := ui.NewTester(func() {
 			shell.RootView(st, routes)
 		}, 1440, 1280)
+		t.Cleanup(tt.Close)
 
 		st.Navigate(state.Route{Kind: state.RouteAutomations})
 		tt.Frame()
@@ -1955,6 +1965,7 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	// Select issue -> fetches issue.comments
 	st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: "iss-1"})
@@ -2058,6 +2069,7 @@ func TestExploreSettingsAndThreadsRealRPCWiring(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	// 1. Explore MCP Probe inspects actual error response (does NOT force "ready")
 	pg.Explore.ActiveTab = 1
@@ -2275,6 +2287,7 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, pg.RouteRenderer())
 	}, 1360, 2200)
+	t.Cleanup(tt.Close)
 
 	// 1. Verify Light & Dark rendering and sandbox providers (boat.dev first).
 	for _, dark := range []bool{false, true} {
@@ -2692,6 +2705,7 @@ func newHubSettingsTester(t *testing.T) (*recordingBackend, *state.AppState, *mo
 	tt := ui.NewTester(func() {
 		shell.RootView(st, pg.RouteRenderer())
 	}, 1360, 2200)
+	t.Cleanup(tt.Close)
 	return bk, st, hubCtrl, pg, tt
 }
 
@@ -2963,6 +2977,7 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 			capturedPal = theme.Current()
 		})
 	}, 1440, 1000)
+	t.Cleanup(tt.Close)
 
 	// 1. Navigate to Settings -> Appearance and apply Forest Pine (emerald-pine).
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
@@ -3177,6 +3192,7 @@ func TestExploreSkillsCapitalizedScopeNoClipAndSkillsShIntegration(t *testing.T)
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1024, 900)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// 1. Capitalized scope label and badge; no lowercase "Scope: project".
@@ -3311,6 +3327,7 @@ func TestSettingsWindCompactBeforeExpireCLIUpdatesAndLabProviders(t *testing.T) 
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1400)
+	t.Cleanup(tt.Close)
 
 	// 1. Appearance: Unified Background mode (Wind default, Color, Aurora, Dot Grid, Starfield, Image + browse/opacity; no "New wind" reseed button).
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
@@ -3438,6 +3455,7 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 3200) // Tall enough for both cards in Edit mode with any font.
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "instructions"})
 	tt.Frame()
@@ -3595,6 +3613,7 @@ func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 2200)
+	t.Cleanup(tt.Close)
 
 	// No providers configured yet -> Create new sandbox prompts user to configure one first.
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
@@ -3635,6 +3654,7 @@ func TestSettingsProjectsAddProjectOpensModal(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1200)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
@@ -3677,6 +3697,7 @@ func TestSettingsPromptSuggestionsToggleAndSearch(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1400)
+	t.Cleanup(tt.Close)
 
 	// 1. General section shows "Suggest next prompt" row, defaults to enabled (true),
 	//    and toggling persists PromptSuggestions via UpdateSettings.
@@ -3685,6 +3706,9 @@ func TestSettingsPromptSuggestionsToggleAndSearch(t *testing.T) {
 
 	if !tt.HasText("Suggest next prompt") {
 		t.Fatalf("expected 'Suggest next prompt' setting row in General; texts=%q", tt.Texts())
+	}
+	if !strings.Contains(strings.Join(tt.Texts(), " "), "Press Tab to fill, Esc to dismiss.") {
+		t.Error("the desktop's setting doesn't name the keys")
 	}
 	if !st.Preferences.PromptSuggestionsEnabled() {
 		t.Fatalf("expected PromptSuggestionsEnabled default true")
@@ -3802,6 +3826,7 @@ func TestManagedSandboxesLinkedCaptainLifecycleUI(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 2200)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
 	tt.Frame()
@@ -3863,6 +3888,7 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	// 1. Drive opens on Files tab and switches cleanly via tab clicks without being overwritten on subsequent frames.
 	st.Navigate(state.Route{Kind: state.RouteDrive})
@@ -4032,6 +4058,7 @@ func TestSettingsTailscalePairingModeEmptyState(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, pg.RouteRenderer())
 	}, 1360, 1600)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if err := tt.Click("Discover Tailscale"); err != nil {
@@ -4060,6 +4087,7 @@ func TestSettingsRiftInstallWorkflow(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1400)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
 	tt.Frame()
 
@@ -4154,6 +4182,7 @@ func TestSettingsRiftRecheckDetectsInstall(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1400)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
 	tt.Frame()
 
@@ -4183,6 +4212,7 @@ func TestSettingsRiftInstallRespectsHubSwitchAndPrefsWriteError(t *testing.T) {
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1400)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
 	tt.Frame()
 
@@ -4215,6 +4245,7 @@ func TestSettingsRiftInstallRespectsHubSwitchAndPrefsWriteError(t *testing.T) {
 	pg2 := newTestPages()
 	routes2 := pg2.RouteRenderer()
 	tt2 := ui.NewTester(func() { shell.RootView(st2, routes2) }, 1440, 1400)
+	t.Cleanup(tt2.Close)
 	st2.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
 	tt2.Frame()
 
@@ -4264,6 +4295,7 @@ func TestSettingsUseRiftWorktreesToggleAndSearch(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1400)
+	t.Cleanup(tt.Close)
 
 	// 1. General section shows "Use Rift for worktrees" row with "rift installed" badge,
 	//    defaults to false, and toggling persists UseRiftWorktrees: true via UpdateSettings.
@@ -4380,6 +4412,7 @@ func TestPagesMarkdownThreadLinksInDriveAndMemory(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1000)
+	t.Cleanup(tt.Close)
 
 	clickMDLink := func(name string) {
 		t.Helper()
@@ -4426,6 +4459,7 @@ func TestAutomationsClearsFilterForRemovedProject(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteAutomations})
 	tt.Frame()
 	if pg.Automations.ProjectFilter.Peek() != "" {
@@ -4444,6 +4478,7 @@ func TestSidebarProjectSettingsSelectsThatProject(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
 	if pg.Settings.SelectedProjectID.Peek() != "" {
@@ -4471,6 +4506,7 @@ func TestSettingsReselectsProjectWhenRemovalIsRolledBack(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
 
@@ -4506,6 +4542,7 @@ func TestSettingsBusyDeliverySetting(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1600)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
 	tt.Frame()
@@ -4557,6 +4594,7 @@ func TestSettingsModelsOmitsAutoCompactionThreshold(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1600)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
 	tt.Frame()
@@ -4611,6 +4649,7 @@ func newProjectSettingsTest(t *testing.T, projects []protocol.Project) (*project
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1600)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	tt.Frame()
 	return bk, st, pg, tt
@@ -4767,6 +4806,21 @@ func TestSettingsProjectsEmptyState(t *testing.T) {
 	}
 }
 
+// Without the projects of a machine that is away, nobody knows that there are none.
+func TestSettingsProjectsOfAMachineThatIsAway(t *testing.T) {
+	_, st, _, tt := newProjectSettingsTest(t, nil)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true})
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{}})
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if tt.HasText("No projects linked") || !tt.HasText("Attic didn't answer") || !tt.HasText("Add Project") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Try Again"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSettingsAutoShowFloatingBrowserToggle(t *testing.T) {
 	bk := newRecordingBackend()
 	st := seedPagesTestStateWithBackend(bk)
@@ -4775,6 +4829,7 @@ func TestSettingsAutoShowFloatingBrowserToggle(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
 	}, 1440, 1400)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
 	tt.Frame()
@@ -4855,6 +4910,7 @@ func TestSettingsBoatOAuthAndStreamButtons(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, pg.RouteRenderer())
 	}, 1400, 2200)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	// Start with one focused field. No configurations or codes compete with it.
@@ -5011,6 +5067,7 @@ func TestPullWithoutItsRepositoryIsLeftAlone(t *testing.T) {
 	st.Pulls = append(st.Pulls, protocol.PullRequest{ID: "other/shop#7", Number: 7, Title: "Gone", RepoFullName: "other/shop", ProjectID: "removed", State: protocol.PullStateOpen, LinkedThreadID: "th-made-it"})
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "other/shop#7"})
 	tt.Frame()
 	for _, m := range []string{protocol.MethodPRGet, protocol.MethodPRChecks, protocol.MethodPRComments} {
@@ -5053,6 +5110,7 @@ func TestDraftsStayWithTheirPullAndIssue(t *testing.T) {
 	st.Pulls = append(st.Pulls, protocol.PullRequest{ID: "org/nova#8", Number: 8, Title: "Next", RepoFullName: st.Pulls[0].RepoFullName, ProjectID: st.Pulls[0].ProjectID, State: protocol.PullStateOpen})
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
 	tt.Frame()
 	d := pg.Pulls.Drafts("org/nova#7")
@@ -5109,6 +5167,7 @@ func TestSandboxOffersOnlyWhatItsProviderCanDo(t *testing.T) {
 	routes := pg.RouteRenderer()
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "devices"})
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 2400)
+	t.Cleanup(tt.Close)
 	for label, want := range map[string]bool{"Fork dock": false, "Snapshot dock": false, "Fork boat": true, "Snapshot boat": true} {
 		if _, ok := tt.AccessNamed(label); ok != want {
 			t.Errorf("%q shows: %v, want %v", label, ok, want)

@@ -46,7 +46,7 @@ func (s *Shell) gitOf(st *state.AppState, p protocol.ThreadCreateParams) thread.
 // forgetPicks lets a new chat start with the defaults again.
 func (s *Shell) forgetPicks() {
 	s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID = "", "", ""
-	s.DraftEffort, s.DraftSpeed, s.DraftPermission = "", "", ""
+	s.DraftEffort, s.DraftSpeed, s.DraftPermission, s.draftBeforePlan = "", "", "", ""
 	s.DraftWork = WorkPick{}
 }
 
@@ -55,18 +55,18 @@ type draftPicks struct {
 	of, provider, model string
 	effort              protocol.ReasoningEffort
 	speed               protocol.ModelSpeed
-	permission          protocol.PermissionMode
+	permission, before  protocol.PermissionMode
 	host, project       string
 	work                WorkPick
 }
 
 func (s *Shell) picks() draftPicks {
-	return draftPicks{s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID, s.DraftEffort, s.DraftSpeed, s.DraftPermission, s.DraftHostID, s.DraftProjectID, s.DraftWork}
+	return draftPicks{s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID, s.DraftEffort, s.DraftSpeed, s.DraftPermission, s.draftBeforePlan, s.DraftHostID, s.DraftProjectID, s.DraftWork}
 }
 
 func (s *Shell) setPicks(p draftPicks) {
 	s.DraftSettingsOf, s.DraftProviderID, s.DraftModelID = p.of, p.provider, p.model
-	s.DraftEffort, s.DraftSpeed, s.DraftPermission = p.effort, p.speed, p.permission
+	s.DraftEffort, s.DraftSpeed, s.DraftPermission, s.draftBeforePlan = p.effort, p.speed, p.permission, p.before
 	s.DraftHostID, s.DraftProjectID, s.DraftWork = p.host, p.project, p.work
 }
 

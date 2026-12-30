@@ -2,18 +2,22 @@ package hosts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,11 +45,15 @@ var (
 	// than the pinned host identity; credentials are withheld to prevent token leakage.
 	ErrHostIdentityMismatch = errors.New("hosts: remote host identity mismatch")
 	// ErrTLSDowngrade indicates an https/wss-pinned host attempted to connect over plaintext http/ws.
-	ErrTLSDowngrade = errors.New("hosts: refusing TLS downgrade to plaintext HTTP/WS")
+	ErrTLSDowngrade = client.ErrHubTLSDowngrade
 	// ErrLocalHost indicates an operation requires a remote host rather than the local daemon.
 	ErrLocalHost = errors.New("hosts: target is the local host")
 	// ErrHostDisabled indicates a remote host is disabled and cannot be connected.
 	ErrHostDisabled = errors.New("hosts: host is disabled")
+	// ErrTokenRefused indicates a sandbox that takes neither its saved token nor the new one.
+	ErrTokenRefused = errors.New("hosts: the sandbox refused the hub's tokens; put it to sleep and wake it to repair this")
+	// errMoved indicates a peer whose login would go to a server that may be another machine.
+	errMoved = errors.New("hosts: the machine's address or headers changed, and the hub can't tell whether it is still the same machine; connect to it again if it is")
 	// ErrManagerClosed indicates the Manager has been closed.
 	ErrManagerClosed = errors.New("hosts: manager closed")
 )
@@ -66,9 +74,19 @@ type Config struct {
 	// new ones arrive again.
 	EventsMissed   func(hostID string)
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
+	// SecretSave, SecretSaveToken and SecretDelete run under a lock, and in an
+	// update under the store's too. They must not call the store or the manager.
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
+	// SecretSaveToken changes the token and keeps the headers saved with it. undo
+	// brings the old one back, unless a token was saved since, and says whether it
+	// did. It has to be there if SecretSave is.
+	SecretSaveToken func(hostID, token string) (undo func() (bool, error), err error)
 	SecretDelete   func(hostID string) error
-	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
+	// SettleToken returns a verified host's token while a new one is pending, or "".
+	SettleToken func(ctx context.Context, hostID, httpURL string, headers map[string]string, tokenHeader string) (string, error)
+	// SandboxWaker returns what the wake changes in the host's record. The rest
+	// can have changed while it took its time.
+	SandboxWaker   func(ctx context.Context, host protocol.Host) (func(*protocol.Host), error)
 	// SandboxFailure returns what the apps show for a sandbox that could not be
 	// woken or reached, instead of the error.
 	SandboxFailure func(hostID string, err error) string
@@ -96,8 +114,8 @@ type storedSecret struct {
 type peerConn struct {
 	hostID      string
 	client      *client.Client
-	httpURL     string
-	wsURL       string
+	first       protocol.BootstrapConfig // how it connected
+	known       bool                     // the machine said who it is
 	cancel      context.CancelFunc
 	reconnectCh chan struct{}
 	wg          sync.WaitGroup
@@ -126,8 +144,8 @@ type Manager struct {
 	mu              sync.RWMutex
 	closed          bool
 	peers           map[string]*peerConn
-	followed        map[string]bool // hosts whose events arrived before
 	activeRPCs      map[string]int
+	secretsMu       sync.Mutex // held while the hub's file is written too; may be taken while mu or the store's write lock is held
 	secrets         map[string]storedSecret
 	pinnedHostIDs   map[string]string
 	unpinnedAutoIDs map[string]bool
@@ -139,6 +157,9 @@ type Manager struct {
 
 // NewManager constructs a multi-host federation Manager.
 func NewManager(cfg Config) (*Manager, error) {
+	if cfg.SecretSave != nil && cfg.SecretSaveToken == nil {
+		return nil, errors.New("hosts: SecretSave needs SecretSaveToken")
+	}
 	hostname, _ := os.Hostname()
 	localID := strings.TrimSpace(cfg.LocalHostID)
 	if localID == "" {
@@ -177,7 +198,6 @@ func NewManager(cfg Config) (*Manager, error) {
 		ownsTunnels:     ownsTunnels,
 		probeTimeout:    probeTimeout,
 		peers:           make(map[string]*peerConn),
-		followed:        make(map[string]bool),
 		secrets:         make(map[string]storedSecret),
 		pinnedHostIDs:   make(map[string]string),
 		unpinnedAutoIDs: make(map[string]bool),
@@ -308,7 +328,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		}
 		if params.Transport != "" && h.Transport != params.Transport {
 			h.Transport = params.Transport
-			if saved, serr := m.updateHost(ctx, h); serr == nil {
+			if saved, serr := m.changeHost(ctx, h.ID, func(h *protocol.Host) { h.Transport = params.Transport }); serr == nil {
 				h = m.enrichHost(saved)
 			}
 		}
@@ -420,8 +440,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		return protocol.Host{}, errors.New("hosts: cannot register host with reserved local ID")
 	}
 
-	defer m.lockHost(h.ID)() // ForgetHost may be at work on the last one with this ID.
-	saved, err := m.saveHost(ctx, h)
+	saved, err := m.addHost(ctx, h, strings.TrimSpace(params.Token))
 	if err != nil {
 		return protocol.Host{}, err
 	}
@@ -432,14 +451,34 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		m.mu.Unlock()
 	}
 
-	if tok := strings.TrimSpace(params.Token); tok != "" || len(params.ExtraHeaders) > 0 || h.TokenHeader != "" {
-		if err := m.saveSecret(saved.ID, tok, params.ExtraHeaders, h.TokenHeader); err != nil {
-			return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
-		}
-	}
-
 	m.emitHostHint(protocol.HintInsert, saved.ID)
 	return m.enrichHost(saved), nil
+}
+
+// errManagedToken: a token from outside could be an old one that others know.
+var errManagedToken = errors.New("hosts: the hub manages the access token of this sandbox itself")
+
+func hasManagedToken(h protocol.Host) bool { return h.Sandbox != nil && h.Sandbox.SandboxID != "" }
+
+// addHost saves a machine and its token. It keeps no new machine without the
+// token, and doesn't replace a sandbox.
+func (m *Manager) addHost(ctx context.Context, h protocol.Host, token string) (protocol.Host, error) {
+	defer m.lockHost(h.ID)() // ForgetHost may be at work on the last one with this ID.
+	before, lookErr := m.loadHost(ctx, h.ID)
+	if lookErr == nil && hasManagedToken(before) {
+		return protocol.Host{}, errManagedToken
+	}
+	saved, err := m.saveHost(ctx, h)
+	if err != nil || token == "" && len(h.ExtraHeaders) == 0 && h.TokenHeader == "" {
+		return saved, err
+	}
+	if err = m.saveSecret(saved.ID, token, h.ExtraHeaders, h.TokenHeader); err != nil {
+		if errors.Is(lookErr, ErrHostNotFound) {
+			_ = m.deleteHost(ctx, saved.ID)
+		}
+		return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
+	}
+	return saved, nil
 }
 
 // UpdateHost applies partial updates to an existing persisted remote host.
@@ -448,70 +487,75 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 	if id == "" || m.IsLocalHost(id) {
 		return protocol.Host{}, errors.New("hosts: cannot update local host")
 	}
-	existing, err := m.loadHost(ctx, id)
-	if err != nil {
-		return protocol.Host{}, err
-	}
-
-	if params.Name != nil {
-		name := strings.TrimSpace(*params.Name)
-		if name == "" {
-			return protocol.Host{}, errors.New("hosts: name cannot be empty")
+	change := func(h *protocol.Host) error {
+		if params.Token != nil && hasManagedToken(*h) {
+			return errManagedToken
 		}
-		existing.Name = name
-	}
-	if params.Address != nil {
-		existing.Address = strings.TrimSpace(*params.Address)
-	}
-	if params.HTTPURL != nil {
-		existing.HTTPURL = strings.TrimSpace(*params.HTTPURL)
-	}
-	if params.WSURL != nil {
-		existing.WSURL = strings.TrimSpace(*params.WSURL)
-	}
-	if params.TLSRequired != nil {
-		existing.TLSRequired = *params.TLSRequired
-	}
-	if params.TokenHeader != nil {
-		existing.TokenHeader = strings.TrimSpace(*params.TokenHeader)
-	}
-	if params.ExtraHeaders != nil {
-		existing.ExtraHeaders = cloneStringMap(params.ExtraHeaders)
-	}
-	if params.SSH != nil {
-		existing.SSH = cloneSSHConfig(params.SSH)
-	}
-	if params.Enabled != nil {
-		existing.Enabled = *params.Enabled
-	}
-	if existing.Transport == protocol.HostTransportSSH && (params.SSH != nil || existing.Enabled) {
-		if existing.SSH == nil {
-			return protocol.Host{}, errors.New("hosts: ssh.target is required for ssh transport")
+		if params.Name != nil {
+			name := strings.TrimSpace(*params.Name)
+			if name == "" {
+				return errors.New("hosts: name cannot be empty")
+			}
+			h.Name = name
 		}
-		if err := ValidateSSHConfig(*existing.SSH); err != nil {
-			return protocol.Host{}, err
+		if params.Address != nil {
+			h.Address = strings.TrimSpace(*params.Address)
 		}
-		existing.SSH.Target = strings.TrimSpace(existing.SSH.Target)
-		existing.SSH.IdentityFile = strings.TrimSpace(existing.SSH.IdentityFile)
-	}
-	if existing.Transport != protocol.HostTransportSSH && (existing.HTTPURL != "" || existing.Address != "") {
-		httpURL, wsURL, err := resolveEndpoints(existing)
-		if err != nil {
-			return protocol.Host{}, err
+		if params.HTTPURL != nil {
+			before := *h
+			before.WSURL = ""
+			if _, derived, err := resolveEndpoints(before); err == nil && derived == h.WSURL {
+				h.WSURL = "" // It follows the new address.
+			}
+			h.HTTPURL = strings.TrimSpace(*params.HTTPURL)
 		}
-		existing.HTTPURL = httpURL
-		existing.WSURL = wsURL
-	}
-
-	if params.Token != nil {
-		tok := strings.TrimSpace(*params.Token)
-		existing.HasToken = tok != ""
-		if err := m.saveSecret(existing.ID, tok, existing.ExtraHeaders, existing.TokenHeader); err != nil {
-			return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
+		if params.WSURL != nil {
+			h.WSURL = strings.TrimSpace(*params.WSURL)
 		}
+		if params.TLSRequired != nil {
+			h.TLSRequired = *params.TLSRequired
+		}
+		if params.TokenHeader != nil {
+			h.TokenHeader = strings.TrimSpace(*params.TokenHeader)
+		}
+		if params.ExtraHeaders != nil {
+			h.ExtraHeaders = cloneStringMap(params.ExtraHeaders)
+		}
+		if params.SSH != nil {
+			h.SSH = cloneSSHConfig(params.SSH)
+		}
+		if params.Enabled != nil {
+			h.Enabled = *params.Enabled
+		}
+		if h.Transport == protocol.HostTransportSSH && (params.SSH != nil || h.Enabled) {
+			if h.SSH == nil {
+				return errors.New("hosts: ssh.target is required for ssh transport")
+			}
+			if err := ValidateSSHConfig(*h.SSH); err != nil {
+				return err
+			}
+			h.SSH.Target = strings.TrimSpace(h.SSH.Target)
+			h.SSH.IdentityFile = strings.TrimSpace(h.SSH.IdentityFile)
+		}
+		if h.Transport != protocol.HostTransportSSH && (h.HTTPURL != "" || h.Address != "") {
+			httpURL, wsURL, err := resolveEndpoints(*h)
+			if err != nil {
+				return err
+			}
+			h.HTTPURL = httpURL
+			h.WSURL = wsURL
+		}
+		if params.Token != nil {
+			h.HasToken = strings.TrimSpace(*params.Token) != ""
+		}
+		return nil
 	}
-
-	saved, err := m.updateHost(ctx, existing)
+	saved, err := m.tryChangeHost(ctx, id, func(h *protocol.Host) (func() error, error) {
+		if err := change(h); err != nil || params.Token == nil {
+			return nil, err
+		}
+		return m.changeToken(h.ID, strings.TrimSpace(*params.Token))
+	})
 	if err != nil {
 		return protocol.Host{}, err
 	}
@@ -672,7 +716,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	}
 
 	// Step 1: Unauthenticated /healthz + hostId identity verification BEFORE sending any bearer token!
-	health, latencyMs, err := m.verifyRemoteIdentity(probeCtx, host, httpURL, extraHeaders)
+	health, latencyMs, err := m.verifyRemoteIdentity(probeCtx, m.httpClient, host, protocol.BootstrapConfig{HTTPURL: httpURL, Token: token, TokenHeader: tokenHeader, ExtraHeaders: extraHeaders})
 	if err != nil {
 		return protocol.HostTestResult{
 			OK:        false,
@@ -846,24 +890,20 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			m.noteFailure(ctx, host, wakeErr)
 			return protocol.Host{}, fmt.Errorf("hosts: wake sandbox %s: %w", host.ID, wakeErr)
 		}
-		if woken.ID == "" {
-			woken.ID = host.ID
+		change := func(h *protocol.Host) {
+			woken(h)
+			h.LastError = ""
 		}
-		if woken.Name == "" {
-			woken.Name = host.Name
+		saved, serr := m.changeHost(ctx, host.ID, change)
+		if serr != nil {
+			m.noteFailure(ctx, host, serr)
+			return protocol.Host{}, serr
 		}
-		if woken.Kind == "" {
-			woken.Kind = host.Kind
+		if !saved.Enabled {
+			m.disconnectLocked(ctx, host.ID)
+			return protocol.Host{}, fmt.Errorf("%w: %s", ErrHostDisabled, host.ID)
 		}
-		if woken.Transport == "" {
-			woken.Transport = host.Transport
-		}
-		woken.Enabled = host.Enabled
-		woken.LastError = ""
-		host = woken
-		if saved, serr := m.updateHost(ctx, host); serr == nil {
-			host = saved
-		}
+		host = saved
 	}
 
 	// 2. Resolve transport endpoints (opening SSH tunnel when Transport == ssh).
@@ -906,17 +946,22 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 
 	// 3. Verify /healthz identity BEFORE sending bearer tokens!
-	health, latencyMs, herr := m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders)
+	health, latencyMs, herr := m.verifyRemoteIdentity(ctx, m.httpClient, host, protocol.BootstrapConfig{HTTPURL: httpURL, Token: token, TokenHeader: tokenHeader, ExtraHeaders: extraHeaders})
 	if herr != nil {
 		return cleanupOnFailure(herr)
+	}
+	if m.cfg.SettleToken != nil {
+		settled, serr := m.cfg.SettleToken(ctx, host.ID, httpURL, extraHeaders, tokenHeader)
+		if serr != nil {
+			return cleanupOnFailure(fmt.Errorf("hosts: find the token of %s: %w", host.ID, serr))
+		}
+		token = cmp.Or(settled, token)
 	}
 
 	// 4. Create & connect *client.Client with reconnect + state change callbacks.
 	peerCtx, peerCancel := context.WithCancel(context.Background())
 	pc := &peerConn{
 		hostID:      host.ID,
-		httpURL:     httpURL,
-		wsURL:       wsURL,
 		cancel:      peerCancel,
 		reconnectCh: make(chan struct{}, 1),
 		status:      protocol.HostStatusConnecting,
@@ -933,11 +978,28 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
 
+	pc.first, pc.known = bootstrapCfg, strings.TrimSpace(health.HostID) != ""
+
+	var connected atomic.Bool
 	cli, err := client.New(client.Options{
-		StaticConfig: &bootstrapCfg,
-		HTTPClient:   m.httpClient,
-		TokenHeader:  tokenHeader,
-		ExtraHeaders: extraHeaders,
+		// It has the headers too. As options, they would win over new ones.
+		Bootstrap: func(ctx context.Context) (protocol.BootstrapConfig, error) {
+			if !connected.Load() {
+				return bootstrapCfg, nil
+			}
+			cfg, err := m.redialConfig(ctx, pc)
+			if (errors.Is(err, errMoved) || errors.Is(err, ErrHostIdentityMismatch)) && pc.client.State() != client.StateConnected {
+				pc.mu.Lock()
+				news := pc.lastError != err.Error()
+				pc.status, pc.lastError = protocol.HostStatusOffline, err.Error()
+				pc.mu.Unlock()
+				if news {
+					m.emitHostHint(protocol.HintUpdate, hostID)
+				}
+			}
+			return cfg, err
+		},
+		HTTPClient: m.httpClient,
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -980,9 +1042,12 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		return cleanupOnFailure(fmt.Errorf("hosts: connect %s: %w", host.ID, err))
 	}
 
+	connected.Store(true)
+
 	// 5. Subscribe to peer's realtime event stream synchronously before returning
 	// so callers immediately observe events from Peer B without startup races.
-	initialStream, subErr := cli.SubscribeEvents(peerCtx, protocol.SubscribeEventsParams{ForHub: true})
+	// ctx only bounds the sending, and what it says of the caller's request stays out.
+	initialStream, subErr := cli.SubscribeEvents(client.WithRoute(ctx, client.Route{}), protocol.SubscribeEventsParams{ForHub: true})
 	if subErr != nil {
 		peerCancel()
 		_ = cli.Close()
@@ -1014,8 +1079,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	host.Status = protocol.HostStatusOnline
 	if host.Sandbox != nil {
-		host.Sandbox.CachedThreads = nil
-		host.Sandbox.NeedsBootstrap = false
+		sb := *host.Sandbox
+		sb.CachedThreads, sb.NeedsBootstrap = nil, false
+		host.Sandbox = &sb
 	}
 	host.LastError = ""
 	host.LastSeenAt = &now
@@ -1041,16 +1107,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		h.ActiveRuns, h.ActiveTerminals = host.ActiveRuns, host.ActiveTerminals
 		h.HasToken = h.HasToken || newToken
 		if h.Sandbox != nil {
-			sb := *h.Sandbox
-			sb.CachedThreads, sb.NeedsBootstrap = nil, false
-			h.Sandbox = &sb
+			h.Sandbox.CachedThreads, h.Sandbox.NeedsBootstrap = nil, false
 		}
 	})
-	if errors.Is(err, store.ErrNotFound) { // Its sandbox was deleted meanwhile.
+	if errors.Is(err, ErrHostNotFound) { // Its sandbox was deleted meanwhile.
 		_ = initialStream.Cancel()
 		peerCancel()
 		_ = cli.Close()
-		return cleanupOnFailure(fmt.Errorf("%w: %s", ErrHostNotFound, host.ID))
+		return cleanupOnFailure(err)
 	}
 	if err != nil {
 		saved = host
@@ -1074,15 +1138,89 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		return protocol.Host{}, ErrManagerClosed
 	}
 	m.peers[host.ID] = pc
-	again := m.followed[host.ID]
-	m.followed[host.ID] = true
 	m.mu.Unlock()
 
 	m.emitHostHint(protocol.HintUpdate, saved.ID)
-	if again {
-		m.emitThreadsHint(host.ID)
-	}
+	m.emitThreadsHint(host.ID)
 	return m.enrichHost(saved), nil
+}
+
+// redialConfig is how a peer connects again by itself: over the route that the
+// hub has for the host by now.
+func (m *Manager) redialConfig(ctx context.Context, pc *peerConn) (protocol.BootstrapConfig, error) {
+	host, err := m.loadHost(ctx, pc.hostID)
+	if err != nil {
+		return pc.first, err
+	}
+	cfg, err := m.route(host)
+	if err == nil {
+		err = m.verifyRoute(ctx, pc, host, &cfg)
+	}
+	if err != nil || m.cfg.SettleToken == nil {
+		return cfg, err
+	}
+	settled, err := m.cfg.SettleToken(ctx, host.ID, cfg.HTTPURL, cfg.ExtraHeaders, cfg.TokenHeader)
+	if err == nil && settled == "" { // Maybe because another dial just settled it.
+		settled, _, _, err = m.lookupSecret(host.ID, host)
+	}
+	cfg.Token = cmp.Or(settled, cfg.Token)
+	return cfg, err
+}
+
+// unsure reports whether cfg may lead to another machine than pc's, without a
+// way to tell: that machine never said who it is, and its address or headers,
+// which can choose the machine too, are not those of its connection.
+func (pc *peerConn) unsure(cfg protocol.BootstrapConfig) bool {
+	return pc != nil && !pc.known && !sameRoute(cfg, pc.first)
+}
+
+func sameRoute(a, b protocol.BootstrapConfig) bool {
+	return a.HTTPURL == b.HTTPURL && a.WSURL == b.WSURL && a.TokenHeader == b.TokenHeader && maps.Equal(a.ExtraHeaders, b.ExtraHeaders)
+}
+
+// verifyRoute makes sure that cfg leads to host, and to the machine that pc was
+// connected to, if any. Over a new route, that machine has to answer itself
+// wherever the token would go. Then the addresses in cfg are those that answered.
+func (m *Manager) verifyRoute(ctx context.Context, pc *peerConn, host protocol.Host, cfg *protocol.BootstrapConfig) error {
+	if pc.unsure(*cfg) {
+		return errMoved
+	}
+	if pc == nil || sameRoute(*cfg, pc.first) {
+		_, _, err := m.verifyRemoteIdentity(ctx, m.httpClient, host, *cfg)
+		return err
+	}
+	web, err := parseAddress(cfg.HTTPURL)
+	if err != nil {
+		return errMoved
+	}
+	socket, err := parseAddress(cfg.WSURL)
+	if err != nil {
+		return errMoved
+	}
+	ask := func(at *address) error {
+		cfg.HTTPURL = at.url("http", "")
+		asker := m.samePathClient()
+		follow := asker.CheckRedirect
+		asker.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			to := addressOf(req.URL)
+			to.path = at.path // without /healthz
+			*at = to
+			return follow(req, via)
+		}
+		_, _, err := m.verifyRemoteIdentity(ctx, asker, host, *cfg)
+		return err
+	}
+	saved := web
+	if err := ask(&web); err != nil {
+		return err
+	}
+	if socket == saved {
+		socket = web
+	} else if err := ask(&socket); err != nil {
+		return err
+	}
+	cfg.HTTPURL, cfg.WSURL = web.url("http", ""), socket.url("ws", "/ws")
+	return nil
 }
 
 // Disconnect cleanly stops the peer client, fan-in stream, and any local SSH tunnel
@@ -1320,6 +1458,49 @@ func (m *Manager) ConnectedPeerClient(hostID string) *client.Client {
 	return pc.client
 }
 
+// route is how the hub's records say to reach host, without opening a tunnel.
+func (m *Manager) route(host protocol.Host) (protocol.BootstrapConfig, error) {
+	cfg := protocol.BootstrapConfig{Scope: protocol.ScopeFull, ProtocolVersion: protocol.ProtocolVersion}
+	var err error
+	if host.Transport != protocol.HostTransportSSH {
+		cfg.HTTPURL, cfg.WSURL, err = resolveEndpoints(host)
+	} else if tunnel, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(tunnel.HTTPURL) != "" {
+		cfg.HTTPURL, cfg.WSURL = tunnel.HTTPURL, tunnel.WSURL
+	} else {
+		err = errors.New("hosts: ssh tunnel not connected")
+	}
+	if err == nil {
+		cfg.Token, cfg.ExtraHeaders, cfg.TokenHeader, err = m.lookupSecret(host.ID, host)
+	}
+	return cfg, err
+}
+
+// currentRoute is the route of host's connection, or else the one of its records.
+func (m *Manager) currentRoute(host protocol.Host) (protocol.BootstrapConfig, *peerConn, error) {
+	m.mu.RLock()
+	pc := m.peers[host.ID]
+	m.mu.RUnlock()
+	if pc != nil && pc.client.State() == client.StateConnected {
+		return pc.client.BootstrapConfig(), pc, nil
+	}
+	cfg, err := m.route(host)
+	return cfg, pc, err
+}
+
+// VerifiedEndpoint returns where hostID answers now and how to send it a token,
+// once its identity is verified. It doesn't connect.
+func (m *Manager) VerifiedEndpoint(ctx context.Context, hostID string) (httpURL string, extraHeaders map[string]string, tokenHeader string, err error) {
+	host, err := m.loadHost(ctx, strings.TrimSpace(hostID))
+	if err != nil {
+		return "", nil, "", err
+	}
+	cfg, pc, err := m.currentRoute(host)
+	if err == nil {
+		err = m.verifyRoute(ctx, pc, host, &cfg)
+	}
+	return cfg.HTTPURL, cfg.ExtraHeaders, cfg.TokenHeader, err
+}
+
 // ProbeHostHealth probes GET /healthz on hostID without opening a WebSocket
 // connection or waking a stopped sandbox.
 func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.HealthStatus, error) {
@@ -1355,34 +1536,21 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 		return protocol.HealthStatus{}, errors.New("hosts: sandbox host is stopped")
 	}
 
-	var httpURL string
-	m.mu.RLock()
-	pc := m.peers[host.ID]
-	m.mu.RUnlock()
-	if pc != nil && strings.TrimSpace(pc.httpURL) != "" {
-		httpURL = pc.httpURL
-	} else if host.Transport == protocol.HostTransportSSH {
-		if existing, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(existing.HTTPURL) != "" {
-			httpURL = existing.HTTPURL
-		} else {
-			return protocol.HealthStatus{}, errors.New("hosts: ssh tunnel not connected")
-		}
-	} else {
-		var rerr error
-		httpURL, _, rerr = resolveEndpoints(host)
-		if rerr != nil {
-			return protocol.HealthStatus{}, rerr
-		}
+	cfg, pc, err := m.currentRoute(host)
+	if err == nil && pc.unsure(cfg) {
+		err = errMoved
 	}
-
-	_, extraHeaders, _, _ := m.lookupSecret(host.ID, host)
-	var proxyHeaders map[string]string
-	if host.Kind == protocol.HostKindSandbox && len(extraHeaders) > 0 {
-		proxyHeaders = extraHeaders
-	}
-	health, latencyMs, err := probeHealthzWithHeaders(probeCtx, m.httpClient, httpURL, host.TLSRequired, proxyHeaders)
 	if err != nil {
 		return protocol.HealthStatus{}, err
+	}
+
+	health, latencyMs, err := probeHealthzWithHeaders(probeCtx, m.httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
+	if err != nil {
+		return protocol.HealthStatus{}, err
+	}
+	// Another machine at a new address says nothing about the work on this one.
+	if pinned := m.getPinnedHostID(host.ID); pinned != "" && strings.TrimSpace(health.HostID) != pinned {
+		return protocol.HealthStatus{}, ErrHostIdentityMismatch
 	}
 	if pc != nil {
 		now := time.Now().UTC()
@@ -1483,30 +1651,15 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 	return m.ProxyCommand(ctx, hostID, method, "", params)
 }
 
-// ProxyCommand is ProxyRPC for a request with a command ID.
+// ProxyCommand is ProxyRPC for a request with a command ID. Its error is
+// ErrNotSent if the request never got as far as the connection.
 func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID string, params any) (json.RawMessage, error) {
-	passive := IsPassiveRemoteMethod(method)
-	if !passive && m.cfg.EnterHost != nil {
-		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
-			return nil, err
-		}
-	}
-	wakePolicy := wakeAllSandboxes
-	if passive {
-		wakePolicy = wakeNonBoatSandboxes
-	}
-	cli, release, err := m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
-	if err != nil {
-		return nil, err
-	}
+	cli, params, release, err := m.prepareCall(ctx, hostID, method, params)
 	if release != nil {
 		defer release()
 	}
-	if cli == nil {
-		return nil, ErrLocalHost
-	}
-	if m.cfg.OnProxyActivity != nil {
-		m.cfg.OnProxyActivity(hostID, method)
+	if err != nil {
+		return nil, client.NotSent(err)
 	}
 	var raw json.RawMessage
 	if err := cli.CallWithCommandID(ctx, method, commandID, params, &raw); err != nil {
@@ -1516,6 +1669,35 @@ func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID st
 		m.cfg.OnProxyActivity(hostID, method)
 	}
 	return raw, nil
+}
+
+// prepareCall does all that comes before a call: it connects to the machine and
+// then makes the parameters. The caller calls release, if any, when it is done.
+func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params any) (cli *client.Client, _ any, release func(), err error) {
+	passive := IsPassiveRemoteMethod(method)
+	if !passive && m.cfg.EnterHost != nil {
+		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	wakePolicy := wakeAllSandboxes
+	if passive {
+		wakePolicy = wakeNonBoatSandboxes
+	}
+	cli, release, err = m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
+	if err != nil {
+		return nil, nil, release, err
+	}
+	if cli == nil {
+		return nil, nil, release, ErrLocalHost
+	}
+	if m.cfg.OnProxyActivity != nil {
+		m.cfg.OnProxyActivity(hostID, method)
+	}
+	if at, ok := params.(AtSend); ok {
+		params, err = at.Params(ctx)
+	}
+	return cli, params, release, err
 }
 
 // ProxyStream forwards a streaming NDJSON RPC (e.g. terminal.attach, subscribe.thread,
@@ -1584,10 +1766,10 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	cli := clientWithRedirectGuard(m.httpClient, tlsRequired)
+	cli := client.StayOnHub(m.httpClient)
 	resp, err := cli.Do(httpReq)
 	if err != nil {
-		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem request: %w", err)
+		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem request: %w", client.HubRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -1613,16 +1795,7 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	hostID := firstNonEmpty(redeemRes.HostID, health.HostID, "host_"+uuid.NewString())
 	displayName := firstNonEmpty(strings.TrimSpace(name), strings.TrimSpace(redeemRes.Name), hostID)
 
-	if redeemRes.HTTPURL != "" {
-		resolvedHTTP, resolvedWS, rerr := resolveAddressEndpoints(redeemRes.HTTPURL, tlsRequired)
-		if rerr == nil {
-			httpURL = resolvedHTTP
-			wsURL = firstNonEmpty(strings.TrimSpace(redeemRes.WSURL), resolvedWS)
-		}
-	} else if strings.TrimSpace(redeemRes.WSURL) != "" {
-		wsURL = strings.TrimSpace(redeemRes.WSURL)
-	}
-
+	// The token goes to the address that was paired, whatever the reply names.
 	now := time.Now().UTC()
 	h := protocol.Host{
 		ID:              hostID,
@@ -1646,16 +1819,12 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 		LastSeenAt:      &now,
 	}
 
-	defer m.lockHost(h.ID)() // As in AddHost.
-	saved, err := m.saveHost(ctx, h)
+	saved, err := m.addHost(ctx, h, redeemRes.Token)
 	if err != nil {
 		return protocol.Host{}, "", err
 	}
 	if health.HostID != "" || redeemRes.HostID != "" {
 		m.pinHostID(saved.ID, firstNonEmpty(redeemRes.HostID, health.HostID))
-	}
-	if err := m.saveSecret(saved.ID, redeemRes.Token, nil, ""); err != nil {
-		return protocol.Host{}, "", fmt.Errorf("hosts: save paired token: %w", err)
 	}
 
 	m.emitHostHint(protocol.HintInsert, saved.ID)
@@ -1784,14 +1953,21 @@ func (m *Manager) stopPeer(pc *peerConn) {
 	pc.wg.Wait()
 }
 
-func (m *Manager) verifyRemoteIdentity(ctx context.Context, host protocol.Host, httpURL string, extraHeaders map[string]string) (protocol.HealthStatus, int64, error) {
-	var proxyHeaders map[string]string
-	// Never transmit daemon bearer tokens on /healthz; sandbox edge proxies may require
-	// non-novad edge routing headers when host.Kind == HostKindSandbox.
-	if host.Kind == protocol.HostKindSandbox && len(extraHeaders) > 0 {
-		proxyHeaders = extraHeaders
+// edgeHeaders are the headers for /healthz, before it is known who answers: what
+// a sandbox's provider needs to pass the request on, without novad's token.
+func edgeHeaders(host protocol.Host, cfg protocol.BootstrapConfig) map[string]string {
+	if host.Kind != protocol.HostKindSandbox {
+		return nil
 	}
-	health, latencyMs, err := probeHealthzWithHeaders(ctx, m.httpClient, httpURL, host.TLSRequired, proxyHeaders)
+	headers := cloneStringMap(cfg.ExtraHeaders)
+	maps.DeleteFunc(headers, func(k, _ string) bool {
+		return protocol.IsNovadLogin(k, cfg.TokenHeader)
+	})
+	return headers
+}
+
+func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Client, host protocol.Host, cfg protocol.BootstrapConfig) (protocol.HealthStatus, int64, error) {
+	health, latencyMs, err := probeHealthzWithHeaders(ctx, httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
 	if err != nil {
 		return protocol.HealthStatus{}, latencyMs, err
 	}
@@ -1867,9 +2043,9 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 		// Fall through to in-memory cache when external lookup doesn't have an entry.
 	}
 
-	m.mu.RLock()
+	m.secretsMu.Lock()
 	sec, ok := m.secrets[hostID]
-	m.mu.RUnlock()
+	m.secretsMu.Unlock()
 	if ok {
 		if sec.token != "" {
 			token = sec.token
@@ -1885,23 +2061,53 @@ func (m *Manager) lookupSecret(hostID string, host protocol.Host) (string, map[s
 }
 
 func (m *Manager) saveSecret(hostID, token string, extraHeaders map[string]string, tokenHeader string) error {
-	m.mu.Lock()
-	m.secrets[hostID] = storedSecret{
-		token:        strings.TrimSpace(token),
-		extraHeaders: cloneStringMap(extraHeaders),
-		tokenHeader:  strings.TrimSpace(tokenHeader),
-	}
-	m.mu.Unlock()
+	m.secretsMu.Lock()
+	defer m.secretsMu.Unlock()
+	token, tokenHeader = strings.TrimSpace(token), strings.TrimSpace(tokenHeader)
 	if m.cfg.SecretSave != nil {
-		return m.cfg.SecretSave(hostID, strings.TrimSpace(token), cloneStringMap(extraHeaders), strings.TrimSpace(tokenHeader))
+		if err := m.cfg.SecretSave(hostID, token, cloneStringMap(extraHeaders), tokenHeader); err != nil {
+			return err
+		}
 	}
+	m.secrets[hostID] = storedSecret{token: token, extraHeaders: cloneStringMap(extraHeaders), tokenHeader: tokenHeader}
 	return nil
 }
 
+// changeToken saves a new token of a host whose record is about to be written,
+// and returns how to take that back. The headers saved with the old one stay: a
+// sandbox gets them from its provider, and a machine's are in its record.
+func (m *Manager) changeToken(hostID, token string) (undo func() error, err error) {
+	m.secretsMu.Lock()
+	defer m.secretsMu.Unlock()
+	undoSaved := func() (bool, error) { return true, nil }
+	if m.cfg.SecretSaveToken != nil {
+		if undoSaved, err = m.cfg.SecretSaveToken(hostID, token); err != nil {
+			return nil, fmt.Errorf("hosts: save secret: %w", err)
+		}
+	}
+	sec := m.secrets[hostID]
+	old := sec.token
+	sec.token = token
+	m.secrets[hostID] = sec
+	return func() error {
+		m.secretsMu.Lock()
+		defer m.secretsMu.Unlock()
+		undone, err := undoSaved()
+		if sec := m.secrets[hostID]; undone && sec.token == token {
+			sec.token = old
+			m.secrets[hostID] = sec
+			if old == "" && len(sec.extraHeaders) == 0 && sec.tokenHeader == "" {
+				delete(m.secrets, hostID)
+			}
+		}
+		return err
+	}, nil
+}
+
 func (m *Manager) deleteSecret(hostID string) error {
-	m.mu.Lock()
+	m.secretsMu.Lock()
+	defer m.secretsMu.Unlock()
 	delete(m.secrets, hostID)
-	m.mu.Unlock()
 	if m.cfg.SecretDelete != nil {
 		return m.cfg.SecretDelete(hostID)
 	}
@@ -1911,8 +2117,10 @@ func (m *Manager) deleteSecret(hostID string) error {
 func (m *Manager) enrichHost(h protocol.Host) protocol.Host {
 	m.mu.RLock()
 	pc := m.peers[h.ID]
-	_, hasMemSec := m.secrets[h.ID]
 	m.mu.RUnlock()
+	m.secretsMu.Lock()
+	_, hasMemSec := m.secrets[h.ID]
+	m.secretsMu.Unlock()
 
 	if hasMemSec {
 		h.HasToken = true
@@ -1966,26 +2174,39 @@ func (m *Manager) loadHosts(ctx context.Context, includeDisabled bool) ([]protoc
 	return out, nil
 }
 
-// updateHost is saveHost for a host that is known. One that was removed stays so.
-func (m *Manager) updateHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {
-	if m.cfg.Store != nil {
-		return m.cfg.Store.UpdateHost(ctx, h)
-	}
-	return m.saveHost(ctx, h)
+// changeHost changes the record of a known host as it is now. One that was
+// removed stays so.
+func (m *Manager) changeHost(ctx context.Context, id string, change func(*protocol.Host)) (protocol.Host, error) {
+	return m.tryChangeHost(ctx, id, func(h *protocol.Host) (func() error, error) {
+		change(h)
+		return nil, nil
+	})
 }
 
-// changeHost changes the record of a known host as it is now.
-func (m *Manager) changeHost(ctx context.Context, id string, change func(*protocol.Host)) (protocol.Host, error) {
+// tryChangeHost is Store.ChangeHost, also for hosts that are only in memory.
+func (m *Manager) tryChangeHost(ctx context.Context, id string, change func(*protocol.Host) (undo func() error, err error)) (protocol.Host, error) {
 	if m.cfg.Store != nil {
-		return m.cfg.Store.ChangeHost(ctx, id, change)
+		h, err := m.cfg.Store.ChangeHost(ctx, id, change)
+		if errors.Is(err, store.ErrNotFound) {
+			err = fmt.Errorf("%w: %s", ErrHostNotFound, id)
+		}
+		return h, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	h, ok := m.memHosts[id]
 	if !ok {
-		return protocol.Host{}, store.ErrNotFound
+		return protocol.Host{}, fmt.Errorf("%w: %s", ErrHostNotFound, id)
 	}
-	change(&h)
+	// Others may be reading what the current record points to.
+	h.SSH, h.ExtraHeaders = cloneSSHConfig(h.SSH), cloneStringMap(h.ExtraHeaders)
+	if h.Sandbox != nil {
+		sb := *h.Sandbox
+		h.Sandbox = &sb
+	}
+	if _, err := change(&h); err != nil {
+		return protocol.Host{}, err
+	}
 	h.UpdatedAt = time.Now().UTC()
 	m.memHosts[id] = h
 	return h, nil
@@ -2062,7 +2283,8 @@ func (m *Manager) emitEvent(ev protocol.RealtimeEvent) {
 }
 
 // emitThreadsHint has clients read the threads of hostID and their open chats
-// again: a host that is back replays only some of the events since, or none.
+// again: a new connection replays no events from before it, and a host that is
+// back only some, or none.
 func (m *Manager) emitThreadsHint(hostID string) {
 	m.emitEvent(protocol.RealtimeEvent{
 		Type: protocol.RealtimeHint,
@@ -2319,12 +2541,12 @@ func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseU
 		}
 	}
 
-	cli := clientWithRedirectGuard(httpClient, tlsRequired)
+	cli := client.StayOnHub(httpClient)
 	start := time.Now()
 	resp, err := cli.Do(req)
 	latencyMs := time.Since(start).Milliseconds()
 	if err != nil {
-		return protocol.HealthStatus{}, latencyMs, err
+		return protocol.HealthStatus{}, latencyMs, client.HubRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -2340,28 +2562,57 @@ func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseU
 	return status, latencyMs, nil
 }
 
-func clientWithRedirectGuard(base *http.Client, tlsRequired bool) *http.Client {
-	if base == nil {
-		base = &http.Client{Timeout: 15 * time.Second}
+// address is where a daemon answers: a server, and a path on it.
+type address struct {
+	tls         bool
+	authority   string // host and port as they were written
+	path, query string
+}
+
+func addressOf(u *url.URL) address {
+	return address{tls: u.Scheme == "https" || u.Scheme == "wss", authority: u.Host, path: u.EscapedPath(), query: u.RawQuery}
+}
+
+// parseAddress takes a saved address apart, without the /ws of a WebSocket. It
+// refuses one with more to it, which url would not give back.
+func parseAddress(raw string) (address, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return address{}, err
 	}
-	cp := *base
-	origCheck := base.CheckRedirect
-	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if tlsRequired && !strings.EqualFold(req.URL.Scheme, "https") {
-			return ErrTLSDowngrade
-		}
-		if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-			return ErrTLSDowngrade
-		}
-		if origCheck != nil {
-			return origCheck(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
+	a := addressOf(u)
+	prefix, isSocket := strings.CutSuffix(a.path, "/ws")
+	if u.RawPath != "" || u.User != nil || u.Fragment != "" || isSocket != strings.HasPrefix(u.Scheme, "ws") || prefix != "" && prefix != path.Clean(prefix) || prefix == "/" {
+		return address{}, errMoved
 	}
-	return &cp
+	a.path = prefix
+	return a, nil
+}
+
+// url is the address of suffix there. The scheme is http or ws.
+func (a address) url(scheme, suffix string) string {
+	if a.tls {
+		scheme += "s"
+	}
+	u := scheme + "://" + a.authority + a.path + suffix
+	if a.query != "" {
+		u += "?" + a.query
+	}
+	return u
+}
+
+// samePathClient follows a redirect only from http to https at the same server.
+func (m *Manager) samePathClient() *http.Client {
+	cli := client.StayOnHub(m.httpClient)
+	stay := cli.CheckRedirect
+	cli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		from, to := addressOf(via[len(via)-1].URL), addressOf(req.URL)
+		if from.path != to.path || from.query != to.query {
+			return errors.New("hosts: the machine redirects to another address")
+		}
+		return stay(req, via)
+	}
+	return cli
 }
 
 func cloneStringMap(in map[string]string) map[string]string {

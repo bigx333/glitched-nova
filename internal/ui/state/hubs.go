@@ -110,7 +110,7 @@ func (s *AppState) IsLocalMacHost(hostID string) bool {
 }
 
 // ActiveHubLabel returns a concise label for the active hub ("Local" for the
-// local machine daemon, or the remote hub's Name / Hostname / "Remote VPS").
+// local machine daemon, or the remote hub's Name / Hostname / "Remote hub").
 func (s *AppState) ActiveHubLabel() string {
 	if !s.IsRemoteHub() {
 		return "Local"
@@ -121,7 +121,7 @@ func (s *AppState) ActiveHubLabel() string {
 	if host := strings.TrimSpace(s.ActiveHub.Hostname); host != "" {
 		return host
 	}
-	return "Remote VPS"
+	return "Remote hub"
 }
 
 // SetActiveHub sets the hub in use, or what is known of it. Another ID begins
@@ -189,7 +189,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	if s == nil {
 		return
 	}
-	s.Projects = nil
+	s.Projects, s.projectsOff = nil, nil
 	s.Worktrees = nil
 	s.Threads = nil
 	s.Archived = ArchivedThreads{}
@@ -226,6 +226,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.VisualSidePaneIDs = make(map[string]string)
 	s.VisualSidePaneExternalURLs = make(map[string]string)
 	s.PendingFileLines = make(map[string]int)
+	s.pendingDiffs = nil
 	s.Folders = nil
 	s.Tags = nil
 	s.Captains = nil
@@ -243,7 +244,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.rosterMaxGen = s.rosterFloor
 	s.requestsChangedAt = nil
 	s.lastSnapshotGen = s.requestSnapshotGen.Load()
-	s.Issues = nil
+	s.Issues, s.issuesListed, s.issuesProblem = nil, false, ""
 	s.IssueStates = nil
 	s.IssueLabels = nil
 	s.Pulls = nil
@@ -275,7 +276,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.todoEdits, s.todoErrors = nil, nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false
-	s.ProjectsListed = false
+	s.ProjectsListed, s.projectsAnswered, s.readingProjects = false, nil, 0
 	s.ProvidersLoading = false
 	s.CLIUpdates = nil
 	s.CLIUpdatesLoading = false

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +25,25 @@ import (
 // has it. The folder is "" for a thread without one.
 func ThreadFolder(st *state.AppState, threadID string) (hostID, root string) {
 	return resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID)
+}
+
+// Below returns the path of a file from the folder that it is in, as both are
+// spelled. A ".." may lead elsewhere than it seems, so it is in none.
+func Below(folder, file string) (string, bool) {
+	if folder == "" || slices.Contains(strings.Split(file, "/"), "..") {
+		return "", false
+	}
+	return strings.CutPrefix(path.Clean(file), strings.TrimSuffix(path.Clean(folder), "/")+"/")
+}
+
+// ShownPath is what to call a file that an agent changed: by its path from the
+// thread's folder if it is there, or else as the agent did.
+func ShownPath(st *state.AppState, threadID, file string) string {
+	_, root := ThreadFolder(st, threadID)
+	if inside, ok := Below(root, file); ok {
+		return inside
+	}
+	return file
 }
 
 // ListFolder returns a function that reads what is in the folder dir of a
@@ -87,6 +108,20 @@ func readFile(st *state.AppState, threadID, hostID, root, path string) func(cont
 	return func(ctx context.Context) (ThreadFile, error) {
 		res := read(ctx)
 		return ThreadFile{FileContent: res.fc, FromCrew: res.fromCrew, Root: res.root}, res.err
+	}
+}
+
+// ReadAttachment returns a function that reads a file sent with a message. It
+// is used as ListFolder is.
+func ReadAttachment(st *state.AppState, threadID, id, name string) func(context.Context) (ThreadFile, error) {
+	hostID, root := ThreadFolder(st, threadID)
+	read := newPaneFileReader(st, threadID, state.PaneTab{Kind: state.PaneAttachment, Title: name, ResourceID: id}, hostID, root)
+	return func(ctx context.Context) (ThreadFile, error) {
+		res := read(ctx)
+		if errors.Is(res.err, protocol.ErrAttachmentUnavailable) {
+			return ThreadFile{}, errors.New(attachmentGone)
+		}
+		return ThreadFile{FileContent: res.fc}, res.err
 	}
 }
 
@@ -168,6 +203,9 @@ func CreateFile(st *state.AppState, threadID, hostID, rootPath, content string, 
 // IsMissing says that a file or folder couldn't be read as it isn't there.
 func IsMissing(err error) bool { return isNotFoundErr(err) }
 
+// LeftBehindText says that a file is open where its thread has moved away from.
+const LeftBehindText = "This thread has moved. This file is still in its old folder."
+
 // IsFolderMissing says that not even the folder of the thread is there.
 func IsFolderMissing(err error) bool {
 	return isNotFoundErr(err) && strings.Contains(err.Error(), "workspace fs: resolve root")
@@ -175,6 +213,14 @@ func IsFolderMissing(err error) bool {
 
 // FileErrText says in the user's words why a file or folder can't be read.
 func FileErrText(err error) string { return fileErrText(err) }
+
+// OpenFileErrText is FileErrText for a file that was read before from its folder.
+func OpenFileErrText(err error) string {
+	if IsFolderMissing(err) {
+		return "The folder that this file was in isn't there any more."
+	}
+	return fileErrText(err)
+}
 
 // FileIcon is the icon of a file or folder.
 func FileIcon(path string, isDir bool) string { return fileIconName(path, isDir) }

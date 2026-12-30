@@ -391,13 +391,8 @@ func (m *Manager) renderPR(st *state.AppState, threadID string, tab state.PaneTa
 	scroll := m.scrollFor(key)
 
 	findPR := func() *protocol.PullRequest {
-		for i := range st.Pulls {
-			if tab.ResourceID != "" && st.Pulls[i].ID == tab.ResourceID {
-				return &st.Pulls[i]
-			}
-		}
 		if tab.ResourceID != "" {
-			return nil // The one that the tab names is gone, or not here yet.
+			return st.PullByID(tab.ResourceID) // or nil, if it is gone or not here yet
 		}
 		for i := range st.Pulls {
 			if st.Pulls[i].LinkedThreadID == threadID {
@@ -533,12 +528,8 @@ func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.Pan
 		if tab.ResourceID != "" {
 			return nil
 		}
-		for i := range st.Issues {
-			for _, lt := range st.Issues[i].LinkedThreadIDs {
-				if lt == threadID {
-					return &st.Issues[i]
-				}
-			}
+		if linked := st.LinkedIssues(threadID); len(linked) > 0 {
+			return &linked[0]
 		}
 		return nil
 	}
@@ -610,6 +601,9 @@ func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.Pan
 
 // --- PaneCaptainIssues (Captain's inline issues list) ---
 
+// NoCaptainIssues is what a Captain without issues shows.
+var NoCaptainIssues = theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No Captain issues", Body: "Issues assigned to this Captain appear here."}
+
 func (m *Manager) renderCaptainIssues(st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
@@ -625,12 +619,7 @@ func (m *Manager) renderCaptainIssues(st *state.AppState, threadID string, tab s
 	root.Children(func() {
 		ui.Dynamic(func() {
 			_ = st.Track(state.DomainData)
-			var list []protocol.Issue
-			for _, is := range st.Issues {
-				if is.CaptainID == captainID {
-					list = append(list, is)
-				}
-			}
+			list := state.CaptainIssues(captainID).Of(st.Issues)
 			paneToolbar("cap-iss-bar-"+key, func() {
 				theme.Icon("circle.inset.filled", theme.IconControl, style.Palette.TextMuted)
 				theme.Label(theme.BodyStrong, "Captain Issues", style.Color{}).Style(style.SingleLine(true))
@@ -644,7 +633,7 @@ func (m *Manager) renderCaptainIssues(st *state.AppState, threadID string, tab s
 			theme.Divider()
 
 			if len(list) == 0 {
-				theme.EmptyState("circle.inset.filled", "No Captain issues", "Issues assigned to this Captain appear here.", nil)
+				theme.EmptyState(NoCaptainIssues.Icon, NoCaptainIssues.Title, NoCaptainIssues.Body, nil)
 				return
 			}
 

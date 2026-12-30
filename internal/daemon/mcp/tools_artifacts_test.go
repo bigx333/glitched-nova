@@ -12,16 +12,19 @@ import (
 func TestMCPArtifactTools(t *testing.T) {
 	srv, dataDir := startTestDaemon(t)
 	full := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agent := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 	th, err := full.ThreadCreate(t.Context(), protocol.ThreadCreateParams{Title: "Evidence"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	agent := connectAgentClient(t, srv, th.ID)
 	h := newServerHarness(t, mcp.Config{DataDir: dataDir, ThreadID: th.ID, Client: agent})
 	if err = os.WriteFile(filepath.Join(th.WorktreePath, "report.txt"), []byte("Passed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	res, rpc := h.callTool("artifact_save", map[string]any{"path": "report.txt", "thread_id": "other"})
+	if _, rpc := h.callTool("artifact_save", map[string]any{"path": "report.txt", "thread_id": "other"}); rpc.Error == nil {
+		t.Fatal("saved for another thread")
+	}
+	res, rpc := h.callTool("artifact_save", map[string]any{"path": "report.txt"})
 	if rpc.Error != nil || res.IsError {
 		t.Fatalf("save %v %v", rpc.Error, res)
 	}

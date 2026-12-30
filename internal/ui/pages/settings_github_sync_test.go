@@ -3,6 +3,7 @@ package pages_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -127,6 +128,20 @@ func TestIssueSyncSaysWhatIsWrong(t *testing.T) {
 	if !shows("has changed since you looked") || shows("Turn on") || st.Projects[0].GitHubIssues != nil {
 		t.Fatal("one could go on with an old offer")
 	}
+	// The hub's words come without the code that it sends with them.
+	const why = "The project's folder /alpha isn't on studio any more."
+	hub.err = fmt.Errorf("asking: %w", protocol.NewRPCError(protocol.ErrCodePrecondition, why, false))
+	click("Check again")
+	if !shows(why) || shows("precondition_failed") || shows("asking") {
+		t.Fatal("the hub's words aren't shown as they are")
+	}
+	hub.err = nil
+	click("Check again")
+	hub.err = protocol.NewRPCError(protocol.ErrCodeUnsupported, "This is the copy on vm.", false)
+	click("Turn on")
+	if !shows("This is the copy on vm.") || shows("unsupported") {
+		t.Fatal("the hub's words after a start aren't shown as they are")
+	}
 	// A problem that comes later.
 	st.Projects[0].GitHubIssues = &protocol.GitHubIssueSync{Repo: "o/r", Problem: "The repository became public."}
 	st.Touch(state.DomainData)
@@ -141,8 +156,11 @@ func TestIssueSyncStaysOnUntilTheHubSaysOff(t *testing.T) {
 	hub, st, click, shows := openSyncSettings(t, protocol.GitHubSyncOffer{Repo: "o/r", Private: true, Account: "ann"})
 	click(syncSwitch)
 	click("Turn on")
-	hub.err = errors.New("The hub didn't answer.")
+	hub.err = protocol.NewRPCError(protocol.ErrCodeInternal, "The hub didn't answer.", false)
 	click(syncSwitch)
+	if n := len(st.Toasts); n == 0 || st.Toasts[n-1].Body != "The hub didn't answer." {
+		t.Fatalf("toasts: %+v", st.Toasts)
+	}
 	if !shows("On with o/r") || !hasToast(st, state.ToastError, "The sync with GitHub may still be on") {
 		t.Fatalf("toasts: %+v", st.Toasts)
 	}

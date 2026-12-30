@@ -79,7 +79,7 @@ func (s *Store) SyncPeerSubagent(ctx context.Context, t protocol.Thread, d Subag
 		}
 		wasActive := len(prevRows.Values) > 0 && asBool(prevRows.Values[0][0])
 		stmts := []sqlite.Statement{
-			{SQL: `UPDATE threads SET status=?,active_run_id=?,permission_mode=?,branch=?,updated_at=? WHERE id=?`,
+			{SQL: `UPDATE threads SET status=?,active_run_id=?,permission_mode=?,access_before_plan='',branch=?,updated_at=? WHERE id=?`,
 				Args: []any{string(t.Status), t.ActiveRunID, string(t.PermissionMode), t.Branch, now, t.ID}},
 			{SQL: `UPDATE subagent_states SET placement=?,started_at=?,base_branch=?,stack_on_thread_id=?,rest_state=?,updated_at=? WHERE thread_id=?`,
 				Args: []any{string(a.Placement), nullTime(d.StartedAt), a.BaseBranch, a.StackOnThreadID, string(d.RestState), now, t.ID}},
@@ -99,9 +99,10 @@ func (s *Store) SyncPeerSubagent(ctx context.Context, t protocol.Thread, d Subag
 	return deactivated, err
 }
 
-func (s *Store) SetPeerActive(ctx context.Context, id string, active bool) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_peers SET active=? WHERE thread_id=?`, Args: []any{boolToInt(active), id}}})
-	return err
+// SetPeerActive reports whether that changed anything.
+func (s *Store) SetPeerActive(ctx context.Context, id string, active bool) (bool, error) {
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_peers SET active=?1 WHERE thread_id=?2 AND active<>?1`, Args: []any{boolToInt(active), id}}})
+	return err == nil && res[0].Changes > 0, err
 }
 
 const peerSubagentsOnHost = `SELECT p.thread_id FROM subagent_peers p
