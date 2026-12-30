@@ -68,15 +68,10 @@ type phoneNotifier struct {
 // system is known to allow them.
 func (n *phoneNotifier) active() bool { return n.want && n.allows }
 
-// tellPush has the hub know what the user wants and sees. look has its own state
-// read again.
-func (n *phoneNotifier) tellPush(look bool) {
+// tellPush has the hub know what the user wants and sees.
+func (n *phoneNotifier) tellPush() {
 	on, may, front := n.want, n.active(), !n.hidden
-	n.push.change(func(w *pushWant) {
-		if w.on, w.may, w.front = on, may, front; look {
-			w.look++
-		}
-	})
+	n.push.change(func(w *pushWant) { w.on, w.may, w.front = on, may, front })
 }
 
 // start connects the shell, with what the user chose before, if anything.
@@ -84,7 +79,7 @@ func (n *phoneNotifier) start(want, chosen bool) {
 	n.want, n.chosen = want, chosen
 	n.sh.OnNotifications = n.set
 	n.st.OnMessageAccepted = n.offer
-	n.tellPush(false)
+	n.tellPush()
 	n.check(false)
 }
 
@@ -100,7 +95,7 @@ func (n *phoneNotifier) offer() {
 func (n *phoneNotifier) set(on bool) {
 	n.want, n.chosen, n.allows = on, true, false
 	n.save(on)
-	n.tellPush(false)
+	n.tellPush()
 	n.check(true)
 }
 
@@ -131,7 +126,7 @@ func (n *phoneNotifier) check(ask bool) {
 				}
 			}
 			n.allows, n.sh.NotificationsOn = ok, ok
-			n.tellPush(false)
+			n.tellPush()
 			n.sh.Sync()
 		})
 	}()
@@ -142,8 +137,18 @@ func (n *phoneNotifier) check(ask bool) {
 // the hub sends the notifications.
 func (n *phoneNotifier) suspend() {
 	n.hidden = true
-	n.tellPush(false)
-	if n.release == nil && n.active() && !n.push.covers(n.st.ActiveHub.ID) && n.waiting() {
+	n.tellPush()
+	n.hold()
+}
+
+// hold is called as the app goes to the background, and there as the hub begins
+// or ends to send the notifications.
+func (n *phoneNotifier) hold() {
+	covered := n.push.covers(n.st.ActiveHub.ID)
+	if covered {
+		n.letGo()
+	}
+	if n.hidden && n.release == nil && n.active() && !covered && n.waiting() {
 		n.release = n.keepRunning("Waiting for your agents")
 		n.after(&n.max, phoneHoldMax, n.letGo)
 	}
@@ -208,7 +213,7 @@ func (n *phoneNotifier) letGo() {
 func (n *phoneNotifier) resume() {
 	n.hidden = false
 	n.letGo()
-	n.tellPush(true)
+	n.tellPush()
 	n.check(false)
 }
 
@@ -218,8 +223,8 @@ func (n *phoneNotifier) resume() {
 func (n *phoneNotifier) tell(threadID, request, title, subtitle, body string) {
 	id := n.link(threadID)
 	n.note(id, request)
-	if n.hidden && n.push.covers(n.st.ActiveHub.ID) {
-		return // The hub does.
+	if n.hidden && n.push.sends(n.st.ActiveHub.ID) {
+		return
 	}
 	n.post(func() {
 		if err := n.show(id, title, subtitle, body); err != nil {

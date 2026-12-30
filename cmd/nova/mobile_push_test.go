@@ -44,7 +44,10 @@ type pushedPhone struct {
 	held       atomic.Int32
 	registered atomic.Int32 // how often the app asked Google for its address
 	noGoogle   atomic.Bool
-	hubs       atomic.Pointer[[]string]
+	ending     atomic.Bool // the app ends before it notes what the hub sent
+	lost       atomic.Int32
+	hubs       atomic.Pointer[map[string]pushHub]
+	address    atomic.Pointer[string]
 }
 
 func newPushedPhone(t *testing.T, hubs map[string]*server.Server, active string) *pushedPhone {
@@ -65,7 +68,9 @@ func newPushedPhone(t *testing.T, hubs map[string]*server.Server, active string)
 		keepRunning: func(string) func() { p.held.Add(1); return func() { p.held.Add(-1) } },
 		dispatch:    p.ui.run,
 	}
+	p.address.Store(new("address"))
 	push := newPhonePush("phone-1", nil)
+	push.overlap = 100 * time.Millisecond
 	push.configure = func(_ context.Context, f protocol.PushFirebase) error {
 		if f.ProjectID == "" {
 			t.Error("Firebase without its values")
@@ -80,10 +85,18 @@ func newPushedPhone(t *testing.T, hubs map[string]*server.Server, active string)
 		if p.noGoogle.Load() {
 			return "", errors.New("no Google services")
 		}
-		return "address", nil
+		return *p.address.Load(), nil
 	}
-	push.saveHubs = func(hubs []string) { p.hubs.Store(&hubs) }
+	push.saveHubs = func(hubs map[string]pushHub) { p.hubs.Store(&hubs) }
 	push.serve(p.n, p.MobileHubManager, p.backend)
+	told := push.told
+	push.told = func(hub string, status protocol.PushStatus) {
+		if p.ending.Load() {
+			p.lost.Add(1)
+			return
+		}
+		told(hub, status)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go push.run(ctx)
@@ -104,6 +117,16 @@ func (p *pushedPhone) note(t *testing.T, when string) phoneNote {
 		t.Fatalf("%s: the phone shows nothing", when)
 	}
 	return phoneNote{}
+}
+
+// known waits until the hub that sends knows where the app is.
+func (p *pushedPhone) known(t *testing.T, hub string, front bool) {
+	t.Helper()
+	within(t, fmt.Sprintf("the hub knows that the app is in front: %v", front), func() bool {
+		p.n.push.mu.Lock()
+		defer p.n.push.mu.Unlock()
+		return p.n.push.covered == hub && p.n.push.away.IsZero() == front
+	})
 }
 
 func (p *pushedPhone) quiet(t *testing.T, when string) {
@@ -158,14 +181,12 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	}
 	link := "nova://thread/" + th.ID + "?hub=" + strings.ReplaceAll(id, ":", "%3A")
 	suspend := func() { p.ui.run(p.n.suspend) }
-	// front waits until the hub knows that the app is in front again.
-	front := func() {
+	resume := func() { p.ui.run(p.n.resume) }
+	done := func() {
 		t.Helper()
-		p.ui.run(p.n.resume)
-		within(t, "the hub knows that the app is in front", func() bool {
-			p.n.push.mu.Lock()
-			defer p.n.push.mu.Unlock()
-			return p.n.push.settled == p.n.push.want
+		within(t, "the hub is done with it", func() bool {
+			_, _, err := hub.Store().NextPush(ctx, time.Now().Add(time.Hour))
+			return errors.Is(err, store.ErrNotFound)
 		})
 	}
 
@@ -174,7 +195,6 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	works := func() {
 		p.st.Threads = append(p.st.Threads, protocol.Thread{ID: "works", Status: protocol.ThreadStatusWorking})
 	}
-	front()
 	p.ui.run(works)
 	suspend()
 	if p.held.Load() != 1 {
@@ -193,13 +213,15 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.noGoogle.Store(true)
-	front()
+	resume()
+	p.ui.eventually(t, "the settings say why", func() bool { return strings.Contains(p.st.PhonePushProblem, "no Google services") })
 	if p.n.push.covers(id) || len(phonesOf(t, hub)) != 0 {
 		t.Error("a phone without Google's services")
 	}
-	p.ui.eventually(t, "the settings say why", func() bool { return strings.Contains(p.st.PhonePushProblem, "no Google services") })
 	p.noGoogle.Store(false)
-	front()
+	suspend()
+	resume()
+	p.known(t, id, true)
 	if !slices.Equal(phonesOf(t, hub), []string{"phone-1"}) || !p.n.push.covers(id) {
 		t.Fatalf("the hub has the phones %q", phonesOf(t, hub))
 	}
@@ -210,10 +232,7 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	if n := p.note(t, "in front"); n.id != link {
 		t.Fatalf("in front: %+v", n)
 	}
-	within(t, "the hub is done with it", func() bool {
-		_, _, err := hub.Store().NextPush(ctx, time.Now().Add(time.Hour))
-		return errors.Is(err, store.ErrNotFound)
-	})
+	done()
 	p.ui.run(func() {
 		works()
 		p.n.suspend()
@@ -221,11 +240,8 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	if p.held.Load() != 0 {
 		t.Error("the app stays in the background")
 	}
-	within(t, "the hub knows that the app is away", func() bool {
-		p.n.push.mu.Lock()
-		defer p.n.push.mu.Unlock()
-		return p.n.push.settled == p.n.push.want
-	})
+	p.known(t, id, false)
+	time.Sleep(p.n.push.overlap)
 	if got := google.Take(); len(got) != 0 {
 		t.Errorf("sent for what the app shows: %q", got)
 	}
@@ -237,11 +253,26 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	}
 	p.quiet(t, "while the hub sends")
 
-	// The app was ended meanwhile, so it doesn't know what the hub sent. It
-	// still goes once there is an answer.
+	// A newer one that wasn't sent doesn't hide it.
+	done()
+	google.Refuse(400, "", "")
+	ask()
+	done()
+	google.Refuse(0, "", "")
+
+	// The app was ended meanwhile, so it doesn't know what the hub sent, and it
+	// ends again before it has noted that. The question's notification still goes
+	// once there is an answer.
 	p.ui.run(func() { clear(p.n.open) })
-	front()
+	p.ending.Store(true)
+	resume()
+	within(t, "the hub tells what it sent", func() bool { return p.lost.Load() == 1 })
+	p.ending.Store(false)
+	p.n.push.change(func(w *pushWant) { w.token++ })
 	p.ui.eventually(t, "the app knows what it shows", func() bool { return p.n.open[link] == last.Key() })
+	for len(p.notes) > 0 {
+		<-p.notes
+	}
 	if err := hub.Store().DismissRuntimeRequest(ctx, last.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -249,6 +280,32 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	if n := p.note(t, "after the answer"); n != (phoneNote{id: link}) {
 		t.Errorf("after the answer: %+v", n)
 	}
+	within(t, "the app is through with them", func() bool { return (*p.hubs.Load())[id].ToldTo > 0 })
+
+	// While Google refuses, the hub doesn't count. Its test is a success.
+	if err := app.Call(ctx, protocol.MethodPushTest, protocol.PushPhoneParams{PhoneID: "phone-1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if p.n.push.covers(id) {
+		t.Error("the app relies on a hub that Google refuses")
+	}
+	suspend()
+	p.known(t, id, false)
+	resume()
+	p.known(t, id, true)
+
+	// The key goes while the app is in front, so all is as before.
+	if err := app.Call(ctx, protocol.MethodPushRemoveKeys, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	p.ui.run(works)
+	suspend()
+	p.ui.eventually(t, "the app stays itself", func() bool { return !p.n.push.covers(id) && p.held.Load() == 1 })
+	if err := app.Call(ctx, protocol.MethodPushSetKeys, google.Keys(), nil); err != nil {
+		t.Fatal(err)
+	}
+	resume()
+	p.known(t, id, true)
 
 	// The switch, off and on.
 	p.ui.run(func() { p.n.set(false) })
@@ -292,6 +349,18 @@ func TestPhoneLeavesAllHubs(t *testing.T) {
 		t.Errorf("the test: %+v", n)
 	}
 
+	// Both get another address.
+	p.address.Store(new("address 2"))
+	p.n.push.change(func(w *pushWant) { w.token++ })
+	within(t, "both have it", func() bool {
+		for _, hub := range []*server.Server{a, b} {
+			if phones, err := hub.Store().PushPhones(t.Context()); err != nil || len(phones) != 1 || phones[0].Token != "address 2" {
+				return false
+			}
+		}
+		return true
+	})
+
 	p.ui.run(func() { p.n.set(false) })
 	within(t, "neither knows it", func() bool { return len(phonesOf(t, a))+len(phonesOf(t, b)) == 0 })
 }
@@ -305,17 +374,12 @@ func TestPushAsksForNoPermission(t *testing.T) {
 	p := newPushedPhone(t, map[string]*server.Server{hostOf(hub): hub}, hostOf(hub))
 	within(t, "the hub knows the phone", func() bool { return p.n.push.covers(hostOf(hub)) })
 	was := p.registered.Load()
-	p.allowed.Store(false) // in the system's settings
-	settled := func() bool {
-		p.n.push.mu.Lock()
-		defer p.n.push.mu.Unlock()
-		return p.n.push.settled == p.n.push.want
-	}
-	p.n.push.change(func(w *pushWant) { w.look++ }) // before the app has seen it
-	within(t, "the app looked", settled)
+	p.allowed.Store(false)                           // in the system's settings
+	p.n.push.change(func(w *pushWant) { w.token++ }) // before the app has seen it
+	within(t, "the app looked", func() bool { return !p.n.push.covers(hostOf(hub)) })
 	p.ui.run(p.n.resume)
 	p.ui.eventually(t, "the switch is off", func() bool { return !p.n.allows })
-	within(t, "the app looked again", settled)
+	time.Sleep(200 * time.Millisecond)
 	if n := p.registered.Load(); n != was {
 		t.Errorf("asked %d times more", n-was)
 	}

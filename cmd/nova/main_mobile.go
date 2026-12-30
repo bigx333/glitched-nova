@@ -149,7 +149,7 @@ func main() {
 			keepRunning: mygo.Power.KeepRunning,
 			dispatch:    st.Dispatch,
 		}
-		phoneID, pushHubs := "", []string(nil)
+		phoneID, pushHubs := "", map[string]pushHub(nil)
 		if preferences.Get(phonePushIDKey, &phoneID); phoneID == "" {
 			phoneID = uuid.NewString()
 			if err := preferences.Set(phonePushIDKey, phoneID); err != nil {
@@ -158,7 +158,7 @@ func main() {
 		}
 		preferences.Get(phonePushHubsKey, &pushHubs)
 		if pusher := newPhonePush(phoneID, pushHubs); connectPhonePush(pusher) {
-			pusher.saveHubs = func(hubs []string) {
+			pusher.saveHubs = func(hubs map[string]pushHub) {
 				if err := preferences.Set(phonePushHubsKey, hubs); err != nil {
 					log.Printf("nova mobile: save the hubs that send notifications: %v", err)
 				}

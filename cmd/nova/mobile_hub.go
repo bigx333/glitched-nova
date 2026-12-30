@@ -867,6 +867,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 
 	connCtx, connCancel := context.WithCancel(parentCtx)
 
+	hubID := target.ID
 	var cli *client.Client
 	cli, err = client.New(client.Options{
 		Bootstrap:   bootstrap,
@@ -877,8 +878,12 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 				return
 			}
 			if cs == client.StateConnected {
-				link := &pushLink{hub: target.ID, call: cli.Call}
-				m.push.change(func(w *pushWant) { w.link = link })
+				m.connMu.Lock()
+				if connCtx.Err() == nil { // stopActiveConnectionLocked has the same lock
+					link := &pushLink{hub: hubID, call: cli.Call}
+					m.push.change(func(w *pushWant) { w.link = link })
+				}
+				m.connMu.Unlock()
 			}
 			m.dispatchUI(func() {
 				if connCtx.Err() != nil {
@@ -904,6 +909,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 
 	if err := cli.Connect(ctx); err != nil {
 		connCancel()
+		m.push.change(func(w *pushWant) { w.link = nil })
 		_ = cli.Close()
 		if parentCtx.Err() != nil {
 			m.clearSwitchingOnUI()
@@ -981,7 +987,6 @@ func (m *MobileHubManager) dialForPush(hubID string) (call pushCall, done func()
 }
 
 func (m *MobileHubManager) stopActiveConnectionLocked() {
-	m.push.change(func(w *pushWant) { w.link = nil })
 	m.connMu.Lock()
 	prevCancel := m.connCancel
 	prevDone := m.streamDone
@@ -989,13 +994,14 @@ func (m *MobileHubManager) stopActiveConnectionLocked() {
 	m.connCancel = nil
 	m.streamDone = nil
 	m.activeCli = nil
+	if prevCancel != nil {
+		prevCancel()
+	}
+	m.push.change(func(w *pushWant) { w.link = nil })
 	m.connMu.Unlock()
 
 	if m.backend != nil {
 		m.backend.SetClient(nil)
-	}
-	if prevCancel != nil {
-		prevCancel()
 	}
 	if prevCli != nil {
 		_ = prevCli.Close()
