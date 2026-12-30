@@ -379,7 +379,8 @@ func renderDraftFile(c *ui.Context, st *state.AppState, s *Shell, f DraftFile) {
 	case f.waiting():
 		label += ", uploading"
 	}
-	attachmentTile(ui.Box().Role(ui.RoleImage).Label(label), icon, a.Filename, thumb, draftFileSize, HitMin-12, func() {
+	// An image has nothing in it for a screen reader, which needs the button.
+	attachmentTile(ui.Box().Role(ui.RoleGroup).Label(label), icon, a.Filename, thumb, draftFileSize, HitMin-12, func() {
 		cover := func(content func()) {
 			ui.Row().Style(
 				mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Top(0), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill),

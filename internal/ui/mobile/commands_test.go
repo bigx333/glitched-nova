@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -54,7 +55,7 @@ func (m *mockMobileBackend) asked(method string) (params []any) {
 }
 
 func TestMobileSlashCommands(t *testing.T) {
-	be, _, sh, write, offers, tap := commandsPhone(t, "th-1")
+	be, st, sh, write, offers, tap := commandsPhone(t, "th-1")
 	write("/")
 	for label, want := range map[string]bool{
 		"/compact Compact context": true, "/clear Clear draft": true, "/review Code review": true, "/fork Fork thread": true, "/rollback Rollback turn": true, "/release-notes Release notes": true,
@@ -80,6 +81,11 @@ func TestMobileSlashCommands(t *testing.T) {
 	}
 	write("/rollback cp-7")
 	tap("Send message")
+	if len(be.asked(protocol.MethodThreadRollback)) != 0 || st.Modal == nil || !strings.Contains(st.Modal.Body, "checkpoint cp-7") {
+		t.Fatalf("/rollback doesn't ask first: %+v", st.Modal)
+	}
+	st.Modal.OnConfirm()
+	st.Modal = nil
 	if p := be.asked(protocol.MethodThreadRollback); sh.DraftText != "" || len(p) != 1 || p[0].(protocol.ThreadRollbackParams).CheckpointID != "cp-7" {
 		t.Errorf("/rollback cp-7 asks for %+v", p)
 	}
@@ -92,6 +98,14 @@ func TestMobileSlashCommands(t *testing.T) {
 	tap("Send message")
 	if len(be.sent) != 1 || be.sent[0].Text != "Write release notes.\n\nfor May" {
 		t.Errorf("the skill sends %+v", be.sent)
+	}
+	const review = "Please review the current git diff for bugs, edge cases, and regressions."
+	for text, want := range map[string]string{"/review": review, "/review  the tests first": review + "\n\nthe tests first"} {
+		write(text)
+		tap("Send message")
+		if got := be.sent[len(be.sent)-1].Text; got != want {
+			t.Errorf("%q sends %q", text, got)
+		}
 	}
 }
 
@@ -125,7 +139,16 @@ func TestMobileMentions(t *testing.T) {
 		t.Error("the link stays in the draft")
 	}
 
-	// A thread that has gone isn't sent as a link that leads nowhere.
+	write("And @other")
+	tap("Mention The other work")
+	tap("Remove The other work") // which a screen reader can do too
+	if len(sh.shownFiles()) != 0 {
+		t.Fatal("the link can't be removed")
+	}
+
+	// A thread that has gone isn't sent as a link that leads nowhere, by Send
+	// or by Send again.
+	st.SaveUnsentMessage("th-1", state.UnsentMessage{CommandID: "c-1", Text: be.sent[0].Text})
 	write("And @other")
 	tap("Mention The other work")
 	st.Threads = slices.DeleteFunc(st.Threads, func(th protocol.Thread) bool { return th.ID == "th-2" })
@@ -133,6 +156,11 @@ func TestMobileMentions(t *testing.T) {
 	tap("Send message")
 	if len(be.sent) != 1 || len(st.Toasts) == 0 || !strings.Contains(st.Toasts[len(st.Toasts)-1].Body, "The other work") {
 		t.Errorf("sent %d messages, toasts %+v", len(be.sent), st.Toasts)
+	}
+	st.Toasts = nil
+	tap("Send again: Like in")
+	if len(be.sent) != 1 || len(st.Unsent("th-1")) != 1 || len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, "The other work") {
+		t.Errorf("sent %d messages, kept %d, toasts %+v", len(be.sent), len(st.Unsent("th-1")), st.Toasts)
 	}
 }
 
@@ -155,6 +183,16 @@ func TestMobileNewChatMentionsAndCommands(t *testing.T) {
 	}
 }
 
+func TestMobileNewChatReviews(t *testing.T) {
+	be, _, _, write, _, tap := commandsPhone(t, "")
+	write("/review the API")
+	tap("Send message")
+	p := be.asked(protocol.MethodLaunchStart)
+	if len(p) != 1 || p[0].(protocol.LaunchStartParams).Thread.InitialPrompt != "Please review the current git diff for bugs, edge cases, and regressions.\n\nthe API" {
+		t.Errorf("launched %+v", p)
+	}
+}
+
 // With the keyboard open on a small phone, the list leaves the header and the
 // composer whole, and its rows are big enough to tap.
 func TestMobileOffersFitAboveTheKeyboard(t *testing.T) {
@@ -173,6 +211,45 @@ func TestMobileOffersFitAboveTheKeyboard(t *testing.T) {
 	row, back, send, input := findRect(t, tt, "/compact Compact context"), findRect(t, tt, "Back"), findRect(t, tt, "Send message"), findRect(t, tt, "Message")
 	if row.H < HitMin || row.X < 0 || row.X+row.W > 320 || row.Y < back.Y+back.H || row.Y+row.H > input.Y || send.Y+send.H > 568-253 {
 		t.Errorf("the first row is at %+v, below Back at %+v, above the text at %+v and Send at %+v", row, back, input, send)
+	}
+}
+
+// What else is above the text takes the room first. The list gets the rest, and
+// goes when that isn't enough for its first rows.
+func TestMobileOffersTakeOnlyTheRoomThatIsLeft(t *testing.T) {
+	shown := map[bool]int{}
+	for height := float32(568); height <= 844; height += 23 {
+		st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+		sh := NewShell()
+		messagesLoaded(st, sh, "th-1")
+		for _, id := range []string{"q-1", "q-2"} {
+			st.QueuedMessages["th-1"] = append(st.QueuedMessages["th-1"], protocol.QueuedMessage{ID: id, ThreadID: "th-1", Text: "A follow-up"})
+		}
+		tt := newPhoneTester(st, sh)
+		tt.Resize(320, height)
+		tt.SetInsets(20, 0, 253, 0)
+		sh.openThread(st, "th-1")
+		sh.files().Set([]DraftFile{{Attachment: protocol.Attachment{ID: "a-1", Filename: "notes.txt"}, Chat: sh.DraftChat, key: 1}})
+		advanceFrames(tt, time.Second)
+		before := findRect(t, tt, "Send message")
+		typeDraft(tt, sh, "/")
+		advanceFrames(tt, time.Second)
+		send, back := findRect(t, tt, "Send message"), findRect(t, tt, "Back")
+		if send != before {
+			t.Errorf("at %v the list moves Send from %+v to %+v", height, before, send)
+		}
+		_, there := tt.AccessNamed("/compact Compact context")
+		shown[there]++
+		if there {
+			if row := findRect(t, tt, "/compact Compact context"); row.H < HitMin || row.Y < back.Y+back.H {
+				t.Errorf("at %v the first row is at %+v, Back at %+v", height, row, back)
+			}
+		} else if shown[true] > 0 {
+			t.Errorf("at %v the list is gone again", height)
+		}
+	}
+	if shown[true] == 0 || shown[false] == 0 {
+		t.Errorf("the list shows at %d heights and not at %d", shown[true], shown[false])
 	}
 }
 

@@ -153,7 +153,10 @@ func (s *Shell) holdChat() {
 // at its end and follows it while it shows it. Elsewhere the row at the top
 // stays where it is as rows above it change, as when earlier messages load near
 // the start.
-func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
+// renderChatTimeline returns the height that the other parts of the chat leave
+// to the messages.
+func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height func() float32) {
+	room := ui.NewSignal(ui.Element{})
 	s.ensureMaps()
 	// Its own for every opening, for the chat to open at its end. Only the way
 	// back leads to where it was left.
@@ -171,7 +174,9 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
 		renderHistoryNotice(st, s, threadID)
-		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
+		box := ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill))
+		room.Set(box)
+		box.Children(func() {
 			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
 				row := ui.Untrack(rows.Get).byKey[k]
 				if row.call.title != "" {
@@ -230,7 +235,9 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 			renderEarlierMessages(st, threadID, list.Visible)
 		})
 	}, func() {
-		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
+		empty := ui.ScrollView().Key("mobile-chat-empty-" + threadID)
+		room.Set(empty)
+		empty.
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
 			Children(func() {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin)).Children(func() {
@@ -247,6 +254,12 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 				})
 			})
 	})
+	return func() float32 {
+		if el := room.Get(); el != (ui.Element{}) {
+			return el.Size().Get().Height
+		}
+		return 0
+	}
 }
 
 // earlierFrom is how many rows from the start of a chat its earlier messages

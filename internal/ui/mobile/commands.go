@@ -60,7 +60,13 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 		if len(fields) > 1 {
 			checkpoint = fields[1]
 		}
-		thread.RollbackThread(st, threadID, checkpoint, s.history(st, threadID).Reload)
+		to := "the latest checkpoint"
+		if checkpoint != "" {
+			to = "checkpoint " + checkpoint
+		}
+		askFirst(st, "Roll back?", "The files in this thread's folder go back to "+to+". What changed since then is lost, and a run that is going stops.", "Roll back", true, func() {
+			thread.RollbackThread(st, threadID, checkpoint, s.history(st, threadID).Reload)
+		})
 	default:
 		return false
 	}
@@ -71,17 +77,23 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 // told why, if one of them can't be linked in this chat any more.
 func (s *Shell) draftLinks(st *state.AppState, threadID, hostID string) (links []protocol.LinkedThreadRef, ok bool) {
 	for _, f := range s.shownFiles() {
-		if f.Thread.ThreadID == "" {
-			continue
+		if f.Thread.ThreadID != "" {
+			links = append(links, f.Thread)
 		}
-		link, ok := thread.LinkableThread(st, hostID, threadID, f.Thread.ThreadID)
+	}
+	return checkLinks(st, threadID, hostID, links, "Remove its link.")
+}
+
+func checkLinks(st *state.AppState, threadID, hostID string, links []protocol.LinkedThreadRef, hint string) (now []protocol.LinkedThreadRef, ok bool) {
+	for _, l := range links {
+		link, ok := thread.LinkableThread(st, hostID, threadID, l.ThreadID)
 		if !ok {
-			st.PushToast(state.ToastWarning, "Not sent", thread.LinkedThreadTitle(f.Thread)+" is on another machine or gone. Remove its link.")
+			st.PushToast(state.ToastWarning, "Not sent", thread.LinkedThreadTitle(l)+" is on another machine or gone. "+hint)
 			return nil, false
 		}
-		links = append(links, link)
+		now = append(now, link)
 	}
-	return links, true
+	return now, true
 }
 
 func (s *Shell) linkThread(st *state.AppState, threadID, hostID, linked string) {
@@ -101,8 +113,9 @@ type draftOffer struct {
 }
 
 // renderDraftOffers shows above the composer the slash commands and skills for
-// a draft that starts with /, and what an @ at its end may mean.
-func renderDraftOffers(st *state.AppState, s *Shell, threadID string, place func() (hostID, projID string)) {
+// a draft that starts with /, and what an @ at its end may mean. It takes its
+// room from the messages, whose height is chatHeight.
+func renderDraftOffers(st *state.AppState, s *Shell, threadID string, chatHeight func() float32, place func() (hostID, projID string)) {
 	folder := func() (host, root string) {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = s.track()
@@ -136,7 +149,7 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, place func
 		if prefix, ok := thread.SlashPrefix(s.draftTextSig.Get()); ok {
 			for _, c := range slashMatches(st, threadID, prefix) {
 				offers = append(offers, draftOffer{key: c.Command, icon: c.Icon, title: c.Command, note: c.Description, label: c.Command + " " + c.Label, mono: true, pick: func() {
-					if text := c.Prompt(); text != "" {
+					if text := c.Prompt(""); text != "" {
 						s.setDraftText(text)
 					} else if s.runCommand(st, threadID, c.Command) {
 						s.setDraftText("")
@@ -163,51 +176,53 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, place func
 		return offers
 	}
 
-	c := ui.Current()
-	window, safe := c.Size(), c.SafeArea()
-	ui.Dynamic(func() {
-		_ = st.Track(state.DomainThreads, state.DomainData)
-		list := offers()
-		if len(list) == 0 {
-			return
-		}
-		pop := ui.ScrollView().Key("mobile-draft-offers").Style(mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true), mygostyle.MaxHeight(func() mygostyle.Length {
-			// What the header, the composer and the keyboard leave, with half a
-			// row cut off to show that there are more.
-			in := safe.Get()
-			rows := (window.Get().Height - in.Top - in.Bottom - draftOffersRest) / HitMin
-			return mygostyle.Px((min(max(float32(math.Floor(float64(rows-0.5))), 1), 5) + 0.5) * HitMin)
-		}))
-		theme.PopoverSurface(pop, ui.Untrack(theme.Current)).Style(mygostyle.Radius(RadiusControl)).Children(func() {
-			for _, o := range list {
-				row := ui.Row().Key("mobile-offer-"+o.key).
-					Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(4, 12), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).
-					Role(ui.RoleButton).
-					Label(o.label).
-					OnClick(func() {
-						mygo.Haptics.Selection()
-						o.pick()
-					})
-				PressFill(row, theme.Palette{}).Children(func() {
-					theme.Icon(o.icon, 16, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
-					title := Body
-					if o.mono {
-						title = Mono
-					}
-					name := Label(title, o.title, mygostyle.Palette.Text).Style(mygostyle.SingleLine(true))
-					note := Label(Meta, o.note, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
-					if o.mono {
-						name.Style(mygostyle.NoShrink(true), mygostyle.MaxWidth(mygostyle.Percent(60)))
-						note.Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-					} else {
-						name.Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-						note.Style(mygostyle.NoShrink(true))
-					}
-				})
-			}
+	// The gap above the list is its own: without a list, there is none.
+	const gap float32 = 8
+	area := ui.Column().Key("mobile-draft-offers-area").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Margin(-gap, 0, 0, 0), mygostyle.NoShrink(true))
+	rows := func() float32 { return (chatHeight() + area.Size().Get().Height - gap) / HitMin }
+	area.Children(func() {
+		ui.DynamicOn(func() int { return min(int(2*rows()), 3) }, func(halves int) { // 3 or more is enough to scroll
+			ui.Dynamic(func() {
+				_ = st.Track(state.DomainThreads, state.DomainData)
+				if list := offers(); halves >= min(2*len(list), 3) && len(list) > 0 {
+					renderOfferList(list, gap, rows)
+				}
+			})
 		})
 	})
 }
 
-// draftOffersRest is the height of the chat's header and the composer.
-const draftOffersRest float32 = 282
+func renderOfferList(list []draftOffer, gap float32, rows func() float32) {
+	pop := ui.ScrollView().Key("mobile-draft-offers").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Margin(gap, 0, 0, 0), mygostyle.NoShrink(true), mygostyle.MaxHeight(func() mygostyle.Length {
+		// Half a row is cut off to show that there are more.
+		return mygostyle.Px((min(max(float32(math.Floor(float64(rows()-0.5))), 1), 5) + 0.5) * HitMin)
+	}))
+	theme.PopoverSurface(pop, ui.Untrack(theme.Current)).Style(mygostyle.Radius(RadiusControl)).Children(func() {
+		for _, o := range list {
+			row := ui.Row().Key("mobile-offer-"+o.key).
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(4, 12), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).
+				Role(ui.RoleButton).
+				Label(o.label).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					o.pick()
+				})
+			PressFill(row, theme.Palette{}).Children(func() {
+				theme.Icon(o.icon, 16, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+				title := Body
+				if o.mono {
+					title = Mono
+				}
+				name := Label(title, o.title, mygostyle.Palette.Text).Style(mygostyle.SingleLine(true))
+				note := Label(Meta, o.note, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true))
+				if o.mono {
+					name.Style(mygostyle.NoShrink(true), mygostyle.MaxWidth(mygostyle.Percent(60)))
+					note.Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				} else {
+					name.Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					note.Style(mygostyle.NoShrink(true))
+				}
+			})
+		}
+	})
+}
