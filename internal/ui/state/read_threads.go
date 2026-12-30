@@ -41,24 +41,24 @@ func (s *AppState) noteRead(threads ...protocol.Thread) []string {
 			})
 			s.read.byID[t.ID] = &first
 		}
-		now := s.latest(t)
-		s.updateThreadCopies(t.ID, func(have *protocol.Thread) { *have = now })
+		s.latest(t)
 	}
 	return ids
 }
 
-// latest writes an answer about a thread to its record, if there is one, and
-// returns what is known now: the newer of the two. Of the same UpdatedAt, the
-// one applied later counts, as it does for the lists themselves.
+// latest returns the newer of an answer about a thread and its record, and
+// writes that to every copy there is. Without a record it's the answer. Of the
+// same UpdatedAt, the one applied later counts.
 func (s *AppState) latest(t protocol.Thread) protocol.Thread {
 	was := s.read.byID[t.ID]
 	if was == nil {
 		return t
 	}
-	if !was.UpdatedAt.After(t.UpdatedAt) {
-		*was = t
+	if was.UpdatedAt.After(t.UpdatedAt) {
+		t = *was
 	}
-	return *was
+	s.updateThreadCopies(t.ID, func(have *protocol.Thread) { *have = t })
+	return t
 }
 
 // noteListed is latest for all threads of a list. Every place that applies one

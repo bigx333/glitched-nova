@@ -191,6 +191,21 @@ func TestListsAreAsNewAsTheRecord(t *testing.T) {
 	want("read")
 	show("newer", time.Hour)
 	want("newer")
+	// One answer is enough for all of them.
+	at := 2 * time.Hour
+	for name, apply := range map[string]func([]protocol.Thread){
+		"threads":   st.ShowThreads,
+		"subagents": st.ShowSubagents,
+		"captains":  func(l []protocol.Thread) { st.ShowCaptains(append(l, protocol.Thread{ID: "cap"})) },
+		"one":       func(l []protocol.Thread) { st.UpsertThread(l[0]) },
+		"roster": func(l []protocol.Thread) {
+			st.ApplyCaptainRosters(st.Captains, map[string][]protocol.Thread{"cap": l}, st.NextRosterGen(), st.RequestsSeq())
+		},
+	} {
+		at += time.Hour
+		apply(list(name, at))
+		want(name)
+	}
 }
 
 // Of copies with the same time, a roster's was applied last.
