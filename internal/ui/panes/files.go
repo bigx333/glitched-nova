@@ -852,6 +852,23 @@ func (fs *filePaneState) letGo() {
 	fs.saving.Set(false)
 }
 
+var errNamesTaken = errors.New("There are files of all the names that were tried.")
+
+// refused reports whether a save was answered with a no, so that it wrote nothing.
+// After any other error it may have.
+func refused(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) {
+		return errors.Is(err, errNamesTaken)
+	}
+	switch rpcErr.Code {
+	case protocol.ErrCodeConflict, protocol.ErrCodeAlreadyExists, protocol.ErrCodeNotFound, protocol.ErrCodeForbidden,
+		protocol.ErrCodeUnauthorized, protocol.ErrCodeInvalidRequest, protocol.ErrCodePrecondition, protocol.ErrCodeUnsupported:
+		return true
+	}
+	return false
+}
+
 // SetFileContent pre-populates a PaneFile tab with text (and optional diffBase
 // for git gutter markers), bypassing async RPC load. Useful for tests and direct
 // viewers.
@@ -1109,15 +1126,16 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 				if sent.hub != "" && sent.hub != st.ActiveHub.ID { // "" until the hubs are loaded
 					return
 				}
+				if err == nil || refused(err) { // One before it can still be open.
+					fs.lastSave.Set(before)
+				}
 				switch {
 				case conflict != nil && state.IsConflict(err):
-					fs.lastSave.Set(before) // Nothing was written now.
 					conflict()
 				case err != nil:
 					fs.errMsg.Set(OpenFileErrText(err))
 					st.PushToast(state.ToastError, "Save failed", OpenFileErrText(err))
 				default:
-					fs.lastSave.Set(nil)
 					done(sha)
 				}
 			})
@@ -1127,6 +1145,7 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 		if sha != "" || fs.kind == state.PaneDriveFile {
 			fs.sha256 = sha
 		}
+		fs.lastSave.Set(nil)
 		buf.MarkSavedAt(sent.text)
 		dirty := fs.unsaved()
 		fs.editorState.Refresh()
@@ -1158,7 +1177,7 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 						return sha, err
 					}
 				}
-				return "", errors.New("There are files of all the names that were tried.")
+				return "", errNamesTaken
 			}, func(string) {
 				st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+name)
 				// What was typed since is in no file yet, so it stays.
@@ -1178,10 +1197,8 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 		return
 	}
 
+	// hostID is where it was read, "" for the hub's own machine.
 	rootPath, hostID, expectedSHA := fs.rootPath, fs.hostID, fs.sha256
-	if hostID == "" && !fs.leftBehind.Peek() {
-		hostID = resolveThreadHostID(st, threadID)
-	}
 	write(func(ctx context.Context) (string, error) {
 		if rootPath == "" || relPath == "" {
 			return "", state.ErrBackendUnavailable

@@ -178,6 +178,11 @@ func TestDriveFileAsksBeforeItReplacesAnother(t *testing.T) {
 		if buffer().String() != "mine" || !buffer().Modified() || slices.ContainsFunc(hub.writes, func(p protocol.DriveWriteParams) bool { return p.BaseSHA256 == nil }) {
 			t.Errorf("shows %q", buffer().String())
 		}
+		buffer().Undo()
+		tt.Frame()
+		if tt.HasText("Modified") {
+			t.Error("counts as unsaved, but nothing was written")
+		}
 	})
 }
 
@@ -204,9 +209,24 @@ func TestDriveFileAfterASaveWithoutAnAnswer(t *testing.T) {
 	buffer().Undo()
 	clickSave(t, tt)
 	waitUntil(t, tt, "the question", func() bool { return st.Modal != nil })
+	keepBoth := st.Modal.OnAlt
 	st.Modal = nil // Cancel
 	tt.Frame()
 	if hub.file("plan.md") != "mine" || buffer().String() != "one" || !tt.HasText("Modified") {
 		t.Errorf("the file is %q, and it shows %q: %q", hub.file("plan.md"), buffer().String(), tt.Texts())
+	}
+
+	// Nor does a copy, if the pane keeps its text because of what was typed since.
+	typed := make(chan struct{})
+	hub.during = func() { <-typed }
+	keepBoth()
+	buffer().Set("more")
+	buffer().Undo()
+	st.Toasts = nil
+	close(typed)
+	waitUntil(t, tt, "the copy", func() bool { return len(st.Toasts) > 0 })
+	tt.Frame()
+	if hub.file("plan-2.md") != "one" || buffer().Modified() || !tt.HasText("Modified") {
+		t.Errorf("the copy is %q, and it shows %q: %q", hub.file("plan-2.md"), buffer().String(), tt.Texts())
 	}
 }
