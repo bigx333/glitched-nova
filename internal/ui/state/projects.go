@@ -145,15 +145,13 @@ func folderOrRepo(p protocol.Project) string {
 // isn't for showing, as it can have a password in it, and neither is a path that
 // may be a part of one.
 func repoInAddress(address string) string {
-	_, path, short := strings.Cut(address, ":")
+	_, path, _ := strings.Cut(address, ":")
 	if strings.Contains(address, "://") {
 		u, err := url.Parse(address)
 		if err != nil || strings.Contains(u.RawQuery+u.Fragment, "@") {
 			return ""
 		}
 		path = u.Path
-	} else if !short {
-		return ""
 	}
 	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
 	parts := strings.Split(path, "/")

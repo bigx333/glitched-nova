@@ -167,6 +167,7 @@ func TestARepositorysNameHasNothingElseOfItsAddress(t *testing.T) {
 		"https://example.com/?token=se/cr/et":        "",
 		"https://example.com#se/cr/et":               "",
 		"https://example.com/r":                      "",
+		"https://example.com/o//r":                   "",
 		"https://me:se/cr/et@example.com/o/r":        "",
 		"https://me:1/se/cr@example.com/o/r":         "",
 		"https://me:1/se/cr?et@example.com/o/r":      "",
