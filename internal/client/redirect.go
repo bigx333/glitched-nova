@@ -1,11 +1,15 @@
 package client
 
 import (
+	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 )
 
 // HubRedirectError is a hub's redirect to an address that nobody chose. It isn't
@@ -81,6 +85,32 @@ func shortHubURL(raw string) string {
 		return originOf(u)
 	}
 	return "the hub"
+}
+
+// WhyUnreached says why a request didn't get through to a machine, without where
+// that is. It is "" if err isn't about the connection.
+func WhyUnreached(err error) string {
+	var slow net.Error
+	var name *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	var moved *HubRedirectError
+	switch {
+	case errors.Is(err, ErrHubTLSDowngrade):
+		return "it redirects to an unencrypted connection, which Nova refuses"
+	case errors.As(err, &moved):
+		return "it redirects to another address, which Nova refuses"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.As(err, &certificate):
+		return "its certificate isn't valid"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &slow) && slow.Timeout():
+		return "it timed out"
+	case errors.As(err, &name):
+		return "its name wasn't found"
+	case IsTransportOrUnavailableError(err):
+		return "the connection failed"
+	}
+	return ""
 }
 
 // HubRequestError is the error of a request to a hub without the paths and

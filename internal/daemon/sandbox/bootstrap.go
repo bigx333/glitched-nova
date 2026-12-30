@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -1137,6 +1138,9 @@ func waitForNovadHealth(
 
 		select {
 		case <-deadlineCtx.Done():
+			if u, ok := errors.AsType[unreached](lastErr); ok {
+				slog.Warn("novad not reached", "sandbox", sandboxID, "err", novaclient.HubRequestError(u.error))
+			}
 			logTail := ""
 			if errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
 				logTail = readRemoteNovadLogTail(ctx, adapter, creds, sandboxID)
@@ -1240,6 +1244,15 @@ func AcceptsToken(ctx context.Context, ep EndpointInfo, remoteToken string) (boo
 	return err == nil, err
 }
 
+// unreached is a request to a new novad that didn't get through. The error of a
+// start has it, and agents read that, so it doesn't say where the novad is.
+type unreached struct{ error }
+
+func (e unreached) Error() string {
+	return "novad can't be reached: " + novaclient.WhyUnreached(e.error)
+}
+func (e unreached) Unwrap() error { return e.error }
+
 func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method, path, remoteToken string) (int, []byte, error) {
 	u, err := url.Parse(ep.HTTPURL)
 	if err != nil {
@@ -1273,7 +1286,7 @@ func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method,
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, novaclient.HubRequestError(err)
+		return 0, nil, unreached{err}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

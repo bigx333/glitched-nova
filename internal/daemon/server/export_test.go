@@ -357,6 +357,3 @@ func ActsOn(method string) bool {
 
 // ForgetAnswer is what follows the delivery of the answer commandID.
 func (s *Server) ForgetAnswer(commandID string) { s.forgetAnswer(commandID) }
-
-// WithoutAddresses is an error text as a launch on hostID keeps it.
-func (s *Server) WithoutAddresses(hostID, text string) string { return s.withoutAddresses(hostID, text) }

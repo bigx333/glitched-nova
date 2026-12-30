@@ -913,6 +913,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				savedHost = &connected
 				s.emitSetupProgress(p.LaunchID, "connect_host", "Connecting to sandbox", "Connected", "done", "")
 			} else {
+				cerr = s.withoutAddress(ctx, savedHost.ID, cerr)
 				s.emitSetupProgress(p.LaunchID, "connect_host", "Connecting to sandbox", cerr.Error(), "error", cerr.Error())
 			}
 			cancel()
