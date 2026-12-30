@@ -6,7 +6,6 @@ package hosts
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -194,11 +193,11 @@ func Unasked(ctx context.Context) context.Context {
 }
 
 // pausing returns the last failure with cfg if the caller has to wait after it.
-func (m *SSHTunnelManager) pausing(ctx context.Context, hostID string, cfg protocol.HostSSHConfig) error {
+func (m *SSHTunnelManager) pausing(ctx context.Context, cfg protocol.HostSSHConfig) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	f, at := m.failed[cfg], m.tunnels[hostID]
-	if ctx.Value(unaskedKey{}) != nil && (at == nil || !at.serves(cfg)) && (f.refused || m.now().Before(f.until)) {
+	f := m.failed[cfg]
+	if ctx.Value(unaskedKey{}) != nil && (f.refused || m.now().Before(f.until)) {
 		return f.err
 	}
 	return nil
@@ -300,9 +299,6 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	if err := ValidateSSHConfig(cfg); err != nil {
 		return TunnelInfo{}, err
 	}
-	if err := m.pausing(ctx, hostID, cfg); err != nil {
-		return TunnelInfo{}, err
-	}
 	asGiven := cfg
 	cfg.Target = strings.TrimSpace(cfg.Target)
 	cfg.IdentityFile = strings.TrimSpace(cfg.IdentityFile)
@@ -326,7 +322,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	defer cancel()
 	defer context.AfterFunc(m.ctx, cancel)()
 	if existing, ok := m.tunnels[hostID]; ok {
-		if existing.serves(cfg) {
+		if _, gone := os.Stat(existing.info.Socket); gone == nil && existing.isAlive() && sameSSHConfig(existing.cfg, cfg) {
 			info := existing.info
 			m.mu.Unlock()
 			return info, nil
@@ -338,6 +334,9 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		m.mu.Unlock()
 	}
 
+	if err := m.pausing(ctx, asGiven); err != nil {
+		return TunnelInfo{}, err
+	}
 	stderrBuf := newCappedBuffer(maxSSHStderrBytes)
 	defer func() { m.tried(ctx, asGiven, err, stderrBuf.String()) }()
 	socket, host, err := newSocket(cfg.Target)
@@ -495,17 +494,11 @@ func (m *SSHTunnelManager) Close() error {
 	return firstErr
 }
 
-// serves reports whether at is still a tunnel for cfg.
-func (at *activeTunnel) serves(cfg protocol.HostSSHConfig) bool {
-	_, gone := os.Stat(at.info.Socket)
-	return gone == nil && at.isAlive() && sameSSHConfig(at.cfg, cfg)
-}
-
 func sameSSHConfig(a, b protocol.HostSSHConfig) bool {
 	return strings.TrimSpace(a.Target) == strings.TrimSpace(b.Target) &&
 		a.Port == b.Port &&
 		strings.TrimSpace(a.IdentityFile) == strings.TrimSpace(b.IdentityFile) &&
-		cmp.Or(a.RemotePort, DefaultRemoteNovadPort) == cmp.Or(b.RemotePort, DefaultRemoteNovadPort)
+		a.RemotePort == b.RemotePort
 }
 
 // newSocket returns the path for the socket of a new tunnel to target, in a

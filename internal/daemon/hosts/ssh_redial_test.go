@@ -334,6 +334,9 @@ func TestWhatElseThePauseCovers(t *testing.T) {
 	if _, err := b.tunnels.Open(hosts.Unasked(t.Context()), b.id, *h.SSH); err != nil {
 		t.Errorf("the tunnel that runs: %v", err)
 	}
+	if _, err := b.mgr.Connect(hosts.Unasked(t.Context()), b.id); err != nil {
+		t.Errorf("the machine that is connected: %v", err)
+	}
 	other := *h.SSH
 	other.IdentityFile = "/keys/other"
 	if _, err := b.tunnels.Open(t.Context(), "probe", other); err == nil {
