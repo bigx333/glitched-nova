@@ -5,8 +5,14 @@ import "github.com/egoist/mygo/ui"
 // MessageEdits has what the user is writing in place of the messages of one
 // thread. All views of the thread share it.
 type MessageEdits struct {
-	Open   *ui.Signal[string] // the message whose editor is open in the thread, on the desktop
+	Open   *ui.Signal[MessageEditor] // the only editor of the thread, on the desktop
 	drafts map[string]*MessageDraft
+}
+
+// MessageEditor is the editor of a message in one of the panes of its thread.
+type MessageEditor struct {
+	Pane      any
+	MessageID string
 }
 
 // MessageDraft is the new text of one message. Package chat has its rules.
@@ -23,7 +29,7 @@ func (s *AppState) MessageEdits(threadID string) *MessageEdits {
 		if s.messageEdits == nil {
 			s.messageEdits = make(map[string]*MessageEdits)
 		}
-		e = &MessageEdits{Open: ui.NewSignal(""), drafts: make(map[string]*MessageDraft)}
+		e = &MessageEdits{Open: ui.NewSignal(MessageEditor{}), drafts: make(map[string]*MessageDraft)}
 		s.messageEdits[threadID] = e
 	}
 	return e

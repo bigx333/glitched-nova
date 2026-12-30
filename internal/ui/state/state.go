@@ -1682,6 +1682,7 @@ func (s *AppState) RemoveThread(id string) {
 		delete(s.heldText, m.ID)
 	}
 	delete(s.textGaps, id)
+	delete(s.messageEdits, id)
 	s.endMessageReads(id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)

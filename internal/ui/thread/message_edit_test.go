@@ -32,8 +32,8 @@ func (h *editHub) Call(_ context.Context, method string, params, _ any) error {
 	return h.answer
 }
 
-// Two panes of a thread share one editor and one save of a message. What the hub
-// refuses is there again to edit.
+// Two panes of a thread share one draft and one save of a message, and one of
+// them has the editor. What the hub refuses is there again to edit.
 func TestEditingAMessageInTwoPanes(t *testing.T) {
 	const tid = "th-edit"
 	hub := &editHub{answer: errors.New("no")}
@@ -76,9 +76,9 @@ func TestEditingAMessageInTwoPanes(t *testing.T) {
 		tt.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 		settle()
 	}
-	write := func(pane int, text string) {
+	write := func(text string) {
 		t.Helper()
-		click("Edit message", pane)
+		click("Edit message", 0)
 		tt.Key(ui.Cmd, ui.KeyA)
 		tt.Type(text)
 		settle()
@@ -96,43 +96,46 @@ func TestEditingAMessageInTwoPanes(t *testing.T) {
 	settle()
 
 	click("Edit", 0)
-	shows("after Edit in one pane", "First", 2)
-	write(0, "Second")
-	write(1, "Third")
+	shows("after Edit in the left pane", "First", 1)
+	write("Second")
+	click("Edit", 0) // of the right pane
+	shows("after Edit in the right pane", "Second", 1)
+	write("Third")
 	click("Save & Branch", 0)
 	shows("after the refusal", "Third", 0)
 	if got := st.ActiveMessages[tid][0].Text; got != "First" || !slices.Equal(hub.texts, []string{"Third"}) {
 		t.Fatalf("the message is %q; the hub got %q", got, hub.texts)
 	}
 
-	// The thread may be closed meanwhile.
-	panes.Set(0)
+	click("Edit", 1)
+	panes.Set(0) // The thread closes.
 	settle()
 	panes.Set(2)
 	settle()
+	shows("opened again", "Third", 0)
 	click("Edit", 1)
-	shows("opened again", "Third", 2)
+	shows("after Edit", "Third", 1)
 	var refuse func(error)
 	chat.SaveDraft(st, func(_ time.Duration, _ func(context.Context) error, done func(error)) { refuse = done }, tid, "u1")
 	settle()
-	if save := named("Save & Branch"); len(save) != 2 || !save[0].Disabled || !save[1].Disabled {
+	if save := named("Save & Branch"); len(save) != 1 || !save[0].Disabled {
 		t.Fatalf("a second save is offered: %+v", save)
 	}
 	refuse(errors.New("no"))
 	settle()
 	hub.answer = nil
-	click("Save & Branch", 1)
+	click("Save & Branch", 0)
 	if len(hub.texts) != 2 {
 		t.Fatalf("the hub got %q", hub.texts)
 	}
 	click("Edit", 0)
-	shows("after the hub took it", "Third", 2)
-	write(0, "Dropped")
+	shows("after the hub took it", "Third", 1)
+	write("Dropped")
 	click("Cancel", 0)
 	click("Edit", 0)
-	shows("after Cancel", "Third", 2)
-	write(0, " ")
-	if save := named("Save & Branch"); len(save) != 2 || !save[0].Disabled {
+	shows("after Cancel", "Third", 1)
+	write(" ")
+	if save := named("Save & Branch"); len(save) != 1 || !save[0].Disabled {
 		t.Fatalf("an empty message can be saved: %+v", save)
 	}
 }

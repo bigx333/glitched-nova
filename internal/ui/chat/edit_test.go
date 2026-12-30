@@ -61,3 +61,22 @@ func TestDraftsOfAMessage(t *testing.T) {
 		}
 	}
 }
+
+// The app may learn only after it started that it is on another hub.
+func TestDraftsEndWithTheirHubOrThread(t *testing.T) {
+	for name, end := range map[string]func(st *state.AppState){
+		"hub":    func(st *state.AppState) { st.ApplyHubProfiles([]state.HubProfileView{{ID: "b"}}, "b") },
+		"thread": func(st *state.AppState) { st.RemoveThread(tid) },
+	} {
+		st := state.NewAppState(deaf{})
+		st.ActiveHub.ID = "a"
+		m := protocol.Message{ID: "m", Role: protocol.RoleUser, Text: "A"}
+		d := BeginEdit(st, tid, m)
+		d.Text.Set("B")
+		d.Edited = true
+		end(st)
+		if got := BeginEdit(st, tid, m).Text.Peek(); got != "A" {
+			t.Errorf("%s: the draft is still %q", name, got)
+		}
+	}
+}

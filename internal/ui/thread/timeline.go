@@ -197,6 +197,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	ts.History = chat.NewHistory(st, threadID)
 	ui.OnCleanup(func() {
 		ts.History.Close()
+		if open := st.MessageEdits(threadID).Open; open.Peek().Pane == ts {
+			open.Set(state.MessageEditor{})
+		}
 		if ts.VisualImages != nil {
 			ts.VisualImages.Close()
 		}
@@ -1398,7 +1401,8 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 	msgCol.
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.End), mygostyle.Gap(theme.Space4)).
 		Children(func() {
-			isEditingFn := func() bool { return st.MessageEdits(threadID).Open.Get() == msgID }
+			editor := state.MessageEditor{Pane: ts, MessageID: msgID}
+			isEditingFn := func() bool { return st.MessageEdits(threadID).Open.Get() == editor }
 			ui.Show(isEditingFn, func() {
 				theme.CardSurface(
 					ui.Column().Key("umsg-edit-card-"+msgID).
@@ -1413,14 +1417,14 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 						theme.Button("umsg-edit-cancel-"+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Cancel"}).
 							OnClick(func() {
 								chat.CancelEdit(draft)
-								edits.Open.Set("")
+								edits.Open.Set(state.MessageEditor{})
 							})
 						type saveState struct{ can, saving bool }
 						ui.DynamicOn(func() saveState { return saveState{chat.CanSave(draft), draft.Saving.Get()} }, func(now saveState) {
 							theme.Button("umsg-edit-save-"+msgID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: chat.SaveEdit, Loading: now.saving, Disabled: !now.can}).
 								OnClick(func() {
 									chat.SaveDraft(st, threadRunCall(st), threadID, msgID)
-									edits.Open.Set("")
+									edits.Open.Set(state.MessageEditor{})
 								})
 						})
 					})
@@ -1624,7 +1628,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 									return
 								}
 								chat.BeginEdit(st, threadID, *m)
-								st.MessageEdits(threadID).Open.Set(msgID)
+								st.MessageEdits(threadID).Open.Set(state.MessageEditor{Pane: ts, MessageID: msgID})
 							}), revealFn)
 							hoverReveal(ghostAction("umsg-retry-"+msgID, "Retry", string(chat.Retry), "", nil, func() {
 								retryMessage(st, threadID, msgID)
