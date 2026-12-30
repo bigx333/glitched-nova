@@ -129,7 +129,7 @@ func filesPhone(t *testing.T) (*filesHub, *state.AppState, *Shell, *ui.Tester) {
 	t.Cleanup(rt.Close)
 	st.VisualRuntime = rt
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := ui.NewTester(func() {
 		rt.AttachFactory(nil, ui.Current().Post) // images load on goroutines
 		RootView(st, sh)
