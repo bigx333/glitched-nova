@@ -34,6 +34,7 @@ type clientBackend struct {
 	client                *client.Client
 	notify                NotifyFunc
 	phone                 *phoneNotifier // On a phone, instead of notify.
+	chatOnScreen          func() string  // Which chat the user has in front of them.
 	onTraySync            func()
 	dispatch              func(func())
 	cliUpdateInitialDelay time.Duration
@@ -185,10 +186,18 @@ func (b *clientBackend) SetNotifyFunc(fn NotifyFunc) {
 	b.mu.Unlock()
 }
 
+// setChatOnScreen registers what tells, on the UI thread, which thread's chat
+// the user has in front of them, or "".
+func (b *clientBackend) setChatOnScreen(fn func() string) {
+	b.mu.Lock()
+	b.chatOnScreen = fn
+	b.mu.Unlock()
+}
+
 // setPhoneNotifier has a phone's notifier tell what notify tells on a desktop.
 func (b *clientBackend) setPhoneNotifier(n *phoneNotifier) {
 	b.mu.Lock()
-	b.phone = n
+	b.phone, b.chatOnScreen = n, n.chatOnScreen
 	b.mu.Unlock()
 }
 
@@ -2027,7 +2036,21 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
+	if b.showsRequest(st, req) {
+		return
+	}
 	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key())
+}
+
+// showsRequest reports whether the chat in front of the user has the card of
+// req: the chat of the thread that asks, or that of its Captain.
+func (b *clientBackend) showsRequest(st *state.AppState, req protocol.RuntimeRequest) bool {
+	b.mu.RLock()
+	onScreen := b.chatOnScreen
+	b.mu.RUnlock()
+	return onScreen != nil && slices.ContainsFunc(st.RequestsShownIn(onScreen()), func(r protocol.RuntimeRequest) bool {
+		return r.Key() == req.Key()
+	})
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
