@@ -78,44 +78,47 @@ func TestKeyboardLeavesTheSettingsField(t *testing.T) {
 // What one typed in a setting for one hub is gone on the next, where Save
 // would write it.
 func TestSettingsFormsAreOfOneHub(t *testing.T) {
-	st, sh, tt := navPhone(t)
-	st.CustomThemes = []protocol.CustomTheme{{ID: "custom-sea", Name: "Sea", Appearance: "dark", Tokens: map[string]string{"accent": "#112233"}}}
-	for _, tc := range []struct{ page, field, tap string }{
-		{machinesPage, "/var/lib/nova/worktrees", ""},
-		{settingsPage("appearance"), "Custom theme name", "Custom"},
+	for _, tc := range []struct{ page, field, tap, starts string }{
+		{machinesPage, "/var/lib/nova/worktrees", "", ""},
+		{settingsPage("appearance"), "Custom theme name", "Custom", "Sea"},
 	} {
+		st, sh, tt := navPhone(t)
+		st.CustomThemes = []protocol.CustomTheme{{ID: "custom-sea", Name: "Sea", Appearance: "dark", Tokens: map[string]string{"accent": "#112233"}}}
 		sh.openPage(tc.page, "")
 		tt.Resize(390, 6000)
-		tt.Frame()
-		if tc.tap != "" {
-			tapByLabel(t, tt, tc.tap)
+		show := func() string {
 			tt.Frame()
+			if tc.tap != "" {
+				tapByLabel(t, tt, tc.tap)
+				tt.Frame()
+			}
+			return fieldValue(t, tt, tc.field)
+		}
+		if v := show(); v != tc.starts {
+			t.Fatalf("%s starts with %q", tc.field, v)
 		}
 		if err := tt.Focus(tc.field); err != nil {
 			t.Fatal(err)
 		}
 		tt.Type("typed-for-A")
-		if !strings.Contains(fieldValue(tt, tc.field), "typed-for-A") {
-			t.Fatalf("%s: typed text not found", tc.field)
+		if v := fieldValue(t, tt, tc.field); !strings.Contains(v, "typed-for-A") {
+			t.Fatalf("%s has %q after typing", tc.field, v)
 		}
 		st.ResetForHubSwitch()
 		st.Touch(state.DomainConnection, state.DomainData)
-		tt.Frame()
-		if tc.tap != "" {
-			tapByLabel(t, tt, tc.tap)
-			tt.Frame()
-		}
-		if v := fieldValue(tt, tc.field); strings.Contains(v, "typed-for-A") || strings.Contains(v, "Sea") {
+		if v := show(); strings.Contains(v, "typed-for-A") || strings.Contains(v, "Sea") {
 			t.Errorf("%s still has %q of the hub before", tc.field, v)
 		}
 	}
 }
 
-func fieldValue(tt *ui.Tester, name string) string {
+func fieldValue(t *testing.T, tt *ui.Tester, name string) string {
+	t.Helper()
 	for _, a := range tt.AccessAll() {
 		if a.Name == name && a.Role == ui.AccessRole(ui.RoleTextField) {
 			return a.Value
 		}
 	}
-	return "no field " + name
+	t.Fatalf("no field %q", name)
+	return ""
 }
