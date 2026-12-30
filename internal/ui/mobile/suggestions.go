@@ -23,15 +23,19 @@ func renderSuggestions(st *state.AppState, s *Shell) {
 		_ = s.track()
 		p := s.newThreadParams(st)
 		projects := st.ProjectsForHost(p.HostID)
-		proj := s.draftProject(st, p)
+		proj, starters := s.draftProject(st, p), []thread.HomeStarter(nil)
 		switch scratch := s.DraftWork.Mode == "scratch" && st.SameHost(s.DraftWork.HostID, p.HostID); {
 		case len(projects) > 0:
 			if proj == nil && !scratch {
 				proj = &projects[0] // which the desktop starts with
 			}
+			if strings.TrimSpace(s.DraftText) == "" { // They fill the composer.
+				starters = thread.HomeStarters(st, proj)
+			}
 		case st.IsRemoteHost(p.HostID) && !st.IsCloudProviderHost(p.HostID):
 			// The hub leaves out the projects of a machine that didn't answer, and
-			// doesn't say so. Nobody knows what this one lacks.
+			// doesn't say so. Nobody knows what this one lacks. And without a project
+			// it has nothing to continue the last thread in.
 		default:
 			if st.ProjectsListed {
 				renderSetup(st, s, p.HostID)
@@ -39,8 +43,7 @@ func renderSuggestions(st *state.AppState, s *Shell) {
 			return
 		}
 		ui.Column().Key("mobile-suggestions").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(20)).Children(func() {
-			// Only for an empty composer, as they fill it.
-			if starters := thread.HomeStarters(st, proj); len(starters) > 0 && strings.TrimSpace(s.DraftText) == "" {
+			if len(starters) > 0 {
 				Group(func() {
 					for _, item := range starters {
 						GroupRow("starter-"+item.Key, GroupRowSpec{Leading: func() { IconTile(item.Icon, nil) }, Title: item.Title, Subtitle: item.Hint}).OnClick(func() {

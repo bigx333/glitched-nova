@@ -115,6 +115,7 @@ func TestPhoneJumpsBackIn(t *testing.T) {
 
 func TestPhoneGetsStarted(t *testing.T) {
 	_, st, sh, tt := newChatPhone(t)
+	threads := st.Threads
 	st.Projects, st.Threads = nil, nil
 	sh.DraftProjectID = ""
 	st.Touch(state.DomainData, state.DomainThreads)
@@ -130,6 +131,14 @@ func TestPhoneGetsStarted(t *testing.T) {
 	if tt.HasText("Get started") {
 		t.Error("says what a machine lacks that may not have answered")
 	}
+	st.Threads = threads
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, time.Second)
+	if tt.HasText("Continue last thread") || !tt.HasText("Jump back in") {
+		t.Errorf("a machine without a project: %q", tt.Texts())
+	}
+	st.Threads = nil
+	st.Touch(state.DomainThreads)
 	sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
 	sh.touch()
 	advanceFrames(tt, time.Second)
