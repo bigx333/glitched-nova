@@ -1076,7 +1076,11 @@ func waitForNovadHealth(
 		if ep.HTTPURL != "" && ep.Transport != EndpointSSHTunnel {
 			err := probeHTTPHealthz(deadlineCtx, client, ep)
 			if err == nil {
-				err = probeRemoteToken(deadlineCtx, client, ep, remoteToken)
+				// The one from before can answer too, if its token stays the same.
+				var accepted bool
+				if accepted, err = AcceptsToken(deadlineCtx, client, ep, remoteToken); err == nil && !accepted {
+					err = errors.New("novad did not accept its new token")
+				}
 			}
 			if err == nil {
 				return nil
@@ -1162,22 +1166,25 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 	return nil
 }
 
-// probeRemoteToken asks for a ticket, which proves that a novad accepts the
-// token. That can be the one from before, if its token stays the same.
-func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) error {
+// AcceptsToken asks the novad at ep for a ticket with the token. It is false
+// only if novad refused the token; any other failure is an error.
+func AcceptsToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) (bool, error) {
 	direct := *client
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	status, body, err := askNovad(ctx, &direct, ep, http.MethodPost, "/api/ws-ticket", remoteToken)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return false, nil
 	}
 	var reply struct {
 		Ticket string `json:"ticket"`
 	}
 	if status != http.StatusOK || json.Unmarshal(body, &reply) != nil || reply.Ticket == "" {
-		return fmt.Errorf("novad did not accept its new token (status %d)", status)
+		return false, fmt.Errorf("novad gave no ticket for its token (status %d)", status)
 	}
-	return nil
+	return true, nil
 }
 
 func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method, path, remoteToken string) (int, []byte, error) {

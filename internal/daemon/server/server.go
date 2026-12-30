@@ -596,6 +596,7 @@ func New(cfg Config) (*Server, error) {
 			SecretLookup:    hostSec.Lookup,
 			SecretSave:      hostSec.Save,
 			SecretDelete:    hostSec.Delete,
+			SettleToken:     s.settleSandboxToken,
 			SandboxWaker:    s.wakeSandboxHost,
 			SandboxFailure:  whyHostFailed,
 			HostDeleted:     s.errIfMachineDeleted,

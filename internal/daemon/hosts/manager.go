@@ -2,6 +2,7 @@ package hosts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,6 +47,8 @@ var (
 	ErrLocalHost = errors.New("hosts: target is the local host")
 	// ErrHostDisabled indicates a remote host is disabled and cannot be connected.
 	ErrHostDisabled = errors.New("hosts: host is disabled")
+	// ErrTokenRefused indicates a sandbox that takes neither its saved token nor the new one.
+	ErrTokenRefused = errors.New("hosts: the sandbox refused the hub's tokens; put it to sleep and wake it to repair this")
 	// ErrManagerClosed indicates the Manager has been closed.
 	ErrManagerClosed = errors.New("hosts: manager closed")
 )
@@ -68,6 +71,9 @@ type Config struct {
 	SecretLookup   func(hostID string) (string, map[string]string, string, error)
 	SecretSave     func(hostID string, token string, extraHeaders map[string]string, tokenHeader string) error
 	SecretDelete   func(hostID string) error
+	// SettleToken returns the token that a host has while a new one is pending,
+	// or "" if none is. It is asked after the host's identity was verified.
+	SettleToken func(ctx context.Context, hostID, httpURL string, headers map[string]string, tokenHeader string) (string, error)
 	SandboxWaker    func(ctx context.Context, host protocol.Host) (protocol.Host, error)
 	// SandboxFailure returns what the apps show for a sandbox that could not be
 	// woken or reached, instead of the error.
@@ -895,6 +901,13 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	health, latencyMs, herr := m.verifyRemoteIdentity(ctx, host, httpURL, extraHeaders)
 	if herr != nil {
 		return cleanupOnFailure(herr)
+	}
+	if m.cfg.SettleToken != nil {
+		settled, serr := m.cfg.SettleToken(ctx, host.ID, httpURL, extraHeaders, tokenHeader)
+		if serr != nil {
+			return cleanupOnFailure(fmt.Errorf("hosts: find the token of %s: %w", host.ID, serr))
+		}
+		token = cmp.Or(settled, token)
 	}
 
 	// 4. Create & connect *client.Client with reconnect + state change callbacks.

@@ -1,0 +1,401 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+// tokenBox is a sandbox whose novad has the token that the hub's bootstrap gave
+// it. Its launch command can get lost or arrive late, as it is detached.
+type tokenBox struct {
+	*mockSandboxAdapter
+	t     *testing.T
+	dir   string
+	proxy *httptest.Server
+	fail  atomic.Bool // The proxy answers requests with a login with 502.
+
+	mu     sync.Mutex
+	staged string
+	given  []string // The token of each launch.
+	novad  *server.Server
+	launch func(run func()) // Replaces the launch of novad, if set.
+}
+
+func newTokenBox(t *testing.T) *tokenBox {
+	b := &tokenBox{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, nil), t: t, dir: t.TempDir()}
+	b.proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b.mu.Lock()
+		novad := b.novad
+		b.mu.Unlock()
+		if b.fail.Load() && r.URL.Path != "/healthz" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		target, _ := url.Parse(novad.URL())
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+	}))
+	t.Cleanup(b.proxy.Close)
+	t.Cleanup(b.stop)
+	return b
+}
+
+func (b *tokenBox) stop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.novad != nil {
+		_ = b.novad.Shutdown(context.Background())
+	}
+}
+
+func (b *tokenBox) file() string {
+	tok, err := lifecycle.ReadToken(filepath.Join(b.dir, "remote-token"))
+	if err != nil {
+		b.t.Error(err)
+	}
+	return tok
+}
+
+// restart starts novad with the token of its file, as the launch command does.
+func (b *tokenBox) restart() {
+	b.stop()
+	srv, err := server.New(server.Config{
+		DataDir: b.dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()), DisableCLIUpdateChecker: true,
+		Tokens: &lifecycle.TokenPair{Full: b.file(), Agent: "made-up-agent-token"}, RemoteToken: b.file(),
+	})
+	if err == nil {
+		err = srv.Start(context.Background())
+	}
+	if err != nil {
+		b.t.Error(err)
+		return
+	}
+	b.mu.Lock()
+	b.novad = srv
+	b.mu.Unlock()
+}
+
+func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	b.mu.Lock()
+	if tok := params.Env[lifecycle.EnvRemoteToken]; tok != "" {
+		b.staged = tok
+	}
+	token, launch := b.staged, b.launch
+	isLaunch := strings.Contains(params.Command, `nohup "$NOVAD_BIN" daemon`)
+	if isLaunch {
+		b.given = append(b.given, token)
+	}
+	b.mu.Unlock()
+	if isLaunch {
+		run := func() { b.setToken(token) }
+		if launch != nil {
+			launch(run)
+		} else {
+			run()
+		}
+	}
+	return b.mockSandboxAdapter.Exec(ctx, creds, id, params)
+}
+
+func (b *tokenBox) onLaunch(f func(run func())) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.launch = f
+}
+
+func (b *tokenBox) launches() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.given)
+}
+
+// setToken starts novad with another token.
+func (b *tokenBox) setToken(token string) {
+	if err := lifecycle.WriteRemoteToken(filepath.Join(b.dir, "remote-token"), token); err != nil {
+		b.t.Error(err)
+	}
+	b.restart()
+}
+
+func (b *tokenBox) Endpoint(context.Context, map[string]string, string, int) (sandbox.EndpointInfo, error) {
+	return sandbox.EndpointInfo{Transport: sandbox.EndpointHTTPSProxy, HTTPURL: b.proxy.URL, WSURL: "ws" + strings.TrimPrefix(b.proxy.URL, "http") + "/ws"}, nil
+}
+
+func (b *tokenBox) accepts(token string) bool {
+	req, _ := http.NewRequest(http.MethodPost, b.proxy.URL+"/api/ws-ticket", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+type savedToken struct {
+	Token   string `json:"token"`
+	Next    string `json:"next,omitempty"`
+	Renewed bool   `json:"renewed,omitempty"`
+}
+
+type tokenHub struct {
+	t      *testing.T
+	box    *tokenBox
+	path   string
+	cli    *client.Client
+	hostID string
+	id     string
+	old    string
+}
+
+// newTokenHub has a running sandbox from before tokens were kept out of commands.
+func newTokenHub(t *testing.T) *tokenHub {
+	t.Helper()
+	t.Cleanup(server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond))
+	timeout, poll := sandbox.BootstrapHealthTimeout, sandbox.BootstrapPollInterval
+	sandbox.BootstrapHealthTimeout, sandbox.BootstrapPollInterval = time.Second, 20*time.Millisecond
+	t.Cleanup(func() { sandbox.BootstrapHealthTimeout, sandbox.BootstrapPollInterval = timeout, poll })
+	dir := t.TempDir()
+	h := &tokenHub{t: t, box: newTokenBox(t), path: filepath.Join(dir, "host-secrets.json")}
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, secrets, "boat_renewal")
+	hub := startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, h.box), NovadBinaryPath: stubNovadBinary(t)})
+	h.cli = newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	created, err := h.cli.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "old"})
+	if err != nil || created.Host == nil {
+		t.Fatalf("SandboxCreate: %+v, %v", created, err)
+	}
+	h.hostID, h.id = created.Host.ID, created.Sandbox.ID
+	if got := h.saved(); !got.Renewed || got.Next != "" || got.Token != h.box.file() {
+		t.Fatal("a new sandbox needs no renewal")
+	}
+	h.old = h.box.file()
+	h.save(savedToken{Token: h.old})
+	return h
+}
+
+func (h *tokenHub) all() map[string]savedToken {
+	h.t.Helper()
+	raw, err := os.ReadFile(h.path)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var all map[string]savedToken
+	if err := json.Unmarshal(raw, &all); err != nil {
+		h.t.Fatal(err)
+	}
+	return all
+}
+
+func (h *tokenHub) saved() savedToken { return h.all()[h.hostID] }
+
+func (h *tokenHub) save(tok savedToken) {
+	h.t.Helper()
+	raw, _ := json.Marshal(map[string]savedToken{h.hostID: tok})
+	if err := os.WriteFile(h.path, raw, 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *tokenHub) reconnect() error {
+	h.t.Helper()
+	if _, err := h.cli.HostDisconnect(h.t.Context(), h.hostID); err != nil {
+		h.t.Fatal(err)
+	}
+	_, err := h.cli.HostConnect(h.t.Context(), h.hostID)
+	return err
+}
+
+func (h *tokenHub) start() error {
+	_, err := h.cli.SandboxStart(h.t.Context(), protocol.SandboxActionParams{SandboxID: h.id})
+	return err
+}
+
+func (h *tokenHub) sleep() {
+	h.t.Helper()
+	if _, err := h.cli.SandboxStop(h.t.Context(), protocol.SandboxActionParams{SandboxID: h.id}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// renewed checks the end of every way: one new token, on both sides.
+func (h *tokenHub) renewed() {
+	h.t.Helper()
+	got := h.saved()
+	if !got.Renewed || got.Next != "" || got.Token == h.old || !h.box.accepts(got.Token) {
+		h.t.Errorf("not renewed: marked %v, pending %v, new %v, accepted %v", got.Renewed, got.Next != "", got.Token != h.old, h.box.accepts(got.Token))
+	}
+	if h.box.accepts(h.old) {
+		h.t.Error("the sandbox still takes the old token")
+	}
+	if err := h.reconnect(); err != nil {
+		h.t.Errorf("connect after the renewal: %v", err)
+	}
+}
+
+func TestSandboxTokenIsRenewedOnceAtItsNextWake(t *testing.T) {
+	h := newTokenHub(t)
+	if err := h.reconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if h.saved() != (savedToken{Token: h.old}) || len(h.box.launches()) != 1 {
+		t.Fatal("a running sandbox was set up again")
+	}
+	h.sleep()
+	if err := h.start(); err != nil {
+		t.Fatal(err)
+	}
+	h.renewed()
+	token := h.saved().Token
+	h.sleep()
+	if err := h.start(); err != nil {
+		t.Fatal(err)
+	}
+	h.renewed()
+	if h.saved().Token != token {
+		t.Error("the token was renewed twice")
+	}
+}
+
+// The launch fails: once before it does anything, once after novad has started,
+// where the hub only doesn't hear of it.
+func TestSandboxTokenRenewalAfterAFailedStart(t *testing.T) {
+	h := newTokenHub(t)
+	h.sleep()
+	h.box.onLaunch(func(func()) {})
+	if h.start() == nil {
+		t.Fatal("the start did not fail")
+	}
+	first := h.saved()
+	if first.Token != h.old || first.Next == "" || first.Next != h.box.launches()[1] {
+		t.Fatal("both tokens have to be saved")
+	}
+	h.box.onLaunch(func(run func()) { run(); h.box.fail.Store(true) })
+	if h.start() == nil {
+		t.Fatal("the start did not fail")
+	}
+	if h.saved() != first || !h.box.fail.Load() {
+		t.Fatal("the saved tokens changed")
+	}
+	h.box.fail.Store(false)
+	h.box.onLaunch(nil)
+	if err := h.reconnect(); err != nil {
+		t.Fatal(err)
+	}
+	h.renewed()
+	if h.saved().Token != first.Next {
+		t.Error("the pending token was replaced by another")
+	}
+}
+
+// The first of two parallel starts is held back between reading its token and
+// launching novad. A launch from it that arrives after the renewal is done
+// can't bring back the old token.
+func TestSlowStartDoesNotBringBackTheOldToken(t *testing.T) {
+	h := newTokenHub(t)
+	held, release := make(chan struct{}), make(chan struct{})
+	var late func()
+	h.box.onLaunch(func(run func()) {
+		h.box.onLaunch(nil)
+		late = run
+		close(held)
+		<-release
+	})
+	h.box.stop() // So that both starts set up novad again.
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- h.start() }()
+	<-held
+	go func() { second <- h.start() }()
+	h.box.restart()
+	if err := h.reconnect(); err != nil {
+		t.Errorf("connect during a start: %v", err)
+	}
+	if got := h.saved(); got.Token != h.old || got.Next == "" {
+		t.Error("both tokens have to be saved while the start is held back")
+	}
+	h.box.stop()
+	close(release)
+	if err := <-first; err == nil {
+		t.Error("the first start did not fail, although its launch is late")
+	}
+	if err := <-second; err != nil {
+		t.Errorf("second start: %v", err)
+	}
+	h.renewed()
+	late()
+	h.renewed()
+	if got := h.box.launches(); len(got) != 3 || got[1] != got[2] {
+		t.Errorf("%d launches, or two different new tokens", len(got))
+	}
+}
+
+func TestConnectWhileANewSandboxTokenIsPending(t *testing.T) {
+	const next = "made-up-next-token"
+	h := newTokenHub(t)
+	pending := savedToken{Token: h.old, Next: next}
+	h.save(pending)
+	if err := h.reconnect(); err != nil || h.saved() != pending {
+		t.Fatalf("a sandbox with the old token: %v, or the saved tokens changed", err)
+	}
+
+	h.box.setToken(next)
+	h.box.fail.Store(true)
+	if h.reconnect() == nil || h.saved() != pending {
+		t.Fatal("an answer that says nothing about the token has to fail the connect and change nothing")
+	}
+	h.box.fail.Store(false)
+
+	h.box.setToken("made-up-other-token")
+	if err := h.reconnect(); err == nil || !strings.Contains(err.Error(), "sleep and wake") || h.saved() != pending {
+		t.Fatalf("a sandbox that refuses both: %v, or the saved tokens changed", err)
+	}
+	h.sleep()
+	if err := h.start(); err != nil {
+		t.Fatal(err)
+	}
+	h.renewed()
+	if h.saved().Token != next {
+		t.Error("the pending token was replaced by another")
+	}
+}
+
+// A change of one host must not lose the tokens of the others.
+func TestUnreadableTokensAreNotOverwritten(t *testing.T) {
+	h := newTokenHub(t)
+	token := "made-up-token"
+	add := func() error {
+		_, err := h.cli.HostAdd(t.Context(), protocol.HostAddParams{Name: "other", HTTPURL: "http://127.0.0.1:1", Token: token})
+		return err
+	}
+	if err := os.WriteFile(h.path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if add() == nil {
+		t.Error("a token that can't be saved is no error")
+	}
+	if raw, err := os.ReadFile(h.path); err != nil || string(raw) != "{broken" {
+		t.Errorf("the saved tokens were overwritten: %v", err)
+	}
+	h.save(savedToken{Token: h.old})
+	if err := add(); err != nil || len(h.all()) != 2 || h.saved().Token != h.old {
+		t.Errorf("add another host: %v", err)
+	}
+}
