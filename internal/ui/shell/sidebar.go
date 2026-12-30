@@ -945,7 +945,7 @@ func renderCreateCaptainRow(st *state.AppState) {
 }
 
 func deleteCaptainThread(st *state.AppState, captainID, title string) {
-	st.DeleteCaptain(shellRunCall(st), captainID, title)
+	st.DeleteCaptain(shellRunCall(st), captainID, title, nil)
 }
 
 func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
@@ -1291,11 +1291,11 @@ func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
 	}
 	st.TryThreadChange(shellRunCall(st), threadID, "Failed to move thread to folder", func(th *protocol.Thread) { th.FolderID = targetFolderID }, func(cur *protocol.Thread, tried, was protocol.Thread) {
 		state.Back(&cur.FolderID, tried.FolderID, was.FolderID)
-	}, func(ctx context.Context) error {
+	}, func(ctx context.Context, hub state.Backend) error {
 		if targetFolderID != "" {
-			return st.Backend.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: targetFolderID, ThreadID: threadID}, nil)
+			return hub.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: targetFolderID, ThreadID: threadID}, nil)
 		}
-		return st.Backend.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: prevFolderID, ThreadID: threadID}, nil)
+		return hub.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: prevFolderID, ThreadID: threadID}, nil)
 	})
 }
 

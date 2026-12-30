@@ -151,6 +151,7 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 	gen := s.renameGen
 	custom := true
 	params := protocol.ThreadUpdateParams{ID: threadID, Title: &title, TitleCustom: &custom}
+	hub := s.PinHub()
 	apply := func(err error) {
 		if gen != s.renameGen {
 			return
@@ -178,12 +179,9 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 		}
 	}
 	work := func() error {
-		if s.Backend == nil {
-			return ErrBackendUnavailable
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		_, err := s.Backend.UpdateThread(ctx, params)
+		_, err := hub.UpdateThread(ctx, params)
 		return err
 	}
 	dispatch := s.asyncDispatch

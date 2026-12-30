@@ -547,8 +547,8 @@ func snoozeMobileThread(st *state.AppState, threadID string, until time.Time, la
 		th.Settled = false
 		th.SnoozedUntil = &u
 	}
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{
 			ID:           threadID,
 			Disposition:  &snoozed,
 			SnoozedUntil: &u,
@@ -572,8 +572,8 @@ func settleMobileThread(st *state.AppState, threadID string) {
 		th.Settled = true
 		th.SnoozedUntil = nil
 	}
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{
 			ID:          threadID,
 			Disposition: &settled,
 			ClearSnooze: true,
@@ -597,8 +597,8 @@ func reopenMobileThread(st *state.AppState, threadID string) {
 		th.Settled = false
 		th.SnoozedUntil = nil
 	}
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		_, err := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{
 			ID:          threadID,
 			Disposition: &open,
 			ClearSnooze: true,

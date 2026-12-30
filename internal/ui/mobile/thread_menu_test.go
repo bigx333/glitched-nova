@@ -178,15 +178,86 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 // Delete asks first.
 func TestThreadMenuDeletesACaptain(t *testing.T) {
 	_, st, sh, tt := menuPhone(t)
-	rows := threadMenuRows(st, sh, st.Captains[0])
-	rows[len(rows)-1].do()
+	sh.MessagesLoaded["cap-1"] = true
+	sh.openThread(st, "cap-1")
 	advanceFrames(tt, time.Second)
+	press(t, tt, "Thread menu")
+	press(t, tt, "Delete")
 	if len(st.Captains) != 1 {
 		t.Fatal("deleted without asking")
 	}
 	press(t, tt, "Delete")
-	if len(st.Captains) != 0 {
-		t.Fatal("the Captain is still there")
+	if len(st.Captains) != 0 || sh.ActiveThreadID != "" || sh.LastThreadID != "" {
+		t.Fatalf("%d Captains, still on %q", len(st.Captains), sh.ActiveThreadID)
+	}
+}
+
+// What a tap does goes by the thread as it is then: one that no longer has the
+// entry is left alone.
+func TestThreadMenuLeavesAChangedThreadAlone(t *testing.T) {
+	demote := func(st *state.AppState) {
+		st.UpdateThreadCopies("cap-1", func(th *protocol.Thread) { th.Kind = protocol.ThreadKindThread })
+	}
+	recover := func(st *state.AppState) { st.SetThreadStatus("cap-1", protocol.ThreadStatusWorking) }
+	for name, c := range map[string]struct {
+		taps   []string
+		change func(*state.AppState)
+	}{
+		"delete, demoted in the menu":     {[]string{"Delete"}, demote},
+		"delete, demoted at the question": {[]string{"Delete", "Delete"}, demote},
+		"retry, recovered":                {[]string{"Retry"}, recover},
+		"rename, archived": {[]string{"Rename…", "Save name"}, func(st *state.AppState) {
+			st.UpdateThreadCopies("cap-1", func(th *protocol.Thread) { th.Archived = true })
+		}},
+	} {
+		be, st, sh, tt := menuPhone(t)
+		st.SetThreadStatus("cap-1", protocol.ThreadStatusError)
+		sh.openThreadMenu(st, "cap-1")
+		advanceFrames(tt, time.Second)
+		for i, label := range c.taps {
+			if i == len(c.taps)-1 {
+				if label == "Save name" {
+					tt.Type("X")
+				}
+				c.change(st)
+				tt.Frame()
+			}
+			press(t, tt, label)
+		}
+		if len(st.Toasts) != 1 || st.Toasts[0].Title != "The thread has changed" || len(st.Captains) != 1 || len(be.sent)+len(be.updated)+len(be.rpcCalls) != 0 {
+			t.Errorf("%s: toasts %+v, sent %d, updated %d, calls %+v", name, st.Toasts, len(be.sent), len(be.updated), be.rpcCalls)
+		}
+	}
+}
+
+// A switch to another hub closes the menu and what it opened, and a move that
+// ends later changes nothing there.
+func TestThreadMenuEndsWithItsHub(t *testing.T) {
+	be, st, sh, tt := menuPhone(t)
+	for _, taps := range [][]string{nil, {"Snooze"}, {"Rename…"}} {
+		st.UpsertThread(protocol.Thread{ID: "th-1", Title: "A"})
+		sh.openThreadMenu(st, "th-1")
+		advanceFrames(tt, time.Second)
+		for _, l := range taps {
+			press(t, tt, l)
+		}
+		if !sh.anySheetOpen() {
+			t.Fatalf("%q: nothing opened", taps)
+		}
+		st.ResetForHubSwitch()
+		advanceFrames(tt, time.Second)
+		if sh.anySheetOpen() {
+			t.Fatalf("%q: still open", taps)
+		}
+	}
+	st.UpsertThread(protocol.Thread{ID: "th-1", Title: "A"})
+	be.moveHost = func() protocol.ThreadMoveHostResult {
+		st.ResetForHubSwitch()
+		return protocol.ThreadMoveHostResult{TargetThread: protocol.Thread{ID: "th-2"}}
+	}
+	st.MoveThreadToHost(phoneRunCall(st), "th-1", "host-boat-1", func(id string) { t.Error("opened", id) }, nil)
+	if len(st.Threads)+len(st.Toasts) != 0 {
+		t.Fatalf("threads %+v, toasts %+v", st.Threads, st.Toasts)
 	}
 }
 

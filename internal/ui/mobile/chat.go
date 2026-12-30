@@ -2768,8 +2768,8 @@ func stopMobileThread(st *state.AppState, threadID string) {
 	if st == nil || st.Backend == nil || threadID == "" {
 		return
 	}
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Stop failed", err.Error())

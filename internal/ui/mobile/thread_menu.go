@@ -23,8 +23,11 @@ type threadMenu struct {
 }
 
 // threadMenuPage is the menu, or one that an entry of it opened. Its entries
-// stay as they are while it shows, so that none moves under the finger.
+// stay as they are while it shows, so that none moves under the finger. What
+// a tap does goes by the thread as it is then (threadMenuEntry).
 type threadMenuPage struct {
+	thread string         // its ID
+	entry  *threadMenuRow // of the menu that opened this page
 	title  string
 	rows   []threadMenuRow
 	back   *threadMenuPage
@@ -47,12 +50,32 @@ func phoneRunCall(st *state.AppState) state.RunCall {
 	}
 }
 
+// runOnHub is runBackend for what is asked of the hub on screen.
+func runOnHub(st *state.AppState, call func(ctx context.Context, hub state.Backend) error, onDone func(err error)) {
+	hub, run := st.OnHub(phoneRunCall(st))
+	run(15*time.Second, func(ctx context.Context) error { return call(ctx, hub) }, onDone)
+}
+
+// threadMenuEntry returns the entry was of a thread's menu as it would be now.
+// If the thread no longer has it, the user learns that nothing was done.
+func (s *Shell) threadMenuEntry(st *state.AppState, threadID string, was threadMenuRow) (threadMenuRow, bool) {
+	if th, ok := chatThread(st, threadID); ok && !th.Archived {
+		for _, r := range threadMenuRows(st, s, *th) {
+			if r.key == was.key && r.title == was.title {
+				return r, true
+			}
+		}
+	}
+	st.PushToast(state.ToastInfo, "The thread has changed", "Nothing was done.")
+	return threadMenuRow{}, false
+}
+
 func (s *Shell) openThreadMenu(st *state.AppState, threadID string) {
 	th, ok := chatThread(st, threadID)
 	if !ok || th.Archived {
 		return
 	}
-	s.threadMenu.page.Set(&threadMenuPage{title: threadDisplayTitle(*th), rows: threadMenuRows(st, s, *th)})
+	s.threadMenu.page.Set(&threadMenuPage{thread: threadID, title: threadDisplayTitle(*th), rows: threadMenuRows(st, s, *th)})
 	s.threadMenu.open.Set(true)
 }
 
@@ -95,20 +118,16 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	var rows []threadMenuRow
 	if pl != nil || state.IsPendingLaunchID(id) {
 		if pl != nil && pl.Failed && pl.RetryFn != nil {
-			rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: pl.RetryFn})
+			rows = append(rows, threadMenuRow{key: "launch", title: "Retry", svg: theme.GlitchedSVG("undo"), do: pl.RetryFn})
 		}
-		return append(rows, threadMenuRow{key: "delete", title: "Delete", icon: "xmark", do: func() {
+		return append(rows, threadMenuRow{key: "dismiss", title: "Delete", icon: "xmark", do: func() {
 			st.DismissPendingLaunch(id)
 			gone()
 		}})
 	}
 
 	if canStop(st, id) {
-		rows = append(rows, threadMenuRow{key: "stop", title: "Stop run", icon: "stop.fill", do: func() {
-			if canStop(st, id) {
-				stopMobileThread(st, id)
-			}
-		}})
+		rows = append(rows, threadMenuRow{key: "stop", title: "Stop run", icon: "stop.fill", do: func() { stopMobileThread(st, id) }})
 	}
 	if captain && th.Status == protocol.ThreadStatusError {
 		rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: func() { st.RetryCaptain(run, th) }})
@@ -176,9 +195,16 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	}})
 	if captain {
 		title := threadDisplayTitle(th)
-		rows = append(rows, threadMenuRow{key: "delete", title: "Delete", icon: "xmark", do: func() {
-			st.Confirm(fmt.Sprintf("Delete %q?", title), "Its messages are deleted too.", "Delete", func() { st.DeleteCaptain(run, id, title) })
-		}})
+		del := threadMenuRow{key: "delete", title: "Delete", icon: "xmark"}
+		del.do = func() {
+			st.Confirm(fmt.Sprintf("Delete %q?", title), "Its messages are deleted too.", "Delete", func() {
+				// It may be a thread by now, which would be deleted as well.
+				if _, ok := s.threadMenuEntry(st, id, del); ok {
+					st.DeleteCaptain(run, id, title, gone)
+				}
+			})
+		}
+		rows = append(rows, del)
 	}
 	return rows
 }
@@ -207,6 +233,16 @@ func renderThreadMenu(st *state.AppState, s *Shell) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
 	m := s.threadMenu
+	ui.Watch(func() uint64 {
+		_ = st.TrackAll()
+		return st.HubEpoch()
+	}, func(epoch, before uint64) {
+		if epoch != before {
+			m.open.Set(false)
+			s.SnoozeSheetOpen = false
+			s.snoozeSheetSig.Set(false)
+		}
+	})
 	s.clipboard = func(text string) { c.Clipboard().SetText(text) }
 	Sheet(m.open, SheetSpec{
 		DetentsFunc: func() []float32 {
@@ -229,15 +265,16 @@ func renderThreadMenu(st *state.AppState, s *Shell) {
 			switch {
 			case pg == nil:
 			case pg.rename != nil:
-				renderThreadRename(st, m, *pg.rename)
+				renderThreadRename(st, s, pg)
 			default:
-				renderThreadMenuPage(m, pg)
+				renderThreadMenuPage(st, s, pg)
 			}
 		})
 	})
 }
 
-func renderThreadMenuPage(m *threadMenu, pg *threadMenuPage) {
+func renderThreadMenuPage(st *state.AppState, s *Shell, pg *threadMenuPage) {
+	m := s.threadMenu
 	ui.Row().Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		if pg.back != nil {
 			navIconButton("mobile-menu-back", "Back to the menu", func() {
@@ -254,14 +291,26 @@ func renderThreadMenuPage(m *threadMenu, pg *threadMenuPage) {
 						Leading: func() { IconTile(r.icon, r.svg) }, Title: r.title, Subtitle: r.subtitle, Checked: r.checked, Chevron: r.more != nil,
 					}).OnClick(func() {
 						mygo.Haptics.Selection()
-						if r.more != nil {
-							next := r.more()
-							next.back = pg
+						entry := pg.entry
+						if entry == nil {
+							entry = &r
+						}
+						now, ok := s.threadMenuEntry(st, pg.thread, *entry)
+						if !ok {
+							m.open.Set(false)
+							return
+						}
+						if pg.entry != nil {
+							now = r
+						}
+						if now.more != nil {
+							next := now.more()
+							next.back, next.thread, next.entry = pg, pg.thread, entry
 							m.page.Set(next)
 							return
 						}
 						m.open.Set(false)
-						r.do()
+						now.do()
 					})
 				}
 			})
@@ -269,14 +318,18 @@ func renderThreadMenuPage(m *threadMenu, pg *threadMenuPage) {
 	})
 }
 
-func renderThreadRename(st *state.AppState, m *threadMenu, th protocol.Thread) {
+func renderThreadRename(st *state.AppState, s *Shell, pg *threadMenuPage) {
+	m, th := s.threadMenu, *pg.rename
 	title := ui.NewSignal(th.Title)
 	save := func() {
 		if strings.TrimSpace(title.Peek()) == "" {
 			return
 		}
 		m.open.Set(false)
-		if title.Peek() != th.Title {
+		if title.Peek() == th.Title {
+			return
+		}
+		if _, ok := s.threadMenuEntry(st, pg.thread, *pg.entry); ok {
 			st.RenameThread(th.ID, title.Peek())
 		}
 	}

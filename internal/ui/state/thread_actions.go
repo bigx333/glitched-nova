@@ -16,6 +16,20 @@ import (
 
 const threadActionTimeout = 20 * time.Second
 
+// OnHub binds what the user asks for now to the hub on screen. After a switch
+// to another one, calls to the returned backend fail, and the returned run
+// drops their results.
+func (s *AppState) OnHub(run RunCall) (Backend, RunCall) {
+	epoch := s.HubEpoch()
+	return s.PinHub(), func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		run(timeout, work, func(err error) {
+			if s.HubEpoch() == epoch {
+				done(err)
+			}
+		})
+	}
+}
+
 // anyThread is FindThread that finds crew known only from a Captain's roster
 // as well.
 func (s *AppState) anyThread(id string) (*protocol.Thread, bool) {
@@ -35,7 +49,8 @@ func (s *AppState) anyThread(id string) (*protocol.Thread, bool) {
 // TryThreadChange shows a change of a thread at once and has the hub make
 // it. When the hub refuses, undo takes back what still stands as tried, and
 // the reason shows under failed.
-func (s *AppState) TryThreadChange(run RunCall, threadID, failed string, change func(*protocol.Thread), undo func(cur *protocol.Thread, tried, was protocol.Thread), call func(ctx context.Context) error) {
+func (s *AppState) TryThreadChange(run RunCall, threadID, failed string, change func(*protocol.Thread), undo func(cur *protocol.Thread, tried, was protocol.Thread), call func(ctx context.Context, hub Backend) error) {
+	hub, run := s.OnHub(run)
 	cur, ok := s.anyThread(threadID)
 	if !ok {
 		return
@@ -44,7 +59,7 @@ func (s *AppState) TryThreadChange(run RunCall, threadID, failed string, change 
 	s.UpdateThreadCopies(threadID, change)
 	tried := was
 	change(&tried)
-	run(threadActionTimeout, call, func(err error) {
+	run(threadActionTimeout, func(ctx context.Context) error { return call(ctx, hub) }, func(err error) {
 		if err == nil {
 			return
 		}
@@ -57,8 +72,8 @@ func (s *AppState) TryThreadChange(run RunCall, threadID, failed string, change 
 func (s *AppState) ArchiveThread(run RunCall, threadID string) {
 	s.TryThreadChange(run, threadID, "Failed to archive thread", func(th *protocol.Thread) { th.Archived = true }, func(cur *protocol.Thread, tried, was protocol.Thread) {
 		Back(&cur.Archived, tried.Archived, was.Archived)
-	}, func(ctx context.Context) error {
-		return s.Backend.ArchiveThread(ctx, threadID, true)
+	}, func(ctx context.Context, hub Backend) error {
+		return hub.ArchiveThread(ctx, threadID, true)
 	})
 }
 
@@ -66,15 +81,16 @@ func (s *AppState) ArchiveThread(run RunCall, threadID string) {
 func (s *AppState) PinThread(run RunCall, threadID string, pinned bool) {
 	s.TryThreadChange(run, threadID, "Failed to pin or unpin thread", func(th *protocol.Thread) { th.Pinned = pinned }, func(cur *protocol.Thread, tried, was protocol.Thread) {
 		Back(&cur.Pinned, tried.Pinned, was.Pinned)
-	}, func(ctx context.Context) error {
-		return s.Backend.PinThread(ctx, threadID, pinned)
+	}, func(ctx context.Context, hub Backend) error {
+		return hub.PinThread(ctx, threadID, pinned)
 	})
 }
 
 // DemoteCaptain makes a Captain a thread once the hub has.
 func (s *AppState) DemoteCaptain(run RunCall, captainID string) {
+	hub, run := s.OnHub(run)
 	run(threadActionTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
+		return hub.Call(ctx, protocol.MethodCaptainDemote, protocol.IDParams{ID: captainID}, nil)
 	}, func(err error) {
 		if err != nil {
 			s.PushToast(ToastError, "Failed to demote Captain", err.Error())
@@ -89,10 +105,11 @@ func (s *AppState) DemoteCaptain(run RunCall, captainID string) {
 
 // ConfirmMakeCaptain asks whether a thread becomes a Captain, and makes it one.
 func (s *AppState) ConfirmMakeCaptain(run RunCall, threadID string) {
-	cur, ok := s.FindThread(threadID)
-	if !ok {
+	cur, ok := s.anyThread(threadID)
+	if !ok || !s.CanMakeCaptain(*cur) {
 		return
 	}
+	hub, run := s.OnHub(run)
 	th := *cur // What the dialog shows, whatever changes meanwhile.
 	title := th.Title
 	if title == "" {
@@ -109,20 +126,16 @@ func (s *AppState) ConfirmMakeCaptain(run RunCall, threadID string) {
 		Body:         body,
 		ConfirmLabel: "Make Captain",
 		TargetID:     threadID,
-		OnConfirm:    func() { s.makeCaptain(run, threadID, th.HostID, title) },
+		OnConfirm:    func() { s.makeCaptain(hub, run, threadID, th.HostID, title) },
 	}
 	s.Touch(DomainModal)
 }
 
-func (s *AppState) makeCaptain(run RunCall, threadID, hostID, title string) {
-	epoch := s.HubEpoch()
+func (s *AppState) makeCaptain(hub Backend, run RunCall, threadID, hostID, title string) {
 	var made protocol.Thread
 	run(time.Minute, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodCaptainPromoteThread, protocol.CaptainPromoteThreadParams{ThreadID: threadID, HostID: hostID}, &made)
+		return hub.Call(ctx, protocol.MethodCaptainPromoteThread, protocol.CaptainPromoteThreadParams{ThreadID: threadID, HostID: hostID}, &made)
 	}, func(err error) {
-		if s.HubEpoch() != epoch {
-			return
-		}
 		if err != nil {
 			s.PushToast(ToastError, fmt.Sprintf("%q is not a Captain on the hub", title), err.Error())
 			return
@@ -140,6 +153,7 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, b
 	if s == nil || threadID == "" {
 		return
 	}
+	hub, run := s.OnHub(run)
 	pid := strings.TrimSpace(projectID)
 	md := strings.TrimSpace(mode)
 	bb := strings.TrimSpace(baseBranch)
@@ -159,13 +173,13 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, b
 		refreshed    bool
 	)
 	run(threadActionTimeout, func(ctx context.Context) error {
-		th, err := s.Backend.UpdateThread(ctx, params)
+		th, err := hub.UpdateThread(ctx, params)
 		if err != nil {
 			return err
 		}
 		updated = th
 		var wtRes protocol.WorktreeListResult
-		if werr := s.Backend.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &wtRes); werr == nil {
+		if werr := hub.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &wtRes); werr == nil {
 			refreshedWTs = wtRes.Worktrees
 			refreshed = true
 		}
@@ -295,8 +309,9 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 		ArchiveSource:     true,
 	}
 	var res protocol.ThreadMoveHostResult
+	hub, run := s.OnHub(run)
 	run(threadActionTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodThreadMoveHost, params, &res)
+		return hub.Call(ctx, protocol.MethodThreadMoveHost, params, &res)
 	}, func(err error) {
 		if err != nil {
 			s.PushToast(ToastError, "Failed to move thread", err.Error())
@@ -334,8 +349,8 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 	})
 }
 
-// DeleteCaptain deletes a Captain.
-func (s *AppState) DeleteCaptain(run RunCall, captainID, title string) {
+// DeleteCaptain deletes a Captain. gone, if set, runs once it is.
+func (s *AppState) DeleteCaptain(run RunCall, captainID, title string, gone func()) {
 	if s == nil || captainID == "" {
 		return
 	}
@@ -350,6 +365,9 @@ func (s *AppState) DeleteCaptain(run RunCall, captainID, title string) {
 			return
 		}
 		s.dropDeletedCaptain(captainID, title)
+		if gone != nil {
+			gone()
+		}
 	})
 }
 
@@ -433,6 +451,7 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 		pl.RetryFn()
 		return
 	}
+	hub, run := s.OnHub(run)
 	delete(s.ThreadErrors, captainID)
 	s.SetThreadStatus(captainID, protocol.ThreadStatusWorking)
 	s.PushToast(ToastInfo, "Retrying Captain", capThread.Title)
@@ -446,7 +465,7 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 	timeout := s.MessageTimeout(captainID, 15*time.Second)
 	if msgID := s.LastUserMessageID(captainID); msgID != "" {
 		run(timeout, func(ctx context.Context) error {
-			return s.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
+			return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
 				ThreadID:  captainID,
 				MessageID: msgID,
 			}, nil)
@@ -462,9 +481,9 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 		Speed:      capThread.Speed,
 	}
 	run(timeout, func(ctx context.Context) error {
-		_, err := s.Backend.SendMessage(ctx, params)
+		_, err := hub.SendMessage(ctx, params)
 		if errors.Is(err, ErrBackendUnavailable) {
-			return s.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
+			return hub.Call(ctx, protocol.MethodMessageSend, params, nil)
 		}
 		return err
 	}, onDone)
