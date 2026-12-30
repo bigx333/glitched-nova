@@ -33,7 +33,7 @@ func TestPhoneFilesOfAReplyOpen(t *testing.T) {
 		page  PageRef
 	}{
 		{"README.md", PageRef{filesPage, fileAt{thread: "th-1", path: "README.md", file: true}.id()}},
-		{"src/a.go", PageRef{diffsPage, "th-1?/srv/repos/capy-swarm/src/a.go"}},
+		{"src/a.go", PageRef{diffsPage, "th-1?/agent/src/a.go"}},
 		{"Diffs", PageRef{diffsPage, "th-1"}},
 		{"notes/2026/plan.md", PageRef{drivePage, "vol-1//notes/2026/plan.md"}},
 	} {
@@ -295,4 +295,41 @@ func TestPhoneDiffOfAFileBelowTheTop(t *testing.T) {
 	hub.files = hub.files[:1]
 	press(t, tt, "Open diff for a.go")
 	wantTexts(t, tt, "work/a.go", "This file isn't changed any more")
+}
+
+// The card may be tapped before the app knows the thread's folder. An older hub
+// never says where that is in the repository, so there Revert might be of
+// another file, and only the list of changes offers it.
+func TestPhoneDiffByANameFromTheFolder(t *testing.T) {
+	_, st, sh, tt := diffsPhone(t)
+	hub := st.Backend.(*diffsHub)
+	patch := "@@ -1,1 +1,2 @@\n old\n+new\n"
+	hub.files = []protocol.DiffFile{{Path: "a.go", Additions: 7, Patch: patch}, {Path: "web/a.go", Additions: 5, Patch: patch}}
+	st.ActiveTurnItems["th-late"] = []protocol.TurnItem{{ID: "e1", ThreadID: "th-late", RunID: "r1", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone, TouchedPaths: []string{"a.go"}, CreatedAt: time.Unix(1, 0)}}
+	messagesLoaded(st, sh, "th-late")
+	open := func() {
+		t.Helper()
+		sh.openThread(st, "th-late")
+		advanceFrames(tt, time.Second)
+		press(t, tt, "Open diff for a.go")
+	}
+	reverts := func(want bool) {
+		t.Helper()
+		if _, ok := tt.AccessNamed("Revert this change"); ok != want {
+			t.Errorf("Revert is offered: %v", ok)
+		}
+	}
+	hub.top, hub.in = "/r", "web"
+	open()
+	wantTexts(t, tt, "web/a.go", "+5")
+	reverts(true)
+
+	hub.top, hub.in = "", ""
+	open()
+	wantTexts(t, tt, "+7")
+	reverts(false)
+	sh.openPage(diffsPage, "th-late")
+	advanceFrames(tt, time.Second)
+	press(t, tt, "a.go, 7 added, 0 deleted")
+	reverts(true)
 }

@@ -76,25 +76,36 @@ func NewChanges() *Changes {
 	}
 }
 
-// File returns the changed file with the path name: the hub's, or a whole one.
-// Without such a file, its Path is the hub's for it, or still a whole path if it
-// is outside the repository.
-func (s *Changes) File(st *state.AppState, threadID, name string) (protocol.DiffFile, bool) {
-	if path.IsAbs(name) {
-		_, root := ThreadFolder(st, threadID)
-		if rest, ok := Below(root, name); ok {
-			name = path.Join(s.folder, rest)
-		} else if rest, ok := Below(s.top, name); ok {
-			name = rest
-		}
+// File returns the changed file that Files call name.
+func (s *Changes) File(name string) (protocol.DiffFile, bool) {
+	return s.find(name, func(f protocol.DiffFile) bool { return f.Path == name })
+}
+
+// AgentFile returns the changed file that an agent calls name, by its whole path
+// or from the thread's folder. Without such a file, its Path is what the hub
+// would call it, or still name if it is outside the repository.
+func (s *Changes) AgentFile(st *state.AppState, threadID, name string) (protocol.DiffFile, bool) {
+	_, root := ThreadFolder(st, threadID)
+	whole := name
+	if !path.IsAbs(name) {
+		root, whole = "/", "/"+name
 	}
-	for _, is := range []func(protocol.DiffFile) bool{
-		func(f protocol.DiffFile) bool { return f.Path == name },
-		func(f protocol.DiffFile) bool { return f.Status == "renamed" && f.OldPath == name },
-	} {
-		if i := slices.IndexFunc(s.Files, is); i >= 0 {
-			return s.Files[i], true
-		}
+	if rest, ok := Below(root, whole); ok {
+		name = path.Join(s.folder, rest)
+	} else if rest, ok := Below(s.top, name); ok {
+		name = rest
+	} else {
+		return protocol.DiffFile{Path: name}, false
+	}
+	if f, ok := s.File(name); ok {
+		return f, true
+	}
+	return s.find(name, func(f protocol.DiffFile) bool { return f.Status == "renamed" && f.OldPath == name })
+}
+
+func (s *Changes) find(name string, is func(protocol.DiffFile) bool) (protocol.DiffFile, bool) {
+	if i := slices.IndexFunc(s.Files, is); i >= 0 {
+		return s.Files[i], true
 	}
 	return protocol.DiffFile{Path: name}, false
 }

@@ -25,16 +25,6 @@ func ThreadFolder(st *state.AppState, threadID string) (hostID, root string) {
 	return resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID)
 }
 
-// WholePath returns the whole path of a file that an agent names, which it may
-// name from its folder.
-func WholePath(st *state.AppState, threadID, name string) string {
-	_, root := ThreadFolder(st, threadID)
-	if name == "" || path.IsAbs(name) || root == "" {
-		return name
-	}
-	return strings.TrimSuffix(root, "/") + "/" + name
-}
-
 // Below returns the path of a file from the folder that it is in, as both are
 // spelled. A ".." may lead elsewhere than it seems, so it is in none.
 func Below(folder, file string) (string, bool) {
