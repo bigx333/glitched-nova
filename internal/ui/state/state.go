@@ -2185,6 +2185,8 @@ func errorMatchesAny(lower string, needles ...string) bool {
 func ErrorRecoveryHint(errMsg string) string {
 	lower := strings.ToLower(strings.TrimSpace(errMsg))
 	switch {
+	case strings.Contains(lower, "git could not clone") && errorMatchesAny(lower, "no space left on device", "disk quota exceeded"):
+		return "The disk is full. Free some space or use a machine with a larger disk, then retry."
 	case isGitCloneError(lower):
 		return "Could not clone the repository. Check your Git access (run gh auth login for GitHub) and repository URL, then retry."
 	case errorMatchesAny(lower, "not found in path", "provider binary not available", "unregistered"):
@@ -2203,7 +2205,7 @@ func ErrorRecoveryHint(errMsg string) string {
 // isGitCloneError reports whether lower (a lowercased error) comes from
 // cloning a repository rather than from a provider or an unreachable host.
 func isGitCloneError(lower string) bool {
-	if errorMatchesAny(lower, "git clone", "could not read username",
+	if errorMatchesAny(lower, "git clone", "git could not clone", "could not read username",
 		"permission denied (publickey)", "host key verification failed", "repository not found") {
 		return true
 	}
@@ -2584,13 +2586,53 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 
 	items := make([]protocol.TurnItem, len(res.TurnItems))
 	copy(items, res.TurnItems)
+	itemIDs := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		if it.ID != "" {
+			itemIDs[it.ID] = struct{}{}
+		}
+	}
+	var keptOlderItems []protocol.TurnItem
+	var olderMsgIDs, olderRunIDs map[string]bool
+	var oldestKept time.Time
+	hasAllOlder := s.earlierThan[threadID] == ""
+	if len(older) > 0 {
+		olderMsgIDs = make(map[string]bool, len(older))
+		olderRunIDs = make(map[string]bool, len(older))
+		for i, m := range older {
+			olderMsgIDs[m.ID] = true
+			if m.RunID != "" {
+				olderRunIDs[m.RunID] = true
+			}
+			if i == 0 || m.CreatedAt.Before(oldestKept) {
+				oldestKept = m.CreatedAt
+			}
+		}
+	}
 	for _, cur := range s.ActiveTurnItems[threadID] {
-		if cur.Phase != protocol.TurnPhaseRunning && cur.Phase != protocol.TurnPhaseForming {
+		if cur.ID != "" {
+			if _, exists := itemIDs[cur.ID]; exists {
+				continue
+			}
+		}
+		if cur.Phase == protocol.TurnPhaseRunning || cur.Phase == protocol.TurnPhaseForming {
+			if cur.ID != "" {
+				itemIDs[cur.ID] = struct{}{}
+			}
+			items = append(items, cur)
 			continue
 		}
-		if !slices.ContainsFunc(items, func(it protocol.TurnItem) bool { return it.ID == cur.ID }) {
-			items = append(items, cur)
+		if len(older) > 0 && ((cur.MessageID != "" && olderMsgIDs[cur.MessageID]) ||
+			(cur.MessageID == "" && cur.RunID != "" && olderRunIDs[cur.RunID]) ||
+			(cur.MessageID == "" && (hasAllOlder || !cur.CreatedAt.Before(oldestKept)) && (oldestIncoming.IsZero() || cur.CreatedAt.Before(oldestIncoming)))) {
+			if cur.ID != "" {
+				itemIDs[cur.ID] = struct{}{}
+			}
+			keptOlderItems = append(keptOlderItems, cur)
 		}
+	}
+	if len(keptOlderItems) > 0 {
+		items = append(keptOlderItems, items...)
 	}
 	s.ActiveTurnItems[threadID] = items
 
@@ -2739,9 +2781,45 @@ func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResu
 	from := s.earlierThan[threadID]
 	delete(s.earlierThan, threadID)
 	s.MergeOlderMessages(threadID, page.Messages)
+	s.mergeOlderTurnItems(threadID, page.TurnItems)
 	if msgs := s.ActiveMessages[threadID]; page.HasMore && len(msgs) > 0 && msgs[0].ID != from {
 		s.NoteEarlierMessages(threadID)
 	}
+}
+
+func (s *AppState) mergeOlderTurnItems(threadID string, older []protocol.TurnItem) {
+	if threadID == "" || len(older) == 0 {
+		return
+	}
+	existing := s.ActiveTurnItems[threadID]
+	have := make(map[string]struct{}, len(existing))
+	for _, it := range existing {
+		if it.ID != "" {
+			have[it.ID] = struct{}{}
+		}
+	}
+	added := make([]protocol.TurnItem, 0, len(older))
+	for _, it := range older {
+		if it.ID != "" {
+			if _, exists := have[it.ID]; exists {
+				continue
+			}
+			have[it.ID] = struct{}{}
+		}
+		added = append(added, it)
+	}
+	if len(added) == 0 {
+		return
+	}
+	merged := append(added, existing...)
+	slices.SortStableFunc(merged, func(a, b protocol.TurnItem) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Ordinal, b.Ordinal)
+	})
+	s.ActiveTurnItems[threadID] = merged
+	s.Touch(DomainMessages)
 }
 
 // NoteEarlierMessages says that the hub has messages from before the oldest one

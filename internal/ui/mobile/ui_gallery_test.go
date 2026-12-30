@@ -1849,6 +1849,16 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.openThread(g.st, th)
 		}},
 		{name: "shell-gone", setup: shellScene(listedShell+"term_x", nil)},
+		{name: "preview", setup: previewScene("", nil)},
+		{name: "preview-keyboard", setup: previewScene("", func(g *mobileGallery, hub *previewHub) {
+			hub.ports = nil
+			g.tt.SetInsets(47, 0, 300, 0)
+			perHub(g.sh, newPreviewUI).typed.Set("3000")
+		})},
+		{name: "preview-connecting", setup: previewScene("?3000", func(_ *mobileGallery, hub *previewHub) { hub.gate = make(chan struct{}) })},
+		{name: "preview-failed", setup: previewScene("?3000", func(_ *mobileGallery, hub *previewHub) {
+			hub.fail = errors.New("nothing answers at that port, or the machine can't be reached")
+		})},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
 		{name: "settings-general", setup: openSettings("general", 0)},

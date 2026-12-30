@@ -117,10 +117,12 @@ func mapRPCError(err error) *protocol.RPCError {
 	return protocol.NewRPCError(protocol.ErrCodeInternal, err.Error(), false)
 }
 
-// scrubbedRPCError maps err like mapRPCError and redacts secrets from its message.
+// scrubbedRPCError maps err like mapRPCError and redacts secrets from its
+// message. Any other address in it, such as of a redirect, loses its login and
+// query too.
 func scrubbedRPCError(err error, secrets ...string) *protocol.RPCError {
 	out := *mapRPCError(err)
-	out.Message = git.ScrubSecrets(out.Message, secrets...)
+	out.Message = withoutURLSecrets(git.ScrubSecrets(out.Message, secrets...))
 	return &out
 }
 
