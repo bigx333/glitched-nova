@@ -81,6 +81,9 @@ func TestHostPlaceOnRemoteHub(t *testing.T) {
 			t.Errorf("HostPlace(%q) on the hub: %+v", id, got)
 		}
 	}
+	if got := st.HostDisplayName("local"); got != "prod-vps" {
+		t.Errorf("the hub's own machine is called %q", got)
+	}
 	if got := st.HostPlace("h-mac"); got.Kind != state.HostPlaceLocal {
 		t.Errorf("this computer as a peer of the hub: %+v", got)
 	}
