@@ -207,3 +207,11 @@ func (s *Server) ForgetCaptainPath() {
 		s.serveHubRPC(w, r, hostID)
 	})
 }
+
+// DisownSandboxes answers sandboxes that connect from now on as a hub that doesn't
+// manage them.
+func (s *Server) DisownSandboxes() {
+	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, _ *http.Request, _ string) {
+		http.Error(w, "not a managed sandbox", http.StatusForbidden)
+	})
+}

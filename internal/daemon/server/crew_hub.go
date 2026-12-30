@@ -63,6 +63,8 @@ type hubCall struct {
 	Project *protocol.LaunchProject `json:"project,omitempty"`
 	// Files are the attachments that Params name. The hub fetches them.
 	Files []protocol.Attachment `json:"files,omitempty"`
+	// Placed is set for a Captain after a captainAsk, which an older novad doesn't have.
+	Placed bool `json:"placed,omitempty"`
 }
 
 type hubReply struct {
@@ -147,7 +149,7 @@ func (s *Server) askForCaptain(ctx context.Context, p protocol.CaptainCreatePara
 	if err != nil {
 		return "", "", err
 	}
-	res, err := s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCreate, Params: raw, ThreadID: own.ID, Mode: most, Captain: &store.CaptainCard{Thread: own}})
+	res, err := s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCreate, Params: raw, ThreadID: own.ID, Mode: most, Captain: &store.CaptainCard{Thread: own}, Placed: true})
 	var rpcErr *protocol.RPCError
 	switch {
 	case errors.Is(err, errNotManaged) || (errors.As(err, &rpcErr) && (rpcErr.Message == notOnRecordAnswer || rpcErr.Code == protocol.ErrCodeUnsupported)):
@@ -398,18 +400,22 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 // answerSandbox does what an agent on one of the hub's sandboxes asks for, if
 // that is about crew of its own Captain.
 func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall) (any, error) {
-	if call.Method == protocol.MethodCaptainCreate {
-		// An older novad makes one that isn't on record without another question.
-		if err := s.mayStartCaptain(ctx, hostID, ""); err != nil {
-			return nil, err
+	// The sandbox makes a Captain that isn't on record all the same. An older one
+	// doesn't say when it has, so crew stay off it for as long as that may take.
+	notOnRecord := func() error {
+		if !call.Placed {
+			if _, err := s.answerCaptainAsk(ctx, hostID, captainAsk{ID: uuid.NewString()}); err != nil {
+				return err
+			}
 		}
+		return refuse(protocol.ErrCodeForbidden, notOnRecordAnswer)
 	}
 	captainID, err := s.captainOfCaller(ctx, hostID, call)
 	if errors.Is(err, errNotOnRecord) && call.Method == protocol.MethodCaptainCrewList {
 		return protocol.ThreadListResult{}, nil // Its older crew are on its own machine.
 	}
 	if errors.Is(err, errNotOnRecord) && call.Method == protocol.MethodCaptainCreate {
-		return nil, refuse(protocol.ErrCodeForbidden, notOnRecordAnswer)
+		return nil, notOnRecord()
 	}
 	if err != nil {
 		return nil, err
@@ -449,7 +455,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			return nil, err
 		}
 		if call.ThreadID != captainID {
-			return nil, refuse(protocol.ErrCodeForbidden, notOnRecordAnswer) // The hub keeps no mode of crew.
+			return nil, notOnRecord() // The hub keeps no mode of crew.
 		}
 		done, err := s.placeCaptain(ctx, hostID, "")
 		defer done()

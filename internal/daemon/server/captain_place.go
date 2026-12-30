@@ -35,7 +35,7 @@ type placements struct {
 	locks    *orchestrator.KeyedLock // by host ID
 	mu       sync.Mutex
 	arrivals map[string][]*arrival // by host ID
-	onVMs    sync.Map              // the done of each Captain that a VM makes on its own, by captainAsk.key
+	onVMs    sync.Map              // a *func() for each Captain that a VM makes on its own, see hold
 }
 
 // arrival is a thread that its machine or the hub's record may not have yet.
@@ -76,6 +76,27 @@ func (pl *placements) arriving(hostID string, crew bool) bool {
 	return slices.ContainsFunc(pl.arrivals[hostID], func(a *arrival) bool { return a.crew == crew && time.Since(a.since) < captainMakeLimit })
 }
 
+// hold calls done, of a Captain that a VM makes on its own, at letGo of key or
+// after captainMakeLimit. A key that is held already stays as it is.
+func (pl *placements) hold(key string, done func()) {
+	note := &done
+	if _, held := pl.onVMs.LoadOrStore(key, note); held {
+		done()
+		return
+	}
+	time.AfterFunc(captainMakeLimit, func() {
+		if pl.onVMs.CompareAndDelete(key, note) { // Another one may have the key by now.
+			done()
+		}
+	})
+}
+
+func (pl *placements) letGo(key string) {
+	if note, held := pl.onVMs.LoadAndDelete(key); held {
+		(*note.(*func()))()
+	}
+}
+
 // placeCaptain is mayStartCaptain for a Captain that starts now. An agent on a
 // managed sandbox makes one there without the hub, so that is asked first.
 func (s *Server) placeCaptain(ctx context.Context, hostID, except string) (done func(), err error) {
@@ -104,7 +125,10 @@ func (s *Server) askToPlaceCaptain(ctx context.Context) (done func(), err error)
 	if errors.As(err, &rpcErr) {
 		code = rpcErr.Code
 	}
-	if errors.Is(err, errNotManaged) || code == protocol.ErrCodeUnsupported {
+	if errors.Is(err, errNotManaged) {
+		return func() {}, refuse(protocol.ErrCodeForbidden, "The Nova hub doesn't manage this machine now, so no Captain can be created here. The user can check it under Machines in the Nova app.")
+	}
+	if code == protocol.ErrCodeUnsupported {
 		return func() {}, nil
 	}
 	done = func() {
@@ -121,9 +145,7 @@ func (s *Server) askToPlaceCaptain(ctx context.Context) (done func(), err error)
 // machine alone, as which agent there asks is only that machine's word.
 func (s *Server) answerCaptainAsk(ctx context.Context, hostID string, ask captainAsk) (any, error) {
 	if ask.Done {
-		if done, ok := s.placements.onVMs.LoadAndDelete(ask.key(hostID)); ok {
-			done.(func())()
-		}
+		s.placements.letGo(ask.key(hostID))
 		return nil, nil
 	}
 	done, err := s.placeCaptain(ctx, hostID, "")
@@ -134,7 +156,6 @@ func (s *Server) answerCaptainAsk(ctx context.Context, hostID string, ask captai
 		done()
 		return nil, err
 	}
-	s.placements.onVMs.Store(ask.key(hostID), done)
-	time.AfterFunc(captainMakeLimit, func() { _, _ = s.answerCaptainAsk(context.Background(), hostID, captainAsk{ID: ask.ID, Done: true}) })
+	s.placements.hold(ask.key(hostID), done)
 	return nil, nil
 }
