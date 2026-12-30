@@ -28,7 +28,7 @@ const (
 	PageCurrent  PageAge = iota
 	PageOld              // A newer one is here.
 	PageObsolete         // It is from another hub, or from before a break. Read again.
-	PageRemoved          // The thread was removed meanwhile.
+	PageRemoved          // The thread was removed.
 )
 
 // StartMessageRead is called before the hub is asked, on the UI thread.
@@ -45,22 +45,28 @@ func (s *AppState) StartMessageReadAsync(threadID string) MessageRead {
 	return MessageRead{s, threadID, epoch, s.messageSources[threadID]}
 }
 
-// messageSource returns the present source of a thread's messages, or nil if
-// the thread isn't listed yet.
+// messageSource returns the source of a thread's messages. For a thread that no
+// list has right now it is the last one known: that may be the mark of a removed
+// thread, or nil if there was none.
 func (s *AppState) messageSource(threadID string) *messageSource {
-	if !s.KnowsThread(threadID) {
-		return nil
-	}
-	host, stream := s.threadHostID(threadID), s.ThreadStreamSeq(threadID)
+	listed, host := s.KnowsThread(threadID), s.threadHostID(threadID)
 	s.messageSourcesMu.Lock()
 	defer s.messageSourcesMu.Unlock()
-	if src := s.messageSources[threadID]; src != nil && !src.gone && src.host == host && src.stream == stream {
+	src := s.messageSources[threadID]
+	if !listed {
+		if src == nil || src.gone {
+			return src
+		}
+		host = src.host
+	}
+	stream := s.EventStreamSeq + s.hostStreamSeq[host]
+	if src != nil && !src.gone && src.host == host && src.stream == stream {
 		return src
 	}
 	if s.messageSources == nil {
 		s.messageSources = make(map[string]*messageSource)
 	}
-	src := &messageSource{host: host, stream: stream}
+	src = &messageSource{host: host, stream: stream}
 	s.messageSources[threadID] = src
 	return src
 }
@@ -76,14 +82,6 @@ func (s *AppState) endMessageReads(threadID string) {
 	s.messageSources[threadID] = &messageSource{gone: true}
 }
 
-// removed reports whether the thread was removed since the read began.
-func (r MessageRead) removed() bool {
-	r.s.messageSourcesMu.Lock()
-	defer r.s.messageSourcesMu.Unlock()
-	src := r.s.messageSources[r.threadID]
-	return src != nil && src.gone && src != r.source
-}
-
 // Age compares the page that was read with what is here now.
 func (r MessageRead) Age(res protocol.MessageListResult) PageAge {
 	if r.epoch != r.s.HubEpoch() {
@@ -91,11 +89,9 @@ func (r MessageRead) Age(res protocol.MessageListResult) PageAge {
 	}
 	now := r.s.messageSource(r.threadID)
 	switch {
-	case now == nil && r.removed():
+	case now != nil && now.gone:
 		return PageRemoved
-	case now == nil:
-		return PageCurrent
-	case r.source == nil && now.shown == 0:
+	case now == nil, r.source == nil && now.shown == 0:
 		return PageCurrent // Nothing to compare it with.
 	case r.source != now:
 		return PageObsolete

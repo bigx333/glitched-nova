@@ -24,6 +24,7 @@ type hub struct {
 	asked        int
 	own          *protocol.MessageListResult // the app's own copy
 	copy         protocol.MessageListResult  // the hub's
+	copyErr      error                       // what asking for that ends with, once
 	copies       int                         // how often that was asked for
 	whileCopying func()                      // runs once while the hub's copy loads
 }
@@ -52,12 +53,13 @@ func (h *hub) LoadCachedMessages(protocol.MessageListParams) (protocol.MessageLi
 
 func (h *hub) FetchHubCachedMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
 	h.copies++
-	res := h.copy
+	res, err := h.copy, h.copyErr
+	h.copyErr = nil
 	if f := h.whileCopying; f != nil {
 		h.whileCopying = nil
 		f()
 	}
-	return res, nil
+	return res, err
 }
 
 func page(cached bool, texts ...string) protocol.MessageListResult {
@@ -606,22 +608,38 @@ func TestPageOfTheMachineBeforeIsDropped(t *testing.T) {
 }
 
 // The event stream starts again while the hub's copy of a sleeping chat loads.
-// That copy is dropped, and doesn't count as the one read.
+// That copy, or the error that comes instead, is dropped, and doesn't count as
+// the one read.
 func TestObsoleteCopyIsReadAgain(t *testing.T) {
-	h := &hub{copy: page(true, "old")}
+	for name, err := range map[string]error{"copy": nil, "error": errors.New("no answer")} {
+		t.Run(name, func(t *testing.T) {
+			h := &hub{copy: page(true, "old"), copyErr: err}
+			st, hist := newChat(t, h)
+			setBox(st, "stopped", protocol.HostStatusStopped, "")
+			var reload func()
+			hist.view = newView(func(_ time.Duration, fn func()) func() { reload = fn; return func() {} })
+			h.whileCopying = func() {
+				st.NoteEventStreamStarted()
+				hist.Ensure() // sees the change while the copy still loads
+				h.copy = page(true, "old", "new")
+			}
+			hist.Ensure()
+			reload()
+			wantShown(t, st, "old", "new")
+			if h.copies != 2 {
+				t.Errorf("read the hub's copy %d times, want 2", h.copies)
+			}
+		})
+	}
+}
+
+// A thread is deleted while its messages load. Nothing shows, and nothing more
+// loads for it.
+func TestRemovedWhileLoading(t *testing.T) {
+	h := &hub{answers: []answer{{res: page(false, "a")}}}
 	st, hist := newChat(t, h)
-	setBox(st, "stopped", protocol.HostStatusStopped, "")
-	var reload func()
-	hist.view = newView(func(_ time.Duration, fn func()) func() { reload = fn; return func() {} })
-	h.whileCopying = func() {
-		st.NoteEventStreamStarted()
-		hist.Ensure() // sees the change while the copy still loads
-		h.copy = page(true, "old", "new")
-	}
+	hist.OnLoaded = func() { t.Error("the visuals load") }
+	h.during = func() { st.RemoveThread(tid) }
 	hist.Ensure()
-	reload()
-	wantShown(t, st, "old", "new")
-	if h.copies != 2 {
-		t.Errorf("read the hub's copy %d times, want 2", h.copies)
-	}
+	wantShown(t, st)
 }

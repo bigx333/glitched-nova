@@ -109,7 +109,7 @@ func TestReadOfARemovedThreadBringsNothingBack(t *testing.T) {
 	}
 	s.Threads = unlisted
 	s.RemoveThread("t")
-	for i, r := range []MessageRead{unread, read, async} {
+	for i, r := range []MessageRead{unread, read, async, s.StartMessageRead("t"), s.StartMessageReadAsync("t")} {
 		if age := r.Apply(readPage(90, "a")); age != PageRemoved || len(s.ActiveMessages["t"]) != 0 {
 			t.Errorf("read %d is %v and shows %d messages", i, age, len(s.ActiveMessages["t"]))
 		}
@@ -117,6 +117,28 @@ func TestReadOfARemovedThreadBringsNothingBack(t *testing.T) {
 	s.UpsertThread(th)
 	if a, b := read.Age(readPage(90, "a")), s.StartMessageRead("t").Apply(readPage(1, "a")); a != PageObsolete || b != PageCurrent {
 		t.Errorf("once the thread is back, the page from before is %v and a new one %v", a, b)
+	}
+}
+
+// A list can lack a thread for a moment. What was read of it still counts.
+func TestReadsWhileTheListLacksTheThread(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
+	late := s.StartMessageRead("t")
+	s.StartMessageRead("t").Apply(readPage(90, "ninety"))
+	listed := s.Threads
+	s.Threads = nil
+	if a, b := late.Apply(readPage(89, "late")), s.StartMessageRead("t").Apply(readPage(92, "new")); a != PageOld || b != PageCurrent {
+		t.Errorf("the late page is %v and a new one %v", a, b)
+	}
+	s.Threads = listed
+	if age := late.Apply(readPage(91, "late")); age != PageOld || s.ActiveMessages["t"][0].Text != "new" {
+		t.Errorf("once the thread is listed again, the late page is %v, and the chat shows %v", age, s.ActiveMessages["t"])
+	}
+	s.Threads = nil
+	s.ApplyHint(protocol.HintEvent{Table: protocol.TableHosts, HostIsBack: true, Scopes: protocol.HintScopes{HostID: "box"}})
+	if age := late.Age(readPage(93, "late")); age != PageObsolete {
+		t.Errorf("a page from before a break is %v", age)
 	}
 }
 

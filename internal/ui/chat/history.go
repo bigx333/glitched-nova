@@ -272,8 +272,9 @@ func (h *History) start(l *load) {
 			return // a newer load has newer messages, or this is from another hub
 		}
 		h.current = nil
+		age := read.Age(res)
 		switch {
-		case err == nil && read.Age(res) == state.PageObsolete:
+		case age == state.PageObsolete: // An error, too, says nothing about what is here now.
 			h.stale() // what is here now needs a load of its own
 		case l.copy:
 			h.hubCopy = true
@@ -286,7 +287,7 @@ func (h *History) start(l *load) {
 		default:
 			h.loaded, h.failures, h.failed, h.copied = true, 0, "", copyOf(res)
 			h.apply(read, res)
-			if h.OnLoaded != nil {
+			if h.OnLoaded != nil && age != state.PageRemoved {
 				h.OnLoaded()
 			}
 		}
