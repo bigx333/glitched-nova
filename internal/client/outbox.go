@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -45,23 +46,34 @@ func (o *outbox) post(payload []byte) *outMessage {
 	return m
 }
 
-// drop takes m back, and reports whether it was not being sent yet.
+// drop takes m back, and reports whether it never goes out.
 func (o *outbox) drop(m *outMessage) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	i := slices.Index(o.queue, m)
 	if i < 0 {
-		return false
+		select {
+		case err := <-m.sent:
+			return errors.Is(err, ErrNotSent)
+		default:
+			return false
+		}
 	}
 	o.queue = slices.Delete(o.queue, i, i+1)
 	return true
 }
 
 // run sends what is queued. After an error the connection is closed, so the
-// rest fails at once.
+// rest never goes out.
 func (o *outbox) run() {
 	for {
 		o.mu.Lock()
+		if o.ctx.Err() != nil {
+			for _, m := range o.queue {
+				m.sent <- NotSent(ErrConnectionLost)
+			}
+			o.queue = nil
+		}
 		if len(o.queue) == 0 {
 			o.sending = false
 			o.mu.Unlock()
