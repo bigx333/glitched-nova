@@ -108,7 +108,7 @@ func renderWorkButton(st *state.AppState, s *Shell) {
 			s.workSheet.Set(true)
 		})
 	PressFill(btn, theme.Palette{}).Children(func() {
-		theme.Icon("arrow.triangle.branch", IconRow, style.Palette.TextSecondary)
+		theme.Icon("arrow.triangle.branch", IconRow, style.Palette.TextMuted)
 	})
 }
 
