@@ -90,8 +90,8 @@ func TestAFailedStartOnTheUsersMachine(t *testing.T) {
 		startLaunch(t, f.app, protocol.LaunchStartParams{ID: id, Title: id, Thread: &protocol.ThreadCreateParams{HostID: host.ID, WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-model"}})
 		return waitLaunch(t, f.app, id, protocol.LaunchFailed)
 	}
-	const own = "no room at http://10.1.2.3:4000/x"
-	if _, err := machine.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER fail BEFORE INSERT ON threads BEGIN SELECT RAISE(ABORT, '` + own + `'); END`}}); err != nil {
+	const own = "no such table: main.http://10.1.2.3:4000/x"
+	if _, err := machine.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER fail BEFORE INSERT ON threads BEGIN INSERT INTO "http://10.1.2.3:4000/x" VALUES (1); END`}}); err != nil {
 		t.Fatal(err)
 	}
 	checkSays(t, "launch that the machine refuses", start("refused"), own)
