@@ -479,6 +479,7 @@ func TestNoticeStaysWhenItsMachineFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newSleepyHub(t, protocol.SandboxProviderBoat)
+			h.hub.SetWaitingPauses(time.Second, time.Second, time.Second, time.Second, time.Second)
 			ctx := t.Context()
 			sql := func(text string) {
 				if _, err := h.peer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text}}); err != nil {
@@ -589,7 +590,6 @@ func TestInterruptThatGoesAgainStopsNoLaterTurn(t *testing.T) {
 				link.breakAll()
 				link.hold.Unlock()
 				waitUntil(t, "the first turn to be stopped", func() bool { return turn() == "" })
-				sql(`DROP TRIGGER crash`)
 			} else {
 				h.sleep()
 				h.tell(kirk, p.Summary, p.Delivery)
@@ -603,7 +603,10 @@ func TestInterruptThatGoesAgainStopsNoLaterTurn(t *testing.T) {
 				time.Sleep(200 * time.Millisecond)
 				sql(`ALTER TABLE receipts_away RENAME TO command_receipts`)
 			}
-			later := start("later")
+			later := start("later") // Behind the first try, which still fails.
+			if unanswered {
+				sql(`DROP TRIGGER crash`)
+			}
 			link.down.Store(false)
 			if q := h.waiting(); len(q) == 1 {
 				h.retry(q[0].ID)
