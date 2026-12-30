@@ -939,6 +939,9 @@ func TestACPAdapter_PermissionsInteractiveAndCancel(t *testing.T) {
 		}
 		reqEv := waitEvent(t, sess.Events(), EventRuntimeRequest, 3*time.Second)
 		req := reqEv.RuntimeRequest.Request
+		if !req.RawInput {
+			t.Error("its text isn't marked as the tool's input")
+		}
 		if req.Kind != protocol.RequestKindPermission || req.Command != "rm -rf build/tmp" || req.TargetPath != "build/tmp" {
 			t.Fatalf("%s unexpected RuntimeRequest: %+v", tc.name, req)
 		}
