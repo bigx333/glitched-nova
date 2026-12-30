@@ -308,7 +308,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	cmd.WaitDelay = time.Second // A child of ssh can hold on to stderr.
 
 	if err := cmd.Start(); err != nil {
-		_ = os.RemoveAll(filepath.Dir(socket))
+		removeSocket(socket)
 		return TunnelInfo{}, fmt.Errorf("ssh tunnel: start %s: %w", m.sshBin, err)
 	}
 
@@ -332,7 +332,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 
 	go func() {
 		at.waitErr = cmd.Wait()
-		_ = os.RemoveAll(filepath.Dir(socket)) // ssh leaves it.
+		removeSocket(socket) // ssh leaves it.
 		close(at.doneCh)
 	}()
 
@@ -448,13 +448,19 @@ func sameSSHConfig(a, b protocol.HostSSHConfig) bool {
 }
 
 // newSocket returns the path for the socket of a new tunnel to target, in a
-// folder of its own, and the tunnel's address. That is never used again, so what
+// folder of its own, and the tunnel's address. Neither is ever used again, so what
 // was meant for a tunnel that has ended can't get to another one.
 func newSocket(target string) (path, host string, err error) {
 	// Not in $TMPDIR: a socket's path has at most 103 bytes on macOS, ssh reads
 	// some characters in it, and others could replace the folder there.
 	dir, err := os.MkdirTemp("/tmp", "nova-ssh-")
-	return filepath.Join(dir, "s"), strings.ToLower(rand.Text()) + "." + client.SSHAddress(target), err
+	id := strings.ToLower(rand.Text())
+	return filepath.Join(dir, id), id + "." + client.SSHAddress(target), err
+}
+
+func removeSocket(path string) {
+	_ = os.Remove(path)
+	_ = os.Remove(filepath.Dir(path))
 }
 
 // roundTripper sends what is for a tunnel's address through its socket, without
