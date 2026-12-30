@@ -1303,9 +1303,10 @@ func (e *Engine) turnHasSettingsOf(thread protocol.Thread, p protocol.MessageSen
 	if as == nil {
 		return plain
 	}
+	begun, _ := e.LivePermissionModes(thread) // Of a turn that may still be starting.
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
+	return !allowsLess(access, begun) && (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
 		!allowsLess(access, as.permissionMode) &&
 		(p.PermissionMode == "" || as.permissionMode == access) &&
 		(p.ProviderID == "" || as.providerID == p.ProviderID && as.modelID == p.ModelID && as.effort == p.Effort && as.speed == p.Speed)
@@ -2494,8 +2495,11 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	}
 	if target.Mode != queuedMessageModeSteerRedispatch {
 		defer unlock()
-		defer gone()
-		return e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, queuedSendParams(*target, attIDs, delivery), nil)
+		res, err := e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, queuedSendParams(*target, attIDs, delivery), nil)
+		if err == nil && res.Queued == nil {
+			gone()
+		}
+		return res, err
 	}
 	err = e.store.DeleteQueuedMessage(ctx, threadID, itemID)
 	unlock()
@@ -3048,21 +3052,10 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	}
 
 	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.
-	var as *activeSession
-	for ready := false; !ready; {
-		as, err = e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
-		if err != nil {
-			e.startFailed(ctx, thread, p, "", err)
-			return nil
-		}
-		ready = true
-		if mode := protocol.PermissionMode(p.Permission); p.FromQueue {
-			// The thread's access may have been lowered since the turn was stored.
-			if now := e.cappedAccess(ctx, thread.ID, mode); now != mode {
-				p.Permission, ready = string(now), false
-				e.turnModes.Store(p.RunID, now)
-			}
-		}
+	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
+	if err != nil {
+		e.startFailed(ctx, thread, p, "", err)
+		return nil
 	}
 
 	// A stop can also arrive while a cold provider starts up.
@@ -3144,6 +3137,20 @@ func (e *Engine) dispatchTurnToSession(
 	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
 		unlockThread()
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
+		return
+	}
+	if mode := e.cappedAccess(ctx, thread.ID, protocol.PermissionMode(p.Permission)); p.FromQueue && string(mode) != p.Permission {
+		// The thread's access was lowered since the turn was stored. From here
+		// on, that is for the next turn.
+		p.Permission = string(mode)
+		e.turnModes.Store(p.RunID, mode)
+		unlockThread()
+		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), mode, sessionAttempt{runID: p.RunID})
+		if err != nil {
+			e.startFailed(ctx, thread, p, assistantMsgID, err)
+			return
+		}
+		e.dispatchTurnToSession(ctx, thread, adapter, cwd, lower, p, assistantMsgID, turnID, alreadyRetried)
 		return
 	}
 
@@ -5391,11 +5398,14 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 		if internal && e.store.DeleteQueuedMessage(ctx, threadID, next.ID) != nil {
 			next = nil
 		}
-		if next != nil { // Once this is over: a user's message goes with its turn.
-			defer e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
+		gone := func() {
+			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
 				ProjectID: projectID,
 				ThreadID:  threadID,
 			})
+		}
+		if internal && next != nil {
+			gone()
 		}
 		// Before the sending, which may steer: a rejected steer waits for this.
 		if done != nil {
@@ -5412,7 +5422,9 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 			_, _ = e.sendWithoutUserMessageLocked(ctx, threadID, next.Text, attIDs, "auto", next.Mode)
 			return
 		}
-		_, _ = e.sendMessageWithExistingUserLocked(ctx, "", queuedSendParams(*next, attIDs, "auto"), nil)
+		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", queuedSendParams(*next, attIDs, "auto"), nil); err == nil && res.Queued == nil {
+			gone()
+		}
 	}()
 }
 

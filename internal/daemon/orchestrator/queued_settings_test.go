@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -20,19 +21,33 @@ type queueEnv struct {
 	st      *store.Store
 	adapter *startAdapter
 	thread  string
+	// workspace is the thread's folder, if it has one.
+	workspace string
 }
 
 // startAdapter calls starting, if set, as a session starts.
 type startAdapter struct {
 	*provider.MockAdapter
 	starting func(provider.SessionRequest)
+	// refuses, if set, says whether the session doesn't take its turn.
+	refuses func(provider.SessionRequest) bool
+}
+
+type refusingSession struct{ provider.Session }
+
+func (refusingSession) SendTurn(context.Context, provider.TurnInput) error {
+	return errors.New("the connection is gone")
 }
 
 func (a *startAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
 	if a.starting != nil {
 		a.starting(req)
 	}
-	return a.MockAdapter.StartSession(ctx, req, ctrl)
+	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
+	if err == nil && a.refuses != nil && a.refuses(req) {
+		return refusingSession{s}, nil
+	}
+	return s, err
 }
 
 func newQueueEnv(t *testing.T, st *store.Store, script provider.MockTurnScript) *queueEnv {
@@ -52,7 +67,7 @@ func newQueueEnv(t *testing.T, st *store.Store, script provider.MockTurnScript) 
 func (e *queueEnv) start() {
 	e.Helper()
 	th, err := e.st.CreateThread(e.Context(), protocol.ThreadCreateParams{
-		Title: "Queue", ProviderID: provider.MockDriverID, ModelID: "model-0", Effort: protocol.EffortLow, PermissionMode: protocol.PermissionFullAccess,
+		Title: "Queue", ProviderID: provider.MockDriverID, ModelID: "model-0", Effort: protocol.EffortLow, PermissionMode: protocol.PermissionFullAccess, WorktreePath: e.workspace,
 	})
 	if err != nil {
 		e.Fatal(err)
@@ -249,21 +264,59 @@ func TestQueuedMessageGetsNoMoreThanTheThreadsAccess(t *testing.T) {
 }
 
 // The turn is stored by then, but the agent doesn't have the message yet.
-func TestAccessLoweredWhileTheAgentStartsHoldsForAQueuedMessage(t *testing.T) {
-	e := newQueueEnv(t, openTestStore(t), endsSoon)
-	e.adapter.starting = func(req provider.SessionRequest) {
-		if req.Model == "model-1" && req.PermissionMode == protocol.PermissionFullAccess {
-			e.access(protocol.PermissionPlan)
+func TestAccessLoweredBeforeTheAgentHasAQueuedMessage(t *testing.T) {
+	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
+	run := func(name string, set func(e *queueEnv, queued func(provider.SessionRequest) bool)) {
+		t.Run(name, func(t *testing.T) {
+			e := newQueueEnv(t, openTestStore(t), endsSoon)
+			set(e, func(req provider.SessionRequest) bool { return req.Model == "model-1" && req.PermissionMode == full })
+			e.start()
+			e.queue(protocol.MessageSendParams{Text: "next", ModelID: "model-1", PermissionMode: full})
+			e.waitFor(firstTurn, "next model-1 low  plan")
+			th, err := e.st.GetThread(t.Context(), e.thread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if begun, _ := e.eng.LivePermissionModes(th); begun != plan {
+				t.Errorf("the turn is taken for %q", begun)
+			}
+		})
+	}
+	run("while it starts", func(e *queueEnv, queued func(provider.SessionRequest) bool) {
+		e.adapter.starting = func(req provider.SessionRequest) {
+			if queued(req) {
+				e.access(plan)
+			}
 		}
-	}
-	e.start()
-	e.queue(protocol.MessageSendParams{Text: "next", ModelID: "model-1", PermissionMode: protocol.PermissionFullAccess})
-	e.waitFor(firstTurn, "next model-1 low  plan")
-	th, err := e.st.GetThread(t.Context(), e.thread)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if begun, _ := e.eng.LivePermissionModes(th); begun != protocol.PermissionPlan {
-		t.Errorf("the turn is taken for %q", begun)
-	}
+	})
+	run("while the Drive is mounted", func(e *queueEnv, queued func(provider.SessionRequest) bool) {
+		e.workspace = e.TempDir()
+		e.adapter.starting = func(req provider.SessionRequest) {
+			if !queued(req) {
+				return
+			}
+			unlock := e.eng.driveLocks.Lock(driveMountID(e.thread))
+			go func() {
+				defer unlock()
+				time.Sleep(200 * time.Millisecond) // It waits for the mount by then.
+				if len(e.turns()) != 1 {
+					e.Error("the mount didn't hold up the turn")
+				}
+				e.access(plan)
+			}()
+		}
+	})
+	run("as it resumes once more", func(e *queueEnv, queued func(provider.SessionRequest) bool) {
+		tries := 0
+		e.adapter.refuses = func(req provider.SessionRequest) bool {
+			if !queued(req) {
+				return false
+			}
+			tries++
+			if tries == 2 {
+				e.access(plan)
+			}
+			return tries == 1
+		}
+	})
 }
