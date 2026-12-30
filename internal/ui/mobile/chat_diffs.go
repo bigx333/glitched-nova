@@ -58,12 +58,9 @@ func renderDiffCard(st *state.AppState, s *Shell, threadID string, e timeline.En
 	ui.Column().Key("m-diffs-" + e.Key).Style(style.Width(style.Fill)).Children(func() {
 		ui.DynamicOnFunc(func() []string {
 			_ = st.Track(state.DomainThreads, state.DomainData)
-			_, root := panes.ThreadFolder(st, threadID)
-			shown := slices.Clone(files)
+			shown := make([]string, len(files))
 			for i, file := range files {
-				if inside, ok := panes.Below(root, file); ok {
-					shown[i] = inside
-				}
+				shown[i] = panes.ShownPath(st, threadID, file)
 			}
 			return shown
 		}, func(names []string) {

@@ -397,3 +397,76 @@ func TestOldSubagentSaysItsStatus(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Helper a, Running, ", "Helper b, Error, ", "Helper c, Done, ")
 }
+
+// The search finds subagents too. Their thread shows with them unfolded, and
+// what the user had folded stays folded after it.
+func TestInboxSearchFindsSubagents(t *testing.T) {
+	st, sh, tt := settledPhone(t, 3)
+	for _, id := range []string{"s0", "s1"} {
+		st.UpsertThread(protocol.Thread{ID: "sub-" + id, Kind: protocol.ThreadKindSubagent, ParentThreadID: id, Title: "Parser of " + id})
+	}
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Settled, 3, expanded")
+	wantTexts(t, tt, "Settled, 3, collapsed")
+	search := func(q string) {
+		t.Helper()
+		sh.searchQuerySig.Set(q)
+		advanceFrames(tt, 300*time.Millisecond)
+	}
+	const line = "Settled thread 0, 1 subagent, "
+	search("s0 parser")
+	wantTexts(t, tt, "Settled, 1, expanded", line+"expanded", "Parser of s0")
+	wantNoTexts(t, tt, "Settled thread 1", "Parser of s1")
+	if n := countActivityBuckets(st, sh.SearchQuery, tt.Now()); n.settled != 1 || n.inbox != 0 {
+		t.Errorf("counts %+v", n)
+	}
+
+	// Folding works in the results, and only there.
+	press(t, tt, line+"expanded")
+	wantTexts(t, tt, line+"collapsed")
+	wantNoTexts(t, tt, "Parser of s0")
+	press(t, tt, line+"collapsed")
+	wantTexts(t, tt, "Parser of s0")
+	press(t, tt, "Settled, 1, expanded")
+	wantTexts(t, tt, "Settled, 1, collapsed")
+	wantNoTexts(t, tt, "Settled thread 0")
+	search("parser")
+	wantTexts(t, tt, "Settled, 2, expanded", "Parser of s0", "Parser of s1")
+
+	// Another query, also one that finds nothing, starts anew.
+	press(t, tt, "Settled, 2, expanded")
+	search("nothing has this")
+	search("parser")
+	wantTexts(t, tt, "Settled, 2, expanded", "Parser of s0")
+
+	// Neither does it change the Inbox if only the thread is found.
+	search("thread 0")
+	wantTexts(t, tt, line+"collapsed")
+	press(t, tt, line+"collapsed")
+	wantTexts(t, tt, line+"expanded", "Parser of s0")
+
+	search("")
+	wantTexts(t, tt, "Settled, 3, collapsed")
+	press(t, tt, "Settled, 3, collapsed")
+	wantTexts(t, tt, line+"collapsed")
+	wantNoTexts(t, tt, "Parser of")
+}
+
+// A query that finds nothing also ends the folds of the one before it.
+func TestInboxFoldsEndWithTheirQuery(t *testing.T) {
+	st, sh, tt := settledPhone(t, 2)
+	rows := func(query string) int {
+		sh.SearchQuery = query
+		return len(newInboxView(st, sh, tt.Now()).items)
+	}
+	all := rows("thread")
+	perHub(sh, newGroupsUI).foldsFor("thread")[newInboxView(st, sh, tt.Now()).items[0].group] = true
+	if folded := rows("thread"); folded != 1 || all != 3 {
+		t.Fatalf("%d rows, folded %d", all, folded)
+	}
+	rows("nothing has this")
+	if again := rows("thread"); again != all {
+		t.Errorf("%d rows after another query, want %d", again, all)
+	}
+}

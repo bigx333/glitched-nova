@@ -13,7 +13,6 @@ func TestDriveSyncMountRPC(t *testing.T) {
 	ctx := t.Context()
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agent := newConnectedClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 	cwd := initTempGitRepo(t)
 	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Sync", RootPath: cwd})
 	if err != nil {
@@ -23,6 +22,7 @@ func TestDriveSyncMountRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	agent := newAgentClient(t, srv, th.ID)
 	p := protocol.DriveSyncMountParams{ThreadID: th.ID}
 	info, err := cli.DriveSyncMount(ctx, p)
 	if err != nil || info.Mounted || info.Path != filepath.Join(cwd, ".nova", "drive", th.ID) {
