@@ -327,11 +327,11 @@ func renderPullComment(s *Shell, cm protocol.PullComment) {
 	})
 }
 
-// askPull asks before what a tap by mistake can't take back. The desktop,
+// askFirst asks before what a tap by mistake can't take back. The desktop,
 // where a scroll presses nothing, doesn't.
 // The yes counts for the hub it was asked on: another one can have the same
-// pull request.
-func askPull(st *state.AppState, title, body, yes string, danger bool, do func()) {
+// pull request or thread.
+func askFirst(st *state.AppState, title, body, yes string, danger bool, do func()) {
 	epoch := st.HubEpoch()
 	st.Modal = &state.ModalState{Kind: "confirm", Title: title, Body: body, ConfirmLabel: yes, Danger: danger, OnConfirm: func() {
 		if st.HubEpoch() != epoch {
@@ -365,7 +365,7 @@ func renderPullActions(st *state.AppState, ps *pullsUI, pr *protocol.PullRequest
 				if failed := pulls.SummarizeChecks(pr.Checks).Failed; failed > 0 {
 					body += fmt.Sprintf(" %d of its checks failed.", failed)
 				}
-				askPull(st, "Squash and merge?", body, "Merge", false, func() { ps.Merge(st, id) })
+				askFirst(st, "Squash and merge?", body, "Merge", false, func() { ps.Merge(st, id) })
 			})
 			if pr.Draft {
 				button("ready", "Mark Ready for Review", "checkmark", ButtonSecondary, busy, func() { ps.Do(st, id, pulls.Ready) })
@@ -373,7 +373,7 @@ func renderPullActions(st *state.AppState, ps *pullsUI, pr *protocol.PullRequest
 				button("draft", "Convert to Draft", "doc.text", ButtonSecondary, busy, func() { ps.Do(st, id, pulls.Draft) })
 			}
 			button("close", "Close PR", "xmark", ButtonDanger, busy, func() {
-				askPull(st, "Close this pull request?", name+"\n\nIt isn't merged. You can reopen it later.", "Close PR", true, func() { ps.Do(st, id, pulls.Close) })
+				askFirst(st, "Close this pull request?", name+"\n\nIt isn't merged. You can reopen it later.", "Close PR", true, func() { ps.Do(st, id, pulls.Close) })
 			})
 		case pr.State == protocol.PullStateClosed:
 			button("reopen", "Reopen PR", "arrow.clockwise", ButtonPrimary, busy, func() { ps.Do(st, id, pulls.Reopen) })

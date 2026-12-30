@@ -347,11 +347,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	compactThread := func() { st.CompactThread(threadID, ts.History.Reload) }
 
 	forkCurrentThread := func() {
-		forkThread(st, threadID, "")
+		ForkThread(st, threadID, "", st.OpenOrFocusThread)
 	}
 
 	rollbackCurrentThread := func(checkpointID string) {
-		rollbackThread(st, threadID, checkpointID, ts.History.Reload)
+		RollbackThread(st, threadID, checkpointID, ts.History.Reload)
 	}
 
 	root.Children(func() {
@@ -1687,7 +1687,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 								retryMessage(st, threadID, msgID)
 							}), revealFn)
 							hoverReveal(ghostAction("umsg-fork-"+msgID, "Fork from "+msgID, "Fork here", "", nil, func() {
-								forkThread(st, threadID, msgID)
+								ForkThread(st, threadID, msgID, st.OpenOrFocusThread)
 							}), revealFn).Tooltip("Fork thread from this message")
 						}
 
