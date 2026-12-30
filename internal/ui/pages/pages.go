@@ -579,7 +579,7 @@ func propRow(label string, value func()) {
 
 // propMenu builds the value of a property row as a quiet menu button: only
 // the value shows, and the accessible name keeps the "label: value" form.
-func propMenu(key, label string, display func() string, build func(m *ui.Menu), pal *ui.Memo[theme.Palette]) {
+func propMenu(key, label string, display func() string, build func(m *ui.Menu), pal *ui.Memo[theme.Palette]) ui.Element {
 	btn := theme.ButtonFrame(key, theme.ButtonGhost, theme.SizeDefault, false).
 		Style(s.Margin(0, 0, 0, -theme.Space8)).
 		Label(func() string { return label + ": " + display() })
@@ -588,6 +588,7 @@ func propMenu(key, label string, display func() string, build func(m *ui.Menu), 
 		theme.Body.Apply(ui.Text(display)).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.SingleLine(true))
 		theme.Icon("chevron.down", 10, s.Palette.TextMuted)
 	})
+	return btn
 }
 
 // detailSection builds a titled block of a detail view: a caption label with
