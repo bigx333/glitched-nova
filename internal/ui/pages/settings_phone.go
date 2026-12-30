@@ -223,8 +223,8 @@ func setKeepChosen(chosen *ui.Signal[int]) {
 		return
 	}
 	last := chosen.Peek()
-	ui.Effect(func() {
-		if i := chosen.Get(); i >= 0 {
+	ui.Watch(chosen.Get, func(i, _ int) {
+		if i >= 0 {
 			last = i
 		} else if last >= 0 {
 			chosen.Set(last)
