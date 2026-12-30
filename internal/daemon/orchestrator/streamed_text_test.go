@@ -92,6 +92,23 @@ func TestForkHasTheWholeReply(t *testing.T) {
 			eng.stopSession(t.Context(), as, true)
 			<-as.pumpDone
 		}},
+		{"session is evicted", "Before steer. More.", func(eng *Engine, as *activeSession) {
+			eng.evictAndCloseSession(as)
+			<-as.pumpDone
+		}},
+		{"session is replaced", "Before steer. More.", func(eng *Engine, as *activeSession) {
+			as.mu.Lock()
+			as.closed = true // The agent exits, and an interrupt starts the next turn.
+			as.mu.Unlock()
+			adapter, err := eng.registry.Get(as.providerID)
+			if err == nil {
+				_, err = eng.ensureSession(t.Context(), protocol.Thread{ID: as.threadID}, adapter, as.modelID, as.cwd, "", "", as.permissionMode)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			<-as.pumpDone
+		}},
 		{"split for a steer", "Before steer. More.", func(eng *Engine, as *activeSession) {
 			eng.handleProviderEvent(t.Context(), as, textEvent("api-msg-2", "Next."))
 		}},

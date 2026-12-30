@@ -2423,9 +2423,9 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	defer ended()
 	e.sessionsMu.Lock()
 	idle := e.sessions[thread.ID]
-	delete(e.sessions, thread.ID)
 	e.sessionsMu.Unlock()
 	if idle != nil {
+		e.removeSession(ctx, idle)
 		// The user asked for it, so whatever runs ends; what they allowed stays.
 		e.keepRights(idle)
 		if idle.ctrl != nil {
@@ -3526,7 +3526,6 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 		return false
 	}
 	retry := *as.resumeRetry
-	tid := as.threadID
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -3538,26 +3537,29 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 	as.mu.Unlock()
 
 	next := e.nextAttempt(as, said)
-	e.sessionsMu.Lock()
-	if e.sessions[tid] == as {
-		delete(e.sessions, tid)
-	}
-	e.sessionsMu.Unlock()
+	e.removeSession(context.Background(), as)
 	e.syncKeepAwake()
 
 	go e.retryTurnWithSession(as, retry, next)
 	return true
 }
 
+// removeSession takes as off its thread, if the thread still has it. Its last
+// text is stored first, while a fork still finds the session.
+func (e *Engine) removeSession(ctx context.Context, as *activeSession) {
+	e.flushStreamedText(ctx, as)
+	e.sessionsMu.Lock()
+	defer e.sessionsMu.Unlock()
+	if e.sessions[as.threadID] == as {
+		delete(e.sessions, as.threadID)
+	}
+}
+
 func (e *Engine) evictAndCloseSession(as *activeSession) {
 	if as == nil {
 		return
 	}
-	e.sessionsMu.Lock()
-	if e.sessions[as.threadID] == as {
-		delete(e.sessions, as.threadID)
-	}
-	e.sessionsMu.Unlock()
+	e.removeSession(context.Background(), as)
 	if as.ctrl != nil {
 		as.ctrl.Cancel()
 	}
@@ -3802,9 +3804,11 @@ func (e *Engine) ensureSessionAttempt(
 			unlockRetry()
 			return existing, nil
 		}
-		delete(e.sessions, thread.ID)
 	}
 	e.sessionsMu.Unlock()
+	if existing != nil {
+		e.removeSession(ctx, existing)
+	}
 	unlockRetry()
 
 	var priorSessionID string
@@ -4123,12 +4127,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 		as.awaitRelease(held)
 	}
 
-	e.flushStreamedText(ctx, as) // While a fork still finds the session.
-	e.sessionsMu.Lock()
-	if e.sessions[as.threadID] == as {
-		delete(e.sessions, as.threadID)
-	}
-	e.sessionsMu.Unlock()
+	e.removeSession(ctx, as)
 
 	if stillActive {
 		outcome, errMsg := e.whyTurnEnded(as, "aborted", "provider session exited unexpectedly")
@@ -6039,12 +6038,7 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 // stopSession interrupts the turn of as, or with teardown ends as itself.
 func (e *Engine) stopSession(ctx context.Context, as *activeSession, teardown bool) {
 	if teardown {
-		e.flushStreamedText(ctx, as) // While a fork still finds the session.
-		e.sessionsMu.Lock()
-		if e.sessions[as.threadID] == as {
-			delete(e.sessions, as.threadID)
-		}
-		e.sessionsMu.Unlock()
+		e.removeSession(ctx, as)
 		if as.ctrl != nil {
 			as.ctrl.Cancel()
 		}
