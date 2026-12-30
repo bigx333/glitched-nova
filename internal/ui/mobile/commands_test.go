@@ -79,16 +79,6 @@ func TestMobileSlashCommands(t *testing.T) {
 	if sh.DraftText != "" || len(be.asked(protocol.MethodThreadCompact)) != 1 {
 		t.Errorf("after a tap on /compact the draft is %q, asked %d times", sh.DraftText, len(be.asked(protocol.MethodThreadCompact)))
 	}
-	write("/rollback cp-7")
-	tap("Send message")
-	if len(be.asked(protocol.MethodThreadRollback)) != 0 || st.Modal == nil || !strings.Contains(st.Modal.Body, "checkpoint cp-7") {
-		t.Fatalf("/rollback doesn't ask first: %+v", st.Modal)
-	}
-	st.Modal.OnConfirm()
-	st.Modal = nil
-	if p := be.asked(protocol.MethodThreadRollback); sh.DraftText != "" || len(p) != 1 || p[0].(protocol.ThreadRollbackParams).CheckpointID != "cp-7" {
-		t.Errorf("/rollback cp-7 asks for %+v", p)
-	}
 	write("/clear")
 	tap("Send message")
 	if sh.DraftText != "" || len(be.sent) != 0 {
@@ -106,6 +96,15 @@ func TestMobileSlashCommands(t *testing.T) {
 		if got := be.sent[len(be.sent)-1].Text; got != want {
 			t.Errorf("%q sends %q", text, got)
 		}
+	}
+	write("/rollback cp-7")
+	tap("Send message")
+	if len(be.asked(protocol.MethodThreadRollback)) != 0 || st.Modal == nil || !strings.Contains(st.Modal.Body, "checkpoint cp-7") {
+		t.Fatalf("/rollback doesn't ask first: %+v", st.Modal)
+	}
+	st.Modal.OnConfirm()
+	if p := be.asked(protocol.MethodThreadRollback); sh.DraftText != "" || len(p) != 1 || p[0].(protocol.ThreadRollbackParams).CheckpointID != "cp-7" {
+		t.Errorf("/rollback cp-7 asks for %+v", p)
 	}
 }
 
