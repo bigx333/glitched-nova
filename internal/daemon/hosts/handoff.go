@@ -25,10 +25,9 @@ import (
 const (
 	// maxDirtyTransferBytes caps total dirty patch + untracked file transfer size (16 MiB).
 	maxDirtyTransferBytes = 16 << 20
-	// maxHandoffMessages caps how many recent conversation messages are included in the preamble.
-	maxHandoffMessages = 40
-	// maxHandoffPreambleBytes caps the handoff context preamble text length.
-	maxHandoffPreambleBytes = 32 * 1024
+	// maxHandoffConversationBytes caps the conversation in the first message of
+	// the new thread. One message gets at most half of it.
+	maxHandoffConversationBytes = 32 * 1024
 )
 
 type dirtyUntrackedFile struct {
@@ -195,7 +194,7 @@ func MoveThreadToHost(
 			return protocol.ThreadMoveHostResult{}, err
 		}
 	}
-	srcMessages, err := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
+	srcMessages, more, err := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
 	if err != nil {
 		return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: load source messages: %w", err)
 	}
@@ -287,7 +286,12 @@ func MoveThreadToHost(
 			warnings = append(warnings, pWarns...)
 		}
 
-		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
+		conversation, left := "", leftBehind(srcMessages, more, false)
+		if len(srcMessages) > 0 {
+			conversation = "The messages follow below."
+		}
+		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, conversation, left, params.IncludeDirtyPatch, patchApplied, warnings)
+		warnings = append(warnings, left...)
 		if _, merr := localStore.CreateMessage(ctx, protocol.Message{
 			ThreadID: targetThread.ID,
 			Role:     protocol.RoleSystem,
@@ -301,7 +305,7 @@ func MoveThreadToHost(
 				ThreadID:  targetThread.ID,
 				Role:      msg.Role,
 				Status:    firstNonEmpty(msg.Status, "complete"),
-				Text:      msg.Text,
+				Text:      movedText(msg),
 				Reasoning: msg.Reasoning,
 				Parts:     msg.Parts,
 				ModelID:   msg.ModelID,
@@ -352,7 +356,10 @@ func MoveThreadToHost(
 			warnings = append(warnings, pWarns...)
 		}
 
-		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
+		conversation, earlier, shortened := conversationExcerpt(srcMessages)
+		left := leftBehind(srcMessages, more || earlier, shortened)
+		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, conversation, left, params.IncludeDirtyPatch, patchApplied, warnings)
+		warnings = append(warnings, left...)
 		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, targetThread, protocol.MessageSendParams{
 			CommandID:      uuid.NewString(),
 			ThreadID:       targetThread.ID,
@@ -376,7 +383,7 @@ func MoveThreadToHost(
 
 	// 7. Archive source thread ONLY after destination thread has the conversation.
 	if params.ArchiveSource {
-		now, lerr := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
+		now, _, lerr := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
 		if lerr != nil || lastMessageID(now) != lastMessageID(srcMessages) {
 			warnings = append(warnings, "the old thread stays active, because it may have new messages that didn't go along")
 		} else if srcClient != nil {
@@ -697,28 +704,22 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 	return protocol.Thread{}, "", nil, fmt.Errorf("handoff: source thread %s not found", threadID)
 }
 
-func loadSourceMessages(ctx context.Context, localStore *store.Store, srcClient *client.Client, threadID string) ([]protocol.Message, error) {
+// loadSourceMessages returns the newest messages, oldest first, and whether
+// there are more before them.
+func loadSourceMessages(ctx context.Context, localStore *store.Store, srcClient *client.Client, threadID string) ([]protocol.Message, bool, error) {
+	p := protocol.MessageListParams{ThreadID: threadID, Limit: 500}
 	if srcClient != nil {
-		res, err := srcClient.MessageList(ctx, protocol.MessageListParams{
-			ThreadID: threadID,
-			Limit:    500,
-		})
+		res, err := srcClient.MessageList(ctx, p)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return res.Messages, nil
+		return res.Messages, res.HasMore, nil
 	}
 	if localStore == nil {
-		return nil, nil
+		return nil, false, nil
 	}
-	res, err := localStore.ListMessages(ctx, protocol.MessageListParams{
-		ThreadID: threadID,
-		Limit:    500,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return res.Messages, nil
+	res, err := localStore.ListMessages(ctx, p)
+	return res.Messages, res.HasMore, err
 }
 
 func matchProjectByRepoIdentity(ctx context.Context, localStore *store.Store, targetClient *client.Client, repoIdentity string) string {
@@ -1319,7 +1320,8 @@ func buildHandoffPreamble(
 	sourceHostID string,
 	srcThread protocol.Thread,
 	branch string,
-	messages []protocol.Message,
+	conversation string,
+	left []string,
 	requestedPatch bool,
 	patchApplied bool,
 	warnings []string,
@@ -1349,28 +1351,72 @@ func buildHandoffPreamble(
 		}
 	}
 
-	if len(messages) > 0 {
-		start := 0
-		if len(messages) > maxHandoffMessages {
-			start = len(messages) - maxHandoffMessages
+	if conversation != "" {
+		sb.WriteString("\n### Prior Conversation\n_Only what was written comes along. The steps of the agent are only in the old thread._\n\n")
+		for _, l := range left {
+			fmt.Fprintf(&sb, "_Note: %s._\n\n", l)
 		}
-		sb.WriteString("\n### Prior Conversation Summary\n")
-		if start > 0 {
-			fmt.Fprintf(&sb, "_(%d earlier messages omitted)_\n\n", start)
-		}
-		for _, m := range messages[start:] {
-			text := strings.TrimSpace(m.Text)
-			if text == "" {
-				continue
-			}
-			entry := fmt.Sprintf("**%s:** %s\n\n", m.Role, text)
-			if sb.Len()+len(entry) > maxHandoffPreambleBytes {
-				sb.WriteString("_(conversation truncated to handoff context limit)_\n")
-				break
-			}
-			sb.WriteString(entry)
-		}
+		sb.WriteString(conversation)
 	}
 
 	return strings.TrimSpace(sb.String())
+}
+
+// conversationExcerpt returns the newest messages that fit, oldest first, and
+// whether it left out earlier ones or shortened one.
+func conversationExcerpt(messages []protocol.Message) (excerpt string, earlier, shortened bool) {
+	var entries []string
+	room := maxHandoffConversationBytes
+	for _, m := range slices.Backward(messages) {
+		text := strings.TrimSpace(movedText(m))
+		if text == "" {
+			continue
+		}
+		who := fmt.Sprintf("**%s:** ", m.Role)
+		limit := min(maxHandoffConversationBytes/2, room-len(who)-2)
+		if len(text) > limit {
+			if limit < 1024 { // Too little to be of use.
+				earlier = true
+				break
+			}
+			text, shortened = shortenMiddle(text, limit), true
+		}
+		entries = append(entries, who+text)
+		room -= len(who) + len(text) + 2
+	}
+	slices.Reverse(entries)
+	return strings.Join(entries, "\n\n"), earlier, shortened
+}
+
+// movedText is what a message says in the new thread. Attachments don't move.
+func movedText(m protocol.Message) string {
+	if len(m.Attachments) == 0 {
+		return m.Text
+	}
+	names := make([]string, len(m.Attachments))
+	for i, a := range m.Attachments {
+		names[i] = a.Filename
+	}
+	return strings.TrimSpace(m.Text + "\n\n_(Attached, only in the old thread: " + strings.Join(names, ", ") + ")_")
+}
+
+func shortenMiddle(text string, limit int) string {
+	const cut = "\n\n_(The middle of this message is left out here. All of it is in the old thread.)_\n\n"
+	half := (limit - len(cut)) / 2
+	return strings.ToValidUTF8(text[:half], "") + cut + strings.ToValidUTF8(text[len(text)-half:], "")
+}
+
+// leftBehind says what of the conversation is only in the old thread.
+func leftBehind(messages []protocol.Message, earlier, shortened bool) []string {
+	var left []string
+	if earlier {
+		left = append(left, "earlier messages are only in the old thread")
+	}
+	if shortened {
+		left = append(left, "a long message was shortened, and all of it is only in the old thread")
+	}
+	if slices.ContainsFunc(messages, func(m protocol.Message) bool { return len(m.Attachments) > 0 }) {
+		left = append(left, "attachments are only in the old thread")
+	}
+	return left
 }
