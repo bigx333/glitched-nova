@@ -42,6 +42,8 @@ type Registry struct {
 	adapters    map[string]ProviderAdapter
 	probes      map[string]protocol.ProviderInfo
 	flags       map[string]modelFlagOverride // key: providerID + "\x00" + modelID
+	flagMu      sync.Mutex                   // one change of flags at a time, saved and applied
+	saveFlags   func(protocol.ProviderSetModelFlagsParams) error
 	inFlight    *refreshFlight
 	cachePath   string
 	cacheLoaded bool
@@ -462,15 +464,38 @@ func (r *Registry) Models(ctx context.Context, driverID string) ([]protocol.Mode
 	return all, nil
 }
 
+// KeepModelFlags applies the flags that were saved before, also those of
+// providers that aren't registered, and has save keep each later change.
+func (r *Registry) KeepModelFlags(saved []protocol.ProviderSetModelFlagsParams, save func(protocol.ProviderSetModelFlagsParams) error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.saveFlags = save
+	for _, p := range saved {
+		r.flags[p.ProviderID+"\x00"+p.ModelID] = modelFlagOverride{enabled: p.Enabled, favorite: p.Favorite}
+	}
+}
+
 // SetModelFlags updates local enabled/favorite overrides for a provider model.
+// Nothing changes if they can't be saved.
 func (r *Registry) SetModelFlags(providerID, modelID string, enabled, favorite *bool) error {
 	providerID = strings.TrimSpace(providerID)
 	modelID = strings.TrimSpace(modelID)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, ok := r.adapters[providerID]; !ok {
+	r.flagMu.Lock()
+	defer r.flagMu.Unlock()
+	r.mu.RLock()
+	_, ok := r.adapters[providerID]
+	save := r.saveFlags
+	r.mu.RUnlock()
+	if !ok {
 		return fmt.Errorf("%w: %s", ErrUnknownProvider, providerID)
 	}
+	if save != nil {
+		if err := save(protocol.ProviderSetModelFlagsParams{ProviderID: providerID, ModelID: modelID, Enabled: enabled, Favorite: favorite}); err != nil {
+			return fmt.Errorf("save the marks of %s: %w", modelID, err)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	key := providerID + "\x00" + modelID
 	ov := r.flags[key]
 	if enabled != nil {

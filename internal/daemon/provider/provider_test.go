@@ -1883,6 +1883,15 @@ func TestMockAdapterAndRegistry(t *testing.T) {
 		t.Fatalf("unexpected flagged models: %+v err=%v", models, err)
 	}
 
+	// A change that can't be saved isn't made, so that the caller hears of it.
+	reg.KeepModelFlags(nil, func(protocol.ProviderSetModelFlagsParams) error { return errors.New("disk full") })
+	if err := reg.SetModelFlags(MockDriverID, "mock-sonnet", &tr, &f); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("SetModelFlags without a place to save: %v", err)
+	}
+	if models, err := reg.Models(context.Background(), MockDriverID); err != nil || len(models) != 1 || models[0].Enabled || !models[0].Favorite {
+		t.Fatalf("models after a failed save: %+v err=%v", models, err)
+	}
+
 	ad, err := reg.Get(MockDriverID)
 	if err != nil {
 		t.Fatalf("Registry.Get(mock): %v", err)

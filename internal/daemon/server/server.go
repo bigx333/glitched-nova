@@ -386,6 +386,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.DataDir != "" && reg != nil {
 		reg.SetCachePath(filepath.Join(cfg.DataDir, "provider-models-cache.json"))
 		providersLoadedFromCache = reg.LoadCache()
+		marks, err := st.ModelMarks(context.Background())
+		if err != nil {
+			slog.Error("load the favorite and hidden models", "err", err)
+		}
+		reg.KeepModelFlags(marks, func(p protocol.ProviderSetModelFlagsParams) error {
+			return st.MarkModel(context.Background(), p)
+		})
 	}
 	gitRunner := cfg.Git
 	if gitRunner == nil {
