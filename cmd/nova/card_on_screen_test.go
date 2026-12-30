@@ -31,7 +31,7 @@ func (a *cardApp) fill(st *state.AppState, b *clientBackend) {
 	st.Threads = []protocol.Thread{st.Captains[0], {ID: "crew", CaptainID: "cap", Title: "Painter"}, {ID: "alone", Title: "Alone"}}
 }
 
-func (a *cardApp) send(threadID, id string, status protocol.RequestStatus) {
+func (a *cardApp) send(threadID, id string, status protocol.RuntimeRequestStatus) {
 	ev := protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
 		Kind: protocol.DeltaRuntimeRequest, ThreadID: threadID, RuntimeRequest: &protocol.RuntimeRequestDelta{Request: protocol.RuntimeRequest{
 			ID: id, ThreadID: threadID, Kind: protocol.RequestKindPermission, Status: status, Title: id, CreatedAt: time.Now()}},
@@ -110,7 +110,7 @@ func TestNoNotificationForTheCardOnTheDesktop(t *testing.T) {
 	st, last, inFront := state.NewAppState(nil), "", true
 	a := &cardApp{T: t, told: func(bool) string { defer func() { last = "" }(); return last }}
 	a.fill(st, newClientBackend(nil))
-	st.VisualRuntime = visuals.NewRuntime()
+	st.VisualRuntime = visuals.NewRuntime(visuals.RuntimeConfig{})
 	st.Preferences.SystemNotifications = true
 	a.b.SetNotifyFunc(func(_, subtitle, _, _ string) { last = subtitle })
 	a.b.setInFront(func() bool { return inFront })
