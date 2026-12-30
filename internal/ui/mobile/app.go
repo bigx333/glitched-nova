@@ -2113,7 +2113,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 					}
 				})
 				if latest.ActionLabel != "" && latest.OnAction != nil {
-					Button("mobile-toast-action", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: latest.ActionLabel}).OnClick(func() {
+					Button("mobile-toast-action", ButtonSpec{Variant: ButtonTonal, Compact: true, Label: latest.ActionLabel}).OnClick(func() {
 						st.DismissToast(latest.ID)
 						latest.OnAction()
 					})
