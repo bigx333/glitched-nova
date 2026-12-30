@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -153,29 +154,58 @@ func (s *AppState) SavePreferences(prefs protocol.AppPreferences) { s.SavePrefer
 
 // SavePreferencesThen saves prefs and tells done how it went, on the UI
 // thread. A failure is always said; what was chosen stays, and goes with the
-// next save.
+// next save. The hub shown now gets it, or none if another one is shown before
+// it is sent; done isn't told after such a switch.
 func (s *AppState) SavePreferencesThen(prefs protocol.AppPreferences, done func(error)) {
 	if s == nil || s.Backend == nil {
 		return
 	}
-	prefs = *clonePreferences(prefs)
-	if s.Window() == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		s.prefsSeq.Add(1)
-		_, err := s.Backend.UpdateSettings(ctx, prefs)
-		s.prefsSeq.Add(1)
-		s.preferencesSaved(prefs, err, done)
+	if s.prefsAwaited {
+		s.preferencesSaved(s.newPrefsSave(prefs, done), fmt.Errorf("the hub's settings are not loaded yet: %w", ErrBackendUnavailable))
+		return
+	}
+	if s.Window() == nil && s.asyncDispatch == nil {
+		save := s.newPrefsSave(prefs, done)
+		s.preferencesSaved(save, s.savePreferencesNow(save))
 		return
 	}
 	s.enqueuePreferencesSave(prefs, done)
 }
 
-func (s *AppState) preferencesSaved(prefs protocol.AppPreferences, err error, done func(error)) {
+// prefsSave is a save for one hub. After a switch to another it neither goes
+// there nor says anything.
+type prefsSave struct {
+	prefs protocol.AppPreferences
+	hub   Backend
+	epoch uint64
+	done  []func(error)
+}
+
+func (s *AppState) newPrefsSave(prefs protocol.AppPreferences, done func(error)) *prefsSave {
+	save := &prefsSave{prefs: *clonePreferences(prefs), hub: s.PinHub(), epoch: s.HubEpoch()}
+	if done != nil {
+		save.done = []func(error){done}
+	}
+	return save
+}
+
+func (s *AppState) savePreferencesNow(save *prefsSave) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s.prefsSeq.Add(1)
+	defer s.prefsSeq.Add(1)
+	_, err := save.hub.UpdateSettings(ctx, save.prefs)
+	return err
+}
+
+func (s *AppState) preferencesSaved(save *prefsSave, err error) {
+	if save.epoch != s.HubEpoch() {
+		return
+	}
 	switch {
 	case err == nil:
-		s.hubPrefs = &prefs
-	case done != nil || !errors.Is(err, ErrBackendUnavailable):
+		s.hubPrefs = &save.prefs
+	case len(save.done) > 0 || !errors.Is(err, ErrBackendUnavailable):
 		// Without a hub, a change of the window's layout isn't worth a word.
 		why := err.Error()
 		var rpc *protocol.RPCError
@@ -184,17 +214,18 @@ func (s *AppState) preferencesSaved(prefs protocol.AppPreferences, err error, do
 		}
 		s.PushToast(ToastError, "Settings not saved", why)
 	}
-	if done != nil {
+	for _, done := range save.done {
 		done(err)
 	}
 }
 
 func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences, done func(error)) {
+	save := s.newPrefsSave(prefs, done)
 	s.prefsSaveMu.Lock()
-	s.pendingPrefs = &prefs
-	if done != nil {
-		s.pendingPrefsDone = append(s.pendingPrefsDone, done)
+	if was := s.pendingPrefs; was != nil && was.epoch == save.epoch {
+		save.done = append(was.done, save.done...)
 	}
+	s.pendingPrefs = save
 	if s.prefsSaving {
 		s.prefsSaveMu.Unlock()
 		return
@@ -205,8 +236,8 @@ func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences, done fu
 	go func() {
 		for {
 			s.prefsSaveMu.Lock()
-			next, waiting := s.pendingPrefs, s.pendingPrefsDone
-			s.pendingPrefs, s.pendingPrefsDone = nil, nil
+			next := s.pendingPrefs
+			s.pendingPrefs = nil
 			if next == nil {
 				s.prefsSaving = false
 				s.prefsSaveMu.Unlock()
@@ -214,22 +245,12 @@ func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences, done fu
 			}
 			s.prefsSaveMu.Unlock()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			s.prefsSeq.Add(1)
-			_, err := s.Backend.UpdateSettings(ctx, *next)
-			s.prefsSeq.Add(1)
-			cancel()
-			s.Dispatch(func() {
-				var all func(error)
-				if len(waiting) > 0 {
-					all = func(err error) {
-						for _, done := range waiting {
-							done(err)
-						}
-					}
-				}
-				s.preferencesSaved(*next, err, all)
-			})
+			err := s.savePreferencesNow(next)
+			dispatch := s.Dispatch
+			if s.asyncDispatch != nil {
+				dispatch = s.asyncDispatch
+			}
+			dispatch(func() { s.preferencesSaved(next, err) })
 		}
 	}()
 }

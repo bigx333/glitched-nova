@@ -9,6 +9,7 @@ import (
 
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func TestSubagentPublicationAndStack(t *testing.T) {
@@ -18,7 +19,7 @@ func TestSubagentPublicationAndStack(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "git-stub")
 	record := filepath.Join(t.TempDir(), "pushed")
 	t.Setenv("NOVA_TEST_PUSH", record)
-	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+	testscript.Write(t, bin, `#!/bin/sh
 case "$1" in
 ls-remote)
  printf '%s\trefs/heads/main\n' "$(git rev-parse refs/heads/main)"
@@ -30,9 +31,7 @@ push)
  exit 0;;
 esac
 exec git "$@"
-`), 0700); err != nil {
-		t.Fatal(err)
-	}
+`)
 	e.git = git.NewRunner(git.WithGitBinary(bin))
 	e.worktrees = git.NewWorktreeManager(e.git, t.TempDir(), "")
 	run := func(dir string, args ...string) string {
