@@ -172,32 +172,28 @@ func (p *Pages) renderDriveMemoryTab(st *state.AppState) {
 		hairlineV()
 
 		// Right side detail panel with inline Markdown editor + live preview
-		ui.DynamicOn(func() string {
+		ui.DynamicOn(func() *memory.Draft {
 			st.Track(state.DomainData)
-			sel := ms.SelectedID.Get()
-			for i := range st.MemoryTopics {
-				if st.MemoryTopics[i].ID == sel {
-					return sel
-				}
+			if t := memory.Find(st, ms.SelectedID.Get()); t != nil {
+				return ms.Draft(st, *t)
 			}
-			return ""
-		}, func(selID string) {
-			if selID == "" {
+			return nil
+		}, func(draft *memory.Draft) {
+			if draft == nil {
 				theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "brain", Title: "Select a memory topic", Body: "Inspect, edit, forget, or restore local agent memory files."})
 				return
 			}
-			p.renderMemoryDetail(st, ms, selID, pal)
+			p.renderMemoryDetail(st, ms, ms.SelectedID.Peek(), draft, pal)
 		})
 	})
 }
 
-func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid string, pal *ui.Memo[theme.Palette]) {
+func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid string, draft *memory.Draft, pal *ui.Memo[theme.Palette]) {
 	findTopic := func() *protocol.MemoryTopic { return memory.Find(st, tid) }
 	topic := findTopic()
 	if topic == nil {
 		return
 	}
-	draft := ms.Draft(*topic)
 
 	ui.Column().Key("mem-detail-"+tid).Style(style.Grow(1), style.Height(style.Fill), style.Background(func() style.Color { return pal.Get().Panel }), style.Overflow(style.Clip)).Children(func() {
 		// Action header
@@ -227,12 +223,10 @@ func (p *Pages) renderMemoryDetail(st *state.AppState, ms *memoryPageState, tid 
 				}, func() {
 					subtleActionButton("mem-restore-btn", "arrow.clockwise", "Undo / Restore", false, func() {
 						ms.SetForgotten(st, tid, false)
-						st.PushToast(state.ToastSuccess, "Memory restored", topic.Title)
 					})
 				}, func() {
 					subtleActionButton("mem-forget-btn", "trash", "Forget", true, func() {
 						ms.SetForgotten(st, tid, true)
-						st.PushToast(state.ToastInfo, "Memory forgotten", "Enable 'Show forgotten' to undo/restore.")
 					})
 				})
 				primaryActionButton("mem-save-btn", "checkmark", "Save", func() {

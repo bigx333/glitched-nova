@@ -88,7 +88,7 @@ func memoryRows(st *state.AppState, ms *memoryUI, c *ui.Context) []memoryRow {
 		}
 		out[i] = memoryRow{
 			id: t.ID, title: nonEmpty(t.Title, t.File), text: nonEmpty(t.Description, t.File), meta: where + " · " + shortAgo(c.Now(), t.UpdatedAt),
-			forgotten: t.Forgotten, edited: ms.Edited(t.ID), first: i == 0, last: i == len(topics)-1,
+			forgotten: t.Forgotten, edited: ms.Edited(st, t.ID), first: i == 0, last: i == len(topics)-1,
 		}
 	}
 	return out
@@ -248,7 +248,7 @@ func renderMemoryTopic(st *state.AppState, s *Shell, ms *memoryUI, id string) {
 	ui.DynamicOn(func() *memory.Draft {
 		_ = st.Track(state.DomainData)
 		if t := memory.Find(st, id); t != nil {
-			return ms.Draft(*t)
+			return ms.Draft(st, *t)
 		}
 		return nil
 	}, func(d *memory.Draft) {
@@ -273,12 +273,11 @@ func renderMemoryTopic(st *state.AppState, s *Shell, ms *memoryUI, id string) {
 				})
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainData)
-					busy, edited := ms.Busy(id)(), d.Edited()
+					busy, edited := ms.Busy(st, id)(), d.Edited()
 					if edited {
 						Button("mobile-memory-discard", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Discard", Disabled: busy}).OnClick(func() {
 							st.Confirm("Discard your changes?", "What you wrote in this topic is lost.", "Discard", func() {
-								gone := d.IsNew
-								if ms.Discard(st, id); gone && s.Page == (PageRef{memoryPage, id}) {
+								if ms.Discard(st, id); memory.Find(st, id) == nil && s.Page == (PageRef{memoryPage, id}) {
 									s.goBack(st)
 								}
 							})
@@ -367,14 +366,9 @@ func renderMemoryFacts(st *state.AppState, s *Shell, ms *memoryUI, d *memory.Dra
 	if t.Forgotten {
 		label, icon, tone = "Restore", "arrow.clockwise", theme.ToneNeutral
 	}
-	forgotten, name, busy := t.Forgotten, t.Title, ms.Busy(id)()
+	forgotten, busy := t.Forgotten, ms.Busy(st, id)()
 	Button("mobile-memory-forget", ButtonSpec{Variant: ButtonTonal, Tone: tone, Icon: icon, Label: label, Disabled: busy}).Style(style.Width(style.Fill)).OnClick(func() {
 		mygo.Haptics.Light()
 		ms.SetForgotten(st, id, !forgotten)
-		if forgotten {
-			st.PushToast(state.ToastSuccess, "Memory restored", name)
-		} else {
-			st.PushToast(state.ToastInfo, "Memory forgotten", "\"Show forgotten\" in the list has it, to restore.")
-		}
 	})
 }

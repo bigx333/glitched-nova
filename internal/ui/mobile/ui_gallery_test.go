@@ -353,7 +353,7 @@ func memoryScenes() []mobileScene {
 			}})
 		}
 		edit := func(g *mobileGallery) {
-			g.sh.memory.Draft(g.st.MemoryTopics[0]).Title.Set("Go and MyGo coding style, changed")
+			g.sh.memory.Draft(g.st, g.st.MemoryTopics[0]).Title.Set("Go and MyGo coding style, changed")
 		}
 		scene("list", "", nil)
 		scene("list-all", "", func(g *mobileGallery) { g.sh.memory.ShowForgotten.Set(true); edit(g); g.st.Notify() })

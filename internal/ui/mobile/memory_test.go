@@ -10,12 +10,13 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/memory"
 	"glitched-nova/internal/ui/state"
 )
 
 func phoneTopics(now time.Time, project string) []protocol.MemoryTopic {
 	topic := func(id string, scope protocol.MemoryScope, title, desc string, age time.Duration) protocol.MemoryTopic {
-		t := protocol.MemoryTopic{ID: id, Scope: scope, File: id + ".md", Title: title, Description: desc, Body: "## " + title + "\n\n- Keep it **short**\n- Run `go test ./...` first\n", UpdatedAt: now.Add(-age)}
+		t := protocol.MemoryTopic{ID: id, Scope: scope, File: id + ".md", Title: title, Description: desc, Body: "## " + title + "\n\n- Keep it **short**\n- Run `go test ./...` first\n", CreatedAt: now.Add(-age), UpdatedAt: now.Add(-age)}
 		if scope != protocol.MemoryScopeUser {
 			t.ProjectID = project
 		}
@@ -59,7 +60,7 @@ func (h *phoneMemoryHub) Call(ctx context.Context, method string, params, result
 		t = h.topics[p.ID]
 		t.Forgotten = method == protocol.MethodMemoryForget
 	}
-	t.UpdatedAt = time.Now()
+	t.CreatedAt, t.UpdatedAt = time.Now(), time.Now()
 	h.topics[t.ID] = t
 	return copyJSON(t, result)
 }
@@ -118,7 +119,7 @@ func TestPhoneMemoryTopicIsEdited(t *testing.T) {
 	open("m1")
 	wantTexts(t, tt, "Memory topic", "m1.md", "User")
 	wantNoTexts(t, tt, "Discard")
-	d := sh.memory.Draft(st.MemoryTopics[0])
+	d := sh.memory.Draft(st, st.MemoryTopics[0])
 	d.Body.Set("# Mine")
 	advanceFrames(tt, 300*time.Millisecond)
 
@@ -156,12 +157,12 @@ func TestPhoneMemoryTopicIsEdited(t *testing.T) {
 	}
 
 	open("m1")
-	sh.memory.Draft(theirs).Title.Set("Gone soon")
+	sh.memory.Draft(st, theirs).Title.Set("Gone soon")
 	advanceFrames(tt, 300*time.Millisecond)
 	press(t, tt, "Discard")
 	tapByLabel(t, tt, "Discard")
 	advanceFrames(tt, time.Second)
-	if sh.memory.Edited("m1") {
+	if sh.memory.Edited(st, "m1") {
 		t.Error("the edit was not discarded")
 	}
 }
@@ -208,7 +209,7 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 	made := sh.Page.ID
 	sh.openPage(memoryPage, "m1")
 	advanceFrames(tt, 300*time.Millisecond)
-	sh.memory.Draft(st.MemoryTopics[slices.IndexFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == "m1" })]).Body.Set("mine")
+	sh.memory.Draft(st, st.MemoryTopics[slices.IndexFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == "m1" })]).Body.Set("mine")
 	advanceFrames(tt, 300*time.Millisecond)
 	was := sh.memory
 	toNext := func() {
@@ -232,7 +233,35 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 	if sh.memory == was || slices.ContainsFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == made }) {
 		t.Error("the next hub has a topic that was being made on the last one")
 	}
-	if !sh.memory.Edited("m1") || !sh.memory.Edited(made) {
+	if !sh.memory.Edited(st, "m1") || !sh.memory.Edited(st, made) {
 		t.Error("what was typed is gone")
+	}
+}
+
+// What was typed about a topic that is gone can still be saved.
+func TestPhoneMemoryTopicIsRemovedMeanwhile(t *testing.T) {
+	hub, st, sh, tt := memoryPhone(t)
+	sh.openPage(memoryPage, "m1")
+	advanceFrames(tt, 300*time.Millisecond)
+	sh.memory.Draft(st, st.MemoryTopics[0]).Body.Set("mine")
+	delete(hub.topics, "m1")
+	st.MemoryTopics = phoneTopics(time.Now(), "one")[1:]
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Save")
+	press(t, tt, "Replace")
+	if hub.topics["m1"].Body != "mine" {
+		t.Fatalf("saved %+v; %q", hub.topics["m1"], tt.Texts())
+	}
+	sh.memory.Draft(st, *memory.Find(st, "m1")).Body.Set("mine again")
+	delete(hub.topics, "m1")
+	st.MemoryTopics = phoneTopics(time.Now(), "one")[1:]
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Discard")
+	st.Modal.OnConfirm()
+	advanceFrames(tt, 300*time.Millisecond)
+	if memory.Find(st, "m1") != nil || sh.Page.ID != "" {
+		t.Errorf("after Discard the page is %+v", sh.Page)
 	}
 }

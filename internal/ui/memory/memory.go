@@ -24,9 +24,18 @@ type State struct {
 	Search        *ui.Signal[string]
 
 	SelectedID *ui.Signal[string]
-	drafts     map[string]*Draft // By topic.
-	sending    state.InFlight
+	drafts     map[draftKey]*Draft
+	sending    state.InFlight // By sendKey.
+	epoch      uint64         // Of the hub that SelectedID is about.
 }
+
+// draftKey names what a draft is about. Two hubs can have a topic of the same ID,
+// as that of a plain Markdown file is made from its name.
+type draftKey struct{ hub, topic string }
+
+func keyFor(st *state.AppState, id string) draftKey { return draftKey{st.ActiveHub.ID, id} }
+
+func sendKey(st *state.AppState, id string) string { return st.ActiveHub.ID + "\x00" + id }
 
 func New() *State {
 	return &State{
@@ -50,13 +59,26 @@ type Draft struct {
 	Title, Desc, Body *ui.Signal[string]
 	Project           *ui.Signal[string]
 	base              protocol.MemoryTopic // The topic that the edit began from.
-	IsNew             bool                 // The hub doesn't have it yet.
-	hub               string               // Where a new one was made.
+	IsNew             bool                 // As far as is known, the hub doesn't have it.
+	// sent is what was saved of a new one without hearing that it arrived. The
+	// hub may have any of it.
+	sent []protocol.MemoryTopic
 }
 
-func (d *Draft) modified() bool {
-	return d.Title.Peek() != d.base.Title || d.Desc.Peek() != d.base.Description || d.Body.Peek() != d.base.Body
+func (d *Draft) modified() bool { return !d.is(d.base) }
+
+func (d *Draft) is(t protocol.MemoryTopic) bool {
+	return d.Title.Peek() == t.Title && d.Desc.Peek() == t.Description && d.Body.Peek() == t.Body
 }
+
+// sameTopic reports whether a and b say the same. The hub trims what it keeps.
+func sameTopic(a, b protocol.MemoryTopic) bool {
+	same := func(a, b string) bool { return strings.TrimSpace(a) == strings.TrimSpace(b) }
+	return same(a.Title, b.Title) && same(a.Description, b.Description) && same(a.Body, b.Body) && a.Scope == b.Scope && a.ProjectID == b.ProjectID
+}
+
+// onlyHere reports whether t is in the list for its draft alone, not from the hub.
+func onlyHere(t protocol.MemoryTopic) bool { return t.CreatedAt.IsZero() }
 
 // Edited is whether d has something to save, for a view that follows it.
 func (d *Draft) Edited() bool {
@@ -65,15 +87,18 @@ func (d *Draft) Edited() bool {
 }
 
 // Edited reports whether the topic id has something to save.
-func (m *State) Edited(id string) bool {
-	d := m.drafts[id]
+func (m *State) Edited(st *state.AppState, id string) bool {
+	d := m.drafts[keyFor(st, id)]
 	return d != nil && d.Edited()
 }
 
 // follow takes over what the hub has, unless something was typed: then the
 // text stays with the topic it began from, so that saving notices the other.
 func (d *Draft) follow(t protocol.MemoryTopic) {
-	if d.IsNew || d.modified() {
+	if d.IsNew {
+		d.arrived(t)
+	}
+	if d.modified() {
 		return
 	}
 	d.base = t
@@ -82,15 +107,35 @@ func (d *Draft) follow(t protocol.MemoryTopic) {
 	d.Body.Set(t.Body)
 }
 
-// Draft returns what is being edited of topic t.
-func (m *State) Draft(t protocol.MemoryTopic) *Draft {
-	if m.drafts == nil {
-		m.drafts = make(map[string]*Draft)
+// arrived has d begin from t, which the hub has of it by now. If t is none of
+// what was sent, somebody changed it, and saving what was typed since asks.
+func (d *Draft) arrived(t protocol.MemoryTopic) {
+	d.IsNew = false
+	if len(d.sent) > 0 {
+		d.base = d.sent[0]
 	}
-	d := m.drafts[t.ID]
+	for _, sent := range d.sent {
+		if sameTopic(sent, t) {
+			if d.base = t; d.is(sent) {
+				d.Title.Set(t.Title)
+				d.Desc.Set(t.Description)
+				d.Body.Set(t.Body)
+			}
+		}
+	}
+	d.sent = nil
+}
+
+// Draft returns what is being edited of topic t of the hub in use.
+func (m *State) Draft(st *state.AppState, t protocol.MemoryTopic) *Draft {
+	if m.drafts == nil {
+		m.drafts = make(map[draftKey]*Draft)
+	}
+	key := keyFor(st, t.ID)
+	d := m.drafts[key]
 	if d == nil {
 		d = &Draft{Title: ui.NewSignal(t.Title), Desc: ui.NewSignal(t.Description), Body: ui.NewSignal(t.Body), Project: ui.NewSignal(t.ProjectID), base: t}
-		m.drafts[t.ID] = d
+		m.drafts[key] = d
 	}
 	return d
 }
@@ -127,10 +172,15 @@ func setTopic(st *state.AppState, t protocol.MemoryTopic) {
 }
 
 // Busy reports whether the topic id is being saved, forgotten or restored.
-func (m *State) Busy(id string) func() bool { return m.sending.Has(id) }
+func (m *State) Busy(st *state.AppState, id string) func() bool {
+	return m.sending.Has(sendKey(st, id))
+}
 
 // Save saves d as the topic id. force replaces whatever is there.
 func (m *State) Save(st *state.AppState, id string, d *Draft, force bool) {
+	if m.Busy(st, id)() {
+		return
+	}
 	if d.IsNew && d.base.Scope != protocol.MemoryScopeUser && !slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == d.base.ProjectID }) {
 		d.SetProject(st, st.LikelyProject(anyProject, "", "")) // Its project is gone.
 	}
@@ -150,10 +200,35 @@ func (m *State) Save(st *state.AppState, id string, d *Draft, force bool) {
 	if !d.IsNew && !force {
 		params.BaseUpdatedAt = &d.base.UpdatedAt
 	}
+	unsure := d.IsNew && len(d.sent) > 0
+	if d.IsNew {
+		d.sent = append(d.sent, sent)
+	}
 	var saved protocol.MemoryTopic
-	m.sending.RunOnHub(st, id, func(ctx context.Context, hub state.Backend) error {
+	var there *protocol.MemoryTopic // What arrived of an earlier save.
+	m.sending.RunOnHub(st, sendKey(st, id), func(ctx context.Context, hub state.Backend) error {
+		if unsure {
+			var all protocol.MemoryListResult
+			if err := hub.Call(ctx, protocol.MethodMemoryList, protocol.MemoryListParams{IncludeForgotten: true}, &all); err != nil {
+				return err
+			}
+			if i := slices.IndexFunc(all.Topics, func(t protocol.MemoryTopic) bool { return t.ID == id }); i >= 0 {
+				there = &all.Topics[i]
+				return nil
+			}
+		}
 		return hub.Call(ctx, protocol.MethodMemorySave, params, &saved)
 	}, func(err error) {
+		if there != nil {
+			d.follow(*there)
+			setTopic(st, *there)
+			if d.modified() {
+				m.Save(st, id, d, false)
+			} else {
+				st.PushToast(state.ToastSuccess, "Memory saved", there.Title)
+			}
+			return
+		}
 		if state.IsConflict(err) {
 			st.Modal = &state.ModalState{
 				Kind:         "confirm",
@@ -165,10 +240,10 @@ func (m *State) Save(st *state.AppState, id string, d *Draft, force bool) {
 				AltLabel:     "Keep Both",
 				OnAlt: func() {
 					mine := newTopic(st, sent.Scope, sent.ProjectID)
-					mine.Title, mine.Description, mine.Body = sent.Title+" (my version)", sent.Description, sent.Body
+					mine.Title, mine.Description, mine.Body = d.Title.Peek()+" (my version)", d.Desc.Peek(), d.Body.Peek()
 					m.add(st, mine)
-					delete(m.drafts, id) // Shows what the hub has.
-					m.Save(st, mine.ID, m.Draft(mine), false)
+					m.drop(st, id) // Shows what the hub has.
+					m.Save(st, mine.ID, m.Draft(st, mine), false)
 				},
 			}
 			st.Touch(state.DomainModal)
@@ -181,7 +256,7 @@ func (m *State) Save(st *state.AppState, id string, d *Draft, force bool) {
 		if saved.ID == "" {
 			saved = sent
 		}
-		d.IsNew = false
+		d.IsNew, d.sent = false, nil
 		// What was typed since stays, as an edit of what was saved.
 		if d.Title.Peek() == sent.Title && d.Desc.Peek() == sent.Description && d.Body.Peek() == sent.Body {
 			d.Title.Set(saved.Title)
@@ -201,14 +276,13 @@ func newTopic(st *state.AppState, scope protocol.MemoryScope, projectID string) 
 	for n := len(st.MemoryTopics) + 1; file == "" || slices.ContainsFunc(st.MemoryTopics, func(t protocol.MemoryTopic) bool { return t.File == file }); n++ {
 		file = fmt.Sprintf("topic-%d.md", n)
 	}
-	return protocol.MemoryTopic{ID: fmt.Sprintf("mem-%d", now.UnixNano()), Scope: scope, ProjectID: projectID, File: file, CreatedAt: now, UpdatedAt: now}
+	return protocol.MemoryTopic{ID: fmt.Sprintf("mem-%d", now.UnixNano()), Scope: scope, ProjectID: projectID, File: file, UpdatedAt: now}
 }
 
 // add shows a topic that the hub doesn't have yet.
 func (m *State) add(st *state.AppState, t protocol.MemoryTopic) {
 	st.MemoryTopics = append([]protocol.MemoryTopic{t}, st.MemoryTopics...)
-	d := m.Draft(t)
-	d.IsNew, d.hub = true, st.ActiveHub.ID
+	m.Draft(st, t).IsNew = true
 	m.SelectedID.Set(t.ID)
 	st.Touch(state.DomainData)
 }
@@ -268,19 +342,28 @@ func Find(st *state.AppState, id string) *protocol.MemoryTopic {
 	return nil
 }
 
-// Keep has the edits follow the hub until something is typed, and a topic that
-// the hub doesn't have yet stay in the list when that is read again.
+// Keep has the edits follow the hub until something is typed. What the hub
+// doesn't have yet, or no longer, stays in the list while it has unsaved edits.
 func (m *State) Keep(st *state.AppState) {
+	if epoch := st.HubEpoch(); epoch != m.epoch {
+		m.epoch = epoch
+		m.SelectedID.Set("")
+	}
 	listed := make(map[string]bool, len(st.MemoryTopics))
 	for _, t := range st.MemoryTopics {
 		listed[t.ID] = true
-		if d := m.drafts[t.ID]; d != nil {
-			d.follow(t)
+		if d := m.drafts[keyFor(st, t.ID)]; d != nil && !(d.IsNew && onlyHere(t)) {
+			was := d.IsNew
+			if d.follow(t); was {
+				st.Touch(state.DomainData)
+			}
 		}
 	}
-	for id, d := range m.drafts {
-		if d.IsNew && !listed[id] && d.hub == st.ActiveHub.ID {
-			st.MemoryTopics = append([]protocol.MemoryTopic{d.base}, st.MemoryTopics...)
+	for key, d := range m.drafts {
+		if key.hub == st.ActiveHub.ID && !listed[key.topic] && (d.IsNew || d.modified()) {
+			t := d.base
+			t.CreatedAt = time.Time{}
+			st.MemoryTopics = append([]protocol.MemoryTopic{t}, st.MemoryTopics...)
 			st.Touch(state.DomainData)
 		}
 	}
@@ -306,16 +389,16 @@ func (m *State) NewTopic(st *state.AppState) {
 	m.add(st, topic)
 }
 
-// Discard drops what was typed in the topic id, and one that was never saved.
+// Discard drops what was typed in the topic id, and a topic that only it kept.
 func (m *State) Discard(st *state.AppState, id string) {
-	d := m.drafts[id]
-	if d == nil || m.Busy(id)() {
-		return
+	if !m.Busy(st, id)() {
+		m.drop(st, id)
 	}
-	delete(m.drafts, id)
-	if d.IsNew {
-		st.MemoryTopics = slices.DeleteFunc(st.MemoryTopics, func(t protocol.MemoryTopic) bool { return t.ID == id })
-	}
+}
+
+func (m *State) drop(st *state.AppState, id string) {
+	delete(m.drafts, keyFor(st, id))
+	st.MemoryTopics = slices.DeleteFunc(st.MemoryTopics, func(t protocol.MemoryTopic) bool { return t.ID == id && onlyHere(t) })
 	st.Touch(state.DomainData)
 }
 
@@ -326,10 +409,10 @@ func (m *State) SetForgotten(st *state.AppState, id string, forgotten bool) {
 		method = protocol.MethodMemoryForget
 	}
 	t := Find(st, id)
-	if t == nil || m.Busy(id)() {
+	if t == nil || m.Busy(st, id)() {
 		return
 	}
-	draft := m.Draft(*t)
+	draft := m.Draft(st, *t)
 	before := *t
 	t.Forgotten, t.ForgottenAt = forgotten, nil
 	if forgotten {
@@ -338,7 +421,7 @@ func (m *State) SetForgotten(st *state.AppState, id string, forgotten bool) {
 	}
 	st.Touch(state.DomainData)
 	var res protocol.MemoryTopic
-	m.sending.RunOnHub(st, id, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, sendKey(st, id), func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, method, protocol.IDParams{ID: id}, &res)
 	}, func(err error) {
 		if err != nil {
@@ -346,11 +429,16 @@ func (m *State) SetForgotten(st *state.AppState, id string, forgotten bool) {
 			st.PushToast(state.ToastError, "Memory not changed", err.Error())
 			return
 		}
-		if draft.base.UpdatedAt.Equal(before.UpdatedAt) && res.ID != "" {
-			draft.base.UpdatedAt = res.UpdatedAt // Not somebody else's change.
-		}
 		if res.ID != "" {
+			if sameTopic(draft.base, res) { // Otherwise somebody else changed it.
+				draft.base.UpdatedAt = res.UpdatedAt
+			}
 			setTopic(st, res)
+		}
+		if forgotten {
+			st.PushToast(state.ToastInfo, "Memory forgotten", "Turn on \"Show forgotten\" to restore it.")
+		} else {
+			st.PushToast(state.ToastSuccess, "Memory restored", before.Title)
 		}
 	})
 }
