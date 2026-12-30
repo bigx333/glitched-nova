@@ -612,13 +612,13 @@ func renderTOCPanel(
 // hasMore reports whether the hub has earlier messages than the ones here.
 func (ts *chatViewState) hasMore(st *state.AppState, threadID string) bool {
 	st.TrackThreadMessages(threadID)
-	return ts.HistoryHasMore.Get() || st.HasEarlierMessages(threadID)
+	return st.HasEarlierMessages(threadID)
 }
 
 // loadOlderThreadHistory fetches the page of messages before the oldest
 // loaded one and merges it into the thread.
 func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID string) {
-	if ts.OlderLoading.Peek() || !(ts.HistoryHasMore.Peek() || st.HasEarlierMessages(threadID)) {
+	if ts.OlderLoading.Peek() || !st.HasEarlierMessages(threadID) {
 		return
 	}
 	st.LoadOlderMessages(threadID, ts.OlderLoading.Set, func(page *protocol.MessageListResult, err error) {
@@ -631,8 +631,6 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 		case err != nil:
 			st.ClearPendingMessageJump(threadID) // or it would be asked for again and again
 			st.PushToast(state.ToastError, "Earlier messages couldn't be loaded", err.Error())
-		case page != nil:
-			ts.HistoryHasMore.Set(page.HasMore)
 		}
 	})
 }

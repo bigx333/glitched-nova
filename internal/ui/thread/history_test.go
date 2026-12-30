@@ -378,3 +378,34 @@ func TestMessagesMissingWhileTheMachineSleptLoadOnceItWakes(t *testing.T) {
 		t.Errorf("%d messages once it is awake, want all %d in order", len(got), len(b.msgs))
 	}
 }
+
+// copyBackend answers as a hub that can't reach the thread's machine.
+type copyBackend struct {
+	*pagedBackend
+	reached bool
+}
+
+func (b *copyBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	res, err := b.pagedBackend.ListMessages(ctx, p)
+	res.Cached = !b.reached
+	return res, err
+}
+
+func TestSavedMessagesSaySo(t *testing.T) {
+	b := &copyBackend{pagedBackend: &pagedBackend{}}
+	st, open := newHistoryChat(t, b.pagedBackend)
+	st.Backend = b
+	tt := open()
+	tt.Frame()
+	if len(st.ActiveMessages["t"]) == 0 || !tt.HasText("Showing saved messages") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	b.reached = true
+	if err := tt.Click("Try Again"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("Showing saved messages") {
+		t.Fatal("the notice stays once the machine answers")
+	}
+}

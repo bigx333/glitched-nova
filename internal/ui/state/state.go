@@ -2418,6 +2418,9 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			have[cur.ID] = true
 		}
 	}
+	if !res.HasMore && !res.Cached {
+		s.NoEarlierMessages(threadID)
+	}
 	merged = append(older, merged...)
 	sortMessagesByCreatedAt(merged)
 	sending, sendingQueue := s.stillSending(existing, s.QueuedMessages[threadID], res)
@@ -2635,6 +2638,9 @@ func (s *AppState) NoteEarlierMessages(threadID string) {
 		s.earlierThan[threadID] = msgs[0].ID
 	}
 }
+
+// NoEarlierMessages says that the hub has none from before the oldest one here.
+func (s *AppState) NoEarlierMessages(threadID string) { delete(s.earlierThan, threadID) }
 
 // UpToDate reports whether res, the latest page, changes nothing here.
 func (s *AppState) UpToDate(threadID string, res protocol.MessageListResult) bool {
