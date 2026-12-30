@@ -192,17 +192,20 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 			ui.Show(is.picking.on.Get, func() { renderIssuePickBar(s, view, picked) })
 		})
 		renderIssuePickSheet(st, is, picked)
-		ui.Show(func() bool { return !is.picking.on.Get() }, func() { renderNewIssueButton(st, is) })
+		ui.Show(func() bool { return !is.picking.on.Get() }, func() {
+			addButton("mobile-issues-fab", "New issue", func() { openIssueForm(st, is, "") })
+		})
 	})
 }
 
-func renderNewIssueButton(st *state.AppState, is *issuesUI) {
-	FloatingButton("New issue", plusIcon).
-		Key("mobile-issues-fab").
+// addButton is the plus over the lower corner of a list.
+func addButton(key, label string, add func()) {
+	FloatingButton(label, plusIcon).
+		Key(key).
 		Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			openIssueForm(st, is, "")
+			add()
 		})
 }
 

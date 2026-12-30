@@ -215,6 +215,8 @@ type Shell struct {
 
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
+	contextSheet       *ui.Signal[bool]
+	contextOf          *ui.Signal[contextTarget]
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
@@ -432,6 +434,10 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.modelSheetSig == nil {
 		s.modelSheetSig = ui.NewSignal(s.ModelSheetOpen)
+	}
+	if s.contextSheet == nil {
+		s.contextSheet = ui.NewSignal(false)
+		s.contextOf = ui.NewSignal(contextTarget{})
 	}
 	if s.accessSheetSig == nil {
 		s.accessSheetSig = ui.NewSignal(s.AccessSheetOpen)
@@ -842,6 +848,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	hub(func() {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
+		renderContextSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
 		renderNewSandboxSheet(st, s)
@@ -853,6 +860,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderIssueSheets(st, s)
 		renderIssueFormSheet(st, s)
 		renderAutomationSheet(st, s)
+		renderMCPSheet(st, s)
 		renderThreadMenu(st, s)
 		renderConfirmSheet(st)
 	})
@@ -1765,13 +1773,14 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 }
 
 // toastPlace says where a toast floats: above the tab bar, clear of the
-// floating button on the inbox. On a chat screen the composer is there, so
+// floating button if the screen has one. On a chat screen the composer is there, so
 // the toast floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
+	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
 	switch {
-	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || s.issues != nil && s.issues.open.Peek() != "":
+	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || s.ActiveTab == TabMore && s.Page == PageRef{Key: automationsPage}:
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && (s.Page == PageRef{Key: automationsPage} || s.Page == PageRef{Key: memoryPage}):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -1921,8 +1930,10 @@ func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.contextSheet != nil && s.contextSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
+		perHub(s, newExploreUI).form.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen()
 }
@@ -1964,7 +1975,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) || s.openFileLink(st, dest) {
+		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {

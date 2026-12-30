@@ -1220,7 +1220,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 				beside = iss.ProjectID
 			}
 		}
-		is.NewProject.Set(likelyProject(st, func(protocol.Project) bool { return true }, beside, is.NewProject.Peek()))
+		is.NewProject.Set(st.LikelyProject(func(protocol.Project) bool { return true }, beside, is.NewProject.Peek()))
 	})
 	ui.DialogBase(is.NewModalOpen, func(backdrop, panel ui.Element) {
 		backdrop.Style(style.Background(func() style.Color { return pal.Get().Scrim }), style.Align(style.Center), style.Justify(style.Center), style.Padding(theme.Space24))

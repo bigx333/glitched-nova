@@ -39,7 +39,7 @@ func (m *State) Merge(st *state.AppState, prID string) {
 	if !ok {
 		return
 	}
-	m.send(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
 			RepoPath: repoPath,
 			Number:   num,
@@ -89,7 +89,7 @@ func (m *State) Do(st *state.AppState, prID string, action Action) {
 		failed = "Reopen failed"
 	}
 	var updated protocol.PullRequest
-	m.send(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 			RepoPath: repoPath,
 			Number:   num,
@@ -146,13 +146,17 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 	if pr == nil {
 		return
 	}
+	if path != "" && m.DiffFile(prID, path) == nil {
+		st.PushToast(state.ToastWarning, "Comment not sent", path+" is no longer part of this pull request. Your text is still there.")
+		return
+	}
 	num := pr.Number
 	repoPath, ok := repoFor(st, pr)
 	if !ok {
 		return
 	}
 	var created protocol.PullComment
-	m.send(st, key, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, key, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
 			RepoPath: repoPath,
 			Number:   num,
@@ -208,7 +212,7 @@ func (m *State) SubmitReview(st *state.AppState, prID, path string) {
 		return
 	}
 	var rev protocol.PullReview
-	m.send(st, "review-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "review-"+prID, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRReview, protocol.PRReviewParams{
 			RepoPath: repoPath,
 			Number:   num,
@@ -250,7 +254,7 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 		Pull:          &protocol.PullHead{Repo: cur.RepoFullName, Number: cur.Number, Branch: cur.HeadBranch, Fork: cur.Fork},
 	}, thread.ProjectGit{})
 	var created protocol.Thread
-	m.send(st, "thread-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "thread-"+prID, func(ctx context.Context, hub state.Backend) error {
 		var err error
 		created, err = hub.CreateThread(ctx, params)
 		return err
@@ -302,7 +306,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 	var created protocol.PullRequest
 	var refreshed protocol.PRListResult
 	var refreshedOK bool
-	m.send(st, "create", func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "create", func(ctx context.Context, hub state.Backend) error {
 		if err := hub.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
 			return err
 		}

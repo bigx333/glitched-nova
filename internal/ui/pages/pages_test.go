@@ -3817,7 +3817,7 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 		t.Fatalf("click Memory New Topic: %v", err)
 	}
 	tt.Frame()
-	draft := pg.Memory.Draft(st.MemoryTopics[0])
+	draft := pg.Memory.Draft(st, st.MemoryTopics[0])
 	draft.Title.Set("Drive Memory Topic")
 	draft.Body.Set("## Synced Notes\n\n- Stored in Drive")
 	tt.Frame()

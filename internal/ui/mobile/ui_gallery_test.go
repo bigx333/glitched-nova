@@ -240,7 +240,7 @@ func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*
 		g.tt.Resize(w, h)
 		openChat(galChat)(g)
 		g.settle()
-		g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{ask}, func(bool) {})
+		g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{ask}, func(protocol.ThreadDeleteParams) {})
 	}
 }
 
@@ -336,6 +336,7 @@ func pullScenes() []mobileScene {
 		scene("one-checks", first, scroll(700))
 		scene("one-end", first, scroll(math.MaxFloat32))
 		scene("files", pullPlace(first, pullFiles), nil)
+		scene("new", pullPlace("", pullNew), nil)
 		scene("file", pullPlace(first, pullFile+phonePullFiles()[0].Path), nil)
 		if w != galWidth {
 			continue
@@ -347,6 +348,7 @@ func pullScenes() []mobileScene {
 			g.st.Backend.(*phonePullHub).fail = errors.New("gh: could not connect to api.github.com")
 			pulls.Refresh(g.st, g.tt.Now())
 		})
+		scene("new-keyboard", pullPlace("", pullNew), func(g *mobileGallery) { g.tt.SetInsets(47, 0, 336, 0) })
 		scene("guide", pullPlace(first, pullGuide), nil)
 		scene("chat-keyboard", first, func(g *mobileGallery) {
 			perHub(g.sh, newPullsUI).chat.Set(true)
@@ -364,6 +366,62 @@ func pullScenes() []mobileScene {
 		scene("merge", first, func(g *mobileGallery) {
 			askPull(g.st, "Squash and merge?", "#41 Keep the scroll position\n\nIts commits become one on main. 1 of its checks failed.", "Merge", false, func() {})
 		})
+	}
+	return out
+}
+
+func exploreScene(tab int, id string, then func(*mobileGallery)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.st.Backend = &exploreHub{mockMobileBackend: g.be}
+		g.st.Skills, g.st.MCPServers, g.st.SkillRegistryResults = phoneSkills(), phoneServers(), phoneRegistry()
+		g.st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "sol-loop", Scope: "global", UpdateAvailable: true}}
+		openExplore(g.tt, g.sh, tab, id)
+		if then != nil {
+			then(g)
+		}
+		g.settle()
+	}
+}
+
+// memoryScenes are the Memory page and a topic on it.
+func memoryScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name, open string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("memory-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.st.MemoryTopics = phoneTopics(g.tt.Now(), g.st.Projects[0].ID)
+				g.st.MemoryTopics[0].SourceThreadID = galChat
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(memoryPage, open)
+				g.settle()
+				if then != nil {
+					then(g)
+				}
+			}})
+		}
+		edit := func(g *mobileGallery) {
+			perHub(g.sh, newMemoryUI).Draft(g.st, g.st.MemoryTopics[0]).Title.Set("Go and MyGo coding style, changed")
+		}
+		scene("list", "", nil)
+		scene("list-all", "", func(g *mobileGallery) { perHub(g.sh, newMemoryUI).ShowForgotten.Set(true); edit(g); g.st.Notify() })
+		scene("topic", "m1", nil)
+		scene("topic-edited", "m1", edit)
+		scene("topic-end", "m1", func(g *mobileGallery) {
+			g.sh.scroll.ScrollTo(0, math.MaxFloat32)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, math.MaxFloat32)
+		})
+		scene("topic-preview", "m1", func(g *mobileGallery) { _ = g.tt.Click("Preview") })
+		scene("new", "", func(g *mobileGallery) {
+			perHub(g.sh, newMemoryUI).ScopeFilter.Set(string(protocol.MemoryScopeProject))
+			_ = g.tt.Click("New topic")
+			g.settle()
+			g.sh.scroll.ScrollTo(0, math.MaxFloat32)
+		})
+		if w == galWidth {
+			scene("empty", "", func(g *mobileGallery) { g.st.MemoryTopics = nil })
+			scene("offline", "", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })
+		}
 	}
 	return out
 }
@@ -563,7 +621,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), fileScenes()...), []mobileScene{
+	return append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), fileScenes()...), memoryScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -725,6 +783,28 @@ func mobileGalleryScenes() []mobileScene {
 			openChat(galPerm)(g)
 		}},
 
+		// The context and the limits of a thread.
+		{name: "context-meter-small", setup: func(g *mobileGallery) {
+			seedGalContext(g)
+			openChat(galChat)(g)
+			g.tt.Resize(320, 640)
+		}},
+		{name: "context-sheet", setup: func(g *mobileGallery) {
+			seedGalContext(g)
+			withSheet(galChat, func(s *Shell) {
+				s.contextOf.Set(contextTarget{galChat, g.st.HubEpoch()})
+				s.contextSheet.Set(true)
+			})(g)
+		}},
+		{name: "context-sheet-small", setup: func(g *mobileGallery) {
+			seedGalContext(g)
+			withSheet(galChat, func(s *Shell) {
+				s.contextOf.Set(contextTarget{galChat, g.st.HubEpoch()})
+				s.contextSheet.Set(true)
+			})(g)
+			g.tt.Resize(320, 640)
+		}},
+
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
@@ -771,6 +851,19 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 
 		// Machines.
+		{name: "explore-skills", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreInstalled, "", nil)(g) }},
+		{name: "explore-skill", setup: exploreScene(exploreInstalled, exploreSkill+"s1", nil)},
+		{name: "explore-directory", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreDirectory, "", nil)(g) }},
+		{name: "explore-offline", setup: exploreScene(exploreInstalled, "", func(g *mobileGallery) {
+			g.st.Connection, g.st.Skills = state.ConnReconnecting, nil
+			g.st.Touch(state.DomainConnection, state.DomainData)
+		})},
+		{name: "explore-mcp", setup: exploreScene(exploreServers, "", nil)},
+		{name: "explore-mcp-one", setup: exploreScene(exploreServers, exploreServer+"m2", nil)},
+		{name: "explore-mcp-form", setup: exploreScene(exploreServers, "", func(g *mobileGallery) {
+			g.tt.SetInsets(47, 0, 336, 0)
+			perHub(g.sh, newExploreUI).form.Set(true)
+		})},
 		{name: "automations", setup: automationsScene("", nil)},
 		{name: "automations-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); automationsScene("", nil)(g) }},
 		{name: "automations-empty", setup: automationsScene("", func(g *mobileGallery) { g.st.Automations = []protocol.Automation{} })},
@@ -1259,4 +1352,18 @@ func (g *mobileGallery) write(path string) {
 	if err := enc.Encode(f, g.tt.Image()); err != nil {
 		g.t.Fatal(err)
 	}
+}
+
+// seedGalContext gives the chat a full context and an account at its limit.
+func seedGalContext(g *mobileGallery) {
+	g.st.UpdateThreadCopies(galChat, func(th *protocol.Thread) {
+		th.ContextUsage = &protocol.ContextUsage{UsedTokens: 141_000, LimitTokens: 200_000, PercentUsed: 70.5, CompactAtTokens: 167_000, Segments: []protocol.ContextSegment{
+			{ID: "system_prompt", Label: "System prompt", Tokens: 3_100}, {ID: "tools", Label: "Tools", Tokens: 14_800},
+			{ID: "tool_calls", Label: "Tool calls & results", Tokens: 81_000}, {ID: "messages", Label: "Messages", Tokens: 42_100},
+		}}
+	})
+	reset, full := time.Now().Add(2*time.Hour), 100.0
+	th, _ := g.st.FindThread(galChat)
+	g.st.SetRateLimits([]protocol.ProviderRateLimits{{HostID: th.HostID, ProviderID: th.ProviderID,
+		Windows: []protocol.RateLimitWindow{{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)", WindowDurationMins: 300, UsedPercent: &full, ResetsAt: &reset, Status: protocol.RateLimitStatusRejected}}}})
 }
