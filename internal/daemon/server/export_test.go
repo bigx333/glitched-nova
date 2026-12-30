@@ -25,6 +25,9 @@ func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time
 	s.reapIdleSandboxesOnce(ctx, now)
 }
 
+// MeetSandboxesForTest runs one round of connecting to sandboxes that work.
+func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx) }
+
 // SetBeforeIdleStopForTest registers a hook invoked right after the reaper's
 // idle snapshot and immediately before sleepSandboxHostIfIdle acquires the host lock.
 func (s *Server) SetBeforeIdleStopForTest(fn func(hostID string)) {

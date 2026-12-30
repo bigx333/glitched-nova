@@ -2769,12 +2769,22 @@ func (s *Server) sandboxIdleReaperLoop(ctx context.Context) {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	meeting := make(chan struct{}, 1)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
+			// A sandbox that stalls must not hold up the renewals.
+			select {
+			case meeting <- struct{}{}:
+				s.serveWG.Go(func() {
+					defer func() { <-meeting }()
+					s.meetSandboxes(ctx)
+				})
+			default: // The last round still runs.
+			}
 			s.reapIdleSandboxesOnce(ctx, now.UTC())
 		}
 	}
@@ -2792,7 +2802,6 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 	if err != nil || len(allHosts) == 0 {
 		return
 	}
-	s.meetSandboxes(ctx, allHosts)
 	prefs, prefsErr := s.store.GetPreferences(ctx)
 
 	var boatStates map[string]string

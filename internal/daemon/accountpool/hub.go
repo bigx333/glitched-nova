@@ -463,15 +463,20 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, provider protocol.P
 		writeAdapterError(w, adapter, failure{status: http.StatusServiceUnavailable, message: "Account Pooler is not accepting requests."})
 		return
 	}
+	parent := h.parentRoute(r.Context(), provider)
 	var body []byte
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		var err error
-		held := &heldBody{Reader: http.MaxBytesReader(w, r.Body, maxRequestBodyBytes), relay: h.relay}
-		defer held.release()
-		body, err = io.ReadAll(held)
+		all := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+		var reader io.Reader = all
+		if parent != nil && parent.client == h.relay.pool.client {
+			held := &heldBody{Reader: all, relay: h.relay}
+			defer held.release()
+			reader = held
+		}
+		body, err = io.ReadAll(reader)
 		if errors.Is(err, errRelayFull) {
-			held.release()
-			_, _ = io.Copy(io.Discard, held.Reader) // An agent that still sends may miss the answer.
+			_, _ = io.Copy(io.Discard, all) // An agent that still sends may miss the answer.
 			writeAdapterError(w, adapter, relayFullFailure())
 			return
 		}
@@ -480,7 +485,7 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, provider protocol.P
 			return
 		}
 	}
-	if parent := h.parentRoute(r.Context(), provider); parent != nil {
+	if parent != nil {
 		h.forwardToParent(w, r, body, adapter, routePath, *parent)
 		return
 	}

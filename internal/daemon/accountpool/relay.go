@@ -215,10 +215,10 @@ func (r *relayParent) full() bool {
 		return false
 	}
 	conn, _, _ := r.current()
-	return conn == nil && r.used()
+	return conn == nil
 }
 
-// heldBody counts a request body while it is in memory. Reading it fails with
+// heldBody counts the body of a request for the relay while it is in memory. Reading it fails with
 // errRelayFull once too much waits for the hub.
 type heldBody struct {
 	io.Reader
@@ -231,6 +231,7 @@ func (b *heldBody) Read(p []byte) (int, error) {
 	b.n += int64(n)
 	b.relay.held.Add(int64(n))
 	if n > 0 && b.relay.full() {
+		b.release()
 		return 0, errRelayFull
 	}
 	return n, err

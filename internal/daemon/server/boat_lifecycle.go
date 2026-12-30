@@ -137,7 +137,14 @@ func (s *Server) keepBoatWorking(ctx context.Context, sandboxID string, ttl int)
 // meetSandboxes connects a hub that has just started to the sandboxes whose
 // agents went on without it: they wait for its account pool. It does so once
 // for each, so that a machine that the user disconnects later stays so.
-func (s *Server) meetSandboxes(ctx context.Context, all []protocol.Host) {
+func (s *Server) meetSandboxes(ctx context.Context) {
+	if s.hosts == nil {
+		return
+	}
+	all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
+	if err != nil {
+		return // The next pass tries again.
+	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, 8)

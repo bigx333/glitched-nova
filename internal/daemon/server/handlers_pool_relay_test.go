@@ -227,7 +227,7 @@ func TestRestartedHubServesSandboxesThatWork(t *testing.T) {
 				}()
 
 				hub, cli = startHub()
-				hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC())
+				hub.MeetSandboxesForTest(ctx)
 				if !works {
 					if hub.Hosts().ConnectedPeerClient(created.Host.ID) != nil {
 						t.Error("the hub connected to an idle sandbox")
@@ -249,7 +249,7 @@ func TestRestartedHubServesSandboxesThatWork(t *testing.T) {
 				if _, err := cli.HostDisconnect(ctx, created.Host.ID); err != nil {
 					t.Fatal(err)
 				}
-				hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC())
+				hub.MeetSandboxesForTest(ctx)
 				if hub.Hosts().ConnectedPeerClient(created.Host.ID) != nil {
 					t.Error("the hub connected to a sandbox that the user disconnected")
 				}
@@ -258,21 +258,22 @@ func TestRestartedHubServesSandboxesThatWork(t *testing.T) {
 	}
 }
 
-// slowDocker reaches its sandboxes through proxies that can hold WebSockets.
-type slowDocker struct {
-	*mockSandboxAdapter
+// slowBoat reaches its sandboxes through proxies that can hold WebSockets.
+type slowBoat struct {
+	*gatedBoat
 	proxies map[string]string // address of a sandbox's daemon to that of its proxy
 }
 
-func (a slowDocker) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
-	ep, err := a.mockSandboxAdapter.Endpoint(ctx, creds, id, port)
+func (a slowBoat) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
+	ep, err := a.gatedBoat.Endpoint(ctx, creds, id, port)
 	for own, proxy := range a.proxies {
 		ep.HTTPURL, ep.WSURL = strings.Replace(ep.HTTPURL, own, proxy, 1), strings.Replace(ep.WSURL, own, proxy, 1)
 	}
 	return ep, err
 }
 
-// One sandbox that doesn't answer must not keep a restarted hub from the next.
+// Sandboxes that don't answer must not keep a restarted hub from the next one,
+// nor from giving machines that work their time.
 func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Cleanup(server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond))
@@ -280,16 +281,14 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	defer cancel()
 	var hold atomic.Bool
 	held, letGo := make(chan string, 16), make(chan struct{})
-	adapter := slowDocker{newMockSandboxAdapter(protocol.SandboxProviderDocker, nil), map[string]string{}}
+	adapter := slowBoat{&gatedBoat{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)}, map[string]string{}}
 	hubDir := t.TempDir()
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
-	if err := secrets.Set(protocol.SandboxProviderDocker, map[string]string{sandbox.CredAPIKey: "key_1234"}); err != nil {
-		t.Fatal(err)
+	seedMockBoatOAuth(t, secrets, "boat_side_by_side")
+	startHub := func(pass time.Duration) *server.Server {
+		return startPoolServer(t, ctx, server.Config{DataDir: hubDir, Sandboxes: sandbox.NewRegistry(secrets, adapter), NovadBinaryPath: stubNovadBinary(t), SandboxIdleCheckInterval: pass})
 	}
-	startHub := func() *server.Server {
-		return startPoolServer(t, ctx, server.Config{DataDir: hubDir, Sandboxes: sandbox.NewRegistry(secrets, adapter), NovadBinaryPath: stubNovadBinary(t), SandboxIdleCheckInterval: time.Hour})
-	}
-	hub := startHub()
+	hub := startHub(time.Hour)
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
 	var hostIDs []string
 	for range 2 {
@@ -310,7 +309,7 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 		t.Cleanup(proxy.Close)
 		adapter.proxies[target.Host] = strings.TrimPrefix(proxy.URL, "http://")
 		adapter.targetServer = box
-		created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderDocker, Name: "box"})
+		created, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "box"})
 		if err != nil || created.Host == nil {
 			t.Fatalf("SandboxCreate: %+v, %v", created, err)
 		}
@@ -331,9 +330,7 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	}
 
 	hold.Store(true)
-	hub = startHub()
-	done := make(chan struct{})
-	go func() { hub.ReapIdleSandboxesOnceForTest(ctx, time.Now().UTC()); close(done) }()
+	hub = startHub(20 * time.Millisecond)
 	waiting := map[string]bool{}
 	for len(waiting) < 2 {
 		select {
@@ -343,11 +340,10 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 			t.Fatalf("the hub waits for %d of 2 sandboxes", len(waiting))
 		}
 	}
+	renewals := adapter.keepAlives.Load()
+	eventually(t, 10*time.Second, func() bool { return adapter.keepAlives.Load() >= renewals+4 }, "no renewals while sandboxes stall")
 	close(letGo)
-	<-done
 	for _, id := range hostIDs {
-		if hub.Hosts().ConnectedPeerClient(id) == nil {
-			t.Errorf("%s isn't connected", id)
-		}
+		eventually(t, 20*time.Second, func() bool { return hub.Hosts().ConnectedPeerClient(id) != nil }, id+" isn't connected")
 	}
 }
