@@ -23,8 +23,10 @@ type phoneIssueHub struct {
 	comments map[string][]protocol.IssueComment
 	updates  []protocol.IssueUpdateParams
 	fail     error
+	keep     string // an issue it doesn't delete
 	onList   func() // Runs before the list is answered.
 	onCreate func() // The same for a new issue.
+	onMove   func() // The same for another state.
 }
 
 func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result any) error {
@@ -41,6 +43,10 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 		}
 		return copyJSON(protocol.IssueListResult{Issues: h.issues, States: phoneIssueStates()}, result)
 	case protocol.IssueMoveParams:
+		if do := h.onMove; do != nil {
+			h.onMove = nil
+			do()
+		}
 		find(p.ID).StateID = p.StateID
 		return nil
 	case protocol.IssueUpdateParams:
@@ -73,6 +79,14 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 		cm := protocol.IssueComment{ID: fmt.Sprint("c", len(h.comments[p.IssueID])+1), IssueID: p.IssueID, Author: p.Author, Body: p.Body, CreatedAt: time.Now()}
 		h.comments[p.IssueID] = append(h.comments[p.IssueID], cm)
 		return copyJSON(cm, result)
+	}
+	if method == protocol.MethodIssueDelete {
+		id := params.(protocol.IDParams).ID
+		if id == h.keep {
+			return errors.New("it is locked")
+		}
+		h.issues = slices.DeleteFunc(h.issues, func(iss protocol.Issue) bool { return iss.ID == id })
+		return nil
 	}
 	if method == protocol.MethodIssueComments {
 		return copyJSON(protocol.IssueCommentsResult{Comments: h.comments[params.(protocol.IDParams).ID]}, result)
@@ -497,4 +511,113 @@ func TestPhoneIssueStartsThread(t *testing.T) {
 			t.Fatalf("Back led to issue %q", got)
 		}
 	}
+}
+
+func TestPhoneIssuesSelected(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	p := sh.issues.picking
+	const second = "CAP-2 Keep the draft of a comment, Todo, None priority"
+	change := func(rows ...string) {
+		t.Helper()
+		for _, r := range rows {
+			tapByLabel(t, tt, r)
+			advanceFrames(tt, 600*time.Millisecond)
+		}
+	}
+	before := findRect(t, tt, phoneIssueRow)
+	change("Select issues")
+	if after := findRect(t, tt, phoneIssueRow); after != before {
+		t.Errorf("the list moves from %v to %v", before, after)
+	}
+	change(phoneIssueRow)
+	wantTexts(t, tt, "1 selected")
+	if sh.issues.open.Peek() != "" {
+		t.Fatal("a tap opened the issue")
+	}
+	if _, ok := tt.Find("New issue"); ok {
+		t.Error("the New issue button covers the selection's bar")
+	}
+	change("Select all shown", "Change selected issues", "Set priority", "Urgent")
+	if a, b, c := hub.issues[0].Priority, hub.issues[1].Priority, hub.issues[2].Priority; a != protocol.IssuePriorityUrgent || b != a || c == a {
+		t.Errorf("priorities %v %v, and %v of an issue that isn't shown", a, b, c)
+	}
+	if p.on.Peek() {
+		t.Error("still selecting")
+	}
+
+	// One that a filter hides stays as it is.
+	st.Issues[1].Priority = protocol.IssuePriorityNone
+	st.Touch(state.DomainData)
+	tt.Frame()
+	change("Select issues", phoneIssueRow[:len(phoneIssueRow)-len("High priority")]+"Urgent priority", second)
+	sh.issues.search.Set("draft")
+	tt.Frame()
+	wantTexts(t, tt, "1 selected")
+	change("Change selected issues", "Set status", "In progress")
+	if hub.issues[1].StateID != "doing" || lastToastBody(st) != "CAP-2 moved to In progress" {
+		t.Errorf("state %q, toast %q", hub.issues[1].StateID, lastToastBody(st))
+	}
+	sh.issues.search.Set("")
+	tt.Frame()
+
+	// One whose last change is unanswered is skipped and stays selected.
+	hub.onMove = func() {
+		tt.Frame()
+		change("Select issues", "Select all shown", "Change selected issues", "Set status", "In progress")
+	}
+	st.MoveIssue("i1", "todo")
+	if hub.issues[0].StateID != "todo" || !p.on.Peek() || !slices.Equal(p.ids.Peek(), []string{"i1"}) {
+		t.Errorf("state %q, selecting %v %q", hub.issues[0].StateID, p.on.Peek(), p.ids.Peek())
+	}
+	change("Stop selecting")
+
+	// Without a Canceled state nothing is archived, and the selection stays.
+	change("Select issues", "Select all shown", "Change selected issues", "Archive")
+	if !p.on.Peek() || !strings.Contains(lastToastBody(st), "no Canceled state") {
+		t.Fatalf("selecting %v, toast %q", p.on.Peek(), lastToastBody(st))
+	}
+	hub.keep = "i1"
+	change("Change selected issues", "Delete")
+	if len(hub.issues) != 3 {
+		t.Fatal("deleted without asking")
+	}
+	change("Delete")
+	if len(hub.issues) != 2 || len(st.Issues) != 2 || st.FindIssue("i1") == nil || p.on.Peek() {
+		t.Errorf("the hub has %d, the app %d, selecting %v", len(hub.issues), len(st.Issues), p.on.Peek())
+	}
+	if got := st.Toasts[len(st.Toasts)-1]; got.Title != "Not deleted: 1 of 2 issues" || got.Body != "it is locked" {
+		t.Errorf("toast %+v", got)
+	}
+
+	// One that a change takes out of the filtered list while the question is
+	// open isn't deleted.
+	st.Issues, hub.issues, hub.keep = phoneIssues(), phoneIssues(), ""
+	sh.issues.filters.state.Set("todo")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	sh.issues.picking.start("i2")
+	tt.Frame()
+	change("Change selected issues", "Delete")
+	st.FindIssue("i2").StateID = "doing"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	change("Delete")
+	if len(hub.issues) != 3 || st.Toasts[len(st.Toasts)-1].Title != "Not deleted: 1 issue" {
+		t.Errorf("the hub has %d, toast %+v", len(hub.issues), st.Toasts[len(st.Toasts)-1])
+	}
+
+	sh.issues.picking.start("i1")
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if p.on.Peek() || len(p.ids.Peek()) != 0 {
+		t.Error("the last hub's issues stay selected")
+	}
+}
+
+func lastToastBody(st *state.AppState) string {
+	if len(st.Toasts) == 0 {
+		return ""
+	}
+	return st.Toasts[len(st.Toasts)-1].Body
 }

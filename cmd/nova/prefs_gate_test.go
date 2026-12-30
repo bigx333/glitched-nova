@@ -101,6 +101,18 @@ func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
 		t.Fatalf("send after load: captainPrompt=%q userName=%q, want \"\" and Ada", got.CaptainPrompt, got.UserName)
 	}
 
+	// The worktree folder is saved alone; the others don't put the old one back.
+	folder := t.TempDir()
+	if err := backend.SetWorktreeFolder(ctx, folder); err != nil {
+		t.Fatalf("SetWorktreeFolder: %v", err)
+	}
+	if _, err := backend.UpdateSettings(ctx, prefs); err != nil {
+		t.Fatalf("UpdateSettings after the folder: %v", err)
+	}
+	if got := hubPrefs(); got.WorktreeFolder != folder || got.UserName != "Ada" {
+		t.Fatalf("after the folder: worktreeFolder=%q userName=%q, want %q and Ada", got.WorktreeFolder, got.UserName, folder)
+	}
+
 	// Switching hubs leaves the old hub's prefs in state until the new hydrate.
 	backend.SetClient(connect())
 	stale := st.Preferences
