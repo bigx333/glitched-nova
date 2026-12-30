@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -71,10 +72,14 @@ type heldPrefsHub struct {
 	free  chan struct{}
 }
 
-func (h heldPrefsHub) UpdateSettings(_ context.Context, p protocol.AppPreferences) (protocol.AppPreferences, error) {
+func (h heldPrefsHub) UpdateSettings(ctx context.Context, p protocol.AppPreferences) (protocol.AppPreferences, error) {
 	h.asked <- p.UserName
-	<-h.free
-	return p, nil
+	select {
+	case <-h.free:
+		return p, nil
+	case <-ctx.Done():
+		return p, ctx.Err()
+	}
 }
 
 // A save belongs to the hub it was made on: one that waits isn't sent to the
@@ -90,9 +95,26 @@ func TestPreferencesAreSavedOnTheirHub(t *testing.T) {
 		st.Preferences.UserName = name
 		st.SavePreferencesThen(st.Preferences, func(error) { told = append(told, name) })
 	}
+	asked := func(h heldPrefsHub) string {
+		select {
+		case name := <-h.asked:
+			return name
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no save came: a got %d more, b %d", len(a.asked), len(b.asked))
+			return ""
+		}
+	}
+	answer := func() {
+		select {
+		case apply := <-answers:
+			apply()
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no answer came: a got %d saves, b %d", len(a.asked), len(b.asked))
+		}
+	}
 	st.ApplyHubPreferences(protocol.AppPreferences{}, 0)
 	save("first on a")
-	<-a.asked
+	asked(a)
 	save("waits on a")
 
 	st.ResetForHubSwitch()
@@ -100,9 +122,9 @@ func TestPreferencesAreSavedOnTheirHub(t *testing.T) {
 	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "b's own"}, st.PreferencesSeq())
 	a.free <- struct{}{}
 	a.free <- struct{}{}
-	(<-answers)()
-	(<-answers)()
-	if got := <-a.asked; got != "waits on a" || len(b.asked) != 0 {
+	answer()
+	answer()
+	if got := asked(a); got != "waits on a" || len(b.asked) != 0 {
 		t.Fatalf("a was sent %q, b %d saves", got, len(b.asked))
 	}
 	if st.hubPrefs.UserName != "b's own" || len(told) != 0 {
@@ -111,8 +133,8 @@ func TestPreferencesAreSavedOnTheirHub(t *testing.T) {
 
 	save("on b")
 	b.free <- struct{}{}
-	(<-answers)()
-	if got := <-b.asked; got != "on b" || st.hubPrefs.UserName != "on b" || len(told) != 1 {
+	answer()
+	if got := asked(b); got != "on b" || st.hubPrefs.UserName != "on b" || len(told) != 1 {
 		t.Fatalf("b was sent %q and is taken to have %q, told %q", got, st.hubPrefs.UserName, told)
 	}
 }
