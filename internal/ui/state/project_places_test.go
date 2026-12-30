@@ -8,7 +8,7 @@ import (
 )
 
 func TestAProjectOnOtherMachines(t *testing.T) {
-	st := NewAppState()
+	st := NewAppState(BaseBackend{})
 	st.Hosts = []protocol.Host{{ID: "local", IsLocal: true, Enabled: true}, {ID: "off", Enabled: false}, {ID: "empty", Enabled: true}}
 	pr := protocol.Project{ID: "p", HostID: "local", Name: "app", RootPath: "/hub/app", RepoIdentity: "acme/app", Places: []protocol.ProjectPlace{{HostID: "off", RootPath: "/off/app"}}}
 	for i := range 12 {
