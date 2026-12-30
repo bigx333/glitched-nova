@@ -441,6 +441,11 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if err := mayReach(threadID); err != nil {
 			return nil, err
 		}
+		ctx := ctx
+		if link, err := s.store.CrewLink(ctx, threadID); err == nil { // Or else it is still starting, or here.
+			at := s.remoteID(link.HostID)
+			ctx = context.WithValue(ctx, callTargetsKey{}, []callTarget{{ID: threadID, HostID: at, CaptainID: captainID, Found: true, Here: at == ""}})
+		}
 		raw, err := protocol.MarshalParams(params)
 		if err != nil {
 			return nil, err
@@ -607,15 +612,14 @@ func (s *Server) wakeCrewOf(ctx context.Context, threadID string, mayReach func(
 }
 
 // captain returns a Captain of the hub or of one of its sandboxes, the latter
-// with the permission mode that the user gave it.
+// with the permission mode that the user gave it. One on record there has at most
+// a copy on the hub, since a thread that moves gets a new ID.
 func (s *Server) captain(ctx context.Context, id string) (protocol.Thread, error) {
-	th, err := s.store.GetThread(ctx, id)
-	if !errors.Is(err, store.ErrNotFound) {
-		return th, err
-	}
 	c, err := s.store.RemoteCaptain(ctx, id)
-	if err != nil {
-		return th, err
+	if errors.Is(err, store.ErrNotFound) {
+		return s.store.GetThread(ctx, id)
+	} else if err != nil {
+		return protocol.Thread{}, err
 	}
 	c.Thread.HostID, c.Thread.PermissionMode = c.HostID, c.PermissionMode
 	if isUnsetMode(c.PermissionMode) {

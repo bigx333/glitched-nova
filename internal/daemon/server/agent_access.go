@@ -480,7 +480,7 @@ func linkOn(ctx context.Context, hostID string, ids ...string) error {
 // itself, for held, if the agent will wait for the answer.
 func (s *Server) askToSend(ctx context.Context, p protocol.MessageSendParams, held error) error {
 	own := s.agentSelf(ctx)
-	if !p.MayAskUser || own.ID == "" || errors.Is(held, store.ErrNotFound) { // Only the hub can know such a thread.
+	if t, _ := targetIn(ctx, p.ThreadID); !p.MayAskUser || own.ID == "" || !t.Here { // One here by now is a copy.
 		return held
 	}
 	card, err := s.engine.AskToSend(ctx, own.ID, p, func(ctx context.Context, t protocol.Thread) (int, protocol.PermissionMode, bool) {
