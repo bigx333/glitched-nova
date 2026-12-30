@@ -77,6 +77,16 @@ func TestToastShowsItsWholeText(t *testing.T) {
 	if len(st.Toasts) != 1 {
 		t.Fatal("it went while it was being read")
 	}
+	// It is still open after another toast, and after a change of theme.
+	st.PushToast(state.ToastInfo, "Another", "")
+	advanceFrames(tt, 600*time.Millisecond)
+	st.PruneExpiredToasts(time.Now().Add(time.Hour))
+	st.ThemeMode = "dark"
+	st.Touch(state.DomainTheme)
+	advanceFrames(tt, 600*time.Millisecond)
+	if after, ok := tt.Find(long); !ok || after.H <= before.H {
+		t.Fatalf("it came back closed: %v high, %v at first", after.H, before.H)
+	}
 	tapByLabel(t, tt, "Clone failed")
 	if len(st.Toasts) != 0 {
 		t.Fatal("the second tap didn't close it")
@@ -103,11 +113,11 @@ func TestConnectionProblemIsShown(t *testing.T) {
 		t.Error("a short reconnect moves the screen")
 	}
 	advanceFrames(tt, reconnectGrace+100*time.Millisecond)
-	if !strings.Contains(allText(tt), "Reconnecting to remote VPS hub (Prod VPS)") {
+	if !strings.Contains(allText(tt), "Reconnecting to hub (Prod VPS)") {
 		t.Errorf("nothing about the reconnect: %q", tt.Texts())
 	}
 	set(state.ConnDisconnected, "certificate has expired")
-	const want = "Remote VPS hub disconnected (Prod VPS) — certificate has expired"
+	const want = "Hub disconnected (Prod VPS) — certificate has expired"
 	if !tt.HasText(want) {
 		t.Fatalf("no reason: %q", tt.Texts())
 	}
@@ -194,5 +204,30 @@ func TestOptionDescriptionsAreWhole(t *testing.T) {
 	advanceFrames(tt, 600*time.Millisecond)
 	if r, ok := tt.Find(long); !ok || r.H < 70 {
 		t.Errorf("the description has %v points of height (found %v)", r.H, ok)
+	}
+}
+
+// The hub answers once the update is done, also if it waited for the CLI to be
+// idle, so the phone says what came of it.
+func TestCLIUpdateWhenIdleTellsTheOutcome(t *testing.T) {
+	be, st, _, tt := faultRig(t)
+	u := protocol.CLIUpdateStatus{HostID: "local", Provider: "claude", Installed: "1.4.0", Latest: "1.5.0", Available: true}
+	for _, tc := range []struct {
+		after protocol.CLIUpdateStatus
+		want  string
+	}{
+		{protocol.CLIUpdateStatus{HostID: "local", Provider: "claude", Installed: "1.5.0", Latest: "1.5.0"}, "CLI updated: Anthropic is at v1.5.0."},
+		{u, "CLI not updated: Anthropic is still at v1.4.0."},
+	} {
+		st.Toasts = nil
+		be.mu.Lock()
+		be.cliUpdateRes = map[string]protocol.ProviderUpdateCLIResult{"local|claude": {Status: tc.after}}
+		be.mu.Unlock()
+		st.ApplyCLIUpdates([]protocol.CLIUpdateStatus{u}, false)
+		runMobileCLIUpdate(st, u, true)
+		advanceFrames(tt, 200*time.Millisecond)
+		if len(st.Toasts) != 1 || st.Toasts[0].Title+": "+st.Toasts[0].Body != tc.want {
+			t.Errorf("it says %+v, want %q", st.Toasts, tc.want)
+		}
 	}
 }

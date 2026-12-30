@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -147,7 +148,11 @@ type Toast struct {
 	OnAction    func()
 	CreatedAt   time.Time
 	ExpiresAt   time.Time
+	Open        bool // its whole text shows, so it stays until it is dismissed
 }
+
+// expires reports whether the toast goes by itself.
+func (t Toast) expires() bool { return !t.Open && !t.ExpiresAt.IsZero() }
 
 // ConnectionStatus reports the daemon WebSocket/IPC link state.
 type ConnectionStatus string
@@ -1534,7 +1539,7 @@ func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, on
 	}
 	s.Toasts = append(s.Toasts, t)
 	for len(s.Toasts) > maxToasts {
-		i := slices.IndexFunc(s.Toasts, func(t Toast) bool { return !t.ExpiresAt.IsZero() })
+		i := slices.IndexFunc(s.Toasts, Toast.expires)
 		if i < 0 {
 			break
 		}
@@ -1553,11 +1558,17 @@ func (s *AppState) DismissToast(id string) {
 	}
 }
 
-// KeepToast has the toast stay until it is dismissed.
-func (s *AppState) KeepToast(id string) {
+// OpenToast shows the whole text of the toast. See Toast.Open.
+func (s *AppState) OpenToast(id string) {
 	if i := slices.IndexFunc(s.Toasts, func(t Toast) bool { return t.ID == id }); i >= 0 {
-		s.Toasts[i].ExpiresAt = time.Time{}
+		s.Toasts[i].Open = true
+		s.Touch(DomainToasts)
 	}
+}
+
+// ToastOpen reports whether the whole text of the toast shows.
+func (s *AppState) ToastOpen(id string) bool {
+	return slices.ContainsFunc(s.Toasts, func(t Toast) bool { return t.ID == id && t.Open })
 }
 
 // ConnectionProblem says what is wrong with the connection to the hub, or ""
@@ -1567,7 +1578,7 @@ func (s *AppState) ConnectionProblem() string {
 	case ConnDisconnected:
 		text := "Daemon disconnected"
 		if s.IsRemoteHub() {
-			text = "Remote VPS hub disconnected (" + s.ActiveHubLabel() + ")"
+			text = "Hub disconnected (" + s.ActiveHubLabel() + ")"
 		}
 		if s.ConnectionError != "" {
 			text += " — " + s.ConnectionError
@@ -1575,7 +1586,7 @@ func (s *AppState) ConnectionProblem() string {
 		return text
 	case ConnReconnecting:
 		if s.IsRemoteHub() {
-			return "Reconnecting to remote VPS hub (" + s.ActiveHubLabel() + ")..."
+			return "Reconnecting to hub (" + s.ActiveHubLabel() + ")..."
 		}
 		return "Reconnecting to local Nova daemon..."
 	}
@@ -1586,7 +1597,7 @@ func (s *AppState) ConnectionProblem() string {
 func (s *AppState) PruneExpiredToasts(now time.Time) {
 	before := len(s.Toasts)
 	s.Toasts = slices.DeleteFunc(s.Toasts, func(t Toast) bool {
-		return !t.ExpiresAt.IsZero() && now.After(t.ExpiresAt)
+		return t.expires() && now.After(t.ExpiresAt)
 	})
 	if len(s.Toasts) != before {
 		s.Touch(DomainToasts)
@@ -3172,11 +3183,34 @@ func (s *AppState) AutoUpdatableCLIs() []protocol.CLIUpdateStatus {
 	})
 }
 
-// ManualCLICommand is the command that the user runs to update a CLI that
+// ManualCLICommand is the shell command that the user runs to update a CLI that
 // Nova doesn't update itself, or "" if there is none to give. u.Manual only
 // says why.
 func ManualCLICommand(u protocol.CLIUpdateStatus) string {
-	return strings.Join(u.Command, " ")
+	words := make([]string, len(u.Command))
+	for i, w := range u.Command {
+		if w == "" || strings.ContainsFunc(w, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_@%+=:,./-", r)
+		}) {
+			w = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+		}
+		words[i] = w
+	}
+	return strings.Join(words, " ")
+}
+
+// PushCLIUpdated tells what an update of the CLI called name has come to, by
+// the status that the hub found after it.
+func (s *AppState) PushCLIUpdated(name string, after protocol.CLIUpdateStatus) {
+	version := strings.TrimPrefix(strings.TrimSpace(after.Installed), "v")
+	switch {
+	case version == "":
+		s.PushToast(ToastSuccess, "CLI updated", name+" was updated.")
+	case after.Available:
+		s.PushToast(ToastWarning, "CLI not updated", name+" is still at v"+version+".")
+	default:
+		s.PushToast(ToastSuccess, "CLI updated", name+" is at v"+version+".")
+	}
 }
 
 // UndismissedCLIUpdates returns cached CLIUpdateStatus entries with Available == true

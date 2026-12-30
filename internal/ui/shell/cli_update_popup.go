@@ -433,19 +433,7 @@ func runCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle bool)
 			st.CLIUpdates = append(st.CLIUpdates, updatedStatus)
 		}
 
-		lab := theme.LabName(u.Provider)
-		if whenIdle && updatedStatus.Available {
-			st.PushToast(state.ToastInfo, "Update scheduled", lab+" will update when idle")
-		} else {
-			ver := updatedStatus.Installed
-			if ver == "" {
-				ver = updatedStatus.Latest
-			}
-			if ver == "" {
-				ver = u.Latest
-			}
-			st.PushToast(state.ToastSuccess, "CLI updated", fmt.Sprintf("%s updated to %s", lab, formatCLIVersion(ver)))
-		}
+		st.PushCLIUpdated(theme.LabName(u.Provider), updatedStatus)
 
 		if len(st.OutdatedCLIUpdates()) == 0 {
 			st.ShowCLIUpdatePopup = false

@@ -1929,7 +1929,10 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			}
 			// A tap shows the whole text of a toast that is cut, and it then stays
 			// until the next tap.
-			whole := ui.NewSignal(false)
+			whole := func() bool {
+				_ = st.Track(state.DomainToasts)
+				return st.ToastOpen(latest.ID)
+			}
 			var room ui.Reader[ui.Size] // of the texts
 			cut := func() bool {
 				w := room.Peek().Width
@@ -1938,13 +1941,12 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			toast := ui.Row().Key("mobile-toast-"+latest.ID).
 				Style(style.MinHeight(HitMin), style.Padding(10, 20, 10, 16), style.Gap(10), style.Align(style.Center)).
 				OnClick(func() {
-					if whole.Peek() || !cut() {
+					if st.ToastOpen(latest.ID) || !cut() {
 						st.DismissToast(latest.ID)
 						return
 					}
 					mygo.Haptics.Selection()
-					st.KeepToast(latest.ID)
-					whole.Set(true)
+					st.OpenToast(latest.ID)
 				})
 			theme.PopoverSurface(toast, p).Style(style.Radius(HitMin / 2))
 			if !theme.ReduceMotion() {
@@ -1967,7 +1969,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 				texts := ui.Column().Style(style.Shrink(1), style.MinWidth(0))
 				room = texts.Size()
 				texts.Children(func() {
-					ui.DynamicOn(whole.Get, func(whole bool) {
+					ui.DynamicOn(whole, func(whole bool) {
 						if !whole {
 							ui.Column().Style(style.Gap(1)).Children(func() {
 								if latest.Title != "" {
@@ -2398,11 +2400,11 @@ func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle
 			}
 		}
 		mygo.Haptics.Success()
-		if whenIdle {
-			st.PushToast(state.ToastSuccess, "Update scheduled", theme.LabName(u.Provider)+" will update when idle.")
-		} else {
-			st.PushToast(state.ToastSuccess, "CLI updated", theme.LabName(u.Provider)+" updated.")
+		var after protocol.CLIUpdateStatus
+		if res != nil {
+			after = res.Status
 		}
+		st.PushCLIUpdated(theme.LabName(u.Provider), after)
 		if len(st.OutdatedCLIUpdates()) == 0 {
 			st.ShowCLIUpdatePopup = false
 		}
@@ -2518,7 +2520,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 						})
 				}
 				if needsIdle {
-					Notice(theme.ToneWarning, "Runs are active on this server. Schedule update when idle.")
+					Notice(theme.ToneWarning, "Runs are active on this server. The update can wait for them to end.")
 				}
 				if errMsg != "" {
 					Notice(theme.ToneDanger, errMsg)
@@ -2526,7 +2528,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 				if u.Manual == "" && needsIdle {
 					lbl := "Update when idle"
 					if busy {
-						lbl = "Scheduling…"
+						lbl = "Updating…"
 					}
 					ui.Row().Children(func() {
 						Button("cli-idle-"+key, ButtonSpec{
