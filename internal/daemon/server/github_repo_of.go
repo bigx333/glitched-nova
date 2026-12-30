@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -48,16 +49,17 @@ func (s *Server) gitHubRepoOf(ctx context.Context, proj protocol.Project) (strin
 func knownGitHubRepo(proj protocol.Project) string {
 	saved := proj.RepoIdentity
 	for _, r := range proj.Repos {
-		if saved = r.RemoteURL; saved != "" {
+		if r.RemoteURL != "" {
+			saved = r.RemoteURL
 			break
 		}
 	}
-	for _, plain := range []string{"https://", "ssh://", "git@github.com:"} {
-		if strings.HasPrefix(strings.ToLower(saved), plain) {
-			return plainGitHubRepo(saved)
-		}
+	u, err := url.Parse(saved)
+	web := err == nil && (u.Scheme == "https" || u.Scheme == "ssh") && strings.EqualFold(u.Hostname(), "github.com")
+	if !web && !strings.HasPrefix(strings.ToLower(saved), "git@github.com:") {
+		return ""
 	}
-	return ""
+	return plainGitHubRepo(saved)
 }
 
 func plainGitHubRepo(address string) string {

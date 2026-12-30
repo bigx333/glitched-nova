@@ -87,8 +87,8 @@ func TestWhichRepositoryAProjectSyncsWith(t *testing.T) {
 	}
 	const other = "https://github.com/o/other.git"
 	for name, c := range map[string]struct {
-		dir, known string
-		says       []string // none if it is o/r
+		dir, known, identity string
+		says                 []string // none if it is o/r
 	}{
 		"origin":                                {dir: repoWith("origin", here)},
 		"origin before what is known":           {dir: repoWith("origin", here), known: other},
@@ -108,6 +108,9 @@ func TestWhichRepositoryAProjectSyncsWith(t *testing.T) {
 		"no folder":                             {known: "o/r"},
 		"folder gone, known elsewhere":          {dir: gone(), known: "git://example.com/o/r.git", says: []string{"any more"}},
 		"folder gone, known by HTTP":            {dir: gone(), known: "http://github.com/o/r.git", says: []string{"any more"}},
+		"folder gone, known on www":             {dir: gone(), known: "https://www.github.com/o/r.git", says: []string{"any more"}},
+		"folder gone, known by ssh://":          {dir: gone(), known: "ssh://git@github.com/o/r.git"},
+		"folder gone, only the identity":        {dir: gone(), known: "-", identity: here},
 		"folder gone, only a name":              {dir: gone(), known: "-", says: []string{"any more"}},
 		"folder gone, known as a local path":    {dir: gone(), known: "o/r", says: []string{"any more"}},
 	} {
@@ -117,6 +120,11 @@ func TestWhichRepositoryAProjectSyncsWith(t *testing.T) {
 		}
 		if c.dir != "" && c.known != "" { // As project.create stores it, with the name that the address ends in.
 			if _, err := srv.Store().UpsertProjectRepo(t.Context(), protocol.ProjectRepo{ProjectID: proj.ID, Name: "r", RepoFullName: "o/r", RemoteURL: strings.TrimPrefix(c.known, "-"), LocalPath: c.dir}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.identity != "" {
+			if err := srv.Store().TouchProject(t.Context(), proj.ID, c.identity); err != nil {
 				t.Fatal(err)
 			}
 		}
