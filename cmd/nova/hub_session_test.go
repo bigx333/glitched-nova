@@ -623,3 +623,54 @@ func TestCopyOfTheHubStaysACopy(t *testing.T) {
 		}
 	}
 }
+
+// A machine that is removed while its list is on the way stays away, however
+// the app came to ask for the list.
+func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
+	refresh := func(table string) func(*testing.T, *clientBackend, *state.AppState) error {
+		return func(t *testing.T, b *clientBackend, st *state.AppState) error {
+			r := newCDCRefresher(t.Context(), b, st)
+			t.Cleanup(r.stop)
+			return r.refreshTable(protocol.HintEvent{Table: table})
+		}
+	}
+	for name, load := range map[string]func(*testing.T, *clientBackend, *state.AppState) error{
+		"connecting":        func(t *testing.T, b *clientBackend, st *state.AppState) error { return b.Hydrate(t.Context(), st) },
+		"hosts changed":     refresh(protocol.TableHosts),
+		"sandboxes changed": refresh(protocol.TableSandboxes),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var remove func()
+			hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+				hosts := protocol.HostListResult{Hosts: []protocol.Host{{ID: "local"}, {ID: "new"}}}
+				sandboxes := protocol.SandboxListResult{Sandboxes: []protocol.SandboxInstance{{ID: "new", HostID: "new"}}}
+				if n == 1 {
+					hosts.Hosts[1].ID = "h"
+					sandboxes.Sandboxes[0] = protocol.SandboxInstance{ID: "sb", HostID: "h"}
+				}
+				switch method {
+				case protocol.MethodHostList:
+					remove()
+					return hosts, nil
+				case protocol.MethodSandboxList:
+					remove()
+					return sandboxes, nil
+				}
+				return nil, nil
+			})
+			b, st, ui := hub.dial(t)
+			remove = sync.OnceFunc(func() {
+				ui.run(func() {
+					st.RemoveSandbox("sb")
+					st.MachineDeleted("h", "blue-box")
+				})
+			})
+			if err := load(t, b, st); err != nil {
+				t.Fatal(err)
+			}
+			ui.eventually(t, "the lists without the removed machine", func() bool {
+				return len(st.Hosts) == 2 && st.Hosts[1].ID == "new" && len(st.Sandboxes) == 1 && st.Sandboxes[0].ID == "new"
+			})
+		})
+	}
+}

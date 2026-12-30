@@ -1824,18 +1824,15 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.hasNotifs {
 			st.SyncNotifications(snap.notifications, false)
 		}
+		if snap.hasHosts {
+			machines.Show(&snap.hosts, nil)
+		}
 		if snap.hasSandboxProviders {
 			st.SandboxProviders = snap.sandboxProviders
 		}
-		var hosts *protocol.HostListResult
-		var sandboxes *protocol.SandboxListResult
-		if snap.hasHosts {
-			hosts = &snap.hosts
-		}
 		if snap.hasSandboxes {
-			sandboxes = &protocol.SandboxListResult{Sandboxes: snap.sandboxes}
+			machines.Show(nil, &protocol.SandboxListResult{Sandboxes: snap.sandboxes})
 		}
-		machines.Show(hosts, sandboxes)
 		if snap.hasReqs {
 			defer b.tellOfNewRequests(st, cli, true)
 			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)

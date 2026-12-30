@@ -19,28 +19,20 @@ type MachineAsk struct {
 	try              int
 }
 
-// AskMachines notes what the lists are based on. Call it before the request,
-// from any goroutine.
+// AskMachines starts a request. Call it before asking the hub, on any goroutine.
 func (s *AppState) AskMachines() MachineAsk {
-	if s == nil {
-		return MachineAsk{}
-	}
 	return MachineAsk{s: s, hub: s.HubEpoch(), changes: s.machineChanges.Load(), nr: s.machineAsks.Add(1), try: 1}
 }
 
-// Show puts the answers, nil for one that is missing, into the state. It drops
-// an answer that is out of date and asks again: the window shows another hub or
-// a newer answer by now, or something was removed or added. Call it on the UI
-// thread.
+// Show puts the answers (nil: none) into the state, on the UI thread. It drops
+// an outdated one and asks again: the window shows another hub or a newer answer
+// by now, or something was removed or added.
 func (a MachineAsk) Show(hosts *protocol.HostListResult, sandboxes *protocol.SandboxListResult) {
 	s, again := a.s, false
 	current := func(shown *uint64) bool {
-		if a.hub != s.HubEpoch() || a.changes != s.machineChanges.Load() || a.nr < *shown {
-			again = true
-			return false
-		}
-		*shown = a.nr
-		return true
+		ok := a.hub == s.HubEpoch() && a.changes == s.machineChanges.Load() && a.nr >= *shown
+		*shown, again = max(*shown, a.nr), again || !ok
+		return ok
 	}
 	if hosts != nil && current(&s.hostsShown) {
 		s.SetHosts(*hosts)
@@ -63,16 +55,13 @@ func (s *AppState) LoadMachines(refresh bool, done func()) { s.AskMachines().loa
 
 func (a MachineAsk) load(refresh bool, done func()) {
 	call := PinCall(a.s.Backend)
-	var hosts *protocol.HostListResult
-	var sandboxes *protocol.SandboxListResult
+	hosts, sandboxes := &protocol.HostListResult{}, &protocol.SandboxListResult{}
 	a.s.RunBackend(15*time.Second, func(ctx context.Context) error {
-		var sb protocol.SandboxListResult
-		if call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: refresh}, &sb) == nil {
-			sandboxes = &sb
+		if call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: refresh}, sandboxes) != nil {
+			sandboxes = nil
 		}
-		var h protocol.HostListResult
-		if call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &h) == nil && (refresh || len(h.Hosts) > 0) {
-			hosts = &h
+		if call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, hosts) != nil || (!refresh && len(hosts.Hosts) == 0) {
+			hosts = nil
 		}
 		return nil
 	}, func(error) {
