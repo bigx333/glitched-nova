@@ -206,10 +206,12 @@ func TestRestoreKeepsWhatIsTypedMeanwhile(t *testing.T) {
 	open("1.md", "given up")
 	more, later := open("2.md", "given up"), open("3.md", "")
 	open("4.md", "")
+	back := open("5.md", "given up")
 	hub.during = func(method string) {
 		if method == protocol.MethodDriveRestore {
 			more.Buffer.Set("typed on")
 			later.Buffer.Set("typed meanwhile")
+			back.Buffer.Set("old") // as it was saved
 		}
 	}
 	ds.AskRestore(st, "vol", 1)
@@ -220,8 +222,8 @@ func TestRestoreKeepsWhatIsTypedMeanwhile(t *testing.T) {
 	if ds.Open[ReadKey("vol", "1.md")] != nil || ds.Open[ReadKey("vol", "4.md")] != nil {
 		t.Error("what was given up is still there")
 	}
-	for p, of := range map[string]*OpenFile{"2.md": more, "3.md": later} {
-		if ds.Open[ReadKey("vol", p)] != of || of.Base != "digest" {
+	for p, of := range map[string]*OpenFile{"2.md": more, "3.md": later, "5.md": back} {
+		if ds.Modified("vol", p) != of || of.Base != "digest" {
 			t.Errorf("%s: what was typed meanwhile is gone", p)
 		}
 	}
