@@ -152,7 +152,7 @@ func TestPhoneIssueBoard(t *testing.T) {
 	advanceFrames(tt, 600*time.Millisecond)
 
 	// Without issues there is no board, so a new one starts as in the list.
-	st.Issues = nil
+	st.SetIssues([]protocol.Issue{})
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 600*time.Millisecond)
 	boardTap(t, tt, "Create an issue")
