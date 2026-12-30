@@ -176,14 +176,14 @@ func TestPhoneRemovesASkill(t *testing.T) {
 	hub.fail = errors.New("no")
 	press(t, tt, "Remove skill")
 	press(t, tt, "Remove")
-	if len(st.Skills) != 2 || sh.Page != page {
-		t.Fatalf("after a refusal: %+v on %+v", st.Skills, sh.Page)
+	if len(hub.calls) != 1 || sh.Page != page {
+		t.Fatalf("after a refusal: %v on %+v", hub.calls, sh.Page)
 	}
 	hub.fail = nil
 	press(t, tt, "Remove skill")
 	press(t, tt, "Remove")
-	if len(st.Skills) != 1 || sh.Page == page || !slices.Equal(hub.calls, []string{protocol.MethodSkillDelete, protocol.MethodSkillDelete}) {
-		t.Fatalf("skills %+v on %+v after %v", st.Skills, sh.Page, hub.calls)
+	if sh.Page == page || !slices.Equal(hub.calls, []string{protocol.MethodSkillDelete, protocol.MethodSkillDelete}) {
+		t.Fatalf("on %+v after %v", sh.Page, hub.calls)
 	}
 }
 

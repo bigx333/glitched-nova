@@ -318,7 +318,7 @@ func TestRemovableSkillHasAButton(t *testing.T) {
 	st.Modal.OnConfirm()
 	st.Modal = nil
 	frames(tt)
-	if len(removed) != 1 || removed[0] != "ours" || len(st.Skills) != 1 {
-		t.Fatalf("removed %v, left %+v", removed, st.Skills)
+	if len(removed) != 1 || removed[0] != "ours" {
+		t.Fatalf("removed %v", removed)
 	}
 }

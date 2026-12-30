@@ -469,7 +469,8 @@ func (s *AppState) ToggleSkill(id string) {
 }
 
 // ConfirmRemoveSkill asks whether to remove a skill that the hub calls
-// removable, and removes it. Then it runs gone, if the hub didn't refuse.
+// removable, and removes it if it is still the one that the question names.
+// Then it runs gone, if the hub didn't refuse.
 func (s *AppState) ConfirmRemoveSkill(id string, gone func()) {
 	sk, ok := s.SkillByID(id)
 	if !ok || !sk.Removable || s.SkillBusy(id) {
@@ -479,24 +480,25 @@ func (s *AppState) ConfirmRemoveSkill(id string, gone func()) {
 	if sk.Folder != "" {
 		body = "Its folder on the hub moves out of the skills, with everything in it:\n" + sk.Folder + "\n\nNothing in it is deleted. Afterwards Nova says where it went."
 	}
-	s.Confirm(fmt.Sprintf("Remove skill %q?", sk.Name), body, "Remove", func() { s.removeSkill(sk, gone) })
+	_, here := s.hubNow()
+	s.Confirm(fmt.Sprintf("Remove skill %q?", sk.Name), body, "Remove", func() {
+		now, _ := s.SkillByID(id)
+		same := now.Name == sk.Name && now.Scope == sk.Scope && now.ProjectID == sk.ProjectID && now.Folder == sk.Folder && now.Removable
+		if !here() || !same || !s.changeSkill(id) {
+			s.PushToast(ToastWarning, "Skill not removed", "It changed in the meantime. Look at it again first.")
+			return
+		}
+		s.removeSkill(sk, gone)
+	})
 }
 
+// removeSkill asks the hub to remove a skill, whose change is marked. The hub's
+// hint loads the list again, so that isn't done here.
 func (s *AppState) removeSkill(sk protocol.Skill, gone func()) {
-	if !s.changeSkill(sk.ID) {
-		return
-	}
 	s.Touch(DomainData)
 	var res protocol.SkillDeleteResult
-	var list []protocol.Skill
 	s.askHub(func(ctx context.Context, hub Backend) error {
-		if err := hub.Call(ctx, protocol.MethodSkillDelete, protocol.IDParams{ID: sk.ID}, &res); err != nil {
-			return err
-		}
-		if lr, err := hub.ListSkills(ctx, protocol.SkillListParams{}); err == nil {
-			list = lr.Skills
-		}
-		return nil
+		return hub.Call(ctx, protocol.MethodSkillDelete, protocol.IDParams{ID: sk.ID}, &res)
 	}, func(err error) {
 		delete(s.SkillUpdateBusy, sk.ID)
 		s.Touch(DomainData)
@@ -504,18 +506,8 @@ func (s *AppState) removeSkill(sk protocol.Skill, gone func()) {
 			s.PushToast(ToastError, "Skill not removed", err.Error())
 			return
 		}
-		s.Skills = slices.DeleteFunc(slices.Clone(s.Skills), func(x protocol.Skill) bool { return x.ID == sk.ID })
-		// Another skill of this name may show now that this one is gone.
-		s.takeSkills(list, func(protocol.Skill) bool { return false })
-		// It was installed under the name of its folder, if it has one.
-		name := nonEmpty(sk.Folder[strings.LastIndexAny(sk.Folder, `/\\`)+1:], sk.Name)
-		s.SkillUpdates = slices.DeleteFunc(slices.Clone(s.SkillUpdates), func(u protocol.SkillUpdateInfo) bool {
-			return u.Name == name && sameSkillScope(u.Scope, sk.Scope)
-		})
-		for i, it := range s.SkillRegistryResults {
-			if strings.EqualFold(it.SkillID, name) && sameSkillScope(it.InstalledScope, sk.Scope) {
-				s.SkillRegistryResults[i].Installed, s.SkillRegistryResults[i].InstalledScope = false, ""
-			}
+		if len(s.SkillRegistryResults) > 0 {
+			s.SearchSkills(s.SkillRegistryQuery) // They say what is installed.
 		}
 		text := sk.Name
 		if res.MovedTo != "" {
