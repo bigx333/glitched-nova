@@ -277,6 +277,7 @@ type Server struct {
 	// replyActionLocks serializes presses of one reply action.
 	replyActionLocks  *orchestrator.KeyedLock
 	subagentPeerLocks *orchestrator.KeyedLock
+	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
 	issueChanges      issueSender
@@ -562,6 +563,7 @@ func New(cfg Config) (*Server, error) {
 		replyActionLocks:         orchestrator.NewKeyedLock(),
 		subagentPeerLocks:        orchestrator.NewKeyedLock(),
 		issueChanges:             issueSender{kept: make(chan struct{}, 1)},
+		placements:               newPlacements(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
 		accessLocks:              orchestrator.NewKeyedLock(),
