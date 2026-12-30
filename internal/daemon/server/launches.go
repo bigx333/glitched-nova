@@ -555,7 +555,7 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		if err != nil {
 			return protocol.Thread{}, err
 		}
-		cloneURL = protocol.ProjectCloneURL(project)
+		cloneURL = s.cloneAddress(ctx, project)
 	}
 	if p.Crew != nil && p.Crew.Project != nil && projectID == "" {
 		project.Name, project.DefaultBranch, cloneURL = p.Crew.Project.Name, p.Crew.Project.DefaultBranch, p.Crew.Project.CloneURL
@@ -571,7 +571,7 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 	if err := s.callLocal(ctx, protocol.MethodSandboxCreate, protocol.SandboxCreateParams{
 		ProviderID: provider,
 		Name:       launchSandboxName(provider, p.Title),
-		RepoURL:    cloneURL,
+		RepoURL:    protocol.WithoutLogin(cloneURL),
 		Ephemeral:  true,
 		LaunchID:   p.ID,
 	}, &sb); err != nil {
@@ -710,7 +710,7 @@ func (s *Server) cloneAndCreateProject(ctx context.Context, clone protocol.Proje
 	}
 	create.HostID, create.RootPath = clone.HostID, res.Path
 	create.Name = firstString(create.Name, res.Checkout.RepoFullName, filepath.Base(res.Path))
-	create.RepoURL = firstString(create.RepoURL, res.Checkout.RemoteURL, git.RedactURL(git.NormalizeCloneURL(clone.RemoteURL)))
+	create.RepoURL = firstString(create.RepoURL, res.Checkout.RemoteURL, protocol.WithoutLogin(git.NormalizeCloneURL(clone.RemoteURL)))
 	create.DefaultBranch = firstString(create.DefaultBranch, res.Checkout.DefaultBranch, res.Checkout.Branch)
 	res.Project = &protocol.Project{}
 	if err := s.callLocal(ctx, protocol.MethodProjectCreate, create, res.Project); err != nil {
