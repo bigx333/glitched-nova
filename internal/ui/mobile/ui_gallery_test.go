@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"image/png"
@@ -160,6 +161,28 @@ func groupsScene(width float32, by state.ThreadGrouping, then func(*mobileGaller
 	}
 }
 
+// subagentsScene has subagents under two threads of the Inbox.
+func subagentsScene(width float32, open bool) func(*mobileGallery) {
+	return groupsScene(width, state.GroupFlat, func(g *mobileGallery) {
+		first := newInboxView(g.st, g.sh, g.tt.Now()).items[1].id
+		second := newInboxView(g.st, g.sh, g.tt.Now()).items[2].id
+		sub := func(id, parent, title string, status protocol.SubagentStatus, ts protocol.ThreadStatus) {
+			g.st.UpsertThread(protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: parent, Title: title, Status: ts, HostID: g.st.Threads[0].HostID,
+				CreatedAt: g.tt.Now().Add(time.Duration(len(g.st.Subagents)) * time.Second), Subagent: &protocol.SubagentSummary{Path: id, Status: status, Placement: protocol.SubagentPlacementFresh}})
+		}
+		sub("1", first, "Read how the desktop's sidebar nests its rows, and list what differs", protocol.SubagentStatusWorking, protocol.ThreadStatusWorking)
+		sub("1.1", "1", "Measure the rows", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+		sub("1.1.1", "1.1", "Compare the two palettes in dark", protocol.SubagentStatusFailed, protocol.ThreadStatusError)
+		sub("2", first, "Pick a color", protocol.SubagentStatusWaiting, protocol.ThreadStatusWaiting)
+		sub("3", second, "Look for more", protocol.SubagentStatusDone, protocol.ThreadStatusIdle)
+		if open {
+			perHub(g.sh, newGroupsUI).subagents[first] = true
+		}
+		g.st.Touch(state.DomainThreads)
+		g.sh.touch()
+	})
+}
+
 func inboxSearch(q string) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.SearchQuery = q }
 }
@@ -169,6 +192,21 @@ func archivedScene(width float32) func(g *mobileGallery) {
 	return func(g *mobileGallery) {
 		g.tt.Resize(width, galHeight)
 		g.st.UpdateThreadCopies(galChat, func(th *protocol.Thread) { th.Archived = true })
+		openChat(galChat)(g)
+	}
+}
+
+// openedScene is a Captain's chat with its instructions and a summary open.
+func openedScene(w, h float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(w, h)
+		at := time.Now().Add(-time.Hour)
+		g.st.ActiveMessages[galChat] = []protocol.Message{
+			{ID: "boot", ThreadID: galChat, Role: protocol.RoleUser, Status: "complete", CreatedAt: at, Text: state.CaptainBootstrapPrefix + " for project `nova` on branch `main`.\n\nFollow your built-in Captain orchestration instructions:\n1. Briefly inspect the workspace and project layout.\n2. Check your Captain Drive documents (`NOTES.md`, `AGENTS.md`, `CREW.md`) and initialize them if needed.\n3. Introduce yourself concisely."},
+			{ID: "sum", ThreadID: galChat, Role: protocol.RoleSystem, Status: "complete", CreatedAt: at.Add(time.Minute), Text: "## Done so far\n\n- Merged **#12** and acme/nova#13\n- Changed `cmd/main.go`\n\n| Check | Result |\n| --- | --- |\n| Tests | pass |\n\n```sh\ngo test ./...\n```"},
+		}
+		g.sh.ensureMaps()
+		g.sh.ExpandedItems["captain-bootstrap-boot"], g.sh.ExpandedItems["summary-sum"] = true, true
 		openChat(galChat)(g)
 	}
 }
@@ -562,7 +600,16 @@ func threadsScenes() []mobileScene {
 				}
 				g.st.Backend = hub
 				g.st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}, {ID: "f2", Name: "Things for later that nobody has looked at yet"}}
-				g.st.Tags = []protocol.Tag{{ID: "g1", Name: "phone"}}
+				g.st.Tags = []protocol.Tag{{ID: "g1", Name: "phone"}, {ID: "g2", Name: "waits for the next release", Color: "#e5484d"}, {ID: "g3", Name: "later"}}
+				for i := range hub.threads {
+					th := &hub.threads[i]
+					th.Code = fmt.Sprint("NOVA-", 100+i)
+					th.ModelID = cmp.Or(th.ModelID, "claude-opus-5-6")
+					if i%2 == 0 {
+						th.FolderID, th.Tags = "f1", []string{"g1", "g2", "g3"}[:1+i%3]
+					}
+				}
+				g.st.Threads = slices.Clone(hub.threads[:len(g.st.Threads)])
 				g.tt.Resize(w, galHeight)
 				g.sh.openPage(threadsPage, "")
 				g.settle()
@@ -581,6 +628,7 @@ func threadsScenes() []mobileScene {
 		scene("projects", func(_ *mobileGallery, m *threadsUI) { m.Grouping.Set(threads.ByProject) })
 		scene("archived", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewArchived) })
 		scene("select", selected)
+		scene("captains", func(g *mobileGallery, _ *threadsUI) { g.tap("Agents"); g.sh.AgentsScroll.ScrollTo(0, 300) })
 		scene("more", func(g *mobileGallery, m *threadsUI) { selected(g, m); g.tap("More for selected") })
 		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("g1"); m.FolderFilter.Set("f2"); g.settle(); g.tap("Filter · 2") })
 		if w == galWidth {
@@ -1142,6 +1190,9 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Inbox.
 		{name: "inbox"},
+		{name: "inbox-subagents", setup: subagentsScene(320, false)},
+		{name: "inbox-subagents-open", setup: subagentsScene(320, true)},
+		{name: "inbox-subagents-wide", setup: subagentsScene(430, true)},
 		{name: "inbox-groups-flat", setup: groupsScene(320, state.GroupFlat, nil)},
 		{name: "inbox-groups-projects", setup: groupsScene(320, state.GroupProjects, nil)},
 		{name: "inbox-groups-projects-wide", setup: groupsScene(galWidth, state.GroupProjects, nil)},
@@ -1251,6 +1302,9 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},
 		{name: "chat", setup: openChat(galChat)},
+		{name: "chat-opened", setup: openedScene(390, 844)},
+		{name: "chat-opened-small", setup: openedScene(320, 844)},
+		{name: "chat-opened-large", setup: openedScene(430, 932)},
 		{name: "chat-archived", setup: archivedScene(galWidth)},
 		{name: "chat-archived-small", setup: archivedScene(320)},
 		{name: "chat-top", setup: chatAt("Tables in long chats")},
@@ -1421,6 +1475,12 @@ func mobileGalleryScenes() []mobileScene {
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
+		{name: "access-sheet-plan-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			th, _ := g.st.FindThread(galChat)
+			th.PermissionMode = protocol.PermissionPlan
+			withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })(g)
+		}},
 		{name: "captain-access-sheet", setup: withSheet(galCaptain, func(s *Shell) { s.AccessSheetOpen = true })},
 		{name: "project-sheet-projects", setup: projectSheet(0)},
 		{name: "project-sheet-github", setup: projectSheet(1)},
@@ -1489,6 +1549,15 @@ func mobileGalleryScenes() []mobileScene {
 		// Machines.
 		{name: "explore-skills", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreInstalled, "", nil)(g) }},
 		{name: "explore-skill", setup: exploreScene(exploreInstalled, exploreSkill+"s1", nil)},
+		{name: "explore-skill-remove", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			exploreScene(exploreInstalled, exploreSkill+"s1", func(g *mobileGallery) { g.st.ConfirmRemoveSkill("s1", nil) })(g)
+		}},
+		{name: "explore-skill-removed", setup: exploreScene(exploreInstalled, exploreSkill+"s1", func(g *mobileGallery) {
+			g.st.ConfirmRemoveSkill("s1", func() { g.sh.goBack(g.st) })
+			g.st.Modal.OnConfirm()
+			g.st.Modal = nil
+		})},
 		{name: "explore-directory", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreDirectory, "", nil)(g) }},
 		{name: "explore-offline", setup: exploreScene(exploreInstalled, "", func(g *mobileGallery) {
 			g.st.Connection, g.st.Skills = state.ConnReconnecting, nil

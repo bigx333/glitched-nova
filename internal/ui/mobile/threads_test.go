@@ -343,3 +343,56 @@ func TestGroupRowCutsALongValue(t *testing.T) {
 		t.Errorf("title %+v, chevron %+v", title, arrow)
 	}
 }
+
+func TestPhoneThreadsRowsSayWhatTheDesktopsDo(t *testing.T) {
+	_, st, _, tt := threadsPhone(t)
+	st.Tags = append(st.Tags, protocol.Tag{ID: "tag_2", Name: "later"}, protocol.Tag{ID: "tag_3", Name: "third"}, protocol.Tag{ID: "tag_4", Name: "fourth"})
+	st.UpdateThreadCopies("t1", func(th *protocol.Thread) {
+		th.ModelID, th.Tags = "opus-9", []string{"tag_1", "tag_2", "tag_3", "tag_4"}
+	})
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "NOVA-1 · opus-9 · Release", "phone", "later", "+2", "NOVA-3")
+	wantNoTexts(t, tt, "tag_") // no ID, in sight or in a label
+	if !tt.HasText("Keep the scroll position, nova, Remote hub · Prod VPS, Pinned, NOVA-1 · opus-9 · Release, tagged phone, later, third, fourth") {
+		t.Errorf("no such label in %q", tt.Texts())
+	}
+
+	// On a narrow phone a long folder is cut, not the model.
+	tt.Resize(320, 844)
+	st.Folders[0].Name = "Things for later that nobody has looked at yet, and then some more of them"
+	st.Tags[0].Name = "handset"
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	details := findRect(t, tt, "NOVA-1 · opus-9 · "+st.Folders[0].Name)
+	one := findRect(t, tt, "NOVA-3")
+	wantTexts(t, tt, "handset")
+	if details.H < 1.5*one.H || details.H > 2.5*one.H || details.X+details.W > 320 {
+		t.Errorf("details %+v, one line %+v", details, one)
+	}
+
+	// A folder that isn't listed has no name to show.
+	id := st.Folders[0].ID
+	st.Folders = nil
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "NOVA-1 · opus-9, tagged")
+	wantNoTexts(t, tt, "opus-9 · ", id)
+}
+
+func TestInboxSearchFindsTheBranch(t *testing.T) {
+	st := state.NewAppState(nil)
+	th := protocol.Thread{ID: "t1", Title: "Paste an image", Branch: "Fix/Clipboard"}
+	if !threadMatchesQuery(st, th, "clipboard") || threadMatchesQuery(st, th, "keyboard") {
+		t.Error("the branch isn't searched")
+	}
+}
+
+func TestCaptainRowCountsWorkingCrew(t *testing.T) {
+	st := state.NewAppState(nil)
+	captain := protocol.Thread{ID: "c", Kind: protocol.ThreadKindCaptain, CaptainMeta: &protocol.CaptainMeta{CrewIDs: []string{"a", "b", "far"}, Description: "Ships it"}}
+	st.Threads = []protocol.Thread{{ID: "a", CaptainID: "c", Status: protocol.ThreadStatusWorking}, {ID: "b", CaptainID: "c", Status: protocol.ThreadStatusIdle}}
+	if got := captainItem(st, captain).meta; got != "3 crew · 1 working · Ships it" {
+		t.Errorf("got %q", got)
+	}
+}

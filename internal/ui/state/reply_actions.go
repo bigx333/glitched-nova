@@ -181,27 +181,6 @@ func (s *AppState) TriggerReplyAction(threadID, actionID string, open func(threa
 	})
 }
 
-// SubagentsForParent returns the non-archived subagents directly under
-// parentThreadID, oldest first.
-func (s *AppState) SubagentsForParent(parentThreadID string) []protocol.Thread {
-	if parentThreadID == "" {
-		return nil
-	}
-	var out []protocol.Thread
-	for _, th := range s.Subagents {
-		if th.Kind == protocol.ThreadKindSubagent && th.ParentThreadID == parentThreadID && th.ID != parentThreadID && !th.Archived {
-			out = append(out, th)
-		}
-	}
-	slices.SortStableFunc(out, func(a, b protocol.Thread) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	return out
-}
-
 // ReplyActionPhase is what a reply action button shows.
 type ReplyActionPhase uint8
 

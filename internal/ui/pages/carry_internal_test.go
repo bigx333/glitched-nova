@@ -856,3 +856,14 @@ func TestThreadRowNamesItsTags(t *testing.T) {
 		t.Fatalf("after renaming: %q", tt.Texts())
 	}
 }
+
+func TestThreadRowLeavesOutAFolderThatIsNotListed(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	st.Folders = []protocol.Folder{{ID: "fld_1", Name: "Work"}}
+	st.Threads = []protocol.Thread{{ID: "a", Title: "Filed", FolderID: "fld_1", UpdatedAt: time.Now()}, {ID: "b", Title: "Lost", FolderID: "fld_gone", UpdatedAt: time.Now()}}
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	frames(tt)
+	if !tt.HasText("· Work") || tt.HasText("fld_") {
+		t.Fatalf("texts: %q", tt.Texts())
+	}
+}
