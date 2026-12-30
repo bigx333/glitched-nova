@@ -43,7 +43,7 @@ type Target struct {
 	OpenLink    func(link string) bool
 
 	Ctx  *ui.Context
-	Post func(fn func()) // runs fn on the UI thread
+	Post func(fn func()) // runs fn on the UI thread; required
 }
 
 type readiness uint8
@@ -54,7 +54,8 @@ const (
 	readyBracket
 )
 
-// Session is a shell as one view shows it.
+// Session is a shell as one view shows it. Its methods are for the UI thread
+// alone: two calls of Attach at once would open two shells.
 type Session struct {
 	mu sync.Mutex
 
@@ -208,7 +209,8 @@ func (s *Session) Flush(c *ui.Context) {
 }
 
 // Reattach makes way for another Attach that types what is staged. It returns
-// the shell to attach to: a new one, unless only the link to it ended.
+// the shell to attach to: the one it had, or "" for a new one if that is known
+// to have ended.
 func (s *Session) Reattach() string {
 	id := ""
 	if !s.Ended() {
@@ -448,7 +450,8 @@ func (s *Session) Attach(t Target) {
 }
 
 // AskAndEnd ends the shell with that ID on a machine, and calls ending just
-// before. If a program runs in it the user is asked first.
+// before. The user is asked first if the machine names a program that runs in
+// it, but not if the machine doesn't answer.
 func AskAndEnd(st *state.AppState, id, hostID string, post func(fn func()), ending func()) {
 	end := func() {
 		ending()
