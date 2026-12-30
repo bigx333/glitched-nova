@@ -101,7 +101,7 @@ func (s *Shell) watchNewThread(st *state.AppState) {
 func (s *Shell) checkingProject(st *state.AppState) bool {
 	p := s.newThreadParams(st)
 	folder := folderOf(st, p.HostID, p.ProjectID)
-	return folder.root != "" && folder == s.gitAsked && folder != s.gitFolder
+	return folder.root != "" && folder == s.gitAsked && folder != s.gitFolder && !st.IsCloudProviderHost(p.HostID)
 }
 
 // newThreadNote says with which access the new chat works, and in which folder
