@@ -33,6 +33,19 @@ func press(t *testing.T, tt *ui.Tester, label string) {
 	advanceFrames(tt, time.Second)
 }
 
+// pressRow taps a row of the thread menu, which scrolls once it has more rows
+// than fit.
+func pressRow(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if err := tt.Click(label); err != nil {
+		tt.Scroll(ui.Point{X: 195, Y: 600}, 0, 2000)
+		advanceFrames(tt, 300*time.Millisecond)
+		press(t, tt, label)
+		return
+	}
+	advanceFrames(tt, time.Second)
+}
+
 func menuKeys(rows []threadMenuRow) string {
 	var keys []string
 	for _, r := range rows {
@@ -239,7 +252,7 @@ func TestThreadMenuEndsWithItsHub(t *testing.T) {
 		sh.openThreadMenu(st, "th-1")
 		advanceFrames(tt, time.Second)
 		for _, l := range taps {
-			press(t, tt, l)
+			pressRow(t, tt, l)
 		}
 		if !sh.anySheetOpen() {
 			t.Fatalf("%q: nothing opened", taps)
@@ -284,7 +297,7 @@ func TestThreadMenuFollowsAMoveOnlyFromTheSamePlace(t *testing.T) {
 		}
 		sh.openThreadMenu(st, "th-1")
 		advanceFrames(tt, time.Second)
-		press(t, tt, "Move to Machine / Sandbox")
+		pressRow(t, tt, "Move to Machine / Sandbox")
 		tapByLabel(t, tt, "boat-worker")
 		if got := sh.ActiveThreadID; (got == "th-2") != c.follows {
 			t.Fatalf("%s: on %q", name, got)
@@ -324,7 +337,7 @@ func TestThreadMenuChecksTheChoice(t *testing.T) {
 		sh.openThreadMenu(st, "th-1")
 		advanceFrames(tt, time.Second)
 		for _, l := range taps {
-			press(t, tt, l)
+			pressRow(t, tt, l)
 		}
 		return be, st, sh, tt
 	}

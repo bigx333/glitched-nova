@@ -72,9 +72,6 @@ func (s *Shell) leaveHub(st *state.AppState) {
 		s.Page = PageRef{} // it is nothing without its thread
 	}
 	s.Page.ID = ""
-	if p := findPage(s.Page.Key); p != nil && p.InThread {
-		s.Page = PageRef{}
-	}
 	s.pageSig.Set(s.Page)
 	s.setPicks(draftPicks{}) // a new chat's machine and project
 	s.replaced = nil

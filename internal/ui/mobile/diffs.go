@@ -159,7 +159,7 @@ func diffsRows(files []protocol.DiffFile) []diffsRow {
 func renderDiffsHead(st *state.AppState, ch *panes.Changes, d *diffsUI, threadID string, asleep func() bool) {
 	ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
 		ui.Dynamic(func() {
-			_ = ch.Rev.Get()
+			_, loading := ch.Rev.Get(), ch.Loading.Get()
 			add, del := 0, 0
 			for _, f := range ch.Files {
 				add, del = add+f.Additions, del+f.Deletions
@@ -171,7 +171,7 @@ func renderDiffsHead(st *state.AppState, ch *panes.Changes, d *diffsUI, threadID
 				})
 				switch {
 				case len(ch.Files) == 0:
-				case ch.Loading.Get():
+				case loading:
 					theme.Spinner(IconRow, theme.Current().TextMuted)
 				default:
 					changeStat(add, del)
