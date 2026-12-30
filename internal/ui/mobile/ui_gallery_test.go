@@ -330,6 +330,7 @@ func threadMenuScenes() []mobileScene {
 			return func(g *mobileGallery) {
 				open(g)
 				for _, l := range labels {
+					g.settle() // the sheet slides up
 					g.tap(l)
 				}
 			}
@@ -350,6 +351,7 @@ func threadMenuScenes() []mobileScene {
 			g.settle()
 		})
 		scene("project", galWorking, tap("Move to Project"))
+		scene("host", galWorking, tap("Move to Machine / Sandbox"))
 		scene("delete", galCaptain, tap("Delete"))
 	}
 	return out
