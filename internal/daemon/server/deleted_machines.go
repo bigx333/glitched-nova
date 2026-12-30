@@ -37,7 +37,7 @@ func (s *Server) loadDeletedMachines(ctx context.Context) error {
 	}
 	for _, h := range all {
 		if h.Sandbox != nil && h.Sandbox.SandboxState == sandbox.StateDeleted {
-			if err := s.keepDeletedMachine(ctx, h); err != nil {
+			if err := s.keepDeletedMachine(ctx, h, false); err != nil {
 				return err
 			}
 		}
@@ -45,23 +45,28 @@ func (s *Server) loadDeletedMachines(ctx context.Context) error {
 	return nil
 }
 
-// storeSeenThreads stores the threads of h that the hub knows of but has no
-// copy of yet: one that was only just made, say.
+// storeSeenThreads stores the threads of h that the hub has no copy of yet.
 func (s *Server) storeSeenThreads(ctx context.Context, h protocol.Host) {
+	for _, th := range s.uncopiedThreads(ctx, h) {
+		_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, h.ID, th)
+	}
+}
+
+// uncopiedThreads lists the threads of h that the hub knows of but has no copy of
+// yet: one that was only just made, say.
+func (s *Server) uncopiedThreads(ctx context.Context, h protocol.Host) []protocol.Thread {
 	stored, err := s.store.ListRemoteThreadReplicas(ctx, h.ID)
 	if err != nil {
-		return
+		return nil
 	}
 	seen := s.remoteThreadsOf(h.ID)
 	if len(stored) == 0 && len(seen) == 0 {
 		// It slept since before the hub kept copies: all there is are titles.
 		seen = h.Sandbox.CachedThreads
 	}
-	for _, th := range seen {
-		if !slices.ContainsFunc(stored, func(have protocol.Thread) bool { return have.ID == th.ID }) {
-			_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, h.ID, th)
-		}
-	}
+	return slices.DeleteFunc(slices.Clone(seen), func(th protocol.Thread) bool {
+		return th.ID == "" || slices.ContainsFunc(stored, func(have protocol.Thread) bool { return have.ID == th.ID })
+	})
 }
 
 // knowsOtherThreads reports whether the hub has seen another thread on a host.
@@ -99,11 +104,12 @@ func (s *Server) errIfMachineDeleted(hostID string) error {
 }
 
 // keepDeletedMachine records that the sandbox of h is gone and keeps its chats.
-func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host) error {
-	if _, known := s.deletedMachine(h.ID); known || h.ID == "" || h.Sandbox == nil {
+// For news, see KeepDeletedMachine of the store.
+func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, news bool) error {
+	if _, known := s.deletedMachine(h.ID); known && !news || h.ID == "" || h.Sandbox == nil {
 		return nil
 	}
-	s.storeSeenThreads(ctx, h)
+	seen := s.uncopiedThreads(ctx, h)
 	m := protocol.DeletedMachine{
 		HostID:     h.ID,
 		Name:       firstString(h.Name, h.Sandbox.SandboxID, h.ID),
@@ -111,13 +117,18 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host) error 
 		SandboxID:  h.Sandbox.SandboxID,
 		DeletedAt:  time.Now().UTC(),
 	}
-	if err := s.store.SaveDeletedMachine(ctx, m); err != nil {
+	s.deletedMu.Lock() // The record and the map change together.
+	added, err := s.store.KeepDeletedMachine(ctx, m, seen, news)
+	if added {
+		s.deletedMachines[h.ID] = m
+	}
+	s.deletedMu.Unlock()
+	if err != nil {
 		return fmt.Errorf("record the deleted sandbox %q: %w", m.Name, err)
 	}
-	s.store.CloseReplicas(h.ID, "")
-	s.deletedMu.Lock()
-	s.deletedMachines[h.ID] = m
-	s.deletedMu.Unlock()
+	if !added {
+		return nil // Whoever recorded it does the rest.
+	}
 	if err := s.failWaiting(ctx, h.ID, "", "The machine was deleted or removed from Nova. This message was not sent."); err != nil {
 		slog.Error("messages waiting for a deleted sandbox", "host", h.ID, "err", err)
 	}
@@ -131,25 +142,21 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host) error 
 }
 
 // noteSandboxGone records what the provider said: the sandbox does not exist.
-func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) {
+// It reports false if it could not, or the machine was removed meanwhile.
+func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) bool {
 	if h.Sandbox == nil {
-		return
+		return false
 	}
-	if sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID); err == nil && sb.ProviderID == h.Sandbox.ProviderID {
-		sb.State = sandbox.StateDeleted
-		if saved, err := s.store.UpdateSandbox(ctx, sb); err == nil {
-			s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, nil)
+	if err := s.keepDeletedMachine(ctx, h, true); err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Error("keep the chats of a deleted sandbox", "err", err)
 		}
-	}
-	if _, err := s.store.GetHost(ctx, h.ID); errors.Is(err, store.ErrNotFound) {
-		return // It was removed meanwhile.
-	}
-	if err := s.keepDeletedMachine(ctx, h); err != nil {
-		slog.Error("keep the chats of a deleted sandbox", "err", err)
+		return false
 	}
 	scope := protocol.HintScopes{HostID: h.ID}
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, h.Sandbox.SandboxID, scope)
 	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, scope)
+	return true
 }
 
 // checkSandboxGone asks the provider whether the sandbox of h still exists.
@@ -400,14 +407,21 @@ func (s *Server) changeKeptThread(ctx context.Context, id, hostID string, change
 // deleteKeptThread deletes a thread of a deleted machine for good, with what
 // goes with it on a live one: a Captain's crew, or a thread's subagents.
 func (s *Server) deleteKeptThread(ctx context.Context, id, hostID string) (any, error) {
-	list, err := s.store.ListRemoteThreadReplicas(ctx, hostID)
+	m, _ := s.deletedMachine(hostID)
+	err := s.whileKept(m, func() error {
+		list, err := s.store.ListRemoteThreadReplicas(ctx, hostID)
+		if err != nil {
+			return err
+		}
+		for _, gone := range append(threadsDeletedWith(list, id), id) {
+			if err := s.forgetThreadOf(ctx, hostID, gone); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	for _, gone := range append(threadsDeletedWith(list, id), id) {
-		if err := s.forgetThreadOf(ctx, hostID, gone); err != nil {
-			return nil, err
-		}
 	}
 	s.dropEmptyDeletedMachine(ctx, hostID)
 	return protocol.OKResult{OK: true}, nil
@@ -417,8 +431,8 @@ func (s *Server) deleteKeptThread(ctx context.Context, id, hostID string) (any, 
 func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	s.store.CloseReplicas(hostID, id)
 	s.freshSandboxes.Delete(hostID)
-	s.forgetRemoteThread(id)
-	if err := s.store.DeleteWaitingMessagesOf(ctx, id); err != nil {
+	s.forgetRemoteThread(hostID, id)
+	if err := s.store.DeleteWaitingMessagesOf(ctx, hostID, id); err != nil {
 		return err
 	}
 	if link, err := s.store.CrewLink(ctx, id); err == nil && link.HostID == hostID {
@@ -459,22 +473,40 @@ func threadsDeletedWith(threads []protocol.Thread, root string) []string {
 // dropEmptyDeletedMachine forgets a deleted machine that nothing is kept from.
 // One that still has a host record is listed there, so it stays known.
 func (s *Server) dropEmptyDeletedMachine(ctx context.Context, hostID string) {
-	if _, err := s.store.GetHost(ctx, hostID); err == nil {
+	m, _ := s.deletedMachine(hostID)
+	if err := s.whileKept(m, func() error { return s.dropMarker(ctx, m, s.store.ForgetEmptyMachine) }); err != nil {
 		return
 	}
-	if list, err := s.store.ListRemoteThreadReplicas(ctx, hostID); err != nil || len(list) > 0 {
-		return
-	}
-	if subs, err := s.store.PeerSubagentsByHost(ctx, hostID); err != nil || len(subs) > 0 {
-		return
-	}
-	if err := s.store.ForgetDeletedMachine(ctx, hostID); err != nil {
-		return
-	}
-	s.deletedMu.Lock()
-	delete(s.deletedMachines, hostID)
-	s.deletedMu.Unlock()
 	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, hostID, protocol.HintScopes{HostID: hostID})
+}
+
+// forgetMarker forgets a deleted machine. The chats go first: if this is
+// interrupted, the machine is still listed and can be forgotten again.
+func (s *Server) forgetMarker(ctx context.Context, m protocol.DeletedMachine) error {
+	if err := s.store.DeleteKeptChats(ctx, m); err != nil {
+		return err
+	}
+	return s.dropMarker(ctx, m, s.store.ForgetDeletedMachine)
+}
+
+func (s *Server) dropMarker(ctx context.Context, m protocol.DeletedMachine, drop func(context.Context, protocol.DeletedMachine) error) error {
+	s.deletedMu.Lock()
+	defer s.deletedMu.Unlock()
+	err := drop(ctx, m)
+	if err == nil {
+		delete(s.deletedMachines, m.HostID)
+	}
+	return err
+}
+
+// whileKept runs forget if m is still kept. Only one runs per host ID, and all
+// that remove the record of a machine do, so m stays kept until it ends.
+func (s *Server) whileKept(m protocol.DeletedMachine, forget func() error) error {
+	defer s.forgetLocks.Lock(m.HostID)()
+	if now, kept := s.deletedMachine(m.HostID); !kept || !now.DeletedAt.Equal(m.DeletedAt) {
+		return nil // Someone else did it.
+	}
+	return forget()
 }
 
 // forgetDeletedMachine removes everything kept from a deleted machine, because
@@ -484,6 +516,10 @@ func (s *Server) forgetDeletedMachine(ctx context.Context, hostID string) error 
 	if !gone {
 		return protocol.NewRPCError(protocol.ErrCodeNotFound, fmt.Sprintf("no deleted machine %q", hostID), false)
 	}
+	return s.whileKept(m, func() error { return s.forgetKept(ctx, m) })
+}
+
+func (s *Server) forgetKept(ctx context.Context, m protocol.DeletedMachine) error {
 	list, err := s.store.ListRemoteThreadReplicas(ctx, m.HostID)
 	if err != nil {
 		return err
@@ -500,23 +536,15 @@ func (s *Server) forgetDeletedMachine(ctx context.Context, hostID string) error 
 			return err
 		}
 	}
-	// One that its provider deleted still has its host and sandbox records.
-	kept := protocol.Host{ID: m.HostID, Sandbox: &protocol.HostSandboxMeta{ProviderID: m.ProviderID, SandboxID: m.SandboxID}}
-	if err := s.store.DeleteSandbox(ctx, kept); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.forgetMarker(ctx, m); err != nil {
 		return err
 	}
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, m.SandboxID, protocol.HintScopes{HostID: m.HostID})
-	if err := s.store.ForgetDeletedMachine(ctx, m.HostID); err != nil {
-		return err
-	}
 	op := protocol.HintUpdate
 	if s.hosts.ForgetHost(ctx, m.HostID) {
 		s.forgetRemoteHost(m.HostID)
 		op = protocol.HintDelete
 	}
-	s.deletedMu.Lock()
-	delete(s.deletedMachines, m.HostID)
-	s.deletedMu.Unlock()
 	s.engine.EmitHint(ctx, protocol.TableHosts, op, m.HostID, protocol.HintScopes{HostID: m.HostID})
 	return nil
 }

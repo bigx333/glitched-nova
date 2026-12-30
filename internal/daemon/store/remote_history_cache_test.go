@@ -179,7 +179,7 @@ func TestRemoteThreadHistoryCacheCRUDAndPagination(t *testing.T) {
 	if err := st.UpsertRemoteThreadHistoryCache(ctx, "host-boat", protocol.MessageListParams{ThreadID: "th-other"}, protocol.MessageListResult{Messages: []protocol.Message{m1}}); err != nil {
 		t.Fatalf("Upsert th-other: %v", err)
 	}
-	if err := st.DeleteRemoteThreadHistoryCache(ctx, "th-remote"); err != nil {
+	if err := st.DeleteRemoteThreadHistoryCache(ctx, "host-boat", "th-remote"); err != nil {
 		t.Fatalf("DeleteRemoteThreadHistoryCache: %v", err)
 	}
 	if _, ok, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "th-remote"}); err != nil || ok {
