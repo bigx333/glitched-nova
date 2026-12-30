@@ -196,7 +196,7 @@ func TestUndoLeavesALaterTokenInMemory(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
 	addHost(t, mgr, protocol.HostAddParams{HTTPURL: novad.URL(), Token: "old",
-		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "box", SandboxState: "running"}})
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxState: "running"}})
 	failUpdates(t, db)
 	token := novad.Tokens().Full
 	if _, err := mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: "box", Token: &token}); err == nil {
@@ -224,12 +224,13 @@ func failUpdates(t *testing.T, db *store.Store) {
 }
 
 // The headers saved with a sandbox's token are its provider's and win over those
-// in the record, so a new token must not bring old ones there.
+// in the record, so a new token must not bring old ones there. (With the sandbox's ID, the hub
+// would manage the token.)
 func TestNewTokenKeepsTheProvidersHeaders(t *testing.T) {
 	storedAndInMemory(t, func(t *testing.T, mgr *hosts.Manager, book *secretBook, _ *store.Store) {
 		addHost(t, mgr, protocol.HostAddParams{
 			HTTPURL: "http://box.test", ExtraHeaders: map[string]string{"X-Route": "record"}, TokenHeader: "X-Record",
-			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "box", SandboxState: "running"},
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxState: "running"},
 		})
 		provider := map[string]string{"X-Provider": "right"}
 		book.saved["box"] = savedSecret{"old", maps.Clone(provider), "X-Token"}
