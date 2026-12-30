@@ -63,6 +63,16 @@ const LimitResumePrompt = limitResumePrompt
 // CollectCrew asks a machine for news of its crew, as the hub does every second.
 func (s *Server) CollectCrew(ctx context.Context, hostID string) { s.collectCrew(ctx, hostID) }
 
+// SettleCrewOn does what the hub does with the answer of a machine that has these
+// reports and no crew. An older Nova doesn't say which threads have more.
+func (s *Server) SettleCrewOn(ctx context.Context, hostID string, reports []store.CrewReport, waiting []string) error {
+	before, err := s.crewLinksByThread(ctx, hostID)
+	if err == nil {
+		_, err = s.syncCrewLinks(ctx, hostID, crewCollectResponse{Reports: reports, Waiting: waiting}, before)
+	}
+	return err
+}
+
 // ClaimThread asks the hub for the crew of threadID, as a machine that lies
 // about which thread asks.
 func (s *Server) ClaimThread(ctx context.Context, threadID string) error {

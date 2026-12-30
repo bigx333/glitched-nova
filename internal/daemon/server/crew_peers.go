@@ -84,6 +84,13 @@ type crewCollectRequest struct {
 type crewCollectResponse struct {
 	Threads []store.CrewLink   `json:"threads"`
 	Reports []store.CrewReport `json:"reports"`
+	Waiting []string           `json:"waiting"` // Threads with reports that didn't fit. An older Nova doesn't say.
+}
+
+// mayHaveReports reports whether the machine can still have reports of a thread.
+func (r crewCollectResponse) mayHaveReports(threadID string) bool {
+	return slices.Contains(r.Waiting, threadID) || r.Waiting == nil && len(r.Reports) >= 100 || // An older Nova sends no more.
+		slices.ContainsFunc(r.Reports, func(r store.CrewReport) bool { return r.ThreadID == threadID })
 }
 
 type newCrewContextKey struct{}
@@ -108,7 +115,7 @@ func (s *Server) handleCrewPeer(ctx context.Context, req protocol.Request) (any,
 			return nil, err
 		}
 		var res crewCollectResponse
-		res.Threads, res.Reports, err = s.store.CrewNews(ctx)
+		res.Threads, res.Reports, res.Waiting, err = s.store.CrewNews(ctx)
 		return res, err
 	}
 	p, err := decodeParams[peerCrewRequest](req.Params)
@@ -680,7 +687,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		}
 	}
 	for id, l := range links {
-		if slices.ContainsFunc(res.Reports, func(r store.CrewReport) bool { return r.ThreadID == id }) {
+		if res.mayHaveReports(id) {
 			continue // Its last reports have to be stored first.
 		}
 		// Its machine may still be making it for a hub that is gone. A link from

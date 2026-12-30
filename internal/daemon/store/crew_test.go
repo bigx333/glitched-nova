@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/protocol"
 )
@@ -177,7 +180,7 @@ func TestCrewNewsFitTogether(t *testing.T) {
 					running = false
 				default:
 				}
-				threads, reports, err := s.CrewNews(t.Context())
+				threads, reports, _, err := s.CrewNews(t.Context())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -196,6 +199,56 @@ func TestCrewNewsFitTogether(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// However much a machine has to tell, it does so in answers of a bounded size, and
+// says whose reports aren't in one.
+func TestCrewNewsComeInParts(t *testing.T) {
+	const senders, each, size = 60, 3, 90 << 10
+	ctx := t.Context()
+	s := openTestStore(t)
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n < ?1 * ?2 - 1)
+		INSERT INTO crew_outbox (id, thread_id, target_id, payload_json, created_at)
+		SELECT printf('%04d', n), 'thr_' || (n / ?2), 'thr_captain', json_quote(hex(zeroblob(?3 / 2))), n + 1 FROM i`, Args: []any{senders, each, size}}}); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for first := true; len(seen) < senders*each; first = false {
+		_, reports, waiting, err := s.CrewNews(ctx)
+		if err != nil || len(reports) == 0 {
+			t.Fatalf("%d reports after %d, %v", len(reports), len(seen), err)
+		}
+		var ids []string
+		total, from := 0, map[string]bool{}
+		for _, r := range reports {
+			if seen[r.ID] || first && from[r.ThreadID] {
+				t.Errorf("report %s of %s came too often, or before the first of others", r.ID, r.ThreadID)
+			}
+			seen[r.ID], from[r.ThreadID] = true, true
+			total, ids = total+len(r.Payload), append(ids, r.ID)
+		}
+		if total > crewNewsSize+size+2 {
+			t.Errorf("an answer has %d bytes", total)
+		}
+		for _, id := range waiting {
+			from[id] = true
+		}
+		if first && len(from) != senders {
+			t.Errorf("the first answer names %d threads, want %d", len(from), senders)
+		}
+		if err := s.ConfirmCrewReports(ctx, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One that is larger than an answer goes alone.
+	for i := range 2 {
+		if err := s.SendCrewReport(ctx, CrewReport{ID: fmt.Sprint("large", i), ThreadID: fmt.Sprint("thr_", i), TargetID: "thr_captain", Payload: json.RawMessage(`"` + strings.Repeat("x", crewNewsSize) + `"`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, reports, waiting, err := s.CrewNews(ctx); err != nil || len(reports) != 1 || len(waiting) != 1 {
+		t.Errorf("%d reports and %d waiting, %v; want 1 and 1", len(reports), len(waiting), err)
 	}
 }
 

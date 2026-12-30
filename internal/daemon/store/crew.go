@@ -644,25 +644,37 @@ func (s *Store) UpdateCrewCaptain(ctx context.Context, c CrewCaptain) error {
 	return err
 }
 
+// crewNewsSize is about how many bytes of reports a machine hands over at once.
+// The hub has five seconds for each answer.
+const crewNewsSize = 4 << 20
+
 // CrewNews returns the threads here whose Captain is on another machine, and the
-// reports that the hub doesn't have yet. It is one statement, so a thread that
-// joins, moves or leaves meanwhile can't have its report in one and not fit the
-// other.
-func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) {
+// reports that the hub doesn't have yet. If those are too many, waiting names the
+// threads that have more. The first report of each thread to each recipient comes
+// before any second one, so that those nobody takes don't hold up the others. It
+// is one statement, so a thread that joins, moves or leaves meanwhile can't have
+// its report in one and not fit the other.
+func (s *Store) CrewNews(ctx context.Context) (threads []CrewLink, reports []CrewReport, waiting []string, err error) {
 	rows, err := s.readQuery(ctx, `
 		SELECT 0, t.id, c.captain_id, COALESCE(NULLIF(c.parent_thread_id, ''), t.parent_thread_id, ''), t.title, t.archived, t.created_at AS at
 			FROM crew_captains c JOIN threads t ON t.id = c.thread_id
 		UNION ALL
-		SELECT 1, id, thread_id, target_id, payload_json, 0, created_at
-			FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY thread_id, target_id ORDER BY created_at, id) AS n FROM crew_outbox) WHERE n <= 20
-		ORDER BY 1, at, 2`)
+		SELECT 1, id, o.thread_id, o.target_id, CASE WHEN sum - size < ? THEN payload_json END, 0, o.created_at
+			FROM (SELECT id, size, SUM(size) OVER (ORDER BY n, created_at, id) AS sum
+				FROM (SELECT id, created_at, octet_length(payload_json) AS size, ROW_NUMBER() OVER (PARTITION BY thread_id, target_id ORDER BY created_at, id) AS n FROM crew_outbox)
+				WHERE n <= 20) JOIN crew_outbox o USING (id)
+		ORDER BY 1, at, 2`, crewNewsSize)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	threads, reports := []CrewLink{}, []CrewReport{}
+	threads, reports, waiting = []CrewLink{}, []CrewReport{}, []string{}
 	for _, r := range rows.Values {
 		if !asBool(r[0]) {
 			threads = append(threads, CrewLink{ThreadID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]), Title: asString(r[4]), Archived: asBool(r[5])})
+			continue
+		}
+		if r[4] == nil {
+			waiting = append(waiting, asString(r[2]))
 			continue
 		}
 		rep := CrewReport{ID: asString(r[1]), ThreadID: asString(r[2]), TargetID: asString(r[3]), Payload: json.RawMessage(asString(r[4]))}
@@ -671,7 +683,7 @@ func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) 
 		}
 		reports = append(reports, rep)
 	}
-	return threads, reports, nil
+	return threads, reports, waiting, nil
 }
 
 // SendCrewReport keeps a report until the hub has stored it. If the thread got

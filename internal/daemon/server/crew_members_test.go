@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -497,6 +498,73 @@ func TestReportsToUnknownCaptainsStay(t *testing.T) {
 	rows, err := vm.ReadQuery(ctx, `SELECT COUNT(*), COALESCE(SUM(thread_id <> 'thr_guest'), 0) FROM crew_outbox`)
 	if err != nil || fmt.Sprint(rows.Values) != fmt.Sprintf("[[%d 0]]", waiting) {
 		t.Errorf("reports on the VM, and those of others than the guest = %v, %v", rows, err)
+	}
+}
+
+// Threads that have left had more to say than fits into one answer.
+func TestLastReportsArriveInParts(t *testing.T) {
+	const n = 60
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	hub, vm := f.hub.Store(), f.vms[0].Store()
+	painter := f.spawn(t, crewParams("Painter"))
+	unlock := f.hub.LockCrewOn(painter.HostID)
+	for i := range n {
+		id := fmt.Sprintf("thr_left_%02d", i)
+		if err := errors.Join(
+			hub.SaveCrewLink(ctx, store.CrewLink{ThreadID: id, HostID: painter.HostID, CaptainID: f.captain.ID, Title: id, Leaving: true}),
+			vm.SendCrewReport(ctx, store.CrewReport{ID: id, ThreadID: id, TargetID: f.captain.ID, Payload: json.RawMessage(`{"message":{"summary":"` + strings.Repeat("x", 90<<10) + `"}}`)}),
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unlock()
+	count := func(st *store.Store, query string) string {
+		rows, err := st.ReadQuery(ctx, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprint(rows.Values[0][0])
+	}
+	eventually(t, 20*time.Second, func() bool {
+		return count(vm, `SELECT COUNT(*) FROM crew_outbox`) == "0" && count(hub, `SELECT COUNT(*) FROM crew_links WHERE leaving`) == "0"
+	}, "the machine still has reports, or the hub links")
+	if got := count(hub, `SELECT COUNT(*) FROM crew_inbox WHERE thread_id LIKE 'thr_left_%'`); got != fmt.Sprint(n) {
+		t.Errorf("%s of %d reports arrived", got, n)
+	}
+}
+
+// A thread that isn't in a machine's answer has left only if its reports would be.
+func TestLinkStaysWhileItsReportsMayWait(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	const host, id = "vm-of-this-test", "thr_left"
+	full := make([]store.CrewReport, 100)
+	for i := range full {
+		full[i] = store.CrewReport{ID: fmt.Sprint(i), ThreadID: "thr_other", TargetID: "thr_of_another_hub"}
+	}
+	for _, c := range []struct {
+		what    string
+		reports []store.CrewReport
+		waiting []string
+		stays   bool
+	}{
+		{"an older Nova's full answer", full, nil, true},
+		{"an older Nova's whole answer", full[1:], nil, false},
+		{"its reports didn't fit", full[:1], []string{id}, true},
+		{"many reports of others", full, []string{"thr_other"}, false},
+	} {
+		if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: id, HostID: host, CaptainID: f.captain.ID, Leaving: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.hub.SettleCrewOn(ctx, host, c.reports, c.waiting); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.hub.Store().LastCrewLink(ctx, id); (err == nil) != c.stays {
+			t.Errorf("%s: the link: %v, want it to stay: %v", c.what, err, c.stays)
+		}
 	}
 }
 
