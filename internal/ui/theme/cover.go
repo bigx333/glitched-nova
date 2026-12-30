@@ -10,19 +10,17 @@ func Covered(c *ui.Context) bool {
 	return covers[c] > 0 || c.FocusInOverlay() || c.PopoverMenuOpen()
 }
 
-// CoverWhile counts a sheet, dialog or popover, as it is made, while it is open.
-// The focus alone doesn't tell: one that is open can be without it.
+// CoverWhile counts what open opens, which can be without the focus.
 func CoverWhile(open *ui.Signal[bool]) {
 	c := ui.Current()
 	ui.Effect(func() {
-		if !open.Get() {
-			return
+		if open.Get() {
+			covers[c]++
+			ui.OnCleanup(func() {
+				if covers[c]--; covers[c] == 0 {
+					delete(covers, c)
+				}
+			})
 		}
-		covers[c]++
-		ui.OnCleanup(func() {
-			if covers[c]--; covers[c] == 0 {
-				delete(covers, c)
-			}
-		})
 	})
 }

@@ -635,8 +635,7 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 	return custom != nil
 }
 
-// notifyUser shows a system notification about a thread if the user wants them,
-// unless the page shows it already.
+// notifyUser shows a wanted system notification, unless the page has it shown.
 func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string, shown bool) {
 	b.mu.RLock()
 	fn, phone := b.notify, b.phone
