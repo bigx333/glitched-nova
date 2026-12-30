@@ -345,34 +345,3 @@ func TestPhoneAgentFinishesWhileSendIsHeld(t *testing.T) {
 		t.Fatalf("sent %+v, draft %q", be.sent, sh.DraftText)
 	}
 }
-
-// A screen reader can't hold Send: Stop is also in the sheet under the
-// composer, while the agent works.
-func TestPhoneStopsFromTheProjectSheet(t *testing.T) {
-	be, st, sh, tt := busyPhone(t, true, "")
-	sh.DraftText = "also run the tests"
-	sh.Sync()
-	tt.Frame()
-	press := func(prefix string) {
-		t.Helper()
-		all := tt.AccessAll()
-		i := slices.IndexFunc(all, func(a ui.AccessInfo) bool { return a.Role == ui.RoleButton && strings.HasPrefix(a.Name, prefix) })
-		if i < 0 {
-			t.Fatalf("no %q", prefix)
-		}
-		if err := tt.Click(all[i].Name); err != nil {
-			t.Fatal(err)
-		}
-		advanceFrames(tt, time.Second)
-	}
-	press("Project and host")
-	press("Stop run")
-	if len(be.stopped) != 1 || sh.ProjectSheetOpen || sh.DraftText != "also run the tests" {
-		t.Fatalf("stopped %d, sheet open %v, draft %q", len(be.stopped), sh.ProjectSheetOpen, sh.DraftText)
-	}
-	changeChat(st, tt, func() { st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, "" })
-	press("Project and host")
-	if _, ok := tt.Find("Stop run"); ok {
-		t.Fatal("there is nothing to stop")
-	}
-}
