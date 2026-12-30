@@ -1,6 +1,7 @@
 package theme
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -63,7 +64,67 @@ func TestEditPulseFollowsTyping(t *testing.T) {
 	}
 }
 
+// moveOnCPU lets light move in a Tester, which draws without a GPU.
+func moveOnCPU(t *testing.T) {
+	lightNeedsGPU = false
+	t.Cleanup(func() { lightNeedsGPU = true })
+}
+
+// Without a GPU the wave is drawn once, and then neither time, the pointer nor
+// typing draws it again: each frame would hold up the window.
+func TestWaveStandsStillWithoutGPU(t *testing.T) {
+	seq := ui.NewSignal("")
+	tt := ui.NewTester(func() {
+		ApplyTheme(true, s.Color{})
+		Wave("wave", seq.Get, nil).Style(s.Width(s.Fill), s.Height(s.Fill))
+	}, 320, 110)
+	t.Cleanup(tt.Close)
+	tt.Advance(time.Second)
+	first, painted := string(tt.Image().Pix), tt.Stats().Painted
+	if strings.Count(first, first[:4]) == len(first)/4 {
+		t.Fatal("no wave is drawn")
+	}
+	tt.Advance(time.Second)
+	tt.MoveTo(ui.Point{X: 80, Y: 50})
+	tt.Advance(time.Second)
+	seq.Set("prompt")
+	tt.Advance(time.Second)
+	tt.MoveTo(ui.Point{X: 500, Y: 500})
+	tt.Advance(time.Second)
+	if n := tt.Stats().Painted - painted; n != 0 {
+		t.Errorf("painted %d times more", n)
+	}
+	if string(tt.Image().Pix) != first {
+		t.Error("the wave moved")
+	}
+}
+
+// The glow of a composer is lit without a GPU, but its light doesn't travel.
+func TestGlowStandsStillWithoutGPU(t *testing.T) {
+	draft := ui.NewSignal("")
+	tt := ui.NewTester(func() {
+		ApplyTheme(true, s.Color{})
+		card := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+		card.Children(func() { WorkingGlow(true, 8, DefaultDarkAccent, draft.Get) })
+	}, 320, 110)
+	t.Cleanup(tt.Close)
+	tt.Advance(time.Second)
+	first, painted := string(tt.Image().Pix), tt.Stats().Painted
+	if strings.Count(first, first[:4]) == len(first)/4 {
+		t.Fatal("no glow is drawn")
+	}
+	draft.Set("prompt")
+	tt.Advance(time.Second)
+	if n := tt.Stats().Painted - painted; n != 0 || tt.FrameRequested() {
+		t.Errorf("painted %d times more, asks for another frame: %v", n, tt.FrameRequested())
+	}
+	if string(tt.Image().Pix) != first {
+		t.Error("the glow moved")
+	}
+}
+
 func TestWaveReducedMotion(t *testing.T) {
+	moveOnCPU(t)
 	seq := ui.NewSignal("")
 	tt := ui.NewTesterWith(func() {
 		ApplyTheme(true, s.Color{})
@@ -80,6 +141,7 @@ func TestWaveReducedMotion(t *testing.T) {
 }
 
 func TestWaveContinuesPastIdle(t *testing.T) {
+	moveOnCPU(t)
 	tt := ui.NewTester(func() {
 		ApplyTheme(true, s.Color{})
 		Wave("wave", nil, nil).Style(s.Width(s.Fill), s.Height(s.Fill))
@@ -98,6 +160,7 @@ func TestWaveContinuesPastIdle(t *testing.T) {
 // Behind another app the ribbon asks for no frames, and goes on from where it
 // stood (225).
 func TestWaveRestsBehindAnotherApp(t *testing.T) {
+	moveOnCPU(t)
 	tt := ui.NewTester(func() {
 		ApplyTheme(true, s.Color{})
 		Wave("wave", nil, nil).Style(s.Width(s.Fill), s.Height(s.Fill))

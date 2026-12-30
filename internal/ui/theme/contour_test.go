@@ -52,6 +52,7 @@ func TestNotchedContourStaysWholeWhenTooSmall(t *testing.T) {
 // The edge stays lit without a run. Its light travels only while it is told
 // to, and otherwise holds its place without asking for frames.
 func TestContourEdgeMovesOnlyWhenTold(t *testing.T) {
+	moveOnCPU(t)
 	moving, focus := ui.NewSignal(false), ui.NewSignal(float32(0))
 	outline := NotchedContour(14, Notch{Width: 45, Height: 45, Radius: 23})
 	tt := ui.NewTester(func() {

@@ -45,6 +45,7 @@ type ripple struct {
 }
 
 type editPulse struct {
+	still    bool // Edits show nothing.
 	lastEdit time.Time
 	ripples  [2]ripple // newest first
 }
@@ -60,7 +61,7 @@ func (p *editPulse) observe(el ui.Element, edits func() string, wake func(time.T
 			initial = false
 			return
 		}
-		if c.Preferences().ReduceMotion {
+		if c.Preferences().ReduceMotion || p.still {
 			return
 		}
 		now := c.Now()
@@ -130,6 +131,17 @@ type wave struct {
 	highlights      []ui.Point
 }
 
+// lightNeedsGPU keeps the wave and the light of the glows still in windows drawn
+// on the CPU. There a frame can take longer than the time to the next one, so
+// that light that always moves would leave no time for anything else. Tests turn
+// it off to see it move.
+var lightNeedsGPU = true
+
+// lightRests reports whether light that only decorates stands still.
+func lightRests(pt *ui.Painter) bool {
+	return pt.ReduceMotion() || lightNeedsGPU && !pt.Accelerated()
+}
+
 // Wave draws the New thread surface. The sample mesh is shared by the
 // accelerated and software renderers. Input is observed, never intercepted.
 func Wave(key string, edits func() string, _ func() bool) ui.Element {
@@ -146,6 +158,9 @@ func Wave(key string, edits func() string, _ func() bool) ui.Element {
 	})
 	w.edit.observe(el, edits, func(t time.Time) { w.wake = t })
 	return el.OnPointerMove(func(x, y float32) {
+		if w.edit.still {
+			return
+		}
 		w.target = ui.Point{X: x, Y: y}
 		if !w.over && w.pressure < 0.01 {
 			w.pointer = w.target
@@ -154,7 +169,7 @@ func Wave(key string, edits func() string, _ func() bool) ui.Element {
 		w.wake = c.Now()
 		el.Repaint()
 	}).OnHover(func(in bool) {
-		if !in {
+		if !in && w.over {
 			w.over = false
 			el.Repaint()
 		}
@@ -172,8 +187,9 @@ func (w *wave) paint(pt *ui.Painter, r ui.Rect) {
 	w.last = now
 	elapsed := float32(now.Sub(w.wake).Seconds())
 	var pulse pulseFrame
-	if pt.ReduceMotion() {
-		w.phase, w.pressure = 0, 0
+	w.edit.still = lightRests(pt)
+	if w.edit.still {
+		w.phase, w.pressure, w.over = 0, 0, false
 	} else if !w.resting {
 		pulse = w.edit.at(now)
 		w.phase += dt * 0.58

@@ -192,7 +192,7 @@ func workingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, out
 			wash(ui.LinearGradient{Angle: 180, From: hue.Alpha(0.049), To: hue.Alpha(0), Start: 0.21, End: 0.78})
 		}
 		var frame pulseFrame
-		if pt.ReduceMotion() {
+		if pulse.still = lightRests(pt); pulse.still {
 			phase = 0
 		} else {
 			now := pt.Now()
