@@ -115,7 +115,16 @@ func renderIssuePickBar(s *Shell, view *ui.Memo[issuesView], picked *ui.Memo[[]s
 			p.stop()
 		}
 	})
-	all := func() bool { return len(picked.Get()) > 0 && len(picked.Get()) == len(view.Get().shown()) }
+	// On the board, All is about the column on the screen.
+	page := func() []string {
+		if b := s.issues.board; b.on.Get() {
+			return issuesView{groups: []issueGroup{view.Get().group(b.column.Get())}}.shown()
+		}
+		return view.Get().shown()
+	}
+	all := func() bool {
+		return len(page()) > 0 && !slices.ContainsFunc(page(), func(id string) bool { return !p.has(id) })
+	}
 	ui.Column().Key("mobile-issues-picking").
 		Style(style.Width(style.Fill), style.NoShrink(true), style.Background(func() style.Color { return theme.Current().Panel })).
 		Children(func() {
@@ -134,7 +143,13 @@ func renderIssuePickBar(s *Shell, view *ui.Memo[issuesView], picked *ui.Memo[[]s
 						if all {
 							p.ids.Set(nil)
 						} else {
-							p.ids.Set(view.Peek().shown())
+							ids := slices.Clone(picked.Peek())
+							for _, id := range ui.Untrack(page) {
+								if !slices.Contains(ids, id) {
+									ids = append(ids, id)
+								}
+							}
+							p.ids.Set(ids)
 						}
 					})
 				})

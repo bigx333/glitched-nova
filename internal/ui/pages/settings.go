@@ -855,7 +855,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"gen-prompt-suggestions",
 			"Suggest next prompt",
-			"Predict a follow-up message in the empty composer after a thread or Captain finishes a turn. Press Tab to fill, Esc to dismiss.",
+			"Predict a follow-up message in the empty composer after a thread or Captain finishes a turn."+desktopKeys(" Press Tab to fill, Esc to dismiss."),
 			"prompt suggestion predict tab ghost autocomplete captain",
 			q,
 			pal,
