@@ -150,8 +150,10 @@ func (s *Server) crewCaptainOf(ctx context.Context, t protocol.Thread, on ...str
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return ""
 	}
-	if th, ok := s.launches.crewThread(t.ID); ok && len(on) == 0 {
-		return th.CaptainID
+	if len(on) == 0 {
+		if th, ok := s.unstartedCrew(ctx, t.ID); ok {
+			return th.CaptainID
+		}
 	}
 	return t.CaptainID
 }
@@ -243,8 +245,10 @@ func (s *Server) resolveTarget(ctx context.Context, id string, needThread bool) 
 	t := callTarget{ID: id, HostID: s.remoteID(s.resolveThreadHost(ctx, id)), Mode: protocol.PermissionFullAccess}
 	row, err := s.store.GetThread(ctx, id)
 	if t.HostID == "" {
-		if th, ok := s.launches.crewThread(id); ok { // Not started yet.
-			row, err = th, nil
+		if errors.Is(err, store.ErrNotFound) { // Whatever a launch says, a thread that is here has its own access.
+			if th, ok := s.unstartedCrew(ctx, id); ok {
+				row, err = th, nil
+			}
 		}
 		if t.Found = err == nil; t.Found {
 			t.Here, t.Thread = true, row

@@ -410,7 +410,7 @@ func (s *Server) shareWith(ctx context.Context, threadID, captainID string) (pro
 	if threadID == captainID {
 		return protocol.Thread{}, refuse(protocol.ErrCodeInvalidRequest, "share_with takes a crew thread, not the Captain.")
 	}
-	if _, ok := s.launches.crewThread(threadID); ok {
+	if _, ok := s.unstartedCrew(ctx, threadID); ok {
 		return protocol.Thread{}, protocol.NewRPCError(protocol.ErrCodeConflict, "The crew thread to share with is still starting, or failed to. Try again once it runs.", true)
 	}
 	// Asking the thread's machine could wake it, which the limit has to allow first.
@@ -755,7 +755,7 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 		crew = append(crew, th)
 	}
 	for _, th := range s.launches.crewOf(captainID) {
-		if s.crewCaptainOf(ctx, th) == captainID && !slices.ContainsFunc(crew, func(t protocol.Thread) bool { return t.ID == th.ID }) {
+		if _, ok := s.unstartedCrew(ctx, th.ID); ok && s.crewCaptainOf(ctx, th) == captainID && !slices.ContainsFunc(crew, func(t protocol.Thread) bool { return t.ID == th.ID }) {
 			crew = append(crew, th)
 		}
 	}

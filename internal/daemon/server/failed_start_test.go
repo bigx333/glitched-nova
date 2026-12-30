@@ -474,7 +474,7 @@ func TestCrewOnTheHubWhoseFirstMessageFails(t *testing.T) {
 	}
 	start := func(title string) (protocol.CrewStartParams, *protocol.CrewStartResult, error) {
 		p := crewParams(title)
-		p.HostID, p.WorktreeMode, p.ProjectID = "local", "scratch", ""
+		p.HostID, p.WorktreeMode, p.ProjectID, p.PermissionMode = "local", "scratch", "", protocol.PermissionSupervised
 		res, err := f.agent.CaptainCrewStart(ctx, p)
 		return p, res, err
 	}
@@ -499,6 +499,48 @@ func TestCrewOnTheHubWhoseFirstMessageFails(t *testing.T) {
 	wantOK(t, "archiving it", err)
 	if th, err := f.hub.Store().GetThread(ctx, id); err != nil || !th.Archived {
 		t.Errorf("the thread = %+v, %v", th, err)
+	}
+
+	if crew, err := f.agent.CaptainCrewList(ctx, f.kirk.ID); err != nil || len(crew.Threads) != 0 {
+		t.Errorf("the archived thread is still in the crew: %+v, %v", crew, err)
+	}
+	// Its access is what the user gives it, not what the start asked for.
+	other, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Other", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranger := newAgentClient(t, f.hub, other.ID)
+	send := func(by *client.Client) error {
+		_, err := by.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Paint it black"})
+		return err
+	}
+	setMode := func(mode protocol.PermissionMode) {
+		t.Helper()
+		_, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: id, PermissionMode: &mode})
+		wantOK(t, "setting its access", err)
+	}
+	setMode(protocol.PermissionSupervised)
+	wantOK(t, "a message to a supervised thread", send(stranger))
+	setMode(protocol.PermissionFullAccess)
+	wantForbidden(t, "a message to one that may do more now", send(stranger))
+	// Once it has left the crew, the start doesn't bring it back.
+	_, err = f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.kirk.ID, ThreadID: id})
+	wantOK(t, "taking it out of the crew", err)
+	eventually(t, 20*time.Second, func() bool {
+		_, err := f.hub.Store().LastCrewLink(ctx, id)
+		return errors.Is(err, store.ErrNotFound)
+	}, "the link stays")
+	wantRefusal(t, "a message of its former Captain", send(f.agent), protocol.ErrCodeNotFound, "isn't crew")
+	if crew, err := f.agent.CaptainCrewList(ctx, f.kirk.ID); err != nil || len(crew.Threads) != 0 {
+		t.Errorf("after it left, the crew are %+v, %v", crew, err)
+	}
+	_, err = f.app.ThreadDelete(ctx, id)
+	wantOK(t, "deleting it", err)
+	if l := launchByID(t, f.app, p.ID); l != nil {
+		t.Errorf("its start is still there: %+v", l)
+	}
+	if th, err := f.app.ThreadGet(ctx, id); err == nil {
+		t.Errorf("the deleted thread is back: %+v", th)
 	}
 
 	sql(`CREATE TRIGGER broken BEFORE INSERT ON threads BEGIN INSERT INTO nowhere VALUES (1); END`)
