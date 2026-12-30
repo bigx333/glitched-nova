@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 
 	"glitched-nova/internal/ui/mobile"
@@ -61,7 +62,8 @@ func isLoopbackHubURL(raw string) bool {
 //	nova://pair?url=<HUB_URL>&code=<NOVA-XXXX-XXXX>&name=<NAME>&connect=1
 //
 // Accepts hub= as an alias for url= and auto=1 / connect=true to trigger
-// automatic pairing in the background without manual typing.
+// automatic pairing in the background without manual typing. Any other link
+// only opens a page.
 func applyMobileDeepLink(rawURL string, st *state.AppState, sh *mobile.Shell) bool {
 	return applyMobileDeepLinkWithContext(context.Background(), rawURL, st, sh)
 }
@@ -85,6 +87,20 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		id = strings.TrimSpace(pathParts[0])
 	}
 
+	// A notification's link names its hub, as another may be in use now. That of
+	// a pairing link is the one to pair with.
+	_, page := state.ParseNovaEntityRoute(rawURL)
+	page = page || slices.Contains([]string{"", "new", "home", "thread", "t", "inbox", "chat", "agents", "captains"}, host)
+	if hub := u.Query().Get("hub"); page && hub != "" && st != nil && hub != st.ActiveHub.ID {
+		what := "page"
+		if (host == "thread" || host == "t") && id != "" {
+			what = "thread"
+		}
+		sh.OpenMachines()
+		st.PushToast(state.ToastInfo, "This "+what+" is on another hub", "Switch to that hub to open it.")
+		return true
+	}
+
 	switch host {
 	case "", "new", "home":
 		sh.ActiveThreadID = ""
@@ -93,16 +109,7 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		return true
 	case "thread", "t":
 		if id == "" {
-			sh.ActiveThreadID = ""
-			sh.ComposingNew = false
-			sh.ActiveTab = mobile.TabInbox
-			sh.Sync()
-			return true
-		}
-		// A notification's link names its hub, as another may be in use now.
-		if hub := u.Query().Get("hub"); hub != "" && st != nil && hub != st.ActiveHub.ID {
-			sh.OpenMachines()
-			st.PushToast(state.ToastInfo, "This thread is on another hub", "Switch to that hub to open it.")
+			sh.ShowTab(mobile.TabInbox)
 			return true
 		}
 		sh.ActiveThreadID = id
@@ -111,22 +118,13 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		sh.Sync()
 		return true
 	case "threads", "inbox":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabInbox
-		sh.Sync()
+		sh.ShowTab(mobile.TabInbox)
 		return true
 	case "chat":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabChat
-		sh.Sync()
+		sh.ShowTab(mobile.TabChat)
 		return true
 	case "agents", "captains":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabAgents
-		sh.Sync()
+		sh.ShowTab(mobile.TabAgents)
 		return true
 	case "machines", "hosts", "hubs":
 		sh.OpenMachines()
@@ -183,7 +181,7 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		sh.Sync()
 		return true
 	default:
-		return false
+		return sh.OpenLink(st, rawURL)
 	}
 }
 
