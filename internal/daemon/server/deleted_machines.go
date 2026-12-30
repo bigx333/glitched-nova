@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -135,9 +137,12 @@ func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) {
 	}
 	if sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID); err == nil {
 		sb.State = sandbox.StateDeleted
-		if saved, err := s.store.UpsertSandbox(ctx, sb); err == nil {
+		if saved, err := s.store.UpdateSandbox(ctx, sb); err == nil {
 			s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, nil)
 		}
+	}
+	if _, err := s.store.GetHost(ctx, h.ID); errors.Is(err, store.ErrNotFound) {
+		return // It was removed meanwhile.
 	}
 	if err := s.keepDeletedMachine(ctx, h); err != nil {
 		slog.Error("keep the chats of a deleted sandbox", "err", err)

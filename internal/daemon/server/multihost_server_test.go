@@ -2026,9 +2026,7 @@ func TestEphemeralSandbox_NewbornCaptainAutoStartFailureTeardown(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if adapter.deleteCalls.Load() == 1 {
-			// The record of the sandbox goes right after that of its host.
-			_, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: ephSB.Host.ID})
-			if sbList, serr := cli.SandboxList(ctx, protocol.SandboxListParams{}); herr != nil && serr == nil && len(sbList.Sandboxes) == 0 {
+			if _, herr := cli.HostGet(ctx, protocol.HostGetParams{ID: ephSB.Host.ID}); herr != nil {
 				break
 			}
 		}

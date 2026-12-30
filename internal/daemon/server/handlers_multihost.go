@@ -536,6 +536,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		persisted, err := s.store.ListSandboxes(ctx, p.ProviderID)
 		if err != nil {
 			return nil, err
@@ -575,10 +576,13 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					if _, removed := s.deletedMachine(inst.HostID); removed {
 						continue // It was taken out of Nova while another login was signed in.
 					}
-					if !known {
-						s.store.OpenReplicas(inst.HostID) // Its history may have been removed.
+					// The list can be older than a delete.
+					if saved, uerr := s.store.AddSandbox(ctx, inst, since); uerr == nil {
+						if !known {
+							s.store.OpenReplicas(saved.HostID) // Its history may have been removed.
+						}
+						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
 					}
-					s.saveListedSandbox(ctx, inst, known)
 				}
 				// Providers can omit deleted machines from the list. Confirm each
 				// absence explicitly before treating the machine as deleted.
@@ -606,6 +610,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		createParams := p
 		if s.cfg.SkipSandboxBootstrap {
 			createParams.SkipBootstrap = true
@@ -655,7 +660,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					sb.WSURL = ep.WSURL
 				}
 			}
-			savedSB, uerr := s.store.UpsertSandbox(persistCtx, sb)
+			savedSB, uerr := s.store.AddSandbox(persistCtx, sb, since)
 			if uerr != nil {
 				return sb, nil, uerr
 			}
@@ -771,6 +776,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
@@ -837,7 +843,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					sb.WSURL = ep.WSURL
 				}
 			}
-			savedSB, uerr := s.store.UpsertSandbox(persistCtx, sb)
+			savedSB, uerr := s.store.AddSandbox(persistCtx, sb, since)
 			if uerr != nil {
 				return sb, uerr
 			}
@@ -949,6 +955,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
@@ -996,7 +1003,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			inst.State = sandbox.StateStopped
 		}
 
-		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		savedSB, err := s.store.AddSandbox(ctx, inst, since)
 		if err != nil {
 			return nil, err
 		}
@@ -1055,6 +1062,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		since := s.store.SandboxRemovals()
 		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
@@ -1151,7 +1159,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 
-		savedSB, err := s.store.UpsertSandbox(ctx, inst)
+		savedSB, err := s.store.AddSandbox(ctx, inst, since)
 		if err != nil {
 			return nil, err
 		}
@@ -1766,7 +1774,7 @@ func (s *Server) syncSandboxHostRecordWithCache(
 		}
 	}
 
-	saved, uerr := s.store.UpsertHost(ctx, h)
+	saved, uerr := s.store.SaveSandboxHost(ctx, h, sb.ID)
 	if uerr != nil {
 		return nil
 	}
@@ -1919,7 +1927,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 	if ep.WSURL != "" {
 		inst.WSURL = ep.WSURL
 	}
-	if _, err := s.store.UpsertSandbox(ctx, inst); err != nil {
+	if _, err := s.store.UpdateSandbox(ctx, inst); err != nil {
 		return protocol.Host{}, err
 	}
 
@@ -2272,7 +2280,7 @@ func (s *Server) sleepSandboxHostIfIdle(
 			inst.State = sandbox.StateStopped
 		}
 
-		savedSB, err = s.store.UpsertSandbox(stopCtx, inst)
+		savedSB, err = s.store.UpdateSandbox(stopCtx, inst)
 		if err != nil {
 			return err
 		}

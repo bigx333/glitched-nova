@@ -2,10 +2,10 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -45,6 +45,45 @@ const hostSelectCols = `
 
 // UpsertHost inserts or updates a Host record in SQLite and returns the persisted Host.
 func (s *Store) UpsertHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {
+	return s.saveHost(ctx, h, nil)
+}
+
+// UpdateHost changes a host. It returns ErrNotFound if it was removed.
+func (s *Store) UpdateHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {
+	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, h.ID))
+}
+
+// SaveSandboxHost makes or changes the host of a sandbox. It returns ErrNotFound
+// if the sandbox itself has no record any more.
+func (s *Store) SaveSandboxHost(ctx context.Context, h protocol.Host, sandboxID string) (protocol.Host, error) {
+	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?`, sandboxID))
+}
+
+func hasRow(ctx context.Context, query, id string) func(*sqlite.DB) error {
+	return func(w *sqlite.DB) error {
+		rows, err := w.Query(ctx, query, strings.TrimSpace(id))
+		if err == nil && len(rows.Values) == 0 {
+			err = ErrNotFound
+		}
+		return err
+	}
+}
+
+// writeIf runs stmts if check, which may be nil, allows it. Nothing else is
+// written in between.
+func (s *Store) writeIf(ctx context.Context, check func(*sqlite.DB) error, stmts ...sqlite.Statement) error {
+	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		if check != nil {
+			if err := check(w); err != nil {
+				return err
+			}
+		}
+		_, err := w.Transaction(ctx, stmts)
+		return err
+	})
+}
+
+func (s *Store) saveHost(ctx context.Context, h protocol.Host, check func(*sqlite.DB) error) (protocol.Host, error) {
 	h.ID = strings.TrimSpace(h.ID)
 	h.Name = strings.TrimSpace(h.Name)
 	if h.ID == "" {
@@ -98,8 +137,8 @@ func (s *Store) UpsertHost(ctx context.Context, h protocol.Host) (protocol.Host,
 		return protocol.Host{}, fmt.Errorf("marshal host capabilities: %w", err)
 	}
 
-	_, err = s.WriteTx(ctx, []sqlite.Statement{
-		{
+	err = s.writeIf(ctx, check,
+		sqlite.Statement{
 			SQL: `INSERT INTO hosts (
 				id, name, kind, transport, status, is_local, address, http_url, ws_url,
 				tls_required, token_header, extra_headers_json, ssh_json, sandbox_json,
@@ -150,7 +189,7 @@ func (s *Store) UpsertHost(ctx context.Context, h protocol.Host) (protocol.Host,
 				h.LastError, nullTime(h.LastSeenAt), timeToInt64(h.CreatedAt), timeToInt64(h.UpdatedAt),
 			},
 		},
-	})
+	)
 	if err != nil {
 		return protocol.Host{}, err
 	}
@@ -594,8 +633,32 @@ const sandboxSelectCols = `
 // to delete.
 const DeleteFailedPrefix = "Could not delete this sandbox: "
 
-// UpsertSandbox inserts or updates a SandboxInstance record.
+// UpsertSandbox inserts or updates a SandboxInstance record, also one that was
+// removed. What runs beside a delete uses AddSandbox or UpdateSandbox.
 func (s *Store) UpsertSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
+	return s.saveSandbox(ctx, sb, nil)
+}
+
+// UpdateSandbox changes a sandbox. It returns ErrNotFound if it was removed.
+func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
+	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?`, sb.ID))
+}
+
+// SandboxRemovals counts the sandboxes removed so far, for AddSandbox.
+func (s *Store) SandboxRemovals() uint64 { return s.sandboxRemovals.Load() }
+
+// AddSandbox makes or changes a sandbox, as it was found by work that began at
+// since. It returns ErrNotFound if the sandbox was removed after that.
+func (s *Store) AddSandbox(ctx context.Context, sb protocol.SandboxInstance, since uint64) (protocol.SandboxInstance, error) {
+	return s.saveSandbox(ctx, sb, func(*sqlite.DB) error {
+		if s.removedSandboxes[strings.TrimSpace(sb.ID)] > since {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (s *Store) saveSandbox(ctx context.Context, sb protocol.SandboxInstance, check func(*sqlite.DB) error) (protocol.SandboxInstance, error) {
 	sb.ID = strings.TrimSpace(sb.ID)
 	if sb.ID == "" {
 		return protocol.SandboxInstance{}, fmt.Errorf("%w: sandbox id is required", ErrInvalidInput)
@@ -621,8 +684,8 @@ func (s *Store) UpsertSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 		return protocol.SandboxInstance{}, fmt.Errorf("marshal sandbox providerMeta: %w", err)
 	}
 
-	_, err = s.WriteTx(ctx, []sqlite.Statement{
-		{
+	err = s.writeIf(ctx, check,
+		sqlite.Statement{
 			SQL: `INSERT INTO sandbox_instances (
 				id, provider_id, host_id, name, state, size, image, snapshot_id,
 				platform, arch, work_dir, desktop_url, http_url, ws_url,
@@ -660,7 +723,7 @@ func (s *Store) UpsertSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 				DeleteFailedPrefix + "%", DeleteFailedPrefix + "%",
 			},
 		},
-	})
+	)
 	if err != nil {
 		return protocol.SandboxInstance{}, err
 	}
@@ -700,19 +763,27 @@ func (s *Store) ListSandboxes(ctx context.Context, providerID protocol.SandboxPr
 	return out, nil
 }
 
-// DeleteSandbox permanently removes a sandbox instance row by ID.
+// DeleteSandbox permanently removes the records of a sandbox and of its host.
 func (s *Store) DeleteSandbox(ctx context.Context, id string) error {
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `DELETE FROM sandbox_instances WHERE id = ?`, Args: []any{strings.TrimSpace(id)}},
-		{SQL: `DELETE FROM settings WHERE key = ?`, Args: []any{sandboxLoginKey + strings.TrimSpace(id)}},
+	id = strings.TrimSpace(id)
+	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		results, err := w.Transaction(ctx, []sqlite.Statement{
+			{SQL: `DELETE FROM hosts WHERE kind = 'sandbox' AND id = (SELECT host_id FROM sandbox_instances WHERE id = ?)`, Args: []any{id}},
+			{SQL: `DELETE FROM sandbox_instances WHERE id = ?`, Args: []any{id}},
+			{SQL: `DELETE FROM settings WHERE key = ?`, Args: []any{sandboxLoginKey + id}},
+		})
+		if err != nil {
+			return err
+		}
+		if s.removedSandboxes == nil {
+			s.removedSandboxes = make(map[string]uint64)
+		}
+		s.removedSandboxes[id] = s.sandboxRemovals.Add(1)
+		if results[1].Changes == 0 {
+			return ErrNotFound
+		}
+		return nil
 	})
-	if err != nil {
-		return err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 func scanSandbox(r []any) protocol.SandboxInstance {

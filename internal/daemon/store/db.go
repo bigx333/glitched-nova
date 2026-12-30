@@ -94,8 +94,12 @@ type Store struct {
 	deletedRemote map[string]string
 	// closedReplicas holds {host, thread} pairs no longer copied; see CloseReplicas.
 	closedReplicas map[[2]string]bool
-	artifactMu     sync.Mutex
-	writer         *sqlite.DB
+	// removedSandboxes has the value of sandboxRemovals after each sandbox was
+	// removed, guarded by writeMu; see AddSandbox.
+	removedSandboxes map[string]uint64
+	sandboxRemovals  atomic.Uint64
+	artifactMu       sync.Mutex
+	writer           *sqlite.DB
 
 	// readerMu guards reader lifecycle; readerPool holds idle ReadOnly connections.
 	readerMu   sync.RWMutex

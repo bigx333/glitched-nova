@@ -349,6 +349,7 @@ var errSetupInterrupted = errors.New("its setup or cleanup was interrupted or to
 // user didn't ask for it, mayDelete is the renew of the caller's own block.
 func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []string, mayDelete func() bool) error {
 	hostID, sandboxID := h.ID, h.Sandbox.SandboxID
+	since := s.store.SandboxRemovals()
 	unlock := s.sandboxDeleteLocks.Lock(sandboxID)
 	defer unlock()
 	// Once the provider has deleted it, the records must follow.
@@ -360,15 +361,15 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 	getCtx, cancelGet := context.WithTimeout(ctx, 8*time.Second)
 	_, getErr := s.sandboxes.Get(getCtx, h.Sandbox.ProviderID, sandboxID)
 	cancelGet()
-	if mayDelete != nil && !mayDelete() {
-		s.noteDeleteFailed(ctx, h, errSetupInterrupted)
+	if !isSandboxNotFound(getErr) && mayDelete != nil && !mayDelete() {
+		s.noteDeleteFailed(ctx, h, errSetupInterrupted, since)
 		return errSetupInterrupted
 	}
 	if !isSandboxNotFound(getErr) { // Or else it is gone already.
 		delCtx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 		if err := s.sandboxes.Delete(delCtx, h.Sandbox.ProviderID, sandboxID); err != nil && !isSandboxNotFound(err) {
-			s.noteDeleteFailed(ctx, h, err)
+			s.noteDeleteFailed(ctx, h, err, since)
 			return err
 		}
 	}
@@ -389,11 +390,13 @@ func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) e
 		if err := s.keepDeletedMachine(ctx, h); err != nil {
 			return err // The host stays, so that the next look at it tries again.
 		}
-		_ = s.hosts.RemoveHost(ctx, hostID)
-		_ = s.hostSecrets.Delete(hostID)
 	}
-	_ = s.store.DeleteSandbox(ctx, sandboxID)
+	if err := s.store.DeleteSandbox(ctx, sandboxID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
 	if hostID != "" {
+		_ = s.hosts.RemoveHost(ctx, hostID) // Its connection, and the record if the sandbox had none.
+		_ = s.hostSecrets.Delete(hostID)
 		s.forgetRemoteHost(hostID)
 	}
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, sandboxID, protocol.HintScopes{HostID: hostID})
@@ -406,7 +409,7 @@ func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) e
 
 // noteDeleteFailed lists a sandbox that could not be deleted with the error, so
 // that the user sees that it still runs and can try again.
-func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause error) {
+func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause error, since uint64) {
 	sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID)
 	if err != nil { // Its setup failed before it was stored.
 		sb = protocol.SandboxInstance{
@@ -416,7 +419,10 @@ func (s *Server) noteDeleteFailed(ctx context.Context, h protocol.Host, cause er
 		}
 	}
 	sb.LastError = store.DeleteFailedPrefix + cause.Error()
-	saved, err := s.store.UpsertSandbox(ctx, sb)
+	saved, err := s.store.AddSandbox(ctx, sb, since)
+	if errors.Is(err, store.ErrNotFound) {
+		return // Another call deleted it.
+	}
 	if err != nil {
 		slog.Error("record a failed sandbox delete", "sandbox", sb.ID, "err", err)
 		return

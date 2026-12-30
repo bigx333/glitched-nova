@@ -168,8 +168,3 @@ func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, th
 		Captain: &store.CaptainCard{Thread: captain}, Files: files})
 	return err
 }
-
-// ReconcileBoatStateForTest compares a sandbox with what Boat says about it.
-func (s *Server) ReconcileBoatStateForTest(ctx context.Context, h protocol.Host) {
-	s.reconcileBoatState(ctx, h, nil)
-}

@@ -305,7 +305,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		}
 		if params.Transport != "" && h.Transport != params.Transport {
 			h.Transport = params.Transport
-			if saved, serr := m.saveHost(ctx, h); serr == nil {
+			if saved, serr := m.updateHost(ctx, h); serr == nil {
 				h = m.enrichHost(saved)
 			}
 		}
@@ -507,7 +507,7 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 		}
 	}
 
-	saved, err := m.saveHost(ctx, existing)
+	saved, err := m.updateHost(ctx, existing)
 	if err != nil {
 		return protocol.Host{}, err
 	}
@@ -846,7 +846,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		woken.Enabled = host.Enabled
 		woken.LastError = ""
 		host = woken
-		if saved, serr := m.saveHost(ctx, host); serr == nil {
+		if saved, serr := m.updateHost(ctx, host); serr == nil {
 			host = saved
 		}
 	}
@@ -1022,7 +1022,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	pc.activeTerminals = health.ActiveTerminals
 	pc.mu.Unlock()
 
-	saved, err := m.saveHost(ctx, host)
+	saved, err := m.updateHost(ctx, host)
 	if err != nil {
 		saved = host
 	}
@@ -1932,6 +1932,14 @@ func (m *Manager) loadHosts(ctx context.Context, includeDisabled bool) ([]protoc
 		out = append(out, h)
 	}
 	return out, nil
+}
+
+// updateHost is saveHost for a host that is known. One that was removed stays so.
+func (m *Manager) updateHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {
+	if m.cfg.Store != nil {
+		return m.cfg.Store.UpdateHost(ctx, h)
+	}
+	return m.saveHost(ctx, h)
 }
 
 func (m *Manager) saveHost(ctx context.Context, h protocol.Host) (protocol.Host, error) {

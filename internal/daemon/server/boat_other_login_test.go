@@ -3,7 +3,6 @@ package server_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,7 +25,8 @@ type boatWithLogins struct {
 	offline atomic.Bool
 	unshare atomic.Bool            // during the next start
 	asked   atomic.Pointer[func()] // runs once, when next asked about a sandbox
-	listed  atomic.Pointer[func()] // runs once, when the next list is on its way back
+	listed  atomic.Pointer[func()] // the same, when the next list is on its way back
+	changed atomic.Pointer[func()] // the same, once the next start or stop is done
 }
 
 const boatMaker = "ann"
@@ -81,12 +81,20 @@ func (b *boatWithLogins) touch(what string, creds map[string]string) {
 
 func (b *boatWithLogins) Start(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
 	b.touch("start", creds)
-	return b.mockSandboxAdapter.Start(ctx, creds, id)
+	inst, err := b.mockSandboxAdapter.Start(ctx, creds, id)
+	if f := b.changed.Swap(nil); f != nil {
+		(*f)()
+	}
+	return inst, err
 }
 
 func (b *boatWithLogins) Stop(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
 	b.touch("stop", creds)
-	return b.mockSandboxAdapter.Stop(ctx, creds, id)
+	inst, err := b.mockSandboxAdapter.Stop(ctx, creds, id)
+	if f := b.changed.Swap(nil); f != nil {
+		(*f)()
+	}
+	return inst, err
 }
 
 func (b *boatWithLogins) KeepAlive(_ context.Context, creds map[string]string, _ string, _ int) error {
@@ -577,52 +585,97 @@ func TestPreviewDropsNothing(t *testing.T) {
 	h.wantKept(th.ID, 3)
 }
 
-func TestDeletedSandboxStaysGoneAfterAnOlderList(t *testing.T) {
+// Each of these has read the sandbox, or heard of it, before it is deleted, and
+// writes what it knows after that.
+func TestDeletedSandboxStaysGone(t *testing.T) {
 	t.Parallel()
-	for _, chats := range []int{0, 1} {
-		t.Run(fmt.Sprintf("chats=%d", chats), func(t *testing.T) {
+	refresh := func(h *loginHub) {
+		if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat, Refresh: true}); err != nil {
+			h.t.Error(err)
+		}
+	}
+	target := func(h *loginHub) protocol.SandboxActionParams {
+		return protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID, HostID: h.hostID}
+	}
+	for name, act := range map[string]func(h *loginHub, during func()){
+		"refresh": func(h *loginHub, during func()) { h.boat.listed.Store(&during); refresh(h) },
+		"preview": func(h *loginHub, during func()) {
+			h.boat.asked.Store(&during)
+			_, _ = h.cli.SandboxDeletePreview(h.ctx, target(h))
+		},
+		"start": func(h *loginHub, during func()) {
+			h.boat.changed.Store(&during)
+			if _, err := h.cli.SandboxStart(h.ctx, target(h)); err == nil {
+				h.t.Error("started a deleted sandbox")
+			}
+		},
+		"stop": func(h *loginHub, during func()) {
+			h.boat.changed.Store(&during)
+			_, _ = h.cli.SandboxStop(h.ctx, target(h))
+		},
+		"idle check": func(h *loginHub, during func()) {
+			_ = h.peer.Shutdown(h.ctx)
+			h.boat.asked.Store(&during)
+			h.hub.ReapIdleSandboxesOnceForTest(h.ctx, time.Now())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newLoginHub(t)
-			for range chats {
-				h.thread("Chat", 1)
-			}
-			del := func() {
-				if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
-					t.Error(err)
+			deleted := make(chan error, 1)
+			act(h, func() {
+				go func() { deleted <- h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss") }()
+				// The rest of the delete can wait for what runs here.
+				for h.ctx.Err() == nil {
+					if _, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); err != nil {
+						return
+					}
+					time.Sleep(time.Millisecond)
 				}
-			}
-			h.boat.listed.Store(&del)
-			if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat, Refresh: true}); err != nil {
-				t.Fatal(err)
-			}
-			if h.adapter.deleteCalls.Load() != 1 {
-				t.Fatal("the list didn't cross the delete")
+			})
+			select {
+			case err := <-deleted:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-h.ctx.Done():
+				t.Fatal("it wasn't deleted meanwhile")
 			}
 			if sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); err == nil {
-				t.Errorf("the deleted sandbox is back: %+v", sb)
+				t.Errorf("the sandbox is back: %+v", sb)
 			}
 			if host, err := h.hub.Store().GetHost(h.ctx, h.hostID); err == nil {
-				t.Errorf("the host of the deleted sandbox is back: %+v", host)
+				t.Errorf("its host is back: %+v", host)
+			}
+			if list, err := h.cli.HostList(h.ctx, protocol.HostListParams{}); err != nil || len(list.Deleted) != 0 {
+				t.Errorf("it had no chats, but is kept as deleted: %+v, %v", list.Deleted, err)
 			}
 		})
 	}
 }
 
-// A look at a sandbox can wait for the host to be removed, and then still find
-// the record of the sandbox.
-func TestLookAtASandboxDoesNotBringItsHostBack(t *testing.T) {
+// A sandbox can be listed while Nova still sets it up, and go when that fails.
+func TestFailedSandboxStaysGoneAfterAnOlderList(t *testing.T) {
 	t.Parallel()
 	h := newLoginHub(t)
-	host, err := h.hub.Store().GetHost(h.ctx, h.hostID)
+	made, err := h.boat.Create(h.ctx, map[string]string{}, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "green-box"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.adapter.vanish(h.sbID)
-	if err := h.hub.Store().DeleteHost(h.ctx, h.hostID); err != nil {
-		t.Fatal(err)
+	refresh := func() error {
+		_, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{ProviderID: protocol.SandboxProviderBoat, Refresh: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = h.hub.Store().GetSandbox(h.ctx, made.ID)
+		return err
 	}
-	h.hub.ReconcileBoatStateForTest(h.ctx, host)
-	if host, err := h.hub.Store().GetHost(h.ctx, h.hostID); err == nil {
-		t.Errorf("the host is back: %+v", host)
+	cleanUp := func() { _ = h.hub.Store().DeleteSandbox(h.ctx, made.ID) }
+	h.boat.listed.Store(&cleanUp)
+	if err := refresh(); err == nil {
+		t.Error("the sandbox is back")
+	}
+	if err := refresh(); err != nil {
+		t.Errorf("a later list doesn't bring a sandbox that exists: %v", err)
 	}
 }
