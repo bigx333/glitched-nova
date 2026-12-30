@@ -660,8 +660,11 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 		t.Fatalf("expected ModelSheetOpen=false after selecting model")
 	}
 
-	// Open Access bottom sheet, pick Full access.
-	tapByLabel(t, tt, "Access Ask for approval")
+	// Open Access bottom sheet, pick Full access. The end of its chip is under
+	// the attach button.
+	chip := findRect(t, tt, "Access Ask for approval")
+	chip.W = findRect(t, tt, "Attach photos or files").X - chip.X
+	tapRect(tt, chip)
 	if !sh.AccessSheetOpen {
 		t.Fatalf("expected AccessSheetOpen=true")
 	}
