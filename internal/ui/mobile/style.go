@@ -965,6 +965,7 @@ func loadingState(text string) {
 // SheetSpec describes a bottom sheet.
 type SheetSpec struct {
 	// Detents are the heights it rests at, as fractions of the window's.
+	// While the keyboard is up they are as high as it takes to write.
 	Detents []float32
 	// DetentsFunc returns them instead, for a sheet that fits its content.
 	DetentsFunc func() []float32
@@ -976,6 +977,21 @@ type SheetSpec struct {
 	Label string
 }
 
+// detentsAbove returns detents, raised so that above a keyboard as high as
+// bottom there is room for a title and a field.
+func detentsAbove(detents []float32, bottom, window float32) []float32 {
+	const keyboard, room, most = 120, 280, 0.92
+	if bottom <= keyboard {
+		return detents
+	}
+	least := min((bottom+room)/max(window, 1), most)
+	out := make([]float32, len(detents))
+	for i, d := range detents {
+		out[i] = max(d, least)
+	}
+	return out
+}
+
 // sheetGrabberHeight is the room the grabber takes, with its margins.
 const sheetGrabberHeight float32 = 20
 
@@ -985,11 +1001,14 @@ const sheetGrabberHeight float32 = 20
 // has at most one ButtonPrimary.
 func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
 	c := ui.Current()
-	safe := c.SafeArea()
+	safe, window := c.SafeArea(), c.Size()
+	detents := spec.DetentsFunc
+	if detents == nil && len(spec.Detents) > 0 {
+		detents = func() []float32 { return detentsAbove(spec.Detents, safe.Get().Bottom, window.Get().Height) }
+	}
 	theme.CoverWhile(open)
 	umobile.Sheet(open, umobile.SheetOptions{
-		Detents:     spec.Detents,
-		DetentsFunc: spec.DetentsFunc,
+		DetentsFunc: detents,
 		NoGrabber:   true,
 		Background:  mygostyle.Transparent,
 		Label:       nonEmpty(spec.Label, spec.Title),

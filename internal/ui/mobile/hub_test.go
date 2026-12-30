@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/visuals"
@@ -225,6 +227,46 @@ func TestDraftsOfHubsWithTheSameIDs(t *testing.T) {
 	use(a)
 	if got := drafts().Comment.Peek(); got != "" || perHub(sh, newPullsUI).Commenting(id)() {
 		t.Errorf("a has %q, which was sent", got)
+	}
+}
+
+// A commit that ends while the user looks at another hub is over when they are
+// back, and its message gone. One that fails keeps it, and says why.
+func TestCommitEndsOnAnotherHub(t *testing.T) {
+	for _, fails := range []error{nil, errors.New("hook says no")} {
+		_, st, sh, tt := diffsPhone(t)
+		a, b := st.ActiveHub, st.ActiveHub
+		b.ID = "hub-2"
+		use := func(h state.HubProfileView) *panes.Changes {
+			st.ResetForHubSwitch()
+			st.ActiveHub = h
+			st.Touch(state.DomainConnection)
+			tt.Frame()
+			return perHub(sh, newDiffsUI).of("th-1")
+		}
+		ch := perHub(sh, newDiffsUI).of("th-1")
+		ch.CommitMsg.Set("For a")
+		perHub(sh, newDiffsUI).review("th-1").Draft().Set("A comment for a")
+		var answer func(error)
+		ch.Commit(st, func(_ time.Duration, _ func(context.Context) error, done func(error)) { answer = done }, "th-1", false, func() {})
+		if on := use(b); on.Busy.Peek() || on.CommitMsg.Peek() != "" || perHub(sh, newDiffsUI).review("th-1").Draft().Peek() != "" {
+			t.Errorf("b shows %q, busy %v", on.CommitMsg.Peek(), on.Busy.Peek())
+		}
+		if on := use(a); !on.Busy.Peek() {
+			t.Error("a can commit twice")
+		}
+		use(b)
+		answer(fails)
+		on, want, why := use(a), "", ""
+		if fails != nil {
+			want, why = "For a", fails.Error()
+		}
+		if on.Busy.Peek() || on.CommitMsg.Peek() != want || on.ActionErr.Peek() != why {
+			t.Errorf("after %v, a has %q and says %q, busy %v", fails, on.CommitMsg.Peek(), on.ActionErr.Peek(), on.Busy.Peek())
+		}
+		if got := perHub(sh, newDiffsUI).review("th-1").Draft().Peek(); got != "A comment for a" {
+			t.Errorf("the comment is %q", got)
+		}
 	}
 }
 

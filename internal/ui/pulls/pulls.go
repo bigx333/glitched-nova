@@ -102,13 +102,12 @@ func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) 
 	run(0, func(ctx context.Context) error { return work(ctx, hub) }, done)
 }
 
-// send is call for a change, unless the one named key is under way. arrived, if
-// not nil, runs once the hub has it, also after a switch to another one: what
-// was written for it must not be there to send again.
+// send is InFlight.RunOnHub for something written. arrived runs once the hub has
+// it, also after a switch to another one: it must not be there to send again.
 func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, arrived func(), done func(err error)) {
 	hub, epoch := st.PinHub(), st.HubEpoch()
 	m.sending.Run(st, key, func(ctx context.Context) error { return work(ctx, hub) }, func(err error) {
-		if err == nil && arrived != nil {
+		if err == nil {
 			arrived()
 		}
 		if epoch == st.HubEpoch() {

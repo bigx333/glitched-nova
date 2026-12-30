@@ -39,13 +39,13 @@ func (m *State) Merge(st *state.AppState, prID string) {
 	if !ok {
 		return
 	}
-	m.send(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
 			RepoPath: repoPath,
 			Number:   num,
 			Method:   "squash",
 		}, nil)
-	}, nil, func(err error) {
+	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Merge failed", err.Error())
 			return
@@ -89,13 +89,13 @@ func (m *State) Do(st *state.AppState, prID string, action Action) {
 		failed = "Reopen failed"
 	}
 	var updated protocol.PullRequest
-	m.send(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 			RepoPath: repoPath,
 			Number:   num,
 			Action:   string(action),
 		}, &updated)
-	}, nil, func(err error) {
+	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, failed, err.Error())
 			return
@@ -308,7 +308,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 	var created protocol.PullRequest
 	var refreshed protocol.PRListResult
 	var refreshedOK bool
-	m.send(st, "create", func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "create", func(ctx context.Context, hub state.Backend) error {
 		if err := hub.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
 			return err
 		}
@@ -317,7 +317,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 			refreshedOK = true
 		}
 		return nil
-	}, nil, func(err error) {
+	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Create PR failed", err.Error())
 			return
