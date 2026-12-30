@@ -230,10 +230,15 @@ func untoldRunEnd(threadID, runID string, now int64) sqlite.Statement {
 		Args: []any{runID, now, now, threadID}}
 }
 
-// UntoldRunEnds returns the completed and failed runs of crew whose news was never stored.
+// UntoldRunEnds returns the completed and failed runs of crew whose news was
+// never stored. It is for the start: notes of other runs go.
 func (s *Store) UntoldRunEnds(ctx context.Context) ([]protocol.Run, error) {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM crew_inbox WHERE id >= 'end:' AND id < 'end;'
+		AND substr(id, 5) NOT IN (SELECT id FROM runs WHERE status IN ('completed', 'failed'))`}}); err != nil {
+		return nil, err
+	}
 	rows, err := s.readQuery(ctx, `SELECT id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at
-		FROM runs WHERE id IN (SELECT substr(id, 5) FROM crew_inbox WHERE id >= 'end:' AND id < 'end;') AND status IN ('completed', 'failed') ORDER BY completed_at, ordinal`)
+		FROM runs WHERE id IN (SELECT substr(id, 5) FROM crew_inbox WHERE id >= 'end:' AND id < 'end;') ORDER BY completed_at, ordinal`)
 	if err != nil {
 		return nil, err
 	}

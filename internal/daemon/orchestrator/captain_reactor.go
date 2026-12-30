@@ -954,11 +954,11 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		parent, elsewhere = starter, false
 	}
 	if !elsewhere && parent.ID == "" {
-		var ok bool
-		if parent, ok = r.resolveCaptainThread(ctx, crew); !ok {
-			if _, err := r.store.GetThread(ctx, firstNonEmpty(crew.CaptainID, crew.ParentThreadID)); err == nil || errors.Is(err, store.ErrNotFound) {
-				told() // Nobody is there to tell.
-			}
+		if parent, err = r.resolveCaptainThread(ctx, crew); errors.Is(err, store.ErrNotFound) {
+			told() // Nobody is there to tell.
+			return
+		} else if err != nil {
+			log.Printf("crew thread %s: look up its Captain: %v", crew.ID, err)
 			return
 		}
 	}
@@ -987,28 +987,31 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	}
 }
 
-func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, bool) {
+func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, error) {
 	candidate := strings.TrimSpace(crew.CaptainID)
 	viaCaptainID := candidate != ""
 	if !viaCaptainID {
 		candidate = strings.TrimSpace(crew.ParentThreadID)
 	}
 	if candidate == "" || candidate == crew.ID {
-		return protocol.Thread{}, false
+		return protocol.Thread{}, store.ErrNotFound
 	}
 
 	parent, err := r.store.GetThread(ctx, candidate)
-	if err != nil || parent.ID == "" || parent.ID == crew.ID {
-		return protocol.Thread{}, false
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	if parent.ID == "" || parent.ID == crew.ID {
+		return protocol.Thread{}, store.ErrNotFound
 	}
 	if parent.Archived || parent.ArchivedAt != nil {
-		return protocol.Thread{}, false
+		return protocol.Thread{}, store.ErrNotFound
 	}
 	isCaptainWake := viaCaptainID || parent.Kind == protocol.ThreadKindCaptain
 	if !isCaptainWake && crew.Kind != protocol.ThreadKindSubagent {
-		return protocol.Thread{}, false
+		return protocol.Thread{}, store.ErrNotFound
 	}
-	return parent, true
+	return parent, nil
 }
 
 func (r *Engine) buildCrewCompletionSummary(
