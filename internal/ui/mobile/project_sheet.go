@@ -414,7 +414,7 @@ func renderProjectGitHubTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 			ui.Dynamic(func() {
 				_ = s.track()
 				if s.ProjectGHLoaded && s.ProjectGHAuthenticated && s.ProjectGHAccount != "" {
-					Label(Meta, "Signed in as @"+s.ProjectGHAccount, theme.Current().TextMuted).Style(mygostyle.Padding(0, 4))
+					Label(Meta, "Signed in as @"+s.ProjectGHAccount, theme.Roles.TextMuted).Style(mygostyle.Padding(0, 4))
 				}
 			})
 
@@ -444,7 +444,7 @@ func renderProjectGitHubTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 					if s.ProjectGHLoading {
 						ui.Row().Style(mygostyle.Gap(8), mygostyle.Padding(0, 4), mygostyle.Align(mygostyle.Center)).Children(func() {
 							theme.Spinner(14, curP.TextMuted)
-							Label(Meta, "Searching GitHub repositories…", curP.TextMuted)
+							Label(Meta, "Searching GitHub repositories…", theme.Roles.TextMuted)
 						})
 						return
 					}
@@ -475,7 +475,7 @@ func renderProjectGitHubTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 						return
 					}
 					if len(s.ProjectGHRepos) == 0 {
-						Label(Meta, "No matching GitHub repositories.", curP.TextMuted).Style(mygostyle.Padding(0, 4))
+						Label(Meta, "No matching GitHub repositories.", theme.Roles.TextMuted).Style(mygostyle.Padding(0, 4))
 						return
 					}
 					Group(func() {
@@ -509,16 +509,16 @@ func renderProjectGitHubTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 								cloneGitHubRepo(st, s, th, curHostID, repo)
 							}, func() {
 								ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
-									Label(RowTitle, name, curP.Text).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+									Label(RowTitle, name, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 									if repo.Private {
 										Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: "Private"})
 									}
 								})
 								if desc := strings.TrimSpace(repo.Description); desc != "" {
-									Label(Meta, desc, curP.TextMuted).Style(mygostyle.MaxLines(2))
+									Label(Meta, desc, theme.Roles.TextMuted).Style(mygostyle.MaxLines(2))
 								}
 								if len(meta) > 0 {
-									theme.Tabular(Label(Meta, strings.Join(meta, " · "), curP.TextFaint)).Style(mygostyle.SingleLine(true))
+									theme.Tabular(Label(Meta, strings.Join(meta, " · "), theme.Roles.TextFaint)).Style(mygostyle.SingleLine(true))
 								}
 							}, func() {
 								if isAdded {
@@ -538,11 +538,10 @@ func renderProjectGitHubTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 // renderSheetCard draws a message card in a sheet: a title, one line of
 // body and an action under it.
 func renderSheetCard(key, title, body string, action func()) {
-	p := theme.Current()
 	Group(func() {
 		ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(16), mygostyle.Gap(6)).Children(func() {
-			Label(RowTitle, title, p.Text)
-			Label(Meta, body, p.TextSecondary)
+			Label(RowTitle, title, theme.Roles.Text)
+			Label(Meta, body, theme.Roles.TextSecondary)
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Margin(10, 0, 0, 0)).Children(action)
 		})
 	})
@@ -597,7 +596,7 @@ func renderShowAllRow(key, label string, onClick func()) {
 			onClick()
 		})
 	PressFill(row, p).Children(func() {
-		Label(MetaStrong, label, p.TextSecondary).Style(mygostyle.SingleLine(true))
+		Label(MetaStrong, label, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true))
 	})
 }
 
@@ -659,7 +658,6 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 			// 1. Folder browser, capped to six entries with Show all / Show less.
 			ui.Dynamic(func() {
 				_ = s.track()
-				curP := theme.Current()
 				if !(s.ProjectBrowseLoading || s.ProjectBrowsePath != "" || len(s.ProjectBrowseQuickRoots) > 0 || s.ProjectBrowseError != "") {
 					return
 				}
@@ -695,13 +693,13 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 									mygo.Haptics.Selection()
 									browseProjectDirs(st, s, rpcHostID, s.ProjectBrowseParentPath)
 								})
-								Label(Mono, s.ProjectBrowsePath, curP.TextMuted).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MaxLines(2))
+								Label(Mono, s.ProjectBrowsePath, theme.Roles.TextMuted).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MaxLines(2))
 							})
 						}
 
 						switch {
 						case s.ProjectBrowseLoading:
-							Label(Meta, "Loading folders…", curP.TextMuted).Style(mygostyle.Padding(0, 4))
+							Label(Meta, "Loading folders…", theme.Roles.TextMuted).Style(mygostyle.Padding(0, 4))
 						case s.ProjectBrowseError != "":
 							Notice(theme.ToneDanger, s.ProjectBrowseError)
 						case len(s.ProjectBrowseEntries) > 0:
@@ -875,7 +873,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 					}
 					SectionLabel(theme.SectionLabelSpec{Title: "Discovered repositories", Count: count})
 					if s.ProjectCheckoutsLoading {
-						Label(Meta, "Scanning host for Git repos…", curP.TextMuted).Style(mygostyle.Padding(0, 4, 8, 4))
+						Label(Meta, "Scanning host for Git repos…", theme.Roles.TextMuted).Style(mygostyle.Padding(0, 4, 8, 4))
 					}
 					if len(visibleUnlinked) == 0 {
 						return
@@ -889,12 +887,12 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 								attachDiscoveredCheckout(st, s, th, curHostID, checkout)
 							}, func() {
 								ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
-									Label(RowTitle, displayName, curP.Text).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+									Label(RowTitle, displayName, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 									if checkout.Branch != "" {
 										Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: checkout.Branch})
 									}
 								})
-								Label(Meta, checkout.Path, curP.TextMuted).Style(mygostyle.SingleLine(true))
+								Label(Meta, checkout.Path, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true))
 							}, func() {
 								renderRowActionFace(curP, "Attach")
 							})
