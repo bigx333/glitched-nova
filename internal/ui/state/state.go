@@ -361,7 +361,6 @@ type AppState struct {
 	turnEndedMessages          map[string]map[string]bool
 	sendingMessages            map[string]*protocol.Message // see TrackSendingMessage
 	earlierThan                map[string]string            // by thread, the oldest message here that the hub has earlier ones than
-	newestPage                 map[string]pageStamp         // by thread, of the page applied last
 	afterCopy                  map[string]string            // by thread, the message that a page from a copy was put before
 	ActiveTurnItems            map[string][]protocol.TurnItem
 	ActiveRequests             map[string][]protocol.RuntimeRequest
@@ -2327,40 +2326,11 @@ func (s *AppState) OpenVisualArtifact(threadID, rawURL, title string) string {
 	})
 }
 
-// pageStamp says how new a page of messages is. Sequence numbers of another
-// machine, or of one that started again, don't compare.
-type pageStamp struct {
-	host   string
-	stream uint64
-	seq    int64
-}
-
-// isOldPage reports whether a newer page than res is here already, as two reads
-// can end in the wrong order. A copy always counts: it brings what waits on the
-// hub, for which there is no sequence number.
-func (s *AppState) isOldPage(threadID string, res protocol.MessageListResult) bool {
-	if res.Cached || res.HighSeq == 0 {
-		return false
-	}
-	page, last := pageStamp{s.threadHostID(threadID), s.ThreadStreamSeq(threadID), res.HighSeq}, s.newestPage[threadID]
-	if page.host == last.host && page.stream == last.stream && page.seq < last.seq {
-		return true
-	}
-	if s.newestPage == nil {
-		s.newestPage = make(map[string]pageStamp)
-	}
-	s.newestPage[threadID] = page
-	return false
-}
-
 // ApplyMessageList reconciles a daemon message.list response (messages, turn
 // items, pending runtime requests, and queued messages) into AppState while
 // preserving any longer in-flight streaming assistant text/reasoning.
 func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListResult) {
 	if threadID == "" {
-		return
-	}
-	if s.isOldPage(threadID, res) {
 		return
 	}
 	existing := s.ActiveMessages[threadID]
