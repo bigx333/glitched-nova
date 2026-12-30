@@ -41,6 +41,11 @@ type Target struct {
 	FontSize    float32
 	OptionAsAlt bool
 	OpenLink    func(link string) bool
+	OnKey       func(mods ui.Modifiers, key ui.Key) bool // takes a key before the shell
+
+	// Dropped hears of a new shell that nobody waits for: Detach came before
+	// it was there. Its ID is "" if it couldn't be made. It may be nil.
+	Dropped func(id string)
 
 	Ctx  *ui.Context
 	Post func(fn func()) // runs fn on the UI thread; required
@@ -61,6 +66,7 @@ type Session struct {
 
 	termPtr        *terminal.Terminal
 	attachGen      uint64
+	cancel         context.CancelFunc // ends an attach to a shell that exists
 	ready          readiness
 	bracketedPaste bool
 	pendingCmd     string
@@ -97,8 +103,9 @@ func New() *Session {
 // Exit is how a shell ended. The zero value is one whose end nobody told
 // of: the link broke, and the shell may still run.
 type Exit struct {
-	Known bool
-	Code  int // -1: a signal ended it, or the daemon couldn't tell
+	Known   bool
+	Code    int  // -1: a signal ended it, or the daemon couldn't tell
+	Missing bool // the hub doesn't know the shell: it ended, or its machine is away
 }
 
 func (e Exit) Label() string {
@@ -174,9 +181,12 @@ func (s *Session) detach(clearPending bool) {
 		s.hasPendingCmd = false
 		s.wantFocus = false
 	}
-	t := s.termPtr
-	s.termPtr = nil
+	t, cancel := s.termPtr, s.cancel
+	s.termPtr, s.cancel = nil, nil
 	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	s.Term.Set(nil)
 	s.Connecting.Set(false)
 	if t != nil {
@@ -300,6 +310,14 @@ func (s *Session) Attach(t Target) {
 	s.stopReadyTimerLocked()
 	s.ready = waiting
 	s.bracketedPaste = false
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	ctx, isNew := context.Background(), t.SessionID == ""
+	if !isNew { // a new shell would be out of reach without its answer
+		ctx, s.cancel = context.WithCancel(ctx)
+	}
 	s.mu.Unlock()
 
 	s.Connecting.Set(true)
@@ -312,19 +330,35 @@ func (s *Session) Attach(t Target) {
 		return
 	}
 
+	dropped := func(id string) {
+		if isNew && t.Dropped != nil {
+			t.Dropped(id)
+		}
+	}
+	failed := func(id string, err error) {
+		t.Post(func() {
+			s.mu.Lock()
+			stale := s.attachGen != gen
+			if !stale {
+				s.stopReadyTimerLocked()
+			}
+			s.mu.Unlock()
+			if stale {
+				dropped(id)
+				return
+			}
+			if isNew && id != "" {
+				s.ID.Set(id) // the next try is for this one
+			}
+			s.Connecting.Set(false)
+			s.Err.Set(err.Error())
+		})
+	}
+
 	go func() {
-		conn, sessionID, err := t.Open(context.Background(), t.Root, t.SessionID)
+		conn, sessionID, err := t.Open(ctx, t.Root, t.SessionID)
 		if err != nil {
-			t.Post(func() {
-				s.mu.Lock()
-				stale := s.attachGen != gen
-				s.mu.Unlock()
-				if stale {
-					return
-				}
-				s.Connecting.Set(false)
-				s.Err.Set(err.Error())
-			})
+			failed(sessionID, err)
 			return
 		}
 		s.mu.Lock()
@@ -332,6 +366,7 @@ func (s *Session) Attach(t Target) {
 		s.mu.Unlock()
 		if stale {
 			_ = conn.Close()
+			t.Post(func() { dropped(sessionID) })
 			return
 		}
 
@@ -378,6 +413,9 @@ func (s *Session) Attach(t Target) {
 				if told, ok := conn.(interface{ ExitCode() (int, bool) }); ok {
 					end.Code, end.Known = told.ExitCode()
 				}
+				if told, ok := conn.(interface{ Missing() bool }); ok {
+					end.Missing = told.Missing()
+				}
 				t.Post(func() {
 					s.mu.Lock()
 					if s.attachGen != gen {
@@ -402,22 +440,11 @@ func (s *Session) Attach(t Target) {
 				})
 			},
 			OpenLink: t.OpenLink,
+			OnKey:    t.OnKey,
 		})
 		if err != nil {
 			_ = wrappedConn.Close()
-			t.Post(func() {
-				s.mu.Lock()
-				stale := s.attachGen != gen
-				if !stale {
-					s.stopReadyTimerLocked()
-				}
-				s.mu.Unlock()
-				if stale {
-					return
-				}
-				s.Connecting.Set(false)
-				s.Err.Set(err.Error())
-			})
+			failed(sessionID, err)
 			return
 		}
 
@@ -426,6 +453,7 @@ func (s *Session) Attach(t Target) {
 			if s.attachGen != gen {
 				s.mu.Unlock()
 				_ = term.Close()
+				dropped(sessionID)
 				return
 			}
 			old := s.termPtr
@@ -451,49 +479,70 @@ func (s *Session) Attach(t Target) {
 
 // AskAndEnd ends the shell with that ID on a machine, and calls ending just
 // before. The user is asked first if the machine names a program that runs in
-// it, but not if the machine doesn't answer.
-func AskAndEnd(st *state.AppState, id, hostID string, post func(fn func()), ending func()) {
+// it, and with unsure also if the machine doesn't tell.
+func AskAndEnd(st *state.AppState, id, hostID string, unsure bool, post func(fn func()), ending func(), done func(ok bool)) {
+	hub, epoch := st.PinHub(), st.HubEpoch()
 	end := func() {
+		if st.HubEpoch() != epoch {
+			return // the question was still open
+		}
 		ending()
-		End(st, id, post)
+		End(st, id, post, done)
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		var res protocol.TerminalListResult
-		err := st.Backend.Call(ctx, protocol.MethodTerminalList, protocol.TerminalListParams{HostID: hostID}, &res)
-		running := ""
+		err := hub.Call(ctx, protocol.MethodTerminalList, protocol.TerminalListParams{HostID: hostID}, &res)
+		running, told := "", false
 		if err == nil {
 			for _, s := range res.Sessions {
 				if s.ID == id {
-					running = s.Foreground
+					running, told = s.Foreground, true
 				}
 			}
 		}
 		post(func() {
-			if running == "" {
+			switch {
+			case st.HubEpoch() != epoch:
+			case running != "":
+				st.Confirm(fmt.Sprintf("End %s?", running), "It runs in this shell and ends with it.", "End Shell", end)
+			case unsure && !told:
+				st.Confirm("End this shell?", "Its machine didn't say whether a program runs in it. It would end with the shell.", "End Shell", end)
+			default:
 				end()
-				return
 			}
-			st.Confirm(fmt.Sprintf("End %s?", running), "It runs in this shell and ends with it.", "End Shell", end)
 		})
 	}()
 }
 
 // End ends the shell with that ID and what runs in it. Detaching would leave it
-// running, out of reach and holding its ports.
-func End(st *state.AppState, id string, post func(fn func())) {
+// running, out of reach and holding its ports. done hears whether it worked,
+// unless another hub is used by then; it may be nil.
+func End(st *state.AppState, id string, post func(fn func()), done func(ok bool)) {
 	if st.Backend == nil {
 		return
 	}
+	hub, epoch := st.PinHub(), st.HubEpoch()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		err := st.Backend.Call(ctx, protocol.MethodTerminalClose, protocol.IDParams{ID: id}, nil)
+		err := hub.Call(ctx, protocol.MethodTerminalClose, protocol.IDParams{ID: id}, nil)
 		var rpcErr *protocol.RPCError
-		if err == nil || errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound {
+		ok := err == nil || errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound
+		if ok && done == nil {
 			return
 		}
-		post(func() { st.PushToast(state.ToastError, "The shell couldn't be ended", err.Error()) })
+		post(func() {
+			if st.HubEpoch() != epoch {
+				return
+			}
+			if !ok {
+				st.PushToast(state.ToastError, "The shell couldn't be ended", err.Error())
+			}
+			if done != nil {
+				done(ok)
+			}
+		})
 	}()
 }
