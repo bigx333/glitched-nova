@@ -1,6 +1,10 @@
 package state
 
-import "glitched-nova/internal/protocol"
+import (
+	"slices"
+
+	"glitched-nova/internal/protocol"
+)
 
 // What a thread says whose agent waits for its own work in the background.
 const (
@@ -160,6 +164,14 @@ func (s *AppState) AllCrew() []protocol.Thread {
 		add(s.CaptainRosters[s.Captains[i].ID])
 	}
 	return crew
+}
+
+// QuietRunEnd reports whether the user gets neither a sound nor a system
+// notification for the end of a run: crew that merely finished, which its
+// Captain hears of.
+func (s *AppState) QuietRunEnd(threadID string, status protocol.RunStatus) bool {
+	return status == protocol.RunStatusCompleted &&
+		slices.ContainsFunc(s.AllCrew(), func(th protocol.Thread) bool { return th.ID == threadID })
 }
 
 // ApplyCaptainRosters stores crew rosters fetched at generation gen

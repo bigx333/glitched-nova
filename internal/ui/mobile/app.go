@@ -63,6 +63,11 @@ type Shell struct {
 	CLIUpdateSheetOpen  bool
 	VisualSheetOpen     bool
 
+	// NotificationsOn is whether this phone shows notifications.
+	// OnNotifications hears of the user's change of its switch.
+	NotificationsOn bool
+	OnNotifications func(on bool)
+
 	// Fullscreen HTML visual modal sheet state.
 	VisualSheetTitle    string
 	VisualSheetURL      string
@@ -199,7 +204,9 @@ type Shell struct {
 	InboxScroll          *ui.ScrollState
 	Refreshing           *ui.Signal[bool]
 
-	issues *issuesUI
+	issues     *issuesUI
+	threadMenu *threadMenu
+	clipboard  func(text string)
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
@@ -472,6 +479,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 		return
 	}
 	s.ensureMaps()
+	if s.threadMenu == nil {
+		s.threadMenu = &threadMenu{open: ui.NewSignal(false), page: ui.NewSignal[*threadMenuPage](nil)}
+	}
 	if s.issues == nil {
 		s.issues = newIssuesUI()
 	}
@@ -578,9 +588,8 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.projectInitGitSig == nil {
 		s.projectInitGitSig = ui.NewSignal(s.ProjectInitGit)
 	}
-	sysNotifs, keepAwake, compactExpire, cliUpdates := false, false, true, true
+	keepAwake, compactExpire, cliUpdates := false, true, true
 	if st != nil {
-		sysNotifs = st.Preferences.SystemNotifications
 		keepAwake = st.Preferences.KeepAwake
 		if st.Preferences.CompactBeforeExpire != nil {
 			compactExpire = *st.Preferences.CompactBeforeExpire
@@ -590,7 +599,7 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 		}
 	}
 	if s.sysNotifsSig == nil {
-		s.sysNotifsSig = ui.NewSignal(sysNotifs)
+		s.sysNotifsSig = ui.NewSignal(s.NotificationsOn)
 	}
 	if s.keepAwakeSig == nil {
 		s.keepAwakeSig = ui.NewSignal(keepAwake)
@@ -691,7 +700,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 			s.CLIUpdateSheetOpen = wantCLI
 		}
 		syncSig(s.cliUpdateSheetSig, s.CLIUpdateSheetOpen)
-		syncSig(s.sysNotifsSig, st.Preferences.SystemNotifications)
+		syncSig(s.sysNotifsSig, s.NotificationsOn)
 		syncSig(s.keepAwakeSig, st.Preferences.KeepAwake)
 		compactExpire := true
 		if st.Preferences.CompactBeforeExpire != nil {
@@ -802,10 +811,11 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	})
 
 	ui.Watch(s.sysNotifsSig.Get, func(v, _ bool) {
-		if st.Preferences.SystemNotifications != v {
-			st.Preferences.SystemNotifications = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
+		if s.NotificationsOn != v {
+			s.NotificationsOn = v
+			if s.OnNotifications != nil {
+				s.OnNotifications(v)
+			}
 		}
 	})
 	ui.Watch(s.keepAwakeSig.Get, func(v, _ bool) {
@@ -1028,6 +1038,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	}
 	renderIssueStateSheet(st, s)
 	renderIssueFormSheet(st, s)
+	renderThreadMenu(st, s)
 	renderConfirmSheet(st)
 
 	return root
@@ -1079,7 +1090,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
 				}
 			}
-			ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Padding(0, 10, 0, 0)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 				if working {
 					theme.Dot(p.Accent)
 				}
@@ -1088,6 +1099,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 				}
 			})
 		})
+		renderThreadMenuButton(st, s)
 	})
 
 	ui.Box().Key("mobile-pushed-body").
@@ -1157,6 +1169,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			renderHubStatusPill(st, s)
+			renderThreadMenuButton(st, s)
 		})
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
@@ -2104,6 +2117,12 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 						Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
 					}
 				})
+				if latest.ActionLabel != "" && latest.OnAction != nil {
+					Button("mobile-toast-action", ButtonSpec{Variant: ButtonTonal, Compact: true, Label: latest.ActionLabel}).OnClick(func() {
+						st.DismissToast(latest.ID)
+						latest.OnAction()
+					})
+				}
 			})
 		})
 	})
@@ -2113,6 +2132,7 @@ func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
 }
 
@@ -2151,6 +2171,9 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 		}
 	}
 }
+
+// OnScreenThreadID returns the thread whose chat is on the screen, or "".
+func (s *Shell) OnScreenThreadID(st *state.AppState) string { return s.currentChatThreadID(st) }
 
 func (s *Shell) openThread(st *state.AppState, threadID string) {
 	if threadID == s.ActiveThreadID && s.ChatScroll != nil {

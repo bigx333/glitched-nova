@@ -130,7 +130,7 @@ func (s *AppState) CommitThreadRename() {
 // changed elsewhere meanwhile. It reports whether a rename was sent.
 func (s *AppState) RenameThread(threadID, title string) bool {
 	title = NormalizeThreadTitle(title)
-	th, ok := s.FindThread(threadID)
+	th, ok := s.anyThread(threadID)
 	if !ok || title == "" || title == th.Title {
 		return false
 	}
@@ -151,6 +151,7 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 	gen := s.renameGen
 	custom := true
 	params := protocol.ThreadUpdateParams{ID: threadID, Title: &title, TitleCustom: &custom}
+	hub := s.PinHub()
 	apply := func(err error) {
 		if gen != s.renameGen {
 			return
@@ -173,17 +174,14 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 			return // nothing to undo
 		}
 		last, custom := flight.titles[flight.confirmed], flight.confirmed > 0 || flight.custom
-		if cur, ok := s.FindThread(threadID); ok && slices.Contains(flight.titles, cur.Title) {
+		if cur, ok := s.anyThread(threadID); ok && slices.Contains(flight.titles, cur.Title) {
 			s.setThreadTitle(threadID, last, custom)
 		}
 	}
 	work := func() error {
-		if s.Backend == nil {
-			return ErrBackendUnavailable
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		_, err := s.Backend.UpdateThread(ctx, params)
+		_, err := hub.UpdateThread(ctx, params)
 		return err
 	}
 	dispatch := s.asyncDispatch
@@ -204,16 +202,7 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 // setThreadTitle writes title into every cached copy of threadID and the
 // window tabs showing it.
 func (s *AppState) setThreadTitle(threadID, title string, custom bool) {
-	for i := range s.Threads {
-		if s.Threads[i].ID == threadID {
-			s.Threads[i].Title, s.Threads[i].TitleCustom = title, custom
-		}
-	}
-	for i := range s.Captains {
-		if s.Captains[i].ID == threadID {
-			s.Captains[i].Title, s.Captains[i].TitleCustom = title, custom
-		}
-	}
+	s.updateThreadCopies(threadID, func(th *protocol.Thread) { th.Title, th.TitleCustom = title, custom })
 	for i := range s.Tabs {
 		if s.Tabs[i].Route.Kind == RouteThread && s.Tabs[i].Route.ID == threadID {
 			s.Tabs[i].Title = title

@@ -584,13 +584,13 @@ func useFolderOf(c *protocol.ThreadCreateParams, share protocol.Thread) {
 }
 
 // separateFolder is the worktree mode that keeps a thread out of everyone's
-// way. A project without Git has only its one folder.
+// way. Git makes no worktree of a folder without a repository or a commit.
 func (s *Server) separateFolder(ctx context.Context, projectID string) string {
 	project, err := s.store.GetProject(ctx, projectID)
 	if err != nil || strings.TrimSpace(project.RootPath) == "" {
 		return "scratch"
 	}
-	if _, err := s.git.CheckoutIdentity(ctx, project.RootPath); git.IsNotRepo(err) {
+	if ident, err := s.git.CheckoutIdentity(ctx, project.RootPath); git.IsNotRepo(err) || (err == nil && ident.HeadSHA == "") {
 		return "checkout"
 	}
 	return "worktree"
@@ -598,17 +598,18 @@ func (s *Server) separateFolder(ctx context.Context, projectID string) string {
 
 type crewFolderContextKey struct{}
 
-// worktreeName is what the worktree of a new thread is called.
-func worktreeName(ctx context.Context, p protocol.ThreadCreateParams) string {
-	name := firstString(p.WorktreeName, p.Title)
+// worktreeName is what the worktree of a new thread is called, and whether it
+// must be a new one. Crew that are started again find the one they made.
+func worktreeName(ctx context.Context, p protocol.ThreadCreateParams) (name string, isNew bool) {
+	name = firstString(p.WorktreeName, p.Title)
 	id, ok := ctx.Value(crewFolderContextKey{}).(string)
 	if !ok {
-		return name
+		return name, true
 	}
 	if r := []rune(name); len(r) > 60 {
 		name = string(r[:60])
 	}
-	return fmt.Sprintf("%s-%x", name, sha256.Sum256([]byte(id)))[:len(name)+9]
+	return fmt.Sprintf("%s-%x", name, sha256.Sum256([]byte(id)))[:len(name)+9], false
 }
 
 // createCrewRow creates a thread on this machine and starts it. The same
@@ -619,7 +620,6 @@ func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol
 	}
 	attachments := c.AttachmentIDs
 	c.AttachmentIDs = nil
-	// Threads of the same title share a worktree, and crew don't.
 	ctx = context.WithValue(ctx, crewFolderContextKey{}, commandID)
 	raw, err := protocol.MarshalParams(c)
 	if err != nil {
