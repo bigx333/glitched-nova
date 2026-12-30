@@ -40,8 +40,7 @@ type hostSecretEntry struct {
 	// Renewed says that Token was never part of a command. Before #382 every
 	// sandbox's token was in its start command, which providers record.
 	Renewed bool `json:"renewed,omitempty"`
-	// Next replaces Token once the sandbox has accepted it. Until then either
-	// can be the one that the sandbox has.
+	// Next replaces Token once the sandbox accepts it. Until then it may have either.
 	Next string `json:"next,omitempty"`
 }
 
@@ -167,10 +166,9 @@ func (hs *hostSecretStore) saveEndpoint(hostID string, extraHeaders map[string]s
 	})
 }
 
-// bootstrapToken is the token that a bootstrap gives to a sandbox. If the saved
-// one was in a command, or there is none, that is a new one, which is on disk
-// before this returns. All bootstraps get the same until the sandbox has
-// accepted it, and afterwards too, so a slow one can't bring back the old one.
+// bootstrapToken is the token that a bootstrap gives to a sandbox: a new one, on
+// disk before this returns, if the saved one was in a command or there is none.
+// All bootstraps get the same from then on, so a slow one brings no old one back.
 func (hs *hostSecretStore) bootstrapToken(hostID string) (string, error) {
 	fresh, err := lifecycle.GenerateToken()
 	if err != nil {
@@ -1015,9 +1013,10 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		// Release sandboxLifecycleLocks BEFORE calling s.hosts.Connect so we never
 		// hold sandboxLifecycleLocks while acquiring hosts.Manager's outer lockHost.
 		releaseLifecycle()
+		var connectErr error
 		if hasToken && savedSB.HostID != "" && s.hosts != nil {
 			connectCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			_, _ = s.hosts.Connect(connectCtx, savedSB.HostID)
+			_, connectErr = s.hosts.Connect(connectCtx, savedSB.HostID)
 			cancel()
 		}
 		if savedSB.HostID != "" {
@@ -1026,6 +1025,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if providerID == protocol.SandboxProviderBoat && renewedBoatTTL && boatTTL > 0 {
 				s.markSandboxActivityRenewed(savedSB.HostID, now, boatTTL)
 			}
+		}
+		if connectErr != nil {
+			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s runs, but the hub can't connect to it: %v", savedSB.ID, connectErr), true)
 		}
 		return savedSB, nil
 
@@ -1498,9 +1500,6 @@ func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
 	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
 	// The saved one first: a late start can replace it with next, but not back.
 	for _, token := range []string{saved, next} {
-		if token == "" {
-			continue
-		}
 		if accepted, err := sandbox.AcceptsToken(ctx, ep, token); err != nil || accepted {
 			return false
 		}

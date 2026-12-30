@@ -239,11 +239,16 @@ func (h *tokenHub) save(tok savedToken) {
 	}
 }
 
-func (h *tokenHub) reconnect() error {
+func (h *tokenHub) disconnect() {
 	h.t.Helper()
 	if _, err := h.cli.HostDisconnect(h.t.Context(), h.hostID); err != nil {
 		h.t.Fatal(err)
 	}
+}
+
+func (h *tokenHub) reconnect() error {
+	h.t.Helper()
+	h.disconnect()
 	_, err := h.cli.HostConnect(h.t.Context(), h.hostID)
 	return err
 }
@@ -456,8 +461,9 @@ func TestStartAndWakeKeepANovadThatRuns(t *testing.T) {
 	for i, fail := range []string{"nothing", "Bearer " + h.old, "Bearer " + h.old} {
 		h.box.fail.Store(fail)
 		h.box.proxyRefuses.Store(i == 2)
-		if err := h.start(); err != nil {
-			t.Errorf("start: %v", err)
+		h.disconnect()
+		if err := h.start(); (err == nil) != (fail == "nothing") {
+			t.Errorf("start while the proxy fails for %q: %v", strings.TrimSuffix(fail, h.old), err)
 		}
 		h.resumeOutside()
 		if _, err := h.cli.HostConnect(t.Context(), h.hostID); (err == nil) != (fail == "nothing") {
