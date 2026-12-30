@@ -18,7 +18,8 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// route is an address of a novad that wants a cookie of its own.
+// route is an address of a novad that wants a cookie of its own, and no login in
+// the refuses header.
 type route struct {
 	*httptest.Server
 	close   func() // Ends its connections too, and answers no request anymore.
@@ -27,7 +28,7 @@ type route struct {
 	logins  atomic.Int32
 }
 
-func newRoute(t *testing.T, novad *server.Server, cookie string) *route {
+func newRoute(t *testing.T, novad *server.Server, cookie, refuses string) *route {
 	target, err := url.Parse(novad.URL())
 	if err != nil {
 		t.Fatal(err)
@@ -36,9 +37,9 @@ func newRoute(t *testing.T, novad *server.Server, cookie string) *route {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &route{close: cancel}
 	r.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if ctx.Err() != nil || req.Header.Get("Cookie") != cookie {
+		if ctx.Err() != nil || req.Header.Get("Cookie") != cookie || req.Header.Get(refuses) != "" {
 			r.refused.Add(1)
-			http.Error(w, "the route is closed, or wants another cookie", http.StatusForbidden)
+			http.Error(w, "the route is closed, or wants another cookie or login", http.StatusForbidden)
 			return
 		}
 		if req.URL.Path == "/healthz" {
@@ -58,7 +59,7 @@ func newRoute(t *testing.T, novad *server.Server, cookie string) *route {
 // connection is down. The peer has to find it there by itself.
 func TestPeerReconnectsWhereItsHostIsNow(t *testing.T) {
 	novad := startTestDaemon(t, "box")
-	old, other, now := newRoute(t, novad, "at=old"), newRoute(t, startTestDaemon(t, "other"), "at=other"), newRoute(t, novad, "at=now")
+	old, other, now := newRoute(t, novad, "at=old", ""), newRoute(t, startTestDaemon(t, "other"), "at=other", ""), newRoute(t, novad, "at=now", "Authorization")
 
 	var mu sync.Mutex
 	cookie, tokenHeader := "at=old", ""
@@ -127,6 +128,6 @@ func TestPeerReconnectsWhereItsHostIsNow(t *testing.T) {
 		_ = conn.CloseNow()
 	}
 	if logins == 0 || now.logins.Load() == logins || now.refused.Load() != 0 {
-		t.Errorf("%d logins at the new address, then %d, and %d requests without its cookie", logins, now.logins.Load(), now.refused.Load())
+		t.Errorf("%d logins at the new address, then %d, and %d requests with the old cookie or login", logins, now.logins.Load(), now.refused.Load())
 	}
 }
