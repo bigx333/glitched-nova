@@ -500,7 +500,8 @@ func (r *Runner) oneCommit(ctx context.Context, dir, ref string) (commit, branch
 		local = strings.TrimPrefix(src, "refs/heads/")
 		branch = local
 	default:
-		src, branch, local = "refs/heads/"+ref, ref, ref
+		local = strings.TrimPrefix(ref, "refs/heads/")
+		src, branch = "refs/heads/"+local, local
 	}
 	if _, err := r.RunText(ctx, dir, PriorityInteractive, nil, "check-ref-format", "refs/heads/"+branch); err != nil {
 		return "", "", "", refused(fmt.Sprintf("%q is no branch", branch))

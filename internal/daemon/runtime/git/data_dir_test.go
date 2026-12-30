@@ -537,6 +537,14 @@ func TestDataDirIsNotPushedWithOtherParents(t *testing.T) {
 			if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/out" {
 				t.Errorf("sent %q, want only %s", got, clean)
 			}
+			// Nor is the parent sent that only git shows.
+			if err := d.run.Push(ctx, d.top, "", "main", false); err != nil {
+				t.Error(err)
+			}
+			remote := d.git("remote", "get-url", "origin")
+			if _, _, err := d.run.Run(ctx, remote, PriorityInteractive, nil, "cat-file", "-e", secret); err == nil {
+				t.Error("the remote got the commit with the data folder")
+			}
 		})
 	}
 }
@@ -554,6 +562,12 @@ func TestDataDirIsNotPushedByAnotherName(t *testing.T) {
 	d.git("update-ref", "refs/heads/HEAD", secret)
 	d.git("tag", "main", secret)
 	d.git("config", "remote.origin.push", secret+":refs/heads/out")
+	d.git("config", "branch.autoSetupRebase", "always")
+	push("", true)
+	if got := d.git("config", "branch.main.rebase"); got != "true" {
+		t.Errorf("branch.main.rebase = %q", got)
+	}
+	d.git("branch", "-q", "--unset-upstream")
 	push("", false)
 	push("main", false)
 	push("HEAD", true)
