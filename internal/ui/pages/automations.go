@@ -1,12 +1,8 @@
 package pages
 
 import (
-	"context"
 	"fmt"
-	"reflect"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -16,177 +12,16 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-type automationTemplate struct {
-	Name        string
-	Description string
-	CronExpr    string
-	Prompt      string
-	Icon        string
-}
-
-var starterAutomationTemplates = []automationTemplate{
-	{
-		Name:        "Daily PR Digest",
-		Description: "Summarize open pull requests, CI failures, and review bottlenecks every weekday morning.",
-		CronExpr:    "0 9 * * 1-5",
-		Prompt:      "Review all open pull requests in this project, highlight failing CI checks and review comments awaiting response, and produce a concise morning digest.",
-		Icon:        "arrow.triangle.pull",
-	},
-	{
-		Name:        "Test Failure Triage",
-		Description: "Run the test suite, bisect flaky or broken tests, and open an actionable issue report.",
-		CronExpr:    "0 */6 * * *",
-		Prompt:      "Run the repository's test suite, diagnose any failing or flaky tests with root-cause stack traces, and summarize concrete fixes.",
-		Icon:        "exclamationmark.triangle",
-	},
-	{
-		Name:        "Dependency Audit",
-		Description: "Weekly check for outdated or vulnerable dependencies with upgrade notes.",
-		CronExpr:    "0 10 * * 1",
-		Prompt:      "Inspect go.mod / package manifests for outdated or vulnerable dependencies and draft safe upgrade recommendations.",
-		Icon:        "shield",
-	},
-}
-
 type automationsPageState struct {
-	StatusFilter  *ui.Signal[int] // 0=All, 1=Enabled, 2=Paused
-	ProjectFilter *ui.Signal[string]
-	Search        *ui.Signal[string]
-
-	// Editor state
-	loaded      protocol.Automation // What the editor began with. See modified.
-	EditingID   *ui.Signal[string]  // "" = list view, "new" = creating, else automation ID
-	DraftName   *ui.Signal[string]
-	DraftDesc   *ui.Signal[string]
-	DraftPrompt *ui.Signal[string]
-	DraftCron   *ui.Signal[string]
-	DraftProjID *ui.Signal[string]
-	DraftProvID *ui.Signal[string]
-	DraftModel  *ui.Signal[string]
-	DraftPerm   *ui.Signal[protocol.PermissionMode]
-	DraftEnable *ui.Signal[bool]
+	state.Automations
 
 	ListScroll   *ui.ScrollState
 	EditorScroll *ui.ScrollState
 	SearchEl     ui.Element
-
-	RunsFetched map[string]bool
-	RunsLoading map[string]bool
-
-	runsAgain string // changed while its runs were read
-	sending   inFlight
 }
 
 func newAutomationsPageState() automationsPageState {
-	return automationsPageState{
-		StatusFilter:  ui.NewSignal(0),
-		ProjectFilter: ui.NewSignal(""),
-		Search:        ui.NewSignal(""),
-		EditingID:     ui.NewSignal(""),
-		DraftName:     ui.NewSignal(""),
-		DraftDesc:     ui.NewSignal(""),
-		DraftPrompt:   ui.NewSignal(""),
-		DraftCron:     ui.NewSignal("0 9 * * 1-5"),
-		DraftProjID:   ui.NewSignal(""),
-		DraftProvID:   ui.NewSignal(""),
-		DraftModel:    ui.NewSignal(""),
-		DraftPerm:     ui.NewSignal(protocol.PermissionMode("")),
-		DraftEnable:   ui.NewSignal(true),
-		ListScroll:    ui.NewScrollState(),
-		EditorScroll:  ui.NewScrollState(),
-		RunsFetched:   make(map[string]bool),
-		RunsLoading:   make(map[string]bool),
-	}
-}
-
-func ensureAutomationMaps(as *automationsPageState) {
-	if as.StatusFilter == nil {
-		as.StatusFilter = ui.NewSignal(0)
-	}
-	if as.ProjectFilter == nil {
-		as.ProjectFilter = ui.NewSignal("")
-	}
-	if as.Search == nil {
-		as.Search = ui.NewSignal("")
-	}
-	if as.EditingID == nil {
-		as.EditingID = ui.NewSignal("")
-	}
-	if as.DraftName == nil {
-		as.DraftName = ui.NewSignal("")
-	}
-	if as.DraftDesc == nil {
-		as.DraftDesc = ui.NewSignal("")
-	}
-	if as.DraftPrompt == nil {
-		as.DraftPrompt = ui.NewSignal("")
-	}
-	if as.DraftCron == nil {
-		as.DraftCron = ui.NewSignal("0 9 * * 1-5")
-	}
-	if as.DraftProjID == nil {
-		as.DraftProjID = ui.NewSignal("")
-	}
-	if as.DraftProvID == nil {
-		as.DraftProvID = ui.NewSignal("")
-	}
-	if as.DraftModel == nil {
-		as.DraftModel = ui.NewSignal("")
-	}
-	if as.DraftPerm == nil {
-		as.DraftPerm = ui.NewSignal(protocol.PermissionMode(""))
-	}
-	if as.DraftEnable == nil {
-		as.DraftEnable = ui.NewSignal(true)
-	}
-	if as.ListScroll == nil {
-		as.ListScroll = ui.NewScrollState()
-	}
-	if as.EditorScroll == nil {
-		as.EditorScroll = ui.NewScrollState()
-	}
-	if as.RunsFetched == nil {
-		as.RunsFetched = make(map[string]bool)
-	}
-	if as.RunsLoading == nil {
-		as.RunsLoading = make(map[string]bool)
-	}
-}
-
-func fetchAutomationRuns(st *state.AppState, as *automationsPageState, autoID string, refresh bool) {
-	ensureAutomationMaps(as)
-	if autoID == "" || autoID == "new" {
-		return
-	}
-	if as.RunsLoading[autoID] {
-		if refresh {
-			as.runsAgain = autoID
-		}
-		return
-	}
-	as.RunsLoading[autoID] = true
-	var res protocol.AutomationRunsResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodAutomationRuns, protocol.AutomationRunsParams{
-			AutomationID: autoID,
-			Limit:        50,
-		}, &res)
-	}, func(err error) {
-		as.RunsLoading[autoID] = false
-		as.RunsFetched[autoID] = err == nil
-		if as.runsAgain == autoID {
-			as.runsAgain = ""
-			defer fetchAutomationRuns(st, as, autoID, false)
-		}
-		if err != nil {
-			return
-		}
-		if st.AutomationRuns == nil {
-			st.AutomationRuns = make(map[string][]protocol.AutomationRun)
-		}
-		st.AutomationRuns[autoID] = res.Runs
-		st.Touch(state.DomainData)
-	})
+	return automationsPageState{Automations: state.NewAutomations(), ListScroll: ui.NewScrollState(), EditorScroll: ui.NewScrollState()}
 }
 
 // RenderAutomations renders Nova's Automations page with status/project
@@ -194,10 +29,9 @@ func fetchAutomationRuns(st *state.AppState, as *automationsPageState, autoID st
 func (p *Pages) RenderAutomations(st *state.AppState, route state.Route) ui.Element {
 	p.forHub(st)
 	as := &p.Automations
-	ensureAutomationMaps(as)
 	pal := pagePalette(st)
 	st.TrackUnsaved("automations", func() []string {
-		if as.modified() {
+		if as.Modified() {
 			return []string{nonEmpty(as.DraftName.Peek(), "An automation")}
 		}
 		return nil
@@ -228,7 +62,7 @@ func (p *Pages) RenderAutomations(st *state.AppState, route state.Route) ui.Elem
 				if a.ID == route.ID {
 					shown = true
 					if as.EditingID.Peek() != a.ID {
-						leaveAutomationDraft(st, as, func() { loadAutomationDraft(as, a) })
+						as.Leave(st, func() { as.Load(a) })
 					}
 					break
 				}
@@ -245,10 +79,10 @@ func (p *Pages) RenderAutomations(st *state.AppState, route state.Route) ui.Elem
 		st.Track(state.DomainData)
 		return openedAutomation{as.EditingID.Get(), st.TableRev(protocol.TableAutomationRuns)}
 	}, func(cur, _ openedAutomation) {
-		fetchAutomationRuns(st, as, cur.id, true)
+		as.FetchRuns(st, cur.id, true)
 	})
 	if cur := as.EditingID.Peek(); cur != "" {
-		ui.Current().Post(func() { fetchAutomationRuns(st, as, cur, false) })
+		ui.Current().Post(func() { as.FetchRuns(st, cur, false) })
 	}
 
 	root := pageShell("page-automations", pal)
@@ -281,7 +115,7 @@ func (p *Pages) RenderAutomations(st *state.AppState, route state.Route) ui.Elem
 				st.Track(state.DomainData)
 				return len(st.Automations) > 0
 			}, func() {
-				leaveAutomationDraft(st, as, func() { startNewAutomationDraft(as, st, automationTemplate{CronExpr: "0 9 * * 1-5"}) })
+				as.Leave(st, func() { as.StartNew(st, state.AutomationTemplate{CronExpr: "0 9 * * 1-5"}) })
 			})
 		})
 
@@ -310,7 +144,7 @@ func (p *Pages) RenderAutomations(st *state.AppState, route state.Route) ui.Elem
 func renderAutomationsListSection(st *state.AppState, as *automationsPageState, pal *ui.Memo[theme.Palette]) {
 	filtered := ui.NewMemoFunc(func() []protocol.Automation {
 		st.Track(state.DomainData)
-		return filterAutomations(st.Automations, as)
+		return as.Filter(st.Automations)
 	}, nil)
 
 	ui.Show(func() bool {
@@ -323,7 +157,7 @@ func renderAutomationsListSection(st *state.AppState, as *automationsPageState, 
 			Body:  "An automation runs an agent prompt on a schedule. Start from a template below or write your own.",
 			Action: func() {
 				primaryActionButton("auto-empty-new", "plus", "New Automation", func() {
-					leaveAutomationDraft(st, as, func() { startNewAutomationDraft(as, st, automationTemplate{CronExpr: "0 9 * * 1-5"}) })
+					as.Leave(st, func() { as.StartNew(st, state.AutomationTemplate{CronExpr: "0 9 * * 1-5"}) })
 				})
 			},
 			Hints: []theme.EmptyHint{
@@ -347,29 +181,6 @@ func renderAutomationsListSection(st *state.AppState, as *automationsPageState, 
 			})
 		})
 	})
-}
-
-func filterAutomations(all []protocol.Automation, as *automationsPageState) []protocol.Automation {
-	statusFilter := as.StatusFilter.Get()
-	projectFilter := as.ProjectFilter.Get()
-	search := as.Search.Get()
-	filtered := make([]protocol.Automation, 0, len(all))
-	for _, a := range all {
-		if statusFilter == 1 && !a.Enabled {
-			continue
-		}
-		if statusFilter == 2 && a.Enabled {
-			continue
-		}
-		if projectFilter != "" && a.ProjectID != projectFilter {
-			continue
-		}
-		if !matchesQuery(search, a.Name, a.Description, a.Prompt, a.CronExpr) {
-			continue
-		}
-		filtered = append(filtered, a)
-	}
-	return filtered
 }
 
 // renderAutomationRow builds one automation: state dot, name, description,
@@ -406,9 +217,9 @@ func renderAutomationRow(st *state.AppState, as *automationsPageState, item prot
 		openBtn := ui.ButtonBase().Key("auto-sel-"+item.ID).Style(style.Grow(1), style.Height(style.Fill), style.Align(style.Center), style.Gap(theme.Space8), style.Cursor(style.CursorPointer)).Label(item.Name)
 		openBtn.OnClick(func() {
 			if as.EditingID.Peek() != item.ID {
-				leaveAutomationDraft(st, as, func() { loadAutomationDraft(as, item) })
+				as.Leave(st, func() { as.Load(item) })
 			}
-			fetchAutomationRuns(st, as, item.ID, false)
+			as.FetchRuns(st, item.ID, false)
 		})
 		openBtn.Children(func() {
 			ui.Row().Style(style.Width(theme.IconRow), style.Height(theme.IconRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
@@ -462,14 +273,14 @@ func renderAutomationRow(st *state.AppState, as *automationsPageState, item prot
 			)
 		actions.Children(func() {
 			theme.Button("auto-run-"+item.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "bolt", Label: "Run Now"}).OnClick(func() {
-				triggerAutomationRun(st, as, item)
-			}).Disabled(as.sending.has("run-" + item.ID))
+				as.RunNow(st, item)
+			}).Disabled(as.Sending.Has("run-" + item.ID))
 			toggleLabel := "Pause"
 			if !item.Enabled {
 				toggleLabel = "Enable"
 			}
 			theme.Button("auto-tog-"+item.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: toggleLabel}).OnClick(func() {
-				toggleAutomation(st, as, item.ID, !item.Enabled)
+				as.Toggle(st, item.ID, !item.Enabled)
 			})
 		})
 	})
@@ -478,7 +289,7 @@ func renderAutomationRow(st *state.AppState, as *automationsPageState, item prot
 // runStatusMark shows a run status: a tonal chip when it failed, a dot and
 // Small text otherwise.
 func runStatusMark(s protocol.AutomationRunStatus) {
-	tone := runStatusTone(s)
+	tone := state.AutomationRunTone(s)
 	if tone == theme.ToneDanger {
 		theme.TonalChip(tone, string(s))
 		return
@@ -493,7 +304,7 @@ func renderStarterTemplatesSection(st *state.AppState, as *automationsPageState,
 	ui.Column().Key("auto-templates").Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
 		groupLabel("auto-templates-hdr", "Starter templates", -1, style.Color{})
 		ui.Row().Key("auto-templates-row").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space12), style.Padding(0, theme.Space8), style.Align(style.Stretch)).Children(func() {
-			for i, tmpl := range starterAutomationTemplates {
+			for i, tmpl := range state.AutomationTemplates {
 				t := tmpl
 				theme.Card().
 					Key(fmt.Sprintf("auto-tmpl-%d", i)).
@@ -508,7 +319,7 @@ func renderStarterTemplatesSection(st *state.AppState, as *automationsPageState,
 						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Margin(theme.Space4, 0, 0, 0)).Children(func() {
 							theme.Mono.Apply(ui.Text(t.CronExpr)).Style(style.TextColor(style.Palette.TextMuted))
 							theme.Button(fmt.Sprintf("auto-use-tmpl-%d", i), theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Icon: "plus", Label: "Use"}).OnClick(func() {
-								leaveAutomationDraft(st, as, func() { startNewAutomationDraft(as, st, t) })
+								as.Leave(st, func() { as.StartNew(st, t) })
 							})
 						})
 					})
@@ -531,7 +342,7 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 					return "Edit Automation"
 				})).Style(style.TextColor(style.Palette.TextMuted))
 				theme.Button("auto-ed-close", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "xmark", Tooltip: "Close editor"}).OnClick(func() {
-					leaveAutomationDraft(st, as, func() { closeAutomation(st, as) })
+					as.Leave(st, func() { closeAutomation(st, as) })
 				})
 			})
 
@@ -605,10 +416,10 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 						propRow("Model", func() {
 							propMenu("auto-ed-model", "Model", func() string {
 								st.Track(state.DomainData)
-								ep, em := resolvePageModelSelection(st, as.DraftProvID.Get(), as.DraftModel.Get())
-								return nonEmpty(pageModelControlLabel(st, ep, em), "Default")
+								ep, em := st.ModelSelection(as.DraftProvID.Get(), as.DraftModel.Get())
+								return nonEmpty(st.ModelControlLabel(ep, em), "Default")
 							}, func(m *ui.Menu) {
-								ep, em := resolvePageModelSelection(st, as.DraftProvID.Peek(), as.DraftModel.Peek())
+								ep, em := st.ModelSelection(as.DraftProvID.Peek(), as.DraftModel.Peek())
 								buildGroupedModelMenu(m, st, ep, em, "", func(provID, modelID string) {
 									as.DraftProvID.Set(provID)
 									as.DraftModel.Set(modelID)
@@ -617,12 +428,12 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 						})
 						propRow("Access", func() {
 							propMenu("auto-ed-perm", "Access", func() string {
-								return automationPermissionLabel(as.DraftPerm.Get())
+								return state.AutomationPermissionLabel(as.DraftPerm.Get())
 							}, func(m *ui.Menu) {
 								cur := as.DraftPerm.Peek()
-								for _, opt := range automationPermissionOptions {
-									mode := opt.mode
-									m.Item(opt.label).Radio(cur == mode).OnClick(func() {
+								for _, opt := range state.AutomationPermissions {
+									mode := opt.Mode
+									m.Item(opt.Label).Radio(cur == mode).OnClick(func() {
 										as.DraftPerm.Set(mode)
 									})
 								}
@@ -638,7 +449,10 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 						ui.Show(func() bool { return !isNew() }, func() {
 							subtleActionButton("auto-ed-delete", "trash", "Delete", true, func() {
 								delID := as.EditingID.Peek()
-								deleteAutomation(st, as, delID)
+								as.Delete(st, delID)
+								if as.EditingID.Peek() == "" {
+									closeAutomation(st, as)
+								}
 							})
 						}, func() {
 							ui.Box()
@@ -649,15 +463,15 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 									edID := as.EditingID.Peek()
 									for _, a := range st.Automations {
 										if a.ID == edID {
-											triggerAutomationRun(st, as, a)
+											as.RunNow(st, a)
 											break
 										}
 									}
-								}).Disabled(func() bool { return as.sending.has("run-" + as.EditingID.Get())() })
+								}).Disabled(func() bool { return as.Sending.Has("run-" + as.EditingID.Get())() })
 							})
 							primaryActionButton("auto-ed-save", "checkmark", "Save Automation", func() {
-								saveAutomationDraft(st, as)
-							}).Disabled(as.sending.has("create"))
+								as.Save(st)
+							}).Disabled(as.Sending.Has("create"))
 						})
 					})
 
@@ -671,10 +485,9 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 }
 
 func renderAutomationRunHistory(st *state.AppState, as *automationsPageState, pal *ui.Memo[theme.Palette]) {
-	ensureAutomationMaps(as)
 	ui.Watch(as.EditingID.Get, func(autoID, _ string) {
 		if autoID != "" && autoID != "new" && !as.RunsFetched[autoID] && !as.RunsLoading[autoID] {
-			fetchAutomationRuns(st, as, autoID, false)
+			as.FetchRuns(st, autoID, false)
 		}
 	})
 	ui.Dynamic(func() {
@@ -688,7 +501,7 @@ func renderAutomationRunHistory(st *state.AppState, as *automationsPageState, pa
 		ui.Column().Key("auto-runs-"+autoID).Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
 			theme.SectionLabel(theme.SectionLabelSpec{Title: "Run History", Count: fmt.Sprintf("%d", len(runs)), Trailing: func() {
 				theme.Button("auto-runs-refresh-"+autoID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Tooltip: "Refresh runs"}).OnClick(func() {
-					fetchAutomationRuns(st, as, autoID, true)
+					as.FetchRuns(st, autoID, true)
 				})
 			}}).Style(style.Padding(0))
 			if len(runs) == 0 {
@@ -709,7 +522,7 @@ func renderAutomationRunHistory(st *state.AppState, as *automationsPageState, pa
 							if run.Status == protocol.AutomationRunRunning || run.Status == protocol.AutomationRunPending {
 								runID := run.ID
 								subtleActionButton("auto-run-cancel-"+runID, "xmark", "Cancel Run", true, func() {
-									cancelAutomationRun(st, as, autoID, runID)
+									as.CancelRun(st, autoID, runID)
 								})
 							}
 							if run.ThreadID != "" {
@@ -727,329 +540,12 @@ func renderAutomationRunHistory(st *state.AppState, as *automationsPageState, pa
 	})
 }
 
-// automationDraft is what the editor holds, to tell whether it was changed.
-func (as *automationsPageState) draft() protocol.Automation {
-	return protocol.Automation{
-		ID: as.EditingID.Peek(), Name: as.DraftName.Peek(), Description: as.DraftDesc.Peek(), Prompt: as.DraftPrompt.Peek(), CronExpr: as.DraftCron.Peek(),
-		ProjectID: as.DraftProjID.Peek(), ProviderID: as.DraftProvID.Peek(), ModelID: as.DraftModel.Peek(), PermissionMode: as.DraftPerm.Peek(), Enabled: as.DraftEnable.Peek(),
-	}
-}
-
-func (as *automationsPageState) modified() bool {
-	return as.EditingID.Peek() != "" && !reflect.DeepEqual(as.draft(), as.loaded)
-}
-
-// leaveAutomationDraft puts something else in the editor, after a question if
-// what is in it was changed.
-func leaveAutomationDraft(st *state.AppState, as *automationsPageState, next func()) {
-	if !as.modified() {
-		next()
-		return
-	}
-	st.Confirm(fmt.Sprintf("Discard the changes to %q?", nonEmpty(as.DraftName.Peek(), "this automation")), "They aren't saved yet.", "Discard", next)
-}
-
 // closeAutomation closes the editor. A tab that a link took to an automation
 // goes back to the list, so the link leads there again.
 func closeAutomation(st *state.AppState, as *automationsPageState) {
 	as.EditingID.Set("")
 	if st.ActiveRoute().Kind == state.RouteAutomationDetail {
 		st.Navigate(state.Route{Kind: state.RouteAutomations})
-	}
-}
-
-func startNewAutomationDraft(as *automationsPageState, st *state.AppState, t automationTemplate) {
-	as.EditingID.Set("new")
-	as.DraftName.Set(t.Name)
-	as.DraftDesc.Set(t.Description)
-	as.DraftPrompt.Set(t.Prompt)
-	as.DraftCron.Set(nonEmpty(t.CronExpr, "0 9 * * 1-5"))
-	as.DraftEnable.Set(true)
-	as.DraftPerm.Set("")
-	provID, modelID := resolvePageModelSelection(st, st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID)
-	as.DraftProvID.Set(provID)
-	as.DraftModel.Set(modelID)
-	if len(st.Projects) > 0 {
-		as.DraftProjID.Set(st.Projects[0].ID)
-	}
-	as.loaded = as.draft()
-}
-
-func loadAutomationDraft(as *automationsPageState, a protocol.Automation) {
-	as.EditingID.Set(a.ID)
-	as.DraftName.Set(a.Name)
-	as.DraftDesc.Set(a.Description)
-	as.DraftPrompt.Set(a.Prompt)
-	as.DraftCron.Set(a.CronExpr)
-	as.DraftProjID.Set(a.ProjectID)
-	as.DraftProvID.Set(a.ProviderID)
-	as.DraftModel.Set(a.ModelID)
-	as.DraftPerm.Set(a.PermissionMode)
-	as.DraftEnable.Set(a.Enabled)
-	as.loaded = as.draft()
-}
-
-var automationPermissionOptions = []struct {
-	mode  protocol.PermissionMode
-	label string
-}{
-	{"", "Default (inherit)"},
-	{protocol.PermissionSupervised, "Ask for approval"},
-	{protocol.PermissionAutoEdit, "Approve for me"},
-	{protocol.PermissionFullAccess, "Full access"},
-	{protocol.PermissionPlan, "Plan"},
-}
-
-func automationPermissionLabel(mode protocol.PermissionMode) string {
-	for _, opt := range automationPermissionOptions {
-		if opt.mode == mode {
-			return opt.label
-		}
-	}
-	return string(mode)
-}
-
-func saveAutomationDraft(st *state.AppState, as *automationsPageState) {
-	name := strings.TrimSpace(as.DraftName.Peek())
-	if name == "" {
-		st.PushToast(state.ToastWarning, "Name required", "Enter a name for this automation.")
-		return
-	}
-	now := time.Now()
-	edID := as.EditingID.Peek()
-	// Another provider's model is replaced by the one the editor shows.
-	if prov, model := as.DraftProvID.Peek(), as.DraftModel.Peek(); ownPageModel(st, prov, model) != model {
-		_, model = resolvePageModelSelection(st, prov, model)
-		as.DraftModel.Set(model)
-	}
-	sent := as.draft()
-	if edID == "new" {
-		params := protocol.AutomationCreateParams{
-			Name:           name,
-			Description:    as.DraftDesc.Peek(),
-			ProjectID:      as.DraftProjID.Peek(),
-			Prompt:         as.DraftPrompt.Peek(),
-			CronExpr:       as.DraftCron.Peek(),
-			Enabled:        as.DraftEnable.Peek(),
-			ProviderID:     as.DraftProvID.Peek(),
-			ModelID:        as.DraftModel.Peek(),
-			PermissionMode: as.DraftPerm.Peek(),
-		}
-		var created protocol.Automation
-		as.sending.run(st, "create", func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodAutomationCreate, params, &created)
-		}, func(err error) {
-			if err != nil {
-				st.PushToast(state.ToastError, "Create automation failed", err.Error())
-				return
-			}
-			if created.ID == "" {
-				st.PushToast(state.ToastError, "Create automation failed", "daemon returned empty automation ID")
-				return
-			}
-			st.Automations = withNewest(st.Automations, created, func(a protocol.Automation) string { return a.ID })
-			// Something else may be in the editor by now, or more was typed.
-			if as.EditingID.Peek() == "new" && reflect.DeepEqual(as.draft(), sent) {
-				loadAutomationDraft(as, created)
-			}
-			st.Touch(state.DomainData)
-			st.PushToast(state.ToastSuccess, "Automation created", created.Name)
-		})
-		return
-	}
-
-	for i := range st.Automations {
-		if st.Automations[i].ID == edID {
-			st.Automations[i].Name = name
-			st.Automations[i].Description = as.DraftDesc.Peek()
-			st.Automations[i].ProjectID = as.DraftProjID.Peek()
-			st.Automations[i].Prompt = as.DraftPrompt.Peek()
-			st.Automations[i].CronExpr = as.DraftCron.Peek()
-			st.Automations[i].Enabled = as.DraftEnable.Peek()
-			st.Automations[i].ProviderID = as.DraftProvID.Peek()
-			st.Automations[i].ModelID = as.DraftModel.Peek()
-			st.Automations[i].PermissionMode = as.DraftPerm.Peek()
-			st.Automations[i].UpdatedAt = now
-			a := st.Automations[i]
-			as.loaded = sent
-			runRPC(st, func(ctx context.Context) error {
-				return st.Backend.Call(ctx, protocol.MethodAutomationUpdate, protocol.AutomationUpdateParams{
-					ID:             a.ID,
-					Name:           &a.Name,
-					Description:    &a.Description,
-					ProjectID:      &a.ProjectID,
-					Prompt:         &a.Prompt,
-					CronExpr:       &a.CronExpr,
-					Enabled:        &a.Enabled,
-					ProviderID:     &a.ProviderID,
-					ModelID:        &a.ModelID,
-					PermissionMode: &a.PermissionMode,
-				}, nil)
-			}, func(err error) {
-				if err != nil {
-					if as.EditingID.Peek() == a.ID {
-						as.loaded = protocol.Automation{} // Still to be saved.
-					}
-					st.PushToast(state.ToastError, "Automation not saved", err.Error())
-					return
-				}
-				st.PushToast(state.ToastSuccess, "Automation saved", a.Name)
-			})
-			st.Touch(state.DomainData)
-			return
-		}
-	}
-	// It was deleted meanwhile. What is written can still be saved as a new one.
-	as.EditingID.Set("new")
-	st.PushToast(state.ToastWarning, "This automation is gone", "Save again to make a new one of what is written.")
-}
-
-func toggleAutomation(st *state.AppState, as *automationsPageState, id string, enabled bool) {
-	set := func(on bool) {
-		if i := slices.IndexFunc(st.Automations, func(a protocol.Automation) bool { return a.ID == id }); i >= 0 {
-			st.Automations[i].Enabled = on
-			st.Touch(state.DomainData)
-		}
-		if as.EditingID.Peek() == id {
-			// The next Save must not undo it.
-			as.DraftEnable.Set(on)
-			as.loaded.Enabled = on
-		}
-	}
-	i := slices.IndexFunc(st.Automations, func(a protocol.Automation) bool { return a.ID == id })
-	if i < 0 {
-		return
-	}
-	was := st.Automations[i].Enabled
-	set(enabled)
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodAutomationToggle, protocol.AutomationToggleParams{ID: id, Enabled: enabled}, nil)
-	}, func(err error) {
-		if err == nil {
-			return
-		}
-		if i := slices.IndexFunc(st.Automations, func(a protocol.Automation) bool { return a.ID == id }); i >= 0 && st.Automations[i].Enabled == enabled {
-			set(was)
-		}
-		st.PushToast(state.ToastError, "Automation not changed", err.Error())
-	})
-}
-
-// deleteAutomation removes an automation, and brings it back if the hub
-// refuses.
-func deleteAutomation(st *state.AppState, as *automationsPageState, id string) {
-	isIt := func(a protocol.Automation) bool { return a.ID == id }
-	at := slices.IndexFunc(st.Automations, isIt)
-	if at < 0 {
-		return
-	}
-	removed := st.Automations[at]
-	st.Automations = slices.DeleteFunc(slices.Clone(st.Automations), isIt)
-	closeAutomation(st, as)
-	st.Touch(state.DomainData)
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodAutomationDelete, protocol.IDParams{ID: id}, nil)
-	}, func(err error) {
-		if err == nil {
-			return
-		}
-		if !slices.ContainsFunc(st.Automations, isIt) {
-			st.Automations = slices.Insert(slices.Clone(st.Automations), min(at, len(st.Automations)), removed)
-			st.Touch(state.DomainData)
-		}
-		st.PushToast(state.ToastError, "Delete failed", err.Error())
-	})
-}
-
-func triggerAutomationRun(st *state.AppState, as *automationsPageState, a protocol.Automation) {
-	var run protocol.AutomationRun
-	var spawnedThread protocol.Thread
-	var hasThread bool
-	as.sending.run(st, "run-"+a.ID, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodAutomationTrigger, protocol.IDParams{ID: a.ID}, &run); err != nil {
-			return err
-		}
-		if run.ThreadID != "" {
-			if th, err := st.Backend.GetThread(ctx, run.ThreadID); err == nil && th.ID != "" {
-				spawnedThread = th
-				hasThread = true
-			}
-		}
-		return nil
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Trigger failed", err.Error())
-			return
-		}
-		if run.ID == "" {
-			st.PushToast(state.ToastError, "Trigger failed", "daemon returned empty automation run")
-			return
-		}
-		if run.AutomationID == "" {
-			run.AutomationID = a.ID
-		}
-		if hasThread {
-			st.UpsertThread(spawnedThread)
-		}
-		if st.AutomationRuns == nil {
-			st.AutomationRuns = make(map[string][]protocol.AutomationRun)
-		}
-		runs := st.AutomationRuns[a.ID]
-		if idx := slices.IndexFunc(runs, func(r protocol.AutomationRun) bool { return r.ID == run.ID }); idx >= 0 {
-			runs[idx] = run
-		} else {
-			runs = append([]protocol.AutomationRun{run}, runs...)
-		}
-		st.AutomationRuns[a.ID] = runs
-		for i := range st.Automations {
-			if st.Automations[i].ID == a.ID {
-				t := run.StartedAt
-				if t.IsZero() {
-					t = time.Now()
-				}
-				st.Automations[i].LastRunAt = &t
-				st.Automations[i].LastRunStatus = string(run.Status)
-			}
-		}
-		st.Touch(state.DomainData)
-		st.PushToast(state.ToastInfo, "Automation triggered", a.Name)
-	})
-}
-
-func cancelAutomationRun(st *state.AppState, as *automationsPageState, autoID, runID string) {
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodAutomationCancelRun, protocol.IDParams{ID: runID}, nil)
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Cancel failed", err.Error())
-			return
-		}
-		runs := st.AutomationRuns[autoID]
-		for i := range runs {
-			if runs[i].ID == runID {
-				runs[i].Status = protocol.AutomationRunCanceled
-				now := time.Now()
-				runs[i].FinishedAt = &now
-				break
-			}
-		}
-		st.AutomationRuns[autoID] = runs
-		st.Touch(state.DomainData)
-		st.PushToast(state.ToastInfo, "Automation run canceled", runID)
-		fetchAutomationRuns(st, as, autoID, true)
-	})
-}
-
-func runStatusTone(s protocol.AutomationRunStatus) theme.Tone {
-	switch s {
-	case protocol.AutomationRunSucceeded:
-		return theme.ToneSuccess
-	case protocol.AutomationRunFailed:
-		return theme.ToneDanger
-	case protocol.AutomationRunRunning:
-		return theme.ToneAccent
-	default:
-		return theme.ToneWarning
 	}
 }
 

@@ -77,7 +77,7 @@ type pullsPageState struct {
 	detailAt      map[string]time.Time // when the detail was last read whole
 	detailProblem map[string]string    // why it couldn't be, by pull request
 
-	sending inFlight
+	sending state.InFlight
 }
 
 func newPullsPageState() pullsPageState {
@@ -1136,7 +1136,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 						if pr == nil {
 							return
 						}
-						busy := ps.sending.has("pr-" + prID)
+						busy := ps.sending.Has("pr-" + prID)
 						repoPath := repoPathForPull(st, pr)
 						if repoPath == "" && (pr.RepoFullName != "" || pr.ProjectID != "") {
 							theme.Small.Apply(ui.Text(pullRepoMissing)).Style(s.TextColor(cp.TextMuted))
@@ -1147,7 +1147,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								num := pr.Number
 								isDraft := pr.Draft
 								primaryActionButton("pr-ctrl-merge", "checkmark", "Squash & Merge", func() {
-									ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
+									ps.sending.Run(st, "pr-"+prID, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
 											RepoPath: repoPath,
 											Number:   num,
@@ -1170,7 +1170,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								if isDraft {
 									subtleActionButton("pr-ctrl-ready", "checkmark", "Mark Ready for Review", false, func() {
 										var updated protocol.PullRequest
-										ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
+										ps.sending.Run(st, "pr-"+prID, func(ctx context.Context) error {
 											return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 												RepoPath: repoPath,
 												Number:   num,
@@ -1195,7 +1195,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								} else {
 									subtleActionButton("pr-ctrl-draft", "doc.text", "Convert to Draft", false, func() {
 										var updated protocol.PullRequest
-										ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
+										ps.sending.Run(st, "pr-"+prID, func(ctx context.Context) error {
 											return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 												RepoPath: repoPath,
 												Number:   num,
@@ -1220,7 +1220,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								}
 								subtleActionButton("pr-ctrl-close", "xmark", "Close PR", true, func() {
 									var updated protocol.PullRequest
-									ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
+									ps.sending.Run(st, "pr-"+prID, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 											RepoPath: repoPath,
 											Number:   num,
@@ -1245,7 +1245,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								num := pr.Number
 								primaryActionButton("pr-ctrl-reopen", "arrow.clockwise", "Reopen PR", func() {
 									var updated protocol.PullRequest
-									ps.sending.run(st, "pr-"+prID, func(ctx context.Context) error {
+									ps.sending.Run(st, "pr-"+prID, func(ctx context.Context) error {
 										return st.Backend.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 											RepoPath: repoPath,
 											Number:   num,
@@ -1316,7 +1316,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								return
 							}
 							var created protocol.PullComment
-							ps.sending.run(st, "comment-"+prID, func(ctx context.Context) error {
+							ps.sending.Run(st, "comment-"+prID, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
 									RepoPath: rp,
 									Number:   num,
@@ -1341,7 +1341,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								clearSent(ps.Drafts(prID).Comment, body)
 								st.PushToast(state.ToastSuccess, "Comment posted", fmt.Sprintf("#%d", num))
 							})
-						}).Disabled(ps.sending.has("comment-" + prID))
+						}).Disabled(ps.sending.Has("comment-" + prID))
 					})
 				})
 			})
@@ -1666,7 +1666,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 							}
 							if ev == "COMMENT" {
 								var created protocol.PullComment
-								ps.sending.run(st, "review-"+prID, func(ctx context.Context) error {
+								ps.sending.Run(st, "review-"+prID, func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodPRComment, protocol.PRCommentParams{
 										RepoPath: rp,
 										Number:   num,
@@ -1696,7 +1696,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 								return
 							}
 							var rev protocol.PullReview
-							ps.sending.run(st, "review-"+prID, func(ctx context.Context) error {
+							ps.sending.Run(st, "review-"+prID, func(ctx context.Context) error {
 								return st.Backend.Call(ctx, protocol.MethodPRReview, protocol.PRReviewParams{
 									RepoPath: rp,
 									Number:   num,
@@ -1716,7 +1716,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 								ps.Drafts(prID).Event.Set(0)
 								st.PushToast(state.ToastSuccess, "Review submitted", fmt.Sprintf("%s on #%d", ev, num))
 							})
-						}).Disabled(ps.sending.has("review-" + prID))
+						}).Disabled(ps.sending.Has("review-" + prID))
 					})
 				})
 			})
@@ -1825,7 +1825,7 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 				}, thread.ProjectGit{})
 				var created protocol.Thread
 				hub, epoch := st.PinHub(), st.HubEpoch()
-				ps.sending.run(st, "thread-"+prID, func(ctx context.Context) error {
+				ps.sending.Run(st, "thread-"+prID, func(ctx context.Context) error {
 					var err error
 					created, err = hub.CreateThread(ctx, params)
 					return err
@@ -1850,7 +1850,7 @@ func renderPullChatWithNovaPanel(st *state.AppState, ps *pullsPageState, prID st
 					clearSent(ps.Drafts(prID).Chat, written)
 					st.OpenOrFocusThread(created.ID)
 				})
-			}).Disabled(ps.sending.has("thread-" + prID))
+			}).Disabled(ps.sending.Has("thread-" + prID))
 		})
 }
 
@@ -1955,7 +1955,7 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 				var created protocol.PullRequest
 				var refreshed protocol.PRListResult
 				var refreshedOK bool
-				ps.sending.run(st, "create", func(ctx context.Context) error {
+				ps.sending.Run(st, "create", func(ctx context.Context) error {
 					if err := st.Backend.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
 						return err
 					}
@@ -1984,7 +1984,7 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 					st.Touch(state.DomainData)
 					st.PushToast(state.ToastSuccess, "Pull request created", nonEmpty(created.ID, title))
 				})
-			}).Disabled(ps.sending.has("create"))
+			}).Disabled(ps.sending.Has("create"))
 		})
 	})
 }

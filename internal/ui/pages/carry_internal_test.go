@@ -77,8 +77,8 @@ func TestWhatTheHubRefusesGoesBack(t *testing.T) {
 		ok func() bool
 	}{
 		"issue state":     {func() { moveIssueToState(st, "i", "done", "Done") }, func() bool { return st.Issues[0].StateID == "todo" }},
-		"automation off":  {func() { toggleAutomation(st, &as, "two", false) }, func() bool { return st.Automations[1].Enabled }},
-		"automation gone": {func() { deleteAutomation(st, &as, "one") }, func() bool { return len(st.Automations) == 2 && st.Automations[0].ID == "one" }},
+		"automation off":  {func() { as.Toggle(st, "two", false) }, func() bool { return st.Automations[1].Enabled }},
+		"automation gone": {func() { as.Delete(st, "one") }, func() bool { return len(st.Automations) == 2 && st.Automations[0].ID == "one" }},
 		"issue priority":  {func() { setIssuePriority(st, "i", protocol.IssuePriorityHigh) }, func() bool { return st.Issues[0].Priority == protocol.IssuePriorityLow }},
 		"issue label off": {func() { toggleIssueLabel(st, "i", "a") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
 		"issue label on":  {func() { toggleIssueLabel(st, "i", "b") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
@@ -149,7 +149,7 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 	st = state.NewAppState(&hookBackend{call: func(method string, _, result any) error {
 		if method == protocol.MethodAutomationCreate {
 			if creates++; creates < 3 {
-				saveAutomationDraft(st, &as) // the second press
+				as.Save(st) // the second press
 			}
 			*result.(*protocol.Automation) = protocol.Automation{ID: "new"}
 		}
@@ -158,18 +158,18 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 	as = newAutomationsPageState()
 	as.EditingID.Set("new")
 	as.DraftName.Set("Nightly")
-	saveAutomationDraft(st, &as)
+	as.Save(st)
 	if creates != 1 || len(st.Automations) != 1 {
 		t.Fatalf("created %d times, %d in the list", creates, len(st.Automations))
 	}
 	// It can be sent once it has come back.
 	as.EditingID.Set("new")
 	as.DraftName.Set("Weekly")
-	saveAutomationDraft(st, &as)
+	as.Save(st)
 	if creates != 2 {
 		t.Fatalf("created %d times", creates)
 	}
-	if st.Automations = withNewest(st.Automations, protocol.Automation{ID: "new"}, func(a protocol.Automation) string { return a.ID }); len(st.Automations) != 1 {
+	if st.Automations = state.WithNewest(st.Automations, protocol.Automation{ID: "new"}, func(a protocol.Automation) string { return a.ID }); len(st.Automations) != 1 {
 		t.Fatalf("what the hub told of first is in the list twice (129): %+v", st.Automations)
 	}
 }

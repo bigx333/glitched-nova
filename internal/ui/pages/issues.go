@@ -55,7 +55,7 @@ type issuesPageState struct {
 	DetailScroll *ui.ScrollState
 	SearchEl     ui.Element
 
-	sending inFlight
+	sending state.InFlight
 }
 
 func newIssuesPageState() issuesPageState {
@@ -1208,7 +1208,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									kind = protocol.IssueRelationRelated
 								}
 								var created protocol.IssueRelation
-								is.sending.run(st, "relation", func(ctx context.Context) error {
+								is.sending.Run(st, "relation", func(ctx context.Context) error {
 									return st.Backend.Call(ctx, protocol.MethodIssueRelationAdd, protocol.IssueRelationAddParams{
 										IssueID:       id,
 										TargetIssueID: targetID,
@@ -1241,7 +1241,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									is.NewRelationTargetID.Set("")
 									st.PushToast(state.ToastSuccess, "Relation added", string(kind))
 								})
-							}).Disabled(is.sending.has("relation"))
+							}).Disabled(is.sending.Has("relation"))
 						})
 					})
 
@@ -1383,7 +1383,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 				}
 				var created protocol.Issue
 				call, epoch := state.PinCall(st.Backend), st.HubEpoch()
-				is.sending.run(st, "create", func(ctx context.Context) (err error) {
+				is.sending.Run(st, "create", func(ctx context.Context) (err error) {
 					created, err = state.CreateIssue(ctx, call, params)
 					return err
 				}, func(err error) {
@@ -1402,7 +1402,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 					is.NewModalOpen.Set(false)
 					st.PushToast(state.ToastSuccess, "Issue created", nonEmpty(created.Code, created.ID)+" · "+created.Title)
 				})
-			}).Disabled(is.sending.has("create"))
+			}).Disabled(is.sending.Has("create"))
 		})
 	})
 }

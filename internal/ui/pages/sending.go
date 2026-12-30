@@ -12,48 +12,6 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// inFlight holds the calls that are on their way, by name. A button whose
-// call is under way is off, so a second press posts nothing twice.
-type inFlight struct {
-	keys map[string]bool
-	rev  *ui.Signal[uint64]
-}
-
-func (f *inFlight) ensure() {
-	if f.rev == nil {
-		f.keys, f.rev = make(map[string]bool), ui.NewSignal(uint64(0))
-	}
-}
-
-// has reports whether the call named key is under way.
-func (f *inFlight) has(key string) func() bool {
-	f.ensure()
-	return func() bool {
-		_ = f.rev.Get()
-		return f.keys[key]
-	}
-}
-
-// run makes the call named key, unless it is under way already.
-func (f *inFlight) run(st *state.AppState, key string, call func(ctx context.Context) error, onDone func(err error)) {
-	f.ensure()
-	if f.keys[key] {
-		return
-	}
-	keys, rev := f.keys, f.rev // f is another one after a hub switch.
-	set := func(on bool) {
-		keys[key] = on
-		rev.Set(rev.Peek() + 1)
-	}
-	set(true)
-	runRPC(st, call, func(err error) {
-		set(false)
-		if onDone != nil {
-			onDone(err)
-		}
-	})
-}
-
 // back returns a value to what it was, unless it has changed again since it
 // was tried.
 func back[V comparable](cur *V, tried, was V) { state.Back(cur, tried, was) }
@@ -146,15 +104,4 @@ func filterGoesWith(st *state.AppState, filter *ui.Signal[string], there func(st
 			filter.Set("")
 		}
 	})
-}
-
-// withNewest puts what was just made in front of a list, once: the hub may
-// have told of it before it answered.
-func withNewest[T any](list []T, made T, id func(T) string) []T {
-	out := slices.Clone(list)
-	if i := slices.IndexFunc(out, func(x T) bool { return id(x) == id(made) }); i >= 0 {
-		out[i] = made
-		return out
-	}
-	return append([]T{made}, out...)
 }
