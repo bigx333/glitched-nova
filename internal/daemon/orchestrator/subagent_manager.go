@@ -113,9 +113,7 @@ func (e *Engine) DraftSubagent(ctx context.Context, p protocol.SubagentDraftPara
 		if p.Effort != "" {
 			t.Effort = p.Effort
 		}
-		if p.PermissionMode != "" {
-			t.PermissionMode = p.PermissionMode
-		}
+		t.PermissionMode = p.PermissionMode
 		t, err = e.store.ReviseSubagentDraft(ctx, t, firstNonEmpty(p.Prompt, t.Subagent.Prompt))
 		op = protocol.HintUpdate
 	} else {

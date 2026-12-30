@@ -593,13 +593,7 @@ func navPageCount(st *state.AppState, route state.RouteKind) int {
 	case state.RouteIssues:
 		return st.OpenIssuesCount()
 	case state.RoutePulls:
-		n := 0
-		for _, pr := range st.Pulls {
-			if pr.State == protocol.PullStateOpen || pr.State == protocol.PullStateDraft {
-				n++
-			}
-		}
-		return n
+		return st.OpenPullsCount()
 	case state.RouteThreads:
 		return len(AttentionThreads(st))
 	}
@@ -1261,25 +1255,7 @@ func dragSidebarThread(row ui.Element, payload DragSidebarThread, dragging *ui.S
 }
 
 func moveThreadToFolder(st *state.AppState, threadID, targetFolderID string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	th, ok := st.FindThread(threadID)
-	if !ok {
-		return
-	}
-	prevFolderID := th.FolderID
-	if prevFolderID == targetFolderID {
-		return
-	}
-	st.TryThreadChange(shellRunCall(st), threadID, "Failed to move thread to folder", func(th *protocol.Thread) { th.FolderID = targetFolderID }, func(cur *protocol.Thread, tried, was protocol.Thread) {
-		state.Back(&cur.FolderID, tried.FolderID, was.FolderID)
-	}, func(ctx context.Context, hub state.Backend) error {
-		if targetFolderID != "" {
-			return hub.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: targetFolderID, ThreadID: threadID}, nil)
-		}
-		return hub.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: prevFolderID, ThreadID: threadID}, nil)
-	})
+	st.MoveThreadToFolder(shellRunCall(st), threadID, targetFolderID)
 }
 
 func renderThreadsByFolder(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread) {
@@ -1398,12 +1374,8 @@ func sidebarProjectName(st *state.AppState, projectID string) string {
 	if projectID == "" {
 		return ""
 	}
-	for _, pr := range st.Projects {
-		if pr.ID == projectID {
-			return pr.Name
-		}
-	}
-	return ""
+	pr, _ := st.KnownProject(projectID)
+	return pr.Name
 }
 
 func formatRelativeTime(now, ts time.Time) string {

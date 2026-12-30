@@ -537,12 +537,24 @@ func (s *Server) runLaunch(ctx context.Context, p protocol.LaunchStartParams) (p
 		return s.createLaunchThread(ctx, p)
 	}
 
+	if p.Crew != nil { // Before a new VM is made for nothing.
+		if l, err := s.store.CrewLink(ctx, p.Crew.ThreadID); err == nil {
+			return protocol.Thread{}, s.unsettledStart(ctx, l)
+		}
+	}
+
 	var (
 		project  protocol.Project
 		cloneURL string
 	)
 	if projectID != "" {
-		if err := s.callLocal(ctx, protocol.MethodProjectGet, protocol.IDParams{ID: projectID}, &project); err != nil {
+		var err error
+		if p.Crew != nil {
+			project, err = s.store.GetProject(ctx, projectID) // Not from whoever says to have it.
+		} else {
+			err = s.callLocal(ctx, protocol.MethodProjectGet, protocol.IDParams{ID: projectID}, &project)
+		}
+		if err != nil {
 			return protocol.Thread{}, err
 		}
 		cloneURL = protocol.ProjectCloneURL(project)

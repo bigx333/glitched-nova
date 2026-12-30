@@ -325,6 +325,9 @@ func TestRefusedSaveOfAFile(t *testing.T) {
 			if unsaved := len(st.UnsavedWork()) == 1; buffer().Modified() || unsaved != lost {
 				t.Errorf("unsaved: %q", st.UnsavedWork())
 			}
+			if save(nil); len(st.UnsavedWork()) != 0 {
+				t.Errorf("saved, but unsaved: %q", st.UnsavedWork())
+			}
 		})
 	}
 }

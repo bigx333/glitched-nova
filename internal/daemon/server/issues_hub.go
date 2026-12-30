@@ -310,16 +310,7 @@ func (s *Server) mayLinkThread(ctx context.Context, hostID string, captains []st
 	if th, err := s.store.GetThread(ctx, id); err == nil {
 		return th.CaptainID != "" && slices.Contains(captains, th.CaptainID)
 	}
-	if c, err := s.store.RemoteCaptain(ctx, id); err == nil {
-		return c.HostID == hostID
-	}
-	s.remoteIndexMu.RLock()
-	host := s.remoteThreads[id]
-	s.remoteIndexMu.RUnlock()
-	if host != "" {
-		return host == hostID
-	}
-	host, _, err := s.store.LookupRemoteThreadHistoryCacheHost(ctx, id)
+	host, err := s.threadOnRecord(ctx, id)
 	return err == nil && (host == "" || host == hostID) // A thread that is new to the hub is no other machine's.
 }
 

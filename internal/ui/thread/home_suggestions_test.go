@@ -126,3 +126,35 @@ func TestHomeOfAMachineThatDidNotAnswer(t *testing.T) {
 		t.Fatalf("after it answered: %q", tt.Texts())
 	}
 }
+
+// A new chat leaves a machine that gets disabled, and says so.
+func TestHomeLeavesADisabledMachine(t *testing.T) {
+	st, _ := homeTestState()
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
+		protocol.Host{ID: "studio", Name: "Studio", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	tt := homeTester(st)
+	click := func(name string) {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatalf("%v; texts=%q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	hub := st.HostDisplayName("")
+	click("Host: " + hub)
+	click("Attic")
+	if _, ok := tt.Find("Host: Attic"); !ok || len(st.Toasts) != 0 {
+		t.Fatalf("toasts %+v; texts=%q", st.Toasts, tt.Texts())
+	}
+	h, _ := st.HostByID("attic")
+	h.Enabled = false
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if len(st.Toasts) != 1 || st.Toasts[0].Title != "Attic is disabled" || st.Toasts[0].Body != "This now runs on "+hub+"." {
+		t.Fatalf("toasts %+v", st.Toasts)
+	}
+	click("Host: " + hub)
+	if !tt.HasText("Studio") || tt.HasText("Attic") {
+		t.Fatalf("offers %q", tt.Texts())
+	}
+}

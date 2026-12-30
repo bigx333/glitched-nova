@@ -1114,3 +1114,41 @@ func TestAddProjectModalCloneAutoInspectsAndConfiguresSetup(t *testing.T) {
 		t.Fatalf("expected no extra setupUpdate call when inspectDir unavailable, got %+v", mb.setupUpdateCalls)
 	}
 }
+
+// The user may open the dialog for another machine before a project is made, as
+// after that one's machine was disabled.
+func TestLateProjectLeavesTheNextDialogAlone(t *testing.T) {
+	mb := &addProjectMockBackend{}
+	st := newAddProjectTestState(mb)
+	hosts := func(enabled bool) protocol.HostListResult {
+		return protocol.HostListResult{Hosts: []protocol.Host{
+			{ID: "a", Name: "Attic", Kind: protocol.HostKindMachine, Enabled: enabled, Status: protocol.HostStatusOnline},
+			{ID: "b", Name: "Barn", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline},
+		}}
+	}
+	st.SetHosts(hosts(true))
+	var got []string
+	mb.cloneFn = func(protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error) {
+		st.SetHosts(hosts(false))
+		st.OpenAddProjectModal("b", "url", func(p protocol.Project) { got = append(got, "b: "+p.ID) })
+		return protocol.ProjectCloneResult{Path: "/x", Project: &protocol.Project{ID: "late", HostID: "a", RootPath: "/x"}}, nil
+	}
+	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 840)
+	st.OpenAddProjectModal("a", "url", func(p protocol.Project) { got = append(got, "a: "+p.ID) })
+	tt.Frame()
+	if err := tt.Click("Git URL or owner/repo"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("acme/late")
+	tt.Frame()
+	if err := tt.Click("Clone & Add"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(mb.cloneCalls) != 1 || len(got) != 0 || !st.AddProjectModal.Open || st.AddProjectModal.HostID != "b" {
+		t.Errorf("clones %d, chose %q, dialog %+v", len(mb.cloneCalls), got, st.AddProjectModal)
+	}
+	if _, ok := st.FindExistingProject("a", "/x", ""); ok {
+		t.Error("shows the project of the disabled machine")
+	}
+}

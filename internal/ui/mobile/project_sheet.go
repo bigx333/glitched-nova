@@ -154,7 +154,7 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 		}
 		_, _, _, _, _, curHostID, curProjID = activeComposerConfig(st, s, th)
 		if th == nil && s.DraftHostID != "" {
-			curHostID = st.NormalizeLaunchHostID(s.DraftHostID)
+			curHostID = s.newThreadParams(st).HostID
 		}
 		return curHostID, curProjID, th
 	}
@@ -198,6 +198,7 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 			mode      int
 			curHostID string
 			threadID  string
+			disabled  string // the host's name, if nothing new can run there
 		}
 		ui.DynamicOn(func() projectTabKey {
 			_ = st.Track(state.DomainThreads, state.DomainData)
@@ -207,13 +208,25 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 			if mode < 0 || mode > 3 {
 				mode = 0
 			}
-			return projectTabKey{mode: mode, curHostID: curHostID, threadID: s.currentChatThreadID(st)}
+			k := projectTabKey{mode: mode, curHostID: curHostID, threadID: s.currentChatThreadID(st)}
+			if st.HostDisabled(curHostID) {
+				k.disabled = st.HostDisplayName(curHostID)
+			}
+			return k
 		}, func(k projectTabKey) {
 			var th *protocol.Thread
 			if k.threadID != "" {
 				if found, ok := chatThread(st, k.threadID); ok {
 					th = found
 				}
+			}
+			switch {
+			case k.disabled != "" && th == nil:
+				sheetInset().Children(func() { Notice(theme.ToneWarning, k.disabled+" is disabled. Choose another host.") })
+				return
+			case k.disabled != "" && k.mode != 0:
+				sheetInset().Children(func() { Notice(theme.ToneWarning, k.disabled+" is disabled, so projects can't be added there.") })
+				return
 			}
 			switch k.mode {
 			case 0:
@@ -242,10 +255,7 @@ func renderHostChoices(st *state.AppState, s *Shell, configOf func() (hostID, pr
 				cloudID := state.CloudProviderHostID(sp.ID)
 				renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
 			}
-			for _, h := range st.Hosts {
-				if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-					continue
-				}
+			for _, h := range st.LaunchMachines() {
 				renderHostChoicePill(st, curP, s, h.ID, st.HostDisplayName(h.ID), curHostID == h.ID)
 			}
 		})
@@ -993,6 +1003,9 @@ func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID,
 	}).OnClick(func() {
 		mygo.Haptics.Selection()
 		s.DraftHostID = hostID
+		if !slices.ContainsFunc(st.ProjectsForHost(hostID), func(pr protocol.Project) bool { return pr.ID == s.DraftProjectID }) {
+			s.DraftProjectID = "" // The hub would run it on the project's machine.
+		}
 		s.ProjectActionStatus = ""
 		s.ProjectActionIsErr = false
 		if s.DraftProviderID != "" || s.DraftModelID != "" {
@@ -1270,13 +1283,13 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 
 func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project, session int, cloned bool, setup state.ProjectSetupOutcome) {
 	if st != nil && created.ID != "" {
-		if idx := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == created.ID }); idx >= 0 {
-			st.Projects[idx] = created
+		if slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == created.ID }) {
+			st.UpsertProject(created)
 		} else {
-			st.Projects = append([]protocol.Project{created}, st.Projects...)
+			st.RestoreProjectAt(created, 0)
 		}
 	}
-	if session != s.projectSheetSession {
+	if session != s.projectSheetSession || st.ProjectGone(created.ID) { // its machine may be disabled by now
 		st.Touch(state.DomainData)
 		st.ToastProjectAdded(created.Name, cloned, setup)
 		return
