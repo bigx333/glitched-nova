@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,8 +51,13 @@ type previewLinked struct{ hostID, link string }
 // openServerLink shows the page that link leads to on the thread's machine.
 func (s *Shell) openServerLink(st *state.AppState, threadID, link string) {
 	mygo.Haptics.Selection()
+	links := perHub(s, newPreviewUI).links
+	s.followPlace(st)
+	maps.DeleteFunc(links, func(item string, _ previewLinked) bool { // no way leads back to it
+		return s.at.page.ID != item && !slices.ContainsFunc(s.trail, func(v visited) bool { return v.page.ID == item })
+	})
 	item := threadID + "?" + strconv.Itoa(serverLink(link)) + "&" + rand.Text()
-	perHub(s, newPreviewUI).links[item] = previewLinked{threadFolderOf(st, threadID).hostID, link}
+	links[item] = previewLinked{threadFolderOf(st, threadID).hostID, link}
 	s.openPage(previewPage, item)
 }
 
@@ -207,6 +214,10 @@ func (u *previewUI) show(c *ui.Context, st *state.AppState, s *Shell, item strin
 		u.leave()
 		u.at, u.servers = at, &preview.Machine{HostID: hostID, Post: post(c, st)}
 		s.previewCookies.next.Add(1)
+	}
+	if _, ok := chatThread(st, threadID); !ok { // Its machine isn't known, and is not the hub's.
+		u.page.Set(previewed{item: item, failed: "The thread isn't there."})
+		return
 	}
 	guard, ok := st.PinHub().(PortGuard)
 	if !ok {
@@ -372,10 +383,13 @@ func renderPreview(st *state.AppState, s *Shell, u *previewUI, item, threadID st
 	again := func() { soon(func() { u.show(c, st, s, item) }) }
 	// Its server is on another machine once the thread moves there.
 	type at struct {
-		hostID  string
-		offline bool
+		hostID         string
+		known, offline bool
 	}
-	ui.Watch(func() at { return at{threadFolderOf(st, threadID).hostID, issuesOffline(st)} }, func(now, _ at) {
+	ui.Watch(func() at {
+		_, known := chatThread(st, threadID)
+		return at{threadFolderOf(st, threadID).hostID, known, issuesOffline(st)}
+	}, func(now, _ at) {
 		if u.servers != nil && u.servers.HostID != now.hostID {
 			u.leave() // at once: without the hub, the new one can't be shown yet
 		}

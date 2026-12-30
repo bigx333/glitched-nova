@@ -282,16 +282,24 @@ func TestPhoneOpensServersInThePreview(t *testing.T) {
 	p.shows("term_a")
 
 	open("n1")
-	for _, link := range []string{"https://localhost:5173/?token=made-up", "http://127.1/", "http://localhost:0"} {
+	for _, link := range []string{"https://localhost:5173/?token=made-up", "http://127.1/", "http://localhost:0", "https://localhost/a%", `http://localhost\a`} {
 		p.sh.MarkdownOpts.OnLink(link)
 		advanceFrames(p.tt, 100*time.Millisecond)
 	}
 	if got := p.tt.OpenedURLs(); len(got) != 0 || !p.tt.HasText("The phone can't open this link") {
 		t.Errorf("the phone's browser got %q", got)
 	}
-	p.sh.MarkdownOpts.OnLink("https://example.com/")
+	p.sh.MarkdownOpts.OnLink("https://example.com/100%")
 	if got := p.tt.OpenedURLs(); len(got) != 1 {
 		t.Errorf("the phone's browser got %q", got)
+	}
+
+	// An address is kept for the way back only.
+	p.sh.openTab(TabInbox)
+	p.tt.Frame()
+	p.sh.openServerLink(p.st, "n1", "http://localhost:5173/last")
+	if got := page(6); got != "/last" || len(perHub(p.sh, newPreviewUI).links) != 1 {
+		t.Errorf("shown %q, and it keeps %v", got, perHub(p.sh, newPreviewUI).links)
 	}
 }
 
@@ -306,6 +314,25 @@ func TestPhoneKeepsALinkFromAnotherMachine(t *testing.T) {
 	p.moveThread("n1", "vps")
 	if got := page(2); got != "/" {
 		t.Errorf("the other machine is asked for %q", got)
+	}
+}
+
+// The phone has saved a page of a thread that it doesn't know, or not yet.
+func TestPhonePreviewOfAnUnknownThread(t *testing.T) {
+	p, _, page := newServerPhone(t)
+	i := slices.IndexFunc(p.st.Threads, func(th protocol.Thread) bool { return th.ID == "n1" })
+	th := p.st.Threads[i]
+	p.st.Threads = slices.Delete(slices.Clone(p.st.Threads), i, i+1)
+	p.st.Touch(state.DomainThreads)
+	p.sh.openPage(previewPage, "n1?5173")
+	p.wait("the reason", func() bool { return p.tt.HasText("The thread isn't there.") })
+	if hub := p.st.Backend.(*serverShells).servers.all(); hub != "" {
+		t.Errorf("it did %s", hub)
+	}
+	p.st.Threads = append(p.st.Threads, th)
+	p.st.Touch(state.DomainThreads)
+	if got := page(1); got != "/" {
+		t.Errorf("shown %q", got)
 	}
 }
 

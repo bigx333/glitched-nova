@@ -234,8 +234,10 @@ func TestGuardLeadsToTheVeryPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.Address(*page)
-	if want := "http://" + g.host + "/a%2Fb?q=%20#/c%2Fd"; g.page != want {
-		t.Errorf("it leads to %s, want %s", g.page, want)
+	c := webView()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	_, _, header := enter(t, g, c, *page)
+	if got, want := header.Get("Location"), "http://"+g.host+"/a%2Fb?q=%20#/c%2Fd"; got != want {
+		t.Errorf("it leads to %q, want %q", got, want)
 	}
 }

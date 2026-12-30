@@ -2215,7 +2215,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openServerLink(st, id, dest)
 			return
 		}
-		if _, err := url.Parse(dest); err == nil && state.IsWebLink(dest) && !phoneOpens(dest) {
+		if state.IsWebLink(dest) && !phoneOpens(dest) {
 			st.PushToast(state.ToastInfo, "The phone can't open this link", "It leads to a server on the machine that it is from.")
 			return
 		}

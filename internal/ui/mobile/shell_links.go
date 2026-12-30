@@ -72,6 +72,14 @@ func openShellFile(st *state.AppState, threadID, link string) bool {
 // phoneOpens says whether the phone can open a web address. Those of the
 // machine itself are of the shell's, not of the phone.
 func phoneOpens(link string) bool {
+	link = strings.TrimSpace(link)
+	// Browsers take a path that is none for Go.
+	if scheme, rest, ok := strings.Cut(link, "://"); ok {
+		if i := strings.IndexAny(rest, `/\?#`); i >= 0 {
+			rest = rest[:i]
+		}
+		link = scheme + "://" + rest
+	}
 	at, err := url.Parse(link)
 	if err != nil || !state.IsWebLink(link) {
 		return false
