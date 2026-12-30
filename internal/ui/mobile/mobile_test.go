@@ -32,6 +32,9 @@ type mockMobileBackend struct {
 	updated           []protocol.ThreadUpdateParams
 	resolved          []protocol.RequestResolveParams
 	archived          []string
+	pinned            []string
+	pinErr            error
+	moveHost          func() protocol.ThreadMoveHostResult
 	stopped           []string
 	rpcCalls          []rpcCallRecord
 	prefsUpdated      []protocol.AppPreferences
@@ -107,6 +110,10 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 			Name:       "boat-worker",
 			State:      "running",
 		}, result)
+	case protocol.MethodThreadMoveHost:
+		if m.moveHost != nil {
+			return copyJSON(m.moveHost(), result)
+		}
 	case protocol.MethodSandboxDelete:
 		return copyJSON(protocol.OKResult{OK: true}, result)
 	case protocol.MethodSandboxCreate:
@@ -295,6 +302,13 @@ func (m *mockMobileBackend) UpdateThread(_ context.Context, p protocol.ThreadUpd
 	defer m.mu.Unlock()
 	m.updated = append(m.updated, p)
 	return protocol.Thread{ID: p.ID}, nil
+}
+
+func (m *mockMobileBackend) PinThread(_ context.Context, id string, pinned bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pinned = append(m.pinned, fmt.Sprint(id, " ", pinned))
+	return m.pinErr
 }
 
 func (m *mockMobileBackend) ArchiveThread(_ context.Context, id string, _ bool) error {
