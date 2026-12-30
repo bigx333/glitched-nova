@@ -1492,10 +1492,11 @@ func (s *Server) handleThreadList(ctx context.Context, raw json.RawMessage) (any
 }
 
 type threadGetResponse struct {
-	News     []protocol.CrewNews `json:"unreadNews,omitempty"`
-	Thread   *protocol.Thread    `json:"thread"`
-	Link     string              `json:"link,omitempty"`
-	Messages []protocol.Message  `json:"messages,omitempty"`
+	News []protocol.CrewNews `json:"unreadNews,omitempty"`
+
+	Thread   *protocol.Thread   `json:"thread"`
+	Link     string             `json:"link,omitempty"`
+	Messages []protocol.Message `json:"messages,omitempty"`
 }
 
 func (s *Server) handleThreadGet(ctx context.Context, raw json.RawMessage) (any, error) {

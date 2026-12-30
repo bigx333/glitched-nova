@@ -226,7 +226,12 @@ func TestReadNewsStartsNoTurn(t *testing.T) {
 	if _, err := w.eng.CrewNews(t.Context(), w.crew.ID, nil, []string{news[0].ID, news[1].ID}); err != nil || w.unread() != 2 {
 		t.Fatalf("%d unread, %v", w.unread(), err)
 	}
-	if left, err := w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, []string{news[0].ID, news[1].ID}); err != nil || len(left) != 0 {
+	w.end("run2", protocol.RunStatusCompleted, "") // Not in what it has read, but takes the place of run1.
+	left, err := w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, []string{news[0].ID, news[1].ID})
+	if err != nil || len(left) != 1 || w.unread() != 1 {
+		t.Fatalf("left = %+v, %v", left, err)
+	}
+	if left, err = w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, []string{left[0].ID}); err != nil || len(left) != 0 {
 		t.Fatalf("left = %+v, %v", left, err)
 	}
 	finish()
@@ -238,6 +243,9 @@ func TestFailureOutlivesTheDaemon(t *testing.T) {
 	w := newNewsWorld(t, provider.MockTurnScript{WaitUntilStopped: true})
 	w.end("run1", protocol.RunStatusFailed, "out of memory")
 	w.waitTurns(1)
+	if news, _ := w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, nil); len(news) != 1 || news[0].ID != "" {
+		t.Errorf("the Captain can read %+v beside the turn that has it", news)
+	}
 	if err := w.eng.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -314,6 +322,36 @@ func TestUrgentNewsReachesTheRunningTurn(t *testing.T) {
 	}
 }
 
+// A question for a thread in crew_wait is for the tool's output. The provider
+// could take a steer before the tool has seen it.
+func TestQuestionWaitsForCrewWait(t *testing.T) {
+	script := provider.MockTurnScript{StepDelay: 25 * time.Millisecond}
+	for range 200 {
+		script.TextChunks = append(script.TextChunks, "x")
+	}
+	w := newNewsWorld(t, script)
+	send(t, w.eng, w.captain.ID)
+	waitUntil(t, 5*time.Second, func() bool { return w.eng.canSteer(w.captain.ID, nil) && len(w.turns()) == 1 }, "the Captain isn't busy")
+	steers := func() int { return len(w.mock.Sessions()[0].RecordedSteers()) }
+	ask := func() []protocol.CrewNews {
+		news, err := w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return news
+	}
+	ask()
+	w.report("needs_you", "Which colour?")
+	w.report("needs_you", "Which colour?")
+	if news := ask(); len(news) != 2 || news[0].ID == "" || steers() != 0 {
+		t.Errorf("crew_wait gets %+v, %d steers", news, steers())
+	}
+	waitUntil(t, 5*time.Second, func() bool { // The hub looks each second.
+		_ = w.eng.TellCrewNews(t.Context(), w.captain.ID)
+		return steers() == 1
+	}, "what crew_wait didn't take isn't steered")
+}
+
 func TestNewsBeyondTheLimitComesInTheNextTurn(t *testing.T) {
 	w := newNewsWorld(t, gated)
 	finish := w.busy()
@@ -326,4 +364,27 @@ func TestNewsBeyondTheLimitComesInTheNextTurn(t *testing.T) {
 		t.Errorf("turns of %d and %d bytes", len(turns[1]), len(turns[2]))
 	}
 	w.quiet(3)
+}
+
+// The hub takes a machine's reports only from the crew that it has there.
+func TestNewsPassedUpToAnotherMachineIsFromOneOfItsOwn(t *testing.T) {
+	w := newNewsWorld(t)
+	starter, err := w.st.CreateCrewThread(t.Context(), "thr_starter", protocol.ThreadCreateParams{Title: "Starter"}, store.CrewCaptain{CaptainID: "thr_away", ParentThreadID: "thr_away"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.st.ReceiveCrewReports(t.Context(), []store.CrewReport{{ID: "vm/1", ThreadID: "thr_third", TargetID: starter.ID, CreatedAt: time.Now(),
+		Payload: json.RawMessage(`{"run":{"runId":"r","title":"Painter","status":"failed","error":"out of memory","crewThreadId":"thr_third"},"captainId":"thr_away"}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	w.eng.passUpNewsOfEnded(starter.ID)
+	left, err := w.st.UnsentCrewReports(t.Context())
+	if err != nil || len(left) != 1 || left[0].ThreadID != starter.ID || left[0].TargetID != "thr_away" {
+		t.Fatalf("passed up %+v, %v", left, err)
+	}
+	for _, want := range []string{"thr_third", "out of memory", `"state":"failed"`} {
+		if !strings.Contains(string(left[0].Payload), want) {
+			t.Errorf("%s is missing in %s", want, left[0].Payload)
+		}
+	}
 }

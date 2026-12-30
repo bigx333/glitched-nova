@@ -178,7 +178,19 @@ func (e *Engine) deliverAgentNotificationLocked(ctx context.Context, targetID, d
 	summary := strings.TrimSpace(params.Summary)
 	errText := strings.TrimSpace(params.Error)
 
-	title := notificationTitle(params)
+	title := strings.TrimSpace(params.Title)
+	if title == "" {
+		sender := firstNonEmpty(fromTitle, fromID, "Agent")
+		switch {
+		case status != "":
+			title = fmt.Sprintf("Agent %s: %s", status, sender)
+		case state != "":
+			title = fmt.Sprintf("Agent update (%s): %s", state, sender)
+		default:
+			title = fmt.Sprintf("Agent notification: %s", sender)
+		}
+	}
+
 	preview := strings.TrimSpace(params.Preview)
 	if preview == "" {
 		preview = firstNonEmpty(summary, errText, title)
@@ -329,20 +341,6 @@ func (e *Engine) deliverAgentNotificationLocked(ctx context.Context, targetID, d
 		return AgentNotificationResult{Item: saved}, terr
 	}
 	return AgentNotificationResult{Item: saved, Result: sendRes}, nil
-}
-
-func notificationTitle(p AgentNotificationParams) string {
-	if title := strings.TrimSpace(p.Title); title != "" {
-		return title
-	}
-	sender := firstNonEmpty(strings.TrimSpace(p.FromTitle), strings.TrimSpace(p.FromThreadID), "Agent")
-	if status := strings.TrimSpace(p.Status); status != "" {
-		return fmt.Sprintf("Agent %s: %s", status, sender)
-	}
-	if state := strings.TrimSpace(p.State); state != "" {
-		return fmt.Sprintf("Agent update (%s): %s", state, sender)
-	}
-	return fmt.Sprintf("Agent notification: %s", sender)
 }
 
 // sendWithoutUserMessage delivers text (and attachments) to the agent like
@@ -777,13 +775,6 @@ type CaptainReactorConfig struct {
 	CoalesceWindow time.Duration
 }
 
-// captainPendingBatch is a signal that is about to go out. What it is about is in SQLite.
-type captainPendingBatch struct {
-	managed  bool // about managed subagents
-	threadID string
-	timer    *time.Timer
-}
-
 // CaptainReactor watches thread run completions via Engine.AddOnThreadRunEnd,
 // coalesces crew completions per Captain, persists structured notification
 // TurnItems, and wakes or queues the parent Captain cleanly.
@@ -799,7 +790,7 @@ type CaptainReactor struct {
 	stopped        bool
 	inflight       int
 
-	pending map[string]*captainPendingBatch
+	pending map[string]*time.Timer // Signals about to go out, see schedule.
 }
 
 // NewCaptainReactor constructs a CaptainReactor attached to engine and store
@@ -822,7 +813,7 @@ func NewCaptainReactorWithConfig(engine *Engine, st *store.Store, cfg CaptainRea
 		store:          st,
 		coalesceWindow: window,
 		active:         true,
-		pending:        make(map[string]*captainPendingBatch),
+		pending:        make(map[string]*time.Timer),
 	}
 	r.cond = sync.NewCond(&r.mu)
 	if engine != nil {
@@ -881,10 +872,8 @@ func (r *CaptainReactor) Stop() {
 	r.mu.Lock()
 	r.active = false
 	r.stopped = true
-	for capID, batch := range r.pending {
-		if batch.timer != nil {
-			batch.timer.Stop()
-		}
+	for capID, timer := range r.pending {
+		timer.Stop()
 		delete(r.pending, capID)
 	}
 	for r.inflight > 0 {
@@ -960,7 +949,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 
 	// Its own final report has the news already.
 	target := firstNonEmpty(parent.ID, captain.ParentThreadID, captain.CaptainID)
-	if v, ok := r.engine.finalReports.Load(threadID); ok && status == protocol.RunStatusCompleted && v == (finalReport{runID, target}) {
+	if v, ok := r.engine.finalReports.Load(threadID); ok && status == protocol.RunStatusCompleted && v == runID+" "+target {
 		return
 	}
 	// The ID is the same whenever this end is told again. A run a steer's
@@ -974,7 +963,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if elsewhere {
 		_, err = r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary})
 	} else if err = r.engine.keepNews(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary, CaptainID: crew.CaptainID}); err == nil {
-		r.schedule(target, false)
+		r.schedule(target)
 	}
 	if err != nil {
 		log.Printf("crew thread %s: report to its Captain: %v", crew.ID, err)
@@ -1085,26 +1074,19 @@ func (r *Engine) latestAssistantSnippet(ctx context.Context, threadID string, ru
 	return truncateRunes(fallback, maxChars)
 }
 
-// schedule signals news to a thread, or with managed the end of a subagent.
-// Signals within the coalescing window are one.
-func (r *CaptainReactor) schedule(threadID string, managed bool) {
-	key := threadID
-	if managed {
-		key = "subagent:" + threadID
-	}
+// schedule signals news to a thread, or to "subagent:" and its parent the end of a subagent, once per window.
+func (r *CaptainReactor) schedule(key string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.active || r.stopped || r.pending[key] != nil || r.engine.closed.Load() {
 		return
 	}
-	batch := &captainPendingBatch{threadID: threadID, managed: managed}
-	r.pending[key] = batch
-	batch.timer = time.AfterFunc(r.coalesceWindow, func() { r.flushCaptain(key, batch) })
+	r.pending[key] = time.AfterFunc(r.coalesceWindow, func() { r.flushCaptain(key) })
 }
 
-func (r *CaptainReactor) flushCaptain(key string, batch *captainPendingBatch) {
+func (r *CaptainReactor) flushCaptain(key string) {
 	r.mu.Lock()
-	if !r.active || r.stopped || r.pending[key] != batch {
+	if !r.active || r.stopped || r.pending[key] == nil {
 		r.mu.Unlock()
 		return
 	}
@@ -1125,10 +1107,10 @@ func (r *CaptainReactor) flushCaptain(key string, batch *captainPendingBatch) {
 		return
 	}
 	ctx := context.Background()
-	if batch.managed {
-		r.engine.deliverSubagentReports(ctx, batch.threadID)
-	} else if err := r.engine.TellCrewNews(ctx, batch.threadID); err != nil {
-		log.Printf("crew news to %s: %v", batch.threadID, err)
+	if parent, managed := strings.CutPrefix(key, "subagent:"); managed {
+		r.engine.deliverSubagentReports(ctx, parent)
+	} else if err := r.engine.TellCrewNews(ctx, key); err != nil {
+		log.Printf("crew news to %s: %v", key, err)
 	}
 }
 

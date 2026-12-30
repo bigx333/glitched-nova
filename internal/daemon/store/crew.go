@@ -196,16 +196,9 @@ func (s *Store) UnreadCrewReports(ctx context.Context, targetID string) ([]CrewR
 	return s.crewReports(ctx, `SELECT id, thread_id, target_id, payload_json, created_at FROM crew_inbox WHERE target_id = ? AND delivered_at IS NULL ORDER BY created_at, id`, targetID)
 }
 
-// MarkCrewReportsShown notes that the chat of their target has cards of them.
-func (s *Store) MarkCrewReportsShown(ctx context.Context, ids []string) error {
-	stmts := make([]sqlite.Statement, 0, len(ids))
-	for _, id := range ids {
-		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE crew_inbox SET payload_json = json_set(payload_json, '$.shown', json('true')) WHERE id = ?`, Args: []any{id}})
-	}
-	if len(stmts) == 0 {
-		return nil
-	}
-	_, err := s.WriteTx(ctx, stmts)
+// MarkCrewReportShown notes that the chat of its target has a card of it.
+func (s *Store) MarkCrewReportShown(ctx context.Context, id string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET payload_json = json_set(payload_json, '$.shown', json('true')) WHERE id = ?`, Args: []any{id}}})
 	return err
 }
 
@@ -215,10 +208,11 @@ func (s *Store) RetargetCrewReport(ctx context.Context, id, targetID string) err
 	return err
 }
 
-func (s *Store) MarkCrewReportsDelivered(ctx context.Context, ids []string) error {
+// MarkCrewReportsDelivered notes that targetID has the reports, unless they are for another thread by now.
+func (s *Store) MarkCrewReportsDelivered(ctx context.Context, targetID string, ids []string) error {
 	stmts := make([]sqlite.Statement, 0, len(ids))
 	for _, id := range ids {
-		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE crew_inbox SET delivered_at = ? WHERE id = ?`, Args: []any{nowUTC().UnixNano(), id}})
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE crew_inbox SET delivered_at = ? WHERE id = ? AND target_id = ?`, Args: []any{nowUTC().UnixNano(), id, targetID}})
 	}
 	if len(stmts) == 0 {
 		return nil

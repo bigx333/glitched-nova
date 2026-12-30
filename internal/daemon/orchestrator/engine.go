@@ -291,7 +291,8 @@ type Engine struct {
 	toldNews     sync.Map // IDs of unread news that was signalled.
 	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
 	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
-	finalReports sync.Map // By thread, its last finalReport. A later steer ends it.
+	newsWaits    sync.Map // When a thread last asked for the news of another one.
+	finalReports sync.Map // By thread, the run it last reported as final in, and to whom. A later steer ends it.
 	turnEnds     sync.Map // By thread, how many of its turns are at their end (*atomic.Int32), see endTurn.
 	answerCollectGrace time.Duration
 }
@@ -4715,7 +4716,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.splitAssistantMessageAtSteer(ctx, as, ev.Steered.SteerID, false, redactVals)
 			e.clearSteerMessage(ctx, ev.Steered.SteerID)
 			e.confirmAnswerSteer(ctx, ev.Steered.SteerID)
-			e.newsRead(ctx, &e.steeredNews, ev.Steered.SteerID)
+			e.newsRead(ctx, as.threadID, &e.steeredNews, ev.Steered.SteerID)
 		}
 
 	case provider.EventSteerDropped:
@@ -5413,7 +5414,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 // when there is no drain.
 func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread protocol.Thread, runID string, runStatus protocol.RunStatus, errMsg string, needsAttention, drain bool, runStopEpoch uint64, managedSubagent bool, dequeued func()) {
 	if runStatus == protocol.RunStatusCompleted {
-		e.newsRead(ctx, &e.newsRuns, runID)
+		e.newsRead(ctx, as.threadID, &e.newsRuns, runID)
 	}
 	e.newsRuns.Delete(runID)
 
@@ -5639,7 +5640,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		// The provider did not take the steer, so it waits in the queue. It
 		// leaves the ledger first: a session that ends meanwhile would
 		// otherwise send it a second time.
-		if errors.Is(err, provider.ErrTurnStopped) || errors.Is(err, provider.ErrUnsupported) {
+		if p.News || errors.Is(err, provider.ErrTurnStopped) || errors.Is(err, provider.ErrUnsupported) {
 			st, ok := ctrl.AckSteer(p.SteerID)
 			if !ok {
 				return nil // The session's end has seen to it.

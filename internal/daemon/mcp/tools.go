@@ -22,7 +22,6 @@ const (
 	defaultCrewWaitTimeout = 120
 	maxCrewWaitTimeout     = 600
 	crewWaitPollInterval   = 100 * time.Millisecond
-	crewNewsWait           = 2 * time.Second // The hub asks other machines for news each second.
 )
 
 type toolHandler func(ctx context.Context, args json.RawMessage) (any, error)
@@ -1685,7 +1684,8 @@ func (s *Server) handleCrewMessage(ctx context.Context, raw json.RawMessage) (an
 }
 
 type crewReadResponse struct {
-	News     []protocol.CrewNews       `json:"unreadNews,omitempty"` // First, so that a long chat doesn't cut it off.
+	News []protocol.CrewNews `json:"unreadNews,omitempty"` // First, so that a long chat doesn't cut it off.
+
 	Thread   crewThreadSummary         `json:"thread"`
 	Messages []protocol.Message        `json:"messages"`
 	Requests []protocol.RuntimeRequest `json:"requests,omitempty"`
@@ -1764,10 +1764,11 @@ type crewWaitEntry struct {
 }
 
 type crewWaitResponse struct {
-	News      []protocol.CrewNews `json:"unreadNews,omitempty"`
-	TimedOut  bool                `json:"timedOut"`
-	ElapsedMs int64               `json:"elapsedMs"`
-	Threads   []crewWaitEntry     `json:"threads"`
+	News []protocol.CrewNews `json:"unreadNews,omitempty"`
+
+	TimedOut  bool            `json:"timedOut"`
+	ElapsedMs int64           `json:"elapsedMs"`
+	Threads   []crewWaitEntry `json:"threads"`
 }
 
 func (s *Server) handleCrewWait(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1850,16 +1851,19 @@ func (s *Server) handleCrewWait(ctx context.Context, raw json.RawMessage) (any, 
 	timedOut := false
 	snapshots := make([]*protocol.Thread, len(targetIDs))
 	waited := map[string]bool{}
-	var doneAt time.Time
+	polls := 0 // for news alone, which the hub gets from other machines each second
+	var news []protocol.CrewNews
 
 	for {
 		allDone := true
 		anyDone := false
 		// A thread that has reported or asked is done, even if its run goes on.
 		told := map[string]bool{}
-		unread, _ := s.client.CrewNews(ctx, protocol.CrewNewsParams{ThreadIDs: targetIDs})
-		for _, n := range unread.News {
-			told[n.ThreadID] = told[n.ThreadID] || n.State == "final" || n.State == "needs_you" || n.State == "failed"
+		urgent := false // Then the others can wait.
+		news = s.unreadNews(ctx, targetIDs...)
+		for _, n := range news {
+			urgent = urgent || n.State == "needs_you" || n.State == "failed"
+			told[n.ThreadID] = told[n.ThreadID] || n.State == "final"
 		}
 		silent := false // One has ended just now, and its news may still be on its way.
 		for i, id := range targetIDs {
@@ -1876,11 +1880,8 @@ func (s *Server) handleCrewWait(ctx context.Context, raw json.RawMessage) (any, 
 				silent = silent || waited[id] && !told[id]
 			}
 		}
-		if (waitAll && allDone) || (!waitAll && anyDone) {
-			if doneAt.IsZero() {
-				doneAt = time.Now()
-			}
-			if !silent || time.Since(doneAt) >= crewNewsWait {
+		if urgent || (waitAll && allDone) || (!waitAll && anyDone) {
+			if polls++; urgent || !silent || polls > 20 {
 				break
 			}
 		}
@@ -1932,7 +1933,7 @@ func (s *Server) handleCrewWait(ctx context.Context, raw json.RawMessage) (any, 
 	}
 
 	return crewWaitResponse{
-		News:      s.unreadNews(ctx, targetIDs...),
+		News:      news,
 		TimedOut:  timedOut,
 		ElapsedMs: time.Since(startedAt).Milliseconds(),
 		Threads:   entries,

@@ -401,7 +401,7 @@ func (e *Engine) scheduleSubagentWake(ctx context.Context, parent string) {
 	if r == nil {
 		r = e.EnableCaptainReactor()
 	}
-	r.schedule(parent, true)
+	r.schedule("subagent:" + parent)
 }
 
 func (e *Engine) cancelSubagentWake(id string) {
@@ -409,8 +409,8 @@ func (e *Engine) cancelSubagentWake(id string) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		key := "subagent:" + id
-		if batch := r.pending[key]; batch != nil {
-			batch.timer.Stop()
+		if timer := r.pending[key]; timer != nil {
+			timer.Stop()
 			delete(r.pending, key)
 		}
 	}

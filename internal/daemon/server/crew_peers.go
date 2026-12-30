@@ -607,7 +607,7 @@ func (s *Server) undeliverable(ctx context.Context, reports ...store.CrewReport)
 		if id := captainInstead(r); id != "" && id != r.TargetID {
 			_ = s.store.RetargetCrewReport(ctx, r.ID, id)
 		} else {
-			_ = s.store.MarkCrewReportsDelivered(ctx, []string{r.ID})
+			_ = s.store.MarkCrewReportsDelivered(ctx, r.TargetID, []string{r.ID})
 		}
 	}
 }

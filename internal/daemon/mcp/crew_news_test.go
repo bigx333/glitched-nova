@@ -88,4 +88,23 @@ func TestMCP_CrewNewsIsReadOnce(t *testing.T) {
 		t.Errorf("after %s crew_wait gave %s", time.Since(began), out)
 	}
 	unread(0, "after crew_wait")
+
+	// A question ends the wait, though it is for all and another one works on.
+	other, err := srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Other", CaptainID: captain.ID, ParentThreadID: captain.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Store().UpdateThreadRuntimeState(ctx, other.ID, protocol.ThreadStatusWorking, "run_other", false); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		if _, err := worker.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: captain.ID, State: "needs_you", Summary: "Which colour?"}); err != nil {
+			t.Error(err)
+		}
+	}()
+	began = time.Now()
+	if out := call("crew_wait", map[string]any{"timeout_seconds": 20}); !strings.Contains(out, "Which colour?") || time.Since(began) > 5*time.Second {
+		t.Errorf("after %s crew_wait gave %s", time.Since(began), out)
+	}
 }
