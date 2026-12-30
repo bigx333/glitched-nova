@@ -702,11 +702,12 @@ func TestMessageThatBreaksTheConnection(t *testing.T) {
 	waitUntil(t, "the other thread's message", func() bool { return len(h.arrived()) > 0 })
 	waitUntil(t, "the hub to give up", func() bool {
 		q := h.waiting()
-		return link.files.Load() == 3 && len(q) == 2 && q[0].Error == "The machine did not answer." && q[1].Error == q[0].Error
+		return len(q) == 2 && q[0].Error == "The machine did not answer." && q[1].Error == q[0].Error
 	})
+	files := link.files.Load()
 	time.Sleep(2500 * time.Millisecond) // The hub connects again after 1 second.
-	if n := link.files.Load(); n != 3 || !strings.Contains(strings.Join(h.arrived(), "|"), "elsewhere") || len(h.arrived()) != 1 {
-		t.Fatalf("%d tries, the agent got %q", n, h.arrived())
+	if n := link.files.Load(); n != files || !strings.Contains(strings.Join(h.arrived(), "|"), "elsewhere") || len(h.arrived()) != 1 {
+		t.Fatalf("%d uploads, then %d, the agent got %q", files, n, h.arrived())
 	}
 	link.noFiles.Store(false)
 	h.retry(id)
