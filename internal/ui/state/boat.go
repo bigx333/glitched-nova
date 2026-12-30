@@ -160,6 +160,25 @@ func (s *AppState) ThreadBoatStatus(threadID string) BoatStatus {
 	return s.BoatHostStatus(s.threadHostID(threadID))
 }
 
+// MachineAsleep reports whether a sandbox, of any provider, is known to be
+// asleep or not to answer. The hub wakes a sleeping one that isn't Boat's for
+// every call that needs it, also for a mere read: don't start one for what the
+// user didn't ask for.
+func (s *AppState) MachineAsleep(hostID string) bool {
+	if s.BoatHostStatus(hostID).DeferReads {
+		return true
+	}
+	h, ok := s.HostByID(hostID)
+	if !ok || h.Kind != protocol.HostKindSandbox && h.Transport != protocol.HostTransportSandbox {
+		return false
+	}
+	vm := ""
+	if h.Sandbox != nil {
+		vm = strings.ToLower(strings.TrimSpace(h.Sandbox.SandboxState))
+	}
+	return h.Status == protocol.HostStatusStopped || vm == "stopped" || vm == "stopping"
+}
+
 // SandboxStatus returns the live lifecycle badge for any managed sandbox host
 // (Boat or Docker). For Docker sandboxes, only sleep/wake transitions return a
 // status and DeferReads stays false because Docker auto-wakes transparently.

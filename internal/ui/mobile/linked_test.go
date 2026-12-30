@@ -207,6 +207,8 @@ func (h *linkedHub) Call(ctx context.Context, method string, params, result any)
 	return h.phonePullHub.Call(ctx, method, params, result)
 }
 
+func noCrew() bool { return false }
+
 // The page tells what isn't there from what it doesn't know.
 func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	be, st, sh, tt := pullsPhone(t)
@@ -238,7 +240,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 
 	// Pulling down brings the issues too.
 	refreshing, reading := ui.NewSignal(true), ui.NewSignal(false)
-	refreshLinked(st, tt.Now(), refreshing, reading)
+	refreshLinked(st, tt.Now(), refreshing, reading, noCrew)
 	if refreshing.Peek() || reading.Peek() {
 		t.Error("still refreshing after both answers")
 	}
@@ -275,7 +277,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	hub.gate = second
 	hub.mu.Unlock()
 	st.AttachWindow(&mygo.Window{})
-	refreshLinked(st, tt.Now(), refreshing, reading)
+	refreshLinked(st, tt.Now(), refreshing, reading, noCrew)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "Loading pull requests…")
 	wantNoTexts(t, tt, none)
@@ -362,19 +364,28 @@ type crewHub struct {
 	*phonePullHub
 	asked       []string
 	childrenErr error
+	children    []protocol.Thread // else the one named kid
+	onChildren  func()            // runs once, before the children are answered
 }
 
 func (h *crewHub) Call(ctx context.Context, method string, params, result any) error {
 	h.mu.Lock()
 	h.asked = append(h.asked, method)
-	fail := h.childrenErr
+	fail, children := h.childrenErr, h.children
 	h.mu.Unlock()
 	switch method {
 	case protocol.MethodThreadChildren:
 		if fail != nil {
 			return fail
 		}
-		return copyJSON(protocol.ThreadChildrenResult{Children: []protocol.Thread{{ID: "kid", Title: "Subagent"}}}, result)
+		if children == nil {
+			children = []protocol.Thread{{ID: "kid", Title: "Subagent"}}
+		}
+		if do := h.onChildren; do != nil {
+			h.onChildren = nil
+			do()
+		}
+		return copyJSON(protocol.ThreadChildrenResult{Children: children}, result)
 	case protocol.MethodCaptainCrewList:
 		return copyJSON(protocol.ThreadListResult{Threads: []protocol.Thread{{ID: "far", Title: "Far crew"}}}, result)
 	}
@@ -438,6 +449,15 @@ func TestPhoneCaptainSeesPullRequestsOfAllItsCrew(t *testing.T) {
 	if hub.times(protocol.MethodThreadChildren) != before {
 		t.Error("woke a machine that sleeps")
 	}
+	st.Hosts = append(slices.Clone(st.Hosts), protocol.Host{
+		ID: "h-docker", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxState: "stopped"},
+	})
+	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = "h-docker" })
+	open(captain)
+	if hub.times(protocol.MethodThreadChildren) != before {
+		t.Error("woke a Docker sandbox that sleeps")
+	}
 	st.Connection = state.ConnReconnecting // first, or the open page asks the machine that is awake again
 	st.Touch(state.DomainConnection)
 	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = host })
@@ -489,4 +509,59 @@ func TestPhoneIssuesTabWaitsForTheIssues(t *testing.T) {
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "No issues yet")
+}
+
+// A read belongs to the machine that the Captain was on, and to the page.
+func TestPhoneCrewReadEndsWithItsPlace(t *testing.T) {
+	be, st, _, _ := pullsPhone(t)
+	st.CaptainRosters = nil
+	hub := &crewHub{phonePullHub: be}
+	st.Backend = hub
+	captain := st.Captains[0].ID
+	var crew *ui.Signal[linkedCrew]
+	var again func() bool
+	open := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Show(open.Get, func() { crew, again = readLinkedCrew(st, captain) })
+	}, 100, 100)
+	tt.Frame()
+	if n := len(crew.Peek().read.Children); n != 1 {
+		t.Fatalf("%d children at first", n)
+	}
+
+	lists := hub.times(protocol.MethodCaptainCrewList)
+	hub.children = []protocol.Thread{{ID: "old"}}
+	hub.onChildren = func() {
+		hub.children = []protocol.Thread{{ID: "new"}}
+		st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = "elsewhere" })
+		st.Touch(state.DomainThreads)
+		tt.Frame()
+	}
+	again()
+	if got := crew.Peek(); got.asking || len(got.read.Children) != 1 || got.read.Children[0].ID != "new" {
+		t.Errorf("after a move: %+v", got)
+	}
+	if n := hub.times(protocol.MethodCaptainCrewList) - lists; n != 1 {
+		t.Errorf("the crew was listed %d times, want only on the new machine", n)
+	}
+
+	lists = hub.times(protocol.MethodCaptainCrewList)
+	hub.onChildren = func() {
+		open.Set(false)
+		tt.Frame()
+	}
+	again()
+	if hub.times(protocol.MethodCaptainCrewList) != lists {
+		t.Error("read on after the page was closed")
+	}
+}
+
+// The spinner of a pull stays while only the crew is still to come.
+func TestPhonePullWaitsForTheCrew(t *testing.T) {
+	_, st, _, tt := linkedPhone(t)
+	refreshing, reading := ui.NewSignal(true), ui.NewSignal(false)
+	refreshLinked(st, tt.Now(), refreshing, reading, func() bool { return true })
+	if !refreshing.Peek() {
+		t.Error("the spinner is gone before the crew came")
+	}
 }

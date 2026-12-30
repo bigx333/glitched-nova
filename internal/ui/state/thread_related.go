@@ -119,6 +119,9 @@ type CrewRead struct {
 func ReadCrew(ctx context.Context, hub Backend, threadID string, withCrew bool) CrewRead {
 	var r CrewRead
 	ask := func(method string, out any) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		ctx, cancel := context.WithTimeout(ctx, crewReadTimeout)
 		defer cancel()
 		return hub.Call(ctx, method, protocol.IDParams{ID: threadID}, out)

@@ -119,3 +119,22 @@ func TestHostPlaceWithoutHub(t *testing.T) {
 		t.Errorf("without a hub: %+v", got)
 	}
 }
+
+func TestMachineAsleep(t *testing.T) {
+	st := state.NewAppState(state.BaseBackend{})
+	st.Hosts = placeHosts()
+	docker := func(id string, status protocol.HostStatus, vm string) {
+		st.Hosts = append(st.Hosts, protocol.Host{ID: id, Kind: protocol.HostKindSandbox, Status: status, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxState: vm}})
+	}
+	docker("d-stopped", protocol.HostStatusOnline, "stopped")
+	docker("d-stopping", protocol.HostStatusOnline, "stopping")
+	docker("d-status", protocol.HostStatusStopped, "")
+	for id, want := range map[string]bool{
+		"": false, "hub-id": false, "h-vps": false, "h-off": false, "unknown": false, "h-docker": false, "h-bare": false,
+		"h-boat": true, "d-stopped": true, "d-stopping": true, "d-status": true,
+	} {
+		if got := st.MachineAsleep(id); got != want {
+			t.Errorf("%q asleep: %v, want %v", id, got, want)
+		}
+	}
+}

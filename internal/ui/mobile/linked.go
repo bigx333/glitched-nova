@@ -52,26 +52,45 @@ type linkedCrew struct {
 }
 
 // readLinkedCrew reads it once the page is there and the hub and the Captain's
-// machine can be asked. again reads it anew.
-func readLinkedCrew(st *state.AppState, threadID string) (crew *ui.Signal[linkedCrew], again func()) {
+// machine can be asked, and anew when the Captain moves. again reads it anew
+// and reports whether an answer is still to come.
+func readLinkedCrew(st *state.AppState, threadID string) (crew *ui.Signal[linkedCrew], again func() bool) {
 	crew = ui.NewSignalFunc(linkedCrew{}, func(linkedCrew, linkedCrew) bool { return false })
-	can := func() bool {
+	type place struct {
+		hub     uint64
+		machine string
+		can     bool
+	}
+	at := func() place {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		th, ok := chatThread(st, threadID)
-		return ok && state.HasCrew(th) && !issuesOffline(st) && !st.ThreadBoatStatus(threadID).DeferReads
+		if !ok {
+			return place{hub: st.HubEpoch()}
+		}
+		return place{st.HubEpoch(), th.HostID, state.HasCrew(th) && !issuesOffline(st) && !st.MachineAsleep(th.HostID)}
 	}
-	again = func() {
+	stop := func() {} // ends the read that is under way, whose answer is dropped
+	again = func() bool {
 		was := crew.Peek()
-		if was.asking || !ui.Untrack(can) {
-			return
+		if was.asking || !ui.Untrack(at).can {
+			return was.asking
 		}
 		crew.Set(linkedCrew{asking: true, read: was.read})
 		_, listed := st.CaptainRosters[threadID]
 		var now state.CrewRead
+		wanted, cancel := context.WithCancel(context.Background())
+		stop = cancel
 		runOnHubWithTimeout(st, 30*time.Second, func(ctx context.Context, hub state.Backend) error {
+			ctx, done := context.WithCancel(ctx)
+			defer done()
+			defer context.AfterFunc(wanted, done)()
 			now = state.ReadCrew(ctx, hub, threadID, !listed)
 			return nil
-		}, func(err error) {
+		}, func(error) {
+			if wanted.Err() != nil {
+				return
+			}
+			cancel()
 			if now.ChildrenErr != nil {
 				now.Children = was.read.Children
 			}
@@ -80,12 +99,20 @@ func readLinkedCrew(st *state.AppState, threadID string) (crew *ui.Signal[linked
 			}
 			crew.Set(linkedCrew{read: now})
 		})
+		return crew.Peek().asking
 	}
-	ui.Watch(can, func(ok, _ bool) { // now, and once it can
-		if ok {
+	ui.Watch(at, func(now, was place) { // at once, and as it changes
+		stop()
+		if now.hub != was.hub || now.machine != was.machine {
+			crew.Set(linkedCrew{})
+		} else if old := crew.Peek(); old.asking {
+			crew.Set(linkedCrew{read: old.read})
+		}
+		if now.can {
 			again()
 		}
 	})
+	ui.OnCleanup(func() { stop() })
 	return crew, again
 }
 
@@ -183,19 +210,18 @@ func renderLinkedPage(st *state.AppState, s *Shell, threadID string) {
 	ui.List(items.Get, func(it linkedItem) string { return strconv.Itoa(int(it.kind)) + it.key }, func(it linkedItem, _ ui.ListRow) {
 		renderLinkedItem(s, it, showClosed)
 	}).Key("mobile-linked-scroll").TrackScroll(s.screenScroll(st)).
-		PullToRefresh(refreshing, func() {
-			readCrew()
-			refreshLinked(st, c.Now(), refreshing, readingIssues)
-		}).
+		PullToRefresh(refreshing, func() { refreshLinked(st, c.Now(), refreshing, readingIssues, readCrew) }).
 		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin))
 }
 
-// refreshLinked reads both parts of the page again.
-func refreshLinked(st *state.AppState, now time.Time, refreshing, readingIssues *ui.Signal[bool]) {
+// refreshLinked reads all parts of the page again. readCrew reports whether its
+// answer is still to come.
+func refreshLinked(st *state.AppState, now time.Time, refreshing, readingIssues *ui.Signal[bool], readCrew func() bool) {
+	readingCrew := readCrew()
 	readingIssues.Set(true)
 	readIssues(st, func() { readingIssues.Set(false) })
 	pulls.Refresh(st, now)
-	refreshing.Set(readingIssues.Peek() || pulls.ListStateOf(st).Asking)
+	refreshing.Set(readingCrew || readingIssues.Peek() || pulls.ListStateOf(st).Asking)
 }
 
 func renderLinkedItem(s *Shell, it linkedItem, showClosed *ui.Signal[bool]) {
