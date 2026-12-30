@@ -346,7 +346,7 @@ func sinkFloating(p Palette) {
 					})
 				}
 			})
-			ModalSurface(ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Padding(Space16), mygostyle.Gap(Space8)), p).Children(func() {
+			floating(ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Padding(Space16), mygostyle.Gap(Space8)), p, ModalRadius).Children(func() {
 				Label(Heading, "Remove project?", p.Text)
 				Label(Body, "Threads stay on disk. You can add it back later.", p.TextSecondary)
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End), mygostyle.Gap(Space8), mygostyle.Margin(Space8, 0, 0, 0)).Children(func() {

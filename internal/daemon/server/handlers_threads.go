@@ -1246,7 +1246,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if th, ok := s.launches.crewThread(p.ID); ok {
+		if th, ok := s.unstartedCrew(ctx, p.ID); ok {
 			return th, nil
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
@@ -1960,7 +1960,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if th, ok := s.launches.crewThread(p.ID); ok {
+		if th, ok := s.unstartedCrew(ctx, p.ID); ok {
 			s.launches.dismissCrew(p.ID)
 			th.Archived = true
 			return th, nil
@@ -2203,7 +2203,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if s.launches.dismissCrew(p.ThreadID) {
+		if _, ok := s.unstartedCrew(ctx, p.ThreadID); ok && s.launches.dismissCrew(p.ThreadID) {
 			return protocol.OKResult{OK: true}, nil
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
@@ -2552,7 +2552,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		p.ThreadID = strings.TrimSpace(p.ThreadID) // Before any lookup, as each finds it by the exact ID.
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
-		if th, ok := s.launches.crewThread(p.ThreadID); ok {
+		if th, ok := s.unstartedCrew(ctx, p.ThreadID); ok {
 			if th.LastError != "" {
 				return nil, refuse(protocol.ErrCodePrecondition, "%s", th.LastError)
 			}
@@ -2574,7 +2574,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				return nil, err
 			}
 			p.CommandID = req.CommandID
-			return s.sendToHostForAgent(ctx, hostID, p, false)
+			return s.sendToHostForAgent(ctx, hostID, p, false, nil)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
@@ -3344,6 +3344,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if s.isRemoteHost(p.HostID) {
 			return nil, refuse(protocol.ErrCodeConflict, "This thread is on %s, but also on %s. The hub can't tell whose it is, so it can't become a Captain.", s.machineName(ctx, p.HostID), s.machineName(ctx, ""))
+		}
+		if known, err := s.store.RemoteCaptain(ctx, p.ThreadID); err == nil {
+			return nil, refuse(protocol.ErrCodeConflict, "This thread is already a Captain on %s. The hub only has a copy of it, which can't become one too.", s.machineName(ctx, known.HostID))
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
 		}
 		if gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a project is required to promote a thread to a Captain", false)

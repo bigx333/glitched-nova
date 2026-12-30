@@ -86,9 +86,11 @@ func PopoverSurface(el ui.Element, p Palette) ui.Element {
 	return floating(el, p, CardRadius)
 }
 
-// ModalSurface styles el as a modal or the command palette. Put p.Scrim
+// ModalSurface styles el, the panel of a ui.DialogBase, as a modal or the
+// command palette, and counts it for ModalOpen while it is open. Put p.Scrim
 // behind it and pair it with Enter(EnterPop).
 func ModalSurface(el ui.Element, p Palette) ui.Element {
+	countModal()
 	return floating(el, p, ModalRadius)
 }
 
