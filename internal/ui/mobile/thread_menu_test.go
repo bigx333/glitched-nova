@@ -206,7 +206,7 @@ func TestThreadMenuDeletesACaptain(t *testing.T) {
 	sh.openThread(st, "cap-1")
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
-	press(t, tt, "Delete")
+	pressRow(t, tt, "Delete")
 	if len(st.Captains) != 1 {
 		t.Fatal("deleted without asking")
 	}
@@ -246,7 +246,7 @@ func TestThreadMenuLeavesAChangedThreadAlone(t *testing.T) {
 				c.change(st)
 				tt.Frame()
 			}
-			press(t, tt, label)
+			pressRow(t, tt, label)
 		}
 		if len(st.Toasts) != 1 || st.Toasts[0].Title != "The thread has changed" || len(st.Captains) != 1 || len(be.sent)+len(be.updated)+len(be.rpcCalls) != 0 {
 			t.Errorf("%s: toasts %+v, sent %d, updated %d, calls %+v", name, st.Toasts, len(be.sent), len(be.updated), be.rpcCalls)

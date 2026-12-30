@@ -96,7 +96,7 @@ func TestCaptainIssuesAreNotSelected(t *testing.T) {
 
 // The pages of a thread go with it, also from the way back.
 func TestPagesOfADeletedThreadGo(t *testing.T) {
-	for _, page := range []PageRef{{captainIssuesPage, "cap"}, {diffsPage, "cap"}, {diffsPage, "cap?a/b.go"}, {filesPage, fileAt{thread: "cap", path: "a:b?.go", file: true}.id()}, {artifactsPage, "cap"}} {
+	for _, page := range []PageRef{{captainIssuesPage, "cap"}, {diffsPage, "cap"}, {diffsPage, "cap?a/b.go"}, {filesPage, fileAt{thread: "cap", path: "a:b?.go", file: true}.id()}, {artifactsPage, "cap"}, {linkedPage, "cap"}} {
 		for _, covered := range []bool{false, true} {
 			_, st, sh, tt := issuePhone(t)
 			st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Kirk", Status: protocol.ThreadStatusIdle})
