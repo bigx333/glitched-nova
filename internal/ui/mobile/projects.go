@@ -56,11 +56,11 @@ func (s *Shell) addProject() {
 }
 
 func (s *Shell) projectSheetClosed() {
+	s.projectSheetSession++ // what still runs has no chat to go to
 	if s.picksBeforeAdding == nil {
 		return
 	}
 	s.setPicks(*s.picksBeforeAdding)
 	s.picksBeforeAdding, s.addingProject = nil, false
-	s.projectSheetSession++ // what still runs has no chat to go to
 	s.touch()
 }
