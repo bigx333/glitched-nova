@@ -155,30 +155,47 @@ func (s *AppState) SavePreferences(prefs protocol.AppPreferences) { s.SavePrefer
 // SavePreferencesThen saves prefs and tells done how it went, on the UI
 // thread. A failure is always said; what was chosen stays, and goes with the
 // next save. The hub shown now gets it, or none if another one is shown before
-// it is sent; done isn't told after such a switch.
+// it is sent; done isn't told after such a switch. The worktree folder doesn't
+// go along: see SaveWorktreeFolder.
 func (s *AppState) SavePreferencesThen(prefs protocol.AppPreferences, done func(error)) {
 	if s == nil || s.Backend == nil {
 		return
 	}
+	s.save(s.newPrefsSave(prefs, done))
+}
+
+// SaveWorktreeFolder saves the hub's worktree folder and tells done how it
+// went, like SavePreferencesThen. The hub looks at the folder first and may
+// refuse it, so it is sent alone, and is in Preferences once the hub took it.
+func (s *AppState) SaveWorktreeFolder(folder string, done func(error)) {
+	if s == nil || s.Backend == nil {
+		return
+	}
+	save := s.newPrefsSave(protocol.AppPreferences{}, done)
+	save.folder = &folder
+	s.save(save)
+}
+
+func (s *AppState) save(save *prefsSave) {
 	if s.prefsAwaited {
-		s.preferencesSaved(s.newPrefsSave(prefs, done), fmt.Errorf("the hub's settings are not loaded yet: %w", ErrBackendUnavailable))
+		s.preferencesSaved(save, fmt.Errorf("the hub's settings are not loaded yet: %w", ErrBackendUnavailable))
 		return
 	}
 	if s.Window() == nil && s.asyncDispatch == nil {
-		save := s.newPrefsSave(prefs, done)
 		s.preferencesSaved(save, s.savePreferencesNow(save))
 		return
 	}
-	s.enqueuePreferencesSave(prefs, done)
+	s.enqueueSave(save)
 }
 
 // prefsSave is a save for one hub. After a switch to another it neither goes
 // there nor says anything.
 type prefsSave struct {
-	prefs protocol.AppPreferences
-	hub   Backend
-	epoch uint64
-	done  []func(error)
+	prefs  protocol.AppPreferences
+	folder *string // the worktree folder, saved instead of prefs
+	hub    Backend
+	epoch  uint64
+	done   []func(error)
 }
 
 func (s *AppState) newPrefsSave(prefs protocol.AppPreferences, done func(error)) *prefsSave {
@@ -194,6 +211,9 @@ func (s *AppState) savePreferencesNow(save *prefsSave) error {
 	defer cancel()
 	s.prefsSeq.Add(1)
 	defer s.prefsSeq.Add(1)
+	if save.folder != nil {
+		return save.hub.SetWorktreeFolder(ctx, *save.folder)
+	}
 	_, err := save.hub.UpdateSettings(ctx, save.prefs)
 	return err
 }
@@ -203,7 +223,16 @@ func (s *AppState) preferencesSaved(save *prefsSave, err error) {
 		return
 	}
 	switch {
+	case err == nil && save.folder != nil:
+		s.Preferences.WorktreeFolder = *save.folder
+		if s.hubPrefs != nil {
+			s.hubPrefs.WorktreeFolder = *save.folder
+		}
+		s.Touch(DomainData)
 	case err == nil:
+		if s.hubPrefs != nil {
+			save.prefs.WorktreeFolder = s.hubPrefs.WorktreeFolder // not sent
+		}
 		s.hubPrefs = &save.prefs
 	case len(save.done) > 0 || !errors.Is(err, ErrBackendUnavailable):
 		// Without a hub, a change of the window's layout isn't worth a word.
@@ -220,12 +249,22 @@ func (s *AppState) preferencesSaved(save *prefsSave, err error) {
 }
 
 func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences, done func(error)) {
-	save := s.newPrefsSave(prefs, done)
+	s.enqueueSave(s.newPrefsSave(prefs, done))
+}
+
+// enqueueSave has preferences replace those that still wait for the same hub.
+// Folders each keep their turn: one may be taken and the next refused.
+func (s *AppState) enqueueSave(save *prefsSave) {
 	s.prefsSaveMu.Lock()
-	if was := s.pendingPrefs; was != nil && was.epoch == save.epoch {
-		save.done = append(was.done, save.done...)
+	i := slices.IndexFunc(s.pendingPrefs, func(was *prefsSave) bool {
+		return was.epoch == save.epoch && was.folder == nil && save.folder == nil
+	})
+	if i >= 0 {
+		save.done = append(s.pendingPrefs[i].done, save.done...)
+		s.pendingPrefs[i] = save
+	} else {
+		s.pendingPrefs = append(s.pendingPrefs, save)
 	}
-	s.pendingPrefs = save
 	if s.prefsSaving {
 		s.prefsSaveMu.Unlock()
 		return
@@ -236,13 +275,13 @@ func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences, done fu
 	go func() {
 		for {
 			s.prefsSaveMu.Lock()
-			next := s.pendingPrefs
-			s.pendingPrefs = nil
-			if next == nil {
+			if len(s.pendingPrefs) == 0 {
 				s.prefsSaving = false
 				s.prefsSaveMu.Unlock()
 				return
 			}
+			next := s.pendingPrefs[0]
+			s.pendingPrefs = s.pendingPrefs[1:]
 			s.prefsSaveMu.Unlock()
 
 			err := s.savePreferencesNow(next)

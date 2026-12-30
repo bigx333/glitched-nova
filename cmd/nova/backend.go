@@ -1196,7 +1196,10 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 		log.Printf("nova: skipping settings update: hub preferences not loaded yet")
 		return protocol.AppPreferences{}, fmt.Errorf("the hub's settings are not loaded yet: %w", state.ErrBackendUnavailable)
 	}
-	raw, err := json.Marshal(prefs)
+	raw, err := json.Marshal(struct {
+		protocol.AppPreferences
+		WorktreeFolder *string `json:"worktreeFolder,omitempty"` // left out: SetWorktreeFolder
+	}{AppPreferences: prefs})
 	if err != nil {
 		return protocol.AppPreferences{}, fmt.Errorf("marshal preferences: %w", err)
 	}
@@ -1205,6 +1208,19 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 		return protocol.AppPreferences{}, err
 	}
 	return *res, nil
+}
+
+func (b *clientBackend) SetWorktreeFolder(ctx context.Context, folder string) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]string{"worktreeFolder": folder})
+	if err != nil {
+		return fmt.Errorf("marshal the worktree folder: %w", err)
+	}
+	_, err = cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: raw})
+	return err
 }
 
 func (b *clientBackend) GetUsageSummary(ctx context.Context, p protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
