@@ -3,7 +3,9 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
 
 	"glitched-nova/internal/protocol"
 )
@@ -98,4 +100,50 @@ func clonePreferences(prefs protocol.AppPreferences) *protocol.AppPreferences {
 		return &prefs
 	}
 	return out
+}
+
+// MoveInSidebarOrder moves a thread or Captain within its group, as
+// ReorderSidebarThread does, and has the hub keep that order, and none of the
+// other preferences, which another device may have changed. The order shows at
+// once. If the hub doesn't take it, what it has shows again, and failed is told.
+func (s *AppState) MoveInSidebarOrder(f *InFlight, groupIDs []string, id, target string, edge ThreadDropEdge, isCaptain bool, failed func(error)) {
+	if s.prefsAwaited { // the order here isn't the hub's
+		failed(fmt.Errorf("the hub's settings are not loaded yet: %w", ErrBackendUnavailable))
+		return
+	}
+	was := s.Preferences.SidebarThreadOrder
+	if s.ReorderSidebarThread(groupIDs, id, target, edge, isCaptain, false) {
+		s.saveSidebarOrder(f, was, failed)
+	}
+}
+
+// saveSidebarOrder saves the order, one save at a time, until the hub has the
+// newest. was is what the hub has, if nothing else is known of it.
+func (s *AppState) saveSidebarOrder(f *InFlight, was []string, failed func(error)) {
+	order := slices.Clone(s.Preferences.SidebarThreadOrder)
+	f.RunOnHub(s, "sidebar-order", func(ctx context.Context, hub Backend) error {
+		patch, err := json.Marshal(map[string][]string{"sidebarThreadOrder": order})
+		if err != nil {
+			return err
+		}
+		s.prefsSeq.Add(1)
+		defer s.prefsSeq.Add(1)
+		return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, nil)
+	}, func(err error) {
+		if err != nil {
+			if s.hubPrefs != nil {
+				was = s.hubPrefs.SidebarThreadOrder
+			}
+			s.Preferences.SidebarThreadOrder = slices.Clone(was)
+			s.Touch(DomainThreads, DomainSidebar)
+			failed(err)
+			return
+		}
+		if s.hubPrefs != nil {
+			s.hubPrefs.SidebarThreadOrder = order // so that the next one of another device shows
+		}
+		if !slices.Equal(s.Preferences.SidebarThreadOrder, order) {
+			s.saveSidebarOrder(f, order, failed) // moved again meanwhile
+		}
+	})
 }

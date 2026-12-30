@@ -214,6 +214,13 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	if len(st.Folders) > 0 {
 		rows = append(rows, threadMenuRow{key: "folder", title: "Move to Folder", icon: "folder", more: func() *threadMenuPage { return moveToFolderPage(st, th) }})
 	}
+	if group, ok := groupToOrder(st, th); ok {
+		rows = append(rows, threadMenuRow{key: "order", title: "Change order", icon: "equal", do: func() {
+			o := perHub(s, newOrderUI)
+			o.group.Set(group)
+			o.open.Set(true)
+		}})
+	}
 	if st.CanMakeCaptain(th) {
 		rows = append(rows, threadMenuRow{key: "make-captain", title: "Make Captain", icon: "sparkles", do: func() { st.ConfirmMakeCaptain(run, id) }})
 	}
