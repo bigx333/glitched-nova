@@ -704,6 +704,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 									Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: tech})
 								}
 							})
+							renderSuggestedSetup(s, insp)
 						}
 					})
 
@@ -1195,7 +1196,7 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{ProjectID: &proj.ID})
 }
 
-func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project, session int) {
+func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project, session int, cloned bool, setup state.ProjectSetupOutcome) {
 	if st != nil && created.ID != "" {
 		if idx := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == created.ID }); idx >= 0 {
 			st.Projects[idx] = created
@@ -1205,8 +1206,11 @@ func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, c
 	}
 	if session != s.projectSheetSession {
 		st.Touch(state.DomainData)
-		st.PushToast(state.ToastSuccess, "Project added", created.Name)
+		st.ToastProjectAdded(created.Name, cloned, setup)
 		return
+	}
+	if setup.Configured || setup.Err != nil {
+		st.ToastProjectAdded(created.Name, cloned, setup)
 	}
 	selectProjectFromSheet(st, s, th, created)
 }
@@ -1373,6 +1377,9 @@ func inspectProjectDir(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 			s.touch()
 			return
 		}
+		if was := s.ProjectInspectResult; was == nil || cleanProjectPath(was.Path) != cleanProjectPath(res.Path) {
+			perHub(s, newSetupUI).apply.Set(true)
+		}
 		inspCopy := res
 		s.ProjectInspectResult = &inspCopy
 		s.touch()
@@ -1417,7 +1424,7 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = nonEmpty(repo.FullName, repoURL)
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, false, state.ProjectSetupOutcome{})
 	})
 }
 
@@ -1441,6 +1448,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
+	var setup state.ProjectSetupOutcome
 	runOnHubWithTimeout(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
 		if err := hub.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 			HostID:    rpcHostID,
@@ -1457,6 +1465,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		}
 		if cloned.Project != nil {
 			created = *cloned.Project
+			setup = state.SetUpClone(ctx, hub, rpcHostID, cloned.Path, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1468,6 +1477,9 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			RepoURL:       nonEmpty(repo.CloneURL, repo.URL),
 			DefaultBranch: nonEmpty(repo.DefaultBranch, cloned.Checkout.DefaultBranch),
 		})
+		if err == nil {
+			setup = state.SetUpClone(ctx, hub, rpcHostID, cloned.Path, &created)
+		}
 		return err
 	}, func(err error) {
 		if !s.endProjectAction(st, session, err) {
@@ -1476,7 +1488,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = firstNonEmptyStr(repo.FullName, cloned.Checkout.RepoIdentity, repo.CloneURL)
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, true, setup)
 	})
 }
 
@@ -1507,7 +1519,7 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 		if !s.endProjectAction(st, session, err) {
 			return
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, false, state.ProjectSetupOutcome{})
 	})
 }
 
@@ -1542,9 +1554,11 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
 	initGit := s.projectInitGitSig.Peek() || s.ProjectInitGit
+	install, run := s.suggestedScripts(rootPath)
 	session := s.startProjectAction()
 
 	var created protocol.Project
+	var setup state.ProjectSetupOutcome
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
 		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
@@ -1553,6 +1567,9 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 			RootPath: rootPath,
 			InitGit:  initGit,
 		})
+		if err == nil {
+			setup = state.ApplyProjectSetup(ctx, hub, &created, install, run)
+		}
 		return err
 	}, func(err error) {
 		if !s.endProjectAction(st, session, err) {
@@ -1567,7 +1584,7 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 			s.projectInitGitSig.Set(false)
 			s.ProjectInspectResult = nil
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, false, setup)
 	})
 }
 
@@ -1609,7 +1626,7 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 			s.CloneURLInput = ""
 			s.cloneURLSig.Set("")
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, false, state.ProjectSetupOutcome{})
 	})
 }
 
@@ -1640,6 +1657,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
+	var setup state.ProjectSetupOutcome
 	runOnHubWithTimeout(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
 		if err := hub.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 			HostID:    rpcHostID,
@@ -1653,6 +1671,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		}
 		if cloned.Project != nil {
 			created = *cloned.Project
+			setup = state.SetUpClone(ctx, hub, rpcHostID, cloned.Path, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1668,6 +1687,9 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			RepoURL:       normalizeRepoURLForProject(repoURL),
 			DefaultBranch: cloned.Checkout.DefaultBranch,
 		})
+		if err == nil {
+			setup = state.SetUpClone(ctx, hub, rpcHostID, cloned.Path, &created)
+		}
 		return err
 	}, func(err error) {
 		if !s.endProjectAction(st, session, err) {
@@ -1682,6 +1704,6 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			s.cloneURLSig.Set("")
 			s.cloneBaseDirSig.Set("")
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, true, setup)
 	})
 }

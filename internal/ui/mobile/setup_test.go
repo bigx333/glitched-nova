@@ -1,0 +1,210 @@
+package mobile
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// setupHub has the setup of a project, and notes what it was asked to do.
+type setupHub struct {
+	*mockMobileBackend
+	setup *protocol.ProjectSetup
+	runs  []protocol.ProjectSetupRunParams
+	saved []protocol.ProjectSetupUpdateParams
+	fail  map[string]error
+}
+
+func (h *setupHub) Call(ctx context.Context, method string, params, result any) error {
+	if err := h.fail[method]; err != nil {
+		return err
+	}
+	switch p := params.(type) {
+	case protocol.ProjectSetupRunParams:
+		h.runs = append(h.runs, p)
+		return copyJSON(h.setup, result)
+	case protocol.ProjectSetupUpdateParams:
+		h.saved = append(h.saved, p)
+		return copyJSON(protocol.ProjectSetup{ProjectID: p.ProjectID, InstallScript: p.InstallScript, RunScript: p.RunScript}, result)
+	}
+	if method == protocol.MethodProjectSetupGet {
+		if h.setup == nil {
+			return protocol.NewRPCError(protocol.ErrCodeNotFound, "not found", false)
+		}
+		return copyJSON(h.setup, result)
+	}
+	return h.mockMobileBackend.Call(ctx, method, params, result)
+}
+
+func setupPhone(t *testing.T) (*setupHub, *state.AppState, *Shell, *ui.Tester) {
+	t.Helper()
+	be := &mockMobileBackend{inspectDirFunc: func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error) {
+		return protocol.ProjectInspectDirResult{Path: p.Path, Exists: true, IsDir: true, IsGitRepo: true, SuggestedName: "app",
+			SuggestedInstallScript: "npm ci", SuggestedRunScript: "npm run dev", SuggestedSetupNote: "Found package-lock.json"}, nil
+	}}
+	st := seededAppState(be, &mockMobileHubs{})
+	hub := &setupHub{mockMobileBackend: be, fail: make(map[string]error)}
+	st.Backend = hub
+	sh := NewShell()
+	sh.MachinesFetched, sh.HubsFetched = true, true
+	return hub, st, sh, newPhoneTester(st, sh)
+}
+
+func toastTitles(st *state.AppState) []string {
+	var out []string
+	for _, toast := range st.Toasts {
+		out = append(out, toast.Title)
+	}
+	return out
+}
+
+func TestSetupOfAThreadOnThePhone(t *testing.T) {
+	hub, st, sh, tt := setupPhone(t)
+	hub.setup = &protocol.ProjectSetup{ProjectID: "proj-1", InstallScript: "make deps", RunScript: "make run", LastStatus: "succeeded", LastLog: "all there",
+		Hooks: []protocol.ProjectSetupHook{{Name: "Vet", Command: "go vet ./..."}}}
+	th, _ := st.FindThread("th-1")
+	th.WorktreePath, th.HostID = "/srv/work", ""
+	sh.openPage(setupPage, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	for _, want := range []string{"make deps", "make run", "go vet ./...", "all there", "succeeded"} {
+		if !tt.HasText(want) {
+			t.Errorf("no %q in %q", want, tt.Texts())
+		}
+	}
+	hub.setup.LastStatus, hub.setup.LastLog = "failed", "exit status 2"
+	press(t, tt, "Run Setup again")
+	if len(hub.runs) != 1 || hub.runs[0] != (protocol.ProjectSetupRunParams{ProjectID: "proj-1", WorktreePath: "/srv/work"}) {
+		t.Fatalf("ran %+v", hub.runs)
+	}
+	if !tt.HasText("exit status 2") || !tt.HasText("failed") || !slices.Contains(toastTitles(st), "Setup failed") {
+		t.Fatalf("after a failed run: %q, toasts %q", tt.Texts(), toastTitles(st))
+	}
+
+	// The phone slept, and the run ended without it.
+	hub.fail[protocol.MethodProjectSetupRun] = errors.New("connection closed")
+	press(t, tt, "Run Setup again")
+	if !slices.Contains(toastTitles(st), "Lost touch with the setup run") {
+		t.Fatalf("toasts %q", toastTitles(st))
+	}
+	ended := time.Now()
+	hub.setup.LastStatus, hub.setup.LastLog, hub.setup.LastRunAt = "succeeded", "done meanwhile", &ended
+	st.Projects[0].Setup = new(*hub.setup)
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	if !tt.HasText("done meanwhile") || tt.HasText("connection closed") {
+		t.Fatalf("the log isn't followed: %q", tt.Texts())
+	}
+
+	press(t, tt, "Edit scripts")
+	if sh.Page != (PageRef{projectsPage, "proj-1"}) {
+		t.Fatalf("on %+v", sh.Page)
+	}
+}
+
+// The hub runs setup on the project's machine, where a sandbox's folder isn't.
+func TestSetupOfAThreadOnAnotherMachine(t *testing.T) {
+	hub, st, sh, tt := setupPhone(t)
+	hub.setup = &protocol.ProjectSetup{ProjectID: "proj-1", InstallScript: "make deps"}
+	th, _ := st.FindThread("th-1")
+	th.HostID = "host-boat-1"
+	sh.openPage(setupPage, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	_ = tt.Click("Run Setup again")
+	tt.Frame()
+	if len(hub.runs) != 0 || !tt.HasText("This thread works on another machine than its project. Setup only runs on the project’s machine.") {
+		t.Fatalf("ran %+v: %q", hub.runs, tt.Texts())
+	}
+}
+
+func TestSetupWithoutScripts(t *testing.T) {
+	_, st, sh, tt := setupPhone(t)
+	th, _ := st.FindThread("th-1")
+	th.HostID = ""
+	sh.openPage(setupPage, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	if !tt.HasText("No setup scripts") || tt.HasText("Run Setup again") || tt.HasText("not_found: not found") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	press(t, tt, "Add scripts")
+	if sh.Page != (PageRef{projectsPage, "proj-1"}) {
+		t.Fatalf("on %+v", sh.Page)
+	}
+}
+
+// A clone gets the scripts that the hub suggests, from either tab and with a
+// hub that makes the project itself or doesn't.
+func TestCloneOnThePhoneGetsSuggestedSetup(t *testing.T) {
+	want := protocol.ProjectSetupUpdateParams{InstallScript: "npm ci", RunScript: "npm run dev"}
+	for name, clone := range map[string]func(*state.AppState, *Shell){
+		"GitHub": func(st *state.AppState, sh *Shell) {
+			cloneGitHubRepo(st, sh, nil, "", protocol.GitHubRepo{FullName: "acme/app", Name: "app", CloneURL: "https://github.com/acme/app.git"})
+		},
+		"URL": func(st *state.AppState, sh *Shell) {
+			sh.cloneURLSig.Set("https://github.com/acme/app.git")
+			cloneRemoteRepo(st, sh, nil, "")
+		},
+	} {
+		for _, old := range []bool{false, true} {
+			hub, st, sh, _ := setupPhone(t)
+			hub.cloneFunc = func(protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error) {
+				res := protocol.ProjectCloneResult{Path: "/srv/app"}
+				if !old {
+					res.Project = &protocol.Project{ID: "new", Name: "app", RootPath: "/srv/app"}
+				}
+				return res, nil
+			}
+			clone(st, sh)
+			if len(hub.saved) != 1 || hub.saved[0].ProjectID == "" {
+				t.Fatalf("%s, old hub %v: saved %+v", name, old, hub.saved)
+			}
+			got := hub.saved[0]
+			got.ProjectID = ""
+			if got.InstallScript != want.InstallScript || got.RunScript != want.RunScript || st.Projects[0].Setup == nil || !slices.Contains(toastTitles(st), "Project cloned · Setup configured") {
+				t.Errorf("%s, old hub %v: saved %+v, project %+v, toasts %q", name, old, got, st.Projects[0], toastTitles(st))
+			}
+
+			hub, st, sh, _ = setupPhone(t)
+			hub.fail[protocol.MethodProjectSetupUpdate] = errors.New("disk full")
+			clone(st, sh)
+			if len(st.Projects) != 2 || !slices.Contains(toastTitles(st), "Repository cloned") || sh.ProjectActionIsErr {
+				t.Errorf("%s: scripts that weren't saved: %d projects, toasts %+v", name, len(st.Projects), st.Toasts)
+			}
+		}
+	}
+}
+
+func TestAttachedFolderGetsSuggestedSetupIfWanted(t *testing.T) {
+	for _, wanted := range []bool{true, false} {
+		hub, st, sh, tt := setupPhone(t)
+		sh.ActiveTab, sh.ComposingNew = TabChat, true
+		sh.ProjectSheetOpen, sh.ProjectSheetMode = true, 2
+		sh.Sync()
+		tt.Resize(390, 2600)
+		advanceFrames(tt, 600*time.Millisecond)
+		sh.remotePathSig.Set("/srv/app")
+		inspectProjectDir(st, sh, "", "/srv/app")
+		tt.Frame()
+		if !tt.HasText("npm ci") || !tt.HasText("npm run dev") || !tt.HasText("Found package-lock.json") {
+			t.Fatalf("not suggested: %q", tt.Texts())
+		}
+		if !wanted {
+			press(t, tt, "Toggle Auto-configure worktree setup")
+			inspectProjectDir(st, sh, "", "/srv/app") // The same folder leaves the choice.
+			tt.Frame()
+			if tt.HasText("npm ci") {
+				t.Fatal("still shows the scripts")
+			}
+		}
+		press(t, tt, "Attach project")
+		if (len(hub.saved) == 1) != wanted || slices.Contains(toastTitles(st), "Project added · Setup configured") != wanted {
+			t.Errorf("wanted %v: saved %+v, toasts %q", wanted, hub.saved, toastTitles(st))
+		}
+	}
+}

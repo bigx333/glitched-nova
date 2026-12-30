@@ -98,7 +98,7 @@ func TestAddProjectFromTheSettings(t *testing.T) {
 		if !sh.endProjectAction(st, session, nil) {
 			t.Fatal("it failed")
 		}
-		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"}, session)
+		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"}, session, false, state.ProjectSetupOutcome{})
 		advanceFrames(tt, 600*time.Millisecond)
 		if sh.Page != want || sh.ProjectSheetOpen != late || sh.addingProject {
 			t.Errorf("late %v: on %+v, sheet %v", late, sh.Page, sh.ProjectSheetOpen)

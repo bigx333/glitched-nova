@@ -840,6 +840,22 @@ func attachmentScenes() []mobileScene {
 	return out
 }
 
+// gallerySetup shows the setup of a chat's project.
+func gallerySetup(setup protocol.ProjectSetup, then func(*mobileGallery)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		hub := &setupHub{mockMobileBackend: g.be}
+		if setup.ProjectID != "" {
+			hub.setup = &setup
+		}
+		g.st.Backend = hub
+		g.sh.openPage(setupPage, galChat)
+		g.settle()
+		if then != nil {
+			then(g)
+		}
+	}
+}
+
 func mobileGalleryScenes() []mobileScene {
 	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), append(memoryScenes(), driveScenes()...)...), []mobileScene{
 		// Onboarding (no hub).
@@ -1065,6 +1081,29 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "project-sheet-github", setup: projectSheet(1)},
 		{name: "project-sheet-browse", setup: projectSheet(2)},
 		{name: "project-sheet-clone", setup: projectSheet(3)},
+		{name: "setup-suggested", setup: func(g *mobileGallery) {
+			projectSheet(2)(g)
+			g.settle()
+			g.sh.remotePathSig.Set("/srv/repos/nova-web")
+			g.sh.ProjectInspectResult = &protocol.ProjectInspectDirResult{Path: "/srv/repos/nova-web", Exists: true, IsDir: true, IsGitRepo: true, Branch: "main",
+				DetectedStack: []string{"Node", "TypeScript"}, SuggestedInstallScript: "pnpm install --frozen-lockfile", SuggestedRunScript: "pnpm dev", SuggestedSetupNote: "Found pnpm-lock.yaml"}
+			g.sh.touch()
+			g.settle()
+			g.sh.ProjectBrowseScroll.ScrollTo(0, 420)
+		}},
+		{name: "setup", setup: gallerySetup(protocol.ProjectSetup{ProjectID: "proj-nova", InstallScript: "go mod download && npm ci", RunScript: "go run ./cmd/server",
+			LastStatus: "failed", LastLog: "=== install ===\nnpm error code EUSAGE\nnpm error `npm ci` can only install packages when your package.json and package-lock.json are in sync.\nerror: exit status 1"}, nil)},
+		{name: "setup-running-320", setup: gallerySetup(protocol.ProjectSetup{ProjectID: "proj-nova", InstallScript: "go mod download", LastStatus: "succeeded"}, func(g *mobileGallery) {
+			perHub(g.sh, newSetupUI).of(galChat).Running.Set(true)
+			g.tt.Resize(320, 640)
+		})},
+		{name: "setup-elsewhere", setup: gallerySetup(protocol.ProjectSetup{ProjectID: "proj-nova", InstallScript: "go mod download"}, func(g *mobileGallery) {
+			th, _ := g.st.FindThread(galChat)
+			i := projectIndex(g.st, "proj-nova")
+			th.HostID, g.st.Projects[i].HostID = "vm-1", ""
+			g.st.Touch(state.DomainThreads)
+		})},
+		{name: "setup-none", setup: gallerySetup(protocol.ProjectSetup{}, nil)},
 
 		// Agents.
 		{name: "agents", setup: openTab(TabAgents)},
