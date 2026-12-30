@@ -61,7 +61,7 @@ func newPaneFileReader(st *state.AppState, threadID string, tab state.PaneTab, h
 	return func(ctx context.Context) paneFileContent {
 		var fc protocol.FileContent
 		var raw []byte
-		var loadErr error
+		var loadErr, noHub error
 		readRoot, fromCrew := rootPath, ""
 
 		if tab.Kind == state.PaneAttachment && tab.ResourceID != "" {
@@ -80,7 +80,9 @@ func newPaneFileReader(st *state.AppState, threadID string, tab state.PaneTab, h
 				RootPath: rootPath,
 				RelPath:  tab.Path,
 			}, &fc)
-			if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
+			if errors.Is(err, state.ErrBackendUnavailable) && !isRemote {
+				noHub = err
+			} else if err != nil {
 				loadErr = err
 				// Only a missing file falls back; other failures (permission,
 				// symlink rejection) must surface rather than open a different file.
@@ -157,6 +159,8 @@ func newPaneFileReader(st *state.AppState, threadID string, tab state.PaneTab, h
 				// With it, saving notices that the file changed meanwhile.
 				sum := sha256.Sum256(data)
 				fc.SHA256 = hex.EncodeToString(sum[:])
+			} else {
+				loadErr = noHub // Unread, it isn't an empty file.
 			}
 		}
 		return paneFileContent{fc: fc, raw: raw, root: readRoot, fromCrew: fromCrew, err: loadErr}

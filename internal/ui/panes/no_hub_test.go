@@ -61,3 +61,18 @@ func TestDriveFileWithoutAHub(t *testing.T) {
 	}, 900, 600)
 	waitUntil(t, tt, "the reason", func() bool { return tt.HasText("Nova isn’t connected to the hub.") })
 }
+
+// The same goes for a file on this computer that neither the hub nor the app
+// can read.
+func TestLocalFileThatNobodyReads(t *testing.T) {
+	st := state.NewAppState(state.BaseBackend{})
+	st.Threads = []protocol.Thread{{ID: "th", Title: "Local", WorktreePath: t.TempDir()}}
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tab := state.PaneTab{ID: "tab-file", Kind: state.PaneFile, Title: "gone.go", Path: "gone.go", Closable: true}
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, "th", tab, "side", true)
+	}, 900, 600)
+	waitUntil(t, tt, "the reason", func() bool { return tt.HasText("Nova isn’t connected to the hub.") })
+}

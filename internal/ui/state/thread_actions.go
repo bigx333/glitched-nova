@@ -532,7 +532,9 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 		if err != nil {
 			if th, ok := s.KnownThread(captainID); ok && th.Status == protocol.ThreadStatusWorking && th.ActiveRunID == "" {
 				s.SetThreadStatus(captainID, protocol.ThreadStatusError)
-				s.UpdateThreadCopies(captainID, func(th *protocol.Thread) { th.LastError = capThread.LastError })
+				s.UpdateThreadCopies(captainID, func(th *protocol.Thread) {
+					th.LastError, th.UpdatedAt = capThread.LastError, capThread.UpdatedAt
+				})
 				if hadError {
 					s.ThreadErrors[captainID] = was
 				}
