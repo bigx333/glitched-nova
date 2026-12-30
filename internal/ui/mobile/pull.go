@@ -154,11 +154,7 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 			Notice(theme.ToneWarning, why)
 		} else if all := files.Items.Get(); len(all) > 0 {
 			section("Artifacts", len(all))
-			Group(func() {
-				for _, a := range all {
-					artifactRow(st, files, a, false)
-				}
-			})
+			artifactRows(st, files, false)
 		}
 	case "checks":
 		section("CI checks", len(pr.Checks))
