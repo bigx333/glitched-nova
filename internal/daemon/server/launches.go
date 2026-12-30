@@ -389,7 +389,7 @@ func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 		// The user may be deleting it, and it must not be listed again after that.
 		defer m.s.sandboxDeleteLocks.Lock(host.Sandbox.SandboxID)()
 		if host, err = m.s.store.GetHost(ctx, hostID); err == nil && host.Sandbox != nil {
-			m.s.noteDeleteFailed(ctx, host, errSetupInterrupted, m.s.store.SandboxRemovals())
+			m.s.noteDeleteFailed(ctx, host, errSetupInterrupted)
 		}
 	})
 }

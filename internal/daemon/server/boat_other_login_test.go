@@ -677,3 +677,59 @@ func TestFailedSandboxStaysGoneAfterAnOlderList(t *testing.T) {
 		t.Errorf("a later list doesn't bring a sandbox that exists: %v", err)
 	}
 }
+
+// Two requests delete the same sandbox. The one that comes last finds nothing,
+// and must not list it again as one that could not be deleted.
+func TestSecondDeleteDoesNotBringASandboxBack(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	h.preview()
+	_ = h.peer.Shutdown(h.ctx) // So that the copy asks whether it still exists.
+	remove := func() error {
+		return h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss")
+	}
+	done := false
+	other := func() {
+		done = true
+		if err := remove(); err != nil {
+			t.Error(err)
+		}
+	}
+	h.boat.asked.Store(&other)
+	_ = remove()
+	if !done {
+		t.Fatal("the other request didn't run meanwhile")
+	}
+	if sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); err == nil {
+		t.Errorf("the sandbox is back: %+v", sb)
+	}
+	if host, err := h.hub.Store().GetHost(h.ctx, h.hostID); err == nil {
+		t.Errorf("its host is back: %+v", host)
+	}
+}
+
+// host.add accepts a sandbox, but makes only its host.
+func TestSandboxWithOnlyAHostStopsAndStarts(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	p := protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID, HostID: h.hostID}
+	forget := func() {
+		if _, err := h.hub.Store().WriteTx(h.ctx, []sqlite.Statement{{SQL: `DELETE FROM sandbox_instances WHERE id = ?`, Args: []any{h.sbID}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forget()
+	if _, err := h.cli.SandboxStop(h.ctx, p); err != nil {
+		t.Errorf("stop: %v", err)
+	}
+	if got := h.state(); got != sandbox.StateStopped {
+		t.Errorf("state = %q after the stop", got)
+	}
+	forget()
+	if _, err := h.cli.HostConnect(h.ctx, h.hostID); err != nil {
+		t.Errorf("wake: %v", err)
+	}
+	if got := h.state(); got != sandbox.StateRunning {
+		t.Errorf("state = %q after the wake", got)
+	}
+}

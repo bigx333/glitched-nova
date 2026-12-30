@@ -1023,6 +1023,12 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	pc.mu.Unlock()
 
 	saved, err := m.updateHost(ctx, host)
+	if errors.Is(err, store.ErrNotFound) { // Its sandbox was deleted meanwhile.
+		_ = initialStream.Cancel()
+		peerCancel()
+		_ = cli.Close()
+		return cleanupOnFailure(fmt.Errorf("%w: %s", ErrHostNotFound, host.ID))
+	}
 	if err != nil {
 		saved = host
 	}

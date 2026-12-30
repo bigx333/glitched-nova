@@ -2,10 +2,12 @@ package hosts_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -67,5 +69,42 @@ func TestConnectDuringRemoveHostDoesNotBringItBack(t *testing.T) {
 	<-connected
 	if h, err := mgr.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err == nil {
 		t.Fatalf("host came back after RemoveHost: %+v", h)
+	}
+}
+
+// Deleting a sandbox removes its host without the lock of the connection.
+func TestConnectToASandboxThatIsDeletedMeanwhile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	peer := startTestDaemon(t, "peer")
+	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	mgr, err := hosts.NewManager(hosts.Config{
+		Store: db,
+		// Connect calls this after reading the host and before saving it.
+		SecretLookup: func(string) (string, map[string]string, string, error) {
+			_ = db.DeleteSandbox(ctx, "sb")
+			return peer.Tokens().Full, nil, "", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	host, err := db.UpsertHost(ctx, protocol.Host{
+		ID: peer.HostID(), Name: "peer", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportSandbox, Enabled: true,
+		HTTPURL: peer.URL(), WSURL: peer.WSURL(), Sandbox: &protocol.HostSandboxMeta{SandboxID: "sb", SandboxState: "running"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Connect(ctx, host.ID); !errors.Is(err, hosts.ErrHostNotFound) {
+		t.Errorf("Connect = %v, want %v", err, hosts.ErrHostNotFound)
+	}
+	if mgr.ConnectedPeerClient(host.ID) != nil {
+		t.Error("the hub stays connected to a deleted sandbox")
 	}
 }

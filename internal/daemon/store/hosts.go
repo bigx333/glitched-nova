@@ -639,16 +639,22 @@ func (s *Store) UpsertSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 	return s.saveSandbox(ctx, sb, nil)
 }
 
-// UpdateSandbox changes a sandbox. It returns ErrNotFound if it was removed.
+// hostOfSandbox finds the host of a sandbox. host.add makes one without a record
+// of the sandbox itself.
+const hostOfSandbox = `kind = 'sandbox' AND json_valid(sandbox_json) AND json_extract(sandbox_json, '$.sandboxId') = ?1`
+
+// UpdateSandbox changes a sandbox that has a record or a host. It returns
+// ErrNotFound if it was removed.
 func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
-	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?`, sb.ID))
+	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?1 UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox, sb.ID))
 }
 
 // SandboxRemovals counts the sandboxes removed so far, for AddSandbox.
 func (s *Store) SandboxRemovals() uint64 { return s.sandboxRemovals.Load() }
 
 // AddSandbox makes or changes a sandbox, as it was found by work that began at
-// since. It returns ErrNotFound if the sandbox was removed after that.
+// since. It returns ErrNotFound if the sandbox was removed after that. With 0,
+// it must never have been removed.
 func (s *Store) AddSandbox(ctx context.Context, sb protocol.SandboxInstance, since uint64) (protocol.SandboxInstance, error) {
 	return s.saveSandbox(ctx, sb, func(*sqlite.DB) error {
 		if s.removedSandboxes[strings.TrimSpace(sb.ID)] > since {
@@ -769,6 +775,7 @@ func (s *Store) DeleteSandbox(ctx context.Context, id string) error {
 	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
 		results, err := w.Transaction(ctx, []sqlite.Statement{
 			{SQL: `DELETE FROM hosts WHERE kind = 'sandbox' AND id = (SELECT host_id FROM sandbox_instances WHERE id = ?)`, Args: []any{id}},
+			{SQL: `DELETE FROM hosts WHERE ` + hostOfSandbox, Args: []any{id}},
 			{SQL: `DELETE FROM sandbox_instances WHERE id = ?`, Args: []any{id}},
 			{SQL: `DELETE FROM settings WHERE key = ?`, Args: []any{sandboxLoginKey + id}},
 		})
@@ -779,7 +786,7 @@ func (s *Store) DeleteSandbox(ctx context.Context, id string) error {
 			s.removedSandboxes = make(map[string]uint64)
 		}
 		s.removedSandboxes[id] = s.sandboxRemovals.Add(1)
-		if results[1].Changes == 0 {
+		if results[2].Changes == 0 {
 			return ErrNotFound
 		}
 		return nil

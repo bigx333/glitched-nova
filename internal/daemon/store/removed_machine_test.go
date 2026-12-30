@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/protocol"
 )
 
@@ -116,5 +118,23 @@ func TestLateSavesDontBringASandboxBack(t *testing.T) {
 	}
 	if err := add(s.SandboxRemovals()); err != nil {
 		t.Errorf("AddSandbox by newer work: %v", err)
+	}
+
+	// host.add makes the host of a sandbox without a record of the sandbox.
+	host.ID, host.Sandbox.SandboxID, sb = "h2", "sb2", protocol.SandboxInstance{ID: "sb2", ProviderID: sb.ProviderID, HostID: "h2", Name: "red-box"}
+	if _, err := s.UpsertHost(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	if err := saves["UpdateSandbox"](); err != nil {
+		t.Errorf("a sandbox that only has a host: %v", err)
+	}
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM sandbox_instances WHERE id = 'sb2'`}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSandbox(ctx, "sb2"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleting one that only has a host: %v", err)
+	}
+	if err := saves["UpdateSandbox"](); !errors.Is(err, ErrNotFound) {
+		t.Errorf("UpdateSandbox after that: %v", err)
 	}
 }
