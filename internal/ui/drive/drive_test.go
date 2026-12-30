@@ -123,6 +123,16 @@ func TestLateLoadDoesNotCount(t *testing.T) {
 	}
 	ds.FetchVolume(st, "vol", true)
 	ds.check(t, st, hub)
+	// Nor does its failure.
+	hub.fail = errors.New("away")
+	hub.during = func(string) {
+		hub.during, hub.fail = nil, nil
+		ds.FetchVolume(st, "vol", true)
+	}
+	ds.FetchVolume(st, "vol", true)
+	if ds.Trouble["vol"] != "" {
+		t.Errorf("a late failure counts: %q", ds.Trouble["vol"])
+	}
 	calls := hub.calls
 	show()
 	if hub.calls != calls {
@@ -138,10 +148,13 @@ func TestFailedVolumeIsReadOnANewConnection(t *testing.T) {
 		st, ds, show := follow(t, hub)
 		connect := func() { hub.fail = nil; st.NoteEventStreamStarted() }
 		if late {
+			hub.fail = nil
+			show()
+			hub.fail = errors.New("away")
 			hub.during = func(string) { hub.during = nil; connect() }
-		}
-		show()
-		if !late {
+			ds.FetchVolume(st, "vol", true)
+		} else {
+			show()
 			if ds.Trouble["vol"] == "" {
 				t.Fatal("it doesn't say why")
 			}
