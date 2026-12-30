@@ -19,6 +19,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/terminals"
 	"glitched-nova/internal/ui/theme"
 )
 
@@ -622,7 +623,7 @@ func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
 	assertValidRGBA(t, ttDiff.Image())
 
 	// Exercise TerminalOpener failure path gracefully without panic
-	mgr.TerminalOpener = func(context.Context, string, string) (io.ReadWriteCloser, string, error) {
+	mgr.TerminalOpener = func(context.Context, string, terminals.Place) (io.ReadWriteCloser, string, error) {
 		return nil, "", errors.New("pty unavailable in unit test")
 	}
 	shTab := state.PaneTab{ID: "tab-s1", Kind: state.PaneShell, Title: "Shell", Closable: true}

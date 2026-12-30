@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -734,7 +735,7 @@ func renderCloneDestinationBar(st *state.AppState, ms *addProjectModalState, hos
 					theme.Field(ms.CloneBaseDir, theme.FieldSpec{}).
 						Placeholder(placeholder).
 						Style(s.Grow(1)).
-						Key("add-proj-clone-input-"+scope).
+						Key("add-proj-clone-input-" + scope).
 						Label("Clone destination folder")
 
 					if !isLocalMac {
@@ -2223,14 +2224,5 @@ func deriveModalRepoName(repoRef, path string) string {
 			return base
 		}
 	}
-	u := strings.TrimSpace(repoRef)
-	u = strings.TrimSuffix(u, ".git")
-	u = strings.TrimRight(u, "/")
-	if idx := strings.LastIndexAny(u, "/:"); idx >= 0 && idx+1 < len(u) {
-		return u[idx+1:]
-	}
-	if u != "" {
-		return u
-	}
-	return "project"
+	return cmp.Or(protocol.RepoName(repoRef), "project")
 }
