@@ -17,7 +17,7 @@ import (
 // and on the phone on a screen of its own (RenderPhoneBoat).
 func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() protocol.SandboxCredentialStatus, pal *ui.Memo[theme.Palette]) {
 	kit := phoneKit()
-	open, clientConfigured := ss.ShowBoat, ss.boatClient
+	open := ss.ShowBoat
 	connected := func() bool { return cred().Configured }
 	if kit == nil {
 		ui.OnCleanup(func() { open.Set(false) })
@@ -33,17 +33,7 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 			kit.OpenBoat()
 		}
 		if !connected() && ss.BoatChallenge.Peek() == nil {
-			// A hub with an OAuth client can skip the agent code entirely.
-			// A failed lookup must never block the normal email path.
-			pinned, epoch := pinBackendCall(st.Backend), st.HubEpoch()
-			var status protocol.SandboxOAuthStatusResult
-			runRPC(st, func(ctx context.Context) error {
-				return pinned(ctx, protocol.MethodSandboxOAuthStatus, protocol.SandboxOAuthStatusParams{ProviderID: boatID}, &status)
-			}, func(err error) {
-				if err == nil && epoch == st.HubEpoch() {
-					clientConfigured.Set(status.ClientConfigured)
-				}
-			})
+			ss.askBoatClient(st)
 		}
 	}
 
@@ -100,6 +90,20 @@ func (ss *settingsPageState) renderBoatProvider(st *state.AppState, cred func() 
 		theme.ModalSurface(panel, theme.Palette{}).Key("sb-boat-oauth-box").Label("boat.dev account").
 			Style(style.Width(432), style.Padding(theme.Space24), style.Gap(theme.Space20), theme.Enter(theme.EnterPop))
 		ss.renderBoatAccount(st, cred)
+	})
+}
+
+// askBoatClient asks whether the hub has an OAuth client, which can skip the
+// agent code entirely. A failed lookup must never block the normal email path.
+func (ss *settingsPageState) askBoatClient(st *state.AppState) {
+	pinned, epoch, saves := pinBackendCall(st.Backend), st.HubEpoch(), ss.boatClientSaves
+	var status protocol.SandboxOAuthStatusResult
+	runRPC(st, func(ctx context.Context) error {
+		return pinned(ctx, protocol.MethodSandboxOAuthStatus, protocol.SandboxOAuthStatusParams{ProviderID: boatID}, &status)
+	}, func(err error) {
+		if err == nil && epoch == st.HubEpoch() && saves == ss.boatClientSaves {
+			ss.boatClient.Set(status.ClientConfigured)
+		}
 	})
 }
 
@@ -356,35 +360,43 @@ func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, connected bo
 			if v := strings.TrimSpace(clientID.Peek()); v != "" {
 				params.Extra["oauth_client_id"] = v
 			}
-			pinned, epoch := pinBackendCall(st.Backend), st.HubEpoch()
-			ss.BoatOAuthBusy.Set(true)
-			var status protocol.SandboxCredentialStatus
-			runRPC(st, func(ctx context.Context) error {
-				return pinned(ctx, protocol.MethodSandboxSetCredentials, params, &status)
-			}, func(err error) {
-				if st.HubEpoch() != epoch {
-					return
-				}
-				ss.BoatOAuthBusy.Set(false)
-				if err != nil && left {
+			ss.saveBoat(st, params, func(err error) {
+				switch {
+				case err == nil:
+					back()
+				case left:
 					st.PushToast(state.ToastError, "Boat settings not saved", err.Error())
-					return
-				}
-				if err != nil {
+				default:
 					saveError.Set(err.Error())
-					return
 				}
-				status.Org = nonEmpty(status.Org, params.Extra["org"])
-				if params.Extra["oauth_client_id"] != "" {
-					configured.Set(true)
-				}
-				ss.BoatOAuthStatusErr.Set("")
-				updateSandboxProviderCredStatus(st, boatID, status)
-				st.Touch(state.DomainData)
-				st.PushToast(state.ToastSuccess, "Boat settings saved", "")
-				back()
 			})
 		}).Label("Save boat.dev settings").Disabled(ss.BoatOAuthBusy)
+	})
+}
+
+func (ss *settingsPageState) saveBoat(st *state.AppState, params protocol.SandboxSetCredentialsParams, done func(error)) {
+	pinned, epoch := pinBackendCall(st.Backend), st.HubEpoch()
+	ss.BoatOAuthBusy.Set(true)
+	var status protocol.SandboxCredentialStatus
+	runRPC(st, func(ctx context.Context) error {
+		return pinned(ctx, protocol.MethodSandboxSetCredentials, params, &status)
+	}, func(err error) {
+		if st.HubEpoch() != epoch {
+			return
+		}
+		ss.BoatOAuthBusy.Set(false)
+		if err == nil {
+			status.Org = nonEmpty(status.Org, params.Extra["org"])
+			if params.Extra["oauth_client_id"] != "" {
+				ss.boatClientSaves++
+				ss.boatClient.Set(true)
+			}
+			ss.BoatOAuthStatusErr.Set("")
+			updateSandboxProviderCredStatus(st, boatID, status)
+			st.Touch(state.DomainData)
+			st.PushToast(state.ToastSuccess, "Boat settings saved", "")
+		}
+		done(err)
 	})
 }
 

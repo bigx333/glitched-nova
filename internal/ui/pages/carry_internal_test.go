@@ -580,6 +580,22 @@ func TestBoatSignInEndsWithTheHub(t *testing.T) {
 	}
 }
 
+// A client that was saved while the app still asked whether there is one stays.
+func TestBoatClientSavedDuringTheQuestion(t *testing.T) {
+	ss := newSettingsPageState()
+	st := state.NewAppState(nil)
+	st.Backend = &hookBackend{call: func(method string, _, _ any) error {
+		if method == protocol.MethodSandboxOAuthStatus { // answers "none" after the save
+			ss.saveBoat(st, protocol.SandboxSetCredentialsParams{ProviderID: boatID, Extra: map[string]string{"oauth_client_id": "c"}}, func(error) {})
+		}
+		return nil
+	}}
+	ss.askBoatClient(st)
+	if !ss.boatClient.Peek() {
+		t.Fatal("the older answer won")
+	}
+}
+
 // The browser opens by itself only while the account is on screen: who has left
 // it finds the link there.
 func TestBoatOpensNoBrowserAfterItIsLeft(t *testing.T) {
