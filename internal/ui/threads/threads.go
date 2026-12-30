@@ -8,10 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // View is a saved view of the list.
@@ -304,4 +306,30 @@ func (m *State) Groups(st *state.AppState, list []protocol.Thread) []Group {
 		groups[i].Threads = append(groups[i].Threads, th)
 	}
 	return slices.DeleteFunc(groups, func(g Group) bool { return len(g.Threads) == 0 })
+}
+
+// TagColor is the color of the tag that a thread names.
+func TagColor(st *state.AppState, name string, pal theme.Palette) style.Color {
+	for _, tg := range st.Tags {
+		if tg.Name == name || tg.ID == name {
+			if c, ok := theme.ParseHex(tg.Color); ok {
+				return c
+			}
+			break
+		}
+	}
+	return pal.Info
+}
+
+// FolderName is what the folder is called.
+func FolderName(st *state.AppState, folderID string) string {
+	if folderID == "" {
+		return "Unfiled"
+	}
+	for _, f := range st.Folders {
+		if f.ID == folderID {
+			return f.Name
+		}
+	}
+	return folderID
 }
