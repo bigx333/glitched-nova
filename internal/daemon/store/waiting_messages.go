@@ -118,9 +118,10 @@ func (s *Store) FailedAgentMessages(ctx context.Context, hostID string) ([]Waiti
 	return s.waitingMessages(ctx, `host_id = ? AND error <> '' AND NOT `+stays+` ORDER BY seq`, hostID)
 }
 
-// FailAgentMessage notes why an agent's message could not be delivered.
+// FailAgentMessage notes why an agent's message could not be delivered. A notice
+// has all its tries again when the machine is back.
 func (s *Store) FailAgentMessage(ctx context.Context, id, reason string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET error = ? WHERE id = ?`, Args: []any{reason, id}}})
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET error = ?, sends = 0 WHERE id = ?`, Args: []any{reason, id}}})
 	return err
 }
 

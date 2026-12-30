@@ -184,7 +184,7 @@ func TestAgentMessageToADisabledMachine(t *testing.T) {
 // What fails halfway leaves no work behind, so it can be sent again.
 func TestNotificationAndItsReceiptAreOne(t *testing.T) {
 	t.Parallel()
-	for name, busy := range map[string]string{"starts a turn": "", "waits for the turn": "queue", "steers": "steer"} {
+	for name, busy := range map[string]string{"starts a turn": "", "waits for the turn": "queue", "steers": "steer", "interrupts": "interrupt"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			agent := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true})
@@ -199,6 +199,10 @@ func TestNotificationAndItsReceiptAreOne(t *testing.T) {
 					t.Fatal(err)
 				}
 				waitUntil(t, "the turn", func() bool { return len(agent.Sessions()) == 1 })
+			}
+			first, err := srv.Store().GetThread(ctx, th.ID)
+			if err != nil {
+				t.Fatal(err)
 			}
 			sql := func(text string) {
 				if _, err := srv.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text}}); err != nil {
@@ -218,7 +222,7 @@ func TestNotificationAndItsReceiptAreOne(t *testing.T) {
 				}
 				if now, err := srv.Store().GetThread(ctx, th.ID); err != nil {
 					t.Fatal(err)
-				} else if busy == "" && now.ActiveRunID != "" {
+				} else if now.ActiveRunID != "" && now.ActiveRunID != first.ActiveRunID {
 					n++
 				}
 				return n + len(queue)
@@ -381,6 +385,13 @@ func TestKeptMessageOfAnArchivedCaptainOnAVM(t *testing.T) {
 	ctx := t.Context()
 	painter := f.start(t, crewParams("Painter"))
 	f.waitKirkTold(t, "Painter")
+	// Its machine goes on for another thread.
+	if _, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: f.kirk.HostID, Title: "Other", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.ThreadGet(ctx, f.kirk.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.kirk.ID, Value: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -425,4 +436,51 @@ func TestCaptainOnAVMReachesOnlyItsCrewAsleep(t *testing.T) {
 		t.Fatal(err)
 	}
 	tell("asleep")
+}
+
+// What Nova has to say to a sender whose machine sleeps stays until it has it:
+// one notice for each message, also if the machine doesn't answer at first.
+func TestNoticesStayForASenderThatSleeps(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	ctx := t.Context()
+	h.sleep()
+	h.stopHub()
+	h.start()
+	for _, id := range []string{"a", "b"} {
+		p := protocol.ThreadNotifyParams{ThreadID: "thr_gone", FromThreadID: h.thread, Summary: "Use more red"}
+		if err := h.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: h.hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p},
+			Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: id}, Shown: protocol.QueuedMessage{ID: id, ThreadID: p.ThreadID}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.hub.Store().FailAgentMessage(ctx, id, "It was lost."); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.stopHub()
+	h.start()
+	waitUntil(t, "a notice for each", func() bool { return len(h.waiting()) == 2 })
+	h.awaitWake()
+	for _, q := range h.waiting() {
+		if !strings.Contains(q.Text, "thr_gone") {
+			t.Errorf("it doesn't say which thread: %q", q.Text)
+		}
+		for range 6 {
+			if _, err := h.hub.Store().CountWaitingSend(ctx, q.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h.stopHub()
+	h.start()
+	waitUntil(t, "the hub to give up", func() bool {
+		q := h.waiting()
+		return len(q) == 2 && q[0].Error == "The machine did not answer." && q[1].Error == q[0].Error
+	})
+	h.send(protocol.MessageSendParams{Text: "hello"})
+	h.awaitWake()
+	h.box.finish <- nil
+	waitUntil(t, "the notices", func() bool {
+		return len(h.waiting()) == 0 && told(t, h.cli, h.thread, "not delivered", "It was lost.", "Use more red") == 2
+	})
 }

@@ -75,18 +75,21 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 		return res, err
 	}
 	waiting, err := s.store.WaitingMessages(ctx, m.Params.ThreadID)
-	if i := slices.IndexFunc(waiting, func(w store.WaitingMessage) bool { return w.Agent != nil && *w.Agent == *m.Agent }); i >= 0 {
+	if i := slices.IndexFunc(waiting, func(w store.WaitingMessage) bool {
+		return w.Agent != nil && *w.Agent == *m.Agent && (!m.Agent.Notice || w.Params.CommandID == m.Params.CommandID)
+	}); i >= 0 {
 		m = waiting[i]
 	} else if err == nil {
-		err = s.store.AddWaitingMessage(ctx, m)
+		if err = s.store.AddWaitingMessage(ctx, m); err == nil {
+			s.waiting.mu.Lock()
+			s.waiting.wakes[m.HostID] = 0
+			s.waiting.mu.Unlock()
+		}
 	}
 	unlock()
 	if err != nil {
 		return res, err
 	}
-	s.waiting.mu.Lock()
-	s.waiting.wakes[m.HostID] = 0
-	s.waiting.mu.Unlock()
 	_ = s.retryWaiting(ctx, m.HostID, "")
 	res.Item = protocol.TurnItem{ID: m.Shown.ID, ThreadID: m.Shown.ThreadID, Kind: protocol.TurnItemKindNotification, CreatedAt: m.Shown.CreatedAt,
 		Title: "Kept until " + s.machineName(ctx, m.HostID) + " is awake. Don't send it again: you are told if it can't be delivered."}
@@ -163,7 +166,7 @@ func (s *Server) tellSender(ctx context.Context, m store.WaitingMessage, reason 
 	}
 	title := m.Params.ThreadID
 	if th, ok, _ := s.store.GetRemoteThreadReplica(ctx, title); ok {
-		title = cmp.Or(th.Title, title)
+		title = strings.TrimSpace(th.Title + " (" + title + ")")
 	}
 	id, p := "notice:"+m.Params.CommandID, protocol.ThreadNotifyParams{ThreadID: m.Agent.FromThreadID, FromTitle: "Nova", State: "failed", Delivery: "auto",
 		Summary: "Your message to " + title + " was not delivered. " + strings.TrimSuffix(reason, whenOnline) + " Nova doesn't try again. The message was: " + m.Agent.Summary}
@@ -175,11 +178,9 @@ func (s *Server) tellSender(ctx context.Context, m store.WaitingMessage, reason 
 		_, err = s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{CommandID: id, TargetThreadID: p.ThreadID,
 			FromTitle: p.FromTitle, State: p.State, Summary: p.Summary, Delivery: p.Delivery})
 	}
-	if err != nil {
-		slog.Warn("tell the sender of a message", "thread", p.ThreadID, "err", err)
+	if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+		return nil // Told, or it is deleted or archived.
 	}
-	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-		return nil // It is deleted or archived.
-	}
+	slog.Warn("tell the sender of a message", "thread", p.ThreadID, "err", err)
 	return err
 }

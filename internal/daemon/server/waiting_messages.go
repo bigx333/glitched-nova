@@ -383,7 +383,7 @@ func (s *Server) waitingSent(hostID string) {
 
 // failSend is failWaiting for a send. An agent's message fails alone.
 func (s *Server) failSend(ctx context.Context, m *store.WaitingMessage, reason string) error {
-	if m.Agent != nil && m.Agent.Notice {
+	if m.Agent != nil && m.Agent.Notice && reason != notAnswered {
 		defer s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
 		return s.store.DeleteWaitingMessage(ctx, m.Params.CommandID) // The sender is archived, or gone.
 	} else if m.Agent != nil {
