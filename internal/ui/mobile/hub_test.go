@@ -21,6 +21,7 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 	for _, p := range phonePages {
 		t.Run(p.Key, func(t *testing.T) {
 			st, sh, tt := navPhone(t)
+			fillSettings(st)
 			tt.Resize(390, 6000) // all of it at once
 			if p.InThread {      // it goes, as its thread does
 				sh.openPage(p.Key, "n1")
@@ -37,12 +38,15 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 			advanceFrames(tt, 300*time.Millisecond)
 			before := shown(tt)
 			useAll(tt, sh, p.Key)
-			// The last button of the projects is Cancel: see TestIssueSyncFormIsOfOneHub.
-			if p.Key != settingsPage("notifications") && p.Key != settingsPage("projects") && slices.Equal(before, shown(tt)) {
+			// The first two have nothing that only the page keeps. The last
+			// button of the projects is Cancel: see TestIssueSyncFormIsOfOneHub.
+			unchanged := p.Key == settingsPage("notifications") || p.Key == settingsPage("usage") || p.Key == settingsPage("projects")
+			if !unchanged && slices.Equal(before, shown(tt)) {
 				t.Error("nothing on the page changed, so this shows nothing")
 			}
 
 			st.ResetForHubSwitch()
+			st.ActiveHub.ID = "next" // drafts are kept for the one it was
 			st.Toasts = nil
 			st.Touch(state.DomainConnection, state.DomainData, state.DomainThreads, state.DomainToasts)
 			sh.hubPairSheetSig.Set(false) // it is about another hub

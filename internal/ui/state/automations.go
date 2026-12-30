@@ -123,6 +123,17 @@ func (s *AppState) hubNow() (hub Backend, here func() bool) {
 	return s.PinHub(), func() bool { return s.HubEpoch() == epoch }
 }
 
+// askHub asks the hub on screen. What it answers once another one is shown
+// counts for nothing: apply doesn't run.
+func (s *AppState) askHub(ask func(ctx context.Context, hub Backend) error, apply func(err error)) {
+	hub, here := s.hubNow()
+	s.runAsync(issueTimeout, func(ctx context.Context) error { return ask(ctx, hub) }, func(err error) {
+		if here() {
+			apply(err)
+		}
+	})
+}
+
 // FetchRuns reads the last runs of an automation. While they are being read it
 // does nothing, unless refresh is set: then they are read once more.
 func (as *Automations) FetchRuns(s *AppState, autoID string, refresh bool) {
