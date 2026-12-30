@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // TestHelperACPProcess is invoked as a subprocess by ACP tests to emulate
@@ -36,9 +37,7 @@ func makeACPHelperBinary(t *testing.T) string {
 	}
 	scriptPath := filepath.Join(t.TempDir(), "fake-agy")
 	script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run=^TestHelperACPProcess$ -- \"$@\"\n", exe)
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake-agy script: %v", err)
-	}
+	testscript.Write(t, scriptPath, script)
 	return scriptPath
 }
 

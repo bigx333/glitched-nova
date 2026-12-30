@@ -32,6 +32,7 @@ import (
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/sandboxgithub"
+	"glitched-nova/internal/testscript"
 )
 
 func initTempGitRepo(t *testing.T) string {
@@ -2529,9 +2530,7 @@ fi
 echo "unexpected gh args: $*" >&2
 exit 2
 `
-	if err := os.WriteFile(fakeGH, []byte(ghScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeGH, ghScript)
 
 	// Wrapper `git` binary that intercepts `clone -- https://github.com/acme/demo.git <dst>`
 	// and redirects it to our local alphaDir repo while delegating all other git calls directly.
@@ -2555,9 +2554,7 @@ if [ "$1" = "clone" ]; then
 fi
 exec "` + realGit + `" "$@"
 `
-	if err := os.WriteFile(wrapperGit, []byte(gitScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, wrapperGit, gitScript)
 
 	gitRunner := git.NewRunner(git.WithGitBinary(wrapperGit))
 	pullsClient := git.NewPullsClient(gitRunner, git.WithGHBinary(fakeGH))

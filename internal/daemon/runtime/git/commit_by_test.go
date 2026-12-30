@@ -11,6 +11,7 @@ import (
 	"glitched-nova/internal/daemon/gittest"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/sandboxgithub"
+	"glitched-nova/internal/testscript"
 )
 
 // bareIdentity is a repository where git knows nobody, and a home that is
@@ -124,7 +125,7 @@ func TestSigningTakesTheUsersOwnKey(t *testing.T) {
 	// An agent may have written these.
 	trap := filepath.Join(home, "ran")
 	evil := filepath.Join(home, "evil")
-	writeScript(t, evil, "#!/bin/sh\ntouch '"+trap+"'\nexit 1\n")
+	testscript.Write(t, evil, "#!/bin/sh\ntouch '"+trap+"'\nexit 1\n")
 	for _, k := range []string{"gpg.program", "gpg.ssh.program", "gpg.openpgp.program"} {
 		gitIn(t, dir, "config", k, evil)
 	}

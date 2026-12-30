@@ -550,22 +550,26 @@ func renderIssueComments(s *Shell, id string) {
 }
 
 func renderCommentBox(st *state.AppState, is *issuesUI, id string) {
-	draft := is.talk.Drafts(id).Comment
-	ui.Column().Key("mobile-issue-comment-box").
+	commentBar("mobile-issue-comment", is.talk.Drafts(id).Comment, func() bool { return is.talk.Posting(id) }, func() { is.talk.Post(st, id) })
+}
+
+// commentBar is the row under a screen in which a comment is written.
+func commentBar(key string, draft *ui.Signal[string], posting func() bool, post func()) {
+	ui.Column().Key(key+"-box").
 		Style(style.Width(style.Fill), style.NoShrink(true), style.Background(func() style.Color { return theme.Current().Panel })).
 		Children(func() {
 			theme.Divider()
 			ui.Row().Style(style.Width(style.Fill), style.Padding(8, 8, 8, ScreenMargin), style.Gap(4), style.Align(style.End)).Children(func() {
 				ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-					textBox("mobile-issue-comment", draft, "Add a comment…", "Comment", 1, 5)
+					textBox(key, draft, "Add a comment…", "Comment", 1, 5)
 				})
 				ui.Dynamic(func() {
-					posting := is.talk.Posting(id)
+					posting := posting()
 					off := posting || strings.TrimSpace(draft.Get()) == ""
-					Button("mobile-issue-comment-send", ButtonSpec{Variant: ButtonPrimary, Icon: "arrow.up", AccessLabel: "Send comment", Loading: posting, Disabled: off}).OnClick(func() {
+					Button(key+"-send", ButtonSpec{Variant: ButtonPrimary, Icon: "arrow.up", AccessLabel: "Send comment", Loading: posting, Disabled: off}).OnClick(func() {
 						if !off {
 							mygo.Haptics.Light()
-							is.talk.Post(st, id)
+							post()
 						}
 					})
 				})
