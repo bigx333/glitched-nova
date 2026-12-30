@@ -78,13 +78,11 @@ func readLinkedCrew(st *state.AppState, threadID string) (crew *ui.Signal[linked
 			crew.Set(linkedCrew{read: now})
 		})
 	}
-	c := ui.Current()
-	ui.Watch(can, func(ok, _ bool) {
+	ui.Watch(can, func(ok, _ bool) { // now, and once it can
 		if ok {
 			again()
 		}
 	})
-	c.Post(again)
 	return crew, again
 }
 
@@ -129,11 +127,11 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 	none := "No pull requests linked to this thread."
 	switch ls := pulls.ListStateOf(st); {
 	case issuesOffline(st):
-		none = "Not connected to the hub."
-	case ls.Loading || crew.asking:
+		none = "Linked ones appear once the app reaches the hub again."
+	case ls.Asking || crew.asking:
 		none = "Loading pull requests…"
-	case ls.Problem != "":
-		none = "Couldn't load all pull requests. " + ls.Problem
+	case ls.Problem != "" || ls.Missing != "":
+		none = "None in the lists that could be loaded."
 	}
 	out := part("pulls", "Linked pull requests", open, none, rows)
 
@@ -145,35 +143,55 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 	for _, iss := range st.LinkedIssues(threadID) {
 		issues = append(issues, linkedItem{key: iss.ID, kind: linkedIssue, title: iss.Title, value: strings.Trim(iss.Code+" · "+state.IssueStateName(st.IssueStates, iss.StateID), " ·")})
 	}
-	return append(out, part("issues", "Linked issues", len(issues), "No issues linked to this thread.", issues)...)
+	none = "No issues linked to this thread."
+	if waiting := st.OrderedIssueStates() == nil; waiting && issuesOffline(st) {
+		none = "Linked ones appear once the app reaches the hub again."
+	} else if waiting {
+		none = "The issues aren't here yet. Pull down to load them."
+	}
+	return append(out, part("issues", "Linked issues", len(issues), none, issues)...)
 }
 
 // renderLinkedPage lists the pull requests and the issues of a thread, as the
 // desktop's Overview and Issue panes do.
 func renderLinkedPage(st *state.AppState, s *Shell, threadID string) {
 	c := ui.Current()
-	pulls.KeepListed(st)
-	showClosed, refreshing := ui.NewSignal(false), ui.NewSignal(false)
+	pulls.KeepCurrent(st)
+	showClosed, refreshing, readingIssues := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
 	crew, readCrew := readLinkedCrew(st, threadID)
 	items := ui.NewMemoFunc(func() []linkedItem { return linkedItems(st, c, threadID, showClosed.Get(), crew.Get()) }, slices.Equal)
-	asking := func() bool {
+	lists := ui.NewMemo(func() pulls.ListState {
 		_ = st.Track(state.DomainData)
-		return pulls.ListStateOf(st).Asking
-	}
-	ui.Watch(asking, func(on, _ bool) {
+		return pulls.ListStateOf(st)
+	})
+	ui.Watch(func() bool { return lists.Get().Asking || readingIssues.Get() || crew.Get().asking }, func(on, _ bool) {
 		if !on {
 			refreshing.Set(false)
 		}
 	})
-	ui.List(items.Get, func(it linkedItem) string { return strconv.Itoa(int(it.kind)) + it.key }, func(it linkedItem, _ ui.ListRow) {
-		renderLinkedItem(s, it, showClosed)
-	}).Key("mobile-linked-scroll").TrackScroll(s.screenScroll(st)).
-		PullToRefresh(refreshing, func() {
-			readCrew()
-			pulls.Refresh(st, c.Now())
-			refreshing.Set(ui.Untrack(asking))
-		}).
-		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin))
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
+			ui.Dynamic(func() { pullListNotices(st, lists.Get()) })
+		})
+		ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+			ui.List(items.Get, func(it linkedItem) string { return strconv.Itoa(int(it.kind)) + it.key }, func(it linkedItem, _ ui.ListRow) {
+				renderLinkedItem(s, it, showClosed)
+			}).Key("mobile-linked-scroll").TrackScroll(s.screenScroll(st)).
+				PullToRefresh(refreshing, func() {
+					readCrew()
+					refreshLinked(st, c.Now(), refreshing, readingIssues)
+				}).
+				Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin))
+		})
+	})
+}
+
+// refreshLinked reads both parts of the page again.
+func refreshLinked(st *state.AppState, now time.Time, refreshing, readingIssues *ui.Signal[bool]) {
+	readingIssues.Set(true)
+	readIssues(st, func() { readingIssues.Set(false) })
+	pulls.Refresh(st, now)
+	refreshing.Set(readingIssues.Peek() || pulls.ListStateOf(st).Asking)
 }
 
 func renderLinkedItem(s *Shell, it linkedItem, showClosed *ui.Signal[bool]) {

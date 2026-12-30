@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -173,6 +174,125 @@ func TestPhonePullShowsItsArtifacts(t *testing.T) {
 	defer hub.mu.Unlock()
 	if len(hub.asked) != 1 || hub.asked[0].PRNumber != 42 || hub.asked[0].ThreadID == "" && hub.asked[0].ProjectID == "" {
 		t.Errorf("the hub was asked %+v", hub.asked)
+	}
+}
+
+// linkedHub answers with lists of pull requests and issues, or fails.
+type linkedHub struct {
+	*phonePullHub
+	gate   chan struct{} // holds the lists of pull requests, if set
+	issues []protocol.Issue
+}
+
+func (h *linkedHub) ListPulls(ctx context.Context, p protocol.PRListParams) (protocol.PRListResult, error) {
+	h.mu.Lock()
+	gate := h.gate
+	h.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	return h.phonePullHub.ListPulls(ctx, p)
+}
+
+func (h *linkedHub) Call(ctx context.Context, method string, params, result any) error {
+	if method == protocol.MethodIssueList {
+		return copyJSON(protocol.IssueListResult{Issues: h.issues, States: phoneIssueStates()}, result)
+	}
+	return h.phonePullHub.Call(ctx, method, params, result)
+}
+
+// The page tells what isn't there from what it doesn't know.
+func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
+	be, st, sh, tt := pullsPhone(t)
+	hub := &linkedHub{phonePullHub: be, gate: make(chan struct{}), issues: phoneIssues()}
+	be.pulls[1].LinkedThreadID = "th-1"
+	st.Backend = hub
+	st.Pulls, st.Issues, st.IssueStates = nil, nil, nil
+	*st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{}
+	const none, noIssue = "No pull requests linked to this thread.", "No issues linked to this thread."
+	st.AttachWindow(&mygo.Window{}) // load in the background, where it stays
+	sh.openPage(linkedPage, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Loading pull requests…", "The issues aren't here yet. Pull down to load them.")
+	wantNoTexts(t, tt, none, noIssue)
+	hub.mu.Lock()
+	hub.gate = nil
+	hub.mu.Unlock()
+	st.AttachWindow(nil) // from here on, answers apply at once
+	*st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{}
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 500*time.Millisecond)
+	wantTexts(t, tt, "Paste an image")
+
+	// Pulling down brings the issues too.
+	refreshing, reading := ui.NewSignal(true), ui.NewSignal(false)
+	refreshLinked(st, tt.Now(), refreshing, reading)
+	if refreshing.Peek() || reading.Peek() {
+		t.Error("still refreshing after both answers")
+	}
+	advanceFrames(tt, 500*time.Millisecond)
+	wantTexts(t, tt, phoneIssues()[0].Title)
+
+	st.Connection = state.ConnReconnecting
+	st.Touch(state.DomainConnection)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "Paste an image", "Not connected to the hub. This list may be out of date.")
+	st.IssueStates, st.Issues, st.Pulls = nil, nil, nil
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantNoTexts(t, tt, none, noIssue)
+	st.Connection = state.ConnConnected
+	st.Pulls = be.pulls
+	st.ProjectPullsSync("proj-1").Err = errors.New("gh is signed out")
+	st.Touch(state.DomainConnection)
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "Paste an image", "Some lists couldn't be loaded. capy-swarm: gh is signed out")
+	st.Pulls = nil
+	st.ProjectPullsSync("proj-1").Err = errors.New(protocol.RepoFolderMissing)
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "The folder of capy-swarm is missing on the hub's machine.", "None in the lists that could be loaded.")
+}
+
+// What was merged on GitHub meanwhile shows when the page opens again.
+func TestPhoneLinkedPageListsAgainAfterAWhile(t *testing.T) {
+	hub, st, sh, tt := linkedPhone(t)
+	open := func() {
+		sh.openPage(pullsPage, "")
+		advanceFrames(tt, 200*time.Millisecond)
+		sh.openPage(linkedPage, "th-1")
+		advanceFrames(tt, 500*time.Millisecond)
+	}
+	open()
+	merged := slices.Clone(hub.pulls)
+	merged[1].State = protocol.PullStateMerged
+	hub.pulls = merged
+	open()
+	wantTexts(t, tt, "Show 1 merged/closed")
+	st.ProjectPullsSync("proj-1").FetchedAt = st.ProjectPullsSync("proj-1").FetchedAt.Add(-state.PullsRefreshInterval)
+	open()
+	wantTexts(t, tt, "Show 2 merged/closed")
+}
+
+func TestPhonePullAsksForArtifactsOfItsProjectOnceKnown(t *testing.T) {
+	be, st, sh, tt := pullsPhone(t)
+	hub := &pullFilesHub{phonePullHub: be}
+	st.Backend = hub
+	pr := be.pulls[1]
+	pr.LinkedThreadID, pr.ProjectID = "th-1", ""
+	st.Pulls = []protocol.PullRequest{pr}
+	sh.openPage(pullsPage, pr.ID)
+	advanceFrames(tt, 300*time.Millisecond)
+	pr.ProjectID = "proj-1"
+	st.Pulls = []protocol.PullRequest{pr}
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "light.png")
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	if n := len(hub.asked); n != 2 || hub.asked[0].ThreadID != "th-1" || hub.asked[1].ProjectID != "proj-1" {
+		t.Errorf("asked %+v", hub.asked)
 	}
 }
 

@@ -743,7 +743,7 @@ const (
 	// overviewPullsRefreshInterval is how often a visible Overview in the
 	// active window refetches its project's PRs, so merges made elsewhere
 	// show up.
-	overviewPullsRefreshInterval = 60 * time.Second
+	overviewPullsRefreshInterval = state.PullsRefreshInterval
 	// overviewPullsReshowMinAge is how old a project's last fetch must be for
 	// showing a pane anew to refetch, so clicking through threads does not
 	// run gh for each.

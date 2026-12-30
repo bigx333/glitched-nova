@@ -428,6 +428,17 @@ func pullScenes() []mobileScene {
 		}
 		scene("linked", "", linked(false))
 		scene("linked-closed", "", linked(true))
+		scene("linked-lacking", "", func(g *mobileGallery) {
+			g.st.Pulls, g.st.IssueStates, g.st.Issues = nil, nil, nil
+			g.st.Backend.(*phonePullHub).failFor = map[string]error{
+				g.st.Projects[0].ID: errors.New(protocol.RepoFolderMissing),
+				g.st.Projects[1].ID: errors.New("gh is signed out"),
+			}
+			for _, p := range g.st.Projects {
+				*g.st.ProjectPullsSync(p.ID) = state.ProjectPullsSync{}
+			}
+			g.sh.openPage(linkedPage, galWorking)
+		})
 		scene("linked-captain", "", func(g *mobileGallery) {
 			g.st.Pulls[1].LinkedThreadID = "far"
 			g.st.CaptainRosters = map[string][]protocol.Thread{galCaptain: {{ID: "far", Title: "Fix the relay benchmark"}}}
