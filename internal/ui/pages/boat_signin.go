@@ -79,6 +79,7 @@ func (ss *settingsPageState) startBoatSignIn(st *state.AppState, draft *sandboxC
 	pinned := pinBackendCall(st.Backend)
 	ss.boatOAuthPinnedCall = pinned
 	ss.BoatOAuthBusy.Set(true)
+	st.EndSignIn = func() { ss.endBoatSignIn("") }
 	ss.BoatOAuthStatusErr.Set("")
 	bindLocal := st.Window() != nil
 	var listener *boatLocalOAuthListener

@@ -75,27 +75,9 @@ func poolProviderName(p protocol.PoolProvider) string {
 	return "Claude"
 }
 
-// poolCall asks the hub on screen, and shows busyKey as busy meanwhile. After
-// a switch to another hub the call doesn't go there, as it can carry a key or a
-// sign-in, and done isn't called.
-func poolCall(st *state.AppState, ps *accountPoolState, busyKey string, call func(ctx context.Context, hub state.Backend) error, done func(error)) {
-	hub, epoch := st.PinHub(), st.HubEpoch()
-	if busyKey != "" {
-		ps.Busy.Set(busyKey)
-	}
-	runRPC(st, func(ctx context.Context) error { return call(ctx, hub) }, func(err error) {
-		if busyKey != "" && ps.Busy.Peek() == busyKey {
-			ps.Busy.Set("")
-		}
-		if done != nil && st.HubEpoch() == epoch {
-			done(err)
-		}
-	})
-}
-
-func refreshPoolStatus(st *state.AppState, ps *accountPoolState, busyKey string, onDone func(error)) {
+func refreshPoolStatus(st *state.AppState, onDone func(error)) {
 	var res protocol.PoolStatus
-	poolCall(st, ps, busyKey, func(ctx context.Context, hub state.Backend) error {
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPoolStatus, nil, &res)
 	}, func(err error) {
 		if err == nil {
@@ -108,13 +90,17 @@ func refreshPoolStatus(st *state.AppState, ps *accountPoolState, busyKey string,
 }
 
 func poolAction(st *state.AppState, ps *accountPoolState, busyKey, failTitle string, call func(ctx context.Context, hub state.Backend) error, onOK func()) {
-	poolCall(st, ps, busyKey, call, func(err error) {
+	ps.Busy.Set(busyKey)
+	hubRPC(st, 0, call, func(err error) {
+		if ps.Busy.Peek() == busyKey {
+			ps.Busy.Set("")
+		}
 		if err != nil {
 			st.PushToast(state.ToastError, failTitle, err.Error())
 		} else if onOK != nil {
 			onOK()
 		}
-		refreshPoolStatus(st, ps, "", nil)
+		refreshPoolStatus(st, nil)
 	})
 }
 
@@ -157,7 +143,7 @@ func (p *Pages) renderSettingsAccountPool(st *state.AppState, q func() string, p
 	ps := &p.Settings.Pool
 	c := ui.Current()
 	if st.PoolStatus == nil {
-		refreshPoolStatus(st, ps, "", nil)
+		refreshPoolStatus(st, nil)
 	}
 
 	ui.Dynamic(func() {
@@ -196,7 +182,9 @@ func (p *Pages) renderSettingsAccountPool(st *state.AppState, q func() string, p
 
 func poolRefreshAll(st *state.AppState, ps *accountPoolState) {
 	if st.PoolStatus == nil {
-		refreshPoolStatus(st, ps, "refresh-all", func(err error) {
+		ps.Busy.Set("refresh-all")
+		refreshPoolStatus(st, func(err error) {
+			ps.Busy.Set("")
 			if err != nil {
 				st.PushToast(state.ToastError, "Could not load the account pool", err.Error())
 			}
@@ -421,9 +409,11 @@ func poolStartLogin(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 	pid := string(prov)
 	if prov == protocol.PoolProviderClaude {
 		var res protocol.PoolClaudeLoginStartResult
-		poolCall(st, ps, "login-"+pid, func(ctx context.Context, hub state.Backend) error {
+		ps.Busy.Set("login-" + pid)
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 			return hub.Call(ctx, protocol.MethodPoolLoginClaudeStart, nil, &res)
 		}, func(err error) {
+			ps.Busy.Set("")
 			if err != nil {
 				st.PushToast(state.ToastError, "Could not start the Claude sign-in", err.Error())
 				return
@@ -435,9 +425,11 @@ func poolStartLogin(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 		return
 	}
 	var res protocol.PoolCodexLoginStartResult
-	poolCall(st, ps, "login-"+pid, func(ctx context.Context, hub state.Backend) error {
+	ps.Busy.Set("login-" + pid)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPoolLoginCodexStart, nil, &res)
 	}, func(err error) {
+		ps.Busy.Set("")
 		if err != nil {
 			st.PushToast(state.ToastError, "Could not start the Codex sign-in", err.Error())
 			return
@@ -623,7 +615,7 @@ func poolCodexWaitingText(login protocol.PoolCodexLoginStartResult, now time.Tim
 
 func poolPollCodex(st *state.AppState, ps *accountPoolState, session string) {
 	var res protocol.PoolCodexLoginPollResult
-	poolCall(st, ps, "", func(ctx context.Context, hub state.Backend) error {
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPoolLoginCodexPoll, protocol.PoolCodexLoginPollParams{SessionID: session}, &res)
 	}, func(err error) {
 		if ps.CodexLogin.Peek().SessionID != session {
@@ -640,7 +632,7 @@ func poolPollCodex(st *state.AppState, ps *accountPoolState, session string) {
 				label = res.Account.Label
 			}
 			st.PushToast(state.ToastSuccess, "Codex account added", label)
-			refreshPoolStatus(st, ps, "", nil)
+			refreshPoolStatus(st, nil)
 		case protocol.PoolLoginError:
 			ps.CodexLogin.Set(protocol.PoolCodexLoginStartResult{})
 			ps.CodexMessage.Set(nonEmpty(res.Message, "Codex sign-in failed."))
@@ -655,7 +647,7 @@ func poolCancelCodex(st *state.AppState, ps *accountPoolState) {
 	if session == "" {
 		return
 	}
-	poolCall(st, ps, "", func(ctx context.Context, hub state.Backend) error {
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPoolLoginCodexCancel, protocol.PoolCodexLoginCancelParams{SessionID: session}, nil)
 	}, nil)
 }

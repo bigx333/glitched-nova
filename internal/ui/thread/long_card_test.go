@@ -30,6 +30,8 @@ func TestLongCardKeepsItsButtonsInView(t *testing.T) {
 		"permission": {protocol.RuntimeRequest{Kind: protocol.RequestKindPermission, Title: "Run it", ToolName: "Bash", Command: long}, []string{"Deny", "Allow", "Minimize"}},
 		"question":   {protocol.RuntimeRequest{Kind: protocol.RequestKindClarify, Title: "Which", Description: long, Questions: []protocol.ClarifyQuestion{{ID: "q", Prompt: "Which one?", Options: options}}}, []string{"Dismiss", "Confirm", "Minimize"}},
 		"variables":  {protocol.RuntimeRequest{Kind: protocol.RequestKindEnvRequest, Title: "Keys", EnvFields: fields}, []string{"Later", "Save to Thread", "Minimize"}},
+		"a file": {protocol.RuntimeRequest{Kind: protocol.RequestKindEnvRequest, Title: "Keys", EnvFields: fields, EnvFile: ".env.local"},
+			[]string{"Later", "Save to Thread", "Minimize", state.SecretNote(protocol.RuntimeRequest{EnvFile: ".env.local"}, false)}},
 	} {
 		st := state.NewAppState(nil)
 		st.Sound.SetMuted(true)
@@ -51,6 +53,14 @@ func TestLongCardKeepsItsButtonsInView(t *testing.T) {
 			r, ok := tt.Find(button)
 			if !ok || r.Y < 80 || r.Y+r.H > 600 {
 				t.Errorf("%s: %s is at %+v, %v", name, button, r, ok)
+			}
+		}
+		// Who can read the file stands by the buttons, not among the fields.
+		if c.req.EnvFile != "" {
+			note, _ := tt.Find(state.SecretNote(c.req, false))
+			save, _ := tt.Find("Save to Thread")
+			if gap := save.Y - note.Y - note.H; gap < 0 || gap > 24 {
+				t.Errorf("the note at %+v is not right above the buttons at %+v", note, save)
 			}
 		}
 	}

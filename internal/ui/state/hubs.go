@@ -270,6 +270,11 @@ func (s *AppState) ResetForHubSwitch() {
 	if s.OnThreadGone != nil {
 		s.OnThreadGone("")
 	}
+	if end := s.EndSignIn; end != nil {
+		s.EndSignIn = nil
+		end()
+	}
+	s.Sidebar.SettingsSearch = ""
 
 	s.ClosedTabs = nil
 	s.Tabs = nil

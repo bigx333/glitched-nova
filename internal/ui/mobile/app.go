@@ -128,6 +128,7 @@ type Shell struct {
 	UserMarkdown      state.UserMarkdownCache
 	EnvDrafts         map[string]*string
 	EnvRevealed       map[string]bool
+	takeoverHub       uint64 // the hub (HubEpoch) that all these are of
 
 	// Inbox search, activity bucket, scroll, and pull-to-refresh.
 	SearchQuery    string
@@ -589,6 +590,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	ui.Watch(func() uint64 {
 		return st.TrackAll() + s.track()
 	}, func(_, _ uint64) {
+		s.leaveTakeovers(st)
 		for tid := range s.TakeoverMinimized {
 			if len(st.RequestsShownIn(tid)) == 0 {
 				delete(s.TakeoverMinimized, tid)

@@ -83,6 +83,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			})
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {
+				hub       uint64
 				reqID     string
 				kind      protocol.RuntimeRequestKind
 				minimized bool
@@ -97,6 +98,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 					return takeoverKey{}
 				}
 				return takeoverKey{
+					hub:       st.HubEpoch(),
 					reqID:     pendingReqs[activeIdx].Key(),
 					kind:      pendingReqs[activeIdx].Kind,
 					minimized: s.TakeoverMinimized[threadID],
