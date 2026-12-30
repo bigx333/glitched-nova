@@ -427,11 +427,7 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		return protocol.Host{}, errors.New("hosts: cannot register host with reserved local ID")
 	}
 
-	isNew, err := m.mayAdd(ctx, h.ID)
-	if err != nil {
-		return protocol.Host{}, err
-	}
-	saved, err := m.saveHost(ctx, h)
+	saved, err := m.addHost(ctx, h, strings.TrimSpace(params.Token))
 	if err != nil {
 		return protocol.Host{}, err
 	}
@@ -440,15 +436,6 @@ func (m *Manager) AddHost(ctx context.Context, params protocol.HostAddParams) (p
 		m.mu.Lock()
 		m.unpinnedAutoIDs[saved.ID] = true
 		m.mu.Unlock()
-	}
-
-	if tok := strings.TrimSpace(params.Token); tok != "" || len(params.ExtraHeaders) > 0 || h.TokenHeader != "" {
-		if err := m.saveSecret(saved.ID, tok, params.ExtraHeaders, h.TokenHeader); err != nil {
-			if isNew {
-				_ = m.deleteHost(ctx, saved.ID)
-			}
-			return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
-		}
 	}
 
 	m.emitHostHint(protocol.HintInsert, saved.ID)
@@ -461,16 +448,24 @@ var errManagedToken = errors.New("hosts: the hub manages the access token of thi
 
 func hasManagedToken(h protocol.Host) bool { return h.Sandbox != nil && h.Sandbox.SandboxID != "" }
 
-// mayAdd reports whether id is new, and refuses the ID of a sandbox.
-func (m *Manager) mayAdd(ctx context.Context, id string) (isNew bool, err error) {
-	existing, err := m.loadHost(ctx, id)
-	if errors.Is(err, ErrHostNotFound) {
-		return true, nil
+// addHost saves a machine and its token. It keeps no new machine without the
+// token, and doesn't replace a sandbox.
+func (m *Manager) addHost(ctx context.Context, h protocol.Host, token string) (protocol.Host, error) {
+	before, lookErr := m.loadHost(ctx, h.ID)
+	if lookErr == nil && hasManagedToken(before) {
+		return protocol.Host{}, errManagedToken
 	}
-	if err == nil && hasManagedToken(existing) {
-		err = errManagedToken
+	saved, err := m.saveHost(ctx, h)
+	if err != nil || token == "" && len(h.ExtraHeaders) == 0 && h.TokenHeader == "" {
+		return saved, err
 	}
-	return false, err
+	if err = m.saveSecret(saved.ID, token, h.ExtraHeaders, h.TokenHeader); err != nil {
+		if errors.Is(lookErr, ErrHostNotFound) {
+			_ = m.deleteHost(ctx, saved.ID)
+		}
+		return protocol.Host{}, fmt.Errorf("hosts: save secret: %w", err)
+	}
+	return saved, nil
 }
 
 // UpdateHost applies partial updates to an existing persisted remote host.
@@ -1694,22 +1689,12 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 		LastSeenAt:      &now,
 	}
 
-	isNew, err := m.mayAdd(ctx, h.ID)
-	if err != nil {
-		return protocol.Host{}, "", err
-	}
-	saved, err := m.saveHost(ctx, h)
+	saved, err := m.addHost(ctx, h, redeemRes.Token)
 	if err != nil {
 		return protocol.Host{}, "", err
 	}
 	if health.HostID != "" || redeemRes.HostID != "" {
 		m.pinHostID(saved.ID, firstNonEmpty(redeemRes.HostID, health.HostID))
-	}
-	if err := m.saveSecret(saved.ID, redeemRes.Token, nil, ""); err != nil {
-		if isNew {
-			_ = m.deleteHost(ctx, saved.ID)
-		}
-		return protocol.Host{}, "", fmt.Errorf("hosts: save paired token: %w", err)
 	}
 
 	m.emitHostHint(protocol.HintInsert, saved.ID)

@@ -69,12 +69,6 @@ func (b *tokenBox) stop() {
 	b.up = false
 }
 
-func (b *tokenBox) running() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.up
-}
-
 func (b *tokenBox) file() string {
 	tok, err := lifecycle.ReadToken(filepath.Join(b.dir, "remote-token"))
 	if err != nil {
@@ -108,7 +102,8 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 		b.staged = tok
 	}
 	token, launch := b.staged, b.launch
-	isLaunch := strings.Contains(params.Command, `nohup "$NOVAD_BIN" daemon`)
+	// A novad that runs with this token is kept, as in cmd/novad's takeOver.
+	isLaunch := strings.Contains(params.Command, `nohup "$NOVAD_BIN" daemon`) && !(b.up && b.file() == token)
 	if isLaunch {
 		b.given = append(b.given, token)
 	}
@@ -121,11 +116,7 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 			run()
 		}
 	}
-	res, err := b.mockSandboxAdapter.Exec(ctx, creds, id, params)
-	if strings.Contains(params.Command, "echo nova-novad-ready") && b.running() {
-		res.Stdout = "nova-novad-ready\n"
-	}
-	return res, err
+	return b.mockSandboxAdapter.Exec(ctx, creds, id, params)
 }
 
 func (b *tokenBox) onLaunch(f func(run func())) {
