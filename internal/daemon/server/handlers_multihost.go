@@ -333,11 +333,7 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if p.ForCrew {
 			// viaHub answers for agents on a VM.
 			res := protocol.HostListResult{Hosts: []protocol.Host{}}
-			own := s.agentSelf(ctx)
-			captainID := own.CaptainID
-			if own.Kind == protocol.ThreadKindCaptain {
-				captainID = own.ID
-			}
+			captainID := s.crewCaptainOf(ctx, s.agentSelf(ctx))
 			if captainID == "" {
 				return res, nil
 			}

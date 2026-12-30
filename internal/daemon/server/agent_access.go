@@ -134,14 +134,31 @@ func (s *Server) accessToSend(ctx context.Context, asked protocol.PermissionMode
 	return mode, err
 }
 
-func sameCrew(a, b protocol.Thread) bool {
-	if a.ID == b.ID {
-		return true
+// sameCrew reports whether own may direct target since both work in one crew, of
+// which either may be the Captain. Of a thread elsewhere only the ID is needed.
+func (s *Server) sameCrew(ctx context.Context, own, target protocol.Thread) bool {
+	mine := s.crewCaptainOf(ctx, own)
+	return mine != "" && (mine == target.ID || mine == s.crewCaptainOf(ctx, target))
+}
+
+// crewCaptainOf is the Captain in whose crew t works, or t if it is one. Only
+// here is it decided which record counts: the hub's link if there is one, which
+// gives no rights once the thread leaves. Its machine may not know of that yet,
+// and its start may still go on.
+func (s *Server) crewCaptainOf(ctx context.Context, t protocol.Thread) string {
+	if t.Kind == protocol.ThreadKindCaptain {
+		return t.ID
 	}
-	if a.CaptainID != "" && (a.CaptainID == b.CaptainID || a.CaptainID == b.ID) {
-		return true
+	link, err := s.store.LastCrewLink(ctx, t.ID)
+	if err == nil && !link.Leaving {
+		return link.CaptainID
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return ""
 	}
-	return b.CaptainID != "" && b.CaptainID == a.ID
+	if th, ok := s.launches.crewThread(t.ID); ok {
+		return th.CaptainID
+	}
+	return t.CaptainID
 }
 
 // recordedMode is the most that a thread on another machine may do, by what the
@@ -183,18 +200,15 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 	if targetID == "" || targetID == own.ID {
 		return nil
 	}
-	// Only the hub's own records say who is crew of whom.
-	mine := own.CaptainID
-	if own.Kind == protocol.ThreadKindCaptain {
-		mine = own.ID
-	} else if link, err := s.store.CrewLink(ctx, own.ID); err == nil {
-		mine = link.CaptainID // Crew on the hub of a Captain elsewhere.
+	target, err := s.store.GetThread(ctx, targetID)
+	if th, ok := s.launches.crewThread(targetID); ok { // Not started yet.
+		target, err = th, nil
 	}
-	if link, err := s.store.CrewLink(ctx, targetID); mine != "" && (mine == targetID || err == nil && link.CaptainID == mine) {
+	target.ID = targetID
+	if s.sameCrew(ctx, own, target) {
 		return nil
 	}
 	held := forbidden("thread %q may do more than you; ask the user to %s themselves", targetID, advice)
-	target, err := s.store.GetThread(ctx, targetID)
 	mode := protocol.PermissionMode("")
 	switch {
 	case err == nil && !s.isRemoteHost(target.HostID):
@@ -227,15 +241,23 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 			}
 		}
 	}
-	if own.ID != "" && sameCrew(own, target) {
-		return nil
-	}
 	top, _, ok := serverPermissionModeRank(s.agentCeiling(ctx))
 	want, _, known := serverPermissionModeRank(mode)
 	if !ok || !known || want > top {
 		return held
 	}
 	return nil
+}
+
+// mayEnd is mayDrive for stopping or archiving a thread, which its parent may do
+// too, whatever the thread may do itself.
+func (s *Server) mayEnd(ctx context.Context, targetID, advice string) error {
+	if own := s.agentSelf(ctx); own.ID != "" {
+		if t, err := s.store.GetThread(ctx, strings.TrimSpace(targetID)); err == nil && t.ParentThreadID == own.ID {
+			return nil
+		}
+	}
+	return s.mayDrive(ctx, targetID, advice)
 }
 
 // mayReport is mayDrive for messages, which a thread may also send up to the
@@ -385,6 +407,24 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 			p.RunID = msg.RunID
 		}
 		held = p
+	case protocol.MethodThreadArchive:
+		p, err := decodeParams[protocol.ThreadToggleParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		return req, s.mayEnd(ctx, p.ID, "archive it")
+	case protocol.MethodThreadStop:
+		p, err := decodeParams[protocol.ThreadStopParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		return req, s.mayEnd(ctx, p.ThreadID, "stop it")
+	case protocol.MethodSubagentStop:
+		p, err := decodeParams[protocol.SubagentStopParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		return req, s.mayEnd(ctx, p.ParentThreadID, "stop its subagents")
 	case protocol.MethodCaptainCrewAdd:
 		return req, s.holdCrewAdd(ctx, req)
 	default:
