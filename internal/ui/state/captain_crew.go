@@ -210,7 +210,9 @@ func (s *AppState) AllCrew() []protocol.Thread {
 // TellsRunEnd returns the title of the notification for the end of a run. ok is
 // false if the user gets neither that nor a sound.
 func (s *AppState) TellsRunEnd(threadID string, status protocol.RunStatus) (title string, ok bool) {
-	crew := slices.ContainsFunc(s.AllCrew(), func(th protocol.Thread) bool { return th.ID == threadID })
+	// Only for a completed run does it matter whether it is crew.
+	crew := status == protocol.RunStatusCompleted &&
+		slices.ContainsFunc(s.AllCrew(), func(th protocol.Thread) bool { return th.ID == threadID })
 	return notice.RunEnd(status, crew)
 }
 
