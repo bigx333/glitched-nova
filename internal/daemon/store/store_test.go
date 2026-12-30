@@ -660,6 +660,38 @@ func TestRunJournalBatchingTornTailShutdownAndLazyRead(t *testing.T) {
 	}
 }
 
+// The last entry is found without what comes before it, whatever its length.
+func TestLastJournalEntry(t *testing.T) {
+	entry := func(seq, length int) string {
+		return fmt.Sprintf("{\"seq\":%d,\"kind\":\"done\",\"data\":%q}\n", seq, strings.Repeat("x", length))
+	}
+	big := entry(2, 300*1024)
+	for name, tc := range map[string]struct {
+		whole, torn string
+		seq         int64
+	}{
+		"empty":                   {},
+		"only a torn line":        {torn: `{"seq":1,"da`},
+		"one entry":               {whole: entry(1, 5), seq: 1},
+		"a long entry":            {whole: entry(1, 5) + big, seq: 2},
+		"after what is not JSON":  {whole: "\x00\x00\n" + entry(3, 5), seq: 3},
+		"torn after a long entry": {whole: entry(1, 5) + big, torn: big[:200*1024], seq: 2},
+		"entry without its end":   {whole: entry(1, 5), torn: strings.TrimSuffix(entry(2, 5), "\n"), seq: 1},
+		"zeros after a crash":     {whole: entry(1, 5), torn: "\x00\x00\n\x00", seq: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "thr_1.jsonl")
+			if err := os.WriteFile(path, []byte(tc.whole+tc.torn), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			last, end, size, err := lastJournalEntry(path)
+			if err != nil || last.Seq != tc.seq || end != int64(len(tc.whole)) || size != int64(len(tc.whole+tc.torn)) {
+				t.Errorf("got entry %d, end %d of %d, %v; want entry %d, end %d", last.Seq, end, size, err, tc.seq, len(tc.whole))
+			}
+		})
+	}
+}
+
 func TestProjectsReposSetupsEnvVarsWorktrees(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
@@ -830,10 +862,10 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 
 	// Threads + Filtering + Bulk Ops.
 	t1, err := s.CreateThread(ctx, protocol.ThreadCreateParams{
-		ProjectID: proj.ID,
-		FolderID:  f1.ID,
-		Tags:      []string{tagBug.ID},
-		Title:     "Fix SQLite WAL locking",
+		ProjectID:  proj.ID,
+		FolderID:   f1.ID,
+		Tags:       []string{tagBug.ID},
+		Title:      "Fix SQLite WAL locking",
 		BaseBranch: "fix/wal",
 	})
 	if err != nil {

@@ -350,72 +350,60 @@ func (j *RunJournal) ensureThreadStateLocked(threadID, path string) (*threadJour
 	return tb, nil
 }
 
-// repairTornTailOnDisk scans path for valid complete JSONL lines, updates tb.nextSeq
-// and tb.fileOffset, and truncates any incomplete/corrupt trailing bytes so future
-// appends always start on a clean line boundary.
+// repairTornTailOnDisk updates tb.nextSeq and tb.fileOffset from the last entry
+// in path, and truncates incomplete or corrupt bytes after it so future appends
+// always start on a clean line boundary.
 func repairTornTailOnDisk(path string, tb *threadJournalBuffer) error {
-	f, err := os.Open(path)
+	last, end, size, err := lastJournalEntry(path)
 	if err != nil {
-		return fmt.Errorf("journal: open %s: %w", path, err)
+		return err
 	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return fmt.Errorf("journal: stat %s: %w", path, err)
-	}
-	fileSize := info.Size()
-
-	var validOffset int64
-	var lastSeq int64
-	var needsTruncate bool
-
-	reader := bufio.NewReaderSize(f, 64*1024)
-	for {
-		line, rErr := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			endedWithNL := line[len(line)-1] == '\n'
-			trimmed := bytes.TrimSpace(line)
-			if len(trimmed) == 0 {
-				if endedWithNL {
-					validOffset += int64(len(line))
-				} else {
-					needsTruncate = true
-					break
-				}
-			} else {
-				var entry JournalEntry
-				if uErr := json.Unmarshal(trimmed, &entry); uErr != nil || !endedWithNL {
-					needsTruncate = true
-					break
-				}
-				validOffset += int64(len(line))
-				if entry.Seq > lastSeq {
-					lastSeq = entry.Seq
-				}
-			}
-		}
-		if rErr != nil {
-			if errors.Is(rErr, io.EOF) {
-				break
-			}
-			_ = f.Close()
-			return fmt.Errorf("journal: scan %s: %w", path, rErr)
-		}
-	}
-	_ = f.Close()
-
-	if needsTruncate && validOffset < fileSize {
-		if err := os.Truncate(path, validOffset); err != nil {
+	if end < size {
+		if err := os.Truncate(path, end); err != nil {
 			return fmt.Errorf("journal: truncate torn tail %s: %w", path, err)
 		}
-		tb.fileOffset = validOffset
-	} else {
-		tb.fileOffset = fileSize
 	}
-	if lastSeq > tb.nextSeq {
-		tb.nextSeq = lastSeq
-	}
+	tb.fileOffset = end
+	tb.nextSeq = max(tb.nextSeq, last.Seq)
 	return nil
+}
+
+// lastJournalEntry returns the last complete entry in path, where it ends, and
+// the size of the file. It reads backwards from the end: a journal can have
+// gigabytes, and every start of the daemon looks at all of them.
+func lastJournalEntry(path string) (last JournalEntry, end, size int64, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return last, 0, 0, fmt.Errorf("journal: open %s: %w", path, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return last, 0, 0, fmt.Errorf("journal: stat %s: %w", path, err)
+	}
+	size = info.Size()
+	for end = size; end > 0; {
+		// The line that ends at end, with a chunk before it twice as large each time.
+		var line []byte
+		start := end
+		for chunk := int64(64 * 1024); start > 0; chunk *= 2 {
+			start = max(0, end-chunk)
+			line = make([]byte, end-start)
+			if _, err := f.ReadAt(line, start); err != nil {
+				return last, 0, 0, fmt.Errorf("journal: read %s: %w", path, err)
+			}
+			if i := bytes.LastIndexByte(line[:len(line)-1], '\n'); i >= 0 {
+				start += int64(i) + 1
+				line = line[i+1:]
+				break
+			}
+		}
+		if line[len(line)-1] == '\n' && json.Unmarshal(line, &last) == nil {
+			return last, end, size, nil
+		}
+		last, end = JournalEntry{}, start
+	}
+	return last, 0, size, nil
 }
 
 func (j *RunJournal) flushThreadLocked(path string, tb *threadJournalBuffer) error {
@@ -801,32 +789,19 @@ func (j *RunJournal) InspectThread(threadID string) (JournalStatus, error) {
 	if err != nil {
 		return JournalStatus{}, err
 	}
-	info, statErr := os.Stat(path)
-	if errors.Is(statErr, os.ErrNotExist) {
-		return JournalStatus{
-			Exists:           false,
-			GracefulShutdown: j.HasShutdownMarker(threadID),
-		}, nil
+	st := JournalStatus{GracefulShutdown: j.HasShutdownMarker(threadID)}
+	if err := j.Flush(threadID); err != nil {
+		return JournalStatus{}, err
 	}
-	if statErr != nil {
-		return JournalStatus{}, statErr
+	last, end, size, err := lastJournalEntry(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return st, nil
 	}
-
-	entries, hadTornTail, err := j.ReadEntries(threadID, 0)
 	if err != nil {
 		return JournalStatus{}, err
 	}
-	st := JournalStatus{
-		Exists:           true,
-		GracefulShutdown: j.HasShutdownMarker(threadID),
-		HadTornTail:      hadTornTail,
-		FileSize:         info.Size(),
-	}
-	if len(entries) > 0 {
-		last := entries[len(entries)-1]
-		st.LastSeq = last.Seq
-		st.EndedWithDone = last.Kind == JournalKindDone
-	}
+	st.Exists, st.FileSize, st.HadTornTail = true, size, end < size
+	st.LastSeq, st.EndedWithDone = last.Seq, last.Kind == JournalKindDone
 	return st, nil
 }
 
