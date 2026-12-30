@@ -135,3 +135,9 @@ func (s *AppState) crewRequestLabel(th protocol.Thread) string {
 	}
 	return label
 }
+
+// CaptainStandsFor reports whether a Captain needs the user in place of the
+// crew thread threadID, whose requests its chat shows.
+func (s *AppState) CaptainStandsFor(threadID string) bool {
+	return len(s.PendingRequestsFor(threadID)) > 0 && s.requestCaptain(threadID) != ""
+}

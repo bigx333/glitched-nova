@@ -68,7 +68,7 @@ func (s *AppState) AttentionThreads() []protocol.Thread {
 			continue
 		}
 		seen[th.ID] = true
-		if len(s.PendingRequestsFor(th.ID)) > 0 && s.requestCaptain(th.ID) != "" {
+		if s.CaptainStandsFor(th.ID) {
 			continue
 		}
 		if s.NeedsYou(th) {

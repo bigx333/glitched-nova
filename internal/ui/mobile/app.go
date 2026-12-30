@@ -58,6 +58,7 @@ type Shell struct {
 	NewSandboxSheetOpen bool
 	NewCaptainSheetOpen bool
 	SnoozeSheetOpen     bool
+	NeedsYouSheetOpen   bool
 	CLIUpdateSheetOpen  bool
 	VisualSheetOpen     bool
 
@@ -288,6 +289,7 @@ type Shell struct {
 	newSandboxSheetSig *ui.Signal[bool]
 	newCaptainSheetSig *ui.Signal[bool]
 	snoozeSheetSig     *ui.Signal[bool]
+	needsYouSheetSig   *ui.Signal[bool]
 	cliUpdateSheetSig  *ui.Signal[bool]
 	visualSheetSig     *ui.Signal[bool]
 	projectInitGitSig  *ui.Signal[bool]
@@ -552,6 +554,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.snoozeSheetSig == nil {
 		s.snoozeSheetSig = ui.NewSignal(s.SnoozeSheetOpen)
 	}
+	if s.needsYouSheetSig == nil {
+		s.needsYouSheetSig = ui.NewSignal(s.NeedsYouSheetOpen)
+	}
 	if s.cliUpdateSheetSig == nil {
 		s.cliUpdateSheetSig = ui.NewSignal(s.CLIUpdateSheetOpen)
 	}
@@ -652,6 +657,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.newSandboxSheetSig, s.NewSandboxSheetOpen)
 	syncSig(s.newCaptainSheetSig, s.NewCaptainSheetOpen)
 	syncSig(s.snoozeSheetSig, s.SnoozeSheetOpen)
+	syncSig(s.needsYouSheetSig, s.NeedsYouSheetOpen)
 	syncSig(s.visualSheetSig, s.VisualSheetOpen)
 	syncSig(s.projectInitGitSig, s.ProjectInitGit)
 
@@ -762,6 +768,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchBool(s.newSandboxSheetSig, &s.NewSandboxSheetOpen)
 	watchBool(s.newCaptainSheetSig, &s.NewCaptainSheetOpen)
 	watchBool(s.snoozeSheetSig, &s.SnoozeSheetOpen)
+	watchBool(s.needsYouSheetSig, &s.NeedsYouSheetOpen)
 	watchBool(s.projectInitGitSig, &s.ProjectInitGit)
 
 	ui.Watch(s.visualSheetSig.Get, func(v, _ bool) {
@@ -1004,6 +1011,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	renderNewSandboxSheet(st, s)
 	renderNewCaptainSheet(st, s)
 	renderSnoozeSheet(st, s)
+	renderNeedsYouSheet(st, s)
 	renderCLIUpdateSheet(st, s)
 	renderMobileVisualSheet(st, s)
 	if st.VisualRuntime != nil {
@@ -1105,6 +1113,11 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		return tabTitles[tab]
 	}
 
+	// What the title and the trailing controls leave of the bar.
+	bar, trailing := ui.Current().Size(), ui.NewSignal(float32(0))
+	usageRoom := func() float32 {
+		return bar.Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, tabTitles[TabAgents]) - trailing.Get()
+	}
 	navBar("mobile-top-header", titleFn, func() {
 		showNewBtn := func() bool {
 			_ = s.track()
@@ -1124,16 +1137,19 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 				s.touch()
 			})
 		}, func() {
-			ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				theme.AppLogo(24)
+			ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, usageRoom) }, func() {
+				ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					theme.AppLogo(24)
+				})
 			})
 		})
 	}, func() {
-		ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
+		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			renderHubStatusPill(st, s)
 		})
+		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
 
 	ui.Box().Key("mobile-tab-content").
@@ -1161,6 +1177,12 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			})
 		})
 
+	// A chat has the bar above its card.
+	ui.Show(func() bool {
+		_ = s.track()
+		_ = st.Track(state.DomainThreads)
+		return s.activeTabSig.Get() != TabChat || s.chatTabThreadID(st) == ""
+	}, func() { needsYouBar(st, s) })
 	tabBar(st, s)
 }
 
@@ -1168,27 +1190,32 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 // leaves room for the title.
 const navSideMax float32 = 116
 
+// navPad is at the ends of a nav bar and navGap between its slots.
+const navPad, navGap float32 = 6, 8
+
+func navTextWidth(s TextStyle, text string) float32 {
+	spec := typeScale[s]
+	return ui.ShapeText(text, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), 0).Width
+}
+
 // navBar builds the bar at the top of a screen: the screen surface, a
 // single-line title between the leading and trailing slots, and one hairline
 // toward the content. A title that fits is centered on the screen; a longer
 // one takes the room between the slots.
 func navBar(key string, title func() string, leading, trailing func()) {
 	c := ui.Current()
-	const pad, gap = 6, 8
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Background(func() style.Color { return theme.Current().Panel }), style.NoShrink(true)).Role(ui.RoleGroup).Children(func() {
 		var left, right, lead, trail ui.Element
-		spec := typeScale[NavTitle]
 		sideMin := func() float32 {
-			t := title()
-			titleW := ui.ShapeText(t, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), 0).Width
+			titleW := navTextWidth(NavTitle, title())
 			barW := c.Size().Get().Width
 			side := max(lead.Size().Get().Width, trail.Size().Get().Width)
-			if side > 0 && 2*(side+pad+gap)+titleW <= barW {
+			if side > 0 && 2*(side+navPad+navGap)+titleW <= barW {
 				return side
 			}
 			return 0
 		}
-		ui.Row().Style(style.Width(style.Fill), style.Height(NavBarHeight), style.Align(style.Center), style.Padding(0, pad, 0, pad), style.Gap(gap)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(NavBarHeight), style.Align(style.Center), style.Padding(0, navPad), style.Gap(navGap)).Children(func() {
 			left = ui.Row().Style(style.NoShrink(true), style.MinWidth(sideMin)).Children(func() {
 				lead = ui.Row().Style(style.Align(style.Center)).Children(leading)
 			})
@@ -1980,6 +2007,9 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			top, offset := false, float32(12)
 			if st.IsRemoteHub() || st.Connection == state.ConnConnected {
 				top, offset = s.toastPlace()
+				if !top && len(attentionThreads(st)) > 0 {
+					offset += needsYouBarHeight
+				}
 			}
 			attrs := []style.Attr{
 				style.Position(style.Absolute),
@@ -2071,7 +2101,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
-		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
 }
 

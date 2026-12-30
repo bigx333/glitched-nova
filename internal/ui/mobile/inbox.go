@@ -69,7 +69,7 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 						ReturnKey(ui.ReturnSearch).
 						Label("Search threads")
 
-					// Activity filter buckets (normal threads only; Captains stay untouched on Agents tab)
+					// Activity filter buckets (Captains only while they need the user)
 					ui.Dynamic(func() {
 						_ = s.track()
 						_ = s.searchQuerySig.Get()
@@ -114,20 +114,29 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 							}
 
 							if bucket == bucketInbox {
-								var needsInput, ready []protocol.Thread
+								var needsYou, ready []protocol.Thread
+								byID := make(map[string]protocol.Thread, len(items))
 								for _, th := range items {
-									if threadNeedsYou(st, th) {
-										needsInput = append(needsInput, th)
-									} else {
+									byID[th.ID] = th
+								}
+								// In the order of the Needs you list.
+								for _, th := range st.AttentionThreads() {
+									if _, ok := byID[th.ID]; ok {
+										needsYou = append(needsYou, th)
+										delete(byID, th.ID)
+									}
+								}
+								for _, th := range items {
+									if _, ok := byID[th.ID]; ok {
 										ready = append(ready, th)
 									}
 								}
-								if len(needsInput) > 0 {
-									section("inbox-sec-active", "Needs your input", needsInput)
+								if len(needsYou) > 0 {
+									section("inbox-sec-active", "Needs you", needsYou)
 								}
 								if len(ready) > 0 {
 									title := "Inbox"
-									if len(needsInput) > 0 {
+									if len(needsYou) > 0 {
 										title = "Ready"
 									}
 									section("inbox-sec-recent", title, ready)
@@ -249,6 +258,12 @@ var archiveSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg"
 func renderThreadSwipeRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, bucket string) {
 	threadID := th.ID
 	title := threadDisplayTitle(th)
+	if st.IsCaptain(th) {
+		// A Captain is not settled, snoozed or archived from here.
+		RowSeparator(ScreenMargin + IconRow + rowGap)
+		renderThreadRow(st, s, p, th, title, true, nil)
+		return
+	}
 	needsYou := threadNeedsYou(st, th)
 	isSnoozedOrSettled := bucket == bucketSnoozed || bucket == bucketSettled
 
@@ -616,11 +631,11 @@ func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time
 	if th.Archived || th.ArchivedAt != nil {
 		return "", false
 	}
-	// Activity buckets affect ONLY normal threads; Captains remain untouched.
-	if th.Kind == protocol.ThreadKindCaptain {
-		return "", false
+	if st.CaptainStandsFor(th.ID) {
+		return bucketWorking, true
 	}
-	if threadNeedsYou(st, th) {
+	// Of the Captains, inboxThreads has only those that need the user.
+	if st.IsCaptain(th) || threadNeedsYou(st, th) {
 		return bucketInbox, true
 	}
 	if threadRunning(th) {
@@ -641,7 +656,7 @@ func countActivityBuckets(st *state.AppState, query string, now time.Time) activ
 		return counts
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	for _, th := range st.Threads {
+	for _, th := range inboxThreads(st) {
 		if q != "" && !threadMatchesQuery(st, th, q) {
 			continue
 		}
@@ -669,7 +684,7 @@ func filterBucketThreads(st *state.AppState, query, bucket string, now time.Time
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []protocol.Thread
-	for _, th := range st.Threads {
+	for _, th := range inboxThreads(st) {
 		if q != "" && !threadMatchesQuery(st, th, q) {
 			continue
 		}
@@ -759,7 +774,7 @@ func shortAgo(now, ts time.Time) string {
 }
 
 func threadNeedsYou(st *state.AppState, th protocol.Thread) bool {
-	return th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || (st != nil && len(st.PendingRequestsFor(th.ID)) > 0)
+	return st.NeedsYou(th)
 }
 
 func threadRunning(th protocol.Thread) bool {
