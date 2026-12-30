@@ -314,7 +314,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			q,
 			pal,
 			func() {
-				theme.Segmented(sandboxSleepSig, "Off", "5 min", "15 min", "30 min", "60 min").
+				setSegmented(sandboxSleepSig, "Off", "5 min", "15 min", "30 min", "60 min").
 					Key("set-sandbox-auto-sleep").
 					Label("Sandbox auto-sleep").
 					OnChange(func() {
@@ -336,7 +336,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 			q,
 			pal,
 			func() {
-				theme.Segmented(crewVMSig, "5", "10", "20", "40").
+				setSegmented(crewVMSig, "5", "10", "20", "40").
 					Key("set-crew-vm-limit").
 					Label("Crew VM limit").
 					OnChange(func() {
