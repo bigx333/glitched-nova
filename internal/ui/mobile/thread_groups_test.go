@@ -90,7 +90,7 @@ func TestAgentsAreInTheSidebarsOrder(t *testing.T) {
 	st.Threads[0].ProjectID, st.Threads[1].ProjectID = "p2", "p1"
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 1700)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "Active runs · Nova, 1, expanded", "Active runs · Relay, 1, expanded", "Active runs · Scratch, 2, expanded")
@@ -125,7 +125,7 @@ func TestInboxGroupsOnThePhone(t *testing.T) {
 	from := groupedPhone(groupedThreads())
 	st.Threads, st.Projects, st.Folders, st.Captains = from.Threads, from.Projects, from.Folders, nil
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 1700)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "Pinned", "Automations", "Nova · feat/x", "+12", "−3")

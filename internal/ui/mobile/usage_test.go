@@ -75,7 +75,7 @@ func usagePhone(t *testing.T, list ...protocol.ProviderRateLimits) (be *usageHub
 	st.Hosts = append(st.Hosts, usageHosts...)
 	sh = NewShell()
 	sh.ActiveTab = TabAgents
-	tt = newPhoneTester(st, sh)
+	tt = newPhoneTester(t, st, sh)
 	return be, st, sh, tt, func(d time.Duration) {
 		now = now.Add(d)
 		tt.Advance(d)

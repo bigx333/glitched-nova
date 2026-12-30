@@ -3,6 +3,7 @@ package mobile
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -11,6 +12,7 @@ import (
 
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // phonePage is a screen that the More tab lists, or that a thread opens. A page adds itself with
@@ -23,8 +25,9 @@ type phonePage struct {
 	Title string
 	Icon  string // SF Symbol name
 	Order int    // pages with a lower one come first
-	// InThread says that the page is about the thread named by its id. The
-	// menu of the thread opens it, and the More tab doesn't list it.
+	// InThread says that the page is about the thread named by its id, which
+	// may go on after a "?" or a ":". The menu of the thread opens it, and the
+	// More tab doesn't list it.
 	InThread bool
 	// Render builds the screen under the header. id is what openPage was
 	// given: "" for the page itself, or the item of it that is open.
@@ -39,6 +42,17 @@ type phonePage struct {
 
 // PageRef is a page of the More tab, and the item that is open on it.
 type PageRef struct{ Key, ID string }
+
+// thread is the thread that the page is about, or "".
+func (r PageRef) thread() string {
+	if p := findPage(r.Key); p == nil || !p.InThread {
+		return ""
+	}
+	if i := strings.IndexAny(r.ID, "?:"); i >= 0 {
+		return r.ID[:i]
+	}
+	return r.ID
+}
 
 var phonePages []phonePage
 
@@ -102,15 +116,29 @@ func renderMoreTab(st *state.AppState, s *Shell) {
 			Style(style.Width(style.Fill), style.Height(style.Fill)).
 			Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin), style.Gap(GroupGap)).Children(func() {
-					renderMoreList(s)
+					renderMoreList(st, s)
 				})
 			})
 	})
 }
 
-func renderMoreList(s *Shell) {
+func renderMoreList(st *state.AppState, s *Shell) {
 	row := func(key, title, icon string) {
-		GroupRow("more-"+key, GroupRowSpec{Leading: func() { IconTile(icon, nil) }, Title: title, Chevron: true}).OnClick(func() {
+		spec := GroupRowSpec{Leading: func() { IconTile(icon, nil) }, Title: title, Chevron: true}
+		open := func() string {
+			_ = st.Track(state.DomainData)
+			if n := st.OpenPullsCount(); key == pullsPage && n > 0 {
+				return strconv.Itoa(n)
+			}
+			return ""
+		}
+		spec.Trailing = func() { theme.Tabular(LabelBind(Meta, open, style.Color{})) }
+		GroupRow("more-"+key, spec).Label(func() string {
+			if n := open(); n != "" {
+				return title + ", " + n + " open"
+			}
+			return title
+		}).OnClick(func() {
 			mygo.Haptics.Selection()
 			s.openPage(key, "")
 		})

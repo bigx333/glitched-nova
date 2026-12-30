@@ -46,7 +46,7 @@ func TestMobileReplyActionLaunchesThenOpens(t *testing.T) {
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	sh.ActiveThreadID = "th-1"
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	if !tt.HasText("Review the diff") {
 		t.Fatalf("reply action button missing on the mobile reply; texts=%q", tt.Texts())
@@ -104,7 +104,7 @@ func TestMobileInlineReplyActionPills(t *testing.T) {
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	sh.ActiveThreadID = "th-1"
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	if _, ok := tt.Find("The fix is in. ￼"); !ok {
 		t.Fatalf("inline pill not in its bullet; texts=%q", tt.Texts())
@@ -170,7 +170,7 @@ func TestMobileChatTabRendersInlineReplyActionForLastThread(t *testing.T) {
 	sh.ActiveTab = TabChat
 	sh.LastThreadID = "th-1"
 	sh.ActiveThreadID = ""
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Run checks"); !ok {
 		t.Fatalf("inline reply action missing on mobile Chat tab with ActiveThreadID empty; texts=%q", tt.Texts())
@@ -189,7 +189,7 @@ func TestMobileInlineReplyActionOnDeletedMachineIsText(t *testing.T) {
 	messagesLoaded(st, sh, "kept")
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	sh.ActiveThreadID = "kept"
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Try it"); ok || !tt.HasText("Try it") {
 		t.Fatalf("button = %v; texts=%q", ok, tt.Texts())
 	}

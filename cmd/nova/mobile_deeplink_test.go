@@ -457,6 +457,17 @@ func TestMobileDeepLinksOpenPages(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{ID: "hub-1"}
 	sh := mobile.NewShell()
+	if !applyMobileDeepLink("nova://thread/th-1?hub=hub-1&message=m-7", st, sh) || sh.ActiveThreadID != "th-1" || st.PendingMessageJumpFor("th-1") != "m-7" {
+		t.Errorf("the message's link led to %q at %q", sh.ActiveThreadID, st.PendingMessageJumpFor("th-1"))
+	}
+	if applyMobileDeepLink("nova://thread/th-1?hub=hub-1", st, sh); st.PendingMessageJumpFor("th-1") != "" {
+		t.Error("the link to the thread leads to the message of the link before")
+	}
+	if applyMobileDeepLink("nova://thread/th-2?hub=hub-2#m-8", st, sh); sh.ActiveThreadID == "th-2" || st.PendingMessageJumpFor("th-2") != "" {
+		t.Error("another hub's message was opened")
+	}
+	st, sh = state.NewAppState(nil), mobile.NewShell()
+	st.ActiveHub = state.HubProfileView{ID: "hub-1"}
 	if !applyMobileDeepLink("nova://issue/i-1", st, sh) || sh.ActiveTab != mobile.TabIssues {
 		t.Errorf("the issue's link led to tab %d", sh.ActiveTab)
 	}

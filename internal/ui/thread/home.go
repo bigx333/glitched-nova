@@ -237,6 +237,11 @@ func HomeView(st *state.AppState) ui.Element {
 									ui.Dynamic(func() {
 										st.Track(state.DomainData, state.DomainThreads)
 										hostProjects := st.ProjectsForHost(cs.HostID.Get())
+										if step, ok := UnansweredStep(st, cs.HostID.Get(), threadRunCall(st)); ok && len(hostProjects) == 0 {
+											renderHomeStep(step)
+											renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
+											return
+										}
 										if len(hostProjects) == 0 {
 											renderHomeSetup(homeSetupSteps(st, cs))
 											return
@@ -403,6 +408,13 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	cs.initSignals()
 	norm := cs.launchHost(st, hostID)
 	cs.HostID.Set(norm)
+	if st.HostDisabled(hostID) {
+		where := "Choose where to run this."
+		if norm != "" || !cs.Captain {
+			where = "This now runs on " + st.HostDisplayName(norm) + "."
+		}
+		st.PushToast(state.ToastWarning, st.HostDisplayName(hostID)+" is disabled", where)
+	}
 	if len(cs.LinkedThreads.Peek()) > 0 {
 		cs.LinkedThreads.Update(func(prev []protocol.LinkedThreadRef) []protocol.LinkedThreadRef {
 			return slices.DeleteFunc(slices.Clone(prev), func(r protocol.LinkedThreadRef) bool {
@@ -819,7 +831,7 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 							localName := st.HostDisplayName("")
 							localSub := "This computer"
 							if st.IsRemoteHub() {
-								localSub = "Active VPS hub"
+								localSub = "Active hub"
 							}
 							m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(curHost)).OnClick(func() {
 								selectHomeHost(st, cs, "")
@@ -870,11 +882,8 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 								}
 							}
 						}
-						for _, h := range st.Hosts {
-							if cs.Captain || h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-								continue
-							}
-							machines = append(machines, h)
+						if !cs.Captain {
+							machines = st.LaunchMachines()
 						}
 
 						if len(machines) > 0 {
@@ -945,6 +954,9 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 				}
 				if !cs.RequireProject.Peek() || len(sn.hostProjects) > 0 {
 					m.Separator()
+				}
+				if step, ok := UnansweredStep(st, curHostID, threadRunCall(st)); ok && len(sn.hostProjects) == 0 {
+					m.Item(step.Title).Subtitle(step.Hint).OnClick(step.Do)
 				}
 				addProjLabel := "+ Add project…"
 				if !st.IsLocalMacHost(curHostID) && !st.IsCloudProviderHost(curHostID) {

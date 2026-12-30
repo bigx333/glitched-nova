@@ -25,10 +25,9 @@ import (
 const (
 	// maxDirtyTransferBytes caps total dirty patch + untracked file transfer size (16 MiB).
 	maxDirtyTransferBytes = 16 << 20
-	// maxHandoffMessages caps how many recent conversation messages are included in the preamble.
-	maxHandoffMessages = 40
-	// maxHandoffPreambleBytes caps the handoff context preamble text length.
-	maxHandoffPreambleBytes = 32 * 1024
+	// maxHandoffConversationBytes caps the conversation in the first message of
+	// the new thread. One message gets at most half of it.
+	maxHandoffConversationBytes = 32 * 1024
 )
 
 type dirtyUntrackedFile struct {
@@ -82,17 +81,13 @@ func MoveThreadToHost(
 	}
 
 	// 1. Resolve source thread metadata, source host, messages, and todos.
-	srcThread, srcHostID, srcClient, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID)
+	srcThread, srcHostID, srcClient, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID, params.SourceRunsIt)
 	if err != nil {
 		return protocol.ThreadMoveHostResult{}, err
 	}
 
 	if srcThread.Kind == protocol.ThreadKindCaptain && params.NoCaptain != nil {
 		return protocol.ThreadMoveHostResult{}, params.NoCaptain
-	}
-
-	if params.CaptainMode != "" {
-		srcThread.PermissionMode = params.CaptainMode
 	}
 
 	// Reject moving an actively running thread unless ForceStop is requested.
@@ -121,6 +116,8 @@ func MoveThreadToHost(
 		if targetClient == nil {
 			targetIsLocal = true
 			targetHostID = LocalHostIDAlias
+		} else if perr = checkTakesMoves(ctx, mgr, params.TargetHostID, targetClient); perr != nil {
+			return protocol.ThreadMoveHostResult{}, perr
 		}
 	}
 
@@ -195,9 +192,14 @@ func MoveThreadToHost(
 			return protocol.ThreadMoveHostResult{}, err
 		}
 	}
-	srcMessages, err := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
+	srcMessages, more, err := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
 	if err != nil {
 		return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: load source messages: %w", err)
+	}
+	if params.SourceRunsIt { // Still, or the messages may be of another machine.
+		if _, _, _, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID, true); err != nil {
+			return protocol.ThreadMoveHostResult{}, err
+		}
 	}
 	var snap *dirtySnapshot
 	if params.IncludeDirtyPatch && strings.TrimSpace(srcThread.WorktreePath) != "" {
@@ -220,21 +222,21 @@ func MoveThreadToHost(
 		targetThread       protocol.Thread
 		targetWorktreePath string
 		patchApplied       bool
+		left               string // What stays only in the old thread.
 	)
 
 	if targetIsLocal {
 		createParams := protocol.ThreadCreateParams{
-			HostID:         LocalHostIDAlias,
-			Kind:           srcThread.Kind,
-			ProjectID:      targetProjectID,
-			Title:          srcThread.Title,
-			ProviderID:     providerID,
-			ModelID:        modelID,
-			Effort:         srcThread.Effort,
-			PermissionMode: srcThread.PermissionMode,
-			WorktreeMode:   worktreeMode,
-			WorktreePath:   strings.TrimSpace(params.TargetPath),
-			BaseBranch:     baseBranch,
+			HostID:       LocalHostIDAlias,
+			Kind:         srcThread.Kind,
+			ProjectID:    targetProjectID,
+			Title:        srcThread.Title,
+			ProviderID:   providerID,
+			ModelID:      modelID,
+			Effort:       srcThread.Effort,
+			WorktreeMode: worktreeMode,
+			WorktreePath: strings.TrimSpace(params.TargetPath),
+			BaseBranch:   baseBranch,
 		}
 		if createParams.WorktreePath == "" {
 			if targetProjectID != "" {
@@ -266,6 +268,10 @@ func MoveThreadToHost(
 			}
 		}
 
+		// Only now: the user may have lowered it during the work above.
+		if createParams.PermissionMode, err = accessThere(ctx, localStore, mgr, params); err != nil {
+			return protocol.ThreadMoveHostResult{}, err
+		}
 		created, cerr := localStore.CreateThread(ctx, createParams)
 		if cerr != nil {
 			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: create local target thread: %w", cerr)
@@ -287,7 +293,12 @@ func MoveThreadToHost(
 			warnings = append(warnings, pWarns...)
 		}
 
-		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
+		conversation := ""
+		left = leftBehind(srcMessages, more, false)
+		if len(srcMessages) > 0 {
+			conversation = "The messages follow below."
+		}
+		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, conversation, left, params.IncludeDirtyPatch, patchApplied, warnings)
 		if _, merr := localStore.CreateMessage(ctx, protocol.Message{
 			ThreadID: targetThread.ID,
 			Role:     protocol.RoleSystem,
@@ -301,7 +312,7 @@ func MoveThreadToHost(
 				ThreadID:  targetThread.ID,
 				Role:      msg.Role,
 				Status:    firstNonEmpty(msg.Status, "complete"),
-				Text:      msg.Text,
+				Text:      movedText(msg),
 				Reasoning: msg.Reasoning,
 				Parts:     msg.Parts,
 				ModelID:   msg.ModelID,
@@ -311,18 +322,29 @@ func MoveThreadToHost(
 		}
 	} else {
 		createParams := protocol.ThreadCreateParams{
-			ID:             params.CaptainID,
-			Kind:           srcThread.Kind,
-			ProjectID:      targetProjectID,
-			Title:          srcThread.Title,
-			ProviderID:     providerID,
-			ModelID:        modelID,
-			Effort:         srcThread.Effort,
-			PermissionMode: srcThread.PermissionMode,
-			WorktreeMode:   worktreeMode,
-			WorktreeName:   worktreeName,
-			WorktreePath:   strings.TrimSpace(params.TargetPath),
-			BaseBranch:     baseBranch,
+			ID:           params.CaptainID,
+			Kind:         srcThread.Kind,
+			ProjectID:    targetProjectID,
+			Title:        srcThread.Title,
+			ProviderID:   providerID,
+			ModelID:      modelID,
+			Effort:       srcThread.Effort,
+			WorktreeMode: worktreeMode,
+			WorktreeName: worktreeName,
+			WorktreePath: strings.TrimSpace(params.TargetPath),
+			BaseBranch:   baseBranch,
+		}
+		// The user may lower it at any time during the move. What the hub has on
+		// record for a Captain follows, before the other machine hears of it.
+		access := func() (protocol.PermissionMode, error) {
+			now, err := accessThere(ctx, localStore, mgr, params)
+			if err == nil && params.CaptainID != "" {
+				err = localStore.LowerRemoteCaptainMode(ctx, params.CaptainID, now)
+			}
+			return now, err
+		}
+		if createParams.PermissionMode, err = access(); err != nil {
+			return protocol.ThreadMoveHostResult{}, err
 		}
 		created, cerr := targetClient.ThreadCreate(ctx, createParams)
 		if cerr != nil && !refused(cerr) {
@@ -352,15 +374,13 @@ func MoveThreadToHost(
 			warnings = append(warnings, pWarns...)
 		}
 
-		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
-		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, targetThread, protocol.MessageSendParams{
-			CommandID:      uuid.NewString(),
-			ThreadID:       targetThread.ID,
-			Text:           preamble,
-			ProviderID:     providerID,
-			ModelID:        modelID,
-			Effort:         srcThread.Effort,
-			PermissionMode: srcThread.PermissionMode,
+		conversation, earlier, shortened := conversationExcerpt(srcMessages)
+		left = leftBehind(srcMessages, more || earlier, shortened)
+		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, conversation, left, params.IncludeDirtyPatch, patchApplied, warnings)
+		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, &targetThread, access, protocol.MessageSendParams{
+			CommandID: uuid.NewString(),
+			ThreadID:  targetThread.ID,
+			Text:      preamble,
 		}); err != nil {
 			return failed(targetThread), err
 		}
@@ -376,20 +396,10 @@ func MoveThreadToHost(
 
 	// 7. Archive source thread ONLY after destination thread has the conversation.
 	if params.ArchiveSource {
-		now, lerr := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
-		if lerr != nil || lastMessageID(now) != lastMessageID(srcMessages) {
-			warnings = append(warnings, "the old thread stays active, because it may have new messages that didn't go along")
-		} else if srcClient != nil {
-			if _, aerr := srcClient.ThreadArchive(ctx, protocol.ThreadToggleParams{
-				ID:    srcThread.ID,
-				Value: true,
-			}); aerr != nil {
-				warnings = append(warnings, fmt.Sprintf("failed to archive remote source thread: %v", aerr))
-			}
-		} else if localStore != nil {
-			if _, aerr := localStore.SetThreadArchived(ctx, srcThread.ID, true); aerr != nil {
-				warnings = append(warnings, fmt.Sprintf("failed to archive local source thread: %v", aerr))
-			}
+		if aerr := archiveSource(ctx, localStore, runs, srcClient, srcThread.ID, lastMessageID(srcMessages)); isConflict(aerr) {
+			warnings = append(warnings, "the old thread stays active, because it was used or has work left")
+		} else if aerr != nil {
+			warnings = append(warnings, fmt.Sprintf("failed to archive the old thread: %v", aerr))
 		}
 	}
 
@@ -400,8 +410,27 @@ func MoveThreadToHost(
 		TargetHostID:       targetHostID,
 		TargetWorktreePath: targetWorktreePath,
 		PatchApplied:       patchApplied,
+		OnlyInOldThread:    left,
 		Warnings:           warnings,
 	}, nil
+}
+
+// checkTakesMoves refuses a machine that would give a thread back an access that
+// the user lowered there while it moves. It asks the machine itself, because
+// what the hub noted can be from before an update.
+func checkTakesMoves(ctx context.Context, mgr *Manager, hostID string, cli *client.Client) error {
+	name := hostID
+	if h, err := mgr.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err == nil {
+		name = firstNonEmpty(strings.TrimSpace(h.Name), strings.TrimSpace(h.Hostname), hostID)
+	}
+	health, err := cli.DaemonHealth(ctx)
+	if err != nil {
+		return fmt.Errorf("handoff: ask %s for its version: %w", name, err)
+	}
+	if !slices.Contains(health.Capabilities, protocol.CapabilityKeepLowerAccess) {
+		return protocol.NewRPCError(protocol.ErrCodeUnsupported, name+" runs an older version of Nova that can't take threads from other machines safely. Update Nova there first. Nothing was moved.", false)
+	}
+	return nil
 }
 
 // How long a move waits for the answer to the message with the conversation, and
@@ -414,12 +443,31 @@ var (
 // sendConversation sends the first message of the new thread th, which carries
 // the conversation. It returns an error unless the message is in the thread. If
 // no clear answer comes, it sends the message again: a machine takes a command
-// ID once.
-func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *client.Client, th protocol.Thread, p protocol.MessageSendParams) (*client.Client, error) {
+// ID once. So before every try it lowers the access of th to what the old thread
+// has now: an earlier try may be there, and the message then changes nothing.
+// The other machine compares, as th may have changed there. If the user gave th
+// more during the move, this takes it back.
+func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *client.Client, th *protocol.Thread, access func() (protocol.PermissionMode, error), p protocol.MessageSendParams) (*client.Client, error) {
 	unclear := func(why string) error {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "the old thread stays active, but there is a new one on the other machine now too: "+why+". Look at the new one before you go on, and archive the one that you don't need", false)
 	}
 	for try := 1; ; try++ {
+		var err error
+		if p.PermissionMode, err = access(); err == nil {
+			lowering, cancel := context.WithTimeout(ctx, conversationAnswer)
+			var now *protocol.Thread
+			now, err = cli.ThreadUpdate(lowering, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &p.PermissionMode, KeepLowerAccess: true})
+			cancel()
+			if err == nil {
+				*th = *now
+			}
+		}
+		if err != nil {
+			if try == 1 {
+				return cli, notMoved(ctx, nil, cli, *th, "Empty", err)
+			}
+			return cli, unclear(fmt.Sprintf("it isn't known whether the conversation arrived (%v)", err))
+		}
 		sending, cancel := context.WithTimeout(ctx, conversationAnswer)
 		res, err := cli.MessageSend(sending, p)
 		cancel()
@@ -432,7 +480,7 @@ func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *cli
 		case err == nil:
 			return cli, unclear("that machine took the conversation but hasn't put it in the new thread yet")
 		case refused(err) && try == 1:
-			return cli, notMoved(ctx, nil, cli, th, "Empty", err)
+			return cli, notMoved(ctx, nil, cli, *th, "Empty", err)
 		case refused(err) || ctx.Err() != nil || try == 3: // An earlier try may have arrived.
 			return cli, unclear(fmt.Sprintf("it isn't known whether the conversation arrived (%v)", err))
 		}
@@ -504,6 +552,47 @@ type LocalRuns interface {
 	StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error
 	HasActiveRun(threadID string) bool
 	CheckThreadModel(ctx context.Context, providerID, modelID string) error
+	LockThread(ctx context.Context, threadID string) (unlock func(), err error)
+	ArchiveIfLast(ctx context.Context, threadID, lastMessageID string, subagents bool) error
+}
+
+// archiveSource archives the thread that was moved, or returns a conflict if
+// last isn't its last message any more.
+func archiveSource(ctx context.Context, localStore *store.Store, runs LocalRuns, srcClient *client.Client, threadID, last string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // The lock holds up messages.
+	defer cancel()
+	if srcClient == nil {
+		return runs.ArchiveIfLast(ctx, threadID, last, true)
+	}
+	unlock, err := runs.LockThread(ctx, threadID) // The hub keeps no message for it meanwhile.
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	changed := protocol.NewRPCError(protocol.ErrCodeConflict, "something came after the last message that was copied", false)
+	if localStore != nil { // The hub keeps messages that its machine didn't take yet.
+		if waiting, err := localStore.WaitingMessages(ctx, threadID); err != nil {
+			return err
+		} else if len(waiting) > 0 {
+			return changed
+		}
+	}
+	// An older machine doesn't look for itself.
+	if now, _, err := loadSourceMessages(ctx, nil, srcClient, threadID); err != nil {
+		return err
+	} else if lastMessageID(now) != last {
+		return changed
+	}
+	now, err := srcClient.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: threadID, Value: true, IfLastMessage: &last})
+	if err == nil && !now.Archived { // Somebody has brought it back already.
+		return changed
+	}
+	return err
+}
+
+func isConflict(err error) bool {
+	var rpcErr *protocol.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeConflict
 }
 
 // How long a turn gets to end before a move: first by itself, then after its
@@ -631,21 +720,29 @@ func targetBase(ctx context.Context, localStore *store.Store, localGit *git.Runn
 		fmt.Sprintf("the target host has neither the branch %s nor its last commit; push the branch and fetch it there first", src.Branch), false)
 }
 
-func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID, hostID string) (protocol.Thread, string, *client.Client, error) {
+func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID, hostID string, runsIt bool) (protocol.Thread, string, *client.Client, error) {
 	if hostID != "" {
 		cli, err := mgr.PeerClient(ctx, hostID)
 		if err == nil && cli == nil {
 			err = ErrLocalHost
 		}
 		if err != nil {
-			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: the machine that this Captain runs on can't be reached, so it can't be moved: %w", err)
+			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: the machine that this thread runs on can't be reached, so it can't be moved: %w", err)
 		}
 		thr, err := cli.ThreadGet(ctx, threadID)
 		if err != nil {
-			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read this Captain on its machine: %w", err)
+			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read this thread on its machine: %w", err)
 		}
 		if thr.ID != threadID {
-			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this Captain answered with another thread")
+			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread answered with another thread")
+		}
+		if thr.HostID != "" && thr.HostID != LocalHostIDAlias && thr.HostID != hostID { // It only knows the way.
+			if runsIt {
+				return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread doesn't have it any more, only another one that it knows")
+			}
+			if strings.TrimSpace(string(thr.PermissionMode)) == "" { // Its settings would be those of the wrong machine.
+				return protocol.Thread{}, "", nil, protocol.NewRPCError(protocol.ErrCodePrecondition, "This thread uses the default access of its machine, which can't be read from here. Choose an access in the thread, then move it again.", false)
+			}
 		}
 		thr.HostID = hostID
 		return *thr, hostID, cli, nil
@@ -656,69 +753,58 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 			if mgr.IsLocalHost(thr.HostID) {
 				return thr, LocalHostIDAlias, nil, nil
 			}
-			// Thread record mirrored locally with remote HostID; fetch fresh state from owning peer.
-			cli, perr := mgr.PeerClient(ctx, thr.HostID)
-			if perr != nil {
-				return protocol.Thread{}, "", nil, fmt.Errorf("handoff: connect source host %s: %w", thr.HostID, perr)
-			}
-			if cli != nil {
-				remoteThr, rerr := cli.ThreadGet(ctx, threadID)
-				if rerr != nil {
-					return protocol.Thread{}, "", nil, fmt.Errorf("handoff: fetch source thread from %s: %w", thr.HostID, rerr)
-				}
-				remoteThr.HostID = thr.HostID
-				return *remoteThr, thr.HostID, cli, nil
-			}
-			return thr, LocalHostIDAlias, nil, nil
+			return resolveSourceThread(ctx, localStore, mgr, threadID, thr.HostID, runsIt)
 		}
 		if !errors.Is(err, store.ErrNotFound) {
 			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read source thread: %w", err)
 		}
 	}
 
-	// Fallback: search connected remote hosts if thread is not in localStore.
-	hostsList, err := mgr.ListHosts(ctx, protocol.HostListParams{})
-	if err == nil {
-		for _, h := range hostsList {
-			if h.IsLocal || h.Status != protocol.HostStatusOnline {
-				continue
-			}
-			cli, perr := mgr.PeerClient(ctx, h.ID)
-			if perr != nil || cli == nil {
-				continue
-			}
-			if remoteThr, rerr := cli.ThreadGet(ctx, threadID); rerr == nil && remoteThr != nil {
-				remoteThr.HostID = h.ID
-				return *remoteThr, h.ID, cli, nil
-			}
-		}
-	}
-
 	return protocol.Thread{}, "", nil, fmt.Errorf("handoff: source thread %s not found", threadID)
 }
 
-func loadSourceMessages(ctx context.Context, localStore *store.Store, srcClient *client.Client, threadID string) ([]protocol.Message, error) {
-	if srcClient != nil {
-		res, err := srcClient.MessageList(ctx, protocol.MessageListParams{
-			ThreadID: threadID,
-			Limit:    500,
-		})
+// accessThere is what the thread that is moved runs with now, on its machine.
+func accessThere(ctx context.Context, localStore *store.Store, mgr *Manager, p protocol.ThreadMoveHostParams) (mode protocol.PermissionMode, err error) {
+	defer func() {
 		if err != nil {
-			return nil, err
+			err = fmt.Errorf("handoff: read the access that the thread has: %w", err)
 		}
-		return res.Messages, nil
+	}()
+	if p.CaptainAccess != nil {
+		return p.CaptainAccess(ctx)
+	}
+	t, _, srcClient, err := resolveSourceThread(ctx, localStore, mgr, p.ThreadID, p.SourceHostID, p.SourceRunsIt)
+	if err != nil {
+		return "", err
+	}
+	if srcClient == nil {
+		return AccessOf(ctx, t, localStore.GetPreferences)
+	}
+	return AccessOf(ctx, t, func(ctx context.Context) (protocol.AppPreferences, error) {
+		prefs, err := srcClient.SettingsGet(ctx)
+		if err != nil {
+			return protocol.AppPreferences{}, err
+		}
+		return *prefs, nil
+	})
+}
+
+// loadSourceMessages returns the newest messages, oldest first, and whether
+// there are more before them.
+func loadSourceMessages(ctx context.Context, localStore *store.Store, srcClient *client.Client, threadID string) ([]protocol.Message, bool, error) {
+	p := protocol.MessageListParams{ThreadID: threadID, Limit: 500}
+	if srcClient != nil {
+		res, err := srcClient.MessageList(ctx, p)
+		if err != nil {
+			return nil, false, err
+		}
+		return res.Messages, res.HasMore, nil
 	}
 	if localStore == nil {
-		return nil, nil
+		return nil, false, nil
 	}
-	res, err := localStore.ListMessages(ctx, protocol.MessageListParams{
-		ThreadID: threadID,
-		Limit:    500,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return res.Messages, nil
+	res, err := localStore.ListMessages(ctx, p)
+	return res.Messages, res.HasMore, err
 }
 
 func matchProjectByRepoIdentity(ctx context.Context, localStore *store.Store, targetClient *client.Client, repoIdentity string) string {
@@ -1319,7 +1405,8 @@ func buildHandoffPreamble(
 	sourceHostID string,
 	srcThread protocol.Thread,
 	branch string,
-	messages []protocol.Message,
+	conversation string,
+	left string,
 	requestedPatch bool,
 	patchApplied bool,
 	warnings []string,
@@ -1349,28 +1436,120 @@ func buildHandoffPreamble(
 		}
 	}
 
-	if len(messages) > 0 {
-		start := 0
-		if len(messages) > maxHandoffMessages {
-			start = len(messages) - maxHandoffMessages
+	if conversation != "" {
+		sb.WriteString("\n### Prior Conversation\n_Only what was written comes along. The steps of the agent are only in the old thread._\n\n")
+		if left != "" {
+			fmt.Fprintf(&sb, "**Only in the old thread:** %s.\n\n", left)
 		}
-		sb.WriteString("\n### Prior Conversation Summary\n")
-		if start > 0 {
-			fmt.Fprintf(&sb, "_(%d earlier messages omitted)_\n\n", start)
-		}
-		for _, m := range messages[start:] {
-			text := strings.TrimSpace(m.Text)
-			if text == "" {
-				continue
-			}
-			entry := fmt.Sprintf("**%s:** %s\n\n", m.Role, text)
-			if sb.Len()+len(entry) > maxHandoffPreambleBytes {
-				sb.WriteString("_(conversation truncated to handoff context limit)_\n")
-				break
-			}
-			sb.WriteString(entry)
-		}
+		sb.WriteString(conversation)
 	}
 
 	return strings.TrimSpace(sb.String())
+}
+
+// conversationExcerpt returns the newest messages that fit, oldest first, and
+// whether it left out earlier ones or shortened one.
+func conversationExcerpt(messages []protocol.Message) (excerpt string, earlier, shortened bool) {
+	var entries []string
+	room := maxHandoffConversationBytes
+	for _, m := range slices.Backward(messages) {
+		text := strings.TrimSpace(movedText(m))
+		if text == "" {
+			continue
+		}
+		who := fmt.Sprintf("**%s:**\n\n", m.Role)
+		limit := min(maxHandoffConversationBytes/2, room-len(who)-2) - maxFence - 1
+		if len(text) > limit {
+			if limit < 1024 { // Too little to be of use.
+				earlier = true
+				break
+			}
+			text, shortened = shortenMiddle(text, limit), true
+		}
+		if fence := openFence(text); fence != "" && len(fence) <= maxFence { // The next message isn't part of it.
+			text += "\n" + fence
+		}
+		entries = append(entries, who+text)
+		room -= len(who) + len(text) + 2
+	}
+	slices.Reverse(entries)
+	return strings.Join(entries, "\n\n"), earlier, shortened
+}
+
+// movedText is what a message says in the new thread. Attachments don't move.
+func movedText(m protocol.Message) string {
+	if len(m.Attachments) == 0 {
+		return m.Text
+	}
+	names := make([]string, len(m.Attachments))
+	for i, a := range m.Attachments {
+		names[i] = a.Filename
+	}
+	note := "_(Attached, only in the old thread: " + strings.Join(names, ", ") + ")_"
+	if m.Text == "" {
+		return note
+	}
+	return m.Text + "\n\n" + note
+}
+
+// shortenMiddle keeps the start and the end of text. The note between them isn't
+// part of a code block, though the cuts may be in one.
+func shortenMiddle(text string, limit int) string {
+	const cut = "\n\n_(The middle of this message is left out here. All of it is in the old thread.)_\n\n"
+	half := (limit - len(cut) - 2*(maxFence+1)) / 2
+	start, rest := text[:half], text[:len(text)-half]
+	end := strings.ToValidUTF8(text[len(rest):], "")
+	atStart, atEnd := openFence(start), openFence(rest)
+	if max(len(atStart), len(atEnd)) > maxFence { // It can't be closed in the room there is.
+		return "_(This message is left out here. All of it is in the old thread.)_"
+	}
+	if atStart != "" {
+		start += "\n" + atStart
+	}
+	if atEnd != "" {
+		end = atEnd + "\n" + end
+	}
+	return strings.ToValidUTF8(start, "") + cut + end
+}
+
+// maxFence is the longest fence that is closed, so that it takes little room.
+const maxFence = 16
+
+// openFence returns the fence of the Markdown code block that text ends in.
+func openFence(text string) string {
+	open := ""
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+			continue // Code without a fence.
+		}
+		line = strings.TrimSpace(line)
+		info := strings.TrimLeft(line, "`")
+		if info == line {
+			info = strings.TrimLeft(line, "~")
+		}
+		run := line[:len(line)-len(info)]
+		switch {
+		case len(run) < 3:
+		case open == "" && !strings.Contains(info, "`"):
+			open = run
+		case open != "" && info == "" && strings.HasPrefix(run, open):
+			open = ""
+		}
+	}
+	return open
+}
+
+// leftBehind says what of the conversation is only in the old thread.
+func leftBehind(messages []protocol.Message, earlier, shortened bool) string {
+	var left []string
+	if earlier {
+		left = append(left, "earlier messages")
+	}
+	if shortened {
+		left = append(left, "text of long messages")
+	}
+	if slices.ContainsFunc(messages, func(m protocol.Message) bool { return len(m.Attachments) > 0 }) {
+		left = append(left, "attachments")
+	}
+	return strings.Join(left, ", ")
 }

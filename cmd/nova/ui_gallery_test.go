@@ -140,6 +140,10 @@ func galleryScenes() []galleryScene {
 		{name: "home-empty", empty: true, setup: nav(state.Route{Kind: state.RouteNew})},
 		{name: "home", setup: nav(state.Route{Kind: state.RouteNew})},
 		{name: "chat", setup: openThread(galleryChatThread)},
+		{name: "chat-archived", setup: func(g *gallery) {
+			g.st.UpdateThreadCopies(galleryChatThread, func(th *protocol.Thread) { th.Archived = true })
+			openThread(galleryChatThread)(g)
+		}},
 		{name: "chat-top", setup: chatScrolledUp(80)},
 		{name: "chat-code", setup: chatScrolledUp(3)},
 		{name: "chat-table", setup: chatScrolledUp(4)},

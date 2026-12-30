@@ -177,6 +177,7 @@ func filesPhone(t *testing.T) (*filesHub, *state.AppState, *Shell, *ui.Tester) {
 		rt.AttachFactory(nil, ui.Current().Post) // images load on goroutines
 		RootView(st, sh)
 	}, 390, 844)
+	t.Cleanup(tt.Close)
 	tt.SetInsets(47, 0, 34, 0)
 	tt.Frame()
 	sh.openThread(st, "th-1")

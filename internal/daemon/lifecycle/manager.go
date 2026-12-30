@@ -161,6 +161,10 @@ func NewDaemonManager(opts ManagerOptions) (*DaemonManager, error) {
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: 2 * time.Second}
 	}
+	// The local novad gets its token and never redirects.
+	direct := *opts.HTTPClient
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	opts.HTTPClient = &direct
 	if opts.SpawnSpacing <= 0 {
 		opts.SpawnSpacing = DefaultSpawnSpacing
 	}

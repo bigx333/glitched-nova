@@ -171,6 +171,7 @@ func New(opts Options) (*Client, error) {
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second}
 	}
+	opts.HTTPClient = StayOnHub(opts.HTTPClient)
 	if opts.InitialBackoff <= 0 {
 		opts.InitialBackoff = DefaultInitialBackoff
 	}
@@ -393,17 +394,29 @@ func via(ctx context.Context, method string) []string {
 	return r.Passed
 }
 
+// ErrNotSent says that a request never went out, so it can't have done anything.
+// An error of the sending itself or of the answer leaves that open.
+var ErrNotSent = errors.New("nothing was sent")
+
+type notSentError struct{ error }
+
+func (e notSentError) Unwrap() error        { return e.error }
+func (e notSentError) Is(target error) bool { return target == ErrNotSent }
+
+// NotSent is err for a request that never went out.
+func NotSent(err error) error { return notSentError{err} }
+
 // CallWithCommandID invokes a unary NDJSON RPC method carrying an explicit
 // idempotence commandId.
 func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string, params any, result any) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return NotSent(err)
 	}
 	ctx, done := c.patient(ctx, method, params)
 	defer done()
 	rawParams, err := protocol.MarshalParams(params)
 	if err != nil {
-		return fmt.Errorf("marshal params for %s: %w", method, err)
+		return NotSent(fmt.Errorf("marshal params for %s: %w", method, err))
 	}
 
 	id := c.nextID.Add(1)
@@ -415,7 +428,7 @@ func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string
 	c.pendingMu.Lock()
 	if c.isClosed() {
 		c.pendingMu.Unlock()
-		return ErrClientClosed
+		return NotSent(ErrClientClosed)
 	}
 	c.pending[id] = op
 	c.pendingMu.Unlock()
@@ -637,7 +650,7 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 	}
 	resp, err := uploader.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, HubRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -722,7 +735,7 @@ func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r
 	}
 	resp, err := c.streamHTTPClient().Do(req)
 	if err != nil {
-		return err
+		return HubRequestError(err)
 	}
 	defer resp.Body.Close()
 	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Content-Security-Policy"} {
@@ -760,7 +773,7 @@ func (c *Client) downloadBlob(ctx context.Context, httpClient *http.Client, path
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", HubRequestError(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
@@ -854,7 +867,7 @@ func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, prot
 		HTTPHeader: headers,
 	})
 	if err != nil {
-		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", cfg.WSURL, err)
+		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err))
 	}
 	conn.SetReadLimit(c.opts.ReadLimit)
 	return conn, cfg, nil
@@ -1097,12 +1110,16 @@ func (c *Client) teardownCurrentConn() {
 // allows. On an error the call is no longer pending.
 func (c *Client) sendRequest(ctx context.Context, req protocol.Request) error {
 	out, m, err := c.enqueue(req)
-	if err == nil {
+	if err != nil {
+		err = NotSent(err)
+	} else {
 		select {
 		case err = <-m.sent:
 		case <-ctx.Done():
 			err = ctx.Err()
-			if !out.drop(m) {
+			if out.drop(m) {
+				err = NotSent(err)
+			} else {
 				// It still goes out whole, so the daemon must be told.
 				_ = c.post(protocol.NewCancel(req.ID))
 			}

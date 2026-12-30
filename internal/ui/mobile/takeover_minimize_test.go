@@ -34,7 +34,7 @@ func TestMobileNeedsYouMinimizeRestoreAndReset(t *testing.T) {
 
 	sh := NewShell()
 	messagesLoaded(st, sh, th.ID)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.openThread(st, th.ID)
 	tt.Frame()
 
@@ -104,7 +104,7 @@ func TestMobileNeedsYouMinimizeResetsWhileViewingAnotherThread(t *testing.T) {
 	sh := NewShell()
 	messagesLoaded(st, sh, th1.ID)
 	messagesLoaded(st, sh, th2.ID)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.openThread(st, th1.ID)
 	tt.Frame()
 	tapByLabel(t, tt, "Minimize")

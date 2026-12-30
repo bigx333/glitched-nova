@@ -310,8 +310,33 @@ func (s *Store) ListThreadChildren(ctx context.Context, parentThreadID string) (
 	return out, err
 }
 
+// accessOfConn is the access of a thread whose row says mode: the default if
+// it names none.
+func accessOfConn(ctx context.Context, db *sqlite.DB, mode protocol.PermissionMode) (protocol.PermissionMode, error) {
+	if mode != "" {
+		return mode, nil
+	}
+	prefs, err := getPreferencesConn(ctx, db)
+	return cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised), err
+}
+
 // UpdateThread applies partial updates to a thread's mutable fields.
 func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	return s.updateThread(ctx, p, func(*protocol.Thread) {})
+}
+
+// UpdateThreadForTurn stores p and, unless the thread's settings aren't those of
+// was any more, what a turn runs with where p doesn't say it.
+func (s *Store) UpdateThreadForTurn(ctx context.Context, p protocol.ThreadUpdateParams, was protocol.Thread, providerID, modelID string, effort protocol.ReasoningEffort) (protocol.Thread, error) {
+	return s.updateThread(ctx, p, func(now *protocol.Thread) {
+		if now.ProviderID == was.ProviderID && now.ModelID == was.ModelID && now.Effort == was.Effort {
+			now.ProviderID, now.ModelID, now.Effort = providerID, modelID, effort
+		}
+	})
+}
+
+// updateThread has first change the thread before it applies p, in the same write.
+func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams, first func(*protocol.Thread)) (protocol.Thread, error) {
 	if p.ID == "" {
 		return protocol.Thread{}, fmt.Errorf("%w: thread id is required", ErrInvalidInput)
 	}
@@ -336,6 +361,7 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 			}
 		}
 		oldFolderID := thr.FolderID
+		first(&thr)
 
 		if p.Title != nil {
 			thr.Title = strings.TrimSpace(*p.Title)
@@ -376,7 +402,13 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 			thr.Speed = *p.Speed
 		}
 		if p.PermissionMode != nil {
-			thr.PermissionMode = *p.PermissionMode
+			now, err := accessOfConn(ctx, writer, thr.PermissionMode)
+			if err != nil {
+				return err
+			}
+			if !p.KeepLowerAccess || !now.AllowsLess(*p.PermissionMode) {
+				thr.PermissionMode = *p.PermissionMode
+			}
 		}
 		if p.Disposition != nil {
 			d := *p.Disposition
@@ -692,6 +724,13 @@ func (s *Store) SetThreadArchived(ctx context.Context, id string, archived bool)
 		return protocol.Thread{}, ErrNotFound
 	}
 	return s.GetThread(ctx, id)
+}
+
+// ArchiveOnlyThread archives a thread and leaves its subagents as they are.
+func (s *Store) ArchiveOnlyThread(ctx context.Context, id string) error {
+	now := timeToInt64(nowUTC())
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET archived=1,archived_at=?,updated_at=? WHERE id=?`, Args: []any{now, now, id}}})
+	return err
 }
 
 // SetThreadPinned toggles pinned state.
@@ -1948,6 +1987,9 @@ func (s *Store) GetMessage(ctx context.Context, id string) (protocol.Message, er
 }
 
 // UpdateMessage updates mutable streaming/final fields on an existing message.
+//
+// A message that has ended stays as it is if msg is still streaming: that is
+// an older state of it, written late. The result is ErrNotFound then.
 func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
 	if msg.ID == "" {
 		return protocol.Message{}, fmt.Errorf("%w: message id is required", ErrInvalidInput)
@@ -1969,8 +2011,8 @@ func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protoc
 		{
 			SQL: `UPDATE messages
 			      SET status = ?, text = ?, reasoning = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
-			      WHERE id = ?`,
-			Args: []any{msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID},
+			      WHERE id = ? AND (status = 'streaming' OR ? != 'streaming')`,
+			Args: []any{msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID, msg.Status},
 		},
 	})
 	if err != nil {

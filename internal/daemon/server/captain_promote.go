@@ -77,6 +77,9 @@ func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.
 	if err := s.store.SaveRemoteCaptain(context.WithoutCancel(ctx), store.RemoteCaptain{HostID: hostID, PermissionMode: full, CaptainCard: store.CaptainCard{Thread: made}}); err != nil {
 		return protocol.Thread{}, err
 	}
+	if known != hostID {
+		s.forgetRemoteThread(known, p.ThreadID) // onlyOwner found that it isn't there.
+	}
 	s.rememberRemoteThreadInfo(made, hostID)
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, made.ID, protocol.HintScopes{HostID: hostID, ProjectID: made.ProjectID, ThreadID: made.ID})
 	return made, nil
@@ -156,7 +159,7 @@ func (s *Server) askForOwnThread(ctx context.Context, h protocol.Host, threadID 
 	if err := cli.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, &th); err != nil {
 		return th, err
 	}
-	if at := cmp.Or(th.HostID, hosts.LocalHostIDAlias); at != hosts.LocalHostIDAlias && at != h.ID {
+	if !ownThread(th, h.ID) {
 		return protocol.Thread{}, nil
 	}
 	return th, nil

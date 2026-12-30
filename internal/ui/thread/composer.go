@@ -9,8 +9,8 @@
 package thread
 
 import (
-	"bytes"
 	"cmp"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -754,8 +754,8 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 	// is the preferences, until something is picked.
 	if st != nil && threadID != "" {
 		if th, ok := st.FindThread(threadID); ok {
-			if th.PermissionMode != "" {
-				cur.PermissionMode = th.PermissionMode
+			if access := cmp.Or(th.PermissionMode, st.Preferences.DefaultPermissions); access != "" {
+				cur.PermissionMode = access
 			}
 			cur.follow(th, func() composerDefaultsSnapshot {
 				return computeComposerDefaults(composerDefaultsSnapshot{HostID: cur.HostID}, st, threadID)
@@ -1153,18 +1153,7 @@ func renderQueuedImages(c *ui.Context, st *state.AppState, threadID string, qm p
 	})
 }
 
-// queuedPreview is a queued message in one line: its attachments' names if it
-// has no text.
-func queuedPreview(qm protocol.QueuedMessage) string {
-	if text := strings.TrimSpace(linkedMessagePreview(qm.Text)); text != "" {
-		return text
-	}
-	names := make([]string, len(qm.Attachments))
-	for i, a := range qm.Attachments {
-		names[i] = a.Filename
-	}
-	return strings.Join(names, ", ")
-}
+func queuedPreview(qm protocol.QueuedMessage) string { return MessagePreview(qm.Text, qm.Attachments) }
 
 func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedMessage) {
 	if st != nil {
@@ -3403,48 +3392,6 @@ func updateThreadWorkspace(st *state.AppState, cs *composerState, threadID, proj
 	})
 }
 
-func moveTargetHosts(st *state.AppState, currentHostID string) []protocol.Host {
-	if st == nil {
-		return nil
-	}
-	curRemote := st.IsRemoteHost(currentHostID)
-	out := make([]protocol.Host, 0, len(st.Hosts)+1)
-	hasLocal := false
-	for _, h := range st.Hosts {
-		if h.IsLocal || h.Kind == protocol.HostKindLocal || h.ID == "local" {
-			hasLocal = true
-			if curRemote {
-				out = append(out, h)
-			}
-			continue
-		}
-		if _, gone := st.DeletedMachine(h.ID); gone || h.ID == "" || h.ID == currentHostID {
-			continue
-		}
-		if h.Kind == protocol.HostKindSandbox {
-			if h.Status != protocol.HostStatusError {
-				out = append(out, h)
-			}
-			continue
-		}
-		if h.Status == protocol.HostStatusOnline || h.Status == protocol.HostStatusConnecting {
-			out = append(out, h)
-		}
-	}
-	if curRemote && !hasLocal {
-		out = append([]protocol.Host{{
-			ID:        "local",
-			Name:      "Local Mac",
-			Kind:      protocol.HostKindLocal,
-			Transport: protocol.HostTransportLocal,
-			Status:    protocol.HostStatusOnline,
-			IsLocal:   true,
-			Enabled:   true,
-		}}, out...)
-	}
-	return out
-}
-
 // BranchChoices are the branches that a thread on branch can switch to, that one
 // first, given what Git says of its folder.
 func BranchChoices(branch string, fetched protocol.GitBranchesResult) []string {
@@ -3691,7 +3638,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 						if st != nil && !st.IsLocalMacHost(curHostID) && !st.IsCloudProviderHost(curHostID) {
 							addFooterLabel = "+ Add project on " + st.HostDisplayName(curHostID) + "…"
 						}
-						m.Item(addFooterLabel).OnClick(func() {
+						m.Item(addFooterLabel).Disabled(st != nil && st.HostDisabled(curHostID)).OnClick(func() {
 							if st == nil {
 								return
 							}
@@ -3703,9 +3650,9 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 								updateThreadWorkspace(st, cs, threadID, proj.ID, "worktree", "", proj.DefaultBranch)
 							})
 						})
-						targets := moveTargetHosts(st, curHostID)
-						if th != nil && th.Kind == protocol.ThreadKindCaptain {
-							targets = slices.DeleteFunc(targets, func(h protocol.Host) bool { return !st.CaptainCanMoveTo(h.ID) })
+						var targets []protocol.Host
+						if th != nil {
+							targets = st.MoveTargetHosts(*th)
 						}
 						if len(targets) > 0 {
 							m.Separator()
@@ -3719,7 +3666,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 									subLabel := hostMenuSubtitle(dst)
 									if dst.IsLocal || dst.Kind == protocol.HostKindLocal {
 										if st.IsRemoteHub() {
-											subLabel = "Active VPS hub"
+											subLabel = "Active hub"
 										} else {
 											subLabel = "This computer"
 										}

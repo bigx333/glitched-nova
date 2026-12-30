@@ -42,7 +42,7 @@ func TestPhoneLinksInAChat(t *testing.T) {
 			sh := NewShell()
 			messagesLoaded(st, sh, "th-1")
 			sh.openThread(st, "th-1")
-			tt := newPhoneTester(st, sh)
+			tt := newPhoneTester(t, st, sh)
 			a, ok := tt.AccessByRole(ui.RoleLink, "the target")
 			if !ok {
 				t.Fatal("no link in the chat")
@@ -76,7 +76,7 @@ func TestPhoneEffortLevelsOfTheProvider(t *testing.T) {
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tapByLabel(t, tt, "Model Claude Sonnet 4.5 · Extra high")
 	advanceFrames(tt, 700*time.Millisecond)
 
@@ -106,7 +106,7 @@ func openProjectSheet(t *testing.T, st *state.AppState, thread string) (*Shell, 
 	sh := NewShell()
 	messagesLoaded(st, sh, thread)
 	sh.openThread(st, thread)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.ProjectSheetOpen = true
 	sh.projectSheetSig.Set(true)
 	advanceFrames(tt, time.Second)
@@ -214,6 +214,28 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 			t.Errorf("shows %q", tt.Texts())
 		}
 	})
+	t.Run("a Captain's project", func(t *testing.T) {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "other", RootPath: "/srv/other", DefaultBranch: "trunk"})
+		sh, tt := openProjectSheet(t, st, "cap-1")
+		tapByLabel(t, tt, "other, /srv/other")
+		advanceFrames(tt, 600*time.Millisecond)
+		if up := updates(be); len(up) != 0 {
+			t.Fatalf("asked the hub before the folder was chosen: %+v", up)
+		}
+		tapByLabel(t, tt, "Current checkout")
+		advanceFrames(tt, 600*time.Millisecond)
+		if up := updates(be); len(up) != 1 || up[0].ID != "cap-1" || *up[0].ProjectID != "proj-2" || *up[0].WorktreeMode != "checkout" {
+			t.Fatalf("asked the hub for %+v", up)
+		}
+		// Its menu offers it too, as on the desktop.
+		sh.openThreadMenu(st, "cap-1")
+		advanceFrames(tt, 600*time.Millisecond)
+		if !tt.HasText("Move to Project") || !tt.HasText("Rename…") {
+			t.Errorf("the menu shows %q", tt.Texts())
+		}
+	})
 }
 
 // A thread on the hub without a project shows so, whatever is picked for the
@@ -251,13 +273,16 @@ func TestPhoneLinkToAnIssueByItsCode(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.IssueStates = nil // not read yet
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	if !sh.OpenLink(st, "nova://issue/CAP-7") {
 		t.Fatal("the link was not followed")
 	}
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Loading issues…")
-	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}} // they come on their own
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Loading issues…")
 	st.Issues = []protocol.Issue{{ID: "i-7", Code: "CAP-7", Title: "Keep drafts"}}
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 300*time.Millisecond)
@@ -278,7 +303,7 @@ func TestPhoneLinksOnlyRead(t *testing.T) {
 		st.Pulls = []protocol.PullRequest{{ID: "p-1", Number: 1, Title: "One"}}
 		st.Automations = []protocol.Automation{{ID: "a-1", Name: "One", Enabled: true}}
 		sh := NewShell()
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		hub := st.ActiveHub.ID
 		be.mu.Lock()
 		be.rpcCalls = nil

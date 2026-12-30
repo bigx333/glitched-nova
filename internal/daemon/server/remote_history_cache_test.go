@@ -20,7 +20,7 @@ func TestBoatSleepingHistoryCachedOnHubWithoutWake(t *testing.T) {
 
 	peer := startTestServer(t)
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}

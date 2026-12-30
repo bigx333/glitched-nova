@@ -402,6 +402,7 @@ type AppState struct {
 	VisualSidePaneIDs          map[string]string
 	VisualSidePaneExternalURLs map[string]string
 	PendingFileLines           map[string]int
+	pendingDiffs               map[string]*DiffRequest // by thread and tab
 	Folders                 []protocol.Folder
 	Tags                    []protocol.Tag
 	Captains                []protocol.Thread
@@ -429,6 +430,11 @@ type AppState struct {
 	HostProviders           map[string][]protocol.ProviderInfo
 	ProvidersLoaded         bool
 	ProjectsListed          bool // the hub has said which projects there are
+	projectsOff             []protocol.Project // those of disabled machines, see leaveDisabled
+	projectsAnswered        []string // see protocol.ProjectListResult
+	projectReads            atomic.Uint64 // see StartProjectRead
+	projectsRead            uint64 // the one that shows
+	readingProjects         uint64 // the one for the user, or 0
 	ProvidersLoading        bool
 	CLIUpdates              []protocol.CLIUpdateStatus
 	CLIUpdatesLoading       bool
@@ -498,6 +504,9 @@ type AppState struct {
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
+	issuesListed    bool   // see IssuesListed
+	issuesProblem   string // see IssuesProblem
+	issuesApplied   IssuesApplied
 	prAutopilots    map[string]*AutopilotState
 	pullsCreated    uint64
 	Notifications   []protocol.NotificationItem
@@ -829,7 +838,8 @@ func (s *AppState) IsSandboxProviderConfigured(providerID protocol.SandboxProvid
 // NormalizeLaunchHostID resolves a host selection for thread and captain
 // creation pickers. Individual sandbox instances are never selectable as
 // standalone launch targets (they map to their configured cloud provider or
-// fall back to local), and deleted/unknown host IDs fall back to local ("").
+// fall back to local), and deleted/disabled/unknown host IDs fall back to
+// local ("").
 func (s *AppState) NormalizeLaunchHostID(hostID string) string {
 	trimmed := strings.TrimSpace(hostID)
 	if trimmed == "" || trimmed == "local" {
@@ -848,13 +858,24 @@ func (s *AppState) NormalizeLaunchHostID(hostID string) string {
 	if !ok || h == nil || h.IsLocal || h.Kind == protocol.HostKindLocal {
 		return ""
 	}
-	if h.Kind == protocol.HostKindSandbox {
+	if h.Kind == protocol.HostKindSandbox { // It gets a new one, so the state of this one doesn't count.
 		if h.Sandbox != nil && s.IsSandboxProviderConfigured(h.Sandbox.ProviderID) {
 			return CloudProviderHostID(h.Sandbox.ProviderID)
 		}
 		return ""
 	}
+	if s.HostDisabled(h.ID) {
+		return ""
+	}
 	return h.ID
+}
+
+// LaunchMachines are the user's other machines that new work can run on. The
+// hub's own machine and the sandboxes aren't among them.
+func (s *AppState) LaunchMachines() []protocol.Host {
+	return slices.DeleteFunc(slices.Clone(s.Hosts), func(h protocol.Host) bool {
+		return h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox || s.NormalizeLaunchHostID(h.ID) == ""
+	})
 }
 
 // ProjectCloneURL returns a cloneable Git URL of proj, or "".
@@ -1011,6 +1032,7 @@ func (s *AppState) UpsertHost(h protocol.Host) {
 	s.machineChanges.Add(1)
 	if idx := slices.IndexFunc(s.Hosts, func(c protocol.Host) bool { return c.ID == h.ID }); idx >= 0 {
 		s.Hosts[idx] = h
+		s.leaveDisabled()
 		s.Touch(DomainData)
 		return
 	}
@@ -1201,10 +1223,12 @@ func (s *AppState) UpsertProject(p protocol.Project) {
 	}
 	if idx := slices.IndexFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID }); idx >= 0 {
 		s.Projects[idx] = p
+		s.leaveDisabled()
 		s.Touch(DomainData)
 		return
 	}
 	s.Projects = append(s.Projects, p)
+	s.leaveDisabled()
 	s.Touch(DomainData)
 }
 
@@ -1233,6 +1257,7 @@ func (s *AppState) RestoreProjectAt(p protocol.Project, idx int) {
 	s.Projects = slices.DeleteFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID })
 	idx = max(0, min(idx, len(s.Projects)))
 	s.Projects = slices.Insert(s.Projects, idx, p)
+	s.leaveDisabled()
 	s.Touch(DomainData)
 }
 
@@ -1488,6 +1513,10 @@ func (s *AppState) OpenAddProjectModal(hostID, initialTab string, onCreated func
 	if s == nil {
 		return
 	}
+	if s.HostDisabled(hostID) {
+		s.PushToast(ToastWarning, s.HostDisplayName(hostID)+" is disabled", "Projects can't be added there.")
+		return
+	}
 	s.AddProjectModal.OpenSeq++
 	s.AddProjectModal.Open = true
 	s.AddProjectModal.HostID = strings.TrimSpace(hostID)
@@ -1718,6 +1747,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
 	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
 	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
+	s.Archived.removed++
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)

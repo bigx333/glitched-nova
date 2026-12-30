@@ -1345,6 +1345,8 @@ func classifyAttachmentDownloadErr(err error) error {
 
 type hydrateSnapshot struct {
 	projects            []protocol.Project
+	projectsAnswered    []string
+	projectsRead        uint64
 	hasProjects         bool
 	worktrees           []protocol.Worktree
 	hasWorktrees        bool
@@ -1361,8 +1363,8 @@ type hydrateSnapshot struct {
 	hasCaptains         bool
 	rosterTargets       []rosterTarget
 	captainsEpoch       uint64
-	issues              []protocol.Issue
-	hasIssues           bool
+	issues              *protocol.IssueListResult
+	issuesErr           error
 	issueStates         []protocol.IssueState
 	hasStates           bool
 	issueLabels         []protocol.IssueLabel
@@ -1430,6 +1432,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if !st.ProvidersLoaded {
 			st.ProvidersLoading = true
 		}
+		st.IssuesAsked()
 	})
 
 	var (
@@ -1461,12 +1464,13 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	}
 
 	fetch(true, protocol.TableProjects, func(c context.Context) error {
+		read := st.StartProjectRead()
 		res, err := cli.ProjectList(c, protocol.ProjectListParams{})
 		if err != nil {
 			return err
 		}
 		mu.Lock()
-		snap.projects = res.Projects
+		snap.projects, snap.projectsAnswered, snap.projectsRead = res.Projects, res.Answered, read
 		snap.hasProjects = true
 		mu.Unlock()
 		return nil
@@ -1550,14 +1554,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	fetch(false, protocol.TableIssues, func(c context.Context) error {
 		res, err := cli.IssueList(c, protocol.IssueListParams{})
-		if err != nil {
-			return err
-		}
 		mu.Lock()
-		snap.issues = res.Issues
-		snap.hasIssues = true
-		mu.Unlock()
-		return nil
+		defer mu.Unlock()
+		snap.issues, snap.issuesErr = res, err
+		return err
 	})
 
 	fetch(false, protocol.TableIssueStates, func(c context.Context) error {
@@ -1791,7 +1791,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
-			st.Projects, st.ProjectsListed = snap.projects, true
+			st.ShowProjects(snap.projectsRead, protocol.ProjectListResult{Projects: snap.projects, Answered: snap.projectsAnswered})
 		}
 		if snap.hasWorktrees {
 			st.Worktrees = snap.worktrees
@@ -1813,14 +1813,16 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.hasCaptains {
 			st.Captains, st.UnrecordedCaptains = snap.captains, snap.unrecorded
 		}
-		if snap.hasIssues {
-			st.SetIssues(snap.issues)
-		}
 		if snap.hasStates {
-			st.IssueStates = snap.issueStates
+			st.SetIssueStates(snap.issueStates)
 		}
 		if snap.hasLabels {
-			st.IssueLabels = snap.issueLabels
+			st.SetIssueLabels(snap.issueLabels)
+		}
+		if snap.issues != nil {
+			st.ShowIssueList(snap.issues)
+		} else if snap.issuesErr != nil && ctx.Err() == nil {
+			st.IssuesFailed(snap.issuesErr)
 		}
 		if snap.hasAuto {
 			st.Automations = snap.automations
@@ -3265,6 +3267,10 @@ type cdcRefresher struct {
 
 	// attempts counts per table how often a busy hub was asked again.
 	attempts map[string]int
+
+	// online has the other machines that were online in the last list of hosts, for
+	// showHosts. The app's state may know of one sooner, as from connecting it.
+	online map[string]bool
 }
 
 // hintRecord collects the hints that arrive during a hydration.
@@ -3496,25 +3502,32 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 	r.mu.Unlock()
 	r.wake()
 	if h.HostIsBack {
-		r.askRequests()
+		r.askAll()
 	}
 }
 
-// askRequests has the open requests of all hosts read again.
-func (r *cdcRefresher) askRequests() {
+// askAll reads again what a host is asked for that is back: the open requests
+// and the projects.
+func (r *cdcRefresher) askAll() {
+	r.enqueue(protocol.HintEvent{Table: protocol.TableProjects, Op: protocol.HintUpdate})
 	r.enqueue(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
 }
 
-// showHosts shows the hosts, and asks for the requests of one that the hub
-// couldn't reach until now. It may have answered some meanwhile.
+// showHosts shows the hosts, and asks one again that the hub couldn't reach until
+// now. It may have answered some requests meanwhile.
 func (r *cdcRefresher) showHosts(machines state.MachineAsk, res *protocol.HostListResult) {
+	online, back := make(map[string]bool), false
 	for _, h := range res.Hosts {
-		if was, ok := r.state.HostByID(h.ID); ok && was.Status != protocol.HostStatusOnline && h.Status == protocol.HostStatusOnline {
-			defer r.askRequests()
-			break
+		if !h.IsLocal && h.Enabled && h.Status == protocol.HostStatusOnline {
+			online[h.ID] = true
+			back = back || !r.online[h.ID]
 		}
 	}
+	r.online = online
 	machines.Show(res, nil)
+	if back {
+		r.askAll()
+	}
 }
 
 func (r *cdcRefresher) wake() {
@@ -3610,11 +3623,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars:
+		read := r.state.StartProjectRead()
 		res, err := cli.ProjectList(ctx, protocol.ProjectListParams{})
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: res.Projects, hasProjects: true})
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects, r.state.ProjectsListed = res.Projects, true
+				r.state.ShowProjects(read, *res)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3628,11 +3642,11 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 				r.state.Touch(state.DomainData)
 			})
 		}
+		read := r.state.StartProjectRead()
 		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); got(err) && pres != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: pres.Projects, hasProjects: true})
-			projects := pres.Projects
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects, r.state.ProjectsListed = projects, true
+				r.state.ShowProjects(read, *pres)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3793,7 +3807,13 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueList(ctx, protocol.IssueListParams{})
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssues, func() {
-				r.state.SetIssues(res.Issues)
+				r.state.ShowIssueList(res)
+				r.state.Touch(state.DomainData)
+			})
+		} else if err != nil && r.ctx.Err() == nil {
+			// A key of its own: a list that still waits for the UI stays.
+			r.dispatchCDC(protocol.TableIssues+":failed", func() {
+				r.state.IssuesFailed(err)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3802,7 +3822,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueStateList(ctx)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssueStates, func() {
-				r.state.IssueStates = res.States
+				r.state.SetIssueStates(res.States)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3811,7 +3831,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueLabelList(ctx)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssueLabels, func() {
-				r.state.IssueLabels = res.Labels
+				r.state.SetIssueLabels(res.Labels)
 				r.state.Touch(state.DomainData)
 			})
 		}

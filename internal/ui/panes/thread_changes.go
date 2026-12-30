@@ -2,8 +2,9 @@ package panes
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,15 +33,17 @@ type Changes struct {
 	TurnIdx int // -1 for uncommitted/pr_preview, 0..N-1 for turns
 	Turns   []protocol.TurnDiff
 	Files   []protocol.DiffFile
+	// Files are those of the folder root, as it was asked for. top is the path
+	// of the repository, from which they are named, and folder where root is in it.
+	root, top, folder string
 	// OnFiles, if any, runs as Files were loaded.
 	OnFiles func()
 
-	RetryAfterLoad bool
-	again          bool // load once more, as the load under way may be too old
-	Loading        *ui.Signal[bool]
-	Loaded         *ui.Signal[bool]
-	Err            *ui.Signal[string]
-	Rev            *ui.Signal[uint64] // of Scope, TurnIdx, Turns and Files
+	outdated int // how often Outdate said that what is there is too old
+	Loading  *ui.Signal[bool]
+	Loaded   *ui.Signal[bool]
+	Err      *ui.Signal[string]
+	Rev      *ui.Signal[uint64] // of Scope, TurnIdx, Turns and Files
 
 	Busy      *ui.Signal[bool]
 	BusyLabel *ui.Signal[string]
@@ -69,6 +72,45 @@ func NewChanges() *Changes {
 		PRBody:    ui.NewSignal(""),
 		PRDraft:   ui.NewSignal(false),
 	}
+}
+
+// File returns the changed file that Files call name.
+func (s *Changes) File(name string) (protocol.DiffFile, bool) {
+	return s.find(name, func(f protocol.DiffFile) bool { return f.Path == name })
+}
+
+// AgentPath returns what the hub would call the file that an agent calls name, by
+// its whole path or from the thread's folder, as the hub answered last. It returns
+// name and false for one outside the repository.
+func (s *Changes) AgentPath(name string) (string, bool) {
+	root, whole := s.root, name
+	if !path.IsAbs(name) {
+		root, whole = "/", "/"+name
+	}
+	if rest, ok := Below(root, whole); ok {
+		return path.Join(s.folder, rest), true
+	}
+	if rest, ok := Below(s.top, name); ok {
+		return rest, true
+	}
+	return name, false
+}
+
+// AgentFile returns the changed file that an agent calls name. Without such a
+// file, its Path is that of AgentPath.
+func (s *Changes) AgentFile(name string) (protocol.DiffFile, bool) {
+	name, _ = s.AgentPath(name)
+	if f, ok := s.File(name); ok {
+		return f, true
+	}
+	return s.find(name, func(f protocol.DiffFile) bool { return f.Status == "renamed" && f.OldPath == name })
+}
+
+func (s *Changes) find(name string, is func(protocol.DiffFile) bool) (protocol.DiffFile, bool) {
+	if i := slices.IndexFunc(s.Files, is); i >= 0 {
+		return s.Files[i], true
+	}
+	return protocol.DiffFile{Path: name}, false
 }
 
 func (s *Changes) Bump() { s.Rev.Set(s.Rev.Peek() + 1) }
@@ -155,10 +197,33 @@ func shortCommitSHA(sha string) string {
 	return sha
 }
 
+// Answered reports whether Files are what the hub answered for the choice there
+// is, also if there are none.
+func (s *Changes) Answered() bool {
+	return s.Loaded.Get() && !s.Loading.Get() && s.Err.Get() == ""
+}
+
 // Outdate makes the next Load count, not what is there or on its way.
 func (s *Changes) Outdate() {
 	s.Loaded.Set(false)
-	s.again = s.Loading.Peek()
+	s.outdated++
+}
+
+// changesRequest is what a Load asks for. Its answer counts as long as another
+// Load would ask for the same.
+type changesRequest struct {
+	protocol.GitDiffParams
+	epoch          uint64 // of the hub
+	turn, outdated int
+}
+
+func (s *Changes) request(st *state.AppState, threadID string) changesRequest {
+	target := diffGitTargetFor(st, threadID)
+	p := protocol.GitDiffParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID, Scope: s.Scope}
+	if s.Scope == protocol.DiffScopeTurn && s.TurnIdx >= 0 && s.TurnIdx < len(s.Turns) {
+		p.FromSHA, p.ToSHA = s.Turns[s.TurnIdx].FromSHA, s.Turns[s.TurnIdx].ToSHA
+	}
+	return changesRequest{p, st.HubEpoch(), s.TurnIdx, s.outdated}
 }
 
 // Load asks for the changes of Scope and TurnIdx.
@@ -167,39 +232,27 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		return
 	}
 	s.Loading.Set(true)
-	s.RetryAfterLoad = false
 	s.Err.Set("")
-	target := diffGitTargetFor(st, threadID)
-	params := protocol.GitDiffParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID, Scope: s.Scope}
-	if s.Scope == protocol.DiffScopeTurn && s.TurnIdx >= 0 && s.TurnIdx < len(s.Turns) {
-		params.FromSHA, params.ToSHA = s.Turns[s.TurnIdx].FromSHA, s.Turns[s.TurnIdx].ToSHA
-	}
+	req := s.request(st, threadID)
 	var turns protocol.GitTurnsResult
 	var diff protocol.GitDiffResult
-	hub, epoch, turn := st.PinHub(), st.HubEpoch(), s.TurnIdx
+	hub := st.PinHub()
 	run(changesTimeout, func(ctx context.Context) error {
-		_ = hub.Call(ctx, protocol.MethodGitTurns, protocol.IDParams{ID: target.ThreadID}, &turns)
-		return hub.Call(ctx, protocol.MethodGitDiff, params, &diff)
+		_ = hub.Call(ctx, protocol.MethodGitTurns, protocol.IDParams{ID: req.ThreadID}, &turns)
+		return hub.Call(ctx, protocol.MethodGitDiff, req.GitDiffParams, &diff)
 	}, func(err error) {
 		s.Loading.Set(false)
-		retry := s.RetryAfterLoad
-		s.RetryAfterLoad = false
-		again := s.again
-		s.again = false
-		if st.HubEpoch() != epoch {
-			s.Loaded.Set(false) // It is read again when its hub is back.
-			return
-		}
-		if again || s.Scope != params.Scope || s.TurnIdx != turn {
-			s.Load(st, run, threadID) // Something else was chosen meanwhile.
-			return
-		}
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-			if retry {
+		asleep := st.ThreadBoatStatus(threadID).DeferReads
+		if now := s.request(st, threadID); now != req {
+			s.Loaded.Set(false)
+			// It is read again when its hub is back, or its machine awake.
+			if now.epoch == req.epoch && !asleep {
 				s.Load(st, run, threadID)
-				return
 			}
-			if !st.ThreadBoatStatus(threadID).DeferReads {
+			return
+		}
+		if err != nil {
+			if !asleep {
 				s.Loaded.Set(true)
 			}
 			s.Err.Set(err.Error())
@@ -209,11 +262,9 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		if len(turns.Turns) > 0 {
 			s.Turns = turns.Turns
 		}
-		if err == nil || len(s.Files) == 0 {
-			s.Files = diff.Files
-			if s.OnFiles != nil {
-				s.OnFiles()
-			}
+		s.Files, s.root, s.top, s.folder = diff.Files, req.WorktreePath, diff.Top, diff.Folder
+		if s.OnFiles != nil {
+			s.OnFiles()
 		}
 		s.Bump()
 	})

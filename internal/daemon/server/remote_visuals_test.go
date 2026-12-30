@@ -461,7 +461,7 @@ func TestRemoteVisualDoesNotWakeSandbox(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			peer := startTestServer(t)
-			adapter := newMockSandboxAdapter(providerID, peer)
+			adapter := newMockSandboxAdapter(t, providerID, peer)
 			dir := t.TempDir()
 			creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
 			if providerID == protocol.SandboxProviderBoat {
@@ -544,7 +544,7 @@ func TestRemoteVisualLoadsWhileAnotherHostStops(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	owner, other := startTestServer(t), startTestServer(t)
-	boat := &stoppingBoat{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, other), stopping: make(chan struct{}), finish: make(chan struct{})}
+	boat := &stoppingBoat{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, other), stopping: make(chan struct{}), finish: make(chan struct{})}
 	dir := t.TempDir()
 	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
 	seedMockBoatOAuth(t, creds, "boat_stopping")

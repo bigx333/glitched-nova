@@ -167,6 +167,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	if captain && th.Status == protocol.ThreadStatusError {
 		rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: func() { st.RetryCaptain(run, th) }})
 	}
+	if row, ok := s.contentsRow(st, th); ok {
+		rows = append(rows, row)
+	}
 	if _, root := panes.ThreadFolder(st, id); root != "" {
 		rows = append(rows, threadMenuRow{key: "diffs", title: "Diffs", icon: "doc.on.doc", do: func() { s.openPage(diffsPage, id) }})
 		rows = append(rows, threadMenuRow{key: "files", title: "Files", icon: "folder", do: func() { s.openFiles(id) }})
@@ -174,7 +177,13 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			rows = append(rows, threadMenuRow{key: "setup", title: "Setup", icon: "wrench.and.screwdriver", do: func() { s.openPage(setupPage, id) }})
 		}
 	}
+	if captain {
+		rows = append(rows, threadMenuRow{key: "issues", title: "Issues", icon: "circle.inset.filled", do: func() { s.openPage(captainIssuesPage, id) }})
+	}
 	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
+	rows = append(rows, threadMenuRow{key: "shells", title: "Shells", icon: "terminal", do: func() { s.openPage(shellsPage, threadShells+id) }})
+	rows = append(rows, threadMenuRow{key: "todos", title: "To-dos", icon: "checklist", do: func() { s.openTodos(st, id) }})
+	rows = append(rows, threadMenuRow{key: "linked", title: "Pull requests & issues", icon: "arrow.triangle.pull", do: func() { s.openPage(linkedPage, id) }})
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {
 		return &threadMenuPage{title: "Rename", rename: &th}
 	}})
@@ -198,7 +207,12 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		} else {
 			rows = append(rows, threadMenuRow{key: "settle", title: "Mark settled", svg: theme.GlitchedSVG("check-circle"), do: func() { settleMobileThread(st, id) }})
 		}
+	}
+	if !captain || len(st.Projects) > 0 || st.UnansweredNames() != "" {
 		rows = append(rows, threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }})
+	}
+	if len(st.Folders) > 0 {
+		rows = append(rows, threadMenuRow{key: "folder", title: "Move to Folder", icon: "folder", more: func() *threadMenuPage { return moveToFolderPage(st, th) }})
 	}
 	if st.CanMakeCaptain(th) {
 		rows = append(rows, threadMenuRow{key: "make-captain", title: "Make Captain", icon: "sparkles", do: func() { st.ConfirmMakeCaptain(run, id) }})
@@ -270,9 +284,29 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 			return &threadMenuPage{title: pr.Name, rows: rows}
 		}})
 	}
+	if names := st.UnansweredNames(); names != "" && len(st.Projects) == 0 {
+		pg.rows = append(pg.rows, threadMenuRow{key: "unanswered", title: names + " didn't answer", subtitle: "Projects there don't show. Try again", icon: "arrow.clockwise", do: func() { st.ReadProjects(run) }})
+	}
+	if th.Kind == protocol.ThreadKindCaptain {
+		return pg // a Captain needs a project, as on the desktop
+	}
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
 		st.MoveThreadToProject(run, th.ID, "", "scratch", "", "", nil)
 	}})
+	return pg
+}
+
+func moveToFolderPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
+	pg := &threadMenuPage{title: "Move to Folder"}
+	row := func(id, name string) {
+		pg.rows = append(pg.rows, threadMenuRow{key: "folder-" + id, title: name, icon: "folder", checked: th.FolderID == id, do: func() {
+			st.MoveThreadToFolder(phoneRunCall(st), th.ID, id)
+		}})
+	}
+	for _, f := range st.Folders {
+		row(f.ID, f.Name)
+	}
+	row("", "Unfiled")
 	return pg
 }
 

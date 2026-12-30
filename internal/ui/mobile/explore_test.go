@@ -101,7 +101,7 @@ func explorePhone(t *testing.T) (*exploreHub, *state.AppState, *Shell, *ui.Teste
 	st.Skills, st.MCPServers = phoneSkills(), phoneServers()
 	sh := NewShell()
 	sh.openPage(explorePage, "")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 1700)
 	advanceFrames(tt, 100*time.Millisecond)
 	return hub, st, sh, tt

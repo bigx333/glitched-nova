@@ -3,6 +3,7 @@ package visuals
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -904,6 +905,9 @@ func renderLightboxImageStage(st *LightboxState, cache *ImageCache) {
 	})
 }
 
+// hasFileManager is false on phones, which show no file in its folder.
+const hasFileManager = runtime.GOOS != "android" && runtime.GOOS != "ios"
+
 // renderLightboxImageError says why an image does not show.
 func renderLightboxImageError(cache *ImageCache, item ImageItem, cached CachedImage) {
 	ui.Column().Key("visual-lightbox-error").Style(
@@ -927,7 +931,7 @@ func renderLightboxImageError(cache *ImageCache, item ImageItem, cached CachedIm
 				Icon:    "arrow.clockwise",
 				Label:   "Try again",
 			}).OnClick(func() { cache.Retry(item) })
-			if cached.LocalPath != "" {
+			if cached.LocalPath != "" && hasFileManager {
 				theme.Button("visual-lightbox-reveal", theme.ButtonSpec{
 					Variant: theme.ButtonSecondary,
 					Icon:    "folder",

@@ -141,7 +141,13 @@ func (s *Server) keepMessage(ctx context.Context, hostID string, p protocol.Mess
 			qm.Attachments = append(qm.Attachments, att)
 		}
 	}
-	if err := s.store.AddWaitingMessage(ctx, store.WaitingMessage{HostID: hostID, Params: p, Shown: qm}); err != nil {
+	unlock, err := s.engine.LockThread(ctx, p.ThreadID) // A move may be about to archive it.
+	if err != nil {
+		return nil, err
+	}
+	err = s.store.AddWaitingMessage(ctx, store.WaitingMessage{HostID: hostID, Params: p, Shown: qm})
+	unlock()
+	if err != nil {
 		return nil, err
 	}
 	_ = s.retryWaiting(ctx, hostID, p.ThreadID) // It is kept, whatever becomes of this.
@@ -301,6 +307,8 @@ func whyNotReached(err error) (reason string, temporary bool) {
 		return "The hub is not signed in to the sandbox provider. Sign in in Settings > Machines & sandboxes.", false
 	case errors.As(err, &provider) && provider.StatusCode == http.StatusPaymentRequired:
 		return "The sandbox provider's account is out of credits.", false
+	case errors.Is(err, hosts.ErrTokenRefused):
+		return "The sandbox refused the hub's login. Put it to sleep and wake it to repair this.", true
 	case errors.Is(err, hosts.ErrHostDisabled):
 		return "This machine is turned off in Settings > Machines & sandboxes.", false
 	case errors.Is(err, hosts.ErrHostNotFound), errors.Is(err, sandbox.ErrSandboxNotFound), isRPC && refused.Code == protocol.ErrCodeNotFound:
