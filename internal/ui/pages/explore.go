@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/redact"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -787,13 +788,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 											s := curSrv()
 											return s.URL != "" || s.Command != ""
 										}, func() {
-											theme.Mono.Apply(ui.Text(func() string {
-												s := curSrv()
-												if s.Command != "" {
-													return strings.TrimSpace(s.Command + " " + strings.Join(s.Args, " "))
-												}
-												return s.URL
-											})).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+											theme.Mono.Apply(ui.Text(func() string { return redact.MCPAddress(curSrv()) })).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 										})
 									})
 

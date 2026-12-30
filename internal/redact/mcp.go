@@ -11,7 +11,7 @@ import (
 )
 
 // keyArgument matches the name of an argument whose value is a secret.
-var keyArgument = regexp.MustCompile(`(?i)key|token|secret|password`)
+var keyArgument = regexp.MustCompile(`(?i)key|token|secret|password|authorization`)
 
 // The parts of an address that may be secret, as it is written: it may be only
 // a part of an argument, or no valid address.
@@ -19,6 +19,16 @@ var (
 	urlUser  = regexp.MustCompile(`://([^/?#\s:]*):?([^/?#\s]*)@`)
 	urlQuery = regexp.MustCompile(`[?&]([^=&#\s]+)=([^&#\s]*)`)
 )
+
+// MCPAddress returns the command or the URL of server for the eye, with the name
+// of each key in its place. Don't save it.
+func MCPAddress(server protocol.MCPServer) string {
+	address := server.URL
+	if server.Command != "" {
+		address = strings.TrimSpace(server.Command + " " + strings.Join(server.Args, " "))
+	}
+	return Text(address, MCPKeys(server))
+}
 
 // MCPKeys returns what may be secret in the configuration of server, by name,
 // also as a server may write it in an address or in JSON.
@@ -58,16 +68,23 @@ func MCPKeys(server protocol.MCPServer) map[string]string {
 	for name, v := range server.Env {
 		add(name, v)
 	}
-	for name, v := range server.Headers {
+	addHeader := func(name, v string) {
 		add(name, v)
 		if _, credentials, ok := strings.Cut(v, " "); ok { // "Bearer …"
 			add(name, strings.TrimSpace(credentials))
 		}
 	}
+	for name, v := range server.Headers {
+		addHeader(name, v)
+	}
 	addURL(server.URL)
 	for i, arg := range server.Args {
 		if strings.Contains(arg, "://") {
 			addURL(arg)
+		}
+		if name, v, ok := strings.Cut(arg, ": "); ok && keyArgument.MatchString(name) { // --header "Authorization: …"
+			addHeader(name[strings.LastIndex(name, "=")+1:], strings.TrimSpace(v))
+			continue
 		}
 		name, v, ok := strings.Cut(arg, "=")
 		if !ok && strings.HasPrefix(arg, "-") && i+1 < len(server.Args) {
