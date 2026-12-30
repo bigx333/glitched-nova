@@ -2708,14 +2708,14 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 					continue
 				}
 				var remote protocol.RequestListResult
-				if h.Status != protocol.HostStatusOnline || s.proxyTypedRPC(ctx, h.ID, protocol.MethodRequestList, p, &remote) != nil {
+				if h.Status != protocol.HostStatusOnline || s.askCards(ctx, h.ID, p, &remote) != nil {
 					failed = append(failed, h.ID)
 					continue
 				}
 				for _, r := range remote.Requests {
 					s.rememberRemoteRequest(r.ID, h.ID)
 				}
-				reqs = append(reqs, s.withAnswers(ctx, remote.Requests, p.Status)...)
+				reqs = append(reqs, remote.Requests...)
 			}
 		}
 		return protocol.RequestListResult{Requests: reqs, FailedHostIDs: failed}, nil

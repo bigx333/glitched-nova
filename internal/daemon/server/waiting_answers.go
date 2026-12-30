@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -53,7 +54,7 @@ func (s *Server) sendWaiting(ctx context.Context, m *store.WaitingMessage) error
 	}
 	p := *m.Answer
 	if len(p.Resolution.SavedKeys) > 0 {
-		if p.Resolution.EnvValues = s.credentialsOf(p); p.Resolution.EnvValues == nil {
+		if p.Resolution.EnvValues = s.credentialsOf(m.Params.CommandID); p.Resolution.EnvValues == nil {
 			return errCredentialsGone
 		}
 		p.Resolution.SavedKeys = nil
@@ -70,10 +71,10 @@ func answerKey(p protocol.RequestResolveParams) string {
 	return protocol.RuntimeRequest{ID: p.ID, ThreadID: p.ThreadID}.Key()
 }
 
-func (s *Server) credentialsOf(p protocol.RequestResolveParams) map[string]string {
+func (s *Server) credentialsOf(commandID string) map[string]string {
 	s.waiting.mu.Lock()
 	defer s.waiting.mu.Unlock()
-	return s.waiting.credentials[answerKey(p)]
+	return s.waiting.credentials[commandID]
 }
 
 // keepAnswer keeps an answer, unless the card has one that waits already.
@@ -102,9 +103,10 @@ func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p pro
 		}
 	}
 	if values := p.Resolution.EnvValues; len(values) > 0 {
-		p.Resolution.SavedKeys, p.Resolution.EnvValues = slices.Sorted(maps.Keys(values)), nil
+		p.Resolution.SavedKeys = slices.Sorted(maps.Keys(values))
+		p.Resolution = secrets.RedactAnswer(p.Resolution, values)
 		s.waiting.mu.Lock()
-		s.waiting.credentials[answerKey(p)] = values
+		s.waiting.credentials[commandID] = values
 		s.waiting.mu.Unlock()
 	}
 	err = s.store.AddWaitingMessage(ctx, store.WaitingMessage{
@@ -114,18 +116,18 @@ func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p pro
 		},
 	})
 	if err != nil {
-		s.forgetCredentials(answerKey(p))
+		s.forgetCredentials(commandID)
 		return res, err
 	}
 	_ = s.retryWaiting(ctx, hostID, p.ThreadID) // It is kept, whatever becomes of this.
 	return protocol.RequestResolveResult{RuntimeRequest: answeredCard(card, p), Answered: true}, nil
 }
 
-// forgetCredentials drops those that wait for a card, or for all cards of a thread.
-func (s *Server) forgetCredentials(id string) {
+// forgetCredentials drops those of one answer. Another to the same card may wait.
+func (s *Server) forgetCredentials(commandID string) {
 	s.waiting.mu.Lock()
 	defer s.waiting.mu.Unlock()
-	maps.DeleteFunc(s.waiting.credentials, func(key string, _ map[string]string) bool { return key == id || strings.HasPrefix(key, id+"/") })
+	delete(s.waiting.credentials, commandID)
 }
 
 // dropLostCredentials takes out the answers whose credentials the last process
@@ -133,7 +135,7 @@ func (s *Server) forgetCredentials(id string) {
 func (s *Server) dropLostCredentials(ctx context.Context) error {
 	waiting, err := s.store.WaitingAnswers(ctx)
 	for _, w := range waiting {
-		if len(w.Answer.Resolution.SavedKeys) > 0 && s.credentialsOf(*w.Answer) == nil {
+		if len(w.Answer.Resolution.SavedKeys) > 0 && s.credentialsOf(w.Params.CommandID) == nil {
 			err = errors.Join(err, s.store.DeleteWaitingMessage(ctx, w.Params.CommandID))
 			s.waitingChanged(ctx, w.HostID, w.Params.ThreadID)
 		}
@@ -169,6 +171,18 @@ func (s *Server) withAnswers(ctx context.Context, cards []protocol.RuntimeReques
 	return slices.DeleteFunc(cards, func(r protocol.RuntimeRequest) bool { return status != "" && r.Status != status })
 }
 
+// askCards asks hostID for its cards, and shows those whose answer waits here as
+// answered. The machine doesn't know of that, so the status is checked here.
+func (s *Server) askCards(ctx context.Context, hostID string, p protocol.RequestListParams, res *protocol.RequestListResult) error {
+	status := p.Status
+	if status != protocol.RequestStatusPending { // Those are fewer, and answers only close cards.
+		p.Status = ""
+	}
+	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestList, p, res)
+	res.Requests = s.withAnswers(ctx, res.Requests, status)
+	return err
+}
+
 // remoteCards returns the cards of a thread on hostID. Like remoteQueue, it
 // leaves a machine that sleeps asleep and doesn't wait for one that wakes.
 func (s *Server) remoteCards(ctx context.Context, hostID string, p protocol.RequestListParams) (res protocol.RequestListResult, err error) {
@@ -177,7 +191,7 @@ func (s *Server) remoteCards(ctx context.Context, hostID string, p protocol.Requ
 		return res, err
 	}
 	if !hosts.NeedsWake(h) && (h.Status == protocol.HostStatusOnline || !s.hasWaiting(ctx, p.ThreadID)) {
-		err = s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestList, p, &res)
+		err = s.askCards(ctx, hostID, p, &res)
 	} else {
 		err = errMachineAsleep
 	}
@@ -186,9 +200,8 @@ func (s *Server) remoteCards(ctx context.Context, hostID string, p protocol.Requ
 		if cerr != nil || !ok {
 			return res, err
 		}
-		res.Requests, err = copied.Requests, nil
+		res.Requests, err = s.withAnswers(ctx, copied.Requests, p.Status), nil
 	}
-	res.Requests = s.withAnswers(ctx, res.Requests, p.Status)
 	return res, err
 }
 

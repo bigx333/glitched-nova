@@ -2053,6 +2053,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	// envFile BEFORE marking resolved, persist into the private 0600 Vault, and
 	// strip raw values before writing SQLite/events/effects.
 	if existing.Kind == protocol.RequestKindEnvRequest {
+		// CRITICAL REDACTION: never store or broadcast raw secret values in
+		// runtime_requests, WebSocket deltas, durable effects, or LLM results.
+		resCopy = secrets.RedactAnswer(secrets.RedactAnswer(resCopy, p.Resolution.EnvValues), e.redactValues(existing.ThreadID))
 		if len(p.Resolution.EnvValues) > 0 {
 			savedKeys := make([]string, 0, len(p.Resolution.EnvValues))
 			for k := range p.Resolution.EnvValues {
@@ -2128,18 +2131,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				}
 			}
 		}
-
-		// CRITICAL REDACTION: never store or broadcast raw secret values in
-		// runtime_requests, WebSocket deltas, durable effects, or LLM results.
-		if resCopy.Note != "" {
-			if len(p.Resolution.EnvValues) > 0 {
-				resCopy.Note = secrets.Redact(resCopy.Note, p.Resolution.EnvValues)
-			}
-			if rv := e.redactValues(existing.ThreadID); len(rv) > 0 {
-				resCopy.Note = secrets.Redact(resCopy.Note, rv)
-			}
-		}
-		resCopy.EnvValues = nil
 	}
 
 	answerState, err := e.answerStateFor(ctx, thread, existing)

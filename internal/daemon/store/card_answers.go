@@ -66,12 +66,13 @@ func (s *Store) RequestAnswerState(ctx context.Context, id string) (AnswerState,
 }
 
 // TakesLateAnswer reports whether a closed card is AnswerLost and its thread
-// has not gone on since, other than with answers to cards of the same run.
+// has not gone on since: each later run has only answers to cards of the same run.
 func (s *Store) TakesLateAnswer(ctx context.Context, id string) (bool, error) {
 	rows, err := s.readQuery(ctx, `SELECT 1 FROM runtime_requests card WHERE id = ? AND answer_state = 'lost' AND NOT EXISTS (
 		SELECT 1 FROM runs WHERE thread_id = card.thread_id
 			AND ordinal > (SELECT ordinal FROM runs WHERE id = card.run_id)
-			AND id NOT IN (SELECT m.run_id FROM messages m JOIN runtime_requests r ON m.id = 'ans_' || r.id WHERE r.run_id = card.run_id))`, id)
+			AND (SELECT COALESCE(MIN(m.id IN (SELECT 'ans_' || r.id FROM runtime_requests r WHERE r.run_id = card.run_id)), 0) = 0
+				FROM messages m WHERE m.run_id = runs.id AND m.role = 'user'))`, id)
 	return len(rows.Values) > 0, err
 }
 

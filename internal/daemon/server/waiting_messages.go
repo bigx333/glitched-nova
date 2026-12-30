@@ -48,7 +48,7 @@ type waitingDelivery struct {
 	wakes   map[string]int           // tries in a row that did not reach each machine
 	pauses  []time.Duration
 
-	credentials map[string]map[string]string // the values in each answer that waits, by answerKey
+	credentials map[string]map[string]string // the values in each answer that waits, by its command ID
 }
 
 // inSendOrder has run wait for the sends to the same thread that came before
@@ -227,9 +227,7 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 			if err := s.store.DeleteWaitingMessage(ctx, m.Params.CommandID); err != nil {
 				return err
 			}
-			if m.Answer != nil {
-				s.forgetCredentials(answerKey(*m.Answer))
-			}
+			s.forgetCredentials(m.Params.CommandID)
 			s.waitingChanged(ctx, hostID, m.Params.ThreadID)
 			continue
 		}
@@ -475,8 +473,8 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 	if req.Method == protocol.MethodMessageQueueCancel && !sending && told {
 		err = s.store.FailAgentMessage(ctx, p.ItemID, "The user cancelled it.")
 	} else if req.Method == protocol.MethodMessageQueueCancel && !sending {
-		if err = s.store.DeleteWaitingMessage(ctx, p.ItemID); err == nil && m.Answer != nil {
-			delete(s.waiting.credentials, answerKey(*m.Answer))
+		if err = s.store.DeleteWaitingMessage(ctx, p.ItemID); err == nil {
+			delete(s.waiting.credentials, p.ItemID)
 		}
 	}
 	s.waiting.mu.Unlock()

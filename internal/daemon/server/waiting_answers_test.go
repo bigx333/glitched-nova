@@ -3,6 +3,7 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -274,13 +276,14 @@ func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	h.checkOpen(1)
 	h.sleep()
 	h.asleep = true
-	answer := protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": secret}}
-	if res := h.resolve(created.ID, answer); len(res.Resolution.EnvValues) != 0 {
+	answer := protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": secret},
+		Note: "It is " + secret + ".", Answers: map[string][]string{"q " + secret: {"or \"" + secret + "\""}}}
+	if res := h.resolve(created.ID, answer); strings.Contains(fmt.Sprintf("%+v", *res.Resolution), secret) {
 		t.Error("the answer has the value")
 	}
 	h.awaitWake()
 	h.checkOpen(0)
-	if q := h.waiting(); len(q) != 1 || q[0].Text != `Your answer to "Key": API_KEY` {
+	if q := h.waiting(); len(q) != 1 || q[0].Text != `Your answer to "Key": API_KEY, It is [API_KEY].` {
 		t.Fatalf("waiting: %+v", q)
 	}
 	h.stopHub()
@@ -311,6 +314,55 @@ func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 		t.Error("the machine did not save the value")
 	}
 	noFileHas(t, h.dir, secret)
+}
+
+// An answer is delivered, and its card answered again before the hub has
+// forgotten the credentials of the first.
+func TestCredentialsOfTheNextAnswerStay(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	card, err := h.cli.RequestCreate(t.Context(), protocol.RequestCreateParams{
+		ThreadID: h.thread, Kind: protocol.RequestKindEnvRequest, Title: "Key", EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.checkOpen(1)
+	h.sleep()
+	answer := protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": "made-up"}}
+	h.resolve(card.ID, answer)
+	h.awaitWake()
+	first := h.waiting()[0].ID
+	if err := h.hub.Store().DeleteWaitingMessage(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	h.resolve(card.ID, answer)
+	h.hub.ForgetCredentials(first)
+	h.wake()
+	h.awaitArrived("API_KEY")
+}
+
+// The machine is online, and still has the card open.
+func TestCardsWithAnAnswerThatWaits(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("make"))
+	h.send(protocol.MessageSendParams{Text: "work"})
+	waitUntil(t, "the card", func() bool { return len(h.open()) == 1 })
+	card := h.open()[0]
+	if err := h.hub.Store().AddWaitingMessage(t.Context(), store.WaitingMessage{
+		HostID: h.hostID, Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: "c1"},
+		Answer: &protocol.RequestResolveParams{ID: card.ID, ThreadID: h.thread, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, thread := range []string{h.thread, ""} {
+		for status, want := range map[protocol.RuntimeRequestStatus]int{protocol.RequestStatusResolved: 1, protocol.RequestStatusPending: 0, "": 1} {
+			res, err := h.cli.RequestList(t.Context(), protocol.RequestListParams{ThreadID: thread, Status: status})
+			if err != nil || len(res.Requests) != want || want == 1 && res.Requests[0].Status != protocol.RequestStatusResolved {
+				t.Errorf("thread %q, status %q: %+v %v, want %d", thread, status, res, err, want)
+			}
+		}
+	}
 }
 
 func noFileHas(t *testing.T, dir, secret string) {

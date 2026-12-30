@@ -1023,3 +1023,33 @@ func TestCardAnswer_LateForPermission(t *testing.T) {
 	r.waitIdle()
 	answer("c4", late.ID, "allow", false)
 }
+
+// An answer started a turn, and the user said something else in it.
+func TestCardAnswer_LateAfterASteer(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true, heldTurn())
+	r.start()
+	held, sibling := r.waitHeld(), r.card(protocol.RequestKindPermission, false)
+	if err := r.eng.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.mock = provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	r.eng = newCardEngine(t, r.st, r.mock)
+	if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.eng.StartEffectWorkers(ctx)
+	r.resolve(held, protocol.RuntimeRequestResolution{Decision: "allow"})
+	r.waitTurns(1)
+	if ok, err := r.st.TakesLateAnswer(ctx, sibling.ID); err != nil || !ok {
+		t.Errorf("before the message: %v %v", ok, err)
+	}
+	if _, err := r.eng.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "do something else"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { _, s := r.received(); return len(s) == 1 }, "the message was not steered")
+	_, answered, err := r.eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: sibling.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}})
+	if err != nil || answered {
+		t.Errorf("after the message: answered %v (%v)", answered, err)
+	}
+}
