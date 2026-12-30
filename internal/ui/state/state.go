@@ -428,6 +428,7 @@ type AppState struct {
 	HostProviders           map[string][]protocol.ProviderInfo
 	ProvidersLoaded         bool
 	ProjectsListed          bool // the hub has said which projects there are
+	projectsOff             []protocol.Project // those of disabled machines, see leaveDisabled
 	projectsAnswered        []string // see protocol.ProjectListResult
 	projectReads            atomic.Uint64 // see StartProjectRead
 	projectsRead            uint64 // the one that shows
@@ -1026,6 +1027,7 @@ func (s *AppState) UpsertHost(h protocol.Host) {
 	s.machineChanges.Add(1)
 	if idx := slices.IndexFunc(s.Hosts, func(c protocol.Host) bool { return c.ID == h.ID }); idx >= 0 {
 		s.Hosts[idx] = h
+		s.leaveDisabled()
 		s.Touch(DomainData)
 		return
 	}

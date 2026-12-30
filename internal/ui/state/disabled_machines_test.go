@@ -72,6 +72,18 @@ func TestDisabledMachineLeavesTheWindow(t *testing.T) {
 	if s.AddProjectModal.Open {
 		t.Error("a project can be added there")
 	}
+	// The projects may be read before the hosts say that it is enabled again.
+	s.ShowProjects(s.StartProjectRead(), read)
+	list(true)
+	if len(s.Projects) != 2 || s.Projects[1].ID != "p" {
+		t.Errorf("enabled again, but the projects are %+v", s.Projects)
+	}
+	// Those of a machine that was removed stay away.
+	list(false)
+	s.SetHosts(protocol.HostListResult{})
+	if len(s.Projects) != 1 {
+		t.Errorf("shows %+v of a machine that is gone", s.Projects)
+	}
 }
 
 // Nor does a write of one project bring one back, as a failed removal does.

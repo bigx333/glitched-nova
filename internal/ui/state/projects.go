@@ -22,16 +22,37 @@ func (s *AppState) ShowProjects(read uint64, res protocol.ProjectListResult) {
 	}
 	s.projectsRead = read
 	s.Projects, s.projectsAnswered, s.ProjectsListed = res.Projects, res.Answered, true
+	s.projectsOff = nil
 	s.leaveDisabled()
 }
 
 // leaveDisabled takes what is meant for new work on a disabled machine out of the
-// window: its projects, and the dialog that adds one there. It goes by the hub's
-// list of hosts, since the projects are read again once that shows it online.
+// window: its projects, and the dialog that adds one there. The projects show
+// again once it is enabled, so it doesn't matter whether they or the hosts are
+// read first.
 func (s *AppState) leaveDisabled() {
-	disabled := func(p protocol.Project) bool { return s.HostDisabled(p.HostID) }
-	if slices.ContainsFunc(s.Projects, disabled) {
-		s.Projects = slices.DeleteFunc(slices.Clone(s.Projects), disabled) // the cache may be saving the old list
+	var show, off []protocol.Project
+	for _, p := range s.Projects {
+		if s.HostDisabled(p.HostID) {
+			off = append(off, p)
+		} else {
+			show = append(show, p)
+		}
+	}
+	changed := len(off) > 0
+	for _, p := range s.projectsOff {
+		if _, known := s.HostByID(p.HostID); !known || slices.ContainsFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID }) {
+			continue
+		}
+		if s.HostDisabled(p.HostID) {
+			off = append(off, p)
+		} else {
+			show, changed = append(show, p), true
+		}
+	}
+	s.projectsOff = off
+	if changed {
+		s.Projects = show
 	}
 	if m := s.AddProjectModal; m.Open && s.HostDisabled(m.HostID) {
 		s.CloseAddProjectModal()
