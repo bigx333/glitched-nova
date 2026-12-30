@@ -1,7 +1,9 @@
 package panes_test
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -171,5 +173,127 @@ func TestUnsavedFileStaysWhenItsFolderIsGone(t *testing.T) {
 	waitUntil(t, tt, "the error", func() bool { return tt.HasText("The folder that this file was in isn't there any more.") })
 	if buffer().String() != "mine" || !buffer().Modified() {
 		t.Errorf("shows %q", buffer().String())
+	}
+}
+
+// A save on its way holds the text and its place, also if it is undone meanwhile.
+func TestUndoWhileASaveIsOnItsWay(t *testing.T) {
+	for name, fail := range map[string]bool{"saved": false, "failed": true} {
+		t.Run(name, func(t *testing.T) {
+			b, st, _, tt, buffer := newRootedFile(t, "one")
+			b.files["/wt/two|notes.txt"] = "the other"
+			b.writeGate = make(chan struct{})
+			if fail {
+				b.writeErr = protocol.NewRPCError(protocol.ErrCodeUnavailable, "no answer", false)
+			}
+			mine := buffer()
+			mine.Set("mine")
+			tt.Frame()
+			if err := tt.Click("Save"); err != nil {
+				t.Fatal(err)
+			}
+			mine.Undo()
+			tt.Frame()
+			if mine.String() != "one" || mine.Modified() || len(st.UnsavedWork()) != 1 {
+				t.Fatalf("shows %q, unsaved %q", mine.String(), st.UnsavedWork())
+			}
+			if !fail {
+				moveThread(st, tt, "", "/wt/two")
+			}
+			close(b.writeGate)
+			waitUntil(t, tt, "the reply", func() bool { return len(st.Toasts) > 0 })
+			if fail { // It may have been written.
+				moveThread(st, tt, "", "/wt/two")
+			}
+			for range 3 {
+				tt.Frame()
+			}
+			if buffer() != mine || mine.String() != "one" || len(st.UnsavedWork()) != 1 || !tt.HasText(leftBehind) {
+				t.Errorf("shows %q, unsaved %q: %q", buffer().String(), st.UnsavedWork(), tt.Texts())
+			}
+		})
+	}
+}
+
+// The reply to a save doesn't count for a file that was read since.
+func TestLateReplyToASaveOfAnotherFile(t *testing.T) {
+	b, st, _, tt, buffer := newRootedFile(t, "one")
+	b.files["/wt/two|notes.txt"] = "the other"
+	b.writeGate = make(chan struct{})
+	if err := tt.Click("Save"); err != nil { // without an edit
+		t.Fatal(err)
+	}
+	moveThread(st, tt, "", "/wt/two")
+	if err := tt.Click("Reload file"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if st.Modal == nil {
+		t.Fatal("doesn't ask before it gives up a text that is being saved")
+	}
+	st.Modal.OnConfirm()
+	waitUntil(t, tt, "the other file", func() bool { return buffer().String() == "the other" })
+	close(b.writeGate)
+	waitUntil(t, tt, "the write", func() bool { b.mu.Lock(); defer b.mu.Unlock(); return len(b.writes) == 1 })
+	time.Sleep(50 * time.Millisecond) // The reply says nothing to wait for.
+	tt.Frame()
+	if len(st.Toasts) != 0 {
+		t.Errorf("says %+v", st.Toasts)
+	}
+	buffer().Set("the other, edited")
+	tt.Frame()
+	if err := tt.Click("Save"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, "the save", func() bool { return len(st.Toasts) == 1 })
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if w := b.writes[1]; w.RootPath != "/wt/two" || w.ExpectedSHA != "sha-1" {
+		t.Errorf("wrote %+v", w)
+	}
+}
+
+// pinningHub notes which hub a write was meant for.
+type pinningHub struct {
+	*rootedFSBackend
+	hub     string
+	wroteTo chan string
+}
+
+func (h *pinningHub) PinHub(shown state.HubProfileView) state.Backend {
+	return &pinningHub{h.rootedFSBackend, shown.ID, h.wroteTo}
+}
+
+func (h *pinningHub) Call(ctx context.Context, method string, params, result any) error {
+	if method == protocol.MethodFSWrite {
+		h.wroteTo <- h.hub
+	}
+	return h.rootedFSBackend.Call(ctx, method, params, result)
+}
+
+// A save goes to the hub on screen when it was asked for, and its reply counts only
+// there.
+func TestSaveWhileTheHubIsSwitched(t *testing.T) {
+	b, st, _, tt, buffer := newRootedFile(t, "one")
+	hub := &pinningHub{b, "any", make(chan string, 1)}
+	st.Backend = hub
+	st.SetActiveHub(state.HubProfileView{ID: "a"})
+	b.writeGate = make(chan struct{})
+	mine := buffer()
+	mine.Set("mine")
+	tt.Frame()
+	if err := tt.Click("Save"); err != nil {
+		t.Fatal(err)
+	}
+	if to := <-hub.wroteTo; to != "a" {
+		t.Errorf("wrote to %q", to)
+	}
+	st.SetActiveHub(state.HubProfileView{ID: "b"})
+	close(b.writeGate)
+	waitUntil(t, tt, "the write", func() bool { b.mu.Lock(); defer b.mu.Unlock(); return len(b.writes) == 1 })
+	time.Sleep(50 * time.Millisecond) // The reply says nothing to wait for.
+	tt.Frame()
+	if len(st.Toasts) != 0 || !mine.Modified() || len(st.UnsavedWork()) != 1 {
+		t.Errorf("says %+v, unsaved %q", st.Toasts, st.UnsavedWork())
 	}
 }
