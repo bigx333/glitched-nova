@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""A made-up claude CLI for the release check: no login, no network."""
+import json, sys, uuid
+a = sys.argv[1:]
+if "--version" in a:
+    print("2.1.358 (Claude Code)"); sys.exit()
+if a[:2] == ["auth", "status"]:
+    print(json.dumps({"loggedIn": True, "email": "made-up@example.com", "subscriptionType": "max"})); sys.exit()
+def val(*names):
+    for n in names:
+        if n in a and a.index(n) + 1 < len(a): return a[a.index(n) + 1]
+if "stream-json" not in a or "--input-format" not in a:
+    print("Made-up answer"); sys.exit()
+sid = val("--resume", "--session-id", "-r") or str(uuid.uuid4())
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+model = val("--model") or "claude-sonnet-5-6"
+def init(): out({"type": "system", "subtype": "init", "session_id": sid, "model": model, "cwd": ".", "tools": ["Bash"]})
+n = 0
+for line in sys.stdin:
+    try: m = json.loads(line)
+    except ValueError: continue
+    if m.get("type") == "control_request":
+        resp = {}
+        if m.get("request", {}).get("subtype") == "initialize":
+            resp = {"models": [{"value": "claude-sonnet-5-6", "displayName": "Sonnet", "description": "made up"}]}
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": m.get("request_id"), "response": resp}})
+    elif m.get("type") == "user":
+        n += 1
+        c = m.get("message", {}).get("content", "")
+        text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict))
+        tid, mid = "toolu_" + uuid.uuid4().hex, "msg_" + uuid.uuid4().hex
+        init()
+        use = {"input_tokens": 10, "output_tokens": 5}
+        out({"type": "assistant", "session_id": sid, "message": {"id": mid, "role": "assistant", "model": model, "usage": use,
+             "content": [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": "echo made up"}}]}})
+        out({"type": "user", "session_id": sid, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": "made up"}]}})
+        out({"type": "assistant", "session_id": sid, "message": {"id": "msg_" + uuid.uuid4().hex, "role": "assistant", "model": model, "usage": use,
+             "content": [{"type": "text", "text": "Answer to: " + text[-200:]}]}})
+        out({"type": "result", "subtype": "success", "session_id": sid, "is_error": False, "result": "ok", "usage": use, "total_cost_usd": 0.0})
