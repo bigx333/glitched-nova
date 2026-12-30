@@ -277,6 +277,8 @@ func TestOneSaveOfAMessageAtATime(t *testing.T) {
 	save() // D, which the hub refuses.
 	edit("D")
 	busy(true)
+	be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
+	be.messages["th-1"][0].Text = "B"
 	answers[1](errors.New("no"))
 	settle()
 	busy(false)
