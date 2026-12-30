@@ -69,6 +69,7 @@ type TerminalConn struct {
 	lastSeq  atomic.Int64
 	exitMu   sync.Mutex
 	hasExit  bool
+	missing  bool
 	exitCode int
 
 	closed    atomic.Bool
@@ -153,6 +154,14 @@ func (t *TerminalConn) ExitCode() (int, bool) {
 	return t.exitCode, t.hasExit
 }
 
+// Missing says that the daemon answered that it knows no such session. It
+// answers that on the stream, after the attach.
+func (t *TerminalConn) Missing() bool {
+	t.exitMu.Lock()
+	defer t.exitMu.Unlock()
+	return t.missing
+}
+
 // Read reads decoded PTY output bytes from the attached terminal stream.
 // It returns io.EOF cleanly when the PTY exits or TerminalConn is closed.
 func (t *TerminalConn) Read(p []byte) (int, error) {
@@ -183,6 +192,12 @@ func (t *TerminalConn) Read(p []byte) (int, error) {
 		if err != nil {
 			if t.closed.Load() {
 				return 0, io.EOF
+			}
+			var rpcErr *protocol.RPCError
+			if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound {
+				t.exitMu.Lock()
+				t.missing = true
+				t.exitMu.Unlock()
 			}
 			return 0, err
 		}
