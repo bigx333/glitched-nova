@@ -713,6 +713,12 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 				Branch: "main",
 			},
 		}, result)
+	case protocol.MethodSandboxOAuthStatus: // a hub that was given a client has one
+		configured := slices.ContainsFunc(b.calls, func(c recordedCall) bool {
+			p, _ := c.Params.(protocol.SandboxSetCredentialsParams)
+			return p.Extra["oauth_client_id"] != ""
+		})
+		return decodeInto(protocol.SandboxOAuthStatusResult{ProviderID: protocol.SandboxProviderBoat, ClientConfigured: configured}, result)
 	case protocol.MethodSandboxOAuthStart:
 		if b.boatOAuthStartRes != nil {
 			return decodeInto(b.boatOAuthStartRes, result)
