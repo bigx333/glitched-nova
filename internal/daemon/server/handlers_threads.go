@@ -1156,18 +1156,26 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				targetHost = candidate
 			}
 		}
+		page := p
+		if p.CaptainID != "" {
+			p.Limit, p.Offset = 0, 0 // Who is crew is only known below.
+		}
+		byRecord, err := s.crewByRecord(ctx, p.CaptainID)
+		if err != nil {
+			return nil, err
+		}
 		if targetHost != "" {
 			_, gone := s.deletedMachine(targetHost)
 			if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: targetHost}); gone || (err == nil && hosts.BoatNeedsWake(h)) {
 				// Host-scoped sidebar refreshes must be as passive as the
 				// aggregated list, including while a send is waking this VM.
 				var res protocol.ThreadListResult
-				for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+				for _, th := range byRecord(s.cachedThreadsForStoppedSandboxes(ctx)) {
 					if th.HostID != targetHost || !matchesThreadListParams(th, p) {
 						continue
 					}
 					res.Total++
-					if res.Total > p.Offset && (p.Limit <= 0 || len(res.Threads) < p.Limit) {
+					if res.Total > page.Offset && (page.Limit <= 0 || len(res.Threads) < page.Limit) {
 						res.Threads = append(res.Threads, th)
 					}
 				}
@@ -1184,21 +1192,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			s.dropDeleted(&remote)
 			s.ownThreads(ctx, &remote, nil)
+			listed := len(remote.Threads)
+			remote.Threads = byRecord(remote.Threads)
+			remote.Total -= listed - len(remote.Threads)
 			s.scheduleRemoteHistoryWarm(targetHost, remote.Threads)
+			if p.CaptainID != "" {
+				remote.Threads = threadPage(remote.Threads, page)
+			}
 			return remote.ThreadListResult, nil
-		}
-		page := p
-		if p.CaptainID != "" {
-			p.Limit, p.Offset = 0, 0 // Who is crew is only known below.
 		}
 		res, err := s.store.ListThreads(ctx, p)
 		if err != nil {
 			return nil, err
 		}
-		dropThreads(&res, func(th protocol.Thread) bool {
-			at := s.crewHost(ctx, th.ID)
-			return at != "" && at != th.HostID
-		})
 		for i := range res.Threads {
 			if res.Threads[i].HostID == "" {
 				res.Threads[i].HostID = hosts.LocalHostIDAlias
@@ -1213,9 +1219,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 			}
 			for _, remote := range s.threadsElsewhere(ctx, p) {
-				dropThreads(&remote.ThreadListResult, func(th protocol.Thread) bool {
-					return p.CaptainID != "" && s.crewCaptainOf(ctx, th, th.HostID) != p.CaptainID
-				})
+				listed := len(remote.Threads)
+				remote.Threads = byRecord(remote.Threads)
+				remote.Total -= listed - len(remote.Threads)
 				for i := range remote.Threads {
 					if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
 						remote.Total--
@@ -1229,15 +1235,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				res.Total += remote.Total
 			}
-			for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+			for _, th := range byRecord(s.cachedThreadsForStoppedSandboxes(ctx)) {
 				if th.ID == "" {
 					continue
 				}
 				if _, exists := seen[th.ID]; exists {
 					continue
-				}
-				if p.CaptainID != "" && th.Kind != protocol.ThreadKindCaptain {
-					th.CaptainID = s.crewCaptainOf(ctx, th, th.HostID)
 				}
 				if !matchesThreadListParams(th, p) {
 					continue
@@ -1251,9 +1254,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			})
 		}
 		if p.CaptainID != "" {
-			res.Threads = res.Threads[min(max(page.Offset, 0), len(res.Threads)):]
-		}
-		if page.Limit > 0 && len(res.Threads) > page.Limit {
+			res.Threads = threadPage(res.Threads, page)
+		} else if page.Limit > 0 && len(res.Threads) > page.Limit {
 			res.Threads = res.Threads[:page.Limit]
 		}
 		return res, nil
@@ -3010,10 +3012,12 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 
 // --- 9. captain.* ---
 
-func dropThreads(l *protocol.ThreadListResult, drop func(protocol.Thread) bool) {
-	listed := len(l.Threads)
-	l.Threads = slices.DeleteFunc(l.Threads, drop)
-	l.Total -= listed - len(l.Threads)
+func threadPage(threads []protocol.Thread, p protocol.ThreadListParams) []protocol.Thread {
+	threads = threads[min(max(p.Offset, 0), len(threads)):]
+	if p.Limit > 0 {
+		threads = threads[:min(p.Limit, len(threads))]
+	}
+	return threads
 }
 
 func matchesThreadListParams(th protocol.Thread, p protocol.ThreadListParams) bool {

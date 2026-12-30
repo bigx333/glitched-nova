@@ -211,19 +211,11 @@ func TestCrewStartsUnderNoCopyOfCrew(t *testing.T) {
 		}
 	}
 	createOn(t, f.hub, protocol.ThreadCreateParams{ID: painter.ID, PermissionMode: protocol.PermissionSupervised})
-	for _, hostID := range []string{painter.HostID, ""} {
-		_, err := start(stranger.ID, hostID)
-		wantRefusal(t, "a child of a thread outside the crew on "+hostID, err, protocol.ErrCodeNotFound, stranger.ID)
-	}
-	// The crew thread itself counts, on its machine, and never the copy here.
-	_, err := start(painter.ID, "")
-	wantRefusal(t, "a child of a copy of crew", err, protocol.ErrCodeNotFound, painter.ID)
-	th, err := start(painter.ID, painter.HostID)
-	if err != nil {
-		t.Fatalf("a child of crew that has a copy here: %v", err)
-	}
-	if _, err := f.vms[0].Store().GetThread(ctx, th.ID); err != nil {
-		t.Errorf("it isn't on the machine of its parent: %v", err)
+	for name, id := range map[string]string{"a copy of crew": painter.ID, "a thread outside the crew": stranger.ID} {
+		for _, hostID := range []string{painter.HostID, ""} {
+			_, err := start(id, hostID)
+			wantRefusal(t, "a child of "+name+" on "+hostID, err, protocol.ErrCodeNotFound, id)
+		}
 	}
 }
 
